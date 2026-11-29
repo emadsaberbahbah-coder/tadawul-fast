@@ -1,7 +1,18 @@
 /**
  * 27_Decision_Pages_v2.gs
  * Emad Bahbah Financial Advisor — Decision Pages v2 renderer
- * Version: 1.4.8 (2026-11-25)
+ * Version: 1.4.9 (2026-11-29)
+ *   1.4.9: [ONE-WORD] THE ENGINE'S TILES NAME THEMSELVES (owner, Sun 29 Nov 2026 14:50 Riyadh: "there is recommdadtions
+ *          of 2 investable symboles I need all pages to be alinged"). Top_10_Investments_v2 of 14:41 led with 'BUY 2
+ *          TODAY' and the two orders of the Today Action Plan, and two tiles further down said the opposite: a red
+ *          'Executable 0' (the engine's tickets: its feed HELD, fast-track sizing suspended) and 'Sizing preview only'
+ *          with 'preview only - nothing executable today'. Now, while the final decisions are read (DP2_FINAL on and
+ *          Final_Decisions current), dp2OneWordTiles_ (pure) relabels the first 'Engine tickets', adds "research
+ *          sizing; today's orders: BUY n (above)" to its line and colours it amber when the engine's count is not the
+ *          plan's buys (green when both size the same buys, navy when neither buys); the second reads "the engine's
+ *          preview, not an order" instead of "nothing executable today" when the plan buys. Display only: the seats,
+ *          the allocation, the stop rules and every value another page or script reads are unchanged. Script
+ *          Property DP2_ONE_WORD = 0 / off / false / no = the 1.4.8 tiles.
  *   1.4.8: [EMPTY-FINISHED] A TOP 10 RENDER THAT FINISHED WITH NO SEAT IS THE LIVE BOARD (owner, Wed 25 Nov 2026 15:59
  *          Riyadh: Top_10_Investments_v2 built 15:42 still showed the 02:17:42 run although the main page held the
  *          15:22:11 run of the released sync 45602592475). Read at 16:05: Top_10_Investments read 'Last run 2026-11-25
@@ -560,7 +571,7 @@
  * CONVENTIONS: ES5 only; no onOpen here (01_Menu owns the menu).
  */
 'use strict';
-var DP2_VERSION = '1.4.8';   // lockstep with the header
+var DP2_VERSION = '1.4.9';   // lockstep with the header
 var DP2 = {
   SHEET_PD: 'Portfolio_Decision_v2',
   SHEET_T10: 'Top_10_Investments_v2',
@@ -2619,6 +2630,46 @@ function dp2FinalToday_(fin) {
   if (rest) lines.push({ t: rest, color: DP2C.ink2, bold: false });
   return { chip: nb ? 'BUY ' + nb + ' TODAY' : 'NO NEW BUY TODAY', kind: nb ? 'green' : 'navy', lines: lines };
 }
+/* v1.4.9 [ONE-WORD]: Script Property DP2_ONE_WORD (0 / off / false / no = the 1.4.8 tiles; default on). */
+function dp2OneWordOn_() { return !/^(0|off|false|no)$/i.test(dp2Str_(dp2Prop_('DP2_ONE_WORD')).trim()); }
+/* PURE (v1.4.9): the plan's BUY count in the final decisions read. */
+function dp2FinalBuyCount_(fin) {
+  var n = 0;
+  if (fin && fin.rows) for (var k in fin.rows) if (fin.rows.hasOwnProperty(k) && fin.rows[k].decision === 'BUY') n++;
+  return n;
+}
+/* PURE (v1.4.9 [ONE-WORD]): the KPI tiles with the engine's two sizing tiles named as the engine's research next to the
+ * plan's buys (planBuys null = final decisions not read: the tiles as they were). A new array; the input is not changed. */
+function dp2OneWordTiles_(tiles, executable, planBuys, on) {
+  var out = [];
+  for (var i = 0; i < (tiles || []).length; i++) {
+    var t = tiles[i], c = {};
+    for (var k in t) if (t.hasOwnProperty(k)) c[k] = t[k];
+    if (on && planBuys !== null && planBuys !== undefined) {
+      if (c.label === 'Executable') {
+        c.label = 'Engine tickets';
+        c.sub = dp2Str_(c.sub) + ' \u00b7 research sizing; today\'s orders: ' + (planBuys ? 'BUY ' + planBuys + ' (above)' : 'no buy');
+        c.color = executable !== planBuys ? DP2C.amber : (executable > 0 ? DP2C.green : DP2C.navyText);
+      } else if (c.label === 'Sizing preview only' && planBuys > 0) {
+        c.sub = dp2Str_(c.sub).replace('preview only - nothing executable today - ', 'the engine\'s preview, not an order - ');
+      }
+    }
+    out.push(c);
+  }
+  return out;
+}
+/* The v1.4.9 core for dp2SelfTest (pure). */
+function dp2OneWordCoreOk_() {
+  try {
+    var base = [{ label: 'Executable', value: '0', sub: 'of 9 \u00b7 HELD', color: DP2C.red },
+                { label: 'Sizing preview only', value: '0 SAR', sub: 'preview only - nothing executable today - of deployable 21,615', color: DP2C.grey }];
+    var a = dp2OneWordTiles_(base, 0, 2, true), b = dp2OneWordTiles_(base, 0, null, true), c = dp2OneWordTiles_(base, 0, 2, false), d = dp2OneWordTiles_(base, 0, 0, true);
+    return a[0].label === 'Engine tickets' && a[0].sub === 'of 9 \u00b7 HELD \u00b7 research sizing; today\'s orders: BUY 2 (above)' && a[0].color === DP2C.amber &&
+      a[1].sub === 'the engine\'s preview, not an order - of deployable 21,615' && base[0].label === 'Executable' &&
+      b[0].label === 'Executable' && c[0].label === 'Executable' && d[0].color === DP2C.navyText && d[1].sub === base[1].sub &&
+      dp2FinalBuyCount_({ rows: { 'A.US': { decision: 'BUY' }, 'B.US': { decision: 'HOLD' } } }) === 1;
+  } catch (e) { return false; }
+}
 /* PURE (v1.4.1 [LAST-GOOD]): the amber line of a page read from the kept copy. */
 function dp2LastGoodLine_(t) {
   var f = t.fromLastGood || {};
@@ -4556,6 +4607,7 @@ function buildTop10V2() {
   // v1.2.31: the Held seats tile splits the seats by their Stability (active / fast-track / grace-held); an engine board's allocation tile is the
   // engine's, grey and prefixed with the feed state once the release is no longer live (expired, superseded or withdrawn)
   if (!cohort.legacy) { for (var tq = 0; tq < tiles.length; tq++) { if (tiles[tq].label === 'Held seats') tiles[tq].sub = (seats.length - fast.length - grace.length) + ' active \u00b7 ' + fast.length + ' fast-track \u00b7 ' + grace.length + ' grace-held'; else if (tiles[tq].label === 'Allocated (research)' && alloc && alloc.mode === 'engine') { tiles[tq].label = 'Allocated (engine)'; if (!fv.live) { tiles[tq].color = DP2C.grey; tiles[tq].sub = 'feed ' + fv.label + ' - ' + tiles[tq].sub; } } } }
+  tiles = dp2OneWordTiles_(tiles, executable, (fin && fin.on && fin.ok) ? dp2FinalBuyCount_(fin) : null, dp2OneWordOn_());   // v1.4.9 [ONE-WORD]
   row = dp2Tiles_(sh, row, tiles); row++;
 
   // charts: funnel + universe/gates
@@ -4899,6 +4951,7 @@ function dp2SelfTest() {
   checks.push({ name: 'production configuration: ' + cfgS.summary, ok: true });
   var gfOk = dp2GfKey_('AZN.L') === 'LON:AZN' && dp2GfKey_('1120.SR') === 'TADAWUL:1120' && dp2GfKey_('DDI.US') === 'DDI' && dp2YahooKey_('DDI.US') === 'DDI' && dp2YahooKey_('AZN.L') === 'AZN.L';
   checks.push({ name: 'symbol keys (GOOGLEFINANCE / chart API)', ok: gfOk });
+  checks.push({ name: 'one word on the engine tiles (DP2_ONE_WORD): ' + (dp2OneWordOn_() ? 'on' : 'off') + ' \u00b7 core ' + (dp2OneWordCoreOk_() ? 'ok' : 'FAIL'), ok: dp2OneWordCoreOk_() });   // v1.4.9
   var fOk = dp2FinalCoreOk_(), fNow = dp2ReadFinal_(); checks.push({ name: 'one decision per stock (DP2_FINAL): ' + (fNow.on ? 'on' : 'off') + ' \u00b7 core ' + (fOk ? 'ok' : 'FAIL') + ' \u00b7 ' + (fNow.ok ? DP2_FINAL_SHEET + ' of ' + fNow.at + ' (' + Object.keys(fNow.rows).length + ' stocks)' : fNow.why), ok: fOk && (!fNow.on || fNow.ok) });   // v1.4.0
   if (dp2ExitSanityOn_()) { var xsOk = dp2ExitSanityCoreOk_(); checks.push({ name: 'exit sanity (DP2_EXIT_SANITY): on \u00b7 core ' + (xsOk ? 'ok' : 'FAIL') + ' (a history of another listing gives no signal; an ex-dividend gap is not a stop)', ok: xsOk }); }   // v1.2.33
   if (dp2StopRule_()) { var srOk = dp2StopRuleCoreOk_(); checks.push({ name: 'stop rule (DP2_STOP_RULE): fixed from ' + dp2StopRule_().from + ' \u00b7 core ' + (srOk ? 'ok' : 'FAIL') + ' (' + DP2X.FIXED_STOP_PCT + '% under the entry, time stop after ' + DP2X.TIME_STOP_SESSIONS + ' sessions)', ok: srOk }); }   // v1.2.35
