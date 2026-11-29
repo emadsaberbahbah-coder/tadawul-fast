@@ -2,8 +2,29 @@
 # scripts/news_macro_gate.py
 """
 ================================================================================
-TFB News & Macro Gate - v1.13.2 (observe-only; program register A7 / news layer)
+TFB News & Macro Gate - v1.14.0 (observe-only; program register A7 / news layer)
 ================================================================================
+v1.14.0 (2026-11-29) -- [ONGOING] A WAR THAT WAS ALREADY IN THE NEWS YESTERDAY IS NOT TODAY'S ALARM
+WHY (full review of the workbook export of 29 Nov 2026, 19:21 Riyadh; owner, 19:31: "if there is any update
+  required let's do that"): the gate read NO_NEW_ENTRY on 157 of its 168 runs since 28 Oct and on 32 of 33
+  days, never GO. Its strongest rule fires on a Gulf-anchored war / emergency / turmoil situation graded 1 from
+  three independent domains in 24 h - and the Iran / Hormuz / Houthi situations have met that every day for a
+  month. A gate that is always shut says nothing (v_news_signal_eval read it NO EDGE / BIASED on 16 Nov), and
+  the plan cannot learn from it.
+WHAT: before the verdict, the run reads its own _News_Gate log (the Drivers of the last 7 Riyadh days before
+  today; PURE situation_history). A situation (event type / anchor) named in the Drivers on at least
+  ONGOING_MIN_DAYS (5) of those 7 days is ONGOING. In evaluate(), an ongoing situation that would raise
+  NO_NEW_ENTRY raises CAUTION instead - "macro (ongoing 7 of 7 days, about 24 independent a day): ..." -
+  unless it SURGES: today's independent domains reach both 1.5 x and +5 over the median of its days, which
+  keeps NO_NEW_ENTRY - "macro (surge: 40 vs about 24 a day): ...". A new situation, the market rules (S&P
+  -3%, VIX 35) and every other rule are unchanged. A log that cannot be read gives no history, so the 1.13
+  rule applies. TFB_NEWS_ONGOING = on (default) | observe (the verdict is 1.13's; a driver line says what the
+  ongoing rule would read) | off (1.13.2 exactly). The gate stays observe-only: no plan obeys it.
+  The history is kept whole: each run writes one row per situation it named (type / anchor, independent
+  domains) to its own tab _News_Gate_Situations, because the Drivers cell is cut at 1,500 characters and a
+  situation cut from it would read as new the next day (Codex P2 on #1124). Days before that tab began are read
+  from the Drivers cells (situation_history), and both readings are merged per situation and day.
+Rollback: repository Variable TFB_NEWS_ONGOING=off (or git revert).
 v1.13.2 (2026-11-28) -- [SCOPE-STATE] A LIST OF NAMES THAT WAS NOT READ IS NOT "NO FLAGS"
 WHY (external audit of 28 Nov 2026, finding 01, confirmed in run 46150899640, 28 Nov 13:42 UTC): the read of
   My_Portfolio was refused with HTTP 429 (the workbook's per-minute read quota). The run went on with a scope of
@@ -503,7 +524,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, quote, quote_plus, urlparse
 
-__version__ = "1.13.2"
+__version__ = "1.14.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -614,6 +635,8 @@ FEEDS: Tuple[Tuple[str, str, str, str, str, float], ...] = (
 GATE_TAB = "_News_Gate"
 ITEMS_TAB = "_News_Items"
 ECON_TAB = "_Econ_Events"
+SITUATIONS_TAB = "_News_Gate_Situations"   # v1.14.0 [ONGOING]: one row per situation a run named (Codex P2 on #1124)
+SITUATIONS_HEADER = ["Run At (Riyadh)", "Run ID", "Situation", "Independent"]
 GATE_HEADER = ["Run At (Riyadh)", "Run ID", "Verdict", "Drivers", "Scheduled Events",
                "Market", "Names Flagged", "Items (new/classified/collected)",
                "Sources OK", "Sources Failed", "Mode", "Version"]
@@ -1723,8 +1746,98 @@ def scheduled_events(now: _dt.datetime, econ: Sequence[Dict[str, Any]],
     return out
 
 
+ONGOING_MIN_DAYS = 5        # v1.14.0 [ONGOING]: days of the last ONGOING_WINDOW_DAYS a situation must have been named
+ONGOING_WINDOW_DAYS = 7
+_SITUATION_RE = re.compile(r"macro(?: \([^)]*\))?: ([a-z_]+)/([A-Za-z_]+) grade \d, (\d+) sources?(?: \((\d+) independent\))?")
+
+
+def ongoing_mode() -> str:
+    """v1.14.0 [ONGOING]: TFB_NEWS_ONGOING = on (default) | observe | off."""
+    v = _env("TFB_NEWS_ONGOING", "on").strip().lower()
+    return v if v in ("on", "observe", "off") else "on"
+
+
+def situation_history(rows: Sequence[Sequence[Any]], now: _dt.datetime,
+                      days: int = ONGOING_WINDOW_DAYS) -> Dict[str, Dict[str, Any]]:
+    """v1.14.0 [ONGOING] PURE: the situations the gate's own log named on the `days` Riyadh days before today.
+    rows = _News_Gate rows from A2 (Run At (Riyadh) 'yyyy-mm-dd HH:MM:SS', Run ID, Verdict, Drivers). Returns
+    {'type/anchor': {'days': n, 'counts': [the day's largest independent count, one per day]}}. Never raises."""
+    per = _history_by_day(rows, now, days)
+    return {k: {"days": len(v), "counts": [v[x] for x in sorted(v)]} for k, v in per.items()}
+
+
+def _history_by_day(rows: Sequence[Sequence[Any]], now: _dt.datetime,
+                    days: int = ONGOING_WINDOW_DAYS) -> Dict[str, Dict[_dt.date, int]]:
+    today = now.astimezone(RIYADH).date()
+    first = today - _dt.timedelta(days=days)
+    per: Dict[str, Dict[_dt.date, int]] = {}
+    for r in rows or []:
+        try:
+            day = _dt.date.fromisoformat(str(r[0])[:10])
+        except (ValueError, IndexError, TypeError):
+            continue
+        if not first <= day < today:
+            continue
+        drivers = str(r[3]) if len(r) > 3 and r[3] is not None else ""
+        for m in _SITUATION_RE.finditer(drivers):
+            key = m.group(1) + "/" + m.group(2)
+            n = int(m.group(4) or m.group(3))
+            d = per.setdefault(key, {})
+            d[day] = max(d.get(day, 0), n)
+    return per
+
+
+def situation_history_rows(rows: Sequence[Sequence[Any]], now: _dt.datetime,
+                           days: int = ONGOING_WINDOW_DAYS) -> Dict[str, Dict[_dt.date, int]]:
+    """v1.14.0 PURE: {'type/anchor': {day: the day's largest independent count}} from _News_Gate_Situations rows
+    (Run At (Riyadh), Run ID, Situation, Independent), the `days` Riyadh days before today. Never raises."""
+    today = now.astimezone(RIYADH).date()
+    first = today - _dt.timedelta(days=days)
+    per: Dict[str, Dict[_dt.date, int]] = {}
+    for r in rows or []:
+        try:
+            day = _dt.date.fromisoformat(str(r[0])[:10])
+            key, n = str(r[2]).strip(), int(float(r[3]))
+        except (ValueError, IndexError, TypeError):
+            continue
+        if not key or "/" not in key or not first <= day < today:
+            continue
+        d = per.setdefault(key, {})
+        d[day] = max(d.get(day, 0), n)
+    return per
+
+
+def merge_history(driver_rows: Sequence[Sequence[Any]], situation_rows: Sequence[Sequence[Any]],
+                  now: _dt.datetime) -> Dict[str, Dict[str, Any]]:
+    """v1.14.0 PURE: the Drivers-cell reading and the situations tab merged per situation and day (the larger
+    count wins), in situation_history's shape."""
+    per: Dict[str, Dict[_dt.date, int]] = {}
+    for src in (_history_by_day(driver_rows, now), situation_history_rows(situation_rows, now)):
+        for k, v in src.items():
+            d = per.setdefault(k, {})
+            for day, n in v.items():
+                d[day] = max(d.get(day, 0), n)
+    return {k: {"days": len(v), "counts": [v[x] for x in sorted(v)]} for k, v in per.items()}
+
+
+def ongoing_reading(key: str, independent: int, history: Optional[Dict[str, Dict[str, Any]]]
+                    ) -> Optional[Tuple[str, str]]:
+    """v1.14.0 [ONGOING] PURE: ('ongoing' | 'surge', words) for a situation named on at least ONGOING_MIN_DAYS
+    of the window, else None (a new situation, or no history)."""
+    h = (history or {}).get(key)
+    if not h or h.get("days", 0) < ONGOING_MIN_DAYS or not h.get("counts"):
+        return None
+    cs = sorted(h["counts"])
+    mid = len(cs) // 2
+    med = cs[mid] if len(cs) % 2 else (cs[mid - 1] + cs[mid]) / 2.0
+    if independent >= med * 1.5 and independent >= med + 5:
+        return "surge", f"surge: {independent} vs about {med:.0f} a day"
+    return "ongoing", f"ongoing {h['days']} of {ONGOING_WINDOW_DAYS} days, about {med:.0f} independent a day"
+
+
 def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
-             market: Dict[str, Dict[str, Any]], now: _dt.datetime) -> Dict[str, Any]:
+             market: Dict[str, Dict[str, Any]], now: _dt.datetime,
+             history: Optional[Dict[str, Dict[str, Any]]] = None, ongoing: str = "off") -> Dict[str, Any]:
     """Deterministic, observe-only verdict. Rules (v1.0.0):
     NO_NEW_ENTRY - S&P 500 day change <= -3% or VIX >= 35; or a Gulf-anchored
       high-severity macro story (war escalation / emergency policy / market
@@ -1739,6 +1852,9 @@ def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
     Clusters are situations (event type + anchor within the window), not
     single stories: several incidents around one Gulf anchor in 24 h are one
     situation by design (see the #859 review thread).
+    v1.14.0 [ONGOING]: with ongoing='on', a Gulf situation that would raise NO_NEW_ENTRY and was named on
+      ONGOING_MIN_DAYS of the last 7 days (history, from situation_history) raises CAUTION unless it surges
+      (ongoing_reading); 'observe' keeps the verdict and adds a driver line; 'off' or no history = 1.13.2.
     Otherwise GO. Per name: BLOCK (8-K 1.03 / 2.04 / 3.01 / 4.02 within 30
     days, or a bankruptcy / delisting / restatement story graded <= 2),
     WATCH (8-K 1.02 / 1.05 / 2.05 / 2.06 / 4.01 within 10 days, or a negative
@@ -1782,6 +1898,8 @@ def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
         bump(1, f"market: VIX {vix_lvl if vix_lvl is not None else float('nan'):.1f} ({(vix_chg or 0):+.0f}%)")
 
     since = now - _dt.timedelta(hours=24)
+    named: Dict[str, int] = {}   # v1.14.0 [ONGOING]: every situation a driver line names, for the situations tab
+    n_drv0 = len(drivers)
     for c in clusters:
         if c["scope"] != "MACRO":
             continue
@@ -1812,7 +1930,17 @@ def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
             continue
         if c["severity"] == "H" and c["event_type"] in ("war_escalation", "emergency_policy", "market_turmoil"):
             if anchor in GULF_ANCHORS and grade == 1 and len(doms) >= 3:
-                bump(2, "macro: " + tag)
+                rd = ongoing_reading(f"{c['event_type']}/{anchor}", len(doms), history) if ongoing != "off" else None
+                if rd is None:
+                    bump(2, "macro: " + tag)
+                elif ongoing == "observe":
+                    bump(2, "macro: " + tag)
+                    drivers.append(f"[observe] ongoing rule: {'NO_NEW_ENTRY' if rd[0] == 'surge' else 'CAUTION'} "
+                                   f"({rd[1]}): {c['event_type']}/{anchor}")
+                elif rd[0] == "surge":
+                    bump(2, f"macro ({rd[1]}): " + tag)
+                else:
+                    bump(1, f"macro ({rd[1]}): " + tag)
             elif anchor in MARKET_ANCHORS and grade <= 2 and len(doms) >= 3:
                 bump(1, "macro: " + tag)
             elif anchor in GULF_ANCHORS and grade <= 4:
@@ -1821,6 +1949,10 @@ def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
         elif c["event_type"] in ("trade_sanctions", "credit_stress") and anchor in MARKET_ANCHORS \
                 and grade <= 2 and len(doms) >= 2:
             bump(1, "macro: " + tag)
+        if len(drivers) > n_drv0:
+            key = f"{c['event_type']}/{anchor}"
+            named[key] = max(named.get(key, 0), len(doms))
+            n_drv0 = len(drivers)
 
     names: Dict[str, List[Dict[str, str]]] = {}
 
@@ -1865,7 +1997,7 @@ def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
     return {"verdict": VERDICTS[level], "drivers": drivers, "positives": positives,
             "scheduled": sched, "market": {"spx_change_p": spx_chg, "vix": vix_lvl, "vix_change_p": vix_chg,
                                            "stale": stale},
-            "names": names}
+            "names": names, "situations": [[k, named[k]] for k in sorted(named)]}
 
 
 # ----------------------------------------------------------------------------- #
@@ -3014,7 +3146,27 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
     classified = [i for i in items if i.get("event_type") and i["event_type"] != "law_firm_noise"]
     carried = [i for i in classified if i.get("memory")]
     clusters = cluster_items(classified)
-    gate = evaluate(clusters, econ, market, now)
+    o_mode = ongoing_mode()   # v1.14.0 [ONGOING]
+    history: Dict[str, Dict[str, Any]] = {}
+    if o_mode != "off" and sheets is not None and sid:
+        log_rows: List[List[Any]] = []
+        sit_rows: List[List[Any]] = []
+        for tab, cut in ((GATE_TAB, 800), (SITUATIONS_TAB, 3000)):
+            try:
+                got = (read_values(sheets, sid, tab, "A2:D") or [])[-cut:]
+            except Exception as exc:  # the log is a help, never a reason to fail
+                got = []
+                _out(f"[news_gate v{__version__}] ongoing: {tab} was not read ({type(exc).__name__})")
+            if tab == GATE_TAB:
+                log_rows = got
+            else:
+                sit_rows = got
+        history = merge_history(log_rows, sit_rows, now)
+    if o_mode != "off":
+        named = sorted(k for k, v in history.items() if v["days"] >= ONGOING_MIN_DAYS)
+        _out(f"[news_gate v{__version__}] ongoing ({o_mode}): {len(named)} situation(s) named on "
+             f"{ONGOING_MIN_DAYS}+ of the last {ONGOING_WINDOW_DAYS} days" + (": " + ", ".join(named) if named else ""))
+    gate = evaluate(clusters, econ, market, now, history=history, ongoing=o_mode)
     rep: Dict[str, Any] = {
         "version": __version__, "now": now, "run_id": run_id, "mode": mode, "wrote": False,
         "scope_state": scope_state,
@@ -3058,6 +3210,9 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
                 append_rows(sheets, sid, ECON_TAB, new)
             ensure_tab(sheets, sid, GATE_TAB, GATE_HEADER)
             append_rows(sheets, sid, GATE_TAB, [gate_row(rep)])
+            if gate.get("situations"):   # v1.14.0 [ONGOING]: the whole history, not the cut Drivers cell
+                ensure_tab(sheets, sid, SITUATIONS_TAB, SITUATIONS_HEADER)
+                append_rows(sheets, sid, SITUATIONS_TAB, [[fmt_riyadh(now), run_id, k, n] for k, n in gate["situations"]])
             rep["wrote"] = True
         except Exception as exc:
             rep["write_error"] = str(exc)[:300]
