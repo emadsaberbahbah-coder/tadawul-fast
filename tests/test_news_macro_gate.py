@@ -915,9 +915,9 @@ def test_g8_selected_sources():
 def test_g9_ascii_module_version_pin_and_workflow():
     src = (_REPO / "scripts" / "news_macro_gate.py").read_bytes()
     assert all(b < 128 for b in src)
-    assert ng.__version__ == "1.13.2"   # 2026-11-28: v1.5.0 [SOURCES] .. v1.13.0, v1.13.1, v1.13.2 [SCOPE-STATE]
+    assert ng.__version__ == "1.14.0"   # 2026-11-29: v1.5.0 [SOURCES] .. v1.13.2 [SCOPE-STATE], v1.14.0 [ONGOING]
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("news_macro_gate", "1.13.2", "news macro gate")' in vd
+    assert '("news_macro_gate", "1.14.0", "news macro gate")' in vd
     import yaml
     wf = yaml.safe_load((_REPO / ".github" / "workflows" / "news_macro_gate.yml").read_text(encoding="utf-8"))
     on = wf.get("on") or wf.get(True)
@@ -1085,8 +1085,10 @@ TRADE_LISTS = ("trade_truce", "trade_relief", "trade_hedge")
 # one or two domains is CAUTION (test_g18) - and nothing else. v1.10.0 [ORIGINS] changed how the domains of a
 # rule are counted (a headline copied by several sites is one origin, test_g19); the thresholds are the same.
 # v1.12.0 [AUDIT-GUARDS]: undated / future members and stale market quotes are left out (test_g21); same thresholds.
-RAISE_RULES_SHA = "ddd2df4a29564e31b250c61b236ecbaa89f55f383e34434c46de13f28a623481"
-EVALUATE_SHA = "338ee0c5598df5351a43c78be88cd3a65c8d7b9fcb22fe5140b6340eb97d46b4"      # evaluate() of v1.4.0 [TRUCE-READ]
+# v1.14.0 [ONGOING] changed one on purpose: a Gulf situation named on 5 of the last 7 days is CAUTION unless it
+# surges (tests/test_news_gate_ongoing.py); with ongoing='off' or no history evaluate() reads as v1.13.2 (test_o4).
+RAISE_RULES_SHA = "4476ab62e4508fa17bc993586f7401ed3519fdacd7f41bdbe8a909efd3a603a2"
+EVALUATE_SHA = "d481f8a7f82ad3be39dc3797edc258ce0b53c7d789584f42ba597a257c550868"      # evaluate() of v1.14.0 [ONGOING]
 
 # (headline, reading before v1.3.0, reading now, direction now). World headlines of 5 - 18 Nov 2026 (GDELT) and the
 # gate's own archive; the last block is written to probe the guards.
@@ -2927,7 +2929,7 @@ def test_s2_a_scope_that_was_not_read_is_said_and_never_no_flags(armed, capsys):
     row = sh.tabs["_News_Gate"][-1]
     assert row[ng.GATE_HEADER.index("Names Flagged")] == why                    # the page says it too
     assert row[ng.GATE_HEADER.index("Verdict")] in ("GO", "CAUTION", "NO_NEW_ENTRY")   # the macro verdict is written
-    assert row[ng.GATE_HEADER.index("Version")] == "1.13.2"
+    assert row[ng.GATE_HEADER.index("Version")] == ng.__version__
 
 
 def test_s3_another_failure_is_not_asked_again(armed, capsys):
