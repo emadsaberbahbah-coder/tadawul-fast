@@ -30,6 +30,10 @@ v1.0.0 (2026-11-29)
     6. the page Paper_Book: per arm the value now, the return, the months at 5 % and 8 %, the worst month, the largest
        fall from a peak, the orders and their results, and the daily values - for the whole book and again from the
        first day with an upside arm, where all four start together.
+     Codex P2s on #1119, fixed before the merge: the session runs in its order (a gap under a stop at the open,
+     then the opening buys with the cash already there, then the stops and the horizon); no position is carried
+     across a price-basis change of v_bars_clean (it closes at its last close before it); no read that fills a
+     result page is scored (smaller price batches, the plan history read bounded to the rows it needs).
   RESEARCH ONLY: nothing here places an order, changes a plan, a gate or a page other than its own tab.
   LOGS: the repository's run logs are public, so the job prints counts only - never a symbol, a quantity or an amount.
   ROLLBACK: repository Variable TFB_PAPER_BOOK=off (nothing read, nothing written).
@@ -81,6 +85,7 @@ UPSIDE_RE = re.compile(r"\[observe\] upside arm: (\d+) share\(s\) at ([0-9][0-9,
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 _SYM_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,19}$")
 _SLEEP = time.sleep
+MAX_READ = 5000                                   # evidence_board.bq_query reads one result page of 5,000 rows
 _F = "FLOAT"
 SCHEMA: List[Dict[str, str]] = [
     {"name": "snapshot_date", "type": "DATE", "mode": "REQUIRED", "description": "UTC date of the run that copied the row"},
@@ -238,6 +243,7 @@ def parse_ledger(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
 def sql_plans(ds: str) -> str:
     return ("SELECT CAST(plan_date AS STRING) AS plan_date, cut_at, cut_quality, kind, rank, symbol, ccy, entry, "
             "zone_low, zone_high, qty, stop, labels, status, status_reason FROM `%s.%s` "
+            "WHERE kind = 'PICK' OR STRPOS(IFNULL(labels, ''), 'upside arm:') > 0 "
             "QUALIFY ROW_NUMBER() OVER (PARTITION BY plan_date, kind, symbol ORDER BY snapshot_date DESC, "
             "captured_at DESC) = 1" % (ds, TABLE))
 
@@ -309,10 +315,12 @@ def commission_usd(values: Sequence[Sequence[Any]]) -> Tuple[float, str]:
 # Prices
 # ----------------------------------------------------------------------------- #
 class Bars:
-    """Daily bars per symbol: {symbol: {date: (open, high, low, close, adj_close)}} and the US session calendar."""
+    """Daily bars per symbol: {symbol: {date: (open, high, low, close, adj_close, basis)}} and the US session calendar.
+    basis is v_bars_clean's price basis (Codex P2 on #1119): a new basis starts at a jump the archive cannot explain,
+    and no position is carried across one."""
 
     def __init__(self, rows: Sequence[Dict[str, Any]]):
-        self.by: Dict[str, Dict[_dt.date, Tuple[float, float, float, float, float]]] = {}
+        self.by: Dict[str, Dict[_dt.date, Tuple[float, float, float, float, float, int]]] = {}
         for r in rows or []:
             sym, d = text(r.get("symbol")).upper(), day(r.get("date"))
             o, h, lo, c = (num(r.get(k)) for k in ("open", "high", "low", "close"))
@@ -322,22 +330,29 @@ class Bars:
             o = o if o and o > 0 else c
             h = h if h and h > 0 else max(o, c)
             lo = lo if lo and lo > 0 else min(o, c)
-            self.by.setdefault(sym, {})[d] = (o, h, lo, c, a if a and a > 0 else c)
+            b = num(r.get("basis"))
+            self.by.setdefault(sym, {})[d] = (o, h, lo, c, a if a and a > 0 else c, int(b) if b is not None else 0)
         self.sessions = sorted(self.by.get(SPY, {}))
 
     def bar(self, sym: str, d: _dt.date):
         return self.by.get(sym, {}).get(d)
 
-    def close_on_or_before(self, sym: str, d: _dt.date) -> Optional[Tuple[_dt.date, Tuple[float, ...]]]:
-        days = [x for x in self.by.get(sym, {}) if x <= d]
+    def close_on_or_before(self, sym: str, d: _dt.date, basis: Optional[int] = None
+                           ) -> Optional[Tuple[_dt.date, Tuple[float, ...]]]:
+        """The last bar on or before d (on the given price basis only, when one is given)."""
+        days = [x for x, b in self.by.get(sym, {}).items() if x <= d and (basis is None or b[5] == basis)]
         if not days:
             return None
         x = max(days)
         return x, self.by[sym][x]
 
-    def factor(self, sym: str, d: _dt.date) -> float:
-        """adj_close / close on or before d: the total-return factor (a dividend lifts it)."""
+    def basis_on(self, sym: str, d: _dt.date) -> Optional[int]:
         got = self.close_on_or_before(sym, d)
+        return got[1][5] if got else None
+
+    def factor(self, sym: str, d: _dt.date, basis: Optional[int] = None) -> float:
+        """adj_close / close on or before d: the total-return factor (a dividend lifts it)."""
+        got = self.close_on_or_before(sym, d, basis)
         if got is None:
             return 1.0
         b = got[1]
@@ -345,8 +360,9 @@ class Bars:
 
 
 def sql_bars(ds: str, symbols: Sequence[str], since: _dt.date) -> str:
-    return ("SELECT symbol, CAST(date AS STRING) AS date, open, high, low, close, adj_close FROM `%s.v_bars_clean` "
-            "WHERE symbol IN (%s) AND date >= DATE '%s'" % (ds, ", ".join("'%s'" % s for s in symbols), since.isoformat()))
+    return ("SELECT symbol, CAST(date AS STRING) AS date, open, high, low, close, adj_close, basis "
+            "FROM `%s.v_bars_clean` WHERE symbol IN (%s) AND date >= DATE '%s'"
+            % (ds, ", ".join("'%s'" % s for s in symbols), since.isoformat()))
 
 
 def sql_spy(ds: str, since: _dt.date) -> str:
@@ -434,29 +450,31 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 continue
             pending.append(r)
         values: Dict[_dt.date, float] = {}
+
+        def close_out(p: Dict[str, Any], px: float, on: _dt.date, why: str) -> float:
+            fx = FX.get(p["ccy"], 3.75)
+            grow = bars.factor(p["symbol"], on, p["basis"]) / p["f0"]
+            proceeds = p["shares"] * px * grow * fx - commission_sar
+            p.update(exit=px, exit_date=on, result=p["result"] + "; " + why, pl_sar=proceeds - p["cost_sar"])
+            open_pos.remove(p)
+            done.append(p)
+            return proceeds
+
         for s in sessions:
-            # exits first (a position bought earlier), then today's orders, then the close
-            for p in list(open_pos):
-                bar = bars.bar(p["symbol"], s)
-                if bar is None:
+            # Codex P2 on #1119: the session in its order - a gap under a stop at the open, then the opening buys,
+            # then the stops during the session and the horizon at the close; only cash already there pays a buy
+            before = list(open_pos)
+            for p in before:
+                p["bar"] = bars.bar(p["symbol"], s)
+                if p["bar"] is not None and p["bar"][5] != p["basis"]:
+                    last = bars.close_on_or_before(p["symbol"], s - _dt.timedelta(days=1), p["basis"])
+                    cash += close_out(p, last[1][3] if last else p["fill"], last[0] if last else s,
+                                      "closed at its last close before a price-basis change (v_bars_clean)")
                     continue
-                p["held"] += 1
-                px = None
-                if bar[0] <= p["stop"]:
-                    px, why = bar[0], "stopped at the open (a gap under the stop)"
-                elif bar[2] <= p["stop"]:
-                    px, why = p["stop"], "stopped"
-                elif p["held"] >= horizon:
-                    px, why = bar[3], "the %d-session horizon" % horizon
-                if px is not None:
-                    fx = FX.get(p["ccy"], 3.75)
-                    grow = bars.factor(p["symbol"], s) / p["f0"]
-                    proceeds = p["shares"] * px * grow * fx - commission_sar
-                    cash += proceeds
-                    p.update(exit=px, exit_date=s, result=p["result"] + "; " + why,
-                             pl_sar=proceeds - p["cost_sar"])
-                    open_pos.remove(p)
-                    done.append(p)
+                if p["bar"] is not None:
+                    p["held"] += 1
+                    if p["bar"][0] <= p["stop"]:
+                        cash += close_out(p, p["bar"][0], s, "stopped at the open (a gap under the stop)")
             nav_prev = values[max(values)] if values else capital
             for r in [r for r in pending if r.get("session") is None or r["session"] == s]:
                 if r.get("session") is None:
@@ -491,29 +509,38 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                     continue
                 cost = shares * px * fx + commission_sar
                 cash -= cost
-                r.update(shares=shares, fill=px, fill_date=s, cost_sar=cost, held=0, f0=bars.factor(r["symbol"], s),
+                r.update(shares=shares, fill=px, fill_date=s, cost_sar=cost, held=0, basis=bar[5],
+                         f0=bars.factor(r["symbol"], s, bar[5]),
                          result=why + ("" if shares == r["qty"] else " (%d of the plan's shares: the arm's cash)" % shares))
                 open_pos.append(r)
+            for p in [p for p in before if p in open_pos and p.get("bar") is not None]:
+                if p["bar"][2] <= p["stop"]:
+                    cash += close_out(p, p["stop"], s, "stopped")
+                elif p["held"] >= horizon:
+                    cash += close_out(p, p["bar"][3], s, "the %d-session horizon" % horizon)
             mv = 0.0
             for p in open_pos:
-                got = bars.close_on_or_before(p["symbol"], s)
+                got = bars.close_on_or_before(p["symbol"], s, p["basis"])
                 close = got[1][3] if got else p["fill"]
-                mv += p["shares"] * close * (bars.factor(p["symbol"], s) / p["f0"]) * FX.get(p["ccy"], 3.75)
+                mv += p["shares"] * close * (bars.factor(p["symbol"], s, p["basis"]) / p["f0"]) * \
+                    FX.get(p["ccy"], 3.75)
             values[s] = cash + mv
         for p in open_pos:
-            got = bars.close_on_or_before(p["symbol"], sessions[-1])
+            got = bars.close_on_or_before(p["symbol"], sessions[-1], p["basis"])
             close = got[1][3] if got else p["fill"]
             p["mark"] = close
-            p["pl_sar"] = p["shares"] * close * (bars.factor(p["symbol"], sessions[-1]) / p["f0"]) * \
+            p["pl_sar"] = p["shares"] * close * (bars.factor(p["symbol"], sessions[-1], p["basis"]) / p["f0"]) * \
                 FX.get(p["ccy"], 3.75) - p["cost_sar"]
             p["result"] += "; open"
+        for p in done + open_pos:
+            p.pop("bar", None)
         for r in pending:
             r["result"] = "waiting for its first session" if r.get("session") is None else "not reached"
         res["arms"][arm] = {"values": values, "orders": done + open_pos + pending, "cash": cash,
                             "open": len(open_pos)}
     # ---- C: the holdings of the start day, held
     held = [l for l in lots if l["buy"] <= start and (l["sell"] is None or l["sell"] > start)]
-    units: Dict[str, Tuple[float, str, float]] = {}
+    units: Dict[str, Tuple[float, str, float, Optional[int]]] = {}
     total0 = 0.0
     for l in held:
         got = bars.close_on_or_before(l["symbol"], start)
@@ -521,19 +548,20 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
         if not price:
             continue
         v = l["shares"] * price * FX.get(l["ccy"], 3.75)
-        sh0, ccy, f0 = units.get(l["symbol"], (0.0, l["ccy"], bars.factor(l["symbol"], start)))
-        units[l["symbol"]] = (sh0 + l["shares"], ccy, f0)
+        b0 = got[1][5] if got else None
+        sh0, ccy, f0, _b = units.get(l["symbol"], (0.0, l["ccy"], bars.factor(l["symbol"], start, b0), b0))
+        units[l["symbol"]] = (sh0 + l["shares"], ccy, f0, b0)
         total0 += v
     values_c: Dict[_dt.date, float] = {}
     if total0 > 0:
         scale = capital / total0
         for s in sessions:
             v = 0.0
-            for sym, (sh, ccy, f0) in units.items():
-                got = bars.close_on_or_before(sym, s)
+            for sym, (sh, ccy, f0, b0) in units.items():
+                got = bars.close_on_or_before(sym, s, b0)        # held on its start basis (a later basis: the last close)
                 lot_price = next((l.get("buy_price") for l in held if l["symbol"] == sym), None)
                 price = got[1][3] if got else lot_price
-                v += sh * (price or 0.0) * (bars.factor(sym, s) / f0) * FX.get(ccy, 3.75)
+                v += sh * (price or 0.0) * (bars.factor(sym, s, b0) / f0) * FX.get(ccy, 3.75)
             values_c[s] = v * scale
     res["arms"]["C"] = {"values": values_c, "orders": [], "cash": 0.0, "open": len(units), "names": len(units)}
     # ---- D: SPY in whole shares at the start close, one commission
@@ -753,6 +781,9 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
             _out("ERROR: the archived plans were not read (%s); the ledger alone is scored" % type(e).__name__)
             notes.append("the archived plans were not read: the book scores the ledger's 30 days only")
         archived = []
+    if len(archived) >= MAX_READ:                # Codex P2 on #1119: a capped read is never scored as the whole
+        _out("ERROR: the archived plans filled one result page (%d rows); nothing written" % len(archived))
+        return 2
     plans = merge_plans(archived, ledger)
     if not plans:
         _out("no plan row in the ledger or the archive; nothing written")
@@ -767,13 +798,17 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
                   {l["symbol"] for l in lots if l["sell"] is None or l["sell"] > since})
     try:
         rows: List[Dict[str, Any]] = list(query(session, project, location, sql_spy(ds, since)))
-        for i in range(0, len(syms), 15):
-            got = query(session, project, location, sql_bars(ds, syms[i:i + 15], since))
-            if len(got) >= 5000:
-                notes.append("a price read reached 5,000 rows: some late bars may be missing")
+        if len(rows) >= MAX_READ:
+            raise RuntimeError("the SPY read filled one result page")
+        # Codex P2 on #1119: batches small enough that one result page holds every bar; a full page is refused
+        per = max(1, (MAX_READ * 4 // 5) // max(1, len(rows) + 5))
+        for i in range(0, len(syms), per):
+            got = query(session, project, location, sql_bars(ds, syms[i:i + per], since))
+            if len(got) >= MAX_READ:
+                raise RuntimeError("a price read filled one result page")
             rows += got
     except Exception as e:  # noqa: BLE001
-        _out("ERROR: %s while reading the prices; nothing written" % type(e).__name__)
+        _out("ERROR: %s while reading the prices (%s); nothing written" % (type(e).__name__, text(e)[:120]))
         return 2
     bars = Bars(rows)
     missing = sum(1 for s in syms if s not in bars.by)

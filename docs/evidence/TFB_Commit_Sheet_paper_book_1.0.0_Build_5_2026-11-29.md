@@ -48,7 +48,8 @@ Research only: no order, plan, gate or other page changes. The run log prints co
 
 ## Evidence
 
-- `pytest tests/test_paper_book.py tests/test_forecast_record.py`: 41 passed.
+- `pytest tests/test_paper_book.py tests/test_forecast_record.py`: 44 passed.
+- Codex P2s on #1119, fixed: the session runs in its order (no close proceeds pay an opening buy; no name bought back before it leaves); no position crosses a v_bars_clean price-basis change; no read that fills a result page is scored (price batches sized by the session count, the plan history read bounded).
 - The suites that read ci.yml or the deployment manifest: 1,670 passed, 39 skipped. The only failure was the version
   pin above, which this change updates.
 - ruff E9/F63/F7/F82 clean; workflow audit 0 errors, 0 warnings.

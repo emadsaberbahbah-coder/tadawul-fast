@@ -394,3 +394,64 @@ def test_p9_the_pin_and_the_ci_lane():
     ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_forecast_record.py \\\n            tests/test_paper_book.py \\" in ci
     assert "VERSION 1.1.110 (2026-11-29) -- THE PAPER BOOK" in ci
+
+
+# ----------------------------------------------------------------------------- Codex P2s on #1119
+def test_p5_the_session_runs_in_its_order():
+    """A sale at the close pays no buy at that morning's open, and the same name is not bought back before it leaves."""
+    table = {"SPY": spy_flat(), "AAA.US": {d: bar(100, 101, 99, 100) for d in SESSIONS},
+             "BBB.US": {d: bar(100, 101, 99, 100) for d in SESSIONS}}
+    bars = pb.Bars(bars_rows(table))
+    orders = _orders({"symbol": "AAA.US", "qty": 2, "limit": 101.0, "stop": 50.0})            # fills 3 Nov
+    for sym in ("AAA.US", "BBB.US"):                                                          # both due on 6 Nov
+        orders["A"].append({"plan_date": "2026-11-06", "cut_at": "2026-11-06 09:00", "ccy": "USD", "why": "",
+                            "symbol": sym, "qty": 2, "limit": 101.0, "stop": 50.0})
+    res = pb.run_arms(orders, bars, [], D(2026, 11, 2), 1000.0, 0.0, 3, 0.0)
+    by = {(o["plan_date"], o["symbol"]): o for o in res["arms"]["A"]["orders"]}
+    first = by[("2026-11-03", "AAA.US")]
+    assert first["exit_date"] == D(2026, 11, 6) and "the 3-session horizon" in first["result"]
+    assert by[("2026-11-06", "AAA.US")]["result"] == "not bought: already held in this arm"
+    assert by[("2026-11-06", "BBB.US")]["result"] == "not bought: the arm's cash is under its floor"   # 250 SAR at the open
+    # a gap under the stop leaves at the open, and that cash pays the same morning's buy
+    table["AAA.US"][D(2026, 11, 6)] = bar(40, 41, 39, 40)
+    res = pb.run_arms(orders, pb.Bars(bars_rows(table)), [], D(2026, 11, 2), 1000.0, 0.0, 30, 0.0)
+    by = {(o["plan_date"], o["symbol"]): o for o in res["arms"]["A"]["orders"]}
+    assert "gap under the stop" in by[("2026-11-03", "AAA.US")]["result"]
+    assert by[("2026-11-06", "BBB.US")]["fill"] == 100 and by[("2026-11-06", "BBB.US")]["shares"] == 1
+
+
+def test_p5_no_position_crosses_a_price_basis_change():
+    rows = bars_rows({"SPY": spy_flat()})
+    for i, d in enumerate(SESSIONS):
+        basis = 0 if d < D(2026, 11, 9) else 1                                              # a 3x step on 9 Nov
+        price = 100.0 if basis == 0 else 300.0
+        rows.append(dict(bar(price, price + 1, price - 1, price), symbol="AAA.US", date=d.isoformat(), basis=basis))
+    bars = pb.Bars(rows)
+    res = pb.run_arms(_orders({"symbol": "AAA.US", "qty": 2, "limit": 101.0, "stop": 50.0}), bars, [],
+                      D(2026, 11, 2), 10000.0, 0.0, 30, 0.0)
+    o = res["arms"]["A"]["orders"][0]
+    assert o["exit"] == 100.0 and o["exit_date"] == D(2026, 11, 6) and "price-basis change" in o["result"]
+    assert res["arms"]["A"]["values"][SESSIONS[-1]] == pytest.approx(10000.0)               # no fictitious gain
+    lots = [{"symbol": "AAA.US", "ccy": "USD", "shares": 1, "buy": D(2026, 10, 1), "sell": None, "buy_price": 90}]
+    c = pb.run_arms({"A": [], "B": []}, bars, lots, D(2026, 11, 2), 375.0, 0.0, 21, 0.0)["arms"]["C"]["values"]
+    assert c[SESSIONS[-1]] == pytest.approx(375.0)                                          # held at its last close
+    assert "basis" in pb.sql_bars("p.d", ["AAA.US"], D(2026, 11, 1))
+
+
+def test_p8_a_read_that_fills_a_result_page_is_never_scored(monkeypatch):
+    class Full(Query):
+        def __call__(self, session, project, location, sql):
+            rows = super().__call__(session, project, location, sql)
+            if ".v_bars_clean`" in sql:
+                return rows * (pb.MAX_READ // max(1, len(rows)) + 1)
+            return rows
+    rc, book, query, bq = run(query=Full(archived=[]))
+    assert rc == 2 and "Paper_Book" not in book.tabs
+    rc, book, query, bq = run(query=Query(archived=[{"plan_date": "2026-11-01", "kind": "PICK", "symbol": "X.US"}]
+                                          * pb.MAX_READ))
+    assert rc == 2 and "Paper_Book" not in book.tabs
+    # the batch size follows the number of sessions, so one page always holds a batch
+    monkeypatch.setattr(pb, "MAX_READ", 40)
+    rc, book, query, bq = run(query=Query(archived=[]))
+    assert rc == 0 and len([q for q in query.sql if ".v_bars_clean`" in q]) == 2              # 2 names, 1 per batch
+    assert "STRPOS(IFNULL(labels, ''), 'upside arm:') > 0" in pb.sql_plans("p.d")
