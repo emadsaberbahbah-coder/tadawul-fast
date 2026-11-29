@@ -1,0 +1,827 @@
+#!/usr/bin/env python3
+"""
+scripts/paper_book.py
+================================================================================
+TFB Paper Book - four ways to use the same money, scored on the same prices
+--------------------------------------------------------------------------------
+v1.0.0 (2026-11-29)
+  WHY: owner, 28 Nov 2026 01:02 Riyadh (in Arabic: at least 5 % a month on the capital, in all cases, or stop before
+       the losses grow) and the external audit of 28 Nov: a rule earns money only when it beats doing nothing and the
+       index on the same cash, after the account's own costs. Build 5 of the 28 Nov plan: "the paper book".
+  WHAT, each run (after the bars and the index series are archived, and on dispatch):
+    1. the plans: every row of the _Daily_Plan ledger (30 days kept there) is copied into BigQuery paper_book_plans
+       (today's snapshot partition, rewritten), and the plans are read back from all snapshots, the newest copy of each
+       (plan day, kind, symbol) winning - so a plan the ledger has dropped is still scored;
+    2. four arms, each starting with the same capital (TFB_PAPER_START_SAR) on the session before the first plan:
+         A  the Daily Plan as cut: each PICK whose status is OPEN, WAIT or EXECUTED, the plan's shares, a DAY limit at
+            the top of its entry zone on the first US session after the cut, the plan's stop;
+         B  the upside arm: the names labelled "[observe] upside arm: N share(s) at P" (daily_plan 1.13.0 and later),
+            N shares, a DAY limit at P x 1.01 (the plan's own zone top), a stop TFB_PAPER_STOP_PCT under P;
+         C  doing nothing: the capital spread over the holdings of that day (the cost-basis ledger's active lots, by
+            their value at that close) and held - no trade, no cost;
+         D  SPY: the capital in whole SPY shares at that close, one commission, held;
+    3. the fills, never better than a real order could get: the open when it is at or under the limit (and above the
+       stop), else the limit when the session's low reached it (never the day's low), else no fill - kept with its
+       reason; an arm buys only with its own cash above TFB_PAPER_FLOOR_PCT of its value, fewer shares when short;
+    4. the exits: the stop from the session after the fill (the open when it gapped under the stop, else the stop),
+       else the close of the TFB_PAPER_HORIZON-th session after the fill;
+    5. the value each US session close, with dividends (each position grows by its adjusted-close factor), the
+       commission of every order (the account's median per order from _IBKR_Fills, else 1.99 USD), USD at 3.75;
+    6. the page Paper_Book: per arm the value now, the return, the months at 5 % and 8 %, the worst month, the largest
+       fall from a peak, the orders and their results, and the daily values - for the whole book and again from the
+       first day with an upside arm, where all four start together.
+  RESEARCH ONLY: nothing here places an order, changes a plan, a gate or a page other than its own tab.
+  LOGS: the repository's run logs are public, so the job prints counts only - never a symbol, a quantity or an amount.
+  ROLLBACK: repository Variable TFB_PAPER_BOOK=off (nothing read, nothing written).
+
+ENV
+    DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_DATASET (tfb_archive),
+    TFB_BQ_LOCATION (US), TFB_PAPER_BOOK (on | off), TFB_PAPER_START_SAR (80000), TFB_PAPER_HORIZON (21 sessions),
+    TFB_PAPER_STOP_PCT (8), TFB_PAPER_FLOOR_PCT (10).
+Exit: 0 written (or computed in a dry run, or switched off), 1 the page was written but the plans were not archived,
+      2 a read or the write failed.
+
+Not a licensed financial adviser; the owner decides and executes every trade.
+================================================================================
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import math
+import os
+import re
+import statistics
+import sys
+import time
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+__version__ = "1.0.0"
+
+UTC = _dt.timezone.utc
+RIYADH = _dt.timezone(_dt.timedelta(hours=3))
+TAB = "Paper_Book"
+LEDGER_TAB = "_Daily_Plan"
+COST_TAB = "_Portfolio_CostBasis"
+FILLS_TAB = "_IBKR_Fills"
+TABLE = "paper_book_plans"
+WIDTH = 16
+FX = {"USD": 3.75, "SAR": 1.0}
+DEFAULT_COMMISSION_USD = 1.99
+SPY = "SPY"
+ARMS = ("A", "B", "C", "D")
+ARM_NAME = {"A": "A - the Daily Plan as cut", "B": "B - the upside arm", "C": "C - doing nothing (the holdings)",
+            "D": "D - SPY"}
+ORDER_STATUSES = ("OPEN", "WAIT", "EXECUTED")
+UPSIDE_RE = re.compile(r"\[observe\] upside arm: (\d+) share\(s\) at ([0-9][0-9,]*(?:\.[0-9]+)?)")
+_ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
+_SYM_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,19}$")
+_SLEEP = time.sleep
+_F = "FLOAT"
+SCHEMA: List[Dict[str, str]] = [
+    {"name": "snapshot_date", "type": "DATE", "mode": "REQUIRED", "description": "UTC date of the run that copied the row"},
+    {"name": "captured_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "when the row was copied"},
+    {"name": "plan_date", "type": "DATE", "mode": "REQUIRED", "description": "the plan's day (Riyadh)"},
+    {"name": "cut_at", "type": "STRING", "mode": "NULLABLE", "description": "when the plan was cut, Riyadh YYYY-MM-DD HH:MM"},
+    {"name": "cut_quality", "type": "STRING", "mode": "NULLABLE", "description": "VERIFIED | UNVERIFIED"},
+    {"name": "kind", "type": "STRING", "mode": "REQUIRED", "description": "PICK | PIPELINE"},
+    {"name": "rank", "type": "INTEGER", "mode": "NULLABLE", "description": "the engine's rank"},
+    {"name": "symbol", "type": "STRING", "mode": "REQUIRED", "description": "TFB symbol"},
+    {"name": "ccy", "type": "STRING", "mode": "NULLABLE", "description": "currency"},
+    {"name": "entry", "type": _F, "mode": "NULLABLE", "description": "the plan's entry price"},
+    {"name": "zone_low", "type": _F, "mode": "NULLABLE", "description": "entry zone, low"},
+    {"name": "zone_high", "type": _F, "mode": "NULLABLE", "description": "entry zone, high (the limit)"},
+    {"name": "qty", "type": "INTEGER", "mode": "NULLABLE", "description": "the plan's shares"},
+    {"name": "stop", "type": _F, "mode": "NULLABLE", "description": "the plan's stop"},
+    {"name": "labels", "type": "STRING", "mode": "NULLABLE", "description": "the plan's labels (the upside arm's among them)"},
+    {"name": "status", "type": "STRING", "mode": "NULLABLE", "description": "the plan's last status of the day"},
+    {"name": "status_reason", "type": "STRING", "mode": "NULLABLE", "description": "why"},
+    {"name": "run_id", "type": "STRING", "mode": "NULLABLE", "description": "GitHub Actions run id"},
+]
+SPEC = (SCHEMA, "snapshot_date", ["plan_date", "symbol"],
+        "TFB Daily Plan rows copied each run by scripts/paper_book.py (one snapshot partition per day), so the paper "
+        "book scores plans after the 30-day ledger drops them. Research only.")
+
+
+# ----------------------------------------------------------------------------- #
+# Small helpers
+# ----------------------------------------------------------------------------- #
+def _out(msg: str) -> None:
+    print("[paper_book %s] %s" % (__version__, msg), flush=True)
+
+
+def _env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or default).strip()
+
+
+def _env_num(name: str, default: float, lo: float, hi: float) -> float:
+    try:
+        v = float(_env(name, str(default)))
+    except ValueError:
+        return default
+    return v if lo <= v <= hi else default
+
+
+def enabled() -> bool:
+    return _env("TFB_PAPER_BOOK", "on").lower() not in ("off", "0", "false", "no")
+
+
+def text(v: Any) -> str:
+    return str(v if v is not None else "").strip()
+
+
+def num(v: Any) -> Optional[float]:
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if v == v and not math.isinf(v) else None
+    s = str(v).replace(",", "").replace("\u2212", "-").strip()
+    m = re.search(r"-?\d+(?:\.\d+)?", s)
+    return float(m.group(0)) if m else None
+
+
+def day(v: Any) -> Optional[_dt.date]:
+    m = re.search(r"(\d{4})-(\d{2})-(\d{2})", text(v))
+    if not m:
+        return None
+    try:
+        return _dt.date(int(m.group(1)), int(m.group(2)), int(m.group(3)))
+    except ValueError:
+        return None
+
+
+def riyadh_time(v: Any) -> Optional[_dt.datetime]:
+    """'2026-11-29 09:21' (Riyadh) -> an aware datetime; a bare date reads as 00:00."""
+    d = day(v)
+    if d is None:
+        return None
+    m = re.search(r"\d{4}-\d{2}-\d{2}[ T](\d{1,2}):(\d{2})", text(v))
+    hh, mm = (int(m.group(1)), int(m.group(2))) if m else (0, 0)
+    return _dt.datetime(d.year, d.month, d.day, hh, mm, tzinfo=RIYADH)
+
+
+def tfb_symbol(s: Any) -> str:
+    """A plain ticker reads as a US listing (TICKER.US), as everywhere in TFB."""
+    x = text(s).upper()
+    return x + ".US" if x and x.isalnum() and "." not in x else x
+
+
+def ccy_of(symbol: str, ccy: Any = "") -> str:
+    c = text(ccy).upper()
+    if c:
+        return c
+    return "SAR" if symbol.endswith(".SR") else "USD"
+
+
+def ny_open(d: _dt.date) -> _dt.datetime:
+    """The regular US open of session d, in UTC (09:30 New York; the US daylight-saving rules)."""
+    try:
+        from zoneinfo import ZoneInfo  # noqa: PLC0415
+        ny = ZoneInfo("America/New_York")
+        return _dt.datetime(d.year, d.month, d.day, 9, 30, tzinfo=ny).astimezone(UTC)
+    except Exception:  # noqa: BLE001 - no tz database: the second Sunday of March to the first Sunday of November
+        mar = _dt.date(d.year, 3, 8 + (6 - _dt.date(d.year, 3, 8).weekday()) % 7)
+        nov = _dt.date(d.year, 11, 1 + (6 - _dt.date(d.year, 11, 1).weekday()) % 7)
+        hour = 13 if mar <= d < nov else 14
+        return _dt.datetime(d.year, d.month, d.day, hour, 30, tzinfo=UTC)
+
+
+def ordinal(n: int) -> str:
+    return "%d%s" % (n, "th" if 10 <= n % 100 <= 20 else {1: "st", 2: "nd", 3: "rd"}.get(n % 10, "th"))
+
+
+def pct(a: Optional[float], b: Optional[float]) -> Optional[float]:
+    return None if a is None or not b else (a / b - 1.0) * 100.0
+
+
+def fmt(v: Optional[float], nd: int = 2, sign: bool = False) -> str:
+    if v is None:
+        return ""
+    return ("{:" + ("+" if sign else "") + ",." + str(nd) + "f}").format(v)
+
+
+# ----------------------------------------------------------------------------- #
+# Inputs: the plans, the holdings, the commission
+# ----------------------------------------------------------------------------- #
+LEDGER_HEADERS = ("Plan Date", "Cut At (Riyadh)", "Source Render", "Cut Quality", "Kind", "Rank", "Symbol", "Name",
+                  "Market", "Sector", "Ccy", "Entry", "Zone Low", "Zone High", "Qty", "Alloc SAR", "Stop", "TP1",
+                  "TP2", "Risk SAR", "Score", "ROI 12M %", "Labels", "Waiting For", "Status", "Status Reason",
+                  "Last Price", "Status At (Riyadh)")
+
+
+def parse_ledger(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
+    """The _Daily_Plan ledger as plan rows (the daily_plan 1.x header; anything else reads as no row)."""
+    rows = list(values or [])
+    if not rows or tuple(text(c) for c in rows[0][:len(LEDGER_HEADERS)]) != LEDGER_HEADERS:
+        return []
+    out = []
+    for r in rows[1:]:
+        d = {LEDGER_HEADERS[i]: (r[i] if i < len(r) else "") for i in range(len(LEDGER_HEADERS))}
+        pd, kind, sym = day(d["Plan Date"]), text(d["Kind"]).upper(), text(d["Symbol"]).upper()
+        if pd is None or kind not in ("PICK", "PIPELINE") or not _SYM_RE.match(sym):
+            continue
+        qty = num(d["Qty"])
+        out.append({"plan_date": pd.isoformat(), "cut_at": text(d["Cut At (Riyadh)"]),
+                    "cut_quality": text(d["Cut Quality"]).upper(), "kind": kind,
+                    "rank": int(num(d["Rank"])) if num(d["Rank"]) is not None else None, "symbol": sym,
+                    "ccy": ccy_of(sym, d["Ccy"]), "entry": num(d["Entry"]), "zone_low": num(d["Zone Low"]),
+                    "zone_high": num(d["Zone High"]), "qty": int(qty) if qty is not None else None,
+                    "stop": num(d["Stop"]), "labels": text(d["Labels"]), "status": text(d["Status"]).upper(),
+                    "status_reason": text(d["Status Reason"])})
+    return out
+
+
+def sql_plans(ds: str) -> str:
+    return ("SELECT CAST(plan_date AS STRING) AS plan_date, cut_at, cut_quality, kind, rank, symbol, ccy, entry, "
+            "zone_low, zone_high, qty, stop, labels, status, status_reason FROM `%s.%s` "
+            "QUALIFY ROW_NUMBER() OVER (PARTITION BY plan_date, kind, symbol ORDER BY snapshot_date DESC, "
+            "captured_at DESC) = 1" % (ds, TABLE))
+
+
+def merge_plans(archived: Sequence[Dict[str, Any]], ledger: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The ledger's row wins over the archive's copy of the same (plan day, kind, symbol)."""
+    out: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
+    for r in archived or []:
+        k = (text(r.get("plan_date"))[:10], text(r.get("kind")).upper(), text(r.get("symbol")).upper())
+        if not k[0] or not k[2]:
+            continue
+        q = num(r.get("qty"))
+        out[k] = {"plan_date": k[0], "cut_at": text(r.get("cut_at")), "cut_quality": text(r.get("cut_quality")).upper(),
+                  "kind": k[1], "rank": int(num(r.get("rank"))) if num(r.get("rank")) is not None else None,
+                  "symbol": k[2], "ccy": ccy_of(k[2], r.get("ccy")), "entry": num(r.get("entry")),
+                  "zone_low": num(r.get("zone_low")), "zone_high": num(r.get("zone_high")),
+                  "qty": int(q) if q is not None else None, "stop": num(r.get("stop")),
+                  "labels": text(r.get("labels")), "status": text(r.get("status")).upper(),
+                  "status_reason": text(r.get("status_reason"))}
+    for r in ledger or []:
+        out[(r["plan_date"], r["kind"], r["symbol"])] = dict(r)
+    return sorted(out.values(), key=lambda r: (r["plan_date"], r["kind"] != "PICK", r["rank"] or 0, r["symbol"]))
+
+
+def parse_lots(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
+    """The cost-basis ledger's lots: symbol, currency, shares, buy and sell dates (the header row found by 'Symbol')."""
+    rows = list(values or [])
+    h = next((i for i, r in enumerate(rows[:10]) if r and text(r[0]) == "Symbol"), None)
+    if h is None:
+        return []
+    col = {text(c): i for i, c in enumerate(rows[h])}
+    need = ("Symbol", "Ccy", "Buy Date", "Shares", "Sell Date")
+    if any(n not in col for n in need):
+        return []
+    out = []
+    for r in rows[h + 1:]:
+        g = lambda n: r[col[n]] if col[n] < len(r) else ""  # noqa: E731
+        sym, sh, bd = tfb_symbol(g("Symbol")), num(g("Shares")), day(g("Buy Date"))
+        if not _SYM_RE.match(sym) or not sh or sh <= 0 or bd is None:
+            continue
+        out.append({"symbol": sym, "ccy": ccy_of(sym, g("Ccy")), "shares": sh, "buy": bd, "sell": day(g("Sell Date")),
+                    "buy_price": num(g("Buy Price")) if "Buy Price" in col else None})
+    return out
+
+
+def commission_usd(values: Sequence[Sequence[Any]]) -> Tuple[float, str]:
+    """The account's own commission: the median, per order, of the stock orders that paid one (_IBKR_Fills)."""
+    rows = list(values or [])
+    if not rows:
+        return DEFAULT_COMMISSION_USD, "default (no _IBKR_Fills rows)"
+    col = {text(c): i for i, c in enumerate(rows[0])}
+    if not all(n in col for n in ("sec_type", "commission", "order_id")):
+        return DEFAULT_COMMISSION_USD, "default (_IBKR_Fills has another layout)"
+    per: Dict[str, float] = {}
+    for r in rows[1:]:
+        g = lambda n: r[col[n]] if col[n] < len(r) else ""  # noqa: E731
+        if text(g("sec_type")).upper() != "STK":
+            continue
+        c = num(g("commission"))
+        if c is not None and text(g("order_id")):
+            per[text(g("order_id"))] = per.get(text(g("order_id")), 0.0) + abs(c)
+    paid = [v for v in per.values() if v > 0]
+    if not paid:
+        return DEFAULT_COMMISSION_USD, "default (no order with a commission in _IBKR_Fills)"
+    return round(statistics.median(paid), 2), "the account's median over %d order(s) (_IBKR_Fills)" % len(paid)
+
+
+# ----------------------------------------------------------------------------- #
+# Prices
+# ----------------------------------------------------------------------------- #
+class Bars:
+    """Daily bars per symbol: {symbol: {date: (open, high, low, close, adj_close)}} and the US session calendar."""
+
+    def __init__(self, rows: Sequence[Dict[str, Any]]):
+        self.by: Dict[str, Dict[_dt.date, Tuple[float, float, float, float, float]]] = {}
+        for r in rows or []:
+            sym, d = text(r.get("symbol")).upper(), day(r.get("date"))
+            o, h, lo, c = (num(r.get(k)) for k in ("open", "high", "low", "close"))
+            if not sym or d is None or c is None or c <= 0:
+                continue
+            a = num(r.get("adj_close"))
+            o = o if o and o > 0 else c
+            h = h if h and h > 0 else max(o, c)
+            lo = lo if lo and lo > 0 else min(o, c)
+            self.by.setdefault(sym, {})[d] = (o, h, lo, c, a if a and a > 0 else c)
+        self.sessions = sorted(self.by.get(SPY, {}))
+
+    def bar(self, sym: str, d: _dt.date):
+        return self.by.get(sym, {}).get(d)
+
+    def close_on_or_before(self, sym: str, d: _dt.date) -> Optional[Tuple[_dt.date, Tuple[float, ...]]]:
+        days = [x for x in self.by.get(sym, {}) if x <= d]
+        if not days:
+            return None
+        x = max(days)
+        return x, self.by[sym][x]
+
+    def factor(self, sym: str, d: _dt.date) -> float:
+        """adj_close / close on or before d: the total-return factor (a dividend lifts it)."""
+        got = self.close_on_or_before(sym, d)
+        if got is None:
+            return 1.0
+        b = got[1]
+        return b[4] / b[3] if b[3] else 1.0
+
+
+def sql_bars(ds: str, symbols: Sequence[str], since: _dt.date) -> str:
+    return ("SELECT symbol, CAST(date AS STRING) AS date, open, high, low, close, adj_close FROM `%s.v_bars_clean` "
+            "WHERE symbol IN (%s) AND date >= DATE '%s'" % (ds, ", ".join("'%s'" % s for s in symbols), since.isoformat()))
+
+
+def sql_spy(ds: str, since: _dt.date) -> str:
+    return ("SELECT 'SPY' AS symbol, CAST(date AS STRING) AS date, ANY_VALUE(open) AS open, ANY_VALUE(high) AS high, "
+            "ANY_VALUE(low) AS low, ANY_VALUE(close) AS close, ANY_VALUE(adj_close) AS adj_close "
+            "FROM `%s.market_series_daily` WHERE symbol = 'SPY' AND date >= DATE '%s' GROUP BY date"
+            % (ds, since.isoformat()))
+
+
+# ----------------------------------------------------------------------------- #
+# The orders of the two buying arms
+# ----------------------------------------------------------------------------- #
+def first_session_after(cut: Optional[_dt.datetime], plan_day: _dt.date, sessions: Sequence[_dt.date]) -> Optional[_dt.date]:
+    """The first US session whose regular open comes after the cut (no cut time: the plan day's own session or later)."""
+    for s in sessions:
+        if s < plan_day:
+            continue
+        if cut is None or ny_open(s) > cut.astimezone(UTC):
+            return s
+    return None
+
+
+def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float) -> Dict[str, List[Dict[str, Any]]]:
+    """A: the PICK rows; B: the rows labelled as the upside arm's. One order per arm, plan day and symbol."""
+    a: List[Dict[str, Any]] = []
+    b: List[Dict[str, Any]] = []
+    seen_b = set()
+    for p in plans:
+        base = {"plan_date": p["plan_date"], "cut_at": p["cut_at"], "symbol": p["symbol"], "ccy": p["ccy"]}
+        if p["kind"] == "PICK":
+            o = dict(base, qty=p["qty"] or 0, limit=p["zone_high"], stop=p["stop"], why="")
+            if p["status"] not in ORDER_STATUSES:
+                o["why"] = "not ordered: %s%s" % (p["status"] or "no status",
+                                                 (" - " + p["status_reason"]) if p["status_reason"] else "")
+            elif not o["qty"] or not o["limit"] or not o["stop"]:
+                o["why"] = "not ordered: the plan row has no shares, limit or stop"
+            a.append(o)
+        m = UPSIDE_RE.search(p["labels"] or "")
+        if m and (p["plan_date"], p["symbol"]) not in seen_b:
+            seen_b.add((p["plan_date"], p["symbol"]))
+            price = num(m.group(2))
+            b.append(dict(base, qty=int(m.group(1)), limit=round(price * 1.01, 4) if price else None,
+                          stop=round(price * (1 - stop_pct / 100.0), 4) if price else None,
+                          why="" if price and int(m.group(1)) > 0 else "not ordered: no shares or price in the label"))
+    return {"A": a, "B": b}
+
+
+# ----------------------------------------------------------------------------- #
+# The simulation
+# ----------------------------------------------------------------------------- #
+def fill_of(bar: Tuple[float, ...], limit: float, stop: float) -> Tuple[Optional[float], str]:
+    """A DAY limit buy: the open when at or under the limit (and above the stop), else the limit when the low reached
+    it, else none. Never the day's low."""
+    o, lo = bar[0], bar[2]
+    if o <= limit:
+        if o <= stop:
+            return None, "not bought: opened at or under the stop"
+        return o, "filled at the open"
+    if lo <= limit:
+        return limit, "filled at the limit during the session"
+    return None, "not filled: the price stayed above the limit"
+
+
+def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence[Dict[str, Any]], start: _dt.date,
+             capital: float, commission_sar: float, horizon: int, floor_pct: float,
+             only_after: Optional[_dt.date] = None) -> Dict[str, Any]:
+    """Simulate the four arms from the close of `start`. Returns per arm the daily values and the order results."""
+    sessions = [s for s in bars.sessions if s >= start]
+    res: Dict[str, Any] = {"start": start, "sessions": sessions, "arms": {}}
+    if not sessions:
+        return res
+    # ---- A and B: cash plus the orders' positions
+    for arm in ("A", "B"):
+        cash = capital
+        open_pos: List[Dict[str, Any]] = []
+        done: List[Dict[str, Any]] = []
+        pending = []
+        for o in orders.get(arm, []):
+            if only_after is not None and day(o["plan_date"]) < only_after:
+                continue
+            r = dict(o, result="", fill=None, fill_date=None, exit=None, exit_date=None, pl_sar=None, shares=0)
+            if o["why"]:
+                r["result"] = o["why"]
+                done.append(r)
+                continue
+            pending.append(r)
+        values: Dict[_dt.date, float] = {}
+        for s in sessions:
+            # exits first (a position bought earlier), then today's orders, then the close
+            for p in list(open_pos):
+                bar = bars.bar(p["symbol"], s)
+                if bar is None:
+                    continue
+                p["held"] += 1
+                px = None
+                if bar[0] <= p["stop"]:
+                    px, why = bar[0], "stopped at the open (a gap under the stop)"
+                elif bar[2] <= p["stop"]:
+                    px, why = p["stop"], "stopped"
+                elif p["held"] >= horizon:
+                    px, why = bar[3], "the %d-session horizon" % horizon
+                if px is not None:
+                    fx = FX.get(p["ccy"], 3.75)
+                    grow = bars.factor(p["symbol"], s) / p["f0"]
+                    proceeds = p["shares"] * px * grow * fx - commission_sar
+                    cash += proceeds
+                    p.update(exit=px, exit_date=s, result=p["result"] + "; " + why,
+                             pl_sar=proceeds - p["cost_sar"])
+                    open_pos.remove(p)
+                    done.append(p)
+            nav_prev = values[max(values)] if values else capital
+            for r in [r for r in pending if r.get("session") is None or r["session"] == s]:
+                if r.get("session") is None:
+                    cut = riyadh_time(r["cut_at"])
+                    r["session"] = first_session_after(cut, day(r["plan_date"]), bars.sessions)
+                    if r["session"] is None:
+                        continue
+                    if r["session"] != s:
+                        continue
+                pending.remove(r)
+                if any(p["symbol"] == r["symbol"] for p in open_pos):
+                    r["result"] = "not bought: already held in this arm"
+                    done.append(r)
+                    continue
+                bar = bars.bar(r["symbol"], s)
+                if bar is None:
+                    r["result"] = "not bought: no price bar for the session"
+                    done.append(r)
+                    continue
+                px, why = fill_of(bar, r["limit"], r["stop"])
+                if px is None:
+                    r["result"] = why
+                    done.append(r)
+                    continue
+                fx = FX.get(r["ccy"], 3.75)
+                floor = nav_prev * floor_pct / 100.0
+                room = cash - floor - commission_sar
+                shares = min(r["qty"], int(max(0.0, room) // (px * fx)))
+                if shares < 1:
+                    r["result"] = "not bought: the arm's cash is under its floor"
+                    done.append(r)
+                    continue
+                cost = shares * px * fx + commission_sar
+                cash -= cost
+                r.update(shares=shares, fill=px, fill_date=s, cost_sar=cost, held=0, f0=bars.factor(r["symbol"], s),
+                         result=why + ("" if shares == r["qty"] else " (%d of the plan's shares: the arm's cash)" % shares))
+                open_pos.append(r)
+            mv = 0.0
+            for p in open_pos:
+                got = bars.close_on_or_before(p["symbol"], s)
+                close = got[1][3] if got else p["fill"]
+                mv += p["shares"] * close * (bars.factor(p["symbol"], s) / p["f0"]) * FX.get(p["ccy"], 3.75)
+            values[s] = cash + mv
+        for p in open_pos:
+            got = bars.close_on_or_before(p["symbol"], sessions[-1])
+            close = got[1][3] if got else p["fill"]
+            p["mark"] = close
+            p["pl_sar"] = p["shares"] * close * (bars.factor(p["symbol"], sessions[-1]) / p["f0"]) * \
+                FX.get(p["ccy"], 3.75) - p["cost_sar"]
+            p["result"] += "; open"
+        for r in pending:
+            r["result"] = "waiting for its first session" if r.get("session") is None else "not reached"
+        res["arms"][arm] = {"values": values, "orders": done + open_pos + pending, "cash": cash,
+                            "open": len(open_pos)}
+    # ---- C: the holdings of the start day, held
+    held = [l for l in lots if l["buy"] <= start and (l["sell"] is None or l["sell"] > start)]
+    units: Dict[str, Tuple[float, str, float]] = {}
+    total0 = 0.0
+    for l in held:
+        got = bars.close_on_or_before(l["symbol"], start)
+        price = got[1][3] if got else l.get("buy_price")
+        if not price:
+            continue
+        v = l["shares"] * price * FX.get(l["ccy"], 3.75)
+        sh0, ccy, f0 = units.get(l["symbol"], (0.0, l["ccy"], bars.factor(l["symbol"], start)))
+        units[l["symbol"]] = (sh0 + l["shares"], ccy, f0)
+        total0 += v
+    values_c: Dict[_dt.date, float] = {}
+    if total0 > 0:
+        scale = capital / total0
+        for s in sessions:
+            v = 0.0
+            for sym, (sh, ccy, f0) in units.items():
+                got = bars.close_on_or_before(sym, s)
+                lot_price = next((l.get("buy_price") for l in held if l["symbol"] == sym), None)
+                price = got[1][3] if got else lot_price
+                v += sh * (price or 0.0) * (bars.factor(sym, s) / f0) * FX.get(ccy, 3.75)
+            values_c[s] = v * scale
+    res["arms"]["C"] = {"values": values_c, "orders": [], "cash": 0.0, "open": len(units), "names": len(units)}
+    # ---- D: SPY in whole shares at the start close, one commission
+    spy0 = bars.bar(SPY, sessions[0])
+    values_d: Dict[_dt.date, float] = {}
+    if spy0:
+        sh = int((capital - commission_sar) // (spy0[3] * 3.75))
+        cash_d = capital - commission_sar - sh * spy0[3] * 3.75
+        f0 = bars.factor(SPY, sessions[0])
+        for s in sessions:
+            b = bars.bar(SPY, s)
+            values_d[s] = cash_d + sh * b[3] * (bars.factor(SPY, s) / f0) * 3.75
+    res["arms"]["D"] = {"values": values_d, "orders": [], "cash": 0.0, "open": 1 if spy0 else 0}
+    return res
+
+
+# ----------------------------------------------------------------------------- #
+# Statistics
+# ----------------------------------------------------------------------------- #
+def stats(values: Dict[_dt.date, float], capital: float) -> Dict[str, Any]:
+    """Return, months at 5 % and 8 %, the worst month, the largest fall from a peak (the start's capital counts)."""
+    if not values:
+        return {"now": None, "ret": None, "months": [], "m5": None, "m8": None, "worst": None, "dd": None}
+    days = sorted(values)
+    now = values[days[-1]]
+    ends: Dict[str, float] = {}
+    for d in days:
+        ends[d.strftime("%Y-%m")] = values[d]
+    months, prev = [], capital
+    for m in sorted(ends):
+        months.append((m, pct(ends[m], prev)))
+        prev = ends[m]
+    peak, dd = capital, 0.0
+    for d in days:
+        peak = max(peak, values[d])
+        dd = min(dd, (values[d] / peak - 1.0) * 100.0)
+    rets = [r for _, r in months if r is not None]
+    return {"now": now, "ret": pct(now, capital), "months": months,
+            "m5": sum(1 for r in rets if r >= 5.0), "m8": sum(1 for r in rets if r >= 8.0),
+            "worst": min(rets) if rets else None, "dd": dd}
+
+
+def order_counts(orders: Sequence[Dict[str, Any]]) -> Dict[str, int]:
+    filled = [o for o in orders if o.get("fill") is not None]
+    closed = [o for o in filled if o.get("exit") is not None]
+    return {"orders": len(orders), "filled": len(filled), "open": len(filled) - len(closed), "closed": len(closed),
+            "won": sum(1 for o in closed if (o.get("pl_sar") or 0) > 0),
+            "unfilled": sum(1 for o in orders if o.get("fill") is None and
+                            text(o.get("result")).startswith(("not filled", "not bought")))}
+
+
+# ----------------------------------------------------------------------------- #
+# The page
+# ----------------------------------------------------------------------------- #
+def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], capital: float, stamp: str,
+              commission: Tuple[float, str], horizon: int, stop_pct: float, floor_pct: float,
+              plans: int, notes: Sequence[str]) -> List[List[Any]]:
+    pad = [""] * WIDTH
+
+    def line(*cells: Any) -> List[Any]:
+        r = list(cells)[:WIDTH]
+        return r + pad[len(r):]
+
+    last = book_full["sessions"][-1].isoformat() if book_full.get("sessions") else "no session yet"
+    out = [line("PAPER BOOK - four ways to use the same money, scored on the same prices: the Daily Plan as cut, the "
+                "upside arm, doing nothing, and SPY"),
+           line("Built %s Riyadh | paper_book %s | RESEARCH ONLY: nothing here places an order or changes a plan, a "
+                "gate or another page; only the Today Action Plan gives orders." % (stamp, __version__)),
+           line("Prices to %s | capital %s SAR per arm | commission %s USD an order (%s) | %d plan row(s) scored | "
+                "exits: the plan's stop, else the close of the %s session | dividends counted | USD at 3.75"
+                % (last, "{:,.0f}".format(capital), "%.2f" % commission[0], commission[1], plans, ordinal(horizon)))]
+    out += [line("Note: " + n) for n in notes]
+
+    def window(title: str, bk: Dict[str, Any]) -> None:
+        out.append(line())
+        start = bk["start"].isoformat() if bk.get("start") else ""
+        out.append(line("%s - from the close of %s" % (title, start)))
+        if not bk.get("sessions") or len(bk["sessions"]) < 2:
+            out.append(line("No US session has closed after the start yet: the arms start on the next one."))
+            return
+        out.append(line("Arm", "Value now SAR", "Return %", "Orders", "Filled", "Not filled", "Open", "Closed",
+                        "Won", "Months", "Months >= 5%", "Months >= 8%", "Worst month %", "Largest fall %",
+                        "Reading"))
+        s_all = {a: stats(bk["arms"].get(a, {}).get("values", {}), capital) for a in ARMS}
+        for a in ARMS:
+            arm = bk["arms"].get(a, {})
+            s = s_all[a]
+            c = order_counts(arm.get("orders", []))
+            if a in ("C", "D"):
+                c = {"orders": "", "filled": "", "unfilled": "", "open": arm.get("open", ""), "closed": "", "won": ""}
+            reading = ""
+            if a == "C" and not arm.get("values"):
+                reading = "no holding priced on the start day"
+            elif a == "B" and not arm.get("orders"):
+                reading = "no upside-arm label in these plans"
+            out.append(line(ARM_NAME[a], fmt(s["now"], 0), fmt(s["ret"], 2, True), c["orders"], c["filled"],
+                            c["unfilled"], c["open"], c["closed"], c["won"], len(s["months"]), s["m5"], s["m8"],
+                            fmt(s["worst"], 2, True), fmt(s["dd"], 2, True), reading))
+        months = sorted({m for a in ARMS for m, _ in s_all[a]["months"]})
+        if months:
+            out.append(line())
+            out.append(line("Month", *[ARM_NAME[a].split(" - ")[0] + " %" for a in ARMS]))
+            for m in months:
+                cells = []
+                for a in ARMS:
+                    got = dict(s_all[a]["months"]).get(m)
+                    cells.append(fmt(got, 2, True))
+                out.append(line(m, *cells))
+
+    window("1. THE WHOLE BOOK (B has orders only from the first plan with an upside-arm label)", book_full)
+    if book_arms is not None:
+        window("2. ALL FOUR ARMS TOGETHER - from the first plan with an upside-arm label", book_arms)
+    out.append(line())
+    out.append(line("3. THE ORDERS OF A AND B (the whole book)"))
+    out.append(line("Arm", "Plan day", "Symbol", "Shares", "Limit", "Stop", "Session", "Fill", "Exit day", "Exit",
+                    "Result", "P/L SAR", "P/L %"))
+    for a in ("A", "B"):
+        for o in sorted(book_full["arms"].get(a, {}).get("orders", []), key=lambda o: (o["plan_date"], o["symbol"])):
+            pl_pct = None
+            if o.get("pl_sar") is not None and o.get("cost_sar"):
+                pl_pct = o["pl_sar"] / o["cost_sar"] * 100.0
+            out.append(line(a, o["plan_date"], o["symbol"], o.get("shares") or o.get("qty") or "",
+                            fmt(o.get("limit"), 2), fmt(o.get("stop"), 2),
+                            o["session"].isoformat() if isinstance(o.get("session"), _dt.date) else "",
+                            fmt(o.get("fill"), 2), o["exit_date"].isoformat() if o.get("exit_date") else "",
+                            fmt(o.get("exit"), 2), o.get("result", ""), fmt(o.get("pl_sar"), 0, True),
+                            fmt(pl_pct, 2, True)))
+    sess = book_full.get("sessions") or []
+    if sess:
+        out.append(line())
+        out.append(line("4. THE VALUE OF EACH ARM AT EACH CLOSE (SAR, the last 40 sessions)"))
+        out.append(line("Session", *[ARM_NAME[a].split(" - ")[0] for a in ARMS]))
+        for s in sess[-40:]:
+            out.append(line(s.isoformat(), *[fmt(book_full["arms"].get(a, {}).get("values", {}).get(s), 0)
+                                             for a in ARMS]))
+    out.append(line())
+    for h in ("How to read: every arm starts with the same capital at the same close. A buys each pick of the Daily "
+              "Plan as cut (OPEN, WAIT or EXECUTED at its last status) with a DAY limit at the top of its entry zone "
+              "on the first US session after the cut; B buys the names the plan labelled as the upside arm the same "
+              "way (limit 1 %% over its price, stop %s %% under it); C holds that day's holdings in their weights; D "
+              "holds SPY." % ("%g" % stop_pct),
+              "A fill is the open when it is at or under the limit and above the stop, else the limit when the "
+              "session's low reached it - never the day's low. An arm keeps %s %% of its value in cash and buys fewer "
+              "shares when short. A position leaves at its stop (the open when it gapped under it) or at the close "
+              "of the %s session after the fill. Each order pays the commission above." % ("%g" % floor_pct,
+                                                                                         ordinal(horizon)),
+              "Research only: no order comes from this page. A month counts from the arm's value at the end of the "
+              "month before (the first month from the capital)."):
+        out.append(line(h))
+    return out
+
+
+# ----------------------------------------------------------------------------- #
+# The run
+# ----------------------------------------------------------------------------- #
+def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime] = None, query=None,
+             ensure=None, load=None) -> int:
+    now = now or _dt.datetime.now(UTC)
+    if not enabled():
+        _out("TFB_PAPER_BOOK is off: nothing read, nothing written")
+        return 0
+    project, dataset = _env("TFB_BQ_PROJECT"), _env("TFB_BQ_DATASET", "tfb_archive")
+    location = _env("TFB_BQ_LOCATION", "US")
+    if not _ID_RE.match(project) or not _ID_RE.match(dataset):
+        _out("ERROR: TFB_BQ_PROJECT / TFB_BQ_DATASET missing or malformed; nothing written")
+        return 2
+    ds = "%s.%s" % (project, dataset)
+    capital = _env_num("TFB_PAPER_START_SAR", 80000.0, 1000.0, 1e9)
+    horizon = int(_env_num("TFB_PAPER_HORIZON", 21, 1, 250))
+    stop_pct = _env_num("TFB_PAPER_STOP_PCT", 8.0, 0.5, 50.0)
+    floor_pct = _env_num("TFB_PAPER_FLOOR_PCT", 10.0, 0.0, 90.0)
+    run_id = _env("GITHUB_RUN_ID", "local")
+    notes: List[str] = []
+    rc = 0
+    try:
+        if query is None:
+            from scripts.evidence_board import bq_query as query  # noqa: PLC0415 - one SELECT-only reader
+        if session is None:
+            from scripts.archive_to_bigquery import make_session  # noqa: PLC0415
+            session = make_session()
+        if book is None:
+            from scripts.run_calendar_sync import _open_book  # noqa: PLC0415
+            book = _open_book()
+        if ensure is None or load is None:
+            import archive_symbol_deep as asd  # noqa: PLC0415 - same folder: the BigQuery loader
+            ensure, load = ensure or asd.ensure_table, load or asd.load
+        from scripts.daily_plan import _read  # noqa: PLC0415
+        from scripts.sheets_quota import call as _quota_call  # noqa: PLC0415
+        ledger = parse_ledger(_quota_call(lambda: _read(book, LEDGER_TAB, "A1:AB2100"), _SLEEP, _out,
+                                          "reading %s" % LEDGER_TAB))
+        lots = parse_lots(_quota_call(lambda: _read(book, COST_TAB, "A1:W400"), _SLEEP, _out, "reading %s" % COST_TAB))
+        commission = commission_usd(_quota_call(lambda: _read(book, FILLS_TAB, "A1:M1000"), _SLEEP, _out,
+                                                "reading %s" % FILLS_TAB))
+    except Exception as e:  # noqa: BLE001 - a failed read leaves the previous page in place
+        _out("ERROR: %s while reading the workbook; nothing written" % type(e).__name__)
+        return 2
+    _out("ledger: %d plan row(s); cost basis: %d lot(s); commission: %s" % (len(ledger), len(lots), commission[1]))
+
+    # 1. copy the ledger into today's snapshot partition, then read every plan back
+    snap = now.astimezone(UTC).strftime("%Y-%m-%d")
+    stamp_utc = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if ledger and not dry_run:
+        try:
+            ensure(session, project, dataset, TABLE, spec=SPEC)
+            n = load(session, project, dataset, location, TABLE, snap,
+                     [dict(r, snapshot_date=snap, captured_at=stamp_utc, run_id=run_id) for r in ledger], run_id,
+                     schema=SCHEMA)
+            _out("copied %d plan row(s) into %s$%s" % (n, TABLE, snap.replace("-", "")))
+        except Exception as e:  # noqa: BLE001 - the page is still built from the ledger; the run is marked
+            _out("ERROR: the plans were not copied (%s: %s)" % (type(e).__name__, text(e)[:200]))
+            notes.append("this run's plans were not copied into BigQuery: the book reads the ledger's 30 days only")
+            rc = 1
+    try:
+        archived = query(session, project, location, sql_plans(ds))
+    except RuntimeError as e:
+        if "Not found" not in text(e):
+            _out("ERROR: the archived plans were not read (%s); the ledger alone is scored" % type(e).__name__)
+            notes.append("the archived plans were not read: the book scores the ledger's 30 days only")
+        archived = []
+    plans = merge_plans(archived, ledger)
+    if not plans:
+        _out("no plan row in the ledger or the archive; nothing written")
+        return 2 if not ledger else rc
+    first = day(plans[0]["plan_date"])
+    orders = arm_orders(plans, stop_pct)
+    first_b = min((day(o["plan_date"]) for o in orders["B"]), default=None)
+
+    # 2. the prices: the bars of every name and SPY, from a week before the first plan
+    since = first - _dt.timedelta(days=10)
+    syms = sorted({o["symbol"] for a in ("A", "B") for o in orders[a]} |
+                  {l["symbol"] for l in lots if l["sell"] is None or l["sell"] > since})
+    try:
+        rows: List[Dict[str, Any]] = list(query(session, project, location, sql_spy(ds, since)))
+        for i in range(0, len(syms), 15):
+            got = query(session, project, location, sql_bars(ds, syms[i:i + 15], since))
+            if len(got) >= 5000:
+                notes.append("a price read reached 5,000 rows: some late bars may be missing")
+            rows += got
+    except Exception as e:  # noqa: BLE001
+        _out("ERROR: %s while reading the prices; nothing written" % type(e).__name__)
+        return 2
+    bars = Bars(rows)
+    missing = sum(1 for s in syms if s not in bars.by)
+    _out("prices: %d session(s) of SPY; %d of %d name(s) without bars" % (len(bars.sessions), missing, len(syms)))
+    if not bars.sessions:
+        _out("ERROR: no SPY session read; nothing written")
+        return 2
+    if missing:
+        notes.append("%d name(s) have no price bars: their orders read 'no price bar'" % missing)
+
+    # 3. the arms: from the last session before the first plan, and again from the first upside-arm plan
+    def start_before(d: _dt.date) -> _dt.date:
+        prior = [s for s in bars.sessions if s < d]
+        return prior[-1] if prior else bars.sessions[0]
+
+    comm_sar = commission[0] * 3.75
+    full = run_arms(orders, bars, lots, start_before(first), capital, comm_sar, horizon, floor_pct)
+    both = run_arms(orders, bars, lots, start_before(first_b), capital, comm_sar, horizon, floor_pct,
+                    only_after=first_b) if first_b else None
+    for a in ARMS:
+        s = stats(full["arms"].get(a, {}).get("values", {}), capital)
+        c = order_counts(full["arms"].get(a, {}).get("orders", []))
+        _out("arm %s: %d session(s), %s, %d order(s), %d filled" % (
+            a, len(full["arms"].get(a, {}).get("values", {})),
+            "return %s %%" % fmt(s["ret"], 2, True) if s["ret"] is not None else "no value yet", c["orders"],
+            c["filled"]))
+    page = page_rows(full, both, capital, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"), commission, horizon,
+                     stop_pct, floor_pct, len(plans), notes)
+    if dry_run:
+        _out("dry run: %d page row(s) computed, nothing written" % len(page))
+        return 0
+    try:
+        from scripts.daily_plan import write_grid  # noqa: PLC0415
+        from scripts.sheets_quota import call as _quota_call  # noqa: PLC0415
+        _quota_call(lambda: write_grid(book, TAB, page, WIDTH, 80), _SLEEP, _out, "writing %s" % TAB)
+    except Exception as e:  # noqa: BLE001
+        _out("ERROR: %s: the page was not written" % type(e).__name__)
+        return 2
+    _out("wrote the %s page (%d rows)" % (TAB, len(page)))
+    return rc
+
+
+def main(argv: Optional[Sequence[str]] = None, **kw) -> int:
+    ap = argparse.ArgumentParser(description="TFB Paper Book (four arms on the same money; research only)")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    return run_once(a.dry_run, **kw)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
