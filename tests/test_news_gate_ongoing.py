@@ -15,7 +15,7 @@ import datetime as dt
 from typing import Any, Dict, List
 
 from scripts import news_macro_gate as ng
-from tests.test_news_macro_gate import QUIET, _clusters, gdelt_articles
+from tests.test_news_macro_gate import QUIET, _clusters, armed, gdelt_articles  # noqa: F401 (armed is a fixture)
 
 UTC = dt.timezone.utc
 
@@ -118,5 +118,42 @@ def test_o6_mode_and_version(monkeypatch):
         monkeypatch.setenv("TFB_NEWS_ONGOING", raw)
         assert ng.ongoing_mode() == want
     src = open(ng.__file__, encoding="utf-8").read()
-    assert 'read_values(sheets, sid, GATE_TAB, "A2:D")' in src
+    assert 'for tab, cut in ((GATE_TAB, 800), (SITUATIONS_TAB, 3000)):' in src
     assert "gate = evaluate(clusters, econ, market, now, history=history, ongoing=o_mode)" in src
+
+
+# ----------------------------------------------------------------------------- O7 (Codex P2 on #1124)
+def test_o7_situations_tab_keeps_what_the_drivers_cell_cuts():
+    cl = _clusters(_iran_items(), QUIET)
+    g = ng.evaluate(cl, [], {}, QUIET)
+    assert g["situations"] == [["war_escalation/iran", 3]]
+    # the Drivers cell of five earlier days was cut before the Iran line; the situations tab still has it
+    cut = [[r[0], r[1], r[2], "scheduled: x | " + "y" * 1490] for r in _log([1, 2, 3, 4, 5])]
+    sits = [[r[0], r[1], "war_escalation/iran", 3] for r in _log([1, 2, 3, 4, 5])]
+    assert ng.situation_history(cut, QUIET) == {}
+    hist = ng.merge_history(cut, sits, QUIET)
+    assert hist["war_escalation/iran"] == {"days": 5, "counts": [3, 3, 3, 3, 3]}
+    assert ng.evaluate(cl, [], {}, QUIET, history=hist, ongoing="on")["verdict"] == "CAUTION"
+    # both readings merge per day, the larger count wins; bad rows are skipped
+    both = ng.merge_history(_log([1, 2], n=9), [[_log([2])[0][0], "r", "war_escalation/iran", 12],
+                                                ["junk", "r", "x/y", 1], [_log([3])[0][0], "r", "noslash", 4]], QUIET)
+    assert both["war_escalation/iran"] == {"days": 2, "counts": [12, 9]}
+    assert ng.situation_history_rows([[_log([0])[0][0], "r", "war_escalation/iran", 5]], QUIET) == {}   # today left out
+
+
+def test_o8_main_writes_one_row_per_situation_and_reads_both_tabs(armed):
+    from tests.test_news_macro_gate import NOW, _run, workbook
+    (rc, rep), sh = _run()
+    assert rep["gate"]["verdict"] == "NO_NEW_ENTRY"                         # 1.13: no history yet
+    assert sh.tabs[ng.SITUATIONS_TAB][0] == ng.SITUATIONS_HEADER
+    rows = sh.tabs[ng.SITUATIONS_TAB][1:]
+    assert ["war_escalation/hormuz", 4] in [r[2:4] for r in rows]
+    assert all(r[0] == ng.fmt_riyadh(NOW) and r[1] == "r1" for r in rows)
+    # five earlier days in the situations tab only (their Drivers cells were cut): the situation is ongoing
+    seeded = workbook()
+    seeded.tabs[ng.SITUATIONS_TAB] = [list(ng.SITUATIONS_HEADER)] + [
+        [ng.fmt_riyadh(NOW - dt.timedelta(days=d)), "old", "war_escalation/hormuz", 4] for d in range(1, 6)]
+    (rc2, rep2), _ = _run(sheets=seeded)
+    assert rep2["gate"]["verdict"] == "CAUTION"
+    assert any(d.startswith("macro (ongoing 5 of 7 days, about 4 independent a day): war_escalation/hormuz grade 1")
+               for d in rep2["gate"]["drivers"]), rep2["gate"]["drivers"]

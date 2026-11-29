@@ -33,6 +33,11 @@ situation's days. The driver line reads, for example: "macro (surge: 40 vs about
 - every other rule;
 - the gate's tabs and columns.
 
+**The history is kept whole.** Each run writes one row per situation it named to its own tab
+`_News_Gate_Situations` (Run At, Run ID, Situation, Independent). The Drivers cell is cut at 1,500 characters, and a
+situation cut from it would read as new the next day (Codex P2 on #1124). Days before that tab began are read from the
+Drivers cells, and both readings are merged per situation and day.
+
 A log that cannot be read gives no history, so the 1.13 rule applies.
 
 **Modes.** `TFB_NEWS_ONGOING` is a repository Variable, passed by the workflow with default `on`:
@@ -64,13 +69,13 @@ The verdict now varies, so v_news_signal_eval can measure it.
 | scripts/news_macro_gate.py | 1.13.2 -> 1.14.0 |
 | .github/workflows/news_macro_gate.yml | 1.1.9: passes `TFB_NEWS_ONGOING` |
 | scripts/verify_deployment.py | pin 1.14.0 |
-| tests/test_news_gate_ongoing.py | new: O1-O6, 7 tests |
+| tests/test_news_gate_ongoing.py | new: O1-O8, 9 tests (O7-O8: the situations tab, a real run) |
 | tests/test_news_macro_gate.py | the version pins, and the raise-rule hashes re-pinned with the reason |
 
 ## Evidence
 
 `pytest` passes for tests/test_news_macro_gate.py, tests/test_news_gate_ongoing.py and every news, Today Action Plan,
-verify-deployment and workflow suite: 1,012 tests and 49 subtests.
+verify-deployment and workflow suite: 1,014 tests and 49 subtests.
 
 ## Deploy
 

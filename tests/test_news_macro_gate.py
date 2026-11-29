@@ -1087,8 +1087,9 @@ TRADE_LISTS = ("trade_truce", "trade_relief", "trade_hedge")
 # v1.12.0 [AUDIT-GUARDS]: undated / future members and stale market quotes are left out (test_g21); same thresholds.
 # v1.14.0 [ONGOING] changed one on purpose: a Gulf situation named on 5 of the last 7 days is CAUTION unless it
 # surges (tests/test_news_gate_ongoing.py); with ongoing='off' or no history evaluate() reads as v1.13.2 (test_o4).
-RAISE_RULES_SHA = "4476ab62e4508fa17bc993586f7401ed3519fdacd7f41bdbe8a909efd3a603a2"
-EVALUATE_SHA = "d481f8a7f82ad3be39dc3797edc258ce0b53c7d789584f42ba597a257c550868"      # evaluate() of v1.14.0 [ONGOING]
+# It also returns the situations it named, for the situations tab (Codex P2 on #1124); no threshold changes.
+RAISE_RULES_SHA = "798d8d669b622bf1673b9275661db006414ca66decb4541608db93afe7178a8f"
+EVALUATE_SHA = "341dd99c13354c28c56da9aae13eec463f876bfbb1ad622953b22fd4718bf60f"      # evaluate() of v1.14.0 [ONGOING]
 
 # (headline, reading before v1.3.0, reading now, direction now). World headlines of 5 - 18 Nov 2026 (GDELT) and the
 # gate's own archive; the last block is written to probe the guards.

@@ -20,6 +20,10 @@ WHAT: before the verdict, the run reads its own _News_Gate log (the Drivers of t
   -3%, VIX 35) and every other rule are unchanged. A log that cannot be read gives no history, so the 1.13
   rule applies. TFB_NEWS_ONGOING = on (default) | observe (the verdict is 1.13's; a driver line says what the
   ongoing rule would read) | off (1.13.2 exactly). The gate stays observe-only: no plan obeys it.
+  The history is kept whole: each run writes one row per situation it named (type / anchor, independent
+  domains) to its own tab _News_Gate_Situations, because the Drivers cell is cut at 1,500 characters and a
+  situation cut from it would read as new the next day (Codex P2 on #1124). Days before that tab began are read
+  from the Drivers cells (situation_history), and both readings are merged per situation and day.
 Rollback: repository Variable TFB_NEWS_ONGOING=off (or git revert).
 v1.13.2 (2026-11-28) -- [SCOPE-STATE] A LIST OF NAMES THAT WAS NOT READ IS NOT "NO FLAGS"
 WHY (external audit of 28 Nov 2026, finding 01, confirmed in run 46150899640, 28 Nov 13:42 UTC): the read of
@@ -631,6 +635,8 @@ FEEDS: Tuple[Tuple[str, str, str, str, str, float], ...] = (
 GATE_TAB = "_News_Gate"
 ITEMS_TAB = "_News_Items"
 ECON_TAB = "_Econ_Events"
+SITUATIONS_TAB = "_News_Gate_Situations"   # v1.14.0 [ONGOING]: one row per situation a run named (Codex P2 on #1124)
+SITUATIONS_HEADER = ["Run At (Riyadh)", "Run ID", "Situation", "Independent"]
 GATE_HEADER = ["Run At (Riyadh)", "Run ID", "Verdict", "Drivers", "Scheduled Events",
                "Market", "Names Flagged", "Items (new/classified/collected)",
                "Sources OK", "Sources Failed", "Mode", "Version"]
@@ -1756,6 +1762,12 @@ def situation_history(rows: Sequence[Sequence[Any]], now: _dt.datetime,
     """v1.14.0 [ONGOING] PURE: the situations the gate's own log named on the `days` Riyadh days before today.
     rows = _News_Gate rows from A2 (Run At (Riyadh) 'yyyy-mm-dd HH:MM:SS', Run ID, Verdict, Drivers). Returns
     {'type/anchor': {'days': n, 'counts': [the day's largest independent count, one per day]}}. Never raises."""
+    per = _history_by_day(rows, now, days)
+    return {k: {"days": len(v), "counts": [v[x] for x in sorted(v)]} for k, v in per.items()}
+
+
+def _history_by_day(rows: Sequence[Sequence[Any]], now: _dt.datetime,
+                    days: int = ONGOING_WINDOW_DAYS) -> Dict[str, Dict[_dt.date, int]]:
     today = now.astimezone(RIYADH).date()
     first = today - _dt.timedelta(days=days)
     per: Dict[str, Dict[_dt.date, int]] = {}
@@ -1772,6 +1784,39 @@ def situation_history(rows: Sequence[Sequence[Any]], now: _dt.datetime,
             n = int(m.group(4) or m.group(3))
             d = per.setdefault(key, {})
             d[day] = max(d.get(day, 0), n)
+    return per
+
+
+def situation_history_rows(rows: Sequence[Sequence[Any]], now: _dt.datetime,
+                           days: int = ONGOING_WINDOW_DAYS) -> Dict[str, Dict[_dt.date, int]]:
+    """v1.14.0 PURE: {'type/anchor': {day: the day's largest independent count}} from _News_Gate_Situations rows
+    (Run At (Riyadh), Run ID, Situation, Independent), the `days` Riyadh days before today. Never raises."""
+    today = now.astimezone(RIYADH).date()
+    first = today - _dt.timedelta(days=days)
+    per: Dict[str, Dict[_dt.date, int]] = {}
+    for r in rows or []:
+        try:
+            day = _dt.date.fromisoformat(str(r[0])[:10])
+            key, n = str(r[2]).strip(), int(float(r[3]))
+        except (ValueError, IndexError, TypeError):
+            continue
+        if not key or "/" not in key or not first <= day < today:
+            continue
+        d = per.setdefault(key, {})
+        d[day] = max(d.get(day, 0), n)
+    return per
+
+
+def merge_history(driver_rows: Sequence[Sequence[Any]], situation_rows: Sequence[Sequence[Any]],
+                  now: _dt.datetime) -> Dict[str, Dict[str, Any]]:
+    """v1.14.0 PURE: the Drivers-cell reading and the situations tab merged per situation and day (the larger
+    count wins), in situation_history's shape."""
+    per: Dict[str, Dict[_dt.date, int]] = {}
+    for src in (_history_by_day(driver_rows, now), situation_history_rows(situation_rows, now)):
+        for k, v in src.items():
+            d = per.setdefault(k, {})
+            for day, n in v.items():
+                d[day] = max(d.get(day, 0), n)
     return {k: {"days": len(v), "counts": [v[x] for x in sorted(v)]} for k, v in per.items()}
 
 
@@ -1853,6 +1898,8 @@ def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
         bump(1, f"market: VIX {vix_lvl if vix_lvl is not None else float('nan'):.1f} ({(vix_chg or 0):+.0f}%)")
 
     since = now - _dt.timedelta(hours=24)
+    named: Dict[str, int] = {}   # v1.14.0 [ONGOING]: every situation a driver line names, for the situations tab
+    n_drv0 = len(drivers)
     for c in clusters:
         if c["scope"] != "MACRO":
             continue
@@ -1902,6 +1949,10 @@ def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
         elif c["event_type"] in ("trade_sanctions", "credit_stress") and anchor in MARKET_ANCHORS \
                 and grade <= 2 and len(doms) >= 2:
             bump(1, "macro: " + tag)
+        if len(drivers) > n_drv0:
+            key = f"{c['event_type']}/{anchor}"
+            named[key] = max(named.get(key, 0), len(doms))
+            n_drv0 = len(drivers)
 
     names: Dict[str, List[Dict[str, str]]] = {}
 
@@ -1946,7 +1997,7 @@ def evaluate(clusters: Sequence[Dict[str, Any]], econ: Sequence[Dict[str, Any]],
     return {"verdict": VERDICTS[level], "drivers": drivers, "positives": positives,
             "scheduled": sched, "market": {"spx_change_p": spx_chg, "vix": vix_lvl, "vix_change_p": vix_chg,
                                            "stale": stale},
-            "names": names}
+            "names": names, "situations": [[k, named[k]] for k in sorted(named)]}
 
 
 # ----------------------------------------------------------------------------- #
@@ -3098,11 +3149,19 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
     o_mode = ongoing_mode()   # v1.14.0 [ONGOING]
     history: Dict[str, Dict[str, Any]] = {}
     if o_mode != "off" and sheets is not None and sid:
-        try:
-            log_rows = read_values(sheets, sid, GATE_TAB, "A2:D") or []
-            history = situation_history(log_rows[-800:], now)
-        except Exception as exc:  # the log is a help, never a reason to fail
-            _out(f"[news_gate v{__version__}] ongoing: the log was not read ({type(exc).__name__}); the 1.13 rule applies")
+        log_rows: List[List[Any]] = []
+        sit_rows: List[List[Any]] = []
+        for tab, cut in ((GATE_TAB, 800), (SITUATIONS_TAB, 3000)):
+            try:
+                got = (read_values(sheets, sid, tab, "A2:D") or [])[-cut:]
+            except Exception as exc:  # the log is a help, never a reason to fail
+                got = []
+                _out(f"[news_gate v{__version__}] ongoing: {tab} was not read ({type(exc).__name__})")
+            if tab == GATE_TAB:
+                log_rows = got
+            else:
+                sit_rows = got
+        history = merge_history(log_rows, sit_rows, now)
     if o_mode != "off":
         named = sorted(k for k, v in history.items() if v["days"] >= ONGOING_MIN_DAYS)
         _out(f"[news_gate v{__version__}] ongoing ({o_mode}): {len(named)} situation(s) named on "
@@ -3151,6 +3210,9 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
                 append_rows(sheets, sid, ECON_TAB, new)
             ensure_tab(sheets, sid, GATE_TAB, GATE_HEADER)
             append_rows(sheets, sid, GATE_TAB, [gate_row(rep)])
+            if gate.get("situations"):   # v1.14.0 [ONGOING]: the whole history, not the cut Drivers cell
+                ensure_tab(sheets, sid, SITUATIONS_TAB, SITUATIONS_HEADER)
+                append_rows(sheets, sid, SITUATIONS_TAB, [[fmt_riyadh(now), run_id, k, n] for k, n in gate["situations"]])
             rep["wrote"] = True
         except Exception as exc:
             rep["write_error"] = str(exc)[:300]
