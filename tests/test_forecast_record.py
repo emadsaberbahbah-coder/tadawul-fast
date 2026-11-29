@@ -463,7 +463,9 @@ def test_w3_the_pins_and_the_ci_lane():
     assert '("apply_bq_views", "%s", "bigquery looker views")' % bv.__version__ in manifest
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_regime_shadow.py \\\n            tests/test_forecast_record.py \\" in ci
-    assert "VERSION 1.1.109 (2026-11-28) -- THE HONEST FORECAST" in ci
+    # ci 1.1.110 (paper book) keeps 1.1.109's entry as its history line
+    assert "VERSION 1.1.109 (2026-11-28) -- THE HONEST FORECAST" in ci or \
+        "(1.1.109, 2026-11-28: THE HONEST FORECAST)" in ci
 
 
 # ----------------------------------------------------------------------------- R (daily_plan 1.14.0 [RECORD-RULE])

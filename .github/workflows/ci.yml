@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.109 (2026-11-28) -- THE HONEST FORECAST
+# VERSION 1.1.110 (2026-11-29) -- THE PAPER BOOK
+#
+# v1.1.110: run tests/test_paper_book.py (scripts/paper_book.py 1.0.0 and
+# .github/workflows/paper_book.yml: four arms on the same money - the Daily
+# Plan as cut, the upside arm, doing nothing, SPY - scored with fills no
+# better than a real DAY limit order; research only) right after
+# tests/test_forecast_record.py. It is also collected by the whole-suite job.
+# Nothing is removed and no existing entry moves.
+#
+# (1.1.109, 2026-11-28: THE HONEST FORECAST)
 #
 # v1.1.109: run tests/test_forecast_record.py (scripts/forecast_record.py
 # 1.0.0, .github/workflows/forecast_record.yml, views 1.39.0's
@@ -1368,6 +1377,7 @@ jobs:
             tests/test_challenger_books.py \
             tests/test_regime_shadow.py \
             tests/test_forecast_record.py \
+            tests/test_paper_book.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \
