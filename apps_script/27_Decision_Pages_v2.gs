@@ -1,7 +1,19 @@
 /**
  * 27_Decision_Pages_v2.gs
  * Emad Bahbah Financial Advisor — Decision Pages v2 renderer
- * Version: 1.4.9 (2026-11-29)
+ * Version: 1.4.10 (2026-11-29)
+ *   1.4.10: [RUN-BUDGET] THE SECOND PAGE STARTS ONLY WHEN IT CAN FINISH (full review of 29 Nov: buildDecisionPagesV2 ran
+ *          past Apps Script's 6-minute limit on 15 of its hourly runs in 7 days, about 9.6%, 'Exceeded maximum
+ *          execution time'). The second page started whenever the first had used under DP2X.RUN_SOFT_LIMIT_MS (4.5 min),
+ *          so a first page of 4.4 min left 1.6 min for a page that takes longer, and the run was stopped mid-write.
+ *          Now each page's build time is recorded (Script Property DP2_PAGE_MS, the last 5 per page) and the second page
+ *          starts only when the time used plus its own longest recent build (x 1.15; 150 s while nothing is recorded)
+ *          fits under DP2X.RUN_HARD_MS (330 s); otherwise it is skipped as before and, built longest ago, goes first
+ *          at the next hourly run. PURE dp2BudgetAdmitCore_. With render priority off, buildDecisionPagesV2 now takes the
+ *          same path without its yield, so the page built longest ago goes first there too and a skipped page is
+ *          never starved (Codex P2 on #1123). Script Property DP2_RUN_BUDGET = 0 / off / false / no = the 1.4.9 rule
+ *          (the 4.5-minute soft limit; with render priority off, Portfolio_Decision_v2 first). Nothing on either page
+ *          changes.
  *   1.4.9: [ONE-WORD] THE ENGINE'S TILES NAME THEMSELVES (owner, Sun 29 Nov 2026 14:50 Riyadh: "there is recommdadtions
  *          of 2 investable symboles I need all pages to be alinged"). Top_10_Investments_v2 of 14:41 led with 'BUY 2
  *          TODAY' and the two orders of the Today Action Plan, and two tiles further down said the opposite: a red
@@ -571,7 +583,7 @@
  * CONVENTIONS: ES5 only; no onOpen here (01_Menu owns the menu).
  */
 'use strict';
-var DP2_VERSION = '1.4.9';   // lockstep with the header
+var DP2_VERSION = '1.4.10';   // lockstep with the header
 var DP2 = {
   SHEET_PD: 'Portfolio_Decision_v2',
   SHEET_T10: 'Top_10_Investments_v2',
@@ -639,6 +651,8 @@ var DP2X = {
   FETCH_SLEEP_MS: 200,
   FETCH_BUDGET_MS: 120000,   // v1.2.23: price-history downloads stop after 2 min per execution; the rest use the cached bars
   RUN_SOFT_LIMIT_MS: 270000, // v1.2.23: 'Refresh both' skips Top_10_v2 when Portfolio_Decision_v2 alone took 4.5 min (limit 6 min)
+  RUN_HARD_MS: 330000,       // v1.4.10 [RUN-BUDGET]: the second page must be expected to finish by 5.5 min (limit 6 min)
+  PAGE_MS_DEFAULT: 150000,   // v1.4.10: a page's expected build time while none is recorded
   FIXED_STOP_PCT: 8,         // v1.2.35 [STOP-RULE]: the fixed stop under the entry (DP2_STOP_RULE on)
   TIME_STOP_SESSIONS: 45,    // v1.2.35 [STOP-RULE]: sessions after the entry bar
   PROP_ALERTS: 'DP2_EXIT_ALERTS',
@@ -740,6 +754,45 @@ function dp2RpStamp_(page, nowMs) {
     p.setProperty(DP2_RP_BUILT_PROP_, JSON.stringify(b));
   } catch (e) {}
 }
+/* v1.4.10 [RUN-BUDGET]: Script Property DP2_RUN_BUDGET (default ON; 0 / off / false / no = the 1.4.9 soft limit) and
+ * DP2_PAGE_MS = JSON { pd: [ms, ...], t10: [ms, ...] }, the last 5 build times of each page. */
+var DP2_BUDGET_PROP_ = 'DP2_RUN_BUDGET';
+var DP2_PAGE_MS_PROP_ = 'DP2_PAGE_MS';
+function dp2BudgetOn_() { return !/^\s*(0|off|false|no)\s*$/i.test(dp2Prop_(DP2_BUDGET_PROP_)); }
+/* PURE: may the second page start? elapsed = ms used so far in this execution; hist = that page's recorded build times.
+ * on: start when elapsed + need <= hardMs, need = the longest recorded time x 1.15 (defaultMs while none is recorded).
+ * off: the 1.4.9 rule, start when elapsed <= softMs. Returns { admit, need, left }. Never throws. */
+function dp2BudgetAdmitCore_(elapsed, hist, on, hardMs, softMs, defaultMs) {
+  var e = Number(elapsed) || 0;
+  if (!on) return { admit: e <= softMs, need: null, left: softMs - e };
+  var mx = 0, n = 0, i;
+  for (i = 0; hist && i < hist.length; i++) { var v = Number(hist[i]); if (isFinite(v) && v > 0) { n++; if (v > mx) mx = v; } }
+  var need = Math.round((n ? mx : defaultMs) * 1.15);
+  return { admit: e + need <= hardMs, need: need, left: hardMs - e };
+}
+/* PURE: the recorded times after one more build (the last 5 kept). Never throws. */
+function dp2PageMsAddCore_(raw, page, ms) {
+  var b = null;
+  try { b = JSON.parse(String(raw || '')); } catch (e) { b = null; }
+  if (!b || typeof b !== 'object') b = {};
+  var arr = (b[page] && b[page].length) ? b[page].slice(0) : [];
+  if (isFinite(Number(ms)) && Number(ms) > 0) arr.push(Math.round(Number(ms)));
+  b[page] = arr.slice(-5);
+  return b;
+}
+function dp2PageMsRecord_(page, ms) {
+  try { var p = PropertiesService.getScriptProperties(); p.setProperty(DP2_PAGE_MS_PROP_, JSON.stringify(dp2PageMsAddCore_(p.getProperty(DP2_PAGE_MS_PROP_), page, ms))); } catch (e) {}
+}
+function dp2PageMsHist_(page) {
+  try { var b = JSON.parse(dp2Prop_(DP2_PAGE_MS_PROP_) || '{}'); return (b && b[page] && b[page].length) ? b[page] : []; } catch (e) { return []; }
+}
+/* The second page's admission now; the reason it was skipped goes into the run message. */
+function dp2BudgetAdmit_(page) {
+  return dp2BudgetAdmitCore_(dp2RunElapsed_(), dp2PageMsHist_(page), dp2BudgetOn_(), DP2X.RUN_HARD_MS, DP2X.RUN_SOFT_LIMIT_MS, DP2X.PAGE_MS_DEFAULT);
+}
+function dp2BudgetSkipNote_(adm) {
+  return adm && adm.need !== null ? 'it needs about ' + Math.round(adm.need / 1000) + ' s and ' + Math.max(0, Math.round(adm.left / 1000)) + ' s were left before 5.5 min' : 'the first page used ' + Math.round(dp2RunElapsed_() / 1000) + ' s of the 6-minute limit';
+}
 /* PURE: the note for a copied cockpit status whose state reads 'running' ('' otherwise). lastRun is that line's
  * 'Last run yyyy-MM-dd HH:mm:ss' (Riyadh), which a running render stamps with its start. */
 function dp2RpRunningNoteCore_(status, lastRun, nowMs) {
@@ -752,26 +805,29 @@ function dp2RpRunningNoteCore_(status, lastRun, nowMs) {
   return 'the cockpit render' + at + ' did not finish (Apps Script stops an execution at 6 minutes; it wrote no receipt); read the seats below as the previous render\'s until the cockpit shows a finished run';
 }
 /* v1.2.34 [RENDER-PRIORITY] (gate on): yield while a decision render runs; otherwise the page built longest ago first. */
-function dp2RpBuildBoth_(ss, t0) {
-  if (dp2RpBusy_(new Date().getTime())) {
+function dp2RpBuildBoth_(ss, t0, noYield) {
+  if (!noYield && dp2RpBusy_(new Date().getTime())) {
     var ym = 'Decision Pages v2 yielded: a Top_10 / Portfolio_Decision render is running (TFB_RENDER_PRIORITY); both pages are rebuilt at the next hourly run';
     try { Logger.log(ym); } catch (eL) {}
     try { ss.toast(ym, 'Decision Pages v2 ' + DP2_VERSION, 8); } catch (eT) {}
     return { ok: true, yielded: true, ms: Date.now() - t0 };
   }
   var order = dp2RpOrderCore_(dp2Prop_(DP2_RP_BUILT_PROP_));
-  var res = { pd: null, t10: null }, skipped = '', firstErr = null;
+  var res = { pd: null, t10: null }, skipped = '', firstErr = null, skipNote = '';
   for (var i = 0; i < order.length; i++) {
     var page = order[i];
-    if (i > 0 && dp2RunElapsed_() > DP2X.RUN_SOFT_LIMIT_MS) { res[page] = { rows: 0, skipped: true }; skipped = page; continue; }
+    var adm = i > 0 ? dp2BudgetAdmit_(page) : null;   // v1.4.10 [RUN-BUDGET]
+    if (adm && !adm.admit) { res[page] = { rows: 0, skipped: true }; skipped = page; skipNote = dp2BudgetSkipNote_(adm); continue; }
+    var pageT0 = new Date().getTime();
     try { res[page] = page === 'pd' ? buildPortfolioDecisionV2() : buildTop10V2(); }
     catch (eB) { res[page] = { rows: 0, error: String(eB && eB.message || eB) }; if (!firstErr) firstErr = eB; }
+    if (res[page] && res[page].error === undefined) dp2PageMsRecord_(page, new Date().getTime() - pageT0);   // a failed build is not a build time
     dp2RpStamp_(page, new Date().getTime());
   }
   var name = function (p) { return p === 'pd' ? DP2.SHEET_PD : DP2.SHEET_T10; };
   var part = function (p) {
     var r = res[p];
-    if (r.skipped) return name(p) + ' NOT rebuilt (the first page used ' + Math.round(dp2RunElapsed_() / 1000) + ' s of the 6-minute limit; it goes first at the next hourly run)';
+    if (r.skipped) return name(p) + ' NOT rebuilt (' + skipNote + '; it goes first at the next hourly run)';
     if (r.error) return name(p) + ' FAILED (' + r.error + ')';
     return name(p) + ' (' + r.rows + ' rows)';
   };
@@ -1054,6 +1110,7 @@ function buildDecisionPagesV2() {
   var ss = SpreadsheetApp.getActive();
   DP2X_MEMO_ = {};
   if (dp2RpOn_()) return dp2RpBuildBoth_(ss, t0);   // v1.2.34 [RENDER-PRIORITY] (gate on only)
+  if (dp2BudgetOn_()) return dp2RpBuildBoth_(ss, t0, true);   // v1.4.10 [RUN-BUDGET]: the page built longest ago first, no yield (Codex P2 on #1123)
   // v1.2.1: a refresh never seeds the _IBKR_* tabs — missing broker inputs are reported as unknown (menu: Seed IBKR Tabs)
   var pd = buildPortfolioDecisionV2();
   // v1.2.23: never start the second page this close to the 6-minute limit — it is refreshed on its own instead
@@ -4920,6 +4977,16 @@ function dp2V148CoreOk_() {
     return !!(a && b);
   } catch (e) { return false; }
 }
+/* v1.4.10 [RUN-BUDGET]: the self-test core (pure). */
+function dp2BudgetCoreOk_() {
+  try {
+    var a = dp2BudgetAdmitCore_(200000, [], true, 330000, 270000, 150000), b = dp2BudgetAdmitCore_(100000, [180000, 120000], true, 330000, 270000, 150000);
+    var c = dp2BudgetAdmitCore_(200000, [100000], true, 330000, 270000, 150000), d = dp2BudgetAdmitCore_(260000, [999999], false, 330000, 270000, 150000);
+    var m = dp2PageMsAddCore_('{"pd":[1,2,3,4,5]}', 'pd', 6), z = dp2PageMsAddCore_('not json', 't10', 7000);
+    return !a.admit && a.need === 172500 && b.admit && b.need === 207000 && c.admit && d.admit && d.need === null &&
+      m.pd.join(',') === '2,3,4,5,6' && z.t10.join(',') === '7000';
+  } catch (e) { return false; }
+}
 function dp2SelfTest() {
   dp2RunStart_();   // v1.2.23
   var checks = [];
@@ -4952,6 +5019,7 @@ function dp2SelfTest() {
   var gfOk = dp2GfKey_('AZN.L') === 'LON:AZN' && dp2GfKey_('1120.SR') === 'TADAWUL:1120' && dp2GfKey_('DDI.US') === 'DDI' && dp2YahooKey_('DDI.US') === 'DDI' && dp2YahooKey_('AZN.L') === 'AZN.L';
   checks.push({ name: 'symbol keys (GOOGLEFINANCE / chart API)', ok: gfOk });
   checks.push({ name: 'one word on the engine tiles (DP2_ONE_WORD): ' + (dp2OneWordOn_() ? 'on' : 'off') + ' \u00b7 core ' + (dp2OneWordCoreOk_() ? 'ok' : 'FAIL'), ok: dp2OneWordCoreOk_() });   // v1.4.9
+  checks.push({ name: 'run budget (DP2_RUN_BUDGET): ' + (dp2BudgetOn_() ? 'on' : 'off') + ' \u00b7 recorded pd ' + dp2PageMsHist_('pd').length + ', t10 ' + dp2PageMsHist_('t10').length + ' \u00b7 core ' + (dp2BudgetCoreOk_() ? 'ok' : 'FAIL'), ok: dp2BudgetCoreOk_() });   // v1.4.10
   var fOk = dp2FinalCoreOk_(), fNow = dp2ReadFinal_(); checks.push({ name: 'one decision per stock (DP2_FINAL): ' + (fNow.on ? 'on' : 'off') + ' \u00b7 core ' + (fOk ? 'ok' : 'FAIL') + ' \u00b7 ' + (fNow.ok ? DP2_FINAL_SHEET + ' of ' + fNow.at + ' (' + Object.keys(fNow.rows).length + ' stocks)' : fNow.why), ok: fOk && (!fNow.on || fNow.ok) });   // v1.4.0
   if (dp2ExitSanityOn_()) { var xsOk = dp2ExitSanityCoreOk_(); checks.push({ name: 'exit sanity (DP2_EXIT_SANITY): on \u00b7 core ' + (xsOk ? 'ok' : 'FAIL') + ' (a history of another listing gives no signal; an ex-dividend gap is not a stop)', ok: xsOk }); }   // v1.2.33
   if (dp2StopRule_()) { var srOk = dp2StopRuleCoreOk_(); checks.push({ name: 'stop rule (DP2_STOP_RULE): fixed from ' + dp2StopRule_().from + ' \u00b7 core ' + (srOk ? 'ok' : 'FAIL') + ' (' + DP2X.FIXED_STOP_PCT + '% under the entry, time stop after ' + DP2X.TIME_STOP_SESSIONS + ' sessions)', ok: srOk }); }   // v1.2.35

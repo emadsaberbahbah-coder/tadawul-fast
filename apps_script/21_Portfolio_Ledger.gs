@@ -211,6 +211,7 @@
  *
  * KILL-SWITCHES (ScriptProperties)
  *   PL_FX_PEG_GUARD = 'off'   → v1.4.1 peg guard bypassed (v1.4.0 FX path)
+ *   PL_FX_PEG_SNAP = 'off'    → v1.5.1: active lots at the table rate (v1.5.0)
  *   PL_LEDGER_DISABLED = '1'  → refresh & sync become no-ops (status notes it)
  *   PL_DIV_SYNC = 'off'       → auto-dividend fetch skipped; existing
  *                               Dividends Recv values are KEPT, never zeroed
@@ -223,7 +224,23 @@
  * ============================================================================
  */
 
-var PL_VERSION = '1.5.0';
+var PL_VERSION = '1.5.1';
+/* v1.5.1 (2026-11-29) — ACTIVE LOTS AT THE 3.75 PEG (consistency check C6)
+ * WHY (full review of 29 Nov, Consistency_Check 18:51 Riyadh): "C6 FX
+ * MISMATCH - the ledger values USD at 3.7532, not the 3.75 peg: USD
+ * holdings read 43 SAR higher". The ledger took the ACTIVE rate from the
+ * TFB_FX_LOOKUP table (a live USD/SAR quote); the v1.4.1 guard replaces a
+ * rate only OUTSIDE the band [3.74, 3.77], so 3.7532 was kept. The rule of
+ * record (consistency_check C6) is that USD is valued at the 3.75 peg on
+ * every page; Portfolio_Decision and the v2 pages already do.
+ * CHANGE: an ACTIVE lot in a pegged currency (PL_FX_PEG_STATIC, SAR
+ * excepted) is valued at the static peg whenever the table gives a rate;
+ * PURE plFxPegSnap_(ccy, rate, on). The status line names it once:
+ * 'fx peg 3.75: USD (table 3.7532)'. NOT CHANGED: closed lots keep the rate
+ * frozen at their finalize (history is never rewritten); the band guard,
+ * a missing table rate (still 'fx missing'), every other currency.
+ * KILL-SWITCH: script property PL_FX_PEG_SNAP = 'off' restores v1.5.0
+ * exactly. Functions added: 1 (plFxPegSnap_). */
 /* v1.5.0 (2026-09-13) — SCRIPT-OWNED LEDGER TOTALS (P-135)
  * FORENSIC WHY (2026-09-13 audit): status-row cells T2/U2 read
  * 2,236 / 3,174 while the true column sums measure 1,075 / 2,012
@@ -343,6 +360,8 @@ var PL_PROP_INPUT_NORM = 'PL_INPUT_NORMALIZE';
 /* v1.4.1: FX peg guard — mirrors opportunity_builder v1.19.3 _fx_peg_guard.
  * 'off' restores v1.4.0 byte-path-identically. */
 var PL_PROP_FX_PEG_GUARD = 'PL_FX_PEG_GUARD';
+/* v1.5.1: 'off' restores v1.5.0 (active lots at the table rate). */
+var PL_PROP_FX_PEG_SNAP = 'PL_FX_PEG_SNAP';
 /* v1.5.0: 'off' restores v1.4.1 exactly (no totals read/write/bit). */
 var PL_PROP_TOTALS = 'PL_TOTALS';
 var PL_FX_PEG_BAND = { USD: [3.74, 3.77], SAR: [1, 1] };
@@ -707,6 +726,25 @@ function plFxGuard_(ccy, rate, on) {
     if (r >= band[0] && r <= band[1]) { return out; }
     out.rate = PL_FX_PEG_STATIC[c];
     out.guarded = true;
+  } catch (e) {}
+  return out;
+}
+
+/**
+ * v1.5.1 PURE: the rate an ACTIVE lot is valued at. A pegged currency
+ * (PL_FX_PEG_STATIC, SAR excepted) takes its static peg when the snap is on
+ * and the table gave a rate; otherwise the rate passes unchanged.
+ * Returns { rate, snapped }. Never throws.
+ */
+function plFxPegSnap_(ccy, rate, on) {
+  var out = { rate: rate, snapped: false };
+  try {
+    if (on === false || rate === null || rate === undefined) { return out; }
+    var c = plTrim_(ccy).toUpperCase();
+    if (!c || c === 'SAR' || !PL_FX_PEG_STATIC.hasOwnProperty(c)) { return out; }
+    if (isNaN(Number(rate))) { return out; }
+    out.snapped = Number(rate) !== PL_FX_PEG_STATIC[c];
+    out.rate = PL_FX_PEG_STATIC[c];
   } catch (e) {}
   return out;
 }
@@ -1296,6 +1334,8 @@ function refreshPortfolioLedger() {
     var normOn = plProp_(PL_PROP_INPUT_NORM).toLowerCase() !== 'off';
     var pegOn = plFxPegOn_();                          /* v1.4.1 */
     var fxGuarded = {};
+    var snapOn = plProp_(PL_PROP_FX_PEG_SNAP).toLowerCase() !== 'off';   /* v1.5.1 */
+    var fxSnapped = {};
     var nFeeZero = 0;
     for (var i = 0; i < lots.length; i++) {
       var lot = lots[i];
@@ -1363,6 +1403,9 @@ function refreshPortfolioLedger() {
           fxGuarded[ccy] = pgA.table + '\u2192' + pgA.rate;
           rate = pgA.rate;
         }
+        var psA = plFxPegSnap_(ccy, rate, snapOn);         /* v1.5.1 */
+        if (psA.snapped && !pgA.guarded) { fxSnapped[ccy] = rate; }
+        rate = psA.rate;
         if (price === null) { pxMissing[lot.sym] = 1; }
         if (rate === null && ccy) { fxMissing[ccy] = 1; }
         if (!ccy) { ccyMissing[lot.sym] = 1; }   /* v1.1.0 */
@@ -1501,6 +1544,10 @@ function refreshPortfolioLedger() {
     for (var gk in fxGuarded) { if (fxGuarded.hasOwnProperty(gk)) {
       fgList.push(gk + ' ' + fxGuarded[gk]); } }
     if (fgList.length) { bits.push('fx peg-guard: ' + fgList.join(',')); }
+    var fsList = [];                                    /* v1.5.1 */
+    for (var sk in fxSnapped) { if (fxSnapped.hasOwnProperty(sk)) {
+      fsList.push(sk + ' (table ' + fxSnapped[sk] + ')'); } }
+    if (fsList.length) { bits.push('fx peg 3.75: ' + fsList.join(',')); }
     if (nFeeZero) { bits.push('sell fees 0 at finalize: ' + nFeeZero); }
     /* v1.1.0 status bits */
     if (nFixed) { bits.push('fixed ' + nFixed + ' input cell(s)'); }
@@ -1819,13 +1866,24 @@ function plSelfTest() {
         pg2.rate === 3.7528 && !pg3.guarded && !pg4.guarded) ?
        'OK (USD 3.8090\u21923.75, 3.7528 kept, SGD untouched, off=pass)' :
        'FAILED'));
+  /* v1.5.1 fixtures */
+  var ps1 = plFxPegSnap_('USD', 3.7532, true), ps2 = plFxPegSnap_('USD', 3.7532, false);
+  var ps3 = plFxPegSnap_('SAR', 1, true), ps4 = plFxPegSnap_('SGD', 2.9597, true);
+  var ps5 = plFxPegSnap_('USD', null, true), ps6 = plFxPegSnap_('USD', 3.75, true);
+  report.push('fx peg snap (active lots): ' +
+      ((ps1.rate === 3.75 && ps1.snapped && ps2.rate === 3.7532 && !ps2.snapped &&
+        ps3.rate === 1 && !ps3.snapped && ps4.rate === 2.9597 && !ps4.snapped &&
+        ps5.rate === null && !ps5.snapped && ps6.rate === 3.75 && !ps6.snapped) ?
+       'OK (USD 3.7532\u21923.75, off=pass, SAR/SGD untouched, no rate stays missing)' :
+       'FAILED'));
   report.push('props: ' + PL_PROP_DISABLED + '=' +
       (plProp_(PL_PROP_DISABLED) || '(unset)') + ', ' + PL_PROP_DIV_MODE +
       '=' + (plProp_(PL_PROP_DIV_MODE) || '(unset=auto)') + ', ' +
       PL_PROP_INPUT_NORM + '=' +
       (plProp_(PL_PROP_INPUT_NORM) || '(unset=on)') + ', ' +
       PL_PROP_FX_PEG_GUARD + '=' +
-      (plProp_(PL_PROP_FX_PEG_GUARD) || '(unset=on)'));
+      (plProp_(PL_PROP_FX_PEG_GUARD) || '(unset=on)') + ', ' +
+      PL_PROP_FX_PEG_SNAP + '=' + (plProp_(PL_PROP_FX_PEG_SNAP) || '(unset=on)'));
   var msg = report.join('\n');
   Logger.log(msg);
   try { SpreadsheetApp.getUi().alert(msg); } catch (e) {}
