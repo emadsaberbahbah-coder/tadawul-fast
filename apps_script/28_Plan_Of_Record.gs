@@ -1,6 +1,27 @@
 /**
- * 28_Plan_Of_Record.gs -- TFB Plan of Record v1.0.1 (2026-11-05)
+ * 28_Plan_Of_Record.gs -- TFB Plan of Record v1.0.2 (2026-11-29)
  * ============================================================================
+ * v1.0.2 (2026-11-29) -- [ONE-WORD] THIS PAGE NAMES ITSELF THE ENGINE'S LOCK
+ * (POR_ONE_WORD, default on). WHY (owner, Sun 29 Nov 2026 14:50 Riyadh: "there
+ * is recommdadtions of 2 investable symboles I need all pages to be
+ * alinged"): that afternoon the Today Action Plan bought two US names (99 and
+ * 71 shares), while this page was titled "TODAY'S PLAN OF RECORD - the plan you can
+ * act on" and read "No locked plan in the last 36 hours". It locks only the
+ * cockpit's own EXECUTABLE tickets; since 10 Nov the orders come from the
+ * Daily Plan and the Today Action Plan, whose decisions are in the tab
+ * Final_Decisions. WHAT (gate on): the title reads "ENGINE TICKET LOCK - the
+ * engine's own tickets ... (research, not today's orders ...)"; a new third
+ * row lists today's orders from Final_Decisions (each BUY and SELL in the
+ * plan's own words, its 'Do today'; PURE porOrdersLine_) and says that an
+ * empty lock means the engine sized nothing, not that there is no order; a
+ * table with no decision time or older than POR_FINAL_MAX_H (6) hours is not
+ * shown as today's orders (Codex P1 and P2 on #1121); the empty-lock line
+ * says the same. The ledger, the locks, the statuses and every other row
+ * are unchanged. Off (0 / off / false / no): the v1.0.1 page. Functions
+ * added: 4 (porOneWordOn_, porRiyadhStampMs_, porOrdersLine_, porReadFinal_).
+ * Changed:
+ * porRenderPage_ (the title, the new row, the empty line).
+ *
  * v1.0.1 (2026-11-05) -- YIELD TO THE DECISION RENDERS (TFB_RENDER_PRIORITY,
  * default off). WHY (Apps Script executions, Thu 5 Nov 2026, Riyadh): this
  * refresh runs every 15 minutes for 125-321 s; at 01:13:51 it ran beside the
@@ -151,10 +172,14 @@
  * Not a licensed financial adviser; the owner decides and executes every
  * trade. ES5, ASCII. Functions: 62, all new (prefix por). Removed: 0.
  * (v1.0.1: 66 functions, 4 added, all prefixed por.)
+ * (v1.0.2: 70 functions, 4 added, all prefixed por.)
  * ============================================================================
  */
 
-var POR_VERSION = '1.0.1';
+var POR_VERSION = '1.0.2';
+var POR_ONE_WORD_PROP = 'POR_ONE_WORD';   // v1.0.2: on (default) | 0 / off / false / no = the v1.0.1 page
+var POR_FINAL_SHEET = 'Final_Decisions';  // v1.0.2: the Today Action Plan's one decision per stock
+var POR_FINAL_MAX_H = 6;                  // v1.0.2: older decisions are not shown as today's orders (as FDC_STALE_H)
 var POR_MODE_PROP = 'POR_MODE';           // off (default) | observe | on
 var POR_VALIDITY_PROP = 'POR_VALIDITY';   // feed (default) | session
 var POR_ALIAS_PROP = 'POR_IBKR_ALIASES';  // 'INDV.US=SUPN, ...' (TFB symbol = IBKR symbol); empty default
@@ -1036,6 +1061,63 @@ function porFmt_(v, dp) {
   return v === null || v === undefined || v === '' ? '' : porRound_(+v, dp);
 }
 
+/** v1.0.2: POR_ONE_WORD -> on unless 0 / off / false / no. PURE. */
+function porOneWordOn_(raw) {
+  return !/^\s*(0|off|false|no)\s*$/i.test(String(raw === null || raw === undefined ? '' : raw));
+}
+
+/** v1.0.2: 'yyyy-MM-dd HH:mm' Riyadh (UTC+3) -> epoch ms, or null. PURE. */
+function porRiyadhStampMs_(text) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(text === null || text === undefined ? '' : text).replace(/^\s+/, ''));
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 3, +m[5]) : null;
+}
+
+/** v1.0.2: the orders line from Final_Decisions values (header in the first row; columns by name), each order in the
+ * plan's own words ('Do today'; Codex P1 on #1121: Qty is the whole position on a SELL row). A table without a
+ * decision time, or older than POR_FINAL_MAX_H hours at nowMs, is not shown as today's orders (Codex P2 on #1121). PURE. */
+function porOrdersLine_(vals, nowMs) {
+  vals = vals || [];
+  var head = vals[0] || [], at = {};
+  for (var c = 0; c < head.length; c++) { var h = String(head[c] === null || head[c] === undefined ? '' : head[c]).replace(/^\s+|\s+$/g, ''); if (h && !at.hasOwnProperty(h)) at[h] = c; }
+  if (!at.hasOwnProperty('Symbol') || !at.hasOwnProperty('Decision')) {
+    return 'TODAY\'S ORDERS: ' + POR_FINAL_SHEET + ' not read - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
+  }
+  var get = function (row, name) { var v = at.hasOwnProperty(name) ? row[at[name]] : ''; return String(v === null || v === undefined ? '' : v).replace(/^\s+|\s+$/g, ''); };
+  var buy = [], sell = [], when = '';
+  for (var r = 1; r < vals.length; r++) {
+    var row = vals[r] || [], sym = get(row, 'Symbol').toUpperCase(), dec = get(row, 'Decision').toUpperCase();
+    if (!sym || /\s/.test(sym)) continue;
+    if (!when) when = get(row, 'Decided At (Riyadh)');
+    if (dec !== 'BUY' && dec !== 'SELL') continue;
+    var todo = get(row, 'Do today').replace(/\.\s*$/, ''), txt = sym;
+    if (todo) txt = sym + ' - ' + todo;
+    else if (dec === 'BUY') {
+      var qty = parseFloat(get(row, 'Qty')), stop = parseFloat(get(row, 'Stop')), lim = get(row, 'Limit');
+      txt = sym + (isFinite(qty) && qty > 0 ? ' ' + qty : '') + (lim ? ' at ' + lim : '') + (isFinite(stop) && stop > 0 ? ', stop ' + stop.toFixed(2) : '');
+    }
+    (dec === 'BUY' ? buy : sell).push(txt);
+  }
+  var atMs = porRiyadhStampMs_(when);
+  if (atMs === null) return 'TODAY\'S ORDERS: ' + POR_FINAL_SHEET + ' has no decision time - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
+  var ageH = (nowMs - atMs) / 3600000;
+  if (!(ageH <= POR_FINAL_MAX_H)) {
+    return 'TODAY\'S ORDERS: ' + POR_FINAL_SHEET + ' of ' + when + ' is ' + (Math.round(ageH * 10) / 10) + ' h old - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
+  }
+  return 'TODAY\'S ORDERS come from Today_Action_Plan (' + POR_FINAL_SHEET + ' ' + when + '): BUY ' + (buy.length ? buy.join(' | ') : 'none') +
+    ' \u00b7 SELL ' + (sell.length ? sell.join(' | ') : 'none') + '. This page locks only the engine\'s own tickets; an empty lock below means the engine sized nothing, not that there is no order today.';
+}
+
+/** v1.0.2: Final_Decisions as values ([] when the tab is missing, empty or unreadable). */
+function porReadFinal_(ss) {
+  try {
+    var sh = ss.getSheetByName(POR_FINAL_SHEET);
+    if (!sh || sh.getLastRow() < 1) return [];
+    return sh.getRange(1, 1, Math.min(sh.getLastRow(), 400), Math.min(Math.max(sh.getLastColumn(), 1), 13)).getValues();
+  } catch (e) {
+    return [];
+  }
+}
+
 /** The visible page from the ledger rows. */
 function porRenderPage_(ss, built, ctx) {
   var L = {};
@@ -1044,11 +1126,14 @@ function porRenderPage_(ss, built, ctx) {
   var width = POR_PAGE_HEADER.length;
   var blank = function () { var r = []; for (var k = 0; k < width; k++) r.push(''); return r; };
   var line = function (text) { var r = blank(); r[0] = text; return r; };
-  out.push(line('TODAY\'S PLAN OF RECORD - the plan you can act on, locked per market session (Plan of Record v' + POR_VERSION + ')'));
+  var one = porOneWordOn_(porProp_(POR_ONE_WORD_PROP));   // v1.0.2 [ONE-WORD]
+  out.push(line(one ? 'ENGINE TICKET LOCK - the engine\'s own tickets, locked per market session (research, not today\'s orders; Plan of Record v' + POR_VERSION + ')' :
+      'TODAY\'S PLAN OF RECORD - the plan you can act on, locked per market session (Plan of Record v' + POR_VERSION + ')'));
   out.push(line('Refreshed ' + porRiyadh_(ctx.nowMs, 'yyyy-MM-dd HH:mm') + ' Riyadh | validity ' + ctx.validity +
       ' | feed ' + porFeedText_(ctx.feed) + ' | plans ' + s.plans +
       ' | tickets ' + s.tickets + ' | executed ' + s.executed + ' | open ' + s.open + ' | waiting ' + s.waiting +
       ' | missing stops ' + s.missingStops + ' | ' + ctx.orders.note));
+  if (one) out.push(line(porOrdersLine_(porReadFinal_(ss), ctx.nowMs)));   // v1.0.2: row 3, today's orders
   out.push(line('A plan is the tickets of the last EXECUTABLE cockpit render before its market opens; once the market is open it never changes until the close. ' +
       'The live board below may re-rank intraday (quotes older than 15 minutes while a market trades are deferred); that never changes this plan. ' +
       'Not a licensed financial adviser; you decide and execute every trade.'));
@@ -1071,7 +1156,8 @@ function porRenderPage_(ss, built, ctx) {
       r[L.ibkrprotection], r[L.liveboard], String(r[L.cockpitnote]).slice(0, 160)]);
     colors.push(r[L.status]);
   }
-  if (out.length === first) out.push(line('No locked plan in the last 36 hours: no EXECUTABLE cockpit render with tickets.'));
+  if (out.length === first) out.push(line(one ? 'No engine lock in the last 36 hours: no EXECUTABLE cockpit render with tickets - the engine sized nothing; today\'s orders are in row 3.' :
+      'No locked plan in the last 36 hours: no EXECUTABLE cockpit render with tickets.'));
   out.push(blank());
   var live = ctx.live;
   out.push(line('LIVE BOARD NOW: ' + (live ? 'latest cockpit render ' + porRiyadh_(live.atMs, 'yyyy-MM-dd HH:mm') +
@@ -1084,6 +1170,7 @@ function porRenderPage_(ss, built, ctx) {
   sh.getRange(1, 1, sh.getMaxRows(), width).setBackground(null);
   sh.getRange(1, 1, out.length, width).setValues(out);
   sh.getRange(1, 1, 1, width).setFontWeight('bold');
+  if (one) sh.getRange(3, 1, 1, width).setFontWeight('bold');   // v1.0.2: today's orders
   sh.getRange(first, 1, 1, width).setFontWeight('bold').setBackground('#1f3864').setFontColor('#ffffff');
   if (colors.length) {
     sh.getRange(first + 1, 9, colors.length, 1).setNumberFormat('#,##0');

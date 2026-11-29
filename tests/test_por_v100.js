@@ -13,6 +13,10 @@
  * is compared with the cockpit's own dt10UvParse_ run from that file.
  * Sections:
  *   T0  the file compiles, version, ES5 / ASCII lint, function inventory (65 since v1.0.1, prefix por)
+ *   T14 v1.0.2 [ONE-WORD] (POR_ONE_WORD, default on): the title names the engine's lock, row 3 lists today's orders
+ *       from Final_Decisions in the plan's own words (Do today; Codex P1 on #1121), an old or undated table is not shown
+ *       as today's (Codex P2), the empty-lock line says the engine sized nothing; off = the v1.0.1
+ *       page; every other row and the ledger unchanged
  *   T13 v1.0.1 render priority (TFB_RENDER_PRIORITY): off = the v1.0.0 refresh; on = no refresh while the
  *       cockpit marker or a decision-chain claim is younger than 7 minutes; the run claim lives 360 s
  *   T1  gates: POR_MODE off (default, junk, property fault) -> nothing read or written; observe -> ledger and
@@ -348,6 +352,49 @@ function battery(src, label) {
   const SES = {POR_MODE: 'on', POR_VALIDITY: 'session'};
   const AFTER_CLOSE = T('2026-11-03 1:40');
 
+  test(label + 'T14 v1.0.2 one word: the engine lock named, today\'s orders in row 3, off = v1.0.1', () => {
+    const FIN = {name: 'Final_Decisions', rows: [
+      ['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop', 'Cost SAR', 'Why', 'Rule of record', 'Other', 'Analysis differs on', 'Decided At (Riyadh)', 'Version'],
+      ['EEE.US', 'SELL', 'Sell half (5 shares); keep a stop at 80.00 on the rest.', 10, '', 80, '', '', 'Exit Plan', '', 'none', '2026-11-03 01:30', '1.9.0'],
+      ['BBB.US', 'BUY', 'Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57.', 99, '28.01 - 29.17', 26.5696, 10829, '', 'Daily Plan', '', 'none', '2026-11-03 01:30', '1.9.0'],
+      ['CCC.US', 'BUY', '', 71, '38.88 - 40.48', 36.8736, 10778, '', 'Daily Plan', '', 'none', '2026-11-03 01:30', '1.9.0'],
+      ['DDD.US', 'HOLD', 'Hold', 10, '', 83.88, '', '', 'Exit Plan', '', 'none', '2026-11-03 01:30', '1.9.0']]};
+    const board = buildBoard(FIX.renders[6], 'SelLog: +6');
+    const on = refresh({src, now: AFTER_CLOSE, props: ON, board, extraSheets: [FIN]});
+    const P = page(on.world);
+    ok(/^ENGINE TICKET LOCK - the engine's own tickets, locked per market session \(research, not today's orders; Plan of Record v1\.0\.2\)$/.test(P[0][0]), 'title');
+    // Codex P1 on #1121: each order in the plan's own words (a TAKE PROFIT sells half, never the whole Qty); a BUY with
+    // no Do today falls back to shares, limit and stop
+    eq(P[2][0], 'TODAY\'S ORDERS come from Today_Action_Plan (Final_Decisions 2026-11-03 01:30): BUY BBB.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57 | ' +
+       'CCC.US 71 at 38.88 - 40.48, stop 36.87 · SELL EEE.US - Sell half (5 shares); keep a stop at 80.00 on the rest. ' +
+       'This page locks only the engine\'s own tickets; an empty lock below means the engine sized nothing, not that there is no order today.');
+    const off = refresh({src, now: AFTER_CLOSE, props: Object.assign({POR_ONE_WORD: ' Off '}, ON), board, extraSheets: [FIN]});
+    const Q = page(off.world);
+    ok(/^TODAY'S PLAN OF RECORD - the plan you can act on/.test(Q[0][0]), 'off: the v1.0.1 title');
+    eq(JSON.stringify(P.slice(3).map(r => r.join('|'))), JSON.stringify(Q.slice(2).map(r => r.join('|'))), 'every other row the same');
+    eq(JSON.stringify(ledger(on.world)), JSON.stringify(ledger(off.world)), 'the ledger the same');
+    ok(on.world.writes.every(w => w[0] !== 'Final_Decisions'), 'Final_Decisions only read');
+    // an empty lock: the line says the engine sized nothing
+    const empty = refresh({src, now: AFTER_CLOSE + 5 * 86400000, props: ON, board, extraSheets: [FIN]});   // the locks are past the page's 36 hours
+    const E = page(empty.world);
+    ok(E.some(r => r[0] === 'No engine lock in the last 36 hours: no EXECUTABLE cockpit render with tickets - the engine sized nothing; today\'s orders are in row 3.'), 'empty lock line');
+    const ctx = load(src, makeWorld({}), AFTER_CLOSE);
+    for (const v of [null, undefined, '', 'on', 'yes', '1']) eq(ctx.porOneWordOn_(v), true, String(v));
+    for (const v of ['0', 'off', ' OFF ', 'false', 'no']) eq(ctx.porOneWordOn_(v), false, v);
+    eq(ctx.porOrdersLine_([]), 'TODAY\'S ORDERS: Final_Decisions not read - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.');
+    ok(/: BUY none · SELL none\. /.test(ctx.porOrdersLine_([FIN.rows[0], FIN.rows[4]], AFTER_CLOSE)), 'no order');
+    // Codex P2 on #1121: an old or undated table is never shown as today's orders
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE + 6 * 3600000 - 10 * 60000), P[2][0], 'six hours old: still today\'s');
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE + 6 * 3600000), 'TODAY\'S ORDERS: Final_Decisions of 2026-11-03 01:30 is 6.2 h old - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.', 'stale');
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE - 3600000).indexOf('TODAY\'S ORDERS come from'), 0, 'a clock a little behind the table is not stale');
+    const undated = FIN.rows.map((r, i) => i ? r.slice(0, 11).concat(['', r[12]]) : r);
+    eq(ctx.porOrdersLine_(undated, AFTER_CLOSE), 'TODAY\'S ORDERS: Final_Decisions has no decision time - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.', 'undated');
+    eq(ctx.porRiyadhStampMs_('2026-11-03 01:30'), Date.UTC(2026, 10, 2, 22, 30), 'Riyadh is UTC+3');
+    eq(ctx.porRiyadhStampMs_('n/a'), null, 'no time');
+    ok(/^TODAY'S ORDERS: Final_Decisions of 2026-11-03 01:30 is \d+(\.\d)? h old/.test(E[2][0]), 'the empty-lock page five days on: the old table is not today\'s');
+    eq(JSON.stringify(ctx.porReadFinal_({getSheetByName: () => { throw new Error('x'); }})), '[]', 'a read fault is no line');
+  });
+
   test(label + 'T13 v1.0.1 render priority: off = v1.0.0; on = no refresh beside a decision render; claim TTL 360 s; check and claim under the script lock', () => {
     const ON2 = {POR_MODE: 'on'};
     const iso = ms => new Date(ms).toISOString();
@@ -438,15 +485,16 @@ function battery(src, label) {
   });
 
 
-  test(label + 'T0 compiles, version, ES5 / ASCII, 66 functions prefixed por', () => {
+  test(label + 'T0 compiles, version, ES5 / ASCII, 70 functions prefixed por', () => {
     const ctx = load(src, makeWorld({}), AFTER_CLOSE);
-    eq(ctx.POR_VERSION, '1.0.1', 'version');
+    eq(ctx.POR_VERSION, '1.0.2', 'version');
     ok(!/[^\x00-\x7e]/.test(src.replace(/\r/g, '')), 'ASCII only');
     ok(!/=>|\blet\s|\bconst\s|`|\.startsWith\(|\.includes\(|Object\.assign|\.padStart\(/.test(src), 'ES5 only');
     const fns = src.match(/^function [A-Za-z0-9_]+/mg) || [];
-    eq(fns.length, 66, 'function count (62 + 4 in v1.0.1)');
+    eq(fns.length, 70, 'function count (62 + 4 in v1.0.1 + 4 in v1.0.2)');
     ok(fns.every(f => /^function por/.test(f)), 'prefix por');
-    ok(/Functions: 62, all new \(prefix por\)/.test(src) && /v1\.0\.1: 66 functions, 4 added, all prefixed por/.test(src), 'header inventory');
+    ok(/Functions: 62, all new \(prefix por\)/.test(src) && /v1\.0\.1: 66 functions, 4 added, all prefixed por/.test(src) &&
+       /v1\.0\.2: 70 functions, 4 added, all prefixed por/.test(src), 'header inventory');
   });
 
   test(label + 'T1 gates: off by default, junk and faults are off; observe = ledger + snapshot; on = page', () => {
@@ -509,7 +557,8 @@ function battery(src, label) {
     const s = res.summary;
     eq([s.plans, s.tickets, s.executed, s.open, s.waiting, s.missingStops].join(','), '1,6,4,0,0,1', 'summary');
     const P = page(world);
-    ok(/^TODAY'S PLAN OF RECORD/.test(P[0][0]), 'title');
+    ok(/^ENGINE TICKET LOCK - the engine's own tickets/.test(P[0][0]), 'title (v1.0.2)');
+    ok(/^TODAY'S ORDERS: Final_Decisions not read/.test(P[2][0]), 'row 3 (v1.0.2): no Final_Decisions in this world');
     ok(P[1][0].indexOf('executed 4') > 0 && P[1][0].indexOf('missing stops 1') > 0 && P[1][0].indexOf('validity feed') > 0, 'status line');
     ok(P[1][0].indexOf('feed NOT_ACTIONABLE(FINAL_PUBLICATION) (run 41445971593)') > 0, 'feed in the status line');
     const hdr = P.findIndex(r => r[0] === 'Session');
@@ -670,7 +719,7 @@ function battery(src, label) {
     const w0 = world.writes.length, p0 = world.propWrites.length;
     const st = ctx.porSelfTest();
     eq(world.writes.length, w0, 'self test writes no cell'); eq(world.propWrites.length, p0, 'self test writes no property');
-    ok(st[0] === 'Plan of Record 1.0.1', 'self test title');
+    ok(st[0] === 'Plan of Record 1.0.2', 'self test title');
     ok(st.some(l => /^plan US\|2026-11-02 locked 2026-11-02 08:49 pre-open run 41363258387 tickets 6 \(log\)$/.test(l)), 'self test plan line');
     ok(st.some(l => /^snapshot: 2026-11-03 01:40$/.test(l)) && st.some(l => /^board: board 11-02 23:42 is in the log$/.test(l)), 'self test notes ' + st.join(' / '));
     eq(ctx.porInstallTrigger(), 'installed porRefreshTrigger every 15 min');
@@ -859,7 +908,12 @@ const MUTANTS = [
   ['v1.0.1 lock not taken', "    if (!lock.tryLock(POR_LOCK_WAIT_MS)) return 'the decision chain holds the script lock';", "    if (false) return 'the decision chain holds the script lock';"],
   ['v1.0.1 lock never released', "    try { lock.releaseLock(); } catch (eR) {}\n  }\n}", "  }\n}"],
   ['v1.0.1 lock fault runs the refresh', "    return 'the script lock is unavailable';", "    lock = {releaseLock: function () {}};"],
-  ['v1.0.1 gate-off path takes the lock', "  var skip = prio ? porPriorityGate_(porNow_()) : (porClaim_(POR_RUN_TTL_S) ? '' : 'another refresh is running');", "  var skip = porPriorityGate_(porNow_());"]
+  ['v1.0.1 gate-off path takes the lock', "  var skip = prio ? porPriorityGate_(porNow_()) : (porClaim_(POR_RUN_TTL_S) ? '' : 'another refresh is running');", "  var skip = porPriorityGate_(porNow_());"],
+  ['v1.0.2 orders row dropped', "  if (one) out.push(line(porOrdersLine_(porReadFinal_(ss), ctx.nowMs)));   // v1.0.2: row 3, today's orders", ""],
+  ['v1.0.2 freshness ignored', "  if (!(ageH <= POR_FINAL_MAX_H)) {", "  if (false) {"],
+  ['v1.0.2 undated table shown', "  if (atMs === null) return", "  if (false) return"],
+  ['v1.0.2 Qty used for a sale', "    if (todo) txt = sym + ' - ' + todo;", "    if (todo && dec === 'BUY') txt = sym + ' - ' + todo;"],
+  ['v1.0.2 gate always on', "  return !/^\\s*(0|off|false|no)\\s*$/i.test(String(raw === null || raw === undefined ? '' : raw));", "  return true;"]
 ];
 for (const [name, from, to] of MUTANTS) {
   test('mutant killed: ' + name, () => {

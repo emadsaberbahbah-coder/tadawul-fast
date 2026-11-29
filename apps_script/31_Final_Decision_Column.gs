@@ -1,7 +1,33 @@
 /**
  * 31_Final_Decision_Column.gs
  * Emad Bahbah Financial Advisor - the FINAL DECISION column on the engine pages
- * Version: 1.4.0 (2026-11-19)
+ * Version: 1.5.0 (2026-11-29)
+ *   1.5.0: [ONE-WORD] THE MAIN PAGE CANNOT SAY "NO ORDER" WHILE THE PLAN HAS ONE (owner, Sun 29 Nov 2026 14:50 Riyadh,
+ *          pasting the Top_10_Investments line 'FEED ACTIONABLE - HELD (verdict age 468m) - SELECTED - 0 EXECUTABLE
+ *          TICKETS + 5 FAST-TRACK (SIZING SUSPENDED) + 4 GRACE-HELD (NO PLAN TODAY)': "but there is recommendations of
+ *          2 investable symbols I need all pages to be aligned"). That afternoon the Today Action Plan (14:42) bought
+ *          two US names (99 and 71 shares), while the main page's KPI read '0 exec + 5 fast-track suspended + 4 grace / 10',
+ *          its feed line '0 EXECUTABLE TICKETS ... NO PLAN TODAY', and both seats 'Research - no allocation' with a
+ *          0 ticket: the engine's own sizing (its feed HELD, fast-track sizing suspended) beside the plan's order. Row
+ *          3 and the FINAL DECISION column (30 columns to the right) carried the order; nothing told the reader that
+ *          the rest of the page was the engine's research. Now, on every tick, on Top_10_Investments only:
+ *            (a) row 3 names each order in the plan's own words ('BUY AAA.US - Buy 99 shares with a limit between
+ *                28.01 and 29.17; place the stop at 26.57 | BBB.US - ...', its 'Do today'; Codex P1 on #1121: the
+ *                Qty of a SELL or TAKE PROFIT row is the whole position) and says that the feed line, the KPIs and Ticket / Shares below are the engine's
+ *                research sizing and change no order; green when there is a buy, red when there is a sell (the line
+ *                never uses the words the readers look for in the feed line: FEED, SELECTED, EXECUTABLE TICKET);
+ *            (b) when the engine's sized tickets (Ticket SAR and Shares above 0) are not the plan's buys, the feed line
+ *                and the KPI 'Selected' cell turn grey and italic (a conditional rule of this file's own) and carry a
+ *                note 'ENGINE RESEARCH, NOT TODAY'S ORDERS ...' naming the plan's buys; when they agree, the rule and
+ *                the note go;
+ *            (c) each seat's Rank and Symbol read green when its final decision is BUY (red for SELL), and its Ticket
+ *                SAR and Shares grey and italic while the engine sizes it 0 - rules that look the decision up in
+ *                Final_Decisions (INDIRECT), so they follow the plan between ticks.
+ *          Formats and notes only: no value, formula, row or column of the page changes, so every reader of the page
+ *          (Decision Pages v2, the Daily Plan cut, the pre-open check, the acceptance and audit scripts) reads exactly
+ *          what the engine wrote. This file's rules carry the marker "fdc-one-word" in their formula and are the only
+ *          rules it replaces. Script Property FDC_ONE_WORD = 0 / off / false / no: the 1.4.0 row 3, and the rules
+ *          and notes of (b) and (c) are taken off on the next tick. fdcRemoveColumn takes them off too.
  *   1.4.0: THE OPEN TRIALS IN THE ROW OF EACH STOCK (owner, Thu 19 Nov 2026 18:46 Riyadh: "This new updat for news is
  *          linked with the recommdadtions pages like protofilo or investment pages"; 18:50, in Arabic: "do the best and most
  *          suitable for the project"). The two trials of that day - C-2 (evidence-only buy calls) and the news overlay
@@ -96,7 +122,7 @@
  * CONVENTIONS: ES5 only; no onOpen here.
  */
 'use strict';
-var FDC_VERSION = '1.4.0';   // lockstep with the header
+var FDC_VERSION = '1.5.0';   // lockstep with the header
 
 var FDC = {
   SOURCE: 'Final_Decisions',
@@ -156,6 +182,16 @@ var FDC = {
     COLORS_NEWS: [['FAVOURED', '#e8f0fe', '#1a4fa0'], ['AVOIDED', '#fff3e0', '#b45309'], ['MIXED', '#fff8e1', '#7a5d00'],
                   ['NEUTRAL', '#f7f7f7', '#6b7785'], ['NO ', '#f7f7f7', '#6b7785'], ['EXPIRED', '#f7f7f7', '#6b7785'],
                   ['n/a', '#f7f7f7', '#6b7785']]
+  },
+  ONE: {   // 1.5.0 [ONE-WORD]
+    PROP: 'FDC_ONE_WORD',
+    MARK: 'fdc-one-word',
+    NOTE: 'ENGINE RESEARCH, NOT TODAY\'S ORDERS',
+    GREY: '#6b7785',
+    GREY_BG: '#f1f3f4',
+    BUY: ['#e6f4ea', '#2e7d32'],
+    SELL: ['#fdecea', '#b3261e'],
+    NONE: ['#eef1f5', '#0f5c63']
   },
   COLORS: [['SELL', '#fdecea', '#b3261e'], ['BUY', '#e6f4ea', '#2e7d32'], ['HOLD', '#eef1f5', '#1b2a41'],
            ['WATCH', '#fff3e0', '#b45309'], ['DO NOT INVEST', '#f3dede', '#7b1f1f'], ['n/a', '#f7f7f7', '#6b7785']]
@@ -352,19 +388,112 @@ function fdcStaleH_() {
   return (v >= 1 && v <= 48) ? v : 6;
 }
 
-/* PURE (1.1.0 [TODAY-LINE]): Final_Decisions values -> the line for Top_10_Investments!A3, or '' when not read. */
-function fdcTodayLine_(vals, src, staleH) {
+/* PURE (1.1.0 [TODAY-LINE]): Final_Decisions values -> the line for Top_10_Investments!A3, or '' when not read.
+ * 1.5.0 [ONE-WORD] ('one' true): each order with its shares, limit and stop, and what the rest of the page is. */
+function fdcTodayLine_(vals, src, staleH, one) {
   if (!src || !src.ok) return '';
+  var old = src.ageH !== null && src.ageH > staleH;
+  if (one) {
+    var f = fdcFinalRows_(vals), b = [], x = [];
+    for (var i = 0; i < f.length; i++) { if (f[i].dec === 'BUY') b.push(fdcOrderText_(f[i])); else if (f[i].dec === 'SELL') x.push(fdcOrderText_(f[i])); }
+    return 'TODAY (Today Action Plan ' + src.at + (old ? ', OLD' : '') + '): BUY ' + (b.length ? b.join(' | ') : 'none') +
+      ' \u00b7 SELL ' + (x.length ? x.join(' | ') : 'none') + '. ' + (b.length || x.length ? 'These are today\'s orders (Today_Action_Plan). The feed line, the KPIs and Ticket SAR / Shares below are the ' +
+      'engine\'s research sizing and do not change them; each seat\'s decision is in the FINAL DECISION column at the right.' :
+      'No new order today; the board below is the engine\'s research.');
+  }
   var buy = [], sell = [];
   for (var r = 1; r < (vals || []).length; r++) {
     var sym = fdcTrim_(vals[r][0]), dec = fdcTrim_(vals[r][1]).toUpperCase();
     if (!sym) continue;
     if (dec === 'BUY') buy.push(sym); else if (dec === 'SELL') sell.push(sym);
   }
-  var old = src.ageH !== null && src.ageH > staleH;
   return 'TODAY (Today Action Plan ' + src.at + (old ? ', OLD' : '') + '): BUY ' + (buy.length ? buy.join(', ') : 'none') +
     ' \u00b7 SELL ' + (sell.length ? sell.join(', ') : 'none') + '. The FINAL DECISION of every seat is in the FINAL DECISION ' +
     'column at the right; orders come from Today_Action_Plan - this page is the engine\'s research.';
+}
+/* PURE (1.5.0): FDC_ONE_WORD -> on unless 0 / off / false / no. */
+function fdcOneOn_(raw) { return !/^(0|off|false|no)$/i.test(fdcTrim_(raw)); }
+/* PURE (1.5.0): a number from a cell ('5,117', 29, '' -> null). */
+function fdcNum_(v) {
+  if (typeof v === 'number') return isFinite(v) ? v : null;
+  var t = fdcTrim_(v).replace(/,/g, '');
+  if (!t || !/^-?\d+(\.\d+)?$/.test(t)) return null;
+  return parseFloat(t);
+}
+/* PURE (1.5.0): Final_Decisions values (header in the first row) -> [{ sym, dec, qty, limit, stop }]; columns by name. */
+function fdcFinalRows_(vals) {
+  vals = vals || [];
+  var head = vals[0] || [], at = {};
+  for (var c = 0; c < head.length; c++) { var h = fdcTrim_(head[c]); if (h && !at.hasOwnProperty(h)) at[h] = c; }
+  if (!at.hasOwnProperty('Symbol') || !at.hasOwnProperty('Decision')) return [];
+  var cell = function (row, name) { return at.hasOwnProperty(name) ? row[at[name]] : ''; }, out = [];
+  for (var r = 1; r < vals.length; r++) {
+    var row = vals[r] || [], sym = fdcTrim_(cell(row, 'Symbol')).toUpperCase();
+    if (!sym || /\s/.test(sym)) continue;
+    out.push({ sym: sym, dec: fdcTrim_(cell(row, 'Decision')).toUpperCase(), qty: fdcNum_(cell(row, 'Qty')),
+               limit: fdcTrim_(cell(row, 'Limit')), stop: fdcNum_(cell(row, 'Stop')), todo: fdcTrim_(cell(row, 'Do today')) });
+  }
+  return out;
+}
+/* PURE (1.5.0): one order as the plan words it: 'AAA.US - Buy 99 shares with a limit between ...' from its 'Do today'
+ * (Codex P1 on #1121: Qty is the whole position on a SELL or TAKE PROFIT row, and a sale already made or a buy already
+ * working asks for nothing new - only the plan's own instruction says what to do). Without one, a BUY reads
+ * 'AAA.US 99 at 28.01 - 29.17, stop 26.57' (each part only when the row has it) and a SELL its symbol alone. */
+function fdcOrderText_(r) {
+  if (r.todo) return r.sym + ' - ' + r.todo.replace(/\.\s*$/, '');
+  if (r.dec !== 'BUY') return r.sym;
+  return r.sym + (r.qty !== null && r.qty > 0 ? ' ' + (Math.round(r.qty * 10000) / 10000) : '') + (r.limit ? ' at ' + r.limit : '') +
+    (r.stop !== null && r.stop > 0 ? ', stop ' + (Math.round(r.stop * 100) / 100).toFixed(2) : '');
+}
+/* PURE (1.5.0): what the main page says against the plan. vals = Top_10_Investments values (from row 1). Returns
+ * { kpi: { row, col } | null (the KPI 'Selected' value cell, 1-based), banner: row | null (the feed line, 1-based),
+ *   seats: { first, last, symCol, rankCol, ticketCol, sharesCol, width } | null (1-based), engine: [sized seats],
+ *   plan: [BUY symbols], sell: [SELL symbols], differ } - differ when the engine's sized tickets are not the plan's
+ * buys. The feed line is found the way Decision Pages v2 finds it (the first row from the KPI row whose first cell
+ * holds FEED / SELECTED / EXECUTABLE, over 20 characters, not the status line). */
+function fdcAgreeState_(vals, finals) {
+  vals = vals || [];
+  var kr = -1, selCol = -1, r, c;
+  for (r = 0; r < vals.length && kr < 0; r++) {
+    var row = vals[r] || [];
+    for (c = 0; c < row.length; c++) { var cl = fdcTrim_(row[c]); if (/^entered cash/i.test(cl) || /^deployable \(sar\)$/i.test(cl)) { kr = r; break; } }
+  }
+  if (kr >= 0) { for (c = 0; c < (vals[kr] || []).length; c++) if (fdcTrim_(vals[kr][c]) === 'Selected') selCol = c; }
+  var br = -1;
+  for (r = kr >= 0 ? kr : 0; r < vals.length && br < 0; r++) {
+    var a = fdcTrim_((vals[r] || [])[0]);
+    if (/FEED|SELECTED|EXECUTABLE/.test(a) && a.length > 20 && !/^Status/.test(a) && a.indexOf('TODAY (') !== 0) br = r;   // never row 3's own line
+  }
+  var t = fdcFindTable_(vals, FDC.PAGES[0].need, 'blank'), seats = null, engine = [];
+  if (t && t.rows.length) {
+    var h = vals[t.hdr - 1], idx = {};
+    for (c = 0; c < h.length; c++) { var n = fdcTrim_(h[c]); if (n && !idx.hasOwnProperty(n)) idx[n] = c; }
+    seats = { first: t.rows[0], last: t.rows[t.rows.length - 1], symCol: t.symCol, rankCol: idx.Rank + 1,
+              ticketCol: idx['Ticket SAR'] + 1, sharesCol: idx.Shares + 1, width: t.col - 2 };
+    for (var i = 0; i < t.rows.length; i++) {
+      var sr = vals[t.rows[i] - 1], tk = fdcNum_(sr[idx['Ticket SAR']]), sh = fdcNum_(sr[idx.Shares]);
+      if (tk !== null && tk > 0 && sh !== null && sh > 0) engine.push(fdcTrim_(sr[t.symCol - 1]).toUpperCase());
+    }
+  }
+  var plan = [], sell = [];
+  for (var k = 0; k < (finals || []).length; k++) { if (finals[k].dec === 'BUY') plan.push(finals[k].sym); else if (finals[k].dec === 'SELL') sell.push(finals[k].sym); }
+  engine.sort(); plan.sort(); sell.sort();
+  return { kpi: kr >= 0 && selCol >= 0 && kr + 1 < vals.length ? { row: kr + 2, col: selCol + 1 } : null, banner: br >= 0 ? br + 1 : null,
+           seats: seats, engine: engine, plan: plan, sell: sell, differ: engine.join(',') !== plan.join(',') };
+}
+/* PURE (1.5.0): the note on the feed line and the KPI cell while the engine and the plan differ. */
+function fdcOneNote_(st, at) {
+  return FDC.ONE.NOTE + ' - the engine\'s own feed and sizing (' + (st.engine.length ? st.engine.length + ' sized ticket(s): ' + st.engine.join(', ') : 'it sizes no ticket') +
+    '). Today\'s orders come from Today_Action_Plan (' + at + '): ' + (st.plan.length ? 'BUY ' + st.plan.join(', ') : 'no buy') +
+    (st.sell.length ? '; SELL ' + st.sell.join(', ') : '') + '. Row 3 and the FINAL DECISION column carry them with their shares, limit and stop.';
+}
+/* PURE (1.5.0): the custom formulas of this file's rules (each carries the marker). sym = '$B20' style anchor. */
+function fdcOneFormulas_(symA1, ticketA1, sharesA1) {
+  var m = 'LEN("' + FDC.ONE.MARK + '")>0', look = 'IFERROR(VLOOKUP(TRIM(' + symA1 + '),INDIRECT("' + FDC.SOURCE + '!$A:$B"),2,FALSE),"")';
+  return { flag: '=' + m,
+           buy: '=AND(' + m + ',' + look + '="BUY")',
+           sell: '=AND(' + m + ',' + look + '="SELL")',
+           unsized: '=AND(' + m + ',' + look + '="BUY",N(' + ticketA1 + ')*N(' + sharesA1 + ')=0)' };
 }
 /* PURE (1.1.0 [RE-RUN]): the Top 10 status cell -> { run: 'yyyy-MM-dd HH:mm:ss', minutes } when it reads running, else null. */
 function fdcStuck_(status, nowMs) {
@@ -543,7 +672,10 @@ function fdcTick() {
       try { out.push(fdcStampPage_(ss, FDC.PAGES[i], src, staleH, rs, ts)); }
       catch (e) { out.push(FDC.PAGES[i].name + ': ' + String(e && e.message || e).slice(0, 120)); }
     }
-    try { out.push(fdcStampToday_(ss, src, staleH)); } catch (eT) { out.push('A3: ' + String(eT && eT.message || eT).slice(0, 80)); }   // 1.1.0
+    var oneOn = true;
+    try { oneOn = fdcOneOn_(PropertiesService.getScriptProperties().getProperty(FDC.ONE.PROP)); } catch (eO) { oneOn = true; }   // 1.5.0
+    try { out.push(fdcStampToday_(ss, src, staleH, oneOn)); } catch (eT) { out.push('A3: ' + String(eT && eT.message || eT).slice(0, 80)); }   // 1.1.0
+    try { out.push(fdcStampOneWord_(ss, src, staleH, oneOn)); } catch (eW) { out.push('one word: ' + String(eW && eW.message || eW).slice(0, 80)); }   // 1.5.0
     rerun = fdcRerunCheck_(ss);   // 1.1.0: decided under the lock, run after it is released
     if (rerun) out.push('re-run of the ' + fdcRunLabel_(rerun) + ' render started');
     line = new Date().toISOString().slice(0, 16) + 'Z \u00b7 ' + (src.ok ? FDC.SOURCE + ' ' + src.at : FDC.SOURCE + ' not read') + ' \u00b7 ' + out.join(' \u00b7 ');
@@ -576,17 +708,81 @@ function fdcRerunTop10() {
   return 'ran';
 }
 /* 1.1.0 [TODAY-LINE]: Top_10_Investments!A3, only while it is empty or already this line. */
-function fdcStampToday_(ss, src, staleH) {
+function fdcStampToday_(ss, src, staleH, one) {
   var sh = ss.getSheetByName(FDC.T10), fd = ss.getSheetByName(FDC.SOURCE);
   if (!sh) return 'A3: skipped';
   var cell = sh.getRange(3, 1), cur = fdcTrim_(cell.getValues()[0][0]);
   if (cur && cur.indexOf('TODAY (') !== 0) return 'A3: not empty, left';
   if (!fd) { if (cur) cell.setValue(''); return 'A3: cleared (' + FDC.SOURCE + ' missing)'; }   // Codex P2, #1003: never an old line
-  var vals = fd.getLastRow() > 1 ? fd.getRange(1, 1, Math.min(fd.getLastRow(), 400), 2).getValues() : [];
-  var line = fdcTodayLine_(vals, src, staleH);
+  var vals = fd.getLastRow() > 1 ? fd.getRange(1, 1, Math.min(fd.getLastRow(), 400), one ? Math.min(Math.max(fd.getLastColumn(), 2), 13) : 2).getValues() : [];
+  var line = fdcTodayLine_(vals, src, staleH, one);
   if (!line) { if (cur) cell.setValue(''); return 'A3: cleared (no current decisions)'; }
-  cell.setValue(line).setFontWeight('bold').setFontColor('#0f5c63').setWrap(false);
-  return 'A3: today line';
+  if (!one) { cell.setValue(line).setFontWeight('bold').setFontColor('#0f5c63').setWrap(false); return 'A3: today line'; }
+  var f = fdcFinalRows_(vals), nb = 0, ns = 0;   // 1.5.0 [ONE-WORD]: the colour says whether there is an order
+  for (var i = 0; i < f.length; i++) { if (f[i].dec === 'BUY') nb++; else if (f[i].dec === 'SELL') ns++; }
+  var c = ns ? FDC.ONE.SELL : (nb ? FDC.ONE.BUY : FDC.ONE.NONE);
+  cell.setValue(line).setFontWeight('bold').setFontColor(c[1]).setBackground(c[0]).setWrap(false);
+  return 'A3: today line (' + nb + ' buy, ' + ns + ' sell)';
+}
+/* 1.5.0 [ONE-WORD]: whether a conditional rule is one of this file's (its custom formula carries the marker). */
+function fdcIsOneRule_(rule) {
+  try {
+    var bc = rule && rule.getBooleanCondition ? rule.getBooleanCondition() : null;
+    if (!bc || !bc.getCriteriaValues) return false;
+    var v = bc.getCriteriaValues();
+    return String(v && v.length ? v[0] : '').indexOf(FDC.ONE.MARK) >= 0;
+  } catch (e) { return false; }
+}
+/* 1.5.0 [ONE-WORD]: the feed line, the KPI cell and the seats of Top_10_Investments against the plan (formats and
+ * notes only). on = false takes this file's rules and notes off (FDC_ONE_WORD = off, fdcRemoveColumn). */
+function fdcStampOneWord_(ss, src, staleH, on) {
+  var sh = ss.getSheetByName(FDC.T10), O = FDC.ONE;
+  if (!sh) return 'one word: skipped';
+  var lastRow = Math.min(sh.getLastRow(), FDC.MAX_ROWS), lastCol = Math.min(sh.getLastColumn(), FDC.MAX_COLS);
+  var vals = lastRow > 0 && lastCol > 0 ? sh.getRange(1, 1, lastRow, lastCol).getValues() : [];
+  var fd = ss.getSheetByName(FDC.SOURCE);
+  var fvals = on && fd && fd.getLastRow() > 1 ? fd.getRange(1, 1, Math.min(fd.getLastRow(), 400), Math.min(Math.max(fd.getLastColumn(), 1), 13)).getValues() : [];
+  var st = fdcAgreeState_(vals, fdcFinalRows_(fvals));
+  var fresh = !!(on && src && src.ok && !(src.ageH !== null && src.ageH > staleH)), mark = fresh && st.differ;
+  var cells = [];
+  if (st.banner) cells.push(sh.getRange(st.banner, 1));
+  if (st.kpi) cells.push(sh.getRange(st.kpi.row, st.kpi.col));
+  var note = mark ? fdcOneNote_(st, src.at) : '';
+  for (var i = 0; i < cells.length; i++) {
+    var cur = '';
+    try { cur = String(cells[i].getNote() || ''); } catch (eN) { cur = ''; }
+    if (mark) { if (cur !== note) cells[i].setNote(note); }
+    else if (cur.indexOf(O.NOTE) === 0) cells[i].setNote('');
+  }
+  var rules = sh.getConditionalFormatRules(), keep = [], mine = 0;
+  for (var j = 0; j < rules.length; j++) { if (fdcIsOneRule_(rules[j])) mine++; else keep.push(rules[j]); }
+  var added = 0, rule = function (formula, ranges, fg, bg, italic, bold) {
+    var b = SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied(formula).setFontColor(fg);
+    if (bg) b = b.setBackground(bg);
+    if (italic) b = b.setItalic(true);
+    if (bold) b = b.setBold(true);
+    keep.push(b.setRanges(ranges).build()); added++;
+  };
+  if (fresh) {
+    var s = st.seats, f = fdcOneFormulas_(s ? '$' + fdcColLetter_(s.symCol) + s.first : '$B1', s ? '$' + fdcColLetter_(s.ticketCol) + s.first : '$K1',
+                                         s ? '$' + fdcColLetter_(s.sharesCol) + s.first : '$L1');
+    if (mark) {
+      var grey = [];
+      if (st.banner) grey.push(sh.getRange(st.banner, 1, 1, Math.max(1, s ? s.width : 1)));
+      if (st.kpi) grey.push(sh.getRange(st.kpi.row, st.kpi.col));
+      if (grey.length) rule(f.flag, grey, O.GREY, O.GREY_BG, true, false);
+    }
+    if (s && s.rankCol > 0 && s.ticketCol > 0 && s.sharesCol > 0) {
+      var n = s.last - s.first + 1, id = sh.getRange(s.first, Math.min(s.rankCol, s.symCol), n, Math.abs(s.symCol - s.rankCol) + 1);
+      rule(f.sell, [id], O.SELL[1], O.SELL[0], false, true);
+      rule(f.buy, [id], O.BUY[1], O.BUY[0], false, true);
+      rule(f.unsized, [sh.getRange(s.first, Math.min(s.ticketCol, s.sharesCol), n, Math.abs(s.sharesCol - s.ticketCol) + 1)], O.GREY, '', true, false);
+    }
+  }
+  if (added || mine) sh.setConditionalFormatRules(keep);
+  if (!on) return 'one word: ' + (mine ? mine + ' rule(s) taken off' : 'off');
+  if (!fresh) return 'one word: ' + (src && src.ok ? FDC.SOURCE + ' OLD' : FDC.SOURCE + ' not read') + ', nothing marked';
+  return 'one word: plan BUY ' + st.plan.length + ', engine ' + st.engine.length + ' sized' + (mark ? ' - the feed line and KPI marked engine research' : ' - they agree');
 }
 /* 1.1.0 [RE-RUN]: the stopped render to re-run now ('' = none); records it so it is done once. */
 function fdcRerunCheck_(ss) {
@@ -635,6 +831,7 @@ function fdcRemoveColumn() {
     sh.getRange(t.hdr, t.col, lastRow - t.hdr + 1, 1).clear();
     out.push(cfg.name + ': removed from column ' + fdcColLetter_(t.col) + gone);
   }
+  try { out.push(fdcStampOneWord_(ss, null, 6, false)); } catch (eW) {}   // 1.5.0: this file's rules and notes go with it
   try {   // 1.1.0: the today line goes with it
     var t10 = ss.getSheetByName(FDC.T10);
     if (t10 && fdcTrim_(t10.getRange(3, 1).getValues()[0][0]).indexOf('TODAY (') === 0) { t10.getRange(3, 1).setValue(''); out.push('A3 today line removed'); }
@@ -657,6 +854,24 @@ function fdcStatus() {
 function fdcNotify_(msg) {
   try { Logger.log(msg); } catch (e) {}
   try { SpreadsheetApp.getActive().toast(String(msg).slice(0, 300), 'FINAL DECISION column', 8); } catch (e2) {}
+}
+/* The self-test core of 1.5.0 [ONE-WORD] (pure). */
+function fdcOneCoreOk_() {
+  var fin = [['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop'], ['AAA.US', 'BUY', 'Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57.', 99, '28.01 - 29.17', 26.5696], ['AX.US', 'HOLD', 'Hold', 10, '', 83.88]];
+  var rows = fdcFinalRows_(fin);
+  var page = [['TOP 10'], ['Status:', 'Last run x | status: ok'], [''], ['KPIs'], ['Entered cash (SAR)', 'Exp', 'Selected'], [1, '', '0 exec + 5 fast-track suspended'], [''],
+    ['\u2139 FEED ACTIONABLE \u2014 HELD (verdict age 468m) \u2014 SELECTED \u2014 0 EXECUTABLE TICKETS'], ['Rank', 'Symbol', 'Name', 'Ticket SAR', 'Shares'],
+    [1, 'AAA.US', 'Aaa', 0, 0], [2, 'ZZZ.US', 'Zzz', 5117, 29], ['']];
+  var st = fdcAgreeState_(page, rows), agree = fdcAgreeState_(page, [{ sym: 'ZZZ.US', dec: 'BUY' }]);
+  var line = fdcTodayLine_(fin, { ok: true, at: '2026-11-29 14:42', ageH: 0 }, 6, true), f = fdcOneFormulas_('$B10', '$D10', '$E10');
+  return rows.length === 2 && fdcOrderText_(rows[0]) === 'AAA.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57' &&
+    fdcOrderText_({ sym: 'X.US', dec: 'BUY', qty: 9, limit: '1 - 2', stop: 0.9, todo: '' }) === 'X.US 9 at 1 - 2, stop 0.90' &&
+    fdcOrderText_({ sym: 'X.US', dec: 'SELL', qty: 10, limit: '', stop: null, todo: '' }) === 'X.US' &&
+    line.indexOf('): BUY AAA.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57 \u00b7 SELL none. These are today\'s orders') > 0 &&
+    st.kpi.row === 6 && st.kpi.col === 3 && st.banner === 8 && st.seats.first === 10 && st.seats.last === 11 && st.seats.ticketCol === 4 &&
+    st.engine.join(',') === 'ZZZ.US' && st.plan.join(',') === 'AAA.US' && st.differ && !agree.differ &&
+    fdcOneNote_(st, 'x').indexOf(FDC.ONE.NOTE) === 0 && f.buy.indexOf('INDIRECT("Final_Decisions!$A:$B")') > 0 && f.buy.indexOf(FDC.ONE.MARK) > 0 &&
+    f.unsized.indexOf('N($D10)*N($E10)=0') > 0 && fdcOneOn_('') && !fdcOneOn_(' off ') && fdcNum_('5,117') === 5117 && fdcNum_('') === null;
 }
 /* The self-test core (pure). */
 function fdcCoreOk_() {
@@ -692,6 +907,7 @@ function fdcCoreOk_() {
       fdcStuck_('Last run 2026-11-16 08:10:08 | status: ok | SKIPPED render 2026-11-16 08:49:57 (out of time: t+331.9s, paint budget 300s) - x', Date.UTC(2026, 10, 16, 5, 50, 57)).run === 'skipped 2026-11-16 08:49:57' &&
       fdcRerunDue_({ run: 's', minutes: 1, skipped: true }, '', 9, true) && fdcRerunCount_('2026-11-16|3', '2026-11-16') === 3 &&
       fdcRerunCount_('2026-11-15|3', '2026-11-16') === 0 && fdcRiyadhDay_(Date.UTC(2026, 10, 15, 21, 30)) === '2026-11-16' &&
-      fdcTodayLine_([['Symbol', 'Decision'], ['AX.US', 'BUY'], ['DDI.US', 'HOLD']], { ok: true, at: 'x', ageH: 0 }, 6).indexOf('BUY AX.US \u00b7 SELL none') > 0;
+      fdcTodayLine_([['Symbol', 'Decision'], ['AX.US', 'BUY'], ['DDI.US', 'HOLD']], { ok: true, at: 'x', ageH: 0 }, 6).indexOf('BUY AX.US \u00b7 SELL none') > 0 &&
+      fdcOneCoreOk_();
   } catch (e) { return false; }
 }

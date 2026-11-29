@@ -25,6 +25,14 @@
  *       rollback
  *   S17 (1.4.0, Codex P2 on #1036) news labels past the end of their window: EXPIRED in the header and the cells,
  *       the C-2 cells untouched; the last day of the window still shows the tilt
+ *   S18 (1.5.0 [ONE-WORD]) row 3 names each order in the plan's own words (its Do today: a TAKE PROFIT sells half,
+ *       a working buy asks for nothing new - Codex P1 on #1121), coloured by the day's orders;
+ *       FDC_ONE_WORD = off is the 1.4.0 line
+ *   S19 (1.5.0) the engine and the plan differ: the feed line and the KPI 'Selected' cell get this file's grey rule
+ *       and a note; they agree: rule and note go; no value or formula of the page changes
+ *   S20 (1.5.0) the seats: green Rank / Symbol for a BUY, red for a SELL, grey Ticket SAR / Shares for a BUY the
+ *       engine sized 0 - rules that look up their own row in Final_Decisions; replaced, never duplicated, per tick
+ *   S21 (1.5.0) an OLD Final_Decisions marks nothing; FDC_ONE_WORD = off and fdcRemoveColumn take rules and notes off
  * The last line is 'PASS k/k' (exit 1 on any failure).
  */
 'use strict';
@@ -70,7 +78,8 @@ function makeSheet(name, grid) {
         setFormulas(g) { if (g.length !== nr || g.some(row => row.length !== nc)) throw new Error('shape'); g.forEach((row, i) => row.forEach((f, j) => { const x = cell(r + i, c + j); if (f) { x.f = f; x.v = ''; } else { delete x.f; x.v = ''; } })); return self; },
         clearContent() { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) { const x = cells.get(key(r + i, c + j)); if (x) { delete x.f; x.v = ''; } } return self; },
         clear() { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) cells.delete(key(r + i, c + j)); return self; },
-        setNote(t) { const x = cell(r, c); if (t) x.note = t; else delete x.note; return self; }
+        setNote(t) { const x = cell(r, c); if (t) x.note = t; else delete x.note; return self; },
+        getNote() { const x = cells.get(key(r, c)); return x && x.note ? x.note : ''; }
       };
       ['setFontWeight', 'setFontColor', 'setBackground', 'setWrap', 'setVerticalAlignment', 'setFontSize'].forEach(m => { self[m] = v => { for (let i = 0; i < nr; i++) for (let j = 0; j < nc; j++) cell(r + i, c + j)[m] = v; return self; }; });
       return self;
@@ -84,7 +93,7 @@ function makeEnv(sheets, opts) {
   for (const n of Object.keys(sheets)) book._s.set(n, makeSheet(n, sheets[n]));
   const props = Object.assign({}, opts.props || {}), triggers = [], logs = [];
   class FakeDate extends Date { constructor(...a) { if (a.length === 0) super(NOW); else super(...a); } static now() { return NOW; } }
-  const ruleBuilder = () => { const spec = {}; const b = { whenTextStartsWith(t) { spec.text = t; return b; }, setBackground(v) { spec.bg = v; return b; }, setFontColor(v) { spec.fg = v; return b; }, setRanges(rs) { spec.ranges = rs; return b; }, build() { return { spec, getRanges: () => spec.ranges }; } }; return b; };
+  const ruleBuilder = () => { const spec = {}; const b = { whenTextStartsWith(t) { spec.text = t; return b; }, whenFormulaSatisfied(f) { spec.formula = f; return b; }, setBackground(v) { spec.bg = v; return b; }, setFontColor(v) { spec.fg = v; return b; }, setItalic(v) { spec.italic = v; return b; }, setBold(v) { spec.bold = v; return b; }, setRanges(rs) { spec.ranges = rs; return b; }, build() { return { spec, getRanges: () => spec.ranges, getBooleanCondition: () => ({ getCriteriaValues: () => [spec.formula !== undefined ? spec.formula : spec.text] }) }; } }; return b; };
   const ctx = {
     Date: FakeDate,
     SpreadsheetApp: { getActive: () => book, newConditionalFormatRule: ruleBuilder },
@@ -145,6 +154,8 @@ test('S1 Top_10_Investments: one column right of the seats table, a formula per 
   eq(formulaRows(t10, 32).join(','), '20,21,22', 'the three seat rows');
   ok(t10._cells.get('20:32').f.indexOf('INDIRECT("R"&ROW()&"C2",FALSE)') > 0, 'the formula reads its own row\'s Symbol (column B)');
   const after = snapshot(t10, 30); delete after['3:1'];   // 1.1.0: A3 carries the today line (S8)
+  ok(/^ENGINE RESEARCH, NOT TODAY'S ORDERS/.test(t10._cells.get('18:1').note), '1.5.0: the feed line carries a note (S19)');
+  after['18:1'] = JSON.stringify({ v: t10._cells.get('18:1').v });   // the note only: its value stays
   eq(JSON.stringify(after), JSON.stringify(before), 'every other cell of the page itself is unchanged');
   ok(hc > 31, 'outside A1:AE60, the range the Today Action Plan reads');
   eq(t10._widths[32], 330);
@@ -183,9 +194,10 @@ test('S4 a second tick reuses the column and replaces only its own colour rules'
   const heads = []; for (const [k, x] of sh._cells) if (typeof x.v === 'string' && /^FINAL DECISION/.test(x.v)) heads.push(k);
   eq(heads.join(','), '19:32', 'one header');
   const rules = sh._rules();
-  eq(rules.length, 7, 'the page\'s own rule + six of ours');
+  eq(rules.length, 11, 'the page\'s own rule + six of ours + four of 1.5.0 [ONE-WORD]');
   ok(rules[0] === other, 'the page\'s rule kept first');
-  eq(rules.slice(1).map(r => r.spec.text).join('|'), 'SELL|BUY|HOLD|WATCH|DO NOT INVEST|n/a');
+  eq(rules.slice(1, 7).map(r => r.spec.text).join('|'), 'SELL|BUY|HOLD|WATCH|DO NOT INVEST|n/a');
+  ok(rules.slice(7).every(r => r.spec.formula.indexOf('fdc-one-word') > 0), 'the 1.5.0 rules last, each marked');
   // a rebuilt page (cleared) gets the column back
   const fresh = makeEnv(world());
   fresh.ctx.fdcTick();
@@ -228,7 +240,7 @@ test('S6 the lock, the trigger and the rollback', () => {
   ok(colOf(env.book.getSheetByName('Portfolio_Decision'), /^FINAL DECISION/), 'install stamps the pages now');
   ok(/trigger installed .* self-test ok .* last tick: 2026-11-16T06:00Z/.test(env.ctx.fdcStatus()), env.ctx.fdcStatus());
   const out = env.ctx.fdcRemoveColumn();
-  eq(out.join(' | '), 'Top_10_Investments: removed from column AF and 2 trial column(s) | Portfolio_Decision: removed from column AB and 2 Holding Read column(s) and 2 trial column(s) | My_Portfolio: 2 note(s) removed | A3 today line removed');
+  eq(out.join(' | '), 'Top_10_Investments: removed from column AF and 2 trial column(s) | Portfolio_Decision: removed from column AB and 2 Holding Read column(s) and 2 trial column(s) | My_Portfolio: 2 note(s) removed | one word: 4 rule(s) taken off | A3 today line removed');
   ok(!colOf(env.book.getSheetByName('Portfolio_Decision'), /^(LAST SESSION|NEXT SESSION READ)/), 'the Holding Read columns are gone too');
   ok(!env.book.getSheetByName('My_Portfolio')._cells.get('1:3').note, 'the note is gone');
   eq(env.book.getSheetByName('Top_10_Investments')._cells.get('3:1').v, '', 'the today line is gone');
@@ -245,11 +257,11 @@ test('S7 the self-test core, ES5 / ASCII, version lockstep', () => {
   ok(env.ctx.fdcCoreOk_() === true, 'core');
   ok(!/[^\x00-\x7F]/.test(SRC), 'ASCII');
   ok(!/\b(let|const)\s|=>|`/.test(SRC), 'ES5');
-  ok(/ \* Version: 1\.4\.0 \(2026-11-19\)/.test(SRC) && /var FDC_VERSION = '1\.4\.0';/.test(SRC), 'version lockstep');
+  ok(/ \* Version: 1\.5\.0 \(2026-11-29\)/.test(SRC) && /var FDC_VERSION = '1\.5\.0';/.test(SRC), 'version lockstep');
 });
 
 test('S8 (1.1.0) the today line in Top_10_Investments!A3: written when empty, kept current, never over other text', () => {
-  const env = makeEnv(world());
+  const env = makeEnv(world(), { props: { FDC_ONE_WORD: 'off' } });   // the 1.4.0 line (1.5.0: S18)
   env.ctx.fdcTick();
   const t10 = env.book.getSheetByName('Top_10_Investments');
   eq(t10._cells.get('3:1').v, 'TODAY (Today Action Plan 2026-11-16 08:41): BUY AX.US \u00b7 SELL none. The FINAL DECISION of every seat is in the FINAL DECISION column at the right; orders come from Today_Action_Plan - this page is the engine\'s research.');
@@ -500,7 +512,9 @@ test('S14 (1.4.0) the two Trial_Labels columns: Top 10 right of FINAL DECISION, 
   eq(t10._cells.get('20:34').f, '=IFERROR(' + atT('D') + '&"","n/a — not on Trial_Labels")');
   eq(t10._cells.get('21:33').f, t10._cells.get('20:33').f, 'every row carries the same formula: it reads its own row\'s symbol');
   eq(pdS._cells.get('6:31').f, t10._cells.get('20:33').f, 'both pages: Symbol in column B');
-  eq(JSON.stringify(snapshot(t10, 30)) === JSON.stringify(b10) || (() => { const a = snapshot(t10, 30); delete a['3:1']; const b = Object.assign({}, b10); delete b['3:1']; return JSON.stringify(a) === JSON.stringify(b); })(), true, 'Top 10: the page itself is unchanged');
+  eq(JSON.stringify(snapshot(t10, 30)) === JSON.stringify(b10) || (() => { const a = snapshot(t10, 30); delete a['3:1']; const b = Object.assign({}, b10); delete b['3:1'];
+    if (a['18:1']) a['18:1'] = JSON.stringify({ v: t10._cells.get('18:1').v });   // 1.5.0: a note on the feed line, its value unchanged (S19)
+    return JSON.stringify(a) === JSON.stringify(b); })(), true, 'Top 10: the page itself is unchanged');
   eq(JSON.stringify(snapshot(pdS, 27)), JSON.stringify(bpd), 'Portfolio_Decision: A:AA unchanged');
   eq(colOf(t10, /^FINAL DECISION/).join(':'), '19:32', 'FINAL DECISION stays in AF');
   eq(colOf(pdS, /^FINAL DECISION/).join(':') + ' ' + colOf(pdS, /^LAST SESSION/).join(':'), '5:28 5:29', 'and the Holding Read where they were');
@@ -567,13 +581,14 @@ test('S16 (1.4.0) colours of their own; a second tick reuses the columns; a head
   const heads = []; for (const [k, x] of sh._cells) if (typeof x.v === 'string' && /^(FINAL DECISION|C-2 TRIAL|NEWS TRIAL)/.test(x.v)) heads.push(k);
   eq(heads.sort().join(','), '19:32,19:33,19:34', 'one header each after two ticks');
   const rules = sh._rules();
-  eq(rules.length, 1 + 6 + 5 + 7, 'the page\'s rule, six for FINAL DECISION, five for C-2, seven for the news');
+  eq(rules.length, 1 + 6 + 5 + 7 + 4, 'the page\'s rule, six for FINAL DECISION, five for C-2, seven for the news, four of 1.5.0');
   ok(rules[0] === other, 'the page\'s rule kept first');
   eq(rules.slice(7, 12).map(r => r.spec.text).join('|'), 'KEEPS|PARTLY|DROPS|NO |n/a');
-  eq(rules.slice(12).map(r => r.spec.text).join('|'), 'FAVOURED|AVOIDED|MIXED|NEUTRAL|NO |EXPIRED|n/a');
+  eq(rules.slice(12, 19).map(r => r.spec.text).join('|'), 'FAVOURED|AVOIDED|MIXED|NEUTRAL|NO |EXPIRED|n/a');
   ok(rules.slice(7, 12).every(r => r.spec.ranges[0].getColumn() === 33 && r.spec.ranges[0].getRow() === 20 && r.spec.ranges[0].getNumRows() === 3), 'C-2 rules on the C-2 cells');
-  ok(rules.slice(12).every(r => r.spec.ranges[0].getColumn() === 34), 'news rules on the news cells');
-  ok(!rules.slice(7).some(r => /^#(e6f4ea|fdecea)$/.test(r.spec.bg)), 'never the BUY green or the SELL red');
+  ok(rules.slice(12, 19).every(r => r.spec.ranges[0].getColumn() === 34), 'news rules on the news cells');
+  ok(rules.slice(19).every(r => /fdc-one-word/.test(r.spec.formula)), '1.5.0: its four rules last');
+  ok(!rules.slice(7, 19).some(r => /^#(e6f4ea|fdecea)$/.test(r.spec.bg)), 'never the BUY green or the SELL red');
   // Portfolio_Decision: FINAL DECISION, the read and the trials, each with their own rules
   const pdS = env.book.getSheetByName('Portfolio_Decision');
   eq(pdS._rules().length, 6 + 11 + 5 + 7);
@@ -631,6 +646,139 @@ test('S17 (1.4.0, Codex P2 on #1036) news labels past the end of their window sa
   ok(!c.fdcNewsExpired_({ ok: false, newsUntil: '2026-11-01' }, Date.UTC(2026, 10, 16, 6, 0)), 'an unread tab is not called expired');
   ok(c.fdcNewsExpired_({ ok: true, newsUntil: '2026-11-15' }, Date.UTC(2026, 10, 15, 21, 0)), '00:00 Riyadh on the 16th');
   ok(!c.fdcNewsExpired_({ ok: true, newsUntil: '2026-11-15' }, Date.UTC(2026, 10, 15, 20, 59)), '23:59 Riyadh on the 15th');
+});
+
+// ----------------------------------------------------------------------------- 1.5.0 [ONE-WORD]
+function mainPage(rows) {   // the live layout: panel, KPIs at rows 14-16, the feed line at row 18, the seats from row 19
+  const g = [['TOP 10 INVESTMENTS — DECISION'], ['Status:', 'Last run 2026-11-29 14:13:00 | status: ok | output: HELD'], [''], ['CONTROL PANEL'], ['Cash Available (SAR)', 30688]];
+  while (g.length < 13) g.push(['']);
+  g.push(['KPIs']);
+  g.push(['Entered cash (SAR)', 'Exp. Gain TP1 (SAR)', 'Selected', 'Blended Reliability', 'Blended R/R (TP2)', 'Scanned', 'Passed']);
+  g.push([22610, '—', '0 exec + 5 fast-track suspended + 4 grace / 10', '', '', 9727, 10]);
+  g.push(['']);
+  g.push(['ℹ FEED ACTIONABLE — HELD (verdict age 468m) — SELECTED — 0 EXECUTABLE TICKETS + 5 FAST-TRACK (SIZING SUSPENDED) + 4 GRACE-HELD (NO PLAN TODAY)']);
+  g.push(T10_HEAD);
+  (rows || [['BBB.US', 0, 0], ['CCC.US', 0, 0], ['DDD.US', 0, 0]]).forEach((s, i) => g.push(pad([i + 1, s[0], 'Name ' + i, 'NYSE', 'Ind', 'USD', 3.75, 40, 150, '', s[1], s[2]], 30)));
+  g.push(['']); g.push(['ALL QUALIFIED — INVEST opportunity set (3)']);
+  return g.map(r => pad(r, 30));
+}
+function finalsOW(rows, at) {
+  const head = ['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop', 'Cost SAR', 'Why', 'Rule of record', 'Other', 'Analysis differs on', 'Decided At (Riyadh)', 'Version'];
+  const todo = r => r[5] !== undefined ? r[5] : r[1] === 'BUY' ? 'Buy ' + r[2] + ' shares with a limit between ' + String(r[3]).replace(' - ', ' and ') + '; place the stop at ' + r[4].toFixed(2) + '.'
+    : r[1] === 'SELL' ? 'Sell all ' + r[2] + '.' : 'Hold.';   // today_action_plan.py's own wording
+  return [head].concat(rows.map(r => [r[0], r[1], todo(r), r[2] || '', r[3] || '', r[4] || '', '', '', 'Daily Plan', '', 'none', at || '2026-11-29 14:42', '1.9.0']));
+}
+const OW_NOW = Date.UTC(2026, 10, 29, 11, 50);   // 14:50 Riyadh
+function envOW(o, opts) {
+  const w = Object.assign({ Top_10_Investments: mainPage(), Portfolio_Decision: pd(), My_Portfolio: mp(),
+    Final_Decisions: finalsOW([['BBB.US', 'BUY', 99, '28.01 - 29.17', 26.5696], ['CCC.US', 'BUY', 71, '38.88 - 40.48', 36.8736], ['DDD.US', 'WATCH']]) }, o || {});
+  const env = makeEnv(w, opts);
+  env.ctx.Date = class extends Date { constructor(...a) { if (a.length === 0) super(OW_NOW); else super(...a); } static now() { return OW_NOW; } };
+  vm.runInContext('Date = this.Date;', env.ctx);
+  return env;
+}
+
+test('S18 (1.5.0) row 3 names each order in the plan\'s own words (its Do today); off is the 1.4.0 line', () => {
+  let env = envOW();
+  const line = env.ctx.fdcTick();
+  const a3 = env.book.getSheetByName('Top_10_Investments')._cells.get('3:1');
+  eq(a3.v, 'TODAY (Today Action Plan 2026-11-29 14:42): BUY BBB.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57 | ' +
+    'CCC.US - Buy 71 shares with a limit between 38.88 and 40.48; place the stop at 36.87 · SELL none. ' +
+    'These are today\'s orders (Today_Action_Plan). The feed line, the KPIs and Ticket SAR / Shares below are the engine\'s research sizing and do not change them; ' +
+    'each seat\'s decision is in the FINAL DECISION column at the right.');
+  eq(a3.setBackground, '#e6f4ea'); eq(a3.setFontColor, '#2e7d32'); ok(/A3: today line \(2 buy, 0 sell\)/.test(line), line);
+  ok(!/FEED|SELECTED|EXECUTABLE TICKET/.test(a3.v), 'never the words the readers look for in the feed line');
+  env = envOW({ Final_Decisions: finalsOW([['DDD.US', 'WATCH'], ['EEE.US', 'SELL', 5]]) });
+  env.ctx.fdcTick();
+  const s3 = env.book.getSheetByName('Top_10_Investments')._cells.get('3:1');
+  ok(/: BUY none · SELL EEE\.US - Sell all 5\. These are today's orders/.test(s3.v), s3.v); eq(s3.setBackground, '#fdecea');
+  // Codex P1 on #1121: a TAKE PROFIT row carries the whole position in Qty; the line says what the plan says - half
+  env = envOW({ Final_Decisions: finalsOW([['EEE.US', 'SELL', 10, '', 80, 'Sell half (5 shares); keep a stop at 80.00 on the rest.']]) });
+  env.ctx.fdcTick();
+  const h3 = env.book.getSheetByName('Top_10_Investments')._cells.get('3:1').v;
+  ok(/: BUY none · SELL EEE\.US - Sell half \(5 shares\); keep a stop at 80\.00 on the rest\. These are today's orders/.test(h3), h3);
+  ok(!/EEE\.US 10/.test(h3), 'never the whole position as the order');
+  // a buy already working at the broker asks for nothing new
+  env = envOW({ Final_Decisions: finalsOW([['BBB.US', 'BUY', 99, '28.01 - 29.17', 26.5696, 'The buy order is working at IBKR (99 shares); nothing new to place.']]) });
+  env.ctx.fdcTick();
+  ok(/: BUY BBB\.US - The buy order is working at IBKR \(99 shares\); nothing new to place · SELL none\./.test(env.book.getSheetByName('Top_10_Investments')._cells.get('3:1').v), 'working order');
+  env = envOW({ Final_Decisions: finalsOW([['DDD.US', 'WATCH']]) });
+  env.ctx.fdcTick();
+  const n3 = env.book.getSheetByName('Top_10_Investments')._cells.get('3:1');
+  ok(/: BUY none · SELL none\. No new order today; the board below is the engine's research\.$/.test(n3.v), n3.v); eq(n3.setBackground, '#eef1f5');
+  env = envOW({}, { props: { FDC_ONE_WORD: 'off' } });
+  env.ctx.fdcTick();
+  ok(/: BUY BBB\.US, CCC\.US · SELL none\. The FINAL DECISION of every seat/.test(env.book.getSheetByName('Top_10_Investments')._cells.get('3:1').v), 'off: 1.4.0');
+});
+
+test('S19 (1.5.0) engine and plan differ: the feed line and the KPI cell marked engine research; agree: unmarked', () => {
+  const env = envOW();
+  const sh = env.book.getSheetByName('Top_10_Investments');
+  const before = snapshot(sh, 30);
+  const line = env.ctx.fdcTick();
+  ok(/one word: plan BUY 2, engine 0 sized - the feed line and KPI marked engine research/.test(line), line);
+  const feed = sh._cells.get('18:1'), kpi = sh._cells.get('16:3');
+  eq(feed.note, 'ENGINE RESEARCH, NOT TODAY\'S ORDERS - the engine\'s own feed and sizing (it sizes no ticket). Today\'s orders come from Today_Action_Plan (2026-11-29 14:42): BUY BBB.US, CCC.US. Row 3 and the FINAL DECISION column carry them with their shares, limit and stop.');
+  eq(kpi.note, feed.note);
+  const grey = sh._rules().filter(r => r.spec.formula === '=LEN("fdc-one-word")>0');
+  eq(grey.length, 1); eq(grey[0].spec.fg, '#6b7785'); eq(grey[0].spec.italic, true); eq(grey[0].spec.bg, '#f1f3f4');
+  eq(grey[0].spec.ranges.map(r => [r.getRow(), r.getColumn(), r.getNumRows(), r.getNumColumns()].join(':')).join('|'), '18:1:1:30|16:3:1:1', 'the feed line across the seats table, and the KPI cell');
+  const after = snapshot(sh, 30); delete after['3:1'];
+  for (const k of ['16:3', '18:1']) after[k] = JSON.stringify({ v: sh._cells.get(k).v });
+  eq(JSON.stringify(after), JSON.stringify(before), 'no value or formula of the page changes');
+  // the engine sizes the plan's two buys: they agree, the rule and the notes go
+  sh.getRange(20, 11).setValue(10828); sh.getRange(20, 12).setValue(99); sh.getRange(21, 11).setValue(10778); sh.getRange(21, 12).setValue(71);
+  const l2 = env.ctx.fdcTick();
+  ok(/plan BUY 2, engine 2 sized - they agree/.test(l2), l2);
+  ok(!sh._cells.get('18:1').note && !sh._cells.get('16:3').note, 'notes gone');
+  eq(sh._rules().filter(r => r.spec.formula === '=LEN("fdc-one-word")>0').length, 0, 'grey rule gone');
+  // a note somebody else wrote on the feed line is never taken off
+  sh.getRange(18, 1).setNote('the owner\'s own note');
+  env.ctx.fdcTick();
+  eq(sh._cells.get('18:1').note, 'the owner\'s own note');
+});
+
+test('S20 (1.5.0) the seats: decision colours from Final_Decisions, one set of rules per tick', () => {
+  const env = envOW();
+  const sh = env.book.getSheetByName('Top_10_Investments');
+  const theirs = { spec: { text: 'theirs' }, getRanges: () => [sh.getRange(20, 3, 3, 1)] };
+  sh.setConditionalFormatRules([theirs]);
+  env.ctx.fdcTick(); env.ctx.fdcTick(); env.ctx.fdcTick();
+  const mine = sh._rules().filter(r => /fdc-one-word/.test(r.spec.formula || ''));
+  eq(mine.length, 4, 'grey + sell + buy + unsized, once');
+  ok(sh._rules()[0] === theirs, 'the page\'s own rule kept');
+  const by = f => mine.filter(r => r.spec.formula.indexOf(f) > 0)[0];
+  const buy = by('="BUY")'), sell = by('="SELL")'), uns = by('=0)');
+  eq(buy.spec.formula, '=AND(LEN("fdc-one-word")>0,IFERROR(VLOOKUP(TRIM($B20),INDIRECT("Final_Decisions!$A:$B"),2,FALSE),"")="BUY")');
+  eq(buy.spec.bg, '#e6f4ea'); eq(buy.spec.bold, true); eq(sell.spec.bg, '#fdecea');
+  eq(buy.spec.ranges.map(r => [r.getRow(), r.getColumn(), r.getNumRows(), r.getNumColumns()].join(':')).join('|'), '20:1:3:2', 'Rank and Symbol of the seat rows');
+  eq(uns.spec.formula, '=AND(LEN("fdc-one-word")>0,IFERROR(VLOOKUP(TRIM($B20),INDIRECT("Final_Decisions!$A:$B"),2,FALSE),"")="BUY",N($K20)*N($L20)=0)');
+  eq(uns.spec.ranges.map(r => [r.getRow(), r.getColumn(), r.getNumRows(), r.getNumColumns()].join(':')).join('|'), '20:11:3:2', 'Ticket SAR and Shares');
+  eq(uns.spec.italic, true); eq(uns.spec.fg, '#6b7785');
+  // the FINAL DECISION column keeps its own six rules
+  eq(sh._rules().filter(r => r.spec.text && r.spec.text !== 'theirs').length, 6);
+});
+
+test('S21 (1.5.0) OLD decisions mark nothing; off and the rollback take this file\'s rules and notes off', () => {
+  let env = envOW({ Final_Decisions: finalsOW([['BBB.US', 'BUY', 99, '28.01 - 29.17', 26.57]], '2026-11-29 05:00') });
+  let line = env.ctx.fdcTick();
+  let sh = env.book.getSheetByName('Top_10_Investments');
+  ok(/one word: Final_Decisions OLD, nothing marked/.test(line), line);
+  ok(!sh._cells.get('18:1').note && sh._rules().every(r => !/fdc-one-word/.test(r.spec.formula || '')), 'nothing');
+  env = envOW();
+  env.ctx.fdcTick();
+  sh = env.book.getSheetByName('Top_10_Investments');
+  ok(sh._cells.get('18:1').note && sh._rules().some(r => /fdc-one-word/.test(r.spec.formula || '')), 'marked');
+  env.props.FDC_ONE_WORD = 'off';
+  line = env.ctx.fdcTick();
+  ok(/one word: 4 rule\(s\) taken off/.test(line), line);
+  ok(!sh._cells.get('18:1').note && !sh._cells.get('16:3').note && sh._rules().every(r => !/fdc-one-word/.test(r.spec.formula || '')), 'off: gone');
+  delete env.props.FDC_ONE_WORD;
+  env.ctx.fdcTick();
+  const out = env.ctx.fdcRemoveColumn();
+  ok(out.indexOf('one word: 4 rule(s) taken off') >= 0, out.join(' | '));
+  ok(!sh._cells.get('18:1').note && sh._rules().every(r => !/fdc-one-word/.test(r.spec.formula || '')), 'rollback: gone');
+  ok(env.ctx.fdcOneCoreOk_() === true && env.ctx.fdcCoreOk_() === true, 'self-test');
 });
 
 console.log((failed ? 'FAIL ' : 'PASS ') + passed + '/' + (passed + failed));
