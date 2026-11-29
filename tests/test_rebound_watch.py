@@ -34,7 +34,7 @@ def row(sym, price=70.0, high=100.0, mcap=5e9, up=0.40, sector="Industrials", ex
         asset="Equity", block="Engine recommends REDUCE", synced=SYNC, reco="REDUCE"):
     return {"Symbol": sym, "Name": sym.split(".")[0] + " Inc.", "Asset Class": asset, "Exchange": exch,
             "Currency": ccy, "Sector": sector, "Current Price": price, "52W High": high, "Market Cap": mcap,
-            "Upside/Downside %": up, "Target Price": round(price * (1 + up), 4) if up != "" else "",
+            "Upside/Downside %": up, "Target Price": round(price * (1 + up), 4) if isinstance(up, float) else "",
             "Recommendation": reco, "Block Reason": block, "Last Updated (UTC)": synced}
 
 
@@ -141,14 +141,15 @@ class GridSheet(Sheet):
 
     def __init__(self, rows):
         super().__init__(rows)
-        self.batches = []
+        self.batches, self.options = [], []
 
     def get(self, rng):
         self.ranges.append(rng)
         return [list(r) for r in self.values[:8]]
 
-    def batch_get(self, ranges):
+    def batch_get(self, ranges, value_render_option=None, date_time_render_option=None):
         self.batches.append(list(ranges))
+        self.options.append((value_render_option, date_time_render_option))
         out = []
         for rng in ranges:
             m = re.match(r"^([A-Z]+)(\d+):([A-Z]+)$", rng)
@@ -172,9 +173,13 @@ def test_r4_the_page_read():
     got = rw.read_page(Book({"Global_Markets": ws}))
     assert ws.ranges == ["A1:EZ8"] and len(ws.batches) == 1 and len(ws.batches[0]) == len(rw.COLUMNS)
     assert ws.batches[0][0] == "A3:A"                                       # the data starts under the header row
+    assert ws.options == [("UNFORMATTED_VALUE", "FORMATTED_STRING")]       # Codex P1 on #1120: the stored numbers
     assert len(got) == len(ROWS) and got[0]["Symbol"] == "AAA.US" and got[0]["Market Cap"] == 5e9
     assert "Warnings" not in got[0] and got[5]["Exchange"] == "Euronext Paris"
     assert rw.read_page(Book({"Global_Markets": GridSheet([["Symbol", "Other"]])})) == []
+    # a formatted percent still reads as the fraction the screen expects
+    assert rw.frac("60.00%") == pytest.approx(0.6) and rw.frac(0.6) == 0.6 and rw.frac("") is None
+    assert [c["symbol"] for c in rw.screen([row("PCT.US", up="40.00%")], rw.knobs(), NOW)[0]] == ["PCT.US"]
 
 
 # ----------------------------------------------------------------------------- R5
@@ -183,8 +188,8 @@ CAL = [["Symbol", "Next Earnings Date", "Days To Earnings", "Next Ex-Div Date", 
 
 
 class Query:
-    def __init__(self, frozen=0, missing=False, refuse=False):
-        self.sql, self.frozen, self.missing, self.refuse = [], frozen, missing, refuse
+    def __init__(self, frozen=0, missing=False, refuse=False, day=None):
+        self.sql, self.frozen, self.missing, self.refuse, self.day = [], frozen, missing, refuse, day or []
 
     def __call__(self, session, project, location, sql):
         self.sql.append(sql)
@@ -193,6 +198,10 @@ class Query:
             raise RuntimeError("BigQuery refused the query (HTTP 403): no")
         if self.missing:
             raise RuntimeError("BigQuery refused the query (HTTP 404): Not found: Table rebound_watch_log")
+        if sql.startswith("SELECT * "):
+            # BigQuery answers every value as text, booleans as 'true' / 'false'
+            return [{k: (None if v is None else str(v).lower() if isinstance(v, bool) else str(v))
+                     for k, v in r.items()} for r in self.day]
         return [{"n": str(self.frozen)}]
 
 
@@ -217,9 +226,10 @@ class BQ:
         return len(rows)
 
 
-def run(query=None, bq=None, dry=False, now=NOW, rows=ROWS, fetch=None, tabs=None):
+def run(query=None, bq=None, dry=False, now=NOW, rows=ROWS, fetch=None, tabs=None, book=None):
     query, bq = query or Query(), bq or BQ()
-    book = Book(tabs if tabs is not None else {"Global_Markets": GridSheet(grid(rows)), "Calendar_Events": Sheet(CAL)})
+    book = book or Book(tabs if tabs is not None else {"Global_Markets": GridSheet(grid(rows)),
+                                                       "Calendar_Events": Sheet(CAL)})
     rc = rw.run_once(dry, book=book, session=object(), now=now, query=query, ensure=bq.ensure, load=bq.load,
                      fetch_earnings=fetch or (lambda syms: {"EEE.US": "2027-02-01", "AAA.US": "2027-01-28"}))
     return rc, book, query, bq
@@ -237,6 +247,8 @@ def test_r5_a_whole_run_freezes_and_writes(capsys):
                          "DATE '2026-11-30'"]
     table, day, rows = bq.loads[0]
     assert table == "rebound_watch_log" and day == "2026-11-30" and len(rows) == 5
+    assert {r["funnel"] for r in rows} == {rw.funnel_text(rw.screen(ROWS, rw.knobs(), NOW)[1])}
+    assert {r["earn_status"] for r in rows} == {"checked"} and {r["earn_answered"] for r in rows} == {2}
     by = {r["symbol"]: r for r in rows}
     assert by["AAA.US"]["arm_e"] is True and by["AAA.US"]["list_rank"] == 1 and by["AAA.US"]["left_out"] is None
     assert by["DDD.US"]["left_out"] == "earnings in 2 day(s)" and by["DDD.US"]["arm_e"] is False   # Calendar_Events
@@ -261,10 +273,22 @@ def test_r5_a_whole_run_freezes_and_writes(capsys):
 
 
 def test_r5_once_a_day_the_weekend_and_the_switches(monkeypatch, capsys):
-    rc, book, query, bq = run(query=Query(frozen=5))                      # already frozen today: nothing changes
-    assert rc == 0 and bq.loads == [] and "Rebound_Watch" not in book.tabs
     rc, book, query, bq = run(query=Query(missing=True))                  # no table yet: the first freeze
     assert rc == 0 and len(bq.loads) == 1
+    frozen = bq.loads[0][2]
+    first = [list(r) for r in book.tabs["Rebound_Watch"].values]
+    # a later run the same day: frozen and on the page - nothing is read or changed
+    rc, book2, query, bq = run(query=Query(frozen=5, day=frozen), book=book)
+    assert rc == 0 and bq.loads == [] and book.tabs["Rebound_Watch"].values == first
+    assert not any(q.startswith("SELECT * ") for q in query.sql)
+    assert book.tabs["Global_Markets"].batches == [book.tabs["Global_Markets"].batches[0]]   # the source read once
+    # Codex P2 on #1120: frozen but the page never written - rebuilt from the frozen rows, nothing redrawn
+    rc, book3, query, bq = run(query=Query(frozen=5, day=frozen), rows=[])
+    assert rc == 0 and bq.loads == [] and book3.tabs["Global_Markets"].batches == []
+    again = book3.tabs["Rebound_Watch"].values
+    note = [r for r in again if str(r[0]).startswith("Note: rebuilt from the list frozen at 2026-11-30 07:20")]
+    filled = [r for r in first if any(r)]                                  # the sheet pads with blank rows
+    assert len(note) == 1 and [r for r in again if r not in note and any(r)] == filled
     sat = dt.datetime(2026, 12, 5, 4, 20, tzinfo=dt.timezone.utc)
     rc, book, query, bq = run(now=sat)
     assert rc == 0 and query.sql == [] and "Rebound_Watch" not in book.tabs
@@ -291,8 +315,10 @@ def test_r5_failures(capsys):
     rc, book, query, bq = run(tabs={"Global_Markets": GridSheet([["Other"]]), "Calendar_Events": Sheet(CAL)})
     assert rc == 2 and "Rebound_Watch" not in book.tabs
     rc, book, query, bq = run(rows=[row("SML.US", mcap=1e9)])            # nothing passes: the page says so
-    assert rc == 0 and bq.loads == []
-    assert any("No name passed every check today." == r[0] for r in book.tabs["Rebound_Watch"].values)
+    assert rc == 0 and any("No name passed every check today." == r[0] for r in book.tabs["Rebound_Watch"].values)
+    marker = bq.loads[0][2]                                               # Codex P2 on #1120: the empty day is cut too
+    assert len(marker) == 1 and marker[0]["symbol"] == rw.MARKER and marker[0]["arm_e"] is False
+    assert rw.from_frozen([{k: str(v) for k, v in marker[0].items()}])[0] == []          # no candidate comes back
     capsys.readouterr()
 
 

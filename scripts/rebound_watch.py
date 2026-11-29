@@ -25,6 +25,9 @@ v1.0.0 (2026-11-29)
        with a DAY limit 1 % over the price, TFB_REBOUND_TICKET_SAR a name, a stop TFB_REBOUND_STOP_PCT % under it;
     5. freeze every candidate once into BigQuery rebound_watch_log (that day's partition; a later run of the same day
        changes nothing), so the list can never be redrawn with hindsight, and write the page Rebound_Watch.
+     Codex on #1120, fixed before the merge: the page is read as stored numbers (the upside column is formatted as a
+     percent; P1); a day on which no name passes is frozen too, by one marker row, so it is never redrawn (P2); a
+     frozen day whose page was not written is rebuilt from the frozen rows, never screened again (P2).
   OBSERVE ONLY: nothing here places an order, changes a plan, a gate or a page other than its own tab. Real money only
        with the owner's approval after about four weeks of the paper record (first look in the 8 Dec review).
   LOGS: the repository's run logs are public, so the job prints counts only - never a symbol, a quantity or an amount.
@@ -103,8 +106,11 @@ SCHEMA: List[Dict[str, str]] = [
     {"name": "qty", "type": "INTEGER", "mode": "NULLABLE", "description": "paper shares for one ticket"},
     {"name": "zone_high", "type": _F, "mode": "NULLABLE", "description": "the paper DAY limit (price x 1.01)"},
     {"name": "stop", "type": _F, "mode": "NULLABLE", "description": "the paper stop"},
+    {"name": "funnel", "type": "STRING", "mode": "NULLABLE", "description": "the day's funnel, as the page shows it"},
+    {"name": "earn_answered", "type": "INTEGER", "mode": "NULLABLE", "description": "names the earnings calendar answered for"},
     {"name": "run_id", "type": "STRING", "mode": "NULLABLE", "description": "GitHub Actions run id"},
 ]
+MARKER = "-"                                      # the row that freezes a day on which no name passed every check
 SPEC = (SCHEMA, "plan_date", ["symbol"],
         "TFB Rebound Watch candidates frozen once a US weekday by scripts/rebound_watch.py (one partition per day): "
         "the fallen US names analysts still see well above the price, and the ones arm E of the paper book buys. "
@@ -146,6 +152,14 @@ def num(v: Any) -> Optional[float]:
     except ValueError:
         return None
     return f if math.isfinite(f) else None
+
+
+def frac(v: Any) -> Optional[float]:
+    """A fraction from a cell: 0.6 stays 0.6; a formatted '60.00%' (Codex P1 on #1120) reads 0.6."""
+    if isinstance(v, str) and v.strip().endswith("%"):
+        f = num(v.strip()[:-1])
+        return None if f is None else f / 100.0
+    return num(v)
 
 
 def fmt(v: Optional[float], nd: int = 2, sign: bool = False) -> str:
@@ -209,7 +223,8 @@ def read_page(book, tab: str = SOURCE_TAB) -> List[Dict[str, Any]]:
         return []
     names = [n for n in COLUMNS if n in col]
     ranges = ["%s%d:%s" % (_col(col[n] + 1), h + 2, _col(col[n] + 1)) for n in names]
-    cols = ws.batch_get(ranges)
+    # Codex P1 on #1120: the numbers as stored (the page formats the upside as 0.00 %), the dates as text
+    cols = ws.batch_get(ranges, value_render_option="UNFORMATTED_VALUE", date_time_render_option="FORMATTED_STRING")
     height = max((len(c) for c in cols), default=0)
     out: List[Dict[str, Any]] = []
     for i in range(height):
@@ -252,7 +267,7 @@ def screen(rows: Sequence[Dict[str, Any]], k: Dict[str, Any], now: _dt.datetime
         if fall > -k["fall_min"] or fall < -k["fall_max"]:
             continue
         count[4] += 1
-        up = num(r.get("Upside/Downside %"))
+        up = frac(r.get("Upside/Downside %"))
         if up is None or up * 100.0 < k["min_upside"]:
             continue
         count[5] += 1
@@ -342,13 +357,76 @@ def build_list(cands: Sequence[Dict[str, Any]], k: Dict[str, Any]) -> Dict[str, 
                 c["arm_e"] = True
                 buys += 1
         if c["left_out"]:
-            key = c["left_out"].split(" (")[0].split(" in ")[0]
+            key = left_key(c["left_out"])
             left[key] = left.get(key, 0) + 1
     return left
 
 
+def left_key(why: str) -> str:
+    """'earnings in 3 day(s)' -> 'earnings'; 'sector limit (2 a sector)' -> 'sector limit'."""
+    return why.split(" (")[0].split(" in ")[0]
+
+
 def sql_frozen(ds: str, plan_day: _dt.date) -> str:
     return "SELECT COUNT(*) AS n FROM `%s.%s` WHERE plan_date = DATE '%s'" % (ds, TABLE, plan_day.isoformat())
+
+
+def sql_day(ds: str, plan_day: _dt.date) -> str:
+    return ("SELECT * FROM `%s.%s` WHERE plan_date = DATE '%s' ORDER BY upside_rank, symbol"
+            % (ds, TABLE, plan_day.isoformat()))
+
+
+def funnel_text(funnel: Sequence[Tuple[str, int]]) -> str:
+    return " | ".join("%s %d" % (s, n) for s, n in funnel)
+
+
+def parse_funnel(v: Any) -> List[Tuple[str, int]]:
+    out: List[Tuple[str, int]] = []
+    for part in text(v).split(" | "):
+        step, _, n = part.rpartition(" ")
+        if step and n.isdigit():
+            out.append((step, int(n)))
+    return out
+
+
+def from_frozen(rows: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Tuple[str, int]], str, int, str]:
+    """Codex P2 on #1120: (the candidates, the funnel, the earnings status, the names answered, the cut) of a frozen
+    day, so a page that was not written can be rebuilt from the list exactly as it was frozen."""
+    cands: List[Dict[str, Any]] = []
+    for r in rows:
+        sym = text(r.get("symbol")).upper()
+        if not sym or sym == MARKER:
+            continue
+        lr = num(r.get("list_rank"))
+        ed = num(r.get("earn_days"))
+        cands.append({"symbol": sym, "name": text(r.get("name")), "sector": text(r.get("sector")),
+                      "price": num(r.get("price")) or 0.0, "high52": num(r.get("high52")),
+                      "fall_pct": num(r.get("fall_pct")), "upside_pct": num(r.get("upside_pct")),
+                      "target": num(r.get("target")), "mcap_b": num(r.get("mcap_b")),
+                      "engine": text(r.get("engine")), "earn_date": text(r.get("earn_date")),
+                      "earn_days": int(ed) if ed is not None else None, "earn_status": text(r.get("earn_status")),
+                      "upside_rank": int(num(r.get("upside_rank")) or 0), "list_rank": int(lr) if lr else None,
+                      "arm_e": text(r.get("arm_e")).lower() == "true", "left_out": text(r.get("left_out")),
+                      "qty": int(num(r.get("qty")) or 0), "zone_high": num(r.get("zone_high")),
+                      "stop": num(r.get("stop"))})
+    cands.sort(key=lambda c: (c["upside_rank"], c["symbol"]))
+    first = rows[0] if rows else {}
+    return (cands, parse_funnel(first.get("funnel")), text(first.get("earn_status")) or "unchecked",
+            int(num(first.get("earn_answered")) or 0), text(first.get("cut_at")))
+
+
+def session_note_of(plan_day: _dt.date, cut_utc: _dt.datetime) -> str:
+    from scripts.paper_book import ny_open  # noqa: PLC0415 - the same open the paper book fills at
+    if cut_utc < ny_open(plan_day):
+        return "for the US session of %s" % plan_day.isoformat()
+    return "after that day's US open: arm E's orders go to the next session"
+
+
+def page_is_current(book, plan_day: _dt.date) -> bool:
+    """True when the page's second row names today's cut."""
+    from scripts.daily_plan import _read  # noqa: PLC0415
+    got = _read(book, TAB, "A1:A2")
+    return any(r and ("Cut %s " % plan_day.isoformat()) in text(r[0]) for r in list(got)[:2])
 
 
 # ----------------------------------------------------------------------------- #
@@ -369,7 +447,7 @@ def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]]
            line("Cut %s Riyadh (%s) | rebound_watch %s | OBSERVE ONLY: arm E of the Paper_Book page buys the top %d on "
                 "paper; no real order comes from this page - only the Today Action Plan gives orders."
                 % (cut, session_note, __version__, k["buy_n"])),
-           line("Funnel: " + " | ".join("%s %d" % (s, n) for s, n in funnel) +
+           line("Funnel: " + funnel_text(funnel) +
                 " | no earnings within %d day(s) %d | on the list %d" % (
                     k["earn_days"], sum(1 for c in cands if not text(c.get("left_out")).startswith("earnings")),
                     len(listed))),
@@ -454,18 +532,59 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
             _out("ERROR: the frozen lists were not read (%s); nothing written" % type(e).__name__)
             return 2
         frozen = 0
-    if frozen and not dry_run:
-        _out("today's list is already frozen (%d candidate(s)); nothing changes" % frozen)
-        return 0
     try:
         if book is None:
             from scripts.run_calendar_sync import _open_book  # noqa: PLC0415
             book = _open_book()
+        from scripts.sheets_quota import call as _quota_call  # noqa: PLC0415
+        from scripts.daily_plan import write_grid  # noqa: PLC0415
+    except Exception as e:  # noqa: BLE001
+        _out("ERROR: %s while opening the workbook; nothing written" % type(e).__name__)
+        return 2
+
+    def publish(page: List[List[Any]], rc: int) -> int:
+        try:
+            _quota_call(lambda: write_grid(book, TAB, page, WIDTH, 60), _SLEEP, _out, "writing %s" % TAB)
+        except Exception as e:  # noqa: BLE001
+            _out("ERROR: %s: the page was not written" % type(e).__name__)
+            return 2
+        _out("wrote the %s page (%d rows)" % (TAB, len(page)))
+        return rc
+
+    if frozen and not dry_run:
+        # Codex P2 on #1120: the frozen list stays as it is; a page that was not written is rebuilt from it
+        try:
+            current = _quota_call(lambda: page_is_current(book, plan_day), _SLEEP, _out, "reading %s" % TAB)
+        except Exception as e:  # noqa: BLE001
+            _out("ERROR: %s while reading the page; nothing written" % type(e).__name__)
+            return 2
+        if current:
+            _out("today's list is already frozen (%d row(s)) and on the page; nothing changes" % frozen)
+            return 0
+        try:
+            got = query(session, project, location, sql_day(ds, plan_day))
+        except RuntimeError as e:
+            _out("ERROR: today's frozen list was not read (%s); nothing written" % type(e).__name__)
+            return 2
+        cands, funnel, status, answered, cut = from_frozen(got)
+        left: Dict[str, int] = {}
+        for c in cands:
+            if c["left_out"]:
+                left[left_key(c["left_out"])] = left.get(left_key(c["left_out"]), 0) + 1
+        cut_t = None
+        try:
+            cut_t = _dt.datetime.strptime(cut, "%Y-%m-%d %H:%M").replace(tzinfo=RIYADH).astimezone(UTC)
+        except ValueError:
+            cut_t = now
+        _out("today's list is frozen but not on the page: rebuilt from %d frozen row(s)" % len(got))
+        page = page_rows(cands, funnel, left, k, status, answered, cut, session_note_of(plan_day, cut_t),
+                         ["rebuilt from the list frozen at %s (the first write of the page did not complete)" % cut])
+        return publish(page, 0)
+    try:
         if ensure is None or load is None:
             import archive_symbol_deep as asd  # noqa: PLC0415 - same folder: the BigQuery loader
             ensure, load = ensure or asd.ensure_table, load or asd.load
         from scripts.daily_plan import _read, read_calendar  # noqa: PLC0415
-        from scripts.sheets_quota import call as _quota_call  # noqa: PLC0415
         rows = _quota_call(lambda: read_page(book), _SLEEP, _out, "reading %s" % SOURCE_TAB)
         cal = read_calendar(_quota_call(lambda: _read(book, CALENDAR_TAB, "A1:J4000"), _SLEEP, _out,
                                         "reading %s" % CALENDAR_TAB), [], plan_day)
@@ -480,14 +599,11 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     left = build_list(cands, k)
     listed = sum(1 for c in cands if c["list_rank"])
     sectors = len({c["sector"] or "?" for c in cands if c["list_rank"]})
-    _out("funnel: " + " | ".join("%s %d" % (s, n) for s, n in funnel))
+    _out("funnel: " + funnel_text(funnel))
     _out("earnings check %s (%d of %d answered); listed %d name(s) in %d sector(s); arm E buys %d" % (
         status, answered, len(cands), listed, sectors, sum(1 for c in cands if c["arm_e"])))
     cut = local.strftime("%Y-%m-%d %H:%M")
-    from scripts.paper_book import ny_open  # noqa: PLC0415 - the same open the paper book fills at
-    open_utc = ny_open(plan_day)
-    session_note = ("for the US session of %s" % plan_day.isoformat()) if now < open_utc else \
-        "after that day's US open: arm E's orders go to the next session"
+    session_note = session_note_of(plan_day, now)
     notes: List[str] = []
     rc = 0
     if dry_run:
@@ -495,33 +611,26 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         _out("dry run: %d candidate(s), %d page row(s) computed, nothing written" % (len(cands), len(page)))
         return 0
     stamp = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
-    if cands:
-        try:
-            ensure(session, project, dataset, TABLE, spec=SPEC)
-            frozen_rows = [{"plan_date": plan_day.isoformat(), "cut_at": cut, "captured_at": stamp, "ccy": "USD",
-                            "run_id": run_id, **{f["name"]: c.get(f["name"]) for f in SCHEMA
-                                                 if f["name"] in c and f["name"] not in ("ccy",)}}
-                           for c in cands]
-            for r in frozen_rows:
-                r["left_out"] = r.get("left_out") or None
-                r["earn_date"] = r.get("earn_date") or None
-            n = load(session, project, dataset, location, TABLE, plan_day.isoformat(), frozen_rows, run_id,
-                     schema=SCHEMA)
-            _out("froze %d candidate(s) into %s$%s" % (n, TABLE, plan_day.strftime("%Y%m%d")))
-        except Exception as e:  # noqa: BLE001 - the page is still written; the next run tries again
-            _out("ERROR: the list was not frozen (%s: %s)" % (type(e).__name__, text(e)[:200]))
-            notes.append("this list was not frozen in BigQuery: arm E does not buy it; the next run tries again")
-            rc = 1
-    page = page_rows(cands, funnel, left, k, status, answered, cut, session_note, notes)
+    base = {"plan_date": plan_day.isoformat(), "cut_at": cut, "captured_at": stamp, "ccy": "USD",
+            "funnel": funnel_text(funnel), "earn_status": status, "earn_answered": answered, "run_id": run_id}
+    frozen_rows = [dict(base, **{f["name"]: c.get(f["name"]) for f in SCHEMA if f["name"] in c and f["name"] not in base})
+                   for c in cands]
+    for r in frozen_rows:
+        r["left_out"] = r.get("left_out") or None
+        r["earn_date"] = r.get("earn_date") or None
+    if not frozen_rows:                           # Codex P2 on #1120: an empty day is frozen too, never redrawn
+        frozen_rows = [dict(base, symbol=MARKER, upside_rank=0, arm_e=False, price=0.0,
+                            left_out="no name passed every check: the day is cut")]
     try:
-        from scripts.daily_plan import write_grid  # noqa: PLC0415
-        from scripts.sheets_quota import call as _quota_call  # noqa: PLC0415
-        _quota_call(lambda: write_grid(book, TAB, page, WIDTH, 60), _SLEEP, _out, "writing %s" % TAB)
-    except Exception as e:  # noqa: BLE001
-        _out("ERROR: %s: the page was not written" % type(e).__name__)
-        return 2
-    _out("wrote the %s page (%d rows)" % (TAB, len(page)))
-    return rc
+        ensure(session, project, dataset, TABLE, spec=SPEC)
+        n = load(session, project, dataset, location, TABLE, plan_day.isoformat(), frozen_rows, run_id,
+                 schema=SCHEMA)
+        _out("froze %d row(s) into %s$%s" % (n, TABLE, plan_day.strftime("%Y%m%d")))
+    except Exception as e:  # noqa: BLE001 - the page is still written; the next run tries again
+        _out("ERROR: the list was not frozen (%s: %s)" % (type(e).__name__, text(e)[:200]))
+        notes.append("this list was not frozen in BigQuery: arm E does not buy it; the next run tries again")
+        rc = 1
+    return publish(page_rows(cands, funnel, left, k, status, answered, cut, session_note, notes), rc)
 
 
 def main(argv: Optional[Sequence[str]] = None, **kw) -> int:
