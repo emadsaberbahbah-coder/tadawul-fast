@@ -37,7 +37,8 @@ only.
      fills the names it carries.
 4. It ranks by analyst upside, with at most 2 names a sector and 20 names on the list. The top 3 are arm E's.
 5. It freezes every candidate once into that day's partition of BigQuery `rebound_watch_log`. A later run the same
-   day reads one count and stops, so a list is never redrawn.
+   day reads one count and the page's first rows, and stops, so a list is never redrawn. A day with no candidate is
+   frozen by one marker row; a frozen day whose page was not written gets the page rebuilt from the frozen rows.
 6. It writes the `Rebound_Watch` page.
 
 `scripts/paper_book.py` 1.1.0 adds a fifth arm:
@@ -89,6 +90,12 @@ log lines can name codes, so they are silenced in this job.
 - The 107 suites that read ci.yml, the deployment manifest, the workflows or the changed modules: 2,764 passed,
   63 skipped. One failure (`test_l17_tracecontext_rejects_oversized_combined_tracestate`) fails the same way on `main`
   in this sandbox (a local library version) and touches nothing here.
+- Codex on #1120, fixed before the merge:
+  - P1: Global_Markets is read as stored numbers (`UNFORMATTED_VALUE`, dates as formatted strings). The page formats
+    the upside as a percent, which would otherwise have emptied the screen.
+  - P2: a day on which no name passes is frozen by one marker row (`-`, never arm E's), so it is never redrawn.
+  - P2: a frozen day whose page was not written is rebuilt from the frozen rows, without screening the source again.
+    Each row carries the day's funnel and the earnings answer count.
 - ruff E9/F63/F7/F82/F401/F841: clean. Workflow audit: 0 errors, 0 warnings.
 - A local screen of the workbook export of 29 Nov 09:23 Riyadh read 6,602 rows. The funnel:
 
