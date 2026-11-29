@@ -4,6 +4,13 @@ scripts/news_now.py
 ================================================================================
 TFB News Now - each holding and Top 10 name, read again every hour of the US session
 --------------------------------------------------------------------------------
+v1.1.2 (2026-11-29)
+  1.1.2: [ONE DECISION] the page's "TFB's view" column showed the engine's recommendation (a holding read REDUCE
+         while the decision of record was HOLD). It is now "Decision (Today Action Plan)": the FINAL row of the newest
+         Today Action Plan run of the last three days (news_board.decision_view), with the engine's word in brackets
+         only where it differs. The hourly log (news_now_log.recommendation, .agreement) keeps the engine's word, so
+         v_news_now_eval reads the same record as before. A failed read of the plan shows the engine's word and a
+         note; the run goes on. Owner, 16 Nov 2026: one final decision per stock, the same on every page.
 v1.1.1 (2026-11-24)
   1.1.1: no EODHD news call for a market EODHD has no company news for (NO_FEED_SUFFIXES: Saudi .SR - not one .SR
          headline in symbol_news since the archive began; both calls failed on every run of 24 Nov). Such a name is
@@ -69,7 +76,7 @@ import archive_symbol_deep as asd  # noqa: E402 - same folder: EODHD reader, bud
 import bq_snapshots as bs  # noqa: E402 - same folder: the fresh snapshot or the view
 import news_board as nb  # noqa: E402 - same folder: holdings, board names, text helpers
 
-__version__ = "1.1.1"
+__version__ = "1.1.2"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -428,7 +435,8 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, ny_stamp: str, session
     out += [line("Note: " + n) for n in notes]
     out.append(line())
     out.append(line("Name", "Listed as", "Price vs last close", "Against SPY", "z (day)", "News since last session",
-                    "State now", "Research expects", "Trend before", "TFB's view", "Agreement", "Main headline"))
+                    "State now", "Research expects", "Trend before", "Decision (Today Action Plan)", "Agreement",
+                    "Main headline"))
     for r in rows:
         name = r["symbol"] + (" - " + r["name"] if r.get("name") else "")
         if r.get("news_items") is None:
@@ -443,7 +451,7 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, ny_stamp: str, session
         out.append(line(name, r["listed_as"], _sign(r.get("change_pct"), 2, " %"),
                         _sign(r.get("reaction_pp"), 2, " pp"), _sign(r.get("day_z"), 1), news,
                         r.get("state") or r.get("note") or "", EXPECTED_TEXT.get(exp, "") if exp is not None else "",
-                        r.get("trend") or "", r.get("recommendation") or "",
+                        r.get("trend") or "", r.get("view", r.get("recommendation") or "") or "",
                         nb.AGREEMENT_TEXT.get(r.get("agreement") or "", r.get("agreement") or ""),
                         r.get("top_headline") or ""))
     out.append(line())
@@ -659,6 +667,15 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     raw_count = {s: sum(1 for r in raw if r["symbol"] == s) for s in syms}
     rows = [read_name(s, w, charts.get(s), spy, classified, raw_count[s], universe, today_riyadh.isoformat(),
                       fresh=s in fresh) for s, w in names]
+    try:                                        # v1.1.2 [ONE DECISION]: the decision of record for the page
+        finals = nb.final_map(nb.read_optional(session, project, location,
+                                               nb.sql_final_decisions(ds, today_riyadh), query))
+    except Exception as e:  # noqa: BLE001 - the page still shows the engine's word
+        _out("the Today Action Plan's decisions were not read (%s): the engine's word is shown" % type(e).__name__)
+        notes.append("the Today Action Plan's decisions were not read: the column shows the engine's word")
+        finals = {}
+    for r in rows:
+        r["view"] = nb.decision_view(finals.get(r["symbol"].upper()), r.get("recommendation"))
     _out(verdict_line(rows))
 
     log = [{"snapshot_date": day, "captured_at": captured_at, "symbol": r["symbol"], "listed_as": r["listed_as"],

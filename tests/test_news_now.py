@@ -1,4 +1,4 @@
-"""tests/test_news_now.py - scripts/news_now.py 1.1.1 (the hourly news and price reading, observe only)."""
+"""tests/test_news_now.py - scripts/news_now.py 1.1.2 (the hourly news and price reading, observe only)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -105,6 +105,7 @@ CLASSIFIED = [
     {"symbol": "EEE.US", "news_date": "2026-11-24", "published_at": "2026-11-24 10:00:00+00",
      "title": "Echo opinion piece", "event_type": "OPINION", "score": "0.0"},
 ]
+FINALS = [{"symbol": "AAA.US", "label": "HOLD"}, {"symbol": "BBB.US", "label": "HOLD"}]   # v1.1.2: today_action_plan
 UNIVERSE = [{"symbol": "AAA.US", "name": "Alpha Bank", "recommendation": "STRONG SELL"},
             {"symbol": "BBB.US", "name": "Bravo", "recommendation": "HOLD"},
             {"symbol": "EEE.US", "name": "Echo", "recommendation": "BUY"}]
@@ -121,9 +122,10 @@ OLD_TODAY = [  # today's partition before the run: an item pushed off the provid
 
 class Query:
     def __init__(self, classified=CLASSIFIED, board=("EEE.US", "AAA.US", "1030.SR"), class_view=True, old=None,
-                 table=True, snap_age=None):
+                 table=True, snap_age=None, finals=None):
         self.sql, self.classified, self.board, self.class_view = [], classified, board, class_view
         self.old, self.table, self.snap_age = list(old or []), table, snap_age
+        self.finals = FINALS if finals is None else finals        # v1.1.2: "missing" | "refused" | rows
 
     def __call__(self, session, project, location, sql):
         self.sql.append(sql)
@@ -143,6 +145,12 @@ class Query:
             return [dict(r) for r in self.classified]
         if "_universe_latest`" in sql:
             return [dict(r) for r in UNIVERSE]
+        if ".today_action_plan`" in sql:                                 # v1.1.2: the decisions of record
+            if self.finals == "missing":
+                raise RuntimeError("BigQuery refused the query (HTTP 404): Not found: Table today_action_plan")
+            if self.finals == "refused":
+                raise RuntimeError("BigQuery refused the query (HTTP 403): access denied")
+            return [dict(r) for r in self.finals]
         raise AssertionError(sql)
 
 
@@ -292,7 +300,7 @@ def test_a_full_run_reads_writes_and_logs_counts_only(capsys):
     assert s["state"] is None and s["price"] is None
     # the page
     page = book.tabs["News_Now"].values
-    assert page[0][0].startswith("NEWS NOW - ") and "SHADOW: analysis only" in page[1][0] and "news_now 1.1.1" in page[1][0]
+    assert page[0][0].startswith("NEWS NOW - ") and "SHADOW: analysis only" in page[1][0] and "news_now 1.1.2" in page[1][0]
     assert page[2][0] == "US session: open | prices at 2026-11-24 11:35 New York"
     assert page[3][0].startswith("NEWS NOW: 4 name(s) read (2 US with a state); 2 with company news since the last "
                                  "session, 1 with a lean for the next sessions, 1 leaning against TFB's view")
@@ -300,7 +308,8 @@ def test_a_full_run_reads_writes_and_logs_counts_only(capsys):
     rows = {r[0].split(" - ")[0]: r for r in page[head + 1:head + 5]}
     assert rows["AAA.US"][:4] == ["AAA.US - Alpha Bank", "holding", rows["AAA.US"][2], rows["AAA.US"][3]]
     assert rows["AAA.US"][2] == "+8.00 %" and rows["AAA.US"][5] == "1, score +2.0"
-    assert rows["AAA.US"][6:11] == ["good news, price agreed", "up against SPY", "up", "STRONG SELL", "LEANS AGAINST TFB"]
+    assert rows["AAA.US"][6:11] == ["good news, price agreed", "up against SPY", "up", "HOLD (engine: STRONG SELL)",
+                                    "LEANS AGAINST TFB"]                # v1.1.2: the decision of record first
     assert rows["EEE.US"][6] == "no price from Yahoo this run"
     assert rows["1030.SR"][6] == "news only: the state is read for US names against SPY"
     assert all(len(r) == nn.WIDTH for r in page)
@@ -374,7 +383,7 @@ def test_before_the_open_news_reads_as_unanswered():
 
 def test_source_is_ascii_and_versioned():
     src = Path(nn.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and nn.__version__ == "1.1.1" and "v1.1.1 (2026-11-24)" in src
+    assert src.isascii() and nn.__version__ == "1.1.2" and "v1.1.2 (2026-11-29)" in src
     names = [f["name"] for f in nn.SCHEMA_LOG]
     assert len(names) == len(set(names)) and names[0] == "snapshot_date"
 
@@ -419,3 +428,32 @@ def test_no_feed_market_is_not_called_and_not_a_failure(capsys):
     row = [r for r in book.tabs["News_Now"].values if str(r[0]).startswith("1030.SR")][0]
     assert row[5] == "no company-news feed for this market"
     assert not any("call(s) failed" in str(r[0]) for r in book.tabs["News_Now"].values)
+
+
+# ----------------------------------------------------------------------------- v1.1.2 one decision per stock
+@pytest.mark.parametrize("finals,aaa,ccc_note", [
+    (None, "HOLD (engine: STRONG SELL)", False),
+    ([{"symbol": "AAA", "label": "HOLD"}], "HOLD (engine: STRONG SELL)", False),     # Codex P2: a plain ticker
+    ([{"symbol": "AAA.US", "label": "STRONG SELL"}], "STRONG SELL", False),
+    ("missing", "STRONG SELL (engine)", False),
+    ("refused", "STRONG SELL (engine)", True)])
+def test_the_page_shows_the_decision_of_record_and_the_log_keeps_the_engine(finals, aaa, ccc_note, capsys):
+    """Owner, 16 Nov 2026: one final decision per stock on every page. The page shows the Today Action Plan's word,
+    the engine's in brackets where it differs; the log (the forward record) keeps the engine's word; a refused read
+    shows the engine's word with a note and the run still writes."""
+    rc, book, net, query, bq = run(query=Query(finals=finals))
+    assert rc == 0
+    page = book.tabs["News_Now"].values
+    head = next(i for i, r in enumerate(page) if r[0] == "Name")
+    assert page[head][9] == "Decision (Today Action Plan)"
+    rows = {r[0].split(" - ")[0]: r for r in page[head + 1:head + 5]}
+    assert rows["AAA.US"][9] == aaa and rows["AAA.US"][10] == "LEANS AGAINST TFB"
+    assert rows["EEE.US"][9] == "BUY (engine)"                                   # not on the plan
+    by = {r["symbol"]: r for r in bq.loads[-1]["rows"]}
+    assert by["AAA.US"]["recommendation"] == "STRONG SELL" and "view" not in by["AAA.US"]
+    notes = [r[0] for r in page if str(r[0]).startswith("Note: ")]
+    assert any("decisions were not read" in n for n in notes) == ccc_note
+    tap = [q for q in query.sql if ".today_action_plan`" in q]
+    assert len(tap) == 1 and "BETWEEN DATE '2026-11-21' AND DATE '2026-11-24'" in tap[0]
+    out = capsys.readouterr().out
+    assert "AAA" not in out and "Alpha" not in out                               # the public log names no holding

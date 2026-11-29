@@ -456,12 +456,12 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # hourly - with its fixed reading and how far each state is from being read; observe only).
     # 2026-11-24 (pin only): 1.6.0 -> 1.7.0 ([SNAPSHOTS]: sections 11 and 12 read the fresh snapshots of
     # v_news_understanding and v_news_trend_learning, else the views).
-    ("news_board", "1.7.0", "news board"),
+    ("news_board", "1.7.1", "news board"),
     # 2026-11-24 (new script, pinned on arrival): each holding and Top 10 name read again every hour of the US
     # session - company news since the last session against the price so far (observe only; News_Now tab).
     # 2026-11-24 (pin only): 1.0.0 -> 1.1.0 (TFB's view read from the fresh snap_universe_latest, else the view).
     # 2026-11-24 (pin only): 1.1.0 -> 1.1.1 (no EODHD news call for .SR names: no feed, not a failure).
-    ("news_now", "1.1.1", "news now"),
+    ("news_now", "1.1.2", "news now"),
     # 2026-11-26 (new script, pinned on arrival): the shadow reader the news gate 1.8.0 calls after its verdict -
     # a language model labels the same headlines beside the word lists (observe only; _News_LLM tab).
     ("news_llm_reader", "1.0.0", "news llm reader"),
