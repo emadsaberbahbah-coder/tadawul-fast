@@ -4,6 +4,13 @@ scripts/news_board.py
 ================================================================================
 TFB News Board - the world news, the sector tilt it gives, and whether following it would have helped
 --------------------------------------------------------------------------------
+v1.7.1 (2026-11-29)
+  1.7.1: [ONE DECISION] section 11's column showed the engine's recommendation as "TFB's view" (a holding read
+         REDUCE there while the decision of record was HOLD). The column is now "Decision (Today Action Plan)": the
+         FINAL row of the newest Today Action Plan run of the last three days (tfb_archive.today_action_plan), with
+         the engine's word in brackets only where it differs; a name the plan does not list shows the engine's word,
+         marked "(engine)". The agreement and the hourly log still read the engine's word, so the forward record is
+         unchanged. Owner, 16 Nov 2026: one final decision per stock, the same on every page.
 v1.7.0 (2026-11-24)
   1.7.0: [SNAPSHOTS] sections 11 and 12 read v_news_understanding and v_news_trend_learning from their snapshots
          (scripts/bq_snapshots.py 1.0.0: computed once after each collector, about 0.37 GB a read each before) when
@@ -138,7 +145,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.7.0"
+__version__ = "1.7.1"
 _SLEEP = time.sleep                                     # the wait after a Sheets quota answer
 
 UTC = _dt.timezone.utc
@@ -819,6 +826,39 @@ def news_now_row(r: Dict[str, Any], why: str, records: Dict[str, Dict[str, Any]]
             "headline": text(r.get("top_headline"))[:160]}
 
 
+# v1.7.1 [ONE DECISION]: the decision of record beside the engine's word
+def sql_final_decisions(ds: str, today: _dt.date) -> str:
+    """The FINAL rows of the newest Today Action Plan run whose plan day falls in the last three days."""
+    return ("SELECT symbol, label FROM `%s.today_action_plan` WHERE row_type = 'final' AND run_at = ("
+            "SELECT MAX(run_at) FROM `%s.today_action_plan` WHERE plan_date BETWEEN DATE '%s' AND DATE '%s')"
+            % (ds, ds, (today - _dt.timedelta(days=3)).isoformat(), today.isoformat()))
+
+
+def final_map(rows: Optional[Sequence[Dict[str, Any]]]) -> Dict[str, str]:
+    """symbol -> the decision word of record (BUY, HOLD, SELL, WATCH ...); empty when the table is not there."""
+    return {text(r.get("symbol")).upper(): text(r.get("label")).upper()
+            for r in rows or [] if text(r.get("symbol")) and text(r.get("label"))}
+
+
+def _word(v: Any) -> str:
+    return re.sub(r"[ -]+", "_", text(v).upper())
+
+
+def decision_view(final: Any, engine: Any) -> str:
+    """The page cell: the one decision of record; the engine's word in brackets only where it differs. A name the
+    Today Action Plan does not list shows the engine's word, marked as the engine's."""
+    f, e = text(final).upper(), text(engine)
+    if f:
+        return f if not e or _word(e) == _word(f) else "%s (engine: %s)" % (f, e.upper())
+    return "%s (engine)" % e.upper() if e else ""
+
+
+def apply_decisions(rows: Optional[List[Dict[str, Any]]], finals: Dict[str, str]) -> None:
+    """Section 11's rows show the decision of record in their 'tfb' cell (the agreement keeps the engine's word)."""
+    for r in rows or []:
+        r["tfb"] = decision_view(finals.get(text(r.get("symbol")).upper()), r.get("tfb"))
+
+
 def news_now_rows(holdings: Sequence[Dict[str, str]], board: Sequence[str], found: Optional[Sequence[Dict[str, Any]]],
                   records: Dict[str, Dict[str, Any]]) -> Optional[List[Dict[str, Any]]]:
     """One row per holding, then per Top 10 name not held, in that order; a name TFB does not follow says so."""
@@ -940,7 +980,7 @@ def interim_section_rows(data: Dict[str, Any], pad: Any) -> List[List[Any]]:
 def news_now_section_rows(data: Dict[str, Any], pad: Any) -> List[List[Any]]:
     """v1.5.0: section 11."""
     head = ["Name", "Listed as", "Event day", "State", "Price answer vs SPY", "Trend", "Research expects",
-            "TFB's view", "Agreement", "State's record (5 sessions, forward)", "Main headline"]
+            "Decision (Today Action Plan)", "Agreement", "State's record (5 sessions, forward)", "Main headline"]
 
     def line(r: Dict[str, Any]) -> List[Any]:
         name = r["symbol"] + (" - " + r["name"] if r.get("name") else "")
@@ -1547,6 +1587,9 @@ def collect(session: Any, project: str, dataset: str, location: str, holdings: S
     interim = interim_rows(rec_rows, read_optional(session, project, location, sql_news_now_learning(ds), query))
     news_now = news_now_rows(holdings, board, found_now, records)
     news_events = None if ev_rows is None else [news_now_row(r, "event", records) for r in ev_rows]
+    finals = final_map(read_optional(session, project, location, sql_final_decisions(ds, today), query))
+    apply_decisions(news_now, finals)                           # v1.7.1 [ONE DECISION]
+    apply_decisions(news_events, finals)
     market_day, markets = market_news_rows(mnews)
     people_day, people = people_rows(pnews)
     return {"news_now": news_now, "news_events": news_events,
