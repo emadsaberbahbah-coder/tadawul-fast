@@ -11,8 +11,9 @@
  *          0 ticket: the engine's own sizing (its feed HELD, fast-track sizing suspended) beside the plan's order. Row
  *          3 and the FINAL DECISION column (30 columns to the right) carried the order; nothing told the reader that
  *          the rest of the page was the engine's research. Now, on every tick, on Top_10_Investments only:
- *            (a) row 3 names each order with its shares, limit and stop ('BUY AAA.US 99 at 28.01 - 29.17, stop 26.57;
- *                BBB.US 71 at ...') and says that the feed line, the KPIs and Ticket / Shares below are the engine's
+ *            (a) row 3 names each order in the plan's own words ('BUY AAA.US - Buy 99 shares with a limit between
+ *                28.01 and 29.17; place the stop at 26.57 | BBB.US - ...', its 'Do today'; Codex P1 on #1121: the
+ *                Qty of a SELL or TAKE PROFIT row is the whole position) and says that the feed line, the KPIs and Ticket / Shares below are the engine's
  *                research sizing and change no order; green when there is a buy, red when there is a sell (the line
  *                never uses the words the readers look for in the feed line: FEED, SELECTED, EXECUTABLE TICKET);
  *            (b) when the engine's sized tickets (Ticket SAR and Shares above 0) are not the plan's buys, the feed line
@@ -395,8 +396,8 @@ function fdcTodayLine_(vals, src, staleH, one) {
   if (one) {
     var f = fdcFinalRows_(vals), b = [], x = [];
     for (var i = 0; i < f.length; i++) { if (f[i].dec === 'BUY') b.push(fdcOrderText_(f[i])); else if (f[i].dec === 'SELL') x.push(fdcOrderText_(f[i])); }
-    return 'TODAY (Today Action Plan ' + src.at + (old ? ', OLD' : '') + '): BUY ' + (b.length ? b.join('; ') : 'none') +
-      ' \u00b7 SELL ' + (x.length ? x.join('; ') : 'none') + '. ' + (b.length || x.length ? 'These are today\'s orders (Today_Action_Plan). The feed line, the KPIs and Ticket SAR / Shares below are the ' +
+    return 'TODAY (Today Action Plan ' + src.at + (old ? ', OLD' : '') + '): BUY ' + (b.length ? b.join(' | ') : 'none') +
+      ' \u00b7 SELL ' + (x.length ? x.join(' | ') : 'none') + '. ' + (b.length || x.length ? 'These are today\'s orders (Today_Action_Plan). The feed line, the KPIs and Ticket SAR / Shares below are the ' +
       'engine\'s research sizing and do not change them; each seat\'s decision is in the FINAL DECISION column at the right.' :
       'No new order today; the board below is the engine\'s research.');
   }
@@ -430,12 +431,17 @@ function fdcFinalRows_(vals) {
     var row = vals[r] || [], sym = fdcTrim_(cell(row, 'Symbol')).toUpperCase();
     if (!sym || /\s/.test(sym)) continue;
     out.push({ sym: sym, dec: fdcTrim_(cell(row, 'Decision')).toUpperCase(), qty: fdcNum_(cell(row, 'Qty')),
-               limit: fdcTrim_(cell(row, 'Limit')), stop: fdcNum_(cell(row, 'Stop')) });
+               limit: fdcTrim_(cell(row, 'Limit')), stop: fdcNum_(cell(row, 'Stop')), todo: fdcTrim_(cell(row, 'Do today')) });
   }
   return out;
 }
-/* PURE (1.5.0): 'AAA.US 99 at 28.01 - 29.17, stop 26.57' (each part only when the row has it). */
+/* PURE (1.5.0): one order as the plan words it: 'AAA.US - Buy 99 shares with a limit between ...' from its 'Do today'
+ * (Codex P1 on #1121: Qty is the whole position on a SELL or TAKE PROFIT row, and a sale already made or a buy already
+ * working asks for nothing new - only the plan's own instruction says what to do). Without one, a BUY reads
+ * 'AAA.US 99 at 28.01 - 29.17, stop 26.57' (each part only when the row has it) and a SELL its symbol alone. */
 function fdcOrderText_(r) {
+  if (r.todo) return r.sym + ' - ' + r.todo.replace(/\.\s*$/, '');
+  if (r.dec !== 'BUY') return r.sym;
   return r.sym + (r.qty !== null && r.qty > 0 ? ' ' + (Math.round(r.qty * 10000) / 10000) : '') + (r.limit ? ' at ' + r.limit : '') +
     (r.stop !== null && r.stop > 0 ? ', stop ' + (Math.round(r.stop * 100) / 100).toFixed(2) : '');
 }
@@ -851,15 +857,17 @@ function fdcNotify_(msg) {
 }
 /* The self-test core of 1.5.0 [ONE-WORD] (pure). */
 function fdcOneCoreOk_() {
-  var fin = [['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop'], ['AAA.US', 'BUY', 'Buy 99', 99, '28.01 - 29.17', 26.5696], ['AX.US', 'HOLD', 'Hold', 10, '', 83.88]];
+  var fin = [['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop'], ['AAA.US', 'BUY', 'Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57.', 99, '28.01 - 29.17', 26.5696], ['AX.US', 'HOLD', 'Hold', 10, '', 83.88]];
   var rows = fdcFinalRows_(fin);
   var page = [['TOP 10'], ['Status:', 'Last run x | status: ok'], [''], ['KPIs'], ['Entered cash (SAR)', 'Exp', 'Selected'], [1, '', '0 exec + 5 fast-track suspended'], [''],
     ['\u2139 FEED ACTIONABLE \u2014 HELD (verdict age 468m) \u2014 SELECTED \u2014 0 EXECUTABLE TICKETS'], ['Rank', 'Symbol', 'Name', 'Ticket SAR', 'Shares'],
     [1, 'AAA.US', 'Aaa', 0, 0], [2, 'ZZZ.US', 'Zzz', 5117, 29], ['']];
   var st = fdcAgreeState_(page, rows), agree = fdcAgreeState_(page, [{ sym: 'ZZZ.US', dec: 'BUY' }]);
   var line = fdcTodayLine_(fin, { ok: true, at: '2026-11-29 14:42', ageH: 0 }, 6, true), f = fdcOneFormulas_('$B10', '$D10', '$E10');
-  return rows.length === 2 && fdcOrderText_(rows[0]) === 'AAA.US 99 at 28.01 - 29.17, stop 26.57' && fdcOrderText_({ sym: 'X.US', qty: null, limit: '', stop: null }) === 'X.US' &&
-    line.indexOf('): BUY AAA.US 99 at 28.01 - 29.17, stop 26.57 \u00b7 SELL none. These are today\'s orders') > 0 &&
+  return rows.length === 2 && fdcOrderText_(rows[0]) === 'AAA.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57' &&
+    fdcOrderText_({ sym: 'X.US', dec: 'BUY', qty: 9, limit: '1 - 2', stop: 0.9, todo: '' }) === 'X.US 9 at 1 - 2, stop 0.90' &&
+    fdcOrderText_({ sym: 'X.US', dec: 'SELL', qty: 10, limit: '', stop: null, todo: '' }) === 'X.US' &&
+    line.indexOf('): BUY AAA.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57 \u00b7 SELL none. These are today\'s orders') > 0 &&
     st.kpi.row === 6 && st.kpi.col === 3 && st.banner === 8 && st.seats.first === 10 && st.seats.last === 11 && st.seats.ticketCol === 4 &&
     st.engine.join(',') === 'ZZZ.US' && st.plan.join(',') === 'AAA.US' && st.differ && !agree.differ &&
     fdcOneNote_(st, 'x').indexOf(FDC.ONE.NOTE) === 0 && f.buy.indexOf('INDIRECT("Final_Decisions!$A:$B")') > 0 && f.buy.indexOf(FDC.ONE.MARK) > 0 &&

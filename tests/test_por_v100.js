@@ -14,7 +14,8 @@
  * Sections:
  *   T0  the file compiles, version, ES5 / ASCII lint, function inventory (65 since v1.0.1, prefix por)
  *   T14 v1.0.2 [ONE-WORD] (POR_ONE_WORD, default on): the title names the engine's lock, row 3 lists today's orders
- *       from Final_Decisions (shares, limit, stop), the empty-lock line says the engine sized nothing; off = the v1.0.1
+ *       from Final_Decisions in the plan's own words (Do today; Codex P1 on #1121), an old or undated table is not shown
+ *       as today's (Codex P2), the empty-lock line says the engine sized nothing; off = the v1.0.1
  *       page; every other row and the ledger unchanged
  *   T13 v1.0.1 render priority (TFB_RENDER_PRIORITY): off = the v1.0.0 refresh; on = no refresh while the
  *       cockpit marker or a decision-chain claim is younger than 7 minutes; the run claim lives 360 s
@@ -354,15 +355,18 @@ function battery(src, label) {
   test(label + 'T14 v1.0.2 one word: the engine lock named, today\'s orders in row 3, off = v1.0.1', () => {
     const FIN = {name: 'Final_Decisions', rows: [
       ['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop', 'Cost SAR', 'Why', 'Rule of record', 'Other', 'Analysis differs on', 'Decided At (Riyadh)', 'Version'],
-      ['EEE.US', 'SELL', 'Sell 5', 5, '', '', '', '', 'Exit Plan', '', 'none', '2026-11-03 01:30', '1.9.0'],
-      ['BBB.US', 'BUY', 'Buy 99', 99, '28.01 - 29.17', 26.5696, 10829, '', 'Daily Plan', '', 'none', '2026-11-03 01:30', '1.9.0'],
-      ['CCC.US', 'BUY', 'Buy 71', 71, '38.88 - 40.48', 36.8736, 10778, '', 'Daily Plan', '', 'none', '2026-11-03 01:30', '1.9.0'],
+      ['EEE.US', 'SELL', 'Sell half (5 shares); keep a stop at 80.00 on the rest.', 10, '', 80, '', '', 'Exit Plan', '', 'none', '2026-11-03 01:30', '1.9.0'],
+      ['BBB.US', 'BUY', 'Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57.', 99, '28.01 - 29.17', 26.5696, 10829, '', 'Daily Plan', '', 'none', '2026-11-03 01:30', '1.9.0'],
+      ['CCC.US', 'BUY', '', 71, '38.88 - 40.48', 36.8736, 10778, '', 'Daily Plan', '', 'none', '2026-11-03 01:30', '1.9.0'],
       ['DDD.US', 'HOLD', 'Hold', 10, '', 83.88, '', '', 'Exit Plan', '', 'none', '2026-11-03 01:30', '1.9.0']]};
     const board = buildBoard(FIX.renders[6], 'SelLog: +6');
     const on = refresh({src, now: AFTER_CLOSE, props: ON, board, extraSheets: [FIN]});
     const P = page(on.world);
     ok(/^ENGINE TICKET LOCK - the engine's own tickets, locked per market session \(research, not today's orders; Plan of Record v1\.0\.2\)$/.test(P[0][0]), 'title');
-    eq(P[2][0], 'TODAY\'S ORDERS come from Today_Action_Plan (Final_Decisions 2026-11-03 01:30): BUY BBB.US 99 at 28.01 - 29.17, stop 26.57; CCC.US 71 at 38.88 - 40.48, stop 36.87 · SELL EEE.US 5. ' +
+    // Codex P1 on #1121: each order in the plan's own words (a TAKE PROFIT sells half, never the whole Qty); a BUY with
+    // no Do today falls back to shares, limit and stop
+    eq(P[2][0], 'TODAY\'S ORDERS come from Today_Action_Plan (Final_Decisions 2026-11-03 01:30): BUY BBB.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57 | ' +
+       'CCC.US 71 at 38.88 - 40.48, stop 36.87 · SELL EEE.US - Sell half (5 shares); keep a stop at 80.00 on the rest. ' +
        'This page locks only the engine\'s own tickets; an empty lock below means the engine sized nothing, not that there is no order today.');
     const off = refresh({src, now: AFTER_CLOSE, props: Object.assign({POR_ONE_WORD: ' Off '}, ON), board, extraSheets: [FIN]});
     const Q = page(off.world);
@@ -378,7 +382,16 @@ function battery(src, label) {
     for (const v of [null, undefined, '', 'on', 'yes', '1']) eq(ctx.porOneWordOn_(v), true, String(v));
     for (const v of ['0', 'off', ' OFF ', 'false', 'no']) eq(ctx.porOneWordOn_(v), false, v);
     eq(ctx.porOrdersLine_([]), 'TODAY\'S ORDERS: Final_Decisions not read - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.');
-    ok(/: BUY none · SELL none\. /.test(ctx.porOrdersLine_([FIN.rows[0], FIN.rows[4]])), 'no order');
+    ok(/: BUY none · SELL none\. /.test(ctx.porOrdersLine_([FIN.rows[0], FIN.rows[4]], AFTER_CLOSE)), 'no order');
+    // Codex P2 on #1121: an old or undated table is never shown as today's orders
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE + 6 * 3600000 - 10 * 60000), P[2][0], 'six hours old: still today\'s');
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE + 6 * 3600000), 'TODAY\'S ORDERS: Final_Decisions of 2026-11-03 01:30 is 6.2 h old - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.', 'stale');
+    eq(ctx.porOrdersLine_(FIN.rows, AFTER_CLOSE - 3600000).indexOf('TODAY\'S ORDERS come from'), 0, 'a clock a little behind the table is not stale');
+    const undated = FIN.rows.map((r, i) => i ? r.slice(0, 11).concat(['', r[12]]) : r);
+    eq(ctx.porOrdersLine_(undated, AFTER_CLOSE), 'TODAY\'S ORDERS: Final_Decisions has no decision time - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.', 'undated');
+    eq(ctx.porRiyadhStampMs_('2026-11-03 01:30'), Date.UTC(2026, 10, 2, 22, 30), 'Riyadh is UTC+3');
+    eq(ctx.porRiyadhStampMs_('n/a'), null, 'no time');
+    ok(/^TODAY'S ORDERS: Final_Decisions of 2026-11-03 01:30 is \d+(\.\d)? h old/.test(E[2][0]), 'the empty-lock page five days on: the old table is not today\'s');
     eq(JSON.stringify(ctx.porReadFinal_({getSheetByName: () => { throw new Error('x'); }})), '[]', 'a read fault is no line');
   });
 
@@ -472,16 +485,16 @@ function battery(src, label) {
   });
 
 
-  test(label + 'T0 compiles, version, ES5 / ASCII, 69 functions prefixed por', () => {
+  test(label + 'T0 compiles, version, ES5 / ASCII, 70 functions prefixed por', () => {
     const ctx = load(src, makeWorld({}), AFTER_CLOSE);
     eq(ctx.POR_VERSION, '1.0.2', 'version');
     ok(!/[^\x00-\x7e]/.test(src.replace(/\r/g, '')), 'ASCII only');
     ok(!/=>|\blet\s|\bconst\s|`|\.startsWith\(|\.includes\(|Object\.assign|\.padStart\(/.test(src), 'ES5 only');
     const fns = src.match(/^function [A-Za-z0-9_]+/mg) || [];
-    eq(fns.length, 69, 'function count (62 + 4 in v1.0.1 + 3 in v1.0.2)');
+    eq(fns.length, 70, 'function count (62 + 4 in v1.0.1 + 4 in v1.0.2)');
     ok(fns.every(f => /^function por/.test(f)), 'prefix por');
     ok(/Functions: 62, all new \(prefix por\)/.test(src) && /v1\.0\.1: 66 functions, 4 added, all prefixed por/.test(src) &&
-       /v1\.0\.2: 69 functions, 3 added, all prefixed por/.test(src), 'header inventory');
+       /v1\.0\.2: 70 functions, 4 added, all prefixed por/.test(src), 'header inventory');
   });
 
   test(label + 'T1 gates: off by default, junk and faults are off; observe = ledger + snapshot; on = page', () => {
@@ -896,7 +909,10 @@ const MUTANTS = [
   ['v1.0.1 lock never released', "    try { lock.releaseLock(); } catch (eR) {}\n  }\n}", "  }\n}"],
   ['v1.0.1 lock fault runs the refresh', "    return 'the script lock is unavailable';", "    lock = {releaseLock: function () {}};"],
   ['v1.0.1 gate-off path takes the lock', "  var skip = prio ? porPriorityGate_(porNow_()) : (porClaim_(POR_RUN_TTL_S) ? '' : 'another refresh is running');", "  var skip = porPriorityGate_(porNow_());"],
-  ['v1.0.2 orders row dropped', "  if (one) out.push(line(porOrdersLine_(porReadFinal_(ss))));   // v1.0.2: row 3, today's orders", ""],
+  ['v1.0.2 orders row dropped', "  if (one) out.push(line(porOrdersLine_(porReadFinal_(ss), ctx.nowMs)));   // v1.0.2: row 3, today's orders", ""],
+  ['v1.0.2 freshness ignored', "  if (!(ageH <= POR_FINAL_MAX_H)) {", "  if (false) {"],
+  ['v1.0.2 undated table shown', "  if (atMs === null) return", "  if (false) return"],
+  ['v1.0.2 Qty used for a sale', "    if (todo) txt = sym + ' - ' + todo;", "    if (todo && dec === 'BUY') txt = sym + ' - ' + todo;"],
   ['v1.0.2 gate always on', "  return !/^\\s*(0|off|false|no)\\s*$/i.test(String(raw === null || raw === undefined ? '' : raw));", "  return true;"]
 ];
 for (const [name, from, to] of MUTANTS) {

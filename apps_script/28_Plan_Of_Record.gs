@@ -11,12 +11,15 @@
  * Daily Plan and the Today Action Plan, whose decisions are in the tab
  * Final_Decisions. WHAT (gate on): the title reads "ENGINE TICKET LOCK - the
  * engine's own tickets ... (research, not today's orders ...)"; a new third
- * row lists today's orders from Final_Decisions (each BUY and SELL with its
- * shares, limit and stop, PURE porOrdersLine_) and says that an empty lock
- * means the engine sized nothing, not that there is no order; the empty-lock
- * line says the same. The ledger, the locks, the statuses and every other row
+ * row lists today's orders from Final_Decisions (each BUY and SELL in the
+ * plan's own words, its 'Do today'; PURE porOrdersLine_) and says that an
+ * empty lock means the engine sized nothing, not that there is no order; a
+ * table with no decision time or older than POR_FINAL_MAX_H (6) hours is not
+ * shown as today's orders (Codex P1 and P2 on #1121); the empty-lock line
+ * says the same. The ledger, the locks, the statuses and every other row
  * are unchanged. Off (0 / off / false / no): the v1.0.1 page. Functions
- * added: 3 (porOneWordOn_, porOrdersLine_, porReadFinal_). Changed:
+ * added: 4 (porOneWordOn_, porRiyadhStampMs_, porOrdersLine_, porReadFinal_).
+ * Changed:
  * porRenderPage_ (the title, the new row, the empty line).
  *
  * v1.0.1 (2026-11-05) -- YIELD TO THE DECISION RENDERS (TFB_RENDER_PRIORITY,
@@ -169,13 +172,14 @@
  * Not a licensed financial adviser; the owner decides and executes every
  * trade. ES5, ASCII. Functions: 62, all new (prefix por). Removed: 0.
  * (v1.0.1: 66 functions, 4 added, all prefixed por.)
- * (v1.0.2: 69 functions, 3 added, all prefixed por.)
+ * (v1.0.2: 70 functions, 4 added, all prefixed por.)
  * ============================================================================
  */
 
 var POR_VERSION = '1.0.2';
 var POR_ONE_WORD_PROP = 'POR_ONE_WORD';   // v1.0.2: on (default) | 0 / off / false / no = the v1.0.1 page
 var POR_FINAL_SHEET = 'Final_Decisions';  // v1.0.2: the Today Action Plan's one decision per stock
+var POR_FINAL_MAX_H = 6;                  // v1.0.2: older decisions are not shown as today's orders (as FDC_STALE_H)
 var POR_MODE_PROP = 'POR_MODE';           // off (default) | observe | on
 var POR_VALIDITY_PROP = 'POR_VALIDITY';   // feed (default) | session
 var POR_ALIAS_PROP = 'POR_IBKR_ALIASES';  // 'INDV.US=SUPN, ...' (TFB symbol = IBKR symbol); empty default
@@ -1062,8 +1066,16 @@ function porOneWordOn_(raw) {
   return !/^\s*(0|off|false|no)\s*$/i.test(String(raw === null || raw === undefined ? '' : raw));
 }
 
-/** v1.0.2: the orders line from Final_Decisions values (header in the first row; columns by name). PURE. */
-function porOrdersLine_(vals) {
+/** v1.0.2: 'yyyy-MM-dd HH:mm' Riyadh (UTC+3) -> epoch ms, or null. PURE. */
+function porRiyadhStampMs_(text) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(String(text === null || text === undefined ? '' : text).replace(/^\s+/, ''));
+  return m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 3, +m[5]) : null;
+}
+
+/** v1.0.2: the orders line from Final_Decisions values (header in the first row; columns by name), each order in the
+ * plan's own words ('Do today'; Codex P1 on #1121: Qty is the whole position on a SELL row). A table without a
+ * decision time, or older than POR_FINAL_MAX_H hours at nowMs, is not shown as today's orders (Codex P2 on #1121). PURE. */
+function porOrdersLine_(vals, nowMs) {
   vals = vals || [];
   var head = vals[0] || [], at = {};
   for (var c = 0; c < head.length; c++) { var h = String(head[c] === null || head[c] === undefined ? '' : head[c]).replace(/^\s+|\s+$/g, ''); if (h && !at.hasOwnProperty(h)) at[h] = c; }
@@ -1077,12 +1089,22 @@ function porOrdersLine_(vals) {
     if (!sym || /\s/.test(sym)) continue;
     if (!when) when = get(row, 'Decided At (Riyadh)');
     if (dec !== 'BUY' && dec !== 'SELL') continue;
-    var qty = parseFloat(get(row, 'Qty')), stop = parseFloat(get(row, 'Stop')), lim = get(row, 'Limit');
-    var txt = sym + (isFinite(qty) && qty > 0 ? ' ' + qty : '') + (lim ? ' at ' + lim : '') + (isFinite(stop) && stop > 0 ? ', stop ' + stop.toFixed(2) : '');
+    var todo = get(row, 'Do today').replace(/\.\s*$/, ''), txt = sym;
+    if (todo) txt = sym + ' - ' + todo;
+    else if (dec === 'BUY') {
+      var qty = parseFloat(get(row, 'Qty')), stop = parseFloat(get(row, 'Stop')), lim = get(row, 'Limit');
+      txt = sym + (isFinite(qty) && qty > 0 ? ' ' + qty : '') + (lim ? ' at ' + lim : '') + (isFinite(stop) && stop > 0 ? ', stop ' + stop.toFixed(2) : '');
+    }
     (dec === 'BUY' ? buy : sell).push(txt);
   }
-  return 'TODAY\'S ORDERS come from Today_Action_Plan (' + POR_FINAL_SHEET + (when ? ' ' + when : '') + '): BUY ' + (buy.length ? buy.join('; ') : 'none') +
-    ' \u00b7 SELL ' + (sell.length ? sell.join('; ') : 'none') + '. This page locks only the engine\'s own tickets; an empty lock below means the engine sized nothing, not that there is no order today.';
+  var atMs = porRiyadhStampMs_(when);
+  if (atMs === null) return 'TODAY\'S ORDERS: ' + POR_FINAL_SHEET + ' has no decision time - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
+  var ageH = (nowMs - atMs) / 3600000;
+  if (!(ageH <= POR_FINAL_MAX_H)) {
+    return 'TODAY\'S ORDERS: ' + POR_FINAL_SHEET + ' of ' + when + ' is ' + (Math.round(ageH * 10) / 10) + ' h old - take the orders from Today_Action_Plan. This page locks only the engine\'s own tickets.';
+  }
+  return 'TODAY\'S ORDERS come from Today_Action_Plan (' + POR_FINAL_SHEET + ' ' + when + '): BUY ' + (buy.length ? buy.join(' | ') : 'none') +
+    ' \u00b7 SELL ' + (sell.length ? sell.join(' | ') : 'none') + '. This page locks only the engine\'s own tickets; an empty lock below means the engine sized nothing, not that there is no order today.';
 }
 
 /** v1.0.2: Final_Decisions as values ([] when the tab is missing, empty or unreadable). */
@@ -1111,7 +1133,7 @@ function porRenderPage_(ss, built, ctx) {
       ' | feed ' + porFeedText_(ctx.feed) + ' | plans ' + s.plans +
       ' | tickets ' + s.tickets + ' | executed ' + s.executed + ' | open ' + s.open + ' | waiting ' + s.waiting +
       ' | missing stops ' + s.missingStops + ' | ' + ctx.orders.note));
-  if (one) out.push(line(porOrdersLine_(porReadFinal_(ss))));   // v1.0.2: row 3, today's orders
+  if (one) out.push(line(porOrdersLine_(porReadFinal_(ss), ctx.nowMs)));   // v1.0.2: row 3, today's orders
   out.push(line('A plan is the tickets of the last EXECUTABLE cockpit render before its market opens; once the market is open it never changes until the close. ' +
       'The live board below may re-rank intraday (quotes older than 15 minutes while a market trades are deferred); that never changes this plan. ' +
       'Not a licensed financial adviser; you decide and execute every trade.'));

@@ -33,8 +33,11 @@ v2, the Daily Plan cut, the pre-open check, and the acceptance and audit scripts
 **31_Final_Decision_Column 1.5.0.** This file runs on the existing 10-minute tick, which needs no new trigger. It
 changes Top_10_Investments only:
 
-- **Row 3** names each order with its shares, limit and stop. For example: "BUY AAA.US 99 at 28.01 - 29.17, stop
-  26.57; BBB.US 71 at 38.88 - 40.48, stop 36.87".
+- **Row 3** names each order in the plan's own words, its "Do today". For example: "BUY AAA.US - Buy 99 shares with a
+  limit between 28.01 and 29.17; place the stop at 26.57 | BBB.US - ...".
+  - A TAKE PROFIT row reads "Sell half (5 shares); keep a stop at ... on the rest", never the whole position that its
+    Qty column holds. A buy already working at IBKR reads "nothing new to place" (Codex P1 on this PR).
+  - A row with no "Do today" falls back to shares, limit and stop for a BUY, and to the symbol alone for a SELL.
   - It also says that the feed line, the KPIs and Ticket SAR / Shares below are the engine's research sizing and do
     not change these orders.
   - Its colour is green for a buy, red for a sell, and grey when there is no order.
@@ -65,8 +68,11 @@ changes Top_10_Investments only:
 
 - The title becomes "ENGINE TICKET LOCK - the engine's own tickets, locked per market session (research, not today's
   orders ...)".
-- A new third row lists today's orders from Final_Decisions. It says that an empty lock means the engine sized
-  nothing, not that there is no order.
+- A new third row lists today's orders from Final_Decisions, in the plan's own words as on the main page. It says
+  that an empty lock means the engine sized nothing, not that there is no order.
+- That row checks the table's "Decided At (Riyadh)" against the render time (Codex P2 on this PR). A table older than
+  6 hours, or with no time, is not shown as today's orders. The row then says how old it is and sends the reader to
+  Today_Action_Plan.
 - The empty-lock line says the same.
 - The ledger, the locks and the statuses are unchanged.
 - Script Property `POR_ONE_WORD` = off gives the 1.0.1 page.
@@ -78,10 +84,10 @@ changes Top_10_Investments only:
 | apps_script/31_Final_Decision_Column.gs | 1.4.0 -> 1.5.0 |
 | apps_script/27_Decision_Pages_v2.gs | 1.4.8 -> 1.4.9 (5 enumerated hunks, tests/js/dp2_edits_v1490.json) |
 | apps_script/28_Plan_Of_Record.gs | 1.0.1 -> 1.0.2 |
-| tests/test_fdc_v100_final_decision_column.js / .py | S18-S21 added; S1, S4, S6-S8 and S14-S16 follow 1.5.0; 21/21 |
+| tests/test_fdc_v100_final_decision_column.js / .py | S18-S21 added (S18 covers TAKE PROFIT and a working buy); S1, S4, S6-S8 and S14-S16 follow 1.5.0; 21/21 |
 | tests/test_dp2_v1490_one_word.js / .py | new: W0-W4 (golden negative on the v1.4.8 file, SHA-256 pinned; 4 mutants); 5/5 |
 | tests/js/dp2_history.js, tests/test_dp2_v1480_empty_finished.js | the history chain reads v1.4.8 through the v1.4.9 hunks |
-| tests/test_por_v100.js / .py | T14 added; 2 mutants; the version and inventory checks follow; 66/66 |
+| tests/test_por_v100.js / .py | T14 added (Do today, stale, undated); 5 mutants; the version and inventory checks follow; 69/69 |
 
 ## Evidence
 

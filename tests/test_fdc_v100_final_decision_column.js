@@ -25,7 +25,8 @@
  *       rollback
  *   S17 (1.4.0, Codex P2 on #1036) news labels past the end of their window: EXPIRED in the header and the cells,
  *       the C-2 cells untouched; the last day of the window still shows the tilt
- *   S18 (1.5.0 [ONE-WORD]) row 3 names each order with its shares, limit and stop, coloured by the day's orders;
+ *   S18 (1.5.0 [ONE-WORD]) row 3 names each order in the plan's own words (its Do today: a TAKE PROFIT sells half,
+ *       a working buy asks for nothing new - Codex P1 on #1121), coloured by the day's orders;
  *       FDC_ONE_WORD = off is the 1.4.0 line
  *   S19 (1.5.0) the engine and the plan differ: the feed line and the KPI 'Selected' cell get this file's grey rule
  *       and a note; they agree: rule and note go; no value or formula of the page changes
@@ -663,7 +664,9 @@ function mainPage(rows) {   // the live layout: panel, KPIs at rows 14-16, the f
 }
 function finalsOW(rows, at) {
   const head = ['Symbol', 'Decision', 'Do today', 'Qty', 'Limit', 'Stop', 'Cost SAR', 'Why', 'Rule of record', 'Other', 'Analysis differs on', 'Decided At (Riyadh)', 'Version'];
-  return [head].concat(rows.map(r => [r[0], r[1], r[1] === 'BUY' ? 'Buy ' + r[2] : 'Hold', r[2] || '', r[3] || '', r[4] || '', '', '', 'Daily Plan', '', 'none', at || '2026-11-29 14:42', '1.9.0']));
+  const todo = r => r[5] !== undefined ? r[5] : r[1] === 'BUY' ? 'Buy ' + r[2] + ' shares with a limit between ' + String(r[3]).replace(' - ', ' and ') + '; place the stop at ' + r[4].toFixed(2) + '.'
+    : r[1] === 'SELL' ? 'Sell all ' + r[2] + '.' : 'Hold.';   // today_action_plan.py's own wording
+  return [head].concat(rows.map(r => [r[0], r[1], todo(r), r[2] || '', r[3] || '', r[4] || '', '', '', 'Daily Plan', '', 'none', at || '2026-11-29 14:42', '1.9.0']));
 }
 const OW_NOW = Date.UTC(2026, 10, 29, 11, 50);   // 14:50 Riyadh
 function envOW(o, opts) {
@@ -675,11 +678,12 @@ function envOW(o, opts) {
   return env;
 }
 
-test('S18 (1.5.0) row 3 names each order with its shares, limit and stop; off is the 1.4.0 line', () => {
+test('S18 (1.5.0) row 3 names each order in the plan\'s own words (its Do today); off is the 1.4.0 line', () => {
   let env = envOW();
   const line = env.ctx.fdcTick();
   const a3 = env.book.getSheetByName('Top_10_Investments')._cells.get('3:1');
-  eq(a3.v, 'TODAY (Today Action Plan 2026-11-29 14:42): BUY BBB.US 99 at 28.01 - 29.17, stop 26.57; CCC.US 71 at 38.88 - 40.48, stop 36.87 · SELL none. ' +
+  eq(a3.v, 'TODAY (Today Action Plan 2026-11-29 14:42): BUY BBB.US - Buy 99 shares with a limit between 28.01 and 29.17; place the stop at 26.57 | ' +
+    'CCC.US - Buy 71 shares with a limit between 38.88 and 40.48; place the stop at 36.87 · SELL none. ' +
     'These are today\'s orders (Today_Action_Plan). The feed line, the KPIs and Ticket SAR / Shares below are the engine\'s research sizing and do not change them; ' +
     'each seat\'s decision is in the FINAL DECISION column at the right.');
   eq(a3.setBackground, '#e6f4ea'); eq(a3.setFontColor, '#2e7d32'); ok(/A3: today line \(2 buy, 0 sell\)/.test(line), line);
@@ -687,7 +691,17 @@ test('S18 (1.5.0) row 3 names each order with its shares, limit and stop; off is
   env = envOW({ Final_Decisions: finalsOW([['DDD.US', 'WATCH'], ['EEE.US', 'SELL', 5]]) });
   env.ctx.fdcTick();
   const s3 = env.book.getSheetByName('Top_10_Investments')._cells.get('3:1');
-  ok(/: BUY none · SELL EEE\.US 5\. These are today's orders/.test(s3.v), s3.v); eq(s3.setBackground, '#fdecea');
+  ok(/: BUY none · SELL EEE\.US - Sell all 5\. These are today's orders/.test(s3.v), s3.v); eq(s3.setBackground, '#fdecea');
+  // Codex P1 on #1121: a TAKE PROFIT row carries the whole position in Qty; the line says what the plan says - half
+  env = envOW({ Final_Decisions: finalsOW([['EEE.US', 'SELL', 10, '', 80, 'Sell half (5 shares); keep a stop at 80.00 on the rest.']]) });
+  env.ctx.fdcTick();
+  const h3 = env.book.getSheetByName('Top_10_Investments')._cells.get('3:1').v;
+  ok(/: BUY none · SELL EEE\.US - Sell half \(5 shares\); keep a stop at 80\.00 on the rest\. These are today's orders/.test(h3), h3);
+  ok(!/EEE\.US 10/.test(h3), 'never the whole position as the order');
+  // a buy already working at the broker asks for nothing new
+  env = envOW({ Final_Decisions: finalsOW([['BBB.US', 'BUY', 99, '28.01 - 29.17', 26.5696, 'The buy order is working at IBKR (99 shares); nothing new to place.']]) });
+  env.ctx.fdcTick();
+  ok(/: BUY BBB\.US - The buy order is working at IBKR \(99 shares\); nothing new to place · SELL none\./.test(env.book.getSheetByName('Top_10_Investments')._cells.get('3:1').v), 'working order');
   env = envOW({ Final_Decisions: finalsOW([['DDD.US', 'WATCH']]) });
   env.ctx.fdcTick();
   const n3 = env.book.getSheetByName('Top_10_Investments')._cells.get('3:1');
