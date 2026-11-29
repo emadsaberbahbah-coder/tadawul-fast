@@ -2,8 +2,19 @@
 """
 scripts/paper_book.py
 ================================================================================
-TFB Paper Book - four ways to use the same money, scored on the same prices
+TFB Paper Book - five ways to use the same money, scored on the same prices
 --------------------------------------------------------------------------------
+v1.1.0 (2026-11-29) - ARM E, THE REBOUND LIST
+  WHY: owner, 29 Nov 2026 11:26 Riyadh (in Arabic: are there names that fell a lot and should rise more soon; about 14
+       investable names out of more than 6,000 - can the system not read the opportunities?) and 11:32 (in Arabic: go ahead) to arm E.
+  WHAT: a fifth arm, E, buys on paper the names scripts/rebound_watch.py 1.0.0 froze for it in BigQuery
+       rebound_watch_log (arm_e: the top of the day's list by analyst upside, US names 20-50 % under their 52-week
+       high) - its frozen shares, its DAY limit (the price x 1.01) and its stop, on the first US session after the
+       cut, under the same fill, cash-floor, stop and horizon rules as A and B. When two lists reach the same session
+       (a US holiday), the newer list's orders are the ones placed. The page gains a third window, all five arms from
+       the first rebound list, and E's orders and daily values. Nothing about A, B, C or D changes.
+  LOGS: counts only, as before.
+
 v1.0.0 (2026-11-29)
   WHY: owner, 28 Nov 2026 01:02 Riyadh (in Arabic: at least 5 % a month on the capital, in all cases, or stop before
        the losses grow) and the external audit of 28 Nov: a rule earns money only when it beats doing nothing and the
@@ -41,7 +52,7 @@ v1.0.0 (2026-11-29)
 ENV
     DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_DATASET (tfb_archive),
     TFB_BQ_LOCATION (US), TFB_PAPER_BOOK (on | off), TFB_PAPER_START_SAR (80000), TFB_PAPER_HORIZON (21 sessions),
-    TFB_PAPER_STOP_PCT (8), TFB_PAPER_FLOOR_PCT (10).
+    TFB_PAPER_STOP_PCT (8), TFB_PAPER_FLOOR_PCT (10). Arm E reads BigQuery rebound_watch_log (none yet: no E orders).
 Exit: 0 written (or computed in a dry run, or switched off), 1 the page was written but the plans were not archived,
       2 a read or the write failed.
 
@@ -64,7 +75,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -73,13 +84,15 @@ LEDGER_TAB = "_Daily_Plan"
 COST_TAB = "_Portfolio_CostBasis"
 FILLS_TAB = "_IBKR_Fills"
 TABLE = "paper_book_plans"
+REBOUND_TABLE = "rebound_watch_log"               # 1.1.0: arm E's frozen orders (scripts/rebound_watch.py)
 WIDTH = 16
 FX = {"USD": 3.75, "SAR": 1.0}
 DEFAULT_COMMISSION_USD = 1.99
 SPY = "SPY"
-ARMS = ("A", "B", "C", "D")
+ARMS = ("A", "B", "C", "D", "E")
+BUYING = ("A", "B", "E")
 ARM_NAME = {"A": "A - the Daily Plan as cut", "B": "B - the upside arm", "C": "C - doing nothing (the holdings)",
-            "D": "D - SPY"}
+            "D": "D - SPY", "E": "E - the rebound list"}
 ORDER_STATUSES = ("OPEN", "WAIT", "EXECUTED")
 UPSIDE_RE = re.compile(r"\[observe\] upside arm: (\d+) share\(s\) at ([0-9][0-9,]*(?:\.[0-9]+)?)")
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
@@ -410,6 +423,31 @@ def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float) -> Dict[str, Li
     return {"A": a, "B": b}
 
 
+def sql_rebound(ds: str) -> str:
+    """1.1.0: arm E's orders, as scripts/rebound_watch.py froze them (one partition per list day)."""
+    return ("SELECT CAST(plan_date AS STRING) AS plan_date, cut_at, list_rank, symbol, ccy, qty, zone_high, stop "
+            "FROM `%s.%s` WHERE arm_e ORDER BY plan_date, list_rank, symbol" % (ds, REBOUND_TABLE))
+
+
+def rebound_orders(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """1.1.0: E's orders from the frozen rows: the list's shares, its limit and its stop; one per list day and name."""
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for r in rows:
+        sym = tfb_symbol(r.get("symbol"))
+        plan = day(r.get("plan_date"))
+        if not sym or plan is None or (plan, sym) in seen:
+            continue
+        seen.add((plan, sym))
+        qty = int(num(r.get("qty")) or 0)
+        limit, stop = num(r.get("zone_high")), num(r.get("stop"))
+        out.append({"plan_date": plan.isoformat(), "cut_at": text(r.get("cut_at")), "symbol": sym,
+                    "ccy": ccy_of(sym, r.get("ccy")), "qty": qty, "limit": limit, "stop": stop,
+                    "rank": int(num(r.get("list_rank")) or 0),
+                    "why": "" if qty > 0 and limit and stop else "not ordered: the frozen row has no shares, limit or stop"})
+    return out
+
+
 # ----------------------------------------------------------------------------- #
 # The simulation
 # ----------------------------------------------------------------------------- #
@@ -429,13 +467,13 @@ def fill_of(bar: Tuple[float, ...], limit: float, stop: float) -> Tuple[Optional
 def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence[Dict[str, Any]], start: _dt.date,
              capital: float, commission_sar: float, horizon: int, floor_pct: float,
              only_after: Optional[_dt.date] = None) -> Dict[str, Any]:
-    """Simulate the four arms from the close of `start`. Returns per arm the daily values and the order results."""
+    """Simulate the five arms from the close of `start`. Returns per arm the daily values and the order results."""
     sessions = [s for s in bars.sessions if s >= start]
     res: Dict[str, Any] = {"start": start, "sessions": sessions, "arms": {}}
     if not sessions:
         return res
-    # ---- A and B: cash plus the orders' positions
-    for arm in ("A", "B"):
+    # ---- A, B and E: cash plus the orders' positions
+    for arm in BUYING:
         cash = capital
         open_pos: List[Dict[str, Any]] = []
         done: List[Dict[str, Any]] = []
@@ -448,6 +486,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 r["result"] = o["why"]
                 done.append(r)
                 continue
+            r["session"] = first_session_after(riyadh_time(r["cut_at"]), day(r["plan_date"]), bars.sessions)
             pending.append(r)
         values: Dict[_dt.date, float] = {}
 
@@ -476,14 +515,15 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                     if p["bar"][0] <= p["stop"]:
                         cash += close_out(p, p["bar"][0], s, "stopped at the open (a gap under the stop)")
             nav_prev = values[max(values)] if values else capital
-            for r in [r for r in pending if r.get("session") is None or r["session"] == s]:
-                if r.get("session") is None:
-                    cut = riyadh_time(r["cut_at"])
-                    r["session"] = first_session_after(cut, day(r["plan_date"]), bars.sessions)
-                    if r["session"] is None:
-                        continue
-                    if r["session"] != s:
-                        continue
+            due = [r for r in pending if r["session"] == s]
+            if arm == "E" and due:                    # 1.1.0: two lists reaching one session - the newer one is placed
+                newest = max(r["plan_date"] for r in due)
+                for r in [r for r in due if r["plan_date"] != newest]:
+                    pending.remove(r)
+                    r["result"] = "not placed: the list of %s came before its session" % newest
+                    done.append(r)
+                due = [r for r in due if r["plan_date"] == newest]
+            for r in due:
                 pending.remove(r)
                 if any(p["symbol"] == r["symbol"] for p in open_pos):
                     r["result"] = "not bought: already held in this arm"
@@ -618,7 +658,7 @@ def order_counts(orders: Sequence[Dict[str, Any]]) -> Dict[str, int]:
 # ----------------------------------------------------------------------------- #
 def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], capital: float, stamp: str,
               commission: Tuple[float, str], horizon: int, stop_pct: float, floor_pct: float,
-              plans: int, notes: Sequence[str]) -> List[List[Any]]:
+              plans: int, notes: Sequence[str], book_e: Optional[Dict[str, Any]] = None) -> List[List[Any]]:
     pad = [""] * WIDTH
 
     def line(*cells: Any) -> List[Any]:
@@ -626,8 +666,8 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
         return r + pad[len(r):]
 
     last = book_full["sessions"][-1].isoformat() if book_full.get("sessions") else "no session yet"
-    out = [line("PAPER BOOK - four ways to use the same money, scored on the same prices: the Daily Plan as cut, the "
-                "upside arm, doing nothing, and SPY"),
+    out = [line("PAPER BOOK - five ways to use the same money, scored on the same prices: the Daily Plan as cut, the "
+                "upside arm, doing nothing, SPY and the rebound list"),
            line("Built %s Riyadh | paper_book %s | RESEARCH ONLY: nothing here places an order or changes a plan, a "
                 "gate or another page; only the Today Action Plan gives orders." % (stamp, __version__)),
            line("Prices to %s | capital %s SAR per arm | commission %s USD an order (%s) | %d plan row(s) scored | "
@@ -635,7 +675,7 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
                 % (last, "{:,.0f}".format(capital), "%.2f" % commission[0], commission[1], plans, ordinal(horizon)))]
     out += [line("Note: " + n) for n in notes]
 
-    def window(title: str, bk: Dict[str, Any]) -> None:
+    def window(title: str, bk: Dict[str, Any], arms: Sequence[str] = ARMS) -> None:
         out.append(line())
         start = bk["start"].isoformat() if bk.get("start") else ""
         out.append(line("%s - from the close of %s" % (title, start)))
@@ -645,8 +685,8 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
         out.append(line("Arm", "Value now SAR", "Return %", "Orders", "Filled", "Not filled", "Open", "Closed",
                         "Won", "Months", "Months >= 5%", "Months >= 8%", "Worst month %", "Largest fall %",
                         "Reading"))
-        s_all = {a: stats(bk["arms"].get(a, {}).get("values", {}), capital) for a in ARMS}
-        for a in ARMS:
+        s_all = {a: stats(bk["arms"].get(a, {}).get("values", {}), capital) for a in arms}
+        for a in arms:
             arm = bk["arms"].get(a, {})
             s = s_all[a]
             c = order_counts(arm.get("orders", []))
@@ -657,28 +697,38 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
                 reading = "no holding priced on the start day"
             elif a == "B" and not arm.get("orders"):
                 reading = "no upside-arm label in these plans"
+            elif a == "E" and not arm.get("orders"):
+                reading = "no rebound list frozen for these days yet"
             out.append(line(ARM_NAME[a], fmt(s["now"], 0), fmt(s["ret"], 2, True), c["orders"], c["filled"],
                             c["unfilled"], c["open"], c["closed"], c["won"], len(s["months"]), s["m5"], s["m8"],
                             fmt(s["worst"], 2, True), fmt(s["dd"], 2, True), reading))
-        months = sorted({m for a in ARMS for m, _ in s_all[a]["months"]})
+        months = sorted({m for a in arms for m, _ in s_all[a]["months"]})
         if months:
             out.append(line())
-            out.append(line("Month", *[ARM_NAME[a].split(" - ")[0] + " %" for a in ARMS]))
+            out.append(line("Month", *[ARM_NAME[a].split(" - ")[0] + " %" for a in arms]))
             for m in months:
                 cells = []
-                for a in ARMS:
+                for a in arms:
                     got = dict(s_all[a]["months"]).get(m)
                     cells.append(fmt(got, 2, True))
                 out.append(line(m, *cells))
 
-    window("1. THE WHOLE BOOK (B has orders only from the first plan with an upside-arm label)", book_full)
+    n = 1
+    window("%d. THE WHOLE BOOK (B has orders only from the first plan with an upside-arm label, E only from the first "
+           "rebound list)" % n, book_full)
     if book_arms is not None:
-        window("2. ALL FOUR ARMS TOGETHER - from the first plan with an upside-arm label", book_arms)
+        n += 1
+        window("%d. ALL FOUR ARMS TOGETHER - from the first plan with an upside-arm label" % n, book_arms,
+               ("A", "B", "C", "D"))
+    if book_e is not None:                        # 1.1.0
+        n += 1
+        window("%d. ALL FIVE ARMS TOGETHER - from the first rebound list" % n, book_e)
     out.append(line())
-    out.append(line("3. THE ORDERS OF A AND B (the whole book)"))
+    n += 1
+    out.append(line("%d. THE ORDERS OF A, B AND E (the whole book)" % n))
     out.append(line("Arm", "Plan day", "Symbol", "Shares", "Limit", "Stop", "Session", "Fill", "Exit day", "Exit",
                     "Result", "P/L SAR", "P/L %"))
-    for a in ("A", "B"):
+    for a in BUYING:
         for o in sorted(book_full["arms"].get(a, {}).get("orders", []), key=lambda o: (o["plan_date"], o["symbol"])):
             pl_pct = None
             if o.get("pl_sar") is not None and o.get("cost_sar"):
@@ -692,7 +742,8 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
     sess = book_full.get("sessions") or []
     if sess:
         out.append(line())
-        out.append(line("4. THE VALUE OF EACH ARM AT EACH CLOSE (SAR, the last 40 sessions)"))
+        n += 1
+        out.append(line("%d. THE VALUE OF EACH ARM AT EACH CLOSE (SAR, the last 40 sessions)" % n))
         out.append(line("Session", *[ARM_NAME[a].split(" - ")[0] for a in ARMS]))
         for s in sess[-40:]:
             out.append(line(s.isoformat(), *[fmt(book_full["arms"].get(a, {}).get("values", {}).get(s), 0)
@@ -702,7 +753,9 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
               "Plan as cut (OPEN, WAIT or EXECUTED at its last status) with a DAY limit at the top of its entry zone "
               "on the first US session after the cut; B buys the names the plan labelled as the upside arm the same "
               "way (limit 1 %% over its price, stop %s %% under it); C holds that day's holdings in their weights; D "
-              "holds SPY." % ("%g" % stop_pct),
+              "holds SPY; E buys the top of the Rebound_Watch list (US names 20-50 %% under their 52-week high that "
+              "analysts still see well above the price) with the shares, limit and stop frozen with the list."
+              % ("%g" % stop_pct),
               "A fill is the open when it is at or under the limit and above the stop, else the limit when the "
               "session's low reached it - never the day's low. An arm keeps %s %% of its value in cash and buys fewer "
               "shares when short. A position leaves at its stop (the open when it gapped under it) or at the close "
@@ -788,13 +841,27 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     if not plans:
         _out("no plan row in the ledger or the archive; nothing written")
         return 2 if not ledger else rc
+    try:                                          # 1.1.0: arm E's frozen orders (none before the first list)
+        rebound = query(session, project, location, sql_rebound(ds))
+    except RuntimeError as e:
+        if "Not found" not in text(e):
+            _out("ERROR: the rebound lists were not read (%s); arm E is left empty" % type(e).__name__)
+            notes.append("the rebound lists were not read: arm E has no orders in this run")
+        rebound = []
+    if len(rebound) >= MAX_READ:
+        _out("ERROR: the rebound lists filled one result page (%d rows); nothing written" % len(rebound))
+        return 2
     first = day(plans[0]["plan_date"])
     orders = arm_orders(plans, stop_pct)
+    orders["E"] = rebound_orders(rebound)
     first_b = min((day(o["plan_date"]) for o in orders["B"]), default=None)
+    first_e = min((day(o["plan_date"]) for o in orders["E"]), default=None)
+    _out("rebound lists: %d arm E order(s) from %d list day(s)" % (len(orders["E"]),
+                                                                  len({o["plan_date"] for o in orders["E"]})))
 
     # 2. the prices: the bars of every name and SPY, from a week before the first plan
     since = first - _dt.timedelta(days=10)
-    syms = sorted({o["symbol"] for a in ("A", "B") for o in orders[a]} |
+    syms = sorted({o["symbol"] for a in BUYING for o in orders[a]} |
                   {l["symbol"] for l in lots if l["sell"] is None or l["sell"] > since})
     try:
         rows: List[Dict[str, Any]] = list(query(session, project, location, sql_spy(ds, since)))
@@ -828,6 +895,8 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     full = run_arms(orders, bars, lots, start_before(first), capital, comm_sar, horizon, floor_pct)
     both = run_arms(orders, bars, lots, start_before(first_b), capital, comm_sar, horizon, floor_pct,
                     only_after=first_b) if first_b else None
+    from_e = run_arms(orders, bars, lots, start_before(first_e), capital, comm_sar, horizon, floor_pct,
+                      only_after=first_e) if first_e else None
     for a in ARMS:
         s = stats(full["arms"].get(a, {}).get("values", {}), capital)
         c = order_counts(full["arms"].get(a, {}).get("orders", []))
@@ -836,7 +905,7 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
             "return %s %%" % fmt(s["ret"], 2, True) if s["ret"] is not None else "no value yet", c["orders"],
             c["filled"]))
     page = page_rows(full, both, capital, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"), commission, horizon,
-                     stop_pct, floor_pct, len(plans), notes)
+                     stop_pct, floor_pct, len(plans), notes, book_e=from_e)
     if dry_run:
         _out("dry run: %d page row(s) computed, nothing written" % len(page))
         return 0

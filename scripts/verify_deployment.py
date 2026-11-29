@@ -434,7 +434,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # news set, TFB_DEEP_NEWS_WIDE default on, core cap 200).
     # 2026-11-24 (pin only): 1.3.0 -> 1.3.1 (ensure_table / load take an optional spec and write disposition for
     # scripts/news_now.py; every call of the nightly job keeps its defaults).
-    ("archive_symbol_deep", "1.3.1", "bigquery symbol deep data"),
+    # 2026-11-29 (pin only): 1.3.1 -> 1.4.0 (arm E's names of the rebound list join the deep set, bars only;
+    # TFB_DEEP_REBOUND default on, nothing changes until rebound_watch_log exists).
+    ("archive_symbol_deep", "1.4.0", "bigquery symbol deep data"),
     # 2026-11-19 (new script, pinned on arrival): the daily world-news themes
     # (GDELT) the news learning loop is taught from; research table only.
     # 2026-11-21: 1.0.0 -> 1.1.0 (three more sources: the fights, the share
@@ -491,7 +493,11 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("forecast_record", "1.0.0", "forecast record"),
     # 2026-11-29 (new script, pinned on arrival): the Paper_Book tab - four arms on the same money (the Daily Plan as
     # cut, the upside arm, doing nothing, SPY), research only; BigQuery paper_book_plans keeps the ledger's plans.
-    ("paper_book", "1.0.0", "paper book"),
+    # 2026-11-29: 1.0.0 -> 1.1.0 (arm E, the rebound list, from BigQuery rebound_watch_log; a fifth window).
+    ("paper_book", "1.1.0", "paper book"),
+    # 2026-11-29 (new script, pinned on arrival): the Rebound_Watch tab - the fallen US names analysts still see well
+    # above the price, frozen once a US weekday in BigQuery rebound_watch_log for the paper book's arm E (observe).
+    ("rebound_watch", "1.0.0", "rebound watch"),
     # 2026-11-19 (new script, pinned on arrival): the Trial_Labels tab - what trial C-2 and the news
     # overlay would do with each stock, observe-only, for the columns of 31_Final_Decision_Column 1.4.0.
     ("trial_labels", "1.0.0", "trial labels"),

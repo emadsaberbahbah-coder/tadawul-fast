@@ -1,6 +1,12 @@
 # =============================================================================
 # 🔬 BigQuery Symbol Deep Data — candles, analyst consensus, per-symbol news
 # =============================================================================
+# VERSION 1.4.0 (2026-11-29) -- bars for the rebound list: every name arm E
+#       of the paper book bought on paper (scripts/rebound_watch.py 1.0.0,
+#       BigQuery rebound_watch_log, the last 400 days, at most 150) joins the
+#       DEEP set - bars only, never the core set, so no EODHD call
+#       (TFB_DEEP_REBOUND, default on; nothing changes until the table
+#       exists). Rollback: repository Variable TFB_DEEP_REBOUND=off.
 # VERSION 1.3.0 (2026-11-24) -- wider news: the 50 largest US equities and
 #       up to 30 of the day's big movers (every market) join the core set
 #       (TFB_DEEP_NEWS_WIDE, default on; core cap 200). Rollback: repository
@@ -144,6 +150,9 @@ jobs:
           # 1.3.0: the largest US names and the day's big movers join the news set (default on;
           # rollback: repository Variable TFB_DEEP_NEWS_WIDE=off)
           TFB_DEEP_NEWS_WIDE: ${{ vars.TFB_DEEP_NEWS_WIDE || 'on' }}
+          # 1.4.0: arm E's names of the rebound list join the deep set, bars only (default on;
+          # rollback: repository Variable TFB_DEEP_REBOUND=off)
+          TFB_DEEP_REBOUND: ${{ vars.TFB_DEEP_REBOUND || 'on' }}
           TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
           TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
           TFB_BQ_LOCATION: "US"

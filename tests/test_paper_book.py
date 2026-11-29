@@ -1,4 +1,4 @@
-"""tests/test_paper_book.py - scripts/paper_book.py 1.0.0 (four arms on the same money; research only).
+"""tests/test_paper_book.py - scripts/paper_book.py 1.1.0 (five arms on the same money; research only).
 
 Invented names only (AAA.US, BBB.US, CCC.US, HHH.US, KKK.SR): no holding of the account appears here.
 
@@ -13,6 +13,7 @@ What is tested:
   P7  the commission read from the fills
   P8  a whole run with fakes: the copy into BigQuery, the page, the public log (counts only), the switches
   P9  the source, the version, the workflow
+  P10 arm E (1.1.0): the frozen rebound rows, the newer list on a shared session, a whole run with a third window
 """
 from __future__ import annotations
 
@@ -253,8 +254,8 @@ COST = [["_Portfolio_CostBasis - INVESTMENT LEDGER"], ["Status:"], ["legend"],
 
 
 class Query:
-    def __init__(self, archived=None, refuse=None):
-        self.sql, self.archived, self.refuse = [], archived, refuse
+    def __init__(self, archived=None, refuse=None, rebound=None):
+        self.sql, self.archived, self.refuse, self.rebound = [], archived, refuse, rebound
 
     def __call__(self, session, project, location, sql):
         self.sql.append(sql)
@@ -264,11 +265,16 @@ class Query:
             if self.archived is None:
                 raise RuntimeError("BigQuery refused the query (HTTP 404): Not found: Table paper_book_plans")
             return [dict(r) for r in self.archived]
+        if ".rebound_watch_log`" in sql:
+            if self.rebound is None:
+                raise RuntimeError("BigQuery refused the query (HTTP 404): Not found: Table rebound_watch_log")
+            return [dict(r) for r in self.rebound]
         if ".market_series_daily`" in sql:
             return bars_rows({"SPY": spy_flat(500.0)})
         if ".v_bars_clean`" in sql:
             t = {"AAA.US": {d: bar(100, 101, 99, 100) for d in SESSIONS},
-                 "HHH.US": {d: bar(50, 50, 50, 50) for d in SESSIONS}}
+                 "HHH.US": {d: bar(50, 50, 50, 50) for d in SESSIONS},
+                 "EEE.US": {d: bar(40, 41, 39, 40) for d in SESSIONS}}
             return [r for r in bars_rows(t) if "'%s'" % r["symbol"] in sql]
         raise AssertionError(sql)
 
@@ -324,13 +330,16 @@ def test_p8_a_whole_run_copies_scores_and_writes(capsys):
     bars_sql = [q for q in query.sql if ".v_bars_clean`" in q][0]
     assert "'AAA.US'" in bars_sql and "'HHH.US'" in bars_sql and "date >= DATE '2026-10-24'" in bars_sql
     page = book.tabs["Paper_Book"].values
-    assert page[0][0].startswith("PAPER BOOK - ") and "paper_book 1.0.0 | RESEARCH ONLY" in page[1][0]
+    assert page[0][0].startswith("PAPER BOOK - five ways") and "paper_book 1.1.0 | RESEARCH ONLY" in page[1][0]
     assert "capital 80,000 SAR per arm" in page[2][0] and "the close of the 21st session" in page[2][0]
     firsts = [r[0] for r in page]
     assert any(str(c).startswith("1. THE WHOLE BOOK") for c in firsts)
     assert any(str(c).startswith("2. ALL FOUR ARMS TOGETHER") for c in firsts)              # B starts 3 Nov here
     head = firsts.index("Arm")
-    assert [page[head + i][0] for i in range(1, 5)] == [pb.ARM_NAME[a] for a in pb.ARMS]
+    assert [page[head + i][0] for i in range(1, 6)] == [pb.ARM_NAME[a] for a in pb.ARMS]
+    assert page[head + 5][14] == "no rebound list frozen for these days yet"                # no E list yet
+    assert not any(str(c).startswith("3. ALL FIVE ARMS") for c in firsts)
+    assert any(str(c) == "3. THE ORDERS OF A, B AND E (the whole book)" for c in firsts)
     orders = [r for r in page if r[0] in ("A", "B") and r[1] and str(r[1]).startswith("2026")]
     assert ["A", "2026-11-03", "AAA.US"] == orders[0][:3] and orders[0][7] == "100.00"       # filled at the open
     assert any(r[2] == "BBB.US" and r[10] == "not ordered: INVALIDATED - earnings" for r in orders)
@@ -370,7 +379,8 @@ def test_p8_an_archived_plan_is_scored_after_the_ledger_drops_it():
 # ----------------------------------------------------------------------------- P9
 def test_p9_source_and_workflow():
     src = Path(pb.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ == "1.0.0" and "v1.0.0 (2026-11-29)" in src
+    assert src.isascii() and pb.__version__ == "1.1.0" and "v1.1.0 (2026-11-29) - ARM E" in src
+    assert "v1.0.0 (2026-11-29)" in src                                                     # the history is kept
     names = [f["name"] for f in pb.SCHEMA]
     assert len(names) == len(set(names)) and names[0] == "snapshot_date"
     wf = yaml.safe_load(Path(".github/workflows/paper_book.yml").read_text(encoding="utf-8"))
@@ -393,7 +403,8 @@ def test_p9_the_pin_and_the_ci_lane():
     assert '("paper_book", "%s", "paper book")' % pb.__version__ in manifest
     ci = (root / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_forecast_record.py \\\n            tests/test_paper_book.py \\" in ci
-    assert "VERSION 1.1.110 (2026-11-29) -- THE PAPER BOOK" in ci
+    # ci 1.1.111 (the rebound watch) keeps 1.1.110's entry as its history line
+    assert "VERSION 1.1.110 (2026-11-29) -- THE PAPER BOOK" in ci or "(1.1.110, 2026-11-29: THE PAPER BOOK)" in ci
 
 
 # ----------------------------------------------------------------------------- Codex P2s on #1119
@@ -455,3 +466,67 @@ def test_p8_a_read_that_fills_a_result_page_is_never_scored(monkeypatch):
     rc, book, query, bq = run(query=Query(archived=[]))
     assert rc == 0 and len([q for q in query.sql if ".v_bars_clean`" in q]) == 2              # 2 names, 1 per batch
     assert "STRPOS(IFNULL(labels, ''), 'upside arm:') > 0" in pb.sql_plans("p.d")
+
+
+# ----------------------------------------------------------------------------- P10 (1.1.0: arm E)
+def _e(plan, cut, sym, qty=10, zhi=40.4, stop=36.8, rank=1):
+    return {"plan_date": plan, "cut_at": cut, "list_rank": str(rank), "symbol": sym, "ccy": "USD", "qty": str(qty),
+            "zone_high": str(zhi), "stop": str(stop)}
+
+
+def test_p10_the_frozen_rebound_rows():
+    rows = [_e("2026-11-04", "2026-11-04 07:20", "EEE.US"), _e("2026-11-04", "2026-11-04 07:20", "EEE.US"),
+            _e("2026-11-05", "2026-11-05 07:20", "FFF.US", qty=0, rank=2), _e("", "", "GGG.US")]
+    o = pb.rebound_orders(rows)
+    assert [(x["plan_date"], x["symbol"]) for x in o] == [("2026-11-04", "EEE.US"), ("2026-11-05", "FFF.US")]
+    assert o[0]["qty"] == 10 and o[0]["limit"] == 40.4 and o[0]["stop"] == 36.8 and o[0]["why"] == ""
+    assert o[1]["why"] == "not ordered: the frozen row has no shares, limit or stop"
+    q = pb.sql_rebound("p.d")
+    assert "FROM `p.d.rebound_watch_log` WHERE arm_e" in q and q.startswith("SELECT ")
+    assert pb.ARMS == ("A", "B", "C", "D", "E") and pb.BUYING == ("A", "B", "E")
+
+
+def test_p10_e_buys_like_a_and_the_newer_list_wins_a_shared_session():
+    table = {"SPY": spy_flat(), "EEE.US": {d: bar(40, 41, 39, 40) for d in SESSIONS},
+             "FFF.US": {d: bar(20, 21, 19, 20) for d in SESSIONS}}
+    bars = pb.Bars(bars_rows(table))
+    # a list cut on a US holiday (7 Nov is a Saturday here: its session is 9 Nov) and the 9 Nov list before the open
+    e = pb.rebound_orders([_e("2026-11-07", "2026-11-07 07:20", "EEE.US"),
+                           _e("2026-11-09", "2026-11-09 07:20", "FFF.US", qty=5, zhi=20.2, stop=18.4)])
+    res = pb.run_arms({"A": [], "B": [], "E": e}, bars, [], D(2026, 11, 2), 10000.0, 7.5, 21, 10.0)
+    by = {o["symbol"]: o for o in res["arms"]["E"]["orders"]}
+    assert by["EEE.US"]["result"] == "not placed: the list of 2026-11-09 came before its session"
+    f = by["FFF.US"]
+    assert f["fill"] == 20 and f["fill_date"] == D(2026, 11, 9) and f["shares"] == 5 and f["result"].endswith("; open")
+    assert res["arms"]["E"]["values"][SESSIONS[-1]] == pytest.approx(10000.0 - 7.5 - 5 * 20 * 3.75 + 5 * 20 * 3.75)
+    assert res["arms"]["A"]["values"][SESSIONS[-1]] == pytest.approx(10000.0)                 # A untouched
+
+
+def test_p10_a_whole_run_with_a_rebound_list(capsys):
+    reb = [_e("2026-11-05", "2026-11-05 07:20", "EEE.US", qty=20)]
+    rc, book, query, bq = run(query=Query(rebound=reb))
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "EEE" not in out and "rebound lists: 1 arm E order(s) from 1 list day(s)" in out
+    assert "'EEE.US'" in [q for q in query.sql if ".v_bars_clean`" in q][0]
+    page = book.tabs["Paper_Book"].values
+    firsts = [r[0] for r in page]
+    assert any(str(c).startswith("3. ALL FIVE ARMS TOGETHER - from the first rebound list") for c in firsts)
+    assert any(str(c) == "4. THE ORDERS OF A, B AND E (the whole book)" for c in firsts)
+    assert any(str(c).startswith("5. THE VALUE OF EACH ARM") for c in firsts)
+    e = [r for r in page if r[0] == "E" and r[2] == "EEE.US"][0]
+    assert e[1] == "2026-11-05" and e[3] == 20 and e[6] == "2026-11-05" and e[7] == "40.00"   # filled at the open
+    w2 = [i for i, c in enumerate(firsts) if str(c).startswith("2. ALL FOUR ARMS TOGETHER")][0]
+    assert [page[w2 + 1 + i][0] for i in range(1, 5)] == [pb.ARM_NAME[a] for a in ("A", "B", "C", "D")]
+    assert page[w2 + 6][0] != pb.ARM_NAME["E"]                                              # four arms here
+    w3 = [i for i, c in enumerate(firsts) if str(c).startswith("3. ALL FIVE ARMS TOGETHER")][0]
+    assert page[w3][0].endswith("from the close of 2026-11-04")                             # the session before 5 Nov
+    assert [page[w3 + 1 + i][0] for i in range(1, 6)] == [pb.ARM_NAME[a] for a in pb.ARMS]
+    vals = firsts.index([c for c in firsts if str(c).startswith("5. THE VALUE")][0])
+    assert page[vals + 1][:6] == ["Session", "A", "B", "C", "D", "E"]
+    # a refused read leaves E empty and says so; a full page is never scored
+    rc, book, query, bq = run(query=Query(refuse=".rebound_watch_log`"))
+    assert rc == 0 and any("rebound lists were not read" in str(r[0]) for r in book.tabs["Paper_Book"].values)
+    rc, book, query, bq = run(query=Query(rebound=reb * pb.MAX_READ))
+    assert rc == 2 and "Paper_Book" not in book.tabs
+    capsys.readouterr()

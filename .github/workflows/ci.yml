@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.110 (2026-11-29) -- THE PAPER BOOK
+# VERSION 1.1.111 (2026-11-29) -- THE REBOUND WATCH
+#
+# v1.1.111: run tests/test_rebound_watch.py (scripts/rebound_watch.py 1.0.0
+# and .github/workflows/rebound_watch.yml: the fallen US names analysts still
+# see well above the price, frozen once a US weekday for arm E of the paper
+# book; observe only) right after tests/test_paper_book.py. It is also
+# collected by the whole-suite job. Nothing is removed and no existing entry
+# moves.
+#
+# (1.1.110, 2026-11-29: THE PAPER BOOK)
 #
 # v1.1.110: run tests/test_paper_book.py (scripts/paper_book.py 1.0.0 and
 # .github/workflows/paper_book.yml: four arms on the same money - the Daily
@@ -1378,6 +1387,7 @@ jobs:
             tests/test_regime_shadow.py \
             tests/test_forecast_record.py \
             tests/test_paper_book.py \
+            tests/test_rebound_watch.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \
