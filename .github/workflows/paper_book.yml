@@ -1,7 +1,15 @@
 # =============================================================================
-# 📒 Paper Book - four ways to use the same money, scored on the same prices
+# 📒 Paper Book - five ways to use the same money, scored on the same prices
 # -----------------------------------------------------------------------------
-# VERSION 1.0.0 (2026-11-29)
+# VERSION 1.1.0 (2026-11-29) -- ARM E, THE REBOUND LIST
+#
+# scripts/paper_book.py 1.1.0 adds arm E: the names scripts/rebound_watch.py
+# 1.0.0 froze for it in BigQuery rebound_watch_log (US names 20-50 % under
+# their 52-week high that analysts still see well above the price), bought on
+# paper under the same fill, stop and horizon rules. The page gains a window
+# with all five arms from the first rebound list. Same triggers and variables.
+#
+# (1.0.0, 2026-11-29: THE PAPER BOOK)
 #
 # WHY: owner, 28 Nov 2026 01:02 Riyadh (in Arabic: at least 5 % a month on the
 # capital, in all cases, or stop before the losses grow) and the external audit
@@ -55,7 +63,7 @@ jobs:
   book:
     # a failed archive run leaves no new price to score
     if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
-    name: 📒 Score the four arms of the paper book
+    name: 📒 Score the five arms of the paper book
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     concurrency:

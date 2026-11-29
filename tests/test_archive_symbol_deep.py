@@ -451,11 +451,13 @@ def test_d10_workflow():
                                             "github.event.inputs.outcome_bars == 'true' && 'on' || "
                                             "vars.TFB_DEEP_OUTCOME_BARS || 'off' }}")
     assert wf["jobs"]["deep"]["timeout-minutes"] == 45
-    assert asd.__version__ == "1.3.1"
+    assert asd.__version__ == "1.4.0"
     # 1.2.0: the matured calls follow their own Variable, on by default
     assert env["TFB_DEEP_OUTCOME_MATURED"] == "${{ vars.TFB_DEEP_OUTCOME_MATURED || 'on' }}"
     # 1.3.0: the wide news sets follow their own Variable, on by default
     assert env["TFB_DEEP_NEWS_WIDE"] == "${{ vars.TFB_DEEP_NEWS_WIDE || 'on' }}"
+    # 1.4.0: arm E's names follow their own Variable, on by default
+    assert env["TFB_DEEP_REBOUND"] == "${{ vars.TFB_DEEP_REBOUND || 'on' }}"
 
 
 # --------------------------------------------------------------------- D11
@@ -749,3 +751,72 @@ def test_d13c_wide_run_reads_and_logs(env, capsys, monkeypatch):
                               fetch=bars_fetch(calls=[]), opener=make_opener(calls=[]))
     assert rc == 0 and "'mega'" not in bq2.queries[0] and "'movers'" not in bq2.queries[0]
     assert "sets: core 7 (holdings, board, top-25 ROI, extra), deep 9\n" in err
+
+
+# --------------------------------------------------------------------- D14 (1.4.0: the rebound list's bars)
+REBOUND_ROWS = [("ZZZ.US", "rebound"), ("FRST.US", "rebound"), ("YYY.US", "rebound")]
+
+
+def test_d14_rebound_query_sets_and_gate(monkeypatch):
+    """The 'rebound' union reads arm E's names of the last 400 days, the newest first, at most 150; build_sets puts
+    them in the deep set only (no EODHD call), before roi50 and leaders; without the rows the sets are v1.3.1's."""
+    ds = "p.d"
+    for matured in (False, True):
+        for wide in (False, True):
+            base = asd.set_query(ds, matured, wide)
+            assert asd.set_query(ds, matured, wide, False) == base
+            q = asd.set_query(ds, matured, wide, True)
+            assert q.startswith(base) and q[len(base):] == (
+                "UNION ALL SELECT symbol, 'rebound' FROM (SELECT symbol, MAX(plan_date) AS last_day "
+                "FROM `p.d.rebound_watch_log` WHERE arm_e AND plan_date >= DATE_SUB(CURRENT_DATE(), INTERVAL 400 DAY) "
+                "GROUP BY symbol ORDER BY last_day DESC, symbol LIMIT 150)\n")
+    core0, deep0 = asd.build_sets(_rows(DEEP_ROWS), [])
+    core, deep = asd.build_sets(_rows(DEEP_ROWS + REBOUND_ROWS), [])
+    assert core == core0                                                   # never the core set: no analyst or news call
+    assert deep["FRST.US"] == "hold" and deep["ZZZ.US"] == "rebound" and deep["YYY.US"] == "rebound"
+    assert list(deep)[-4:] == ["ZZZ.US", "YYY.US", "R9.US", "2222.SR"]      # before roi50 and leaders
+    _, capped = asd.build_sets(_rows(DEEP_ROWS + REBOUND_ROWS), [], deep_cap=len(deep0) - 1)
+    assert "ZZZ.US" in capped and "2222.SR" not in capped                 # the cap falls on the later reasons
+    for val in ("", "on", "1", "yes"):
+        monkeypatch.setenv("TFB_DEEP_REBOUND", val)
+        assert asd.rebound_enabled(), val
+    for val in ("off", "0", "false", "no"):
+        monkeypatch.setenv("TFB_DEEP_REBOUND", val)
+        assert not asd.rebound_enabled(), val
+    assert (asd.REBOUND_TABLE, asd.REBOUND_DAYS, asd.REBOUND_CAP) == ("rebound_watch_log", 400, 150)
+
+
+class ReboundBQ(FakeBQ):
+    def __init__(self, present=True, broken=False, **kw):
+        super().__init__(**kw)
+        self.present, self.broken, self.asked = present, broken, []
+
+    def get(self, url, timeout=None, **_):
+        if url.endswith("/tables/" + asd.REBOUND_TABLE):
+            self.asked.append(url)
+            if self.broken:
+                raise OSError("network")
+            return Resp(200 if self.present else 404, {})
+        return super().get(url, timeout=timeout)
+
+
+def test_d14b_rebound_run_reads_and_logs(env, capsys, monkeypatch):
+    monkeypatch.delenv("TFB_DEEP_REBOUND", raising=False)                    # the default: on
+    bq, calls, eod = ReboundBQ(rows=DEEP_ROWS + REBOUND_ROWS), [], []
+    rc, err, _ = _run_capture(["--write"], bq, capsys, fetch=bars_fetch(calls=calls), opener=make_opener(calls=eod))
+    assert rc == 0 and len(bq.asked) == 1 and "'rebound'" in bq.queries[0]
+    assert "sets: core 6 (holdings, board, top-25 ROI, extra), deep 10\n" in err
+    assert "rebound: 2 name(s) of arm E's lists in the deep set (bars only)\n" in err
+    assert len(calls) == 10 and calls[-4:] == ["ZZZ", "YYY", "R9", "2222.SR"]       # after the core, before roi50
+    assert not any("ZZZ" in c for c in eod)                                 # bars only: no EODHD call for them
+    loaded = [r["symbol"] for ld in bq.loads if ld["table"] == "symbol_bars_daily" for r in ld["rows"]]
+    assert "ZZZ.US" in loaded and {r["set_reason"] for ld in bq.loads if ld["table"] == "symbol_bars_daily"
+                                    for r in ld["rows"] if r["symbol"] == "ZZZ.US"} == {"rebound"}
+    # no list frozen yet, the check failing, or the gate off: the v1.3.1 query and lines
+    for bq2 in (ReboundBQ(present=False, rows=DEEP_ROWS), ReboundBQ(broken=True, rows=DEEP_ROWS)):
+        rc, err, _ = _run_capture(["--write"], bq2, capsys, fetch=bars_fetch(calls=[]), opener=make_opener(calls=[]))
+        assert rc == 0 and "'rebound'" not in bq2.queries[0] and "rebound:" not in err
+    monkeypatch.setenv("TFB_DEEP_REBOUND", "off")
+    bq3 = ReboundBQ(rows=DEEP_ROWS)
+    rc, err, _ = _run_capture(["--write"], bq3, capsys, fetch=bars_fetch(calls=[]), opener=make_opener(calls=[]))
+    assert rc == 0 and bq3.asked == [] and "'rebound'" not in bq3.queries[0] and "rebound:" not in err

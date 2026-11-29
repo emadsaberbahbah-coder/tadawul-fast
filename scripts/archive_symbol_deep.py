@@ -2,7 +2,26 @@
 # scripts/archive_symbol_deep.py
 """
 ================================================================================
-TFB Symbol Deep Data - v1.3.1 (program register C8, Phase 3)
+TFB Symbol Deep Data - v1.4.0 (program register C8, Phase 3)
+================================================================================
+v1.4.0 (2026-11-29) - BARS FOR THE REBOUND LIST
+--------------------------------------------------------------------------------
+WHY (owner, 29 Nov 2026 11:32 Riyadh, go-ahead to arm E of the paper book):
+scripts/rebound_watch.py 1.0.0 freezes each US weekday the fallen US names
+analysts still see well above the price, and scripts/paper_book.py 1.1.0 buys
+the top of that list on paper - from these bars. Most of those names are in
+no set of this job (on 29 Nov 2 of the first 10 had bars), so E could never
+be scored, and a name that left a set would lose its history at the next
+WRITE_TRUNCATE.
+WHAT: with TFB_DEEP_REBOUND on (default) and the table rebound_watch_log
+present, the set query adds a 'rebound' reason - every symbol arm E bought on
+paper (arm_e) in the last REBOUND_DAYS (400), the most recent first, at most
+REBOUND_CAP (150). build_sets() puts them in the DEEP set only (bars; never
+the core set, so no EODHD analyst or news call), before roi50 and leaders.
+One line names their count. The table missing (no list frozen yet) or its
+check failing: the query and every log line are v1.3.1's.
+GATE: TFB_DEEP_REBOUND = on (default) | off. Rollback: the repository
+Variable TFB_DEEP_REBOUND=off.
 ================================================================================
 v1.3.1 (2026-11-24) - THE LOADER SERVES THE HOURLY NEWS JOB
 --------------------------------------------------------------------------------
@@ -175,7 +194,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 
-__version__ = "1.3.1"
+__version__ = "1.4.0"
 
 BQ_API = "https://bigquery.googleapis.com/bigquery/v2"
 BQ_UPLOAD = "https://bigquery.googleapis.com/upload/bigquery/v2"
@@ -194,6 +213,9 @@ OUTCOME_CAP = 1600              # v1.1.0: symbols with an active forecast record
 OUTCOME_REASON = "outcome"
 OUTCOME_TIME_S = 1500.0         # v1.1.0: the outcome set stops asking Yahoo after 25 minutes
 MATURED_DAYS = 400              # v1.2.0: matured / expired buy and sell calls of the last 400 days
+REBOUND_TABLE = "rebound_watch_log"   # v1.4.0: scripts/rebound_watch.py's frozen lists
+REBOUND_DAYS = 400              # v1.4.0: arm E's names of the last 400 days
+REBOUND_CAP = 150               # v1.4.0: at most this many, the most recent first
 MIN_BARS_SHARE = 0.8            # replace symbol_bars_daily only when this share answered
 MAX_EODHD_FAIL_SHARE = 0.2      # more failed EODHD calls than this share -> exit 1
 NEWS_DAYS = 30
@@ -299,6 +321,20 @@ def outcome_matured_enabled() -> bool:
     return _env("TFB_DEEP_OUTCOME_MATURED", "on").lower() not in ("off", "0", "false", "no")
 
 
+def rebound_enabled() -> bool:
+    """v1.4.0: TFB_DEEP_REBOUND adds arm E's names to the deep set (bars only; default on)."""
+    return _env("TFB_DEEP_REBOUND", "on").lower() not in ("off", "0", "false", "no")
+
+
+def table_exists(session: Any, project: str, dataset: str, table: str) -> bool:
+    """v1.4.0: True only when BigQuery answers 200 for the table; any other answer or error is False."""
+    try:
+        resp = session.get(f"{BQ_API}/projects/{project}/datasets/{dataset}/tables/{table}", timeout=60)
+        return getattr(resp, "status_code", 0) == 200
+    except Exception:  # noqa: BLE001 - the check only adds names; it never fails the run
+        return False
+
+
 def news_wide_enabled() -> bool:
     """v1.3.0: TFB_DEEP_NEWS_WIDE adds the largest US names and the big movers to the core set (default on)."""
     return _env("TFB_DEEP_NEWS_WIDE", "on").lower() not in ("off", "0", "false", "no")
@@ -350,7 +386,8 @@ def build_sets(rows: Iterable[Dict[str, Any]], extra: Sequence[str],
     """(core, deep) from the set query's rows {symbol, why}: core = holdings,
     board, roi25, extra, then (v1.3.0, only when the query returned them)
     movers and mega, in that priority, at most core_cap; deep = core then
-    roi50 and leaders (at most deep_cap) as {symbol: reason}."""
+    (v1.4.0, only when the query returned them) rebound, then roi50 and
+    leaders (at most deep_cap) as {symbol: reason}."""
     by: Dict[str, List[str]] = {}
     for r in rows:
         sym = str(r.get("symbol") or "").strip().upper()
@@ -369,7 +406,7 @@ def build_sets(rows: Iterable[Dict[str, Any]], extra: Sequence[str],
                 deep[s] = why
             if s not in core and len(core) < core_cap:
                 core.append(s)
-    for why in ("roi50", "leaders"):
+    for why in ("rebound", "roi50", "leaders"):
         for s in by.get(why, []):
             if s not in deep and len(deep) < deep_cap:
                 deep[s] = why
@@ -455,15 +492,27 @@ WIDE_SQL = (
 )
 
 
-def set_query(ds: str, matured: bool, wide: bool = False) -> str:
+# v1.4.0: arm E's names (the paper book's rebound list), appended to SET_SQL when TFB_DEEP_REBOUND is on and the
+# table exists; the most recent first, so the cap keeps the names a position can still be open on
+REBOUND_SQL = (
+    "UNION ALL SELECT symbol, 'rebound' FROM (SELECT symbol, MAX(plan_date) AS last_day "
+    "FROM `{ds}." + REBOUND_TABLE + "` WHERE arm_e AND plan_date >= DATE_SUB(CURRENT_DATE(), INTERVAL {days} DAY) "
+    "GROUP BY symbol ORDER BY last_day DESC, symbol LIMIT {cap})\n"
+)
+
+
+def set_query(ds: str, matured: bool, wide: bool = False, rebound: bool = False) -> str:
     """v1.2.0: the set query - the v1.1.0 text, plus the matured calls when asked;
-    v1.3.0: plus the movers and the largest US names when asked."""
+    v1.3.0: plus the movers and the largest US names when asked;
+    v1.4.0: plus arm E's names of the rebound list when asked."""
     q = SET_SQL.format(ds=ds)
     if matured:
         q += MATURED_SQL.format(ds=ds, days=MATURED_DAYS)
     if wide:
         q += WIDE_SQL.format(ds=ds, cap_rank=MOVERS_CAP_RANK, min_move=MOVERS_MIN_MOVE,
                              min_z=MOVERS_MIN_Z, movers=MOVERS_N, mega=MEGA_N)
+    if rebound:
+        q += REBOUND_SQL.format(ds=ds, days=REBOUND_DAYS, cap=REBOUND_CAP)
     return q
 
 
@@ -792,7 +841,10 @@ def run(session: Any, *, project: str, dataset: str, location: str, extra: Seque
             return 2
         matured_on = outcome_bars_enabled() and outcome_matured_enabled() and "bars" in stages   # v1.2.0
         wide_on = news_wide_enabled()   # v1.3.0, default on
-        rows = run_query(session, project, location, set_query(f"{project}.{dataset}", matured_on, wide_on))
+        rebound_on = (rebound_enabled() and "bars" in stages and
+                      table_exists(session, project, dataset, REBOUND_TABLE))   # v1.4.0, default on
+        rows = run_query(session, project, location,
+                         set_query(f"{project}.{dataset}", matured_on, wide_on, rebound_on))
     except Exception as exc:  # noqa: BLE001
         _out(f"ERROR: {str(exc)[:400]}")
         return 2
@@ -807,6 +859,9 @@ def run(session: Any, *, project: str, dataset: str, location: str, extra: Seque
         sets_msg += f", outcome {len(outcome)} (" + ("active and matured" if matured_on else "active") + \
             " forecast records; bars only, best effort)"
     _out(sets_msg)
+    if rebound_on:   # v1.4.0: a line of its own, so the v1.3.1 lines stay as they were
+        _out(f"rebound: {sum(1 for w in deep.values() if w == 'rebound')} name(s) of arm E's lists in the deep set "
+             "(bars only)")
     rc = 0
     if "bars" in stages:
         bars, missing = collect_bars(deep, now, captured_at, run_id, fetch, sleep)

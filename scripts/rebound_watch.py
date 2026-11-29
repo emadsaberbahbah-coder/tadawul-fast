@@ -1,0 +1,535 @@
+#!/usr/bin/env python3
+"""
+scripts/rebound_watch.py
+================================================================================
+TFB Rebound Watch - the US names that fell hard and that analysts still see well above the price (observe only)
+--------------------------------------------------------------------------------
+v1.0.0 (2026-11-29)
+  WHY: owner, 29 Nov 2026 11:26 Riyadh (in Arabic): is the market's fall temporary, and if so are there names that
+       fell a lot and should rise more soon? About 14 investable names out of more than 6,000 on the Global page - is
+       that normal, or are there opportunities the system cannot read? The answer of 11:30: the binding gate is the
+       engine's recommendation, whose score showed no edge in the scored record, and its momentum and risk tilt turns
+       every fallen name into SELL or REDUCE; the one signal with a measured edge is the analysts' upside. Owner,
+       11:32 (in Arabic: go ahead) - build arm E, "the rebound list", in the paper book, with a daily page, observe only.
+  WHAT, once per US weekday (Riyadh Monday to Friday), on the first run of the day:
+    1. read Global_Markets (only the columns below, one header read and one batch read);
+    2. keep the US equities (NYSE/NASDAQ, USD) whose price data is sound (no identity or stale-price block, the row
+       synced in the last TFB_REBOUND_MAX_AGE_H hours), with a market cap of at least TFB_REBOUND_MIN_MCAP_B billion
+       USD, that are TFB_REBOUND_FALL_MIN to TFB_REBOUND_FALL_MAX % under their 52-week high (deeper falls are left
+       out as falling knives) and whose analyst target is at least TFB_REBOUND_MIN_UPSIDE % above the price;
+    3. leave out the names that report earnings within TFB_REBOUND_EARN_DAYS days (the EODHD earnings calendar for
+       these names; when it answers for under a quarter of them the check reads "unchecked" and Calendar_Events, the
+       workbook's own calendar, is used for the names it carries);
+    4. rank by the analyst upside, at most TFB_REBOUND_PER_SECTOR names a sector, TFB_REBOUND_LIST names on the list;
+       the top TFB_REBOUND_BUY of them are arm E's: the paper book (scripts/paper_book.py 1.1.0) buys them on paper
+       with a DAY limit 1 % over the price, TFB_REBOUND_TICKET_SAR a name, a stop TFB_REBOUND_STOP_PCT % under it;
+    5. freeze every candidate once into BigQuery rebound_watch_log (that day's partition; a later run of the same day
+       changes nothing), so the list can never be redrawn with hindsight, and write the page Rebound_Watch.
+  OBSERVE ONLY: nothing here places an order, changes a plan, a gate or a page other than its own tab. Real money only
+       with the owner's approval after about four weeks of the paper record (first look in the 8 Dec review).
+  LOGS: the repository's run logs are public, so the job prints counts only - never a symbol, a quantity or an amount.
+  ROLLBACK: repository Variable TFB_REBOUND_WATCH=off (nothing read, nothing written).
+
+ENV
+    DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_DATASET (tfb_archive),
+    TFB_BQ_LOCATION (US), EODHD_API_KEY with TFB_CALENDAR_ENABLED=1 (the earnings check), TFB_REBOUND_WATCH (on | off),
+    TFB_REBOUND_MIN_MCAP_B (2), TFB_REBOUND_FALL_MIN (20), TFB_REBOUND_FALL_MAX (50), TFB_REBOUND_MIN_UPSIDE (25),
+    TFB_REBOUND_EARN_DAYS (7), TFB_REBOUND_PER_SECTOR (2), TFB_REBOUND_LIST (20), TFB_REBOUND_BUY (3),
+    TFB_REBOUND_TICKET_SAR (8000), TFB_REBOUND_STOP_PCT (8), TFB_REBOUND_MAX_AGE_H (36).
+Exit: 0 frozen and written (or already frozen today, a weekend day, a dry run, switched off), 1 the page was written
+      but the list was not frozen, 2 a read or the write failed.
+
+Not a licensed financial adviser; the owner decides and executes every trade.
+================================================================================
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import math
+import os
+import re
+import sys
+import time
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
+
+_HERE = os.path.dirname(os.path.abspath(__file__))
+if _HERE not in sys.path:
+    sys.path.insert(0, _HERE)
+
+__version__ = "1.0.0"
+
+UTC = _dt.timezone.utc
+RIYADH = _dt.timezone(_dt.timedelta(hours=3))
+TAB = "Rebound_Watch"
+SOURCE_TAB = "Global_Markets"
+CALENDAR_TAB = "Calendar_Events"
+TABLE = "rebound_watch_log"
+WIDTH = 16
+USD_SAR = 3.75
+US_EXCHANGE = "NYSE/NASDAQ"
+COLUMNS = ("Symbol", "Name", "Asset Class", "Exchange", "Currency", "Sector", "Current Price", "52W High",
+           "Market Cap", "Upside/Downside %", "Target Price", "Recommendation", "Block Reason", "Last Updated (UTC)")
+NEED = ("Symbol", "Exchange", "Currency", "Current Price", "52W High", "Market Cap", "Upside/Downside %")
+DATA_BLOCKS = ("identity unverified", "stale price")      # a block reason that says the price itself is not sound
+EARN_COVERAGE = 0.25                                       # under this share answered, the earnings check is unchecked
+EARN_LOOKAHEAD = 100                                       # days asked of the calendar (most names have a date)
+_ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
+_SYM_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,19}$")
+_SLEEP = time.sleep
+_F = "FLOAT"
+SCHEMA: List[Dict[str, str]] = [
+    {"name": "plan_date", "type": "DATE", "mode": "REQUIRED", "description": "the Riyadh day the list was cut"},
+    {"name": "cut_at", "type": "STRING", "mode": "REQUIRED", "description": "when it was cut, Riyadh YYYY-MM-DD HH:MM"},
+    {"name": "captured_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "when it was frozen"},
+    {"name": "upside_rank", "type": "INTEGER", "mode": "REQUIRED", "description": "rank by analyst upside among the candidates"},
+    {"name": "list_rank", "type": "INTEGER", "mode": "NULLABLE", "description": "place on the published list (none: left out)"},
+    {"name": "arm_e", "type": "BOOLEAN", "mode": "REQUIRED", "description": "the paper book's arm E buys it"},
+    {"name": "left_out", "type": "STRING", "mode": "NULLABLE", "description": "why it is not on the list"},
+    {"name": "symbol", "type": "STRING", "mode": "REQUIRED", "description": "TFB symbol"},
+    {"name": "name", "type": "STRING", "mode": "NULLABLE", "description": "name"},
+    {"name": "sector", "type": "STRING", "mode": "NULLABLE", "description": "sector as the page has it"},
+    {"name": "ccy", "type": "STRING", "mode": "REQUIRED", "description": "currency (USD)"},
+    {"name": "price", "type": _F, "mode": "REQUIRED", "description": "the page's price at the cut"},
+    {"name": "high52", "type": _F, "mode": "NULLABLE", "description": "52-week high"},
+    {"name": "fall_pct", "type": _F, "mode": "NULLABLE", "description": "percent under the 52-week high (negative)"},
+    {"name": "target", "type": _F, "mode": "NULLABLE", "description": "mean analyst target"},
+    {"name": "upside_pct", "type": _F, "mode": "NULLABLE", "description": "analyst upside, percent"},
+    {"name": "mcap_b", "type": _F, "mode": "NULLABLE", "description": "market cap, billion USD"},
+    {"name": "engine", "type": "STRING", "mode": "NULLABLE", "description": "the engine's recommendation that day"},
+    {"name": "earn_date", "type": "STRING", "mode": "NULLABLE", "description": "next earnings date known at the cut"},
+    {"name": "earn_days", "type": "INTEGER", "mode": "NULLABLE", "description": "days from the cut to it"},
+    {"name": "earn_status", "type": "STRING", "mode": "NULLABLE", "description": "checked | unchecked"},
+    {"name": "qty", "type": "INTEGER", "mode": "NULLABLE", "description": "paper shares for one ticket"},
+    {"name": "zone_high", "type": _F, "mode": "NULLABLE", "description": "the paper DAY limit (price x 1.01)"},
+    {"name": "stop", "type": _F, "mode": "NULLABLE", "description": "the paper stop"},
+    {"name": "run_id", "type": "STRING", "mode": "NULLABLE", "description": "GitHub Actions run id"},
+]
+SPEC = (SCHEMA, "plan_date", ["symbol"],
+        "TFB Rebound Watch candidates frozen once a US weekday by scripts/rebound_watch.py (one partition per day): "
+        "the fallen US names analysts still see well above the price, and the ones arm E of the paper book buys. "
+        "Observe only.")
+
+
+# ----------------------------------------------------------------------------- #
+# Small helpers
+# ----------------------------------------------------------------------------- #
+def _out(msg: str) -> None:
+    print("[rebound_watch %s] %s" % (__version__, msg), flush=True)
+
+
+def _env(name: str, default: str = "") -> str:
+    return (os.environ.get(name) or default).strip()
+
+
+def _env_num(name: str, default: float, lo: float, hi: float) -> float:
+    try:
+        v = float(_env(name, str(default)))
+    except ValueError:
+        return default
+    return v if lo <= v <= hi else default
+
+
+def enabled() -> bool:
+    return _env("TFB_REBOUND_WATCH", "on").lower() not in ("off", "0", "false", "no")
+
+
+def text(v: Any) -> str:
+    return "" if v is None else str(v).strip()
+
+
+def num(v: Any) -> Optional[float]:
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        f = float(str(v).replace(",", "").strip())
+    except ValueError:
+        return None
+    return f if math.isfinite(f) else None
+
+
+def fmt(v: Optional[float], nd: int = 2, sign: bool = False) -> str:
+    if v is None:
+        return ""
+    if nd == 0:
+        return ("{:+,.0f}" if sign else "{:,.0f}").format(v)
+    return ("{:+,.%df}" % nd if sign else "{:,.%df}" % nd).format(v)
+
+
+def when(v: Any) -> Optional[_dt.datetime]:
+    s = text(v)
+    if not s:
+        return None
+    try:
+        t = _dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def knobs() -> Dict[str, Any]:
+    return {
+        "min_mcap_b": _env_num("TFB_REBOUND_MIN_MCAP_B", 2.0, 0.0, 10000.0),
+        "fall_min": _env_num("TFB_REBOUND_FALL_MIN", 20.0, 0.0, 95.0),
+        "fall_max": _env_num("TFB_REBOUND_FALL_MAX", 50.0, 1.0, 99.0),
+        "min_upside": _env_num("TFB_REBOUND_MIN_UPSIDE", 25.0, 0.0, 500.0),
+        "earn_days": int(_env_num("TFB_REBOUND_EARN_DAYS", 7, 0, 30)),
+        "per_sector": int(_env_num("TFB_REBOUND_PER_SECTOR", 2, 1, 50)),
+        "list_n": int(_env_num("TFB_REBOUND_LIST", 20, 1, 100)),
+        "buy_n": int(_env_num("TFB_REBOUND_BUY", 3, 0, 20)),
+        "ticket_sar": _env_num("TFB_REBOUND_TICKET_SAR", 8000.0, 100.0, 1e8),
+        "stop_pct": _env_num("TFB_REBOUND_STOP_PCT", 8.0, 0.5, 50.0),
+        "max_age_h": _env_num("TFB_REBOUND_MAX_AGE_H", 36.0, 1.0, 720.0),
+    }
+
+
+def _col(n: int) -> str:
+    s = ""
+    while n > 0:
+        n, r = divmod(n - 1, 26)
+        s = chr(65 + r) + s
+    return s
+
+
+# ----------------------------------------------------------------------------- #
+# The source page
+# ----------------------------------------------------------------------------- #
+def read_page(book, tab: str = SOURCE_TAB) -> List[Dict[str, Any]]:
+    """The rows of `tab` as {column: value} for COLUMNS only (one header read, one batch read). [] when the page
+    lacks a column the filter needs."""
+    ws = book.worksheet(tab)
+    head = ws.get("A1:EZ8")
+    h, col = None, {}
+    for i, r in enumerate(list(head)[:8]):
+        cells = [text(c) for c in r]
+        if all(n in cells for n in NEED):
+            h, col = i, {name: cells.index(name) for name in cells if name}
+            break
+    if h is None:
+        return []
+    names = [n for n in COLUMNS if n in col]
+    ranges = ["%s%d:%s" % (_col(col[n] + 1), h + 2, _col(col[n] + 1)) for n in names]
+    cols = ws.batch_get(ranges)
+    height = max((len(c) for c in cols), default=0)
+    out: List[Dict[str, Any]] = []
+    for i in range(height):
+        out.append({n: (c[i][0] if i < len(c) and c[i] else "") for n, c in zip(names, cols)})
+    return out
+
+
+def screen(rows: Sequence[Dict[str, Any]], k: Dict[str, Any], now: _dt.datetime
+           ) -> Tuple[List[Dict[str, Any]], List[Tuple[str, int]]]:
+    """(the candidates, the funnel [(step, names left)]). PURE. A candidate carries its price, fall and upside."""
+    steps = [("rows read", 0), ("US equities", 0), ("price data sound", 0),
+             ("market cap >= %g B USD" % k["min_mcap_b"], 0),
+             ("%g-%g %% under the 52-week high" % (k["fall_min"], k["fall_max"]), 0),
+             ("analyst upside >= %g %%" % k["min_upside"], 0)]
+    count = [0] * len(steps)
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    for r in rows:
+        sym = text(r.get("Symbol")).upper()
+        if not sym:
+            continue
+        count[0] += 1
+        if (not _SYM_RE.match(sym) or text(r.get("Exchange")) != US_EXCHANGE or text(r.get("Currency")).upper() != "USD"
+                or text(r.get("Asset Class")).lower() not in ("equity", "") or sym in seen):
+            continue
+        seen.add(sym)
+        count[1] += 1
+        price, high = num(r.get("Current Price")), num(r.get("52W High"))
+        block = text(r.get("Block Reason")).lower()
+        synced = when(r.get("Last Updated (UTC)"))
+        if (not price or price <= 0 or not high or high <= 0 or any(b in block for b in DATA_BLOCKS)
+                or synced is None or (now - synced).total_seconds() > k["max_age_h"] * 3600.0):
+            continue
+        count[2] += 1
+        mcap = num(r.get("Market Cap"))
+        if mcap is None or mcap < k["min_mcap_b"] * 1e9:
+            continue
+        count[3] += 1
+        fall = round((price / high - 1.0) * 100.0, 6)          # 80 / 100 is 20 % under the high, not 19.99...
+        if fall > -k["fall_min"] or fall < -k["fall_max"]:
+            continue
+        count[4] += 1
+        up = num(r.get("Upside/Downside %"))
+        if up is None or up * 100.0 < k["min_upside"]:
+            continue
+        count[5] += 1
+        out.append({"symbol": sym, "name": text(r.get("Name")), "sector": text(r.get("Sector")), "price": price,
+                    "high52": high, "fall_pct": round(fall, 2), "upside_pct": round(up * 100.0, 2),
+                    "target": num(r.get("Target Price")), "mcap_b": round(mcap / 1e9, 3),
+                    "engine": text(r.get("Recommendation")).upper()})
+    out.sort(key=lambda c: (-c["upside_pct"], c["symbol"]))
+    return out, [(s, n) for (s, _z), n in zip(steps, count)]
+
+
+# ----------------------------------------------------------------------------- #
+# Earnings
+# ----------------------------------------------------------------------------- #
+def eodhd_earnings(symbols: Sequence[str], days_ahead: int = EARN_LOOKAHEAD) -> Dict[str, str]:  # pragma: no cover
+    """{SYMBOL: next earnings date} from the EODHD earnings calendar (batched; {} when the key or gate is missing)."""
+    import logging  # noqa: PLC0415
+    from core.providers import calendar_provider as cp  # noqa: PLC0415
+    # the provider's own error and split lines can name the codes asked; the run logs are public, so they stay quiet
+    logging.getLogger("core.providers.calendar_provider").setLevel(logging.CRITICAL + 1)
+    return cp._run_sync(cp.fetch_earnings_map(list(symbols), days_ahead))
+
+
+def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callable[..., Dict[str, str]],
+             calendar: Dict[str, Dict[str, Any]]) -> Tuple[str, int]:
+    """Set earn_date / earn_days on each candidate; (checked | unchecked, the names the calendar answered for).
+    The EODHD calendar first; under a quarter answered, the check is 'unchecked' and the workbook's own
+    Calendar_Events fills the names it carries."""
+    syms = [c["symbol"] for c in cands]
+    try:
+        got = fetch(syms) if syms else {}
+    except Exception as e:  # noqa: BLE001 - the list is still cut; the check reads unchecked
+        _out("WARNING: the earnings calendar failed (%s)" % type(e).__name__)
+        got = {}
+    got = {text(s).upper(): v for s, v in (got or {}).items()}
+    answered = sum(1 for s in syms if s in got)
+    status = "checked" if syms and answered >= EARN_COVERAGE * len(syms) else "unchecked"
+    for c in cands:
+        d = None
+        try:
+            d = _dt.date.fromisoformat(text(got.get(c["symbol"]))[:10]) if got.get(c["symbol"]) else None
+        except ValueError:
+            d = None
+        days = (d - plan_day).days if d else None
+        if d is None:
+            cal = calendar.get(c["symbol"]) or {}
+            if cal.get("earn_days") is not None:
+                days = int(round(cal["earn_days"]))
+                d = plan_day + _dt.timedelta(days=days)
+        c["earn_date"] = d.isoformat() if d else ""
+        c["earn_days"] = days
+        c["earn_status"] = status
+    return status, answered
+
+
+# ----------------------------------------------------------------------------- #
+# The list
+# ----------------------------------------------------------------------------- #
+def build_list(cands: Sequence[Dict[str, Any]], k: Dict[str, Any]) -> Dict[str, int]:
+    """Set upside_rank, list_rank, arm_e, left_out, qty, zone_high and stop on each candidate (in upside order).
+    Returns the counts of the names left out by each reason."""
+    per: Dict[str, int] = {}
+    placed = 0
+    buys = 0
+    left: Dict[str, int] = {}
+    for i, c in enumerate(cands, start=1):
+        c["upside_rank"] = i
+        c["list_rank"] = None
+        c["arm_e"] = False
+        c["left_out"] = ""
+        c["qty"] = int(k["ticket_sar"] // (c["price"] * USD_SAR))
+        c["zone_high"] = round(c["price"] * 1.01, 4)
+        c["stop"] = round(c["price"] * (1.0 - k["stop_pct"] / 100.0), 4)
+        sec = c["sector"] or "?"
+        d = c.get("earn_days")
+        if d is not None and 0 <= d <= k["earn_days"]:
+            c["left_out"] = "earnings in %d day(s)" % d
+        elif per.get(sec, 0) >= k["per_sector"]:
+            c["left_out"] = "sector limit (%d a sector)" % k["per_sector"]
+        elif placed >= k["list_n"]:
+            c["left_out"] = "past the list's %d names" % k["list_n"]
+        else:
+            per[sec] = per.get(sec, 0) + 1
+            placed += 1
+            c["list_rank"] = placed
+            if buys < k["buy_n"] and c["qty"] >= 1:
+                c["arm_e"] = True
+                buys += 1
+        if c["left_out"]:
+            key = c["left_out"].split(" (")[0].split(" in ")[0]
+            left[key] = left.get(key, 0) + 1
+    return left
+
+
+def sql_frozen(ds: str, plan_day: _dt.date) -> str:
+    return "SELECT COUNT(*) AS n FROM `%s.%s` WHERE plan_date = DATE '%s'" % (ds, TABLE, plan_day.isoformat())
+
+
+# ----------------------------------------------------------------------------- #
+# The page
+# ----------------------------------------------------------------------------- #
+def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]], left: Dict[str, int],
+              k: Dict[str, Any], status: str, answered: int, cut: str, session_note: str,
+              notes: Sequence[str]) -> List[List[Any]]:
+    pad = [""] * WIDTH
+
+    def line(*cells: Any) -> List[Any]:
+        r = list(cells)[:WIDTH]
+        return r + pad[len(r):]
+
+    listed = sorted([c for c in cands if c.get("list_rank")], key=lambda c: c["list_rank"])
+    out = [line("REBOUND WATCH - US names %g-%g %% under their 52-week high that analysts still see %g %% or more above "
+                "the price" % (k["fall_min"], k["fall_max"], k["min_upside"])),
+           line("Cut %s Riyadh (%s) | rebound_watch %s | OBSERVE ONLY: arm E of the Paper_Book page buys the top %d on "
+                "paper; no real order comes from this page - only the Today Action Plan gives orders."
+                % (cut, session_note, __version__, k["buy_n"])),
+           line("Funnel: " + " | ".join("%s %d" % (s, n) for s, n in funnel) +
+                " | no earnings within %d day(s) %d | on the list %d" % (
+                    k["earn_days"], sum(1 for c in cands if not text(c.get("left_out")).startswith("earnings")),
+                    len(listed))),
+           line("Earnings check: %s (the EODHD calendar answered for %d of %d name(s)%s)" % (
+               status, answered, len(cands),
+               "" if status == "checked" else "; Calendar_Events used for the names it carries"))]
+    if left:
+        out.append(line("Left out after the upside screen: " + ", ".join("%s %d" % (w, n) for w, n in sorted(left.items()))))
+    out += [line("Note: " + n) for n in notes]
+    out.append(line())
+    out.append(line("List", "Symbol", "Name", "Sector", "Price USD", "52W high", "Under high %", "Analyst target",
+                    "Upside %", "Mkt cap B USD", "Engine says", "Next earnings", "Arm E (paper)", "Paper shares",
+                    "Paper limit", "Paper stop"))
+    for c in listed:
+        out.append(line(c["list_rank"], c["symbol"], c["name"], c["sector"], fmt(c["price"]), fmt(c["high52"]),
+                        fmt(c["fall_pct"], 1), fmt(c["target"]), fmt(c["upside_pct"], 1), fmt(c["mcap_b"], 1),
+                        c["engine"], c.get("earn_date") or "", "paper buy" if c["arm_e"] else "",
+                        c["qty"] if c["arm_e"] else "", fmt(c["zone_high"]) if c["arm_e"] else "",
+                        fmt(c["stop"]) if c["arm_e"] else ""))
+    if not listed:
+        out.append(line("No name passed every check today."))
+    soon = [c for c in cands if text(c.get("left_out")).startswith("earnings")][:15]
+    if soon:
+        out.append(line())
+        out.append(line("Left out for earnings within %d day(s) (the best by upside): " % k["earn_days"] +
+                        ", ".join("%s (%s)" % (c["symbol"], c["earn_date"]) for c in soon)))
+    out.append(line())
+    for h in ("How to read: the engine's own gate lists about a dozen investable names a day out of more than 6,000, "
+              "because its score showed no edge in the scored record and its momentum and risk tilt keeps a fallen "
+              "name at HOLD, REDUCE or SELL (the 'Engine says' column). This list asks the one signal with a "
+              "measured edge, the analysts' upside, of the US names that fell %g-%g %% from their 52-week high (deeper falls are left out as falling "
+              "knives), at least %g B USD in size, with no earnings report within %d days, at most %d a sector."
+              % (k["fall_min"], k["fall_max"], k["min_mcap_b"], k["earn_days"], k["per_sector"]),
+              "Arm E: the top %d buy on paper at the first US session after the cut, %s SAR a name, a DAY limit 1 %% "
+              "over the price, a stop %g %% under it, out at the stop or the paper book's horizon - the same rules "
+              "as the other arms, on the same capital, beside the Daily Plan, the upside arm, doing nothing and SPY."
+              % (k["buy_n"], "{:,.0f}".format(k["ticket_sar"]), k["stop_pct"]),
+              "The list is frozen once a US weekday in BigQuery rebound_watch_log and never redrawn. Real money only "
+              "with the owner's approval after about four weeks of the paper record; the first look is the 8 Dec "
+              "review. Not investment advice."):
+        out.append(line(h))
+    return out
+
+
+# ----------------------------------------------------------------------------- #
+# The run
+# ----------------------------------------------------------------------------- #
+def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime] = None, query=None,
+             ensure=None, load=None, fetch_earnings=None) -> int:
+    now = now or _dt.datetime.now(UTC)
+    if not enabled():
+        _out("TFB_REBOUND_WATCH is off: nothing read, nothing written")
+        return 0
+    local = now.astimezone(RIYADH)
+    plan_day = local.date()
+    if plan_day.weekday() >= 5:
+        _out("a Riyadh Saturday or Sunday has no US session of its own: nothing cut")
+        return 0
+    project, dataset = _env("TFB_BQ_PROJECT"), _env("TFB_BQ_DATASET", "tfb_archive")
+    location = _env("TFB_BQ_LOCATION", "US")
+    if not _ID_RE.match(project) or not _ID_RE.match(dataset):
+        _out("ERROR: TFB_BQ_PROJECT / TFB_BQ_DATASET missing or malformed; nothing written")
+        return 2
+    ds = "%s.%s" % (project, dataset)
+    k = knobs()
+    run_id = _env("GITHUB_RUN_ID", "local")
+    try:
+        if query is None:
+            from scripts.evidence_board import bq_query as query  # noqa: PLC0415 - one SELECT-only reader
+        if session is None:
+            from scripts.archive_to_bigquery import make_session  # noqa: PLC0415
+            session = make_session()
+    except Exception as e:  # noqa: BLE001
+        _out("ERROR: %s while opening BigQuery; nothing written" % type(e).__name__)
+        return 2
+    # 1. once a day: a frozen list is never redrawn
+    try:
+        got = query(session, project, location, sql_frozen(ds, plan_day))
+        frozen = int(num((got or [{}])[0].get("n")) or 0)
+    except RuntimeError as e:
+        if "Not found" not in text(e):
+            _out("ERROR: the frozen lists were not read (%s); nothing written" % type(e).__name__)
+            return 2
+        frozen = 0
+    if frozen and not dry_run:
+        _out("today's list is already frozen (%d candidate(s)); nothing changes" % frozen)
+        return 0
+    try:
+        if book is None:
+            from scripts.run_calendar_sync import _open_book  # noqa: PLC0415
+            book = _open_book()
+        if ensure is None or load is None:
+            import archive_symbol_deep as asd  # noqa: PLC0415 - same folder: the BigQuery loader
+            ensure, load = ensure or asd.ensure_table, load or asd.load
+        from scripts.daily_plan import _read, read_calendar  # noqa: PLC0415
+        from scripts.sheets_quota import call as _quota_call  # noqa: PLC0415
+        rows = _quota_call(lambda: read_page(book), _SLEEP, _out, "reading %s" % SOURCE_TAB)
+        cal = read_calendar(_quota_call(lambda: _read(book, CALENDAR_TAB, "A1:J4000"), _SLEEP, _out,
+                                        "reading %s" % CALENDAR_TAB), [], plan_day)
+    except Exception as e:  # noqa: BLE001 - a failed read leaves the previous page in place
+        _out("ERROR: %s while reading the workbook; nothing written" % type(e).__name__)
+        return 2
+    if not rows:
+        _out("ERROR: %s has none of the rows or columns the screen needs; nothing written" % SOURCE_TAB)
+        return 2
+    cands, funnel = screen(rows, k, now)
+    status, answered = earnings(cands, plan_day, fetch_earnings or eodhd_earnings, cal)
+    left = build_list(cands, k)
+    listed = sum(1 for c in cands if c["list_rank"])
+    sectors = len({c["sector"] or "?" for c in cands if c["list_rank"]})
+    _out("funnel: " + " | ".join("%s %d" % (s, n) for s, n in funnel))
+    _out("earnings check %s (%d of %d answered); listed %d name(s) in %d sector(s); arm E buys %d" % (
+        status, answered, len(cands), listed, sectors, sum(1 for c in cands if c["arm_e"])))
+    cut = local.strftime("%Y-%m-%d %H:%M")
+    from scripts.paper_book import ny_open  # noqa: PLC0415 - the same open the paper book fills at
+    open_utc = ny_open(plan_day)
+    session_note = ("for the US session of %s" % plan_day.isoformat()) if now < open_utc else \
+        "after that day's US open: arm E's orders go to the next session"
+    notes: List[str] = []
+    rc = 0
+    if dry_run:
+        page = page_rows(cands, funnel, left, k, status, answered, cut, session_note, notes)
+        _out("dry run: %d candidate(s), %d page row(s) computed, nothing written" % (len(cands), len(page)))
+        return 0
+    stamp = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+    if cands:
+        try:
+            ensure(session, project, dataset, TABLE, spec=SPEC)
+            frozen_rows = [{"plan_date": plan_day.isoformat(), "cut_at": cut, "captured_at": stamp, "ccy": "USD",
+                            "run_id": run_id, **{f["name"]: c.get(f["name"]) for f in SCHEMA
+                                                 if f["name"] in c and f["name"] not in ("ccy",)}}
+                           for c in cands]
+            for r in frozen_rows:
+                r["left_out"] = r.get("left_out") or None
+                r["earn_date"] = r.get("earn_date") or None
+            n = load(session, project, dataset, location, TABLE, plan_day.isoformat(), frozen_rows, run_id,
+                     schema=SCHEMA)
+            _out("froze %d candidate(s) into %s$%s" % (n, TABLE, plan_day.strftime("%Y%m%d")))
+        except Exception as e:  # noqa: BLE001 - the page is still written; the next run tries again
+            _out("ERROR: the list was not frozen (%s: %s)" % (type(e).__name__, text(e)[:200]))
+            notes.append("this list was not frozen in BigQuery: arm E does not buy it; the next run tries again")
+            rc = 1
+    page = page_rows(cands, funnel, left, k, status, answered, cut, session_note, notes)
+    try:
+        from scripts.daily_plan import write_grid  # noqa: PLC0415
+        from scripts.sheets_quota import call as _quota_call  # noqa: PLC0415
+        _quota_call(lambda: write_grid(book, TAB, page, WIDTH, 60), _SLEEP, _out, "writing %s" % TAB)
+    except Exception as e:  # noqa: BLE001
+        _out("ERROR: %s: the page was not written" % type(e).__name__)
+        return 2
+    _out("wrote the %s page (%d rows)" % (TAB, len(page)))
+    return rc
+
+
+def main(argv: Optional[Sequence[str]] = None, **kw) -> int:
+    ap = argparse.ArgumentParser(description="TFB Rebound Watch (the fallen names analysts still like; observe only)")
+    ap.add_argument("--dry-run", action="store_true")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    return run_once(a.dry_run, **kw)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
