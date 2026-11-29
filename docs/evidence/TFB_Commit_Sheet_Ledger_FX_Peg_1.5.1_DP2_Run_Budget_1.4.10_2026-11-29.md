@@ -42,7 +42,8 @@ the run was stopped while it was writing.
   hourly run.
 - The run line says why it skipped: "it needs about N s and M s were left before 5.5 min".
 - A failed build is not recorded as a build time.
-- Both build paths are covered (render priority on and off).
+- With render priority off, buildDecisionPagesV2 takes the same path without its yield. The page built longest ago
+  goes first there too, so a skipped page is never starved (Codex P2 on #1123).
 - The self-test gains a line "run budget (DP2_RUN_BUDGET)".
 
 Nothing on either page changes. **Switch.** `DP2_RUN_BUDGET` = off restores the 1.4.9 rule.
@@ -61,9 +62,9 @@ Nothing on either page changes. **Switch.** `DP2_RUN_BUDGET` = off restores the 
 | File | Change |
 |---|---|
 | apps_script/21_Portfolio_Ledger.gs | 1.5.0 -> 1.5.1 |
-| apps_script/27_Decision_Pages_v2.gs | 1.4.9 -> 1.4.10 (8 enumerated hunks, tests/js/dp2_edits_v14100.json) |
+| apps_script/27_Decision_Pages_v2.gs | 1.4.9 -> 1.4.10 (9 enumerated hunks, tests/js/dp2_edits_v14100.json) |
 | tests/test_pl_v151_fx_peg_snap.js / .py | new, K1-K4 + 3 mutants, 7/7 |
-| tests/test_dp2_v14100_run_budget.js / .py | new, B0-B5 + 4 mutants, 10/10 |
+| tests/test_dp2_v14100_run_budget.js / .py | new, B0-B5 + 5 mutants, 11/11 |
 | tests/js/dp2_history.js, tests/test_dp2_v1490_one_word.js | the history chain reads v1.4.9 through the v1.4.10 hunks |
 
 ## Evidence

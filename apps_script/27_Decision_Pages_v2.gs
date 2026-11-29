@@ -9,9 +9,11 @@
  *          Now each page's build time is recorded (Script Property DP2_PAGE_MS, the last 5 per page) and the second page
  *          starts only when the time used plus its own longest recent build (x 1.15; 150 s while nothing is recorded)
  *          fits under DP2X.RUN_HARD_MS (330 s); otherwise it is skipped as before and, built longest ago, goes first
- *          at the next hourly run. PURE dp2BudgetAdmitCore_. Both build paths (render priority on and off). Script
- *          Property DP2_RUN_BUDGET = 0 / off / false / no = the 1.4.9 rule (the 4.5-minute soft limit). Nothing on
- *          either page changes.
+ *          at the next hourly run. PURE dp2BudgetAdmitCore_. With render priority off, buildDecisionPagesV2 now takes the
+ *          same path without its yield, so the page built longest ago goes first there too and a skipped page is
+ *          never starved (Codex P2 on #1123). Script Property DP2_RUN_BUDGET = 0 / off / false / no = the 1.4.9 rule
+ *          (the 4.5-minute soft limit; with render priority off, Portfolio_Decision_v2 first). Nothing on either page
+ *          changes.
  *   1.4.9: [ONE-WORD] THE ENGINE'S TILES NAME THEMSELVES (owner, Sun 29 Nov 2026 14:50 Riyadh: "there is recommdadtions
  *          of 2 investable symboles I need all pages to be alinged"). Top_10_Investments_v2 of 14:41 led with 'BUY 2
  *          TODAY' and the two orders of the Today Action Plan, and two tiles further down said the opposite: a red
@@ -803,8 +805,8 @@ function dp2RpRunningNoteCore_(status, lastRun, nowMs) {
   return 'the cockpit render' + at + ' did not finish (Apps Script stops an execution at 6 minutes; it wrote no receipt); read the seats below as the previous render\'s until the cockpit shows a finished run';
 }
 /* v1.2.34 [RENDER-PRIORITY] (gate on): yield while a decision render runs; otherwise the page built longest ago first. */
-function dp2RpBuildBoth_(ss, t0) {
-  if (dp2RpBusy_(new Date().getTime())) {
+function dp2RpBuildBoth_(ss, t0, noYield) {
+  if (!noYield && dp2RpBusy_(new Date().getTime())) {
     var ym = 'Decision Pages v2 yielded: a Top_10 / Portfolio_Decision render is running (TFB_RENDER_PRIORITY); both pages are rebuilt at the next hourly run';
     try { Logger.log(ym); } catch (eL) {}
     try { ss.toast(ym, 'Decision Pages v2 ' + DP2_VERSION, 8); } catch (eT) {}
@@ -1108,15 +1110,11 @@ function buildDecisionPagesV2() {
   var ss = SpreadsheetApp.getActive();
   DP2X_MEMO_ = {};
   if (dp2RpOn_()) return dp2RpBuildBoth_(ss, t0);   // v1.2.34 [RENDER-PRIORITY] (gate on only)
+  if (dp2BudgetOn_()) return dp2RpBuildBoth_(ss, t0, true);   // v1.4.10 [RUN-BUDGET]: the page built longest ago first, no yield (Codex P2 on #1123)
   // v1.2.1: a refresh never seeds the _IBKR_* tabs — missing broker inputs are reported as unknown (menu: Seed IBKR Tabs)
-  var pdT0 = new Date().getTime();
   var pd = buildPortfolioDecisionV2();
-  dp2PageMsRecord_('pd', new Date().getTime() - pdT0);   // v1.4.10 [RUN-BUDGET]
   // v1.2.23: never start the second page this close to the 6-minute limit — it is refreshed on its own instead
-  // v1.4.10 [RUN-BUDGET]: 'close' = its own recorded build time no longer fits before 5.5 min
-  var t10Adm = dp2BudgetAdmit_('t10'), t10T0 = new Date().getTime();
-  var t10 = !t10Adm.admit ? { rows: 0, skipped: true } : buildTop10V2();
-  if (!t10.skipped) dp2PageMsRecord_('t10', new Date().getTime() - t10T0);
+  var t10 = dp2RunElapsed_() > DP2X.RUN_SOFT_LIMIT_MS ? { rows: 0, skipped: true } : buildTop10V2();
   var msg = 'Decision Pages v2 built in ' + Math.round((Date.now() - t0) / 1000) + 's — ' + DP2.SHEET_PD + ' (' + pd.rows + ' rows) · ' + (t10.skipped ? DP2.SHEET_T10 + ' NOT rebuilt (the first page used ' + Math.round(dp2RunElapsed_() / 1000) + ' s of the 6-minute limit — refresh it on its own)' : DP2.SHEET_T10 + ' (' + t10.rows + ' rows)');
   try { dp2EnsureStaleFlags_(); } catch (eF) { Logger.log('stale-row flags skipped: ' + eF); }   // v1.2.24
   try { ss.toast(msg, 'Decision Pages v2 ' + DP2_VERSION, t10.skipped ? 20 : 8); } catch (e) {}

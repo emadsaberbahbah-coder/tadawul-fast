@@ -1,14 +1,16 @@
 /* Harness for apps_script/27_Decision_Pages_v2.gs v1.4.10 [RUN-BUDGET] (full review of 29 Nov 2026: buildDecisionPagesV2
  * ran past the 6-minute limit on about 9.6% of its hourly runs). The second page starts only when the time used plus
  * its own longest recent build x 1.15 fits under 330 s; DP2_RUN_BUDGET = off is the 1.4.9 soft limit (270 s).
- *   B0  the delivered file = the v1.4.9 file + the 8 enumerated hunks (tests/js/dp2_edits_v14100.json); version lockstep
+ *   B0  the delivered file = the v1.4.9 file + the 9 enumerated hunks (tests/js/dp2_edits_v14100.json); version lockstep
  *   B1  dp2BudgetAdmitCore_ pure cases (default need, longest x 1.15, boundary, off = the 1.4.9 rule)
  *   B2  dp2PageMsAddCore_ keeps the last 5, survives bad JSON and bad times
  *   B3  render priority on: a slow first page skips the second, a fast one admits it; times are recorded, a failed
  *       build is not; the skip line says why; the skipped page goes first next time
- *   B4  render priority off (buildDecisionPagesV2's own path): the same admission; off = the 4.5-minute rule
+ *   B4  render priority off: the same admission and the same rotation, without the yield (Codex P2 on #1123: a skipped
+ *       Top_10_v2 is never starved); DP2_RUN_BUDGET off = the 1.4.9 path, Portfolio_Decision_v2 first, 4.5 minutes
  *   B5  the self-test line and core
- *   mutants: no margin, the off path on the budget, a failed build recorded, the second page always admitted
+ *   mutants: no margin, the off path on the budget, a failed build recorded, render priority off without the rotation,
+ *            the second page always admitted
  *
  *   node tests/test_dp2_v14100_run_budget.js [source]
  */
@@ -32,9 +34,9 @@ function test(name, fn) {
 function eq(a, b, m) { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error((m || 'eq') + ': ' + JSON.stringify(a) + ' !== ' + JSON.stringify(b)); }
 function ok(c, m) { if (!c) throw new Error(m || 'not ok'); }
 
-function env(source, props, pages) {
+function env(source, props, pages, shared) {
   const clock = { now: Date.UTC(2026, 10, 29, 13, 40, 50) };
-  const P = Object.assign({}, props || {}), toasts = [], built = [];
+  const P = shared || Object.assign({}, props || {}), toasts = [], built = [];
   class FakeDate extends Date { constructor(...a) { if (a.length === 0) super(clock.now); else super(...a); } static now() { return clock.now; } }
   const book = { toast: (m) => toasts.push(String(m)), getSheetByName: () => null };
   const ctx = {
@@ -59,7 +61,7 @@ function battery(src, label) {
   test(label + 'B0 the v1.4.9 file + the enumerated hunks; version lockstep', () => {
     if (src !== NEW) return;   // a mutant changes the file on purpose
     eq(sha256(HISTORY.v1490Source(src)), V1490_SHA256, 'history chain');
-    eq(EDITS.length, 8, 'eight hunks');
+    eq(EDITS.length, 9, 'nine hunks');
     let prior = src;
     for (const [cur, prev] of EDITS) { eq(prior.split(cur).length - 1, 1, 'exactly one hunk: ' + cur.split('\n')[0].slice(0, 70)); prior = prior.replace(cur, () => prev); }
     eq(sha256(prior), V1490_SHA256, 'nothing else changed');
@@ -102,12 +104,21 @@ function battery(src, label) {
     eq(e.built, ['pd', 't10'], 'the second page is still built');
     eq(JSON.parse(e.P.DP2_PAGE_MS), { t10: [60000] }, 'a failed build is not a build time');
   });
-  test(label + 'B4 render priority off: the same admission; DP2_RUN_BUDGET off = the 4.5-minute rule', () => {
+  test(label + 'B4 render priority off: the same admission and rotation; DP2_RUN_BUDGET off = the 4.5-minute rule', () => {
     let e = env(src, {}, { pd: { ms: 200000 }, t10: { ms: 90000 } });
     let r = e.ctx.buildDecisionPagesV2();
     eq(e.built, ['pd'], 'skipped');
     ok(r.t10.skipped);
     eq(JSON.parse(e.P.DP2_PAGE_MS), { pd: [200000] });
+    // Codex P2 on #1123: three hourly runs share their properties; Top_10_v2 is skipped once, then goes first
+    const shared = {}, runs = [];
+    for (let k = 0; k < 3; k++) {
+      const h = env(src, null, { pd: { ms: 200000 }, t10: { ms: 90000 } }, shared);
+      h.ctx.buildDecisionPagesV2();
+      runs.push(h.built.join('+'));
+    }
+    eq(runs, ['pd', 't10+pd', 't10+pd'], 'never starved: the page built longest ago goes first');
+    eq(JSON.parse(shared.DP2_PAGE_MS), { pd: [200000, 200000, 200000], t10: [90000, 90000] }, 'both recorded');
     e = env(src, { DP2_PAGE_MS: '{"t10":[60000]}' }, { pd: { ms: 200000 }, t10: { ms: 61000 } });
     e.ctx.buildDecisionPagesV2();
     eq(e.built, ['pd', 't10'], '200 + 69 fits');
@@ -132,6 +143,7 @@ const MUTANTS = [
   ['no 1.15 margin', '  var need = Math.round((n ? mx : defaultMs) * 1.15);', '  var need = Math.round(n ? mx : defaultMs);'],
   ['off uses the budget', '  if (!on) return { admit: e <= softMs, need: null, left: softMs - e };', '  if (!on && false) return { admit: e <= softMs, need: null, left: softMs - e };'],
   ['a failed build recorded', '    if (res[page] && res[page].error === undefined) dp2PageMsRecord_(page, new Date().getTime() - pageT0);', '    dp2PageMsRecord_(page, new Date().getTime() - pageT0);'],
+  ['render priority off without the rotation (Codex P2 on #1123)', "  if (dp2BudgetOn_()) return dp2RpBuildBoth_(ss, t0, true);", "  if (false) return dp2RpBuildBoth_(ss, t0, true);"],
   ['second page always admitted', "    if (adm && !adm.admit) { res[page] = { rows: 0, skipped: true }; skipped = page; skipNote = dp2BudgetSkipNote_(adm); continue; }", '']
 ];
 for (const [name, from, to] of MUTANTS) {
