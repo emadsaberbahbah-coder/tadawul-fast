@@ -10,7 +10,8 @@ v1.7.1 (2026-11-29)
          FINAL row of the newest Today Action Plan run of the last three days (tfb_archive.today_action_plan), with
          the engine's word in brackets only where it differs; a name the plan does not list shows the engine's word,
          marked "(engine)". The agreement and the hourly log still read the engine's word, so the forward record is
-         unchanged. Owner, 16 Nov 2026: one final decision per stock, the same on every page.
+         unchanged. A plain US ticker of the plan matches its TICKER.US reading and back (Codex P2 on #1118). Owner,
+         16 Nov 2026: one final decision per stock, the same on every page.
 v1.7.0 (2026-11-24)
   1.7.0: [SNAPSHOTS] sections 11 and 12 read v_news_understanding and v_news_trend_learning from their snapshots
          (scripts/bq_snapshots.py 1.0.0: computed once after each collector, about 0.37 GB a read each before) when
@@ -835,9 +836,16 @@ def sql_final_decisions(ds: str, today: _dt.date) -> str:
 
 
 def final_map(rows: Optional[Sequence[Dict[str, Any]]]) -> Dict[str, str]:
-    """symbol -> the decision word of record (BUY, HOLD, SELL, WATCH ...); empty when the table is not there."""
-    return {text(r.get("symbol")).upper(): text(r.get("label")).upper()
-            for r in rows or [] if text(r.get("symbol")) and text(r.get("label"))}
+    """symbol -> the decision word of record (BUY, HOLD, SELL, WATCH ...); empty when the table is not there. A plain
+    US ticker the plan keeps as the owner typed it ("ABC") is also found as ABC.US, and ABC.US as ABC (Codex P2 on
+    #1118: News_Now reads a holding as TICKER.US); a symbol of the plan itself always wins over an alias."""
+    pairs = [(text(r.get("symbol")).upper(), text(r.get("label")).upper()) for r in rows or []]
+    pairs = [(s, w) for s, w in pairs if s and w]
+    out = dict(pairs)
+    for s, w in pairs:
+        for k in aliases(s) + ([s[:-3]] if s.endswith(".US") and s[:-3].isalnum() else []):
+            out.setdefault(k, w)
+    return out
 
 
 def _word(v: Any) -> str:

@@ -31,7 +31,8 @@ where it differs ("HOLD (engine: REDUCE)"); a name the plan does not list shows 
 
 ## Evidence
 
-- `pytest tests/test_news_now.py tests/test_news_board.py`: all pass (58).
+- `pytest tests/test_news_now.py tests/test_news_board.py`: all pass (59).
+- Codex P2 on #1118 (a plain US ticker of the plan missed its TICKER.US reading): fixed in `final_map`, with tests.
 - Related suites (trial labels, page chains, news gate, bq views, learning watch): pass; the one local failure is the
   known Python 3.13 case in test_security_pins_libsmoke_20261013 (CI runs 3.11).
 - `ruff --select E9,F63,F7,F82`: clean. Workflow audit: 0 errors, 0 warnings.

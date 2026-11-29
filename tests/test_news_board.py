@@ -1398,7 +1398,12 @@ def test_n13_decision_of_record_beside_the_engine():
     assert nb.decision_view("SELL", "strong-sell") == "SELL (engine: STRONG-SELL)"
     assert nb.decision_view("", "Strong Buy") == "STRONG BUY (engine)" and nb.decision_view(None, None) == ""
     assert nb.final_map([{"symbol": "aaa.us", "label": "hold"}, {"symbol": "", "label": "BUY"}, {"symbol": "B"}]) \
-        == {"AAA.US": "HOLD"}
+        == {"AAA.US": "HOLD", "AAA": "HOLD"}
+    # Codex P2 on #1118: a plain ticker of the plan is found as TICKER.US (and back); the plan's own symbol wins
+    m = nb.final_map([{"symbol": "ABC", "label": "HOLD"}, {"symbol": "XYZ.US", "label": "SELL"},
+                      {"symbol": "XYZ", "label": "WATCH"}, {"symbol": "BP.L", "label": "BUY"}])
+    assert m["ABC.US"] == "HOLD" and m["ABC"] == "HOLD" and m["XYZ.US"] == "SELL" and m["XYZ"] == "WATCH"
+    assert m["BP.L"] == "BUY" and "BP" not in m and "BP.L.US" not in m
     sql = nb.sql_final_decisions("p.d", nb._dt.date(2026, 11, 29))
     assert "FROM `p.d.today_action_plan` WHERE row_type = 'final' AND run_at = (SELECT MAX(run_at)" in sql
     assert "plan_date BETWEEN DATE '2026-11-26' AND DATE '2026-11-29'" in sql

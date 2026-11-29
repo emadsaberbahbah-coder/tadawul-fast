@@ -433,6 +433,7 @@ def test_no_feed_market_is_not_called_and_not_a_failure(capsys):
 # ----------------------------------------------------------------------------- v1.1.2 one decision per stock
 @pytest.mark.parametrize("finals,aaa,ccc_note", [
     (None, "HOLD (engine: STRONG SELL)", False),
+    ([{"symbol": "AAA", "label": "HOLD"}], "HOLD (engine: STRONG SELL)", False),     # Codex P2: a plain ticker
     ([{"symbol": "AAA.US", "label": "STRONG SELL"}], "STRONG SELL", False),
     ("missing", "STRONG SELL (engine)", False),
     ("refused", "STRONG SELL (engine)", True)])
