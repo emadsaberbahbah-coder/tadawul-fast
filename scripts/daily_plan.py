@@ -223,6 +223,19 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.15.0 (2026-11-30): A PICK'S LEVELS FOLLOW ITS EX-DIVIDEND DATE (full review, Mon 30 Nov 2026 09:12 Riyadh). The cut
+of 30 Nov 07:45 picked a name whose ex-dividend date was that day (Calendar_Events): its entry, zone and stop were
+set on Friday's close, before the dividend, while the price opens lower by it (IBKR's prior close already read the
+price less the dividend). The 3-day gate holds a name only for a dividend of 2 % or more, and the withholding gate
+only when buying BEFORE the ex-date; neither moves the levels. Now, when a pick's ex-dividend date falls from the plan
+day to its first US session (0 days Monday to Friday, up to 1 on Sunday, 2 on Saturday) - the session the plan's
+orders are for - its entry, zone, stop and targets are set on the price less the dividend, and the pick says so:
+"ex-dividend on the plan's session: levels set on <price> less the <amount> dividend". Buying in that session is
+after the ex-date, so the 3-day and withholding gates no longer hold such a pick. When the amount is not on
+Dividend_Events, the levels stay and the pick reads "[check] ex-dividend on the plan's session: the amount is not on
+the calendar - lower the zone and stop by the dividend". The sizing (shares) is set on the same lowered price.
+TFB_PLAN_EXDIV_SHIFT = on (default) | off (= 1.14.0).
+
 1.14.0 (2026-11-28): THE RECORD HOLDS WHAT LOST AND PUTS THE BEST THIRD FIRST (owner, 28 Nov 2026 21:40 Riyadh, in
 Arabic: apply what was found, so the recommendations improve directly; he approves and executes). The record of the
 scored buy calls (Forecast_Record, cuts fixed on 28 Nov): the US one-month calls of the lowest third of promises
@@ -342,7 +355,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.14.0"
+__version__ = "1.15.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -550,6 +563,7 @@ def knobs() -> Dict[str, Any]:
         "honest": honest_mode(),                                                  # 1.12.0 [HONEST]
         "sector_held_max": int(_env_num("TFB_PLAN_SECTOR_HELD_MAX", 0, 0, 20)),   # 1.10.0: 0 = off
         "roi_cap_pct": _env_num("TFB_PLAN_ROI_CAP_PCT", 34, 20, 100),
+        "exdiv_shift": _env("TFB_PLAN_EXDIV_SHIFT", "on").lower() not in ("off", "0", "false", "no"),  # 1.15.0
     }
 
 
@@ -1069,6 +1083,44 @@ def dividend_tax(symbol: str, ccy: str, price: Any, ev: Dict[str, Any], days: in
             "cost_pct": amt / px * w}
 
 
+def session_offset(plan_date: Optional[_dt.date]) -> int:
+    """1.15.0 (pure): days from the plan day to the US session its orders are for - 0 on a weekday, 1 on a Sunday,
+    2 on a Saturday. Holidays are not modelled (the next weekday is taken)."""
+    if plan_date is None:
+        return 0
+    return {5: 2, 6: 1}.get(plan_date.weekday(), 0)
+
+
+def exdiv_shift(ev: Dict[str, Any], price: Any, offset: int) -> Tuple[Optional[float], str]:
+    """1.15.0 [EXDIV-SHIFT] (pure): (the dividend to take off the price, the pick's label) when the ex-dividend date
+    falls between the plan day and the plan's session; (None, label) when the amount is not known; (None, '') when
+    no ex-date falls there."""
+    xd, amt, px = ev.get("exdiv_days"), ev.get("div_amount"), num(price)
+    if xd is None or xd < 0 or xd > offset or not px or px <= 0:
+        return None, ""
+    if amt is None or amt <= 0 or amt >= px:
+        return None, ("[check] ex-dividend on the plan's session: the amount is not on the calendar - lower the zone "
+                      "and stop by the dividend")
+    return float(amt), "ex-dividend on the plan's session: levels set on %s less the %s dividend" % (fmt(px), fmt(amt))
+
+
+_SHIFT_RE = re.compile(r"levels set on [0-9.,]+ less the ([0-9]+(?:\.[0-9]+)?) dividend")
+
+
+def pre_exdiv_amount(labels: str, quote_at: Optional[_dt.datetime], plan_date: Optional[_dt.date]) -> Optional[float]:
+    """1.15.0 [EXDIV-SHIFT] (pure): the dividend a pick's levels were lowered by, when its quote is still from before
+    the plan's session opened (13:30 UTC on the session day) or has no time - that price still carries the dividend,
+    so its status is read on the price less it. None otherwise."""
+    m = _SHIFT_RE.search(labels or "")
+    if not m or plan_date is None:
+        return None
+    day = plan_date + _dt.timedelta(days=session_offset(plan_date))
+    opens = _dt.datetime(day.year, day.month, day.day, 13, 30, tzinfo=UTC)
+    if quote_at is not None and quote_at >= opens:
+        return None
+    return float(m.group(1))
+
+
 # ----------------------------------------------------------------------------- #
 # The decision (pure)
 # ----------------------------------------------------------------------------- #
@@ -1091,6 +1143,11 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             c["labels"].append(label)
         ed, xd, amt = ev.get("earn_days"), ev.get("exdiv_days"), ev.get("div_amount")
         dt = dividend_tax(q["symbol"], c["ccy"], c["price"], ev, k["div_tax_days"], k["wht"]) if k.get("div_tax") else None
+        # 1.15.0 [EXDIV-SHIFT]: an ex-date on or before the plan's session is not "before" it - the plan buys after the
+        # dividend has left the price, so neither the 3-day gate nor the withholding gate holds it (its levels move)
+        on_session = bool(k.get("exdiv_shift") and xd is not None and 0 <= xd <= int(k.get("session_offset", 0)))
+        if on_session:
+            dt = None
         if q["symbol"] in lots.get("held", {}):
             reason = "already held"
         elif q["symbol"] in lots.get("recent", {}):
@@ -1101,7 +1158,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             reason = "currency %s is not fundable (%s)" % (c["ccy"] or "?", "/".join(k["ccy"]))
         elif ed is not None and 0 <= ed <= k["earn_days"]:
             reason = "earnings in %d day(s)" % ed
-        elif (xd is not None and amt is not None and 0 <= xd <= k["exdiv_days"]
+        elif (xd is not None and amt is not None and 0 <= xd <= k["exdiv_days"] and not on_session
               and amt / c["price"] * 100.0 >= k["exdiv_pct"]):
             reason = "ex-dividend %.1f%% in %d day(s)" % (amt / c["price"] * 100.0, xd)
         elif dt and dt["wht_pct"] > 0 and dt["cost_pct"] >= k["div_tax_min"]:
@@ -1274,8 +1331,14 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         pipeline.append(c)
     for p in picks:
         fx = FX_TO_SAR[p["ccy"]]
-        qty = int(alloc // (p["price"] * fx))
         entry = p["price"]
+        if k.get("exdiv_shift"):                                   # 1.15.0 [EXDIV-SHIFT]
+            amt, word = exdiv_shift(cal.get(p["symbol"]) or {}, entry, int(k.get("session_offset", 0)))
+            if word:
+                p["labels"].append(word)
+            if amt:
+                entry = round(entry - amt, 4)
+        qty = int(alloc // (entry * fx))
         stop = round(entry * (1 - k["stop_pct"] / 100.0), 4)
         roi = (p.get("roi12") or 0.0) / 100.0
         if roi <= 0:
@@ -1398,9 +1461,14 @@ def refresh_status(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, 
         price = (sources.get(sym) or {}).get("price")
         row = {"symbol": sym, "stop": num(d["Stop"]) or 0.0, "zone_low": num(d["Zone Low"]) or 0.0,
                "zone_high": num(d["Zone High"]) or 0.0}
-        st, why = pick_status(row, price, held, plan_date, (cal.get(sym) or {}).get("earn_days"), earn_guard,
-                              text(d["Cut Quality"]), (sources.get(sym) or {}).get("quote_at"), now, max_age_h,
-                              need_time)
+        q_at = (sources.get(sym) or {}).get("quote_at")
+        amt = pre_exdiv_amount(text(d.get("Labels")), q_at, plan_date)          # 1.15.0 [EXDIV-SHIFT]
+        shifted = bool(amt and price is not None and price > amt)
+        seen = round(price - amt, 4) if shifted else price
+        st, why = pick_status(row, seen, held, plan_date, (cal.get(sym) or {}).get("earn_days"), earn_guard,
+                              text(d["Cut Quality"]), q_at, now, max_age_h, need_time)
+        if shifted:
+            why += " (%s before the %s dividend)" % (fmt(price), fmt(amt))
         if live and sym in live and price is not None:
             why += " (live %s Riyadh)" % live[sym]
         d["Status"], d["Status Reason"], d["Status At (Riyadh)"] = st, why, stamp
@@ -1643,6 +1711,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                         k["record"] = {}
                         _out("honest %s: the %s tab was not read (%s%s)" % (k["honest"], RECORD_TAB,
                                                                           type(e).__name__, _status_of(e)))
+                k["session_offset"] = session_offset(today)          # 1.15.0 [EXDIV-SHIFT]
                 plan = decide(qualified, sources, cal, lots, cash, mps, k, prior_picks=prev_picks)
                 if k.get("honest", "off") != "off":
                     _out(honest_line(plan["picks"] + plan["pipeline"], k.get("record") or {}, k["honest"]))
