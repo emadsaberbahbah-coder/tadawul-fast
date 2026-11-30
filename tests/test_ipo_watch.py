@@ -45,7 +45,8 @@ FEED = [
     raw("HOTL.US", name="Hotel Acquisition Corp II", start="2026-12-08", lo=10, hi=10),  # blank-check
     raw("INDI.US", start="2026-12-09", lo=4, hi=5, shares=2_000_000),                   # 9 million: under the floor
     raw("JULI.US", start="2026-11-20", deal="Expected"),                                # the date passed, no price
-    raw("7777.SR", name="Kilo Trading Co", exch="Saudi Exchange", ccy="SAR", start="2026-12-07", lo=30, hi=34),
+    raw("7777.SR", name="Kilo Trading Co", exch="Saudi Exchange", ccy="SAR", start="2026-12-07", lo=30, hi=34,
+        shares=20_000_000),                                                             # 640 M SAR = 171 M USD
     raw("LIMA.HK", exch="HKEX", ccy="HKD", start="2026-12-05"),                         # another market
     raw("BRAVO.US", start="2026-12-08", deal="Amended"),                                # the same deal, an older line
 ]
@@ -74,7 +75,7 @@ def test_i1_one_deal_from_one_feed_row():
     d = iw.normalize(raw("CHARLI.US", start="2026-12-02", deal="priced", offer=21))
     assert (d["deal_key"], d["symbol"], d["market"], d["deal_type"]) == ("CHARLI.US", "CHARLI.US", "US", "Priced")
     assert d["start"] == dt.date(2026, 12, 2) and d["filed"] == dt.date(2026, 10, 1) and d["amended"] is None
-    assert d["deal_m"] == 210.0 and d["vs_range"] == "above the range" and d["kind"] == "company"
+    assert d["deal_m"] == 210.0 and d["deal_usd_m"] == 210.0 and d["vs_range"] == "above the range" and d["kind"] == "company"
     bare = iw.normalize(raw("MIKE", exch="NYSE"))                                       # a bare code on a US venue
     assert bare["symbol"] == "MIKE.US" and bare["market"] == "US" and bare["deal_m"] == 190.0   # the range's middle
     unknown = iw.normalize(raw("ALFA.US", lo=0, hi=0, shares=0))
@@ -85,8 +86,12 @@ def test_i1_one_deal_from_one_feed_row():
     assert iw.normalize({"exchange": "NYSE"}) is None
     sa = iw.normalize(raw("7777.SR", exch="Saudi Exchange", ccy="SAR"))
     assert sa["market"] == "SA" and sa["symbol"] == "7777.SR"
-    bare_sa = iw.normalize(raw("8888", exch="Saudi Exchange (Tadawul)", ccy="SAR"))    # a bare code on the Saudi venue
-    assert bare_sa["market"] == "SA" and bare_sa["symbol"] == "8888.SR"
+    bare_sa = iw.normalize(raw("8888", exch="Saudi Exchange (Tadawul)", ccy=""))       # a bare code on the Saudi venue
+    assert bare_sa["market"] == "SA" and bare_sa["symbol"] == "8888.SR" and bare_sa["ccy"] == "SAR"
+    assert bare_sa["deal_m"] == 190.0 and bare_sa["deal_usd_m"] == pytest.approx(50.67)  # 190 M SAR at the peg
+    assert iw.normalize(raw("MIKE", exch="NYSE", ccy=""))["ccy"] == "USD"               # an empty currency: the market's
+    hk = iw.normalize(raw("LIMA.HK", exch="HKEX", ccy="HKD"))
+    assert hk["deal_m"] == 190.0 and hk["deal_usd_m"] is None                           # not compared in USD
     assert iw.normalize(raw("LIMA.HK", exch="HKEX"))["market"] == "other"
     assert iw.normalize(raw("OSCA", exch="Euronext"))["market"] == "other"
 
@@ -150,9 +155,15 @@ def test_i3_the_reading_of_each_stage():
     assert r["FOXT.US"]["lockup"] == dt.date(2027, 2, 28) and r["BRAVO.US"]["lockup"] is None
     assert r["GOLF.US"]["lockup"] == dt.date(2026, 12, 5) and r["GOLF.US"]["reading"] == "NO NEW BUY: the lock-up ends about 2026-12-05"
     assert r["HOTL.US"]["reading"] == "LEFT OUT: a blank-check company"
-    assert r["INDI.US"]["deal_m"] == 9.0 and r["INDI.US"]["reading"] == "LEFT OUT: the deal is under 100 million"
+    assert r["INDI.US"]["deal_usd_m"] == 9.0 and r["INDI.US"]["reading"] == "LEFT OUT: the deal is under 100 million USD"
     assert r["JULI.US"]["reading"] == "CHECK: postponed or withdrawn?"
     assert r["7777.SR"]["reading"] == watch and r["7777.SR"]["stage"] == "EXPECTED"
+    assert r["7777.SR"]["deal_m"] == 640.0 and r["7777.SR"]["deal_usd_m"] == pytest.approx(170.67)
+    small_sar = assessed(feed=[raw("6666.SR", exch="Saudi Exchange", ccy="SAR", lo=30, hi=34)])["6666.SR"]   # Codex P2
+    assert small_sar["deal_m"] == 320.0 and small_sar["deal_usd_m"] == pytest.approx(85.33)                # 320 M SAR
+    assert small_sar["reading"] == "LEFT OUT: the deal is under 100 million USD"
+    other = assessed(feed=[raw("LIMA.HK", exch="HKEX", ccy="HKD", shares=1_000_000)])["LIMA.HK"]
+    assert other["reading"] == watch + " (deal size not known yet)"                     # no USD size: not held to it
 
 
 def test_i3_the_lock_up_guard_and_the_size_floor_follow_their_knobs(monkeypatch):
@@ -164,7 +175,7 @@ def test_i3_the_lock_up_guard_and_the_size_floor_follow_their_knobs(monkeypatch)
     monkeypatch.setenv("TFB_IPO_LOCKUP_GUARD", "0")
     assert assessed(feed=golf)["GOLF.US"]["reading"] == "SEASONED: the universe lane decides"
     monkeypatch.setenv("TFB_IPO_MIN_DEAL_M", "250")
-    assert assessed(feed=golf)["GOLF.US"]["reading"] == "LEFT OUT: the deal is under 250 million"
+    assert assessed(feed=golf)["GOLF.US"]["reading"] == "LEFT OUT: the deal is under 250 million USD"
     monkeypatch.setenv("TFB_IPO_MIN_DEAL_M", "0")
     monkeypatch.setenv("TFB_IPO_SEASON_SESSIONS", "10")
     assert assessed(feed=[raw("ECHO.US", start="2026-11-16", deal="Priced", offer=18)])["ECHO.US"]["stage"] == "SEASONED"
@@ -191,7 +202,7 @@ def test_i4_the_page():
     assert all(len(r) == iw.WIDTH for r in page)
     assert page[0][0].startswith("IPO WATCH") and "Snapshot 2026-11-30 07:25 Riyadh | ipo_watch 1.0.0 | OBSERVE ONLY" in page[1][0]
     assert page[2][0] == ("Feed: 12 deal(s) read - US 10, Saudi 1, other markets 1 (not shown) | not trading yet 5 | "
-                          "first 30 sessions 2 | seasoned 2 | left out 2 (blank-check 1, under 100 million 1)")
+                          "first 30 sessions 2 | seasoned 2 | left out 2 (blank-check 1, under 100 million USD 1)")
     assert page[3][0] == "Since the snapshot of 2026-11-29: 7 new, 1 moved to another stage"
     title = lambda word: [i for i, r in enumerate(page) if str(r[0]).startswith(word)][0]   # noqa: E731
     up, new, old = title("NOT TRADING YET (5)"), title("JUST LISTED (2)"), title("SEASONED (2)")
@@ -200,7 +211,8 @@ def test_i4_the_page():
     assert [r[1] for r in block] == ["JULI.US", "CHARLI.US", "7777.SR", "BRAVO.US", "ALFA.US"]     # by date; no date last
     charli = block[1]
     assert charli[4:10] == ["PRICED", "2026-12-02", "18.00 - 20.00", "21.00", "10.0", "210"] and charli[11] == "was EXPECTED"
-    assert block[2][3] == "Saudi Exchange (Saudi)" and block[4][5] == "" and block[4][9] == ""
+    assert block[2][3] == "Saudi Exchange (Saudi)" and block[2][9] == "171" and block[4][5] == "" and block[4][9] == ""
+    assert page[up + 1][9] == "Deal (M USD)" and page[new + 1][8] == "Deal (M USD)"
     listed = page[new + 2:old - 1]
     assert [r[1] for r in listed] == ["DELTA.US", "ECHO.US"]                             # the newest first
     assert listed[1][4] == "SEASONING (session 11 of 30)" and listed[1][7] == "bottom of the range"
@@ -365,7 +377,7 @@ def test_i5_frozen_rows_round_trip():
     back = by(iw.from_frozen(as_text + [{"deal_key": iw.MARKER}]))
     assert set(back) == set(by(rows))
     for key, d in by(rows).items():
-        for f in ("symbol", "name", "market", "stage", "stage_detail", "start", "offer_price", "deal_m", "vs_range",
+        for f in ("symbol", "name", "market", "stage", "stage_detail", "start", "offer_price", "deal_m", "deal_usd_m", "vs_range",
                   "kind", "sessions", "lockup", "reading", "change"):
             assert back[key][f] == d[f], (key, f)
     assert iw.page_rows(list(back.values()), iw.knobs(), "s", "x") == iw.page_rows(rows, iw.knobs(), "s", "x")
@@ -377,7 +389,7 @@ def test_i6_source_workflow_pin_and_lane():
     assert src.isascii() and iw.__version__ == "1.0.0" and "v1.0.0 (2026-11-30)" in src
     names = [f["name"] for f in iw.SCHEMA]
     assert len(names) == len(set(names)) and names[0] == "seen_date" and iw.SPEC[1] == "seen_date"
-    assert {"deal_key", "stage", "reading", "change", "lockup_date", "market", "kind"} <= set(names)
+    assert {"deal_key", "stage", "reading", "change", "lockup_date", "market", "kind", "deal_m", "deal_usd_m"} <= set(names)
     k = iw.knobs()
     assert (k["back"], k["ahead"], k["season"], k["min_deal_m"], k["lockup_days"], k["lockup_guard"], k["rows"]) == (
         200, 45, 30, 100.0, 180, 10, 40)

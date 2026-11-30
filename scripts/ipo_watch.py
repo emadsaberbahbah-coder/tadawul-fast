@@ -28,7 +28,7 @@ v1.0.0 (2026-11-30)
     4. give each its READING, in words: WATCH before the first trade; NO BUY in the first TFB_IPO_SEASON_SESSIONS
        sessions; after that the universe lane (universe_maintenance) decides, and NO NEW BUY in the
        TFB_IPO_LOCKUP_GUARD sessions before the estimated lock-up end; LEFT OUT for a blank-check company or a deal
-       under TFB_IPO_MIN_DEAL_M million USD;
+       under TFB_IPO_MIN_DEAL_M million USD (a SAR deal is converted at the peg, 3.75);
     5. mark what is NEW or whose stage CHANGED since the previous snapshot;
     6. freeze the day's snapshot once into BigQuery ipo_watch_log (that day's partition; a later run of the same
        day changes nothing), so the record can never be redrawn with hindsight, and write the page IPO_Watch.
@@ -74,6 +74,8 @@ MARKER = "-"                                      # the row that freezes a day o
 US_VENUES = ("NYSE", "NASDAQ", "AMEX", "BATS", "ARCA")
 SA_VENUES = ("SAUDI", "TADAWUL", "NOMU")
 SESSION_DAYS = {"US": (0, 1, 2, 3, 4), "SA": (6, 0, 1, 2, 3)}       # date.weekday(): Mon-Fri, Sun-Thu
+MARKET_CCY = {"US": "USD", "SA": "SAR"}                             # when the feed leaves the currency empty
+TO_USD = {"USD": 1.0, "SAR": 1.0 / 3.75}                           # the riyal's peg; any other currency: not compared
 UPCOMING = ("FILED", "EXPECTED", "PRICED", "DATE PASSED")
 LISTED = ("FIRST DAY", "SEASONING")
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
@@ -101,6 +103,7 @@ SCHEMA: List[Dict[str, str]] = [
     {"name": "offer_price", "type": _F, "mode": "NULLABLE", "description": "final offer price"},
     {"name": "shares", "type": _F, "mode": "NULLABLE", "description": "shares offered"},
     {"name": "deal_m", "type": _F, "mode": "NULLABLE", "description": "deal size, million of the offering currency"},
+    {"name": "deal_usd_m", "type": _F, "mode": "NULLABLE", "description": "deal size, million USD (USD and SAR deals only)"},
     {"name": "vs_range", "type": "STRING", "mode": "NULLABLE", "description": "where the offer sits in its range"},
     {"name": "kind", "type": "STRING", "mode": "REQUIRED", "description": "company | blank-check"},
     {"name": "sessions", "type": "INTEGER", "mode": "NULLABLE", "description": "sessions traded, the first day = 1"},
@@ -229,12 +232,17 @@ def normalize(raw: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     offer, shares = num(get("offer_price")), num(get("shares"))
     px = offer if offer is not None else ((low + high) / 2.0 if low is not None and high is not None else None)
     deal = text(get("deal_type", "DealType")).capitalize()
+    ccy = text(get("currency", "Currency")).upper() or MARKET_CCY.get(market, "")
+    deal_m = round(px * shares / 1e6, 2) if px is not None and shares is not None else None
+    # Codex P2 on #1130: the size floor is in USD, so a deal is compared in USD (a SAR deal at the peg; a deal in
+    # another currency has no USD size and is not held to the floor)
+    usd = round(deal_m * TO_USD[ccy], 2) if deal_m is not None and ccy in TO_USD else None
     return {"deal_key": symbol or "name:" + re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:60],
             "symbol": symbol, "name": name, "exchange": exchange, "market": market,
-            "ccy": text(get("currency", "Currency")).upper(), "deal_type": deal,
+            "ccy": ccy, "deal_type": deal,
             "start": day_of(get("start_date", "date", "Date")), "filed": day_of(get("filing_date")),
             "amended": day_of(get("amended_date")), "price_low": low, "price_high": high, "offer_price": offer,
-            "shares": shares, "deal_m": round(px * shares / 1e6, 2) if px is not None and shares is not None else None,
+            "shares": shares, "deal_m": deal_m, "deal_usd_m": usd,
             "vs_range": vs_range(offer, low, high),
             "kind": "blank-check" if _BLANK_RE.search(name) else "company"}
 
@@ -291,9 +299,9 @@ def reading_of(d: Dict[str, Any], today: _dt.date, k: Dict[str, Any]) -> str:
     """What the rules say about one deal, in words. Observe only: no order follows from it."""
     if d["kind"] == "blank-check":
         return "LEFT OUT: a blank-check company"
-    if d.get("deal_m") is not None and d["deal_m"] < k["min_deal_m"]:
-        return "LEFT OUT: the deal is under %s million" % fmt(k["min_deal_m"], 0)
-    size = "" if d.get("deal_m") is not None else " (deal size not known yet)"
+    if d.get("deal_usd_m") is not None and d["deal_usd_m"] < k["min_deal_m"]:
+        return "LEFT OUT: the deal is under %s million USD" % fmt(k["min_deal_m"], 0)
+    size = "" if d.get("deal_usd_m") is not None else " (deal size not known yet)"
     stage = d["stage"]
     if stage == "DATE PASSED":
         return "CHECK: postponed or withdrawn?"
@@ -361,7 +369,7 @@ def frozen_row(d: Dict[str, Any], base: Dict[str, Any]) -> Dict[str, Any]:
                 deal_type=d["deal_type"] or None, stage=d["stage"], stage_detail=d["stage_detail"],
                 start_date=iso(d.get("start")), filing_date=iso(d.get("filed")), amended_date=iso(d.get("amended")),
                 price_low=d.get("price_low"), price_high=d.get("price_high"), offer_price=d.get("offer_price"),
-                shares=d.get("shares"), deal_m=d.get("deal_m"), vs_range=d.get("vs_range") or None, kind=d["kind"],
+                shares=d.get("shares"), deal_m=d.get("deal_m"), deal_usd_m=d.get("deal_usd_m"), vs_range=d.get("vs_range") or None, kind=d["kind"],
                 sessions=d.get("sessions"), lockup_date=iso(d.get("lockup")), reading=d["reading"],
                 change=d.get("change") or None)
 
@@ -380,7 +388,8 @@ def from_frozen(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "filed": day_of(r.get("filing_date")), "amended": day_of(r.get("amended_date")),
                     "price_low": num(r.get("price_low")), "price_high": num(r.get("price_high")),
                     "offer_price": num(r.get("offer_price")), "shares": num(r.get("shares")),
-                    "deal_m": num(r.get("deal_m")), "vs_range": text(r.get("vs_range")),
+                    "deal_m": num(r.get("deal_m")), "deal_usd_m": num(r.get("deal_usd_m")),
+                    "vs_range": text(r.get("vs_range")),
                     "kind": text(r.get("kind")) or "company", "sessions": int(n) if n is not None else None,
                     "lockup": day_of(r.get("lockup_date")), "reading": text(r.get("reading")),
                     "change": text(r.get("change"))})
@@ -421,7 +430,7 @@ def page_rows(rows: Sequence[Dict[str, Any]], k: Dict[str, Any], stamp: str, pre
         line("Snapshot %s Riyadh | ipo_watch %s | OBSERVE ONLY: nothing here places an order, adds a symbol or changes "
              "a plan." % (stamp, __version__)),
         line("Feed: %d deal(s) read - US %d, Saudi %d, other markets %d (not shown) | not trading yet %d | first %d "
-             "sessions %d | seasoned %d | left out %d (blank-check %d, under %s million %d)" % (
+             "sessions %d | seasoned %d | left out %d (blank-check %d, under %s million USD %d)" % (
                  c["read"], c["us"], c["sa"], c["other"], c["upcoming"], k["season"], c["listed"], c["seasoned"],
                  c["blank"] + c["small"], c["blank"], fmt(k["min_deal_m"], 0), c["small"])),
         line("First snapshot: nothing is marked new yet" if first else
@@ -432,21 +441,21 @@ def page_rows(rows: Sequence[Dict[str, Any]], k: Dict[str, Any], stamp: str, pre
         out.append(line("NOTE: " + note))
     out += [line(), line("NOT TRADING YET (%d) - no money at risk; the first trade is not a buy" % len(up)),
             line("#", "Symbol", "Name", "Exchange", "Stage", "First trade", "Price range", "Offer", "Shares (M)",
-                 "Deal (M)", "Reading", "Change")]
+                 "Deal (M USD)", "Reading", "Change")]
     for i, d in enumerate(up[:k["rows"]], 1):
         out.append(line(i, d["symbol"], d["name"], mkt(d), d["stage"], iso(d["start"]), rng(d), fmt(d["offer_price"]),
-                        fmt(d["shares"] / 1e6 if d.get("shares") else None, 1), fmt(d["deal_m"], 0), d["reading"],
+                        fmt(d["shares"] / 1e6 if d.get("shares") else None, 1), fmt(d["deal_usd_m"], 0), d["reading"],
                         d["change"]))
     if not up:
         out.append(line("", "none in the feed's window"))
     for title, block in (("JUST LISTED (%d) - first %d sessions: NO BUY" % (len(new), k["season"]), new),
                          ("SEASONED (%d) - listed in the last %d days and past %d sessions" % (len(old), k["back"], k["season"]), old)):
         out += [line(), line(title),
-                line("#", "Symbol", "Name", "Exchange", "Stage", "First trade", "Offer", "Offer vs range", "Deal (M)",
+                line("#", "Symbol", "Name", "Exchange", "Stage", "First trade", "Offer", "Offer vs range", "Deal (M USD)",
                      "Lock-up ends (est.)", "Reading", "Change")]
         for i, d in enumerate(block[:k["rows"]], 1):
             out.append(line(i, d["symbol"], d["name"], mkt(d), "%s (%s)" % (d["stage"], d["stage_detail"]),
-                            iso(d["start"]), fmt(d["offer_price"]), d["vs_range"], fmt(d["deal_m"], 0),
+                            iso(d["start"]), fmt(d["offer_price"]), d["vs_range"], fmt(d["deal_usd_m"], 0),
                             iso(d.get("lockup")), d["reading"], d["change"]))
         if not block:
             out.append(line("", "none"))
@@ -460,7 +469,7 @@ def page_rows(rows: Sequence[Dict[str, Any]], k: Dict[str, Any], stamp: str, pre
                  "Bought at the first close, the average US IPO of 1980-2024 lagged the market by 20.5 points over "
                  "three years (Ritter, 9,253 IPOs)." % k["season"]),
             line("The lock-up end is an estimate: the first trade + %d days. No new buy in the %d sessions before it. "
-                 "Left out: a blank-check company, and a deal under %s million." % (
+                 "Left out: a blank-check company, and a deal under %s million USD (a SAR deal at 3.75)." % (
                      k["lockup_days"], k["lockup_guard"], fmt(k["min_deal_m"], 0))),
             line("After seasoning, a listing enters Global_Markets through the universe lane (TFB_UNIVERSE_IPO, the "
                  "owner's switch); the engine then scores it like any other share, and the owner approves every order."),

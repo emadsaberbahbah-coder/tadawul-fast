@@ -31,7 +31,8 @@ So the system must know every listing early, and must not buy it early.
 2. **Makes one row per deal.** A repeated deal is read once: a priced line wins, then the later date. Each row has:
    - its market (US, Saudi or other);
    - its kind (a blank-check company is left out);
-   - its deal size (the offer price, else the middle of the range, times the shares);
+   - its deal size (the offer price, else the middle of the range, times the shares), also in USD: a SAR deal is
+     converted at the peg (3.75), and a deal in another currency has no USD size (Codex P2 on #1130);
    - where the offer sits in its range;
    - an estimated lock-up end (the first trade + 180 days).
 3. **Stages it:** FILED -> EXPECTED -> PRICED -> FIRST DAY -> SEASONING (session n of 30) -> SEASONED. DATE PASSED
@@ -42,7 +43,7 @@ So the system must know every listing early, and must not buy it early.
    - NO BUY in the first 30 sessions;
    - after that, "the universe lane decides";
    - NO NEW BUY in the 10 sessions before the estimated lock-up end;
-   - LEFT OUT for a blank-check company or a deal under 100 million.
+   - LEFT OUT for a blank-check company or a deal under 100 million USD.
 5. **Marks changes:** NEW, or the stage a deal came from, against the previous snapshot.
 6. **Freezes** the day's snapshot once in BigQuery `ipo_watch_log` (one partition a day). A later run of the same day
    changes nothing. An empty day is frozen by one marker row. A day whose page was not written is rebuilt from the
@@ -75,9 +76,10 @@ nothing).
 
 - `tests/test_ipo_watch.py`: 16 passed.
 - Every suite that reads ci.yml, verify_deployment or the workflows: 2,996 passed.
-- Hand mutants: 12 of 12 killed (a priced line not winning, the seasoning edge, the offer ignored, the guard's edge,
+- Hand mutants: 15 of 15 killed (a priced line not winning, the seasoning edge, the offer ignored, the guard's edge,
   no size floor, a first snapshot marking all new, a second freeze the same day, other markets shown, one week for
-  both markets, zero read as a number, a lock-up before trading, the Saudi venue).
+  both markets, zero read as a number, a lock-up before trading, the Saudi venue, a SAR deal not converted, an empty
+  currency, another currency read as USD).
 
 ## Limits
 
