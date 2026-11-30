@@ -506,7 +506,7 @@ def test_d7_next_day_keeps_an_unexecuted_pick():
     assert dp.main([], book=b, now=day2) == 0
     today = [r for r in b.tabs["_Daily_Plan"].values[1:] if r[0] == "2026-11-11" and r[4] == "PICK"]
     assert [r[6] for r in today] == ["TEN.US", "ITRN.US", "AX.US"]            # kept first (by rank), then new
-    assert all("kept from the previous plan" in r[22] for r in today[:2]) and "kept" not in today[2][22]
+    assert all("kept from the previous plan" in r[22] for r in today[:2]) and "kept from the previous plan" not in today[2][22]   # (1.16.0 adds its own observe label)
     assert [r[0] for r in b.tabs["_Daily_Plan"].values[1:]].count("2026-11-10") > 0   # history kept
     line = [r[0] for r in b.tabs["Daily_Plan"].values if str(r[0]).startswith("Stability:")][0]
     assert "2 kept, 1 new, 1 dropped" in line

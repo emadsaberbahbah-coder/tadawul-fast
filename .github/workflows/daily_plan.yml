@@ -1,7 +1,12 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.12.0 (2026-11-30)
+# VERSION 1.13.0 (2026-11-30)
+#
+# 1.13.0: A KEPT PICK KEEPS ITS SIZE, OBSERVE FIRST (daily_plan 1.16.0, owner,
+# 30 Nov 2026 13:13 Riyadh). TFB_PLAN_KEEP_SIZE off | observe (default) | on:
+# observe labels each pick whose size would differ and changes no size; on
+# applies it and needs the owner's approval (sizing is a live rule).
 #
 # 1.12.0: A PICK'S LEVELS FOLLOW ITS EX-DIVIDEND DATE (daily_plan 1.15.0, full
 # review of 30 Nov). A pick whose ex-dividend date falls on the plan's session
@@ -190,6 +195,7 @@ jobs:
           TFB_PLAN_CUT_FROM_H: ${{ vars.TFB_PLAN_CUT_FROM_H || '7' }}
           TFB_PLAN_DIV_TAX: ${{ vars.TFB_PLAN_DIV_TAX || 'on' }}
           TFB_PLAN_EXDIV_SHIFT: ${{ vars.TFB_PLAN_EXDIV_SHIFT || 'on' }}
+          TFB_PLAN_KEEP_SIZE: ${{ vars.TFB_PLAN_KEEP_SIZE || 'observe' }}
           TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
           TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
           TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}

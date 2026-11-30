@@ -103,7 +103,7 @@ def test_x4_switch_and_pin(monkeypatch):
     for value, want in (("off", False), ("no", False), ("on", True)):
         monkeypatch.setenv("TFB_PLAN_EXDIV_SHIFT", value)
         assert dp.knobs()["exdiv_shift"] is want
-    assert dp.__version__ == "1.15.0"
+    assert dp.__version__ == "1.16.0"
     raw = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
     assert "TFB_PLAN_EXDIV_SHIFT: ${{ vars.TFB_PLAN_EXDIV_SHIFT || 'on' }}" in raw
 
