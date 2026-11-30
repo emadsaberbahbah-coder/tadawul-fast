@@ -162,4 +162,4 @@ def test_o4_switches_workflow_and_pin(monkeypatch):
     raw = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_TAP_ORDER_SIZE: ${{ vars.TFB_TAP_ORDER_SIZE || 'on' }}" in raw
     assert "TFB_TAP_PRECUT: ${{ vars.TFB_TAP_PRECUT || 'on' }}" in raw
-    assert tap.__version__ == "1.10.0" and tap.CHIP["reduce"][1] == "REDUCE ORDER"
+    assert tap.__version__ == "1.10.1" and tap.CHIP["reduce"][1] == "REDUCE ORDER"
