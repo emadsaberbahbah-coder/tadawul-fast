@@ -15,7 +15,8 @@ What is tested:
   P9  the source, the version, the workflow
   P10 arm E (1.1.0): the frozen rebound rows, the newer list on a shared session, a whole run with a third window
   P11 arm F (1.2.0): A's orders at the plan's entry price, the pick that never comes back to it, the pick both fill
-      (F pays less), A AGAINST F counting only picks both arms tried, "too few orders" under 20, the page section
+      (F pays less), A AGAINST F counting only picks both arms tried at the plan's full shares, "too few orders"
+      under 20, the page section
 """
 from __future__ import annotations
 
@@ -612,9 +613,34 @@ def test_p11_only_picks_both_arms_tried_are_counted():
     assert empty["n"] == 0 and pb.limit_reading(empty) == "no pick has been tried by both arms yet"
 
 
+def test_p11_a_pick_an_arms_cash_bought_short_is_left_out():
+    """Codex P2 on #1131: nine shares against ten is a difference of exposure, not of the limit."""
+    aaa = {d: bar(100, 110, 100, 110) for d in SESSIONS}
+    aaa[D(2026, 11, 3)] = bar(103, 104, 99, 102)
+    bars = pb.Bars(bars_rows({"SPY": spy_flat(), "AAA.US": aaa}))
+    orders = pb.arm_orders([_pick("2026-11-03", "AAA.US", 10, 100.0, 101.0, 92.0)], 8.0)
+    res = pb.run_arms(orders, bars, [], D(2026, 11, 2), 4175.0, 7.5, 21, 10.0)
+    a, f = res["arms"]["A"]["orders"][0], res["arms"]["F"]["orders"][0]
+    assert (a["shares"], f["shares"]) == (9, 10)                                            # A's cash is one share short
+    c = pb.limit_compare(res["arms"]["A"]["orders"], res["arms"]["F"]["orders"])
+    assert c["n"] == 0 and c["short"] == 1 and c["A"]["filled"] == c["F"]["filled"] == 0
+    full = pb.run_arms(orders, bars, [], D(2026, 11, 2), 100000.0, 7.5, 21, 10.0)
+    c = pb.limit_compare(full["arms"]["A"]["orders"], full["arms"]["F"]["orders"])
+    assert c["n"] == 1 and c["short"] == 0 and c["both"] == 1
+    sh = lambda sym, shares: {"plan_date": "2026-11-03", "symbol": sym, "fill": 1.0, "qty": 10, "shares": shares,  # noqa: E731
+                              "result": "filled at the open; open", "pl_sar": 1.0, "cost_sar": 10.0, "exit": None}
+    c = pb.limit_compare([sh("AAA.US", 10), sh("BBB.US", 9), sh("CCC.US", 10)],
+                         [sh("AAA.US", 9), sh("BBB.US", 10), sh("CCC.US", 10)])              # either side short
+    assert c["n"] == 1 and c["short"] == 2
+    page = pb.page_rows(res, None, 4175.0, "2026-11-26 09:00", (2.0, "test"), 21, 8.0, 10.0, 1, [])
+    assert any(str(r[0]).startswith("Left out: 1 pick(s) an arm's cash bought short of the plan's shares") for r in page)
+    page = pb.page_rows(full, None, 100000.0, "2026-11-26 09:00", (2.0, "test"), 21, 8.0, 10.0, 1, [])
+    assert not any(str(r[0]).startswith("Left out:") for r in page)
+
+
 def test_p11_the_reading_needs_twenty_picks_and_is_never_a_rule():
     side = lambda pl: {"filled": 20, "closed": 0, "won": 0, "pl": pl, "avg": 0.0}  # noqa: E731
-    base = {"n": 20, "both": 20, "paid_less": 0.5, "a_only": side(0.0), "enough": True}
+    base = {"n": 20, "both": 20, "paid_less": 0.5, "a_only": side(0.0), "short": 0, "enough": True}
     up = pb.limit_reading(dict(base, A=side(1000.0), F=side(1750.0)))
     assert up.startswith("on these 20 picks the entry-price limit ended 750 SAR above the zone-top limit")
     assert up.endswith("observe only - no order or plan reads this")

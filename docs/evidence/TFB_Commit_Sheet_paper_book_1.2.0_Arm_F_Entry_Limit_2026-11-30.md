@@ -40,6 +40,9 @@ Only the picks **both arms tried** are counted. A pick counts as tried when its 
 filled, or the price itself left it unfilled. A pick one arm skipped for its own reasons (its cash floor, a holding of
 the arm, a missing price bar) is left out, so the arms' cash does not tilt the reading.
 
+A pick is also left out when one arm's cash bought it short of the plan's shares (Codex P2 on #1131): nine shares
+against ten is a difference of exposure, not of the limit. The page counts these in a "Left out" line.
+
 The reading says "too few orders to read: N of 20" until 20 picks have been tried by both. After that it states the
 difference in SAR and ends "observe only - no order or plan reads this".
 
@@ -64,12 +67,12 @@ five arms. A, B, C, D and E are unchanged.
 
 ## Tests
 
-- `tests/test_paper_book.py`: 28 pass (23 before, 5 new).
-- 14 hand mutants of the new code: 13 killed. The one left alive is equivalent (it sums the P/L of unfilled orders,
+- `tests/test_paper_book.py`: 29 pass (23 before, 6 new).
+- 18 hand mutants of the new code: 17 killed. The one left alive is equivalent (it sums the P/L of unfilled orders,
   which is always nothing).
 - The new tests cover: F's limit and its own "not ordered" reason; a pick both fill, each at its own limit; a pick
-  that opens inside the zone and never reaches the entry; the tried-by-both rule against the arm's own skips; the
-  20-pick boundary; the direction of the reading; the page section and the public log.
+  that opens inside the zone and never reaches the entry; the tried-by-both rule against the arm's own skips; a pick
+  one arm's cash bought short; the 20-pick boundary; the direction of the reading; the page section and the public log.
 
 ## After the merge
 

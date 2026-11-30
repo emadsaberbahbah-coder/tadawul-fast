@@ -13,7 +13,8 @@ v1.2.0 (2026-11-30) - ARM F, THE SAME PICKS AT THE PLAN'S ENTRY PRICE
        DAY limit at the plan's entry price. The page gains F in the whole-book window, in the orders and in the daily
        values, and one new section, A AGAINST F: of the picks both arms tried, how many each filled, what each earned,
        what the picks only A filled did afterwards, and how much less F paid where both filled. It reads "too few
-       orders" under 20 picks tried by both. Nothing about A, B, C, D or E changes (their windows keep their arms).
+       orders" under 20 picks tried by both. A pick one arm's cash bought short of the plan's shares is left out and
+       counted (Codex P2 on #1131): unequal shares are never compared. Nothing about A, B, C, D or E changes (their windows keep their arms).
   OBSERVE ONLY: no order, plan, gate or other page reads this; the limit the Today Action Plan prints is unchanged.
   LOGS: counts only, as before.
 
@@ -682,10 +683,13 @@ def tried(o: Dict[str, Any]) -> bool:
 
 def limit_compare(a_orders: Sequence[Dict[str, Any]], f_orders: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     """1.2.0: the same picks under two limits - A's (the top of the entry zone) and F's (the plan's entry price).
-    Only the picks both arms tried are counted, so the arms' cash and holdings do not tilt the reading."""
+    Only the picks both arms tried are counted, and (Codex P2 on #1131) only at the plan's full shares: a pick one
+    arm's cash bought short is left out and counted in "short", so the arms' cash and holdings do not tilt the reading."""
     f_by = {(o["plan_date"], o["symbol"]): o for o in f_orders}
-    pairs = [(a, f_by[(a["plan_date"], a["symbol"])]) for a in a_orders
-             if (a["plan_date"], a["symbol"]) in f_by and tried(a) and tried(f_by[(a["plan_date"], a["symbol"])])]
+    both_tried = [(a, f_by[(a["plan_date"], a["symbol"])]) for a in a_orders
+                  if (a["plan_date"], a["symbol"]) in f_by and tried(a) and tried(f_by[(a["plan_date"], a["symbol"])])]
+    whole = lambda o: o.get("fill") is None or o.get("shares") == o.get("qty")  # noqa: E731
+    pairs = [(a, f) for a, f in both_tried if whole(a) and whole(f)]
 
     def side(orders: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         got = [o for o in orders if o.get("fill") is not None]
@@ -699,7 +703,7 @@ def limit_compare(a_orders: Sequence[Dict[str, Any]], f_orders: Sequence[Dict[st
     return {"n": len(pairs), "A": side([a for a, _ in pairs]), "F": side([f for _, f in pairs]),
             "a_only": side([a for a, f in pairs if a.get("fill") is not None and f.get("fill") is None]),
             "both": len(both), "paid_less": statistics.fmean(gaps) if gaps else None,
-            "enough": len(pairs) >= LIMIT_MIN_ORDERS}
+            "short": len(both_tried) - len(pairs), "enough": len(pairs) >= LIMIT_MIN_ORDERS}
 
 
 def limit_reading(c: Dict[str, Any]) -> str:
@@ -805,6 +809,9 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
                        "negative" % (fmt(only["pl"], 0, True), fmt(only["avg"], 2, True)))))
     out.append(line("Filled by both: %d order(s)%s" % (cmp_["both"], "" if cmp_["paid_less"] is None else
                                                        "; F paid %s %% less on average" % fmt(cmp_["paid_less"], 2))))
+    if cmp_["short"]:
+        out.append(line("Left out: %d pick(s) an arm's cash bought short of the plan's shares - unequal shares are not "
+                        "compared" % cmp_["short"]))
     out.append(line("Reading: " + limit_reading(cmp_)))
     out.append(line())
     n += 1
