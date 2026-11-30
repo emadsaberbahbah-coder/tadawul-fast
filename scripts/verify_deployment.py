@@ -498,6 +498,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-29 (new script, pinned on arrival): the Rebound_Watch tab - the fallen US names analysts still see well
     # above the price, frozen once a US weekday in BigQuery rebound_watch_log for the paper book's arm E (observe).
     ("rebound_watch", "1.0.0", "rebound watch"),
+    # 2026-11-30 (new script, pinned on arrival): the IPO_Watch tab - every new listing from its filing to the end of
+    # its seasoning, one snapshot a Riyadh day frozen in BigQuery ipo_watch_log (observe only).
+    ("ipo_watch", "1.0.0", "ipo watch"),
     # 2026-11-19 (new script, pinned on arrival): the Trial_Labels tab - what trial C-2 and the news
     # overlay would do with each stock, observe-only, for the columns of 31_Final_Decision_Column 1.4.0.
     ("trial_labels", "1.0.0", "trial labels"),

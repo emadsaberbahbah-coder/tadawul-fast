@@ -2,8 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.111 (2026-11-29) -- THE REBOUND WATCH
+# VERSION 1.1.112 (2026-11-30) -- THE IPO WATCH
 #
+# v1.1.112: run tests/test_ipo_watch.py (scripts/ipo_watch.py 1.0.0 and
+# .github/workflows/ipo_watch.yml: every new listing from its filing to the
+# end of its seasoning, one snapshot a day; observe only) right after
+# tests/test_rebound_watch.py. It is also collected by the whole-suite job.
+# Nothing is removed and no existing entry moves.
+#
+# (1.1.111, 2026-11-29: THE REBOUND WATCH)
 # v1.1.111: run tests/test_rebound_watch.py (scripts/rebound_watch.py 1.0.0
 # and .github/workflows/rebound_watch.yml: the fallen US names analysts still
 # see well above the price, frozen once a US weekday for arm E of the paper
@@ -1388,6 +1395,7 @@ jobs:
             tests/test_forecast_record.py \
             tests/test_paper_book.py \
             tests/test_rebound_watch.py \
+            tests/test_ipo_watch.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \
