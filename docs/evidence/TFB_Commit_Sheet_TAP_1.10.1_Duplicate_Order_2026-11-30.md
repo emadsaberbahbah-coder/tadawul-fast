@@ -21,7 +21,10 @@ ONE step (kind REDUCE ORDER) then reads:
 > one order of <n> shares and cancel the other.
 
 - With three or more orders it ends "cancel the other <k-1>".
-- When no single order is of the plan's size it ends "Keep one order, reduce it to <n> shares, and cancel the other."
+- When no single order is of the plan's size and one is bigger, it ends "Keep one order, reduce it to <n> shares,
+  and cancel the other."
+- When every order is smaller than the plan, it ends "Keep one order, raise it to <n> shares, and cancel the other."
+  (Codex P2 on #1128: two orders of 15 against a plan of 24 cannot be reduced to 24.)
 - The reason starts "The same buy is working more than once; filled together they would buy more than the plan sizes."
 - The order status reads "<k> WORKING orders at IBKR: <total> share(s) at <limit> - duplicate, keep <n>".
 
@@ -40,14 +43,14 @@ Wording only. The switch is 1.10.0's `TFB_TAP_ORDER_SIZE`; `off` gives 1.9.0. Ne
 |---|---|
 | scripts/today_action_plan.py | 1.10.0 -> 1.10.1 |
 | scripts/verify_deployment.py | the version pin |
-| tests/test_tap_v1101_duplicate.py | new: D1-D2, 6 tests |
+| tests/test_tap_v1101_duplicate.py | new: D1-D2, 7 tests |
 | tests/test_tap_v1100_order_size.py, tests/test_today_action_plan.py | version pins |
 
 ## Evidence
 
-- `tests/test_tap_v1101_duplicate.py`: 6 passed.
-- The three Today Action Plan suites together: 74 passed.
-- Hand mutants: 6 of 6 killed.
+- `tests/test_tap_v1101_duplicate.py`: 7 passed.
+- The three Today Action Plan suites together: 75 passed.
+- Hand mutants: 7 of 7 killed.
 
 ## Deploy
 

@@ -13,7 +13,8 @@ v1.10.1 (2026-11-30)
          step (kind REDUCE ORDER) reads "Cancel the duplicate: <k> buy orders for <SYM> are working at IBKR (<total>
          shares in all); the plan sizes <n>. Keep one order of <n> shares and cancel the other <k-1>." When no
          single order is of the plan's size it ends "Keep one order, reduce it to <n> shares, and cancel the other
-         <k-1>." The order status reads "<k> WORKING orders at IBKR: <total> share(s) ... - duplicate, keep <n>".
+         <k-1>" - or "raise it to <n> shares" when every order is smaller than the plan (Codex P2 on #1128). The
+         order status reads "<k> WORKING orders at IBKR: <total> share(s) ... - duplicate, keep <n>".
          The cash still counts the plan's shares. Two orders that together are within the plan's size are a split
          order and are unchanged. Wording only; the switch is 1.10.0's TFB_TAP_ORDER_SIZE.
 v1.10.0 (2026-11-30)
@@ -1281,21 +1282,25 @@ def order_excess(placed: Sequence[Tuple[Optional[float], float]], plan_qty: Any)
     return (oq, pq) if pq > 0 and oq >= pq + 1 - 1e-9 else None
 
 
-def order_duplicate(placed: Sequence[Tuple[Optional[float], float]], plan_qty: Any) -> Optional[Tuple[int, bool]]:
-    """1.10.1 [DUPLICATE] (pure): (how many working buys, whether one of them is of the plan's size) when a pick has
-    two or more working buys that together are over the plan's size (order_excess), else None."""
+def order_duplicate(placed: Sequence[Tuple[Optional[float], float]], plan_qty: Any) -> Optional[Tuple[int, str]]:
+    """1.10.1 [DUPLICATE] (pure): (how many working buys, what to do with the one that is kept) when a pick has two
+    or more working buys that together are over the plan's size (order_excess), else None. The kept order: "keep"
+    when one of them is of the plan's size, "reduce" when one is bigger than the plan, "raise" when every one is
+    smaller than the plan (Codex P2 on #1128: two orders of 15 against a plan of 24 cannot be "reduced" to 24)."""
     if not order_excess(placed, plan_qty) or len(placed) < 2:
         return None
     pq = float(plan_qty)
-    return len(placed), any(abs(float(q) - pq) < 1 - 1e-9 for _, q in placed)
+    if any(abs(float(q) - pq) < 1 - 1e-9 for _, q in placed):
+        return len(placed), "keep"
+    return len(placed), ("reduce" if any(float(q) > pq for _, q in placed) else "raise")
 
 
 def duplicate_text(symbol: str, placed: Sequence[Tuple[Optional[float], float]], plan_qty: float) -> str:
     """1.10.1 [DUPLICATE] (pure): the step's first sentence for a duplicated buy."""
-    n, exact = order_duplicate(placed, plan_qty) or (0, False)
+    n, what = order_duplicate(placed, plan_qty) or (0, "keep")
     rest = "the other %d" % (n - 1) if n > 2 else "the other"
-    keep = ("Keep one order of %s shares and cancel %s." % (fmt(plan_qty, 0), rest) if exact else
-            "Keep one order, reduce it to %s shares, and cancel %s." % (fmt(plan_qty, 0), rest))
+    keep = ("Keep one order of %s shares and cancel %s." % (fmt(plan_qty, 0), rest) if what == "keep" else
+            "Keep one order, %s it to %s shares, and cancel %s." % (what, fmt(plan_qty, 0), rest))
     return "Cancel the duplicate: %d buy orders for %s are working at IBKR (%s shares in all); the plan sizes %s. %s" % (
         n, symbol, fmt(sum(q for _, q in placed), 0), fmt(plan_qty, 0), keep)
 

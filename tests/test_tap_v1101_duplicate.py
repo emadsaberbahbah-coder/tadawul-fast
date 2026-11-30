@@ -22,12 +22,14 @@ def _capture(*shares):
 
 # ----------------------------------------------------------------------------- D1 pure
 def test_d1_a_duplicate_is_two_or_more_orders_over_the_plan():
-    assert tap.order_duplicate([(11.43, 166.0), (11.43, 166.0)], 166) == (2, True)
-    assert tap.order_duplicate([(11.43, 166.0), (11.43, 166.0), (11.43, 166.0)], 166) == (3, True)
-    assert tap.order_duplicate([(29.17, 99.0), (28.88, 66.0)], 66) == (2, True)        # an old size beside the plan's
-    assert tap.order_duplicate([(40.48, 71.0), (40.48, 71.0)], 47) == (2, False)       # neither is the plan's size
-    assert tap.order_duplicate([(40.48, 47.9), (40.48, 20.0)], 47) == (2, True)        # under one share off: the size
-    assert tap.order_duplicate([(40.48, 48.0), (40.48, 20.0)], 47) == (2, False)
+    assert tap.order_duplicate([(11.43, 166.0), (11.43, 166.0)], 166) == (2, "keep")
+    assert tap.order_duplicate([(11.43, 166.0), (11.43, 166.0), (11.43, 166.0)], 166) == (3, "keep")
+    assert tap.order_duplicate([(29.17, 99.0), (28.88, 66.0)], 66) == (2, "keep")      # an old size beside the plan's
+    assert tap.order_duplicate([(40.48, 71.0), (40.48, 71.0)], 47) == (2, "reduce")    # neither is the plan's size
+    assert tap.order_duplicate([(40.48, 47.9), (40.48, 20.0)], 47) == (2, "keep")      # under one share off: the size
+    assert tap.order_duplicate([(40.48, 48.0), (40.48, 20.0)], 47) == (2, "reduce")
+    assert tap.order_duplicate([(87.9, 15.0), (87.9, 15.0)], 24) == (2, "raise")       # each is smaller (Codex P2)
+    assert tap.order_duplicate([(87.9, 15.0), (87.9, 30.0)], 24) == (2, "reduce")      # one is bigger: keep that one
     assert tap.order_duplicate([(40.48, 71.0)], 47) is None                            # one order: 1.10.0's reduce
     assert tap.order_duplicate([(40.48, 30.0), (40.48, 17.0)], 47) is None             # a split order of the plan's size
     assert tap.order_duplicate([(40.48, 20.0), (40.48, 20.0)], 47) is None             # together under the plan
@@ -42,6 +44,9 @@ def test_d1_the_words():
     assert three.endswith("(498 shares in all); the plan sizes 166. Keep one order of 166 shares and cancel the other 2.")
     odd = tap.duplicate_text("X.US", [(40.48, 71.0), (40.48, 71.0)], 47.0)
     assert odd.endswith("the plan sizes 47. Keep one order, reduce it to 47 shares, and cancel the other.")
+    small = tap.duplicate_text("X.US", [(87.9, 15.0), (87.9, 15.0)], 24.0)
+    assert small == ("Cancel the duplicate: 2 buy orders for X.US are working at IBKR (30 shares in all); the plan "
+                     "sizes 24. Keep one order, raise it to 24 shares, and cancel the other.")
 
 
 # ----------------------------------------------------------------------------- D2 the whole run
@@ -91,3 +96,11 @@ def test_d2_off_is_1_9_0_and_the_version(monkeypatch):
     assert tap.run_once(False, book=book, now=NOW, capture=_capture(24, 24)) == 0
     step = [c for c in cards(book.tabs["Today_Action_Plan"].values) if c[1] == "NMM.US"][0]
     assert step[2].startswith("The buy order for NMM.US is working at IBKR: 48 shares at 87.90.")
+
+
+def test_d2_two_orders_each_smaller_than_the_plan_ask_to_raise_the_one_that_is_kept():
+    book = aligned_book()
+    assert tap.run_once(False, book=book, now=NOW, capture=_capture(15, 15)) == 0
+    step = [c for c in cards(book.tabs["Today_Action_Plan"].values) if c[1] == "NMM.US"][0]
+    assert step[2].startswith("Cancel the duplicate: 2 buy orders for NMM.US are working at IBKR (30 shares in all); "
+                              "the plan sizes 24. Keep one order, raise it to 24 shares, and cancel the other.")
