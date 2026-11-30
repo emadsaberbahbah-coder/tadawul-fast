@@ -113,7 +113,7 @@ def test_o5_market_rules_untouched():
 
 
 def test_o6_mode_and_version(monkeypatch):
-    assert ng.__version__ == "1.14.0"
+    assert ng.__version__ >= "1.14.0"   # 2026-12-01: 1.15.0 [SECTOR-WATCH] keeps the ongoing rule
     for raw, want in (("", "on"), ("on", "on"), (" OBSERVE ", "observe"), ("off", "off"), ("junk", "on")):
         monkeypatch.setenv("TFB_NEWS_ONGOING", raw)
         assert ng.ongoing_mode() == want

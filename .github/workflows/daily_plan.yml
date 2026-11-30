@@ -1,7 +1,17 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.13.0 (2026-11-30)
+# VERSION 1.14.0 (2026-12-01)
+#
+# 1.14.0: THREE WARNINGS ON A PICK, OBSERVE ONLY (daily_plan 1.17.0; review
+# of 30 Nov). TFB_PLAN_REGIME_WATCH (default weak,stress) labels a US name
+# bought in a watched state the block list does not hold;
+# TFB_PLAN_SECTOR_WATCH (observe | off) carries the news gate's sector watch
+# onto picks of that sector; TFB_PLAN_GROUP_STRENGTH (observe | off) marks a
+# US pick whose sector fund trails SPY over 5 and 20 sessions. No pick, size
+# or reason changes. Rollback: each variable set to off.
+#
+# (1.13.0, 2026-11-30)
 #
 # 1.13.0: A KEPT PICK KEEPS ITS SIZE, OBSERVE FIRST (daily_plan 1.16.0, owner,
 # 30 Nov 2026 13:13 Riyadh). TFB_PLAN_KEEP_SIZE off | observe (default) | on:
@@ -196,6 +206,9 @@ jobs:
           TFB_PLAN_DIV_TAX: ${{ vars.TFB_PLAN_DIV_TAX || 'on' }}
           TFB_PLAN_EXDIV_SHIFT: ${{ vars.TFB_PLAN_EXDIV_SHIFT || 'on' }}
           TFB_PLAN_KEEP_SIZE: ${{ vars.TFB_PLAN_KEEP_SIZE || 'observe' }}
+          TFB_PLAN_REGIME_WATCH: ${{ vars.TFB_PLAN_REGIME_WATCH || 'weak,stress' }}   # 1.14.0: daily_plan 1.17.0
+          TFB_PLAN_SECTOR_WATCH: ${{ vars.TFB_PLAN_SECTOR_WATCH || 'observe' }}
+          TFB_PLAN_GROUP_STRENGTH: ${{ vars.TFB_PLAN_GROUP_STRENGTH || 'observe' }}
           TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
           TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
           TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}

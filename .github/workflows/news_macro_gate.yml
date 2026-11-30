@@ -1,6 +1,7 @@
 # =============================================================================
 # News & Macro Gate - observe-only verdict before each market session
 # =============================================================================
+# VERSION 1.2.0 (2026-12-01) -- news_macro_gate 1.15.0 [SECTOR-WATCH]: TFB_NEWS_SECTOR_WATCH (on | off, default on) and TFB_NEWS_SECTOR_WATCH_DAYS (default 7) reach the script
 # VERSION 1.1.9 (2026-11-29) -- news_macro_gate 1.14.0 [ONGOING]: TFB_NEWS_ONGOING (on | observe | off, default on) reaches the script
 # VERSION 1.1.8 (2026-11-27) -- news_macro_gate 1.13.0: yahoo_rss off by default, eodhd_news added (the sources input names them)
 # VERSION 1.1.7 (2026-11-27) -- EXTRA SYMBOLS FROM A SECRET (news_macro_gate 1.12.0, audit E1)
@@ -176,6 +177,8 @@ jobs:
           TFB_SEC_USER_AGENT: ${{ secrets.TFB_SEC_USER_AGENT || vars.TFB_SEC_USER_AGENT }}
           TFB_NEWS_GATE: ${{ vars.TFB_NEWS_GATE || 'observe' }}
           TFB_NEWS_ONGOING: ${{ vars.TFB_NEWS_ONGOING || 'on' }}   # 1.2.x: news_macro_gate 1.14.0 [ONGOING]; on | observe | off
+          TFB_NEWS_SECTOR_WATCH: ${{ vars.TFB_NEWS_SECTOR_WATCH || 'on' }}   # 1.2.0: news_macro_gate 1.15.0 [SECTOR-WATCH]; on | off
+          TFB_NEWS_SECTOR_WATCH_DAYS: ${{ vars.TFB_NEWS_SECTOR_WATCH_DAYS || '7' }}
           TFB_NEWS_GATE_SOURCES: ${{ github.event.inputs.sources || vars.TFB_NEWS_GATE_SOURCES || '' }}
           TFB_NEWS_GATE_SYMBOLS: ${{ github.event.inputs.symbols || secrets.TFB_NEWS_GATE_SYMBOLS || '' }}   # 1.1.7: a secret is masked, a Variable is printed
           TFB_NEWS_GATE_EVIDENCE_DIR: news-gate-evidence

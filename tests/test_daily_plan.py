@@ -1267,7 +1267,8 @@ BLOCK = ["weak", "stress", "drawdown", "crash_day"]
 
 def test_g1_regime_rule_is_pure_and_never_blocks_unread():
     assert dp.regime_rule(STRESS, "off", BLOCK, ["USD"]) == {"mode": "off", "blocks": False, "ccy": ("USD",),
-                                                             "words": "", "note": ""}
+                                                             "words": "", "note": "", "watch": False,
+                                                             "watch_words": ""}   # 1.17.0: the watch keys
     r = dp.regime_rule(STRESS, "enforce", BLOCK, ["USD"])
     assert r["blocks"] and r["words"] == ("US market is STRESS as of 2026-11-17 (S&P 500 fund -1.0% on the day, 4.0% "
                                           "under its 50-day average, VIX 25.5): no new US buy until the market is calm")
