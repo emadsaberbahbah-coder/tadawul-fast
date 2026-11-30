@@ -1,7 +1,15 @@
 # =============================================================================
-# 📒 Paper Book - five ways to use the same money, scored on the same prices
+# 📒 Paper Book - six ways to use the same money, scored on the same prices
 # -----------------------------------------------------------------------------
-# VERSION 1.1.0 (2026-11-29) -- ARM E, THE REBOUND LIST
+# VERSION 1.2.0 (2026-11-30) -- ARM F, THE SAME PICKS AT THE ENTRY PRICE
+#
+# scripts/paper_book.py 1.2.0 adds arm F: arm A's own orders with the DAY
+# limit at the plan's entry price instead of the top of the entry zone, and
+# one page section, A AGAINST F (fills, P/L, what the lower limit missed or
+# avoided; "too few orders" under 20 picks tried by both). Observe only. Same
+# triggers and variables; nothing in the steps changes.
+#
+# (1.1.0, 2026-11-29: ARM E, THE REBOUND LIST)
 #
 # scripts/paper_book.py 1.1.0 adds arm E: the names scripts/rebound_watch.py
 # 1.0.0 froze for it in BigQuery rebound_watch_log (US names 20-50 % under

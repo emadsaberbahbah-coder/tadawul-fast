@@ -1,4 +1,4 @@
-"""tests/test_paper_book.py - scripts/paper_book.py 1.1.0 (five arms on the same money; research only).
+"""tests/test_paper_book.py - scripts/paper_book.py 1.2.0 (six arms on the same money; research only).
 
 Invented names only (AAA.US, BBB.US, CCC.US, HHH.US, KKK.SR): no holding of the account appears here.
 
@@ -14,6 +14,8 @@ What is tested:
   P8  a whole run with fakes: the copy into BigQuery, the page, the public log (counts only), the switches
   P9  the source, the version, the workflow
   P10 arm E (1.1.0): the frozen rebound rows, the newer list on a shared session, a whole run with a third window
+  P11 arm F (1.2.0): A's orders at the plan's entry price, the pick that never comes back to it, the pick both fill
+      (F pays less), A AGAINST F counting only picks both arms tried, "too few orders" under 20, the page section
 """
 from __future__ import annotations
 
@@ -44,13 +46,14 @@ def ledger_row(plan, cut, kind, sym, qty="", zlo="", zhi="", stop="", status="",
 
 
 LEDGER = [list(pb.LEDGER_HEADERS),
-          ledger_row("2026-11-03", "2026-11-03 09:00", "PICK", "AAA.US", 10, 97, 101, 92, "OPEN", "inside",
+          ledger_row("2026-11-03", "2026-11-03 09:00", "PICK", "AAA.US", 10, 97, 101, 92, "OPEN", "inside", entry=100,
                      labels="[observe] upside arm: 12 share(s) at 100.00 (the plan's cash, sector and holdings checks)"),
-          ledger_row("2026-11-03", "2026-11-03 09:00", "PICK", "BBB.US", 50, 19, 20, 18, "INVALIDATED", "earnings"),
+          ledger_row("2026-11-03", "2026-11-03 09:00", "PICK", "BBB.US", 50, 19, 20, 18, "INVALIDATED", "earnings",
+                     entry=19.8),
           ledger_row("2026-11-03", "2026-11-03 09:00", "PIPELINE", "CCC.US", rank=3,
                      labels="[observe] upside arm: 20 share(s) at 50.00 (the plan's cash, sector and holdings checks)"),
-          ledger_row("2026-11-04", "2026-11-04 09:00", "PICK", "AAA.US", 10, 97, 101, 92, "EXECUTED", ""),
-          ledger_row("2026-11-04", "2026-11-04 09:00", "PICK", "BBB.US", 50, 19, 20, 18.5, "WAIT", "above"),
+          ledger_row("2026-11-04", "2026-11-04 09:00", "PICK", "AAA.US", 10, 97, 101, 92, "EXECUTED", "", entry=100),
+          ledger_row("2026-11-04", "2026-11-04 09:00", "PICK", "BBB.US", 50, 19, 20, 18.5, "WAIT", "above", entry=19.8),
           ["", "", "", "", "PICK", 1, "AAA.US"],                                              # no plan day: skipped
           ledger_row("2026-11-05", "2026-11-05 09:00", "PICK", "not a symbol", 1, 1, 1, 1, "OPEN")]
 
@@ -330,16 +333,17 @@ def test_p8_a_whole_run_copies_scores_and_writes(capsys):
     bars_sql = [q for q in query.sql if ".v_bars_clean`" in q][0]
     assert "'AAA.US'" in bars_sql and "'HHH.US'" in bars_sql and "date >= DATE '2026-10-24'" in bars_sql
     page = book.tabs["Paper_Book"].values
-    assert page[0][0].startswith("PAPER BOOK - five ways") and "paper_book 1.1.0 | RESEARCH ONLY" in page[1][0]
+    assert page[0][0].startswith("PAPER BOOK - six ways") and "paper_book 1.2.0 | RESEARCH ONLY" in page[1][0]
     assert "capital 80,000 SAR per arm" in page[2][0] and "the close of the 21st session" in page[2][0]
     firsts = [r[0] for r in page]
     assert any(str(c).startswith("1. THE WHOLE BOOK") for c in firsts)
     assert any(str(c).startswith("2. ALL FOUR ARMS TOGETHER") for c in firsts)              # B starts 3 Nov here
     head = firsts.index("Arm")
-    assert [page[head + i][0] for i in range(1, 6)] == [pb.ARM_NAME[a] for a in pb.ARMS]
+    assert [page[head + i][0] for i in range(1, 7)] == [pb.ARM_NAME[a] for a in pb.ARMS]
     assert page[head + 5][14] == "no rebound list frozen for these days yet"                # no E list yet
     assert not any(str(c).startswith("3. ALL FIVE ARMS") for c in firsts)
-    assert any(str(c) == "3. THE ORDERS OF A, B AND E (the whole book)" for c in firsts)
+    assert any(str(c).startswith("3. A AGAINST F - THE SAME PICKS UNDER TWO LIMITS") for c in firsts)
+    assert any(str(c) == "4. THE ORDERS OF A, B, E AND F (the whole book)" for c in firsts)
     orders = [r for r in page if r[0] in ("A", "B") and r[1] and str(r[1]).startswith("2026")]
     assert ["A", "2026-11-03", "AAA.US"] == orders[0][:3] and orders[0][7] == "100.00"       # filled at the open
     assert any(r[2] == "BBB.US" and r[10] == "not ordered: INVALIDATED - earnings" for r in orders)
@@ -379,7 +383,8 @@ def test_p8_an_archived_plan_is_scored_after_the_ledger_drops_it():
 # ----------------------------------------------------------------------------- P9
 def test_p9_source_and_workflow():
     src = Path(pb.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ == "1.1.0" and "v1.1.0 (2026-11-29) - ARM E" in src
+    assert src.isascii() and pb.__version__ == "1.2.0" and "v1.1.0 (2026-11-29) - ARM E" in src
+    assert "v1.2.0 (2026-11-30) - ARM F" in src
     assert "v1.0.0 (2026-11-29)" in src                                                     # the history is kept
     names = [f["name"] for f in pb.SCHEMA]
     assert len(names) == len(set(names)) and names[0] == "snapshot_date"
@@ -483,7 +488,7 @@ def test_p10_the_frozen_rebound_rows():
     assert o[1]["why"] == "not ordered: the frozen row has no shares, limit or stop"
     q = pb.sql_rebound("p.d")
     assert "FROM `p.d.rebound_watch_log` WHERE arm_e" in q and q.startswith("SELECT ")
-    assert pb.ARMS == ("A", "B", "C", "D", "E") and pb.BUYING == ("A", "B", "E")
+    assert pb.ARMS == ("A", "B", "C", "D", "E", "F") and pb.BUYING == ("A", "B", "E", "F")
 
 
 def test_p10_e_buys_like_a_and_the_newer_list_wins_a_shared_session():
@@ -512,8 +517,9 @@ def test_p10_a_whole_run_with_a_rebound_list(capsys):
     page = book.tabs["Paper_Book"].values
     firsts = [r[0] for r in page]
     assert any(str(c).startswith("3. ALL FIVE ARMS TOGETHER - from the first rebound list") for c in firsts)
-    assert any(str(c) == "4. THE ORDERS OF A, B AND E (the whole book)" for c in firsts)
-    assert any(str(c).startswith("5. THE VALUE OF EACH ARM") for c in firsts)
+    assert any(str(c).startswith("4. A AGAINST F") for c in firsts)
+    assert any(str(c) == "5. THE ORDERS OF A, B, E AND F (the whole book)" for c in firsts)
+    assert any(str(c).startswith("6. THE VALUE OF EACH ARM") for c in firsts)
     e = [r for r in page if r[0] == "E" and r[2] == "EEE.US"][0]
     assert e[1] == "2026-11-05" and e[3] == 20 and e[6] == "2026-11-05" and e[7] == "40.00"   # filled at the open
     w2 = [i for i, c in enumerate(firsts) if str(c).startswith("2. ALL FOUR ARMS TOGETHER")][0]
@@ -521,12 +527,119 @@ def test_p10_a_whole_run_with_a_rebound_list(capsys):
     assert page[w2 + 6][0] != pb.ARM_NAME["E"]                                              # four arms here
     w3 = [i for i, c in enumerate(firsts) if str(c).startswith("3. ALL FIVE ARMS TOGETHER")][0]
     assert page[w3][0].endswith("from the close of 2026-11-04")                             # the session before 5 Nov
-    assert [page[w3 + 1 + i][0] for i in range(1, 6)] == [pb.ARM_NAME[a] for a in pb.ARMS]
-    vals = firsts.index([c for c in firsts if str(c).startswith("5. THE VALUE")][0])
-    assert page[vals + 1][:6] == ["Session", "A", "B", "C", "D", "E"]
+    assert [page[w3 + 1 + i][0] for i in range(1, 6)] == [pb.ARM_NAME[a] for a in ("A", "B", "C", "D", "E")]
+    assert page[w3 + 7][0] != pb.ARM_NAME["F"]                                              # five arms here, not six
+    vals = firsts.index([c for c in firsts if str(c).startswith("6. THE VALUE")][0])
+    assert page[vals + 1][:7] == ["Session", "A", "B", "C", "D", "E", "F"]
     # a refused read leaves E empty and says so; a full page is never scored
     rc, book, query, bq = run(query=Query(refuse=".rebound_watch_log`"))
     assert rc == 0 and any("rebound lists were not read" in str(r[0]) for r in book.tabs["Paper_Book"].values)
     rc, book, query, bq = run(query=Query(rebound=reb * pb.MAX_READ))
     assert rc == 2 and "Paper_Book" not in book.tabs
     capsys.readouterr()
+
+
+# ----------------------------------------------------------------------------- P11 (1.2.0: arm F)
+def _pick(plan, sym, qty, entry, zhi, stop, status="OPEN"):
+    return {"plan_date": plan, "cut_at": plan + " 09:00", "kind": "PICK", "symbol": sym, "ccy": "USD", "qty": qty,
+            "entry": entry, "zone_high": zhi, "stop": stop, "status": status, "status_reason": "", "labels": ""}
+
+
+def test_p11_f_is_a_at_the_plans_entry_price():
+    o = pb.arm_orders([_pick("2026-11-03", "AAA.US", 10, 100.0, 101.0, 92.0),
+                       _pick("2026-11-03", "BBB.US", 5, 20.0, 20.2, 18.4, status="INVALIDATED"),
+                       _pick("2026-11-03", "CCC.US", 5, None, 50.5, 46.0)], 8.0)
+    a, f = o["A"], o["F"]
+    assert [(x["symbol"], x["qty"], x["stop"]) for x in a] == [(x["symbol"], x["qty"], x["stop"]) for x in f]
+    assert (a[0]["limit"], f[0]["limit"]) == (101.0, 100.0) and a[0]["why"] == f[0]["why"] == ""
+    assert f[1]["why"] == a[1]["why"] == "not ordered: INVALIDATED"                          # the plan's own status
+    assert a[2]["why"] == "" and f[2]["why"] == "not ordered: the plan row has no entry price"
+    assert f[0] is not a[0]                                                                 # its own row, not A's
+
+
+def _two_limits():
+    """AAA opens over the zone and comes down to both limits; BBB opens inside the zone and never reaches its entry."""
+    aaa = {d: bar(100, 110, 100, 110) for d in SESSIONS}
+    aaa[D(2026, 11, 3)] = bar(103, 104, 99, 102)
+    bbb = {d: bar(40, 44, 40, 44) for d in SESSIONS}
+    bbb[D(2026, 11, 3)] = bar(40.3, 44, 40.2, 44)
+    table = {"SPY": spy_flat(), "AAA.US": aaa, "BBB.US": bbb}
+    plans = [_pick("2026-11-03", "AAA.US", 10, 100.0, 101.0, 92.0), _pick("2026-11-03", "BBB.US", 10, 40.0, 40.4, 36.8)]
+    return pb.run_arms(pb.arm_orders(plans, 8.0), pb.Bars(bars_rows(table)), [], D(2026, 11, 2), 100000.0, 7.5, 21,
+                       10.0)
+
+
+def test_p11_the_lower_limit_pays_less_and_misses_the_pick_that_does_not_come_back():
+    res = _two_limits()
+    a = {o["symbol"]: o for o in res["arms"]["A"]["orders"]}
+    f = {o["symbol"]: o for o in res["arms"]["F"]["orders"]}
+    assert (a["AAA.US"]["fill"], f["AAA.US"]["fill"]) == (101.0, 100.0)                      # each at its own limit
+    assert a["BBB.US"]["fill"] == 40.3 and a["BBB.US"]["result"].startswith("filled at the open")
+    assert f["BBB.US"]["fill"] is None and f["BBB.US"]["result"] == "not filled: the price stayed above the limit"
+    c = pb.limit_compare(res["arms"]["A"]["orders"], res["arms"]["F"]["orders"])
+    assert c["n"] == 2 and c["A"]["filled"] == 2 and c["F"]["filled"] == 1 and c["both"] == 1
+    assert c["paid_less"] == pytest.approx(1.0 / 101.0 * 100.0)
+    assert c["a_only"]["filled"] == 1 and c["a_only"]["pl"] == pytest.approx(10 * (44 - 40.3) * 3.75 - 7.5)
+    assert c["F"]["pl"] == pytest.approx(10 * (110 - 100.0) * 3.75 - 7.5)
+    assert c["A"]["pl"] == pytest.approx(10 * (110 - 101.0) * 3.75 - 7.5 + 10 * (44 - 40.3) * 3.75 - 7.5)
+    assert not c["enough"] and pb.limit_reading(c).startswith("too few orders to read: 2 of 20 picks tried by both")
+
+
+def test_p11_only_picks_both_arms_tried_are_counted():
+    mk = lambda sym, fill, result, pl=None, cost=None, exit_=None: {  # noqa: E731
+        "plan_date": "2026-11-03", "symbol": sym, "fill": fill, "result": result, "pl_sar": pl, "cost_sar": cost,
+        "exit": exit_}
+    a = [mk("AAA.US", 10.0, "filled at the open; open", 50.0, 1000.0),
+         mk("BBB.US", None, "not bought: already held in this arm"),                         # the arm, not the price
+         mk("CCC.US", None, "not ordered: INVALIDATED"),
+         mk("DDD.US", 5.0, "filled at the open; stopped", -40.0, 500.0, 4.6),
+         mk("EEE.US", None, "not bought: opened at or under the stop"),
+         mk("GGG.US", 7.0, "filled at the open; open", 1.0, 700.0)]
+    f = [mk("AAA.US", 10.0, "filled at the open; open", 50.0, 1000.0),
+         mk("BBB.US", 9.0, "filled at the open; open", 5.0, 900.0),
+         mk("CCC.US", None, "not ordered: INVALIDATED"),
+         mk("DDD.US", None, "not filled: the price stayed above the limit"),
+         mk("EEE.US", None, "not bought: opened at or under the stop"),
+         mk("GGG.US", None, "not bought: the arm's cash is under its floor")]
+    c = pb.limit_compare(a, f)
+    assert c["n"] == 3                                                                      # AAA, DDD, EEE
+    assert c["A"] == {"filled": 2, "closed": 1, "won": 0, "pl": 10.0, "avg": pytest.approx((5.0 - 8.0) / 2)}
+    assert c["F"]["filled"] == 1 and c["F"]["pl"] == 50.0 and c["both"] == 1 and c["paid_less"] == 0.0
+    assert c["a_only"]["filled"] == 1 and c["a_only"]["pl"] == -40.0                        # what F avoided
+    many = [mk("S%02d.US" % i, 1.0, "filled at the open; open", 1.0, 10.0) for i in range(20)]
+    assert pb.limit_compare(many, many)["enough"] and not pb.limit_compare(many[:19], many[:19])["enough"]
+    empty = pb.limit_compare([], [])
+    assert empty["n"] == 0 and pb.limit_reading(empty) == "no pick has been tried by both arms yet"
+
+
+def test_p11_the_reading_needs_twenty_picks_and_is_never_a_rule():
+    side = lambda pl: {"filled": 20, "closed": 0, "won": 0, "pl": pl, "avg": 0.0}  # noqa: E731
+    base = {"n": 20, "both": 20, "paid_less": 0.5, "a_only": side(0.0), "enough": True}
+    up = pb.limit_reading(dict(base, A=side(1000.0), F=side(1750.0)))
+    assert up.startswith("on these 20 picks the entry-price limit ended 750 SAR above the zone-top limit")
+    assert up.endswith("observe only - no order or plan reads this")
+    assert "250 SAR below" in pb.limit_reading(dict(base, A=side(1000.0), F=side(750.0)))
+    assert "ended level" in pb.limit_reading(dict(base, A=side(10.0), F=side(10.2)))
+    assert pb.limit_reading(dict(base, n=19, enough=False, A=side(0.0), F=side(9e9))).startswith("too few orders")
+    assert pb.LIMIT_MIN_ORDERS == 20
+
+
+def test_p11_the_page_section_and_the_public_log(capsys):
+    rc, book, query, bq = run()
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "limits: 1 pick(s) tried by both arms; A filled 1, F filled 1" in out and "AAA" not in out
+    assert "arm F: " in out
+    page = book.tabs["Paper_Book"].values
+    firsts = [str(r[0]) for r in page]
+    at = [i for i, c in enumerate(firsts) if c.startswith("3. A AGAINST F")][0]
+    assert page[at + 1][:8] == ["Limit", "Picks tried by both", "Filled", "Fill rate %", "Closed", "Won", "P/L SAR",
+                                "Average P/L % a filled order"]
+    assert page[at + 2][:4] == ["A - the top of the entry zone", 1, 1, "100.0"]      # 4 Nov: held already, not tried
+    assert page[at + 3][:4] == ["F - the plan's entry price", 1, 1, "100.0"]
+    assert firsts[at + 4] == "Filled by A only (the price did not come back to the entry): 0 order(s)"
+    assert firsts[at + 5] == "Filled by both: 1 order(s); F paid 0.00 % less on average"
+    assert firsts[at + 6].startswith("Reading: too few orders to read: 1 of 20 picks tried by both")
+    f_rows = [r for r in page if r[0] == "F" and str(r[1]).startswith("2026")]
+    assert [r[2] for r in f_rows].count("AAA.US") == 2 and f_rows[0][4] == "100.00"          # F's limit: the entry
+    assert any("F places A's own orders with the limit at the plan's entry price" in c for c in firsts)
