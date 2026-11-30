@@ -4,6 +4,19 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.10.1 (2026-11-30)
+  1.10.1: [DUPLICATE] TWO WORKING BUYS FOR ONE PICK READ "CANCEL THE DUPLICATE" (owner, Mon 30 Nov 2026 13:13 Riyadh,
+         in Arabic: start all the improvements). That day one instruction was submitted twice, 9 seconds apart, on
+         two occasions: the pick had two working DAY buys, each of the plan's size. 1.10.0 added them up and read
+         "Reduce the buy order ... from <2n> to <n> shares", which asks to edit an order when the remedy is to cancel
+         one. Now, when a pick has two or more working buys that together are over the plan's size, the same ONE
+         step (kind REDUCE ORDER) reads "Cancel the duplicate: <k> buy orders for <SYM> are working at IBKR (<total>
+         shares in all); the plan sizes <n>. Keep one order of <n> shares and cancel the other <k-1>." When no
+         single order is of the plan's size it ends "Keep one order, reduce it to <n> shares, and cancel the other
+         <k-1>" - or "raise it to <n> shares" when every order is smaller than the plan (Codex P2 on #1128). The
+         order status reads "<k> WORKING orders at IBKR: <total> share(s) ... - duplicate, keep <n>".
+         The cash still counts the plan's shares. Two orders that together are within the plan's size are a split
+         order and are unchanged. Wording only; the switch is 1.10.0's TFB_TAP_ORDER_SIZE.
 v1.10.0 (2026-11-30)
   1.10.0: [ORDER-SIZE] A WORKING BUY BIGGER THAN TODAY'S PLAN READS REDUCE (full review, Mon 30 Nov 2026 09:12
          Riyadh). On Sunday the plan had two picks of about 10,700 SAR each and their DAY buys were queued at IBKR
@@ -326,7 +339,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.10.0"
+__version__ = "1.10.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1098,6 +1111,9 @@ def _pick_order(p: Dict[str, Any], dec: str) -> Tuple[str, Optional[float]]:
         plan = "" if abs(o_qty - p["qty"]) < 1e-6 else " (the plan sized %s)" % fmt(p["qty"], 0)
         if p.get("placed_stale"):
             return "DAY ORDER read before a US close: %s share(s) at %s%s - not confirmed since" % (fmt(o_qty, 0), o_px, plan), o_qty
+        if p.get("order_excess") and order_duplicate(p["placed"], p["qty"]):      # 1.10.1 [DUPLICATE]
+            return "%d WORKING orders at IBKR: %s share(s) at %s - duplicate, keep %s" % (
+                len(p["placed"]), fmt(o_qty, 0), o_px, fmt(p["qty"], 0)), o_qty
         if p.get("order_excess"):                                   # 1.10.0
             return "WORKING at IBKR: %s share(s) at %s - reduce it to the plan's %s" % (
                 fmt(o_qty, 0), o_px, fmt(p["qty"], 0)), o_qty
@@ -1264,6 +1280,29 @@ def order_excess(placed: Sequence[Tuple[Optional[float], float]], plan_qty: Any)
     except (TypeError, ValueError):
         return None
     return (oq, pq) if pq > 0 and oq >= pq + 1 - 1e-9 else None
+
+
+def order_duplicate(placed: Sequence[Tuple[Optional[float], float]], plan_qty: Any) -> Optional[Tuple[int, str]]:
+    """1.10.1 [DUPLICATE] (pure): (how many working buys, what to do with the one that is kept) when a pick has two
+    or more working buys that together are over the plan's size (order_excess), else None. The kept order: "keep"
+    when one of them is of the plan's size, "reduce" when one is bigger than the plan, "raise" when every one is
+    smaller than the plan (Codex P2 on #1128: two orders of 15 against a plan of 24 cannot be "reduced" to 24)."""
+    if not order_excess(placed, plan_qty) or len(placed) < 2:
+        return None
+    pq = float(plan_qty)
+    if any(abs(float(q) - pq) < 1 - 1e-9 for _, q in placed):
+        return len(placed), "keep"
+    return len(placed), ("reduce" if any(float(q) > pq for _, q in placed) else "raise")
+
+
+def duplicate_text(symbol: str, placed: Sequence[Tuple[Optional[float], float]], plan_qty: float) -> str:
+    """1.10.1 [DUPLICATE] (pure): the step's first sentence for a duplicated buy."""
+    n, what = order_duplicate(placed, plan_qty) or (0, "keep")
+    rest = "the other %d" % (n - 1) if n > 2 else "the other"
+    keep = ("Keep one order of %s shares and cancel %s." % (fmt(plan_qty, 0), rest) if what == "keep" else
+            "Keep one order, %s it to %s shares, and cancel %s." % (what, fmt(plan_qty, 0), rest))
+    return "Cancel the duplicate: %d buy orders for %s are working at IBKR (%s shares in all); the plan sizes %s. %s" % (
+        n, symbol, fmt(sum(q for _, q in placed), 0), fmt(plan_qty, 0), keep)
 
 
 def us_close_between(a: _dt.datetime, b: _dt.datetime) -> bool:
@@ -1553,15 +1592,19 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
         o_px = ", ".join(sorted(set(fmt(px) if px is not None else "no limit" for px, _ in p["placed"])))
         return {"urgency": 4.85 + (p.get("rank") or 0) / 1000.0, "symbol": p["symbol"], "kind": "reduce",
                 "source": "Daily_Plan",
-                "do": "Reduce the buy order for %s at IBKR from %s to %s shares - today's plan size (the limit %s "
-                      "stays). %s%s" % (p["symbol"], fmt(o_qty, 0), fmt(plan_qty, 0), o_px,
+                "do": "%s %s%s" % (
+                    duplicate_text(p["symbol"], p["placed"], plan_qty) if order_duplicate(p["placed"], plan_qty) else
+                    "Reduce the buy order for %s at IBKR from %s to %s shares - today's plan size (the limit %s "
+                    "stays)." % (p["symbol"], fmt(o_qty, 0), fmt(plan_qty, 0), o_px),
                                         placed_stop_text(p, plan_qty),
                                         " Cash does not cover it: it needs %s SAR and %s SAR is left." % (
                                             fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else ""),
                 "levels": "plan: %s shares · limit %s - %s · the order at IBKR: %s shares at %s" % (
                     fmt(plan_qty, 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(o_qty, 0), o_px),
-                "why": ("The order was queued for an earlier plan; today's plan splits the same budget over its "
-                        "picks, so each is smaller. " + why).strip("; ")}
+                "why": (("The same buy is working more than once; filled together they would buy more than the plan "
+                         "sizes. " if order_duplicate(p["placed"], plan_qty) else
+                         "The order was queued for an earlier plan; today's plan splits the same budget over its "
+                         "picks, so each is smaller. ") + why).strip("; ")}
     if p.get("placed"):                                             # 1.3.0: the order is already working at IBKR
         o_qty = sum(q for _, q in p["placed"])
         o_px = ", ".join(sorted(set(fmt(px) if px is not None else "no limit" for px, _ in p["placed"])))

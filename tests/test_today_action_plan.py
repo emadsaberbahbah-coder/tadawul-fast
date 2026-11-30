@@ -1888,7 +1888,7 @@ def test_t17_the_whole_run_writes_the_two_columns_and_the_knob_is_mapped(monkeyp
         assert tap.day_order_on() is want, value
     raw = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_TAP_DAY_ORDER: ${{ vars.TFB_TAP_DAY_ORDER || 'on' }}" in raw
-    assert tap.__version__ == "1.10.0"
+    assert tap.__version__ == "1.10.1"
 
 
 def test_t17_the_page_and_the_tab_of_a_run_the_morning_after(capsys):
@@ -2123,7 +2123,7 @@ def test_t20_a_holding_under_a_manual_sale_offer_is_not_asked_for_a_stop(monkeyp
     assert tap.holding_steps(sell, 1.0)[0]["do"].endswith("(selling tendered shares can open a short position).")
     raw = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_TAP_OFFERS: ${{ vars.TFB_TAP_OFFERS || 'on' }}" in raw
-    assert tap.__version__ == "1.10.0"
+    assert tap.__version__ == "1.10.1"
 
 
 def test_t20_the_live_run_reads_the_registry_and_a_callers_book_does_not(monkeypatch):
