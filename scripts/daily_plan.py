@@ -223,6 +223,25 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.17.0 (2026-12-01): THREE WARNINGS ON A PICK - OBSERVE ONLY (review of 30 Nov 2026; owner, 1 Dec 00:25 Riyadh: "if
+there is any update in script required or news please add"). On 30 Nov the S&P 500 rose 0.5% while regional banks
+fell 1.4% after the largest US bank failure in two years (27 Nov). The plan bought a bank and a mortgage lender next
+to two banks already held; nothing on the picks said the market read "stress", that a bank had failed, or that
+banks trailed the index. Three labels, none of which changes a pick, a size or a reason:
+  - [REGIME-WATCH] TFB_PLAN_REGIME_WATCH (default weak,stress; off = none): when the regime rule is on and the US
+    reads a watched state that TFB_PLAN_REGIME_BLOCK does not hold, every USD name carries "[observe] regime watch:
+    the US market reads <STATE ...>; a watched state, not held (TFB_PLAN_REGIME_BLOCK)". The weekly review can then
+    score stress-day buys apart from calm-day buys before the owner keeps or widens the block list of 28 Nov.
+  - [SECTOR-WATCH] TFB_PLAN_SECTOR_WATCH = observe (default) | off: the latest _News_Gate row (no older than 36 h)
+    whose Drivers carry news_macro_gate 1.15.0's "sector watch: <sector> (...) since <date> - ..." puts "[observe]
+    sector watch: ..." on every pick and pipeline name of that sector (counted under its GICS name).
+  - [GROUP-STRENGTH] TFB_PLAN_GROUP_STRENGTH = observe (default) | off: for each USD pick's sector, its SPDR sector
+    fund (SECTOR_FUNDS) against SPY over 5 and 20 sessions (Yahoo daily closes, the regime reader's source); a
+    sector behind SPY on both reads "[observe] group strength: <sector> (<fund>) trails the S&P 500 fund by <a>
+    points over 5 sessions and <b> over 20". A fund that cannot be read leaves the label out. Only a live run reads
+    the funds; tests pass the closes in.
+  The run log prints counts only. off = 1.16.0.
+
 1.16.0 (2026-11-30): A KEPT PICK KEEPS ITS SIZE - OBSERVE FIRST (owner, Mon 30 Nov 2026 13:13 Riyadh, in Arabic: start
 all the improvements of that day's review). Sunday's plan had two picks; their DAY buys were queued at IBKR. Monday's
 cut kept both and added a third, and split the same budget three ways: each kept pick shrank by a third, so both
@@ -378,7 +397,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.16.0"
+__version__ = "1.17.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -418,6 +437,7 @@ READ_ATTEMPTS = 3      # the workbook answers slowly under load; a transient rea
 READ_RETRY_S = 20
 OK_OUTPUTS = ("EXECUTABLE", "QUALIFIED_UNFUNDED", "HELD", "WITHHELD", "NO_TRADE", "EMPTY")
 RECORD_TAB = "Forecast_Record"                                                   # 1.12.0 [HONEST]
+NEWS_GATE_TAB = "_News_Gate"                                                     # 1.17.0 [SECTOR-WATCH]
 RECORD_NEED = ("Market", "Horizon", "Band", "Period", "Calls", "Days", "Delivered %", "Reading")
 HONEST_HORIZONS = (("1M", "fp1m"), ("3M", "fp3m"))
 
@@ -504,10 +524,13 @@ def regime_mode() -> str:
 REGIME_LABELS = ("crash_day", "drawdown", "stress", "weak", "calm")
 
 
-def regime_rule(reg: Optional[Dict[str, Any]], mode: str, block: Sequence[str], ccy: Sequence[str]) -> Dict[str, Any]:
-    """PURE (1.10.0). What the cut does with a market regime read: {"mode", "blocks", "ccy", "words", "note"}.
-    `reg` = scripts.market_regime.read() or None. A regime that was not read never blocks."""
-    out = {"mode": mode, "blocks": False, "ccy": tuple(ccy), "words": "", "note": ""}
+def regime_rule(reg: Optional[Dict[str, Any]], mode: str, block: Sequence[str], ccy: Sequence[str],
+                watch: Sequence[str] = ()) -> Dict[str, Any]:
+    """PURE (1.10.0). What the cut does with a market regime read: {"mode", "blocks", "ccy", "words", "note",
+    "watch", "watch_words"}. `reg` = scripts.market_regime.read() or None. A regime that was not read never blocks.
+    1.17.0 [REGIME-WATCH]: a watched state the block list does not hold sets "watch" (a label, never a reason)."""
+    out = {"mode": mode, "blocks": False, "ccy": tuple(ccy), "words": "", "note": "", "watch": False,
+           "watch_words": ""}
     if mode == "off":
         return out
     if not reg or not reg.get("ok"):
@@ -517,7 +540,74 @@ def regime_rule(reg: Optional[Dict[str, Any]], mode: str, block: Sequence[str], 
     if reg["label"] in block:
         out["blocks"] = True
         out["words"] = "US market is %s: no new US buy until the market is calm" % reg["text"]
+    elif reg["label"] in watch:
+        out["watch"] = True
+        out["watch_words"] = ("regime watch: the US market reads %s; a watched state, not held "
+                              "(TFB_PLAN_REGIME_BLOCK)" % reg["text"])
     return out
+
+
+# 1.17.0 [GROUP-STRENGTH]: the SPDR sector fund of each GICS sector (as sector_key names it)
+SECTOR_FUNDS: Dict[str, str] = {
+    "Financials": "XLF", "Energy": "XLE", "Information Technology": "XLK", "Industrials": "XLI",
+    "Real Estate": "XLRE", "Consumer Discretionary": "XLY", "Consumer Staples": "XLP", "Health Care": "XLV",
+    "Utilities": "XLU", "Communication Services": "XLC", "Materials": "XLB",
+}
+_WATCH_LINE_RE = re.compile(r"sector watch: ([A-Za-z][A-Za-z ]*?) \(([^)]*)\) since (\d{4}-\d{2}-\d{2}) - ([^|]*)")
+
+
+def watch_mode(name: str) -> str:
+    """1.17.0: observe (default) | off."""
+    return "off" if _env(name, "observe").strip().lower() == "off" else "observe"
+
+
+def sector_watch_read(values: Sequence[Sequence[Any]], now: _dt.datetime, max_age_h: float = 36.0
+                      ) -> Optional[Dict[str, str]]:
+    """PURE (1.17.0 [SECTOR-WATCH]). The latest _News_Gate row (Run At (Riyadh), Run ID, Verdict, Drivers) with a
+    verdict; its sector-watch line when that row is no older than max_age_h. {"sector", "label"} or None."""
+    rows = [list(r) for r in values or [] if r]
+    last = None
+    for r in rows:
+        if len(r) > 3 and text(r[2]).upper() in ("GO", "CAUTION", "NO_NEW_ENTRY"):
+            last = r
+    if last is None:
+        return None
+    at = parse_utc(text(last[0]))
+    if at is None:
+        return None
+    at = at.replace(tzinfo=RIYADH)                   # the gate writes Riyadh time
+    age_h = (now - at).total_seconds() / 3600.0
+    m = _WATCH_LINE_RE.search(text(last[3]))
+    if not m or not -1.0 <= age_h <= max_age_h:
+        return None
+    line = " ".join(m.group(0).split()).rstrip(" -")
+    return {"sector": sector_key(m.group(1).strip()),
+            "label": "[observe] %s (News Gate %s)" % (line[:200], text(last[0])[:16])}
+
+
+def group_strength(sector: str, fund: str, fund_closes: Sequence[float], spy_closes: Sequence[float]) -> str:
+    """PURE (1.17.0 [GROUP-STRENGTH]). '' unless the sector fund trails SPY over both 5 and 20 sessions."""
+    if len(fund_closes) < 21 or len(spy_closes) < 21:
+        return ""
+
+    def ret(c: Sequence[float], n: int) -> Optional[float]:
+        a, b = c[-1 - n], c[-1]
+        return (b / a - 1.0) * 100.0 if a else None
+
+    f5, f20, s5, s20 = ret(fund_closes, 5), ret(fund_closes, 20), ret(spy_closes, 5), ret(spy_closes, 20)
+    if None in (f5, f20, s5, s20) or not (f5 < s5 and f20 < s20):
+        return ""
+    return ("[observe] group strength: %s (%s) trails the S&P 500 fund by %s points over 5 sessions and %s over 20"
+            % (sector, fund, fmt(s5 - f5, 1), fmt(s20 - f20, 1)))
+
+
+def _read_closes(ysym: str, now: _dt.datetime) -> List[float]:  # pragma: no cover - network
+    """1.17.0: daily closes of a fund from the regime reader's source; [] on any failure."""
+    try:
+        from scripts import market_regime  # noqa: PLC0415
+        return [float(b[4]) for b in market_regime._bars(ysym, market_regime._default_opener, now.timestamp())]
+    except Exception:  # noqa: BLE001
+        return []
 
 
 def stable_mode() -> str:
@@ -580,6 +670,10 @@ def knobs() -> Dict[str, Any]:
         "regime_block": [x for x in (p.strip().lower() for p in _env(
             "TFB_PLAN_REGIME_BLOCK", "weak,stress,drawdown,crash_day").split(",")) if x in REGIME_LABELS and x != "calm"],
         "regime_ccy": [c.strip().upper() for c in _env("TFB_PLAN_REGIME_CCY", "USD").split(",") if c.strip()],
+        "regime_watch": [x for x in (p.strip().lower() for p in _env(                # 1.17.0 [REGIME-WATCH]
+            "TFB_PLAN_REGIME_WATCH", "weak,stress").split(",")) if x in REGIME_LABELS and x != "calm"],
+        "sector_watch": watch_mode("TFB_PLAN_SECTOR_WATCH"),                      # 1.17.0 [SECTOR-WATCH]
+        "group_strength": watch_mode("TFB_PLAN_GROUP_STRENGTH"),                  # 1.17.0 [GROUP-STRENGTH]
         "ranker": ranker_mode(),                                                  # 1.11.0 [RANKER]
         "ranker_ccy": [c.strip().upper() for c in _env("TFB_PLAN_RANKER_CCY", "USD").split(",") if c.strip()]
         or ["USD"],
@@ -1301,6 +1395,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 reason = rg["words"]
             elif rg.get("mode") == "observe":
                 c["labels"].append("[observe] " + rg["words"])
+        elif rg.get("watch") and c["ccy"] in rg.get("ccy", ()):                  # 1.17.0 [REGIME-WATCH]: a label
+            c["labels"].append("[observe] " + rg["watch_words"])
         if k.get("honest", "off") != "off" and k.get("record"):                   # 1.12.0 [HONEST]: labels only
             c["honest"] = [honest_read(q["symbol"], src, k["record"], h) for h, _ in HONEST_HORIZONS]
             c["labels"].extend(honest_label(r) for r in c["honest"])
@@ -1739,7 +1835,8 @@ def write_grid(book, tab: str, rows: List[List[Any]], width: int, min_rows: int)
 
 
 def main(argv: Optional[Sequence[str]] = None, *, book=None, now: Optional[_dt.datetime] = None,
-         sleep=None, capture: Optional[Dict[str, Any]] = None, regime: Optional[Dict[str, Any]] = None) -> int:
+         sleep=None, capture: Optional[Dict[str, Any]] = None, regime: Optional[Dict[str, Any]] = None,
+         closes=None) -> int:
     ap = argparse.ArgumentParser(description="Cut or refresh the frozen Daily Plan.")
     ap.add_argument("--dry-run", action="store_true", help="compute and print, write nothing")
     ap.add_argument("--wait-min", type=int, default=0,
@@ -1754,7 +1851,7 @@ def main(argv: Optional[Sequence[str]] = None, *, book=None, now: Optional[_dt.d
     waited = 0
     while True:
         t = (now + _dt.timedelta(minutes=waited)) if now is not None else None
-        code, has_plan = run_once(args.dry_run, book, t, capture, regime)
+        code, has_plan = run_once(args.dry_run, book, t, capture, regime, closes)
         if code != 0 or has_plan or waited + 5 > max(0, min(args.wait_min, 180)):
             return code
         _out("no plan yet - looking again in 5 minutes (%d of %d waited)" % (waited, args.wait_min))
@@ -1772,7 +1869,8 @@ def _read_regime(now: _dt.datetime) -> Dict[str, Any]:  # pragma: no cover - net
 
 
 def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
-             capture: Optional[Dict[str, Any]] = None, regime: Optional[Dict[str, Any]] = None) -> Tuple[int, bool]:
+             capture: Optional[Dict[str, Any]] = None, regime: Optional[Dict[str, Any]] = None,
+             closes=None) -> Tuple[int, bool]:
     """One look at the workbook: cut today's plan if there is none, else refresh its status."""
     write = mode() == "on" and not dry_run
     now = now or _dt.datetime.now(UTC)
@@ -1869,7 +1967,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     cash_from, snap_at if snap is not None else "not read"))
                 if k.get("regime_mode", "off") != "off":                 # 1.10.0 [REGIME]: one read per cut
                     reg = regime if regime is not None else _read_regime(now)
-                    k["regime"] = regime_rule(reg, k["regime_mode"], k["regime_block"], k["regime_ccy"])
+                    k["regime"] = regime_rule(reg, k["regime_mode"], k["regime_block"], k["regime_ccy"],
+                                              k.get("regime_watch", ()))
                     _out(k["regime"]["note"] + (" - %s" % k["regime_mode"] if k["regime"]["blocks"] else ""))
                 if k.get("honest", "off") != "off":                      # 1.12.0 [HONEST]: one read per cut
                     try:
@@ -1898,6 +1997,34 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                  "%d of them among today's %d pick(s)") % (
                             len(rk["alt"]), same, len(plan["picks"]))
                     _out(line)
+                if (k.get("regime") or {}).get("watch"):                 # 1.17.0 [REGIME-WATCH]: counts only
+                    _out("regime watch: %d of %d pick(s) labelled" % (
+                        sum(1 for c in plan["picks"] if c["ccy"] in k["regime"]["ccy"]), len(plan["picks"])))
+                if k.get("sector_watch", "off") != "off":                 # 1.17.0 [SECTOR-WATCH]
+                    try:
+                        sw = sector_watch_read(_read(book, NEWS_GATE_TAB, "A2:D"), now)
+                    except Exception as e:  # noqa: BLE001 - the label is left out; the cut goes on
+                        sw = None
+                        _out("sector watch: %s was not read (%s)" % (NEWS_GATE_TAB, type(e).__name__))
+                    hit = [c for c in plan["picks"] + plan["pipeline"]
+                           if sw and sector_key(c.get("sector")) == sw["sector"]]
+                    for c in hit:
+                        c["labels"].append(sw["label"])
+                    _out("sector watch: %s" % ("%s, %d pick(s) and %d pipeline name(s) labelled" % (
+                        sw["sector"], sum(1 for c in hit if c in plan["picks"]),
+                        sum(1 for c in hit if c not in plan["picks"])) if sw else "none standing"))
+                if k.get("group_strength", "off") != "off" and (closes is not None or own_book):   # 1.17.0
+                    read = closes or (lambda y: _read_closes(y, now))
+                    secs = sorted({sector_key(c.get("sector")) for c in plan["picks"]
+                                   if c["ccy"] == "USD" and sector_key(c.get("sector")) in SECTOR_FUNDS})
+                    spy = read("SPY") if secs else []
+                    lbl = {s: group_strength(s, SECTOR_FUNDS[s], read(SECTOR_FUNDS[s]), spy) for s in secs}
+                    for c in plan["picks"]:
+                        got = lbl.get(sector_key(c.get("sector"))) if c["ccy"] == "USD" else ""
+                        if got:
+                            c["labels"].append(got)
+                    _out("group strength: %d of %d pick sector(s) trail the S&P 500 fund" % (
+                        sum(1 for v in lbl.values() if v), len(secs)))
                 if text((k.get("regime") or {}).get("note")).startswith("market regime not read"):
                     for c in plan["picks"]:                # 1.10.0: a rule that could not be applied is said
                         c["labels"].append(k["regime"]["note"])

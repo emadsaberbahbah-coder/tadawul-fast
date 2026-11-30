@@ -136,7 +136,7 @@ def test_k3_the_run_reads_the_previous_plans_shares_from_the_ledger(capsys):
 
 
 def test_k3_switch_pin_and_workflow(monkeypatch):
-    assert dp.knobs()["keep_size"] == "observe" and dp.__version__ == "1.16.0"
+    assert dp.knobs()["keep_size"] == "observe" and dp.__version__ >= "1.16.0"
     for value, want in (("off", "off"), ("on", "on"), ("ON", "on"), ("enforce", "observe"), ("", "observe")):
         monkeypatch.setenv("TFB_PLAN_KEEP_SIZE", value)
         assert dp.knobs()["keep_size"] == want

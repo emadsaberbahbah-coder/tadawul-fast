@@ -915,9 +915,9 @@ def test_g8_selected_sources():
 def test_g9_ascii_module_version_pin_and_workflow():
     src = (_REPO / "scripts" / "news_macro_gate.py").read_bytes()
     assert all(b < 128 for b in src)
-    assert ng.__version__ == "1.14.0"   # 2026-11-29: v1.5.0 [SOURCES] .. v1.13.2 [SCOPE-STATE], v1.14.0 [ONGOING]
+    assert ng.__version__ == "1.15.0"   # 2026-12-01: v1.15.0 [SECTOR-WATCH]; 2026-11-29: v1.5.0 [SOURCES] .. v1.13.2 [SCOPE-STATE], v1.14.0 [ONGOING]
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("news_macro_gate", "1.14.0", "news macro gate")' in vd
+    assert '("news_macro_gate", "1.15.0", "news macro gate")' in vd
     import yaml
     wf = yaml.safe_load((_REPO / ".github" / "workflows" / "news_macro_gate.yml").read_text(encoding="utf-8"))
     on = wf.get("on") or wf.get(True)

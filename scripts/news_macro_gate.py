@@ -2,8 +2,24 @@
 # scripts/news_macro_gate.py
 """
 ================================================================================
-TFB News & Macro Gate - v1.14.0 (observe-only; program register A7 / news layer)
+TFB News & Macro Gate - v1.15.0 (observe-only; program register A7 / news layer)
 ================================================================================
+v1.15.0 (2026-12-01) -- [SECTOR-WATCH] A US BANK FAILURE NAMES THE BANKS, NOT JUST "THE MARKET"
+WHY (review of 30 Nov 2026; owner, 1 Dec 00:25 Riyadh: "if there is any update in script required or news please
+  add"): the OCC closed United Fidelity Bank on 27 Nov, the largest US bank failure in two years. The gate stored
+  it on 28 Nov from several sources as credit_stress, but a credit story counts only on a market anchor (Gulf,
+  oil, Fed, China, tariff), so it raised nothing, and the window for macro stories is 24 h. On Monday regional
+  banks fell (KRE -1.4%) while the S&P 500 rose, a held bank lost 5.8% and hit its stop, and the plan bought a
+  bank and a mortgage lender.
+WHAT: sector_watch_now() looks at the run's MACRO items (fresh and carried) for a US bank credit story -
+  event type credit_stress, falling, a headline that names a bank, a lender, the FDIC or the OCC, and names the
+  US - from SECTOR_WATCH_MIN_SOURCES (2) independent domains within 24 h. A hit puts one line FIRST in the
+  Drivers: "sector watch: Financials (banks) since <Riyadh date> - credit stress named by <n> independent
+  sources: <newest headline>". The line is carried, as written, for TFB_NEWS_SECTOR_WATCH_DAYS (default 7) days
+  after the date it names (sector_watch_carry, from the gate's own log), so a weekend story still stands on
+  Monday. The line never moves the verdict. The Daily Plan (1.17.0) reads it and labels a pick in that sector.
+  TFB_NEWS_SECTOR_WATCH = on (default) | off.
+Rollback: repository Variable TFB_NEWS_SECTOR_WATCH=off (or git revert).
 v1.14.0 (2026-11-29) -- [ONGOING] A WAR THAT WAS ALREADY IN THE NEWS YESTERDAY IS NOT TODAY'S ALARM
 WHY (full review of the workbook export of 29 Nov 2026, 19:21 Riyadh; owner, 19:31: "if there is any update
   required let's do that"): the gate read NO_NEW_ENTRY on 157 of its 168 runs since 28 Oct and on 32 of 33
@@ -524,7 +540,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, quote, quote_plus, urlparse
 
-__version__ = "1.14.0"
+__version__ = "1.15.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1755,6 +1771,73 @@ def ongoing_mode() -> str:
     """v1.14.0 [ONGOING]: TFB_NEWS_ONGOING = on (default) | observe | off."""
     v = _env("TFB_NEWS_ONGOING", "on").strip().lower()
     return v if v in ("on", "observe", "off") else "on"
+
+
+# v1.15.0 [SECTOR-WATCH]: a US bank credit story names the banks for the Daily Plan
+SECTOR_WATCH_MIN_SOURCES = 2
+SECTOR_WATCH_HOURS = 24.0
+SECTOR_WATCH_PREFIX = "sector watch: Financials (banks)"
+_BANK_RE = re.compile(r"\b(banks?|banking|lenders?|fdic|occ|thrifts?|credit unions?|bank run|deposit run)\b"
+                      r"|\u0628\u0646\u0643|\u0628\u0646\u0648\u0643|\u0645\u0635\u0631\u0641", re.I)
+_US_RE = re.compile(r"(\bU\.S\.|\bUS\b|\bUSA\b|(?i:\bunited states\b|\bamerican\b|\bfdic\b|\bocc\b|\bfederal reserve\b|\bregional banks?\b)"
+                    r"|\u0627\u0644\u0623\u0645\u0631\u064a\u0643)")
+_WATCH_RE = re.compile(re.escape(SECTOR_WATCH_PREFIX) + r" since (\d{4}-\d{2}-\d{2}) - [^|]*")
+
+
+def sector_watch_mode() -> str:
+    """v1.15.0 [SECTOR-WATCH]: TFB_NEWS_SECTOR_WATCH = on (default) | off."""
+    return "off" if _env("TFB_NEWS_SECTOR_WATCH", "on").strip().lower() == "off" else "on"
+
+
+def sector_watch_now(items: Sequence[Dict[str, Any]], now: _dt.datetime,
+                     hours: float = SECTOR_WATCH_HOURS, min_sources: int = SECTOR_WATCH_MIN_SOURCES
+                     ) -> Optional[Dict[str, Any]]:
+    """v1.15.0 PURE: a US bank credit story in the run's items - MACRO, credit_stress, falling, neither a denial nor
+    a rumour, a headline naming a bank and the US, published within `hours` - from at least `min_sources`
+    independent domains. Returns
+    {"sources", "newest", "headline"} or None."""
+    since = now - _dt.timedelta(hours=hours)
+    hits = [i for i in items or []
+            if i.get("scope") == "MACRO" and i.get("event_type") == "credit_stress"
+            and (i.get("direction") or 0) < 0 and in_window(i.get("published"), since, now)
+            and not i.get("denial") and not i.get("rumor")                    # Codex P2 on #1132: a denial refutes
+            and _BANK_RE.search(i.get("title") or "") and _US_RE.search(i.get("title") or "")]
+    doms = {m.get("domain") for m in origins(hits) if m.get("domain")}
+    if len(doms) < min_sources:
+        return None
+    lead = max(hits, key=lambda i: i["published"])
+    return {"sources": len(doms), "newest": lead["published"], "headline": " ".join(str(lead["title"]).split())}
+
+
+def sector_watch_carry(rows: Sequence[Sequence[Any]], now: _dt.datetime, days: int) -> Optional[Dict[str, Any]]:
+    """v1.15.0 PURE: the newest sector-watch line in the gate's own log (rows from A2: Run At (Riyadh), Run ID,
+    Verdict, Drivers) whose 'since' date is no more than `days` Riyadh days before today. {"since", "line"} or
+    None. Never raises."""
+    today = now.astimezone(RIYADH).date()
+    best: Optional[Dict[str, Any]] = None
+    for r in rows or []:
+        drivers = str(r[3]) if len(r) > 3 and r[3] is not None else ""
+        m = _WATCH_RE.search(drivers)
+        if not m:
+            continue
+        try:
+            since = _dt.date.fromisoformat(m.group(1))
+        except ValueError:
+            continue
+        if 0 <= (today - since).days <= days and (best is None or since >= best["since"]):
+            best = {"since": since, "line": m.group(0).strip()}
+    return best
+
+
+def sector_watch_line(hit: Optional[Dict[str, Any]], carried: Optional[Dict[str, Any]],
+                      now: _dt.datetime) -> str:
+    """v1.15.0 PURE: the Drivers line, or ''. A new hit keeps the date of a watch that is still standing; a
+    carried line is repeated as written."""
+    if hit:
+        since = carried["since"] if carried else now.astimezone(RIYADH).date()
+        return (f"{SECTOR_WATCH_PREFIX} since {since.isoformat()} - credit stress named by {hit['sources']} "
+                f"independent sources: {hit['headline'][:90]}")
+    return carried["line"] if carried else ""
 
 
 def situation_history(rows: Sequence[Sequence[Any]], now: _dt.datetime,
@@ -3148,8 +3231,9 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
     clusters = cluster_items(classified)
     o_mode = ongoing_mode()   # v1.14.0 [ONGOING]
     history: Dict[str, Dict[str, Any]] = {}
-    if o_mode != "off" and sheets is not None and sid:
-        log_rows: List[List[Any]] = []
+    sw_mode = sector_watch_mode()   # v1.15.0 [SECTOR-WATCH]
+    log_rows: List[List[Any]] = []
+    if (o_mode != "off" or sw_mode != "off") and sheets is not None and sid:
         sit_rows: List[List[Any]] = []
         for tab, cut in ((GATE_TAB, 800), (SITUATIONS_TAB, 3000)):
             try:
@@ -3161,12 +3245,22 @@ def run(*, http: Any, sheets: Any, sid: str, now: _dt.datetime, write: bool,
                 log_rows = got
             else:
                 sit_rows = got
-        history = merge_history(log_rows, sit_rows, now)
+        history = merge_history(log_rows, sit_rows, now) if o_mode != "off" else {}
     if o_mode != "off":
         named = sorted(k for k, v in history.items() if v["days"] >= ONGOING_MIN_DAYS)
         _out(f"[news_gate v{__version__}] ongoing ({o_mode}): {len(named)} situation(s) named on "
              f"{ONGOING_MIN_DAYS}+ of the last {ONGOING_WINDOW_DAYS} days" + (": " + ", ".join(named) if named else ""))
     gate = evaluate(clusters, econ, market, now, history=history, ongoing=o_mode)
+    if sw_mode != "off":                                       # v1.15.0 [SECTOR-WATCH]: words, never the verdict
+        hit = sector_watch_now(classified, now)
+        sw_prev = sector_watch_carry(log_rows, now, _int_env("TFB_NEWS_SECTOR_WATCH_DAYS", 7, 1, 30))
+        line = sector_watch_line(hit, sw_prev, now)
+        if line:
+            gate["drivers"].insert(0, line)                    # first: the Drivers cell is cut at 1,500 characters
+        gate["sector_watch"] = line
+        _out(f"[news_gate v{__version__}] sector watch: " + (
+            f"Financials (banks), {'new reading, ' + str(hit['sources']) + ' independent sources' if hit else 'carried'}"
+            f" since {(sw_prev or {}).get('since') or now.astimezone(RIYADH).date()}" if line else "none"))
     rep: Dict[str, Any] = {
         "version": __version__, "now": now, "run_id": run_id, "mode": mode, "wrote": False,
         "scope_state": scope_state,

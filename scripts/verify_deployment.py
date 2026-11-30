@@ -521,7 +521,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-27 (pin only): 1.12.0 -> 1.12.1 (a name item whose issuer could not be checked is counted, audit A2).
     # 2026-11-27 (pin only): 1.12.1 -> 1.13.0 (Yahoo off by default, Arabic Saudi searches, EODHD company news).
     # 2026-11-27 (pin only): 1.13.0 -> 1.13.1 (the two Gulf feeds the runner cannot read taken out).
-    ("news_macro_gate", "1.14.0", "news macro gate"),   # 2026-11-29: 1.14.0 [ONGOING] an ongoing Gulf situation is CAUTION unless it surges;   # 2026-11-26: v1.5.0 [SOURCES]; v1.6.0 [FINNHUB]; v1.7.0 [MARKETAUX]; v1.8.0 [LLM-SHADOW]
+    ("news_macro_gate", "1.15.0", "news macro gate"),   # 2026-12-01: 1.15.0 [SECTOR-WATCH] a US bank credit story names the banks for 7 days;   # 2026-11-29: 1.14.0 [ONGOING] an ongoing Gulf situation is CAUTION unless it surges;   # 2026-11-26: v1.5.0 [SOURCES]; v1.6.0 [FINNHUB]; v1.7.0 [MARKETAUX]; v1.8.0 [LLM-SHADOW]
     # 2026-11-08 (new script, pinned on arrival): the Corporate_Events tab from
     # SEC EDGAR 8-K items for the cockpit's v1.27.0 corporate-event guard.
     # 2026-11-08 (review P1 x2; pin only): 1.0.0 -> 1.0.1 (any incomplete
@@ -537,7 +537,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("collector_catchup", "1.0.0", "collector catch-up"),
     # 2026-11-28 (pin only): 1.12.0 -> 1.13.0 (the upside arm goes through the plan's own cash and sector checks).
     # 2026-11-28 (pin only): 1.13.0 -> 1.14.0 (TFB_PLAN_HONEST enforce: the record holds what lost, the best third first).
-    ("daily_plan", "1.16.0", "daily plan"),   # 2026-11-23: 1.10.2 the quota waited out; no pick in the run log; 1.10.3 the open too; 2026-11-28: 1.11.0 the ranker (TFB_PLAN_RANKER); 1.12.0 the honest forecast (TFB_PLAN_HONEST)
+    ("daily_plan", "1.17.0", "daily plan"),   # 2026-12-01: 1.17.0 [REGIME-WATCH][SECTOR-WATCH][GROUP-STRENGTH] observe labels;   # 2026-11-23: 1.10.2 the quota waited out; no pick in the run log; 1.10.3 the open too; 2026-11-28: 1.11.0 the ranker (TFB_PLAN_RANKER); 1.12.0 the honest forecast (TFB_PLAN_HONEST)
     # 2026-11-18 (new module, pinned on arrival): the US market regime for the live plan (daily_plan 1.10.0).
     ("market_regime", "1.0.0", "market regime"),
     # 2026-11-26 (pin only): 1.6.3 -> 1.7.0 ([OFFER] a holding under a standing cash offer is read on the offer's own
