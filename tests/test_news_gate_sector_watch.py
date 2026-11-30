@@ -2,7 +2,8 @@
 carried for TFB_NEWS_SECTOR_WATCH_DAYS days; it never moves the verdict.
 
 S1  sector_watch_now: MACRO credit_stress, falling, a headline naming a bank and the US, within 24 h, from two
-    independent domains - each condition taken away in turn gives no hit; a reprint is one source
+    independent domains - each condition taken away in turn gives no hit; a reprint is one source; "United States"
+    spelled out counts; a denial or a rumour does not (Codex P2s on #1132)
 S2  sector_watch_carry: the newest line in the gate's log whose date is within the window; older, future or
     malformed lines are left out
 S3  sector_watch_line: a new hit keeps a standing watch's date; a carried line is repeated as written
@@ -52,6 +53,15 @@ def test_s1_a_us_bank_credit_story_from_two_sources():
     assert ng.sector_watch_now([item("FDIC closes lender in Ohio", "a.com"),
                                 item("Regional banks slide after a lender is seized", "b.com")], NOW)["sources"] == 2
     assert ng.sector_watch_now([], NOW) is None and ng.SECTOR_WATCH_MIN_SOURCES == 2
+    # Codex P2s on #1132: "United States" spelled out counts; a denial or a rumour does not confirm
+    us_long = [item("United States bank failure sparks deposit flight", "a.com"),
+               item("Regulators close lender after United States bank failure", "b.com")]
+    assert ng.sector_watch_now(us_long, NOW)["sources"] == 2
+    denied = [dict(item("FDIC denies reports of US bank failure", "a.com"), denial=True),
+              dict(item("US bank failure report denied by regulators", "b.com"), denial=True)]
+    assert ng.sector_watch_now(denied, NOW) is None
+    assert ng.sector_watch_now(one + [dict(item(FAIL_B, "seekingalpha.com"), rumor=True)], NOW) is None
+    assert ng.sector_watch_now(one + [dict(item(FAIL_B, "seekingalpha.com"), denial=False)], NOW)["sources"] == 2
 
 
 def _row(day, drivers):

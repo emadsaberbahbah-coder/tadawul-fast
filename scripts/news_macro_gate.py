@@ -1779,7 +1779,7 @@ SECTOR_WATCH_HOURS = 24.0
 SECTOR_WATCH_PREFIX = "sector watch: Financials (banks)"
 _BANK_RE = re.compile(r"\b(banks?|banking|lenders?|fdic|occ|thrifts?|credit unions?|bank run|deposit run)\b"
                       r"|\u0628\u0646\u0643|\u0628\u0646\u0648\u0643|\u0645\u0635\u0631\u0641", re.I)
-_US_RE = re.compile(r"(\bU\.S\.|\bUS\b|\bUSA\b|(?i:\bamerican\b|\bfdic\b|\bocc\b|\bfederal reserve\b|\bregional banks?\b)"
+_US_RE = re.compile(r"(\bU\.S\.|\bUS\b|\bUSA\b|(?i:\bunited states\b|\bamerican\b|\bfdic\b|\bocc\b|\bfederal reserve\b|\bregional banks?\b)"
                     r"|\u0627\u0644\u0623\u0645\u0631\u064a\u0643)")
 _WATCH_RE = re.compile(re.escape(SECTOR_WATCH_PREFIX) + r" since (\d{4}-\d{2}-\d{2}) - [^|]*")
 
@@ -1792,13 +1792,15 @@ def sector_watch_mode() -> str:
 def sector_watch_now(items: Sequence[Dict[str, Any]], now: _dt.datetime,
                      hours: float = SECTOR_WATCH_HOURS, min_sources: int = SECTOR_WATCH_MIN_SOURCES
                      ) -> Optional[Dict[str, Any]]:
-    """v1.15.0 PURE: a US bank credit story in the run's items - MACRO, credit_stress, falling, a headline naming
-    a bank and the US, published within `hours` - from at least `min_sources` independent domains. Returns
+    """v1.15.0 PURE: a US bank credit story in the run's items - MACRO, credit_stress, falling, neither a denial nor
+    a rumour, a headline naming a bank and the US, published within `hours` - from at least `min_sources`
+    independent domains. Returns
     {"sources", "newest", "headline"} or None."""
     since = now - _dt.timedelta(hours=hours)
     hits = [i for i in items or []
             if i.get("scope") == "MACRO" and i.get("event_type") == "credit_stress"
             and (i.get("direction") or 0) < 0 and in_window(i.get("published"), since, now)
+            and not i.get("denial") and not i.get("rumor")                    # Codex P2 on #1132: a denial refutes
             and _BANK_RE.search(i.get("title") or "") and _US_RE.search(i.get("title") or "")]
     doms = {m.get("domain") for m in origins(hits) if m.get("domain")}
     if len(doms) < min_sources:

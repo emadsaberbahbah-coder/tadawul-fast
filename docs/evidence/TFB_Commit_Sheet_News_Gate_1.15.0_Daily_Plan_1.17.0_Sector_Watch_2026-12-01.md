@@ -33,6 +33,7 @@ add". He had already lowered `TFB_PLAN_SECTOR_HELD_MAX` to 2.
   - its headline names a bank, a lender, the FDIC or the OCC, and names the US;
   - it was published within 24 h.
 - It needs 2 independent domains; a reprinted copy counts once.
+- A denial or a rumour never counts, and "United States" spelled out names the US (Codex P2s on #1132).
 - A hit writes one line **first** in the Drivers:
   `sector watch: Financials (banks) since <Riyadh date> - credit stress named by <n> independent sources: <headline>`.
   It goes first because the Drivers cell is cut at 1,500 characters.
@@ -73,7 +74,7 @@ a holding.
 ## Tests
 
 - New: 5 gate tests and 6 plan tests.
-- 21 hand mutants across both scripts: all killed (9 in the gate, 12 in the plan).
+- 23 hand mutants across both scripts: all killed (11 in the gate, 12 in the plan).
 - Every news and Daily Plan test file passes, and the whole suite passes (the two tests that fail on clean `main` are
   deselected).
 - The gate's `evaluate()` is unchanged, so its pinned hash in `tests/test_news_macro_gate.py` still holds.
