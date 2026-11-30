@@ -198,7 +198,9 @@ def test_version_bumped_in_lockstep_and_nothing_removed(golden):
     # 2026-11-16: v1.5.20 (Exit Plan stop on the rendered rows, PD_EXIT_PLAN_STOP default on) stacks on top; pin moved
     # 2026-11-18: v1.5.21 (dividends received sent with the row, no Script Property) stacks on top; pin moved
     # 2026-11-19: v1.5.22 (P&L cells and tiles count dividends received) stacks on top; pin moved
-    assert " * Version: 1.5.22\n" in text and "var PD_VERSION = '1.5.22';" in text
+    # 2026-11-30: v1.5.23 (a position whose capture omits its asset class still links) stacks on top; pin moved
+    assert " * Version: 1.5.23\n" in text and "var PD_VERSION = '1.5.23';" in text
+    assert "var PD_VERSION = '1.5.22';" not in text
     assert "var PD_VERSION = '1.5.20';" not in text and "var PD_VERSION = '1.5.21';" not in text
     assert "var PD_VERSION = '1.5.14';" not in text and "var PD_VERSION = '1.5.15';" not in text
     assert "var PD_VERSION = '1.5.16';" not in text and "var PD_VERSION = '1.5.17';" not in text
@@ -243,7 +245,8 @@ def test_version_bumped_in_lockstep_and_nothing_removed(golden):
     # 2026-11-16: + 184 lines for v1.5.20 (Exit Plan stop on the rendered rows)
     # 2026-11-18: + 84 lines for v1.5.21 (dividends received on the posted row)
     # 2026-11-19: + 56 lines for v1.5.22 (P&L cells and tiles count dividends received)
-    assert len(text.split("\n")) - golden["source_lines"] == 92 + 224 + 259 + 708 + 275 + 184 + 84 + 56
+    # 2026-11-30: + 27 lines for v1.5.23 (a position whose capture omits its asset class still links)
+    assert len(text.split("\n")) - golden["source_lines"] == 92 + 224 + 259 + 708 + 275 + 184 + 84 + 56 + 27
 
 
 def test_added_lines_are_es5_and_ascii(base_source):

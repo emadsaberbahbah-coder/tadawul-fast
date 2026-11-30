@@ -1,7 +1,31 @@
 /**
  * 10_My_Portfolio.gs
  * Tadawul Tracker — My Portfolio Page Module
- * Version: 1.5.22
+ * Version: 1.5.23
+ *
+ * v1.5.23 (2026-11-30)  (ASSET-CLASS: A POSITION WHOSE CAPTURE OMITS ITS
+ *                        ASSET CLASS STILL LINKS; ALL v1.5.22 logic carried
+ *                        verbatim)
+ * ---------------------------------------------------------------
+ * WHY (full review, Mon 30 Nov 2026 09:12 Riyadh; owner, 15 Nov 2026: this
+ * page must not show a holding as BLOCK). The IBKR capture of 08:41 that
+ * morning listed six positions; on one of them the asset_class field was
+ * missing (the same contract read STK in every earlier capture). Only an
+ * STK position gets a native symbol here, so that holding was left
+ * unlinked: Portfolio_Decision showed it BLOCK (custody_unknown), withheld
+ * the new-money verdict on every holding and left the KPI tiles blank,
+ * while the shares, the currency and the broker's count all matched.
+ * WHAT: pdIbkrNative_ treats a MISSING asset class like STK for a plain
+ * ticker (a USD position whose symbol has no space gets its .US name; an
+ * option or class-share description is never read without its class). A position
+ * whose asset class is present and is not STK (an option, a fund, a bond)
+ * still gets none, and a link still needs exactly one position with that
+ * name and currency. Nothing else changes.
+ * GATE: none (a present asset class reads exactly as in v1.5.22).
+ * Functions added 0, removed 0. Changed: pdIbkrNative_ (one condition).
+ * Harness: tests/test_pd_v1523_asset_class.js (REAL file; the v1.5.22 base
+ * is rebuilt by reversing these edits, SHA-256 pinned).
+ * ROLLBACK: re-paste v1.5.22.
  *
  * v1.5.22 (2026-11-19)  (TOTAL-RETURN: A HOLDING'S P&L ON PORTFOLIO_DECISION
  *                        COUNTS THE DIVIDENDS IT RECEIVED; ALL v1.5.21 logic
@@ -3020,7 +3044,7 @@ function getMyPortfolioStrictThreshold_(propertyName, fallback) {
  * 'Portfolio_Decision' sheet. Render-only: no action logic in GAS (§8).
  * ========================================================================= */
 
-var PD_VERSION = '1.5.22';
+var PD_VERSION = '1.5.23';
 var PD_SHEET = 'Portfolio_Decision';
 var PD_ENDPOINT = '/sheet-rows/portfolio-actions';
 var PD_DEFAULT_BACKEND = 'https://tadawul-fast-bridge.onrender.com';
@@ -3791,7 +3815,10 @@ function pdIbkrCentsText_(cents) {
 /** PURE: the decision Symbol an IBKR position stands for: a USD stock is
  * SYMBOL.US (IBKR 'BRK B' -> 'BRK-B.US'); anything else links nothing. */
 function pdIbkrNative_(symbol, currency, assetClass) {
-  if (assetClass !== 'STK' || currency !== 'USD') return '';
+  /* v1.5.23: a missing asset class reads as STK for a plain ticker (no space: an option or a class-share
+     description is never read without its class); a present class that is not STK gets no native name */
+  if ((assetClass && assetClass !== 'STK') || currency !== 'USD') return '';
+  if (!assetClass && /\s/.test(String(symbol || ''))) return '';
   var s = String(symbol || '').replace(/\s+/g, '-');
   return /^[A-Z0-9][A-Z0-9.\-]{0,15}$/.test(s) ? s + '.US' : '';
 }

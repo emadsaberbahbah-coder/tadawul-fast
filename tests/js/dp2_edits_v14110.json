@@ -1,0 +1,58 @@
+[
+ [
+  " * Version: 1.4.11 (2026-11-30)\n *   1.4.11: [STEP-LOG] A RUN THAT IS STOPPED SAYS WHERE IT WAS (full review of 30 Nov: of the 9 hourly runs after 1.4.10\n *          went live, the 02:40 run was still stopped at the 6-minute limit and the 04:40 run took 328 s, while the\n *          recorded page builds took 33-144 s; the stopped run's log held only 'Exceeded maximum execution time').\n *          Now each step of a run writes one console line with the seconds used so far: the run's start and path,\n *          each page's start, end or skip, the price-history download (a fetch of 20 s or more, and the total:\n *          names, fetched, cached) and a wait of 5 s or more for the bars cache lock. A stopped run's Cloud log then\n *          ends at the step it was in. No symbol and no amount is written. Script Property DP2_STEP_LOG = 0 / off /\n *          false / no = no lines. Nothing on either page changes.\n *          [OFFER-STOP] The 'Dyn stop' cell of a holding under a cash offer whose sale is manual read 'no broker stop\n *          - place <stop>' while its final decision (Today Action Plan 1.9.0) asks for no stop order. When the final\n *          row says 'no stop order is asked for', the cell reads 'no broker stop - none asked (cash offer, manual\n *          sale)'. PURE dp2FinalNoStop_.\n *   1.4.10: [RUN-BUDGET]",
+  " * Version: 1.4.10 (2026-11-29)\n *   1.4.10: [RUN-BUDGET]"
+ ],
+ [
+  "var DP2_VERSION = '1.4.11';",
+  "var DP2_VERSION = '1.4.10';"
+ ],
+ [
+  "/* v1.4.11 [STEP-LOG]: Script Property DP2_STEP_LOG (default ON; 0 / off / false / no = no step lines). One console line\n * per step of a run with the seconds used so far, so a run stopped at 6 minutes shows in its Cloud log which step it\n * was in. No symbol and no amount. */\nvar DP2_STEP_LOG_PROP_ = 'DP2_STEP_LOG';\nfunction dp2StepLogOn_() { return !/^\\s*(0|off|false|no)\\s*$/i.test(dp2Prop_(DP2_STEP_LOG_PROP_)); }\n/* PURE: the line of one step. */\nfunction dp2StepLine_(label, elapsedMs) { return '[DP2 ' + DP2_VERSION + '] ' + dp2Str_(label) + ' @' + Math.round((Number(elapsedMs) || 0) / 1000) + 's'; }\nfunction dp2StepLog_(label) {\n  try { if (dp2StepLogOn_()) console.log(dp2StepLine_(label, dp2RunElapsed_())); } catch (e) {}\n}\n/* PURE (v1.4.11 [OFFER-STOP]): the final row asks for no stop order (a cash offer whose sale is manual). */\nfunction dp2FinalNoStop_(r) { return !!r && /no stop order is asked for/i.test(dp2Str_(r.todo)); }\n/* PURE (v1.4.11): the self-test line of the two rules on fixed inputs. */\nfunction dp2StepCoreOk_() {\n  try {\n    var line = dp2StepLine_('pd start', 12400) === '[DP2 ' + DP2_VERSION + '] pd start @12s';\n    var no = dp2FinalNoStop_({ todo: 'Hold; cash offer 16.25 until 2026-12-10: the sale is the owner\\'s manual decision - no stop order is asked for.' }) &&\n             !dp2FinalNoStop_({ todo: 'Hold; stop 35.74.' }) && !dp2FinalNoStop_(null);\n    var cell = dp2StopOfRecordText_(15.22, 15.54, null, true, null, 15.37, { noStopAsked: true }).indexOf('no broker stop \\u2014 none asked (cash offer, manual sale)') > 0 &&\n               dp2StopOfRecordText_(15.22, 15.54, null, true, null, null, {}).indexOf('no broker stop \\u2014 place 15.22') > 0;\n    return line && no && cell;\n  } catch (e) { return false; }\n}\n/* PURE: the note for a copied cockpit status whose state reads 'running'",
+  "/* PURE: the note for a copied cockpit status whose state reads 'running'"
+ ],
+ [
+  "    if (adm && !adm.admit) { res[page] = { rows: 0, skipped: true }; skipped = page; skipNote = dp2BudgetSkipNote_(adm); dp2StepLog_(page + ' skipped: ' + skipNote); continue; }\n    var pageT0 = new Date().getTime();\n    dp2StepLog_(page + ' start');   // v1.4.11 [STEP-LOG]\n    try { res[page] = page === 'pd' ? buildPortfolioDecisionV2() : buildTop10V2(); }\n    catch (eB) { res[page] = { rows: 0, error: String(eB && eB.message || eB) }; if (!firstErr) firstErr = eB; }\n    if (res[page] && res[page].error === undefined) dp2PageMsRecord_(page, new Date().getTime() - pageT0);   // a failed build is not a build time\n    dp2StepLog_(page + (res[page] && res[page].error !== undefined ? ' failed' : ' done') + ' in ' + Math.round((new Date().getTime() - pageT0) / 1000) + 's');",
+  "    if (adm && !adm.admit) { res[page] = { rows: 0, skipped: true }; skipped = page; skipNote = dp2BudgetSkipNote_(adm); continue; }\n    var pageT0 = new Date().getTime();\n    try { res[page] = page === 'pd' ? buildPortfolioDecisionV2() : buildTop10V2(); }\n    catch (eB) { res[page] = { rows: 0, error: String(eB && eB.message || eB) }; if (!firstErr) firstErr = eB; }\n    if (res[page] && res[page].error === undefined) dp2PageMsRecord_(page, new Date().getTime() - pageT0);   // a failed build is not a build time"
+ ],
+ [
+  "  var msg = 'Decision Pages v2 built in ' + Math.round((Date.now() - t0) / 1000) + 's - ' + part(order[0]) + ' \\u00b7 ' + part(order[1]);\n  try { dp2EnsureStaleFlags_(); } catch (eF) { Logger.log('stale-row flags skipped: ' + eF); }\n  dp2StepLog_('stale-row flags done');   // v1.4.11 [STEP-LOG]",
+  "  var msg = 'Decision Pages v2 built in ' + Math.round((Date.now() - t0) / 1000) + 's - ' + part(order[0]) + ' \\u00b7 ' + part(order[1]);\n  try { dp2EnsureStaleFlags_(); } catch (eF) { Logger.log('stale-row flags skipped: ' + eF); }"
+ ],
+ [
+  "  DP2X_MEMO_ = {};\n  dp2StepLog_('run start: ' + (dp2RpOn_() ? 'render priority' : (dp2BudgetOn_() ? 'run budget' : 'v1.4.9 order')));   // v1.4.11\n  if (dp2RpOn_()) return dp2RpBuildBoth_(ss, t0);   // v1.2.34 [RENDER-PRIORITY] (gate on only)",
+  "  DP2X_MEMO_ = {};\n  if (dp2RpOn_()) return dp2RpBuildBoth_(ss, t0);   // v1.2.34 [RENDER-PRIORITY] (gate on only)"
+ ],
+ [
+  "function dp2LoadBars_(symbols, sinceDate) {\n  var cache = null, out = {}, changed = false;\n  var lbT0 = new Date().getTime(), nFetched = 0, nCached = 0;   // v1.4.11 [STEP-LOG]",
+  "function dp2LoadBars_(symbols, sinceDate) {\n  var cache = null, out = {}, changed = false;"
+ ],
+ [
+  "    var key = dp2YahooKey_(sym), res = null, err = [], fT0 = new Date().getTime();",
+  "    var key = dp2YahooKey_(sym), res = null, err = [];"
+ ],
+ [
+  "    if (res.stale) nCached++; else nFetched++;   // v1.4.11 [STEP-LOG]\n    if (new Date().getTime() - fT0 >= 20000) dp2StepLog_('bars: name ' + (i + 1) + ' of ' + symbols.length + ' took ' + Math.round((new Date().getTime() - fT0) / 1000) + 's');\n    DP2X_MEMO_[sym] = res;\n    out[sym] = res;",
+  "    DP2X_MEMO_[sym] = res;\n    out[sym] = res;"
+ ],
+ [
+  "    try { dp2BarsCacheWrite_(cache); } catch (e3) {}\n  }\n  if (nFetched + nCached) dp2StepLog_('bars: ' + (nFetched + nCached) + ' names, ' + nFetched + ' fetched, ' + nCached + ' cached, ' + Math.round((new Date().getTime() - lbT0) / 1000) + 's');   // v1.4.11\n  return out;\n}",
+  "    try { dp2BarsCacheWrite_(cache); } catch (e3) {}\n  }\n  return out;\n}"
+ ],
+ [
+  "function dp2BarsCacheWrite_(map) {\n  var lkT0 = new Date().getTime();\n  var lock = dp2Lock_(10000);   // v1.2.9: never two writers on the cache sheet\n  if (new Date().getTime() - lkT0 >= 5000) dp2StepLog_('bars cache lock waited ' + Math.round((new Date().getTime() - lkT0) / 1000) + 's' + (lock ? '' : ', not written'));   // v1.4.11",
+  "function dp2BarsCacheWrite_(map) {\n  var lock = dp2Lock_(10000);   // v1.2.9: never two writers on the cache sheet"
+ ],
+ [
+  "  else if (cov.noStopAsked === true) line2 = 'no broker stop \\u2014 none asked (cash offer, manual sale)';   // v1.4.11 [OFFER-STOP]\n  else line2 = 'no broker stop \\u2014 ' + (verify ? 'verify first' : 'place ' + rec);\n  return rec + pct + ' stop of record\\n' + line2",
+  "  else line2 = 'no broker stop \\u2014 ' + (verify ? 'verify first' : 'place ' + rec);\n  return rec + pct + ' stop of record\\n' + line2"
+ ],
+ [
+  "verifyOnly: dp2FinalVerifyOnly_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) });   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked",
+  "verifyOnly: dp2FinalVerifyOnly_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row) });   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds"
+ ],
+ [
+  "  checks.push({ name: 'run budget (DP2_RUN_BUDGET): ' + (dp2BudgetOn_() ? 'on' : 'off') + ' \\u00b7 recorded pd ' + dp2PageMsHist_('pd').length + ', t10 ' + dp2PageMsHist_('t10').length + ' \\u00b7 core ' + (dp2BudgetCoreOk_() ? 'ok' : 'FAIL'), ok: dp2BudgetCoreOk_() });   // v1.4.10\n  checks.push({ name: 'step log (DP2_STEP_LOG): ' + (dp2StepLogOn_() ? 'on' : 'off') + ' \\u00b7 offer stop wording \\u00b7 core ' + (dp2StepCoreOk_() ? 'ok' : 'FAIL'), ok: dp2StepCoreOk_() });   // v1.4.11",
+  "  checks.push({ name: 'run budget (DP2_RUN_BUDGET): ' + (dp2BudgetOn_() ? 'on' : 'off') + ' \\u00b7 recorded pd ' + dp2PageMsHist_('pd').length + ', t10 ' + dp2PageMsHist_('t10').length + ' \\u00b7 core ' + (dp2BudgetCoreOk_() ? 'ok' : 'FAIL'), ok: dp2BudgetCoreOk_() });   // v1.4.10"
+ ]
+]

@@ -1,5 +1,8 @@
 'use strict';
 /* tests/js/dp2_history.js - the reviewed 27_Decision_Pages_v2.gs files rebuilt from the delivered one.
+ * 2026-11-30: v1.4.11 [STEP-LOG / OFFER-STOP] is delivered; the v1.4.10 harness reads the v1.4.10 file rebuilt by
+ * reversing the enumerated v1.4.11 hunks (tests/js/dp2_edits_v14110.json), SHA-256 pinned; the older harnesses chain
+ * through it.
  * 2026-11-29 (evening): v1.4.10 [RUN-BUDGET] is delivered; the v1.4.9 harness reads the v1.4.9 file rebuilt by reversing
  * the enumerated v1.4.10 hunks (tests/js/dp2_edits_v14100.json), SHA-256 pinned; the older harnesses chain through it.
  * 2026-11-29: v1.4.9 [ONE-WORD] is delivered; the v1.4.8 harness reads the v1.4.8 file rebuilt by reversing the
@@ -35,6 +38,7 @@
  */
 const crypto = require('crypto');
 const assert = require('assert');
+const V14100_SHA256 = '81c8ad12204ab1007524da3b867d97482f8ec65cc1724f5541c3a91289427ee7';   // v1.4.10 (origin/main 46904f6)
 const V1490_SHA256 = 'cd3af3c18423b65a454acd5f038ab36febb407130e61a87a486aec9ea2bfdb6d';   // v1.4.9 (origin/main fadfd69)
 const V1480_SHA256 = 'a6510253349dbc10645ae4a21f1812b25463fc8aeef0013002f02eef221d48ba';   // v1.4.8 (origin/main a4c8d99)
 const V1470_SHA256 = '8d7e7daf0c0dfbb656e5386081e7d759eff76523fb21003e34b7c5200e6fefe1';   // v1.4.7 (origin/main a739438)
@@ -50,6 +54,7 @@ const V1300_SHA256 = 'f670ad1cd2ccadfbd4a4b60028ceaeacf0939f51a6ea4407d0bbe4a033
 const V1236_SHA256 = '487c0778e1f509eb9ee60e91d4603ed884367719af1b065e6231b723bb1f10f3';   // v1.2.36 (origin/main 58910af)
 const V1235_SHA256 = 'dc88cfab7cc706b391f6288dcc44d8e9e0cf6479015b22a725f134c6fd694abf';   // v1.2.35 (origin/main 772a497)
 const V1234_SHA256 = '992fb7f77e0d4c4c59f1eb6fb42b7b45be41e1ffaa47957797222662246811c0';   // v1.2.34 (origin/main bdf2da2)
+const EDITS_V14110 = require('./dp2_edits_v14110.json');
 const EDITS_V14100 = require('./dp2_edits_v14100.json');
 const EDITS_V1490 = require('./dp2_edits_v1490.json');
 const EDITS_V1480 = require('./dp2_edits_v1480.json');
@@ -75,7 +80,13 @@ function reverse(source, edits, label, pin) {
   assert.equal(sha(prior), pin, label + ' may change only its enumerated hunks');
   return prior;
 }
+function v14100Source(source) {
+  const h = sha(source);
+  if (h === V14100_SHA256 || h === V1490_SHA256 || h === V1480_SHA256 || h === V1470_SHA256 || h === V1460_SHA256 || h === V1450_SHA256 || h === V1440_SHA256 || h === V1430_SHA256 || h === V1420_SHA256 || h === V1410_SHA256 || h === V1400_SHA256 || h === V1301_SHA256 || h === V1300_SHA256 || h === V1236_SHA256 || h === V1235_SHA256 || h === V1234_SHA256) return source;
+  return reverse(source, EDITS_V14110, 'v1.4.11', V14100_SHA256);
+}
 function v1490Source(source) {
+  source = v14100Source(source);   // 2026-11-30: the v1.4.11 hunks come off first
   const h = sha(source);
   if (h === V1490_SHA256 || h === V1480_SHA256 || h === V1470_SHA256 || h === V1460_SHA256 || h === V1450_SHA256 || h === V1440_SHA256 || h === V1430_SHA256 || h === V1420_SHA256 || h === V1410_SHA256 || h === V1400_SHA256 || h === V1301_SHA256 || h === V1300_SHA256 || h === V1236_SHA256 || h === V1235_SHA256 || h === V1234_SHA256) return source;
   return reverse(source, EDITS_V14100, 'v1.4.10', V1490_SHA256);
@@ -157,4 +168,4 @@ function v1234Source(source) {
   if (sha(source) === V1234_SHA256) return source;
   return reverse(v1235Source(source), EDITS_V1235, 'v1.2.35', V1234_SHA256);
 }
-module.exports = { v1490Source, V1490_SHA256, EDITS_V14100, v1480Source, V1480_SHA256, EDITS_V1490, v1470Source, V1470_SHA256, EDITS_V1480, v1460Source, V1460_SHA256, EDITS_V1470, v1450Source, V1450_SHA256, EDITS_V1460, v1440Source, V1440_SHA256, EDITS_V1450, v1430Source, V1430_SHA256, EDITS_V1440, v1420Source, V1420_SHA256, EDITS_V1430, v1410Source, V1410_SHA256, EDITS_V1420, v1400Source, V1400_SHA256, EDITS_V1410, v1301Source, V1301_SHA256, EDITS_V1400, v1300Source, v1236Source, v1235Source, v1234Source, V1300_SHA256, V1236_SHA256, V1235_SHA256, V1234_SHA256, EDITS_V1301, EDITS_V1300, EDITS_V1236, EDITS_V1235 };
+module.exports = { v14100Source, V14100_SHA256, EDITS_V14110, v1490Source, V1490_SHA256, EDITS_V14100, v1480Source, V1480_SHA256, EDITS_V1490, v1470Source, V1470_SHA256, EDITS_V1480, v1460Source, V1460_SHA256, EDITS_V1470, v1450Source, V1450_SHA256, EDITS_V1460, v1440Source, V1440_SHA256, EDITS_V1450, v1430Source, V1430_SHA256, EDITS_V1440, v1420Source, V1420_SHA256, EDITS_V1430, v1410Source, V1410_SHA256, EDITS_V1420, v1400Source, V1400_SHA256, EDITS_V1410, v1301Source, V1301_SHA256, EDITS_V1400, v1300Source, v1236Source, v1235Source, v1234Source, V1300_SHA256, V1236_SHA256, V1235_SHA256, V1234_SHA256, EDITS_V1301, EDITS_V1300, EDITS_V1236, EDITS_V1235 };
