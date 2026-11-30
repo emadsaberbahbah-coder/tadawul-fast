@@ -1,7 +1,19 @@
 /**
  * 27_Decision_Pages_v2.gs
  * Emad Bahbah Financial Advisor — Decision Pages v2 renderer
- * Version: 1.4.10 (2026-11-29)
+ * Version: 1.4.11 (2026-11-30)
+ *   1.4.11: [STEP-LOG] A RUN THAT IS STOPPED SAYS WHERE IT WAS (full review of 30 Nov: of the 9 hourly runs after 1.4.10
+ *          went live, the 02:40 run was still stopped at the 6-minute limit and the 04:40 run took 328 s, while the
+ *          recorded page builds took 33-144 s; the stopped run's log held only 'Exceeded maximum execution time').
+ *          Now each step of a run writes one console line with the seconds used so far: the run's start and path,
+ *          each page's start, end or skip, the price-history download (a fetch of 20 s or more, and the total:
+ *          names, fetched, cached) and a wait of 5 s or more for the bars cache lock. A stopped run's Cloud log then
+ *          ends at the step it was in. No symbol and no amount is written. Script Property DP2_STEP_LOG = 0 / off /
+ *          false / no = no lines. Nothing on either page changes.
+ *          [OFFER-STOP] The 'Dyn stop' cell of a holding under a cash offer whose sale is manual read 'no broker stop
+ *          - place <stop>' while its final decision (Today Action Plan 1.9.0) asks for no stop order. When the final
+ *          row says 'no stop order is asked for', the cell reads 'no broker stop - none asked (cash offer, manual
+ *          sale)'. PURE dp2FinalNoStop_.
  *   1.4.10: [RUN-BUDGET] THE SECOND PAGE STARTS ONLY WHEN IT CAN FINISH (full review of 29 Nov: buildDecisionPagesV2 ran
  *          past Apps Script's 6-minute limit on 15 of its hourly runs in 7 days, about 9.6%, 'Exceeded maximum
  *          execution time'). The second page started whenever the first had used under DP2X.RUN_SOFT_LIMIT_MS (4.5 min),
@@ -583,7 +595,7 @@
  * CONVENTIONS: ES5 only; no onOpen here (01_Menu owns the menu).
  */
 'use strict';
-var DP2_VERSION = '1.4.10';   // lockstep with the header
+var DP2_VERSION = '1.4.11';   // lockstep with the header
 var DP2 = {
   SHEET_PD: 'Portfolio_Decision_v2',
   SHEET_T10: 'Top_10_Investments_v2',
@@ -793,6 +805,29 @@ function dp2BudgetAdmit_(page) {
 function dp2BudgetSkipNote_(adm) {
   return adm && adm.need !== null ? 'it needs about ' + Math.round(adm.need / 1000) + ' s and ' + Math.max(0, Math.round(adm.left / 1000)) + ' s were left before 5.5 min' : 'the first page used ' + Math.round(dp2RunElapsed_() / 1000) + ' s of the 6-minute limit';
 }
+/* v1.4.11 [STEP-LOG]: Script Property DP2_STEP_LOG (default ON; 0 / off / false / no = no step lines). One console line
+ * per step of a run with the seconds used so far, so a run stopped at 6 minutes shows in its Cloud log which step it
+ * was in. No symbol and no amount. */
+var DP2_STEP_LOG_PROP_ = 'DP2_STEP_LOG';
+function dp2StepLogOn_() { return !/^\s*(0|off|false|no)\s*$/i.test(dp2Prop_(DP2_STEP_LOG_PROP_)); }
+/* PURE: the line of one step. */
+function dp2StepLine_(label, elapsedMs) { return '[DP2 ' + DP2_VERSION + '] ' + dp2Str_(label) + ' @' + Math.round((Number(elapsedMs) || 0) / 1000) + 's'; }
+function dp2StepLog_(label) {
+  try { if (dp2StepLogOn_()) console.log(dp2StepLine_(label, dp2RunElapsed_())); } catch (e) {}
+}
+/* PURE (v1.4.11 [OFFER-STOP]): the final row asks for no stop order (a cash offer whose sale is manual). */
+function dp2FinalNoStop_(r) { return !!r && /no stop order is asked for/i.test(dp2Str_(r.todo)); }
+/* PURE (v1.4.11): the self-test line of the two rules on fixed inputs. */
+function dp2StepCoreOk_() {
+  try {
+    var line = dp2StepLine_('pd start', 12400) === '[DP2 ' + DP2_VERSION + '] pd start @12s';
+    var no = dp2FinalNoStop_({ todo: 'Hold; cash offer 16.25 until 2026-12-10: the sale is the owner\'s manual decision - no stop order is asked for.' }) &&
+             !dp2FinalNoStop_({ todo: 'Hold; stop 35.74.' }) && !dp2FinalNoStop_(null);
+    var cell = dp2StopOfRecordText_(15.22, 15.54, null, true, null, 15.37, { noStopAsked: true }).indexOf('no broker stop \u2014 none asked (cash offer, manual sale)') > 0 &&
+               dp2StopOfRecordText_(15.22, 15.54, null, true, null, null, {}).indexOf('no broker stop \u2014 place 15.22') > 0;
+    return line && no && cell;
+  } catch (e) { return false; }
+}
 /* PURE: the note for a copied cockpit status whose state reads 'running' ('' otherwise). lastRun is that line's
  * 'Last run yyyy-MM-dd HH:mm:ss' (Riyadh), which a running render stamps with its start. */
 function dp2RpRunningNoteCore_(status, lastRun, nowMs) {
@@ -817,11 +852,13 @@ function dp2RpBuildBoth_(ss, t0, noYield) {
   for (var i = 0; i < order.length; i++) {
     var page = order[i];
     var adm = i > 0 ? dp2BudgetAdmit_(page) : null;   // v1.4.10 [RUN-BUDGET]
-    if (adm && !adm.admit) { res[page] = { rows: 0, skipped: true }; skipped = page; skipNote = dp2BudgetSkipNote_(adm); continue; }
+    if (adm && !adm.admit) { res[page] = { rows: 0, skipped: true }; skipped = page; skipNote = dp2BudgetSkipNote_(adm); dp2StepLog_(page + ' skipped: ' + skipNote); continue; }
     var pageT0 = new Date().getTime();
+    dp2StepLog_(page + ' start');   // v1.4.11 [STEP-LOG]
     try { res[page] = page === 'pd' ? buildPortfolioDecisionV2() : buildTop10V2(); }
     catch (eB) { res[page] = { rows: 0, error: String(eB && eB.message || eB) }; if (!firstErr) firstErr = eB; }
     if (res[page] && res[page].error === undefined) dp2PageMsRecord_(page, new Date().getTime() - pageT0);   // a failed build is not a build time
+    dp2StepLog_(page + (res[page] && res[page].error !== undefined ? ' failed' : ' done') + ' in ' + Math.round((new Date().getTime() - pageT0) / 1000) + 's');
     dp2RpStamp_(page, new Date().getTime());
   }
   var name = function (p) { return p === 'pd' ? DP2.SHEET_PD : DP2.SHEET_T10; };
@@ -833,6 +870,7 @@ function dp2RpBuildBoth_(ss, t0, noYield) {
   };
   var msg = 'Decision Pages v2 built in ' + Math.round((Date.now() - t0) / 1000) + 's - ' + part(order[0]) + ' \u00b7 ' + part(order[1]);
   try { dp2EnsureStaleFlags_(); } catch (eF) { Logger.log('stale-row flags skipped: ' + eF); }
+  dp2StepLog_('stale-row flags done');   // v1.4.11 [STEP-LOG]
   try { ss.toast(msg, 'Decision Pages v2 ' + DP2_VERSION, skipped || firstErr ? 20 : 8); } catch (e) {}
   if (firstErr) throw firstErr;
   return { ok: true, pd: res.pd, t10: res.t10, ms: Date.now() - t0, order: order.join(',') };
@@ -1109,6 +1147,7 @@ function buildDecisionPagesV2() {
   var t0 = dp2RunStart_();
   var ss = SpreadsheetApp.getActive();
   DP2X_MEMO_ = {};
+  dp2StepLog_('run start: ' + (dp2RpOn_() ? 'render priority' : (dp2BudgetOn_() ? 'run budget' : 'v1.4.9 order')));   // v1.4.11
   if (dp2RpOn_()) return dp2RpBuildBoth_(ss, t0);   // v1.2.34 [RENDER-PRIORITY] (gate on only)
   if (dp2BudgetOn_()) return dp2RpBuildBoth_(ss, t0, true);   // v1.4.10 [RUN-BUDGET]: the page built longest ago first, no yield (Codex P2 on #1123)
   // v1.2.1: a refresh never seeds the _IBKR_* tabs — missing broker inputs are reported as unknown (menu: Seed IBKR Tabs)
@@ -2350,7 +2389,9 @@ function dp2BarsCacheRead_() {
   return out;
 }
 function dp2BarsCacheWrite_(map) {
+  var lkT0 = new Date().getTime();
   var lock = dp2Lock_(10000);   // v1.2.9: never two writers on the cache sheet
+  if (new Date().getTime() - lkT0 >= 5000) dp2StepLog_('bars cache lock waited ' + Math.round((new Date().getTime() - lkT0) / 1000) + 's' + (lock ? '' : ', not written'));   // v1.4.11
   if (!lock) return false;
   try { return dp2BarsCacheWriteLocked_(map); } finally { dp2Unlock_(lock); }
 }
@@ -2379,12 +2420,13 @@ function dp2BarsCacheWriteLocked_(map) {
 /* Loads daily bars for a list of TFB symbols: backend route (if configured) → Yahoo → Stooq (US) → cached rows (stale). */
 function dp2LoadBars_(symbols, sinceDate) {
   var cache = null, out = {}, changed = false;
+  var lbT0 = new Date().getTime(), nFetched = 0, nCached = 0;   // v1.4.11 [STEP-LOG]
   var rg = dp2RangeFor_(sinceDate);   // v1.2.11: the history must reach the oldest entry the caller replays
   for (var i = 0; i < symbols.length; i++) {
     var sym = dp2Str_(symbols[i]).trim();
     if (!sym || out[sym]) continue;
     if (DP2X_MEMO_[sym] && (DP2X_MEMO_[sym].keep || DP2X.KEEP_BARS) >= rg.keep) { out[sym] = DP2X_MEMO_[sym]; continue; }
-    var key = dp2YahooKey_(sym), res = null, err = [];
+    var key = dp2YahooKey_(sym), res = null, err = [], fT0 = new Date().getTime();
     // v1.2.23: each provider call is skipped once the run's download budget is spent → the cached bars below
     var over = function () { return DP2X.FETCH_BUDGET_MS > 0 && dp2RunElapsed_() > DP2X.FETCH_BUDGET_MS; };
     if (over()) err.push('download time budget used (' + Math.round(DP2X.FETCH_BUDGET_MS / 1000) + ' s) — cached bars');
@@ -2401,6 +2443,8 @@ function dp2LoadBars_(symbols, sinceDate) {
       res = (c && c.bars.length) ? { bars: c.bars, last: c.bars[c.bars.length - 1].c, ccy: dp2DivLogOn_() ? dp2CachedCcy_(sym) : '', marketState: '', source: (c.source || 'cache') + ' (cached)', key: c.key, fetched: c.fetched, stale: true, error: err.join(' · ') }
                                  : { bars: [], last: null, ccy: '', marketState: '', source: '', key: key, fetched: '', stale: true, error: err.join(' · ') || 'no data' };
     }
+    if (res.stale) nCached++; else nFetched++;   // v1.4.11 [STEP-LOG]
+    if (new Date().getTime() - fT0 >= 20000) dp2StepLog_('bars: name ' + (i + 1) + ' of ' + symbols.length + ' took ' + Math.round((new Date().getTime() - fT0) / 1000) + 's');
     DP2X_MEMO_[sym] = res;
     out[sym] = res;
     if (i < symbols.length - 1 && DP2X.FETCH_SLEEP_MS && !over()) Utilities.sleep(DP2X.FETCH_SLEEP_MS);
@@ -2411,6 +2455,7 @@ function dp2LoadBars_(symbols, sinceDate) {
     for (var s in out) if (out.hasOwnProperty(s) && !out[s].stale) cache[s] = dp2RpOn_() ? dp2RpKeepOlder_(cache[s], out[s]) : out[s];   // v1.2.34 (gate on only)
     try { dp2BarsCacheWrite_(cache); } catch (e3) {}
   }
+  if (nFetched + nCached) dp2StepLog_('bars: ' + (nFetched + nCached) + ' names, ' + nFetched + ' fetched, ' + nCached + ' cached, ' + Math.round((new Date().getTime() - lbT0) / 1000) + 's');   // v1.4.11
   return out;
 }
 
@@ -2657,6 +2702,7 @@ function dp2StopOfRecordText_(recStop, last, brokerStop, known, lastStop, v2Stop
   }
   else if (!known) line2 = 'broker orders not read';
   else if (lastStop) line2 = 'broker ' + dp2Fmt_(lastStop, 2) + ' not working \u2014 ' + (verify ? 'verify first' : 'place ' + rec);
+  else if (cov.noStopAsked === true) line2 = 'no broker stop \u2014 none asked (cash offer, manual sale)';   // v1.4.11 [OFFER-STOP]
   else line2 = 'no broker stop \u2014 ' + (verify ? 'verify first' : 'place ' + rec);
   return rec + pct + ' stop of record\n' + line2 + (v2Stop ? '\nv2 rule ' + dp2Fmt_(v2Stop, 2) + ' (analysis)' : '');
 }
@@ -4444,7 +4490,7 @@ function buildPortfolioDecisionV2() {
       else { sig.alert = false; sig.advisory = false; }
       var fAct = dp2FinalAction_(l.symbol, fc.row); if (fAct) actions.push(fAct);
       if (fc.row && fc.row.stop) dynTxt = dp2StopOfRecordText_(fc.row.stop, last, brokerStop, ib.ordersKnown, br.lastStop, x ? x.stop : null,
-          { covered: ib.ordersKnown ? br.stopQty : null, shares: posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row) });   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds
+          { covered: ib.ordersKnown ? br.stopQty : null, shares: posShares, verifyOnly: dp2FinalVerifyOnly_(fc.row), planHolds: dp2FinalHoldsStop_(fc.row), noStopAsked: dp2FinalNoStop_(fc.row) });   // 1.4.3 [STOP-OF-RECORD]; 1.4.4 planHolds; 1.4.11 noStopAsked
     }
     sigKinds.push(fin.on && fc.kind ? fc.kind : sig.kind);
     trows.push([l.symbol, dp2Str_(l.name) + ' · ' + dp2Str_(m2.sector || '') + ' · ' + (l.holdingDays !== null ? l.holdingDays + ' d' : '') + (m2.rsi !== null && m2.rsi !== undefined ? ' · RSI ' + Math.round(m2.rsi) : '') + dp2ReturnNameTxt_(l, lfx, dp2ReturnColOn_()), spark, l.shares, cost, last, l.mvSar, navSar ? l.mvSar / navSar : null, dp2LotReturn_(l, lfx, dp2ReturnColOn_()), (!ib.ordersKnown && br.n > 0 ? (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + '\n(UNVERIFIED — stale/undated snapshot)' : (br.tp ? dp2Fmt_(br.tp, 2) : '—') + ' / ' + (br.stop ? dp2Fmt_(br.stop, 2) : '—') + (br.active === 0 && (br.lastTp || br.lastStop) ? '\n(last ' + (br.lastTp ? dp2Fmt_(br.lastTp, 2) : '—') + ' / ' + (br.lastStop ? dp2Fmt_(br.lastStop, 2) : '—') + ' not working)' : (br.state === 'partial' ? (br.stop ? '\nno active TP' : '\nNO ACTIVE STOP' + (br.lastStop ? ' (last ' + dp2Fmt_(br.lastStop, 2) + ')' : '')) : (tpPct !== null ? '\nTP ' + dp2Pct_(tpPct, 1) : '')))), dynTxt, engTxt, ostat, decision]);
@@ -5020,6 +5066,7 @@ function dp2SelfTest() {
   checks.push({ name: 'symbol keys (GOOGLEFINANCE / chart API)', ok: gfOk });
   checks.push({ name: 'one word on the engine tiles (DP2_ONE_WORD): ' + (dp2OneWordOn_() ? 'on' : 'off') + ' \u00b7 core ' + (dp2OneWordCoreOk_() ? 'ok' : 'FAIL'), ok: dp2OneWordCoreOk_() });   // v1.4.9
   checks.push({ name: 'run budget (DP2_RUN_BUDGET): ' + (dp2BudgetOn_() ? 'on' : 'off') + ' \u00b7 recorded pd ' + dp2PageMsHist_('pd').length + ', t10 ' + dp2PageMsHist_('t10').length + ' \u00b7 core ' + (dp2BudgetCoreOk_() ? 'ok' : 'FAIL'), ok: dp2BudgetCoreOk_() });   // v1.4.10
+  checks.push({ name: 'step log (DP2_STEP_LOG): ' + (dp2StepLogOn_() ? 'on' : 'off') + ' \u00b7 offer stop wording \u00b7 core ' + (dp2StepCoreOk_() ? 'ok' : 'FAIL'), ok: dp2StepCoreOk_() });   // v1.4.11
   var fOk = dp2FinalCoreOk_(), fNow = dp2ReadFinal_(); checks.push({ name: 'one decision per stock (DP2_FINAL): ' + (fNow.on ? 'on' : 'off') + ' \u00b7 core ' + (fOk ? 'ok' : 'FAIL') + ' \u00b7 ' + (fNow.ok ? DP2_FINAL_SHEET + ' of ' + fNow.at + ' (' + Object.keys(fNow.rows).length + ' stocks)' : fNow.why), ok: fOk && (!fNow.on || fNow.ok) });   // v1.4.0
   if (dp2ExitSanityOn_()) { var xsOk = dp2ExitSanityCoreOk_(); checks.push({ name: 'exit sanity (DP2_EXIT_SANITY): on \u00b7 core ' + (xsOk ? 'ok' : 'FAIL') + ' (a history of another listing gives no signal; an ex-dividend gap is not a stop)', ok: xsOk }); }   // v1.2.33
   if (dp2StopRule_()) { var srOk = dp2StopRuleCoreOk_(); checks.push({ name: 'stop rule (DP2_STOP_RULE): fixed from ' + dp2StopRule_().from + ' \u00b7 core ' + (srOk ? 'ok' : 'FAIL') + ' (' + DP2X.FIXED_STOP_PCT + '% under the entry, time stop after ' + DP2X.TIME_STOP_SESSIONS + ' sessions)', ok: srOk }); }   // v1.2.35

@@ -1,0 +1,14 @@
+[
+ [
+  " * Version: 1.5.23\n *\n * v1.5.23 (2026-11-30)  (ASSET-CLASS: A POSITION WHOSE CAPTURE OMITS ITS\n *                        ASSET CLASS STILL LINKS; ALL v1.5.22 logic carried\n *                        verbatim)\n * ---------------------------------------------------------------\n * WHY (full review, Mon 30 Nov 2026 09:12 Riyadh; owner, 15 Nov 2026: this\n * page must not show a holding as BLOCK). The IBKR capture of 08:41 that\n * morning listed six positions; on one of them the asset_class field was\n * missing (the same contract read STK in every earlier capture). Only an\n * STK position gets a native symbol here, so that holding was left\n * unlinked: Portfolio_Decision showed it BLOCK (custody_unknown), withheld\n * the new-money verdict on every holding and left the KPI tiles blank,\n * while the shares, the currency and the broker's count all matched.\n * WHAT: pdIbkrNative_ treats a MISSING asset class like STK for a plain\n * ticker (a USD position whose symbol has no space gets its .US name; an\n * option or class-share description is never read without its class). A position\n * whose asset class is present and is not STK (an option, a fund, a bond)\n * still gets none, and a link still needs exactly one position with that\n * name and currency. Nothing else changes.\n * GATE: none (a present asset class reads exactly as in v1.5.22).\n * Functions added 0, removed 0. Changed: pdIbkrNative_ (one condition).\n * Harness: tests/test_pd_v1523_asset_class.js (REAL file; the v1.5.22 base\n * is rebuilt by reversing these edits, SHA-256 pinned).\n * ROLLBACK: re-paste v1.5.22.\n *\n * v1.5.22 (2026-11-19)",
+  " * Version: 1.5.22\n *\n * v1.5.22 (2026-11-19)"
+ ],
+ [
+  "var PD_VERSION = '1.5.23';",
+  "var PD_VERSION = '1.5.22';"
+ ],
+ [
+  "function pdIbkrNative_(symbol, currency, assetClass) {\n  /* v1.5.23: a missing asset class reads as STK for a plain ticker (no space: an option or a class-share\n     description is never read without its class); a present class that is not STK gets no native name */\n  if ((assetClass && assetClass !== 'STK') || currency !== 'USD') return '';\n  if (!assetClass && /\\s/.test(String(symbol || ''))) return '';",
+  "function pdIbkrNative_(symbol, currency, assetClass) {\n  if (assetClass !== 'STK' || currency !== 'USD') return '';"
+ ]
+]

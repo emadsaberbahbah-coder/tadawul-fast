@@ -20,8 +20,10 @@ const path = require('path');
 const crypto = require('crypto');
 const vm = require('vm');
 const ROOT = path.join(__dirname, '..');
-const NEW = fs.readFileSync(process.argv[2] || path.join(ROOT, 'apps_script', '27_Decision_Pages_v2.gs'), 'utf8');
 const HISTORY = require(path.join(ROOT, 'tests', 'js', 'dp2_history.js'));
+// 2026-11-30: v1.4.11 [STEP-LOG / OFFER-STOP] is delivered; this harness proves the v1.4.10 diff, so it reads the
+// v1.4.10 file rebuilt from the delivered one (tests/js/dp2_history.js: the v1.4.11 hunks reversed, SHA-256 pinned).
+const NEW = HISTORY.v14100Source(fs.readFileSync(process.argv[2] || path.join(ROOT, 'apps_script', '27_Decision_Pages_v2.gs'), 'utf8'));
 const EDITS = JSON.parse(fs.readFileSync(path.join(ROOT, 'tests', 'js', 'dp2_edits_v14100.json'), 'utf8'));
 const V1490_SHA256 = 'cd3af3c18423b65a454acd5f038ab36febb407130e61a87a486aec9ea2bfdb6d';   // v1.4.9 (origin/main fadfd69)
 const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
