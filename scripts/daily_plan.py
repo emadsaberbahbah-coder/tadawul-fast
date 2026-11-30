@@ -234,6 +234,8 @@ two duplicate orders. The rule, TFB_PLAN_KEEP_SIZE = off | observe (DEFAULT) | o
     share or under the minimum ticket waits in the pipeline: "cash: the kept picks hold their size; <n> SAR is left
     for a new pick, below <the minimum>".
   - When the cash no longer covers the kept sizes, the rule does not apply that day and the plan splits as before.
+  - The rule sizes every name that passed the checks before the cash, so a kept pick the equal split would leave out
+    for cash stays when its own size is covered (Codex P2 on #1129).
   observe changes no size: each pick whose size would differ carries a label "[observe] keep-size: ...", and the run
   prints counts. on applies it, and a kept pick reads "kept at the previous plan's <n> share(s)". Sizing is a live
   rule: on needs the owner's approval. off = 1.15.0.
@@ -1436,52 +1438,67 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             c["labels"].append("kept from the previous plan")
         elif low(c):
             c["labels"].append("score %s is under the entry level %s" % (fmt(c["score"], 1), fmt(s_in, 0)))
-    for c, why in left:
-        c["waiting"] = why_not(c, why)
-        pipeline.append(c)
-    entries: Dict[str, float] = {}
-    for p in picks:
-        entry = p["price"]
+    def entry_of(p: Dict[str, Any]) -> Tuple[float, str]:
+        """(the entry price, the ex-dividend label or '') of one name; it changes nothing."""
+        entry, word = p["price"], ""
         if k.get("exdiv_shift"):                                   # 1.15.0 [EXDIV-SHIFT]
             mkt, off = session_market(p["symbol"], p.get("ccy")), listing_offset(k, p["symbol"], p.get("ccy"))
             amt, word = exdiv_shift(cal.get(p["symbol"]) or {}, entry, off)
             price_at = (sources.get(p["symbol"]) or {}).get("quote_at") or k.get("cut_at")
             if word and not before_session(price_at, k.get("plan_date"), off, mkt):
                 amt, word = None, EXDIV_AFTER_OPEN                  # the price is already ex-dividend
-            if word:
-                p["labels"].append(word)
             if amt:
                 entry = round(entry - amt, 4)
-        entries[p["symbol"]] = entry
+        return entry, word
+
+    priced = {c["symbol"]: entry_of(c) for c in first}
+    entries: Dict[str, float] = {s: e for s, (e, _) in priced.items()}
     sized = {p["symbol"]: int(alloc // (entries[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks}
-    ksm = k.get("keep_size", "off")                                # 1.16.0 [KEEP-SIZE]
-    ks = (keep_size_plan(picks, entries, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"])
+    # 1.16.0 [KEEP-SIZE]: sized over every name that passed the checks before the cash (Codex P2 on #1129: the
+    # equal split can drop a kept pick whose own size the cash still covers)
+    ksm = k.get("keep_size", "off")
+    ks = (keep_size_plan(first, entries, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"])
           if ksm in ("observe", "on") else None)
     keep_info = {"mode": ksm, "applies": bool(ks and ks["applies"]), "why": (ks or {}).get("why", ""),
                  "kept": len((ks or {}).get("kept") or []), "changed": 0, "wait": len((ks or {}).get("wait") or {})}
     if ks and ks["applies"]:
-        keep_info["changed"] = sum(1 for p in picks if p["symbol"] in ks["qty"] and ks["qty"][p["symbol"]] != sized[p["symbol"]])
-        for p in list(picks):
-            sym = p["symbol"]
-            if sym in ks["wait"]:
-                left_sar, what = ks["wait"][sym]
-                words = "cash: the kept picks hold their size; %s SAR is left for a new pick, below %s" % (
-                    "{:,.0f}".format(left_sar), what)
-                if ksm == "on":
-                    p["waiting"] = words
-                    pipeline.append(p)
-                    picks.remove(p)
-                else:
-                    p["labels"].append("[observe] keep-size: would wait (%s)" % words)
-            elif ks["qty"][sym] != sized[sym]:
-                if ksm == "on":
-                    if sym in ks["kept"]:
-                        p["labels"].append("kept at the previous plan's %d share(s)" % ks["qty"][sym])
-                    sized[sym] = ks["qty"][sym]
-                else:
-                    p["labels"].append("[observe] keep-size: %d share(s) %s (today's split: %d)" % (
+        split = {p["symbol"] for p in picks}
+
+        def wait_words(sym: str) -> str:
+            left_sar, what = ks["wait"][sym]
+            return "cash: the kept picks hold their size; %s SAR is left for a new pick, below %s" % (
+                "{:,.0f}".format(left_sar), what)
+
+        keep_info["changed"] = sum(1 for c in first if (c["symbol"] in ks["qty"]) != (c["symbol"] in split)
+                                   or (c["symbol"] in split and ks["qty"].get(c["symbol"]) != sized[c["symbol"]]))
+        if ksm == "on":
+            for c in first:
+                if c["symbol"] in ks["kept"] and (c["symbol"] not in split or ks["qty"][c["symbol"]] != sized[c["symbol"]]):
+                    c["labels"].append("kept at the previous plan's %d share(s)" % ks["qty"][c["symbol"]])
+            picks = [c for c in first if c["symbol"] in ks["qty"]]
+            sized = dict(ks["qty"])
+            # a name the equal split left out for cash is now sized or waits for the kept picks; other reasons stay
+            left = [(c, why) for c, why in left if why[0] != "cash"] + [
+                (c, ("keep", wait_words(c["symbol"]))) for c in first if c["symbol"] in ks["wait"]]
+        else:
+            for c in first:
+                sym = c["symbol"]
+                if sym in ks["wait"] and sym in split:
+                    c["labels"].append("[observe] keep-size: would wait (%s)" % wait_words(sym))
+                elif sym in ks["qty"] and sym not in split:
+                    c["labels"].append("[observe] keep-size: would be bought, %d share(s) %s (today's split leaves it "
+                                       "out)" % (ks["qty"][sym], "as the previous plan sized it" if sym in ks["kept"]
+                                                 else "from the cash the kept picks leave"))
+                elif sym in ks["qty"] and ks["qty"][sym] != sized[sym]:
+                    c["labels"].append("[observe] keep-size: %d share(s) %s (today's split: %d)" % (
                         ks["qty"][sym], "as the previous plan sized it" if sym in ks["kept"] else
                         "from the cash the kept picks leave", sized[sym]))
+    for c, why in left:
+        c["waiting"] = why[1] if why[0] == "keep" else why_not(c, why)
+        pipeline.append(c)
+    for p in picks:
+        if priced[p["symbol"]][1]:
+            p["labels"].append(priced[p["symbol"]][1])
     for p in picks:
         fx = FX_TO_SAR[p["ccy"]]
         entry = entries[p["symbol"]]

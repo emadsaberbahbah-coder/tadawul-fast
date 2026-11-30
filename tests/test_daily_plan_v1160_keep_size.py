@@ -142,3 +142,38 @@ def test_k3_switch_pin_and_workflow(monkeypatch):
         assert dp.knobs()["keep_size"] == want
     raw = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
     assert "TFB_PLAN_KEEP_SIZE: ${{ vars.TFB_PLAN_KEEP_SIZE || 'observe' }}" in raw
+
+
+# ----------------------------------------------------------------------------- K4 before the cash filter (Codex P2)
+def test_k4_a_kept_pick_the_equal_split_leaves_out_for_cash_stays_when_its_size_is_covered():
+    prior = {"NMM.US": 40, "ITRN.US": 41, "LADR.US": 150}                 # 9,000 + 7,967 + 6,188: covered
+    off = _plan("off", prior, min_ticket=8500.0)                          # three ways is 8,062 a pick: under the minimum
+    assert [c["symbol"] for c in off["picks"]] == ["NMM.US", "ITRN.US"]
+    gone = {c["symbol"]: c["waiting"] for c in off["pipeline"]}["LADR.US"]
+    assert gone.startswith("cash: ") and gone.endswith("is below the minimum ticket")
+    on = _plan("on", prior, min_ticket=8500.0)
+    assert [(c["symbol"], c["qty"]) for c in on["picks"]] == [("NMM.US", 40), ("ITRN.US", 41), ("LADR.US", 150)]
+    assert "LADR.US" not in [c["symbol"] for c in on["pipeline"]]         # neither twice nor waiting
+    lad = [c for c in on["picks"] if c["symbol"] == "LADR.US"][0]
+    assert "kept at the previous plan's 150 share(s)" in lad["labels"] and lad["alloc_sar"] == pytest.approx(150 * PX["LADR.US"])
+    assert sum(c["alloc_sar"] for c in on["picks"]) <= on["deployable"] + 1e-6
+    assert on["keep_size"] == {"mode": "on", "applies": True, "why": "", "kept": 3, "changed": 3, "wait": 0}
+    obs = _plan("observe", prior, min_ticket=8500.0)                      # observe: the split's picks and sizes stand
+    assert [(c["symbol"], c["qty"]) for c in obs["picks"]] == [(c["symbol"], c["qty"]) for c in off["picks"]]
+    waiting = [c for c in obs["pipeline"] if c["symbol"] == "LADR.US"][0]
+    assert waiting["waiting"] == gone and ("[observe] keep-size: would be bought, 150 share(s) as the previous plan "
+                                           "sized it (today's split leaves it out)") in waiting["labels"]
+    assert obs["keep_size"]["changed"] == 3
+
+
+def test_k4_a_name_held_back_for_another_reason_still_waits_and_an_ex_dividend_label_is_written_once():
+    q = Q3 + [qrow(4, "TEN.US", "Energy", 30, "")]
+    on = _plan("on", {"NMM.US": 48, "ITRN.US": 55}, qual=q)               # picks = 3: the fourth name is "next in line"
+    assert {c["symbol"]: c["waiting"] for c in on["pipeline"]}["TEN.US"] == "next in line (rank 4)"
+    div = [["Symbol", "Ex-Div Date", "Days To ExDiv", "Amount", "Currency"], ["NMM.US", "", 0, 0.50, "USD"]]
+    p = dp.decide(dp.read_qualified(board(qual=Q3)), dp.read_sources([__import__("tests.test_daily_plan", fromlist=["SRC"]).SRC]),
+                  dp.read_calendar([], div), __import__("tests.test_daily_plan", fromlist=["lots"]).lots(), 33125.0, 5,
+                  K(picks=3, keep_size="on", prior_sizes={"NMM.US": 48}, session_offset=0), prior_picks=["NMM.US"])
+    nmm = [c for c in p["picks"] if c["symbol"] == "NMM.US"][0]
+    assert nmm["entry"] == pytest.approx(59.5) and nmm["qty"] == 48
+    assert len([w for w in nmm["labels"] if w.startswith("ex-dividend on the plan's session")]) == 1
