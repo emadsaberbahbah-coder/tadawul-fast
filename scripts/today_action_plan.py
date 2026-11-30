@@ -4,6 +4,24 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.10.0 (2026-11-30)
+  1.10.0: [ORDER-SIZE] A WORKING BUY BIGGER THAN TODAY'S PLAN READS REDUCE (full review, Mon 30 Nov 2026 09:12
+         Riyadh). On Sunday the plan had two picks of about 10,700 SAR each and their DAY buys were queued at IBKR
+         for Monday's session. Monday's cut (07:45) kept both and added a third, so each pick was now about 7,100
+         SAR - but the page said "The buy order is working at IBKR: <n> shares" with the plan's smaller size beside
+         it, counted the bigger orders in the cash and showed 2% cash left after the three buys: nothing asked for
+         the order to be cut. Now a working buy (not a stale day order) for more shares than the plan sizes is ONE
+         step, kind REDUCE ORDER: "Reduce the buy order for <SYM> at IBKR from <n> to <plan> shares - today's plan
+         size (the limit stays). After it fills, place the stop at <stop>." Its cash counts the plan's shares at
+         the order's own limit, section C reads REDUCE ORDER and the order status names the plan's size. A smaller
+         working order is unchanged (it is a commitment the plan covers). TFB_TAP_ORDER_SIZE = on (default) | off
+         (= 1.9.0).
+         [PRE-CUT] Between midnight and the morning cut the page has no plan for the day. A name that was an OPEN
+         pick of the last plan and is sized on a Top 10 page read "DO NOT BUY ...: no plan has been cut today" -
+         also on the Sunday night when that pick's order was already queued for Monday. Now it reads WAIT FOR
+         TODAY'S CUT (level soft, no DO NOT BUY step): "it was an OPEN pick of the plan of <date>; today's plan is
+         cut from 07:20 Riyadh - an order already queued at IBKR stays until the cut keeps or drops it". Any other
+         sized name still reads DO NOT BUY. TFB_TAP_PRECUT = on (default) | off (= 1.9.0).
 v1.9.0 (2026-11-26)
   1.9.0: A HOLDING UNDER A CASH OFFER WHOSE SALE IS MANUAL IS NOT ASKED FOR A STOP (owner, 26 Nov 2026 01:07 Riyadh,
          in Arabic: the stop on the tender holding was removed on purpose - "the fear that the price falls in the
@@ -293,6 +311,7 @@ ENV
     TFB_TAP_IBKR_MAX_AGE_H (30), TFB_IBKR_CAPTURE (on | off), TFB_IBKR_CAPTURE_FOLDER_ID,
     TFB_TAP_BUY_CAPTURE_MARKET_H (2; 1.3.2), TFB_TAP_BQ (off | on; 1.4.0), TFB_TAP_BQ_TABLE (today_action_plan),
     TFB_TAP_FINAL (on | off; 1.6.0), TFB_TAP_DAY_ORDER (on | off; 1.7.0), TFB_TAP_SOLD_AT_BROKER (on | off; 1.8.0),
+    TFB_TAP_ORDER_SIZE (on | off; 1.10.0), TFB_TAP_PRECUT (on | off; 1.10.0),
     TFB_BQ_PROJECT, TFB_BQ_DATASET.
 ================================================================================
 """
@@ -307,7 +326,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.9.0"
+__version__ = "1.10.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -721,6 +740,9 @@ def commit_cost(p: Dict[str, Any]) -> Optional[float]:
     top = max(float(p.get("zone_high") or 0.0), float(p.get("price") or 0.0))
     if not fx or any(px is None and top <= 0 for px, _ in p["placed"]):
         return pick_cost(p)
+    if p.get("order_excess"):                                       # 1.10.0: the order is to be cut to the plan's size
+        px = max((px if px is not None else top) for px, _ in p["placed"])
+        return float(p["order_excess"][1]) * px * fx
     return sum(q * (px if px is not None else top) for px, q in p["placed"]) * fx
 
 
@@ -759,11 +781,15 @@ def _seat_text(page: Dict[str, Any], sym: str) -> Tuple[str, bool]:
     return s["seat"] or "seated, not sized", False
 
 
-def align(plan: Dict[str, Any], t10: Dict[str, Any], v2: Dict[str, Any]) -> List[Dict[str, Any]]:
+def align(plan: Dict[str, Any], t10: Dict[str, Any], v2: Dict[str, Any], precut: bool = False) -> List[Dict[str, Any]]:
     """One row for every name that is a pick of today's plan or a sized ticket on either Top 10 page:
     {symbol, plan, main, v2, reading, level} with level ok | soft (this page buys, a Top 10 page does not size) |
-    hard (a Top 10 page sizes a ticket this page does not hold as an OPEN buy)."""
+    hard (a Top 10 page sizes a ticket this page does not hold as an OPEN buy).
+    1.10.0 [PRE-CUT] (precut): before the day's cut, a name that was an OPEN pick of the last plan reads WAIT FOR
+    TODAY'S CUT (soft) instead of DO NOT BUY."""
     picks = {p["symbol"]: p for p in (plan["picks"] if plan.get("is_today") else [])}
+    last = ({p["symbol"]: p for p in plan.get("picks") or [] if p.get("status") == "OPEN"}
+            if precut and not plan.get("is_today") else {})
     pipe = {p["symbol"]: p for p in (plan["pipeline"] if plan.get("is_today") else [])}
     names = list(picks)
     for page in (t10, v2):
@@ -786,11 +812,18 @@ def align(plan: Dict[str, Any], t10: Dict[str, Any], v2: Dict[str, Any]) -> List
             held = "the plan holds it back (%s)" % (pipe[sym].get("waiting") or "pipeline")
         elif plan.get("is_today"):
             mine, held = "not in today's plan", "it is not in today's plan"
+        elif sym in last:                                           # 1.10.0 [PRE-CUT]
+            mine = "OPEN pick of the plan of %s; today's cut not made yet" % (plan.get("date") or "the last day")
+            held = "today's plan is not cut yet"
         else:
             mine, held = "no plan cut today", "no plan has been cut today"
         (a, a_buy), (b, b_buy) = _seat_text(t10, sym), _seat_text(v2, sym)
         sized = [n for n, y in ((T10_TAB, a_buy), (V2_TAB, b_buy)) if y]
-        if sized and not buys:
+        if sized and not buys and sym in last:                      # 1.10.0 [PRE-CUT]: no DO NOT BUY step
+            level, reading = "soft", ("WAIT FOR TODAY'S CUT: it was an OPEN pick of the plan of %s; today's plan is cut "
+                                      "from 07:20 Riyadh - an order already queued at IBKR stays until the cut keeps or "
+                                      "drops it." % (plan.get("date") or "the last day"))
+        elif sized and not buys:
             level, reading = "hard", "DO NOT BUY from %s: %s." % (" or ".join(sized), held)
         elif buys and len(sized) == 2:
             level, reading = "ok", "ALIGNED: all three pages size it."
@@ -803,7 +836,7 @@ def align(plan: Dict[str, Any], t10: Dict[str, Any], v2: Dict[str, Any]) -> List
         else:
             level, reading = "ok", "ALIGNED: no page sizes it."
         out.append({"symbol": sym, "plan": mine, "main": a, "v2": b, "reading": reading, "level": level,
-                    "sized": sized, "held": held})
+                    "sized": sized, "held": held, "precut": bool(sized and not buys and sym in last)})
     return out
 
 
@@ -1065,6 +1098,9 @@ def _pick_order(p: Dict[str, Any], dec: str) -> Tuple[str, Optional[float]]:
         plan = "" if abs(o_qty - p["qty"]) < 1e-6 else " (the plan sized %s)" % fmt(p["qty"], 0)
         if p.get("placed_stale"):
             return "DAY ORDER read before a US close: %s share(s) at %s%s - not confirmed since" % (fmt(o_qty, 0), o_px, plan), o_qty
+        if p.get("order_excess"):                                   # 1.10.0
+            return "WORKING at IBKR: %s share(s) at %s - reduce it to the plan's %s" % (
+                fmt(o_qty, 0), o_px, fmt(p["qty"], 0)), o_qty
         return "WORKING at IBKR: %s share(s) at %s%s" % (fmt(o_qty, 0), o_px, plan), o_qty
     return ("NOT PLACED" if dec == "BUY" else ""), None
 
@@ -1208,6 +1244,26 @@ def final_rows(decisions: Sequence[Dict[str, Any]], stamp: str) -> List[List[Any
 # ----------------------------------------------------------------------------- #
 def day_order_on() -> bool:
     return _env("TFB_TAP_DAY_ORDER", "on").lower() not in ("off", "0", "false", "no")
+
+
+def order_size_on() -> bool:
+    """1.10.0 [ORDER-SIZE]: a working buy bigger than the plan's size reads REDUCE ORDER (off = 1.9.0)."""
+    return _env("TFB_TAP_ORDER_SIZE", "on").lower() not in ("off", "0", "false", "no")
+
+
+def precut_on() -> bool:
+    """1.10.0 [PRE-CUT]: before the day's cut, the last plan's OPEN picks read WAIT FOR TODAY'S CUT (off = 1.9.0)."""
+    return _env("TFB_TAP_PRECUT", "on").lower() not in ("off", "0", "false", "no")
+
+
+def order_excess(placed: Sequence[Tuple[Optional[float], float]], plan_qty: Any) -> Optional[Tuple[float, float]]:
+    """1.10.0 [ORDER-SIZE] (pure): (the working order's shares, the plan's shares) when the order is bigger than the
+    plan by one share or more, else None."""
+    try:
+        oq, pq = sum(float(q) for _, q in placed or []), float(plan_qty or 0)
+    except (TypeError, ValueError):
+        return None
+    return (oq, pq) if pq > 0 and oq >= pq + 1 - 1e-9 else None
 
 
 def us_close_between(a: _dt.datetime, b: _dt.datetime) -> bool:
@@ -1492,6 +1548,20 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
         why += "; " + p["labels"]
     do = "Buy %s %s with a limit between %s and %s; place the stop at %s." % (
         fmt(p["qty"], 0), p["symbol"], fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(p.get("stop")))
+    if p.get("placed") and p.get("order_excess"):                   # 1.10.0 [ORDER-SIZE]: cut it to the plan's size
+        o_qty, plan_qty = p["order_excess"]
+        o_px = ", ".join(sorted(set(fmt(px) if px is not None else "no limit" for px, _ in p["placed"])))
+        return {"urgency": 4.85 + (p.get("rank") or 0) / 1000.0, "symbol": p["symbol"], "kind": "reduce",
+                "source": "Daily_Plan",
+                "do": "Reduce the buy order for %s at IBKR from %s to %s shares - today's plan size (the limit %s "
+                      "stays). %s%s" % (p["symbol"], fmt(o_qty, 0), fmt(plan_qty, 0), o_px,
+                                        placed_stop_text(p, plan_qty),
+                                        " Cash does not cover it: it needs %s SAR and %s SAR is left." % (
+                                            fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else ""),
+                "levels": "plan: %s shares · limit %s - %s · the order at IBKR: %s shares at %s" % (
+                    fmt(plan_qty, 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(o_qty, 0), o_px),
+                "why": ("The order was queued for an earlier plan; today's plan splits the same budget over its "
+                        "picks, so each is smaller. " + why).strip("; ")}
     if p.get("placed"):                                             # 1.3.0: the order is already working at IBKR
         o_qty = sum(q for _, q in p["placed"])
         o_px = ", ".join(sorted(set(fmt(px) if px is not None else "no limit" for px, _ in p["placed"])))
@@ -1574,6 +1644,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         p.pop("unfunded", None)
         p.pop("placed_stop", None)
         p.pop("placed_stale", None)
+        p.pop("order_excess", None)
         if p["status"] == "OPEN" and (broker.get("open_orders") or {}).get(p["symbol"]):
             p["placed"] = broker["open_orders"][p["symbol"]]
             if (broker.get("open_stops") or {}).get(p["symbol"]):   # 1.3.3
@@ -1583,6 +1654,10 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             if (k.get("day_order", True) and broker.get("us_closed") and day_q > 0
                     and day_q >= sum(q for _, q in p["placed"]) - 1e-6):
                 p["placed_stale"] = True
+            if k.get("order_size") and not p.get("placed_stale"):  # 1.10.0 [ORDER-SIZE]
+                ex = order_excess(p["placed"], p.get("qty"))
+                if ex:
+                    p["order_excess"] = ex
         p["stop_tol"] = k["stop_tol"]
         day_reason = ("the day order read at IBKR at %s Riyadh was for a US session that has since closed - confirm "
                       "at IBKR whether it filled or expired before placing it again" % (broker.get("at") or "?")
@@ -1595,7 +1670,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         s = pick_step(p, evidence.get("names") or {}, plan.get("quality", "").upper() == "VERIFIED")
         if s:
             steps.append(s)
-    rows = align(plan, x.get("t10") or {}, x.get("v2") or {}) if x else []
+    rows = align(plan, x.get("t10") or {}, x.get("v2") or {}, precut=bool(k.get("precut"))) if x else []
     for a in rows:
         if a["level"] == "hard":
             src = x["t10"] if T10_TAB in a["sized"] else x["v2"]
@@ -1620,7 +1695,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
     news = x.get("news") or {}
     news_live = bool(news.get("read") and news.get("verdict") not in ("", "GO") and news.get("age_h") is not None
                      and news["age_h"] <= k.get("news_max_h", 24.0))
-    if news_live and any(step_kind(s) in ("buy", "placed") for s in steps):
+    if news_live and any(step_kind(s) in ("buy", "placed", "reduce") for s in steps):
         steps.append({"urgency": 4.9, "symbol": "NEWS", "kind": "news", "source": NEWS_TAB,
                       "do": "Read before buying: the News & Macro Gate reads %s (%s Riyadh)." % (
                           news["verdict"].replace("_", " "), news["at"]),
@@ -1691,7 +1766,8 @@ CHIP = {"sell": ("C62828", "SELL"), "profit": ("2E7D32", "TAKE PROFIT"), "stop":
         "broker": ("B26A00", "CONFIRM"), "review": ("6A1B9A", "REVIEW"), "buy": ("1565C0", "BUY"),
         "skip": ("7B1F1F", "DO NOT BUY"), "news": ("8E5A00", "READ FIRST"), "nofund": ("5F6B7A", "NOT FUNDED"),
         "placed": ("00695C", "PLACED"), "verify": ("B26A00", "VERIFY"), "other": ("7B1F1F", "OTHER PAGE"),
-        "sold": ("455A64", "SOLD")}                                 # 1.8.0
+        "sold": ("455A64", "SOLD"),                                 # 1.8.0
+        "reduce": ("B26A00", "REDUCE ORDER")}                       # 1.10.0
 for _k, (_bg, _label) in CHIP.items():                         # the step number, and the kind's name under it
     STYLES["chip_" + _k] = {"bg": _bg, "fg": "FFFFFF", "bold": True, "size": 15, "align": "CENTER", "valign": "BOTTOM"}
     STYLES["chiplabel_" + _k] = {"bg": _bg, "fg": "FFFFFF", "bold": True, "size": 8, "align": "CENTER", "valign": "TOP"}
@@ -1793,9 +1869,13 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     else:
         t.append(("NEWS GATE", news["verdict"].replace("_", " "), "%s Riyadh · observe-only" % (news.get("at") or "-"),
                   "bad" if d.get("news_live") else ("good" if news["verdict"] == "GO" else "plain")))
-    soft = [a["symbol"] for a in d.get("align") or [] if a["level"] == "soft"]
+    soft = [a["symbol"] for a in d.get("align") or [] if a["level"] == "soft" and not a.get("precut")]
+    wait = [a["symbol"] for a in d.get("align") or [] if a.get("precut")]                     # 1.10.0 [PRE-CUT]
     h_hard = [a["symbol"] for a in d.get("align_hold") or [] if a["level"] == "hard"]      # 1.5.0
     h_soft = [a["symbol"] for a in d.get("align_hold") or [] if a["level"] == "soft"]
+    if wait and not hard and not soft and not h_hard and not h_soft:
+        t.append(("PAGES", "WAITING FOR THE CUT", "today's plan is cut from 07:20 Riyadh: " + ", ".join(wait), "warn"))
+        return t
     if not h_hard and not h_soft:                                   # 1.4.0, word for word
         t.append(("PAGES", "DISAGREE" if hard else ("THIS PAGE LEADS" if soft else "ALIGNED"),
                   ("do not buy: " + ", ".join(hard)) if hard else
@@ -1989,11 +2069,11 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
     for p in d["picks"]:
         e = (ev.get("names") or {}).get(p["symbol"]) or {}
         # 1.3.0: the status says what section A says (an OPEN pick that is not funded, or whose order is working)
-        shown = "PLACED" if p.get("placed") and not p.get("placed_stale") else ("VERIFY" if p.get("review_reason") and p["status"] == "OPEN" and p.get("qty") else ("NOT FUNDED" if p.get("unfunded") else p["status"]))
+        shown = "REDUCE ORDER" if p.get("placed") and p.get("order_excess") else "PLACED" if p.get("placed") and not p.get("placed_stale") else ("VERIFY" if p.get("review_reason") and p["status"] == "OPEN" and p.get("qty") else ("NOT FUNDED" if p.get("unfunded") else p["status"]))
         pg.add([p["symbol"], shown, fmt(p.get("qty"), 0),
                 "%s - %s" % (fmt(p.get("zone_low")), fmt(p.get("zone_high"))), fmt(p.get("price")), fmt(p.get("stop")),
                 fmt(p.get("tp1")), e.get("chance", ""), e.get("shadow", ""), p.get("review_reason") or p.get("reason", "")],
-               ["cell_b", {"PLACED": "st_good", "VERIFY": "st_warn", "NOT FUNDED": "st_bad"}.get(shown) or STATUS_STYLE.get(p["status"], "st_info"),
+               ["cell_b", {"PLACED": "st_good", "VERIFY": "st_warn", "NOT FUNDED": "st_bad", "REDUCE ORDER": "st_warn"}.get(shown) or STATUS_STYLE.get(p["status"], "st_info"),
                 "num", "num", "num", "num", "num", "num", "num", "cell"])
     if not d["picks"]:
         pg.add(["", "No plan has been cut today yet." if not plan.get("is_today") else
@@ -2262,7 +2342,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
          "news_max_h": _env_num("TFB_TAP_NEWS_MAX_H", 24, 1, 168),
          "ibkr_max_h": _env_num("TFB_TAP_IBKR_MAX_AGE_H", 30, 0.5, 96),
          "buy_market_h": _env_num("TFB_TAP_BUY_CAPTURE_MARKET_H", 2, 0.25, 48),
-         "day_order": day_order_on()}                               # 1.7.0
+         "day_order": day_order_on(),                               # 1.7.0
+         "order_size": order_size_on(), "precut": precut_on()}      # 1.10.0
     aligned = _env("TFB_TAP_ALIGN", "on").lower() not in ("off", "0", "false", "no")
     hold_align = aligned and hold_align_on()                        # 1.5.0
     retries, sleep = int(_env_num("TFB_TAP_RETRIES", 3, 0, 5)), sleep or time.sleep

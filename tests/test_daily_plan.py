@@ -670,6 +670,9 @@ def test_h3_no_cut_before_the_morning_hour(monkeypatch):
 # ----------------------------------------------------------------------------- H4 (1.4.0)
 def test_h4_dividend_tax_waits_for_the_ex_date(monkeypatch):
     """1.4.0 [DIV-TAX]: a Saudi resident keeps 70% of a US dividend while the price falls by all of it."""
+    # 1.15.0 [EXDIV-SHIFT] buys an ex-date ON the plan's session (V.US below, 0 days) with lowered levels;
+    # this suite keeps 1.14.0's reading of it (tests/test_daily_plan_v1150_exdiv_shift.py tests the new rule)
+    monkeypatch.setenv("TFB_PLAN_EXDIV_SHIFT", "off")
     q = [qrow(1, "X.US", "Energy", 30, ""), qrow(2, "Y.US", "Financials", 30, ""), qrow(3, "Z.SR", "Materials", 30, ""),
          qrow(4, "W.US", "Utilities", 30, ""), qrow(5, "V.US", "Industrials", 30, "")]
     src = [SRC[0], ["X.US", "", "USD", "", "50", ""], ["Y.US", "", "USD", "", "10", ""], ["Z.SR", "", "SAR", "", "100", ""],
