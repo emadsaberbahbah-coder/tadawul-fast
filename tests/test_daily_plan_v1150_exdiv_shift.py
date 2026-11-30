@@ -106,3 +106,69 @@ def test_x4_switch_and_pin(monkeypatch):
     assert dp.__version__ == "1.15.0"
     raw = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
     assert "TFB_PLAN_EXDIV_SHIFT: ${{ vars.TFB_PLAN_EXDIV_SHIFT || 'on' }}" in raw
+
+
+# ----------------------------------------------------------------------------- X5 each listing's own session (Codex P2)
+def test_x5_a_tadawul_listing_uses_tadawul_s_week():
+    assert dp.market_of("2222.SR", {"SR": "Tadawul"}) == "Tadawul"                    # the record's helper is untouched
+    assert dp.session_market("2222.SR") == "SA" and dp.session_market("X", "SAR") == "SA" and dp.session_market("X.US", "USD") == "US"
+    assert [dp.session_offset(d, "SA") for d in (SUN, MON, FRI, SAT)] == [0, 0, 2, 1]
+    assert [dp.session_offset(d, "US") for d in (SUN, MON, FRI, SAT)] == [1, 0, 0, 2]
+    k = K(plan_date=SUN)
+    assert dp.listing_offset(k, "2222.SR", "SAR") == 0 and dp.listing_offset(k, "X.US", "USD") == 1
+    assert dp.listing_offset(K(session_offset=2), "2222.SR", "SAR") == 2               # no plan day: the fixed offset
+
+
+def test_x5_a_sunday_saudi_pick_with_a_monday_ex_date_is_still_bought_before_it():
+    q = [qrow(1, "1111.SR", "Real Estate", 30, ""), qrow(2, "X.US", "Industrials", 30, "")]
+    src = [SRC[0], ["1111.SR", "", "SAR", "", "100.00", ""], ["X.US", "", "USD", "", "11.55", ""]]
+    div = [["Symbol", "Ex-Div Date", "Days To ExDiv", "Amount", "Currency"],
+           ["1111.SR", "", 1, 3.0, "SAR"], ["X.US", "", 1, 0.13, "USD"]]
+    k = K(picks=2, plan_date=SUN, cut_at=dt.datetime(2026, 11, 29, 4, 20, tzinfo=UTC))
+    plan = dp.decide(dp.read_qualified(board(qual=q)), dp.read_sources([src]), dp.read_calendar([], div), lots(),
+                     33125.0, 5, k)
+    held = {c["symbol"]: c["waiting"] for c in plan["pipeline"]}
+    assert "1111.SR" in held and "ex-dividend" in held["1111.SR"]                 # Tadawul trades Sunday: before it
+    picks = {c["symbol"]: c for c in plan["picks"]}
+    assert "1111.SR" not in picks
+    assert picks["X.US"]["entry"] == pytest.approx(11.42)                          # the US session is Monday: after it
+
+
+# ----------------------------------------------------------------------------- X6 a price already ex-dividend (Codex P2)
+def test_x6_the_open_of_each_session_in_utc():
+    assert dp.session_open_utc(MON, "US") == dt.datetime(2026, 11, 30, 14, 30, tzinfo=UTC)       # winter time
+    assert dp.session_open_utc(dt.date(2026, 6, 1), "US") == dt.datetime(2026, 6, 1, 13, 30, tzinfo=UTC)
+    assert dp.session_open_utc(SUN, "SA") == dt.datetime(2026, 11, 29, 7, 0, tzinfo=UTC)
+    fri = dt.datetime(2026, 11, 27, 21, 0, tzinfo=UTC)
+    assert dp.before_session(fri, MON, 0) and dp.before_session(None, MON, 0) and dp.before_session(fri, None, 0)
+    assert dp.before_session(dt.datetime(2026, 11, 30, 14, 29, tzinfo=UTC), MON, 0)
+    assert not dp.before_session(dt.datetime(2026, 11, 30, 14, 30, tzinfo=UTC), MON, 0)
+    assert dp.before_session(dt.datetime(2026, 11, 30, 3, 0, tzinfo=UTC), SUN, 1)               # Sunday for Monday
+
+
+def test_x6_a_late_cut_on_a_price_from_after_the_open_does_not_take_the_dividend_off_again():
+    late = dt.datetime(2026, 11, 30, 15, 10, tzinfo=UTC)                   # Monday, 18:10 Riyadh, after the US open
+    p = {c["symbol"]: c for c in _decide(DIV, K(picks=2, plan_date=MON, cut_at=late))["picks"]}
+    assert p["X.US"]["entry"] == 11.55 and dp.EXDIV_AFTER_OPEN in p["X.US"]["labels"]
+    assert not dp.pre_exdiv_amount(" · ".join(p["X.US"]["labels"]), None, MON)    # the refresh does not lower it
+    early = dt.datetime(2026, 11, 30, 4, 20, tzinfo=UTC)                   # 07:20 Riyadh
+    assert {c["symbol"]: c for c in _decide(DIV, K(picks=2, plan_date=MON, cut_at=early))["picks"]}["X.US"]["entry"] == \
+        pytest.approx(11.42)
+    q = [qrow(1, "X.US", "Real Estate", 30, ""), qrow(2, "Y.US", "Industrials", 30, "")]
+    hdr = SRC[0] + ["Last Updated (UTC)"]
+    src = [hdr, ["X.US", "", "USD", "", "11.55", "", "2026-11-27 21:00"], ["Y.US", "", "USD", "", "40.00", "", ""]]
+    stale = dp.decide(dp.read_qualified(board(qual=q)), dp.read_sources([src]), dp.read_calendar([], DIV), lots(),
+                      33125.0, 5, K(picks=2, plan_date=MON, cut_at=late))
+    assert {c["symbol"]: c for c in stale["picks"]}["X.US"]["entry"] == pytest.approx(11.42)   # Friday's price: lower it
+
+
+def test_x6_the_saudi_refresh_reads_tadawul_s_open():
+    lab = "ex-dividend on the plan's session: levels set on 100.00 less the 3.00 dividend"
+    assert dp.pre_exdiv_amount(lab, dt.datetime(2026, 11, 29, 6, 59, tzinfo=UTC), SUN, "SA") == 3.0
+    assert dp.pre_exdiv_amount(lab, dt.datetime(2026, 11, 29, 7, 0, tzinfo=UTC), SUN, "SA") is None
+    assert dp.pre_exdiv_amount(lab, dt.datetime(2026, 11, 29, 7, 0, tzinfo=UTC), SUN) == 3.0      # US: Monday's open
+    rows = [{"Kind": "PICK", "Symbol": "1111.SR", "Ccy": "SAR", "Status": "OPEN", "Stop": 89.24, "Zone Low": 94.09,
+             "Zone High": 97.97, "Cut Quality": "VERIFIED", "Labels": lab}]
+    live = dt.datetime(2026, 11, 29, 7, 30, tzinfo=UTC)                    # 10:30 Riyadh: Tadawul is trading
+    dp.refresh_status(rows, {"1111.SR": {"price": 97.5, "quote_at": live}}, {}, {}, SUN, 7, "2026-11-29 10:30")
+    assert rows[0]["Status Reason"] == "price 97.50 is inside the entry zone"       # read as it is, not less 3.00

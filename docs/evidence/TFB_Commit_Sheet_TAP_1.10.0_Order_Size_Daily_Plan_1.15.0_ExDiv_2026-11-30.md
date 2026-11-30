@@ -54,19 +54,23 @@ soft, with no DO NOT BUY step:
 
 ### daily_plan 1.15.0
 
-**[EXDIV-SHIFT].** A pick's ex-dividend date may fall between the plan day and its first US session. That gap is 0
-days Monday to Friday, up to 1 on Sunday and up to 2 on Saturday. That session is the one the plan's orders are for.
+**[EXDIV-SHIFT].** The plan's session is each listing's first session on or after the plan day: the session the
+plan's orders are for.
 
-When the gap holds:
+- A US listing trades Monday to Friday: 0 days on a weekday, 1 on Sunday, 2 on Saturday.
+- A Tadawul listing trades Sunday to Thursday: 0 days Sunday to Thursday, 2 on Friday, 1 on Saturday.
 
-- The entry, zone, stop and targets are set on the price less the dividend.
-- The shares are sized on that lowered entry.
-- The pick reads "ex-dividend on the plan's session: levels set on <price> less the <amount> dividend".
-- Buying in that session is after the ex-date, so the 3-day and withholding gates no longer hold such a pick.
+When a pick's ex-dividend date falls from the plan day to that session:
 
-The hourly status refresh compares the quote with the zone. A quote taken before the session opens on the ex-date
-still carries the dividend, so the refresh lowers that quote by the dividend first. Its status line says so: "(<price>
-before the <amount> dividend)".
+- Buying in that session is after the ex-date, so the 3-day and withholding gates no longer hold the pick.
+- If the pick's price is from before that session opened (09:30 New York, 10:00 Riyadh), the entry, zone, stop and
+  targets are set on the price less the dividend. The shares are sized on that lowered entry. The pick reads
+  "ex-dividend on the plan's session: levels set on <price> less the <amount> dividend".
+- If the price is from after the open, it already excludes the dividend. The levels stay, and the pick says so.
+- The price's time is its source row's sync time, or the cut's time when the row has none.
+
+The hourly status refresh compares the quote with the zone. A quote taken before that open still carries the dividend,
+so the refresh lowers it by the dividend first. Its status line says so: "(<price> before the <amount> dividend)".
 
 When the amount is not on Dividend_Events, the levels stay and the pick reads:
 
@@ -74,6 +78,11 @@ When the amount is not on Dividend_Events, the levels stay and the pick reads:
 > dividend
 
 `TFB_PLAN_EXDIV_SHIFT` = on (default) | off (= 1.14.0).
+
+Codex review on #1126 raised two P2 findings, and both are fixed in this PR:
+
+- A Tadawul pick used the US week.
+- A late cut on a price from after the open took the dividend off twice.
 
 ### Workflows
 
@@ -91,14 +100,15 @@ When the amount is not on Dividend_Events, the levels stay and the pick reads:
 | .github/workflows/daily_plan.yml | 1.12.0: one Variable |
 | scripts/verify_deployment.py | the two version pins |
 | tests/test_tap_v1100_order_size.py | new: O1-O4, 10 tests |
-| tests/test_daily_plan_v1150_exdiv_shift.py | new: X1-X4, sizing, workflow mapping, 6 tests |
+| tests/test_daily_plan_v1150_exdiv_shift.py | new: X1-X6, sizing, workflow mapping, 11 tests |
 | tests/test_today_action_plan.py | version pins 1.10.0 |
 | tests/test_daily_plan.py | test_h4 pins `TFB_PLAN_EXDIV_SHIFT=off` (it tests the 1.14.0 ex-date path) |
 
 ## Evidence
 
-- The two new suites pass: 16 tests.
-- Hand mutants: 6 of 6 killed on each module.
+- The two new suites pass: 21 tests.
+- Hand mutants: 6 of 6 killed on each module, and 6 more on the Codex fixes (one market for all, no time check,
+  the cut's time only, the refresh on the US week, a wrong Tadawul open, the gate on the fixed offset).
 - The full `pytest` suite passes locally. The figures are in the PR body.
 
 ## Deploy
