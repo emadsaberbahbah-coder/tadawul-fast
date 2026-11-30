@@ -1,8 +1,14 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
-# VERSION 1.6.0 (2026-11-17)
+# VERSION 1.7.0 (2026-11-30)
 #
+# 1.7.0: A WORKING BUY BIGGER THAN TODAY'S PLAN, AND THE NIGHT BEFORE THE CUT
+#        (today_action_plan 1.10.0). A working buy for more shares than the
+#        plan sizes reads REDUCE ORDER, and the cash counts the plan's size:
+#        TFB_TAP_ORDER_SIZE on (default) | off. Before the morning cut, the
+#        last plan's OPEN picks read WAIT FOR TODAY'S CUT instead of DO NOT
+#        BUY: TFB_TAP_PRECUT on (default) | off. Rollback: the variable = off.
 # 1.6.0: CONTROL STATUS, ORDER STATUS, AND A DAY ORDER PAST ITS SESSION
 #        (today_action_plan 1.7.0). Final_Decisions gets two last columns,
 #        "Control status" and "Order status". A working day order to buy,
@@ -132,6 +138,8 @@ jobs:
           TFB_TAP_HOLD_ALIGN: ${{ vars.TFB_TAP_HOLD_ALIGN || 'on' }}
           TFB_TAP_FINAL: ${{ vars.TFB_TAP_FINAL || 'on' }}
           TFB_TAP_DAY_ORDER: ${{ vars.TFB_TAP_DAY_ORDER || 'on' }}
+          TFB_TAP_ORDER_SIZE: ${{ vars.TFB_TAP_ORDER_SIZE || 'on' }}
+          TFB_TAP_PRECUT: ${{ vars.TFB_TAP_PRECUT || 'on' }}
           TFB_TAP_NEWS_MAX_H: ${{ vars.TFB_TAP_NEWS_MAX_H || '24' }}
           TFB_TAP_IBKR_MAX_AGE_H: ${{ vars.TFB_TAP_IBKR_MAX_AGE_H || '30' }}
           TFB_TAP_BUY_CAPTURE_MARKET_H: ${{ vars.TFB_TAP_BUY_CAPTURE_MARKET_H || '2' }}

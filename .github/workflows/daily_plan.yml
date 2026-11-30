@@ -1,7 +1,13 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.11.0 (2026-11-28)
+# VERSION 1.12.0 (2026-11-30)
+#
+# 1.12.0: A PICK'S LEVELS FOLLOW ITS EX-DIVIDEND DATE (daily_plan 1.15.0, full
+# review of 30 Nov). A pick whose ex-dividend date falls on the plan's session
+# gets its entry, zone, stop and targets on the price less the dividend (an
+# unknown amount: a [check] label). TFB_PLAN_EXDIV_SHIFT on (default) | off.
+# Rollback: the variable = off.
 #
 # 1.11.0: THE RECORD HOLDS WHAT LOST AND PUTS THE BEST THIRD FIRST (daily_plan
 # 1.14.0, owner 28 Nov 21:40 Riyadh: apply what was found). TFB_PLAN_HONEST
@@ -183,6 +189,7 @@ jobs:
           TFB_PLAN_LIVE_PRICE: ${{ vars.TFB_PLAN_LIVE_PRICE || 'on' }}
           TFB_PLAN_CUT_FROM_H: ${{ vars.TFB_PLAN_CUT_FROM_H || '7' }}
           TFB_PLAN_DIV_TAX: ${{ vars.TFB_PLAN_DIV_TAX || 'on' }}
+          TFB_PLAN_EXDIV_SHIFT: ${{ vars.TFB_PLAN_EXDIV_SHIFT || 'on' }}
           TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
           TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
           TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}
