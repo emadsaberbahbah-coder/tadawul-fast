@@ -223,6 +223,23 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.16.0 (2026-11-30): A KEPT PICK KEEPS ITS SIZE - OBSERVE FIRST (owner, Mon 30 Nov 2026 13:13 Riyadh, in Arabic: start
+all the improvements of that day's review). Sunday's plan had two picks; their DAY buys were queued at IBKR. Monday's
+cut kept both and added a third, and split the same budget three ways: each kept pick shrank by a third, so both
+queued orders had to be changed by hand, and that took ten instructions, eight cancellations, four rejections and
+two duplicate orders. The rule, TFB_PLAN_KEEP_SIZE = off | observe (DEFAULT) | on:
+  - A pick kept from the previous plan (not executed there) keeps that plan's shares - it neither shrinks nor grows -
+    unless the position cap now allows fewer; then the cap's shares.
+  - The new picks share the deployable cash that is left, each up to the cap. A new pick whose share is under one
+    share or under the minimum ticket waits in the pipeline: "cash: the kept picks hold their size; <n> SAR is left
+    for a new pick, below <the minimum>".
+  - When the cash no longer covers the kept sizes, the rule does not apply that day and the plan splits as before.
+  - The rule sizes every name that passed the checks before the cash, so a kept pick the equal split would leave out
+    for cash stays when its own size is covered (Codex P2 on #1129).
+  observe changes no size: each pick whose size would differ carries a label "[observe] keep-size: ...", and the run
+  prints counts. on applies it, and a kept pick reads "kept at the previous plan's <n> share(s)". Sizing is a live
+  rule: on needs the owner's approval. off = 1.15.0.
+
 1.15.0 (2026-11-30): A PICK'S LEVELS FOLLOW ITS EX-DIVIDEND DATE (full review, Mon 30 Nov 2026 09:12 Riyadh). The cut
 of 30 Nov 07:45 picked a name whose ex-dividend date was that day (Calendar_Events): its entry, zone and stop were
 set on Friday's close, before the dividend, while the price opens lower by it (IBKR's prior close already read the
@@ -361,7 +378,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -570,6 +587,8 @@ def knobs() -> Dict[str, Any]:
         "sector_held_max": int(_env_num("TFB_PLAN_SECTOR_HELD_MAX", 0, 0, 20)),   # 1.10.0: 0 = off
         "roi_cap_pct": _env_num("TFB_PLAN_ROI_CAP_PCT", 34, 20, 100),
         "exdiv_shift": _env("TFB_PLAN_EXDIV_SHIFT", "on").lower() not in ("off", "0", "false", "no"),  # 1.15.0
+        "keep_size": (_env("TFB_PLAN_KEEP_SIZE", "observe").lower()                # 1.16.0 [KEEP-SIZE]
+                      if _env("TFB_PLAN_KEEP_SIZE", "observe").lower() in ("off", "observe", "on") else "observe"),
     }
 
 
@@ -1172,6 +1191,47 @@ def pre_exdiv_amount(labels: str, quote_at: Optional[_dt.datetime], plan_date: O
     return float(m.group(1))
 
 
+def keep_size_plan(picks: Sequence[Dict[str, Any]], entries: Dict[str, float], prior: Dict[str, Any],
+                   deployable: float, cap: float, min_ticket: float) -> Dict[str, Any]:
+    """1.16.0 [KEEP-SIZE] (pure): the shares of each pick when a pick kept from the previous plan keeps that plan's
+    shares. {"applies", "why", "qty": {symbol: shares}, "kept": [symbols], "wait": {symbol: (SAR left per new pick,
+    what it is below)}}. A kept pick takes the cap's shares when the cap allows fewer; the new picks share what is
+    left, each up to the cap; a new pick under one share or under the minimum ticket waits (the last one first)."""
+    def px(p: Dict[str, Any]) -> float:
+        return entries[p["symbol"]] * FX_TO_SAR[p["ccy"]]
+
+    def shares(p: Dict[str, Any]) -> int:
+        try:
+            return int(float(prior.get(p["symbol"]) or 0))
+        except (TypeError, ValueError):
+            return 0
+
+    out: Dict[str, Any] = {"applies": False, "why": "", "qty": {}, "kept": [], "wait": {}}
+    kept = [p for p in picks if shares(p) > 0 and px(p) > 0]
+    if not kept:
+        out["why"] = "no pick is kept from the previous plan"
+        return out
+    qty = {p["symbol"]: (shares(p) if shares(p) * px(p) <= cap + 1e-6 else int(cap // px(p))) for p in kept}
+    used = sum(qty[p["symbol"]] * px(p) for p in kept)
+    if used > deployable + 1e-6:
+        out["why"] = "the cash no longer covers the kept sizes"
+        return out
+    new = [p for p in picks if p["symbol"] not in qty]
+    a = 0.0
+    while new:
+        a = min(cap, (deployable - used) / len(new))
+        under = [p for p in new if px(p) <= 0 or int(a // px(p)) * px(p) < max(min_ticket, px(p)) - 1e-6]
+        if not under:
+            break
+        drop = under[-1]
+        out["wait"][drop["symbol"]] = (a, "one share" if px(drop) <= 0 or int(a // px(drop)) <= 0 else "the minimum ticket")
+        new.remove(drop)
+    for p in new:
+        qty[p["symbol"]] = int(a // px(p))
+    out.update({"applies": True, "qty": qty, "kept": [p["symbol"] for p in kept]})
+    return out
+
+
 # ----------------------------------------------------------------------------- #
 # The decision (pure)
 # ----------------------------------------------------------------------------- #
@@ -1378,23 +1438,71 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             c["labels"].append("kept from the previous plan")
         elif low(c):
             c["labels"].append("score %s is under the entry level %s" % (fmt(c["score"], 1), fmt(s_in, 0)))
-    for c, why in left:
-        c["waiting"] = why_not(c, why)
-        pipeline.append(c)
-    for p in picks:
-        fx = FX_TO_SAR[p["ccy"]]
-        entry = p["price"]
+    def entry_of(p: Dict[str, Any]) -> Tuple[float, str]:
+        """(the entry price, the ex-dividend label or '') of one name; it changes nothing."""
+        entry, word = p["price"], ""
         if k.get("exdiv_shift"):                                   # 1.15.0 [EXDIV-SHIFT]
             mkt, off = session_market(p["symbol"], p.get("ccy")), listing_offset(k, p["symbol"], p.get("ccy"))
             amt, word = exdiv_shift(cal.get(p["symbol"]) or {}, entry, off)
             price_at = (sources.get(p["symbol"]) or {}).get("quote_at") or k.get("cut_at")
             if word and not before_session(price_at, k.get("plan_date"), off, mkt):
                 amt, word = None, EXDIV_AFTER_OPEN                  # the price is already ex-dividend
-            if word:
-                p["labels"].append(word)
             if amt:
                 entry = round(entry - amt, 4)
-        qty = int(alloc // (entry * fx))
+        return entry, word
+
+    priced = {c["symbol"]: entry_of(c) for c in first}
+    entries: Dict[str, float] = {s: e for s, (e, _) in priced.items()}
+    sized = {p["symbol"]: int(alloc // (entries[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks}
+    # 1.16.0 [KEEP-SIZE]: sized over every name that passed the checks before the cash (Codex P2 on #1129: the
+    # equal split can drop a kept pick whose own size the cash still covers)
+    ksm = k.get("keep_size", "off")
+    ks = (keep_size_plan(first, entries, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"])
+          if ksm in ("observe", "on") else None)
+    keep_info = {"mode": ksm, "applies": bool(ks and ks["applies"]), "why": (ks or {}).get("why", ""),
+                 "kept": len((ks or {}).get("kept") or []), "changed": 0, "wait": len((ks or {}).get("wait") or {})}
+    if ks and ks["applies"]:
+        split = {p["symbol"] for p in picks}
+
+        def wait_words(sym: str) -> str:
+            left_sar, what = ks["wait"][sym]
+            return "cash: the kept picks hold their size; %s SAR is left for a new pick, below %s" % (
+                "{:,.0f}".format(left_sar), what)
+
+        keep_info["changed"] = sum(1 for c in first if (c["symbol"] in ks["qty"]) != (c["symbol"] in split)
+                                   or (c["symbol"] in split and ks["qty"].get(c["symbol"]) != sized[c["symbol"]]))
+        if ksm == "on":
+            for c in first:
+                if c["symbol"] in ks["kept"] and (c["symbol"] not in split or ks["qty"][c["symbol"]] != sized[c["symbol"]]):
+                    c["labels"].append("kept at the previous plan's %d share(s)" % ks["qty"][c["symbol"]])
+            picks = [c for c in first if c["symbol"] in ks["qty"]]
+            sized = dict(ks["qty"])
+            # a name the equal split left out for cash is now sized or waits for the kept picks; other reasons stay
+            left = [(c, why) for c, why in left if why[0] != "cash"] + [
+                (c, ("keep", wait_words(c["symbol"]))) for c in first if c["symbol"] in ks["wait"]]
+        else:
+            for c in first:
+                sym = c["symbol"]
+                if sym in ks["wait"] and sym in split:
+                    c["labels"].append("[observe] keep-size: would wait (%s)" % wait_words(sym))
+                elif sym in ks["qty"] and sym not in split:
+                    c["labels"].append("[observe] keep-size: would be bought, %d share(s) %s (today's split leaves it "
+                                       "out)" % (ks["qty"][sym], "as the previous plan sized it" if sym in ks["kept"]
+                                                 else "from the cash the kept picks leave"))
+                elif sym in ks["qty"] and ks["qty"][sym] != sized[sym]:
+                    c["labels"].append("[observe] keep-size: %d share(s) %s (today's split: %d)" % (
+                        ks["qty"][sym], "as the previous plan sized it" if sym in ks["kept"] else
+                        "from the cash the kept picks leave", sized[sym]))
+    for c, why in left:
+        c["waiting"] = why[1] if why[0] == "keep" else why_not(c, why)
+        pipeline.append(c)
+    for p in picks:
+        if priced[p["symbol"]][1]:
+            p["labels"].append(priced[p["symbol"]][1])
+    for p in picks:
+        fx = FX_TO_SAR[p["ccy"]]
+        entry = entries[p["symbol"]]
+        qty = sized[p["symbol"]]
         stop = round(entry * (1 - k["stop_pct"] / 100.0), 4)
         roi = (p.get("roi12") or 0.0) / 100.0
         if roi <= 0:
@@ -1409,7 +1517,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
               "with_upside": sum(1 for c in cands if c.get("ccy") in rccy and c.get("upside") is not None),
               "alt": [a["symbol"] for a in arm], "arm": arm}
     return {"picks": picks, "pipeline": pipeline, "nav": nav, "cash": cash_sar, "deployable": deployable,
-            "per_pick": alloc, "ranker": ranker}
+            "per_pick": alloc, "ranker": ranker, "keep_size": keep_info}
 
 
 def pick_status(row: Dict[str, Any], price: Optional[float], held: Dict[str, _dt.date], plan_date: _dt.date,
@@ -1708,6 +1816,9 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     prev_dates = sorted({text(d["Plan Date"]) for d in older})
     prev_picks = [text(d["Symbol"]) for d in older if prev_dates and text(d["Plan Date"]) == prev_dates[-1]
                   and text(d["Kind"]) == "PICK" and text(d["Status"]) != "EXECUTED"]
+    prior_sizes = {text(d["Symbol"]).upper(): num(d.get("Qty")) for d in older                # 1.16.0 [KEEP-SIZE]
+                   if prev_dates and text(d["Plan Date"]) == prev_dates[-1] and text(d["Kind"]) == "PICK"
+                   and text(d["Status"]) != "EXECUTED" and (num(d.get("Qty")) or 0) > 0}
     info: Dict[str, Any] = {}
     state = board_state(board, now)
     if today_rows:
@@ -1768,7 +1879,13 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                         _out("honest %s: the %s tab was not read (%s%s)" % (k["honest"], RECORD_TAB,
                                                                           type(e).__name__, _status_of(e)))
                 k["plan_date"], k["cut_at"] = today, now            # 1.15.0 [EXDIV-SHIFT]: each listing's session
+                k["prior_sizes"] = prior_sizes                       # 1.16.0 [KEEP-SIZE]
                 plan = decide(qualified, sources, cal, lots, cash, mps, k, prior_picks=prev_picks)
+                kz = plan.get("keep_size") or {}
+                if kz.get("mode", "off") != "off":                     # 1.16.0 [KEEP-SIZE]: counts only
+                    _out("keep-size %s: %s" % (kz["mode"], "%d kept pick(s), %d size(s) would differ, %d new pick(s) "
+                                               "would wait" % (kz["kept"], kz["changed"], kz["wait"])
+                                               if kz.get("applies") else "not applied (%s)" % kz.get("why")))
                 if k.get("honest", "off") != "off":
                     _out(honest_line(plan["picks"] + plan["pipeline"], k.get("record") or {}, k["honest"]))
                 rk = plan.get("ranker") or {}
