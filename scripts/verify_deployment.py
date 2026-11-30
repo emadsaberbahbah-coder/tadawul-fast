@@ -494,7 +494,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-29 (new script, pinned on arrival): the Paper_Book tab - four arms on the same money (the Daily Plan as
     # cut, the upside arm, doing nothing, SPY), research only; BigQuery paper_book_plans keeps the ledger's plans.
     # 2026-11-29: 1.0.0 -> 1.1.0 (arm E, the rebound list, from BigQuery rebound_watch_log; a fifth window).
-    ("paper_book", "1.1.0", "paper book"),
+    # 2026-11-30: 1.1.0 -> 1.2.0 (arm F: A's orders at the plan's entry price; A AGAINST F, observe only).
+    ("paper_book", "1.2.0", "paper book"),
     # 2026-11-29 (new script, pinned on arrival): the Rebound_Watch tab - the fallen US names analysts still see well
     # above the price, frozen once a US weekday in BigQuery rebound_watch_log for the paper book's arm E (observe).
     ("rebound_watch", "1.0.0", "rebound watch"),
