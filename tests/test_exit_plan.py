@@ -994,8 +994,9 @@ def test_x17b_run_stores_the_brokers_stop(monkeypatch):
     step_env = yaml.safe_load((ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8"))
     step = [s for s in step_env["jobs"]["exit_plan"]["steps"] if "exit_plan.py" in str(s.get("run", ""))][0]
     assert step["env"]["TFB_EXIT_BROKER_FLOOR"] == "${{ vars.TFB_EXIT_BROKER_FLOOR || 'on' }}"
-    assert ep.__version__ == "1.8.0"                                         # 2026-11-26: 1.7.0, 1.7.1; 27 Nov: 1.8.0
-    assert '("exit_plan", "1.8.0", "exit plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert ep.__version__ >= "1.8.0"                                         # 2026-11-26: 1.7.0, 1.7.1; 27 Nov: 1.8.0
+    assert '("exit_plan", "%s", "exit plan")' % ep.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
+        encoding="utf-8")
 
 
 # ----------------------------------------------------------------------------- X19 (1.6.0 [MARKET-TURN])
@@ -1350,3 +1351,400 @@ def test_x30d_the_shadow_takes_the_same_broker_floor():
     off = ep.exit_levels("AAA.US", 100.0, bars[29][0], bars, {"news_neg": 2, "broker_stop": 115.0}, {},
                          K(broker_floor=False), TODAY)
     assert off["stop"] > off["stop_no_news"] == pytest.approx(108.5125)
+
+
+# ----------------------------------------------------------------------------- X31 (1.9.0 [CAPTURE-LOTS])
+# A share the IBKR capture holds and the portfolio ledger does not list yet. Synthetic names only.
+CL_BUY = days(30)[29].isoformat()
+CL_LOTS = [["Symbol", "Name", "Ccy", "Status", "Buy Date", "Buy Price", "Shares"],
+           ["AAA.US", "Alpha", "USD", "Active", CL_BUY, "100", "50"],
+           ["HLD-B.US", "Class B", "USD", "Active", CL_BUY, "100", "5"]]
+CL_PORT = [["Symbol", "Name", "Asset Class", "Current Price", "Forecast Price (1M)", "Forecast Reliability Score"],
+           ["AAA.US", "Alpha", "Equity", 104, "", ""], ["NEW.US", "Newco", "Equity", 50, "", ""],
+           ["BND.US", "Bond fund", "Fixed Income / Fund", 20, "", ""]]
+CL_PLAN = [["Plan Date", "Kind", "Symbol", "Entry", "Qty", "Stop", "Status", "Ccy"],
+           ["2026-11-09", "PICK", "NEW.US", 49, 40, 45, "INVALIDATED", "USD"],
+           ["2026-11-10", "PICK", "NEW.US", 50, 40, 46, "OPEN", "USD"],
+           ["2026-11-10", "PICK", "PLN.US", 20, 10, 18.4, "WAIT", "USD"],
+           ["2026-11-10", "PIPELINE", "NOP.US", 30, 5, 27.6, "", "USD"]]
+CL_SERIES = {"AAA": [100.0] * 30 + [104.0, 104.0], "NEW": [50.0] * 40, "PLN": [20.0] * 40, "NOP": [30.0] * 40}
+
+
+def cl_cap(**over):
+    cap = {"ok": True, "as_of": NOW - dt.timedelta(hours=1), "stops": {"AAA.US": [(93.0, 50.0)]},
+           # OPT...: an option as ibkr_capture.symbol_of spells its description - no plain ticker
+           "positions": {"AAA.US": 50.0, "HLD.B": 5.0, "NEW.US": 40.0, "PLN.US": 10.0, "NOP.US": 7.0,
+                         "OPT.DEC.18.'26.200.CALL": 1.0, "EUR.US": 3.0, "SHRT.US": -4.0, "BND.US": 9.0,
+                         "LONG NAME.US": 2.0},
+           "lots": {"AAA.US": {"qty": 50.0, "avg": 100.2, "ccy": "USD"},
+                    "HLD.B": {"qty": 5.0, "avg": 99.0, "ccy": "USD"},
+                    "NEW.US": {"qty": 40.0, "avg": 50.25, "ccy": "USD"},
+                    "PLN.US": {"qty": 10.0, "avg": None, "ccy": "USD"},
+                    "NOP.US": {"qty": 7.0, "avg": None, "ccy": ""},
+                    "OPT.DEC.18.'26.200.CALL": {"qty": 1.0, "avg": 2.0, "ccy": "USD"},
+                    "EUR.US": {"qty": 3.0, "avg": 9.0, "ccy": "EUR"},
+                    "SHRT.US": {"qty": -4.0, "avg": None, "ccy": "USD"},
+                    "BND.US": {"qty": 9.0, "avg": 20.0, "ccy": "USD"},
+                    "LONG NAME.US": {"qty": 2.0, "avg": 5.0, "ccy": "USD"}}}
+    cap.update(over)
+    return cap
+
+
+def cl_book():
+    return Book({"_Portfolio_CostBasis": Sheet(CL_LOTS), "My_Portfolio": Sheet(CL_PORT), "_Daily_Plan": Sheet(CL_PLAN)})
+
+
+def cl_run(monkeypatch, mode, cap="default", book=None, **kw):
+    monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
+    for sym, closes in CL_SERIES.items():
+        monkeypatch.setitem(SERIES, sym, closes)
+    if mode is None:
+        monkeypatch.delenv("TFB_EXIT_CAPTURE_LOTS", raising=False)
+    else:
+        monkeypatch.setenv("TFB_EXIT_CAPTURE_LOTS", mode)
+    b = book or cl_book()
+    rc = ep.run(False, kw.pop("send", False), book=b, now=NOW, opener=opener, mailer=kw.pop("mailer", lambda *a: None),
+                capture=cl_cap() if cap == "default" else cap, **kw)
+    assert rc == 0
+    return b
+
+
+def cl_holdings(b):
+    """The HOLDINGS table as the risk watch reads it: the count in its band, then the rows down to the next band."""
+    rows = b.tabs["Exit_Plan"].values
+    top = [i for i, r in enumerate(rows) if re.match(r"^HOLDINGS \(\d+\)", str(r[0]))][0]
+    head, out = rows[top + 1], []
+    for r in rows[top + 2:]:
+        if not str(r[0]) or " " in str(r[0]):
+            break
+        out.append(dict(zip(head, r)))
+    return int(re.match(r"^HOLDINGS \((\d+)\)", str(rows[top][0])).group(1)), out
+
+
+def test_x31_gate_keys_and_the_plans_entries(monkeypatch):
+    assert ep.capture_lots_mode() == "off" and ep.knobs()["capture_lots"] == "off"        # the code's default
+    for raw, want in (("observe", "observe"), ("ON", "on"), ("off", "off"), ("yes", "off"), ("", "off")):
+        monkeypatch.setenv("TFB_EXIT_CAPTURE_LOTS", raw)
+        assert ep.capture_lots_mode() == want, raw
+    assert ep.knobs()["capture_lot_days"] == 7
+    monkeypatch.setenv("TFB_EXIT_CAPTURE_LOT_DAYS", "3")
+    assert ep.knobs()["capture_lot_days"] == 3
+    # one share, two spellings: the ledger's class-share symbol and the broker's
+    assert ep._plain_key("HLD-B.US") == ep._plain_key("HLD.B") == ep._plain_key("hld b") == "HLDB"
+    assert ep._plain_key("AAA.US") == "AAA" and ep._plain_key("1234.SR") == "1234SR" != ep._plain_key("1234.US")
+    buys = ep.read_plan_buys(CL_PLAN, TODAY)
+    assert set(buys) == {"NEW.US", "PLN.US"}                                               # PICK rows only
+    assert buys["NEW.US"] == {"date": dt.date(2026, 11, 10), "entry": 50.0, "stop": 46.0}  # the newest row, any status
+    week = [CL_PLAN[0], ["2026-11-04", "PICK", "OLD.US", 10, 1, 9.2, "OPEN", "USD"],       # 7 days: the edge is in
+            ["2026-11-03", "PICK", "OUT.US", 10, 1, 9.2, "OPEN", "USD"],                   # 8 days: out
+            ["2026-11-12", "PICK", "FUT.US", 10, 1, 9.2, "OPEN", "USD"],                   # a later day is not read
+            ["", "PICK", "NOD.US", 10, 1, 9.2, "OPEN", "USD"], ["2026-11-10", "PICK", "", 10, 1, 9.2, "OPEN", "USD"]]
+    assert set(ep.read_plan_buys(week, TODAY)) == {"OLD.US"}
+    assert set(ep.read_plan_buys(week, TODAY, 8)) == {"OLD.US", "OUT.US"}
+    assert ep.read_plan_buys([["x"]], TODAY) == {}
+    same_day = [CL_PLAN[0], ["2026-11-10", "PICK", "TWO.US", 10, 1, 9.0, "OPEN", "USD"],
+                ["2026-11-10", "PICK", "TWO.US", 11, 1, 10.0, "OPEN", "USD"]]
+    assert ep.read_plan_buys(same_day, TODAY)["TWO.US"]["entry"] == 11.0                   # the later row of the day
+
+
+def test_x31b_which_positions_are_provisional_lots():
+    lots = ep.read_lots(CL_LOTS)
+    prov, stats = ep.capture_lots(cl_cap(), lots, ep.read_plan_buys(CL_PLAN, TODAY), TODAY)
+    # the booked share (either spelling), the option, the other currency, the short and the unreadable name are out
+    assert sorted(prov) == ["BND.US", "NEW.US", "NOP.US", "PLN.US"]
+    assert stats == {"found": 4, "no_entry": 1, "not_share": 3}
+    new = prov["NEW.US"]
+    assert (new["shares"], new["entry"], new["buy"], new["date"], new["lots"]) == (40.0, 50.25, 50.25, TODAY, 1)
+    assert new["provisional"] is True and new["plan_stop"] == 46.0 and new["plan_date"] == dt.date(2026, 11, 10)
+    assert new["note"] == ("PROVISIONAL - held at the broker (capture of 2026-11-11 06:30 Riyadh) and not yet in the "
+                           "portfolio ledger: entry is the broker's average price; record the buy in the ledger")
+    pln = prov["PLN.US"]                                                                   # no average: the plan's entry
+    assert pln["entry"] == 20.0 and "entry is the Daily Plan's entry of 2026-11-10 (the capture gives no average " \
+                                    "price)" in pln["note"]
+    nop = prov["NOP.US"]                                                                   # neither: no entry, no stop
+    assert nop["entry"] is None and nop["buy"] is None and "no entry price in the capture or in the Daily Plan" in nop["note"]
+    assert prov["BND.US"]["entry"] == 20.0 and prov["BND.US"]["plan_stop"] is None
+    # an average of zero or less is no price; a share count of zero or less is no holding
+    odd = cl_cap(positions={"NEW.US": 40.0, "ZER.US": 0.0}, lots={"NEW.US": {"avg": 0.0, "ccy": "USD"}})
+    # the position's class is never read: a capture that states one - any one - reads the same
+    typed = cl_cap()
+    for v in typed["lots"].values():
+        v["kind"] = v["asset_class"] = "OPT"
+    assert ep.capture_lots(typed, lots, ep.read_plan_buys(CL_PLAN, TODAY), TODAY) == (prov, stats)
+    assert "asset_class" not in (ROOT / "scripts/exit_plan.py").read_text(encoding="utf-8")
+    p2, s2 = ep.capture_lots(odd, lots, ep.read_plan_buys(CL_PLAN, TODAY), TODAY)
+    assert list(p2) == ["NEW.US"] and p2["NEW.US"]["entry"] == 50.0 and s2 == {"found": 1, "no_entry": 0, "not_share": 0}
+    # a capture read by ibkr_capture 1.2.0 (no "lots"): the position is still seen, on the plan's entry
+    p3, s3 = ep.capture_lots({"ok": True, "as_of": NOW, "positions": {"NEW.US": 40.0, "AAA.US": 50.0}}, lots,
+                             ep.read_plan_buys(CL_PLAN, TODAY), TODAY)
+    assert list(p3) == ["NEW.US"] and p3["NEW.US"]["entry"] == 50.0 and s3["found"] == 1
+    assert ep.capture_lots(None, lots, {}, TODAY) == ({}, {"found": 0, "no_entry": 0, "not_share": 0})
+    assert ep.capture_lots({"ok": False, "positions": {"NEW.US": 1.0}}, lots, {}, TODAY)[0] == {}
+    assert ep.capture_lots(cl_cap(), {}, {}, TODAY)[1]["found"] == 6                       # an empty ledger: all of them
+
+
+def test_x31c_on_the_new_buy_is_a_row_of_holdings(monkeypatch, capsys):
+    """On: the risk watch and the Today Action Plan read HOLDINGS, so they see the buy before the ledger does."""
+    sent = []
+    monkeypatch.setenv("TFB_EXIT_MAIL", "1")
+    b = cl_run(monkeypatch, "on", send=True, mailer=lambda *a: sent.append(a))
+    n, rows = cl_holdings(b)
+    by = {r["Symbol"]: r for r in rows}
+    assert n == len(rows) == 6 and sorted(by) == ["AAA.US", "BND.US", "HLD-B.US", "NEW.US", "NOP.US", "PLN.US"]
+    new = by["NEW.US"]
+    # entry = the broker's average 50.25; ATR 1.5 (3 % of 50), 3 x ATR = 4.5 = 8.96 % of the entry, inside 8-12 %
+    assert (new["Name"], new["Qty"], new["Entry"], new["Last close"]) == ("Newco", "40", "50.25", "50.00")
+    assert (new["Stop"], new["Target"], new["Action"], new["Was"], new["Broker stop"]) == (
+        "45.75", "54.75", "HOLD", "—", "unknown")
+    why = new["Why"].split("; ")
+    assert new["Why"].startswith("PROVISIONAL - held at the broker (capture of 2026-11-11 06:30 Riyadh) and not yet "
+                                 "in the portfolio ledger: entry is the broker's average price; record the buy in "
+                                 "the ledger; the buy date is not in the ledger yet, so the close rules wait: the "
+                                 "initial stop 45.75 and the first target 54.75 apply until the buy is recorded")
+    assert not any(w.startswith("bought on ") for w in why)                               # the day is not known here
+    assert ("the Daily Plan's ticket of 2026-11-10 carried the stop 46.00; this page's first stop is 45.75 "
+            "(0.5% lower): two rules, shown side by side") in new["Why"]
+    pln = by["PLN.US"]                                                                     # the plan's entry stands in
+    assert (pln["Qty"], pln["Entry"], pln["Stop"], pln["Target"]) == ("10", "20.00", "18.20", "21.80")
+    assert "entry is the Daily Plan's entry of 2026-11-10" in pln["Why"] and "(1.1% lower)" in pln["Why"]
+    nop = by["NOP.US"]                                                                     # no entry: CHECK, no stop
+    assert (nop["Action"], nop["Stop"], nop["Target"], nop["Entry"], nop["Qty"]) == ("CHECK", "", "", "", "7")
+    assert nop["Why"].startswith("PROVISIONAL") and "no stop can be set here" in nop["Why"]
+    bnd = by["BND.US"]
+    assert bnd["Action"] == "NO RULE" and bnd["Why"].startswith("PROVISIONAL") and "no stop rule for fixed income" in bnd["Why"]
+    assert by["AAA.US"]["Entry"] == "100.00" and "PROVISIONAL" not in by["AAA.US"]["Why"]  # the ledger's lot, untouched
+    page = _page(b)
+    assert "at the broker, not yet in the ledger: 4 (provisional rows)" in page
+    assert "AT THE BROKER, NOT YET IN THE LEDGER (" not in page                           # no second table when on
+    # never in the ledger: the stop of record starts when the ledger lists the lot
+    led = b.tabs["_Exit_Plan"].values
+    assert [r[2] for r in led[1:]] == ["AAA.US"]
+    # the Today Action Plan reads the same table and gets the row with its stop
+    from scripts import today_action_plan as tap
+    seen = {h["symbol"]: h for h in tap.read_holdings(b.tabs["Exit_Plan"].values)}
+    assert seen["NEW.US"]["stop"] == 45.75 and seen["NEW.US"]["qty"] == 40.0 and seen["NEW.US"]["action"] == "HOLD"
+    assert "PROVISIONAL" in seen["NEW.US"]["why"] and set(seen) == set(by)
+    # the e-mail carries it; its CHECK is an action
+    assert len(sent) == 1 and "NOP.US check" in sent[0][0] and "<b>NEW.US</b>" in sent[0][2]
+    out = capsys.readouterr().out
+    assert ("capture lots (1.9.0, on): 4 share position(s) at the broker and not in the ledger - 4 listed in HOLDINGS, "
+            "1 of them without an entry price; 3 other position(s) not a plain share; the ticket's stop differs from "
+            "the first stop on 2") in out
+    assert "news shadow (1.8.0): 0 of 1 lot(s)" in out                                    # booked lots only
+    # the next run, once the ledger carries the buy: the lot is the ledger's, with its date and its own history
+    booked = cl_book()
+    booked.tabs["_Portfolio_CostBasis"] = Sheet(CL_LOTS + [["NEW.US", "Newco", "USD", "Active", "2026-11-10", "50.3", "40"]])
+    n2, rows2 = cl_holdings(cl_run(monkeypatch, "on", book=booked))
+    new2 = {r["Symbol"]: r for r in rows2}["NEW.US"]
+    assert n2 == 6 and new2["Entry"] == "50.30" and "PROVISIONAL" not in new2["Why"]
+    assert [r[2] for r in booked.tabs["_Exit_Plan"].values[1:]] == ["AAA.US", "NEW.US"]
+
+
+def test_x31d_observe_lists_them_in_their_own_table_and_changes_no_reader(monkeypatch, capsys):
+    off = cl_run(monkeypatch, "off")
+    obs = cl_run(monkeypatch, "observe")
+    assert cl_holdings(obs) == cl_holdings(off) and cl_holdings(off)[0] == 2              # HOLDINGS: the ledger's two
+    assert obs.tabs["_Exit_Plan"].values == off.tabs["_Exit_Plan"].values
+    from scripts import today_action_plan as tap
+    assert [h["symbol"] for h in tap.read_holdings(obs.tabs["Exit_Plan"].values)] == ["HLD-B.US", "AAA.US"]
+    rows = obs.tabs["Exit_Plan"].values
+    top = [i for i, r in enumerate(rows) if str(r[0]).startswith("AT THE BROKER, NOT YET IN THE LEDGER (4) - observe")][0]
+    head = rows[top + 1]
+    assert head[:9] == ["Symbol", "Name", "Shares", "Entry price", "Last", "First stop", "First target", "Reading", "Note"]
+    assert not {"Qty", "Stop", "Action", "Why"} & set(head)                               # no HOLDINGS reader matches it
+    table = {r[0]: dict(zip(head, r)) for r in rows[top + 2:top + 6]}
+    assert sorted(table) == ["BND.US", "NEW.US", "NOP.US", "PLN.US"]
+    assert (table["NEW.US"]["Shares"], table["NEW.US"]["Entry price"], table["NEW.US"]["First stop"],
+            table["NEW.US"]["First target"], table["NEW.US"]["Reading"]) == ("40", "50.25", "45.75", "54.75", "HOLD")
+    assert table["NEW.US"]["Note"].startswith("PROVISIONAL") and table["NOP.US"]["First stop"] == ""
+    assert "at the broker, not yet in the ledger: 4 (observe: listed under the plan picks)" in _page(obs)
+    assert "AT THE BROKER" not in _page(off) and "not yet in the ledger" not in _page(off)
+    out = capsys.readouterr().out
+    assert "capture lots (1.9.0, observe): 4 share position(s) at the broker and not in the ledger - 4 listed in " \
+           "their own table" in out
+    assert out.count("capture lots (1.9.0") == 1                                          # off says nothing
+    # nothing to list: no table, no summary words - on or observe
+    for mode in ("on", "observe"):
+        quiet = cl_run(monkeypatch, mode, cap=cl_cap(positions={"AAA.US": 50.0, "HLD.B": 5.0}))
+        assert cl_holdings(quiet) == cl_holdings(off) and "not yet in the ledger" not in _page(quiet)
+
+
+def test_x31e_off_is_the_1_8_0_page_and_the_code_default(monkeypatch):
+    off = cl_run(monkeypatch, "off")
+    unset = cl_run(monkeypatch, None)                                                      # the gate not set at all
+    bare = cl_run(monkeypatch, "off", cap=cl_cap(positions={"AAA.US": 50.0}, lots={}))     # nothing else at the broker
+    assert off.tabs["Exit_Plan"].values == unset.tabs["Exit_Plan"].values == bare.tabs["Exit_Plan"].values
+    assert off.tabs["_Exit_Plan"].values == unset.tabs["_Exit_Plan"].values == bare.tabs["_Exit_Plan"].values
+    assert "PROVISIONAL" not in _page(off) and "NEW.US" not in _page(off)
+
+
+def test_x31f_without_a_usable_capture_the_page_says_so(monkeypatch, capsys):
+    stale = cl_cap(as_of=NOW - dt.timedelta(hours=31))
+    for mode in ("on", "observe"):
+        for cap in (stale, None, {"ok": False, "reason": "capture folder not set"}):
+            b = cl_run(monkeypatch, mode, cap=cap)
+            assert cl_holdings(b)[0] == 2 and "PROVISIONAL" not in _page(b)
+            assert "the broker's positions were not read: a buy the ledger lacks cannot be listed" in _page(b)
+    assert "capture lots (1.9.0, on): no usable IBKR capture - the broker's positions were not read" in capsys.readouterr().out
+    assert "positions were not read" not in _page(cl_run(monkeypatch, "off", cap=stale))
+    # a longer limit (the same one the broker stops use) takes the older capture
+    monkeypatch.setenv("TFB_EXIT_IBKR_MAX_AGE_H", "40")
+    assert cl_holdings(cl_run(monkeypatch, "on", cap=stale))[0] == 6
+
+
+def test_x31g_the_public_log_names_no_position(monkeypatch, capsys):
+    monkeypatch.delenv("TFB_EXIT_LOG_DETAIL", raising=False)
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    cl_run(monkeypatch, "on")
+    out = capsys.readouterr().out
+    for word in ("NEW", "PLN", "NOP", "BND", "AAA", "HLD", "50.25", "45.75", "Newco"):
+        assert word not in out, word
+    assert len(re.findall(r"holding \d of 6: (?:HOLD|CHECK|NO RULE) \(provisional\)", out)) == 4
+    assert re.search(r"holding \d of 6: \w[\w ]*\n", out)                                 # a booked lot: no suffix
+
+
+def test_x31h_the_close_rules_wait_whatever_the_last_bars_date():
+    """Codex P2 on #1136. A completed bar can carry today's Riyadh date (an early close), and a close before the
+    fill is not a close of this lot: the buy date of a provisional lot is not known, so no close rule is applied to
+    it - by an explicit switch (info["no_buy_date"]), not by the date it is given."""
+    bars = mk([50.0] * 40, 0.015, start=dt.date(2026, 9, 17))
+    assert bars[-1][0] == TODAY
+    lot = {"note": "PROVISIONAL - x", "plan_stop": 46.0, "plan_date": dt.date(2026, 11, 10)}
+
+    def read(plan_stop=46.0, plan_date=dt.date(2026, 11, 10), entry=50.25, info=None, use=bars, k=None):
+        res = ep.exit_levels("NEW.US", entry, TODAY, use, dict(info or {}, no_buy_date=True), {}, k or K(), TODAY)
+        ep.provisional_reading(res, {"note": "PROVISIONAL - x", "plan_stop": plan_stop, "plan_date": plan_date})
+        return res
+    res = read()
+    assert res["fresh"] is True and res["action"] == "HOLD" and res["provisional"] is True
+    assert res["why"][0] == "PROVISIONAL - x" and res["why"][1].startswith("the buy date is not in the ledger yet")
+    assert not any(w.startswith("bought on ") for w in res["why"])
+    assert res["init_stop"] == pytest.approx(45.75) and res["ticket_gap_pct"] == pytest.approx(-0.5435, abs=1e-3)
+    assert res["why"][-1].endswith("this page's first stop is 45.75 (0.5% lower): two rules, shown side by side")
+    assert read(44.0)["why"][-1].endswith("this page's first stop is 45.75 (4.0% higher): two rules, shown side by side")
+    assert read(45.70)["why"][-1] == "the Daily Plan's ticket stop 45.70 agrees with this page's first stop"
+    for none in (None, 0.0, -1.0):
+        r = read(none)
+        assert "ticket_gap_pct" not in r and not any("ticket" in w for w in r["why"])
+    assert "ticket_gap_pct" not in read(plan_date=None)
+    # the same bars for a BOOKED lot bought today: the close of today is its own close, and the rules apply
+    booked = ep.exit_levels("NEW.US", 50.25, TODAY, bars, {}, {}, K(), TODAY)
+    assert booked["fresh"] is False and not any("buy date" in w for w in booked["why"])
+    # today's close far under the entry: a booked lot reads SELL; a provisional one waits and says where the close is
+    low = mk([100.0] * 39 + [80.0], 0.015, start=dt.date(2026, 9, 17))
+    assert ep.exit_levels("NEW.US", 100.0, TODAY, low, {}, {}, K(), TODAY)["action"] == "SELL"
+    wait = read(None, entry=100.0, use=low)
+    # (the fall widens the ATR: the first stop is at the 12 % limit under the entry)
+    assert wait["action"] == "HOLD" and wait["fresh"] is True and wait["stop"] == pytest.approx(88.0)
+    assert "the last close 80.00 is at or under this stop: check the position at the broker" in wait["why"]
+    assert not any("at or under this stop" in w for w in read()["why"])               # 50.00 is above 45.75
+    for last, said in ((91.0, True), (91.01, False)):                                 # at the stop is said too
+        r = {"ok": True, "fresh": False, "why": [], "last": last, "stop": 91.0, "init_stop": 91.0, "entry": 100.0, "r": 9.0}
+        ep.provisional_reading(r, {"note": "PROVISIONAL - x"})
+        assert any("is at or under this stop" in w for w in r["why"]) is said
+    # a climb of two R on today's close: no RAISE STOP and no TAKE PROFIT either
+    high = read(None, entry=50.0, use=mk([50.0] * 39 + [60.0], 0.015, start=dt.date(2026, 9, 17)))
+    assert high["action"] == "HOLD" and high["stop"] == pytest.approx(44.0) and high["r_high"] == 0   # entry - 12 %
+    assert ep.exit_levels("NEW.US", 50.0, days(30, dt.date(2026, 9, 17))[5], mk(
+        [50.0] * 39 + [60.0], 0.015, start=dt.date(2026, 9, 17)), {}, {}, K(), TODAY)["action"] in ("RAISE STOP", "TAKE PROFIT")
+    # the market-turn sale waits as well
+    turned = read(k=K(market_turn="on"))
+    ep.apply_market_turn(turned, {"market": "us", "label": "crash_day", "day": "2026-11-11", "text": "US crash",
+                                  "turned": True}, K(market_turn="on"))
+    assert turned["action"] == "HOLD" and not turned.get("market_turned")
+    # a stop already working at the broker lifts the stop of record; the ticket is still set beside the RULE's first stop
+    floored = read(info={"broker_stop": 47.0})
+    assert floored["stop"] == 47.0 and "this page's first stop is 45.75 (0.5% lower)" in "; ".join(floored["why"])
+    bad = {"symbol": "NEW.US", "ok": False, "action": "CHECK", "why": ["no daily price history"]}
+    ep.provisional_reading(bad, lot)
+    assert bad["why"] == ["PROVISIONAL - x", "no daily price history"] and bad["provisional"] is True
+
+
+def test_x31i_workflow_and_pins():
+    raw = (ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8")
+    step = [s for s in yaml.safe_load(raw)["jobs"]["exit_plan"]["steps"] if "exit_plan.py" in str(s.get("run", ""))][0]
+    assert step["env"]["TFB_EXIT_CAPTURE_LOTS"] == "${{ vars.TFB_EXIT_CAPTURE_LOTS || 'on' }}"
+    assert step["env"]["TFB_EXIT_CAPTURE_LOT_DAYS"] == "${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}"
+    assert "# VERSION 1.9.0 (2026-12-01)" in raw
+    assert ep.__version__ == "1.9.0" and "VERSION 1.9.0 (2026-12-01)" in (ep.__doc__ or "")
+    gs = (ROOT / "apps_script/32_Risk_Watch.gs").read_text(encoding="utf-8")
+    assert "/^HOLDINGS \\((\\d+)\\)/" in gs                       # the watch's own anchor: only the HOLDINGS band
+    assert ep.PROVISIONAL == "PROVISIONAL"
+
+
+def test_x31j_a_ticket_stop_that_agrees_is_said_and_not_counted(monkeypatch, capsys):
+    plan = [CL_PLAN[0], ["2026-11-10", "PICK", "NEW.US", 50, 40, 45.75, "OPEN", "USD"], CL_PLAN[3]]
+    b = Book({"_Portfolio_CostBasis": Sheet(CL_LOTS), "My_Portfolio": Sheet(CL_PORT), "_Daily_Plan": Sheet(plan)})
+    by = {r["Symbol"]: r for r in cl_holdings(cl_run(monkeypatch, "on", book=b))[1]}
+    assert by["NEW.US"]["Why"].endswith("the Daily Plan's ticket stop 45.75 agrees with this page's first stop")
+    assert "side by side" not in by["NEW.US"]["Why"] and "(1.1% lower)" in by["PLN.US"]["Why"]
+    assert "the ticket's stop differs from the first stop on 1\n" in capsys.readouterr().out
+
+
+def test_x31k_a_class_share_is_listed_under_the_workbooks_spelling(monkeypatch):
+    """Codex P2 on #1136. The broker writes a class share with a dot and no suffix; the workbook writes a hyphen and
+    the US suffix. The provisional lot takes the workbook's spelling, so its price history, its page row and its
+    plan pick are found; the broker's stop is still read under the broker's own spelling."""
+    assert ep.book_symbol("CLS.B") == "CLS-B.US" and ep.book_symbol("cls b") == "CLS B.US"   # (not a plain share)
+    assert ep.book_symbol("NEW.US") == "NEW.US" and ep.book_symbol("NEW.US", ["new.us", "OTH.US"]) == "NEW.US"
+    assert ep.book_symbol("CLS.B", ["CLS.B.US", "X.US"]) == "CLS.B.US"                 # a page's own spelling wins
+    assert ep.book_symbol("CLSB.US", ["CLS-B.US"]) == "CLS-B.US"
+    assert ep.book_symbol("ABCSR.US", ["ABC.SR"]) == "ABCSR.US"                        # another market is not it
+    plan = CL_PLAN + [["2026-11-10", "PICK", "CLS-B.US", 200, 3, 184, "OPEN", "USD"]]
+    port = CL_PORT + [["CLS-B.US", "Class share", "Equity", 200, "", ""]]
+    cap = cl_cap(positions={"AAA.US": 50.0, "CLS.B": 3.0, "ODD.A": 2.0},
+                 lots={"CLS.B": {"qty": 3.0, "avg": 201.0, "ccy": "USD"},
+                       "ODD.A": {"qty": 2.0, "avg": 10.0, "ccy": "USD"}},
+                 stops={"CLS.B": [(190.0, 3.0)]})
+    prov, _ = ep.capture_lots(cap, ep.read_lots(CL_LOTS), ep.read_plan_buys(plan, TODAY), TODAY, ["CLS-B.US"])
+    assert sorted(prov) == ["CLS-B.US", "ODD-A.US"] and prov["CLS-B.US"]["broker_symbol"] == "CLS.B"
+    assert prov["CLS-B.US"]["plan_stop"] == 184.0 and prov["ODD-A.US"]["broker_symbol"] == "ODD.A"
+    # with no page listing it, the plan's own spelling is enough - a dotted one included
+    assert "CLS-B.US" in ep.capture_lots(cap, ep.read_lots(CL_LOTS), ep.read_plan_buys(plan, TODAY), TODAY)[0]
+    dotted = ep.read_plan_buys(CL_PLAN + [["2026-11-10", "PICK", "CLS.B.US", 200, 3, 184, "OPEN", "USD"]], TODAY)
+    got = ep.capture_lots(cap, ep.read_lots(CL_LOTS), dotted, TODAY)[0]
+    assert "CLS.B.US" in got and "CLS-B.US" not in got and got["CLS.B.US"]["plan_stop"] == 184.0
+    asked = []
+
+    def spy(req, timeout):
+        asked.append(req.full_url.split("/chart/")[1].split("?")[0])
+        return opener(req, timeout)
+    monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
+    monkeypatch.setenv("TFB_EXIT_CAPTURE_LOTS", "on")
+    for sym, closes in dict(CL_SERIES, **{"CLS-B": [200.0] * 40}).items():
+        monkeypatch.setitem(SERIES, sym, closes)
+    b = Book({"_Portfolio_CostBasis": Sheet(CL_LOTS), "My_Portfolio": Sheet(port), "_Daily_Plan": Sheet(plan)})
+    assert ep.run(False, False, book=b, now=NOW, opener=spy, mailer=lambda *a: None, capture=cap) == 0
+    by = {r["Symbol"]: r for r in cl_holdings(b)[1]}
+    assert "CLS-B" in asked and "CLS.B" not in asked                                   # the history is found
+    row = by["CLS-B.US"]
+    # entry 201 (the broker's), ATR 6 (3 % of 200), 3 x ATR = 18 = 8.96 % -> first stop 183; the broker's stop is 190
+    assert (row["Name"], row["Qty"], row["Entry"], row["Broker stop"]) == ("Class share", "3", "201.00", "190.00")
+    assert row["Stop"] == "190.00" and row["Action"] == "HOLD"                         # never below the broker's
+    assert "the Daily Plan's ticket of 2026-11-10 carried the stop 184.00; this page's first stop is 183.00" in row["Why"]
+    assert by["ODD-A.US"]["Action"] == "CHECK" and "no daily price history" in by["ODD-A.US"]["Why"]
+    assert "CLS.B" not in by and "ODD.A" not in by
+    # a page that spells the share with a dot: the run passes the pages' symbols, so the row carries the page's own
+    port2 = CL_PORT + [["CLS.B.US", "Dotted class", "Equity", 200, "", ""]]
+    b2 = Book({"_Portfolio_CostBasis": Sheet(CL_LOTS), "My_Portfolio": Sheet(port2), "_Daily_Plan": Sheet(CL_PLAN)})
+    assert ep.run(False, False, book=b2, now=NOW, opener=spy, mailer=lambda *a: None, capture=cap) == 0
+    by2 = {r["Symbol"]: r for r in cl_holdings(b2)[1]}
+    assert by2["CLS.B.US"]["Name"] == "Dotted class" and by2["CLS.B.US"]["Stop"] == "190.00" and "CLS-B.US" not in by2
+
+
+def test_x31l_a_bar_of_today_through_a_whole_run(monkeypatch):
+    """The switch is set by the run itself: with a completed bar dated today and a close far under the broker's
+    average, a provisional row still reads HOLD with its first stop; the booked lot beside it keeps its rule."""
+    real = ep.fetch_bars
+
+    def bars_of(ysym, opener_, now_ts=None, **kw):
+        if ysym == "NEW":
+            return mk([50.0] * 39 + [40.0], 0.015, start=dt.date(2026, 9, 17)), None
+        return real(ysym, opener_, now_ts, **kw)
+    monkeypatch.setattr(ep, "fetch_bars", bars_of)
+    by = {r["Symbol"]: r for r in cl_holdings(cl_run(monkeypatch, "on"))[1]}
+    new = by["NEW.US"]
+    # the fall widens the ATR: the first stop is at the 12 % limit under the entry 50.25
+    assert (new["Action"], new["Last close"], new["Stop"]) == ("HOLD", "40.00", "44.22")
+    assert "the last close 40.00 is at or under this stop: check the position at the broker" in new["Why"]
+    assert "the buy date is not in the ledger yet, so the close rules wait" in new["Why"]

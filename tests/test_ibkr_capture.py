@@ -193,7 +193,7 @@ def test_c4_the_working_buys_that_are_day_orders():
                                      order("Sell 5 GTY", "LIMIT", "SELL", "Limit 31.25, Day", total="5", limit="31.25")]})
     q = ic.parse(two, CREATED, NOW)
     assert q["day_buys"] == {"GTY.US": 10.0} and q["buys"]["GTY.US"] == [(28.2, 10.0), (28.0, 14.0)]   # a sell is never one
-    assert ic.parse({"schema": "x"}, CREATED, NOW)["day_buys"] == {} and ic.__version__ == "1.2.0"
+    assert ic.parse({"schema": "x"}, CREATED, NOW)["day_buys"] == {} and ic.__version__ >= "1.2.0"
 
 
 def test_c5_a_position_the_broker_closed_today():
@@ -217,3 +217,43 @@ def test_c5_a_position_the_broker_closed_today():
     assert old["closed_today"] == {} and old["realized_usd"] is None
     assert ic.parse({"schema": "x"}, CREATED, NOW)["closed_today"] == {}
 
+
+
+def test_c6_what_the_broker_paid_for_each_position():
+    """1.3.0: parse() also returns "lots" - per held symbol the average price and currency IBKR returned - so a page
+    can list a position the portfolio ledger does not carry yet (exit_plan 1.9.0). The position's class is not read:
+    a capture can omit it (tests/test_pd_v1523_asset_class.py holds that). Synthetic names only."""
+    pos = {"positions": [
+        {"contract_description": "AAA", "position": 40.0, "average_price": 50.25, "asset_class": "STK", "currency": "USD"},
+        {"contract_description": "BBB", "position": 10.0, "average_price": 20.0, "currency": "USD"},
+        {"contract_description": "BBB", "position": 30.0, "average_price": 24.0, "currency": "USD"},
+        {"contract_description": "CCC", "position": 5.0, "currency": "USD"},                                   # no price
+        {"contract_description": "DDD", "position": 5.0, "average_price": 10.0, "currency": "USD"},
+        {"contract_description": "DDD", "position": 5.0, "currency": "USD"},                                   # one row unpriced
+        {"contract_description": "EEE", "position": 2.0, "average_price": 3.0, "currency": "USD"},
+        {"contract_description": "EEE", "position": 2.0, "average_price": 3.0, "currency": "EUR"},
+        {"contract_description": "FFF", "position": 7.0, "average_price": "12.5", "asset_class": "STK"},       # no currency
+        {"contract_description": "GGG", "position": -4.0, "average_price": 9.0, "currency": "USD"},
+        {"contract_description": "HHH", "position": 6.0, "average_price": 0.0, "currency": "usd"},
+        {"contract_description": "ZZZ", "position": 0.0, "average_price": 8.0, "currency": "USD"}]}
+    p = ic.parse(capture(positions=pos), CREATED, NOW)
+    assert p["ok"] and ic.__version__ == "1.3.0"
+    lots = p["lots"]
+    assert set(lots) == set(p["positions"]) == {"AAA.US", "BBB.US", "CCC.US", "DDD.US", "EEE.US", "FFF.US", "GGG.US", "HHH.US"}
+    assert lots["AAA.US"] == {"qty": 40.0, "avg": 50.25, "ccy": "USD"}                            # the class is not kept
+    assert lots["BBB.US"]["qty"] == 40.0 and lots["BBB.US"]["avg"] == pytest.approx(23.0)        # weighted over its rows
+    assert lots["CCC.US"]["avg"] is None and lots["DDD.US"]["avg"] is None                        # never a partial average
+    assert lots["DDD.US"]["qty"] == 10.0
+    assert lots["EEE.US"]["ccy"] == "MIXED" and lots["EEE.US"]["avg"] == pytest.approx(3.0)       # the rows disagree
+    assert lots["FFF.US"] == {"qty": 7.0, "avg": 12.5, "ccy": ""}                                 # the capture does not say
+    assert lots["GGG.US"]["avg"] is None and lots["GGG.US"]["qty"] == -4.0                        # a short has no entry here
+    assert lots["HHH.US"] == {"qty": 6.0, "avg": None, "ccy": "USD"}                              # zero is no price
+    old = ic.parse(capture(), CREATED, NOW)                                                       # a capture without the fields
+    assert old["lots"]["BRK.B"] == {"qty": 3.0, "avg": None, "ccy": ""} and "FLAT.US" not in old["lots"]
+    assert old["positions"] == {"DDI.US": 240.0, "GLPI.US": 79.0, "NMM.US": 24.0, "BRK.B": 3.0}   # every other key as before
+    assert ic.parse({"schema": "x"}, CREATED, NOW)["lots"] == {}
+    # the same capture with and without each position's class reads the same: the class is never needed
+    bare = {"positions": [dict((k, v) for k, v in r.items() if k != "asset_class") for r in pos["positions"]]}
+    assert ic.parse(capture(positions=bare), CREATED, NOW)["lots"] == lots
+    manifest = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert '("ibkr_capture", "%s", "ibkr capture")' % ic.__version__ in manifest
