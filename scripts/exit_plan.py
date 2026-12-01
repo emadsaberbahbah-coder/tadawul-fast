@@ -16,16 +16,21 @@ VERSION 1.9.0 (2026-12-01) - first written 2026-11-11 (1.0.0)
       - shares: the capture's; entry: the broker's own average price, else the entry of the newest Daily Plan pick
         of the symbol in the last TFB_EXIT_CAPTURE_LOT_DAYS (7) days, else none (the row reads CHECK: no stop can
         be set without an entry);
-      - its buy date is not known to this page, so the close rules wait: the initial stop and the first target
-        apply (the same reading as a lot bought in a session that has not closed yet) until the ledger carries
-        the buy and its date;
+      - its buy date is not known to this page, so the close rules wait - whatever the date of the last bar: no
+        SELL, RAISE STOP, TAKE PROFIT or market-turn sale is issued on it (Codex P2 on #1136: a completed bar can
+        carry today's Riyadh date, and a close before the fill is not a close of this lot). The initial stop and
+        the first target apply until the ledger carries the buy and its date; a last close already at or under
+        that stop is said in the Why, as a note;
       - its Why opens with PROVISIONAL and the capture's time, and - when the plan's ticket carried a stop - sets
         that stop beside this page's first stop (the two rules differ: the ticket's is a fixed percent, this
         page's follows the share's own ATR; shown side by side, nothing is decided here);
       - it is NEVER written to the _Exit_Plan ledger: the stop of record starts when the ledger lists the lot, so
         the measured history holds booked lots only.
     A ledger symbol and a capture symbol are the same share when their letters and digits agree without the US
-    suffix. The capture must be the one the broker stops are read from (at most TFB_EXIT_IBKR_MAX_AGE_H old);
+    suffix. A provisional lot is listed under the workbook's spelling of its symbol - the source pages' or the
+    plan's when they list the share, else the broker's class-share dot as a hyphen with the US suffix - so its
+    price history, its page data and its plan pick are found (Codex P2 on #1136); the broker's stops are still
+    read under the broker's own spelling. The capture must be the one the broker stops are read from (at most TFB_EXIT_IBKR_MAX_AGE_H old);
     without it the summary says that the broker's positions were not read.
     Gate: TFB_EXIT_CAPTURE_LOTS = off (the code's default: the 1.8.0 page) | observe (the provisional lots are
     listed in their own table under the plan picks: HOLDINGS, the e-mail's table and every reader of HOLDINGS are
@@ -633,7 +638,9 @@ def exit_levels(symbol: str, entry: float, entry_date: _dt.date, bars: Sequence[
     last = bars[-1]
     closes = [b[4] for b in bars[-20:]]
     sma20 = sum(closes) / len(closes)
-    fresh = last[0] < entry_date                         # 1.1.0: bought in a session that has not closed yet
+    # 1.1.0: bought in a session that has not closed yet. 1.9.0: or a lot whose buy date is not known (a provisional
+    # lot): no close can be judged against it, whatever the date of the last bar
+    fresh = last[0] < entry_date or bool(info.get("no_buy_date"))
     if fresh:
         hc = entry
     r_high = (hc - entry) / r
@@ -1183,6 +1190,16 @@ def _plain_key(symbol: Any) -> str:
     return re.sub(r"[^A-Z0-9]", "", s)
 
 
+def book_symbol(symbol: Any, known: Sequence[str] = ()) -> str:
+    """The workbook's spelling of a broker symbol: a known US symbol with the same letters and digits, else the
+    broker's own with a class-share dot as a hyphen and the US suffix ('AAA.B' -> 'AAA-B.US')."""
+    s, key = text(symbol).upper(), _plain_key(symbol)
+    same = sorted(k for k in (text(x).upper() for x in known) if k.endswith(".US") and _plain_key(k) == key)
+    if same:
+        return same[0]
+    return s if s.endswith(".US") else s.replace(".", "-") + ".US"
+
+
 def read_plan_buys(values: Sequence[Sequence[Any]], today: _dt.date, days: int = 7) -> Dict[str, Dict[str, Any]]:
     """1.9.0: {SYMBOL: {"date", "entry", "stop"}} - the newest PICK row of each symbol in the Daily Plan ledger, of
     the last `days` days up to today, whatever its status (the plan learns of a fill from the portfolio ledger, so
@@ -1203,13 +1220,14 @@ def read_plan_buys(values: Sequence[Sequence[Any]], today: _dt.date, days: int =
 
 
 def capture_lots(cap: Optional[Dict[str, Any]], lots: Dict[str, Dict[str, Any]],
-                 plan_buys: Dict[str, Dict[str, Any]], today: _dt.date
+                 plan_buys: Dict[str, Dict[str, Any]], today: _dt.date, known: Sequence[str] = ()
                  ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
     """1.9.0 [CAPTURE-LOTS]: the shares the broker's capture holds and the portfolio ledger does not list, as
     provisional lots in read_lots()' shape, and the counts {"found", "no_entry", "not_share"}. PURE.
     The entry is the broker's average price, else the plan's entry; with neither it is None and the caller's row
-    reads CHECK. The date is today: the buy date is not known here, so the close rules wait (exit_levels' reading
-    of a lot with no close since its purchase)."""
+    reads CHECK. The date is today and the buy date is not known: the caller sets info["no_buy_date"], so the close
+    rules wait. Each lot is keyed by the workbook's spelling (book_symbol over `known` and the plan's symbols) and
+    keeps the broker's own as "broker_symbol"."""
     out: Dict[str, Dict[str, Any]] = {}
     stats = {"found": 0, "no_entry": 0, "not_share": 0}
     if not cap or not cap.get("ok"):
@@ -1227,6 +1245,7 @@ def capture_lots(cap: Optional[Dict[str, Any]], lots: Dict[str, Dict[str, Any]],
             stats["not_share"] += 1
             continue
         stats["found"] += 1
+        bsym, sym = sym, book_symbol(sym, list(known) + list(plan_buys))
         pb = plan_buys.get(sym) or {}
         avg, plan_entry = num(d.get("avg")), num(pb.get("entry"))
         if avg is not None and avg > 0:
@@ -1237,8 +1256,8 @@ def capture_lots(cap: Optional[Dict[str, Any]], lots: Dict[str, Dict[str, Any]],
         else:
             entry, said = None, "no entry price in the capture or in the Daily Plan, so no stop can be set here"
             stats["no_entry"] += 1
-        out[sym] = {"symbol": sym, "name": "", "shares": q, "cost": (entry or 0.0) * q, "date": today, "ccy": "USD",
-                    "lots": 1, "buy": entry, "entry": entry, "provisional": True,
+        out[sym] = {"symbol": sym, "broker_symbol": bsym, "name": "", "shares": q, "cost": (entry or 0.0) * q,
+                    "date": today, "ccy": "USD", "lots": 1, "buy": entry, "entry": entry, "provisional": True,
                     "plan_stop": num(pb.get("stop")), "plan_date": pb.get("date"),
                     "note": "%s - held at the broker (capture of %s Riyadh) and not yet in the portfolio ledger: "
                             "%s; record the buy in the ledger" % (PROVISIONAL, at, said)}
@@ -1255,6 +1274,9 @@ def provisional_reading(res: Dict[str, Any], lot: Dict[str, Any]) -> None:
                              "and the first target %s apply until the buy is recorded" % (
                                  fmt(res["stop"]), fmt(res["entry"] + res["r"])))
     res["why"].insert(0, lot["note"])
+    if res.get("ok") and res.get("last") is not None and res["last"] <= res["stop"]:
+        res["why"].append("the last close %s is at or under this stop: check the position at the broker" % fmt(
+            res["last"]))
     ps = num(lot.get("plan_stop"))
     if res.get("ok") and ps is not None and ps > 0 and lot.get("plan_date") is not None:
         gap = (res["init_stop"] / ps - 1.0) * 100.0
@@ -1677,12 +1699,13 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     elif capture:
         _out("IBKR capture not used for stops (%s); the workbook's broker tabs decide" % (
             capture.get("reason") or "older than %.0f h" % k["ibkr_max_h"]))
+    info_map = read_info(grids)
     prov: Dict[str, Dict[str, Any]] = {}                                           # 1.9.0 [CAPTURE-LOTS]
     cl_stats = {"found": 0, "no_entry": 0, "not_share": 0}
     if k["capture_lots"] != "off" and from_capture is not None:
-        prov, cl_stats = capture_lots(capture, lots, read_plan_buys(plan_grid, today, k["capture_lot_days"]), today)
+        prov, cl_stats = capture_lots(capture, lots, read_plan_buys(plan_grid, today, k["capture_lot_days"]), today,
+                                      list(info_map))
     shadow: List[Dict[str, Any]] = []                # observe: the provisional rows, kept out of HOLDINGS
-    info_map = read_info(grids)
     labels: Dict[str, Dict[str, Any]] = {}
     if k["market_turn"] != "off":                                                  # 1.6.0 [MARKET-TURN]
         labels = market if market is not None else read_market(now, opener)
@@ -1726,8 +1749,12 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             continue
         inf["news_neg"] = (news.get(sym) or {}).get("n", 0)
         inf["earn_days"] = (cal.get(sym) or {}).get("earn_days")
-        inf["broker_stop"] = stops.get(sym)
-        inf["broker_stop_floor"] = stops.get(sym) if from_capture is not None else None   # 1.5.0: capture only
+        # 1.9.0: a provisional lot is listed under the workbook's spelling; the broker's stops under the broker's
+        bstop = stops.get(sym) if sym in stops else stops.get(lot.get("broker_symbol") or sym)
+        inf["broker_stop"] = bstop
+        inf["broker_stop_floor"] = bstop if from_capture is not None else None            # 1.5.0: capture only
+        if is_prov:
+            inf["no_buy_date"] = True                      # the close rules wait, whatever the last bar's date
         inf["live"] = fetched(sym)[1]
         if offers:                                                                     # 1.7.0 [OFFER]
             inf["offer"] = _co.standing(offers, sym, today)
@@ -1738,7 +1765,7 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         prev = {} if is_prov else prior_row(ledger, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None)
         res = exit_levels(sym, lot["entry"], lot["date"], sym_bars, inf, prev, k, today)
         res.update({"name": inf.get("name") or lot["name"], "shares": lot["shares"], "lot": lot_key(sym, lot),
-                    "broker_stop": stops.get(sym), "prev": prev})
+                    "broker_stop": bstop, "prev": prev})
         if labels:                                                                     # 1.6.0 [MARKET-TURN]
             apply_market_turn(res, market_turn(sym, inf.get("asset", ""), labels, k), k)
         if res.get("offer_held"):                                                      # 1.7.0 [OFFER]
