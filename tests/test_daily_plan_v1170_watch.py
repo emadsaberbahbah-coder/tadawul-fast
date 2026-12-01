@@ -178,7 +178,7 @@ def test_w6_knobs_workflow_and_version(monkeypatch):
     monkeypatch.setenv("TFB_PLAN_GROUP_STRENGTH", "junk")
     k = dp.knobs()
     assert k["regime_watch"] == ["stress"] and k["sector_watch"] == "off" and k["group_strength"] == "observe"
-    assert dp.__version__ == "1.17.0"
+    assert dp.__version__ >= "1.17.0"                       # 1.18.0 bumped it
     src = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
     assert "1.17.0 (2026-12-01): THREE WARNINGS ON A PICK" in src
     wf = yaml.safe_load((ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))
@@ -190,4 +190,4 @@ def test_w6_knobs_workflow_and_version(monkeypatch):
     assert env["TFB_PLAN_SECTOR_WATCH"] == "${{ vars.TFB_PLAN_SECTOR_WATCH || 'observe' }}"
     assert env["TFB_PLAN_GROUP_STRENGTH"] == "${{ vars.TFB_PLAN_GROUP_STRENGTH || 'observe' }}"
     manifest = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("daily_plan", "1.17.0", "daily plan")' in manifest
+    assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in manifest

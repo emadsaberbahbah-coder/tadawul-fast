@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.113 (2026-12-01) -- THE SECTOR WATCH
+# VERSION 1.1.114 (2026-12-01) -- CONFIRMED, GROUPED, READY
+#
+# v1.1.114: run tests/test_daily_plan_v1180_confirm_group.py (daily_plan
+# 1.18.0: confirmation counted in market sessions, the economic group cap
+# and the readiness line; off in the code, observe in the workflow) right
+# after tests/test_daily_plan_v1170_watch.py. It is also collected by the
+# whole-suite job. Nothing is removed and no existing entry moves.
+#
+# (1.1.113, 2026-12-01: THE SECTOR WATCH)
 #
 # v1.1.113: run tests/test_news_gate_sector_watch.py (news_macro_gate 1.15.0:
 # a US bank credit story names the banks for 7 days) and
@@ -1407,6 +1415,7 @@ jobs:
             tests/test_ipo_watch.py \
             tests/test_news_gate_sector_watch.py \
             tests/test_daily_plan_v1170_watch.py \
+            tests/test_daily_plan_v1180_confirm_group.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \
