@@ -1,7 +1,20 @@
 # =============================================================================
 # 🎯 Exit Plan - the stop and the target of every holding, reviewed every morning
 # -----------------------------------------------------------------------------
-# VERSION 1.8.0 (2026-11-28)
+# VERSION 1.9.0 (2026-12-01)
+#
+# 1.9.0: A POSITION THE BROKER HOLDS AND THE LEDGER DOES NOT YET (exit_plan
+# 1.9.0 [CAPTURE-LOTS]; owner, 1 Dec 2026 09:33 Riyadh). A share the hourly
+# IBKR capture holds and the portfolio ledger does not list is a PROVISIONAL
+# row of HOLDINGS - its entry the broker's average price, its first stop and
+# first target from this page's rule - so the risk watch and the Today Action
+# Plan, which read HOLDINGS, see a new buy before the ledger does. It is never
+# written to the _Exit_Plan ledger and it places no order.
+# TFB_EXIT_CAPTURE_LOTS: on here (a listing of what the account holds; it
+# controls no buy) | observe (its own table under the plan picks; HOLDINGS
+# unchanged) | off (the 1.8.0 page; the code's default).
+# TFB_EXIT_CAPTURE_LOT_DAYS (7): how far back a Daily Plan pick may lend its
+# entry when the capture carries no average price.
 #
 # 1.8.0: ONE LIST OF MARKET STATES FOR THE BUY AND THE SELL NOTES (owner, 28 Nov
 # 2026 14:24 Riyadh, in Arabic: the important thing is that the pages agree and
@@ -159,6 +172,9 @@ jobs:
           TFB_EXIT_IBKR_MAX_AGE_H: ${{ vars.TFB_EXIT_IBKR_MAX_AGE_H || '30' }}
           TFB_EXIT_OFFERS: ${{ vars.TFB_EXIT_OFFERS || 'on' }}
           TFB_EXIT_STOP_JUDGMENT: ${{ vars.TFB_EXIT_STOP_JUDGMENT || 'observe' }}
+          # 1.9.0: a share at the broker and not yet in the ledger is a provisional row of HOLDINGS
+          TFB_EXIT_CAPTURE_LOTS: ${{ vars.TFB_EXIT_CAPTURE_LOTS || 'on' }}
+          TFB_EXIT_CAPTURE_LOT_DAYS: ${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}
           TFB_IBKR_CAPTURE: ${{ vars.TFB_IBKR_CAPTURE || 'on' }}
           TFB_IBKR_CAPTURE_FOLDER_ID: ${{ vars.TFB_IBKR_CAPTURE_FOLDER_ID || '1WbO2y3xMzPU0lKQ3gHJQ28L19IIAQdNH' }}
           EVENT_NAME: ${{ github.event_name }}

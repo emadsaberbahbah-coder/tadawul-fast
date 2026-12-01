@@ -2,7 +2,35 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.8.0 (2026-11-27) - first written 2026-11-11 (1.0.0)
+VERSION 1.9.0 (2026-12-01) - first written 2026-11-11 (1.0.0)
+1.9.0 (1 Dec 2026): A POSITION THE BROKER HOLDS AND THE LEDGER DOES NOT YET [CAPTURE-LOTS] (owner, 1 Dec 2026 09:33
+    Riyadh, on the review of that morning: "build all needs and requirements"). This page reads its lots from the
+    portfolio ledger (_Portfolio_CostBasis), which learns of a buy when the owner records it. On 30 Nov three buys
+    filled in the US session; the next morning the page listed none of them. The risk watch
+    (apps_script/32_Risk_Watch.gs) and the Today Action Plan read their holdings from this page's HOLDINGS table, so
+    for those hours nothing watched the new positions and nothing asked for their stops - the hours in which a
+    position has no stop at the broker at all.
+    The hourly IBKR capture already says what the account holds. Now a share the capture holds (ibkr_capture 1.3.0:
+    asset class STK or not stated, currency USD or not stated, a plain ticker) and the ledger does not list is read
+    as a PROVISIONAL lot:
+      - shares: the capture's; entry: the broker's own average price, else the entry of the newest Daily Plan pick
+        of the symbol in the last TFB_EXIT_CAPTURE_LOT_DAYS (7) days, else none (the row reads CHECK: no stop can
+        be set without an entry);
+      - its buy date is not known to this page, so the close rules wait: the initial stop and the first target
+        apply (the same reading as a lot bought in a session that has not closed yet) until the ledger carries
+        the buy and its date;
+      - its Why opens with PROVISIONAL and the capture's time, and - when the plan's ticket carried a stop - sets
+        that stop beside this page's first stop (the two rules differ: the ticket's is a fixed percent, this
+        page's follows the share's own ATR; shown side by side, nothing is decided here);
+      - it is NEVER written to the _Exit_Plan ledger: the stop of record starts when the ledger lists the lot, so
+        the measured history holds booked lots only.
+    A ledger symbol and a capture symbol are the same share when their letters and digits agree without the US
+    suffix. The capture must be the one the broker stops are read from (at most TFB_EXIT_IBKR_MAX_AGE_H old);
+    without it the summary says that the broker's positions were not read.
+    Gate: TFB_EXIT_CAPTURE_LOTS = off (the code's default: the 1.8.0 page) | observe (the provisional lots are
+    listed in their own table under the plan picks: HOLDINGS, the e-mail's table and every reader of HOLDINGS are
+    unchanged) | on (they are rows of HOLDINGS, so the risk watch watches them and the Today Action Plan asks for
+    their stops). The run log gives counts only. Nothing here places, changes or cancels an order.
 1.8.0 (27 Nov 2026): THE STOP WITHOUT THE NEWS, RECORDED BESIDE THE STOP [NEWS-SHADOW] (outside engineering audit the
     owner uploaded on 26 Nov 2026, finding C1; owner, 26 Nov 2026 19:13 Riyadh, in Arabic: "if it is ready, build
     it now"). A negative name item of severity H or M and information grade 1-3 tightens the trail to
@@ -296,7 +324,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.8.0"
+__version__ = "1.9.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -385,6 +413,12 @@ def stop_judgment_mode() -> str:
     return "off" if _env("TFB_EXIT_STOP_JUDGMENT", "observe").lower() in ("off", "0", "false", "no") else "observe"
 
 
+def capture_lots_mode() -> str:
+    """1.9.0 [CAPTURE-LOTS]: off (the code's default) | observe (their own table) | on (rows of HOLDINGS)."""
+    v = _env("TFB_EXIT_CAPTURE_LOTS", "off").lower()
+    return v if v in ("off", "observe", "on") else "off"
+
+
 def market_turn_labels() -> frozenset:
     """1.6.0: TFB_EXIT_MARKET_TURN_LABELS, the labels that turn a market (calm and unknown words skipped)."""
     raw = os.environ.get("TFB_EXIT_MARKET_TURN_LABELS")
@@ -427,6 +461,8 @@ def knobs() -> Dict[str, Any]:
         "sj_margin": _env_num("TFB_EXIT_SJ_MARGIN_PCT", 5.0, 0.0, 50.0),
         "sj_hard": _env_num("TFB_EXIT_SJ_HARD_PCT", 15.0, 2.0, 80.0),
         "sj_near": _env_num("TFB_EXIT_SJ_NEAR_PCT", 3.0, 0.0, 30.0),
+        "capture_lots": capture_lots_mode(),                                                            # 1.9.0
+        "capture_lot_days": int(_env_num("TFB_EXIT_CAPTURE_LOT_DAYS", 7, 1, 30)),
     }
     k["sj_alone"] = min(k["sj_alone"], k["sj_market"])
     k["min_pct"] = min(k["min_pct"], k["max_pct"])
@@ -1134,6 +1170,104 @@ def capture_stops(cap: Optional[Dict[str, Any]], now: _dt.datetime,
         "%Y-%m-%d %H:%M")
 
 
+# 1.9.0 [CAPTURE-LOTS] ------------------------------------------------------------
+_SHARE_RE = re.compile(r"^[A-Z0-9]{1,6}(\.[A-Z]{1,2})?\.US$|^[A-Z0-9]{1,6}\.[A-Z]$")
+PROVISIONAL = "PROVISIONAL"
+
+
+def _plain_key(symbol: Any) -> str:
+    """A listing's letters and digits without the US suffix: 'AAA-B.US' and the broker's 'AAA.B' are one share."""
+    s = text(symbol).upper()
+    if s.endswith(".US"):
+        s = s[:-3]
+    return re.sub(r"[^A-Z0-9]", "", s)
+
+
+def read_plan_buys(values: Sequence[Sequence[Any]], today: _dt.date, days: int = 7) -> Dict[str, Dict[str, Any]]:
+    """1.9.0: {SYMBOL: {"date", "entry", "stop"}} - the newest PICK row of each symbol in the Daily Plan ledger, of
+    the last `days` days up to today, whatever its status (the plan learns of a fill from the portfolio ledger, so
+    the pick of a buy the ledger does not carry yet never reads EXECUTED)."""
+    h, col = table_index(values, ("Plan Date", "Kind", "Symbol", "Entry"))
+    out: Dict[str, Dict[str, Any]] = {}
+    if h is None:
+        return out
+    for r in list(values)[h + 1:]:
+        if text(cell(r, col.get("Kind"))) != "PICK":
+            continue
+        d, sym = parse_date(cell(r, col.get("Plan Date"))), text(cell(r, col.get("Symbol"))).upper()
+        if not sym or d is None or d > today or (today - d).days > days:
+            continue
+        if sym not in out or d >= out[sym]["date"]:
+            out[sym] = {"date": d, "entry": num(cell(r, col.get("Entry"))), "stop": num(cell(r, col.get("Stop")))}
+    return out
+
+
+def capture_lots(cap: Optional[Dict[str, Any]], lots: Dict[str, Dict[str, Any]],
+                 plan_buys: Dict[str, Dict[str, Any]], today: _dt.date
+                 ) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
+    """1.9.0 [CAPTURE-LOTS]: the shares the broker's capture holds and the portfolio ledger does not list, as
+    provisional lots in read_lots()' shape, and the counts {"found", "no_entry", "not_share"}. PURE.
+    The entry is the broker's average price, else the plan's entry; with neither it is None and the caller's row
+    reads CHECK. The date is today: the buy date is not known here, so the close rules wait (exit_levels' reading
+    of a lot with no close since its purchase)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    stats = {"found": 0, "no_entry": 0, "not_share": 0}
+    if not cap or not cap.get("ok"):
+        return out, stats
+    booked = {_plain_key(s) for s in lots}
+    at = cap["as_of"].astimezone(RIYADH).strftime("%Y-%m-%d %H:%M") if cap.get("as_of") else "unknown time"
+    detail = cap.get("lots") or {}
+    for sym, qty in sorted((cap.get("positions") or {}).items()):
+        sym, q = text(sym).upper(), num(qty)
+        if not sym or q is None or q <= 0 or _plain_key(sym) in booked:
+            continue
+        d = detail.get(sym) or {}
+        kind, ccy = text(d.get("kind")).upper(), text(d.get("ccy")).upper()
+        if (kind and kind != "STK") or (ccy and ccy != "USD") or not _SHARE_RE.match(sym):
+            stats["not_share"] += 1
+            continue
+        stats["found"] += 1
+        pb = plan_buys.get(sym) or {}
+        avg, plan_entry = num(d.get("avg")), num(pb.get("entry"))
+        if avg is not None and avg > 0:
+            entry, said = avg, "entry is the broker's average price"
+        elif plan_entry is not None and plan_entry > 0:
+            entry, said = plan_entry, "entry is the Daily Plan's entry of %s (the capture gives no average price)" % (
+                pb["date"].isoformat())
+        else:
+            entry, said = None, "no entry price in the capture or in the Daily Plan, so no stop can be set here"
+            stats["no_entry"] += 1
+        out[sym] = {"symbol": sym, "name": "", "shares": q, "cost": (entry or 0.0) * q, "date": today, "ccy": "USD",
+                    "lots": 1, "buy": entry, "entry": entry, "provisional": True,
+                    "plan_stop": num(pb.get("stop")), "plan_date": pb.get("date"),
+                    "note": "%s - held at the broker (capture of %s Riyadh) and not yet in the portfolio ledger: "
+                            "%s; record the buy in the ledger" % (PROVISIONAL, at, said)}
+    return out, stats
+
+
+def provisional_reading(res: Dict[str, Any], lot: Dict[str, Any]) -> None:
+    """1.9.0: a provisional lot's row says what it is, first. The sentence about its buy day is replaced (the day is
+    not known here), and the stop of the plan's ticket is set beside this page's first stop."""
+    res["provisional"] = True
+    if res.get("ok") and res.get("fresh"):
+        res["why"] = [w for w in res["why"] if not w.startswith("bought on ")]
+        res["why"].insert(0, "the buy date is not in the ledger yet, so the close rules wait: the initial stop %s "
+                             "and the first target %s apply until the buy is recorded" % (
+                                 fmt(res["stop"]), fmt(res["entry"] + res["r"])))
+    res["why"].insert(0, lot["note"])
+    ps = num(lot.get("plan_stop"))
+    if res.get("ok") and ps is not None and ps > 0 and lot.get("plan_date") is not None:
+        gap = (res["init_stop"] / ps - 1.0) * 100.0
+        res["ticket_gap_pct"] = gap
+        if abs(gap) > 0.25:
+            res["why"].append("the Daily Plan's ticket of %s carried the stop %s; this page's first stop is %s "
+                              "(%.1f%% %s): two rules, shown side by side" % (
+                                  lot["plan_date"].isoformat(), fmt(ps), fmt(res["init_stop"]), abs(gap),
+                                  "lower" if gap < 0 else "higher"))
+        else:
+            res["why"].append("the Daily Plan's ticket stop %s agrees with this page's first stop" % fmt(ps))
+
+
 def read_plan_picks(values: Sequence[Sequence[Any]], today: Optional[_dt.date] = None) -> List[Dict[str, Any]]:
     """The latest plan's PICK rows that are still open (not EXECUTED / INVALIDATED). 1.3.2: the plan's date is the
     newest date of any of its rows, and with `today` its picks count only when that date is today."""
@@ -1271,7 +1405,9 @@ def stop_judgment_rule(k: Dict[str, Any]) -> str:
 
 
 def page_rows(results: List[Dict[str, Any]], picks: List[Dict[str, Any]], info: Dict[str, Any],
-              k: Dict[str, Any]) -> List[List[Any]]:
+              k: Dict[str, Any], shadow: Optional[List[Dict[str, Any]]] = None) -> List[List[Any]]:
+    """`shadow` (1.9.0, observe): the provisional lots, in their own table under the plan picks. Its header shares
+    no stop, quantity, action or reason column name with HOLDINGS, so no reader of HOLDINGS can take it for one."""
     w = PAGE_WIDTH
     rows: List[List[Any]] = [
         ["EXIT PLAN - stop and target per holding, reviewed after every close"],
@@ -1311,6 +1447,15 @@ def page_rows(results: List[Dict[str, Any]], picks: List[Dict[str, Any]], info: 
         rows.append([p["symbol"], fmt(p["entry"]), fmt(p.get("stop")), fmt(lv["stop"]), "-%.1f" % lv["dist_pct"],
                      fmt(lv["target"]), "+%.1f" % lv["dist_pct"], "%.1f" % lv["atr_pct"], fmt(p.get("qty"), 0),
                      "%s %s" % (fmt(risk, 0), p.get("ccy", "")), "sell half at the first target"])
+    if shadow:                                                                       # 1.9.0 [CAPTURE-LOTS], observe
+        rows += [[], ["AT THE BROKER, NOT YET IN THE LEDGER (%d) - observe: listed here only; "
+                      "TFB_EXIT_CAPTURE_LOTS=on makes them rows of HOLDINGS" % len(shadow)],
+                 ["Symbol", "Name", "Shares", "Entry price", "Last", "First stop", "First target", "Reading", "Note"]]
+        for r in sorted(shadow, key=lambda x: x["symbol"]):
+            ok = bool(r.get("ok"))
+            rows.append([r["symbol"], r.get("name", ""), fmt(r.get("shares"), 0), fmt(r.get("entry")),
+                         fmt(r.get("last")) if ok else "", fmt(r.get("stop")) if ok else "",
+                         fmt(r.get("target")) if ok else "", r["action"], "; ".join(r["why"])])
     rows += [[], ["Advisory only: nothing here places, changes or cancels an order. Evidence: project doc "
                   "TFB_Stop_Loss_and_Take_Profit_Review_2026-11-11. exit_plan %s" % __version__]]
     return [(list(r) + [""] * w)[:w] for r in rows]
@@ -1507,7 +1652,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             news = read_news(news_grid, now, k["news_days"])
             stops, broker_note = read_broker_stops(_read(book, "_IBKR_Account", "A1:B40"),
                                                    _read(book, "_IBKR_Orders", "A1:H200"), now)
-            picks = read_plan_picks(_read(book, "_Daily_Plan", "A1:AB2001"), today)
+            plan_grid = _read(book, "_Daily_Plan", "A1:AB2001")
+            picks = read_plan_picks(plan_grid, today)
             ledger = parse_ledger(_read(book, LEDGER_TAB, "A1:%s%d" % (_col(len(LEDGER_HEADERS)), MAX_LEDGER_ROWS + 1)))
             break
         except Exception as e:  # noqa: BLE001
@@ -1531,6 +1677,11 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     elif capture:
         _out("IBKR capture not used for stops (%s); the workbook's broker tabs decide" % (
             capture.get("reason") or "older than %.0f h" % k["ibkr_max_h"]))
+    prov: Dict[str, Dict[str, Any]] = {}                                           # 1.9.0 [CAPTURE-LOTS]
+    cl_stats = {"found": 0, "no_entry": 0, "not_share": 0}
+    if k["capture_lots"] != "off" and from_capture is not None:
+        prov, cl_stats = capture_lots(capture, lots, read_plan_buys(plan_grid, today, k["capture_lot_days"]), today)
+    shadow: List[Dict[str, Any]] = []                # observe: the provisional rows, kept out of HOLDINGS
     info_map = read_info(grids)
     labels: Dict[str, Dict[str, Any]] = {}
     if k["market_turn"] != "off":                                                  # 1.6.0 [MARKET-TURN]
@@ -1559,12 +1710,19 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         return fetched(sym)[0]
 
     results: List[Dict[str, Any]] = []
-    for sym, lot in sorted(lots.items()):
+    for sym, lot in sorted(lots.items()) + sorted(prov.items()):
         inf = dict(info_map.get(sym) or {})
+        is_prov = bool(lot.get("provisional"))                                         # 1.9.0 [CAPTURE-LOTS]
+        sink = shadow if is_prov and k["capture_lots"] != "on" else results
         if any(c in inf.get("asset", "").lower() for c in NO_STOP_CLASSES):
-            results.append({"symbol": sym, "name": inf.get("name") or lot["name"], "shares": lot["shares"],
-                            "entry": lot["entry"], "ok": False, "action": "NO RULE",
-                            "why": ["%s: no stop rule for fixed income" % inf["asset"]]})
+            sink.append({"symbol": sym, "name": inf.get("name") or lot["name"], "shares": lot["shares"],
+                         "entry": lot["entry"], "ok": False, "action": "NO RULE", "provisional": is_prov,
+                         "why": ([lot["note"]] if is_prov else []) + [
+                             "%s: no stop rule for fixed income" % inf["asset"]]})
+            continue
+        if is_prov and not lot.get("entry"):               # no average price and no plan entry: nothing to set
+            sink.append({"symbol": sym, "name": inf.get("name") or "", "shares": lot["shares"], "entry": None,
+                         "ok": False, "action": "CHECK", "provisional": True, "why": [lot["note"]]})
             continue
         inf["news_neg"] = (news.get(sym) or {}).get("n", 0)
         inf["earn_days"] = (cal.get(sym) or {}).get("earn_days")
@@ -1576,7 +1734,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         sym_bars = bars_for(sym)
         if taxes.get(sym):                                                             # 1.4.0 [DIV-NET]
             sym_bars, inf["div_tax_pct"] = net_of_tax(sym_bars, taxes[sym], lot["date"])
-        prev = prior_row(ledger, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None)
+        # 1.9.0: a provisional lot has no history - it is never in the ledger
+        prev = {} if is_prov else prior_row(ledger, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None)
         res = exit_levels(sym, lot["entry"], lot["date"], sym_bars, inf, prev, k, today)
         res.update({"name": inf.get("name") or lot["name"], "shares": lot["shares"], "lot": lot_key(sym, lot),
                     "broker_stop": stops.get(sym), "prev": prev})
@@ -1608,7 +1767,9 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         note = dividend_note(sym, lot["shares"], res.get("last"), cal.get(sym) or {}, k)   # 1.2.0 [DIV-TAX]
         if note:
             res["why"].append(note)
-        results.append(res)
+        if is_prov:                                        # last, so the row's Why always opens with PROVISIONAL
+            provisional_reading(res, lot)
+        sink.append(res)
     for p in picks:
         p["levels"] = pick_levels(p["symbol"], p["entry"] or 0.0, bars_for(p["symbol"]), k) if p.get("entry") else {}
     counts: Dict[str, int] = {}
@@ -1629,6 +1790,15 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     waits = sum(1 for r in results if (r.get("sj") or {}).get("verdict") == "wait")    # 1.7.0 [STOP-JUDGMENT]
     if waits:
         info["summary"] += " · stop judgment: %d would wait (a note under test)" % waits
+    listed = [r for r in results if r.get("provisional")]                              # 1.9.0 [CAPTURE-LOTS]
+    if listed:
+        info["summary"] += " · at the broker, not yet in the ledger: %d (provisional row%s)" % (
+            len(listed), "" if len(listed) == 1 else "s")
+    elif shadow:
+        info["summary"] += " · at the broker, not yet in the ledger: %d (observe: listed under the plan picks)" % (
+            len(shadow))
+    elif k["capture_lots"] != "off" and from_capture is None:
+        info["summary"] += " · the broker's positions were not read: a buy the ledger lacks cannot be listed"
     detail = log_detail()                                                              # 1.6.1 [LOG-PRIVACY]
     for i, r in enumerate(results, 1):
         if detail:
@@ -1636,9 +1806,10 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                 r["symbol"], r["action"], fmt(r.get("last")), fmt(r.get("stop")), fmt(r.get("prev_stop")),
                 fmt(r.get("target")), "; ".join(r["why"])))
         else:
-            _out("holding %d of %d: %s%s%s" % (i, len(results), r["action"],
-                                               " (market not calm)" if r.get("market_turned") else "",
-                                               " (cash offer)" if r.get("offer_held") else ""))
+            _out("holding %d of %d: %s%s%s%s" % (i, len(results), r["action"],
+                                                 " (market not calm)" if r.get("market_turned") else "",
+                                                 " (cash offer)" if r.get("offer_held") else "",
+                                                 " (provisional)" if r.get("provisional") else ""))
     for i, p in enumerate(picks, 1):
         lv = p.get("levels") or {}
         if detail:
@@ -1646,7 +1817,16 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                 p["symbol"], fmt(p.get("entry")), fmt(p.get("stop")), fmt(lv.get("stop")), fmt(lv.get("target"))))
         else:
             _out("plan pick %d of %d: levels %s" % (i, len(picks), "computed" if lv.get("ok") else "not computed"))
-    page = page_rows(results, picks, info, k)
+    if k["capture_lots"] != "off":                                                    # 1.9.0: counts only
+        seen = listed or shadow
+        _out("capture lots (1.9.0, %s): %s" % (k["capture_lots"], (
+            "%d share position(s) at the broker and not in the ledger - %d %s, %d of them without an entry price; "
+            "%d other position(s) not a plain share; the ticket's stop differs from the first stop on %d" % (
+                cl_stats["found"], len(seen), "listed in HOLDINGS" if listed or k["capture_lots"] == "on"
+                else "listed in their own table", cl_stats["no_entry"], cl_stats["not_share"],
+                sum(1 for r in seen if abs(r.get("ticket_gap_pct") or 0.0) > 0.25)))
+            if from_capture is not None else "no usable IBKR capture - the broker's positions were not read"))
+    page = page_rows(results, picks, info, k, shadow)
     subject, text_body, html_body = mail_bodies(results, picks, info)
     n_act = sum(1 for r in results if r["action"] in ("SELL", "TAKE PROFIT", "RAISE STOP", "REVIEW", "CHECK"))
     log_subject = subject if detail else "TFB Exit Plan %s - %d action%s" % (info["date"], n_act,
@@ -1661,10 +1841,10 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             _round(r.get("target")), tp1_flag(r), r["action"], "; ".join(r.get("tighten") or []),
             r["bars_to"].isoformat() if r.get("bars_to") else "", _round(r.get("basis")), r.get("market", ""),
             r.get("judgment", ""), _round(r.get("stop_no_news"))]
-           for r in results if r.get("ok")]
-    tight = [r for r in results if r.get("ok") and r.get("news_tightened")]
+           for r in results if r.get("ok") and not r.get("provisional")]     # 1.9.0: booked lots only
+    tight = [r for r in results if r.get("ok") and not r.get("provisional") and r.get("news_tightened")]
     _out("news shadow (1.8.0): %d of %d lot(s) tightened by negative news; %d of them with a stop above the stop "
-         "without the news" % (len(tight), sum(1 for r in results if r.get("ok")),
+         "without the news" % (len(tight), len(new),
                                sum(1 for r in tight if (r.get("stop") or 0) > (r.get("stop_no_news") or 0) * 1.0005)))
     grid = [list(LEDGER_HEADERS)] + ([[d.get(h, "") for h in LEDGER_HEADERS] for d in keep] + new)[-MAX_LEDGER_ROWS:]
     from scripts import sheets_quota  # noqa: PLC0415
