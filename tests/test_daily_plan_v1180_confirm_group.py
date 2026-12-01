@@ -12,10 +12,12 @@ G3  [CONFIRM] in the decision: observe labels the unconfirmed names and changes 
 G4  econ_group: lenders and property from the industry or the Real Estate sector, shipping from the industry or the
     company name, the owner's map first, nothing for the rest
 G5  [GROUP-CAP] a group at the limit takes no new name: observe labels, on moves the name to the pipeline
-G6  [GROUP-CAP] a buy that would carry its group over the limit: observe labels, on lets the next name in
+G6  [GROUP-CAP] a buy that would carry its group over the limit: observe labels, on lets the next name in; the
+    quantity the plan publishes is the one counted, a kept pick's own size included (G6b)
 G7  [READY] one closing line per pick; the analyst target stands in for a blank forecast (said in observe, applied in
     on); on keeps a name with no target of any kind in the pipeline
-G8  a whole run: counts in the run log and no symbol in them; the labels reach the ledger; off prints nothing
+G8  a whole run: counts in the run log and no symbol in them; the labels reach the ledger; off prints nothing; the
+    group is read through the workbook's own column reader (G8b)
 G9  knobs, the workflow, the manifest pin, the CI lane, the version
 """
 from __future__ import annotations
@@ -232,6 +234,26 @@ def test_g6_a_buy_that_carries_its_group_over_the_limit():
     assert syms(fits) == ["AAA.US", "BBB.US", "CCC.US"]
 
 
+def test_g6b_a_kept_picks_own_size_counts(monkeypatch):
+    """Codex P2 on #1134: with keep-size on, a kept pick is published at the previous plan's size, which can be
+    larger than today's equal split - the limit is tested on the quantity the plan publishes."""
+    held = (("HL2.US", "33,000"), ("HL3.US", "67,000"))                 # shipping 23.6% of the account before
+    kw = dict(lots=held, prior=("CCC.US",), keep_size="on", prior_sizes={"CCC.US": 80})
+    free = run(**kw)                                                    # the cap off: the kept pick keeps 80 shares
+    ccc = next(c for c in free["picks"] if c["symbol"] == "CCC.US")
+    assert ccc["qty"] == 80 and ccc["alloc_sar"] == 12000.0
+    words = "group cap: shipping would be 32.1% of the account with this buy (limit 30%)"
+    obs = run(group_cap="observe", **kw)
+    assert [(c["symbol"], c["qty"]) for c in obs["picks"]] == [(c["symbol"], c["qty"]) for c in free["picks"]]
+    assert "[observe] %s - would wait" % words in labels(obs, "CCC.US") and obs["group_cap"]["over"] == 1
+    on = run(group_cap="on", **kw)
+    assert "CCC.US" not in syms(on) and waiting(on, "CCC.US") == words
+    assert syms(on) == ["AAA.US", "BBB.US", "DDD.US"]                   # the next name takes its place
+    # at the equal split (57 shares) the same pick fits: it is the kept size that crosses the limit
+    split = run(group_cap="on", lots=held, prior=("CCC.US",), keep_size="off")
+    assert "CCC.US" in syms(split)
+
+
 # ----------------------------------------------------------------------------- G7
 def test_g7_one_closing_line_per_pick():
     held = "Held target (analyst_lkg:1h) — no new money until the provider leg returns"
@@ -307,6 +329,27 @@ def test_g8_a_whole_run_counts_in_the_log_and_labels_in_the_ledger(monkeypatch, 
     t2 = [d for d in dp.parse_ledger(b2.tabs["_Daily_Plan"].values) if d["Plan Date"] == "2026-11-10"]
     assert [(d["Kind"], d["Symbol"], d["Qty"]) for d in t2] == [(d["Kind"], d["Symbol"], d["Qty"]) for d in today]
     assert not any(w in d["Labels"] for d in t2 for w in ("confirmation:", "readiness", "group limit", "group cap"))
+
+
+def test_g8b_the_group_is_read_through_the_workbook_reader(monkeypatch, capsys):
+    """Codex P1 on #1134: a live run reads the source pages through read_source_page, which fetches only the columns
+    it names - Name and Industry must be among them, or every holding and candidate is in no group."""
+    monkeypatch.setenv("TFB_PLAN_GROUP_CAP", "observe")
+    lots_rows = [["_Portfolio_CostBasis"], ["Status:"], ["legend"],
+                 ["Symbol", "Name", "Ccy", "Status", "Buy Date", "Sell Date", "Market Value SAR"],
+                 ["HL1.US", "x", "USD", "Active", "2026-10-01", "", "60,000"],
+                 ["HL3.US", "x", "USD", "Active", "2026-10-01", "", "20,000"]]
+    b = book(Top_10_Investments=Sheet(board(qual=QUAL)), Global_Markets=Sheet(SRC), Calendar_Events=Sheet(CAL),
+             _Portfolio_CostBasis=Sheet(lots_rows))
+    got = dp.read_sources([dp.read_source_page(b, "Global_Markets")])
+    assert got["HL1.US"]["industry"] == "Banks - Regional" and got["CCC.US"]["name"] == "Gamma Tankers Inc"
+    assert dp.main([], book=b, now=NOW) == 0
+    out = capsys.readouterr().out
+    assert "group cap observe: 2 name(s) at or over the 30% limit" in out
+    today = {d["Symbol"]: d["Labels"] for d in dp.parse_ledger(b.tabs["_Daily_Plan"].values)}
+    for sym in ("AAA.US", "BBB.US"):
+        assert "[observe] group limit: lenders and property is 53.0% of the account (limit 30%) - would wait" in today[sym]
+    assert "group" not in today["CCC.US"] and "group" not in today["DDD.US"]
 
 
 # ----------------------------------------------------------------------------- G9

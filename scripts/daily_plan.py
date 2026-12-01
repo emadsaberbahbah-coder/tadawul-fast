@@ -1707,39 +1707,6 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             arm.append({"symbol": c["symbol"], "qty": qty, "entry": c["price"]})
             c["labels"].append("[observe] upside arm: %d share(s) at %s (the plan's cash, sector and holdings "
                                "checks)" % (qty, fmt(c["price"])))
-    picks, left, alloc, first = choose(cands)
-    if gmode != "off":                                              # 1.18.0 [GROUP-CAP]: the buy itself counts
-        while True:
-            cost = {id(p): whole(p, alloc) for p in picks}
-            over = None
-            for p in picks:
-                g = p.get("group")
-                if not g or p.get("group_over") or nav <= 0:
-                    continue
-                share = (gmv.get(g, 0.0) + sum(cost[id(x)] for x in picks if x.get("group") == g)) / nav * 100.0
-                if share > gmax:
-                    over = (p, share)                               # the lowest-placed pick of the group gives way
-            if over is None:
-                break
-            p, share = over
-            grp["over"] += 1
-            words = "group cap: %s would be %.1f%% of the account with this buy (limit %.0f%%)" % (
-                p["group"], share, gmax)
-            if gmode == "on":
-                p["waiting"] = words
-                gwait.append(p)
-                cands = [c for c in cands if c is not p]
-                picks, left, alloc, first = choose(cands)
-            else:
-                p["group_over"] = words
-                p["labels"].append("[observe] %s - would wait" % words)
-    for c in first:
-        if rmode == "upside" and c.get("ccy") in rccy and c.get("upside") is not None:
-            c["labels"].append("ranked by analyst upside %+.0f%% (engine rank %d)" % (c["upside"], c["rank"]))
-        if kept(c):
-            c["labels"].append("kept from the previous plan")
-        elif low(c):
-            c["labels"].append("score %s is under the entry level %s" % (fmt(c["score"], 1), fmt(s_in, 0)))
     def entry_of(p: Dict[str, Any]) -> Tuple[float, str]:
         """(the entry price, the ex-dividend label or '') of one name; it changes nothing."""
         entry, word = p["price"], ""
@@ -1753,14 +1720,59 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 entry = round(entry - amt, 4)
         return entry, word
 
-    priced = {c["symbol"]: entry_of(c) for c in first}
-    entries: Dict[str, float] = {s: e for s, (e, _) in priced.items()}
-    sized = {p["symbol"]: int(alloc // (entries[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks}
-    # 1.16.0 [KEEP-SIZE]: sized over every name that passed the checks before the cash (Codex P2 on #1129: the
-    # equal split can drop a kept pick whose own size the cash still covers)
     ksm = k.get("keep_size", "off")
-    ks = (keep_size_plan(first, entries, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"])
-          if ksm in ("observe", "on") else None)
+
+    def settle(names: Sequence[Dict[str, Any]]) -> Tuple:
+        """1.18.0 PURE (writes no label, changes no candidate): the selection of `names`, each name's entry, the
+        equal-split sizes, the keep-size plan (1.16.0: sized over every name that passed the checks before the cash,
+        Codex P2 on #1129), and `final` - the (name, quantity) pairs the plan will publish, which are the keep-size
+        ones when that rule is on and applies."""
+        picks_, left_, alloc_, first_ = choose(names)
+        priced_ = {c["symbol"]: entry_of(c) for c in first_}
+        entries_: Dict[str, float] = {s: e for s, (e, _) in priced_.items()}
+        sized_ = {p["symbol"]: int(alloc_ // (entries_[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks_}
+        ks_ = (keep_size_plan(first_, entries_, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"])
+               if ksm in ("observe", "on") else None)
+        if ks_ and ks_["applies"] and ksm == "on":
+            final_ = [(c, ks_["qty"][c["symbol"]]) for c in first_ if c["symbol"] in ks_["qty"]]
+        else:
+            final_ = [(p, sized_[p["symbol"]]) for p in picks_]
+        return picks_, left_, alloc_, first_, priced_, entries_, sized_, ks_, final_
+
+    picks, left, alloc, first, priced, entries, sized, ks, final = settle(cands)
+    if gmode != "off":              # 1.18.0 [GROUP-CAP]: the buy itself counts, at the quantity the plan publishes
+        while True:                 # (a kept pick's own size included - Codex P2 on #1134)
+            cost = {id(p): q * entries[p["symbol"]] * FX_TO_SAR[p["ccy"]] for p, q in final}
+            over = None
+            for p, _q in final:
+                g = p.get("group")
+                if not g or p.get("group_over") or nav <= 0:
+                    continue
+                share = (gmv.get(g, 0.0) + sum(cost[id(x)] for x, _ in final if x.get("group") == g)) / nav * 100.0
+                if share > gmax:
+                    over = (p, share)                               # the lowest-placed pick of the group gives way
+            if over is None:
+                break
+            p, share = over
+            grp["over"] += 1
+            words = "group cap: %s would be %.1f%% of the account with this buy (limit %.0f%%)" % (
+                p["group"], share, gmax)
+            if gmode == "on":
+                p["waiting"] = words
+                gwait.append(p)
+                cands = [c for c in cands if c is not p]            # the next name takes its place, sized anew
+                picks, left, alloc, first, priced, entries, sized, ks, final = settle(cands)
+            else:
+                p["group_over"] = words
+                p["labels"].append("[observe] %s - would wait" % words)
+    for c in first:
+        if rmode == "upside" and c.get("ccy") in rccy and c.get("upside") is not None:
+            c["labels"].append("ranked by analyst upside %+.0f%% (engine rank %d)" % (c["upside"], c["rank"]))
+        if kept(c):
+            c["labels"].append("kept from the previous plan")
+        elif low(c):
+            c["labels"].append("score %s is under the entry level %s" % (fmt(c["score"], 1), fmt(s_in, 0)))
+    # priced, entries, sized and the keep-size plan (ks) are settle()'s, read above (1.18.0)
     keep_info = {"mode": ksm, "applies": bool(ks and ks["applies"]), "why": (ks or {}).get("why", ""),
                  "kept": len((ks or {}).get("kept") or []), "changed": 0, "wait": len((ks or {}).get("wait") or {})}
     if ks and ks["applies"]:
@@ -2028,7 +2040,8 @@ def read_source_page(book, tab: str) -> List[List[Any]]:
         return []
     names = [n for n in ("Symbol", "Current Price", "Currency", "Sector", "Warnings", "Risk Score", "Target Price",
                          "Last Updated (UTC)",       # 1.5.0: the row's sync time feeds the quote-age check
-                         "Forecast Price 1M", "Forecast Price 3M")       # 1.12.0 [HONEST]: the page's promise
+                         "Forecast Price 1M", "Forecast Price 3M",       # 1.12.0 [HONEST]: the page's promise
+                         "Name", "Industry")         # 1.18.0 [GROUP-CAP]: the economic group (Codex P1 on #1134)
              if n in col]
     ranges = ["%s%d:%s" % (_col(col[n] + 1), h + 1, _col(col[n] + 1)) for n in names]
     cols = ws.batch_get(ranges)

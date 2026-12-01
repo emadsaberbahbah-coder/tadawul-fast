@@ -38,10 +38,15 @@ Read this before switching `on`: at N = 2 the rule would have made almost every 
 - The group reading is a keyword rule on the industry and the company name. `TFB_PLAN_GROUP_MAP` (SYMBOL=group pairs; SYMBOL= for none) corrects a name. A repository variable's value is printed in the public run log, so it should not name a holding.
 - `on` for any of the three is a live rule and the owner's switch.
 
+## Review (Codex on #1134), both fixed in this PR
+- **P1, the workbook reader.** `read_source_page` fetches only the columns it names, and Name and Industry were not among them: in a live run every holding and candidate would have been in no group. Both are now read. Test G8b goes through that reader in a whole run.
+- **P2, the published quantity.** With `TFB_PLAN_KEEP_SIZE=on` a kept pick is published at the previous plan's size, which can be larger than the equal split the cap was tested on. The selection, the entries, the sizes and the keep-size plan are now settled together (`settle`, which writes no label), the cap is tested on the quantities the plan publishes, and a name that waits is replaced by a new selection sized anew. Test G6b is the reviewer's own case (32.1% against a 30% limit).
+
 ## Evidence
-- `tests/test_daily_plan_v1180_confirm_group.py`: 12 tests, G1 to G9 (off; the session count; confirm in observe and on; the group of a name; a group at the limit; a buy that crosses the limit; the readiness line and the analyst target; a whole run with counts in the log and no symbol; knobs, workflow, pin and lane).
-- Hand mutants: 24 of 24 killed.
-- Daily Plan, Today Action Plan, Paper Book, plan archive and trial label suites: 220 passed. Workflow audit and manifest pins: 50 passed. `ruff --select E9,F63,F7,F82`: clean.
+- `tests/test_daily_plan_v1180_confirm_group.py`: 14 tests, G1 to G9 (off; the session count; confirm in observe and on; the group of a name; a group at the limit; a buy that crosses the limit, at the published quantity; the readiness line and the analyst target; a whole run with counts in the log and no symbol, through the workbook reader; knobs, workflow, pin and lane).
+- Hand mutants: 27 of 27 killed.
+- Rules off against 1.17.0 again after the review fixes: 3,000 random cases with keep-size off, observe and on and the ranker and score-rule modes varied, 0 differences.
+- Daily Plan, Today Action Plan, Paper Book, plan archive and trial label suites, workflow audit and manifest pins: passed. `ruff --select E9,F63,F7,F82`: clean.
 
 ## After the merge
 Read the next cut's three lines in the run log: "confirm observe: …", "group cap observe: …", "ready observe: …", and the closing readiness line on each pick of the Daily Plan page.
