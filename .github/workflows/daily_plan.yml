@@ -1,7 +1,19 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.15.0 (2026-12-01)
+# VERSION 1.16.0 (2026-12-01)
+#
+# 1.16.0: A LOSS LIMIT ON THE ACCOUNT ITSELF (daily_plan 1.19.0; full review
+# of 1 Dec). TFB_PLAN_LOSS_LIMIT is off | observe | on. The code's default is
+# off; this workflow arms observe: a label on each candidate when the account
+# is past a limit, and one run-log line with the state and a count - no pick,
+# size or reason changes. on holds every new buy while a limit is passed; it is
+# a live rule and the owner's switch. TFB_PLAN_LOSS_WINDOW_DAYS (30),
+# TFB_PLAN_LOSS_WINDOW_PCT (4), TFB_PLAN_LOSS_DD_PCT (10),
+# TFB_PLAN_LOSS_MAX_AGE_DAYS (6: an older return record is said and never
+# holds a buy). Rollback: TFB_PLAN_LOSS_LIMIT=off.
+#
+# (1.15.0, 2026-12-01)
 #
 # 1.15.0: CONFIRMED IN MARKET SESSIONS, COUNTED BY ECONOMIC GROUP, READY OR
 # NOT (daily_plan 1.18.0; full review of 1 Dec). TFB_PLAN_CONFIRM,
@@ -227,6 +239,11 @@ jobs:
           TFB_PLAN_GROUP_MAX_PCT: ${{ vars.TFB_PLAN_GROUP_MAX_PCT || '30' }}
           TFB_PLAN_GROUP_MAP: ${{ vars.TFB_PLAN_GROUP_MAP || '' }}
           TFB_PLAN_READY: ${{ vars.TFB_PLAN_READY || 'observe' }}
+          TFB_PLAN_LOSS_LIMIT: ${{ vars.TFB_PLAN_LOSS_LIMIT || 'observe' }}   # 1.16.0: daily_plan 1.19.0
+          TFB_PLAN_LOSS_WINDOW_DAYS: ${{ vars.TFB_PLAN_LOSS_WINDOW_DAYS || '30' }}
+          TFB_PLAN_LOSS_WINDOW_PCT: ${{ vars.TFB_PLAN_LOSS_WINDOW_PCT || '4' }}
+          TFB_PLAN_LOSS_DD_PCT: ${{ vars.TFB_PLAN_LOSS_DD_PCT || '10' }}
+          TFB_PLAN_LOSS_MAX_AGE_DAYS: ${{ vars.TFB_PLAN_LOSS_MAX_AGE_DAYS || '6' }}
           TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
           TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
           TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}
