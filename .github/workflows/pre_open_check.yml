@@ -21,6 +21,11 @@
 # status line reads 'output: EXECUTABLE' and is at most 3 h old; otherwise
 # every ticket row reads CHECK (never GO). Mapped to enforce below; rollback:
 # set the repository variable TFB_PREOPEN_BOARD_GUARD=off.
+# 2026-12-01 (pre_open_check 1.2.0 PLAN-PICKS): the check reads today's open
+# picks of the Daily Plan (_Daily_Plan) first, against each pick's own entry
+# and top limit; the main page sizes none of them, so on 30 Nov every pick
+# read "SKIP - not an executable ticket". Mapped to on below: the tab is a
+# checklist and nothing else reads it. Rollback: TFB_PREOPEN_PLAN=off.
 # 2026-11-21 (v1.2.0 CHAIN): GitHub's schedule never started this check inside
 # its window. Since 9 Nov every scheduled run began between 20:03 and 22:54
 # UTC (23:03 - 01:54 Riyadh), after the US close, and printed "outside the
@@ -146,6 +151,7 @@ jobs:
           TFB_PREOPEN_GAP_PCT: ${{ vars.TFB_PREOPEN_GAP_PCT || '3.0' }}
           TFB_PREOPEN_BOARD_GUARD: ${{ vars.TFB_PREOPEN_BOARD_GUARD || 'enforce' }}
           TFB_PREOPEN_BOARD_MAX_AGE_H: ${{ vars.TFB_PREOPEN_BOARD_MAX_AGE_H || '3' }}
+          TFB_PREOPEN_PLAN: ${{ vars.TFB_PREOPEN_PLAN || 'on' }}
         run: |
           # Schedule and a chained run (v1.2.0) always write; a manual dispatch
           # writes ONLY when write=true was explicitly ticked (dry-run otherwise).

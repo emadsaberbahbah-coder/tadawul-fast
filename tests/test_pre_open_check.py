@@ -334,7 +334,7 @@ def test_p4b_real_xnys_calendar_agrees():
 
 def _env(monkeypatch):
     for k in ("TFB_PREOPEN_ES_WAIT_PCT", "TFB_PREOPEN_GAP_PCT", "TFB_PREOPEN_SHEET", "TFB_PREOPEN_PAGE",
-              "TFB_PREOPEN_TIMEOUT_S", "TFB_PREOPEN_BOARD_GUARD", "TFB_PREOPEN_BOARD_MAX_AGE_H"):
+              "TFB_PREOPEN_TIMEOUT_S", "TFB_PREOPEN_BOARD_GUARD", "TFB_PREOPEN_BOARD_MAX_AGE_H", "TFB_PREOPEN_PLAN"):
         monkeypatch.delenv(k, raising=False)
 
 
@@ -429,7 +429,7 @@ def test_p6_workflow():
     assert wf["permissions"] == {"contents": "read"} and "concurrency" not in wf
     assert job["concurrency"] == {"group": "tfb-pre-open-check", "cancel-in-progress": True}   # v1.2.0: on the page job
     src = (ROOT / "scripts" / "pre_open_check.py").read_text(encoding="utf-8")
-    assert '__version__ = "1.1.0"' in src and "never silently GO" in src
+    assert '__version__ = "%s"' % pc.__version__ in src and pc.__version__ >= "1.1.0" and "never silently GO" in src
     assert env["TFB_PREOPEN_BOARD_GUARD"] == "${{ vars.TFB_PREOPEN_BOARD_GUARD || 'enforce' }}"
     assert env["TFB_PREOPEN_BOARD_MAX_AGE_H"] == "${{ vars.TFB_PREOPEN_BOARD_MAX_AGE_H || '3' }}"
 
@@ -522,3 +522,134 @@ def test_p8c_off_and_observe_leave_rows_unchanged(monkeypatch, capsys):
 
 if __name__ == "__main__":   # pragma: no cover
     sys.exit(pytest.main([__file__, "-q"]))
+
+
+# ---------------------------------------------------------------- v1.2.0 PLAN-PICKS
+# The tickets the owner buys are the Daily Plan's picks; the main page sizes none of them. On 30 Nov 2026 every pick
+# of the day read "SKIP - not an executable ticket" and was bought within the hour, unchecked.
+LEDGER_H = ["Plan Date", "Cut At (Riyadh)", "Source Render", "Cut Quality", "Kind", "Rank", "Symbol", "Name", "Market",
+            "Sector", "Ccy", "Entry", "Zone Low", "Zone High", "Qty", "Alloc SAR", "Stop", "TP1", "TP2", "Risk SAR",
+            "Score", "ROI 12M %", "Labels", "Waiting For", "Status", "Status Reason", "Last Price", "Status At (Riyadh)"]
+
+
+def lrow(day, kind, sym, entry, top, status="OPEN", ccy="USD", quality="VERIFIED"):
+    r = [""] * len(LEDGER_H)
+    r[0], r[3], r[4], r[6], r[8], r[10], r[11], r[13], r[24] = day, quality, kind, sym, "US", ccy, entry, top, status
+    return r
+
+
+LEDGER_ROWS = [LEDGER_H,
+               lrow("2026-11-08", "PICK", "OLDP.US", "10.00", "10.10"),                 # yesterday's plan
+               lrow("2026-11-09", "PICK", "FRST.US", "12.00", "12.12"),                 # a research seat on the board
+               lrow("2026-11-09", "PICK", "NEWP.US", "50.00", "50.50"),                 # not on the board at all
+               lrow("2026-11-09", "PICK", "TOPP.US", "30.00", "30.30"),                 # pre-market above its top limit
+               lrow("2026-11-09", "PICK", "DONE.US", "20.00", "20.20", status="EXECUTED"),
+               lrow("2026-11-09", "PICK", "GONE.US", "20.00", "20.20", status="INVALIDATED"),
+               lrow("2026-11-09", "PIPELINE", "PIPE.US", "9.00", ""),
+               lrow("2026-11-09", "PICK", "9999.SR", "27.10", "27.37", ccy="SAR"),
+               lrow("2026-11-09", "PICK", "FRST.US", "13.00", "13.13")]                 # a repeated row is read once
+PLAN_PAY = dict(CALM, **{"FRST": chart("FRST", 12.10, [(PRE, 12.06)]),                    # +0.50 %, under its top limit
+                         "NEWP": chart("NEWP", 50.20, [(PRE, 48.00)]),                    # -4.00 %
+                         "TOPP": chart("TOPP", 30.10, [(PRE, 30.60)])})                   # +2.00 %, above 30.30
+WITHHELD = "Last run 2026-11-09 16:40:00 | status: WITHHELD | output: WITHHELD | x"
+
+
+def _plan_run(monkeypatch, capsys, mode, ledger, payloads=PLAN_PAY, guard="enforce"):
+    _env(monkeypatch)
+    monkeypatch.setenv("TFB_PREOPEN_BOARD_GUARD", guard)
+    if mode:
+        monkeypatch.setenv("TFB_PREOPEN_PLAN", mode)
+    pages = {"Top_10_Investments": status_page(WITHHELD)}
+    if ledger is not None:
+        pages["_Daily_Plan"] = ledger
+    book = Book(pages)
+    assert pc.main(["--write"], book=book, quotes=quotes(payloads), now=NOW, cal=CAL) == 0
+    return [r[2:5] for r in book.tab.requests[-1]["values"][1:] if any(r)], capsys.readouterr().out   # padded tab
+
+
+def test_p9_the_plans_open_picks_are_read():
+    picks = pc.read_plan_picks(LEDGER_ROWS, "2026-11-09")
+    assert [p["symbol"] for p in picks] == ["FRST.US", "NEWP.US", "TOPP.US", "9999.SR"]
+    assert picks[0] == {"symbol": "FRST.US", "market": "US", "ccy": "USD", "price": 12.0, "zone_high": 12.12,
+                        "executable": True, "plan": True, "hold": ""}
+    assert pc.read_plan_picks(LEDGER_ROWS, "2026-11-10") == [] and pc.read_plan_picks([], "2026-11-09") == []
+    assert pc.read_plan_picks([["Symbol", "Kind"], ["A.US", "PICK"]], "2026-11-09") == []      # not the ledger
+    serial = [LEDGER_H, lrow(46335, "PICK", "SERL.US", "5", "5.05")]                          # 2026-11-09 as a serial
+    assert [p["symbol"] for p in pc.read_plan_picks(serial, "2026-11-09")] == ["SERL.US"]
+    lower = [LEDGER_H, lrow("2026-11-09", "pick", "lowr.us", "5", "", status="open")]
+    assert pc.read_plan_picks(lower, "2026-11-09")[0]["symbol"] == "LOWR.US"
+    board = [{"symbol": "AAA.US"}, {"symbol": "FRST.US"}]
+    assert [t["symbol"] for t in pc.merge_plan(board, picks)] == ["FRST.US", "NEWP.US", "TOPP.US", "9999.SR", "AAA.US"]
+
+
+def test_p9b_on_checks_each_pick_against_its_own_entry(monkeypatch, capsys):
+    rows, out = _plan_run(monkeypatch, capsys, "on", Sheet(LEDGER_ROWS, 28))
+    assert [r[:2] for r in rows] == [["ES=F", "GO"], ["FRST.US", "GO"], ["NEWP.US", "WAIT"], ["TOPP.US", "WAIT"],
+                                     ["9999.SR", "SKIP"], ["SNDA.US", "CHECK"], ["IBOC.US", "CHECK"],
+                                     ["BRK.B.US", "CHECK"], ["2222.SR", "SKIP"], ["GHOST.US", "SKIP"]]
+    by = {r[0]: r[2] for r in rows}
+    assert by["FRST.US"] == "plan pick: within 3.0% of the planned price (+0.50%)"      # the board guard is not asked
+    assert by["NEWP.US"] == "plan pick: gap down -4.00% from the planned price (band 3.0%)"
+    assert by["TOPP.US"] == ("plan pick: pre-market last 30.60 is above the pick's top limit 30.30: a limit order "
+                             "would not fill; within 3.0% of the planned price (+2.00%)")
+    assert by["9999.SR"] == "plan pick: not a US listing - another session"
+    assert by["SNDA.US"].startswith("board not executable")                             # a board row is still guarded
+    assert "plan picks on: 4 open pick(s) of today's Daily Plan, 3 US" in out
+
+
+def test_p9c_off_is_1_1_0_and_an_unread_ledger_keeps_the_board_rows(monkeypatch, capsys):
+    base, out0 = _plan_run(monkeypatch, capsys, "", Broken())                           # off: the ledger is not read
+    assert [r[0] for r in base] == ["ES=F", "SNDA.US", "IBOC.US", "BRK.B.US", "2222.SR", "FRST.US", "GHOST.US"]
+    assert "plan picks" not in out0 and not any(r[2].startswith("plan pick") for r in base)
+    assert _plan_run(monkeypatch, capsys, "off", Sheet(LEDGER_ROWS, 28))[0] == base
+    assert _plan_run(monkeypatch, capsys, "junk", Sheet(LEDGER_ROWS, 28))[0] == base
+    broken, out1 = _plan_run(monkeypatch, capsys, "on", Broken())
+    assert broken == base and "plan picks on: _Daily_Plan was not read (RuntimeError); the board's rows only" in out1
+    missing, out2 = _plan_run(monkeypatch, capsys, "on", None)
+    assert missing == base and "was not read (WorksheetNotFound)" in out2
+    empty, out3 = _plan_run(monkeypatch, capsys, "on", Sheet([LEDGER_H], 28))
+    assert empty == base and "plan picks on: 0 open pick(s)" in out3
+
+
+def test_p9d_a_weak_market_holds_a_plan_pick_too(monkeypatch, capsys):
+    weak = dict(PLAN_PAY, **{"ES=F": PAYLOADS["ES=F"]})                                 # futures -1.20 %
+    rows, _ = _plan_run(monkeypatch, capsys, "on", Sheet(LEDGER_ROWS, 28), payloads=weak)
+    by = {r[0]: r for r in rows}
+    assert by["ES=F"][1] == "WAIT" and by["FRST.US"][1] == "WAIT"
+    assert by["FRST.US"][2] == "plan pick: market WAIT (S&P futures); gap +0.50% vs planned price"
+
+
+def test_p9f_a_quote_never_clears_the_plans_own_doubt(monkeypatch, capsys):
+    """Codex P1 on #1135: a plan cut from unverified source pages keeps its picks at CHECK; a pre-market price near
+    the entry must not turn that into GO."""
+    rows = [LEDGER_H,
+            lrow("2026-11-09", "PICK", "FRST.US", "12.00", "12.12", status="CHECK", quality="UNVERIFIED"),
+            lrow("2026-11-09", "PICK", "NEWP.US", "50.00", "50.50", status="OPEN", quality="UNVERIFIED"),
+            lrow("2026-11-09", "PICK", "TOPP.US", "30.00", "31.00", status="CHECK")]         # verified; an old price
+    picks = pc.read_plan_picks(rows, "2026-11-09")
+    assert [p["hold"] for p in picks] == ["the plan was cut from unverified source pages",
+                                          "the plan was cut from unverified source pages",
+                                          "the plan's own status reads CHECK"]
+    out, _ = _plan_run(monkeypatch, capsys, "on", Sheet(rows, 28))
+    by = {r[0]: r for r in out}
+    assert by["FRST.US"][1] == "CHECK" and by["FRST.US"][2] == (
+        "plan pick: the plan was cut from unverified source pages - a quote does not clear it; within 3.0% of the "
+        "planned price (+0.50%)")
+    assert by["NEWP.US"][1] == "WAIT" and by["NEWP.US"][2].startswith("plan pick: gap down -4.00%")   # WAIT stays WAIT
+    assert by["TOPP.US"][1] == "CHECK" and by["TOPP.US"][2].startswith(
+        "plan pick: the plan's own status reads CHECK - a quote does not clear it; within 3.0%")
+    # the same three picks, verified and open: the quote decides
+    ok = [LEDGER_H] + [lrow("2026-11-09", "PICK", s_, e, t) for s_, e, t in (("FRST.US", "12.00", "12.12"),
+                                                                            ("TOPP.US", "30.00", "31.00"))]
+    out2, _ = _plan_run(monkeypatch, capsys, "on", Sheet(ok, 28))
+    assert [r[1] for r in out2 if r[0] in ("FRST.US", "TOPP.US")] == ["GO", "GO"]
+
+
+def test_p9e_version_workflow_and_pin():
+    src = (ROOT / "scripts" / "pre_open_check.py").read_text(encoding="utf-8")
+    assert pc.__version__ == "1.2.0" and "v1.2.0 (2026-12-01) -- PLAN-PICKS" in src
+    wf = yaml.safe_load((ROOT / ".github" / "workflows" / "pre_open_check.yml").read_text(encoding="utf-8"))
+    run_step = [s for s in wf["jobs"]["pre_open_check"]["steps"] if "pre_open_check.py" in (s.get("run") or "")][0]
+    assert run_step["env"]["TFB_PREOPEN_PLAN"] == "${{ vars.TFB_PREOPEN_PLAN || 'on' }}"
+    manifest = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
+    assert '("pre_open_check", "1.2.0", "pre-open check tab")' in manifest
