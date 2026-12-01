@@ -594,6 +594,7 @@ def regime_rule(reg: Optional[Dict[str, Any]], mode: str, block: Sequence[str], 
 
 # 1.19.0 [LOSS-LIMIT] -------------------------------------------------------------
 NAV_TAB = "_IBKR_NAV_History"
+LOSS_EPS = 1e-9                                         # percentage points: far under any return a sheet can show
 LOSS_STATES = {"inside": "inside both limits", "window": "past the window limit", "drawdown": "past the drawdown limit",
                "both": "past both limits", "not_read": "not read"}
 
@@ -662,7 +663,8 @@ def loss_limit_rule(series: Sequence[Tuple[_dt.date, float]], today: _dt.date, m
     base = [v for d, v in rows if (last_day - d).days >= window_d]
     win = ((1.0 + last) / (1.0 + (base[-1] if base else 0.0)) - 1.0) * 100.0
     out.update({"window_ret": win, "drawdown": dd, "peak_day": peak_day})
-    over_w, over_d = win <= -window_pct, dd <= -dd_pct
+    # "or more" holds at the limit itself: a return of exactly -10 % computes as -9.999999999999998 (Codex P2, #1137)
+    over_w, over_d = win <= -window_pct + LOSS_EPS, dd <= -dd_pct + LOSS_EPS
     out["state"] = "both" if over_w and over_d else "window" if over_w else "drawdown" if over_d else "inside"
     out["note"] = "account return read to %s: %+.1f%% over %d days, %.1f%% under the high" % (
         last_day.isoformat(), win, window_d, -dd)

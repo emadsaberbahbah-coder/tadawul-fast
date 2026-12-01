@@ -20,9 +20,12 @@ Every rule of the plan reads a stock or the market. None reads the account. The 
 ## Found while building
 The first replay on the real record held every day after 2 Oct. One cell of the return column reads `4.3e-05`, and `num()` — written for prices and percents on a page — reads that as 4.3, which made the account's high 430 %. A sheet shows a return near zero the same way ("4.3E-05"). The column is now read with `fraction()`: a number, exponent notation, or a percent, and nothing else. The second L1 test; six mutants on the parser are killed.
 
+## Review (Codex on #1137), fixed in this PR
+- **P2, the limit itself.** "10 % or more" includes 10 %, but a return of exactly -10 % computes as -9.999999999999998, so the bare comparison read "inside" at the threshold. The two comparisons now carry a tolerance of 1e-9 of a percentage point. The second L4 test holds the reported case, the same at the window limit, and every whole and half limit an owner may set; a return a hair inside still reads inside.
+
 ## Evidence
-- `tests/test_daily_plan_v1190_loss_limit.py`: 13 tests, L1 to L8 (the reader; each limit and its base; the states; an unreadable record; off, observe and on in the decision; whole runs with the tab, without it, with a failing read and with the gate off; the owner's limits through a run; knobs, workflow, pin, lane).
-- Hand mutants: 46 of 46 killed (one survived a first run; a test was added for it).
+- `tests/test_daily_plan_v1190_loss_limit.py`: 14 tests, L1 to L8 (the reader; each limit and its base; the states; an unreadable record; off, observe and on in the decision; whole runs with the tab, without it, with a failing read and with the gate off; the owner's limits through a run; knobs, workflow, pin, lane).
+- Hand mutants: 49 of 49 killed (one survived a first run; a test was added for it).
 - Off is 1.18.0: `decide()` over 3,000 random cases with the rule absent, off or not blocking, and three whole runs with the gate unset, off and misspelt: 0 differences.
 - Replay on the account's record of 11 Aug to 27 Nov 2026 (79 readings), default limits, each plan day reading the record up to the day before:
   - the window limit would have held on 15 plan days (29 Sep to 9 Oct, and 20 to 23 Nov);

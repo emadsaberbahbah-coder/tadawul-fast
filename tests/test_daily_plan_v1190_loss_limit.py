@@ -140,6 +140,25 @@ def test_l4_both_limits_the_states_and_off():
     assert rule(FLAT)["state"] == "inside" and not rule(FLAT)["blocks"]
 
 
+def test_l4_at_the_limit_itself_the_rule_holds():
+    """Codex P2 on #1137: "10 % or more" includes 10 %. In floating point a return of exactly -10 % computes as
+    -9.999999999999998, so a bare comparison let the buy through at the threshold."""
+    at = rule([(d(90), 0.0), (d(40), -0.1), (d(1), -0.1)])              # exactly 10 % under the start, flat for 30 days
+    assert ((1.0 - 0.1) / 1.0 - 1.0) * 100.0 > -10.0                   # the arithmetic this guards against
+    assert at["state"] == "drawdown" and at["blocks"] and "10.0% under its high (limit 10%)" in at["words"]
+    assert rule([(d(90), 0.25), (d(40), 0.125), (d(1), 0.125)])["state"] == "drawdown"       # 1.125 / 1.25: -10 %
+    win = rule([(d(40), 0.0), (d(1), -0.04)], dd_pct=50)               # exactly 4 % down over the window
+    assert win["state"] == "window" and "down 4.0% over the last 30 days (limit 4%)" in win["words"]
+    assert rule([(d(40), 0.25), (d(1), 0.20)], dd_pct=50)["state"] == "window"                # 1.20 / 1.25: -4 %
+    for limit in (2, 3, 5, 7, 12.5, 15, 20):                           # every whole and half limit an owner may set
+        assert rule([(d(40), 0.0), (d(1), -limit / 100.0)], window_pct=limit, dd_pct=80)["state"] == "window", limit
+        assert rule([(d(90), 0.0), (d(40), -limit / 100.0), (d(1), -limit / 100.0)], dd_pct=limit)["state"] == "drawdown", limit
+    # a hair inside is still inside: the tolerance is far under anything a sheet can show
+    assert rule([(d(90), 0.0), (d(40), -0.09999), (d(1), -0.09999)])["state"] == "inside"
+    assert rule([(d(40), 0.0), (d(1), -0.03999)], dd_pct=50)["state"] == "inside"
+    assert dp.LOSS_EPS == 1e-9
+
+
 # ----------------------------------------------------------------------------- L5
 def test_l5_a_record_that_cannot_be_read_never_holds_a_buy():
     none = rule([])
