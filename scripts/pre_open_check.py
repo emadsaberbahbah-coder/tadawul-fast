@@ -55,6 +55,23 @@ WHAT: board_state reads 'Last run <Riyadh time> | status: S | output: O'
   1.0.0 rows, byte-identical) | observe (rows unchanged, one log line) |
   enforce (every non-SKIP ticket row reads CHECK with the board's reason,
   never GO or WAIT). The workflow maps enforce.
+v1.2.0 (2026-12-01) -- PLAN-PICKS: THE CHECK READS THE DAILY PLAN'S PICKS
+WHY: the tickets the owner buys are the Daily Plan's picks (the Today Action
+  Plan is the order of record), and the main page sizes none of them. On
+  30 Nov the run of 16:42 Riyadh marked all of that day's picks "SKIP - not
+  an executable ticket"; they were bought within the hour, unchecked (full
+  review of 1 Dec 2026; the owner asked on 30 Nov for a check of the plan's
+  stocks and their buy price before the US open).
+WHAT: TFB_PREOPEN_PLAN = off (default: 1.1.0 rows, value for value) | on.
+  on reads today's rows of the plan's ledger (_Daily_Plan: Kind PICK, the
+  Riyadh plan date, a Status other than EXECUTED or INVALIDATED) and checks
+  each pick first, against its own entry price: the same GO / WAIT / CHECK
+  verdicts, each reason starting "plan pick:". A pre-market last above the
+  pick's top limit (Zone High) reads WAIT - a limit order there would not
+  fill. The board guard does not apply to a plan pick: the plan, not the
+  board, is its order. A board row for the same name is not listed twice.
+  A ledger that cannot be read leaves the 1.1.0 rows and says so. The
+  workflow maps on: the tab is a checklist and nothing else reads it.
 --------------------------------------------------------------------------------
 """
 from __future__ import annotations
@@ -69,7 +86,7 @@ import time
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -179,6 +196,57 @@ def read_tickets(values: List[List[Any]]) -> List[Dict[str, Any]]:
                     "price": _num(cell("price")),
                     "executable": ticket > 0 and shares > 0})
     return out
+
+
+PLAN_LEDGER = "_Daily_Plan"                                    # v1.2.0 [PLAN-PICKS]
+_PLAN_DONE = ("EXECUTED", "INVALIDATED")
+
+
+def plan_mode() -> str:
+    """v1.2.0: off (default) | on."""
+    return "on" if _env("TFB_PREOPEN_PLAN", "off").lower() == "on" else "off"
+
+
+def _plan_day(v: Any) -> str:
+    """A ledger date cell as YYYY-MM-DD: text as written, or a sheet serial."""
+    s = str(v if v is not None else "").strip()
+    if re.match(r"^\d{4}-\d{2}-\d{2}", s):
+        return s[:10]
+    n = _num(s)
+    if n is not None and 30000 < n < 80000:
+        return (_dt.date(1899, 12, 30) + _dt.timedelta(days=int(n))).isoformat()
+    return ""
+
+
+def read_plan_picks(values: Sequence[Sequence[Any]], today: str) -> List[Dict[str, Any]]:
+    """PURE (v1.2.0). Today's picks of the Daily Plan's ledger that are still to be bought, in the plan's order:
+    the ticket fields ticket_verdict reads, with the pick's entry as the planned price and its top limit."""
+    rows = [list(r) for r in (values or [])]
+    if not rows:
+        return []
+    hdr = {str(c if c is not None else "").strip().lower(): i for i, c in enumerate(rows[0])}
+    if any(n not in hdr for n in ("plan date", "kind", "symbol", "entry", "status")):
+        return []
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+    for r in rows[1:]:
+        def cell(name: str) -> str:
+            i = hdr.get(name)
+            return str(r[i]).strip() if i is not None and i < len(r) and r[i] is not None else ""
+        sym = cell("symbol").upper()
+        if (not sym or sym in seen or _plan_day(cell("plan date")) != today or cell("kind").upper() != "PICK"
+                or cell("status").upper() in _PLAN_DONE):
+            continue
+        seen.add(sym)
+        out.append({"symbol": sym, "market": cell("market"), "ccy": cell("ccy"), "price": _num(cell("entry")),
+                    "zone_high": _num(cell("zone high")), "executable": True, "plan": True})
+    return out
+
+
+def merge_plan(tickets: Sequence[Dict[str, Any]], picks: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """PURE (v1.2.0). The plan's picks first, then the board's rows for other names."""
+    names = {p["symbol"] for p in picks}
+    return list(picks) + [t for t in tickets if t["symbol"] not in names]
 
 
 _STATUS_LINE = re.compile(r"Last run (\d{4}-\d{2}-\d{2}) (\d{2}):(\d{2})(?::(\d{2}))? \| status: ([^|]*?)"
@@ -346,6 +414,18 @@ def ticket_verdict(t: Dict[str, Any], q: Optional[Dict[str, Any]], market: str,
     return row
 
 
+def plan_verdict(t: Dict[str, Any], q: Optional[Dict[str, Any]], market: str, band_pct: float) -> Dict[str, Any]:
+    """v1.2.0 [PLAN-PICKS]: ticket_verdict for a pick of the Daily Plan - the same verdicts against the pick's own
+    entry; a last above the pick's top limit reads WAIT; every reason says it is a plan pick."""
+    row = ticket_verdict(t, q, market, band_pct)
+    top, last = t.get("zone_high"), row.get("last")
+    if row["verdict"] == "GO" and top and last is not None and last > top:
+        row.update(verdict="WAIT", reason="pre-market last {:.2f} is above the pick's top limit {:.2f}: a limit order "
+                                          "would not fill; {}".format(last, top, row["reason"]))
+    row["reason"] = "plan pick: " + (row["reason"] or "-")
+    return row
+
+
 def build_rows(now: _dt.datetime, us_open: Optional[_dt.datetime], tickets: List[Dict[str, Any]],
                quotes: Dict[str, Dict[str, Any]], es: Dict[str, Any], wait_pct: float,
                band_pct: float, board: Optional[Dict[str, Any]] = None,
@@ -359,8 +439,12 @@ def build_rows(now: _dt.datetime, us_open: Optional[_dt.datetime], tickets: List
     rows = [[stamp, open_s, ES_SYMBOL, mv, mreason, f(es.get("prev_close")), f(es.get("last")),
              es_s, es_s, es.get("session") or "none", "Yahoo chart"]]
     for t in tickets:
-        r = ticket_verdict(t, quotes.get(t["symbol"]), mv, band_pct)
-        if guard == "enforce" and board is not None and not board.get("ok") and r["verdict"] != "SKIP":
+        if t.get("plan"):                       # v1.2.0: the plan is this row's order; the board guard is not asked
+            r = plan_verdict(t, quotes.get(t["symbol"]), mv, band_pct)
+        else:
+            r = ticket_verdict(t, quotes.get(t["symbol"]), mv, band_pct)
+        if (guard == "enforce" and board is not None and not board.get("ok") and r["verdict"] != "SKIP"
+                and not t.get("plan")):
             # v1.1.0 BOARD-GUARD: a ticket on a non-executable board is not an order
             r = dict(r, verdict="CHECK", reason="board not executable (%s) - not an order; %s"
                      % (board.get("reason") or "unknown", r["reason"] or "-"))
@@ -527,6 +611,16 @@ def main(argv: Optional[Sequence[str]] = None, *, book=None, quotes: Optional[Qu
     execs = [t for t in tickets if t["executable"]]
     _out(f"page {page}: {len(tickets)} ticket row(s), {len(execs)} executable, "
          f"{sum(1 for t in execs if us_yahoo_symbol(t['symbol']))} US")
+
+    if plan_mode() == "on":                     # v1.2.0 [PLAN-PICKS]: the plan's picks are checked first
+        try:
+            today = now.astimezone(RIYADH).date().isoformat()
+            picks = read_plan_picks(book.worksheet(PLAN_LEDGER).get("A1:AB2001"), today)
+            tickets = merge_plan(tickets, picks)
+            _out(f"plan picks on: {len(picks)} open pick(s) of today's Daily Plan, "
+                 f"{sum(1 for p in picks if us_yahoo_symbol(p['symbol']))} US")
+        except Exception as e:  # noqa: BLE001 - the 1.1.0 rows stand
+            _out(f"plan picks on: {PLAN_LEDGER} was not read ({type(e).__name__}); the board's rows only")
 
     guard = board_guard_mode()
     board = board_state(vals, now, board_max_age_h())
