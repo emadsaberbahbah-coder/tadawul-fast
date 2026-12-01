@@ -543,7 +543,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-26 (pin only): 1.6.3 -> 1.7.0 ([OFFER] a holding under a standing cash offer is read on the offer's own
     # terms, config/corporate_offers.json; [STOP-JUDGMENT] a fall named with its market or on its own, observe only).
     # 2026-11-26: 1.7.1 the news rows are read from the bottom of the tab
-    ("exit_plan", "1.8.0", "exit plan"),   # 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
+    # 2026-12-01 (pin only): 1.8.0 -> 1.9.0 ([CAPTURE-LOTS] a share the IBKR capture holds and the ledger does not
+    # list is a provisional row of HOLDINGS; TFB_EXIT_CAPTURE_LOTS).
+    ("exit_plan", "1.9.0", "exit plan"),   # 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
     # 2026-11-18 (new script, pinned on arrival): the Holding_Read page - what moved each holding last
     # session (company news, its group or the market) and the next-session read from its own history.
     ("holding_read", "1.0.3", "holding read"),   # 2026-11-23: 1.0.1 no holding in the run log; write quota; 1.0.2 open
@@ -555,7 +557,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # for a stop: config/corporate_offers.json; TFB_TAP_OFFERS on).
     ("today_action_plan", "1.10.1", "today action plan"),
     ("plan_archive", "1.1.1", "plan archive"),
-    ("ibkr_capture", "1.2.0", "ibkr capture"),
+    ("ibkr_capture", "1.3.0", "ibkr capture"),   # 2026-12-01: 1.3.0 "lots" - average price and currency
     # 2026-11-21 (new script, pinned on arrival): _IBKR_NAV_History, _IBKR_Fills and _IBKR_Trades from the daily
     # read-only IBKR history file, for Portfolio_Decision_v2's return and trade record.
     ("ibkr_history", "1.0.0", "ibkr history"),
