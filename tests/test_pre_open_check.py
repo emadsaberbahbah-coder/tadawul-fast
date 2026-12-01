@@ -532,9 +532,9 @@ LEDGER_H = ["Plan Date", "Cut At (Riyadh)", "Source Render", "Cut Quality", "Kin
             "Score", "ROI 12M %", "Labels", "Waiting For", "Status", "Status Reason", "Last Price", "Status At (Riyadh)"]
 
 
-def lrow(day, kind, sym, entry, top, status="OPEN", ccy="USD"):
+def lrow(day, kind, sym, entry, top, status="OPEN", ccy="USD", quality="VERIFIED"):
     r = [""] * len(LEDGER_H)
-    r[0], r[4], r[6], r[8], r[10], r[11], r[13], r[24] = day, kind, sym, "US", ccy, entry, top, status
+    r[0], r[3], r[4], r[6], r[8], r[10], r[11], r[13], r[24] = day, quality, kind, sym, "US", ccy, entry, top, status
     return r
 
 
@@ -571,7 +571,7 @@ def test_p9_the_plans_open_picks_are_read():
     picks = pc.read_plan_picks(LEDGER_ROWS, "2026-11-09")
     assert [p["symbol"] for p in picks] == ["FRST.US", "NEWP.US", "TOPP.US", "9999.SR"]
     assert picks[0] == {"symbol": "FRST.US", "market": "US", "ccy": "USD", "price": 12.0, "zone_high": 12.12,
-                        "executable": True, "plan": True}
+                        "executable": True, "plan": True, "hold": ""}
     assert pc.read_plan_picks(LEDGER_ROWS, "2026-11-10") == [] and pc.read_plan_picks([], "2026-11-09") == []
     assert pc.read_plan_picks([["Symbol", "Kind"], ["A.US", "PICK"]], "2026-11-09") == []      # not the ledger
     serial = [LEDGER_H, lrow(46335, "PICK", "SERL.US", "5", "5.05")]                          # 2026-11-09 as a serial
@@ -617,6 +617,32 @@ def test_p9d_a_weak_market_holds_a_plan_pick_too(monkeypatch, capsys):
     by = {r[0]: r for r in rows}
     assert by["ES=F"][1] == "WAIT" and by["FRST.US"][1] == "WAIT"
     assert by["FRST.US"][2] == "plan pick: market WAIT (S&P futures); gap +0.50% vs planned price"
+
+
+def test_p9f_a_quote_never_clears_the_plans_own_doubt(monkeypatch, capsys):
+    """Codex P1 on #1135: a plan cut from unverified source pages keeps its picks at CHECK; a pre-market price near
+    the entry must not turn that into GO."""
+    rows = [LEDGER_H,
+            lrow("2026-11-09", "PICK", "FRST.US", "12.00", "12.12", status="CHECK", quality="UNVERIFIED"),
+            lrow("2026-11-09", "PICK", "NEWP.US", "50.00", "50.50", status="OPEN", quality="UNVERIFIED"),
+            lrow("2026-11-09", "PICK", "TOPP.US", "30.00", "31.00", status="CHECK")]         # verified; an old price
+    picks = pc.read_plan_picks(rows, "2026-11-09")
+    assert [p["hold"] for p in picks] == ["the plan was cut from unverified source pages",
+                                          "the plan was cut from unverified source pages",
+                                          "the plan's own status reads CHECK"]
+    out, _ = _plan_run(monkeypatch, capsys, "on", Sheet(rows, 28))
+    by = {r[0]: r for r in out}
+    assert by["FRST.US"][1] == "CHECK" and by["FRST.US"][2] == (
+        "plan pick: the plan was cut from unverified source pages - a quote does not clear it; within 3.0% of the "
+        "planned price (+0.50%)")
+    assert by["NEWP.US"][1] == "WAIT" and by["NEWP.US"][2].startswith("plan pick: gap down -4.00%")   # WAIT stays WAIT
+    assert by["TOPP.US"][1] == "CHECK" and by["TOPP.US"][2].startswith(
+        "plan pick: the plan's own status reads CHECK - a quote does not clear it; within 3.0%")
+    # the same three picks, verified and open: the quote decides
+    ok = [LEDGER_H] + [lrow("2026-11-09", "PICK", s_, e, t) for s_, e, t in (("FRST.US", "12.00", "12.12"),
+                                                                            ("TOPP.US", "30.00", "31.00"))]
+    out2, _ = _plan_run(monkeypatch, capsys, "on", Sheet(ok, 28))
+    assert [r[1] for r in out2 if r[0] in ("FRST.US", "TOPP.US")] == ["GO", "GO"]
 
 
 def test_p9e_version_workflow_and_pin():

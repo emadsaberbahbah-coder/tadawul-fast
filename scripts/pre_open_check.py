@@ -69,7 +69,9 @@ WHAT: TFB_PREOPEN_PLAN = off (default: 1.1.0 rows, value for value) | on.
   verdicts, each reason starting "plan pick:". A pre-market last above the
   pick's top limit (Zone High) reads WAIT - a limit order there would not
   fill. The board guard does not apply to a plan pick: the plan, not the
-  board, is its order. A board row for the same name is not listed twice.
+  board, is its order. The plan's own doubt does apply: a pick of a plan cut
+  from unverified source pages (Cut Quality UNVERIFIED), or one whose Status
+  the plan set to CHECK, never reads GO - a fresh quote does not clear it. A board row for the same name is not listed twice.
   A ledger that cannot be read leaves the 1.1.0 rows and says so. The
   workflow maps on: the tab is a checklist and nothing else reads it.
 --------------------------------------------------------------------------------
@@ -238,8 +240,12 @@ def read_plan_picks(values: Sequence[Sequence[Any]], today: str) -> List[Dict[st
                 or cell("status").upper() in _PLAN_DONE):
             continue
         seen.add(sym)
+        # the plan's own doubt about the pick (Codex P1 on #1135): a cut from unverified source pages, or a status
+        # the plan itself set to CHECK - a fresh quote never clears either
+        hold = ("the plan was cut from unverified source pages" if cell("cut quality").upper() == "UNVERIFIED"
+                else "the plan's own status reads CHECK" if cell("status").upper() == "CHECK" else "")
         out.append({"symbol": sym, "market": cell("market"), "ccy": cell("ccy"), "price": _num(cell("entry")),
-                    "zone_high": _num(cell("zone high")), "executable": True, "plan": True})
+                    "zone_high": _num(cell("zone high")), "executable": True, "plan": True, "hold": hold})
     return out
 
 
@@ -422,6 +428,8 @@ def plan_verdict(t: Dict[str, Any], q: Optional[Dict[str, Any]], market: str, ba
     if row["verdict"] == "GO" and top and last is not None and last > top:
         row.update(verdict="WAIT", reason="pre-market last {:.2f} is above the pick's top limit {:.2f}: a limit order "
                                           "would not fill; {}".format(last, top, row["reason"]))
+    if t.get("hold") and row["verdict"] == "GO":           # never GO on a pick the plan itself does not vouch for
+        row.update(verdict="CHECK", reason="%s - a quote does not clear it; %s" % (t["hold"], row["reason"]))
     row["reason"] = "plan pick: " + (row["reason"] or "-")
     return row
 

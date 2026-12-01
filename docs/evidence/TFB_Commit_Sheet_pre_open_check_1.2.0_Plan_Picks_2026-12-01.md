@@ -22,9 +22,12 @@ The check read only the main page's tickets, and the main page sizes none of the
 - The window, the futures rule, the gap band, the board guard on board rows, the tab's size and columns.
 - Nothing here decides, sizes or places anything.
 
+## Review (Codex on #1135), fixed in this PR
+- **P1, the plan's own doubt.** A plan cut from unverified source pages keeps its picks at CHECK, and the plan can set a pick to CHECK for an old price. The reader dropped both, so a pre-market price near the entry read GO. A pick with Cut Quality UNVERIFIED or Status CHECK now never reads GO: it reads CHECK with "the plan was cut from unverified source pages - a quote does not clear it" (or "the plan's own status reads CHECK"). A WAIT stays a WAIT. Test P9f.
+
 ## Evidence
-- `tests/test_pre_open_check.py`: P9 to P9e added (the ledger reader; each pick against its own entry and top limit; off and an unread ledger; a weak market; version, workflow and pin). 16 passed, 1 skipped as before.
-- Hand mutants: 14 of 14 killed.
+- `tests/test_pre_open_check.py`: P9 to P9f added (the ledger reader; each pick against its own entry and top limit; off and an unread ledger; a weak market; the plan's own doubt; version, workflow and pin). 17 passed, 1 skipped as before.
+- Hand mutants: 18 of 18 killed.
 - Workflow audit and manifest pins: passed. `ruff --select E9,F63,F7,F82`: clean.
 
 ## After the merge
