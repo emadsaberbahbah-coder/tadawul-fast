@@ -11,8 +11,9 @@ VERSION 1.9.0 (2026-12-01) - first written 2026-11-11 (1.0.0)
     for those hours nothing watched the new positions and nothing asked for their stops - the hours in which a
     position has no stop at the broker at all.
     The hourly IBKR capture already says what the account holds. Now a share the capture holds (ibkr_capture 1.3.0:
-    asset class STK or not stated, currency USD or not stated, a plain ticker) and the ledger does not list is read
-    as a PROVISIONAL lot:
+    a plain ticker, in USD or with no currency stated; the position's class is not read - a capture can omit it,
+    and an option or a bond is told by its description, which is no plain ticker) and the ledger does not list is
+    read as a PROVISIONAL lot:
       - shares: the capture's; entry: the broker's own average price, else the entry of the newest Daily Plan pick
         of the symbol in the last TFB_EXIT_CAPTURE_LOT_DAYS (7) days, else none (the row reads CHECK: no stop can
         be set without an entry);
@@ -1240,8 +1241,8 @@ def capture_lots(cap: Optional[Dict[str, Any]], lots: Dict[str, Dict[str, Any]],
         if not sym or q is None or q <= 0 or _plain_key(sym) in booked:
             continue
         d = detail.get(sym) or {}
-        kind, ccy = text(d.get("kind")).upper(), text(d.get("ccy")).upper()
-        if (kind and kind != "STK") or (ccy and ccy != "USD") or not _SHARE_RE.match(sym):
+        ccy = text(d.get("ccy")).upper()
+        if (ccy and ccy != "USD") or not _SHARE_RE.match(sym):
             stats["not_share"] += 1
             continue
         stats["found"] += 1

@@ -10,10 +10,10 @@ The Exit Plan reads its lots from the portfolio ledger, and the ledger learns of
 The hourly IBKR capture already says what the account holds.
 
 ## What
-**`scripts/ibkr_capture.py` 1.3.0** — `parse()` also returns `lots`: for each symbol that holds shares, the broker's average price (weighted over the symbol's rows; none unless every row carries one), its asset class and its currency (`MIXED` when the rows disagree). Every other key is unchanged.
+**`scripts/ibkr_capture.py` 1.3.0** — `parse()` also returns `lots`: for each symbol that holds shares, the broker's average price (weighted over the symbol's rows; none unless every row carries one) and its currency (`MIXED` when the rows disagree). The position's class is still not read. Every other key is unchanged.
 
 **`scripts/exit_plan.py` 1.9.0** — `TFB_EXIT_CAPTURE_LOTS = off | observe | on`. A share the capture holds and the ledger does not list is a PROVISIONAL lot:
-- It must be a share (asset class STK or not stated), in USD (or not stated), with a plain ticker. A ledger symbol and a capture symbol are the same share when their letters and digits agree without the US suffix.
+- It must have a plain ticker and be in USD (or state no currency). The position's class is not read: a capture can omit it, and an option or a bond is told by its description, which is no plain ticker. A ledger symbol and a capture symbol are the same share when their letters and digits agree without the US suffix.
 - Shares: the capture's. Entry: the broker's average price; else the entry of the newest Daily Plan pick of the symbol in the last `TFB_EXIT_CAPTURE_LOT_DAYS` (7) days; else none, and the row reads CHECK.
 - Its buy date is not known to the page, so the close rules wait, whatever the date of the last bar: no SELL, RAISE STOP, TAKE PROFIT or market-turn sale is issued on it. The initial stop and the first target apply. A last close already at or under that stop is said in the Why, as a note.
 - It is listed under the workbook's spelling of its symbol (the source pages' or the plan's when they list the share; else the broker's class-share dot as a hyphen with the US suffix). The broker's stops are still read under the broker's spelling.
@@ -34,9 +34,11 @@ The hourly IBKR capture already says what the account holds.
 - **P2, a completed bar dated today.** The lot was dated today so that it read as bought in a session that has not closed. A completed US bar can carry today's Riyadh date (an early close), and then the close rules applied: a SELL on a close that may precede the fill. The rule no longer rests on the date: the run sets `no_buy_date` on a provisional lot and `exit_levels` waits on it. Tests X31h and X31l (a whole run with a bar of today and a close far under the entry: HOLD with the first stop, and the note).
 - **P2, a class share.** The broker writes a class share with a dot and no suffix; the lot kept that spelling, so its price history, its page row and its plan pick were not found. It now takes the workbook's spelling. Test X31k (the history request, the page's name, the plan's stop, and the broker's stop read under the broker's spelling).
 
+- **CI, the whole suite.** `tests/test_pd_v1523_asset_class.py` holds that the Python capture reader never reads the position's class, because a capture can omit it. The first version read it when present. It is not read now; the test is unchanged and passes.
+
 ## Evidence
 - `tests/test_exit_plan.py` X31 to X31l (the gate; which positions are provisional; on, observe and off through a whole run; the Today Action Plan's own reader on the page; no usable capture; the public log; the ticket's stop; workflow and pins) and `tests/test_ibkr_capture.py` C6. The two files: 80 passed. The CI's decision-layer lane, run locally on this tree (on top of #1134): 5,949 passed, 38 skipped.
-- Hand mutants: 66 of 66 killed (three survived a first run; tests were added for each).
+- Hand mutants: 64 of 64 killed (three survived a first run; tests were added for each).
 - Replay on the workbook export of 1 Dec 08:05 Riyadh against the account as IBKR returned it at 10:00 (read-only): every share position at the broker is in the ledger, so the page lists no provisional row today. With the ledger as it stood before the 30 Nov buys were recorded: three provisional lots, each on the broker's average price (0.12 to 0.20 % above the price the ledger later recorded: the commission), each with the share count the ledger later recorded, each with a ticket stop to compare.
 - `ruff --select E9,F63,F7,F82`: clean.
 

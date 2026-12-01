@@ -1372,18 +1372,20 @@ CL_SERIES = {"AAA": [100.0] * 30 + [104.0, 104.0], "NEW": [50.0] * 40, "PLN": [2
 
 def cl_cap(**over):
     cap = {"ok": True, "as_of": NOW - dt.timedelta(hours=1), "stops": {"AAA.US": [(93.0, 50.0)]},
-           "positions": {"AAA.US": 50.0, "HLD.B": 5.0, "NEW.US": 40.0, "PLN.US": 10.0, "NOP.US": 7.0, "OPT.US": 1.0,
-                         "EUR.US": 3.0, "SHRT.US": -4.0, "BND.US": 9.0, "LONG NAME.US": 2.0},
-           "lots": {"AAA.US": {"qty": 50.0, "avg": 100.2, "kind": "STK", "ccy": "USD"},
-                    "HLD.B": {"qty": 5.0, "avg": 99.0, "kind": "STK", "ccy": "USD"},
-                    "NEW.US": {"qty": 40.0, "avg": 50.25, "kind": "STK", "ccy": "USD"},
-                    "PLN.US": {"qty": 10.0, "avg": None, "kind": "STK", "ccy": "USD"},
-                    "NOP.US": {"qty": 7.0, "avg": None, "kind": "", "ccy": ""},
-                    "OPT.US": {"qty": 1.0, "avg": 2.0, "kind": "OPT", "ccy": "USD"},
-                    "EUR.US": {"qty": 3.0, "avg": 9.0, "kind": "STK", "ccy": "EUR"},
-                    "SHRT.US": {"qty": -4.0, "avg": None, "kind": "STK", "ccy": "USD"},
-                    "BND.US": {"qty": 9.0, "avg": 20.0, "kind": "STK", "ccy": "USD"},
-                    "LONG NAME.US": {"qty": 2.0, "avg": 5.0, "kind": "STK", "ccy": "USD"}}}
+           # OPT...: an option as ibkr_capture.symbol_of spells its description - no plain ticker
+           "positions": {"AAA.US": 50.0, "HLD.B": 5.0, "NEW.US": 40.0, "PLN.US": 10.0, "NOP.US": 7.0,
+                         "OPT.DEC.18.'26.200.CALL": 1.0, "EUR.US": 3.0, "SHRT.US": -4.0, "BND.US": 9.0,
+                         "LONG NAME.US": 2.0},
+           "lots": {"AAA.US": {"qty": 50.0, "avg": 100.2, "ccy": "USD"},
+                    "HLD.B": {"qty": 5.0, "avg": 99.0, "ccy": "USD"},
+                    "NEW.US": {"qty": 40.0, "avg": 50.25, "ccy": "USD"},
+                    "PLN.US": {"qty": 10.0, "avg": None, "ccy": "USD"},
+                    "NOP.US": {"qty": 7.0, "avg": None, "ccy": ""},
+                    "OPT.DEC.18.'26.200.CALL": {"qty": 1.0, "avg": 2.0, "ccy": "USD"},
+                    "EUR.US": {"qty": 3.0, "avg": 9.0, "ccy": "EUR"},
+                    "SHRT.US": {"qty": -4.0, "avg": None, "ccy": "USD"},
+                    "BND.US": {"qty": 9.0, "avg": 20.0, "ccy": "USD"},
+                    "LONG NAME.US": {"qty": 2.0, "avg": 5.0, "ccy": "USD"}}}
     cap.update(over)
     return cap
 
@@ -1463,7 +1465,13 @@ def test_x31b_which_positions_are_provisional_lots():
     assert nop["entry"] is None and nop["buy"] is None and "no entry price in the capture or in the Daily Plan" in nop["note"]
     assert prov["BND.US"]["entry"] == 20.0 and prov["BND.US"]["plan_stop"] is None
     # an average of zero or less is no price; a share count of zero or less is no holding
-    odd = cl_cap(positions={"NEW.US": 40.0, "ZER.US": 0.0}, lots={"NEW.US": {"avg": 0.0, "kind": "STK", "ccy": "USD"}})
+    odd = cl_cap(positions={"NEW.US": 40.0, "ZER.US": 0.0}, lots={"NEW.US": {"avg": 0.0, "ccy": "USD"}})
+    # the position's class is never read: a capture that states one - any one - reads the same
+    typed = cl_cap()
+    for v in typed["lots"].values():
+        v["kind"] = v["asset_class"] = "OPT"
+    assert ep.capture_lots(typed, lots, ep.read_plan_buys(CL_PLAN, TODAY), TODAY) == (prov, stats)
+    assert "asset_class" not in (ROOT / "scripts/exit_plan.py").read_text(encoding="utf-8")
     p2, s2 = ep.capture_lots(odd, lots, ep.read_plan_buys(CL_PLAN, TODAY), TODAY)
     assert list(p2) == ["NEW.US"] and p2["NEW.US"]["entry"] == 50.0 and s2 == {"found": 1, "no_entry": 0, "not_share": 0}
     # a capture read by ibkr_capture 1.2.0 (no "lots"): the position is still seen, on the plan's entry
@@ -1685,8 +1693,8 @@ def test_x31k_a_class_share_is_listed_under_the_workbooks_spelling(monkeypatch):
     plan = CL_PLAN + [["2026-11-10", "PICK", "CLS-B.US", 200, 3, 184, "OPEN", "USD"]]
     port = CL_PORT + [["CLS-B.US", "Class share", "Equity", 200, "", ""]]
     cap = cl_cap(positions={"AAA.US": 50.0, "CLS.B": 3.0, "ODD.A": 2.0},
-                 lots={"CLS.B": {"qty": 3.0, "avg": 201.0, "kind": "STK", "ccy": "USD"},
-                       "ODD.A": {"qty": 2.0, "avg": 10.0, "kind": "STK", "ccy": "USD"}},
+                 lots={"CLS.B": {"qty": 3.0, "avg": 201.0, "ccy": "USD"},
+                       "ODD.A": {"qty": 2.0, "avg": 10.0, "ccy": "USD"}},
                  stops={"CLS.B": [(190.0, 3.0)]})
     prov, _ = ep.capture_lots(cap, ep.read_lots(CL_LOTS), ep.read_plan_buys(plan, TODAY), TODAY, ["CLS-B.US"])
     assert sorted(prov) == ["CLS-B.US", "ODD-A.US"] and prov["CLS-B.US"]["broker_symbol"] == "CLS.B"

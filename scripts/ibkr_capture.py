@@ -9,14 +9,14 @@ the US session; the portfolio ledger learned of them the next day, and until
 then the Exit Plan - which reads its lots from that ledger - listed none of
 them, so the risk watch, which reads the Exit Plan's page, did not watch them.
 The capture already carries what a page needs to list such a position: IBKR
-returns each position's average price, asset class and currency, and parse()
-kept only the share count. parse() now also returns
-"lots": {SYM: {"qty", "avg", "kind", "ccy"}} for every symbol that holds
-shares: the share count ("positions" as before), the average price weighted
-over the symbol's rows (None unless every row carries one), and the asset
-class and currency when every row agrees ("MIXED" when they do not, "" when
-the capture does not say). Every other key is unchanged. The Exit Plan (1.9.0)
-is the reader.
+returns each position's average price and currency, and parse() kept only the
+share count. parse() now also returns "lots": {SYM: {"qty", "avg", "ccy"}} for
+every symbol that holds shares: the share count ("positions" as before), the
+average price weighted over the symbol's rows (None unless every row carries
+one), and the currency when every row agrees ("MIXED" when they do not, ""
+when the capture does not say). The position's class is still not read: a
+capture can omit it (10_My_Portfolio v1.5.23), and no Python page may come to
+need it. Every other key is unchanged. The Exit Plan (1.9.0) is the reader.
 
 1.2.0: A POSITION THE BROKER CLOSED TODAY. On 20 Nov the GTC stop on NMM filled
 at the US open (17:30 Riyadh). The next captures still listed NMM - with
@@ -144,8 +144,8 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
      "buys": {SYM: [(limit or None, qty)]}, "day_buys": {SYM: qty} (1.1.0: the working buys that are day orders),
      "closed_today": {SYM: {"day_pnl_usd", "price"}} (1.2.0: a position at 0 shares that carries a day's P&L - the
      broker closed it during the session), "realized_usd" (1.2.0: the balance's realized P&L), "n_orders",
-     "lots": {SYM: {"qty", "avg", "kind", "ccy"}} (1.3.0: per held symbol, the broker's average price - None unless
-     every row carries one - its asset class and its currency; "MIXED" when the rows disagree)}"""
+     "lots": {SYM: {"qty", "avg", "ccy"}} (1.3.0: per held symbol, the broker's average price - None unless every
+     row carries one - and its currency; "MIXED" when the rows disagree)}"""
     out: Dict[str, Any] = {"ok": False, "reason": "", "name": name, "as_of": None, "age_h": None, "cash_usd": None,
                            "settled_usd": None, "nav_usd": None, "stock_usd": None, "positions": {}, "stops": {},
                            "limits": {}, "buys": {}, "day_buys": {}, "closed_today": {}, "realized_usd": None,
@@ -193,13 +193,12 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
         out["reason"] = "capture has no positions list"
         return out
     closed: Dict[str, Dict[str, Optional[float]]] = {}
-    held: Dict[str, List[Tuple[float, Optional[float], str, str]]] = {}              # 1.3.0
+    held: Dict[str, List[Tuple[float, Optional[float], str]]] = {}                   # 1.3.0
     for p in pos:
         sym, q = symbol_of((p or {}).get("contract_description")), _num((p or {}).get("position"))
         if sym and q:
             out["positions"][sym] = out["positions"].get(sym, 0.0) + q
             held.setdefault(sym, []).append((q, _num((p or {}).get("average_price")),
-                                             str((p or {}).get("asset_class") or "").strip().upper(),
                                              str((p or {}).get("currency") or "").strip().upper()))
         elif sym and q is not None:                                 # 1.2.0: 0 shares and a P&L for the day
             day = _num((p or {}).get("daily_pnl"))
@@ -207,12 +206,10 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
                 closed[sym] = {"day_pnl_usd": day, "price": _num((p or {}).get("market_price"))}
     out["closed_today"] = dict((sym, v) for sym, v in closed.items() if sym not in out["positions"])
     for sym, rows in held.items():                                                  # 1.3.0: the broker's own cost
-        priced = all(a is not None and a > 0 and q > 0 for q, a, _k, _c in rows)
-        kinds, ccys = set(r[2] for r in rows), set(r[3] for r in rows)
+        priced = all(a is not None and a > 0 and q > 0 for q, a, _c in rows)
+        ccys = set(r[2] for r in rows)
         out["lots"][sym] = {"qty": out["positions"][sym],
-                            "avg": sum(q * a for q, a, _k, _c in rows) / sum(q for q, _a, _k, _c in rows) if priced
-                            else None,
-                            "kind": kinds.pop() if len(kinds) == 1 else "MIXED",
+                            "avg": sum(q * a for q, a, _c in rows) / sum(q for q, _a, _c in rows) if priced else None,
                             "ccy": ccys.pop() if len(ccys) == 1 else "MIXED"}
     orders = (capture.get("orders") or {}).get("orders") if isinstance(capture.get("orders"), dict) else None
     if not isinstance(orders, list):
