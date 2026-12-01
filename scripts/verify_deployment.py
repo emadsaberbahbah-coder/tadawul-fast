@@ -529,7 +529,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("run_corporate_events", "1.0.1", "corporate events tab"),
     # 2026-11-08 (new script, pinned on arrival): the Pre_Open_Check tab ~30
     # min before the US open (ES=F + pre-market gap verdicts per ticket).
-    ("pre_open_check", "1.1.0", "pre-open check tab"),
+    ("pre_open_check", "1.2.0", "pre-open check tab"),   # 2026-12-01: 1.2.0 [PLAN-PICKS] the check reads the Daily Plan's picks (TFB_PREOPEN_PLAN)
     ("sync_watchdog", "1.0.0", "sync watchdog"),
     # 2026-11-24 (pin only): NEW scripts/collector_catchup.py 1.0.0 - one write
     # dispatch for a BigQuery collector whose cron slot GitHub missed or
