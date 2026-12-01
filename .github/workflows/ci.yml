@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.114 (2026-12-01) -- CONFIRMED, GROUPED, READY
+# VERSION 1.1.115 (2026-12-01) -- THE ACCOUNT'S LOSS LIMIT
+#
+# v1.1.115: run tests/test_daily_plan_v1190_loss_limit.py (daily_plan 1.19.0:
+# no new buy while the account's own return is past a limit; off in the code,
+# observe in the workflow) right after
+# tests/test_daily_plan_v1180_confirm_group.py. It is also collected by the
+# whole-suite job.
+#
+# (1.1.114, 2026-12-01) -- CONFIRMED, GROUPED, READY
 #
 # v1.1.114: run tests/test_daily_plan_v1180_confirm_group.py (daily_plan
 # 1.18.0: confirmation counted in market sessions, the economic group cap
@@ -1416,6 +1424,7 @@ jobs:
             tests/test_news_gate_sector_watch.py \
             tests/test_daily_plan_v1170_watch.py \
             tests/test_daily_plan_v1180_confirm_group.py \
+            tests/test_daily_plan_v1190_loss_limit.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \

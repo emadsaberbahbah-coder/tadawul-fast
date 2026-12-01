@@ -223,6 +223,27 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.19.0 (2026-12-01): A LOSS LIMIT ON THE ACCOUNT ITSELF - OFF IN THE CODE, OBSERVE IN THE WORKFLOW (full review of
+1 Dec 2026, improvement plan: "no new buys after a set loss"; owner, 1 Dec 09:33 Riyadh: "ok let's build all needs and
+requreimnts ... plus do other recommdadtions that you recommended"). Every rule of the plan reads a stock or the
+market; none reads the account. [LOSS-LIMIT] TFB_PLAN_LOSS_LIMIT = off | observe | on reads the account's own
+time-weighted return (_IBKR_NAV_History, written by scripts/ibkr_history.py from the broker's daily file) once per
+cut and holds every new buy while either limit is passed:
+  - the return over the last TFB_PLAN_LOSS_WINDOW_DAYS (30) days - the last reading against the reading at least
+    that many days before it, or the start of the record - is TFB_PLAN_LOSS_WINDOW_PCT (4) % down or more;
+  - the last reading is TFB_PLAN_LOSS_DD_PCT (10) % or more under the record's highest reading (its start counts).
+observe labels every candidate "[observe] loss limit: the account is ... - would hold"; on keeps every candidate in
+the pipeline with that reason. A record that is missing, empty, or ends more than TFB_PLAN_LOSS_MAX_AGE_DAYS (6)
+days before the plan is said on the picks ("loss limit not read (...)") and never holds a buy: a rule that cannot be
+read is not applied. The run log gives the state and a count, never a figure.
+The return column is read with fraction(), not num(): a sheet shows a return near zero as "4.3E-05", which num()
+reads as 4.3 - on the first replay that one cell made the account's high 430 % and held every day after it.
+Measured on the account's record of 11 Aug - 27 Nov 2026 (79 readings) with the default limits, each plan day
+reading the record up to the day before: the 30-day limit would have held on 15 plan days (29 Sep - 9 Oct and
+20 - 23 Nov) and the drawdown limit on none (deepest 9.3 %). None of the account's 13 buy days in the broker's
+fills fell on one of them, so on this record the rule changes no trade: it is a brake for a loss that has not
+happened yet, not a rule with a measured gain. off = 1.18.0, value for value.
+
 1.18.0 (2026-12-01): CONFIRMED IN MARKET SESSIONS, COUNTED BY ECONOMIC GROUP, READY OR NOT - OFF IN THE CODE, OBSERVE
 IN THE WORKFLOW (full review of 1 Dec 2026; owner, 1 Dec 09:33 Riyadh: "ok let's build all needs and requreimnts").
 Two names bought on Mon 30 Nov first read INVESTABLE on Sat 28 Nov, carried one unchanged score over the weekend and
@@ -421,7 +442,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.18.0"
+__version__ = "1.19.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -568,6 +589,93 @@ def regime_rule(reg: Optional[Dict[str, Any]], mode: str, block: Sequence[str], 
         out["watch"] = True
         out["watch_words"] = ("regime watch: the US market reads %s; a watched state, not held "
                               "(TFB_PLAN_REGIME_BLOCK)" % reg["text"])
+    return out
+
+
+# 1.19.0 [LOSS-LIMIT] -------------------------------------------------------------
+NAV_TAB = "_IBKR_NAV_History"
+LOSS_STATES = {"inside": "inside both limits", "window": "past the window limit", "drawdown": "past the drawdown limit",
+               "both": "past both limits", "not_read": "not read"}
+
+
+_FRACTION_RE = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
+
+
+def fraction(v: Any) -> Optional[float]:
+    """PURE (1.19.0). A return cell as a fraction: a number, its text ('-0.0206'), exponent notation ('4.3E-05' - how a
+    sheet shows a return near zero, and num() would read 4.3), or a percent ('-2.06%' = -0.0206). None for anything
+    else: a cell that is not wholly a number is not guessed at."""
+    if isinstance(v, bool) or v is None:
+        return None
+    if isinstance(v, (int, float)):
+        return float(v) if v == v and abs(v) != float("inf") else None
+    s = str(v).replace(",", "").replace("\u2212", "-").strip()
+    pct = s.endswith("%")
+    s = s[:-1].strip() if pct else s
+    if not _FRACTION_RE.fullmatch(s):
+        return None
+    return float(s) / 100.0 if pct else float(s)
+
+
+def read_twr(values: Sequence[Sequence[Any]]) -> List[Tuple[_dt.date, float]]:
+    """PURE (1.19.0). The account's cumulative time-weighted return by day, oldest first, from _IBKR_NAV_History
+    (date | twr_cum_since_inception, as a fraction). One reading a day (the later row wins); a row without a date or
+    a number, or at -100 % or less, is left out."""
+    h, col = table_index(values, ("date", "twr_cum_since_inception"))
+    if h is None:
+        return []
+    by: Dict[_dt.date, float] = {}
+    for r in list(values)[h + 1:]:
+        d, v = parse_date(cell(r, col.get("date"))), fraction(cell(r, col.get("twr_cum_since_inception")))
+        if d is not None and v is not None and v > -1.0:
+            by[d] = v
+    return sorted(by.items())
+
+
+def loss_limit_rule(series: Sequence[Tuple[_dt.date, float]], today: _dt.date, mode: str, window_d: int = 30,
+                    window_pct: float = 4.0, dd_pct: float = 10.0, max_age_d: int = 6) -> Dict[str, Any]:
+    """PURE (1.19.0). What the cut does with the account's own return: {"mode", "blocks", "words", "note", "state",
+    "as_of", "window_ret", "drawdown", "peak_day"}. state: off | not_read | inside | window | drawdown | both.
+    A record that was not read, or is older than max_age_d days, never blocks."""
+    out: Dict[str, Any] = {"mode": mode, "blocks": False, "words": "", "note": "", "state": "off", "as_of": None,
+                           "window_ret": None, "drawdown": None, "peak_day": None}
+    if mode == "off":
+        return out
+    rows = [(d, v) for d, v in series if d <= today]
+    if not rows:
+        out["state"] = "not_read"
+        out["note"] = "loss limit not read (no account return on record): the rule is not applied"
+        return out
+    last_day, last = rows[-1]
+    out["as_of"] = last_day
+    age = (today - last_day).days
+    if age > max_age_d:
+        out["state"] = "not_read"
+        out["note"] = ("loss limit not read (the account's return record ends %s, %d days before this plan; at most "
+                       "%d): the rule is not applied" % (last_day.isoformat(), age, max_age_d))
+        return out
+    peak_day, peak = None, 0.0                           # the start of the record is a high too
+    for d, v in rows:
+        if v > peak:
+            peak_day, peak = d, v
+    dd = ((1.0 + last) / (1.0 + peak) - 1.0) * 100.0
+    base = [v for d, v in rows if (last_day - d).days >= window_d]
+    win = ((1.0 + last) / (1.0 + (base[-1] if base else 0.0)) - 1.0) * 100.0
+    out.update({"window_ret": win, "drawdown": dd, "peak_day": peak_day})
+    over_w, over_d = win <= -window_pct, dd <= -dd_pct
+    out["state"] = "both" if over_w and over_d else "window" if over_w else "drawdown" if over_d else "inside"
+    out["note"] = "account return read to %s: %+.1f%% over %d days, %.1f%% under the high" % (
+        last_day.isoformat(), win, window_d, -dd)
+    said = []
+    if over_w:
+        said.append("down %.1f%% over the last %d days (limit %g%%)" % (-win, window_d, window_pct))
+    if over_d:
+        said.append("%.1f%% under its high%s (limit %g%%)" % (
+            -dd, " of %s" % peak_day.isoformat() if peak_day else "", dd_pct))
+    if said:
+        out["blocks"] = True
+        out["words"] = "loss limit: the account is %s, read to %s - no new buy until it is back inside the limit" % (
+            " and ".join(said), last_day.isoformat())
     return out
 
 
@@ -793,6 +901,11 @@ def knobs() -> Dict[str, Any]:
         "group_max": _env_num("TFB_PLAN_GROUP_MAX_PCT", 30, 5, 100),
         "group_map": group_map(_env("TFB_PLAN_GROUP_MAP", "")),
         "ready": gate_mode("TFB_PLAN_READY"),                                     # 1.18.0 [READY]
+        "loss_limit": gate_mode("TFB_PLAN_LOSS_LIMIT"),                           # 1.19.0 [LOSS-LIMIT]
+        "loss_window_d": int(_env_num("TFB_PLAN_LOSS_WINDOW_DAYS", 30, 7, 120)),
+        "loss_window_pct": _env_num("TFB_PLAN_LOSS_WINDOW_PCT", 4.0, 1.0, 50.0),
+        "loss_dd_pct": _env_num("TFB_PLAN_LOSS_DD_PCT", 10.0, 2.0, 80.0),
+        "loss_max_age_d": int(_env_num("TFB_PLAN_LOSS_MAX_AGE_DAYS", 6, 1, 30)),
     }
 
 
@@ -1511,6 +1624,12 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 c["labels"].append("[observe] " + rg["words"])
         elif rg.get("watch") and c["ccy"] in rg.get("ccy", ()):                  # 1.17.0 [REGIME-WATCH]: a label
             c["labels"].append("[observe] " + rg["watch_words"])
+        ll = k.get("loss") or {}                                                  # 1.19.0 [LOSS-LIMIT]: the account
+        if ll.get("blocks"):
+            if ll.get("mode") == "on" and not reason:
+                reason = ll["words"]
+            elif ll.get("mode") == "observe":
+                c["labels"].append("[observe] %s - would hold" % ll["words"])
         if k.get("honest", "off") != "off" and k.get("record"):                   # 1.12.0 [HONEST]: labels only
             c["honest"] = [honest_read(q["symbol"], src, k["record"], h) for h, _ in HONEST_HORIZONS]
             c["labels"].extend(honest_label(r) for r in c["honest"])
@@ -2217,6 +2336,15 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                         k["record"] = {}
                         _out("honest %s: the %s tab was not read (%s%s)" % (k["honest"], RECORD_TAB,
                                                                           type(e).__name__, _status_of(e)))
+                if k.get("loss_limit", "off") != "off":                  # 1.19.0 [LOSS-LIMIT]: one read per cut
+                    try:
+                        twr = read_twr(_read(book, NAV_TAB, "A1:B3000"))
+                    except Exception as e:  # noqa: BLE001 - a rule that cannot be read is not applied; the cut goes on
+                        twr = []
+                        _out("loss limit %s: the %s tab was not read (%s%s)" % (k["loss_limit"], NAV_TAB,
+                                                                              type(e).__name__, _status_of(e)))
+                    k["loss"] = loss_limit_rule(twr, today, k["loss_limit"], k["loss_window_d"],
+                                                k["loss_window_pct"], k["loss_dd_pct"], k["loss_max_age_d"])
                 k["plan_date"], k["cut_at"] = today, now            # 1.15.0 [EXDIV-SHIFT]: each listing's session
                 k["prior_sizes"] = prior_sizes                       # 1.16.0 [KEEP-SIZE]
                 k["confirm_history"] = history                       # 1.18.0 [CONFIRM]
@@ -2230,6 +2358,17 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                         gp["mode"], gp["over"], fmt(k.get("group_max", 30), 0)))
                 if rd.get("mode", "off") != "off":
                     _out("ready %s: %d of %d pick(s) not ready" % (rd["mode"], rd["not_ready"], rd["picks"]))
+                ls = k.get("loss") or {}
+                if ls.get("mode", "off") != "off":                     # 1.19.0: the state and a count, no figure
+                    hit = (sum(1 for c in plan["pipeline"] if text(c.get("waiting")).startswith("loss limit:"))
+                           if ls["mode"] == "on" else
+                           sum(1 for c in plan["picks"] + plan["pipeline"]
+                               if any(text(x).startswith("[observe] loss limit:") for x in c["labels"])))
+                    _out("loss limit %s: %s; %d name(s) %s" % (ls["mode"], LOSS_STATES.get(ls["state"], ls["state"]),
+                                                              hit, "held" if ls["mode"] == "on" else "labelled"))
+                    if ls["state"] == "not_read":                      # a rule that could not be applied is said
+                        for c in plan["picks"]:
+                            c["labels"].append(ls["note"])
                 kz = plan.get("keep_size") or {}
                 if kz.get("mode", "off") != "off":                     # 1.16.0 [KEEP-SIZE]: counts only
                     _out("keep-size %s: %s" % (kz["mode"], "%d kept pick(s), %d size(s) would differ, %d new pick(s) "
