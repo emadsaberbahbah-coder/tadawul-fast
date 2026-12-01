@@ -1,7 +1,19 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.14.0 (2026-12-01)
+# VERSION 1.15.0 (2026-12-01)
+#
+# 1.15.0: CONFIRMED IN MARKET SESSIONS, COUNTED BY ECONOMIC GROUP, READY OR
+# NOT (daily_plan 1.18.0; full review of 1 Dec). TFB_PLAN_CONFIRM,
+# TFB_PLAN_GROUP_CAP and TFB_PLAN_READY are each off | observe | on. The code's
+# default is off; this workflow arms observe: labels and run-log counts, no
+# pick, size or reason changes. on is a live rule and the owner's switch.
+# TFB_PLAN_CONFIRM_SESSIONS (2), TFB_PLAN_GROUP_MAX_PCT (30) and
+# TFB_PLAN_GROUP_MAP (empty; SYMBOL=group pairs; a variable's value is shown
+# in the public run log, so it should not name a holding). Rollback: each
+# variable set to off.
+#
+# (1.14.0, 2026-12-01)
 #
 # 1.14.0: THREE WARNINGS ON A PICK, OBSERVE ONLY (daily_plan 1.17.0; review
 # of 30 Nov). TFB_PLAN_REGIME_WATCH (default weak,stress) labels a US name
@@ -209,6 +221,12 @@ jobs:
           TFB_PLAN_REGIME_WATCH: ${{ vars.TFB_PLAN_REGIME_WATCH || 'weak,stress' }}   # 1.14.0: daily_plan 1.17.0
           TFB_PLAN_SECTOR_WATCH: ${{ vars.TFB_PLAN_SECTOR_WATCH || 'observe' }}
           TFB_PLAN_GROUP_STRENGTH: ${{ vars.TFB_PLAN_GROUP_STRENGTH || 'observe' }}
+          TFB_PLAN_CONFIRM: ${{ vars.TFB_PLAN_CONFIRM || 'observe' }}   # 1.15.0: daily_plan 1.18.0
+          TFB_PLAN_CONFIRM_SESSIONS: ${{ vars.TFB_PLAN_CONFIRM_SESSIONS || '2' }}
+          TFB_PLAN_GROUP_CAP: ${{ vars.TFB_PLAN_GROUP_CAP || 'observe' }}
+          TFB_PLAN_GROUP_MAX_PCT: ${{ vars.TFB_PLAN_GROUP_MAX_PCT || '30' }}
+          TFB_PLAN_GROUP_MAP: ${{ vars.TFB_PLAN_GROUP_MAP || '' }}
+          TFB_PLAN_READY: ${{ vars.TFB_PLAN_READY || 'observe' }}
           TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
           TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
           TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}

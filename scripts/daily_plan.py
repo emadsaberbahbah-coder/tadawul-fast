@@ -223,6 +223,30 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.18.0 (2026-12-01): CONFIRMED IN MARKET SESSIONS, COUNTED BY ECONOMIC GROUP, READY OR NOT - OFF IN THE CODE, OBSERVE
+IN THE WORKFLOW (full review of 1 Dec 2026; owner, 1 Dec 09:33 Riyadh: "ok let's build all needs and requreimnts").
+Two names bought on Mon 30 Nov first read INVESTABLE on Sat 28 Nov, carried one unchanged score over the weekend and
+lost the label on Tue 1 Dec: the main page's confirmation counts calendar days and the plan asked for none. And the
+plan's sector limit files a mortgage lender under Real Estate and a ship owner under Industrials or Energy, so it
+saw neither of the two groups that held about 64% of the stock value. Three rules, each off | observe | on:
+  - [CONFIRM] TFB_PLAN_CONFIRM, TFB_PLAN_CONFIRM_SESSIONS (default 2): a new name is confirmed when the plan's own
+    ledger lists it as qualified (a pick or a pipeline row) on each of the last N plan days that were sessions of
+    its own market (Monday to Friday for a US listing, Sunday to Thursday for Tadawul; holidays not modelled). A
+    weekend plan confirms nothing. A pick kept from the previous plan was already through the rule. observe labels
+    "[observe] confirmation: qualified on k of the last N market session(s) - would wait"; on keeps the name in
+    the pipeline with that reason.
+  - [GROUP-CAP] TFB_PLAN_GROUP_CAP, TFB_PLAN_GROUP_MAX_PCT (default 30), TFB_PLAN_GROUP_MAP: each name is counted
+    under an economic group read from its industry and name (econ_group: 'lenders and property' = banks, mortgage
+    and credit lenders, REITs and the Real Estate sector; 'shipping' = marine shipping, tankers, ship lessors). A
+    group at or above the limit, as a share of the account (holdings and cash, the basis of the page's position
+    and sector caps), takes no new name, and a buy that would carry it above the limit waits. observe labels the name; on moves it to the pipeline and the next name takes its place.
+  - [READY] TFB_PLAN_READY: every pick ends with one line, "readiness: READY" or "readiness: NOT READY - <why>"
+    (not confirmed, over the group limit, an analyst target held from an earlier sync, no target at all). When the
+    12-month forecast is blank and the source page carries an analyst target, observe says so and on sets TP1 and
+    TP2 from that target instead of leaving them empty; on also keeps a name with no target of any kind in the
+    pipeline.
+  The run log prints counts only. All three off = 1.17.0, value for value.
+
 1.17.0 (2026-12-01): THREE WARNINGS ON A PICK - OBSERVE ONLY (review of 30 Nov 2026; owner, 1 Dec 00:25 Riyadh: "if
 there is any update in script required or news please add"). On 30 Nov the S&P 500 rose 0.5% while regional banks
 fell 1.4% after the largest US bank failure in two years (27 Nov). The plan bought a bank and a mortgage lender next
@@ -397,7 +421,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.17.0"
+__version__ = "1.18.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -617,6 +641,86 @@ def stable_mode() -> str:
     return v if v in ("off", "prefer", "strict") else "prefer"
 
 
+def gate_mode(name: str) -> str:
+    """1.18.0: off (the code's default) | observe | on."""
+    v = _env(name, "off").strip().lower()
+    return v if v in ("off", "observe", "on") else "off"
+
+
+GROUP_RATE = "lenders and property"                                               # 1.18.0 [GROUP-CAP]
+GROUP_SHIP = "shipping"
+_SHIP_NAME = ("tanker", "shipping", "maritime", "ship lease", "bulkers", "bulk carriers")
+_RATE_INDUSTRY = ("bank", "reit", "mortgage", "credit services", "thrift", "savings")
+
+
+def group_map(raw: Any) -> Dict[str, str]:
+    """PURE (1.18.0 [GROUP-CAP]). 'AAA.US=shipping; BBB.US=' -> {AAA.US: 'shipping', BBB.US: ''}: the owner's own
+    reading of a name, which wins over econ_group's; a name set to nothing is in no group."""
+    out: Dict[str, str] = {}
+    for part in re.split(r"[;\n]", text(raw)):
+        if "=" in part:
+            sym, grp = part.split("=", 1)
+            if sym.strip():
+                out[sym.strip().upper()] = grp.strip().lower()
+    return out
+
+
+def econ_group(symbol: Any, sector: Any, industry: Any, name: Any = "",
+               overrides: Optional[Dict[str, str]] = None) -> str:
+    """PURE (1.18.0 [GROUP-CAP]). The economic group a name is counted under; '' for none. The sector label does not
+    carry it: a mortgage lender is filed under Real Estate, a container lessor under Industrials and a tanker
+    owner under Energy. Shipping is read first (industry, then the company name), then lenders and property."""
+    sym = text(symbol).upper()
+    if overrides and sym in overrides:
+        return overrides[sym]
+    ind, nm = text(industry).lower(), text(name).lower()
+    if "shipping" in ind or any(w in nm for w in _SHIP_NAME):
+        return GROUP_SHIP
+    if sector_key(text(sector)) == "Real Estate" or any(w in ind for w in _RATE_INDUSTRY):
+        return GROUP_RATE
+    return ""
+
+
+def confirm_read(symbol: Any, ccy: Any, history: Optional[Dict[str, Sequence[str]]],
+                 plan_date: Optional[_dt.date], need: int) -> Tuple[int, int]:
+    """PURE (1.18.0 [CONFIRM]). (have, seen). seen: how many of the last `need` plan days before plan_date that
+    were sessions of the name's own market the ledger holds. have: on how many of them, counted back from the
+    newest and stopping at the first one without it, the name was on the qualified list. A Saturday or a Sunday is
+    no US session and a Friday or a Saturday no Tadawul session; holidays are not modelled."""
+    if plan_date is None or need <= 0 or not history:
+        return 0, 0
+    ok_days = _SESSIONS.get(session_market(symbol, ccy), _SESSIONS["US"])[0]
+    sym = text(symbol).upper()
+    by_day: Dict[_dt.date, set] = {}
+    for key, names in history.items():
+        d = parse_date(key)
+        if d is not None and d < plan_date and d.weekday() in ok_days:
+            by_day.setdefault(d, set()).update(text(n).upper() for n in names)
+    days = sorted(by_day, reverse=True)[:need]
+    have = 0
+    for d in days:
+        if sym not in by_day[d]:
+            break
+        have += 1
+    return have, len(days)
+
+
+def ready_read(c: Dict[str, Any]) -> List[str]:
+    """PURE (1.18.0 [READY]). Why a name is not ready to be bought, in words; [] = ready. It reads what the other
+    rules left on the name and changes nothing."""
+    out: List[str] = []
+    if c.get("unconfirmed"):
+        out.append(c["unconfirmed"])
+    if c.get("group_over"):
+        out.append(c["group_over"])
+    held = next((x for x in c.get("labels") or () if text(x).startswith("analyst target held")), "")
+    if held:
+        out.append("%s: the target is a copy from an earlier sync" % held)
+    if not ((c.get("roi12") or 0.0) > 0 or (c.get("upside") or 0.0) > 0):
+        out.append("no target: no 12-month forecast and no analyst target above the price")
+    return out
+
+
 def parse_utc(v: Any) -> Optional[_dt.datetime]:
     """'2026-11-11 19:22:31' / '2026-11-11T19:22:31Z' / a datetime, as UTC; None when it is not a time."""
     if isinstance(v, _dt.datetime):
@@ -683,6 +787,12 @@ def knobs() -> Dict[str, Any]:
         "exdiv_shift": _env("TFB_PLAN_EXDIV_SHIFT", "on").lower() not in ("off", "0", "false", "no"),  # 1.15.0
         "keep_size": (_env("TFB_PLAN_KEEP_SIZE", "observe").lower()                # 1.16.0 [KEEP-SIZE]
                       if _env("TFB_PLAN_KEEP_SIZE", "observe").lower() in ("off", "observe", "on") else "observe"),
+        "confirm": gate_mode("TFB_PLAN_CONFIRM"),                                 # 1.18.0 [CONFIRM]
+        "confirm_n": int(_env_num("TFB_PLAN_CONFIRM_SESSIONS", 2, 1, 5)),
+        "group_cap": gate_mode("TFB_PLAN_GROUP_CAP"),                             # 1.18.0 [GROUP-CAP]
+        "group_max": _env_num("TFB_PLAN_GROUP_MAX_PCT", 30, 5, 100),
+        "group_map": group_map(_env("TFB_PLAN_GROUP_MAP", "")),
+        "ready": gate_mode("TFB_PLAN_READY"),                                     # 1.18.0 [READY]
     }
 
 
@@ -914,6 +1024,8 @@ def read_sources(grids: Sequence[Sequence[Sequence[Any]]]) -> Dict[str, Dict[str
             out[sym] = {"price": num(cell(r, col.get("Current Price"))),
                         "ccy": text(cell(r, col.get("Currency"))).upper(),
                         "sector": text(cell(r, col.get("Sector"))),
+                        "name": text(cell(r, col.get("Name"))),                         # 1.18.0 [GROUP-CAP]
+                        "industry": text(cell(r, col.get("Industry"))),
                         "warnings": text(cell(r, col.get("Warnings"))),
                         "risk": num(cell(r, col.get("Risk Score"))),
                         "target": num(cell(r, col.get("Target Price"))),
@@ -1137,8 +1249,9 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
     held: Dict[str, _dt.date] = {}
     recent: Dict[str, int] = {}
     mv = 0.0
+    mv_by: Dict[str, float] = {}                                    # 1.18.0 [GROUP-CAP]: SAR value per holding
     if h is None:
-        return {"held": held, "recent": recent, "mv_sar": 0.0, "found": False}
+        return {"held": held, "recent": recent, "mv_sar": 0.0, "found": False, "mv_by": mv_by}
     for r in list(values)[h + 1:]:
         sym = text(cell(r, col.get("Symbol"))).upper()
         if not sym:
@@ -1148,11 +1261,12 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
             bd = parse_date(cell(r, col.get("Buy Date"))) or _dt.date(1970, 1, 1)
             held[sym] = max(bd, held.get(sym, bd))
             mv += num(cell(r, col.get("Market Value SAR"))) or 0.0
+            mv_by[sym] = mv_by.get(sym, 0.0) + (num(cell(r, col.get("Market Value SAR"))) or 0.0)
         else:
             sd = parse_date(cell(r, col.get("Sell Date")))
             if sd is not None and 0 <= (today - sd).days <= cooldown:
                 recent[sym] = min((today - sd).days, recent.get(sym, 10 ** 6))
-    return {"held": held, "recent": recent, "mv_sar": mv, "found": True}
+    return {"held": held, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by}
 
 
 def held_target_hours(s: str) -> Optional[float]:
@@ -1408,6 +1522,73 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         else:
             cands.append(c)
     keep = [s for s in prior_picks if s]
+    # 1.18.0 [CONFIRM]: a new name waits until the plan's ledger has listed it on its market's last N sessions
+    cmode, need = k.get("confirm", "off"), int(k.get("confirm_n", 2) or 2)
+    conf = {"mode": cmode, "need": need, "short": 0, "of": 0}
+    if cmode != "off":
+        was_pick = {text(s).upper() for s in keep}
+        still: List[Dict[str, Any]] = []
+        for c in cands:
+            if c["symbol"].upper() in was_pick:                 # the previous plan's pick was through the rule
+                still.append(c)
+                continue
+            have, seen = confirm_read(c["symbol"], c["ccy"], k.get("confirm_history"), k.get("plan_date"), need)
+            conf["of"] += 1
+            if have >= need:
+                still.append(c)
+                continue
+            conf["short"] += 1
+            words = "confirmation: qualified on %d of the last %d market session(s)%s" % (
+                have, need, "" if seen >= need else " (the plan's ledger holds %d)" % seen)
+            if cmode == "on":
+                c["waiting"] = "awaiting " + words
+                pipeline.append(c)
+            else:
+                c["unconfirmed"] = words
+                c["labels"].append("[observe] %s - would wait" % words)
+                still.append(c)
+        cands = still
+    # 1.18.0 [GROUP-CAP]: the holdings' value by economic group, as a share of the account (holdings and cash,
+    # the basis of the page's position and sector caps); a group at the limit takes no new name
+    gmode, gmax = k.get("group_cap", "off"), float(k.get("group_max", 30.0) or 30.0)
+    grp = {"mode": gmode, "over": 0}
+    gmv: Dict[str, float] = {}
+    gwait: List[Dict[str, Any]] = []
+    if gmode != "off":
+        gmap = k.get("group_map") or {}
+        for sym, mv_one in (lots.get("mv_by") or {}).items():
+            hsrc = sources.get(sym) or {}
+            g = econ_group(sym, hsrc.get("sector"), hsrc.get("industry"), hsrc.get("name"), gmap)
+            if g:
+                gmv[g] = gmv.get(g, 0.0) + max(0.0, mv_one)
+        still = []
+        for c in cands:
+            csrc = sources.get(c["symbol"]) or {}
+            c["group"] = econ_group(c["symbol"], c.get("sector"), csrc.get("industry"),
+                                    "%s %s" % (text(c.get("name")), text(csrc.get("name"))), gmap)
+            share = gmv.get(c["group"], 0.0) / nav * 100.0 if c["group"] and nav > 0 else 0.0
+            if c["group"] and share >= gmax:
+                grp["over"] += 1
+                words = "group limit: %s is %.1f%% of the account (limit %.0f%%)" % (c["group"], share, gmax)
+                if gmode == "on":
+                    c["waiting"] = words
+                    pipeline.append(c)
+                    continue
+                c["group_over"] = words
+                c["labels"].append("[observe] %s - would wait" % words)
+            still.append(c)
+        cands = still
+    # 1.18.0 [READY] on: a name with no target of any kind is not bought
+    rmode_ready = k.get("ready", "off")
+    if rmode_ready == "on":
+        still = []
+        for c in cands:
+            if (c.get("roi12") or 0.0) > 0 or (c.get("upside") or 0.0) > 0:
+                still.append(c)
+            else:
+                c["waiting"] = "not ready: no 12-month forecast and no analyst target above the price"
+                pipeline.append(c)
+        cands = still
     smode, s_in, s_out = k.get("stable", "off"), k.get("stable_enter", 72.0), k.get("stable_exit", 67.0)
 
     def kept(c: Dict[str, Any]) -> bool:
@@ -1526,14 +1707,6 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             arm.append({"symbol": c["symbol"], "qty": qty, "entry": c["price"]})
             c["labels"].append("[observe] upside arm: %d share(s) at %s (the plan's cash, sector and holdings "
                                "checks)" % (qty, fmt(c["price"])))
-    picks, left, alloc, first = choose(cands)
-    for c in first:
-        if rmode == "upside" and c.get("ccy") in rccy and c.get("upside") is not None:
-            c["labels"].append("ranked by analyst upside %+.0f%% (engine rank %d)" % (c["upside"], c["rank"]))
-        if kept(c):
-            c["labels"].append("kept from the previous plan")
-        elif low(c):
-            c["labels"].append("score %s is under the entry level %s" % (fmt(c["score"], 1), fmt(s_in, 0)))
     def entry_of(p: Dict[str, Any]) -> Tuple[float, str]:
         """(the entry price, the ex-dividend label or '') of one name; it changes nothing."""
         entry, word = p["price"], ""
@@ -1547,14 +1720,59 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 entry = round(entry - amt, 4)
         return entry, word
 
-    priced = {c["symbol"]: entry_of(c) for c in first}
-    entries: Dict[str, float] = {s: e for s, (e, _) in priced.items()}
-    sized = {p["symbol"]: int(alloc // (entries[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks}
-    # 1.16.0 [KEEP-SIZE]: sized over every name that passed the checks before the cash (Codex P2 on #1129: the
-    # equal split can drop a kept pick whose own size the cash still covers)
     ksm = k.get("keep_size", "off")
-    ks = (keep_size_plan(first, entries, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"])
-          if ksm in ("observe", "on") else None)
+
+    def settle(names: Sequence[Dict[str, Any]]) -> Tuple:
+        """1.18.0 PURE (writes no label, changes no candidate): the selection of `names`, each name's entry, the
+        equal-split sizes, the keep-size plan (1.16.0: sized over every name that passed the checks before the cash,
+        Codex P2 on #1129), and `final` - the (name, quantity) pairs the plan will publish, which are the keep-size
+        ones when that rule is on and applies."""
+        picks_, left_, alloc_, first_ = choose(names)
+        priced_ = {c["symbol"]: entry_of(c) for c in first_}
+        entries_: Dict[str, float] = {s: e for s, (e, _) in priced_.items()}
+        sized_ = {p["symbol"]: int(alloc_ // (entries_[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks_}
+        ks_ = (keep_size_plan(first_, entries_, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"])
+               if ksm in ("observe", "on") else None)
+        if ks_ and ks_["applies"] and ksm == "on":
+            final_ = [(c, ks_["qty"][c["symbol"]]) for c in first_ if c["symbol"] in ks_["qty"]]
+        else:
+            final_ = [(p, sized_[p["symbol"]]) for p in picks_]
+        return picks_, left_, alloc_, first_, priced_, entries_, sized_, ks_, final_
+
+    picks, left, alloc, first, priced, entries, sized, ks, final = settle(cands)
+    if gmode != "off":              # 1.18.0 [GROUP-CAP]: the buy itself counts, at the quantity the plan publishes
+        while True:                 # (a kept pick's own size included - Codex P2 on #1134)
+            cost = {id(p): q * entries[p["symbol"]] * FX_TO_SAR[p["ccy"]] for p, q in final}
+            over = None
+            for p, _q in final:
+                g = p.get("group")
+                if not g or p.get("group_over") or nav <= 0:
+                    continue
+                share = (gmv.get(g, 0.0) + sum(cost[id(x)] for x, _ in final if x.get("group") == g)) / nav * 100.0
+                if share > gmax:
+                    over = (p, share)                               # the lowest-placed pick of the group gives way
+            if over is None:
+                break
+            p, share = over
+            grp["over"] += 1
+            words = "group cap: %s would be %.1f%% of the account with this buy (limit %.0f%%)" % (
+                p["group"], share, gmax)
+            if gmode == "on":
+                p["waiting"] = words
+                gwait.append(p)
+                cands = [c for c in cands if c is not p]            # the next name takes its place, sized anew
+                picks, left, alloc, first, priced, entries, sized, ks, final = settle(cands)
+            else:
+                p["group_over"] = words
+                p["labels"].append("[observe] %s - would wait" % words)
+    for c in first:
+        if rmode == "upside" and c.get("ccy") in rccy and c.get("upside") is not None:
+            c["labels"].append("ranked by analyst upside %+.0f%% (engine rank %d)" % (c["upside"], c["rank"]))
+        if kept(c):
+            c["labels"].append("kept from the previous plan")
+        elif low(c):
+            c["labels"].append("score %s is under the entry level %s" % (fmt(c["score"], 1), fmt(s_in, 0)))
+    # priced, entries, sized and the keep-size plan (ks) are settle()'s, read above (1.18.0)
     keep_info = {"mode": ksm, "applies": bool(ks and ks["applies"]), "why": (ks or {}).get("why", ""),
                  "kept": len((ks or {}).get("kept") or []), "changed": 0, "wait": len((ks or {}).get("wait") or {})}
     if ks and ks["applies"]:
@@ -1592,6 +1810,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     for c, why in left:
         c["waiting"] = why[1] if why[0] == "keep" else why_not(c, why)
         pipeline.append(c)
+    pipeline.extend(gwait)                                          # 1.18.0 [GROUP-CAP] on
     for p in picks:
         if priced[p["symbol"]][1]:
             p["labels"].append(priced[p["symbol"]][1])
@@ -1603,17 +1822,32 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         roi = (p.get("roi12") or 0.0) / 100.0
         if roi <= 0:
             p["labels"].append("no 12-month target")
+            up = (p.get("upside") or 0.0) / 100.0                  # 1.18.0 [READY]: the analyst target stands in
+            if up > 0 and rmode_ready == "on":
+                roi = up
+                p["labels"].append("targets from the analyst target (+%.0f%%)" % (up * 100.0))
+            elif up > 0 and rmode_ready == "observe":
+                p["labels"].append("[observe] target: the analyst target (+%.0f%%) would set TP1 and TP2" % (up * 100.0))
         p.update({"entry": entry, "zone_low": round(entry * 0.97, 4), "zone_high": round(entry * 1.01, 4),
                   "qty": qty, "alloc_sar": round(qty * entry * fx, 2), "stop": stop,
                   "tp1": round(entry * (1 + roi / 2.0), 4) if roi > 0 else None,
                   "tp2": round(entry * (1 + roi), 4) if roi > 0 else None,
                   "risk_sar": round(qty * (entry - stop) * fx, 2)})
+    rdy = {"mode": rmode_ready, "picks": len(picks), "not_ready": 0}
+    if rmode_ready != "off":                                        # 1.18.0 [READY]: one closing line per pick
+        for p in picks:
+            why_not_ready = ready_read(p)
+            rdy["not_ready"] += 1 if why_not_ready else 0
+            p["labels"].append(("%sreadiness: NOT READY - %s" % ("[observe] " if rmode_ready == "observe" else "",
+                                                                 "; ".join(why_not_ready))) if why_not_ready
+                               else "%sreadiness: READY" % ("[observe] " if rmode_ready == "observe" else ""))
     pipeline.sort(key=lambda c: c["rank"])
     ranker = {"mode": rmode, "candidates": len(cands),
               "with_upside": sum(1 for c in cands if c.get("ccy") in rccy and c.get("upside") is not None),
               "alt": [a["symbol"] for a in arm], "arm": arm}
     return {"picks": picks, "pipeline": pipeline, "nav": nav, "cash": cash_sar, "deployable": deployable,
-            "per_pick": alloc, "ranker": ranker, "keep_size": keep_info}
+            "per_pick": alloc, "ranker": ranker, "keep_size": keep_info,
+            "confirm": conf, "group_cap": grp, "ready": rdy}
 
 
 def pick_status(row: Dict[str, Any], price: Optional[float], held: Dict[str, _dt.date], plan_date: _dt.date,
@@ -1806,7 +2040,8 @@ def read_source_page(book, tab: str) -> List[List[Any]]:
         return []
     names = [n for n in ("Symbol", "Current Price", "Currency", "Sector", "Warnings", "Risk Score", "Target Price",
                          "Last Updated (UTC)",       # 1.5.0: the row's sync time feeds the quote-age check
-                         "Forecast Price 1M", "Forecast Price 3M")       # 1.12.0 [HONEST]: the page's promise
+                         "Forecast Price 1M", "Forecast Price 3M",       # 1.12.0 [HONEST]: the page's promise
+                         "Name", "Industry")         # 1.18.0 [GROUP-CAP]: the economic group (Codex P1 on #1134)
              if n in col]
     ranges = ["%s%d:%s" % (_col(col[n] + 1), h + 1, _col(col[n] + 1)) for n in names]
     cols = ws.batch_get(ranges)
@@ -1917,6 +2152,11 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     prior_sizes = {text(d["Symbol"]).upper(): num(d.get("Qty")) for d in older                # 1.16.0 [KEEP-SIZE]
                    if prev_dates and text(d["Plan Date"]) == prev_dates[-1] and text(d["Kind"]) == "PICK"
                    and text(d["Status"]) != "EXECUTED" and (num(d.get("Qty")) or 0) > 0}
+    history: Dict[str, List[str]] = {}                                # 1.18.0 [CONFIRM]: plan day -> names listed
+    for d in older:
+        pday = parse_date(d["Plan Date"])
+        if pday is not None and text(d["Symbol"]):
+            history.setdefault(pday.isoformat(), []).append(text(d["Symbol"]).upper())
     info: Dict[str, Any] = {}
     state = board_state(board, now)
     if today_rows:
@@ -1979,7 +2219,17 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                                                           type(e).__name__, _status_of(e)))
                 k["plan_date"], k["cut_at"] = today, now            # 1.15.0 [EXDIV-SHIFT]: each listing's session
                 k["prior_sizes"] = prior_sizes                       # 1.16.0 [KEEP-SIZE]
+                k["confirm_history"] = history                       # 1.18.0 [CONFIRM]
                 plan = decide(qualified, sources, cal, lots, cash, mps, k, prior_picks=prev_picks)
+                cf, gp, rd = plan.get("confirm") or {}, plan.get("group_cap") or {}, plan.get("ready") or {}
+                if cf.get("mode", "off") != "off":                     # 1.18.0: counts only
+                    _out("confirm %s: %d of %d new candidate(s) short of %d market session(s); the ledger holds "
+                         "%d plan day(s)" % (cf["mode"], cf["short"], cf["of"], cf["need"], len(history)))
+                if gp.get("mode", "off") != "off":
+                    _out("group cap %s: %d name(s) at or over the %s%% limit" % (
+                        gp["mode"], gp["over"], fmt(k.get("group_max", 30), 0)))
+                if rd.get("mode", "off") != "off":
+                    _out("ready %s: %d of %d pick(s) not ready" % (rd["mode"], rd["not_ready"], rd["picks"]))
                 kz = plan.get("keep_size") or {}
                 if kz.get("mode", "off") != "off":                     # 1.16.0 [KEEP-SIZE]: counts only
                     _out("keep-size %s: %s" % (kz["mode"], "%d kept pick(s), %d size(s) would differ, %d new pick(s) "

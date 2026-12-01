@@ -276,7 +276,8 @@ def test_e6_the_two_columns_are_read_and_the_run_writes_the_label(monkeypatch):
     wide = [["Symbol", "Name", "Currency", "Sector", "Current Price", "Warnings", "Other", "Risk Score", "Target Price"]] + [
         r[:6] + ["x"] + r[6:] for r in SRC_EV[1:]]
     grid = dp.read_source_page(Book({"Global_Markets": Sheet(wide)}), "Global_Markets")
-    assert grid[0] == ["Symbol", "Current Price", "Currency", "Sector", "Warnings", "Risk Score", "Target Price"]
+    assert grid[0] == ["Symbol", "Current Price", "Currency", "Sector", "Warnings", "Risk Score", "Target Price",
+                       "Name"]                                  # 1.18.0 [GROUP-CAP]: Name and Industry are read too
     got = dp.read_sources([grid])
     assert (got["NMM.US"]["risk"], got["NMM.US"]["target"]) == (29.4, 77.0)
     assert got["SBLK.US"]["risk"] is None and got["LADR.US"]["target"] is None
