@@ -10,8 +10,9 @@
 # a name that is not held, is past its cool-down and whose latest sale closed
 # at a loss says "re-entry test: passed | not passed | not read" - not passed
 # when its last TFB_PLAN_REENTRY_LOSSES (2) sales in a row closed at a loss,
-# or when today's price is at or below the price it was last bought at. No
-# pick, size or reason changes in observe, and the run log gives counts only.
+# or when today's price is at or below the price it was last bought at ("not
+# read" when that price check has no price to compare). No pick, size or
+# reason changes in observe, and the run log gives counts only.
 # on makes a name that did not pass wait; that is the owner's switch. Rollback:
 # set TFB_PLAN_REENTRY_TEST to off.
 #

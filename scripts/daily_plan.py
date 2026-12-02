@@ -235,10 +235,12 @@ the first is the same trade made again at a lower price.
 name the share-weighted price paid for the lots of its latest sale, and how many of its latest sales in a row closed
 at a loss. A qualified name that is not held, is past its cool-down and whose latest sale closed at a loss is tested:
 not passed if its last TFB_PLAN_REENTRY_LOSSES (2) sales in a row closed at a loss; not passed if today's price is at
-or below the price it was last bought at; otherwise passed. A name whose last buy price the ledger does not give, or
-that has no price today, is "not read" and the test never holds it. observe: one label on the name, "[observe]
-re-entry test: passed | not passed | not read - ...", and no pick, size or reason changes. on: a name that did not
-pass waits with that reason. The run log gives counts only. off = 1.21.0, value for value.
+or below the price it was last bought at; otherwise passed. The first check reads the sales' results and needs no
+price: it holds whatever the price fields say (Codex P2 on #1140 - the order is meant, the wording was too wide). When
+the second check cannot be read - the ledger does not give the last buy price, or the name has no price today - the
+name is "not read" and the test does not hold it. observe: one label on the name, "[observe] re-entry test: passed |
+not passed | not read - ...", and no pick, size or reason changes. on: a name that did not pass waits with that
+reason. The run log gives counts only. off = 1.21.0, value for value.
 
 1.21.0 (2026-12-02): HOW MANY NAMES THE PICK WAS CHOSEN FROM, AND WHETHER IT IS A RE-ENTRY - TWO LABELS, OFF IN THE
 CODE, OBSERVE IN THE WORKFLOW (full review of 2 Dec 2026, lessons 2 and 3; owner, 2 Dec 09:21 Riyadh: "the lessons
@@ -1740,7 +1742,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 back["days"], " at a loss" if res is not None and res < 0 else
                 " at a gain" if res is not None and res > 0 else ""))
         # 1.22.0 [RE-ENTRY-TEST]: a name back after a loss must not have closed its last sales in a row at a loss, and
-        # has to stand above the price it was last bought at. observe says it on the name; on makes the name wait
+        # has to stand above the price it was last bought at. observe says it on the name; on makes the name wait.
+        # The sales in a row are read first and need no price; "not read" is the price check alone (Codex P2, #1140)
         tmode, retest = k.get("reentry_test", "off"), ""
         trip = (lots.get("last_trip") or {}).get(q["symbol"]) if tmode != "off" else None
         sale = (lots.get("sold") or {}).get(q["symbol"]) if trip else None

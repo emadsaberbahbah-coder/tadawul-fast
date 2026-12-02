@@ -25,7 +25,7 @@ Two things were looked for and not found. A higher score at the second call than
   1. not passed if its last `TFB_PLAN_REENTRY_LOSSES` (2) sales in a row closed at a loss;
   2. not passed if today's price is at or below the price it was last bought at;
   3. otherwise passed.
-  A name whose last buy price the ledger does not give, or that has no price today, is "not read", and the test never holds it.
+  The first check reads the sales' results and needs no price. When the second cannot be read (the ledger does not give the last buy price, or the name has no price today) the name is "not read", and the test does not hold it.
 - **observe** writes one label on the name: "[observe] re-entry test: passed | not passed | not read - ...". **on** makes a name that did not pass wait with the reason "re-entry test: ...", after the currency rule and before the earnings rule; the next name in line takes its place.
 - **The run log** gives counts only: "re-entry test observe: N name(s) back after a loss; A passed, B not passed, C not read; D pick(s) today did not pass". No symbol, no price.
 
@@ -34,9 +34,12 @@ Two things were looked for and not found. A higher score at the second call than
 ## What this is for
 In observe the ticket says whether a re-entry passed, and the plan's ledger keeps it, so passed and not-passed re-entries can be compared on their outcomes. `on` is the owner's switch: it keeps a name that did not pass out of the picks.
 
+## Review (Codex on #1140)
+- **P2, a name with two losing sales in a row and no buy price on the ledger reads "not passed", not "not read".** The order is meant: the first check reads results the ledger does give, and a missing price should not open a way around it. The sentence that described "not read" was too wide and read as a promise for the whole test. It is now written as the price check alone, in the script, the workflow and this sheet, and a test pins the case in observe and in on.
+
 ## Evidence
 - `tests/test_daily_plan_v1220_reentry_test.py`: 6 tests, T1, T2, T3, T4, W1, K1 (the price paid and the losing sales in a row, and what is never a sale; the label in each of its forms and the names it never speaks about; on, with what wins over the test and what the test wins over; off and observe against each other, and the counts; a whole run in observe and in on; the settings, the workflow, the pin, the CI lane).
-- Hand mutants: 54 of 54 killed. A first run left one alive (two counts that happened to be equal in the test); the test now tells them apart.
+- Hand mutants: 55 of 55 killed, one of them on the review point. A first run left one alive (two counts that happened to be equal in the test); the test now tells them apart.
 - Off is 1.21.0: `decide()` over 3,000 random cases with sales of every age in the ledger, the reader over 3,000 random ledgers, and six whole runs with the gate unset, off and misspelt: 0 differences.
 - Read on the workbook's own ledger of 2 Dec: 40 closed names, the latest sale at a loss for 27 of them, none with two losing sales in a row, and the last buy price given for all 40. The day's pick reads "not passed": it stands about 3% below the price it was last bought at.
 - The nine Daily Plan suites: 181 passed. `ruff --select E9,F63,F7,F82`: clean. Workflow audit: 0 errors, 0 warnings.

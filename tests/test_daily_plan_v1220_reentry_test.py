@@ -111,6 +111,12 @@ def test_t2_the_label_says_passed_not_passed_or_not_read():
         "[observe] re-entry test: passed - above the price it was last bought at (50.00 against 45.00)"]
     assert verdict(run(lot("AAA.US", 21, "-9", paid=45), reentry_losses=1, **OBS), "AAA.US") == [
         "[observe] re-entry test: not passed - its last 1 sale(s) in a row closed at a loss"]
+    # the sales in a row need no price: a missing buy price does not open a way around them (Codex P2 on #1140)
+    noprice = (lot("AAA.US", 90, "-5", paid=70), lot("AAA.US", 21, "-9", paid=""))
+    assert verdict(run(*noprice, **OBS), "AAA.US") == [
+        "[observe] re-entry test: not passed - its last 2 sale(s) in a row closed at a loss"]
+    assert run(*noprice, **OBS)["reentry_test"]["failed"] == 1 and run(*noprice, **OBS)["reentry_test"]["unread"] == 0
+    assert waiting(run(*noprice, **ON), "AAA.US") == "re-entry test: its last 2 sale(s) in a row closed at a loss"
     # not read: the ledger does not give the price, or the name has no price today
     assert verdict(run(lot("AAA.US", 21, "-9", paid=""), **OBS), "AAA.US") == [
         "[observe] re-entry test: not read - the ledger does not give the price it was last bought at"]
