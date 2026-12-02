@@ -82,7 +82,7 @@ def sym(symbol, inv, watch, avoid, first, ex, last_act="WATCH"):
             "last_act": last_act, "invest_days": str(inv), "watch_days": str(watch), "avoid_days": str(avoid),
             "since_first_pp": str(first), "since_first_excess_pp": None if ex is None else str(ex),
             "since_last_pp": "1.5", "d1_pp": "0.1", "w1_pp": "0.4", "m1_pp": "2.2", "m3_pp": "6.1", "m6_pp": None,
-            "y1_pp": None, "scored_through": "2026-12-01"}
+            "y1_pp": None, "scored_through": "2026-12-01", "has_bar": "true"}
 
 
 SYMBOLS = [sym("AAA.US", 0, 12, 0, 61.7, 62.3), sym("BBB.US", 4, 3, 0, 20.0, 21.0, "INVEST"),
@@ -108,7 +108,7 @@ class _Query:
             return deepcopy(self.summary)
         if "FORMAT_DATE('%G-W%V', d)" in sql:
             return deepcopy(PERIODS)
-        if ", s AS (" in sql:
+        if ", meta AS (" in sql:
             return deepcopy(SYMBOLS)
         if ", m AS (" in sql:
             return deepcopy(MISSED)
@@ -137,7 +137,12 @@ def test_q1_the_reads():
         assert not re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE)\b", sql)
         assert "`%s.v_outcome_engine`" % DS in sql and "`%s.v_bars_clean`" % DS in sql
         assert "`%s.market_series_daily`" % DS in sql and "performance_log" not in sql   # not the tracker's audit
-        assert "entry_final_action IN ('INVEST', 'WATCH', 'DO_NOT_INVEST')" in sql
+        assert "WHERE entry_final_action IN ('INVEST', 'WATCH', 'DO_NOT_INVEST')\n)," in sql   # scored or not
+        assert "base_bar_date IS NOT NULL" not in sql and "bars_symbol IS NOT NULL" not in sql
+        # a window stays inside one price basis of the clean bars (Codex P1 on #1141)
+        assert "ANY_VALUE(close) AS close, MAX(basis) AS basis FROM `%s.v_bars_clean`" % DS in sql
+        assert "b.basis AS basis0" in sql
+        assert "x.rn = IF(h.k < 0, c.last_rn, c.rn0 + h.k) AND x.basis = c.basis0\n" in sql
         # one call per symbol and day, its strongest decision
         assert "GROUP BY symbol, d" in sql and "WHEN 'INVEST' THEN 0 WHEN 'WATCH' THEN 1 ELSE 2" in sql
         for h, k, _ in co.HORIZONS:
@@ -154,7 +159,21 @@ def test_q1_the_reads():
     assert "WHERE hz IN ('1W', '1M', '3M')" in reads[1]
     for kind in ("week", "month", "quarter", "year"):
         assert "'%s'" % kind in reads[1]
-    assert reads[2].endswith("LIMIT %d" % co.MAX_SYMBOLS) and "ORDER BY since_first.r DESC" in reads[2]
+    assert reads[2].endswith("ORDER BY s.since_first.r DESC NULLS LAST, m.symbol LIMIT %d" % co.MAX_SYMBOLS)
+    # a symbol's decisions come from its calls, its results from the windows that ended (Codex P2 on #1141)
+    meta = reads[2][reads[2].index(", meta AS ("):reads[2].index("\ns AS (")]
+    assert "FROM calls GROUP BY symbol" in meta and "FROM o" not in meta
+    for col in ("MIN(d) AS first_call", "MAX(d) AS last_call", "ARRAY_AGG(act ORDER BY d DESC LIMIT 1)[OFFSET(0)] AS last_act",
+                "COUNTIF(act = 'INVEST') AS invest_days", "COUNTIF(act = 'WATCH') AS watch_days",
+                "COUNTIF(act = 'DO_NOT_INVEST') AS avoid_days", "LOGICAL_OR(b0 IS NOT NULL) AS has_bar"):
+        assert col in meta, col
+    res = reads[2][reads[2].index("\ns AS ("):reads[2].index("\nSELECT m.symbol")]
+    assert "FROM o GROUP BY symbol" in res and "invest_days" not in res and "last_act" not in res
+    assert "FROM meta AS m LEFT JOIN s USING (symbol)" in reads[2]
+    assert "m.last_act, m.invest_days, m.watch_days, m.avoid_days" in reads[2] and "s.scored_through, m.has_bar\n" in reads[2]
+    assert co.MAX_SYMBOLS == 4000                                   # under the reader's 5,000 rows
+    for other in (reads[0], reads[1], reads[3]):
+        assert "meta AS (" not in other
     assert reads[3].endswith("LIMIT %d" % co.MAX_MISSED) and "act != 'INVEST'" in reads[3]
     assert "WHEN '1W' THEN 5.0 WHEN '1M' THEN 10.0 WHEN '3M' THEN 20.0 WHEN '6M' THEN 30.0 WHEN '1Y' THEN 40.0 " \
            "WHEN 'TD' THEN 20.0 END AS bar" in reads[3]
@@ -194,12 +213,22 @@ def test_r1_the_readings():
     assert s(sym("X", 0, 3, 0, -2, -1)) == "watched: behind its index"
     assert s(sym("X", 0, 3, 0, 0, 0)) == "watched: ahead of its index"
     assert s(SYMBOLS[6]) == "no index read"
+    # a name called and not scored yet: its decisions are known, its result is not
+    fresh = dict(sym("X", 1, 2, 0, 0, 0, "INVEST"), since_first_pp=None, since_first_excess_pp=None)
+    assert s(fresh) == "not scored yet"
+    assert s(dict(sym("X", 0, 2, 0, 0, 0), since_first_pp=None, since_first_excess_pp="25")) == "not scored yet"
+    # ... and a name the bar archive does not hold says so
+    for raw in ("false", False, None, ""):
+        assert s(dict(fresh, has_bar=raw)) == "not scored: no archived bar for its calls", raw
+    assert s(dict(fresh, has_bar=True)) == "not scored yet"
+    assert s(dict(sym("X", 0, 1, 0, 30, 25), has_bar="false")).startswith("missed")    # a result wins over the flag
 
 
 # ----------------------------------------------------------------------------- P1
 def test_p1_the_page():
     p = page()
     assert p[0][0].startswith("CALL OUTCOMES - every decision TFB gave a symbol")
+    assert "a window that would cross a price jump the archive cannot explain is left out" in p[2][0]
     assert "call_outcomes 1.0.0" in p[1][0] and "scored through 2026-12-02" in p[1][0] and "7 symbol(s) called" in p[1][0]
     v = [r[0] for r in p[p.index(["VERDICT"]) + 1:p.index(["VERDICT"]) + 7]]
     assert v[0] == ("All markets, one month: invest rose 48.7% (mean -0.48%, +1.28 pp against the index, 832 calls); "
@@ -245,6 +274,19 @@ def test_p1_the_page():
     two = [srow("US", "1M", "INVEST", 900, 50, 50, 1, 1, 50), srow("US", "TD", "INVEST", 100, 50, 50, 1, 1, 50),
            srow("Tadawul", "1M", "INVEST", 10, 50, 50, 1, 1, 50), srow("Tadawul", "TD", "INVEST", 500, 50, 50, 1, 1, 50)]
     assert [r["market"] for r in co.order_summary(two)] == ["Tadawul", "Tadawul", "US", "US"]
+    # a name with calls and no ended window keeps its row, with empty results
+    new = dict(sym("NEW.US", 1, 0, 0, 0, 0, "INVEST"), since_first_pp=None, since_first_excess_pp=None,
+               since_last_pp=None, d1_pp=None, w1_pp=None, m1_pp=None, m3_pp=None, scored_through=None)
+    row = section(co.page_rows(SUMMARY, PERIODS, [new], [], "x"), "3. EVERY SYMBOL")[1][0]
+    assert row[:8] == ["NEW.US", "US", "2026-07-02", "2026-11-20", "INVEST", 1, 0, 0]
+    assert row[8:18] == [""] * 10 and row[-1] == "not scored yet"
+    assert co.verdict(SUMMARY, [new], [])[3].startswith("Missed: 0 symbol(s)")
+    assert not any(v.startswith("Not scored:") for v in co.verdict(SUMMARY, [new], []))
+    # the names the archive does not hold are counted in the verdict
+    dark = [dict(new, symbol="D%d.US" % i, has_bar="false", invest_days=str(1 if i == 0 else 0)) for i in range(3)]
+    assert co.verdict(SUMMARY, SYMBOLS + dark + [new], [])[4] == (
+        "Not scored: 3 of the 11 symbol(s) called have no archived daily bar for any of their calls (1 of them were "
+        "a buy at least once): their result, and any opportunity missed among them, cannot be read.")
     # a symbol made of digits stays text in both tables
     digits = co.page_rows(SUMMARY, PERIODS, [sym("600519", 0, 1, 0, 1, 1)], [dict(MISSED[0], symbol="2330")], "x")
     assert section(digits, "3. EVERY SYMBOL")[1][0][0] == "600519" and section(digits, "4. MISSED")[1][0][0] == "2330"

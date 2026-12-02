@@ -44,7 +44,14 @@ HOW A CALL IS COUNTED
     One call per symbol and day: the strongest decision of the day (invest,
     then watch, then do not invest). The entry is the outcome engine's base
     bar for the call; horizon h ends h archived bars later (1, 5, 21, 63,
-    126, 252), 'TD' at the symbol's last archived bar. Close to close, no
+    126, 252), 'TD' at the symbol's last archived bar. A window stays inside
+    one price basis of v_bars_clean: one that would cross a jump the archive
+    cannot explain (an unadjusted reverse split, a stretch on another price
+    scale) is left out, not measured (Codex P1 on #1141). A symbol's
+    decisions are counted from its calls, scored or not; its results from the
+    windows that have an end bar (Codex P2 on #1141). A symbol the bar archive
+    does not hold keeps its row and reads 'not scored: no archived bar for
+    its calls'; the verdict counts them. Close to close, no
     dividends, no costs. The index: SPY for the US, ^TASI.SR for Tadawul,
     ^HSI, ^STOXX, ^FTSE, ^N225, 000300.SS, ACWI elsewhere (as
     v_forecast_record). Calls of neighbouring days overlap: a row holds far
@@ -87,7 +94,7 @@ UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
 TAB = "Call_Outcomes"
 WIDTH = 19
-MAX_SYMBOLS = 1500
+MAX_SYMBOLS = 4000                                      # the reader returns at most 5,000 rows
 MAX_MISSED = 200
 
 # horizon, archived bars after the entry bar, label
@@ -127,8 +134,7 @@ def sql_base(ds: str) -> str:
     return """WITH e AS (
   SELECT symbol, market, recorded_date AS d, entry_final_action AS act, bars_symbol, base_bar_date
   FROM `{ds}.v_outcome_engine`
-  WHERE entry_final_action IN ('INVEST', 'WATCH', 'DO_NOT_INVEST') AND base_bar_date IS NOT NULL
-    AND bars_symbol IS NOT NULL
+  WHERE entry_final_action IN ('INVEST', 'WATCH', 'DO_NOT_INVEST')
 ),
 calls AS (
   SELECT symbol, d, ANY_VALUE(market) AS market, ANY_VALUE(bars_symbol) AS bsym, MIN(base_bar_date) AS b0,
@@ -136,9 +142,10 @@ calls AS (
   FROM e GROUP BY symbol, d
 ),
 bars AS (
-  SELECT symbol, date, close, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date) AS rn,
+  SELECT symbol, date, close, basis, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY date) AS rn,
     COUNT(*) OVER (PARTITION BY symbol) AS last_rn
-  FROM (SELECT symbol, date, ANY_VALUE(close) AS close FROM `{ds}.v_bars_clean` WHERE close > 0 GROUP BY symbol, date)
+  FROM (SELECT symbol, date, ANY_VALUE(close) AS close, MAX(basis) AS basis FROM `{ds}.v_bars_clean`
+        WHERE close > 0 GROUP BY symbol, date)
 ),
 ix_day AS (
   SELECT symbol, date, COALESCE(adj_close, close) AS px FROM `{ds}.market_series_daily`
@@ -147,7 +154,7 @@ ix_day AS (
 ),
 ix AS (SELECT symbol, date, px, LEAD(date) OVER (PARTITION BY symbol ORDER BY date) AS next_date FROM ix_day),
 c0 AS (
-  SELECT c.*, b.close AS p0, b.rn AS rn0, b.last_rn, CASE c.market {idx} ELSE 'ACWI' END AS idx
+  SELECT c.*, b.close AS p0, b.rn AS rn0, b.last_rn, b.basis AS basis0, CASE c.market {idx} ELSE 'ACWI' END AS idx
   FROM calls AS c JOIN bars AS b ON b.symbol = c.bsym AND b.date = c.b0
 ),
 h AS (SELECT * FROM UNNEST([{hz}, STRUCT('TD' AS hz, -1 AS k, {td} AS o)])),
@@ -155,7 +162,7 @@ o AS (
   SELECT c.symbol, c.market, c.d, c.act, c.idx, h.hz, h.o AS hz_order, x.date AS end_date,
     100 * (x.close / c.p0 - 1) AS r, 100 * (SAFE_DIVIDE(i1.px, i0.px) - 1) AS ir
   FROM c0 AS c CROSS JOIN h
-  JOIN bars AS x ON x.symbol = c.bsym AND x.rn = IF(h.k < 0, c.last_rn, c.rn0 + h.k)
+  JOIN bars AS x ON x.symbol = c.bsym AND x.rn = IF(h.k < 0, c.last_rn, c.rn0 + h.k) AND x.basis = c.basis0
   LEFT JOIN ix AS i0 ON i0.symbol = c.idx AND i0.date <= c.b0 AND (i0.next_date IS NULL OR i0.next_date > c.b0)
   LEFT JOIN ix AS i1 ON i1.symbol = c.idx AND i1.date <= x.date AND (i1.next_date IS NULL OR i1.next_date > x.date)
   WHERE h.k > 0 OR x.date > c.b0
@@ -186,11 +193,15 @@ GROUP BY p.kind, p.period, hz, act"""
 
 
 def sql_symbols(ds: str) -> str:
-    return sql_base(ds) + """, s AS (
+    return sql_base(ds) + """, meta AS (
   SELECT symbol, ANY_VALUE(market) AS market, MIN(d) AS first_call, MAX(d) AS last_call,
     ARRAY_AGG(act ORDER BY d DESC LIMIT 1)[OFFSET(0)] AS last_act,
-    COUNT(DISTINCT IF(act = 'INVEST', d, NULL)) AS invest_days, COUNT(DISTINCT IF(act = 'WATCH', d, NULL)) AS watch_days,
-    COUNT(DISTINCT IF(act = 'DO_NOT_INVEST', d, NULL)) AS avoid_days,
+    COUNTIF(act = 'INVEST') AS invest_days, COUNTIF(act = 'WATCH') AS watch_days,
+    COUNTIF(act = 'DO_NOT_INVEST') AS avoid_days, LOGICAL_OR(b0 IS NOT NULL) AS has_bar
+  FROM calls GROUP BY symbol
+),
+s AS (
+  SELECT symbol,
     ARRAY_AGG(IF(hz = 'TD', STRUCT(r, ir), NULL) IGNORE NULLS ORDER BY d LIMIT 1)[SAFE_OFFSET(0)] AS since_first,
     ARRAY_AGG(IF(hz = 'TD', STRUCT(r, ir), NULL) IGNORE NULLS ORDER BY d DESC LIMIT 1)[SAFE_OFFSET(0)] AS since_last,
     AVG(IF(hz = '1D', r, NULL)) AS d1, AVG(IF(hz = '1W', r, NULL)) AS w1, AVG(IF(hz = '1M', r, NULL)) AS m1,
@@ -198,11 +209,13 @@ def sql_symbols(ds: str) -> str:
     MAX(end_date) AS scored_through
   FROM o GROUP BY symbol
 )
-SELECT symbol, market, first_call, last_call, last_act, invest_days, watch_days, avoid_days,
-  ROUND(since_first.r, 2) AS since_first_pp, ROUND(since_first.r - since_first.ir, 2) AS since_first_excess_pp,
-  ROUND(since_last.r, 2) AS since_last_pp, ROUND(d1, 2) AS d1_pp, ROUND(w1, 2) AS w1_pp, ROUND(m1, 2) AS m1_pp,
-  ROUND(m3, 2) AS m3_pp, ROUND(m6, 2) AS m6_pp, ROUND(y1, 2) AS y1_pp, scored_through
-FROM s ORDER BY since_first.r DESC LIMIT %d""" % MAX_SYMBOLS
+SELECT m.symbol, m.market, m.first_call, m.last_call, m.last_act, m.invest_days, m.watch_days, m.avoid_days,
+  ROUND(s.since_first.r, 2) AS since_first_pp, ROUND(s.since_first.r - s.since_first.ir, 2) AS since_first_excess_pp,
+  ROUND(s.since_last.r, 2) AS since_last_pp, ROUND(s.d1, 2) AS d1_pp, ROUND(s.w1, 2) AS w1_pp,
+  ROUND(s.m1, 2) AS m1_pp, ROUND(s.m3, 2) AS m3_pp, ROUND(s.m6, 2) AS m6_pp, ROUND(s.y1, 2) AS y1_pp,
+  s.scored_through, m.has_bar
+FROM meta AS m LEFT JOIN s USING (symbol)
+ORDER BY s.since_first.r DESC NULLS LAST, m.symbol LIMIT %d""" % MAX_SYMBOLS
 
 
 def sql_missed(ds: str) -> str:
@@ -245,6 +258,8 @@ def symbol_reading(r: Dict[str, Any]) -> str:
     """Fixed on 2 Dec 2026, per symbol of section 3: the result since the first call against its index."""
     ex = num(r.get("since_first_excess_pp"))
     inv, avoid = num(r.get("invest_days")) or 0, num(r.get("avoid_days")) or 0
+    if num(r.get("since_first_pp")) is None:                # called, and no window of it has an end bar
+        return "not scored yet" if nb.flag(r.get("has_bar")) else "not scored: no archived bar for its calls"
     if ex is None:
         return "no index read"
     if inv == 0 and ex >= MISSED_SYMBOL_PP:
@@ -303,6 +318,12 @@ def verdict(summary: Sequence[Dict[str, Any]], symbols: Sequence[Dict[str, Any]]
     out.append("Missed: %d symbol(s) never called a buy stand %d pp or more above their index since TFB first called "
                "them; %d watch or do-not-invest call(s) beat their index by the section 4 bar." % (
                    n_missed, MISSED_SYMBOL_PP, len(missed)))
+    blind = [s for s in symbols if symbol_reading(s) == "not scored: no archived bar for its calls"]
+    if blind:
+        out.append("Not scored: %d of the %d symbol(s) called have no archived daily bar for any of their calls (%d of "
+                   "them were a buy at least once): their result, and any opportunity missed among them, cannot be "
+                   "read." % (
+                       len(blind), len(symbols), sum(1 for s in blind if (num(s.get("invest_days")) or 0) > 0)))
     seen = {text(r.get("hz")) for r in summary if (num(r.get("calls")) or 0) >= MIN_CALLS}
     waiting = [w for h, _, w in HORIZONS if h not in seen]
     if waiting:
@@ -361,9 +382,10 @@ def page_rows(summary: Sequence[Dict[str, Any]], periods: Sequence[Dict[str, Any
         ["Built %s Riyadh | call_outcomes %s | v_outcome_engine and v_bars_clean | scored through %s | %d symbol(s) "
          "called" % (stamp, __version__, through or "-", len(symbols))],
         ["How to read: one call per symbol and day (its strongest decision); the entry is the call's base bar; a horizon "
-         "ends 1, 5, 21, 63, 126 or 252 archived bars later, TD at the last bar. Close to close, no dividends, no "
-         "costs. Index: SPY, ^TASI.SR, ^HSI, ^STOXX, ^FTSE, ^N225, 000300.SS, else ACWI, over the same dates. Calls of "
-         "neighbouring days overlap, so a row holds far fewer independent results than calls."],
+         "ends 1, 5, 21, 63, 126 or 252 archived bars later, TD at the last bar; a window that would cross a price "
+         "jump the archive cannot explain is left out. Close to close, no dividends, no costs. Index: SPY, ^TASI.SR, "
+         "^HSI, ^STOXX, ^FTSE, ^N225, 000300.SS, else ACWI, over the same dates. Calls of neighbouring days overlap, "
+         "so a row holds far fewer independent results than calls."],
         ["Reading (fixed 2 Dec 2026): 'too few calls' under %d calls or %d days. Invest and watch: 'beat its index' "
          "when the excess is above 0 and half or more beat it. Do not invest: 'the avoid held' when the names lagged "
          "their index (excess below 0, under half beat it), 'the avoid cost' when they led it." % (MIN_CALLS, MIN_DAYS)],
@@ -378,7 +400,8 @@ def page_rows(summary: Sequence[Dict[str, Any]], periods: Sequence[Dict[str, Any
              list(PER_HEAD)]
     for r in order_periods(periods):
         page.append([cell(r.get(c)) for c in PER_COLS])
-    page += [[""], ["3. EVERY SYMBOL CALLED - the largest result since the first call first (at most %d)" % MAX_SYMBOLS],
+    page += [[""], ["3. EVERY SYMBOL CALLED - the largest result since the first scored call first (at most %d); decisions "
+                    "are counted from every call, results from the calls that have an end bar" % MAX_SYMBOLS],
              list(SYM_HEAD)]
     for r in list(symbols)[:MAX_SYMBOLS]:
         page.append([text(r.get("symbol"))] + [cell(r.get(c)) for c in SYM_COLS[1:]] + [symbol_reading(r)])
