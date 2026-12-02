@@ -45,6 +45,21 @@
 #   - news_intelligence uses Google-News RSS and configured feeds: no provider API key required;
 #     only GOOGLE_SHEETS_CREDENTIALS + a spreadsheet id are needed.
 # =============================================================================
+# v1.3.4 (2026-12-03) -- SAY WHICH IDENTITY SOURCE PAGE WAS NOT COMPLETE
+# WHY: on 2 Dec the scheduled run and two catch-up runs ended red with
+#   identity_source_read_incomplete while 60 of 60 symbols were fetched and
+#   archived; the Collector Catch-up then stayed red every hour. The run log
+#   showed only source_read_complete=false: which page, and whether it was the
+#   read, the publication's stability, its age (72 h) or its status, sat in the
+#   evidence artifact alone.
+# WHAT: when the identity source read is not complete, one line per page that
+#   was not: "[news_archive] identity source <page>: read=<status>,
+#   publication stable=<bool>, recent=<bool>, status=<OK|...|missing>" (plus
+#   error=<code> and cap=true when present). Page names and booleans only - no
+#   symbol, name, count of holdings or amount. Exit codes, failure codes and the
+#   evidence JSON are unchanged.
+# ROLLBACK: git revert.
+# =============================================================================
 # v1.3.3 (2026-10-25) -- IDENTITY GAP POLICY (ENV-GATED, DEFAULT fail = v1.3.2)
 # WHY: every scheduled and push run since v1.3.0 landed (22 Oct 23:12Z) ended
 #   red with the single failure code identity_coverage_incomplete while the
@@ -115,7 +130,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SCRIPT_VERSION = "1.3.3"
+SCRIPT_VERSION = "1.3.4"
 SCRIPT_NAME = "news_archive_collector"
 
 # --- optional gspread (sheet write); script still runs in --dry-run without it
@@ -1038,6 +1053,33 @@ def _write_collection_step_summary(summary: Dict[str, Any]) -> None:
         logger.warning("News acquisition step summary unavailable; retained JSON/stdout evidence")
 
 
+def _source_page_reasons(selection: Dict[str, Any]) -> List[str]:
+    """v1.3.4 PURE: one log line per identity source page that kept the read from being complete; [] when the read
+    was complete. Page names, statuses and booleans only."""
+    if selection.get("source_read_complete") is not False:
+        return []
+    lines = []
+    for src in selection.get("sources") or []:
+        if not isinstance(src, dict):
+            continue
+        pub = src.get("publication") if isinstance(src.get("publication"), dict) else {}
+        stable, recent = src.get("publication_stable"), src.get("publication_recent")
+        usable = pub.get("status") in {"OK", "SUCCESS"} and bool(pub.get("run"))
+        if src.get("status") == "OK" and stable is True and recent is True and usable:
+            continue
+        line = "[news_archive] identity source %s: read=%s, publication stable=%s, recent=%s, status=%s" % (
+            re.sub(r"[^\w &-]", "", str(src.get("page") or "?"))[:40], src.get("status") or "?",
+            str(stable).lower(), str(recent).lower(),
+            re.sub(r"[^\w-]", "", str(pub.get("status") or "missing"))[:20] + ("" if pub.get("run") or not pub else ", no run"))
+        if src.get("error_code"):
+            line += ", error=" + re.sub(r"[^\w-]", "", str(src["error_code"]))[:40]
+        if src.get("read_cap_reached"):
+            line += ", cap=true"
+        lines.append(line)
+    return lines or ["[news_archive] identity source: the read was not complete and no page says why "
+                     "(the workbook or the publication record could not be read)"]
+
+
 def _finish_collection_report(args: argparse.Namespace, report: Dict[str, Any],
                               status: str, *, error_code: Optional[str] = None,
                               attempted_rows: int = 0, accepted_rows: int = 0,
@@ -1068,6 +1110,8 @@ def _finish_collection_report(args: argparse.Namespace, report: Dict[str, Any],
                "identity_gap_policy": report["identity_gap_policy"],
                "identity_gap_tolerated": report["identity_gap_tolerated"]}
     print("[news_archive] evidence " + json.dumps(summary, sort_keys=True))
+    for line in _source_page_reasons(selection):                 # v1.3.4: which page, and why
+        print(line)
     if report["identity_gap_tolerated"]:
         print("::warning::news_archive: identity gap tolerated by TFB_NEWS_IDENTITY_GAP_POLICY=warn ("
               + ", ".join(report["failure_codes"]) + "); the archive write is " + str(write["status"])

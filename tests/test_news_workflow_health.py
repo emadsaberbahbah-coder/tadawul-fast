@@ -331,3 +331,62 @@ def test_identity_gap_policy_warn_still_fails_an_expired_lifecycle_exclusion_end
     assert first["archive_write"]["status"] == "APPEND_ACCEPTED" and len(written) == 1
     assert first["identity_gap_tolerated"] is False
     assert first["selection"]["lifecycle_exclusions"][0]["status"] == "UNKNOWN"
+
+
+# --- v1.3.4: the run log says which identity source page was not complete, and why ---
+
+def _src(page, status="OK", stable=True, recent=True, pub_status="OK", run="r1", **extra):
+    pub = {} if pub_status is None else {"status": pub_status, "run": run, "published_utc": "2026-12-02T10:00:00+00:00"}
+    return dict({"page": page, "status": status, "publication_stable": stable, "publication_recent": recent,
+                 "publication": pub}, **extra)
+
+
+def test_v134_source_page_reasons_name_the_page_and_the_check():
+    assert archive.SCRIPT_VERSION == "1.3.4"
+    ok = [_src("Global_Markets"), _src("Top_10_Investments")]
+    assert archive._source_page_reasons({"source_read_complete": True, "sources": ok + [_src("X", status="INCOMPLETE")]}) == []
+    assert archive._source_page_reasons({"sources": ok}) == []                       # not a news run's adaptive read
+    bad = ok + [_src("Market_Leaders", stable=False), _src("Top_10_Investments", recent=False),
+                _src("My_Portfolio", status="UNAVAILABLE", error_code="identity_source_read_failed"),
+                _src("Mutual_Funds", status="INCOMPLETE", read_cap_reached=True),
+                _src("Investable Symbol", pub_status="FAILED"), _src("Commodities_FX", run=""),
+                _src("ETF_Board", pub_status=None)]
+    assert archive._source_page_reasons({"source_read_complete": False, "sources": bad}) == [
+        "[news_archive] identity source Market_Leaders: read=OK, publication stable=false, recent=true, status=OK",
+        "[news_archive] identity source Top_10_Investments: read=OK, publication stable=true, recent=false, status=OK",
+        "[news_archive] identity source My_Portfolio: read=UNAVAILABLE, publication stable=true, recent=true, status=OK, "
+        "error=identity_source_read_failed",
+        "[news_archive] identity source Mutual_Funds: read=INCOMPLETE, publication stable=true, recent=true, status=OK, "
+        "cap=true",
+        "[news_archive] identity source Investable Symbol: read=OK, publication stable=true, recent=true, status=FAILED",
+        "[news_archive] identity source Commodities_FX: read=OK, publication stable=true, recent=true, status=OK, no run",
+        "[news_archive] identity source ETF_Board: read=OK, publication stable=true, recent=true, status=missing"]
+    # nothing names a page: one line says so
+    assert archive._source_page_reasons({"source_read_complete": False, "sources": ok}) == [
+        "[news_archive] identity source: the read was not complete and no page says why "
+        "(the workbook or the publication record could not be read)"]
+    assert len(archive._source_page_reasons({"source_read_complete": False, "sources": None})) == 1
+    # only the page name and the check words reach the log: odd characters are dropped
+    odd = archive._source_page_reasons({"source_read_complete": False,
+                                        "sources": [_src("A<b>\n$1,000 AAPL", stable=False, pub_status="O K;")]})
+    assert odd == ["[news_archive] identity source Ab1000 AAPL: read=OK, publication stable=false, recent=true, "
+                   "status=OK"]
+
+
+def test_v134_collect_prints_the_reasons_and_keeps_the_exit(monkeypatch, tmp_path, capsys):
+    monkeypatch.setenv("TFB_NEWS_IDENTITY_GAP_POLICY", "warn")
+    monkeypatch.setenv("NEWS_ARCHIVE_UNIVERSE", "PE&OLES.MX")
+    written = []
+    context = dict(_gap_context(), source_read_complete=False,
+                   sources=[_src("Global_Markets"), _src("Market_Leaders", stable=False)])
+    _gap_store_and_batch(monkeypatch, context, written)
+    path = tmp_path / "evidence.json"
+    args = argparse.Namespace(universe=None, adaptive=True, max_symbols=60, sheet_id="test",
+                              dry_run=False, evidence_json=str(path))
+    rc = asyncio.run(archive.collect(args))
+    out = capsys.readouterr().out
+    assert "[news_archive] identity source Market_Leaders: read=OK, publication stable=false" in out
+    assert "identity source Global_Markets" not in out
+    evidence = json.loads(path.read_text())
+    assert "identity_source_read_incomplete" in evidence["failure_codes"]
+    assert rc == 1                                                         # the code still fails the run, as in 1.3.3
