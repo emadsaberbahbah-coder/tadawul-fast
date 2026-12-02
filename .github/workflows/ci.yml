@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.117 (2026-12-02) -- CHOSEN FROM HOW MANY, AND A RE-ENTRY OR NOT
+# VERSION 1.1.118 (2026-12-02) -- A NAME BACK AFTER A LOSS IS TESTED
+#
+# v1.1.118: run tests/test_daily_plan_v1220_reentry_test.py (daily_plan
+# 1.22.0: a name back after a loss has to stand above the price it was last
+# bought at and must not have closed its last sales in a row at a loss; off
+# in the code, observe in the workflow) right after
+# tests/test_daily_plan_v1210_choice_reentry.py. It is also collected by the
+# whole-suite job.
+#
+# (1.1.117, 2026-12-02) -- CHOSEN FROM HOW MANY, AND A RE-ENTRY OR NOT
 #
 # v1.1.117: run tests/test_daily_plan_v1210_choice_reentry.py (daily_plan
 # 1.21.0: two labels - how many qualified names could be bought today, and
@@ -1443,6 +1452,7 @@ jobs:
             tests/test_daily_plan_v1190_loss_limit.py \
             tests/test_daily_plan_v1200_lot_at_cost.py \
             tests/test_daily_plan_v1210_choice_reentry.py \
+            tests/test_daily_plan_v1220_reentry_test.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \

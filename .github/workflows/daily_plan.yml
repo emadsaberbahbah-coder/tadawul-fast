@@ -1,7 +1,22 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.18.0 (2026-12-02)
+# VERSION 1.19.0 (2026-12-02)
+#
+# 1.19.0: A NAME BACK AFTER A LOSS HAS TO PASS A RE-ENTRY TEST (daily_plan
+# 1.22.0; owner, 2 Dec: buying again a share the account lost on is allowed,
+# but it has to be more attractive than before). TFB_PLAN_REENTRY_TEST is
+# off | observe | on. The code's default is off; this workflow arms observe:
+# a name that is not held, is past its cool-down and whose latest sale closed
+# at a loss says "re-entry test: passed | not passed | not read" - not passed
+# when its last TFB_PLAN_REENTRY_LOSSES (2) sales in a row closed at a loss,
+# or when today's price is at or below the price it was last bought at ("not
+# read" when that price check has no price to compare). No pick, size or
+# reason changes in observe, and the run log gives counts only.
+# on makes a name that did not pass wait; that is the owner's switch. Rollback:
+# set TFB_PLAN_REENTRY_TEST to off.
+#
+# (1.18.0, 2026-12-02)
 #
 # 1.18.0: HOW MANY NAMES THE PICK WAS CHOSEN FROM, AND WHETHER IT IS A
 # RE-ENTRY (daily_plan 1.21.0; full review of 2 Dec, lessons 2 and 3).
@@ -271,6 +286,8 @@ jobs:
           TFB_PLAN_LOT_AT_COST: ${{ vars.TFB_PLAN_LOT_AT_COST || 'observe' }}   # 1.17.0: daily_plan 1.20.0
           TFB_PLAN_CHOICE: ${{ vars.TFB_PLAN_CHOICE || 'observe' }}   # 1.18.0: daily_plan 1.21.0
           TFB_PLAN_REENTRY: ${{ vars.TFB_PLAN_REENTRY || 'observe' }}
+          TFB_PLAN_REENTRY_TEST: ${{ vars.TFB_PLAN_REENTRY_TEST || 'observe' }}   # 1.19.0: daily_plan 1.22.0
+          TFB_PLAN_REENTRY_LOSSES: ${{ vars.TFB_PLAN_REENTRY_LOSSES || '2' }}
           TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
           TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
           TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}
