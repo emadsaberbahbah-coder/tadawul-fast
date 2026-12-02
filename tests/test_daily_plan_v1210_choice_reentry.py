@@ -277,7 +277,7 @@ def test_k1_knobs_workflow_pin_and_lane(monkeypatch):
     monkeypatch.setenv("TFB_PLAN_CHOICE", "observe")
     monkeypatch.setenv("TFB_PLAN_REENTRY", "off")
     assert (dp.knobs()["choice"], dp.knobs()["reentry"]) == ("observe", "off")   # two switches, not one
-    assert dp.__version__ == "1.21.0"
+    assert dp.__version__ >= "1.21.0"                       # 1.22.0 bumped it
     src = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
     assert "1.21.0 (2026-12-02): HOW MANY NAMES THE PICK WAS CHOSEN FROM, AND WHETHER IT IS A RE-ENTRY" in src
     wf = yaml.safe_load((ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))

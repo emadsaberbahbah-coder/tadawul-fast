@@ -126,7 +126,7 @@ def test_a1_older_ledger_shapes_and_no_ledger():
     # no header at all: both keys are there and empty
     r = dp.read_ledger_lots([["nothing"]], DAY, 10)
     assert r == {"held": {}, "recent": {}, "mv_sar": 0.0, "found": False, "mv_by": {}, "unvalued": {}, "replaced": {},
-                 "unpriced": 0, "sold": {}}                             # 1.21.0 added 'sold'
+                 "unpriced": 0, "sold": {}, "last_trip": {}}            # 1.21.0 added 'sold', 1.22.0 'last_trip'
     # the rate column is found by its own name, whatever its place
     moved = [HEAD[:15] + ["Market Value SAR", "FX→SAR"], ["FGN.L", "x", "GBX", "Active", "2026-11-09", 150, 200] + [""] * 8 + ["", 0.05]]
     assert dp.read_ledger_lots(moved, DAY, 10)["unvalued"] == {"FGN.L": pytest.approx(1500.0)}

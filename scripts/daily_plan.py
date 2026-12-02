@@ -223,6 +223,23 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.22.0 (2026-12-02): A NAME BACK AFTER A LOSS HAS TO PASS A RE-ENTRY TEST - OFF IN THE CODE, OBSERVE IN THE WORKFLOW
+(owner, 2 Dec 12:37 Riyadh: he does not mind buying again a share the account lost on, but it has to be more
+attractive than before, and the account must not fall into the same trap). 1.21.0 says that a pick is a re-entry; it
+does not ask whether anything is different. The record gives one difference that has counted: of the matured
+one-month calls on INVESTABLE names, a name called again 10 to 60 days after an earlier call rose 38.7% of the time
+when it stood at or below the earlier call's price and 48.9% when it stood above it (181 and 229 calls; the same
+direction at one week, and not conclusive in the US alone: 46.2% against 50.8%, 78 and 132 calls). A second buy below
+the first is the same trade made again at a lower price.
+[RE-ENTRY-TEST] TFB_PLAN_REENTRY_TEST = off | observe | on. read_ledger_lots() returns 'last_trip': for each closed
+name the share-weighted price paid for the lots of its latest sale, and how many of its latest sales in a row closed
+at a loss. A qualified name that is not held, is past its cool-down and whose latest sale closed at a loss is tested:
+not passed if its last TFB_PLAN_REENTRY_LOSSES (2) sales in a row closed at a loss; not passed if today's price is at
+or below the price it was last bought at; otherwise passed. A name whose last buy price the ledger does not give, or
+that has no price today, is "not read" and the test never holds it. observe: one label on the name, "[observe]
+re-entry test: passed | not passed | not read - ...", and no pick, size or reason changes. on: a name that did not
+pass waits with that reason. The run log gives counts only. off = 1.21.0, value for value.
+
 1.21.0 (2026-12-02): HOW MANY NAMES THE PICK WAS CHOSEN FROM, AND WHETHER IT IS A RE-ENTRY - TWO LABELS, OFF IN THE
 CODE, OBSERVE IN THE WORKFLOW (full review of 2 Dec 2026, lessons 2 and 3; owner, 2 Dec 09:21 Riyadh: "the lessons
 that can get and developed from today plan"). On 2 Dec the day's pick was the only qualified name the account could
@@ -480,7 +497,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.21.0"
+__version__ = "1.22.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -955,6 +972,8 @@ def knobs() -> Dict[str, Any]:
         "lot_at_cost": gate_mode("TFB_PLAN_LOT_AT_COST"),                         # 1.20.0 [LOT-AT-COST]
         "choice": label_mode("TFB_PLAN_CHOICE"),                                  # 1.21.0 [CHOICE]
         "reentry": label_mode("TFB_PLAN_REENTRY"),                                # 1.21.0 [RE-ENTRY]
+        "reentry_test": gate_mode("TFB_PLAN_REENTRY_TEST"),                       # 1.22.0 [RE-ENTRY-TEST]
+        "reentry_losses": int(_env_num("TFB_PLAN_REENTRY_LOSSES", 2, 1, 9)),
     }
 
 
@@ -1435,9 +1454,10 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
     replaced: Dict[str, float] = {}
     unpriced = 0
     sold: Dict[str, Dict[str, Any]] = {}                            # 1.21.0 [RE-ENTRY]: each closed name's latest sale
+    trips: Dict[str, Dict[int, Dict[str, Any]]] = {}                # 1.22.0 [RE-ENTRY-TEST]: every sale, by days ago
     if h is None:
         return {"held": held, "recent": recent, "mv_sar": 0.0, "found": False, "mv_by": mv_by,
-                "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold}
+                "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold, "last_trip": {}}
     for r in list(values)[h + 1:]:
         sym = text(cell(r, col.get("Symbol"))).upper()
         if not sym:
@@ -1469,8 +1489,36 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
                     sold[sym] = {"days": days, "result": result}
                 elif days == last["days"] and result is not None:   # lots sold the same day are one sale
                     last["result"] = (last["result"] or 0.0) + result
+                shares, paid = num(cell(r, col.get("Shares"))), num(cell(r, col.get("Buy Price")))
+                trip = trips.setdefault(sym, {}).setdefault(days, {"result": None, "cost": 0.0, "shares": 0.0,
+                                                                    "unread": 0})
+                if result is not None:
+                    trip["result"] = (trip["result"] or 0.0) + result
+                if shares is not None and shares > 0 and paid is not None and paid > 0:
+                    trip["cost"] += shares * paid
+                    trip["shares"] += shares
+                else:
+                    trip["unread"] += 1
     return {"held": held, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by,
-            "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold}
+            "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold,
+            "last_trip": last_trips(trips)}
+
+
+def last_trips(trips: Dict[str, Dict[int, Dict[str, Any]]]) -> Dict[str, Dict[str, Any]]:
+    """1.22.0 [RE-ENTRY-TEST]: for each closed name, the share-weighted price paid for the lots of its latest sale
+    (None when a lot of that sale has no shares or no buy price) and how many of its latest sales in a row closed at
+    a loss. A sale is the lots sold on one day."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for sym, by_day in trips.items():
+        order = sorted(by_day)                                      # days ago: the latest sale first
+        latest, losses = by_day[order[0]], 0
+        for d in order:
+            if by_day[d]["result"] is None or by_day[d]["result"] >= 0:
+                break
+            losses += 1
+        out[sym] = {"bought": latest["cost"] / latest["shares"] if latest["shares"] > 0 and not latest["unread"]
+                    else None, "losses": losses}
+    return out
 
 
 def held_target_hours(s: str) -> Optional[float]:
@@ -1691,6 +1739,31 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             c["labels"].append("[observe] re-entry: last sold %d day(s) ago%s" % (
                 back["days"], " at a loss" if res is not None and res < 0 else
                 " at a gain" if res is not None and res > 0 else ""))
+        # 1.22.0 [RE-ENTRY-TEST]: a name back after a loss must not have closed its last sales in a row at a loss, and
+        # has to stand above the price it was last bought at. observe says it on the name; on makes the name wait
+        tmode, retest = k.get("reentry_test", "off"), ""
+        trip = (lots.get("last_trip") or {}).get(q["symbol"]) if tmode != "off" else None
+        sale = (lots.get("sold") or {}).get(q["symbol"]) if trip else None
+        if (trip and sale and sale.get("result") is not None and sale["result"] < 0
+                and q["symbol"] not in lots.get("held", {}) and q["symbol"] not in lots.get("recent", {})):
+            paid, said = trip.get("bought"), "[observe] " if tmode == "observe" else ""
+            priced = bool(c["price"] and c["price"] > 0)
+            if trip.get("losses", 0) >= k.get("reentry_losses", 2):
+                retest = "its last %d sale(s) in a row closed at a loss" % trip["losses"]
+            elif paid and priced and c["price"] <= paid:
+                retest = "still at or below the price it was last bought at (%s against %s)" % (fmt(c["price"]),
+                                                                                              fmt(paid))
+            if retest:
+                c["retest"] = "FAIL"
+                c["labels"].append("%sre-entry test: not passed - %s" % (said, retest))
+            elif paid and priced:
+                c["retest"] = "PASS"
+                c["labels"].append("%sre-entry test: passed - above the price it was last bought at (%s against %s)"
+                                   % (said, fmt(c["price"]), fmt(paid)))
+            else:
+                c["retest"] = "UNREAD"
+                c["labels"].append("%sre-entry test: not read - %s" % (
+                    said, "no price today" if paid else "the ledger does not give the price it was last bought at"))
         if q["symbol"] in lots.get("held", {}):
             reason = "already held"
         elif q["symbol"] in lots.get("recent", {}):
@@ -1699,6 +1772,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             reason = "no price on its source page"
         elif c["ccy"] not in k["ccy"]:
             reason = "currency %s is not fundable (%s)" % (c["ccy"] or "?", "/".join(k["ccy"]))
+        elif tmode == "on" and retest:                                            # 1.22.0: did not pass the test
+            reason = "re-entry test: " + retest
         elif ed is not None and 0 <= ed <= k["earn_days"]:
             reason = "earnings in %d day(s)" % ed
         elif (xd is not None and amt is not None and 0 <= xd <= k["exdiv_days"] and not on_session
@@ -2107,6 +2182,10 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                     " - no other name to choose from" if ch["could"] == ch["picked"] else ""))
     ren = {"mode": k.get("reentry", "off"), "picks": sum(1 for p in picks if p.get("reentry")),
            "names": sum(1 for c in picks + pipeline if c.get("reentry"))}
+    tested = [c.get("retest") for c in picks + pipeline if c.get("retest")]       # 1.22.0 [RE-ENTRY-TEST]
+    rtest = {"mode": k.get("reentry_test", "off"), "names": len(tested), "passed": tested.count("PASS"),
+             "failed": tested.count("FAIL"), "unread": tested.count("UNREAD"),
+             "picks_failed": sum(1 for p in picks if p.get("retest") == "FAIL")}
     rdy = {"mode": rmode_ready, "picks": len(picks), "not_ready": 0}
     if rmode_ready != "off":                                        # 1.18.0 [READY]: one closing line per pick
         for p in picks:
@@ -2121,7 +2200,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
               "alt": [a["symbol"] for a in arm], "arm": arm}
     return {"picks": picks, "pipeline": pipeline, "nav": nav, "cash": cash_sar, "deployable": deployable,
             "per_pick": alloc, "ranker": ranker, "keep_size": keep_info,
-            "confirm": conf, "group_cap": grp, "ready": rdy, "lot_at_cost": lac, "choice": ch, "reentry": ren}
+            "confirm": conf, "group_cap": grp, "ready": rdy, "lot_at_cost": lac, "choice": ch, "reentry": ren,
+            "reentry_test": rtest}
 
 
 def pick_status(row: Dict[str, Any], price: Optional[float], held: Dict[str, _dt.date], plan_date: _dt.date,
@@ -2526,6 +2606,11 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 if rn.get("mode", "off") != "off":
                     _out("re-entry %s: %d of %d pick(s) were held and sold before; %d qualified name(s) in all" % (
                         rn["mode"], rn["picks"], len(plan["picks"]), rn["names"]))
+                rt = plan.get("reentry_test") or {}
+                if rt.get("mode", "off") != "off":                     # 1.22.0: counts only - no symbol, no price
+                    _out("re-entry test %s: %d name(s) back after a loss; %d passed, %d not passed, %d not read; "
+                         "%d pick(s) today did not pass" % (rt["mode"], rt["names"], rt["passed"], rt["failed"],
+                                                            rt["unread"], rt["picks_failed"]))
                 ls = k.get("loss") or {}
                 if ls.get("mode", "off") != "off":                     # 1.19.0: the state and a count, no figure
                     hit = (sum(1 for c in plan["pipeline"] if text(c.get("waiting")).startswith("loss limit:"))
