@@ -21,20 +21,21 @@ Owner, 2 Dec 2026 at 16:27 Riyadh: "more attractive" means a higher credibility 
   4. **The main page.** A seat it has not sized (fast-track, sizing suspended) fails the test.
   5. **The price is one factor.** At or below the last buy price, the margin is doubled. With no reading kept from the losing entry, the 55 % floor rises by that doubled margin, to 65 %.
 - Not measured now is "not read" and holds nothing, as in 1.22.0. That covers no record row, too few calls and no 1M forecast.
+- **The record is read for the test.** `run_once()` reads the Forecast_Record whenever the test is armed on the profit basis (`profit_needs_record`), even with `TFB_PLAN_HONEST=off`. With honest off, no honest label is written. Codex P2 on #1144: before this, honest off left every name "not read".
 - **The run log** names the basis and gives counts only: "re-entry test observe (chance of profit): ...".
 
 **`.github/workflows/daily_plan.yml`** 1.21.0 maps `TFB_PLAN_REENTRY_BASIS` to `profit` and the four settings to their defaults. **`scripts/verify_deployment.py`** pins 1.24.0. **`.github/workflows/ci.yml`** 1.1.121 runs the new test file after the 1.23.0 file.
 
 ## Evidence
-- `tests/test_daily_plan_v1240_profit_test.py`: 6 tests, P1 to P4, W1, K1. They cover:
+- `tests/test_daily_plan_v1240_profit_test.py`: 7 tests, P1 to P4, W1, W2, K1. They cover:
   - the entry reading;
   - each step of the test and its boundaries;
   - `decide()` under profit in observe and on, with what it never holds;
   - price basis = 1.23.0;
   - the run log, the settings, the workflow, the pin and the CI lane.
-- Hand mutants: 26 of 26 killed.
+- Hand mutants: 29 of 29 killed (3 for the Codex fix).
 - The price basis is 1.23.0. Over 3,000 random cases (re-entry test and seat wait each off, observe or on) and 6 whole runs, there were 0 differences in `decide()`, in `read_ledger_lots()` and in the whole runs.
-- Daily Plan, paper book, manifest pin and call outcome suites: 231 passed. Across the workflow, manifest, pin and lane tests, the only 2 failures are also on main: libsmoke tracestate and tracker log read precision. `ruff`: clean. Workflow audit: 0 errors, 0 warnings.
+- Daily Plan, paper book and manifest pin suites after the Codex fix: 226 passed. Across the workflow, manifest, pin and lane tests, the only 2 failures are also on main: libsmoke tracestate and tracker log read precision. `ruff`: clean. Workflow audit: 0 errors, 0 warnings.
 
 ## Not covered
 - The honest label reached the ledger from 1.12.0 (28 Nov). Entries bought before that have no reading, so step 3 is left out for them and the price rule raises the floor instead.

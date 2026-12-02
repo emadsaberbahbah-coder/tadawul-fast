@@ -202,6 +202,21 @@ def test_w1_the_run_log_names_the_basis_and_counts_only():
     assert "symbol" not in line and "price" not in line.replace("rt[", "")
     assert '" (chance of profit)" if rt.get("basis") == "profit"' in line
     assert 'k["entry_reads"] = entry_reads(older)' in src
+    assert 'if k.get("honest", "off") != "off" or profit_needs_record(k):' in src
+
+
+def test_w2_the_record_is_read_for_the_test_with_honest_off():
+    """Codex P2 on #1144: the profit test reads the record whether or not the honest labels are on."""
+    assert dp.profit_needs_record({"reentry_test": "on", "reentry_basis": "profit", "honest": "off"}) is True
+    assert dp.profit_needs_record({"reentry_test": "observe", "reentry_basis": "profit"}) is True
+    assert dp.profit_needs_record({"reentry_test": "off", "reentry_basis": "profit"}) is False
+    assert dp.profit_needs_record({"reentry_test": "on", "reentry_basis": "price"}) is False
+    assert dp.profit_needs_record({}) is False
+    # with honest off and the record read, the test holds a weak name and no honest label is written
+    sale = lot("AAA.US", 21, "-9", paid=45)
+    p = run(sale, fp={"AAA.US": 55.0}, record=rec(rose=48.0), entries={}, honest="off", **ON)
+    assert waiting(p, "AAA.US").startswith("re-entry test: the chance of profit is not clearly higher - only 48%")
+    assert not any(x.startswith("[observe] honest") or x.startswith("honest") for x in labels(p, "AAA.US"))
 
 
 # ----------------------------------------------------------------------------- K1

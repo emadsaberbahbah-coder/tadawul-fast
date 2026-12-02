@@ -857,6 +857,12 @@ def gate_mode(name: str) -> str:
     return v if v in ("off", "observe", "on") else "off"
 
 
+def profit_needs_record(k: Dict[str, Any]) -> bool:
+    """1.24.0 [PROFIT-TEST] PURE: the profit test reads the Forecast_Record whether or not the honest labels are on
+    (Codex P2 on #1144: with TFB_PLAN_HONEST=off the test read nothing and every name was 'not read')."""
+    return k.get("reentry_test", "off") != "off" and k.get("reentry_basis", "price") == "profit"
+
+
 def reentry_basis() -> str:
     """1.24.0 [PROFIT-TEST]: price (the code's default, 1.22.0) | profit; any other word is price."""
     return "profit" if _env("TFB_PLAN_REENTRY_BASIS", "price").strip().lower() == "profit" else "price"
@@ -2709,7 +2715,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     k["regime"] = regime_rule(reg, k["regime_mode"], k["regime_block"], k["regime_ccy"],
                                               k.get("regime_watch", ()))
                     _out(k["regime"]["note"] + (" - %s" % k["regime_mode"] if k["regime"]["blocks"] else ""))
-                if k.get("honest", "off") != "off":                      # 1.12.0 [HONEST]: one read per cut
+                if k.get("honest", "off") != "off" or profit_needs_record(k):   # 1.12.0 [HONEST]; 1.24.0: the test
                     try:
                         k["record"] = read_record(_read(book, RECORD_TAB, "A1:Z400"))
                     except Exception as e:  # noqa: BLE001 - the labels are left out; the cut goes on
