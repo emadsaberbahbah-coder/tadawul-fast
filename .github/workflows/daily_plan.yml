@@ -1,7 +1,18 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.19.0 (2026-12-02)
+# VERSION 1.20.0 (2026-12-02)
+#
+# 1.20.0: A NAME THE MAIN PAGE HAS NOT SIZED WAITS (daily_plan 1.23.0;
+# owner, 2 Dec: the main page showed no investment while the plan bought one).
+# TFB_PLAN_SEAT_WAIT is off | observe | on. The code's default is off; this
+# workflow arms observe: a qualified name whose main-page seat is fast-track
+# with its sizing suspended says "seat wait: ... - would wait", and no pick,
+# size or reason changes. on makes it wait, so the plan buys a name on the day
+# the main page sizes it and the two pages agree; that is the owner's switch.
+# Rollback: set TFB_PLAN_SEAT_WAIT to off.
+#
+# (1.19.0, 2026-12-02)
 #
 # 1.19.0: A NAME BACK AFTER A LOSS HAS TO PASS A RE-ENTRY TEST (daily_plan
 # 1.22.0; owner, 2 Dec: buying again a share the account lost on is allowed,
@@ -288,6 +299,7 @@ jobs:
           TFB_PLAN_REENTRY: ${{ vars.TFB_PLAN_REENTRY || 'observe' }}
           TFB_PLAN_REENTRY_TEST: ${{ vars.TFB_PLAN_REENTRY_TEST || 'observe' }}   # 1.19.0: daily_plan 1.22.0
           TFB_PLAN_REENTRY_LOSSES: ${{ vars.TFB_PLAN_REENTRY_LOSSES || '2' }}
+          TFB_PLAN_SEAT_WAIT: ${{ vars.TFB_PLAN_SEAT_WAIT || 'observe' }}   # 1.20.0: daily_plan 1.23.0
           TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
           TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
           TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}

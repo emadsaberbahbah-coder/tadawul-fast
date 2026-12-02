@@ -2,7 +2,14 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.119 (2026-12-02) -- EVERY CALL AGAINST ITS OUTCOME
+# VERSION 1.1.120 (2026-12-02) -- A SEAT THE MAIN PAGE HAS NOT SIZED WAITS
+#
+# v1.1.120: run tests/test_daily_plan_v1230_seat_wait.py (daily_plan 1.23.0:
+# a name whose main-page seat is fast-track with its sizing suspended waits;
+# off in the code, observe in the workflow) right after
+# tests/test_call_outcomes.py. It is also collected by the whole-suite job.
+#
+# (1.1.119, 2026-12-02) -- EVERY CALL AGAINST ITS OUTCOME
 #
 # v1.1.119: run tests/test_call_outcomes.py (scripts/call_outcomes.py 1.0.0
 # and .github/workflows/call_outcomes.yml: every invest, watch and
@@ -1463,6 +1470,7 @@ jobs:
             tests/test_daily_plan_v1210_choice_reentry.py \
             tests/test_daily_plan_v1220_reentry_test.py \
             tests/test_call_outcomes.py \
+            tests/test_daily_plan_v1230_seat_wait.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \

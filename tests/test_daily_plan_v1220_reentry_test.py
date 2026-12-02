@@ -257,7 +257,7 @@ def test_k1_knobs_workflow_pin_and_lane(monkeypatch):
     monkeypatch.setenv("TFB_PLAN_REENTRY", "observe")
     monkeypatch.setenv("TFB_PLAN_REENTRY_TEST", "off")
     assert (dp.knobs()["reentry"], dp.knobs()["reentry_test"]) == ("observe", "off")   # the label is its own switch
-    assert dp.__version__ == "1.22.0"
+    assert dp.__version__ >= "1.22.0"                       # 1.23.0 bumped it
     src = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
     assert "1.22.0 (2026-12-02): A NAME BACK AFTER A LOSS HAS TO PASS A RE-ENTRY TEST" in src
     wf = yaml.safe_load((ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))
