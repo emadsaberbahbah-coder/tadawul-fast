@@ -223,6 +223,21 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.23.0 (2026-12-02): A NAME THE MAIN PAGE HAS NOT SIZED WAITS - OFF IN THE CODE, OBSERVE IN THE WORKFLOW (owner, 2 Dec
+16:07 Riyadh, pasting the Top_10_Investments page: "Still this page is not showing any investment which should be
+aligned to show that there is one opportunity need to buy"). The main page held NMM.US as a research seat,
+FAST-TRACK day 2 of 3 with its sizing suspended: no ticket, no shares, "0 EXECUTABLE TICKETS". The plan bought it the
+same day, because engine_deferral() reads a held research seat as a label and never as a reason to wait. Two rules
+gave two answers on one name, and the page the owner reads said the opposite of the order. The same happened on
+29 Nov with two names; 31_Final_Decision_Column 1.5.0 then marked the page's sizing as research, which explained the
+gap and did not close it.
+[SEAT-WAIT] TFB_PLAN_SEAT_WAIT = off | observe | on. A qualified name whose main-page seat reads FAST-TRACK with its
+sizing suspended - the engine has not confirmed it yet - is "a seat the main page has not sized". observe: one label,
+"[observe] seat wait: the main page has not sized this seat (fast-track (sizing suspended)) - would wait", and no pick,
+size or reason changes. on: the name waits with the reason "main page seat not sized yet: ...", so the plan buys a
+name on the day the main page sizes it, and the two pages agree. A grace-held seat (already confirmed, missed since)
+and every other seat state are left as they were. The run log gives counts only. off = 1.22.0, value for value.
+
 1.22.0 (2026-12-02): A NAME BACK AFTER A LOSS HAS TO PASS A RE-ENTRY TEST - OFF IN THE CODE, OBSERVE IN THE WORKFLOW
 (owner, 2 Dec 12:37 Riyadh: he does not mind buying again a share the account lost on, but it has to be more
 attractive than before, and the account must not fall into the same trap). 1.21.0 says that a pick is a re-entry; it
@@ -499,7 +514,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.22.0"
+__version__ = "1.23.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -976,6 +991,7 @@ def knobs() -> Dict[str, Any]:
         "reentry": label_mode("TFB_PLAN_REENTRY"),                                # 1.21.0 [RE-ENTRY]
         "reentry_test": gate_mode("TFB_PLAN_REENTRY_TEST"),                       # 1.22.0 [RE-ENTRY-TEST]
         "reentry_losses": int(_env_num("TFB_PLAN_REENTRY_LOSSES", 2, 1, 9)),
+        "seat_wait": gate_mode("TFB_PLAN_SEAT_WAIT"),                             # 1.23.0 [SEAT-WAIT]
     }
 
 
@@ -1551,6 +1567,16 @@ def engine_deferral(why: str, held_max_h: float) -> Tuple[str, str]:
     return w[:120], ""
 
 
+def seat_unsized(label: str) -> str:
+    """1.23.0 [SEAT-WAIT]: the seat state of an engine_deferral() label when the main page holds the name as a
+    research seat it has not sized yet - fast-track with its sizing suspended - else ''."""
+    t = text(label).lower()
+    if not t.startswith("main page seat:"):
+        return ""
+    state = t[len("main page seat:"):].strip()
+    return state if ("fast-track" in state and "suspended" in state) else ""
+
+
 def withholding_pct(symbol: str, ccy: str, wht: float) -> float:
     """1.4.0: the dividend withholding a Saudi-resident holder pays - the US rate for a US listing, none for Tadawul."""
     s, c = text(symbol).upper(), text(ccy).upper()
@@ -1725,6 +1751,14 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         reason, label = ("", "") if q.get("selected") else engine_deferral(q.get("why", ""), k["held_h"])
         if label:
             c["labels"].append(label)
+        # 1.23.0 [SEAT-WAIT]: a seat the main page has not sized yet (fast-track, sizing suspended) waits, so the plan
+        # buys on the day the main page sizes it; observe says so on the name
+        smode, unsized = k.get("seat_wait", "off"), seat_unsized(label)
+        if smode != "off" and unsized:
+            c["seat_wait"] = True
+            if smode == "observe":
+                c["labels"].append("[observe] seat wait: the main page has not sized this seat (%s) - would wait"
+                                   % unsized)
         ed, xd, amt = ev.get("earn_days"), ev.get("exdiv_days"), ev.get("div_amount")
         dt = dividend_tax(q["symbol"], c["ccy"], c["price"], ev, k["div_tax_days"], k["wht"]) if k.get("div_tax") else None
         # 1.15.0 [EXDIV-SHIFT]: an ex-date on or before the plan's session is not "before" it - the plan buys after the
@@ -1777,6 +1811,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             reason = "currency %s is not fundable (%s)" % (c["ccy"] or "?", "/".join(k["ccy"]))
         elif tmode == "on" and retest:                                            # 1.22.0: did not pass the test
             reason = "re-entry test: " + retest
+        elif smode == "on" and unsized:                                           # 1.23.0: not sized yet
+            reason = "main page seat not sized yet: " + unsized
         elif ed is not None and 0 <= ed <= k["earn_days"]:
             reason = "earnings in %d day(s)" % ed
         elif (xd is not None and amt is not None and 0 <= xd <= k["exdiv_days"] and not on_session
@@ -2189,6 +2225,9 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     rtest = {"mode": k.get("reentry_test", "off"), "names": len(tested), "passed": tested.count("PASS"),
              "failed": tested.count("FAIL"), "unread": tested.count("UNREAD"),
              "picks_failed": sum(1 for p in picks if p.get("retest") == "FAIL")}
+    swt = {"mode": k.get("seat_wait", "off"),                                       # 1.23.0 [SEAT-WAIT]
+           "names": sum(1 for c in picks + pipeline if c.get("seat_wait")),
+           "picks": sum(1 for p in picks if p.get("seat_wait"))}
     rdy = {"mode": rmode_ready, "picks": len(picks), "not_ready": 0}
     if rmode_ready != "off":                                        # 1.18.0 [READY]: one closing line per pick
         for p in picks:
@@ -2204,7 +2243,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     return {"picks": picks, "pipeline": pipeline, "nav": nav, "cash": cash_sar, "deployable": deployable,
             "per_pick": alloc, "ranker": ranker, "keep_size": keep_info,
             "confirm": conf, "group_cap": grp, "ready": rdy, "lot_at_cost": lac, "choice": ch, "reentry": ren,
-            "reentry_test": rtest}
+            "reentry_test": rtest, "seat_wait": swt}
 
 
 def pick_status(row: Dict[str, Any], price: Optional[float], held: Dict[str, _dt.date], plan_date: _dt.date,
@@ -2609,6 +2648,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 if rn.get("mode", "off") != "off":
                     _out("re-entry %s: %d of %d pick(s) were held and sold before; %d qualified name(s) in all" % (
                         rn["mode"], rn["picks"], len(plan["picks"]), rn["names"]))
+                sw = plan.get("seat_wait") or {}
+                if sw.get("mode", "off") != "off":                     # 1.23.0: counts only - no symbol
+                    _out("seat wait %s: %d qualified name(s) on a main-page seat not sized yet; %d of them a pick "
+                         "today" % (sw["mode"], sw["names"], sw["picks"]))
                 rt = plan.get("reentry_test") or {}
                 if rt.get("mode", "off") != "off":                     # 1.22.0: counts only - no symbol, no price
                     _out("re-entry test %s: %d name(s) back after a loss; %d passed, %d not passed, %d not read; "
