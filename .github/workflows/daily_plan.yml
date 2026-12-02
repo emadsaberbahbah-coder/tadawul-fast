@@ -1,7 +1,20 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.16.0 (2026-12-01)
+# VERSION 1.17.0 (2026-12-02)
+#
+# 1.17.0: A HOLDING WITH NO MARKET VALUE YET COUNTS AT ITS COST (daily_plan
+# 1.20.0; full review of 2 Dec). On the morning after a buy the ledger lists
+# the new holdings before it has priced them; the plan read the empty value as
+# zero, so the account value, the cash floor and the group shares were too
+# low and the pick too large. TFB_PLAN_LOT_AT_COST is off | observe | on. The
+# code's default is off; this workflow arms observe: a label on each pick with
+# both account values and both amounts of cash to spend, and one run-log line
+# with two counts - no pick, size or reason changes. on takes the account
+# value with those holdings at cost; it changes the size of a buy, so it is
+# the owner's switch. Rollback: TFB_PLAN_LOT_AT_COST=off.
+#
+# (1.16.0, 2026-12-01)
 #
 # 1.16.0: A LOSS LIMIT ON THE ACCOUNT ITSELF (daily_plan 1.19.0; full review
 # of 1 Dec). TFB_PLAN_LOSS_LIMIT is off | observe | on. The code's default is
@@ -244,6 +257,7 @@ jobs:
           TFB_PLAN_LOSS_WINDOW_PCT: ${{ vars.TFB_PLAN_LOSS_WINDOW_PCT || '4' }}
           TFB_PLAN_LOSS_DD_PCT: ${{ vars.TFB_PLAN_LOSS_DD_PCT || '10' }}
           TFB_PLAN_LOSS_MAX_AGE_DAYS: ${{ vars.TFB_PLAN_LOSS_MAX_AGE_DAYS || '6' }}
+          TFB_PLAN_LOT_AT_COST: ${{ vars.TFB_PLAN_LOT_AT_COST || 'observe' }}   # 1.17.0: daily_plan 1.20.0
           TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
           TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
           TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}

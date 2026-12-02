@@ -316,7 +316,7 @@ def test_l8_knobs_workflow_pin_and_lane(monkeypatch):
     k = dp.knobs()
     assert (k["loss_limit"], k["loss_window_d"], k["loss_window_pct"], k["loss_dd_pct"], k["loss_max_age_d"]) == (
         "off", 30, 4.0, 10.0, 6)
-    assert dp.__version__ == "1.19.0"
+    assert dp.__version__ >= "1.19.0"                       # 1.20.0 bumped it
     src = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
     assert "1.19.0 (2026-12-01): A LOSS LIMIT ON THE ACCOUNT ITSELF" in src
     wf = yaml.safe_load((ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))
