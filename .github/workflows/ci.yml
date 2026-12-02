@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.120 (2026-12-02) -- A SEAT THE MAIN PAGE HAS NOT SIZED WAITS
+# VERSION 1.1.121 (2026-12-03) -- THE RE-ENTRY TEST READS THE CHANCE OF PROFIT
+#
+# v1.1.121: run tests/test_daily_plan_v1240_profit_test.py (daily_plan 1.24.0:
+# under TFB_PLAN_REENTRY_BASIS=profit a name back after a loss passes on the
+# record's share of buy calls like it that rose and beat their index, against
+# the reading at the losing entry; the price is one factor) right after
+# tests/test_daily_plan_v1230_seat_wait.py. It is also collected by the
+# whole-suite job.
+#
+# (1.1.120, 2026-12-02) -- A SEAT THE MAIN PAGE HAS NOT SIZED WAITS
 #
 # v1.1.120: run tests/test_daily_plan_v1230_seat_wait.py (daily_plan 1.23.0:
 # a name whose main-page seat is fast-track with its sizing suspended waits;
@@ -1471,6 +1480,7 @@ jobs:
             tests/test_daily_plan_v1220_reentry_test.py \
             tests/test_call_outcomes.py \
             tests/test_daily_plan_v1230_seat_wait.py \
+            tests/test_daily_plan_v1240_profit_test.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \
