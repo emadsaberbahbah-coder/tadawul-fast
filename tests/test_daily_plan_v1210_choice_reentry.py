@@ -160,6 +160,24 @@ def test_c1_the_choice_label():
     assert syms(cap) == ["AAA.US"] and waiting(cap, "HL1.US").startswith("sector cap")
     assert (cap["choice"]["could"], cap["choice"]["other"]) == (1, 1)
     assert said(cap, "AAA.US", "choice")[0].endswith("1 held by another rule) - no other name to choose from")
+    # Codex P2 on #1139: "next in line" is said before any sector is read. A name next in line that the sector limit
+    # with holdings would keep out even if it stood first was never a choice
+    pair = [qrow(1, "DDD.US", "Technology", 30.0, ""), qrow(2, "AAA.US", "Financials", 28.0, "")]
+
+    def two(lots_rows, **kn):
+        return dp.decide(dp.read_qualified(board(qual=pair)), dp.read_sources([SRC2]), dp.read_calendar(CAL2, []),
+                         read(*lots_rows), 40000.0, 2, K(plan_date=DAY, picks=1, **BOTH, **kn))
+    blocked = two([held("HL3.US"), held("HL1.US")], sector_held_max=1)             # a bank is held; the limit is one
+    assert syms(blocked) == ["DDD.US"] and waiting(blocked, "AAA.US").startswith("next in line")
+    assert (blocked["choice"]["could"], blocked["choice"]["other"]) == (1, 1)
+    assert said(blocked, "DDD.US", "choice")[0].endswith("1 held by another rule) - no other name to choose from")
+    free = two([held("HL3.US"), held("HL1.US")], sector_held_max=2)                # the limit leaves room for one more
+    assert (free["choice"]["could"], free["choice"]["other"]) == (2, 0)
+    assert "no other name" not in said(free, "DDD.US", "choice")[0]
+    unset = two([held("HL3.US"), held("HL1.US")])                                  # no limit with holdings at all
+    assert (unset["choice"]["could"], unset["choice"]["other"]) == (2, 0)
+    elsewhere = two([held("HL3.US")], sector_held_max=1)                           # the held name is in another sector
+    assert (elsewhere["choice"]["could"], elsewhere["choice"]["other"]) == (2, 0)
     # no pick at all: nothing to label, and the counts are still there for the run log
     none = run(grid(held("AAA.US"), held("BBB.US"), held("CCC.US"), held("DDD.US")), **BOTH)
     assert syms(none) == [] and none["choice"]["could"] == 0 and none["choice"]["held"] == 4

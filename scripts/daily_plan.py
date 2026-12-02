@@ -232,8 +232,9 @@ stopped out twelve days earlier and came back on the first morning its cool-down
 thing the plan remembers about a sale, and nothing counts how second entries do.
 [CHOICE] TFB_PLAN_CHOICE = off | observe ('on' reads as observe): each pick says "[observe] choice: N of M qualified name(s) could be bought
 today (...)" with the count held, inside the cool-down, in a currency the account does not fund, and held by another
-rule; "could be bought" is the picks plus the names left only for their place in line or for cash. When the picks are
-all of them the label ends "- no other name to choose from".
+rule; "could be bought" is the picks plus the names left only for their place in line or for cash - a name next in
+line counts only if the sector limit with holdings would let it in had it stood first (Codex P2 on #1139). When the
+picks are all of them the label ends "- no other name to choose from".
 [RE-ENTRY] TFB_PLAN_REENTRY = off | observe: read_ledger_lots() returns 'sold', each closed name's latest sale (days
 ago, and the ledger's realised result of the lots sold that day). A qualified name that is not held and is past its
 cool-down says "[observe] re-entry: last sold N day(s) ago at a loss | at a gain". Both are labels: no pick, size or
@@ -2082,10 +2083,17 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             p["labels"].append("account value: %d holding(s) could not be valued (no market value, and no shares, "
                                "price or rate to cost them) - the account value may be understated" % lac["unpriced"])
     # 1.21.0 [CHOICE]: how many names the picks were chosen from. "Could be bought" = the picks and the names left
-    # only for their place in line or for cash; the sector checks, like every earlier gate, are another rule
+    # only for their place in line or for cash; the sector checks, like every earlier gate, are another rule.
+    # choose() says "next in line" before it reads a sector, so such a name is counted only when the sector limit
+    # with holdings would let it in had it stood first (Codex P2 on #1139); the day's own sector cap counts picks
+    # alone, so a name standing first always passes it
+    def first_in_line(c: Dict[str, Any]) -> bool:
+        return not (held_max > 0 and held_sec.get(sector_key(c["sector"]) or "?", 0) >= held_max)
+
     waits = [text(c.get("waiting")) for c in pipeline]
     ch = {"mode": k.get("choice", "off"), "qualified": len(qualified), "picked": len(picks),
-          "could": len(picks) + sum(1 for _c, why in left if why[0] in ("next", "cash", "keep")),
+          "could": len(picks) + sum(1 for c, why in left
+                                    if why[0] in ("cash", "keep") or (why[0] == "next" and first_in_line(c))),
           "held": sum(1 for w in waits if w.startswith("already held")),
           "cooldown": sum(1 for w in waits if w.startswith("sold ")),
           "currency": sum(1 for w in waits if w.startswith("currency "))}
