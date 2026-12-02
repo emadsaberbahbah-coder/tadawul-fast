@@ -223,6 +223,28 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.24.0 (2026-12-03): THE RE-ENTRY TEST ASKS FOR A HIGHER CHANCE OF PROFIT, NOT ONLY A HIGHER PRICE - OFF IN THE
+CODE, OBSERVE IN THE WORKFLOW (owner, 2 Dec 16:27 Riyadh: "more attractive" means a higher credibility of making a
+profit, not only the price; profit is what matters). 1.22.0 passed a name back after a loss when its price stood above
+the price it was last bought at. A price is not a chance of profit: a name can stand higher and still be a call of a
+kind that has not made money.
+[PROFIT-TEST] TFB_PLAN_REENTRY_BASIS = price (the code's default: 1.22.0, value for value) | profit. Under profit the
+test that TFB_PLAN_REENTRY_TEST (off | observe | on) applies to the same names - not held, past the cool-down, latest
+sale at a loss - reads the measured chance of profit:
+  1. the losing streak: its last TFB_PLAN_REENTRY_LOSSES (2) sales in a row closed at a loss - not passed (1.22.0);
+  2. the record now: the Forecast_Record row of buy calls like it at one month (honest_read) - the share that rose
+     must be at least TFB_PLAN_REENTRY_ROSE_MIN (55) %, the share that beat the index at least
+     TFB_PLAN_REENTRY_BEAT_MIN (50) %, on at least TFB_PLAN_REENTRY_MIN_CALLS (20) calls;
+  3. the record then: the same reading in the honest label of the plan row the losing lot was bought from (the
+     latest EXECUTED pick of the name in the ledger's 30 days) - now must stand at least TFB_PLAN_REENTRY_MARGIN (5)
+     points above it, so the chance of profit is clearly higher than at the entry that lost;
+  4. the main page: a seat it has not sized (fast-track, sizing suspended) is not a confirmation - not passed;
+  5. the price is one factor: at or below the price it was last bought at, the margin of 3 is doubled, and with no
+     reading kept from the losing entry the floor of 2 rises by that doubled margin (55 + 10 = 65 %).
+Not measured now (no record row, too few calls, no forecast) is "not read" and holds nothing, as in 1.22.0. No reading
+at the losing entry (an older entry, a cut without the honest label) leaves step 3 out and says so. The labels name
+every number; the run log gives counts and the basis only.
+
 1.23.0 (2026-12-02): A NAME THE MAIN PAGE HAS NOT SIZED WAITS - OFF IN THE CODE, OBSERVE IN THE WORKFLOW (owner, 2 Dec
 16:07 Riyadh, pasting the Top_10_Investments page: "Still this page is not showing any investment which should be
 aligned to show that there is one opportunity need to buy"). The main page held NMM.US as a research seat,
@@ -514,7 +536,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.23.0"
+__version__ = "1.24.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -835,6 +857,17 @@ def gate_mode(name: str) -> str:
     return v if v in ("off", "observe", "on") else "off"
 
 
+def profit_needs_record(k: Dict[str, Any]) -> bool:
+    """1.24.0 [PROFIT-TEST] PURE: the profit test reads the Forecast_Record whether or not the honest labels are on
+    (Codex P2 on #1144: with TFB_PLAN_HONEST=off the test read nothing and every name was 'not read')."""
+    return k.get("reentry_test", "off") != "off" and k.get("reentry_basis", "price") == "profit"
+
+
+def reentry_basis() -> str:
+    """1.24.0 [PROFIT-TEST]: price (the code's default, 1.22.0) | profit; any other word is price."""
+    return "profit" if _env("TFB_PLAN_REENTRY_BASIS", "price").strip().lower() == "profit" else "price"
+
+
 GROUP_RATE = "lenders and property"                                               # 1.18.0 [GROUP-CAP]
 GROUP_SHIP = "shipping"
 _SHIP_NAME = ("tanker", "shipping", "maritime", "ship lease", "bulkers", "bulk carriers")
@@ -992,6 +1025,11 @@ def knobs() -> Dict[str, Any]:
         "reentry_test": gate_mode("TFB_PLAN_REENTRY_TEST"),                       # 1.22.0 [RE-ENTRY-TEST]
         "reentry_losses": int(_env_num("TFB_PLAN_REENTRY_LOSSES", 2, 1, 9)),
         "seat_wait": gate_mode("TFB_PLAN_SEAT_WAIT"),                             # 1.23.0 [SEAT-WAIT]
+        "reentry_basis": reentry_basis(),                                         # 1.24.0 [PROFIT-TEST]
+        "reentry_rose_min": _env_num("TFB_PLAN_REENTRY_ROSE_MIN", 55.0, 0.0, 100.0),
+        "reentry_beat_min": _env_num("TFB_PLAN_REENTRY_BEAT_MIN", 50.0, 0.0, 100.0),
+        "reentry_margin": _env_num("TFB_PLAN_REENTRY_MARGIN", 5.0, 0.0, 50.0),
+        "reentry_min_calls": int(_env_num("TFB_PLAN_REENTRY_MIN_CALLS", 20, 1, 10000)),
     }
 
 
@@ -1577,6 +1615,63 @@ def seat_unsized(label: str) -> str:
     return state if ("fast-track" in state and "suspended" in state) else ""
 
 
+_HONEST_1M = re.compile(r"honest 1M [^()]*\([^():]*: (\d+(?:\.\d+)?)% rose, (\d+(?:\.\d+)?)% beat [^,()]*, (\d+) calls\)")
+
+
+def entry_reads(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """1.24.0 [PROFIT-TEST] PURE: per symbol, the one-month record reading on the plan row its latest bought lot came
+    from - the newest EXECUTED pick in the ledger rows given - {"date", "rose", "beat", "calls"}; a name whose newest
+    bought pick carries no honest 1M label is left out."""
+    best: Dict[str, Tuple[_dt.date, Dict[str, Any]]] = {}
+    for d in rows:
+        day = parse_date(d.get("Plan Date"))
+        sym = text(d.get("Symbol")).upper()
+        if day is None or not sym or text(d.get("Kind")) != "PICK" or text(d.get("Status")) != "EXECUTED":
+            continue
+        if sym in best and best[sym][0] >= day:
+            continue
+        m = _HONEST_1M.search(text(d.get("Labels")))
+        best[sym] = (day, {"date": day.isoformat(), "rose": float(m.group(1)), "beat": float(m.group(2)),
+                           "calls": int(m.group(3))} if m else {})
+    return {s: v for s, (_, v) in best.items() if v}
+
+
+def profit_test(now: Optional[Dict[str, Any]], then: Optional[Dict[str, Any]], price: Optional[float],
+                paid: Optional[float], unsized: str, k: Dict[str, Any]) -> Tuple[str, str]:
+    """1.24.0 [PROFIT-TEST] PURE: (PASS | FAIL | UNREAD, words) for a name back after a loss whose losing streak is
+    under the limit. now is honest_read() at one month; then is entry_reads()'s reading at the losing entry."""
+    row = (now or {}).get("row") or {}
+    rose, beat, calls = row.get("rose"), row.get("beat"), int(row.get("calls") or 0)
+    if not now or now.get("honest") is None or rose is None or beat is None:
+        return "UNREAD", "the record does not measure buy calls like it at one month (%s)" % (
+            (now or {}).get("why") or "no reading")
+    if calls < k.get("reentry_min_calls", 20):
+        return "UNREAD", "the record holds only %d buy call(s) like it (needs %d)" % (calls, k.get("reentry_min_calls", 20))
+    low = bool(price and paid and price <= paid)
+    margin = k.get("reentry_margin", 5.0) * (2 if low else 1)
+    fails = []
+    floor = k.get("reentry_rose_min", 55.0) + (margin if low and not then else 0.0)   # no entry reading: the floor
+    if rose < floor:
+        fails.append("only %s%% of buy calls like it rose (needs %s%%)" % (fmt(rose, 0), fmt(floor, 0)))
+    if beat < k.get("reentry_beat_min", 50.0):
+        fails.append("only %s%% beat %s (needs %s%%)" % (fmt(beat, 0), row.get("index") or "its index",
+                                                      fmt(k.get("reentry_beat_min", 50.0), 0)))
+    if then and rose < then["rose"] + margin:
+        fails.append("%s%% rose now against %s%% at the losing entry of %s - not %s points higher" % (
+            fmt(rose, 0), fmt(then["rose"], 0), then["date"], fmt(margin, 0)))
+    if unsized:
+        fails.append("the main page has not sized its seat (%s)" % unsized)
+    where = ("at or below the price it was last bought at (%s against %s), so the margin is doubled" % (fmt(price), fmt(paid))
+             if low else "above the price it was last bought at (%s against %s)" % (fmt(price), fmt(paid))
+             if price and paid else "no price to set against the last buy")
+    then_words = ("against %s%% at the losing entry of %s" % (fmt(then["rose"], 0), then["date"]) if then
+                  else "no reading kept from the losing entry")
+    if fails:
+        return "FAIL", "; ".join(fails) + "; " + where
+    return "PASS", "%s%% of %d buy calls like it rose and %s%% beat %s, %s; %s" % (
+        fmt(rose, 0), calls, fmt(beat, 0), row.get("index") or "its index", then_words, where)
+
+
 def withholding_pct(symbol: str, ccy: str, wht: float) -> float:
     """1.4.0: the dividend withholding a Saudi-resident holder pays - the US rate for a US listing, none for Tadawul."""
     s, c = text(symbol).upper(), text(ccy).upper()
@@ -1787,12 +1882,24 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             priced = bool(c["price"] and c["price"] > 0)
             if trip.get("losses", 0) >= k.get("reentry_losses", 2):
                 retest = "its last %d sale(s) in a row closed at a loss" % trip["losses"]
+            elif k.get("reentry_basis", "price") == "profit":                     # 1.24.0 [PROFIT-TEST]
+                now = honest_read(q["symbol"], src, k["record"], "1M") if k.get("record") else None
+                verdict, words = profit_test(now, (k.get("entry_reads") or {}).get(text(q["symbol"]).upper()),
+                                             c["price"] if priced else None, paid, unsized, k)
+                if verdict == "FAIL":
+                    retest = "the chance of profit is not clearly higher - " + words
+                else:
+                    c["retest"] = verdict
+                    c["labels"].append("%sre-entry test: %s - %s" % (
+                        said, "passed" if verdict == "PASS" else "not read", words))
             elif paid and priced and c["price"] <= paid:
                 retest = "still at or below the price it was last bought at (%s against %s)" % (fmt(c["price"]),
                                                                                               fmt(paid))
             if retest:
                 c["retest"] = "FAIL"
                 c["labels"].append("%sre-entry test: not passed - %s" % (said, retest))
+            elif c.get("retest"):                                                 # 1.24.0: said above
+                pass
             elif paid and priced:
                 c["retest"] = "PASS"
                 c["labels"].append("%sre-entry test: passed - above the price it was last bought at (%s against %s)"
@@ -2225,6 +2332,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     rtest = {"mode": k.get("reentry_test", "off"), "names": len(tested), "passed": tested.count("PASS"),
              "failed": tested.count("FAIL"), "unread": tested.count("UNREAD"),
              "picks_failed": sum(1 for p in picks if p.get("retest") == "FAIL")}
+    if k.get("reentry_basis", "price") == "profit":                                # 1.24.0: price keeps 1.23.0's keys
+        rtest["basis"] = "profit"
     swt = {"mode": k.get("seat_wait", "off"),                                       # 1.23.0 [SEAT-WAIT]
            "names": sum(1 for c in picks + pipeline if c.get("seat_wait")),
            "picks": sum(1 for p in picks if p.get("seat_wait"))}
@@ -2606,7 +2715,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     k["regime"] = regime_rule(reg, k["regime_mode"], k["regime_block"], k["regime_ccy"],
                                               k.get("regime_watch", ()))
                     _out(k["regime"]["note"] + (" - %s" % k["regime_mode"] if k["regime"]["blocks"] else ""))
-                if k.get("honest", "off") != "off":                      # 1.12.0 [HONEST]: one read per cut
+                if k.get("honest", "off") != "off" or profit_needs_record(k):   # 1.12.0 [HONEST]; 1.24.0: the test
                     try:
                         k["record"] = read_record(_read(book, RECORD_TAB, "A1:Z400"))
                     except Exception as e:  # noqa: BLE001 - the labels are left out; the cut goes on
@@ -2625,6 +2734,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 k["plan_date"], k["cut_at"] = today, now            # 1.15.0 [EXDIV-SHIFT]: each listing's session
                 k["prior_sizes"] = prior_sizes                       # 1.16.0 [KEEP-SIZE]
                 k["confirm_history"] = history                       # 1.18.0 [CONFIRM]
+                if k.get("reentry_basis", "price") == "profit":            # 1.24.0 [PROFIT-TEST]: the entries
+                    k["entry_reads"] = entry_reads(older)
                 plan = decide(qualified, sources, cal, lots, cash, mps, k, prior_picks=prev_picks)
                 cf, gp, rd = plan.get("confirm") or {}, plan.get("group_cap") or {}, plan.get("ready") or {}
                 if cf.get("mode", "off") != "off":                     # 1.18.0: counts only
@@ -2654,9 +2765,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                          "today" % (sw["mode"], sw["names"], sw["picks"]))
                 rt = plan.get("reentry_test") or {}
                 if rt.get("mode", "off") != "off":                     # 1.22.0: counts only - no symbol, no price
-                    _out("re-entry test %s: %d name(s) back after a loss; %d passed, %d not passed, %d not read; "
-                         "%d pick(s) today did not pass" % (rt["mode"], rt["names"], rt["passed"], rt["failed"],
-                                                            rt["unread"], rt["picks_failed"]))
+                    _out("re-entry test %s%s: %d name(s) back after a loss; %d passed, %d not passed, %d not read; "
+                         "%d pick(s) today did not pass" % (
+                             rt["mode"], " (chance of profit)" if rt.get("basis") == "profit" else "", rt["names"],
+                             rt["passed"], rt["failed"], rt["unread"], rt["picks_failed"]))
                 ls = k.get("loss") or {}
                 if ls.get("mode", "off") != "off":                     # 1.19.0: the state and a count, no figure
                     hit = (sum(1 for c in plan["pipeline"] if text(c.get("waiting")).startswith("loss limit:"))
