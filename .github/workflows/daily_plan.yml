@@ -1,7 +1,21 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.20.0 (2026-12-02)
+# VERSION 1.21.0 (2026-12-03)
+#
+# 1.21.0: THE RE-ENTRY TEST ASKS FOR A HIGHER CHANCE OF PROFIT (daily_plan
+# 1.24.0; owner, 2 Dec 16:27 Riyadh: "more attractive" means a higher
+# credibility of making a profit, not only the price). TFB_PLAN_REENTRY_BASIS
+# is price | profit. The code's default is price (1.22.0); this workflow sets
+# profit: the test reads the share of buy calls like it that rose and beat
+# their index at one month (TFB_PLAN_REENTRY_ROSE_MIN 55, _BEAT_MIN 50, on at
+# least _MIN_CALLS 20), asks for TFB_PLAN_REENTRY_MARGIN (5) points more than
+# at the losing entry (doubled when the price is at or below the last buy),
+# and a seat the main page has sized. The test's mode is unchanged
+# (TFB_PLAN_REENTRY_TEST, observe here): labels and run-log counts only.
+# Rollback: set TFB_PLAN_REENTRY_BASIS to price.
+#
+# (1.20.0, 2026-12-02)
 #
 # 1.20.0: A NAME THE MAIN PAGE HAS NOT SIZED WAITS (daily_plan 1.23.0;
 # owner, 2 Dec: the main page showed no investment while the plan bought one).
@@ -300,6 +314,11 @@ jobs:
           TFB_PLAN_REENTRY_TEST: ${{ vars.TFB_PLAN_REENTRY_TEST || 'observe' }}   # 1.19.0: daily_plan 1.22.0
           TFB_PLAN_REENTRY_LOSSES: ${{ vars.TFB_PLAN_REENTRY_LOSSES || '2' }}
           TFB_PLAN_SEAT_WAIT: ${{ vars.TFB_PLAN_SEAT_WAIT || 'observe' }}   # 1.20.0: daily_plan 1.23.0
+          TFB_PLAN_REENTRY_BASIS: ${{ vars.TFB_PLAN_REENTRY_BASIS || 'profit' }}   # 1.21.0: daily_plan 1.24.0
+          TFB_PLAN_REENTRY_ROSE_MIN: ${{ vars.TFB_PLAN_REENTRY_ROSE_MIN || '55' }}
+          TFB_PLAN_REENTRY_BEAT_MIN: ${{ vars.TFB_PLAN_REENTRY_BEAT_MIN || '50' }}
+          TFB_PLAN_REENTRY_MARGIN: ${{ vars.TFB_PLAN_REENTRY_MARGIN || '5' }}
+          TFB_PLAN_REENTRY_MIN_CALLS: ${{ vars.TFB_PLAN_REENTRY_MIN_CALLS || '20' }}
           TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
           TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
           TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}

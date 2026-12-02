@@ -162,7 +162,7 @@ def test_k1_knobs_workflow_pin_and_lane(monkeypatch):
                       ("yes", "off"), ("", "off")):
         monkeypatch.setenv("TFB_PLAN_SEAT_WAIT", raw)
         assert dp.knobs()["seat_wait"] == want, raw
-    assert dp.__version__ == "1.23.0"
+    assert dp.__version__ >= "1.23.0"                       # 1.24.0 bumped it
     src = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
     assert "1.23.0 (2026-12-02): A NAME THE MAIN PAGE HAS NOT SIZED WAITS" in src
     wf = yaml.safe_load((ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))
