@@ -70,7 +70,7 @@ def said(p, sym):
 def test_a1_a_priced_ledger_reads_as_it_always_did():
     r = read(OLD, lot("HL1.US", mv="12,500.50"), lot("OUT.US", status="Inactive", sold="2026-11-05"))
     assert r["mv_sar"] == pytest.approx(72500.5) and r["mv_by"] == {"HL3.US": 60000.0, "HL1.US": 12500.5}
-    assert r["unvalued"] == {} and r["unpriced"] == 0 and r["found"] is True
+    assert r["unvalued"] == {} and r["replaced"] == {} and r["unpriced"] == 0 and r["found"] is True
     assert set(r["held"]) == {"HL3.US", "HL1.US"} and r["recent"] == {"OUT.US": 5}
 
 
@@ -125,10 +125,25 @@ def test_a1_older_ledger_shapes_and_no_ledger():
     assert r["unvalued"] == {} and r["unpriced"] == 1 and r["mv_sar"] == 60000.0
     # no header at all: both keys are there and empty
     r = dp.read_ledger_lots([["nothing"]], DAY, 10)
-    assert r == {"held": {}, "recent": {}, "mv_sar": 0.0, "found": False, "mv_by": {}, "unvalued": {}, "unpriced": 0}
+    assert r == {"held": {}, "recent": {}, "mv_sar": 0.0, "found": False, "mv_by": {}, "unvalued": {}, "replaced": {},
+                 "unpriced": 0}
     # the rate column is found by its own name, whatever its place
     moved = [HEAD[:15] + ["Market Value SAR", "FX→SAR"], ["FGN.L", "x", "GBX", "Active", "2026-11-09", 150, 200] + [""] * 8 + ["", 0.05]]
     assert dp.read_ledger_lots(moved, DAY, 10)["unvalued"] == {"FGN.L": pytest.approx(1500.0)}
+
+
+def test_a1_a_below_zero_figure_is_kept_aside_for_the_cost_to_replace():
+    """Codex P2 on #1138: a lot that carries a below-zero figure is costed, and the figure is what the cost replaces."""
+    r = read(OLD, lot("NW1.US", mv="-30,000", price=20, shares=400))
+    assert r["unvalued"] == {"NW1.US": pytest.approx(30000.0)} and r["replaced"] == {"NW1.US": -30000.0}
+    assert r["mv_sar"] == 30000.0 and r["mv_by"] == {"HL3.US": 60000.0, "NW1.US": -30000.0}      # as 1.19.0 read them
+    # an empty or zero cell replaces nothing; two below-zero lots of one name add up; a priced lot is never replaced
+    assert read(lot("NW1.US", mv=""), lot("NW2.US", mv=0))["replaced"] == {}
+    r = read(lot("TWO.US", mv="5,000"), lot("TWO.US", mv=-100), lot("TWO.US", mv="-50.5"))
+    assert r["replaced"] == {"TWO.US": pytest.approx(-150.5)} and r["mv_by"] == {"TWO.US": pytest.approx(4849.5)}
+    # a below-zero lot that cannot be costed is replaced by nothing: it stays as it was read
+    r = read(OLD, lot("NW9.US", mv=-500, shares=""))
+    assert r["replaced"] == {} and r["unvalued"] == {} and r["unpriced"] == 1 and r["mv_sar"] == 59500.0
 
 
 # ----------------------------------------------------------------------------- A2
@@ -155,7 +170,7 @@ def test_a3_off_is_the_plan_as_it_was():
     k = K(plan_date=DAY)
     args = (dp.read_qualified(board(qual=QUAL)), dp.read_sources([SRC]), dp.read_calendar(CAL, []))
     lots = dp.read_ledger_lots(MORNING_AFTER, DAY, 10)
-    bare = {x: v for x, v in lots.items() if x not in ("unvalued", "unpriced")}
+    bare = {x: v for x, v in lots.items() if x not in ("unvalued", "replaced", "unpriced")}
     a, b = dp.decide(*args, lots, 20000.0, 2, k), dp.decide(*args, bare, 20000.0, 2, K(plan_date=DAY))
     a.pop("ranker"), b.pop("ranker")                                    # holds the candidates by identity
     assert a == b
@@ -204,6 +219,37 @@ def test_a5_on_sizes_the_picks_on_the_whole_account():
     a, b = run(priced), run(priced, lot_at_cost="on")
     assert sizes(a) == sizes(b) and a["nav"] == b["nav"] == 170000.0
     assert b["lot_at_cost"]["lots"] == 0 and not any(said(b, s) for s in syms(b))
+
+
+def test_a5_the_cost_replaces_a_below_zero_figure_it_is_not_added_to_it():
+    """Codex P2 on #1138, its own case: 60,000 priced, a lot that reads -30,000 and cost 30,000, 20,000 cash."""
+    g = grid(OLD, lot("NW1.US", mv="-30,000", price=20, shares=400))
+    off, obs, on = run(g), run(g, lot_at_cost="observe"), run(g, lot_at_cost="on")
+    assert off["nav"] == 50000.0 and off["deployable"] == pytest.approx(15000.0)        # as 1.19.0 read it
+    assert off["lot_at_cost"]["nav_cost"] == 50000.0 and off["lot_at_cost"]["spend_cost"] == pytest.approx(15000.0)
+    assert on["nav"] == 110000.0 and on["deployable"] == pytest.approx(9000.0)          # 60,000 + 30,000 + 20,000
+    assert 20000.0 - sum(a for _, _, a in sizes(on)) >= 0.10 * 110000.0 - 1e-6           # the floor is kept
+    assert (obs["nav"], obs["deployable"]) == (off["nav"], off["deployable"]) and sizes(obs) == sizes(off)
+    assert obs["lot_at_cost"]["nav_cost"] == 110000.0 and obs["lot_at_cost"]["spend_cost"] == pytest.approx(9000.0)
+    assert said(obs, syms(obs)[0]) == [
+        "[observe] account value: 1 holding(s) had no market value at the cut; at cost the account is 110,000 SAR, "
+        "not 50,000, and the cash to spend 9,000 SAR, not 15,000 - this size may be too large"]
+    # a lot partly priced: only the below-zero part is replaced
+    g2 = grid(OLD, lot("NW1.US", mv="10,000"), lot("NW1.US", mv="-4,000", price=20, shares=400))
+    assert run(g2, lot_at_cost="on")["nav"] == 60000.0 + 10000.0 + 30000.0 + 20000.0
+    # the figure of a lot that cannot be costed is not taken out: nothing replaces it
+    g3 = grid(OLD, lot("NW9.US", mv="-4,000", shares=""))
+    assert run(g3, lot_at_cost="on")["nav"] == run(g3)["nav"] == 56000.0 + 20000.0
+    # the ledger's total is never read below nothing, as before: -5,000 that cannot be costed, and 30,000 at cost
+    g6 = grid(lot("NW9.US", mv="-5,000", shares=""), lot("NW1.US", price=20, shares=400))
+    assert run(g6)["nav"] == 20000.0 and run(g6, lot_at_cost="on")["nav"] == 20000.0 + 30000.0
+    # in its group too: a bank that reads -20,000 and cost 60,000 is 60 of 140, not 40 of 140
+    g4 = grid(OLD, lot("HL1.US", mv="-20,000", price=40, shares=400))
+    assert waiting(run(g4, group_cap="on", lot_at_cost="on"), "AAA.US") == (
+        "group limit: lenders and property is 42.9% of the account (limit 30%)")
+    g5 = grid(OLD, lot("HL1.US", mv="45,000"), lot("HL1.US", mv="-5,000", price=10, shares=400))   # 45 + 15 of 140
+    assert waiting(run(g5, group_cap="on", lot_at_cost="on"), "AAA.US") == (
+        "group limit: lenders and property is 42.9% of the account (limit 30%)")
 
 
 # ----------------------------------------------------------------------------- A6
