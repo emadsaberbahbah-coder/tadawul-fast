@@ -223,6 +223,26 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.20.0 (2026-12-02): A HOLDING WITH NO MARKET VALUE YET COUNTS AT ITS COST - OFF IN THE CODE, OBSERVE IN THE WORKFLOW
+(full review of 2 Dec 2026; owner, 2 Dec 09:21 Riyadh: "let's make full review for what happend yesterday in IBKR And
+the lessons that can get and developed from today plan"). The account value is the ledger's market value plus the
+cash; the cash floor, the per-pick cap and the group shares are all taken from it. read_ledger_lots() read an empty
+'Market Value SAR' cell as zero. On the morning after a buy the ledger lists the new holdings as Active before its own
+refresh has priced them: at the cut of 1 Dec three holdings bought the session before had no market value (the ledger
+priced them 21 minutes later), the account value was understated by about a quarter, the 10 % floor with it, and the
+pick was sized at close to twice what the same plan gave it on 2 Dec with the same cash. Bought at that size, the cash
+would have ended under the floor, with no page saying so. The group cap of 1.18.0 read the same zero, so a name bought
+yesterday was missing from its group on exactly the morning the group had grown.
+[LOT-AT-COST] TFB_PLAN_LOT_AT_COST = off | observe | on. An Active lot whose market value is empty, not a number, or
+not above zero is costed at its shares x its buy price x its rate to SAR (the ledger's own 'FX→SAR' cell when it
+holds one, else the plan's rate for the lot's currency, else the rate its listing implies: .US dollars, .SR riyals).
+on adds that cost to the account value and to the holding's own value for the group cap, and says so on each pick.
+observe changes no figure: each pick carries "[observe] account value: ..." with the two account values and the two
+amounts of cash to spend, and the run log gives the count. A lot that cannot be costed (no shares, no price, or a
+currency the plan has no rate for) is counted and said, never guessed. A below-zero figure in the cell is replaced by
+the cost, not added to it (Codex P2 on #1138). off = 1.19.0, value for value: the three new keys of
+read_ledger_lots() ('unvalued', 'replaced', 'unpriced') are read by no other rule.
+
 1.19.0 (2026-12-01): A LOSS LIMIT ON THE ACCOUNT ITSELF - OFF IN THE CODE, OBSERVE IN THE WORKFLOW (full review of
 1 Dec 2026, improvement plan: "no new buys after a set loss"; owner, 1 Dec 09:33 Riyadh: "ok let's build all needs and
 requreimnts ... plus do other recommdadtions that you recommended"). Every rule of the plan reads a stock or the
@@ -442,7 +462,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.19.0"
+__version__ = "1.20.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -908,6 +928,7 @@ def knobs() -> Dict[str, Any]:
         "loss_window_pct": _env_num("TFB_PLAN_LOSS_WINDOW_PCT", 4.0, 1.0, 50.0),
         "loss_dd_pct": _env_num("TFB_PLAN_LOSS_DD_PCT", 10.0, 2.0, 80.0),
         "loss_max_age_d": int(_env_num("TFB_PLAN_LOSS_MAX_AGE_DAYS", 6, 1, 30)),
+        "lot_at_cost": gate_mode("TFB_PLAN_LOT_AT_COST"),                         # 1.20.0 [LOT-AT-COST]
     }
 
 
@@ -1358,15 +1379,38 @@ def read_calendar(cal: Sequence[Sequence[Any]], div: Sequence[Sequence[Any]],
     return out
 
 
+def lot_rate(symbol: str, ccy: str, fx_cell: Any) -> Optional[float]:
+    """1.20.0 [LOT-AT-COST]: SAR per unit of a lot's currency - the ledger's own rate when the row holds one, else the
+    plan's rate for the lot's currency, else the rate the listing implies; None when none of them is known."""
+    fx = num(fx_cell)
+    if fx is not None and fx > 0:
+        return fx
+    c = text(ccy).upper()
+    if c in FX_TO_SAR:
+        return FX_TO_SAR[c]
+    if c:                                                           # a currency the plan has no rate for: not guessed
+        return None
+    s = text(symbol).upper()
+    return FX_TO_SAR["USD"] if s.endswith(".US") else FX_TO_SAR["SAR"] if s.endswith(".SR") else None
+
+
 def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown: int) -> Dict[str, Any]:
-    """Active lots (symbol -> buy date, sector unknown), their SAR value, and names sold inside the cool-down."""
+    """Active lots (symbol -> buy date, sector unknown), their SAR value, and names sold inside the cool-down.
+    1.20.0 [LOT-AT-COST]: 'unvalued' is the cost in SAR of each Active lot with no market value yet (by symbol),
+    'replaced' the below-zero figure such a lot carried in its place (by symbol; the cost takes its place, it is not
+    added to it), and 'unpriced' the number of such lots that cannot be costed; 'mv_sar' and 'mv_by' are as they
+    always were."""
     h, col = table_index(values, ("Symbol", "Status", "Buy Date"))
     held: Dict[str, _dt.date] = {}
     recent: Dict[str, int] = {}
     mv = 0.0
     mv_by: Dict[str, float] = {}                                    # 1.18.0 [GROUP-CAP]: SAR value per holding
+    unvalued: Dict[str, float] = {}                                 # 1.20.0 [LOT-AT-COST]
+    replaced: Dict[str, float] = {}
+    unpriced = 0
     if h is None:
-        return {"held": held, "recent": recent, "mv_sar": 0.0, "found": False, "mv_by": mv_by}
+        return {"held": held, "recent": recent, "mv_sar": 0.0, "found": False, "mv_by": mv_by,
+                "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced}
     for r in list(values)[h + 1:]:
         sym = text(cell(r, col.get("Symbol"))).upper()
         if not sym:
@@ -1377,11 +1421,22 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
             held[sym] = max(bd, held.get(sym, bd))
             mv += num(cell(r, col.get("Market Value SAR"))) or 0.0
             mv_by[sym] = mv_by.get(sym, 0.0) + (num(cell(r, col.get("Market Value SAR"))) or 0.0)
+            seen = num(cell(r, col.get("Market Value SAR")))
+            if seen is None or seen <= 0:                           # 1.20.0: listed as held, not priced yet
+                shares, paid = num(cell(r, col.get("Shares"))), num(cell(r, col.get("Buy Price")))
+                rate = lot_rate(sym, cell(r, col.get("Ccy")), cell(r, col.get("FX\u2192SAR")))
+                if shares is not None and shares > 0 and paid is not None and paid > 0 and rate is not None:
+                    unvalued[sym] = unvalued.get(sym, 0.0) + shares * paid * rate
+                    if seen is not None and seen < 0:               # the figure the cost takes the place of
+                        replaced[sym] = replaced.get(sym, 0.0) + seen
+                else:
+                    unpriced += 1
         else:
             sd = parse_date(cell(r, col.get("Sell Date")))
             if sd is not None and 0 <= (today - sd).days <= cooldown:
                 recent[sym] = min((today - sd).days, recent.get(sym, 10 ** 6))
-    return {"held": held, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by}
+    return {"held": held, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by,
+            "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced}
 
 
 def held_target_hours(s: str) -> Optional[float]:
@@ -1563,6 +1618,17 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
            prior_picks: Sequence[str] = ()) -> Dict[str, Any]:
     """Picks and pipeline from the engine's merit list. Never raises on a malformed row: it goes to the pipeline."""
     nav = max(0.0, lots.get("mv_sar", 0.0)) + max(0.0, cash_sar)
+    # 1.20.0 [LOT-AT-COST]: a holding the ledger lists and has not priced yet counts at its cost (on), or is only
+    # said (observe); off reads none of the three keys. The cost takes the place of a below-zero figure the lot
+    # carried: that figure leaves the total before the cost is added (Codex P2 on #1138)
+    lmode = k.get("lot_at_cost", "off")
+    at_cost = {s: v for s, v in (lots.get("unvalued") or {}).items() if v > 0} if lmode != "off" else {}
+    gone = {s: v for s, v in (lots.get("replaced") or {}).items() if s in at_cost and v < 0}
+    nav_seen = nav
+    nav_cost = (max(0.0, lots.get("mv_sar", 0.0) - sum(gone.values())) + max(0.0, cash_sar)
+                + sum(at_cost.values()))
+    if lmode == "on":
+        nav = nav_cost
     cands: List[Dict[str, Any]] = []
     pipeline: List[Dict[str, Any]] = []
     for q in qualified:
@@ -1677,7 +1743,11 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     gwait: List[Dict[str, Any]] = []
     if gmode != "off":
         gmap = k.get("group_map") or {}
-        for sym, mv_one in (lots.get("mv_by") or {}).items():
+        mv_held = dict(lots.get("mv_by") or {})
+        if lmode == "on":                                           # 1.20.0: the unpriced holding is in its group
+            for sym, cost_one in at_cost.items():
+                mv_held[sym] = mv_held.get(sym, 0.0) - gone.get(sym, 0.0) + cost_one
+        for sym, mv_one in mv_held.items():
             hsrc = sources.get(sym) or {}
             g = econ_group(sym, hsrc.get("sector"), hsrc.get("industry"), hsrc.get("name"), gmap)
             if g:
@@ -1954,6 +2024,22 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                   "tp1": round(entry * (1 + roi / 2.0), 4) if roi > 0 else None,
                   "tp2": round(entry * (1 + roi), 4) if roi > 0 else None,
                   "risk_sar": round(qty * (entry - stop) * fx, 2)})
+    floor = k["floor_pct"] / 100.0
+    lac = {"mode": lmode, "lots": len(at_cost), "unpriced": int(lots.get("unpriced", 0) or 0) if lmode != "off" else 0,
+           "nav_seen": nav_seen, "nav_cost": nav_cost, "spend_seen": max(0.0, cash_sar - floor * nav_seen),
+           "spend_cost": max(0.0, cash_sar - floor * nav_cost)}
+    for p in picks:                                                 # 1.20.0 [LOT-AT-COST]: said on every pick;
+        if lac["lots"] and lmode == "on":                           # off counts nothing, so it says nothing
+            p["labels"].append("account value: %d holding(s) with no market value at the cut counted at cost"
+                               % lac["lots"])
+        elif lac["lots"]:
+            p["labels"].append("[observe] account value: %d holding(s) had no market value at the cut; at cost the "
+                               "account is %s SAR, not %s, and the cash to spend %s SAR, not %s - this size may be "
+                               "too large" % (lac["lots"], "{:,.0f}".format(nav_cost), "{:,.0f}".format(nav_seen),
+                                              "{:,.0f}".format(lac["spend_cost"]), "{:,.0f}".format(lac["spend_seen"])))
+        if lac["unpriced"]:
+            p["labels"].append("account value: %d holding(s) could not be valued (no market value, and no shares, "
+                               "price or rate to cost them) - the account value may be understated" % lac["unpriced"])
     rdy = {"mode": rmode_ready, "picks": len(picks), "not_ready": 0}
     if rmode_ready != "off":                                        # 1.18.0 [READY]: one closing line per pick
         for p in picks:
@@ -1968,7 +2054,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
               "alt": [a["symbol"] for a in arm], "arm": arm}
     return {"picks": picks, "pipeline": pipeline, "nav": nav, "cash": cash_sar, "deployable": deployable,
             "per_pick": alloc, "ranker": ranker, "keep_size": keep_info,
-            "confirm": conf, "group_cap": grp, "ready": rdy}
+            "confirm": conf, "group_cap": grp, "ready": rdy, "lot_at_cost": lac}
 
 
 def pick_status(row: Dict[str, Any], price: Optional[float], held: Dict[str, _dt.date], plan_date: _dt.date,
@@ -2360,6 +2446,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                         gp["mode"], gp["over"], fmt(k.get("group_max", 30), 0)))
                 if rd.get("mode", "off") != "off":
                     _out("ready %s: %d of %d pick(s) not ready" % (rd["mode"], rd["not_ready"], rd["picks"]))
+                lc = plan.get("lot_at_cost") or {}
+                if lc.get("mode", "off") != "off":                     # 1.20.0: counts only - no figure, no symbol
+                    _out("lot at cost %s: %d holding(s) with no market value at the cut%s; %d could not be valued" % (
+                        lc["mode"], lc["lots"], " counted at cost" if lc["mode"] == "on" else "", lc["unpriced"]))
                 ls = k.get("loss") or {}
                 if ls.get("mode", "off") != "off":                     # 1.19.0: the state and a count, no figure
                     hit = (sum(1 for c in plan["pipeline"] if text(c.get("waiting")).startswith("loss limit:"))
