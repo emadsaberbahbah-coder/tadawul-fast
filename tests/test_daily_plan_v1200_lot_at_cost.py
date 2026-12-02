@@ -126,7 +126,7 @@ def test_a1_older_ledger_shapes_and_no_ledger():
     # no header at all: both keys are there and empty
     r = dp.read_ledger_lots([["nothing"]], DAY, 10)
     assert r == {"held": {}, "recent": {}, "mv_sar": 0.0, "found": False, "mv_by": {}, "unvalued": {}, "replaced": {},
-                 "unpriced": 0}
+                 "unpriced": 0, "sold": {}}                             # 1.21.0 added 'sold'
     # the rate column is found by its own name, whatever its place
     moved = [HEAD[:15] + ["Market Value SAR", "FX→SAR"], ["FGN.L", "x", "GBX", "Active", "2026-11-09", 150, 200] + [""] * 8 + ["", 0.05]]
     assert dp.read_ledger_lots(moved, DAY, 10)["unvalued"] == {"FGN.L": pytest.approx(1500.0)}
@@ -364,7 +364,7 @@ def test_a9_knobs_workflow_pin_and_lane(monkeypatch):
                       ("1", "off"), ("", "off")):
         monkeypatch.setenv("TFB_PLAN_LOT_AT_COST", raw)
         assert dp.knobs()["lot_at_cost"] == want, raw
-    assert dp.__version__ == "1.20.0"
+    assert dp.__version__ >= "1.20.0"                       # 1.21.0 bumped it
     src = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
     assert "1.20.0 (2026-12-02): A HOLDING WITH NO MARKET VALUE YET COUNTS AT ITS COST" in src
     wf = yaml.safe_load((ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))

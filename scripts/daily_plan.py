@@ -223,6 +223,23 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.21.0 (2026-12-02): HOW MANY NAMES THE PICK WAS CHOSEN FROM, AND WHETHER IT IS A RE-ENTRY - TWO LABELS, OFF IN THE
+CODE, OBSERVE IN THE WORKFLOW (full review of 2 Dec 2026, lessons 2 and 3; owner, 2 Dec 09:21 Riyadh: "the lessons
+that can get and developed from today plan"). On 2 Dec the day's pick was the only qualified name the account could
+buy: of the names that qualified on merit one was already held, one was inside its cool-down and the rest were priced
+in a currency the account does not fund. The ticket read like a selection and was not one. The same pick had been
+stopped out twelve days earlier and came back on the first morning its cool-down allowed; the cool-down is the only
+thing the plan remembers about a sale, and nothing counts how second entries do.
+[CHOICE] TFB_PLAN_CHOICE = off | observe ('on' reads as observe): each pick says "[observe] choice: N of M qualified name(s) could be bought
+today (...)" with the count held, inside the cool-down, in a currency the account does not fund, and held by another
+rule; "could be bought" is the picks plus the names left only for their place in line or for cash. When the picks are
+all of them the label ends "- no other name to choose from".
+[RE-ENTRY] TFB_PLAN_REENTRY = off | observe: read_ledger_lots() returns 'sold', each closed name's latest sale (days
+ago, and the ledger's realised result of the lots sold that day). A qualified name that is not held and is past its
+cool-down says "[observe] re-entry: last sold N day(s) ago at a loss | at a gain". Both are labels: no pick, size or
+reason changes, and the run log gives counts only. They are the record a later rule, or a later decision not to make
+one, will be measured on. off = 1.20.0, value for value.
+
 1.20.0 (2026-12-02): A HOLDING WITH NO MARKET VALUE YET COUNTS AT ITS COST - OFF IN THE CODE, OBSERVE IN THE WORKFLOW
 (full review of 2 Dec 2026; owner, 2 Dec 09:21 Riyadh: "let's make full review for what happend yesterday in IBKR And
 the lessons that can get and developed from today plan"). The account value is the ledger's market value plus the
@@ -462,7 +479,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.20.0"
+__version__ = "1.21.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -771,6 +788,12 @@ def stable_mode() -> str:
     return v if v in ("off", "prefer", "strict") else "prefer"
 
 
+def label_mode(name: str) -> str:
+    """1.21.0: off (the code's default) | observe - for a rule that only writes a label. 'on' reads as observe: such
+    a rule has nothing more to switch on, and an owner who writes 'on' means the label."""
+    return "observe" if _env(name, "off").strip().lower() in ("observe", "on") else "off"
+
+
 def gate_mode(name: str) -> str:
     """1.18.0: off (the code's default) | observe | on."""
     v = _env(name, "off").strip().lower()
@@ -929,6 +952,8 @@ def knobs() -> Dict[str, Any]:
         "loss_dd_pct": _env_num("TFB_PLAN_LOSS_DD_PCT", 10.0, 2.0, 80.0),
         "loss_max_age_d": int(_env_num("TFB_PLAN_LOSS_MAX_AGE_DAYS", 6, 1, 30)),
         "lot_at_cost": gate_mode("TFB_PLAN_LOT_AT_COST"),                         # 1.20.0 [LOT-AT-COST]
+        "choice": label_mode("TFB_PLAN_CHOICE"),                                  # 1.21.0 [CHOICE]
+        "reentry": label_mode("TFB_PLAN_REENTRY"),                                # 1.21.0 [RE-ENTRY]
     }
 
 
@@ -1408,9 +1433,10 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
     unvalued: Dict[str, float] = {}                                 # 1.20.0 [LOT-AT-COST]
     replaced: Dict[str, float] = {}
     unpriced = 0
+    sold: Dict[str, Dict[str, Any]] = {}                            # 1.21.0 [RE-ENTRY]: each closed name's latest sale
     if h is None:
         return {"held": held, "recent": recent, "mv_sar": 0.0, "found": False, "mv_by": mv_by,
-                "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced}
+                "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold}
     for r in list(values)[h + 1:]:
         sym = text(cell(r, col.get("Symbol"))).upper()
         if not sym:
@@ -1435,8 +1461,15 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
             sd = parse_date(cell(r, col.get("Sell Date")))
             if sd is not None and 0 <= (today - sd).days <= cooldown:
                 recent[sym] = min((today - sd).days, recent.get(sym, 10 ** 6))
+            if sd is not None and (today - sd).days >= 0:           # 1.21.0: the latest sale, whatever its age
+                days, result = (today - sd).days, num(cell(r, col.get("Realized G/L SAR")))
+                last = sold.get(sym)
+                if last is None or days < last["days"]:
+                    sold[sym] = {"days": days, "result": result}
+                elif days == last["days"] and result is not None:   # lots sold the same day are one sale
+                    last["result"] = (last["result"] or 0.0) + result
     return {"held": held, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by,
-            "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced}
+            "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold}
 
 
 def held_target_hours(s: str) -> Optional[float]:
@@ -1649,6 +1682,14 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                           and 0 <= xd <= listing_offset(k, q["symbol"], c["ccy"]))      # each listing's own session
         if on_session:
             dt = None
+        # 1.21.0 [RE-ENTRY]: a name the account held and sold, back as a candidate once its cool-down is over
+        back = (lots.get("sold") or {}).get(q["symbol"]) if k.get("reentry", "off") != "off" else None
+        if back and q["symbol"] not in lots.get("held", {}) and q["symbol"] not in lots.get("recent", {}):
+            res = back.get("result")
+            c["reentry"] = True
+            c["labels"].append("[observe] re-entry: last sold %d day(s) ago%s" % (
+                back["days"], " at a loss" if res is not None and res < 0 else
+                " at a gain" if res is not None and res > 0 else ""))
         if q["symbol"] in lots.get("held", {}):
             reason = "already held"
         elif q["symbol"] in lots.get("recent", {}):
@@ -2040,6 +2081,24 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         if lac["unpriced"]:
             p["labels"].append("account value: %d holding(s) could not be valued (no market value, and no shares, "
                                "price or rate to cost them) - the account value may be understated" % lac["unpriced"])
+    # 1.21.0 [CHOICE]: how many names the picks were chosen from. "Could be bought" = the picks and the names left
+    # only for their place in line or for cash; the sector checks, like every earlier gate, are another rule
+    waits = [text(c.get("waiting")) for c in pipeline]
+    ch = {"mode": k.get("choice", "off"), "qualified": len(qualified), "picked": len(picks),
+          "could": len(picks) + sum(1 for _c, why in left if why[0] in ("next", "cash", "keep")),
+          "held": sum(1 for w in waits if w.startswith("already held")),
+          "cooldown": sum(1 for w in waits if w.startswith("sold ")),
+          "currency": sum(1 for w in waits if w.startswith("currency "))}
+    ch["other"] = max(0, ch["qualified"] - ch["could"] - ch["held"] - ch["cooldown"] - ch["currency"])
+    if ch["mode"] != "off":
+        for p in picks:
+            p["labels"].append(
+                "[observe] choice: %d of %d qualified name(s) could be bought today (%d already held, %d sold inside "
+                "the cool-down, %d in a currency the account does not fund, %d held by another rule)%s" % (
+                    ch["could"], ch["qualified"], ch["held"], ch["cooldown"], ch["currency"], ch["other"],
+                    " - no other name to choose from" if ch["could"] == ch["picked"] else ""))
+    ren = {"mode": k.get("reentry", "off"), "picks": sum(1 for p in picks if p.get("reentry")),
+           "names": sum(1 for c in picks + pipeline if c.get("reentry"))}
     rdy = {"mode": rmode_ready, "picks": len(picks), "not_ready": 0}
     if rmode_ready != "off":                                        # 1.18.0 [READY]: one closing line per pick
         for p in picks:
@@ -2054,7 +2113,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
               "alt": [a["symbol"] for a in arm], "arm": arm}
     return {"picks": picks, "pipeline": pipeline, "nav": nav, "cash": cash_sar, "deployable": deployable,
             "per_pick": alloc, "ranker": ranker, "keep_size": keep_info,
-            "confirm": conf, "group_cap": grp, "ready": rdy, "lot_at_cost": lac}
+            "confirm": conf, "group_cap": grp, "ready": rdy, "lot_at_cost": lac, "choice": ch, "reentry": ren}
 
 
 def pick_status(row: Dict[str, Any], price: Optional[float], held: Dict[str, _dt.date], plan_date: _dt.date,
@@ -2450,6 +2509,15 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 if lc.get("mode", "off") != "off":                     # 1.20.0: counts only - no figure, no symbol
                     _out("lot at cost %s: %d holding(s) with no market value at the cut%s; %d could not be valued" % (
                         lc["mode"], lc["lots"], " counted at cost" if lc["mode"] == "on" else "", lc["unpriced"]))
+                cc, rn = plan.get("choice") or {}, plan.get("reentry") or {}
+                if cc.get("mode", "off") != "off":                     # 1.21.0: counts only - no symbol
+                    _out("choice %s: %d of %d qualified name(s) could be bought today; %d held, %d inside the "
+                         "cool-down, %d not fundable, %d held by another rule" % (
+                             cc["mode"], cc["could"], cc["qualified"], cc["held"], cc["cooldown"], cc["currency"],
+                             cc["other"]))
+                if rn.get("mode", "off") != "off":
+                    _out("re-entry %s: %d of %d pick(s) were held and sold before; %d qualified name(s) in all" % (
+                        rn["mode"], rn["picks"], len(plan["picks"]), rn["names"]))
                 ls = k.get("loss") or {}
                 if ls.get("mode", "off") != "off":                     # 1.19.0: the state and a count, no figure
                     hit = (sum(1 for c in plan["pipeline"] if text(c.get("waiting")).startswith("loss limit:"))
