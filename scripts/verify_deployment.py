@@ -491,6 +491,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-28 (new script, pinned on arrival): the Forecast_Record tab - v_forecast_record copied into the
     # workbook, where the Daily Plan (1.12.0) reads each name's honest forecast (observe; markets only, no symbol).
     ("forecast_record", "1.0.0", "forecast record"),
+    # 2026-12-02 (new script, pinned on arrival): the Call_Outcomes tab - every invest, watch and do-not-invest call
+    # against what the price did next (1D to 1Y and to date, against its index), and the missed opportunities.
+    ("call_outcomes", "1.0.0", "call outcomes"),
     # 2026-11-29 (new script, pinned on arrival): the Paper_Book tab - four arms on the same money (the Daily Plan as
     # cut, the upside arm, doing nothing, SPY), research only; BigQuery paper_book_plans keeps the ledger's plans.
     # 2026-11-29: 1.0.0 -> 1.1.0 (arm E, the rebound list, from BigQuery rebound_watch_log; a fifth window).

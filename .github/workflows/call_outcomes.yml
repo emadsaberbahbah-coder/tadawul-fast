@@ -1,0 +1,102 @@
+# =============================================================================
+# 🧾 Call Outcomes - every decision against what the price did next, in the workbook
+# -----------------------------------------------------------------------------
+# VERSION 1.0.0 (2026-12-02)
+#
+# WHY: owner, 2 Dec 2026 13:52 Riyadh: "against each symbol that we
+# recommended to invest, did we check it's create gain or loss, even the
+# symbols that we ask to avoid ... is there any missing opportunities ...
+# daily weekly monthly quarter and even yearly". scripts/call_outcomes.py
+# measures every invest, watch and do-not-invest call of the outcome engine at
+# one day, week, month, quarter, half a year, one year and to the last bar,
+# against the market's own index, and writes the Call_Outcomes tab: the
+# decisions side by side, by when the call was made, every symbol called, and
+# the missed opportunities.
+#
+# WHEN: after every successful run on main of the two archives it is scored
+# from - "🔬 BigQuery Symbol Deep Data" (the bars) and "🌍 BigQuery Market
+# Series" (the indices) - and on dispatch. No cron: this repository's
+# schedules start 6 to 8 hours late, chained runs do not.
+#
+# WRITES: only its own tab (Call_Outcomes). BigQuery: four SELECTs (about
+# 0.6 GB each). The run log gives counts only. No decision, score, list or
+# order changes. Rollback: repository variable TFB_CALL_OUTCOMES=off.
+# =============================================================================
+name: 🧾 Call Outcomes
+
+on:
+  workflow_run:
+    workflows: ["🔬 BigQuery Symbol Deep Data", "🌍 BigQuery Market Series"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Compute and print counts only (write nothing)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  TZ: Asia/Riyadh
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  outcomes:
+    # a failed archive run leaves nothing new to copy
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    name: 🧾 Write every call against its outcome
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    concurrency:
+      group: tfb-call-outcomes
+      cancel-in-progress: false
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: python -m pip install --quiet gspread==6.2.1 google-auth requests
+
+      - name: 🔎 Resolve spreadsheet id
+        id: sheet
+        env:
+          VAR_SHEET: ${{ vars.DEFAULT_SPREADSHEET_ID }}
+        run: |
+          SID="${VAR_SHEET:-}"
+          if [[ -z "$SID" ]]; then
+            echo "::error::Spreadsheet ID empty. Set repository variable DEFAULT_SPREADSHEET_ID."
+            exit 1
+          fi
+          echo "sid=$SID" >> "$GITHUB_OUTPUT"
+
+      - name: 🧾 Write the call outcomes
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          DEFAULT_SPREADSHEET_ID: ${{ steps.sheet.outputs.sid }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: ${{ vars.TFB_BQ_LOCATION || 'US' }}
+          TFB_CALL_OUTCOMES: ${{ vars.TFB_CALL_OUTCOMES || 'on' }}
+          EVENT_NAME: ${{ github.event_name }}
+          IN_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ARGS=()
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$IN_DRY_RUN" == "true" ]]; then
+            ARGS+=(--dry-run)
+          fi
+          python scripts/call_outcomes.py "${ARGS[@]}"

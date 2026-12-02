@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.118 (2026-12-02) -- A NAME BACK AFTER A LOSS IS TESTED
+# VERSION 1.1.119 (2026-12-02) -- EVERY CALL AGAINST ITS OUTCOME
+#
+# v1.1.119: run tests/test_call_outcomes.py (scripts/call_outcomes.py 1.0.0
+# and .github/workflows/call_outcomes.yml: every invest, watch and
+# do-not-invest call against what the price did next, 1D to 1Y and to date,
+# and the missed opportunities) right after
+# tests/test_daily_plan_v1220_reentry_test.py.
+# It is also collected by the whole-suite job.
+#
+# (1.1.118, 2026-12-02) -- A NAME BACK AFTER A LOSS IS TESTED
 #
 # v1.1.118: run tests/test_daily_plan_v1220_reentry_test.py (daily_plan
 # 1.22.0: a name back after a loss has to stand above the price it was last
@@ -1453,6 +1462,7 @@ jobs:
             tests/test_daily_plan_v1200_lot_at_cost.py \
             tests/test_daily_plan_v1210_choice_reentry.py \
             tests/test_daily_plan_v1220_reentry_test.py \
+            tests/test_call_outcomes.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \
