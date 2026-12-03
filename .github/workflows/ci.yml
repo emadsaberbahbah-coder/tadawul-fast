@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.121 (2026-12-03) -- THE RE-ENTRY TEST READS THE CHANCE OF PROFIT
+# VERSION 1.1.122 (2026-12-03) -- A TICKET OVER THE COMMISSION LIMIT WAITS
+#
+# v1.1.122: run tests/test_daily_plan_v1250_cost.py (daily_plan 1.25.0: the
+# round-trip commission of each USD ticket as a share of it; over the limit a
+# pick gives way in the split of the cash and a share under the per-share
+# floor waits; observe shows what on would do) right after
+# tests/test_daily_plan_v1240_profit_test.py. It is also collected by the
+# whole-suite job.
+#
+# (1.1.121, 2026-12-03) -- THE RE-ENTRY TEST READS THE CHANCE OF PROFIT
 #
 # v1.1.121: run tests/test_daily_plan_v1240_profit_test.py (daily_plan 1.24.0:
 # under TFB_PLAN_REENTRY_BASIS=profit a name back after a loss passes on the
@@ -1481,6 +1490,7 @@ jobs:
             tests/test_call_outcomes.py \
             tests/test_daily_plan_v1230_seat_wait.py \
             tests/test_daily_plan_v1240_profit_test.py \
+            tests/test_daily_plan_v1250_cost.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \

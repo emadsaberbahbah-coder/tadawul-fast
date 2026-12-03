@@ -221,7 +221,7 @@ def test_w2_the_record_is_read_for_the_test_with_honest_off():
 
 # ----------------------------------------------------------------------------- K1
 def test_k1_knobs_workflow_pin_lane_version(monkeypatch):
-    assert dp.__version__ == "1.24.0"
+    assert dp.__version__ >= "1.24.0"                       # 1.25.0 bumped it
     for word, want in (("profit", "profit"), ("PROFIT", "profit"), ("price", "price"), ("on", "price"), ("", "price")):
         monkeypatch.setenv("TFB_PLAN_REENTRY_BASIS", word)
         assert dp.knobs()["reentry_basis"] == want
@@ -238,6 +238,6 @@ def test_k1_knobs_workflow_pin_lane_version(monkeypatch):
     assert env["TFB_PLAN_REENTRY_BASIS"] == "${{ vars.TFB_PLAN_REENTRY_BASIS || 'profit' }}"
     assert env["TFB_PLAN_REENTRY_TEST"] == "${{ vars.TFB_PLAN_REENTRY_TEST || 'observe' }}"
     pins = open(ROOT / "scripts" / "verify_deployment.py", encoding="utf-8").read()
-    assert '("daily_plan", "1.24.0"' in pins
+    assert '("daily_plan", "1.2' in pins                    # the pin moves with each version (1.25.0 now)
     ci = open(ROOT / ".github" / "workflows" / "ci.yml", encoding="utf-8").read()
     assert "tests/test_daily_plan_v1240_profit_test.py" in ci

@@ -223,6 +223,28 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.25.0 (2026-12-03): A TICKET WHOSE COMMISSION IS TOO LARGE A SHARE OF IT WAITS - OFF IN THE CODE, OBSERVE IN THE
+WORKFLOW (owner, 3 Dec 09:29 Riyadh, after the external audit of 3 Dec: "we can start for the improvement also take
+more check and analysis review before doing the update"). The broker's fills give the fee: USD 0.0199 a share, USD
+1.99 at least an order, plus 15 % VAT. On the plan's 22 pick-days from 10 Nov, 14 tickets cost 0.24 % or less for the
+buy and the sale together; four small tickets cost 0.60-0.67 %, and three in shares under USD 12 cost 0.40-0.52 %
+whatever their size - against +1.14 % that US one-month buy calls of the middle band earned on average.
+The plan's only floor was TFB_PLAN_MIN_TICKET_SAR (2,000 SAR, about USD 533).
+[COST] TFB_PLAN_COST = off | observe | on, TFB_PLAN_COST_MAX_PCT (0.35), and the fee model TFB_PLAN_FEE_PER_SHARE_USD
+(0.0199), TFB_PLAN_FEE_MIN_USD (1.99), TFB_PLAN_FEE_VAT_PCT (15), read for USD names only:
+  - the round-trip commission of a ticket is 2 x max(minimum, per share x shares) x (1 + VAT), as a share of it;
+  - a share so cheap that the per-share fee alone is over the limit waits at any size (at the defaults under
+    USD 13.08): on makes it a waiting reason, observe a label;
+  - in the split of the cash a pick whose whole-share ticket is over the limit gives way, the lowest-placed first,
+    and the others are sized anew from the cash it leaves - the minimum ticket's own procedure (at the defaults a
+    ticket under USD 1,308). on does it; observe shows on each name what on would do (would wait, would be bought,
+    the shares it would have);
+  - a kept pick's previous size is tested too: with keep-size on, a kept or new size over the limit sets keep-size
+    aside for the cut and the equal split with the limit sizes the picks;
+  - every USD pick ends with its round-trip commission as a share of the ticket.
+A name in another currency is not read (no fee model) and is never held by this rule. off = 1.24.0, value for value.
+The run log gives counts and the limit only.
+
 1.24.0 (2026-12-03): THE RE-ENTRY TEST ASKS FOR A HIGHER CHANCE OF PROFIT, NOT ONLY A HIGHER PRICE - OFF IN THE
 CODE, OBSERVE IN THE WORKFLOW (owner, 2 Dec 16:27 Riyadh: "more attractive" means a higher credibility of making a
 profit, not only the price; profit is what matters). 1.22.0 passed a name back after a loss when its price stood above
@@ -536,7 +558,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.24.0"
+__version__ = "1.25.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -857,6 +879,32 @@ def gate_mode(name: str) -> str:
     return v if v in ("off", "observe", "on") else "off"
 
 
+FEE_CCY = "USD"                                                                   # 1.25.0 [COST]: the fee model's
+
+
+def round_trip_fee(qty: float, price: float, k: Dict[str, Any]) -> Tuple[float, float]:
+    """1.25.0 [COST] PURE: (USD, percent of the ticket) the broker takes for the buy and the sale of `qty` shares at
+    `price`: 2 x max(the order minimum, the per-share fee x shares) x (1 + VAT). (0, 0) for no shares or no price."""
+    if not qty or qty <= 0 or not price or price <= 0:
+        return 0.0, 0.0
+    usd = 2.0 * max(k.get("fee_min", 1.99), k.get("fee_share", 0.0199) * qty) * (1.0 + k.get("fee_vat_pct", 15.0) / 100.0)
+    return usd, 100.0 * usd / (qty * price)
+
+
+def fee_over(qty: float, price: float, ccy: str, k: Dict[str, Any]) -> bool:
+    """1.25.0 [COST] PURE: the ticket's round-trip commission is over the limit. Never for a currency the fee model
+    does not cover, or for no shares (the minimum ticket's own test holds that)."""
+    return ccy == FEE_CCY and bool(qty and qty > 0) and round_trip_fee(qty, price, k)[1] > k.get("cost_max_pct", 0.35) + 1e-9
+
+
+def fee_share_pct(price: float, k: Dict[str, Any]) -> float:
+    """1.25.0 [COST] PURE: the per-share fee alone, for the buy and the sale, as a percent of the share price - the
+    least a ticket of any size costs."""
+    if not price or price <= 0:
+        return 0.0
+    return 100.0 * 2.0 * k.get("fee_share", 0.0199) * (1.0 + k.get("fee_vat_pct", 15.0) / 100.0) / price
+
+
 def profit_needs_record(k: Dict[str, Any]) -> bool:
     """1.24.0 [PROFIT-TEST] PURE: the profit test reads the Forecast_Record whether or not the honest labels are on
     (Codex P2 on #1144: with TFB_PLAN_HONEST=off the test read nothing and every name was 'not read')."""
@@ -1030,6 +1078,11 @@ def knobs() -> Dict[str, Any]:
         "reentry_beat_min": _env_num("TFB_PLAN_REENTRY_BEAT_MIN", 50.0, 0.0, 100.0),
         "reentry_margin": _env_num("TFB_PLAN_REENTRY_MARGIN", 5.0, 0.0, 50.0),
         "reentry_min_calls": int(_env_num("TFB_PLAN_REENTRY_MIN_CALLS", 20, 1, 10000)),
+        "cost": gate_mode("TFB_PLAN_COST"),                                       # 1.25.0 [COST]
+        "cost_max_pct": _env_num("TFB_PLAN_COST_MAX_PCT", 0.35, 0.01, 5.0),
+        "fee_share": _env_num("TFB_PLAN_FEE_PER_SHARE_USD", 0.0199, 0.0, 1.0),
+        "fee_min": _env_num("TFB_PLAN_FEE_MIN_USD", 1.99, 0.0, 100.0),
+        "fee_vat_pct": _env_num("TFB_PLAN_FEE_VAT_PCT", 15.0, 0.0, 50.0),
     }
 
 
@@ -1836,6 +1889,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         nav = nav_cost
     cands: List[Dict[str, Any]] = []
     pipeline: List[Dict[str, Any]] = []
+    costm = k.get("cost", "off")                                                  # 1.25.0 [COST]
+    cst = {"mode": costm, "limit": k.get("cost_max_pct", 0.35), "picks": 0, "over": 0, "price_low": 0, "unread": 0}
     for q in qualified:
         src = sources.get(q["symbol"]) or {}
         c = dict(q, price=src.get("price"), ccy=src.get("ccy") or "", labels=[], waiting="",
@@ -1966,6 +2021,18 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             c["labels"].extend(honest_label(r) for r in c["honest"])
             if k["honest"] == "enforce" and not reason:                           # 1.14.0 [RECORD-RULE]
                 reason = record_hold(c["honest"])
+        # 1.25.0 [COST]: a share so cheap that the per-share fee alone is over the limit waits at any size
+        if costm != "off" and c["ccy"] == FEE_CCY and c["price"] and c["price"] > 0:
+            least = fee_share_pct(c["price"], k)
+            if least > k.get("cost_max_pct", 0.35) + 1e-9:
+                words = "a share at %s costs %.2f%% of a ticket of any size in round-trip commission (limit %s%%)" % (
+                    fmt(c["price"]), least, fmt(k.get("cost_max_pct", 0.35)))
+                cst["price_low"] += 1
+                if costm == "on" and not reason:
+                    reason = "cost: " + words
+                elif costm == "observe":
+                    c["fee_price"] = True
+                    c["labels"].append("[observe] cost: %s - would wait" % words)
         if reason:
             c["waiting"] = reason
             pipeline.append(c)
@@ -2098,17 +2165,36 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     deployable = max(0.0, cash_sar - k["floor_pct"] / 100.0 * nav)
     cap = min(k["weight_pct"] / 100.0 * nav, k["risk_pct"] / 100.0 * nav / (k["stop_pct"] / 100.0))
 
+    def entry_of(p: Dict[str, Any]) -> Tuple[float, str]:
+        """(the entry price, the ex-dividend label or '') of one name; it changes nothing."""
+        entry, word = p["price"], ""
+        if k.get("exdiv_shift"):                                   # 1.15.0 [EXDIV-SHIFT]
+            mkt, off = session_market(p["symbol"], p.get("ccy")), listing_offset(k, p["symbol"], p.get("ccy"))
+            amt, word = exdiv_shift(cal.get(p["symbol"]) or {}, entry, off)
+            price_at = (sources.get(p["symbol"]) or {}).get("quote_at") or k.get("cut_at")
+            if word and not before_session(price_at, k.get("plan_date"), off, mkt):
+                amt, word = None, EXDIV_AFTER_OPEN                  # the price is already ex-dividend
+            if amt:
+                entry = round(entry - amt, 4)
+        return entry, word
+
     def whole(p: Dict[str, Any], a: float) -> float:
         """What `a` SAR buys of p in whole shares, in SAR."""
         px = p["price"] * FX_TO_SAR[p["ccy"]]
         return (a // px) * px
 
-    def choose(names: Sequence[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Tuple[Dict[str, Any], Tuple]],
-                                                         float, List[Dict[str, Any]]]:
+    def shares_at(p: Dict[str, Any], a: float) -> Tuple[int, float]:
+        """1.25.0 [COST] PURE: (the whole shares `a` SAR buys of p at its entry price, that price) - settle's sizing."""
+        e = entry_of(p)[0]
+        return (int(a // (e * FX_TO_SAR[p["ccy"]])) if e and e > 0 else 0), e
+
+    def choose(names: Sequence[Dict[str, Any]], fee: Optional[bool] = None
+               ) -> Tuple[List[Dict[str, Any]], List[Tuple[Dict[str, Any], Tuple]], float, List[Dict[str, Any]]]:
         """1.13.0 [ARMS] PURE (changes no candidate): the names bought from `names` in their order - the picks count,
         the day's sector cap, the sector limit with holdings, then the cash - with (the picks, the names left out
         and why, SAR per pick, the names that passed the sector checks before the cash). One rule for the plan's
         order and for the upside arm's, so the two differ by the order alone (audit of 28 Nov 2026, finding 04)."""
+        fee = (costm == "on") if fee is None else fee                           # 1.25.0 [COST]
         chosen: List[Dict[str, Any]] = []
         left: List[Tuple[Dict[str, Any], Tuple]] = []
         per: Dict[str, int] = {}
@@ -2135,7 +2221,16 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 drop = under[-1]
                 what = "one share" if whole(drop, a) <= 0 else "the minimum ticket in whole shares"
             else:
-                break
+                # 1.25.0 [COST]: the ticket's round-trip commission is tested as the minimum ticket is, on the shares
+                # the plan would publish at the entry price; the lowest-placed pick over the limit gives way
+                dear = [p for p in chosen if fee_over(*shares_at(p, a), p["ccy"], k)] if fee else []
+                if not dear:
+                    break
+                drop = dear[-1]
+                n, e = shares_at(drop, a)
+                left.append((drop, ("fee", round_trip_fee(n, e, k)[1], n)))
+                chosen.remove(drop)
+                continue
             left.append((drop, ("cash", a, what)))
             chosen.remove(drop)
         return chosen, left, (min(cap, deployable / len(chosen)) if chosen else 0.0), first
@@ -2149,6 +2244,9 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         if why[0] == "held":
             return "sector limit with holdings (%s: %d held + %d picked; the limit is %d)" % (
                 why[1], why[2], why[3], held_max)
+        if why[0] == "fee":                                                     # 1.25.0 [COST]
+            return "cost: the round-trip commission would be %.2f%% of a %d-share ticket (limit %s%%)" % (
+                why[1], why[2], fmt(k.get("cost_max_pct", 0.35)))
         return "cash: %s SAR per pick is below %s" % ("{:,.0f}".format(why[1]), why[2])
 
     # 1.13.0 [ARMS]: observe runs the upside order through the plan's own checks (kept and entry-level priorities
@@ -2157,54 +2255,58 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     if rmode == "observe":
         b_picks, _left, b_alloc, _first = choose(sorted(cands, key=by_upside))
         for c in b_picks:
-            qty = int(b_alloc // (c["price"] * FX_TO_SAR[c["ccy"]]))
-            arm.append({"symbol": c["symbol"], "qty": qty, "entry": c["price"]})
+            # 1.25.0 [COST] (Codex P2 on #1146): with the commission test on, the arm records the ticket that test
+            # read - the shares at the entry price - so it holds no ticket the test would have refused (an
+            # ex-dividend entry buys more shares than the source price does). Off and observe record as 1.13.0 did.
+            qty, at = (shares_at(c, b_alloc) if costm == "on"
+                       else (int(b_alloc // (c["price"] * FX_TO_SAR[c["ccy"]])), c["price"]))
+            arm.append({"symbol": c["symbol"], "qty": qty, "entry": at})
             c["labels"].append("[observe] upside arm: %d share(s) at %s (the plan's cash, sector and holdings "
-                               "checks)" % (qty, fmt(c["price"])))
-    def entry_of(p: Dict[str, Any]) -> Tuple[float, str]:
-        """(the entry price, the ex-dividend label or '') of one name; it changes nothing."""
-        entry, word = p["price"], ""
-        if k.get("exdiv_shift"):                                   # 1.15.0 [EXDIV-SHIFT]
-            mkt, off = session_market(p["symbol"], p.get("ccy")), listing_offset(k, p["symbol"], p.get("ccy"))
-            amt, word = exdiv_shift(cal.get(p["symbol"]) or {}, entry, off)
-            price_at = (sources.get(p["symbol"]) or {}).get("quote_at") or k.get("cut_at")
-            if word and not before_session(price_at, k.get("plan_date"), off, mkt):
-                amt, word = None, EXDIV_AFTER_OPEN                  # the price is already ex-dividend
-            if amt:
-                entry = round(entry - amt, 4)
-        return entry, word
-
+                               "checks)" % (qty, fmt(at)))
     ksm = k.get("keep_size", "off")
 
-    def settle(names: Sequence[Dict[str, Any]]) -> Tuple:
+    def settle(names: Sequence[Dict[str, Any]], fee: Optional[bool] = None) -> Tuple:
         """1.18.0 PURE (writes no label, changes no candidate): the selection of `names`, each name's entry, the
         equal-split sizes, the keep-size plan (1.16.0: sized over every name that passed the checks before the cash,
         Codex P2 on #1129), and `final` - the (name, quantity) pairs the plan will publish, which are the keep-size
         ones when that rule is on and applies."""
-        picks_, left_, alloc_, first_ = choose(names)
+        fee = (costm == "on") if fee is None else fee                           # 1.25.0 [COST]
+        picks_, left_, alloc_, first_ = choose(names, fee)
         priced_ = {c["symbol"]: entry_of(c) for c in first_}
         entries_: Dict[str, float] = {s: e for s, (e, _) in priced_.items()}
         sized_ = {p["symbol"]: int(alloc_ // (entries_[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks_}
         ks_ = (keep_size_plan(first_, entries_, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"])
                if ksm in ("observe", "on") else None)
+        if fee and ks_ and ks_["applies"] and any(                              # 1.25.0 [COST]: a kept or new size
+                fee_over(ks_["qty"][c["symbol"]], entries_[c["symbol"]], c["ccy"], k)
+                for c in first_ if c["symbol"] in ks_["qty"]):
+            ks_ = dict(ks_, applies=False, why="a size it keeps is over the commission limit")
         if ks_ and ks_["applies"] and ksm == "on":
             final_ = [(c, ks_["qty"][c["symbol"]]) for c in first_ if c["symbol"] in ks_["qty"]]
         else:
             final_ = [(p, sized_[p["symbol"]]) for p in picks_]
         return picks_, left_, alloc_, first_, priced_, entries_, sized_, ks_, final_
 
+    def group_breach(final_: Sequence[Tuple[Dict[str, Any], int]], entries_: Dict[str, float]
+                     ) -> Optional[Tuple[Dict[str, Any], float]]:
+        """PURE (1.18.0's test, a function since 1.25.0): the lowest-placed pick whose buy, at the quantity the plan
+        publishes, carries its group over the limit - with the share - or None."""
+        cost = {id(p): q * entries_[p["symbol"]] * FX_TO_SAR[p["ccy"]] for p, q in final_}
+        over = None
+        for p, _q in final_:
+            g = p.get("group")
+            if not g or p.get("group_over") or nav <= 0:
+                continue
+            share = (gmv.get(g, 0.0) + sum(cost[id(x)] for x, _ in final_ if x.get("group") == g)) / nav * 100.0
+            if share > gmax:
+                over = (p, share)                                   # the lowest-placed pick of the group gives way
+        return over
+
+    cands0 = list(cands)            # 1.25.0 [COST]: the candidates before the group cap takes any out (the preview's)
     picks, left, alloc, first, priced, entries, sized, ks, final = settle(cands)
     if gmode != "off":              # 1.18.0 [GROUP-CAP]: the buy itself counts, at the quantity the plan publishes
         while True:                 # (a kept pick's own size included - Codex P2 on #1134)
-            cost = {id(p): q * entries[p["symbol"]] * FX_TO_SAR[p["ccy"]] for p, q in final}
-            over = None
-            for p, _q in final:
-                g = p.get("group")
-                if not g or p.get("group_over") or nav <= 0:
-                    continue
-                share = (gmv.get(g, 0.0) + sum(cost[id(x)] for x, _ in final if x.get("group") == g)) / nav * 100.0
-                if share > gmax:
-                    over = (p, share)                               # the lowest-placed pick of the group gives way
+            over = group_breach(final, entries)
             if over is None:
                 break
             p, share = over
@@ -2219,6 +2321,45 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             else:
                 p["group_over"] = words
                 p["labels"].append("[observe] %s - would wait" % words)
+    # 1.25.0 [COST] observe: what on would do, through the plan's own split (settle is pure) - a share under the
+    # per-share floor left out, the picks over the limit giving way, and, with the group cap on, its test run anew on
+    # what is left (a name it holds today can come back once a cheaper share of its group is out). Said on each name
+    # whose place or size would change
+    if costm == "observe":
+        pc = [c for c in cands0 if not c.get("fee_price")]
+        prev = settle(pc, True)
+        gheld: Dict[str, float] = {}
+        while gmode == "on":
+            br = group_breach(prev[8], prev[5])
+            if br is None:
+                break
+            gheld[br[0]["symbol"]] = br[1]
+            pc = [c for c in pc if c is not br[0]]
+            prev = settle(pc, True)
+        would = {c["symbol"]: q for c, q in prev[8]}
+        today = {c["symbol"]: q for c, q in final}
+        gave = {c["symbol"]: why for c, why in prev[1]}
+        lim = fmt(k.get("cost_max_pct", 0.35))
+        for c, q in final:
+            sym = c["symbol"]
+            if sym in would and would[sym] != q:
+                c["labels"].append("[observe] cost: would be %d share(s) (today's split: %d) once the picks over the "
+                                   "commission limit give way" % (would[sym], q))
+            elif sym not in would:
+                cst["over"] += 1
+                why = gave.get(sym)
+                if c.get("fee_price"):
+                    continue                                        # said on the name already
+                c["labels"].append("[observe] cost: would wait - %s" % (
+                    "the round-trip commission would be %.2f%% of a %d-share ticket (limit %s%%)" % (why[1], why[2], lim)
+                    if why and why[0] == "fee" else
+                    "with the picks over the commission limit out, its larger ticket would carry %s to %.1f%% of the "
+                    "account (group cap %.0f%%)" % (c.get("group"), gheld[sym], gmax) if sym in gheld else
+                    why_not(c, why) if why else "the split under the limit leaves it out"))
+        for c, q in prev[8]:
+            if c["symbol"] not in today:
+                c["labels"].append("[observe] cost: would be bought, %d share(s), in place of a pick over the "
+                                   "commission limit" % q)
     for c in first:
         if rmode == "upside" and c.get("ccy") in rccy and c.get("upside") is not None:
             c["labels"].append("ranked by analyst upside %+.0f%% (engine rank %d)" % (c["upside"], c["rank"]))
@@ -2246,7 +2387,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             picks = [c for c in first if c["symbol"] in ks["qty"]]
             sized = dict(ks["qty"])
             # a name the equal split left out for cash is now sized or waits for the kept picks; other reasons stay
-            left = [(c, why) for c, why in left if why[0] != "cash"] + [
+            left = [(c, why) for c, why in left if why[0] not in ("cash", "fee")] + [
                 (c, ("keep", wait_words(c["symbol"]))) for c in first if c["symbol"] in ks["wait"]]
         else:
             for c in first:
@@ -2261,6 +2402,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                     c["labels"].append("[observe] keep-size: %d share(s) %s (today's split: %d)" % (
                         ks["qty"][sym], "as the previous plan sized it" if sym in ks["kept"] else
                         "from the cash the kept picks leave", sized[sym]))
+    if costm == "on":                                               # 1.25.0 [COST]: the names the limit left out
+        cst["over"] = sum(1 for _c, why in left if why[0] == "fee")
     for c, why in left:
         c["waiting"] = why[1] if why[0] == "keep" else why_not(c, why)
         pipeline.append(c)
@@ -2282,6 +2425,15 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 p["labels"].append("targets from the analyst target (+%.0f%%)" % (up * 100.0))
             elif up > 0 and rmode_ready == "observe":
                 p["labels"].append("[observe] target: the analyst target (+%.0f%%) would set TP1 and TP2" % (up * 100.0))
+        if costm != "off":                                         # 1.25.0 [COST]: said on every pick
+            said_c = "[observe] " if costm == "observe" else ""
+            if p["ccy"] == FEE_CCY and qty > 0 and entry and entry > 0:
+                cst["picks"] += 1
+                p["labels"].append("%sround-trip commission %.2f%% of the ticket (limit %s%%)" % (
+                    said_c, round_trip_fee(qty, entry, k)[1], fmt(k.get("cost_max_pct", 0.35))))
+            else:
+                cst["unread"] += 1
+                p["labels"].append("%scost: not read - no fee model for %s" % (said_c, p["ccy"] or "?"))
         p.update({"entry": entry, "zone_low": round(entry * 0.97, 4), "zone_high": round(entry * 1.01, 4),
                   "qty": qty, "alloc_sar": round(qty * entry * fx, 2), "stop": stop,
                   "tp1": round(entry * (1 + roi / 2.0), 4) if roi > 0 else None,
@@ -2352,7 +2504,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     return {"picks": picks, "pipeline": pipeline, "nav": nav, "cash": cash_sar, "deployable": deployable,
             "per_pick": alloc, "ranker": ranker, "keep_size": keep_info,
             "confirm": conf, "group_cap": grp, "ready": rdy, "lot_at_cost": lac, "choice": ch, "reentry": ren,
-            "reentry_test": rtest, "seat_wait": swt}
+            "reentry_test": rtest, "seat_wait": swt, "cost": cst}
 
 
 def pick_status(row: Dict[str, Any], price: Optional[float], held: Dict[str, _dt.date], plan_date: _dt.date,
@@ -2769,6 +2921,13 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                          "%d pick(s) today did not pass" % (
                              rt["mode"], " (chance of profit)" if rt.get("basis") == "profit" else "", rt["names"],
                              rt["passed"], rt["failed"], rt["unread"], rt["picks_failed"]))
+                co = plan.get("cost") or {}
+                if co.get("mode", "off") != "off":                     # 1.25.0: counts and the limit - no symbol,
+                    _out("cost %s: %d pick(s) read against the %s%% round-trip commission limit; %d %s; %d "   # no amount
+                         "qualified name(s) priced under the per-share floor; %d pick(s) not read" % (
+                             co["mode"], co["picks"], fmt(co["limit"]), co["over"],
+                             "would wait" if co["mode"] == "observe" else "left out by it", co["price_low"],
+                             co["unread"]))
                 ls = k.get("loss") or {}
                 if ls.get("mode", "off") != "off":                     # 1.19.0: the state and a count, no figure
                     hit = (sum(1 for c in plan["pipeline"] if text(c.get("waiting")).startswith("loss limit:"))

@@ -1,7 +1,20 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.21.0 (2026-12-03)
+# VERSION 1.22.0 (2026-12-03)
+#
+# 1.22.0: A TICKET WHOSE COMMISSION IS TOO LARGE A SHARE OF IT WAITS (daily_plan
+# 1.25.0; owner, 3 Dec 09:29 Riyadh). TFB_PLAN_COST is off | observe | on; the
+# code's default is off (1.24.0, value for value) and this workflow sets
+# observe: each USD pick shows its round-trip commission as a share of the
+# ticket, and each name whose place or size the limit would change says so.
+# TFB_PLAN_COST_MAX_PCT (0.35) is the limit; the fee model is the broker's own
+# (TFB_PLAN_FEE_PER_SHARE_USD 0.0199, TFB_PLAN_FEE_MIN_USD 1.99,
+# TFB_PLAN_FEE_VAT_PCT 15). on makes a pick over the limit give way in the
+# split of the cash, and a share under the per-share floor wait. Labels and
+# run-log counts only while observe. Rollback: TFB_PLAN_COST=off.
+#
+# (1.21.0, 2026-12-03)
 #
 # 1.21.0: THE RE-ENTRY TEST ASKS FOR A HIGHER CHANCE OF PROFIT (daily_plan
 # 1.24.0; owner, 2 Dec 16:27 Riyadh: "more attractive" means a higher
@@ -319,6 +332,11 @@ jobs:
           TFB_PLAN_REENTRY_BEAT_MIN: ${{ vars.TFB_PLAN_REENTRY_BEAT_MIN || '50' }}
           TFB_PLAN_REENTRY_MARGIN: ${{ vars.TFB_PLAN_REENTRY_MARGIN || '5' }}
           TFB_PLAN_REENTRY_MIN_CALLS: ${{ vars.TFB_PLAN_REENTRY_MIN_CALLS || '20' }}
+          TFB_PLAN_COST: ${{ vars.TFB_PLAN_COST || 'observe' }}   # 1.22.0: daily_plan 1.25.0
+          TFB_PLAN_COST_MAX_PCT: ${{ vars.TFB_PLAN_COST_MAX_PCT || '0.35' }}
+          TFB_PLAN_FEE_PER_SHARE_USD: ${{ vars.TFB_PLAN_FEE_PER_SHARE_USD || '0.0199' }}
+          TFB_PLAN_FEE_MIN_USD: ${{ vars.TFB_PLAN_FEE_MIN_USD || '1.99' }}
+          TFB_PLAN_FEE_VAT_PCT: ${{ vars.TFB_PLAN_FEE_VAT_PCT || '15' }}
           TFB_PLAN_DIV_TAX_DAYS: ${{ vars.TFB_PLAN_DIV_TAX_DAYS || '10' }}
           TFB_PLAN_DIV_TAX_MIN_PCT: ${{ vars.TFB_PLAN_DIV_TAX_MIN_PCT || '0.25' }}
           TFB_PLAN_WHT_PCT: ${{ vars.TFB_PLAN_WHT_PCT || '30' }}
