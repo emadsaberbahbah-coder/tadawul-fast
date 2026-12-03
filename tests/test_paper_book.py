@@ -1,4 +1,4 @@
-"""tests/test_paper_book.py - scripts/paper_book.py 1.2.0 (six arms on the same money; research only).
+"""tests/test_paper_book.py - scripts/paper_book.py 1.3.0 (seven arms on the same money; research only).
 
 Invented names only (AAA.US, BBB.US, CCC.US, HHH.US, KKK.SR): no holding of the account appears here.
 
@@ -17,6 +17,10 @@ What is tested:
   P11 arm F (1.2.0): A's orders at the plan's entry price, the pick that never comes back to it, the pick both fill
       (F pays less), A AGAINST F counting only picks both arms tried at the plan's full shares, "too few orders"
       under 20, the page section
+  P12 arm J (1.3.0): A's own orders, sold at the open after the first close under the 21-session average (adjusted
+      closes, one price basis, from the session after the fill), A's stop, no horizon; a short history is not read;
+      A AGAINST J counting only entries both arms bought at the same shares; the closed trades of each arm in money
+      (average gain and loss, the three largest gains' share, the result without them); the page and the public log
 """
 from __future__ import annotations
 
@@ -332,19 +336,26 @@ def test_p8_a_whole_run_copies_scores_and_writes(capsys):
     assert table == "paper_book_plans" and day == "2026-11-26" and len(rows) == 5 and rows[0]["run_id"] == "88"
     assert rows[0]["snapshot_date"] == "2026-11-26" and rows[0]["captured_at"] == "2026-11-26T06:00:00Z"
     bars_sql = [q for q in query.sql if ".v_bars_clean`" in q][0]
-    assert "'AAA.US'" in bars_sql and "'HHH.US'" in bars_sql and "date >= DATE '2026-10-24'" in bars_sql
+    assert "'AAA.US'" in bars_sql and "'HHH.US'" in bars_sql and "date >= DATE '2026-09-19'" in bars_sql   # 45 days
+    assert "date >= DATE '2026-09-19'" in [q for q in query.sql if ".market_series_daily`" in q][0]
     page = book.tabs["Paper_Book"].values
-    assert page[0][0].startswith("PAPER BOOK - six ways") and "paper_book 1.2.0 | RESEARCH ONLY" in page[1][0]
+    assert page[0][0].startswith("PAPER BOOK - seven ways") and "paper_book 1.3.0 | RESEARCH ONLY" in page[1][0]
+    assert page[0][0].endswith("and the Daily Plan sold under its 21-session average")
     assert "capital 80,000 SAR per arm" in page[2][0] and "the close of the 21st session" in page[2][0]
+    assert "(J: the open after the first close under its 21-session average)" in page[2][0]
     firsts = [r[0] for r in page]
     assert any(str(c).startswith("1. THE WHOLE BOOK") for c in firsts)
     assert any(str(c).startswith("2. ALL FOUR ARMS TOGETHER") for c in firsts)              # B starts 3 Nov here
     head = firsts.index("Arm")
-    assert [page[head + i][0] for i in range(1, 7)] == [pb.ARM_NAME[a] for a in pb.ARMS]
+    assert [page[head + i][0] for i in range(1, 8)] == [pb.ARM_NAME[a] for a in pb.ARMS]
+    assert page[head + 8][0] == ""                                                          # seven arms, then a gap
     assert page[head + 5][14] == "no rebound list frozen for these days yet"                # no E list yet
     assert not any(str(c).startswith("3. ALL FIVE ARMS") for c in firsts)
     assert any(str(c).startswith("3. A AGAINST F - THE SAME PICKS UNDER TWO LIMITS") for c in firsts)
-    assert any(str(c) == "4. THE ORDERS OF A, B, E AND F (the whole book)" for c in firsts)
+    assert any(str(c).startswith("4. A AGAINST J - THE SAME ENTRIES UNDER TWO EXITS") for c in firsts)
+    assert any(str(c) == "5. THE ORDERS OF A, B, E, F AND J (the whole book)" for c in firsts)
+    assert any(str(c).startswith("6. THE CLOSED TRADES OF EACH BUYING ARM, IN MONEY") for c in firsts)
+    assert any(str(c).startswith("7. THE VALUE OF EACH ARM") for c in firsts)
     orders = [r for r in page if r[0] in ("A", "B") and r[1] and str(r[1]).startswith("2026")]
     assert ["A", "2026-11-03", "AAA.US"] == orders[0][:3] and orders[0][7] == "100.00"       # filled at the open
     assert any(r[2] == "BBB.US" and r[10] == "not ordered: INVALIDATED - earnings" for r in orders)
@@ -384,8 +395,8 @@ def test_p8_an_archived_plan_is_scored_after_the_ledger_drops_it():
 # ----------------------------------------------------------------------------- P9
 def test_p9_source_and_workflow():
     src = Path(pb.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ == "1.2.0" and "v1.1.0 (2026-11-29) - ARM E" in src
-    assert "v1.2.0 (2026-11-30) - ARM F" in src
+    assert src.isascii() and pb.__version__ == "1.3.0" and "v1.1.0 (2026-11-29) - ARM E" in src
+    assert "v1.2.0 (2026-11-30) - ARM F" in src and "v1.3.0 (2026-12-03) - ARM J" in src
     assert "v1.0.0 (2026-11-29)" in src                                                     # the history is kept
     names = [f["name"] for f in pb.SCHEMA]
     assert len(names) == len(set(names)) and names[0] == "snapshot_date"
@@ -489,7 +500,7 @@ def test_p10_the_frozen_rebound_rows():
     assert o[1]["why"] == "not ordered: the frozen row has no shares, limit or stop"
     q = pb.sql_rebound("p.d")
     assert "FROM `p.d.rebound_watch_log` WHERE arm_e" in q and q.startswith("SELECT ")
-    assert pb.ARMS == ("A", "B", "C", "D", "E", "F") and pb.BUYING == ("A", "B", "E", "F")
+    assert pb.ARMS == ("A", "B", "C", "D", "E", "F", "J") and pb.BUYING == ("A", "B", "E", "F", "J")
 
 
 def test_p10_e_buys_like_a_and_the_newer_list_wins_a_shared_session():
@@ -519,8 +530,10 @@ def test_p10_a_whole_run_with_a_rebound_list(capsys):
     firsts = [r[0] for r in page]
     assert any(str(c).startswith("3. ALL FIVE ARMS TOGETHER - from the first rebound list") for c in firsts)
     assert any(str(c).startswith("4. A AGAINST F") for c in firsts)
-    assert any(str(c) == "5. THE ORDERS OF A, B, E AND F (the whole book)" for c in firsts)
-    assert any(str(c).startswith("6. THE VALUE OF EACH ARM") for c in firsts)
+    assert any(str(c).startswith("5. A AGAINST J") for c in firsts)
+    assert any(str(c) == "6. THE ORDERS OF A, B, E, F AND J (the whole book)" for c in firsts)
+    assert any(str(c).startswith("7. THE CLOSED TRADES OF EACH BUYING ARM") for c in firsts)
+    assert any(str(c).startswith("8. THE VALUE OF EACH ARM") for c in firsts)
     e = [r for r in page if r[0] == "E" and r[2] == "EEE.US"][0]
     assert e[1] == "2026-11-05" and e[3] == 20 and e[6] == "2026-11-05" and e[7] == "40.00"   # filled at the open
     w2 = [i for i, c in enumerate(firsts) if str(c).startswith("2. ALL FOUR ARMS TOGETHER")][0]
@@ -530,8 +543,8 @@ def test_p10_a_whole_run_with_a_rebound_list(capsys):
     assert page[w3][0].endswith("from the close of 2026-11-04")                             # the session before 5 Nov
     assert [page[w3 + 1 + i][0] for i in range(1, 6)] == [pb.ARM_NAME[a] for a in ("A", "B", "C", "D", "E")]
     assert page[w3 + 7][0] != pb.ARM_NAME["F"]                                              # five arms here, not six
-    vals = firsts.index([c for c in firsts if str(c).startswith("6. THE VALUE")][0])
-    assert page[vals + 1][:7] == ["Session", "A", "B", "C", "D", "E", "F"]
+    vals = firsts.index([c for c in firsts if str(c).startswith("8. THE VALUE")][0])
+    assert page[vals + 1][:9] == ["Session", "A", "B", "C", "D", "E", "F", "J", ""]
     # a refused read leaves E empty and says so; a full page is never scored
     rc, book, query, bq = run(query=Query(refuse=".rebound_watch_log`"))
     assert rc == 0 and any("rebound lists were not read" in str(r[0]) for r in book.tabs["Paper_Book"].values)
@@ -669,3 +682,379 @@ def test_p11_the_page_section_and_the_public_log(capsys):
     f_rows = [r for r in page if r[0] == "F" and str(r[1]).startswith("2026")]
     assert [r[2] for r in f_rows].count("AAA.US") == 2 and f_rows[0][4] == "100.00"          # F's limit: the entry
     assert any("F places A's own orders with the limit at the plan's entry price" in c for c in firsts)
+
+
+# ----------------------------------------------------------------------------- P12 (1.3.0: arm J)
+HISTORY = [D(2026, 9, 28) + dt.timedelta(days=i) for i in range(33) if (D(2026, 9, 28) + dt.timedelta(days=i)).weekday() < 5]
+LONG = HISTORY + SESSIONS                                                # 25 sessions before 2 Nov, then the ten
+
+
+def _flat(price=100.0, days=None, a=None):
+    return {d: bar(price, price + 1, price - 1, price, a) for d in (LONG if days is None else days)}
+
+
+def _spy_long():
+    return {d: bar(500.0, 500.0, 500.0, 500.0) for d in LONG}
+
+
+def _j(table, *picks, horizon=21, capital=100000.0, commission=7.5, extra_rows=()):
+    rows = bars_rows(dict(table, SPY=_spy_long())) + list(extra_rows)
+    plans = [_pick(plan, sym, 10, 100.0, 101.0, stop) for plan, sym, stop in picks]
+    res = pb.run_arms(pb.arm_orders(plans, 8.0), pb.Bars(rows), [], D(2026, 11, 2), capital, commission, horizon, 10.0)
+    by = lambda arm: {(o["plan_date"], o["symbol"]): o for o in res["arms"][arm]["orders"]}  # noqa: E731
+    return res, by("A"), by("J")
+
+
+def test_p12_the_average_is_the_last_21_adjusted_closes_on_one_basis():
+    assert HISTORY[0] == D(2026, 9, 28) and HISTORY[-1] == D(2026, 10, 30) and len(HISTORY) == 25
+    rows = bars_rows({"AAA.US": {d: bar(1, 1, 1, 100.0 + i, 50.0 + i) for i, d in enumerate(LONG)}})
+    bars = pb.Bars(rows)
+    last = LONG[-1]                                                      # adjusted closes 50 .. 84 over 35 sessions
+    assert bars.average("AAA.US", last, 21) == pytest.approx(sum(range(64, 85)) / 21.0)     # the adjusted, the last 21
+    assert bars.average("AAA.US", LONG[20], 21) == pytest.approx(sum(range(50, 71)) / 21.0)  # nothing after the day
+    assert bars.average("AAA.US", LONG[19], 21) is None                  # 20 closes: a short history is not an average
+    assert bars.average("AAA.US", last, 3) == pytest.approx(83.0) and bars.average("AAA.US", last, 0) is None
+    skew = pb.Bars(bars_rows({"BBB.US": {LONG[0]: bar(1, 1, 1, 1.0), LONG[1]: bar(1, 1, 1, 1.0),
+                                         LONG[2]: bar(1, 1, 1, 10.0)}}))
+    assert skew.average("BBB.US", LONG[2], 3) == pytest.approx(4.0)      # the mean of 1, 1, 10 - not their median
+    assert bars.average("ZZZ.US", last, 21) is None
+    # a weekend day reads the closes on or before it
+    assert bars.average("AAA.US", D(2026, 11, 14), 21) == bars.average("AAA.US", last, 21)
+    # one price basis: the closes of another basis are not in it
+    two = [dict(r, basis=0 if dt.date.fromisoformat(r["date"]) < D(2026, 11, 9) else 1) for r in rows]
+    b2 = pb.Bars(two)
+    assert b2.average("AAA.US", last, 21, basis=1) is None               # five closes on the new basis
+    assert b2.average("AAA.US", last, 5, basis=1) == pytest.approx(82.0)
+    assert b2.average("AAA.US", last, 21, basis=0) == pytest.approx(sum(range(59, 80)) / 21.0)
+    assert pb.AVG_SESSIONS == 21 and pb.HISTORY_DAYS == 45 and pb.EXIT_MIN_ORDERS == 20
+
+
+def test_p12_j_places_as_own_orders():
+    o = pb.arm_orders([_pick("2026-11-03", "AAA.US", 10, 100.0, 101.0, 92.0),
+                       _pick("2026-11-03", "BBB.US", 5, 20.0, 20.2, 18.4, status="INVALIDATED"),
+                       _pick("2026-11-03", "CCC.US", 5, None, 50.5, 46.0),
+                       dict(_pick("2026-11-03", "DDD.US", 5, 9.0, 9.1, 8.0), kind="PIPELINE")], 8.0)
+    a, j = o["A"], o["J"]
+    assert j == a and all(x is not y for x, y in zip(a, j))              # the same orders, its own rows
+    assert [x["limit"] for x in j] == [101.0, 20.2, 50.5]                # A's limit (the zone top), not F's entry
+    assert j[1]["why"] == "not ordered: INVALIDATED" and j[2]["why"] == ""   # no entry price stops F, not J
+    assert set(o) == {"A", "B", "F", "J"}
+    assert pb.ARM_NAME["J"] == "J - the Daily Plan, out under its 21-session average"
+
+
+def test_p12_the_first_close_under_the_average_is_sold_at_the_next_open():
+    aaa = _flat()
+    aaa[D(2026, 11, 3)] = bar(100, 101, 99, 100)                         # both arms fill at the open, 100
+    aaa[D(2026, 11, 4)] = bar(100, 100.5, 98, 99)                        # 99 against (20 x 100 + 99) / 21: under
+    aaa[D(2026, 11, 5)] = bar(98.5, 99, 97, 98)                          # the order placed after that close: 98.5
+    res, a, j = _j({"AAA.US": aaa}, ("2026-11-03", "AAA.US", 92.0))
+    ja, aa = j[("2026-11-03", "AAA.US")], a[("2026-11-03", "AAA.US")]
+    assert (ja["fill"], ja["fill_date"], ja["shares"]) == (aa["fill"], aa["fill_date"], aa["shares"]) == \
+        (100, D(2026, 11, 3), 10)
+    assert (ja["exit"], ja["exit_date"], ja["held"]) == (98.5, D(2026, 11, 5), 2)
+    assert ja["result"] == "filled at the open; sold at the open after a close under its 21-session average"
+    assert ja["pl_sar"] == pytest.approx(10 * 98.5 * 3.75 - 7.5 - (10 * 100 * 3.75 + 7.5))
+    assert res["arms"]["J"]["cash"] == pytest.approx(100000.0 + ja["pl_sar"])
+    assert res["arms"]["J"]["values"][D(2026, 11, 4)] == pytest.approx(100000.0 - 7.5 - 10 * 1 * 3.75)   # still held
+    assert res["arms"]["J"]["values"][SESSIONS[-1]] == pytest.approx(100000.0 + ja["pl_sar"])
+    assert aa["exit"] is None and aa["result"].endswith("; open")        # A waits for its 21st session
+    # not the close that gave the signal (99), and not that session's low
+    assert ja["exit"] != 99 and "sell_next" in ja
+
+
+def test_p12_the_fill_days_close_is_not_a_signal_and_j_has_no_horizon():
+    bbb = _flat()
+    bbb[D(2026, 11, 3)] = bar(100, 101, 94, 95)                          # bought at 100; the day closes under
+    for d in SESSIONS[2:]:
+        bbb[d] = bar(101, 102, 100, 101)                                 # then above its average to the end
+    res, a, j = _j({"BBB.US": bbb}, ("2026-11-03", "BBB.US", 92.0), horizon=3)
+    jb, ab = j[("2026-11-03", "BBB.US")], a[("2026-11-03", "BBB.US")]
+    assert ab["exit_date"] == D(2026, 11, 6) and "the 3-session horizon" in ab["result"]
+    assert jb["exit"] is None and jb["result"] == "filled at the open; open" and jb["held"] == 8
+    assert "sell_next" not in jb and "no_avg" not in jb
+    # a close equal to the average is not under it
+    res, a, j = _j({"CCC.US": _flat()}, ("2026-11-03", "CCC.US", 92.0), horizon=3)
+    assert j[("2026-11-03", "CCC.US")]["exit"] is None and "sell_next" not in j[("2026-11-03", "CCC.US")]
+    # the average is of 21 closes whatever A's horizon: a dip under the last three closes only is held
+    dip = _flat()
+    dip[D(2026, 11, 4)], dip[D(2026, 11, 5)] = bar(104, 111, 103, 110), bar(110, 111, 109, 110)
+    dip[D(2026, 11, 6)] = bar(108, 109, 104, 105)                        # under (110 + 110 + 105) / 3, over the 21
+    for d in SESSIONS[5:]:
+        dip[d] = bar(106, 107, 105, 106)
+    res, a, j = _j({"DIP.US": dip}, ("2026-11-03", "DIP.US", 92.0), horizon=3)
+    assert a[("2026-11-03", "DIP.US")]["exit_date"] == D(2026, 11, 6)
+    assert j[("2026-11-03", "DIP.US")]["exit"] is None and "sell_next" not in j[("2026-11-03", "DIP.US")]
+    # the day's own close is in its average: the close that leaves the window does not decide
+    old = _flat()
+    old[LONG[6]] = bar(200, 201, 199, 200)                               # 21 sessions before 4 Nov: out of the window
+    for d in SESSIONS[2:]:
+        old[d] = bar(100, 101, 100, 100.5)                               # over the average of its own 21 closes
+    assert LONG[27] == D(2026, 11, 4)
+    res, a, j = _j({"OLD.US": old}, ("2026-11-03", "OLD.US", 92.0))
+    assert j[("2026-11-03", "OLD.US")]["exit"] is None and "sell_next" not in j[("2026-11-03", "OLD.US")]
+
+
+def test_p12_the_stop_is_as():
+    ddd = _flat()
+    ddd[D(2026, 11, 4)] = bar(99, 99, 91, 93)                            # the low reaches the stop: out at 92
+    res, a, j = _j({"DDD.US": ddd}, ("2026-11-03", "DDD.US", 92.0))
+    for o in (a[("2026-11-03", "DDD.US")], j[("2026-11-03", "DDD.US")]):
+        assert (o["exit"], o["exit_date"]) == (92.0, D(2026, 11, 4)) and o["result"].endswith("; stopped")
+    ddd[D(2026, 11, 4)] = bar(90, 91, 89, 90)                            # a gap under the stop: out at the open
+    res, a, j = _j({"DDD.US": ddd}, ("2026-11-03", "DDD.US", 92.0))
+    for o in (a[("2026-11-03", "DDD.US")], j[("2026-11-03", "DDD.US")]):
+        assert o["exit"] == 90 and "stopped at the open (a gap under the stop)" in o["result"]
+    # a close under the average, then a gap under the stop: one sale at that open, for both arms the same price
+    ddd[D(2026, 11, 4)] = bar(99, 99, 94, 95)
+    ddd[D(2026, 11, 5)] = bar(90, 91, 89, 90)
+    res, a, j = _j({"DDD.US": ddd}, ("2026-11-03", "DDD.US", 92.0))
+    jd, ad = j[("2026-11-03", "DDD.US")], a[("2026-11-03", "DDD.US")]
+    assert jd["exit"] == ad["exit"] == 90 and jd["exit_date"] == ad["exit_date"] == D(2026, 11, 5)
+    assert "sold at the open after a close under" in jd["result"] and "gap under the stop" in ad["result"]
+    assert jd["pl_sar"] == pytest.approx(ad["pl_sar"])
+
+
+def test_p12_a_short_history_is_not_read_as_an_average():
+    eee = _flat(days=HISTORY[-5:] + SESSIONS)                            # five closes before the book starts
+    for i, d in enumerate(SESSIONS[2:]):
+        eee[d] = bar(99 - i, 99 - i, 97 - i, 98 - i)                     # falling, above the stop
+    res, a, j = _j({"EEE.US": eee}, ("2026-11-03", "EEE.US", 50.0))
+    je = j[("2026-11-03", "EEE.US")]
+    assert je["exit"] is None and je["no_avg"] == 8 and "sell_next" not in je
+    ex = pb.exit_compare(res["arms"]["A"]["orders"], res["arms"]["J"]["orders"])
+    assert ex["n"] == 1 and ex["no_avg"] == 1
+    page = pb.page_rows(res, None, 100000.0, "2026-12-03 13:00", (2.0, "test"), 21, 8.0, 10.0, 1, [])
+    assert any(str(r[0]) == "Fewer than 21 closes on some session for 1 of J's entries: the average was not read "
+               "there (the stop still was)" for r in page)
+    # with the history there, the same prices are sold
+    full = _flat()
+    full.update({d: eee[d] for d in SESSIONS[2:]})
+    res, a, j = _j({"EEE.US": full}, ("2026-11-03", "EEE.US", 50.0))
+    assert j[("2026-11-03", "EEE.US")]["exit_date"] == D(2026, 11, 5) and "no_avg" not in j[("2026-11-03", "EEE.US")]
+    page = pb.page_rows(res, None, 100000.0, "2026-12-03 13:00", (2.0, "test"), 21, 8.0, 10.0, 1, [])
+    assert not any(str(r[0]).startswith("Fewer than 21 closes") for r in page)
+
+
+def test_p12_a_dividend_is_not_a_fall_under_the_average():
+    fff = _flat(a=95.0)                                                  # before the dividend: close 100, adjusted 95
+    for d in SESSIONS[2:]:
+        fff[d] = bar(95, 96, 94.5, 95, 95.0)                             # after it: close 95, adjusted 95
+    res, a, j = _j({"FFF.US": fff}, ("2026-11-03", "FFF.US", 80.0))
+    jf = j[("2026-11-03", "FFF.US")]
+    assert jf["exit"] is None and "sell_next" not in jf                  # on raw closes it would have been sold
+    assert res["arms"]["J"]["values"][SESSIONS[-1]] == pytest.approx(100000.0 - 7.5 - 3750 + 10 * 95 * (100 / 95.0) * 3.75)
+    # a real fall of the adjusted close is still sold
+    for d in SESSIONS[2:]:
+        fff[d] = bar(95, 96, 94.5, 95, 94.0)
+    res, a, j = _j({"FFF.US": fff}, ("2026-11-03", "FFF.US", 80.0))
+    assert j[("2026-11-03", "FFF.US")]["exit_date"] == D(2026, 11, 5)
+
+
+def test_p12_the_sale_waits_for_a_bar_and_never_crosses_a_basis_change():
+    ggg = _flat()
+    ggg[D(2026, 11, 4)] = bar(100, 100, 98, 99)                          # under: the order is placed
+    del ggg[D(2026, 11, 5)]                                              # no bar the next session
+    ggg[D(2026, 11, 6)] = bar(97, 98, 96, 97)
+    res, a, j = _j({"GGG.US": ggg}, ("2026-11-03", "GGG.US", 92.0))
+    jg = j[("2026-11-03", "GGG.US")]
+    assert (jg["exit"], jg["exit_date"], jg["held"]) == (97, D(2026, 11, 6), 2)
+    # the signal on the last session: still open, and the page says what follows
+    hhh = _flat()
+    hhh[SESSIONS[-1]] = bar(100, 100, 98, 99)
+    res, a, j = _j({"HHH.US": hhh}, ("2026-11-03", "HHH.US", 92.0))
+    jh = j[("2026-11-03", "HHH.US")]
+    assert jh["exit"] is None and jh["result"] == \
+        "filled at the open; open (closed under its average: to be sold at the next open)"
+    assert jh["pl_sar"] == pytest.approx(10 * 99 * 3.75 - (10 * 100 * 3.75 + 7.5)) and jh["mark"] == 99
+    assert pb.order_counts(res["arms"]["J"]["orders"])["open"] == 1
+    # a price-basis change the session after the signal: out at the last close before it, as every arm
+    rows = []
+    for d in LONG:
+        new = d >= D(2026, 11, 5)
+        price = 300.0 if new else (99.0 if d == D(2026, 11, 4) else 100.0)
+        rows.append(dict(bar(price if d != D(2026, 11, 4) else 100.0, price + 1, price - 2, price), symbol="KKK.US",
+                         date=d.isoformat(), basis=1 if new else 0))
+    res, a, j = _j({}, ("2026-11-03", "KKK.US", 92.0), extra_rows=rows)
+    jk = j[("2026-11-03", "KKK.US")]
+    assert (jk["exit"], jk["exit_date"]) == (99.0, D(2026, 11, 4)) and "price-basis change" in jk["result"]
+    assert "sold at the open" not in jk["result"]
+    # bought on a new basis: the closes of the old one are not in its average (five closes: not read)
+    rows = [dict(bar(300.0, 301, 299, 300.0) if d < HISTORY[-5] else bar(100.0, 101, 99, 100.0), symbol="NNN.US",
+                 date=d.isoformat(), basis=0 if d < HISTORY[-5] else 1) for d in LONG]
+    res, a, j = _j({}, ("2026-11-03", "NNN.US", 92.0), extra_rows=rows)
+    jn = j[("2026-11-03", "NNN.US")]
+    assert jn["fill"] == 100.0 and jn["exit"] is None and jn["no_avg"] == 8 and "sell_next" not in jn
+
+
+def test_p12_j_still_holds_a_name_the_plan_picks_again():
+    bbb = _flat()
+    for d in SESSIONS[2:]:
+        bbb[d] = bar(101, 102, 100, 101)                                 # above its average: J keeps it
+    res, a, j = _j({"BBB.US": bbb}, ("2026-11-03", "BBB.US", 92.0), ("2026-11-09", "BBB.US", 92.0), horizon=3)
+    assert a[("2026-11-03", "BBB.US")]["exit_date"] == D(2026, 11, 6)    # A is out at its horizon
+    assert a[("2026-11-09", "BBB.US")]["fill"] == 101 and a[("2026-11-09", "BBB.US")]["fill_date"] == D(2026, 11, 9)
+    assert j[("2026-11-09", "BBB.US")]["result"] == "not bought: already held in this arm"
+    ex = pb.exit_compare(res["arms"]["A"]["orders"], res["arms"]["J"]["orders"])
+    assert (ex["n"], ex["a_only"], ex["j_only"], ex["unequal"]) == (1, 1, 0, 0)
+    assert ex["A"]["closed"] == 1 and ex["J"]["closed"] == 0 and ex["A"]["held"] == 3 and ex["J"]["held"] is None
+    assert ex["A"]["pl"] == pytest.approx(10 * 1 * 3.75 - 15.0)         # 100 to 101, two commissions
+    assert ex["J"]["pl"] == pytest.approx(10 * 1 * 3.75 - 7.5)          # marked at the last close, one commission
+    page = pb.page_rows(res, None, 100000.0, "2026-12-03 13:00", (2.0, "test"), 3, 8.0, 10.0, 2, [])
+    tr = [i for i, r in enumerate(page) if str(r[0]).startswith("5. THE CLOSED TRADES OF EACH BUYING ARM")][0]
+    won = 10 * 1 * 3.75 - 15.0                                           # A's first trade: 100 to 101
+    # its second, bought and sold at 101, lost the two commissions: 15 SAR
+    assert page[tr + 2][:11] == ["A", 2, 1, 1, pb.fmt(won, 0, True), "-15", "1.50", pb.fmt(won - 15.0, 0, True),
+                                 "100", "-15", "3.0"]
+    assert page[tr + 6][:3] == ["J", 0, ""]                              # J's is still open: not a trade yet
+    at = [i for i, r in enumerate(page) if str(r[0]).startswith("3. A AGAINST J")][0]      # no B or E window here
+    assert page[at + 2][:5] == ["A - the close of the 3rd session", 1, 1, 0, 1] and page[at + 2][7] == "3.0"
+    assert page[at + 3][:5] == ["J - the open after a close under the 21-session average", 1, 0, 1, 0]
+    assert str(page[at + 4][0]).startswith("Bought by A only: 1 entr(ies)")
+
+
+def test_p12_only_entries_both_arms_bought_at_the_same_shares_are_counted():
+    mk = lambda sym, fill, shares=10, pl=None, cost=None, exit_=None, held=None, day="2026-11-03", **kw: dict({  # noqa: E731
+        "plan_date": day, "symbol": sym, "fill": fill, "shares": shares if fill is not None else 0, "pl_sar": pl,
+        "cost_sar": cost, "exit": exit_, "held": held, "result": ""}, **kw)
+    a = [mk("AAA.US", 10.0, pl=50.0, cost=1000.0, exit_=10.5, held=21),
+         mk("BBB.US", 5.0, pl=-40.0, cost=500.0, exit_=4.6, held=4),
+         mk("CCC.US", 7.0, shares=9, pl=1.0, cost=700.0),                 # A's cash bought nine
+         mk("DDD.US", None),
+         mk("EEE.US", 8.0, pl=2.0, cost=800.0),
+         mk("FFF.US", 4.0, pl=36.0, cost=400.0, exit_=4.4, held=5),
+         mk("AAA.US", 11.0, pl=3.0, cost=1100.0, day="2026-11-20")]       # a later pick of a name J still holds
+    j = [mk("AAA.US", 10.0, pl=90.0, cost=1000.0),                        # still open, marked
+         mk("BBB.US", 5.0, pl=-10.0, cost=500.0, exit_=4.9, held=2, no_avg=3),
+         mk("CCC.US", 7.0, shares=10, pl=1.0, cost=700.0),
+         mk("DDD.US", 6.0, pl=5.0, cost=600.0),                           # J alone bought it
+         mk("EEE.US", None),
+         mk("FFF.US", 4.0, pl=4.0, cost=400.0),
+         mk("AAA.US", None, day="2026-11-20")]
+    c = pb.exit_compare(a, j)
+    # Codex P2 on #1150: CCC was bought by both, at nine and ten shares - left out as unequal, not "A only"
+    assert (c["n"], c["a_only"], c["j_only"], c["unequal"]) == (3, 2, 1, 1) and c["no_avg"] == 1 and not c["enough"]
+    assert c["A"] == {"closed": 3, "won": 2, "pl": 46.0, "avg": pytest.approx((5.0 - 8.0 + 9.0) / 3), "held": 10}
+    assert c["J"] == {"closed": 1, "won": 0, "pl": 84.0, "avg": pytest.approx((9.0 - 2.0 + 1.0) / 3), "held": 2}
+    assert pb.exit_reading(c).startswith("too few orders to read: 3 of 20 entries bought by both")
+    empty = pb.exit_compare([], [])
+    assert empty["n"] == 0 and pb.exit_reading(empty) == "no entry has been bought by both arms yet"
+    assert (empty["a_only"], empty["j_only"], empty["unequal"]) == (0, 0, 0)
+    nine = pb.exit_compare([mk("AAA.US", 1.0, shares=9, pl=1.0, cost=9.0)], [mk("AAA.US", 1.0, pl=1.0, cost=10.0)])
+    assert (nine["n"], nine["a_only"], nine["j_only"], nine["unequal"]) == (0, 0, 0, 1)   # the reviewer's example
+    assert empty["A"] == {"closed": 0, "won": 0, "pl": 0, "avg": None, "held": None}
+    many = [mk("S%02d.US" % i, 1.0, pl=1.0, cost=10.0) for i in range(20)]
+    assert pb.exit_compare(many, many)["enough"] and not pb.exit_compare(many[:19], many[:19])["enough"]
+    assert not pb.exit_compare(many, many[:19])["enough"]                # twenty bought by A, nineteen by both
+    side = lambda pl: {"closed": 20, "won": 0, "pl": pl, "avg": 0.0, "held": 5.0}  # noqa: E731
+    base = {"n": 20, "a_only": 0, "j_only": 0, "unequal": 0, "no_avg": 0, "enough": True}
+    up = pb.exit_reading(dict(base, A=side(1000.0), J=side(1750.0)))
+    assert up == ("on these 20 entries the exit under the average ended 750 SAR above the horizon exit; observe only "
+                  "- no order or plan reads this")
+    assert "250 SAR below the horizon exit" in pb.exit_reading(dict(base, A=side(1000.0), J=side(750.0)))
+    assert "ended level" in pb.exit_reading(dict(base, A=side(10.0), J=side(10.2)))
+    assert pb.exit_reading(dict(base, n=19, enough=False, A=side(0.0), J=side(9e9))).startswith("too few orders")
+
+
+def test_p12_the_closed_trades_in_money():
+    mk = lambda pl, held=5, exit_=1.0, fill=1.0: {"fill": fill, "exit": exit_, "pl_sar": pl, "held": held}  # noqa: E731
+    orders = [mk(900.0, 20), mk(300.0, 10), mk(200.0, 6), mk(100.0, 4), mk(-150.0, 3), mk(-250.0, 2), mk(0.0, 1),
+              mk(5000.0, exit_=None),                                    # open: not a trade yet
+              mk(None, fill=None, exit_=None)]                           # never filled
+    t = pb.trade_stats(orders)
+    assert (t["closed"], t["won"], t["lost"]) == (7, 4, 2)               # a flat trade neither won nor lost
+    assert t["avg_gain"] == pytest.approx(375.0) and t["avg_loss"] == pytest.approx(-200.0)
+    assert t["payoff"] == pytest.approx(1.875) and t["pl"] == pytest.approx(1100.0)
+    assert t["top3_share"] == pytest.approx(1400.0 / 1500.0 * 100.0)     # the three largest gains of all gains
+    assert t["without_top3"] == pytest.approx(1100.0 - 1400.0) and t["held"] == pytest.approx(46 / 7.0)
+    none = pb.trade_stats([mk(5000.0, exit_=None)])
+    assert none == {"closed": 0, "won": 0, "lost": 0, "avg_gain": None, "avg_loss": None, "payoff": None, "pl": 0,
+                    "top3_share": None, "without_top3": 0, "held": None}
+    lost = pb.trade_stats([mk(-10.0), mk(-30.0)])
+    assert lost["avg_gain"] is None and lost["payoff"] is None and lost["top3_share"] is None
+    assert lost["without_top3"] == -40.0 and lost["avg_loss"] == -20.0
+    won = pb.trade_stats([mk(10.0), mk(30.0)])
+    assert won["payoff"] is None and won["top3_share"] == 100.0 and won["without_top3"] == 0.0
+
+
+class LongQuery(Query):
+    """The whole run with 25 sessions of history: AAA closes under its average on 4 Nov."""
+
+    def __call__(self, session, project, location, sql):
+        if ".market_series_daily`" in sql:
+            return bars_rows({"SPY": _spy_long()})
+        if ".v_bars_clean`" in sql:
+            aaa = _flat()
+            aaa[D(2026, 11, 3)] = bar(100, 101, 99, 100)
+            aaa[D(2026, 11, 4)] = bar(100, 100.5, 98, 99)
+            aaa[D(2026, 11, 5)] = bar(98.5, 99, 97, 98)
+            t = {"AAA.US": aaa, "HHH.US": _flat(50.0)}
+            return [r for r in bars_rows(t) if "'%s'" % r["symbol"] in sql]
+        return super().__call__(session, project, location, sql)
+
+
+def test_p12_the_page_and_the_public_log(capsys):
+    rc, book, query, bq = run(query=LongQuery())
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "exits: 1 entr(ies) bought by both arms; A closed 0, J closed 1" in out and "arm J: " in out
+    for word in ("AAA", "BBB", "CCC", "HHH"):
+        assert word not in out, word
+    page = book.tabs["Paper_Book"].values
+    assert all(len(r) == pb.WIDTH for r in page)
+    firsts = [str(r[0]) for r in page]
+    at = [i for i, c in enumerate(firsts) if c.startswith("4. A AGAINST J - THE SAME ENTRIES UNDER TWO EXITS")][0]
+    assert page[at + 1][:8] == ["Exit", "Entries bought by both", "Closed", "Still open", "Won", "P/L SAR",
+                                "Average P/L % an entry", "Average sessions held (closed)"]
+    assert page[at + 2][:5] == ["A - the close of the 21st session", 1, 0, 1, 0] and page[at + 2][7] == ""
+    j_pl = 10 * 98.5 * 3.75 - 7.46 - (10 * 100 * 3.75 + 7.46)           # the default commission: 1.99 USD an order
+    assert page[at + 3][:8] == ["J - the open after a close under the 21-session average", 1, 1, 0, 0,
+                                pb.fmt(j_pl, 0, True), pb.fmt(j_pl / (3750 + 7.46) * 100.0, 2, True), "2.0"]
+    # the ledger's 4 Nov pick of the same name meets its session while both arms hold it: bought by neither
+    assert firsts[at + 4] == ("Bought by A only: 0 entr(ies) (J still held the name, or had no cash for it). "
+                              "Bought by J only: 0.")
+    assert not any(c.startswith("Left out: ") and "different shares" in c for c in firsts)
+    assert firsts[at + 5].startswith("Reading: too few orders to read: 1 of 20 entries bought by both")
+    assert not any(c.startswith("Fewer than 21 closes") for c in firsts)
+    j_rows = [r for r in page if r[0] == "J" and str(r[1]).startswith("2026")]
+    first = [r for r in j_rows if r[1] == "2026-11-03" and r[2] == "AAA.US"][0]
+    assert first[4] == "101.00" and first[7] == "100.00" and first[8] == "2026-11-05" and first[9] == "98.50"
+    assert first[10] == "filled at the open; sold at the open after a close under its 21-session average"
+    tr = [i for i, c in enumerate(firsts) if c.startswith("6. THE CLOSED TRADES OF EACH BUYING ARM, IN MONEY")][0]
+    assert page[tr + 1][:11] == ["Arm", "Closed", "Won", "Lost", "Average gain SAR", "Average loss SAR", "Gain / loss",
+                                 "P/L SAR", "The 3 largest gains, % of all gains", "P/L without them SAR",
+                                 "Average sessions held"]
+    assert [page[tr + 2 + i][0] for i in range(5)] == ["A", "B", "E", "F", "J"]
+    assert page[tr + 2][:3] == ["A", 0, ""]                              # nothing closed in A yet
+    assert page[tr + 6][:11] == ["J", 1, 0, 1, "", pb.fmt(j_pl, 0, True), "", pb.fmt(j_pl, 0, True), "",
+                                 pb.fmt(j_pl, 0, True), "2.0"]
+    vals = [i for i, c in enumerate(firsts) if c.startswith("7. THE VALUE OF EACH ARM")][0]
+    assert page[vals + 1][:8] == ["Session", "A", "B", "C", "D", "E", "F", "J"]
+    assert any("J keeps A's stop and has no horizon." in c and "sold at the next session's open" in c for c in firsts)
+    # the short history of the plain fake: the page says the average was not read
+    rc, book, query, bq = run()
+    assert any(str(r[0]).startswith("Fewer than 21 closes on some session for 1 of J's entries")
+               for r in book.tabs["Paper_Book"].values)
+    capsys.readouterr()
+
+
+def test_p12_an_entry_the_two_arms_bought_at_different_shares_is_left_out_not_called_as_alone():
+    """Codex P2 on #1150. J is out of its first name at the 5 Nov open and has the cash for ten shares of the next
+    pick that morning; A still holds the first name and has the cash for three."""
+    aaa = _flat()
+    aaa[D(2026, 11, 3)] = bar(100, 101, 99, 100)
+    aaa[D(2026, 11, 4)] = bar(100, 100.5, 98, 99)                        # under its average: J sells at the next open
+    aaa[D(2026, 11, 5)] = bar(98.5, 99, 97, 98)
+    for d in SESSIONS[4:]:
+        aaa[d] = bar(98, 99, 97, 98)
+    res, a, j = _j({"AAA.US": aaa, "YYY.US": _flat(50.0)}, ("2026-11-03", "AAA.US", 92.0),
+                   ("2026-11-05", "YYY.US", 40.0), capital=5000.0)
+    assert (a[("2026-11-05", "YYY.US")]["shares"], j[("2026-11-05", "YYY.US")]["shares"]) == (3, 10)
+    assert a[("2026-11-05", "YYY.US")]["fill"] == j[("2026-11-05", "YYY.US")]["fill"] == 50
+    ex = pb.exit_compare(res["arms"]["A"]["orders"], res["arms"]["J"]["orders"])
+    assert (ex["n"], ex["a_only"], ex["j_only"], ex["unequal"]) == (1, 0, 0, 1)
+    page = pb.page_rows(res, None, 5000.0, "2026-12-03 13:00", (2.0, "test"), 21, 8.0, 10.0, 2, [])
+    firsts = [str(r[0]) for r in page]
+    assert ("Bought by A only: 0 entr(ies) (J still held the name, or had no cash for it). Bought by J only: 0."
+            in firsts)
+    assert ("Left out: 1 entr(ies) both arms bought at different shares (their cash differed) - unequal shares are "
+            "not compared") in firsts
