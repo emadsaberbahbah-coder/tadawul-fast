@@ -1243,6 +1243,9 @@ def test_t14_the_live_page_is_archived_with_its_own_words(monkeypatch, capsys):
     monkeypatch.setenv("TFB_BQ_PROJECT", "proj-1")
     monkeypatch.setenv("TFB_BQ_DATASET", "ds_1")
     monkeypatch.setenv("GITHUB_RUN_ID", "555")
+    # the run id carries the attempt (plan_archive: "<run>-<attempt>"); CI sets GITHUB_RUN_ATTEMPT, and a re-run
+    # sets it to 2, 3 ... - pinned here so the test does not depend on which attempt of the CI runs it
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "1")
     bq, book = _BQ(), full_book()
     assert tap.run_once(False, book=book, now=NOW, capture=plan_capture(), bq_session=bq) == 0
     page = book.tabs["Today_Action_Plan"].values
