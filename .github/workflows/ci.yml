@@ -2,7 +2,19 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.124 (2026-12-03) -- WHAT THE PROVIDER CARRIES BEFORE A REPORT
+# VERSION 1.1.125 (2026-12-03) -- WHAT EACH RESTRICTION KEPT OUT
+#
+# v1.1.125: run tests/test_selection_audit.py (scripts/selection_audit.py 1.0.0
+# and selection_audit.yml: the engine's own weekly universe snapshot, limited
+# to names an account can trade, scored 1, 2 and 4 weeks later against SPY by
+# investability status, rating, stated reason, risk bucket, score band and
+# distance under the high; and per restriction, in how many separate months the
+# names it kept out did at least as well as the investable names. Observe only;
+# counts and dates in the log, no symbol) right after
+# tests/test_earnings_expectations.py. It is also collected by the whole-suite
+# job. Nothing is removed and no existing entry moves.
+#
+# (1.1.124, 2026-12-03) -- WHAT THE PROVIDER CARRIES BEFORE A REPORT
 #
 # v1.1.124: run tests/test_earnings_expectations.py (scripts/earnings_expectations.py
 # 1.0.0 and earnings_expectations.yml: a read-only, dispatch-only probe of the
@@ -1581,6 +1593,7 @@ jobs:
             tests/test_run_corporate_events.py \
             tests/test_provider_identity_probe.py \
             tests/test_earnings_expectations.py \
+            tests/test_selection_audit.py \
             tests/test_validate_dashboard_decision_surface.py \
             tests/test_validator_transient_read.py \
             tests/test_symbols_reader_thread_local.py \

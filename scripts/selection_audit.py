@@ -1,0 +1,527 @@
+#!/usr/bin/env python3
+"""
+scripts/selection_audit.py
+================================================================================
+TFB Selection Audit - what each restriction kept out, and what that group did next
+--------------------------------------------------------------------------------
+v1.0.0 (2026-12-03)
+  WHY: owner, 3 Dec 2026 15:30 Riyadh (in Arabic: we put many restrictions on the investments - let us free some;
+       review the best stocks and why they were excluded). The review of that day, on one month (its window ended on
+       a snapshot cut mid-session; this page's windows end on closes): of 2,996 tradable
+       US names on 2 Nov the engine marked 65 investable; 285 of the month's 287 best names were outside them, 205
+       of those kept out because the engine rated them REDUCE or SELL; and the names rated REDUCE or SELL ended the
+       month flat while the names rated BUY lost 4.4 % and the market 2.2 %. One month is not a basis for lifting a
+       restriction, and nothing in the system measured a restriction at all: every page shows what was chosen, none
+       shows what was kept out.
+  WHAT, each run (after the universe and the index series are archived, and on dispatch): three reads of BigQuery
+       and one page, Selection_Audit.
+    1. The snapshot days: the engine's own daily universe, the US names of the Global_Markets page. A day is read
+       only when its snapshot was cut before 08:00 UTC, when US pre-market trading can start; a later one holds
+       prices of a session in progress and is left out (and counted). The days are read from the page's own table
+       (two small columns), not from the view: v_universe keeps each row as one array, so any read of it costs the
+       whole day (about 15 MB).
+    2. The windows: one base day a week (the first snapshot read of the week from Sunday: a Sunday or Monday
+       snapshot was refreshed over the weekend, so it holds Friday's close) and, for 1, 2 and 4 weeks, the first
+       snapshot read on or after that many days later (at most 3 days after). The market is SPY between the last
+       session before each of the two snapshots. A window whose index sessions are not all archived yet waits.
+    3. The result: each name's price in the end snapshot against its price in the base snapshot, for the names an
+       account can trade: a price of 5 or more, a market value of 300 million or more, a million dollars or more
+       traded a day. A PRICE COUNTS ONLY WHEN IT IS A CLOSE: the page's prices are those of its last refresh, and
+       on a weekday that refresh often runs about an hour before the US close (found on 3 Dec: the snapshots of
+       18 Nov, 21 Nov and 3 Dec hold no price refreshed after the close). So a name is scored only when both of
+       its prices were refreshed after 21:05 UTC of the session they are measured from; the others are counted
+       and left out. A name whose price moved by more than a factor of three is left out as a probable change of
+       share count.
+    4. The groups: all tradable names; by investability status; by rating family (buy / hold / reduce or sell /
+       strong sell or avoid); by the engine's stated reason; by risk bucket (all, and the names kept out only);
+       by overall-score band; by distance under the 52-week high. Per group: the names, the average, the share
+       that beat the market, the share 15 points or more over it and 15 or more behind it.
+    5. Each restriction over the months: per restriction, in how many SEPARATE months (one 4-week window a calendar
+       month, the month's first with 15 investable names or more) the names it kept out did at least as well as
+       the investable names. The review's rule: a restriction is a case for lifting only after three such months,
+       and the lifting is the owner's.
+  COST: the first two reads are small (under 40 MB together at 26 weeks); the third reads only the snapshot days
+       of the windows (about 15 MB a day read: 0.1 GB today, about 0.4 GB at 26 weeks). A chained run (--if-new)
+       makes the third read only when a window ended today or yesterday, so in a normal week it runs on two days.
+  OBSERVE ONLY: nothing reads this page; it changes no rating, gate, plan or order.
+  LOGS: the repository's run logs are public, so the job prints counts and dates only - never a symbol.
+  ROLLBACK: repository Variable TFB_SELECTION_AUDIT=off (nothing read, nothing written).
+
+ENV
+    DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_DATASET (tfb_archive),
+    TFB_BQ_LOCATION (US), TFB_SELECTION_AUDIT (on | off), TFB_AUDIT_WEEKS (26; 4 to 40).
+Exit: 0 written (or computed in a dry run, or nothing new, or switched off), 2 a read or the write failed.
+
+Not a licensed financial adviser; the owner decides and executes every trade.
+================================================================================
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import datetime as _dt
+import os
+import sys
+import time
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from scripts import news_board as nb
+
+__version__ = "1.0.0"
+_SLEEP = time.sleep
+
+UTC = _dt.timezone.utc
+RIYADH = _dt.timezone(_dt.timedelta(hours=3))
+TAB = "Selection_Audit"
+WIDTH = 9
+MAX_READ = 5000                                   # evidence_board.bq_query reads one result page of 5,000 rows
+INDEX = "SPY"
+PAGE, PAGE_TABLE = "Global_Markets", "global_markets"   # the universe page of the US names, and its archive table
+CUT_UTC_MINUTE = 8 * 60                           # a snapshot cut from 08:00 UTC on may hold pre-market prices
+END_SLACK_DAYS = 3                                # an end snapshot at most this many days after the horizon
+CLOSE_UTC = "21:05:00"                            # a price refreshed from this time of a session's day is its close
+INDEX_GAP_DAYS = 5                                # the last index session before a snapshot is at most this far back
+MIN_PRICE, MIN_CAP, MIN_DOLLAR_VOLUME = 5.0, 3e8, 1e6
+MOVE_MAX = 3.0                                    # a price that moved by more than this factor is left out
+BIG = 15.0                                        # points over or behind the market that count as a large move
+MIN_NAMES = 15                                    # a group smaller than this is not shown
+MONTHS_TO_LIFT = 3                                # the review's rule: three separate months before a case to lift
+HORIZONS: Tuple[Tuple[str, int, str], ...] = (("1W", 7, "one week"), ("2W", 14, "two weeks"), ("4W", 28, "four weeks"))
+MAIN = "4W"
+INVESTABLE = ("status", "INVESTABLE")
+CUT_TITLE = (("all", "All tradable names"), ("status", "By investability status"), ("rating", "By the engine's rating"),
+             ("reason", "By the engine's stated reason"), ("risk", "By risk bucket, all tradable names"),
+             ("risk_out", "By risk bucket, the names kept out only"), ("score", "By overall-score band"),
+             ("high", "By distance under the 52-week high"))
+# a restriction as the page names it, and the group it keeps out (cut, group)
+RESTRICTIONS: Tuple[Tuple[str, Tuple[str, str]], ...] = (
+    ("Rated REDUCE or SELL", ("rating", "reduce or sell")),
+    ("Rated HOLD (engine neutral)", ("rating", "hold")),
+    ("Rated STRONG SELL or AVOID", ("rating", "strong sell or avoid")),
+    ("The conservative gate", ("reason", "Conservative gate")),
+    ("Moderate risk, kept out", ("risk_out", "MODERATE")),
+    ("High risk, kept out", ("risk_out", "HIGH")),
+    ("All the names on the watch list", ("status", "WATCHLIST")),
+)
+_EARLY = ("DATE(captured_at) = snapshot_date AND EXTRACT(HOUR FROM captured_at) * 60 + "
+          "EXTRACT(MINUTE FROM captured_at) < %d" % CUT_UTC_MINUTE)
+_US = "source_page = '%s' AND REGEXP_CONTAINS(symbol, r'\\.US$') AND current_price > 0" % PAGE
+
+text, num = nb.text, nb.num
+
+
+def _out(msg: str) -> None:
+    print("[selection_audit %s] %s" % (__version__, msg), flush=True)
+
+
+def enabled() -> bool:
+    return (os.environ.get("TFB_SELECTION_AUDIT") or "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def weeks() -> int:
+    try:
+        v = int(float((os.environ.get("TFB_AUDIT_WEEKS") or "26").strip()))
+    except ValueError:
+        return 26
+    return max(4, min(40, v))
+
+
+def day(v: Any) -> Optional[_dt.date]:
+    try:
+        return _dt.date.fromisoformat(text(v)[:10])
+    except ValueError:
+        return None
+
+
+# ----------------------------------------------------------------------------- #
+# The snapshot days and the index (two small SELECTs)
+# ----------------------------------------------------------------------------- #
+def sql_days(ds: str, since: _dt.date) -> str:
+    """One row a snapshot day of the universe page: its rows, and how many were cut before 08:00 UTC of that day.
+    Read from the page's own table: two small columns, where the view would read every cell of every day."""
+    return ("SELECT CAST(snapshot_date AS STRING) AS d, COUNT(*) AS n, COUNTIF({early}) AS early "
+            "FROM `{ds}.{table}` WHERE snapshot_date >= DATE '{since}' AND row_num > 1 "
+            "GROUP BY snapshot_date ORDER BY snapshot_date").format(early=_EARLY, ds=ds, table=PAGE_TABLE,
+                                                                    since=since.isoformat())
+
+
+def sql_index(ds: str, since: _dt.date) -> str:
+    """The index's sessions, one close a session (the latest archived)."""
+    return ("SELECT CAST(date AS STRING) AS d, ARRAY_AGG(close ORDER BY captured_at DESC LIMIT 1)[OFFSET(0)] AS c "
+            "FROM `{ds}.market_series_daily` WHERE symbol = '{sym}' AND date >= DATE '{since}' AND close > 0 "
+            "GROUP BY date ORDER BY date").format(ds=ds, sym=INDEX, since=since.isoformat())
+
+
+def read_days(rows: Sequence[Dict[str, Any]]) -> Tuple[List[_dt.date], int]:
+    """(the snapshot days read, the days left out because no row of theirs was cut before 08:00 UTC)."""
+    days, late = set(), 0
+    for r in rows or []:
+        d = day(r.get("d"))
+        if d is None:
+            continue
+        if (num(r.get("early")) or 0) > 0:
+            days.add(d)
+        else:
+            late += 1
+    return sorted(days), late
+
+
+def read_index(rows: Sequence[Dict[str, Any]]) -> Dict[_dt.date, float]:
+    out: Dict[_dt.date, float] = {}
+    for r in rows or []:
+        d, c = day(r.get("d")), num(r.get("c"))
+        if d is not None and c is not None and c > 0:
+            out[d] = c
+    return out
+
+
+def weekday_before(d: _dt.date) -> _dt.date:
+    d -= _dt.timedelta(days=1)
+    while d.weekday() >= 5:
+        d -= _dt.timedelta(days=1)
+    return d
+
+
+def plan(days: Sequence[_dt.date], index: Dict[_dt.date, float]) -> Tuple[List[Dict[str, Any]], int]:
+    """(the windows ready to score, how many wait for the index).
+    A base is the first snapshot read of its week, the week counted from Sunday: a Sunday or Monday snapshot was
+    refreshed over the weekend and holds Friday's close. Its end, per horizon, is the first snapshot read on or after
+    the horizon and at most END_SLACK_DAYS after it. A snapshot read was cut before the US session of its day, so
+    the market is the index between the last session strictly before each of the two days (ref0, ref1: the read
+    keeps only the prices refreshed after those sessions closed). A window waits when one of those sessions is
+    missing or more than INDEX_GAP_DAYS back, or when the index series does not yet reach the last weekday before
+    the end (a session may then still be unarchived)."""
+    days = sorted(days)
+    sessions = sorted(index)
+
+    def ref(d: _dt.date) -> Optional[_dt.date]:
+        i = bisect.bisect_left(sessions, d)
+        if not i or (d - sessions[i - 1]).days > INDEX_GAP_DAYS:
+            return None
+        return sessions[i - 1]
+
+    first: Dict[_dt.date, _dt.date] = {}
+    for d in days:
+        first.setdefault(d - _dt.timedelta(days=(d.weekday() + 1) % 7), d)        # keyed by the week's Sunday
+    windows, waiting = [], 0
+    for base in sorted(first.values()):
+        for hz, n, _ in HORIZONS:
+            lo = base + _dt.timedelta(days=n)
+            hi = lo + _dt.timedelta(days=END_SLACK_DAYS)
+            end = next((d for d in days if lo <= d <= hi), None)
+            if end is None:
+                continue
+            r0, r1 = ref(base), ref(end)
+            if r0 is None or r1 is None or sessions[-1] < weekday_before(end):
+                waiting += 1
+                continue
+            windows.append({"base": base, "hz": hz, "end": end, "ref0": r0, "ref1": r1,
+                            "mkt": (index[r1] / index[r0] - 1.0) * 100.0})
+    return windows, waiting
+
+
+# ----------------------------------------------------------------------------- #
+# The audit (one SELECT over the snapshot days of the windows only)
+# ----------------------------------------------------------------------------- #
+def sql_audit(ds: str, windows: Sequence[Dict[str, Any]]) -> str:
+    """One row per window, cut and group: the names, the group's average, and how many beat the market, rose 15
+    points over it or fell 15 behind it. A name counts only when both of its prices were refreshed after the close
+    of the session they are measured from; the others come back as one row a window (cut 'stale')."""
+    w = ", ".join("STRUCT(DATE '%s' AS d0, '%s' AS hz, DATE '%s' AS d1, %.6f AS mkt, TIMESTAMP '%s %s+00' AS t0, "
+                  "TIMESTAMP '%s %s+00' AS t1)"
+                  % (x["base"].isoformat(), x["hz"], x["end"].isoformat(), x["mkt"], x["ref0"].isoformat(), CLOSE_UTC,
+                     x["ref1"].isoformat(), CLOSE_UTC) for x in windows)
+    days = ", ".join("DATE '%s'" % d.isoformat()
+                     for d in sorted({x["base"] for x in windows} | {x["end"] for x in windows}))
+    cuts = [
+        ("all", "'all'"),
+        ("status", "IFNULL(NULLIF(inv, ''), '(none)')"),
+        ("rating", "CASE WHEN reco IN ('BUY', 'ACCUMULATE', 'STRONG_BUY') THEN 'buy' WHEN reco = 'HOLD' THEN 'hold' "
+                   "WHEN reco IN ('REDUCE', 'SELL') THEN 'reduce or sell' "
+                   "WHEN reco IN ('STRONG_SELL', 'AVOID') THEN 'strong sell or avoid' ELSE '(other)' END"),
+        ("reason", "IF(inv = 'INVESTABLE', '(investable)', TRIM(SPLIT(REGEXP_REPLACE(IFNULL(NULLIF(why, ''), "
+                   "'(none)'), r'\\s*\\(.*$', ''), ':')[OFFSET(0)]))"),
+        ("risk", "IFNULL(NULLIF(risk, ''), '(none)')"),
+        ("risk_out", "IF(inv = 'INVESTABLE', NULL, IFNULL(NULLIF(risk, ''), '(none)'))"),
+        ("score", "CASE WHEN score IS NULL THEN '(none)' WHEN score >= 60 THEN '60 or more' "
+                  "WHEN score >= 50 THEN '50 to 60' ELSE 'under 50' END"),
+        ("high", "CASE WHEN off_high IS NULL THEN '(none)' WHEN off_high >= -10 THEN 'within 10%' "
+                 "WHEN off_high >= -25 THEN '10 to 25% under' ELSE 'over 25% under' END"),
+    ]
+    union = " UNION ALL ".join("SELECT d0, hz, '%s' AS cut, %s AS grp, ret, mkt FROM j" % (c, e) for c, e in cuts)
+    return (
+        "WITH w AS (SELECT * FROM UNNEST([{w}])), "
+        "snap AS (SELECT snapshot_date AS d, symbol, current_price AS p, market_cap AS cap, avg_volume_30d AS vol, "
+        "risk_bucket AS risk, recommendation AS reco, investability_status AS inv, block_reason AS why, "
+        "overall_score AS score, from_52w_high_pct AS off_high, last_updated_at AS upd FROM `{ds}.v_universe` "
+        "WHERE snapshot_date IN ({days}) AND {us} AND {early} "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY snapshot_date, symbol ORDER BY captured_at DESC) = 1), "
+        "j0 AS (SELECT w.d0, w.hz, w.mkt, a.risk, a.reco, a.inv, a.why, a.score, a.off_high, "
+        "(b.p / a.p - 1) * 100 AS ret, IFNULL(a.upd >= w.t0 AND b.upd >= w.t1, FALSE) AS clean "
+        "FROM w JOIN snap a ON a.d = w.d0 JOIN snap b ON b.d = w.d1 AND b.symbol = a.symbol "
+        "WHERE a.p >= {price} AND a.cap >= {cap} AND a.vol * a.p >= {dv} AND b.p / a.p BETWEEN {lo} AND {hi}), "
+        "j AS (SELECT * FROM j0 WHERE clean), "
+        "u AS ({union} UNION ALL SELECT d0, hz, 'stale' AS cut, 'stale' AS grp, ret, mkt FROM j0 WHERE NOT clean) "
+        "SELECT CAST(d0 AS STRING) AS base_date, hz, cut, grp, COUNT(*) AS n, AVG(ret) AS avg_ret, "
+        "COUNTIF(ret > mkt) AS beat, COUNTIF(ret - mkt >= {big}) AS won, COUNTIF(ret - mkt <= -{big}) AS lost "
+        "FROM u WHERE grp IS NOT NULL GROUP BY d0, hz, cut, grp "
+        "HAVING COUNT(*) >= {min_n} OR (cut = 'status' AND grp = 'INVESTABLE') OR cut = 'stale' "
+        "ORDER BY d0, hz, cut, n DESC"
+    ).format(w=w, ds=ds, days=days, us=_US, early=_EARLY, price="%g" % MIN_PRICE, cap="%d" % MIN_CAP,
+             dv="%d" % MIN_DOLLAR_VOLUME, lo="%.6f" % (1.0 / MOVE_MAX), hi="%g" % MOVE_MAX, union=union,
+             big="%g" % BIG, min_n=MIN_NAMES)
+
+
+def parse(rows: Sequence[Dict[str, Any]], windows: Sequence[Dict[str, Any]]
+          ) -> Tuple[List[Dict[str, Any]], Dict[Tuple[_dt.date, str], int]]:
+    """(the read as typed rows, each with its window's end and market move; per window, the names left out because
+    a price of theirs was not a close). A row of no planned window, or without a count or an average, is dropped."""
+    by = {(w["base"], w["hz"]): w for w in windows}
+    out, stale = [], {}
+    for r in rows or []:
+        w = by.get((day(r.get("base_date")), text(r.get("hz"))))
+        n, avg = num(r.get("n")), num(r.get("avg_ret"))
+        if w is None or not n or n < 1:
+            continue
+        if text(r.get("cut")) == "stale":
+            stale[(w["base"], w["hz"])] = int(n)
+            continue
+        if avg is None:
+            continue
+        n, won, lost = int(n), int(num(r.get("won")) or 0), int(num(r.get("lost")) or 0)
+        out.append({"base": w["base"], "hz": w["hz"], "end": w["end"], "mkt": w["mkt"], "cut": text(r.get("cut")),
+                    "grp": text(r.get("grp")), "n": n, "avg": avg, "beat": 100.0 * (num(r.get("beat")) or 0.0) / n,
+                    "won_n": won, "lost_n": lost, "won": 100.0 * won / n, "lost": 100.0 * lost / n})
+    return out, stale
+
+
+# ----------------------------------------------------------------------------- #
+# The restrictions over the months
+# ----------------------------------------------------------------------------- #
+def month_windows(rows: Sequence[Dict[str, Any]]) -> List[_dt.date]:
+    """One 4-week window a calendar month: the month's first base week that has a result and an investable group of
+    MIN_NAMES or more (an average of fewer names is not a group to measure a restriction against)."""
+    have = sorted({r["base"] for r in rows
+                   if r["hz"] == MAIN and (r["cut"], r["grp"]) == INVESTABLE and r["n"] >= MIN_NAMES})
+    first: Dict[Tuple[int, int], _dt.date] = {}
+    for d in have:
+        first.setdefault((d.year, d.month), d)
+    return sorted(first.values())
+
+
+def restriction_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Per restriction: the separate months read, and in how many the names it kept out did at least as well as the
+    investable names (their average result over 4 weeks at or above the investable names')."""
+    by = {(r["base"], r["cut"], r["grp"]): r for r in rows if r["hz"] == MAIN}
+    out = []
+    for name, (cut, grp) in RESTRICTIONS:
+        months = [(by[(d, cut, grp)], by[(d,) + INVESTABLE]) for d in month_windows(rows) if (d, cut, grp) in by]
+        gaps = [x["avg"] - inv["avg"] for x, inv in months]
+        out.append({"name": name, "months": len(months), "ok": sum(1 for g in gaps if g >= 0),
+                    "gap": sum(gaps) / len(gaps) if gaps else None,
+                    "last": months[-1][0] if months else None, "last_inv": months[-1][1] if months else None})
+    return out
+
+
+def restriction_reading(r: Dict[str, Any]) -> str:
+    """One phrase, and never a decision: the lifting is the owner's."""
+    if not r["months"]:
+        return "no separate month read yet"
+    if r["ok"] >= MONTHS_TO_LIFT:
+        return ("the names it kept out did at least as well as the investable names in %d separate months: a case to "
+                "lift it, for the owner to decide" % r["ok"])
+    return "%d of %d separate month(s) read; a case to lift it needs %d" % (r["ok"], r["months"], MONTHS_TO_LIFT)
+
+
+# ----------------------------------------------------------------------------- #
+# The page
+# ----------------------------------------------------------------------------- #
+def _f(v: Optional[float], nd: int = 1, sign: bool = True) -> str:
+    if v is None:
+        return ""
+    v = round(v, nd) or 0.0                       # never "-0.0"
+    return ("{:" + ("+" if sign else "") + ",." + str(nd) + "f}").format(v)
+
+
+def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, meta: Optional[Dict[str, Any]] = None) -> List[List[Any]]:
+    meta = meta or {}
+    stale = meta.get("stale") or {}
+    pad = [""] * WIDTH
+
+    def line(*cells: Any) -> List[Any]:
+        r = list(cells)[:WIDTH]
+        return r + pad[len(r):]
+
+    out = [line("SELECTION AUDIT - what each restriction kept out, and what that group did next"),
+           line("Built %s Riyadh | selection_audit %s | OBSERVE ONLY: nothing reads this page; it changes no rating, "
+                "gate, plan or order." % (stamp, __version__)),
+           line("US names of the %s page an account can trade (price %g or more, market value %s million or more, %s million "
+                "dollars or more traded a day) | against %s over the same sessions | a large move is %g points or "
+                "more over or behind the market"
+                % (PAGE, MIN_PRICE, "{:,.0f}".format(MIN_CAP / 1e6), "{:,.0f}".format(MIN_DOLLAR_VOLUME / 1e6), INDEX,
+                   BIG)),
+           line("%d snapshot day(s) read, %d left out (cut at or after %02d:00 UTC) | %d window(s) scored over %d base "
+                "week(s), %d waiting for the index, %d without a closing price"
+                % (meta.get("days", 0), meta.get("late", 0), CUT_UTC_MINUTE // 60,
+                   len({(r["base"], r["hz"]) for r in rows}), len({r["base"] for r in rows}), meta.get("waiting", 0),
+                   meta.get("empty", 0)))]
+    out.append(line())
+    out.append(line("1. EACH RESTRICTION OVER THE MONTHS (one %s window a calendar month, the month's first with %d "
+                    "investable names or more; against the investable names of the same window)" % (MAIN, MIN_NAMES)))
+    out.append(line("Restriction", "Separate months read", "Months the names kept out did at least as well",
+                    "Average gap to the investable names, points", "Names kept out, latest month",
+                    "Their average, latest month %", "Investable names, latest month",
+                    "Their average, latest month %", "Reading"))
+    for r in restriction_rows(rows):
+        last, inv = r["last"] or {}, r["last_inv"] or {}
+        out.append(line(r["name"], r["months"], r["ok"], _f(r["gap"]), last.get("n", ""), _f(last.get("avg"), 2),
+                        inv.get("n", ""), _f(inv.get("avg"), 2), restriction_reading(r)))
+    section = 1
+    for hz, _, word in HORIZONS:
+        have = sorted({r["base"] for r in rows if r["hz"] == hz})
+        if not have:
+            continue
+        got = [r for r in rows if r["hz"] == hz and r["base"] == have[-1]]
+        section += 1
+        out.append(line())
+        out.append(line("%d. THE LATEST WINDOW OF %s - the universe of %s, read again on %s (the market: %s %%)"
+                        % (section, word.upper(), have[-1].isoformat(), got[0]["end"].isoformat(),
+                           _f(got[0]["mkt"], 2))))
+        if stale.get((have[-1], hz)):
+            out.append(line("%d name(s) left out: a price of theirs was last refreshed before the close it is "
+                            "measured from" % stale[(have[-1], hz)]))
+        whole = next((r for r in got if r["cut"] == "all"), None)
+        if whole is not None:
+            inv = next((r for r in got if (r["cut"], r["grp"]) == INVESTABLE), None) or {}
+            out.append(line("Large moves: %d name(s) ended %g points or more over the market, %d of them investable; "
+                            "%d ended %g or more behind it, %d of them investable"
+                            % (whole["won_n"], BIG, inv.get("won_n", 0), whole["lost_n"], BIG, inv.get("lost_n", 0))))
+        out.append(line("Group", "Names", "Average %", "Points over the market", "Beat the market %",
+                        "%g points or more over it %%" % BIG, "%g points or more behind it %%" % BIG))
+        for cut, title in CUT_TITLE:
+            part = sorted((r for r in got if r["cut"] == cut), key=lambda r: (-r["n"], r["grp"]))
+            if not part:
+                continue
+            out.append(line(title))
+            for r in part:
+                out.append(line(r["grp"], r["n"], _f(r["avg"], 2), _f(r["avg"] - r["mkt"], 2), _f(r["beat"], 0, False),
+                                _f(r["won"], 1, False), _f(r["lost"], 1, False)))
+    week = [r for r in rows if r["hz"] == HORIZONS[0][0]]
+    if week:
+        cols = (INVESTABLE, ("rating", "hold"), ("rating", "reduce or sell"), ("rating", "strong sell or avoid"),
+                ("all", "all"))
+        by = {(r["base"], r["cut"], r["grp"]): r for r in week}
+        mkt = {r["base"]: r["mkt"] for r in week}
+        out.append(line())
+        out.append(line("%d. WEEK BY WEEK - the average over %s, the last 12 base weeks" % (section + 1, HORIZONS[0][2])))
+        out.append(line("Universe of", "The market %", "Investable names", "Investable %", "Rated HOLD %",
+                        "Rated REDUCE or SELL %", "Rated STRONG SELL or AVOID %", "All tradable names %"))
+        for d in sorted(mkt)[-12:]:                # a week the engine marked no name investable reads 0 and "none"
+            cells = [_f(by[(d,) + c]["avg"], 2) if (d,) + c in by else ("none" if c == INVESTABLE else "")
+                     for c in cols]
+            out.append(line(d.isoformat(), _f(mkt[d], 2), (by.get((d,) + INVESTABLE) or {}).get("n", 0), *cells))
+    out.append(line())
+    for h in ("How to read: each base week is the engine's own universe snapshot, limited to names an account can "
+              "trade. A name's result is its price in the snapshot one, two or four weeks later against its price in "
+              "the base snapshot; the market is %s between the last session before each of the two snapshots. Only a "
+              "snapshot cut before %02d:00 UTC is read, and in it only a price refreshed after the close of that "
+              "session (%s UTC): the page's prices are those of its last refresh, and on a weekday that is often "
+              "before the close. Prices are not adjusted for dividends; a name absent from the later snapshot, or "
+              "whose price moved by more than a factor of %g, is left out."
+              % (INDEX, CUT_UTC_MINUTE // 60, CLOSE_UTC[:5], MOVE_MAX),
+              "A restriction is read against the investable names of the same window. A month counts for it when "
+              "the names it kept out averaged at least as much as the investable names. %d such separate months "
+              "make a case to lift it; fewer make none. A month is read only when it has %d investable names or "
+              "more. The page decides nothing: lifting a restriction is the owner's." % (MONTHS_TO_LIFT, MIN_NAMES),
+              "A group under %d names is not shown, the investable names excepted. A window waits for the index "
+              "when a session it needs is not archived yet." % MIN_NAMES):
+        out.append(line(h))
+    return out
+
+
+# ----------------------------------------------------------------------------- #
+# The run
+# ----------------------------------------------------------------------------- #
+def run_once(dry_run: bool, if_new: bool = False, book=None, session=None, now: Optional[_dt.datetime] = None,
+             query=None) -> int:
+    now = now or _dt.datetime.now(UTC)
+    if not enabled():
+        _out("TFB_SELECTION_AUDIT is off: nothing read, nothing written")
+        return 0
+    project, dataset = nb._env("TFB_BQ_PROJECT"), nb._env("TFB_BQ_DATASET", "tfb_archive")
+    if not nb._ID_RE.match(project) or not nb._ID_RE.match(dataset):
+        _out("ERROR: TFB_BQ_PROJECT / TFB_BQ_DATASET missing or malformed; nothing written")
+        return 2
+    ds, loc = "%s.%s" % (project, dataset), nb._env("TFB_BQ_LOCATION", "US")
+    today = now.astimezone(UTC).date()
+    since = today - _dt.timedelta(days=7 * weeks())
+    try:
+        if query is None:
+            from scripts.evidence_board import bq_query as query  # noqa: PLC0415 - one SELECT-only reader
+        if session is None:
+            from scripts.archive_to_bigquery import make_session  # noqa: PLC0415
+            session = make_session()
+        days, late = read_days(query(session, project, loc, sql_days(ds, since)))
+        index = read_index(query(session, project, loc, sql_index(ds, since - _dt.timedelta(days=10))))
+        if not days:
+            _out("ERROR: no snapshot day read (%d left out, cut late); nothing written" % late)
+            return 2
+        windows, waiting = plan(days, index)
+        _out("DAYS %d snapshot day(s) read, %d left out (cut late); %d index session(s); %d window(s) ready, "
+             "%d waiting for the index" % (len(days), late, len(index), len(windows), waiting))
+        if not windows:
+            _out("no window has a result yet: nothing written")
+            return 0
+        newest = max(w["end"] for w in windows)
+        if if_new and newest < today - _dt.timedelta(days=1):
+            _out("nothing new: the newest window ended %s; the page is left as it is" % newest.isoformat())
+            return 0
+        raw = query(session, project, loc, sql_audit(ds, windows))
+    except Exception as e:  # noqa: BLE001 - one tab; a failed query leaves the previous tab in place
+        _out("ERROR: %s: %s; nothing written" % (type(e).__name__, text(e)[:300]))
+        return 2
+    if len(raw) >= MAX_READ:                      # a capped read is never scored as the whole
+        _out("ERROR: the read filled one result page (%d rows); nothing written" % len(raw))
+        return 2
+    rows, stale = parse(raw, windows)
+    if not rows:
+        _out("ERROR: no audit row; the previous tab is left in place")
+        return 2
+    rest = restriction_rows(rows)
+    scored = {(r["base"], r["hz"]) for r in rows}
+    _out("RECORD %d row(s) over %d window(s), %d without a closing price; %d name-window(s) left out for a price "
+         "that was not a close; %d separate month(s); %d restriction(s) with a case to lift"
+         % (len(rows), len(scored), len(windows) - len(scored), sum(stale.values()), len(month_windows(rows)),
+            sum(1 for r in rest if r["ok"] >= MONTHS_TO_LIFT)))
+    page = page_rows(rows, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
+                     {"days": len(days), "late": late, "waiting": waiting, "empty": len(windows) - len(scored),
+                      "stale": stale})
+    if dry_run:
+        _out("dry run: %d line(s) computed, nothing written" % len(page))
+        return 0
+    try:
+        if book is None:
+            from scripts.run_calendar_sync import _open_book  # noqa: PLC0415
+            book = _open_book()
+        from scripts.daily_plan import write_grid  # noqa: PLC0415
+        from scripts.sheets_quota import call as _quota_call  # noqa: PLC0415
+        # one full overwrite: safe to send again after a quota answer
+        _quota_call(lambda: write_grid(book, TAB, page, WIDTH, 60), _SLEEP, _out, "writing %s" % TAB)
+    except Exception as e:  # noqa: BLE001 - reported, with the exit code that marks the run failed
+        _out("ERROR: %s: %s; the tab was not written" % (type(e).__name__, text(e)[:300]))
+        return 2
+    _out("wrote the %s tab (%d line(s))" % (TAB, len(page)))
+    return 0
+
+
+def main(argv: Optional[Sequence[str]] = None, **kw) -> int:
+    ap = argparse.ArgumentParser(description="TFB Selection Audit (what each restriction kept out; observe only)")
+    ap.add_argument("--dry-run", action="store_true")
+    ap.add_argument("--if-new", action="store_true",
+                    help="score only when a window ended today or yesterday (a chained run)")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    return run_once(a.dry_run, a.if_new, **kw)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
