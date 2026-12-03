@@ -582,6 +582,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-03 (new script, pinned on arrival): the read-only probe of what the provider carries before a
     # report (EPS and revenue estimates, timing) - the first step of the earnings-surprise trial. Dispatch only.
     ("earnings_expectations", "1.0.0", "earnings expectations probe"),
+    # 2026-12-03 (new script, pinned on arrival): the Selection_Audit tab - what each restriction kept out of the
+    # tradable US universe and what that group did 1, 2 and 4 weeks later; observe only, nothing reads it.
+    ("selection_audit", "1.0.0", "selection audit"),
 ]
 
 # (env name, default, meaning when ARMED, is_kill_switch)
