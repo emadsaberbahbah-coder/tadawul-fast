@@ -423,7 +423,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # VNQ, for the market condition views).
     # 2026-11-22 (manifest pin only): 1.3.0 -> 1.4.0 (the VIX curve, VVIX, SKEW, MOVE, index futures, Treasury
     # yields, the dollar, credit and breadth funds, for the market driver views).
-    ("archive_market_series", "1.4.0", "bigquery market series"),
+    ("archive_market_series", "1.5.0", "bigquery market series"),
     # 2026-11-22 (new script, pinned on arrival): the nightly options reading (Cboe's delayed chains) and FINRA's
     # daily short volume for the names TFB holds, rates and the largest US names; research table only.
     # 2026-11-22: 1.0.0 -> 1.0.1 (the browser request Cboe's pages make; a failed run counts its misses by reason).

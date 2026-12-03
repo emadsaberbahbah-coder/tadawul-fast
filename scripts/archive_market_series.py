@@ -2,8 +2,23 @@
 # scripts/archive_market_series.py
 """
 ================================================================================
-TFB Market Series - v1.4.0 (program register C8, Phase 2b: global markets page)
+TFB Market Series - v1.5.0 (program register C8, Phase 2b: global markets page)
 ================================================================================
+v1.5.0 (3 Dec 2026, the markets the archive could not see): six series in a
+new region "Asia-Pacific" (the name v_universe already gives these markets).
+Indices: 16 ^NSEI (Nifty 50, INR), 17 ^KS11 (KOSPI, KRW), 18 ^TWII (Taiwan
+Weighted, TWD). The dollar funds an account here would buy instead of the
+local shares: 34 INDA (India), 35 EWY (South Korea), 36 EWT (Taiwan).
+WHY (owner, 3 Dec 2026 17:44 Riyadh, in Arabic: some markets rise while
+others do not - Japan, and India now, against the US market - does the system
+see that?). It did not: the universe holds 76 Indian, 49 Korean and 45
+Taiwanese names, but no index or fund of those markets was archived, so no
+page could read their trend against the US. Of seven country funds read on
+3 Dec (prices from the broker, dividends left out), the widest gap to the
+S&P 500 fund in the year to Nov 2026 was South Korea's (EWY +59%, SPY +7%),
+and India led the last six months (INDA +10%, SPY -3%): neither was in the
+archive or on any board. Nothing reads the new series yet; the Markets_Board
+and a paper country arm are separate changes.
 v1.4.0 (22 Nov 2026, what moves prices beyond the stock itself): 21 series in
 the existing kind "Volatility index" and two new kinds. Volatility: 90 ^VIX9D,
 91 ^VIX3M, 92 ^VIX6M (the S&P 500 volatility curve: 9 days, 3 and 6 months),
@@ -118,7 +133,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 TABLE = "market_series_daily"
 DEFAULT_DAYS = 1100
@@ -138,7 +153,7 @@ BQ_UPLOAD = "https://bigquery.googleapis.com/upload/bigquery/v2"
 KINDS = ("Index", "Market ETF (USD)", "US sector ETF (USD)", "World sector ETF (USD)",
          "Commodity (USD)", "Volatility index", "Asset class ETF (USD)", "Index future (USD)",
          "Rates, dollar and credit (USD)")
-REGIONS = ("US", "Europe", "China", "Japan", "Gulf", "World", "Commodities")
+REGIONS = ("US", "Europe", "China", "Japan", "Gulf", "World", "Commodities", "Asia-Pacific")
 
 # (series_id, yahoo symbol, display name, region, country, kind, currency, sector)
 SERIES: Tuple[Tuple[int, str, str, str, str, str, str, str], ...] = (
@@ -157,6 +172,10 @@ SERIES: Tuple[Tuple[int, str, str, str, str, str, str, str], ...] = (
     (13, "^TASI.SR", "Tadawul All Share (TASI)", "Gulf", "Saudi Arabia", "Index", "SAR", ""),
     (14, "^VIX", "CBOE Volatility Index (VIX)", "US", "United States", "Volatility index", "USD", ""),
     (15, "^STOXX", "STOXX Europe 600", "Europe", "Europe", "Index", "EUR", ""),
+    # v1.5.0: India, South Korea and Taiwan - the index in its own currency, and the dollar fund (34-36)
+    (16, "^NSEI", "Nifty 50", "Asia-Pacific", "India", "Index", "INR", ""),
+    (17, "^KS11", "KOSPI", "Asia-Pacific", "South Korea", "Index", "KRW", ""),
+    (18, "^TWII", "Taiwan Weighted (TAIEX)", "Asia-Pacific", "Taiwan", "Index", "TWD", ""),
     (20, "SPY", "US market ETF (SPY)", "US", "United States", "Market ETF (USD)", "USD", ""),
     (21, "VGK", "Europe ETF (VGK)", "Europe", "Europe", "Market ETF (USD)", "USD", ""),
     (22, "MCHI", "China ETF (MCHI)", "China", "China", "Market ETF (USD)", "USD", ""),
@@ -173,6 +192,10 @@ SERIES: Tuple[Tuple[int, str, str, str, str, str, str, str], ...] = (
      "Treasury bonds"),
     (32, "SPSK", "Global sukuk ETF (SPSK)", "World", "World", "Asset class ETF (USD)", "USD", "Sukuk"),
     (33, "VNQ", "US REIT ETF (VNQ)", "US", "United States", "Asset class ETF (USD)", "USD", "Real Estate"),
+    # v1.5.0: the dollar funds of India, South Korea and Taiwan (ids 34-36: the market-fund block 20-29 is full)
+    (34, "INDA", "India ETF (INDA)", "Asia-Pacific", "India", "Market ETF (USD)", "USD", ""),
+    (35, "EWY", "South Korea ETF (EWY)", "Asia-Pacific", "South Korea", "Market ETF (USD)", "USD", ""),
+    (36, "EWT", "Taiwan ETF (EWT)", "Asia-Pacific", "Taiwan", "Market ETF (USD)", "USD", ""),
     (40, "XLK", "US Technology (XLK)", "US", "United States", "US sector ETF (USD)", "USD", "Technology"),
     (41, "XLF", "US Financials (XLF)", "US", "United States", "US sector ETF (USD)", "USD", "Financials"),
     (42, "XLE", "US Energy (XLE)", "US", "United States", "US sector ETF (USD)", "USD", "Energy"),
@@ -234,7 +257,7 @@ SCHEMA: List[Dict[str, str]] = [
     {"name": "series_id", "type": "INTEGER", "mode": "REQUIRED", "description": "permanent id (one partition per series)"},
     {"name": "symbol", "type": "STRING", "mode": "REQUIRED", "description": "Yahoo symbol"},
     {"name": "name", "type": "STRING", "mode": "REQUIRED", "description": "display name"},
-    {"name": "region", "type": "STRING", "mode": "REQUIRED", "description": "US | Europe | China | Japan | Gulf | World | Commodities"},
+    {"name": "region", "type": "STRING", "mode": "REQUIRED", "description": "US | Europe | China | Japan | Gulf | World | Commodities | Asia-Pacific"},
     {"name": "country", "type": "STRING", "mode": "NULLABLE", "description": "country or area"},
     {"name": "kind", "type": "STRING", "mode": "REQUIRED", "description": "Index | Market ETF (USD) | US sector ETF (USD) | World sector ETF (USD) | Commodity (USD)"},
     {"name": "currency", "type": "STRING", "mode": "REQUIRED", "description": "currency of the prices"},
