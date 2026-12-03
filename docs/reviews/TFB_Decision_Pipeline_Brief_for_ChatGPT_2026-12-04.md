@@ -127,11 +127,11 @@ An earlier read covered Jul–Nov. There, the 154 US invest calls beat their sec
 
 **C. 15 months of prices** (6,108 stock-months, 534 US names, against each name's sector fund over the next month).
 
-| Signal | Average vs sector fund | t |
+| Signal | Average vs sector fund | t (spread over the month's average name, across months) |
 |---|---|---|
 | More than 30% under the 6-month high | −2.5 points a month | −2.1 |
 | 15–30% under the high | +1.1 | +2.2 |
-| A rise of 20% or more last month | +0.2 (nothing) | −0.5 |
+| A rise of 20% or more last month | +0.2 vs the fund; −0.5 vs the month's average name (nothing) | −0.5 |
 | A rise of 10–20% without an uptrend | −1.1 | −2.4 |
 | A fall of 10–20% last month | +0.9 | +2.9 |
 | Weakest 6-month momentum fifth | −0.7 | −2.0 |
