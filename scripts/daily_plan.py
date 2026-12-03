@@ -2255,10 +2255,14 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     if rmode == "observe":
         b_picks, _left, b_alloc, _first = choose(sorted(cands, key=by_upside))
         for c in b_picks:
-            qty = int(b_alloc // (c["price"] * FX_TO_SAR[c["ccy"]]))
-            arm.append({"symbol": c["symbol"], "qty": qty, "entry": c["price"]})
+            # 1.25.0 [COST] (Codex P2 on #1146): with the commission test on, the arm records the ticket that test
+            # read - the shares at the entry price - so it holds no ticket the test would have refused (an
+            # ex-dividend entry buys more shares than the source price does). Off and observe record as 1.13.0 did.
+            qty, at = (shares_at(c, b_alloc) if costm == "on"
+                       else (int(b_alloc // (c["price"] * FX_TO_SAR[c["ccy"]])), c["price"]))
+            arm.append({"symbol": c["symbol"], "qty": qty, "entry": at})
             c["labels"].append("[observe] upside arm: %d share(s) at %s (the plan's cash, sector and holdings "
-                               "checks)" % (qty, fmt(c["price"])))
+                               "checks)" % (qty, fmt(at)))
     ksm = k.get("keep_size", "off")
 
     def settle(names: Sequence[Dict[str, Any]], fee: Optional[bool] = None) -> Tuple:

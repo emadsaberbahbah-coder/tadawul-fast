@@ -10,7 +10,8 @@ F3  on: the lowest-placed pick over the limit gives way and the rest is sized an
 F4  a share under the per-share floor waits at any size; another reason is kept; another currency is not read
 F5  keep-size on: a kept size over the limit sets keep-size aside for the cut
 F6  the group cap on: the preview of observe equals what on does
-F7  the entry price, not the source price, sizes the tested ticket (an ex-dividend entry)
+F7  the entry price, not the source price, sizes the tested ticket (an ex-dividend entry); with the limit on the
+    upside arm records that ticket (Codex P2 on #1146), and off and observe record it as before
 F8  off = the plan as it was
 F9  over random cases what observe says on would do is what on does, and no published ticket is over the limit
 W1  a whole run: counts and the limit in the run log, no symbol; the labels reach the ledger
@@ -279,6 +280,21 @@ def test_f7_the_entry_price_sizes_the_tested_ticket():
     less = run(cash=cash_for(4900.0), qual=one, cal=cal, div=div, cost="on", exdiv_shift=True)
     assert waiting(less, "AAA.US") == ("cost: the round-trip commission would be 0.36% of a 32-share ticket "
                                        "(limit 0.35%)")
+    # the upside arm (Codex P2 on #1146): with the test on it records the ticket the test read, 33 shares at the
+    # entry, not 26 at the source price (0.352 %, a ticket the test would have refused); no recorded ticket is over
+    arm_on = run(cash=cash, qual=one, cal=cal, div=div, cost="on", exdiv_shift=True, ranker="observe")
+    assert arm_on["ranker"]["arm"] == [{"symbol": "AAA.US", "qty": 33, "entry": 40.0}]
+    assert "[observe] upside arm: 33 share(s) at 40.00 (the plan's cash, sector and holdings checks)" in labels(
+        arm_on, "AAA.US")
+    k = knobs(cost="on")
+    assert not any(dp.fee_over(a["qty"], a["entry"], "USD", k) for a in arm_on["ranker"]["arm"])
+    assert dp.fee_over(26, 50.0, "USD", k)
+    # off and observe record the arm as 1.13.0 did: at the source price
+    for word in ("off", "observe"):
+        arm = run(cash=cash, qual=one, cal=cal, div=div, cost=word, exdiv_shift=True, ranker="observe")
+        assert arm["ranker"]["arm"] == [{"symbol": "AAA.US", "qty": 26, "entry": 50.0}], word
+        assert "[observe] upside arm: 26 share(s) at 50.00 (the plan's cash, sector and holdings checks)" in labels(
+            arm, "AAA.US")
 
 
 # ----------------------------------------------------------------------------- F8

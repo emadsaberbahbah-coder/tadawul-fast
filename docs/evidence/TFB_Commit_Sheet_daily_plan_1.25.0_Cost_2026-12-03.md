@@ -23,7 +23,7 @@ US one-month buy calls of the middle band earned +1.14 % on average, so a 0.6 % 
 - **Keep-size.** With keep-size on, a kept or new size over the limit sets keep-size aside for the cut (`why`: "a size it keeps is over the commission limit") and the equal split under the limit sizes the picks.
 - **Observe says what on would do.** The preview runs the plan's own split with the limit on (the split is pure) from the candidates as they stood before the group cap took any out, then the group cap's test when that rule is on. Each name whose place or size would change says so: would wait and why, would be bought and with how many shares, or the shares it would have.
 - **Every pick** ends with its round-trip commission as a share of the ticket. A pick in another currency says it is not read.
-- **The upside arm** (the ranker observed) goes through the same split, so the two arms are paid for alike.
+- **The upside arm** (the ranker observed) goes through the same split, so the two arms are paid for alike. With the limit on, the arm records the ticket the test read — the shares at the entry price — so it holds no ticket the test would have refused (review finding on #1146: on an ex-dividend day the entry buys more shares than the source price does, and the arm recorded the smaller ticket). Off and observe record the arm at the source price, as before.
 - **The run log** gives counts and the limit only.
 
 `group_breach()` is the group cap's own test moved into a pure function, so the preview can run it; the group cap's behaviour is unchanged.
@@ -38,16 +38,18 @@ US one-month buy calls of the middle band earned +1.14 % on average, so a 0.6 % 
   - keep-size on, the group cap on, an ex-dividend entry;
   - 400 random cases in which what observe says on would do is what on does;
   - a whole run, the settings, the workflow, the pin and the CI lane.
-- Hand mutants: 49 of 49 killed.
+- Hand mutants: 54 of 54 killed (49, and 5 on the arm's recorded ticket).
+- The arm, over 3,000 random cases with the ranker observed and ex-dividend entries in play: off and observe equal 1.24.0 (0 differences; 2,289 arm tickets compared, 733 of them on an ex-dividend name). With the limit on, 1,422 arm tickets, 525 at an ex-dividend entry, none over the limit, and each label is the recorded ticket. The same run before the fix found 5 arm tickets over the limit.
 - off is 1.24.0: over 3,000 random cases and 6 whole runs there were 0 differences in `decide()`, `read_ledger_lots()` and the whole runs.
 - The preview against on over 9,000 more random cases (three seeds): 0 mismatches, no published ticket over the limit, no name listed twice.
-- Daily Plan, paper book and manifest pin suites: 237 passed. `ruff`: clean. Workflow audit: 0 errors, 0 warnings.
+- Daily Plan, paper book and manifest pin suites: 239 passed. `ruff`: clean. Workflow audit: 0 errors, 0 warnings.
 
 ## Not covered
 - **Other currencies.** The fee model is the USD one. A SAR name is not read and never held by this rule.
 - **Which pick gives way.** The pick over the limit gives way, as with the minimum ticket. Taking a lower-placed pick out to enlarge a higher-placed one's ticket is not tried.
 - **Spread, slippage and the stop's fill** are not in the fee. The measure is commission only.
 - **The other rules of the preview.** The preview reruns the split and the group cap. A rule that reads the previous plan (confirm) is not rerun.
+- **The arm's price with the limit off.** Off and observe record the arm at the source price on an ex-dividend day, while the plan's own pick is entered at the price less the dividend. That difference is older than this change and is left for a change of its own.
 
 ## After the merge
 The next cut prints the count line ("cost observe: ...") and labels each pick with its commission share. No pick or size changes while `TFB_PLAN_COST` is observe.
