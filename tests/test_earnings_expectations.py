@@ -15,7 +15,8 @@ Pinned here:
   E3 the calendar reading: only reports still to come, estimates, timing,
      fiscal period, currencies, US listings, days ahead
   E4 the trends reading: per period, and symbols with both estimates for the
-     current quarter
+     current quarter - each symbol read at its latest fiscal date for a period
+     label, and a stale "0q" never counted (Codex P2 on #1149)
   E5 the history and income readings: the next and the last report, the
      filing lag
   E6 the probe: the requests it sends, the counts it reports, the cost from
@@ -72,8 +73,8 @@ WINDOW = [
 ]
 
 
-def trend(code, period, eps=EST, rev=REV, na=11, nr=9):
-    return {"code": code, "date": "2026-12-31", "period": period, "growth": "0.1",
+def trend(code, period, eps=EST, rev=REV, na=11, nr=9, date="2026-12-31"):
+    return {"code": code, "date": date, "period": period, "growth": "0.1",
             "earningsEstimateAvg": eps, "earningsEstimateLow": eps, "earningsEstimateHigh": eps,
             "earningsEstimateNumberOfAnalysts": na, "revenueEstimateAvg": rev, "revenueEstimateLow": rev,
             "revenueEstimateHigh": rev, "revenueEstimateNumberOfAnalysts": nr, "epsTrendCurrent": eps}
@@ -114,10 +115,11 @@ class FakeHTTP:
     """The provider's five endpoints, with its own counter of calls used (calendar 1, fundamentals 10)."""
 
     def __init__(self, broken: Optional[set] = None, busy_first: bool = False, raise_first: bool = False,
-                 not_json: Optional[set] = None, two_filters: bool = True, history: Optional[dict] = None):
+                 not_json: Optional[set] = None, two_filters: bool = True, history: Optional[dict] = None,
+                 trend_one: Optional[dict] = None):
         self.calls: List[Dict[str, Any]] = []
         self.used = 500
-        self.history = history or {}
+        self.history, self.trend_one = history or {}, trend_one or {}
         self.broken, self.not_json = broken or set(), not_json or set()
         self.busy_first, self.raise_first, self.two_filters = busy_first, raise_first, two_filters
 
@@ -153,7 +155,7 @@ class FakeHTTP:
         if kind == "Earnings::History":
             return Resp(200, self.history.get(path.rsplit("/", 1)[-1], HISTORY))
         if kind == "Earnings::Trend":
-            return Resp(200, TREND_ONE)
+            return Resp(200, self.trend_one.get(path.rsplit("/", 1)[-1], TREND_ONE))
         if kind == "Financials::Income_Statement::quarterly":
             return Resp(200, INCOME)
         if kind == "Earnings::History,Earnings::Trend":
@@ -256,24 +258,86 @@ def test_e3_the_calendar_counts_only_reports_still_to_come():
 
 # ----------------------------------------------------------------------------- E4
 def test_e4_the_trends_by_period_and_both_estimates_for_the_current_quarter():
-    got = ee.trend_summary(ee.records({"trends": TRENDS}, "trends"), 3)
+    got = ee.trend_summary(ee.records({"trends": TRENDS}, "trends"), 3, TODAY)
     assert (got["records"], got["asked"], got["symbols_answered"]) == (7, 3, 3)
     assert got["symbols_with_both_current_quarter"] == 2        # BBB has no revenue estimate for 0q
-    assert got["periods"]["0q"] == {"records": 3, "eps_avg": 3, "revenue_avg": 2, "eps_analysts": 3,
+    assert got["periods"]["0q"] == {"records": 3, "symbols": 3, "eps_avg": 3, "revenue_avg": 2, "eps_analysts": 3,
                                     "revenue_analysts": 2, "both": 2}
-    assert got["periods"]["+1q"] == {"records": 2, "eps_avg": 1, "revenue_avg": 2, "eps_analysts": 1,
+    assert got["periods"]["+1q"] == {"records": 2, "symbols": 2, "eps_avg": 1, "revenue_avg": 2, "eps_analysts": 1,
                                      "revenue_analysts": 2, "both": 1}
+    assert got["current_quarter"] == {"listed": 3, "outside": 0, "eps": 3, "revenue": 2, "both": 2,
+                                      "fiscal_end_first": "2026-12-31", "fiscal_end_last": "2026-12-31"}
     assert got["periods"]["+1y"]["eps_avg"] == 0 and got["periods"]["+1y"]["revenue_analysts"] == 0
     assert list(got["periods"]) == ["+1q", "+1y", "0q", "0y"]
     assert got["other_fields"] == ["epsTrendCurrent"]
-    one = ee.trend_summary(ee.records(TREND_ONE), 1)
+    one = ee.trend_summary(ee.records(TREND_ONE), 1, TODAY)
     assert one["symbols_answered"] == 0 and one["periods"]["0q"]["both"] == 1 and one["periods"]["+1q"]["both"] == 0
-    assert one["asked"] == 1 and ee.trend_summary(ee.records({"trends": TRENDS}, "trends"), 5)["asked"] == 5
+    assert one["current_quarter"]["both"] == 1 and one["symbols_with_both_current_quarter"] == 1
+    assert one["asked"] == 1 and ee.trend_summary(ee.records({"trends": TRENDS}, "trends"), 5, TODAY)["asked"] == 5
     # both estimates for the NEXT quarter only, or revenue without EPS for the current one, is not "both now"
     later = ee.trend_summary([trend("ZZZ.US", "+1q"), trend("ZZZ.US", "0q", rev=None),
-                              trend("YYY.US", "0q", eps=None), trend("YYY.US", "0y")], 2)
+                              trend("YYY.US", "0q", eps=None), trend("YYY.US", "0y")], 2, TODAY)
     assert later["symbols_answered"] == 2 and later["symbols_with_both_current_quarter"] == 0
-    assert ee.trend_summary([], 3)["periods"] == {} and ee.trend_summary([{}], 1)["periods"]["(none)"]["records"] == 1
+    assert later["current_quarter"]["listed"] == 2 and (later["current_quarter"]["eps"],
+                                                        later["current_quarter"]["revenue"]) == (1, 1)
+    assert ee.trend_summary([], 3, TODAY)["periods"] == {}
+    assert ee.trend_summary([], 3, TODAY)["current_quarter"]["fiscal_end_first"] is None
+    assert ee.trend_summary([{}], 1, TODAY)["periods"]["(none)"]["records"] == 1
+
+
+def test_e4_the_answer_is_a_history_and_only_the_latest_fiscal_date_is_the_quarter():
+    """Codex P2 on #1149: the same label repeats across fiscal dates; an old complete 0q is not today's coverage."""
+    recs = [
+        trend("AAA.US", "0q", date="2026-06-30"),                       # an old quarter, complete
+        trend("AAA.US", "0q", rev=None, nr=0),                          # the quarter awaiting its report: no revenue
+        trend("BBB.US", "0q", rev=None, date="2026-09-30"),             # the other order: the newer row comes first
+        trend("BBB.US", "0q"),
+        trend("BBB.US", "0q", date="2026-12-31", eps=None, na=0),       # the same date twice: the later row is read
+        trend("CCC.US", "0q", date="2025-12-31"),                       # only an old one: never coverage
+        trend("DDD.US", "0q", date=None),                               # no fiscal date: not read as current
+        trend("EEE.US", "0q", date="2026-10-31"), trend("EEE.US", "0q", date="2026-03-31", eps=None, rev=None),
+        trend("EEE.US", "+1q", date="2026-09-30", eps=None), trend("EEE.US", "+1q", date="2027-03-31"),
+        trend("FFF.US", "0q", date="2027-12-31"),                       # a year ahead: not the current quarter
+    ]
+    got = ee.trend_summary(recs, 6, TODAY)
+    assert got["current_quarter"] == {"listed": 3, "outside": 3, "eps": 2, "revenue": 2, "both": 1,
+                                      "fiscal_end_first": "2026-10-31", "fiscal_end_last": "2026-12-31"}
+    assert got["symbols_with_both_current_quarter"] == 1                 # EEE alone
+    # the period table counts symbols at their latest fiscal date; Records is every record with the label
+    assert got["periods"]["0q"] == {"records": 10, "symbols": 6, "eps_avg": 5, "revenue_avg": 5, "eps_analysts": 5,
+                                    "revenue_analysts": 5, "both": 4}
+    assert got["periods"]["+1q"] == {"records": 2, "symbols": 1, "eps_avg": 1, "revenue_avg": 1, "eps_analysts": 1,
+                                     "revenue_analysts": 1, "both": 1}
+    # the limit: a fiscal period that ended 120 days ago is still the quarter, 121 is not
+    edge = lambda days: ee.trend_summary(                                # noqa: E731
+        [trend("AAA.US", "0q", date=(TODAY - dt.timedelta(days=days)).isoformat())], 1, TODAY)["current_quarter"]
+    assert (edge(120)["listed"], edge(120)["outside"], edge(120)["both"]) == (1, 0, 1)
+    assert (edge(121)["listed"], edge(121)["outside"], edge(121)["both"]) == (0, 1, 0)
+    # and one that ends more than a quarter's length ahead is not the current quarter either
+    assert (edge(-100)["listed"], edge(-100)["outside"]) == (1, 0)
+    assert (edge(-101)["listed"], edge(-101)["outside"], edge(-101)["both"]) == (0, 1, 0)
+    assert (ee.CURRENT_MAX_AGE_DAYS, ee.CURRENT_MAX_AHEAD_DAYS, ee.CURRENT_QUARTER) == (120, 100, "0q")
+    # the verdict says what was left out, and the report shows it
+    rep = run_probe()[0]
+    rep["p3_trends"] = dict(got, status=200, cost=1)
+    assert dict(ee.verdicts(rep))["Revenue estimate for the quarter about to be reported"] == (
+        "1 of 6 (17%) of the symbols asked carry an EPS and a revenue estimate for the current quarter; 3 more list "
+        "only an older or a far-off one, which is not counted")
+    md = ee.render_markdown(rep)
+    assert "| 0q | 10 | 6 | 5 | 5 | 5 | 5 |" in md
+    assert ("Current quarter (a symbol's latest 0q, its fiscal period ending from 120 days ago to 100 days ahead): 3 "
+            "symbol(s), 2 with an EPS estimate, 2 with a revenue estimate, 1 with both; 3 list only one outside that "
+            "window. Their fiscal periods end from 2026-10-31 to 2026-12-31.") in md
+    # fundamentals for one symbol (no code in its records): the same selection
+    old_only = {"2026-06-30": {k: v for k, v in trend("", "0q", date="2026-06-30").items() if k != "code"},
+                "2026-12-31": {k: v for k, v in trend("", "0q", rev=None).items() if k != "code"}}
+    rep, _ = run_probe(FakeHTTP(trend_one={"BBB.US": old_only}))
+    f = rep["p4_fundamentals"]
+    assert (f["symbols"], f["trend_with_both_current_quarter"], f["trend_with_outside_current_quarter"]) == (2, 1, 0)
+    stale = {"2025-12-31": {k: v for k, v in trend("", "0q", date="2025-12-31").items() if k != "code"}}
+    rep, _ = run_probe(FakeHTTP(trend_one={"AAA.US": stale, "BBB.US": stale}))
+    f = rep["p4_fundamentals"]
+    assert (f["trend_with_both_current_quarter"], f["trend_with_outside_current_quarter"]) == (0, 2)
 
 
 # ----------------------------------------------------------------------------- E5
@@ -418,7 +482,10 @@ def test_e7_main_writes_counts_only(monkeypatch, capsys, tmp_path):
     assert "## Earnings expectations probe v1.0.0 - 2026-12-03" in md
     assert "| P1 calendar by date window | 200 | 8 (7 still to come, 7 codes) | 1 |" in md
     assert "| P4 fundamentals, three filters a symbol | 200 | 2 symbol(s) | 60 |" in md
-    assert "| 0q | 3 | 3 | 2 | 3 | 2 |" in md
+    assert "| 0q | 3 | 3 | 3 | 2 | 3 | 2 |" in md
+    assert ("3 symbol(s), 3 with an EPS estimate, 2 with a revenue estimate, 2 with both; 0 list only one outside "
+            "that window") in md
+    assert "Their fiscal periods end from 2026-12-31 to 2026-12-31." in md
     assert "Currencies: USD 5, CAD 1, GBP 1." in md and "0-3: 4, 4-7: 1, 8+: 2" in md
     assert "Other field names seen: epsTrendCurrent." in md
     assert "probe: requests=16 answered=16 questions_answered=5" in out

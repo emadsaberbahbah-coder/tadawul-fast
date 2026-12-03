@@ -28,8 +28,12 @@ WHAT: a read-only probe that asks EODHD five questions and answers each in
     P2 the same calendar for a symbol list (the request the calendar sync
        makes today)
     P3 earnings trends for the symbol list: per period label, how many
-       records carry an EPS estimate, a revenue estimate and their analyst
-       counts; how many symbols carry both for the current quarter
+       symbols carry an EPS estimate, a revenue estimate and their analyst
+       counts; how many symbols carry both for the current quarter. The
+       answer is a history (a label repeats across fiscal dates), so each
+       symbol is read at its latest fiscal date for the label, and a "0q"
+       whose fiscal period ended more than 120 days ago, or ends more than
+       100 days ahead, is not the current quarter (Codex P2 on #1149)
     P4 fundamentals for the first TFB_EARN_PROBE_DEEP symbols: the earnings
        history (the next report's estimate, the last report's actual and
        timing), the trend, and the latest quarterly income statement
@@ -83,6 +87,10 @@ HISTORY_FIELDS = ("reportDate", "date", "beforeAfterMarket", "currency", "epsAct
                   "epsDifference", "surprisePercent")
 INCOME_FIELDS = ("date", "filing_date", "currency_symbol", "totalRevenue")
 EMPTY = ("", "na", "n/a", "none", "null", "nan", "-")
+CURRENT_QUARTER = "0q"
+CURRENT_MAX_AGE_DAYS = 120       # a "0q" whose fiscal period ended longer ago than this is history, not the quarter
+#                                  awaiting its report (a quarter is reported within about 90 days of its end)
+CURRENT_MAX_AHEAD_DAYS = 100     # and one that ends further ahead than a quarter's length is not the current one
 
 
 # ----------------------------------------------------------------------------- #
@@ -226,27 +234,52 @@ def calendar_summary(recs: Sequence[Dict[str, Any]], today: _dt.date) -> Dict[st
     }
 
 
-def trend_summary(recs: Sequence[Dict[str, Any]], asked: int) -> Dict[str, Any]:
-    """Earnings trends: per period label what the records carry, and how many symbols carry both an EPS and a
-    revenue estimate for the current quarter (0q)."""
-    periods: Dict[str, Dict[str, int]] = {}
+def trend_summary(recs: Sequence[Dict[str, Any]], asked: int, today: _dt.date) -> Dict[str, Any]:
+    """Earnings trends. The answer is a history: the same period label repeats across fiscal dates, so a label alone
+    does not name today's quarter (Codex P2 on #1149). Per symbol and label only the record with the latest fiscal
+    date is read; the current quarter is a symbol's latest 0q whose fiscal period ended at most
+    CURRENT_MAX_AGE_DAYS ago and ends at most CURRENT_MAX_AHEAD_DAYS ahead. One outside that window is counted
+    apart and is never coverage."""
+    latest: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    seen: Dict[str, int] = {}
     for r in recs:
-        p = str(r.get("period") or "").strip() or "(none)"
-        slot = periods.setdefault(p, {"records": 0, "eps_avg": 0, "revenue_avg": 0, "eps_analysts": 0,
-                                      "revenue_analysts": 0, "both": 0})
-        slot["records"] += 1
+        sym = str(r.get("code") or "").strip().upper()
+        label = str(r.get("period") or "").strip() or "(none)"
+        seen[label] = seen.get(label, 0) + 1
+        have = latest.get((sym, label))
+        if have is None or (day(r.get("date")) or _dt.date.min) >= (day(have.get("date")) or _dt.date.min):
+            latest[(sym, label)] = r
+    periods: Dict[str, Dict[str, int]] = {}
+    for (_sym, label), r in latest.items():
+        slot = periods.setdefault(label, {"records": seen[label], "symbols": 0, "eps_avg": 0, "revenue_avg": 0,
+                                          "eps_analysts": 0, "revenue_analysts": 0, "both": 0})
         eps, rev = num(r.get("earningsEstimateAvg")), num(r.get("revenueEstimateAvg"))
+        slot["symbols"] += 1
         slot["eps_avg"] += eps is not None
         slot["revenue_avg"] += rev is not None
         slot["eps_analysts"] += (num(r.get("earningsEstimateNumberOfAnalysts")) or 0) > 0
         slot["revenue_analysts"] += (num(r.get("revenueEstimateNumberOfAnalysts")) or 0) > 0
         slot["both"] += eps is not None and rev is not None
-    coded = {str(r.get("code") or "").upper() for r in recs if filled(r.get("code"))}
-    both_now = {str(r.get("code") or "").upper() for r in recs
-                if str(r.get("period") or "").strip() == "0q" and filled(r.get("code"))
-                and num(r.get("earningsEstimateAvg")) is not None and num(r.get("revenueEstimateAvg")) is not None}
+    now: Dict[str, Any] = {"listed": 0, "outside": 0, "eps": 0, "revenue": 0, "both": 0}
+    ends: List[_dt.date] = []
+    for (_sym, label), r in latest.items():
+        if label != CURRENT_QUARTER:
+            continue
+        end = day(r.get("date"))
+        if end is None or not -CURRENT_MAX_AHEAD_DAYS <= (today - end).days <= CURRENT_MAX_AGE_DAYS:
+            now["outside"] += 1
+            continue
+        eps, rev = num(r.get("earningsEstimateAvg")), num(r.get("revenueEstimateAvg"))
+        ends.append(end)
+        now["listed"] += 1
+        now["eps"] += eps is not None
+        now["revenue"] += rev is not None
+        now["both"] += eps is not None and rev is not None
+    now["fiscal_end_first"] = min(ends).isoformat() if ends else None
+    now["fiscal_end_last"] = max(ends).isoformat() if ends else None
+    coded = {str(r.get("code") or "").strip().upper() for r in recs if filled(r.get("code"))}
     return {"records": len(recs), "asked": asked, "symbols_answered": len(coded),
-            "symbols_with_both_current_quarter": len(both_now),
+            "symbols_with_both_current_quarter": now["both"], "current_quarter": now,
             "periods": dict(sorted(periods.items())),
             "fields": field_stats(recs, TREND_FIELDS), "other_fields": other_fields(recs, TREND_FIELDS + ("code",))}
 
@@ -366,7 +399,7 @@ def probe(p: Provider, symbols: Sequence[str], today: _dt.date, days: int, deep:
     rep["p2_calendar_symbols"]["cost"], count = _cost(p, count)
 
     code, payload = p.get("/calendar/trends", {"symbols": ",".join(symbols)})    # P3
-    rep["p3_trends"] = dict(trend_summary(records(payload, "trends"), len(symbols)), status=code)
+    rep["p3_trends"] = dict(trend_summary(records(payload, "trends"), len(symbols), today), status=code)
     rep["p3_trends"]["cost"], count = _cost(p, count)
 
     hist, trend, income = [], [], []
@@ -374,7 +407,7 @@ def probe(p: Provider, symbols: Sequence[str], today: _dt.date, days: int, deep:
         code, payload = p.get("/fundamentals/" + sym, {"filter": "Earnings::History"})
         hist.append(dict(history_summary(records(payload), today), status=code))
         code, payload = p.get("/fundamentals/" + sym, {"filter": "Earnings::Trend"})
-        trend.append(dict(trend_summary(records(payload), 1), status=code))
+        trend.append(dict(trend_summary(records(payload), 1, today), status=code))
         code, payload = p.get("/fundamentals/" + sym, {"filter": "Financials::Income_Statement::quarterly"})
         income.append(dict(income_summary(records(payload), today), status=code))
     lags = [x["filing_lag_days"] for x in income if x.get("filing_lag_days") is not None]
@@ -383,8 +416,8 @@ def probe(p: Provider, symbols: Sequence[str], today: _dt.date, days: int, deep:
         "next_report_with_estimate": sum(1 for x in hist if x["next_has_estimate"]),
         "last_report_with_actual": sum(1 for x in hist if x["last_has_actual"]),
         "last_report_with_timing": sum(1 for x in hist if x["last_has_timing"]),
-        "trend_with_both_current_quarter": sum(
-            1 for x in trend if (x["periods"].get("0q") or {}).get("both", 0) > 0),
+        "trend_with_both_current_quarter": sum(1 for x in trend if x["current_quarter"]["both"] > 0),
+        "trend_with_outside_current_quarter": sum(1 for x in trend if x["current_quarter"]["outside"] > 0),
         "latest_quarter_with_revenue": sum(1 for x in income if x["latest_has_revenue"]),
         "latest_quarter_with_filing_date": sum(1 for x in income if x["latest_has_filing_date"]),
         "filing_lag_days_median": _median_days(lags),
@@ -436,8 +469,10 @@ def verdicts(rep: Dict[str, Any]) -> List[Tuple[str, str]]:
          "not answered" if c1["status"] != 200 else _share(c1["with_timing"], c1["ahead"])),
         ("Revenue estimate for the quarter about to be reported",
          "not answered (HTTP %s)" % t["status"] if t["status"] != 200 else
-         "%s of the symbols asked carry an EPS and a revenue estimate for the current quarter" % _share(
-             t["symbols_with_both_current_quarter"], t["asked"])),
+         "%s of the symbols asked carry an EPS and a revenue estimate for the current quarter%s" % (
+             _share(t["symbols_with_both_current_quarter"], t["asked"]),
+             "" if not t["current_quarter"]["outside"] else
+             "; %d more list only an older or a far-off one, which is not counted" % t["current_quarter"]["outside"])),
         ("Reported revenue after a report",
          "not asked" if not f["symbols"] else
          "%s of the symbols show the latest quarter's revenue; filed a median of %s days after the period end" % (
@@ -487,11 +522,21 @@ def render_markdown(rep: Dict[str, Any]) -> str:
         ", ".join("%s: %d" % kv for kv in c1["by_days_ahead"].items()),
         ", ".join("%s %d" % kv for kv in c1["currencies"].items()) or "none")]
     if t["periods"]:
-        lines += ["", "| P3 period | Records | EPS estimate | Revenue estimate | EPS analysts | Revenue analysts |",
-                  "|---|---|---|---|---|---|"]
-        lines += ["| %s | %d | %d | %d | %d | %d |" % (
-            name, s["records"], s["eps_avg"], s["revenue_avg"], s["eps_analysts"], s["revenue_analysts"])
-            for name, s in t["periods"].items()]
+        lines += ["", "P3 by period label. The answer is a history, so each symbol is read at its latest fiscal date "
+                  "for the label: Records is every record with the label, the other columns count symbols.",
+                  "", "| P3 period | Records | Symbols | EPS estimate | Revenue estimate | EPS analysts | "
+                  "Revenue analysts |", "|---|---|---|---|---|---|---|"]
+        lines += ["| %s | %d | %d | %d | %d | %d | %d |" % (
+            name, s["records"], s["symbols"], s["eps_avg"], s["revenue_avg"], s["eps_analysts"],
+            s["revenue_analysts"]) for name, s in t["periods"].items()]
+        q = t["current_quarter"]
+        lines += ["", "Current quarter (a symbol's latest %s, its fiscal period ending from %d days ago to %d days "
+                  "ahead): %d symbol(s), %d with an EPS estimate, %d with a revenue estimate, %d with both; %d list "
+                  "only one outside that window. Their fiscal periods end %s." % (
+                      CURRENT_QUARTER, CURRENT_MAX_AGE_DAYS, CURRENT_MAX_AHEAD_DAYS, q["listed"], q["eps"],
+                      q["revenue"], q["both"],
+                      q["outside"], "on no date read" if q["fiscal_end_first"] is None else
+                      "from %s to %s" % (q["fiscal_end_first"], q["fiscal_end_last"]))]
     extra = sorted(set(c1["other_fields"]) | set(t["other_fields"]))
     if extra:
         lines += ["", "Other field names seen: %s." % ", ".join(extra)]
