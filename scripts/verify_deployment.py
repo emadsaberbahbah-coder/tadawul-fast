@@ -574,6 +574,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("sheets_backoff", "1.0.0", "sheets backoff"),
     # 2026-10-28 (WP-05 read-back, P1-5; pin only): the read-only provider probe.
     ("provider_identity_probe", "1.0.0", "provider identity probe"),
+    # 2026-12-03 (new script, pinned on arrival): the read-only probe of what the provider carries before a
+    # report (EPS and revenue estimates, timing) - the first step of the earnings-surprise trial. Dispatch only.
+    ("earnings_expectations", "1.0.0", "earnings expectations probe"),
 ]
 
 # (env name, default, meaning when ARMED, is_kill_switch)
