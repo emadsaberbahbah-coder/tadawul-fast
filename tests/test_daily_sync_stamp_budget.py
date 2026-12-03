@@ -50,6 +50,7 @@ from scripts import run_dashboard_sync as sync  # noqa: E402
 
 WORKFLOW = _REPO / ".github" / "workflows" / "daily_sync.yml"
 BASE_SHA = "21dc13e9"  # main before v1.0.7 (daily_sync.yml v1.0.4)
+THEN_SHA = "b5f5ff7f"  # main at v1.0.7: the change this file tests (2026-10-27)
 KEY = "TFB_SYNC_STATUS_STAMP_DEADLINE_S"
 EXPR = "${{ vars.TFB_SYNC_STATUS_STAMP_DEADLINE_S || '300' }}"
 # daily_sync.yml 1.0.8 (2026-10-29) maps one more key in the same two jobs
@@ -211,13 +212,17 @@ def test_b3_script_accepts_the_budget(monkeypatch, raw, want):
 
 
 # ---------------------------------------------------------------- B4 -------
-def _base_text():
+def _rev_text(rev):
     try:
         return subprocess.run(
-            ["git", "-C", str(_REPO), "show", BASE_SHA + ":.github/workflows/daily_sync.yml"],
+            ["git", "-C", str(_REPO), "show", rev + ":.github/workflows/daily_sync.yml"],
             check=True, capture_output=True, text=True).stdout
     except Exception:
         return None
+
+
+def _base_text():
+    return _rev_text(BASE_SHA)
 
 
 def _strip_added(doc):
@@ -233,10 +238,18 @@ def _strip_added(doc):
 
 
 def test_b4_env_mapping_only_against_base():
-    base = _base_text()
-    if base is None:
-        pytest.skip("base %s not available (shallow checkout)" % BASE_SHA)
-    assert _strip_added(_load(WORKFLOW.read_text(encoding="utf-8"))) == _load(base)
+    # 2026-12-03: read at the change's own commit (THEN_SHA), not at the moving head. "v1.0.7 added one mapping
+    # and nothing else" is a statement about THEN_SHA against BASE_SHA, and it stays checkable there. Read at
+    # the head it had failed since the workflow's later changes (new inputs and steps, a timeout, a run name,
+    # the schedule trigger removed) - unseen, because CI skipped it on its shallow checkout. What the head must
+    # still carry is B1's to test: both stamp jobs map the budget.
+    base, then = _base_text(), _rev_text(THEN_SHA)
+    if base is None or then is None:
+        pytest.skip("base %s or change %s not available (shallow checkout)" % (BASE_SHA, THEN_SHA))
+    assert _strip_added(_load(then)) == _load(base)
+    assert _load(then) != _load(base)                       # golden negative: the mapping is the difference
+    problems, stamp_jobs = _mapping_problems(_load(then))
+    assert stamp_jobs == 2 and problems == []               # and the change did map both stamp jobs
 
 
 def test_b4_golden_negative_base_lacks_the_mapping():

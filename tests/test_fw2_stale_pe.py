@@ -84,6 +84,7 @@ from core.sheets.schema_registry import get_sheet_headers  # noqa: E402
 from scripts import run_dashboard_sync as sync  # noqa: E402
 
 BASE_SHA = "729a316e"  # main before v6.71.0 (run_dashboard_sync 6.70.2)
+THEN_SHA = "d1f71d88"  # main at v6.71.0: the change this file tests (2026-10-29)
 NOW = datetime(2026, 10, 28, 12, 0, tzinfo=timezone.utc)
 TAG = "pe_stale_cleared:fw2:v6.71.0"
 ENV = "TFB_SYNC_FW2_STALE_PE"
@@ -803,16 +804,21 @@ def test_a1_guards_untouched_and_nothing_removed(base):
 
 
 def test_a1b_added_lines_are_ascii():
-    diff = subprocess.run(["git", "-C", str(_REPO), "diff", BASE_SHA, "--", "scripts/run_dashboard_sync.py",
-                           "scripts/verify_deployment.py", ".github/workflows/daily_sync.yml",
-                           ".github/workflows/ci.yml"],
+    # 2026-12-03: the lines this change added are the diff BASE_SHA..THEN_SHA, not BASE_SHA..the working tree.
+    # Read against the tree, the test took every later change of four busy files as its own and had failed
+    # since a later workflow step was named with a symbol - unseen, because CI skipped it on its shallow
+    # checkout.
+    diff = subprocess.run(["git", "-C", str(_REPO), "diff", BASE_SHA, THEN_SHA, "--",
+                           "scripts/run_dashboard_sync.py", "scripts/verify_deployment.py",
+                           ".github/workflows/daily_sync.yml", ".github/workflows/ci.yml"],
                           capture_output=True, text=True)
     if diff.returncode != 0:
-        pytest.skip("base %s not available (shallow checkout)" % BASE_SHA)
+        pytest.skip("base %s or change %s not available (shallow checkout)" % (BASE_SHA, THEN_SHA))
     added = [ln for ln in diff.stdout.splitlines() if ln.startswith("+") and not ln.startswith("+++")]
+    assert len(added) > 100                                  # the change is there to read
     # The title line keeps the em dash it has carried since v6.0 (only the version changes).
     bad = [ln for ln in added if any(ord(c) > 127 for c in ln)
-           and "DASHBOARD SYNC RUNNER (v6.73.0)" not in ln]
+           and "DASHBOARD SYNC RUNNER (v6.71.0)" not in ln]
     assert bad == []
     assert all(ord(c) < 128 for c in Path(__file__).read_text(encoding="utf-8"))
 
@@ -823,13 +829,17 @@ EXPR = "${{ vars.TFB_SYNC_FW2_STALE_PE || 'off' }}"
 JOBS = ("sync-dashboard", "recover-missing-market-pages")
 
 
-def _base_workflow():
+def _workflow_at(rev):
     try:
         return subprocess.run(
-            ["git", "-C", str(_REPO), "show", BASE_SHA + ":.github/workflows/daily_sync.yml"],
+            ["git", "-C", str(_REPO), "show", rev + ":.github/workflows/daily_sync.yml"],
             check=True, capture_output=True, text=True).stdout
     except Exception:
         return None
+
+
+def _base_workflow():
+    return _workflow_at(BASE_SHA)
 
 
 def _mapped(doc):
@@ -848,10 +858,15 @@ def test_w1_both_page_writing_jobs_map_the_gate_default_off():
 
 
 def test_w1b_env_mapping_only_against_the_base():
-    base_text = _base_workflow()
-    if base_text is None:
-        pytest.skip("base %s not available (shallow checkout)" % BASE_SHA)
-    doc = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+    # 2026-12-03: read at the change's own commit (THEN_SHA), not at the moving head: "v6.71.0 added one
+    # mapping to the workflow and nothing else" is a statement about THEN_SHA against BASE_SHA. Read at the
+    # head it had failed since the workflow's later changes - unseen, because CI skipped it on its shallow
+    # checkout. What the head must still carry is W1's to test: both page-writing jobs map the gate.
+    base_text, then_text = _base_workflow(), _workflow_at(THEN_SHA)
+    if base_text is None or then_text is None:
+        pytest.skip("base %s or change %s not available (shallow checkout)" % (BASE_SHA, THEN_SHA))
+    doc = yaml.safe_load(then_text)
+    assert _mapped(doc) == {job: EXPR for job in JOBS}       # the change did map both jobs
     for job in (doc.get("jobs") or {}).values():
         (job.get("env") or {}).pop(ENV, None)
     assert doc == yaml.safe_load(base_text)
