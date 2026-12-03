@@ -4,6 +4,26 @@ scripts/selection_audit.py
 ================================================================================
 TFB Selection Audit - what each restriction kept out, and what that group did next
 --------------------------------------------------------------------------------
+v1.2.0 (2026-12-03, night)
+  WHY: owner, 3 Dec 2026 18:47 Riyadh (in Arabic: a deep review over a larger number of names, then build what is
+       required), after the review of the 132 monthly US sector leaders of 2026 he sent. Read that night on the
+       archive, three ways: (1) 6,108 stock-months of the 534 US names with archived bars, Aug 2025 - Oct 2026,
+       against each name's sector fund: names more than 30 % under their high lagged their sector fund by 2.5
+       points a month (t -2.1), the leaders' profile (that, and the most volatile fifth) by 2.3; a rise of 20 % in a
+       month predicted neither a fall nor a further rise; (2) the engine's own calls, Jun - Nov 2026, one a name a
+       week: in the US its REDUCE / SELL calls (72) beat SPY by 2.6 points over a month and its buy calls (399) by
+       1.3; (3) every tradable US name of November, 2,943 over four weeks and 8,785 over three two-week windows:
+       the names rated STRONG SELL or AVOID lagged SPY by 10.8 points, the names rated REDUCE or SELL that were
+       $2 billion or more and of low or moderate risk beat it by 5.2 and the investable names by 0.1 points less
+       than it; the overall score ranked the names the right way (top fifth 4.5 points over the bottom fifth), but
+       the 1,345 names of $2 billion or more, not rated STRONG SELL or AVOID and within 30 % of their high beat SPY
+       by 3.2 points, more than any set picked from them by the score (the two best of each sector: 1.3). One month
+       of ratings is not a basis for any change; nothing measured these sets or the scores month after month.
+  WHAT: three more groups at four weeks, and two sections. The groups: the eligible pool (as above), the two best
+       overall scores of each sector in it, and the REDUCE or SELL names of $2 billion or more and low or moderate
+       risk (a new restriction line). The sections: "ALTERNATIVE SETS OVER THE MONTHS" (each set against the
+       investable names, by the same three-month rule) and "SCORING CHECK" (for ten of the engine's scores, the top
+       fifth of the tradable names against the bottom fifth, month after month). Nothing else changes.
 v1.1.0 (2026-12-03, evening)
   WHY: owner, 3 Dec 2026 17:54 Riyadh (in Arabic: list the main problems in choosing the best stocks - take the best
        stock of each sector each month and see how many the system saw and chose). Read that evening on the archive:
@@ -78,7 +98,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from scripts import news_board as nb
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 _SLEEP = time.sleep
 
 UTC = _dt.timezone.utc
@@ -100,6 +120,30 @@ MONTHS_TO_LIFT = 3                                # the review's rule: three sep
 HORIZONS: Tuple[Tuple[str, int, str], ...] = (("1W", 7, "one week"), ("2W", 14, "two weeks"), ("4W", 28, "four weeks"))
 MAIN = "4W"
 INVESTABLE = ("status", "INVESTABLE")
+# v1.2.0: the eligible pool and the alternative sets (four weeks only)
+ARM_CAP = 2e9                                     # a market value of 2 billion or more
+ARM_OFF_HIGH = -30.0                              # within 30 % of the 52-week high
+ARM_PER_SECTOR = 2                                # the best overall scores of each sector in the pool
+ELIGIBLE = ("arm", "eligible")
+TOP_PER_SECTOR = ("arm", "top per sector")
+ARMS: Tuple[Tuple[str, Tuple[str, str]], ...] = (
+    ("The eligible pool: 2 billion or more, not rated STRONG SELL or AVOID, within 30% of the 52-week high", ELIGIBLE),
+    ("The %d best overall scores of each sector in that pool" % ARM_PER_SECTOR, TOP_PER_SECTOR),
+)
+# v1.2.0: the scores checked - (key, the universe column, as the page names it)
+FACTORS: Tuple[Tuple[str, str, str], ...] = (
+    ("overall", "overall_score", "Overall score"),
+    ("sector_adj", "sector_adj_score", "Sector-adjusted score"),
+    ("momentum", "momentum_score", "Momentum score"),
+    ("quality", "quality_score", "Quality score"),
+    ("value", "value_score", "Value score"),
+    ("growth", "growth_score", "Growth score"),
+    ("risk", "risk_score", "Risk score (higher is riskier)"),
+    ("high", "from_52w_high_pct", "Distance from the 52-week high (higher is nearer)"),
+    ("forecast_1m", "expected_roi_1m_pct", "The engine's one-month forecast"),
+    ("confidence", "forecast_confidence_pts", "Forecast confidence"),
+)
+FIFTHS = 5
 SECTOR_CUTS = (("sector", "IFNULL(NULLIF(sec, ''), '(none)')"),
                ("sector_inv", "IF(inv = 'INVESTABLE', IFNULL(NULLIF(sec, ''), '(none)'), NULL)"))
 CUT_TITLE = (("all", "All tradable names"), ("status", "By investability status"), ("rating", "By the engine's rating"),
@@ -115,6 +159,8 @@ RESTRICTIONS: Tuple[Tuple[str, Tuple[str, str]], ...] = (
     ("Moderate risk, kept out", ("risk_out", "MODERATE")),
     ("High risk, kept out", ("risk_out", "HIGH")),
     ("All the names on the watch list", ("status", "WATCHLIST")),
+    ("Rated REDUCE or SELL, 2 billion or more, low or moderate risk",
+     ("rating_large", "reduce or sell, large, low or moderate risk")),
 )
 _EARLY = ("DATE(captured_at) = snapshot_date AND EXTRACT(HOUR FROM captured_at) * 60 + "
           "EXTRACT(MINUTE FROM captured_at) < %d" % CUT_UTC_MINUTE)
@@ -265,28 +311,48 @@ def sql_audit(ds: str, windows: Sequence[Dict[str, Any]]) -> str:
     # v1.1.0: the sectors, at four weeks only - every name, and the investable names alone (any count)
     union += "".join(" UNION ALL SELECT d0, hz, '%s' AS cut, %s AS grp, ret, mkt FROM j WHERE hz = '%s'" % (c, e, MAIN)
                      for c, e in SECTOR_CUTS)
+    # v1.2.0, at four weeks only: the large REDUCE / SELL names of low or moderate risk, the eligible pool, the best
+    # overall scores of each sector in it, and the top and bottom fifth of the tradable names by each score
+    # one read of j4 for all of them (a CTE named again is computed again): each name gives one row a group kind, its
+    # group NULL when it is not in one, and the NULLs are dropped with the others
+    kinds = ["STRUCT('rating_large' AS cut, IF(reco IN ('REDUCE', 'SELL') AND risk IN ('LOW', 'MODERATE') AND cap >= %d, "
+             "'reduce or sell, large, low or moderate risk', NULL) AS grp)" % ARM_CAP,
+             "('%s', IF(elig, '%s', NULL))" % ELIGIBLE,
+             "('%s', IF(rk <= %d, '%s', NULL))" % (TOP_PER_SECTOR[0], ARM_PER_SECTOR, TOP_PER_SECTOR[1])]
+    kinds += ["('factor', CASE WHEN f_%s IS NULL THEN NULL WHEN q_%s = %d THEN '%s top' WHEN q_%s = 1 THEN '%s bottom' END)"
+              % (k, k, FIFTHS, k, k, k) for k, _, _ in FACTORS]
+    union += " UNION ALL SELECT d0, hz, x.cut, x.grp, ret, mkt FROM j4, UNNEST([%s]) AS x" % ", ".join(kinds)
+    fcols = "".join(", %s AS f_%s" % (col, k) for k, col, _ in FACTORS)
+    fpass = "".join(", a.f_%s" % k for k, _, _ in FACTORS)
+    tiles = "".join(", NTILE(%d) OVER (PARTITION BY d0, f_%s IS NULL ORDER BY f_%s) AS q_%s" % (FIFTHS, k, k, k)
+                    for k, _, _ in FACTORS)
+    elig = ("cap >= %d AND IFNULL(reco, '') NOT IN ('STRONG_SELL', 'AVOID') AND off_high >= %g AND IFNULL(sec, '') != ''"
+            % (ARM_CAP, ARM_OFF_HIGH))
     return (
         "WITH w AS (SELECT * FROM UNNEST([{w}])), "
         "snap AS (SELECT snapshot_date AS d, symbol, current_price AS p, market_cap AS cap, avg_volume_30d AS vol, "
         "risk_bucket AS risk, recommendation AS reco, investability_status AS inv, block_reason AS why, "
-        "overall_score AS score, from_52w_high_pct AS off_high, last_updated_at AS upd, sector AS sec "
+        "overall_score AS score, from_52w_high_pct AS off_high, last_updated_at AS upd, sector AS sec{fcols} "
         "FROM `{ds}.v_universe` "
         "WHERE snapshot_date IN ({days}) AND {us} AND {early} "
         "QUALIFY ROW_NUMBER() OVER (PARTITION BY snapshot_date, symbol ORDER BY captured_at DESC) = 1), "
-        "j0 AS (SELECT w.d0, w.hz, w.mkt, a.risk, a.reco, a.inv, a.why, a.score, a.off_high, a.sec, "
+        "j0 AS (SELECT w.d0, w.hz, w.mkt, a.symbol, a.cap, a.risk, a.reco, a.inv, a.why, a.score, a.off_high, a.sec{fpass}, "
         "(b.p / a.p - 1) * 100 AS ret, IFNULL(a.upd >= w.t0 AND b.upd >= w.t1, FALSE) AS clean "
         "FROM w JOIN snap a ON a.d = w.d0 JOIN snap b ON b.d = w.d1 AND b.symbol = a.symbol "
         "WHERE a.p >= {price} AND a.cap >= {cap} AND a.vol * a.p >= {dv} AND b.p / a.p BETWEEN {lo} AND {hi}), "
         "j AS (SELECT * FROM j0 WHERE clean), "
+        "j3 AS (SELECT *, {elig} AS elig FROM j WHERE hz = '{main}'), "
+        "j4 AS (SELECT *, IF(elig, ROW_NUMBER() OVER (PARTITION BY d0, elig, sec ORDER BY score DESC, symbol), NULL) AS rk"
+        "{tiles} FROM j3), "
         "u AS ({union} UNION ALL SELECT d0, hz, 'stale' AS cut, 'stale' AS grp, ret, mkt FROM j0 WHERE NOT clean) "
         "SELECT CAST(d0 AS STRING) AS base_date, hz, cut, grp, COUNT(*) AS n, AVG(ret) AS avg_ret, "
         "COUNTIF(ret > mkt) AS beat, COUNTIF(ret - mkt >= {big}) AS won, COUNTIF(ret - mkt <= -{big}) AS lost "
         "FROM u WHERE grp IS NOT NULL GROUP BY d0, hz, cut, grp "
-        "HAVING COUNT(*) >= {min_n} OR (cut = 'status' AND grp = 'INVESTABLE') OR cut IN ('stale', 'sector_inv') "
+        "HAVING COUNT(*) >= {min_n} OR (cut = 'status' AND grp = 'INVESTABLE') OR cut IN ('stale', 'sector_inv', 'arm') "
         "ORDER BY d0, hz, cut, n DESC"
     ).format(w=w, ds=ds, days=days, us=_US, early=_EARLY, price="%g" % MIN_PRICE, cap="%d" % MIN_CAP,
              dv="%d" % MIN_DOLLAR_VOLUME, lo="%.6f" % (1.0 / MOVE_MAX), hi="%g" % MOVE_MAX, union=union,
-             big="%g" % BIG, min_n=MIN_NAMES)
+             big="%g" % BIG, min_n=MIN_NAMES, fcols=fcols, fpass=fpass, elig=elig, main=MAIN, tiles=tiles)
 
 
 def parse(rows: Sequence[Dict[str, Any]], windows: Sequence[Dict[str, Any]]
@@ -326,18 +392,58 @@ def month_windows(rows: Sequence[Dict[str, Any]]) -> List[_dt.date]:
     return sorted(first.values())
 
 
-def restriction_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Per restriction: the separate months read, and in how many the names it kept out did at least as well as the
-    investable names (their average result over 4 weeks at or above the investable names')."""
+def restriction_rows(rows: Sequence[Dict[str, Any]],
+                     items: Sequence[Tuple[str, Tuple[str, str]]] = RESTRICTIONS) -> List[Dict[str, Any]]:
+    """Per restriction (or, v1.2.0, per alternative set): the separate months read, and in how many the group did at
+    least as well as the investable names (its average result over 4 weeks at or above the investable names')."""
     by = {(r["base"], r["cut"], r["grp"]): r for r in rows if r["hz"] == MAIN}
     out = []
-    for name, (cut, grp) in RESTRICTIONS:
+    for name, (cut, grp) in items:
         months = [(by[(d, cut, grp)], by[(d,) + INVESTABLE]) for d in month_windows(rows) if (d, cut, grp) in by]
         gaps = [x["avg"] - inv["avg"] for x, inv in months]
         out.append({"name": name, "months": len(months), "ok": sum(1 for g in gaps if g >= 0),
                     "gap": sum(gaps) / len(gaps) if gaps else None,
                     "last": months[-1][0] if months else None, "last_inv": months[-1][1] if months else None})
     return out
+
+
+def arm_reading(r: Dict[str, Any]) -> str:
+    """One phrase, and never a decision: a paper arm is the owner's to start."""
+    if not r["months"]:
+        return "no separate month read yet"
+    if r["ok"] >= MONTHS_TO_LIFT:
+        return ("it did at least as well as the investable names in %d separate months: a case to follow it as a "
+                "paper arm, for the owner to decide" % r["ok"])
+    return "%d of %d separate month(s) read; a case needs %d" % (r["ok"], r["months"], MONTHS_TO_LIFT)
+
+
+def factor_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Per score: one 4-week window a calendar month (the month's first with both its top and its bottom fifth), the
+    months the top fifth did better than the bottom fifth, the average gap, and the latest month's two fifths."""
+    by = {(r["base"], r["grp"]): r for r in rows if r["hz"] == MAIN and r["cut"] == "factor"}
+    out = []
+    for key, _, label in FACTORS:
+        first: Dict[Tuple[int, int], _dt.date] = {}
+        for d in sorted({b for b, _ in by if (b, key + " top") in by and (b, key + " bottom") in by}):
+            first.setdefault((d.year, d.month), d)
+        pairs = [(by[(d, key + " top")], by[(d, key + " bottom")]) for d in sorted(first.values())]
+        gaps = [t["avg"] - b["avg"] for t, b in pairs]
+        out.append({"key": key, "name": label, "months": len(pairs), "ok": sum(1 for g in gaps if g > 0),
+                    "gap": sum(gaps) / len(gaps) if gaps else None,
+                    "top": pairs[-1][0] if pairs else None, "bottom": pairs[-1][1] if pairs else None})
+    return out
+
+
+def factor_reading(r: Dict[str, Any]) -> str:
+    """One phrase: whether the score ranks the names the right way, and never a decision."""
+    if r["months"] < MONTHS_TO_LIFT:
+        return "%d separate month(s) read; a reading needs %d" % (r["months"], MONTHS_TO_LIFT)
+    if 3 * r["ok"] >= 2 * r["months"]:
+        return "ranks the names the right way in %d of %d months" % (r["ok"], r["months"])
+    if 3 * r["ok"] <= r["months"]:
+        return ("ranks the names the wrong way in %d of %d months: a case to review its weight, for the owner to "
+                "decide" % (r["months"] - r["ok"], r["months"]))
+    return "mixed: the right way in %d of %d months" % (r["ok"], r["months"])
 
 
 def sector_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -422,7 +528,29 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, meta: Optional[Dict[st
         last, inv = r["last"] or {}, r["last_inv"] or {}
         out.append(line(r["name"], r["months"], r["ok"], _f(r["gap"]), last.get("n", ""), _f(last.get("avg"), 2),
                         inv.get("n", ""), _f(inv.get("avg"), 2), restriction_reading(r)))
-    section = 1
+    # v1.2.0: the alternative sets, and the scoring check
+    out.append(line())
+    out.append(line("2. ALTERNATIVE SETS OVER THE MONTHS (the same months; against the investable names of the same "
+                    "window; four weeks)"))
+    out.append(line("Set", "Separate months read", "Months it did at least as well",
+                    "Average gap to the investable names, points", "Names, latest month", "Their average, latest month %",
+                    "Investable names, latest month", "Their average, latest month %", "Reading"))
+    for r in restriction_rows(rows, ARMS):
+        last, inv = r["last"] or {}, r["last_inv"] or {}
+        out.append(line(r["name"], r["months"], r["ok"], _f(r["gap"]), last.get("n", ""), _f(last.get("avg"), 2),
+                        inv.get("n", ""), _f(inv.get("avg"), 2), arm_reading(r)))
+    out.append(line())
+    out.append(line("3. SCORING CHECK - does each score rank the names? The top fifth of the tradable names by the "
+                    "score against the bottom fifth, over four weeks, one window a calendar month"))
+    out.append(line("Score", "Separate months read", "Months the top fifth did better",
+                    "Average gap, top fifth over bottom fifth, points", "Latest month", "Top fifth, latest month %",
+                    "Bottom fifth, latest month %", "Names in each fifth, latest month", "Reading"))
+    for r in factor_rows(rows):
+        top, bot = r["top"] or {}, r["bottom"] or {}
+        out.append(line(r["name"], r["months"], r["ok"], _f(r["gap"]),
+                        top["base"].isoformat() if top else "", _f(top.get("avg"), 2), _f(bot.get("avg"), 2),
+                        top.get("n", ""), factor_reading(r)))
+    section = 3
     for hz, _, word in HORIZONS:
         have = sorted({r["base"] for r in rows if r["hz"] == hz})
         if not have:
@@ -492,8 +620,19 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, meta: Optional[Dict[st
               "the names it kept out averaged at least as much as the investable names. %d such separate months "
               "make a case to lift it; fewer make none. A month is read only when it has %d investable names or "
               "more. The page decides nothing: lifting a restriction is the owner's." % (MONTHS_TO_LIFT, MIN_NAMES),
-              "A group under %d names is not shown, the investable names excepted. A window waits for the index "
-              "when a session it needs is not archived yet." % MIN_NAMES):
+              "The alternative sets are read the same way, four weeks only: the eligible pool is the names of %s "
+              "billion or more, not rated STRONG SELL or AVOID and within %g%% of their 52-week high, with a sector; "
+              "the best overall scores are the %d highest of each sector in that pool. %d months in which a set did "
+              "at least as well as the investable names make a case to follow it as a paper arm; the case and the "
+              "arm are the owner's." % ("{:,.0f}".format(ARM_CAP / 1e9), -ARM_OFF_HIGH, ARM_PER_SECTOR,
+                                        MONTHS_TO_LIFT),
+              "The scoring check ranks the tradable names of each month's four-week window by each score into five "
+              "equal fifths (a name without the score is left out of that score) and compares the top fifth with "
+              "the bottom fifth. A score ranks the right way when the top fifth did better in two months of three "
+              "or more, the wrong way when it did in one of three or fewer; %d months make a reading. Higher risk "
+              "score is riskier; a higher distance from the 52-week high is nearer to it." % MONTHS_TO_LIFT,
+              "A group under %d names is not shown, the investable names and the alternative sets excepted. A window "
+              "waits for the index when a session it needs is not archived yet." % MIN_NAMES):
         out.append(line(h))
     return out
 
@@ -547,11 +686,14 @@ def run_once(dry_run: bool, if_new: bool = False, book=None, session=None, now: 
         _out("ERROR: no audit row; the previous tab is left in place")
         return 2
     rest = restriction_rows(rows)
+    arms, facts = restriction_rows(rows, ARMS), factor_rows(rows)
     scored = {(r["base"], r["hz"]) for r in rows}
     _out("RECORD %d row(s) over %d window(s), %d without a closing price; %d name-window(s) left out for a price "
-         "that was not a close; %d separate month(s); %d restriction(s) with a case to lift"
+         "that was not a close; %d separate month(s); %d restriction(s) with a case to lift; %d alternative set(s) "
+         "with a case; %d of %d score(s) ranking the wrong way"
          % (len(rows), len(scored), len(windows) - len(scored), sum(stale.values()), len(month_windows(rows)),
-            sum(1 for r in rest if r["ok"] >= MONTHS_TO_LIFT)))
+            sum(1 for r in rest if r["ok"] >= MONTHS_TO_LIFT), sum(1 for r in arms if r["ok"] >= MONTHS_TO_LIFT),
+            sum(1 for r in facts if factor_reading(r).startswith("ranks the names the wrong way")), len(facts)))
     page = page_rows(rows, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
                      {"days": len(days), "late": late, "waiting": waiting, "empty": len(windows) - len(scored),
                       "stale": stale})
