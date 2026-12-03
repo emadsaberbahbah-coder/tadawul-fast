@@ -4,6 +4,17 @@ scripts/paper_book.py
 ================================================================================
 TFB Paper Book - seven ways to use the same money, scored on the same prices
 --------------------------------------------------------------------------------
+v1.3.1 (2026-12-03) - A LOT SOLD BEFORE THE BOOK STARTS IS NOT A NAME WITHOUT PRICES
+  WHY: the first run of 1.3.0 on main (3 Dec) printed "1 of 35 name(s) without bars" and the page's note "1 name(s)
+       have no price bars: their orders read 'no price bar'". No order was without a bar: all 23 ordered names had
+       47. 1.3.0 moved the start of the price read from 10 to 45 days before the first plan, and the same date also
+       chose which lots of the cost-basis ledger to read prices for - so lots sold weeks before the book starts were
+       asked for, and one of them has no bars in the archive. No arm reads such a lot (C holds the lots of the start
+       day), so no result changed; the note was wrong.
+  WHAT: the lots whose prices are read are again those not sold by 10 days before the first plan (LOTS_DAYS), as
+       before 1.3.0; the bars are still read from 45 days before it (HISTORY_DAYS). The note now says what it
+       counts: names of an order or a holding. Nothing in any arm changes.
+
 v1.3.0 (2026-12-03) - ARM J, THE SAME ENTRIES SOLD UNDER THEIR 21-SESSION AVERAGE; THE TRADES IN MONEY
   WHY: owner, 3 Dec 2026 13:07 Riyadh (an external growth review added to the assessment) and 13:13 (if any other
        update is required, make it). The review's exit - hold a name while it closes above its 21-session average,
@@ -109,7 +120,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -129,6 +140,7 @@ LIMIT_MIN_ORDERS = 20                             # 1.2.0: A against F is read f
 EXIT_MIN_ORDERS = 20                              # 1.3.0: A against J is read from this many entries bought by both
 AVG_SESSIONS = 21                                 # 1.3.0: arm J leaves under the average of this many closes
 HISTORY_DAYS = 45                                 # 1.3.0: days of bars read before the first plan (21 closes: about 30)
+LOTS_DAYS = 10                                    # 1.3.1: a lot sold earlier than this before the first plan is not read
 ARM_NAME = {"A": "A - the Daily Plan as cut", "B": "B - the upside arm", "C": "C - doing nothing (the holdings)",
             "D": "D - SPY", "E": "E - the rebound list",
             "F": "F - the Daily Plan at its entry price",
@@ -1098,8 +1110,10 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     # 2. the prices: the bars of every name and SPY, from 45 days before the first plan (1.3.0: arm J's average needs
     #    21 closes before its first position; 10 days before 1.3.0)
     since = first - _dt.timedelta(days=HISTORY_DAYS)
+    held_since = first - _dt.timedelta(days=LOTS_DAYS)    # 1.3.1: the lots' own window, not the bars' (arm C's start
+    #                                                       days are all later than this)
     syms = sorted({o["symbol"] for a in BUYING for o in orders[a]} |
-                  {l["symbol"] for l in lots if l["sell"] is None or l["sell"] > since})
+                  {l["symbol"] for l in lots if l["sell"] is None or l["sell"] > held_since})
     try:
         rows: List[Dict[str, Any]] = list(query(session, project, location, sql_spy(ds, since)))
         if len(rows) >= MAX_READ:
@@ -1121,7 +1135,8 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         _out("ERROR: no SPY session read; nothing written")
         return 2
     if missing:
-        notes.append("%d name(s) have no price bars: their orders read 'no price bar'" % missing)
+        notes.append("%d name(s) of an order or a holding have no price bars: an order of one reads 'no price "
+                     "bar'" % missing)
 
     # 3. the arms: from the last session before the first plan, and again from the first upside-arm plan
     def start_before(d: _dt.date) -> _dt.date:

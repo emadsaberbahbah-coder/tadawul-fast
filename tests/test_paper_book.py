@@ -1,4 +1,4 @@
-"""tests/test_paper_book.py - scripts/paper_book.py 1.3.0 (seven arms on the same money; research only).
+"""tests/test_paper_book.py - scripts/paper_book.py 1.3.1 (seven arms on the same money; research only).
 
 Invented names only (AAA.US, BBB.US, CCC.US, HHH.US, KKK.SR): no holding of the account appears here.
 
@@ -21,6 +21,8 @@ What is tested:
       closes, one price basis, from the session after the fill), A's stop, no horizon; a short history is not read;
       A AGAINST J counting only entries both arms bought at the same shares; the closed trades of each arm in money
       (average gain and loss, the three largest gains' share, the result without them); the page and the public log
+  P13 the lots' window (1.3.1): a lot sold before the book starts is not read for prices and is not a name without
+      bars; a lot sold inside the window still is, as before 1.3.0
 """
 from __future__ import annotations
 
@@ -339,7 +341,7 @@ def test_p8_a_whole_run_copies_scores_and_writes(capsys):
     assert "'AAA.US'" in bars_sql and "'HHH.US'" in bars_sql and "date >= DATE '2026-09-19'" in bars_sql   # 45 days
     assert "date >= DATE '2026-09-19'" in [q for q in query.sql if ".market_series_daily`" in q][0]
     page = book.tabs["Paper_Book"].values
-    assert page[0][0].startswith("PAPER BOOK - seven ways") and "paper_book 1.3.0 | RESEARCH ONLY" in page[1][0]
+    assert page[0][0].startswith("PAPER BOOK - seven ways") and "paper_book 1.3.1 | RESEARCH ONLY" in page[1][0]
     assert page[0][0].endswith("and the Daily Plan sold under its 21-session average")
     assert "capital 80,000 SAR per arm" in page[2][0] and "the close of the 21st session" in page[2][0]
     assert "(J: the open after the first close under its 21-session average)" in page[2][0]
@@ -395,8 +397,9 @@ def test_p8_an_archived_plan_is_scored_after_the_ledger_drops_it():
 # ----------------------------------------------------------------------------- P9
 def test_p9_source_and_workflow():
     src = Path(pb.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ == "1.3.0" and "v1.1.0 (2026-11-29) - ARM E" in src
+    assert src.isascii() and pb.__version__ == "1.3.1" and "v1.1.0 (2026-11-29) - ARM E" in src
     assert "v1.2.0 (2026-11-30) - ARM F" in src and "v1.3.0 (2026-12-03) - ARM J" in src
+    assert "v1.3.1 (2026-12-03) - A LOT SOLD BEFORE THE BOOK STARTS" in src
     assert "v1.0.0 (2026-11-29)" in src                                                     # the history is kept
     names = [f["name"] for f in pb.SCHEMA]
     assert len(names) == len(set(names)) and names[0] == "snapshot_date"
@@ -1058,3 +1061,48 @@ def test_p12_an_entry_the_two_arms_bought_at_different_shares_is_left_out_not_ca
             in firsts)
     assert ("Left out: 1 entr(ies) both arms bought at different shares (their cash differed) - unequal shares are "
             "not compared") in firsts
+
+
+# ----------------------------------------------------------------------------- P13 (1.3.1: the lots' window)
+def _run_with_lots(*lots, query=None):
+    cost = COST + [list(l) for l in lots]
+    query = query or Query()
+    bq = BQ()
+    book = Book({"_Daily_Plan": Sheet(LEDGER), "_Portfolio_CostBasis": Sheet(cost)})
+    rc = pb.run_once(False, book=book, session=object(), now=NOW, query=query, ensure=bq.ensure, load=bq.load)
+    return rc, book, query
+
+
+def test_p13_a_lot_sold_before_the_book_starts_is_not_a_name_without_prices(capsys):
+    """The first run of 1.3.0 on main: the 45-day bars window also chose the lots, so a lot sold weeks before the
+    first plan was asked for and read as 'a name without bars'. The first plan here is 3 Nov: the bars are read from
+    19 Sep, the lots from 24 Oct."""
+    assert pb.LOTS_DAYS == 10 and pb.HISTORY_DAYS == 45
+    # sold on 10 Oct: inside the bars' window, before the lots' - never read, never counted
+    rc, book, query = _run_with_lots(["GONE", "Gone", "USD", "Sold", "2026-08-01", 30, 5, "", "2026-10-10"])
+    out = capsys.readouterr().out
+    # the fake archive has no bars for two ordered names (BBB, CCC): four names asked, as without the sold lot
+    assert rc == 0 and "prices: 10 session(s) of SPY; 2 of 4 name(s) without bars" in out
+    assert not any("'GONE.US'" in q for q in query.sql)
+    assert "date >= DATE '2026-09-19'" in [q for q in query.sql if ".v_bars_clean`" in q][0]   # the bars: still 45
+    note = lambda b: [str(r[0]) for r in b.tabs["Paper_Book"].values if "have no price bars" in str(r[0])]  # noqa: E731
+    assert note(book) == ["Note: 2 name(s) of an order or a holding have no price bars: an order of one reads 'no "
+                          "price bar'"]
+    # sold on 28 Oct: inside the lots' window, as before 1.3.0 - read, and said when it has no bars
+    rc, book, query = _run_with_lots(["LATE", "Late", "USD", "Sold", "2026-08-01", 30, 5, "", "2026-10-28"])
+    out = capsys.readouterr().out
+    assert rc == 0 and "prices: 10 session(s) of SPY; 3 of 5 name(s) without bars" in out
+    assert any("'LATE.US'" in q for q in query.sql)
+    assert note(book) == ["Note: 3 name(s) of an order or a holding have no price bars: an order of one reads 'no "
+                          "price bar'"]
+    # the edge: sold on the window's first day is out, the day after is in
+    rc, book, query = _run_with_lots(["EDGE", "Edge", "USD", "Sold", "2026-08-01", 30, 5, "", "2026-10-24"],
+                                     ["NEXT", "Next", "USD", "Sold", "2026-08-01", 30, 5, "", "2026-10-25"])
+    assert not any("'EDGE.US'" in q for q in query.sql) and any("'NEXT.US'" in q for q in query.sql)
+    # a lot still held is read whenever it was bought, and no arm's value moves with any of this
+    rc, base, _ = _run_with_lots()
+    rc, more, _ = _run_with_lots(["GONE", "Gone", "USD", "Sold", "2026-08-01", 30, 5, "", "2026-10-10"])
+    head = [r[0] for r in base.tabs["Paper_Book"].values].index("Arm")
+    rows = lambda b: [r[:14] for r in b.tabs["Paper_Book"].values[head:head + 8]]  # noqa: E731
+    assert rows(base) == rows(more)
+    capsys.readouterr()
