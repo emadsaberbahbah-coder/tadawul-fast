@@ -1111,7 +1111,12 @@ def test_n2_added_lines_are_ascii_and_nothing_removed():
     removed = [ln[1:] for ln in diff if ln.startswith("-") and not ln.startswith("---")]
     title = "TADAWUL FAST BRIDGE \u2013 ADVANCED PERFORMANCE ANALYTICS ENGINE (v%s)"
     assert title % "6.50.0" in removed and 'SCRIPT_VERSION = "6.50.0"' in removed
-    assert len(removed) <= 16, removed                             # the anchored replacements only
+    # 2026-12-03: 16 was the bound when the test was written (v6.53.0 replaced 15 lines of the base). v6.55.1
+    # [CAPACITY-20M] of 18 Nov then replaced five more - the capacity limit's three docstring lines and its two
+    # defaults (10,000,000 -> 20,000,000) - and the bound failed wherever the base was available, unseen,
+    # because CI skipped this file's base cases on its shallow checkout. The bound is now the count itself,
+    # 15 + 5: one more base line removed fails it, and "no function gone" below is unchanged.
+    assert len(removed) <= 15 + 5, removed                         # the anchored replacements only
     fresh = [ln for ln in added if ln != title % tp.SCRIPT_VERSION]
     assert fresh and all(ln.isascii() for ln in fresh), [ln for ln in fresh if not ln.isascii()][:3]
     import ast

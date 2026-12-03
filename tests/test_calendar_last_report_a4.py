@@ -262,7 +262,13 @@ def test_l3_off_is_v114_byte_for_byte(monkeypatch, capsys, gate):
     assert s_new.requests == s_old.requests and s_new.resizes == s_old.resizes == []
     assert s_new.requests[0]["range"] == "A1:G1000" and s_new.requests[0]["values"][0] == sync.HEADERS
     # 2026-11-03: run_calendar_sync v1.3.0 (dividend lane, gated off) stacked; tag moved
-    assert err_new.replace("v1.3.0", "V") == err_old.replace("v1.1.4", "V")
+    # 2026-12-03: the tag is each copy's own __version__, not a literal. The literal still read v1.3.0 after the
+    # script became 1.3.1 on 25 Nov, and these three cases failed on the tag alone wherever the base was
+    # available - unseen, because CI skipped them on its shallow checkout. Every other byte of the log, the
+    # reads, the update request and the return code must still equal the v1.1.4 base.
+    assert base.__version__ == "1.1.4" and sync.__version__ != base.__version__
+    assert err_new.replace("v" + sync.__version__, "V") == err_old.replace("v" + base.__version__, "V")
+    assert "[calendar_sync V]" in err_new.replace("v" + sync.__version__, "V")      # the tag was there to normalise
     assert "last_report" not in err_new
 
 

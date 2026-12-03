@@ -2,7 +2,21 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.122 (2026-12-03) -- A TICKET OVER THE COMMISSION LIMIT WAITS
+# VERSION 1.1.123 (2026-12-03) -- THE TESTS AGAINST AN OLDER REVISION RUN IN CI
+#
+# v1.1.123: the whole-suite job and the three blocking lanes that name such
+# tests (lean-unit, contract, heavy) check out the whole history
+# (fetch-depth: 0). 20 test files read another revision of the repository
+# through git; the cases that compare with a pinned older revision of main
+# skip when it is not in the clone. On the default depth-1 checkout every one
+# of them was skipped, in every job: with the history 40 more cases run, and
+# seven of them had been failing unseen (three calendar off-parity cases
+# since 25 Nov, on a version tag). Those seven are reconciled in the same
+# change. tests/test_ci_full_history.py keeps the depth from drifting back
+# and runs in the lean lane, after tests/test_ci_required_verdict.py. Nothing
+# is removed and no existing entry moves.
+#
+# (1.1.122, 2026-12-03) -- A TICKET OVER THE COMMISSION LIMIT WAITS
 #
 # v1.1.122: run tests/test_daily_plan_v1250_cost.py (daily_plan 1.25.0: the
 # round-trip commission of each USD ticket as a share of it; over the limit a
@@ -1320,6 +1334,9 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v6
+        with:
+          # v1.1.123: the whole history, so the tests that compare with an older revision run here
+          fetch-depth: 0
       - uses: actions/setup-python@v6
         with:
           python-version: "3.11"
@@ -1408,6 +1425,9 @@ jobs:
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v6
+        with:
+          # v1.1.123: the whole history, so the tests that compare with an older revision run here
+          fetch-depth: 0
 
       - name: 🐍 Setup Python ${{ env.PYTHON_VERSION }}
         uses: actions/setup-python@v6
@@ -1499,6 +1519,7 @@ jobs:
             tests/test_tfb_backtest_walk_forward.py \
             tests/test_pit_legacy_repair_runner.py \
             tests/test_ci_required_verdict.py \
+            tests/test_ci_full_history.py \
             tests/test_secret_redaction.py \
             tests/test_task_error_redaction.py \
             tests/test_de_forecast_score_basis.py \
@@ -1747,6 +1768,9 @@ jobs:
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v6
+        with:
+          # v1.1.123: the whole history, so the tests that compare with an older revision run here
+          fetch-depth: 0
 
       - name: 🐍 Setup Python ${{ env.PYTHON_VERSION }}
         uses: actions/setup-python@v6
@@ -1836,6 +1860,9 @@ jobs:
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v6
+        with:
+          # v1.1.123: the whole history, so the tests that compare with an older revision run here
+          fetch-depth: 0
 
       - name: 🐍 Setup Python ${{ env.PYTHON_VERSION }}
         uses: actions/setup-python@v6
