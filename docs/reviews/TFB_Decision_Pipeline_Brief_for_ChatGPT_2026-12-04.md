@@ -35,7 +35,7 @@ All paths are from the repository root. Values are the code defaults; some are t
    - A missing component drops out of the weighted mean.
    - Horizon presets at about line 1090 shift the weights; for example the short horizon puts 0.45 on technical.
 3. **Forecasts** — `expected_roi_1m / 3m / 12m`, `forecast_price_*` and `forecast_confidence`. These come from the scoring and forecast code in `core/scoring.py` and `core/analysis/opportunity_builder.py`, and from provider analyst targets that are soft-capped to a ceiling.
-4. **Recommendation ladder** — `core/scoring.py::compute_recommendation` (about line 2478). It works on hard thresholds over overall score `o`, risk `r`, confidence `c` and the horizon's expected ROI `a`.
+4. **Recommendation ladder** — `core/scoring.py::compute_recommendation` (about line 2478). It works on hard thresholds over overall score `o`, risk `r`, confidence `c` and the horizon's expected ROI `a`. For the default MONTH horizon, `_active_roi_for_horizon` takes `a` from the **3-month** forecast (`expected_roi_3m`), then falls back to the 12-month forecast, then intrinsic upside, then the 1-month forecast. The DAY and WEEK horizons use the 1-month forecast first. (Corrected after Codex's review on this PR: the first version said the 1-month forecast.)
 
    **Exits, checked first:**
    - `c < 35` → HOLD.
@@ -149,7 +149,7 @@ The least volatile fifth lagged the fund over these 15 mostly rising months, alt
 ## 5. Our current diagnosis (to be challenged)
 
 1. **REDUCE and SELL mean "middle of the pack", not "expected to lag".** Any name scoring 50–65 is labelled REDUCE, and under 50 SELL. Those labels then bar the name from investment. Large, low-risk names with those labels beat SPY by 5.2 points in November.
-2. **INVEST is a narrow corner.** It needs a 1-month forecast of 4–7% or more, confidence ≥ 60, overall ≥ 68, risk ≤ 45 (conservative gate) and complete D/E and FCF. That corner is mostly low-volatility financials and REITs, and it gave no edge.
+2. **INVEST is a narrow corner.** It needs a 3-month forecast of 4–7% or more (the MONTH horizon reads the 3-month forecast), confidence ≥ 60, overall ≥ 68, risk ≤ 45 (conservative gate) and complete D/E and FCF. That corner is mostly low-volatility financials and REITs, and it gave no edge.
 3. **The weights may not match the evidence.** Valuation, quality and growth carry 65% of the weight, yet in November they ranked names flat or the wrong way. Momentum, nearness to the high and confidence ranked well. This is one month only.
 4. **Negative screens added more value than picking the top.** Avoiding STRONG_SELL/AVOID names and deep drawdowns helped; picking the very top by score added nothing over the broad pool.
 5. **Too many sequential, demote-only gates.** There are more than ten, each on a hard threshold. That makes the outcome unstable and hard to attribute.
@@ -167,7 +167,7 @@ The least volatile fifth lagged the fund over these 15 mostly rising months, alt
 1. **Architecture.** Should the ladder of hard thresholds and sequential gates give way to one ranked model of expected excess return (for example cross-sectional, sector-neutral z-scores), with a few negative screens and portfolio construction on top? Or keep the ladder and fix its thresholds? Give the design you would build and why.
 2. **Meaning of the ratings.** How should REDUCE/SELL/AVOID be defined so that they predict underperformance, and not just a mid score? Propose the exact mapping from score, forecast and risk to each label, and the label that gates investment.
 3. **Score composition.** Which components, which weights, and how should they be estimated? Consider IC-weighted, rolling, shrunk to equal weights, sector-neutral, and regime-conditional options. Tell us how to do it honestly with our short history.
-4. **Forecasts.** Should the 1-month expected-ROI threshold (4% / 7% / 18%) stay as an entry gate, be calibrated (and how), or be replaced by ranks? How should forecast confidence be calibrated against realised outcomes?
+4. **Forecasts.** Should the expected-ROI thresholds (4% / 7% / 18%, applied on the MONTH horizon to the 3-month forecast) stay as an entry gate, be calibrated (and how), or be replaced by ranks? Should the horizon of the forecast that is consumed match the holding period the owner actually uses? How should forecast confidence be calibrated against realised outcomes?
 5. **What makes a name investable.** Broad eligible pool plus diversification, or a few concentrated picks? How many names, what sector caps, and how should 2–3 daily picks be chosen from the pool without churn?
 6. **Risk.** The risk effect flips with the regime. Should we use volatility targeting, position sizing by risk, a regime switch, or a risk penalty in the score? What does `risk_pen` do wrong, if anything?
 7. **Missing facts.** Which inputs are we ignoring that matter most for the whole system, with the best evidence behind them? Rank them, and say which are obtainable from Yahoo, EODHD or IBKR data.
