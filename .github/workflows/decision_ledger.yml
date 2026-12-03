@@ -1,0 +1,103 @@
+# =============================================================================
+# 📒 Decision Ledger - every row's decision, frozen once a day, before any result
+# -----------------------------------------------------------------------------
+# VERSION 1.0.0 (2026-12-04)
+#
+# WHY: owner, 4 Dec 2026 00:19 Riyadh (in Arabic): take ChatGPT's advice on
+# every script behind the investable / watch / do-not-invest decision and keep
+# discussing until the best way is found. The outside review (docs/reviews/,
+# two rounds) agreed a build order whose first step is a pre-gate decision
+# ledger: per name and day, what the engine decided and why, frozen at the cut,
+# before any result. scripts/decision_ledger.py freezes each archived snapshot
+# day once (Global_Markets and Market_Leaders) into the BigQuery table
+# decision_ledger - append-only, a day is never replaced - and writes the
+# Decision_Ledger tab: per day the counts the agreed trials need, and what held
+# the names first on the latest day.
+#
+# WHEN: after each successful run of "🗄️ BigQuery Archive" - workflow_run - and
+# on dispatch. No cron: this repository's schedules start late, chained runs
+# do not. The current UTC day is never frozen (the archive may still replace it).
+#
+# OBSERVE ONLY: nothing reads the ledger or the page to decide; no rating, gate,
+# plan or order changes. WRITES: the table decision_ledger (appends) and the tab
+# Decision_Ledger. The run log gives counts and dates only - never a symbol.
+# Rollback: repository variable TFB_DECISION_LEDGER=off.
+# =============================================================================
+name: 📒 Decision Ledger
+
+on:
+  workflow_run:
+    workflows: ["🗄️ BigQuery Archive"]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Plan and print counts only (freeze nothing, write nothing)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  TZ: Asia/Riyadh
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  ledger:
+    # a failed archive run leaves nothing new to freeze
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    name: 📒 Freeze the day's decisions
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    concurrency:
+      group: tfb-decision-ledger
+      cancel-in-progress: false
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: python -m pip install --quiet gspread==6.2.1 google-auth requests
+
+      - name: 🔎 Resolve spreadsheet id
+        id: sheet
+        env:
+          VAR_SHEET: ${{ vars.DEFAULT_SPREADSHEET_ID }}
+        run: |
+          SID="${VAR_SHEET:-}"
+          if [[ -z "$SID" ]]; then
+            echo "::error::Spreadsheet ID empty. Set repository variable DEFAULT_SPREADSHEET_ID."
+            exit 1
+          fi
+          echo "sid=$SID" >> "$GITHUB_OUTPUT"
+
+      - name: 📒 Freeze and write the ledger
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          DEFAULT_SPREADSHEET_ID: ${{ steps.sheet.outputs.sid }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: ${{ vars.TFB_BQ_LOCATION || 'US' }}
+          TFB_DECISION_LEDGER: ${{ vars.TFB_DECISION_LEDGER || 'on' }}
+          EVENT_NAME: ${{ github.event_name }}
+          IN_DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          ARGS=()
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && "$IN_DRY_RUN" == "true" ]]; then
+            ARGS+=(--dry-run)
+          fi
+          python scripts/decision_ledger.py "${ARGS[@]}"

@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.125 (2026-12-03) -- WHAT EACH RESTRICTION KEPT OUT
+# VERSION 1.1.126 (2026-12-04) -- THE DECISION LEDGER
+#
+# v1.1.126: run tests/test_decision_ledger.py (scripts/decision_ledger.py 1.0.0
+# and decision_ledger.yml: each archived snapshot day frozen once into the
+# BigQuery table decision_ledger - append-only - with the rule of the
+# recommendation ladder that fired, the first binding gate, the forecasts by
+# horizon and the flags of the agreed trials; and the Decision_Ledger tab.
+# Step 1 of the build order agreed with the outside review, docs/reviews/.
+# Observe only.)
 #
 # v1.1.125: run tests/test_selection_audit.py (scripts/selection_audit.py 1.0.0
 # and selection_audit.yml: the engine's own weekly universe snapshot, limited
@@ -1594,6 +1602,7 @@ jobs:
             tests/test_provider_identity_probe.py \
             tests/test_earnings_expectations.py \
             tests/test_selection_audit.py \
+            tests/test_decision_ledger.py \
             tests/test_validate_dashboard_decision_surface.py \
             tests/test_validator_transient_read.py \
             tests/test_symbols_reader_thread_local.py \
