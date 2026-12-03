@@ -1,7 +1,17 @@
 # =============================================================================
-# 📒 Paper Book - six ways to use the same money, scored on the same prices
+# 📒 Paper Book - seven ways to use the same money, scored on the same prices
 # -----------------------------------------------------------------------------
-# VERSION 1.2.0 (2026-11-30) -- ARM F, THE SAME PICKS AT THE ENTRY PRICE
+# VERSION 1.3.0 (2026-12-03) -- ARM J, THE SAME ENTRIES SOLD UNDER THEIR AVERAGE
+#
+# scripts/paper_book.py 1.3.0 adds arm J: arm A's own orders, sold at the open
+# after the first close under the average of the last 21 closes (A's stop, no
+# horizon), and two page sections: A AGAINST J (the entries both arms bought;
+# "too few orders" under 20) and each buying arm's closed trades in money (the
+# average gain and loss, the three largest gains' share, the result without
+# them). The bars are read from 45 days before the first plan. Observe only.
+# Same triggers and variables; nothing in the steps changes.
+#
+# (1.2.0, 2026-11-30: ARM F, THE SAME PICKS AT THE ENTRY PRICE)
 #
 # scripts/paper_book.py 1.2.0 adds arm F: arm A's own orders with the DAY
 # limit at the plan's entry price instead of the top of the entry zone, and

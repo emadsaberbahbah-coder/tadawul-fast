@@ -2,8 +2,27 @@
 """
 scripts/paper_book.py
 ================================================================================
-TFB Paper Book - six ways to use the same money, scored on the same prices
+TFB Paper Book - seven ways to use the same money, scored on the same prices
 --------------------------------------------------------------------------------
+v1.3.0 (2026-12-03) - ARM J, THE SAME ENTRIES SOLD UNDER THEIR 21-SESSION AVERAGE; THE TRADES IN MONEY
+  WHY: owner, 3 Dec 2026 13:07 Riyadh (an external growth review added to the assessment) and 13:13 (if any other
+       update is required, make it). The review's exit - hold a name while it closes above its 21-session average,
+       leave when it closes under - was read back on TFB's own bullish calls the same day: fewer and smaller losses,
+       fewer wins, a lower mean over 21 sessions and a higher one over 63. A read-back is hindsight; nothing measured
+       the exit forward on the plan's own picks, and nothing showed an arm's result in money a trade.
+  WHAT: a seventh arm, J, places A's own orders - the same picks, shares, DAY limit, stop, session and cash floor -
+       and leaves differently. From the session after the fill, the first close under the average of its last 21
+       closes (dividend-adjusted, on one price basis) sells at the NEXT session's open: the price an order placed
+       after that close would get. The stop is A's. J has no horizon: a name that stays above its average is held.
+       With fewer than 21 closes the average is not read that session. The page gains J in the whole-book window, in
+       the orders and in the daily values, and two sections. A AGAINST J: of the entries both arms bought at the same
+       shares, what each exit closed, won and earned, and the sessions held; it reads "too few orders" under 20.
+       THE CLOSED TRADES OF EACH BUYING ARM, in money: the average gain, the average loss, the share of all gains
+       the three largest made, and the result without them. The bars are read from 45 days before the first plan
+       (10 before), so the first positions have their 21 closes. Nothing about A, B, C, D, E or F changes.
+  OBSERVE ONLY: no order, plan, gate or other page reads this.
+  LOGS: counts only, as before.
+
 v1.2.0 (2026-11-30) - ARM F, THE SAME PICKS AT THE PLAN'S ENTRY PRICE
   WHY: owner, 30 Nov 2026 12:04 Riyadh (is the buying price the best, or is a further fall expected) and 13:13 (in
        Arabic: yes, start all the required improvements). On 30 Nov the day's orders were moved from the top of the
@@ -89,7 +108,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -103,12 +122,16 @@ WIDTH = 16
 FX = {"USD": 3.75, "SAR": 1.0}
 DEFAULT_COMMISSION_USD = 1.99
 SPY = "SPY"
-ARMS = ("A", "B", "C", "D", "E", "F")
-BUYING = ("A", "B", "E", "F")
+ARMS = ("A", "B", "C", "D", "E", "F", "J")
+BUYING = ("A", "B", "E", "F", "J")
 LIMIT_MIN_ORDERS = 20                             # 1.2.0: A against F is read from this many picks tried by both
+EXIT_MIN_ORDERS = 20                              # 1.3.0: A against J is read from this many entries bought by both
+AVG_SESSIONS = 21                                 # 1.3.0: arm J leaves under the average of this many closes
+HISTORY_DAYS = 45                                 # 1.3.0: days of bars read before the first plan (21 closes: about 30)
 ARM_NAME = {"A": "A - the Daily Plan as cut", "B": "B - the upside arm", "C": "C - doing nothing (the holdings)",
             "D": "D - SPY", "E": "E - the rebound list",
-            "F": "F - the Daily Plan at its entry price"}
+            "F": "F - the Daily Plan at its entry price",
+            "J": "J - the Daily Plan, out under its %d-session average" % AVG_SESSIONS}
 ORDER_STATUSES = ("OPEN", "WAIT", "EXECUTED")
 UPSIDE_RE = re.compile(r"\[observe\] upside arm: (\d+) share\(s\) at ([0-9][0-9,]*(?:\.[0-9]+)?)")
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
@@ -375,6 +398,14 @@ class Bars:
         x = max(days)
         return x, self.by[sym][x]
 
+    def average(self, sym: str, d: _dt.date, n: int, basis: Optional[int] = None) -> Optional[float]:
+        """1.3.0: the mean of the last n dividend-adjusted closes on or before d, on one price basis; None when fewer
+        than n are there (a short history is never read as an average)."""
+        days = sorted(x for x, b in self.by.get(sym, {}).items() if x <= d and (basis is None or b[5] == basis))
+        if n < 1 or len(days) < n:
+            return None
+        return statistics.fmean(self.by[sym][x][4] for x in days[-n:])
+
     def basis_on(self, sym: str, d: _dt.date) -> Optional[int]:
         got = self.close_on_or_before(sym, d)
         return got[1][5] if got else None
@@ -416,10 +447,12 @@ def first_session_after(cut: Optional[_dt.datetime], plan_day: _dt.date, session
 
 def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float) -> Dict[str, List[Dict[str, Any]]]:
     """A: the PICK rows; B: the rows labelled as the upside arm's; F (1.2.0): A's orders with the limit at the plan's
-    entry price. One order per arm, plan day and symbol."""
+    entry price; J (1.3.0): A's orders as they are (its exit differs, not its entry). One order per arm, plan day
+    and symbol."""
     a: List[Dict[str, Any]] = []
     b: List[Dict[str, Any]] = []
     f: List[Dict[str, Any]] = []
+    j: List[Dict[str, Any]] = []
     seen_b = set()
     for p in plans:
         base = {"plan_date": p["plan_date"], "cut_at": p["cut_at"], "symbol": p["symbol"], "ccy": p["ccy"]}
@@ -431,6 +464,7 @@ def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float) -> Dict[str, Li
             elif not o["qty"] or not o["limit"] or not o["stop"]:
                 o["why"] = "not ordered: the plan row has no shares, limit or stop"
             a.append(o)
+            j.append(dict(o))
             of = dict(o, limit=p.get("entry"))
             if not of["why"] and not of["limit"]:
                 of["why"] = "not ordered: the plan row has no entry price"
@@ -442,7 +476,7 @@ def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float) -> Dict[str, Li
             b.append(dict(base, qty=int(m.group(1)), limit=round(price * 1.01, 4) if price else None,
                           stop=round(price * (1 - stop_pct / 100.0), 4) if price else None,
                           why="" if price and int(m.group(1)) > 0 else "not ordered: no shares or price in the label"))
-    return {"A": a, "B": b, "F": f}
+    return {"A": a, "B": b, "F": f, "J": j}
 
 
 def sql_rebound(ds: str) -> str:
@@ -489,12 +523,12 @@ def fill_of(bar: Tuple[float, ...], limit: float, stop: float) -> Tuple[Optional
 def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence[Dict[str, Any]], start: _dt.date,
              capital: float, commission_sar: float, horizon: int, floor_pct: float,
              only_after: Optional[_dt.date] = None) -> Dict[str, Any]:
-    """Simulate the six arms from the close of `start`. Returns per arm the daily values and the order results."""
+    """Simulate the seven arms from the close of `start`. Returns per arm the daily values and the order results."""
     sessions = [s for s in bars.sessions if s >= start]
     res: Dict[str, Any] = {"start": start, "sessions": sessions, "arms": {}}
     if not sessions:
         return res
-    # ---- A, B, E and F: cash plus the orders' positions
+    # ---- A, B, E, F and J: cash plus the orders' positions
     for arm in BUYING:
         cash = capital
         open_pos: List[Dict[str, Any]] = []
@@ -534,7 +568,10 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                     continue
                 if p["bar"] is not None:
                     p["held"] += 1
-                    if p["bar"][0] <= p["stop"]:
+                    if p.get("sell_next"):            # 1.3.0, arm J: the order placed after yesterday's close
+                        cash += close_out(p, p["bar"][0], s, "sold at the open after a close under its %d-session "
+                                          "average" % AVG_SESSIONS)
+                    elif p["bar"][0] <= p["stop"]:
                         cash += close_out(p, p["bar"][0], s, "stopped at the open (a gap under the stop)")
             nav_prev = values[max(values)] if values else capital
             due = [r for r in pending if r["session"] == s]
@@ -578,6 +615,12 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
             for p in [p for p in before if p in open_pos and p.get("bar") is not None]:
                 if p["bar"][2] <= p["stop"]:
                     cash += close_out(p, p["stop"], s, "stopped")
+                elif arm == "J":                      # 1.3.0: no horizon - the close against its own average
+                    avg = bars.average(p["symbol"], s, AVG_SESSIONS, p["basis"])
+                    if avg is None:
+                        p["no_avg"] = p.get("no_avg", 0) + 1
+                    elif p["bar"][4] < avg:
+                        p["sell_next"] = True
                 elif p["held"] >= horizon:
                     cash += close_out(p, p["bar"][3], s, "the %d-session horizon" % horizon)
             mv = 0.0
@@ -593,7 +636,8 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
             p["mark"] = close
             p["pl_sar"] = p["shares"] * close * (bars.factor(p["symbol"], sessions[-1], p["basis"]) / p["f0"]) * \
                 FX.get(p["ccy"], 3.75) - p["cost_sar"]
-            p["result"] += "; open"
+            p["result"] += "; open" + (" (closed under its average: to be sold at the next open)"
+                                       if p.get("sell_next") else "")
         for p in done + open_pos:
             p.pop("bar", None)
         for r in pending:
@@ -720,6 +764,63 @@ def limit_reading(c: Dict[str, Any]) -> str:
             "plan reads this" % (c["n"], "{:,.0f}".format(abs(d)), "above" if d > 0 else "below"))
 
 
+def exit_compare(a_orders: Sequence[Dict[str, Any]], j_orders: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """1.3.0: the same entries under two exits - A's (the horizon) and J's (under the average). Only the entries both
+    arms bought, at the same shares, are counted: J holds a name for as long as it stays above its average, so a
+    later pick of that name is bought by A alone, and that is a difference of holdings, not of the exit."""
+    j_by = {(o["plan_date"], o["symbol"]): o for o in j_orders}
+    got = lambda o: o is not None and o.get("fill") is not None  # noqa: E731
+    pairs = [(a, j_by[(a["plan_date"], a["symbol"])]) for a in a_orders
+             if got(a) and got(j_by.get((a["plan_date"], a["symbol"])))
+             and a.get("shares") == j_by[(a["plan_date"], a["symbol"])].get("shares")]
+    a_keys = {(a["plan_date"], a["symbol"]) for a in a_orders if got(a)}
+
+    def side(orders: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        rets = [o["pl_sar"] / o["cost_sar"] * 100.0 for o in orders if o.get("pl_sar") is not None and o.get("cost_sar")]
+        closed = [o for o in orders if o.get("exit") is not None]
+        held = [o["held"] for o in closed if o.get("held") is not None]
+        return {"closed": len(closed), "won": sum(1 for o in closed if (o.get("pl_sar") or 0) > 0),
+                "pl": sum(o.get("pl_sar") or 0.0 for o in orders), "avg": statistics.fmean(rets) if rets else None,
+                "held": statistics.fmean(held) if held else None}
+
+    return {"n": len(pairs), "A": side([a for a, _ in pairs]), "J": side([j for _, j in pairs]),
+            "a_only": len(a_keys - {(a["plan_date"], a["symbol"]) for a, _ in pairs}),
+            "j_only": sum(1 for o in j_orders if got(o) and (o["plan_date"], o["symbol"]) not in a_keys),
+            "no_avg": sum(1 for _, j in pairs if j.get("no_avg")), "enough": len(pairs) >= EXIT_MIN_ORDERS}
+
+
+def exit_reading(c: Dict[str, Any]) -> str:
+    """1.3.0: one sentence, and never a rule."""
+    if not c["n"]:
+        return "no entry has been bought by both arms yet"
+    if not c["enough"]:
+        return ("too few orders to read: %d of %d entries bought by both - the numbers above are a count, not a "
+                "finding" % (c["n"], EXIT_MIN_ORDERS))
+    d = c["J"]["pl"] - c["A"]["pl"]
+    if abs(d) < 0.5:
+        return "on these %d entries the two exits ended level; observe only - no order or plan reads this" % c["n"]
+    return ("on these %d entries the exit under the average ended %s SAR %s the horizon exit; observe only - no "
+            "order or plan reads this" % (c["n"], "{:,.0f}".format(abs(d)), "above" if d > 0 else "below"))
+
+
+def trade_stats(orders: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """1.3.0: an arm's closed trades in money - how many won and lost, the average gain and the average loss, the
+    share of all gains the three largest made, the result without them, the sessions held. An open position is not
+    a trade yet."""
+    closed = [o for o in orders if o.get("fill") is not None and o.get("exit") is not None
+              and o.get("pl_sar") is not None]
+    wins = sorted((o["pl_sar"] for o in closed if o["pl_sar"] > 0), reverse=True)
+    losses = [o["pl_sar"] for o in closed if o["pl_sar"] < 0]
+    gain = statistics.fmean(wins) if wins else None
+    loss = statistics.fmean(losses) if losses else None
+    total = sum(o["pl_sar"] for o in closed)
+    held = [o["held"] for o in closed if o.get("held") is not None]
+    return {"closed": len(closed), "won": len(wins), "lost": len(losses), "avg_gain": gain, "avg_loss": loss,
+            "payoff": gain / abs(loss) if gain is not None and loss else None, "pl": total,
+            "top3_share": sum(wins[:3]) / sum(wins) * 100.0 if wins else None,
+            "without_top3": total - sum(wins[:3]), "held": statistics.fmean(held) if held else None}
+
+
 # ----------------------------------------------------------------------------- #
 # The page
 # ----------------------------------------------------------------------------- #
@@ -733,13 +834,16 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
         return r + pad[len(r):]
 
     last = book_full["sessions"][-1].isoformat() if book_full.get("sessions") else "no session yet"
-    out = [line("PAPER BOOK - six ways to use the same money, scored on the same prices: the Daily Plan as cut, the "
-                "upside arm, doing nothing, SPY, the rebound list and the Daily Plan at its entry price"),
+    out = [line("PAPER BOOK - seven ways to use the same money, scored on the same prices: the Daily Plan as cut, the "
+                "upside arm, doing nothing, SPY, the rebound list, the Daily Plan at its entry price and the Daily "
+                "Plan sold under its %d-session average" % AVG_SESSIONS),
            line("Built %s Riyadh | paper_book %s | RESEARCH ONLY: nothing here places an order or changes a plan, a "
                 "gate or another page; only the Today Action Plan gives orders." % (stamp, __version__)),
            line("Prices to %s | capital %s SAR per arm | commission %s USD an order (%s) | %d plan row(s) scored | "
-                "exits: the plan's stop, else the close of the %s session | dividends counted | USD at 3.75"
-                % (last, "{:,.0f}".format(capital), "%.2f" % commission[0], commission[1], plans, ordinal(horizon)))]
+                "exits: the plan's stop, else the close of the %s session (J: the open after the first close under "
+                "its %d-session average) | dividends counted | USD at 3.75"
+                % (last, "{:,.0f}".format(capital), "%.2f" % commission[0], commission[1], plans, ordinal(horizon),
+                   AVG_SESSIONS))]
     out += [line("Note: " + n) for n in notes]
 
     def window(title: str, bk: Dict[str, Any], arms: Sequence[str] = ARMS) -> None:
@@ -814,8 +918,26 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
                         "compared" % cmp_["short"]))
     out.append(line("Reading: " + limit_reading(cmp_)))
     out.append(line())
+    n += 1                                        # 1.3.0: the same entries under two exits
+    out.append(line("%d. A AGAINST J - THE SAME ENTRIES UNDER TWO EXITS (the whole book; observe only)" % n))
+    ex = exit_compare(book_full["arms"].get("A", {}).get("orders", []),
+                      book_full["arms"].get("J", {}).get("orders", []))
+    out.append(line("Exit", "Entries bought by both", "Closed", "Still open", "Won", "P/L SAR",
+                    "Average P/L % an entry", "Average sessions held (closed)"))
+    for a, name in (("A", "A - the close of the %s session" % ordinal(horizon)),
+                    ("J", "J - the open after a close under the %d-session average" % AVG_SESSIONS)):
+        sd = ex[a]
+        out.append(line(name, ex["n"], sd["closed"], ex["n"] - sd["closed"], sd["won"],
+                        fmt(sd["pl"], 0, True) if ex["n"] else "", fmt(sd["avg"], 2, True), fmt(sd["held"], 1)))
+    out.append(line("Bought by A only: %d entr(ies) - J still held the name, or its cash differed. Bought by J only: %d."
+                    % (ex["a_only"], ex["j_only"])))
+    if ex["no_avg"]:
+        out.append(line("Fewer than %d closes on some session for %d of J's entries: the average was not read there "
+                        "(the stop still was)" % (AVG_SESSIONS, ex["no_avg"])))
+    out.append(line("Reading: " + exit_reading(ex)))
+    out.append(line())
     n += 1
-    out.append(line("%d. THE ORDERS OF A, B, E AND F (the whole book)" % n))
+    out.append(line("%d. THE ORDERS OF A, B, E, F AND J (the whole book)" % n))
     out.append(line("Arm", "Plan day", "Symbol", "Shares", "Limit", "Stop", "Session", "Fill", "Exit day", "Exit",
                     "Result", "P/L SAR", "P/L %"))
     for a in BUYING:
@@ -829,6 +951,20 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
                             fmt(o.get("fill"), 2), o["exit_date"].isoformat() if o.get("exit_date") else "",
                             fmt(o.get("exit"), 2), o.get("result", ""), fmt(o.get("pl_sar"), 0, True),
                             fmt(pl_pct, 2, True)))
+    out.append(line())
+    n += 1                                        # 1.3.0: each arm's closed trades in money
+    out.append(line("%d. THE CLOSED TRADES OF EACH BUYING ARM, IN MONEY (the whole book; an open position is not a "
+                    "trade yet)" % n))
+    out.append(line("Arm", "Closed", "Won", "Lost", "Average gain SAR", "Average loss SAR", "Gain / loss", "P/L SAR",
+                    "The 3 largest gains, % of all gains", "P/L without them SAR", "Average sessions held"))
+    for a in BUYING:
+        t = trade_stats(book_full["arms"].get(a, {}).get("orders", []))
+        if not t["closed"]:
+            out.append(line(ARM_NAME[a].split(" - ")[0], 0, "", "", "", "", "", "", "", "", ""))
+            continue
+        out.append(line(ARM_NAME[a].split(" - ")[0], t["closed"], t["won"], t["lost"], fmt(t["avg_gain"], 0, True),
+                        fmt(t["avg_loss"], 0, True), fmt(t["payoff"], 2), fmt(t["pl"], 0, True),
+                        fmt(t["top3_share"], 0), fmt(t["without_top3"], 0, True), fmt(t["held"], 1)))
     sess = book_full.get("sessions") or []
     if sess:
         out.append(line())
@@ -845,13 +981,18 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
               "way (limit 1 %% over its price, stop %s %% under it); C holds that day's holdings in their weights; D "
               "holds SPY; E buys the top of the Rebound_Watch list (US names 20-50 %% under their 52-week high that "
               "analysts still see well above the price) with the shares, limit and stop frozen with the list; F "
-              "places A's own orders with the limit at the plan's entry price instead of the top of the zone."
+              "places A's own orders with the limit at the plan's entry price instead of the top of the zone; J "
+              "places A's own orders and leaves differently (below)."
               % ("%g" % stop_pct),
               "A fill is the open when it is at or under the limit and above the stop, else the limit when the "
               "session's low reached it - never the day's low. An arm keeps %s %% of its value in cash and buys fewer "
               "shares when short. A position leaves at its stop (the open when it gapped under it) or at the close "
               "of the %s session after the fill. Each order pays the commission above." % ("%g" % floor_pct,
                                                                                          ordinal(horizon)),
+              "J keeps A's stop and has no horizon. From the session after the fill, the first close under the "
+              "average of its last %d closes (dividend-adjusted) is sold at the next session's open - the price an "
+              "order placed after that close would get. A name that stays above its average is held, so J can still "
+              "hold a name when the plan picks it again." % AVG_SESSIONS,
               "Research only: no order comes from this page. A month counts from the arm's value at the end of the "
               "month before (the first month from the capital)."):
         out.append(line(h))
@@ -950,8 +1091,9 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     _out("rebound lists: %d arm E order(s) from %d list day(s)" % (len(orders["E"]),
                                                                   len({o["plan_date"] for o in orders["E"]})))
 
-    # 2. the prices: the bars of every name and SPY, from a week before the first plan
-    since = first - _dt.timedelta(days=10)
+    # 2. the prices: the bars of every name and SPY, from 45 days before the first plan (1.3.0: arm J's average needs
+    #    21 closes before its first position; 10 days before 1.3.0)
+    since = first - _dt.timedelta(days=HISTORY_DAYS)
     syms = sorted({o["symbol"] for a in BUYING for o in orders[a]} |
                   {l["symbol"] for l in lots if l["sell"] is None or l["sell"] > since})
     try:
@@ -998,6 +1140,9 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     cmp_ = limit_compare(full["arms"]["A"]["orders"], full["arms"]["F"]["orders"])       # 1.2.0: counts only
     _out("limits: %d pick(s) tried by both arms; A filled %d, F filled %d" % (cmp_["n"], cmp_["A"]["filled"],
                                                                              cmp_["F"]["filled"]))
+    ex = exit_compare(full["arms"]["A"]["orders"], full["arms"]["J"]["orders"])           # 1.3.0: counts only
+    _out("exits: %d entr(ies) bought by both arms; A closed %d, J closed %d" % (ex["n"], ex["A"]["closed"],
+                                                                               ex["J"]["closed"]))
     page = page_rows(full, both, capital, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"), commission, horizon,
                      stop_pct, floor_pct, len(plans), notes, book_e=from_e)
     if dry_run:
@@ -1015,7 +1160,7 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
 
 
 def main(argv: Optional[Sequence[str]] = None, **kw) -> int:
-    ap = argparse.ArgumentParser(description="TFB Paper Book (six arms on the same money; research only)")
+    ap = argparse.ArgumentParser(description="TFB Paper Book (seven arms on the same money; research only)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args(list(argv) if argv is not None else None)
     return run_once(a.dry_run, **kw)
