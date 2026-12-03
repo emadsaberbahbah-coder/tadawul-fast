@@ -1,4 +1,4 @@
-"""tests/test_paper_book.py - scripts/paper_book.py 1.3.1 (seven arms on the same money; research only).
+"""tests/test_paper_book.py - scripts/paper_book.py 1.4.0 (eight arms on the same money; research only).
 
 Invented names only (AAA.US, BBB.US, CCC.US, HHH.US, KKK.SR): no holding of the account appears here.
 
@@ -23,6 +23,10 @@ What is tested:
       (average gain and loss, the three largest gains' share, the result without them); the page and the public log
   P13 the lots' window (1.3.1): a lot sold before the book starts is not read for prices and is not a name without
       bars; a lot sold inside the window still is, as before 1.3.0
+  P14 the two kinds of day and arm K (1.4.0): an arm's average day when SPY rose and when it fell and the share of
+      each it took; "too few days" under 10 of each; K is A with the cash above the floor in SPY - bought at an open
+      in whole shares, sold at an open to pay the day's orders at their limits, a commission each time, a small
+      purchase waits; with a flat index and no commission K is A exactly; the page and the public log
 """
 from __future__ import annotations
 
@@ -341,23 +345,24 @@ def test_p8_a_whole_run_copies_scores_and_writes(capsys):
     assert "'AAA.US'" in bars_sql and "'HHH.US'" in bars_sql and "date >= DATE '2026-09-19'" in bars_sql   # 45 days
     assert "date >= DATE '2026-09-19'" in [q for q in query.sql if ".market_series_daily`" in q][0]
     page = book.tabs["Paper_Book"].values
-    assert page[0][0].startswith("PAPER BOOK - seven ways") and "paper_book 1.3.1 | RESEARCH ONLY" in page[1][0]
-    assert page[0][0].endswith("and the Daily Plan sold under its 21-session average")
+    assert page[0][0].startswith("PAPER BOOK - eight ways") and "paper_book 1.4.0 | RESEARCH ONLY" in page[1][0]
+    assert page[0][0].endswith("sold under its 21-session average and the Daily Plan with its idle cash in the index")
     assert "capital 80,000 SAR per arm" in page[2][0] and "the close of the 21st session" in page[2][0]
     assert "(J: the open after the first close under its 21-session average)" in page[2][0]
     firsts = [r[0] for r in page]
     assert any(str(c).startswith("1. THE WHOLE BOOK") for c in firsts)
     assert any(str(c).startswith("2. ALL FOUR ARMS TOGETHER") for c in firsts)              # B starts 3 Nov here
     head = firsts.index("Arm")
-    assert [page[head + i][0] for i in range(1, 8)] == [pb.ARM_NAME[a] for a in pb.ARMS]
-    assert page[head + 8][0] == ""                                                          # seven arms, then a gap
+    assert [page[head + i][0] for i in range(1, 9)] == [pb.ARM_NAME[a] for a in pb.ARMS]
+    assert page[head + 9][0] == ""                                                          # eight arms, then a gap
     assert page[head + 5][14] == "no rebound list frozen for these days yet"                # no E list yet
     assert not any(str(c).startswith("3. ALL FIVE ARMS") for c in firsts)
     assert any(str(c).startswith("3. A AGAINST F - THE SAME PICKS UNDER TWO LIMITS") for c in firsts)
     assert any(str(c).startswith("4. A AGAINST J - THE SAME ENTRIES UNDER TWO EXITS") for c in firsts)
-    assert any(str(c) == "5. THE ORDERS OF A, B, E, F AND J (the whole book)" for c in firsts)
-    assert any(str(c).startswith("6. THE CLOSED TRADES OF EACH BUYING ARM, IN MONEY") for c in firsts)
-    assert any(str(c).startswith("7. THE VALUE OF EACH ARM") for c in firsts)
+    assert any(str(c).startswith("5. EACH ARM ON THE MARKET'S RISING AND FALLING DAYS") for c in firsts)
+    assert any(str(c) == "6. THE ORDERS OF A, B, E, F, J AND K (the whole book)" for c in firsts)
+    assert any(str(c).startswith("7. THE CLOSED TRADES OF EACH BUYING ARM, IN MONEY") for c in firsts)
+    assert any(str(c).startswith("8. THE VALUE OF EACH ARM") for c in firsts)
     orders = [r for r in page if r[0] in ("A", "B") and r[1] and str(r[1]).startswith("2026")]
     assert ["A", "2026-11-03", "AAA.US"] == orders[0][:3] and orders[0][7] == "100.00"       # filled at the open
     assert any(r[2] == "BBB.US" and r[10] == "not ordered: INVALIDATED - earnings" for r in orders)
@@ -397,7 +402,8 @@ def test_p8_an_archived_plan_is_scored_after_the_ledger_drops_it():
 # ----------------------------------------------------------------------------- P9
 def test_p9_source_and_workflow():
     src = Path(pb.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ == "1.3.1" and "v1.1.0 (2026-11-29) - ARM E" in src
+    assert src.isascii() and pb.__version__ == "1.4.0" and "v1.1.0 (2026-11-29) - ARM E" in src
+    assert "v1.4.0 (2026-12-03) - EACH ARM ON THE MARKET'S RISING AND FALLING DAYS; ARM K" in src
     assert "v1.2.0 (2026-11-30) - ARM F" in src and "v1.3.0 (2026-12-03) - ARM J" in src
     assert "v1.3.1 (2026-12-03) - A LOT SOLD BEFORE THE BOOK STARTS" in src
     assert "v1.0.0 (2026-11-29)" in src                                                     # the history is kept
@@ -503,7 +509,7 @@ def test_p10_the_frozen_rebound_rows():
     assert o[1]["why"] == "not ordered: the frozen row has no shares, limit or stop"
     q = pb.sql_rebound("p.d")
     assert "FROM `p.d.rebound_watch_log` WHERE arm_e" in q and q.startswith("SELECT ")
-    assert pb.ARMS == ("A", "B", "C", "D", "E", "F", "J") and pb.BUYING == ("A", "B", "E", "F", "J")
+    assert pb.ARMS == ("A", "B", "C", "D", "E", "F", "J", "K") and pb.BUYING == ("A", "B", "E", "F", "J", "K")
 
 
 def test_p10_e_buys_like_a_and_the_newer_list_wins_a_shared_session():
@@ -534,9 +540,10 @@ def test_p10_a_whole_run_with_a_rebound_list(capsys):
     assert any(str(c).startswith("3. ALL FIVE ARMS TOGETHER - from the first rebound list") for c in firsts)
     assert any(str(c).startswith("4. A AGAINST F") for c in firsts)
     assert any(str(c).startswith("5. A AGAINST J") for c in firsts)
-    assert any(str(c) == "6. THE ORDERS OF A, B, E, F AND J (the whole book)" for c in firsts)
-    assert any(str(c).startswith("7. THE CLOSED TRADES OF EACH BUYING ARM") for c in firsts)
-    assert any(str(c).startswith("8. THE VALUE OF EACH ARM") for c in firsts)
+    assert any(str(c).startswith("6. EACH ARM ON THE MARKET'S RISING AND FALLING DAYS") for c in firsts)
+    assert any(str(c) == "7. THE ORDERS OF A, B, E, F, J AND K (the whole book)" for c in firsts)
+    assert any(str(c).startswith("8. THE CLOSED TRADES OF EACH BUYING ARM") for c in firsts)
+    assert any(str(c).startswith("9. THE VALUE OF EACH ARM") for c in firsts)
     e = [r for r in page if r[0] == "E" and r[2] == "EEE.US"][0]
     assert e[1] == "2026-11-05" and e[3] == 20 and e[6] == "2026-11-05" and e[7] == "40.00"   # filled at the open
     w2 = [i for i, c in enumerate(firsts) if str(c).startswith("2. ALL FOUR ARMS TOGETHER")][0]
@@ -546,8 +553,8 @@ def test_p10_a_whole_run_with_a_rebound_list(capsys):
     assert page[w3][0].endswith("from the close of 2026-11-04")                             # the session before 5 Nov
     assert [page[w3 + 1 + i][0] for i in range(1, 6)] == [pb.ARM_NAME[a] for a in ("A", "B", "C", "D", "E")]
     assert page[w3 + 7][0] != pb.ARM_NAME["F"]                                              # five arms here, not six
-    vals = firsts.index([c for c in firsts if str(c).startswith("8. THE VALUE")][0])
-    assert page[vals + 1][:9] == ["Session", "A", "B", "C", "D", "E", "F", "J", ""]
+    vals = firsts.index([c for c in firsts if str(c).startswith("9. THE VALUE")][0])
+    assert page[vals + 1][:10] == ["Session", "A", "B", "C", "D", "E", "F", "J", "K", ""]
     # a refused read leaves E empty and says so; a full page is never scored
     rc, book, query, bq = run(query=Query(refuse=".rebound_watch_log`"))
     assert rc == 0 and any("rebound lists were not read" in str(r[0]) for r in book.tabs["Paper_Book"].values)
@@ -741,7 +748,9 @@ def test_p12_j_places_as_own_orders():
     assert j == a and all(x is not y for x, y in zip(a, j))              # the same orders, its own rows
     assert [x["limit"] for x in j] == [101.0, 20.2, 50.5]                # A's limit (the zone top), not F's entry
     assert j[1]["why"] == "not ordered: INVALIDATED" and j[2]["why"] == ""   # no entry price stops F, not J
-    assert set(o) == {"A", "B", "F", "J"}
+    assert set(o) == {"A", "B", "F", "J", "K"}
+    k = o["K"]                                                           # 1.4.0: K's too, and rows of its own
+    assert k == a and all(x is not y for x, y in zip(a, k)) and all(x is not y for x, y in zip(j, k))
     assert pb.ARM_NAME["J"] == "J - the Daily Plan, out under its 21-session average"
 
 
@@ -903,7 +912,7 @@ def test_p12_j_still_holds_a_name_the_plan_picks_again():
     assert ex["A"]["pl"] == pytest.approx(10 * 1 * 3.75 - 15.0)         # 100 to 101, two commissions
     assert ex["J"]["pl"] == pytest.approx(10 * 1 * 3.75 - 7.5)          # marked at the last close, one commission
     page = pb.page_rows(res, None, 100000.0, "2026-12-03 13:00", (2.0, "test"), 3, 8.0, 10.0, 2, [])
-    tr = [i for i, r in enumerate(page) if str(r[0]).startswith("5. THE CLOSED TRADES OF EACH BUYING ARM")][0]
+    tr = [i for i, r in enumerate(page) if str(r[0]).startswith("6. THE CLOSED TRADES OF EACH BUYING ARM")][0]
     won = 10 * 1 * 3.75 - 15.0                                           # A's first trade: 100 to 101
     # its second, bought and sold at 101, lost the two commissions: 15 SAR
     assert page[tr + 2][:11] == ["A", 2, 1, 1, pb.fmt(won, 0, True), "-15", "1.50", pb.fmt(won - 15.0, 0, True),
@@ -1022,16 +1031,16 @@ def test_p12_the_page_and_the_public_log(capsys):
     first = [r for r in j_rows if r[1] == "2026-11-03" and r[2] == "AAA.US"][0]
     assert first[4] == "101.00" and first[7] == "100.00" and first[8] == "2026-11-05" and first[9] == "98.50"
     assert first[10] == "filled at the open; sold at the open after a close under its 21-session average"
-    tr = [i for i, c in enumerate(firsts) if c.startswith("6. THE CLOSED TRADES OF EACH BUYING ARM, IN MONEY")][0]
+    tr = [i for i, c in enumerate(firsts) if c.startswith("7. THE CLOSED TRADES OF EACH BUYING ARM, IN MONEY")][0]
     assert page[tr + 1][:11] == ["Arm", "Closed", "Won", "Lost", "Average gain SAR", "Average loss SAR", "Gain / loss",
                                  "P/L SAR", "The 3 largest gains, % of all gains", "P/L without them SAR",
                                  "Average sessions held"]
-    assert [page[tr + 2 + i][0] for i in range(5)] == ["A", "B", "E", "F", "J"]
+    assert [page[tr + 2 + i][0] for i in range(6)] == ["A", "B", "E", "F", "J", "K"]
     assert page[tr + 2][:3] == ["A", 0, ""]                              # nothing closed in A yet
     assert page[tr + 6][:11] == ["J", 1, 0, 1, "", pb.fmt(j_pl, 0, True), "", pb.fmt(j_pl, 0, True), "",
                                  pb.fmt(j_pl, 0, True), "2.0"]
-    vals = [i for i, c in enumerate(firsts) if c.startswith("7. THE VALUE OF EACH ARM")][0]
-    assert page[vals + 1][:8] == ["Session", "A", "B", "C", "D", "E", "F", "J"]
+    vals = [i for i, c in enumerate(firsts) if c.startswith("8. THE VALUE OF EACH ARM")][0]
+    assert page[vals + 1][:9] == ["Session", "A", "B", "C", "D", "E", "F", "J", "K"]
     assert any("J keeps A's stop and has no horizon." in c and "sold at the next session's open" in c for c in firsts)
     # the short history of the plain fake: the page says the average was not read
     rc, book, query, bq = run()
@@ -1106,3 +1115,263 @@ def test_p13_a_lot_sold_before_the_book_starts_is_not_a_name_without_prices(caps
     rows = lambda b: [r[:14] for r in b.tabs["Paper_Book"].values[head:head + 8]]  # noqa: E731
     assert rows(base) == rows(more)
     capsys.readouterr()
+
+
+# ----------------------------------------------------------------------------- P14 (1.4.0: the two kinds of day; arm K)
+def _spy_path(closes):
+    """SPY bars over SESSIONS: the open is the session before's close, so an index trade at an open is exact."""
+    out, prev = {}, closes[0]
+    for d, c in zip(SESSIONS, closes):
+        out[d] = bar(prev, max(prev, c), min(prev, c), c)
+        prev = c
+    return out
+
+
+def test_p14_an_arm_on_the_markets_rising_and_falling_days():
+    spy = [100.0, 102.0, 101.0, 101.0, 104.03, 103.0]                    # +2 %, -0.98 %, flat, +3 %, -0.99 %
+    bars = pb.Bars(bars_rows({"SPY": {d: bar(c, c, c, c) for d, c in zip(SESSIONS, spy)}}))
+    vals = dict(zip(SESSIONS, [1000.0, 1010.0, 1005.0, 990.0, 1000.0, 1000.0]))
+    c = pb.capture(vals, bars)
+    assert (c["up"]["days"], c["down"]["days"]) == (2, 2)                # the flat day is neither
+    assert c["up"]["arm"] == pytest.approx((1.0 + (1000 / 990.0 - 1) * 100) / 2)
+    assert c["up"]["market"] == pytest.approx((2.0 + 3.0) / 2)
+    assert c["up"]["share"] == pytest.approx(c["up"]["arm"] / 2.5 * 100.0)
+    assert c["down"]["arm"] == pytest.approx(((1005 / 1010.0 - 1) * 100 + 0.0) / 2)
+    assert c["down"]["market"] == pytest.approx(((101 / 102.0 - 1) + (103 / 104.03 - 1)) * 100 / 2)
+    assert c["down"]["share"] == pytest.approx(c["down"]["arm"] / c["down"]["market"] * 100.0)
+    assert not c["enough"] and pb.capture_reading(c) == "too few days to read: 2 rising and 2 falling, of 10 each"
+    # the average day is the mean of the days, not their middle one
+    three = pb.Bars(bars_rows({"SPY": {d: bar(1, 1, 1, 100.0 + i) for i, d in enumerate(SESSIONS[:4])}}))
+    skew = pb.capture(dict(zip(SESSIONS[:4], [100.0, 101.0, 102.01, 112.211])), three)
+    assert skew["up"]["days"] == 3 and skew["up"]["arm"] == pytest.approx((1.0 + 1.0 + 10.0) / 3)
+    # the dividend-adjusted close says which kind of day it was, not the raw close
+    div = pb.Bars(bars_rows({"SPY": {SESSIONS[0]: bar(100, 100, 100, 100, 99.0), SESSIONS[1]: bar(99.5, 99.5, 99.5, 99.5)}}))
+    assert pb.capture({SESSIONS[0]: 10.0, SESSIONS[1]: 11.0}, div)["up"]["days"] == 1
+    # an arm without a day, a session without an index bar, an empty arm
+    assert pb.capture({}, bars)["up"] == {"days": 0, "arm": None, "market": None, "share": None}
+    assert pb.capture({SESSIONS[0]: 10.0, D(2026, 12, 25): 11.0}, bars)["up"]["days"] == 0
+    side = lambda days, share: {"days": days, "arm": 0.1, "market": 0.5, "share": share}  # noqa: E731
+    assert pb.capture_reading({"up": side(10, 60.0), "down": side(10, 40.0), "enough": True}) == \
+        "more of the rising days than of the falling days"
+    assert pb.capture_reading({"up": side(10, 25.0), "down": side(10, 37.0), "enough": True}) == \
+        "more of the falling days than of the rising days"
+    assert pb.capture_reading({"up": side(10, 40.2), "down": side(10, 40.0), "enough": True}) == "the same share of both"
+    assert pb.capture_reading({"up": side(10, 50.0), "down": side(10, -5.0), "enough": True}).startswith("more of the rising")
+    # an arm that rose on the falling days took a negative share of them: still less than its share of the rising
+    assert pb.capture_reading({"up": side(10, 20.0), "down": side(10, -50.0), "enough": True}).startswith("more of the rising")
+    assert pb.capture_reading({"up": side(9, 90.0), "down": side(30, 10.0), "enough": False}).startswith("too few days")
+    assert pb.CAPTURE_MIN_DAYS == 10 and pb.SWEEP_COST_PCT == 0.25
+    many = dict(zip(LONG, [1000.0 + i for i in range(len(LONG))]))
+    zig = pb.Bars(bars_rows({"SPY": {d: bar(1, 1, 1, 100.0 + (i % 2)) for i, d in enumerate(LONG)}}))
+    assert pb.capture(many, zig)["enough"] and pb.capture(many, zig)["up"]["days"] == 17
+    # ten of EACH kind: twelve rising and two falling (and one flat) is not enough, nor six and six
+    closes = [100.0 + i for i in range(13)] + [112.0, 111.0, 110.0]
+    lop = pb.Bars(bars_rows({"SPY": {d: bar(1, 1, 1, c) for d, c in zip(LONG, closes)}}))
+    got = pb.capture(dict(zip(LONG[:16], [1000.0 + i for i in range(16)])), lop)
+    assert (got["up"]["days"], got["down"]["days"], got["enough"]) == (12, 2, False)
+    six = pb.Bars(bars_rows({"SPY": {d: bar(1, 1, 1, 100.0 + (i % 2)) for i, d in enumerate(LONG[:13])}}))
+    got = pb.capture(dict(zip(LONG[:13], [1000.0 + i for i in range(13)])), six)
+    assert (got["up"]["days"], got["down"]["days"], got["enough"]) == (6, 6, False)
+
+
+def _k(spy, *picks, table=None, capital=100000.0, commission=7.5, floor=10.0, horizon=21):
+    rows = bars_rows(dict(table or {}, SPY=_spy_path(spy)))
+    plans = [_pick(plan, sym, qty, limit - 1.0, limit, stop) for plan, sym, qty, limit, stop in picks]
+    res = pb.run_arms(pb.arm_orders(plans, 8.0), pb.Bars(rows), [], SESSIONS[0], capital, commission, horizon, floor)
+    return res, res["arms"]["A"], res["arms"]["K"]
+
+
+def test_p14_k_holds_the_cash_above_its_floor_in_the_index():
+    spy = [100.0, 100.0, 110.0, 110.0, 110.0, 110.0, 110.0, 110.0, 110.0, 121.0]
+    res, a, k = _k(spy)                                                  # no order at all
+    # the first open after the start: 100,000 less the 10 % floor and one commission, in whole shares of 375 SAR
+    n = int((100000.0 - 10000.0 - 7.5) // 375.0)
+    assert n == 239 and k["index"] == {"shares": 239.0, "buys": 1, "sells": 0, "value": 239 * 121 * 3.75}
+    assert k["cash"] == pytest.approx(100000.0 - 239 * 375.0 - 7.5)
+    v = k["values"]
+    assert v[SESSIONS[0]] == pytest.approx(100000.0) and v[SESSIONS[1]] == pytest.approx(100000.0 - 7.5)
+    assert v[SESSIONS[2]] == pytest.approx(100000.0 - 7.5 + 239 * 10 * 3.75)          # the index rose 10 %
+    assert v[SESSIONS[-1]] == pytest.approx(k["cash"] + 239 * 121 * 3.75)
+    assert a["values"][SESSIONS[-1]] == pytest.approx(100000.0) and "index" not in a  # A sat in cash
+    # no further trade: nothing is left over the floor, and the index is never sold to refill a floor that grew
+    assert (k["index"]["buys"], k["index"]["sells"]) == (1, 0)
+    # a purchase whose commission is over 0.25 % of it waits: 3,000 SAR buys 7 shares (2,625), 7.5 is 0.29 %
+    res, a, k = _k(spy, capital=3000.0, floor=0.0)
+    assert k["index"]["buys"] == 0 and k["cash"] == 3000.0 and k["values"][SESSIONS[-1]] == 3000.0
+    res, a, k = _k(spy, capital=3400.0, floor=0.0)                       # 9 shares, 3,375: 7.5 is 0.22 %
+    assert k["index"]["buys"] == 1 and k["index"]["shares"] == 9.0
+    res, a, k = _k(spy, capital=3010.0, floor=0.0)                       # 8 shares, 3,000: 7.5 is 0.25 % exactly
+    assert k["index"]["buys"] == 1 and k["index"]["shares"] == 8.0
+    # the index is traded at the session's open: not at its close, and not at its low
+    path = _spy_path([100.0] * 10)
+    path[SESSIONS[1]] = bar(100, 105, 98, 104)
+    res = pb.run_arms(pb.arm_orders([], 8.0), pb.Bars(bars_rows({"SPY": path})), [], SESSIONS[0], 100000.0, 7.5, 21, 10.0)
+    assert res["arms"]["K"]["index"]["shares"] == 239.0                  # 89,992.5 at 375 a share (390 or 367.5 not)
+    assert res["arms"]["K"]["values"][SESSIONS[1]] == pytest.approx(100000.0 - 7.5 + 239 * 4 * 3.75)
+    # a dividend of the index grows the shares, as in every position
+    paid = _spy_path([100.0] * 10)
+    for d in SESSIONS[:5]:
+        paid[d] = dict(paid[d], adj_close=95.0)
+    res = pb.run_arms(pb.arm_orders([], 8.0), pb.Bars(bars_rows({"SPY": paid})), [], SESSIONS[0], 100000.0, 7.5, 21, 10.0)
+    assert res["arms"]["K"]["index"]["shares"] == pytest.approx(239 * 100 / 95.0)
+
+
+def test_p14_k_raises_the_cash_for_the_days_orders_at_the_open():
+    spy = [100.0] * 10
+    aaa = {d: bar(100, 101, 99, 100) for d in SESSIONS}
+    aaa[SESSIONS[3]] = bar(99, 100, 98, 99.5)                            # the pick of 5 Nov fills at the open, 99
+    res, a, k = _k(spy, ("2026-11-05", "AAA.US", 100, 101.0, 92.0), table={"AAA.US": aaa})
+    ka = [o for o in k["orders"] if o["symbol"] == "AAA.US"][0]
+    aa = [o for o in a["orders"] if o["symbol"] == "AAA.US"][0]
+    assert (ka["fill"], ka["shares"], ka["fill_date"]) == (aa["fill"], aa["shares"], aa["fill_date"]) == (99, 100, SESSIONS[3])
+    # 3 Nov: 239 shares bought. 5 Nov: the order needs 100 x 101 x 3.75 + 7.5 at its limit; the floor is 10 % of the
+    # value at the last close; the shortfall and the sale's own commission are raised in whole shares at the open
+    cash0 = 100000.0 - 239 * 375.0 - 7.5
+    floor = (100000.0 - 7.5) * 0.10
+    need = 100 * 101 * 3.75 + 7.5
+    sold = -(-(need - (cash0 - floor) + 7.5) // 375.0)
+    assert sold == 101 and k["index"]["sells"] == 1
+    cash1 = cash0 + sold * 375.0 - 7.5 - (100 * 99 * 3.75 + 7.5)
+    # 6 Nov: no order; what is over the floor again goes back in whole shares when the commission allows
+    floor2 = (cash1 + 100 * 99.5 * 3.75 + (239 - sold) * 375.0) * 0.10
+    back = int((cash1 - floor2 - 7.5) // 375.0)
+    assert back == 2 and k["index"]["buys"] == 1                         # two shares, 750 SAR: 7.5 is 1 % - it waits
+    assert k["index"]["shares"] == 239 - sold and k["cash"] == pytest.approx(cash1)
+    assert k["cash"] >= 0 and min(k["values"].values()) > 0
+    # an order that does not fill still had its cash raised, and the index is bought back the next open
+    high = {d: bar(105, 106, 104, 105) for d in SESSIONS}               # never comes down to the limit
+    res, a, k = _k(spy, ("2026-11-05", "AAA.US", 100, 101.0, 92.0), table={"AAA.US": high})
+    assert [o["result"] for o in k["orders"]] == ["not filled: the price stayed above the limit"]
+    assert (k["index"]["sells"], k["index"]["buys"]) == (1, 2) and k["index"]["shares"] == 239 - 101 + 101
+    assert k["values"][SESSIONS[-1]] == pytest.approx(100000.0 - 3 * 7.5)   # three index trades, nothing else lost
+    assert a["values"][SESSIONS[-1]] == pytest.approx(100000.0)
+    # the order's own commission and the sale's are both raised: at this limit either one alone would sell 100
+    res, a, k = _k(spy, ("2026-11-05", "AAA.US", 100, 100.95, 92.0), table={"AAA.US": aaa})
+    short = 100 * 100.95 * 3.75 + 7.5 - (cash0 - floor)
+    assert -(-short // 375.0) == 100 and -(-(short + 7.5) // 375.0) == 101
+    assert k["index"]["shares"] == 239 - 101 and [o["shares"] for o in k["orders"]] == [100]
+    # an order for a name the arm already holds, or with no bar, raises no cash
+    res, a, k = _k(spy, ("2026-11-05", "ZZZ.US", 100, 101.0, 92.0))
+    assert k["index"]["sells"] == 0 and k["orders"][0]["result"] == "not bought: no price bar for the session"
+
+
+def _random_book(seed, flat_spy, commission):
+    import random
+    r = random.Random(seed)
+    spy = [100.0] * len(LONG) if flat_spy else [round(100.0 * (1 + 0.003 * i + r.uniform(-0.02, 0.02)), 2) for i in range(len(LONG))]
+    table, prev = {"SPY": {}}, spy[0]
+    for d, c in zip(LONG, spy):
+        table["SPY"][d] = bar(prev, max(prev, c), min(prev, c), c)
+        prev = c
+    plans = []
+    for sym in ("AAA.US", "BBB.US", "CCC.US", "DDD.US"):
+        px, by = r.uniform(20, 150), {}
+        for d in LONG:
+            o = px * (1 + r.gauss(0, 0.012))
+            c = o * (1 + r.gauss(0, 0.02))
+            by[d] = bar(round(o, 2), round(max(o, c) * 1.01, 2), round(min(o, c) * 0.99, 2), round(c, 2))
+            px = c
+        table[sym] = by
+        for d in SESSIONS[1:-1]:
+            if r.random() < 0.45:
+                ref = by[d]["open"]
+                plans.append(_pick(d.isoformat(), sym, r.choice([5, 40, 300]), round(ref * 0.995, 2),
+                                   round(ref * r.choice([0.99, 1.005, 1.02]), 2), round(ref * r.choice([0.9, 0.97]), 2)))
+    return pb.run_arms(pb.arm_orders(plans, 8.0), pb.Bars(bars_rows(table)), [], SESSIONS[0],
+                       r.choice([20000.0, 80000.0]), commission, r.choice([3, 21]), r.choice([0.0, 10.0]))
+
+
+def test_p14_with_a_flat_index_and_no_commission_k_is_a():
+    keys = ("plan_date", "symbol", "fill", "fill_date", "shares", "exit", "exit_date", "result")
+    for seed in range(40):
+        res = _random_book(seed, flat_spy=True, commission=0.0)
+        a, k = res["arms"]["A"], res["arms"]["K"]
+        assert [[o.get(x) for x in keys] for o in k["orders"]] == [[o.get(x) for x in keys] for o in a["orders"]], seed
+        for d in a["values"]:
+            assert k["values"][d] == pytest.approx(a["values"][d]), (seed, d)
+    assert any(_random_book(seed, True, 0.0)["arms"]["K"]["index"]["sells"] > 0 for seed in range(40))
+
+
+def test_p14_k_never_spends_cash_it_does_not_have():
+    traded = 0
+    for seed in range(40):
+        res = _random_book(seed, flat_spy=False, commission=7.46)
+        k = res["arms"]["K"]
+        assert k["cash"] >= -1e-6 and k["index"]["shares"] >= 0, seed
+        assert all(v > 0 for v in k["values"].values()), seed
+        for o in k["orders"]:
+            assert o.get("fill") is None or 1 <= o["shares"] <= o["qty"], seed
+        traded += k["index"]["buys"] + k["index"]["sells"]
+        for arm in ("A", "J", "F"):                                      # the other arms hold no index
+            assert "index" not in res["arms"][arm]
+    assert traded > 40
+
+
+def test_p14_the_page_and_the_public_log(capsys):
+    rc, book, query, bq = run(query=LongQuery())
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "days: SPY rose on 0 and fell on 0 of the session(s) scored; arm K traded the index 1 time(s)" in out
+    assert "arm K: " in out
+    for word in ("AAA", "BBB", "CCC", "HHH"):
+        assert word not in out, word
+    page = book.tabs["Paper_Book"].values
+    assert all(len(r) == pb.WIDTH for r in page)
+    firsts = [str(r[0]) for r in page]
+    at = [i for i, c in enumerate(firsts) if c.startswith("5. EACH ARM ON THE MARKET'S RISING AND FALLING DAYS")][0]
+    assert page[at + 1][:8] == ["Arm", "Rising days", "Average rising day %", "Share of the market's rising day %",
+                                "Falling days", "Average falling day %", "Share of the market's falling day %",
+                                "The arm took"]
+    assert page[at + 2][:7] == ["The market (SPY)", 0, "", "100", 0, "", "100"]              # the fake index is flat
+    rows = [r for r in page[at + 3:at + 12] if r[0] in pb.ARMS]
+    assert [r[0] for r in rows] == ["A", "B", "C", "D", "E", "F", "J", "K"][:len(rows)] and len(rows) >= 6
+    assert all(r[7] == "too few days to read: 0 rising and 0 falling, of 10 each" for r in rows)
+    k_line = [c for c in firsts if c.startswith("K is A with its idle cash in the index: ")][0]
+    assert "purchase(s) and" in k_line and "K's value less A's: " in k_line
+    k_rows = [r for r in page if r[0] == "K" and str(r[1]).startswith("2026")]
+    assert [r[2] for r in k_rows].count("AAA.US") == 2 and k_rows[0][4] == "101.00"          # A's own limit
+    assert any("K places A's own orders and keeps A's exits and cash floor" in c for c in firsts)
+    assert any(c.startswith("6. THE ORDERS OF A, B, E, F, J AND K") for c in firsts)
+
+
+class MovingQuery(Query):
+    """A whole run with an index that moves: five rising and four falling days after the start."""
+    CLOSES = [100.0, 101.0, 100.0, 102.0, 101.0, 103.0, 102.0, 104.0, 103.0, 105.0]
+
+    def __call__(self, session, project, location, sql):
+        if ".market_series_daily`" in sql:
+            spy = {d: bar(100.0, 100.0, 100.0, 100.0) for d in HISTORY}
+            spy.update(_spy_path(self.CLOSES))
+            return bars_rows({"SPY": spy})
+        if ".v_bars_clean`" in sql:
+            t = {"AAA.US": _flat(), "EEE.US": _flat(40.0), "HHH.US": _flat(50.0)}
+            return [r for r in bars_rows(t) if "'%s'" % r["symbol"] in sql]
+        return super().__call__(session, project, location, sql)
+
+
+def test_p14_a_whole_run_with_a_moving_index(capsys):
+    ledger = [list(pb.LEDGER_HEADERS),
+              ledger_row("2026-11-03", "2026-11-03 09:00", "PICK", "AAA.US", 10, 97, 101, 92, "OPEN", "", entry=100),
+              ledger_row("2026-11-06", "2026-11-06 09:00", "PICK", "EEE.US", 1500, 39, 40.4, 36.8, "OPEN", "", entry=40)]
+    rc, book, query, bq = run(query=MovingQuery(), ledger=ledger)
+    assert rc == 0
+    out = capsys.readouterr().out
+    page = book.tabs["Paper_Book"].values
+    firsts = [str(r[0]) for r in page]
+    k_line = [c for c in firsts if c.startswith("K is A with its idle cash in the index: ")][0]
+    buys, sells = int(k_line.split(": ")[1].split(" purchase")[0]), int(k_line.split("and ")[1].split(" sale")[0])
+    assert buys >= 1 and sells == 1                                      # the large order of 6 Nov sold the index
+    assert "days: SPY rose on 5 and fell on 4 of the session(s) scored; arm K traded the index %d time(s)" \
+        % (buys + sells) in out
+    for word in ("AAA", "EEE", "HHH"):
+        assert word not in out, word
+    at = [i for i, c in enumerate(firsts) if "EACH ARM ON THE MARKET'S RISING AND FALLING DAYS" in c][0]
+    market = page[at + 2]
+    assert market[:2] == ["The market (SPY)", 5] and market[4] == 4 and market[2].startswith("+") and \
+        market[5].startswith("-")
+    by = {r[0]: r for r in page[at + 3:at + 12] if r[0] in pb.ARMS}
+    d = by["D"]                                                          # SPY in whole shares: nearly all of both
+    assert 95 <= float(d[3]) <= 100 and 95 <= float(d[6]) <= 100
+    kk, aa = by["K"], by["A"]
+    assert float(kk[3]) > float(aa[3])                                   # K takes more of a rising day than A
+    assert kk[3] != kk[6] and aa[7].startswith("too few days to read: 5 rising and 4 falling")

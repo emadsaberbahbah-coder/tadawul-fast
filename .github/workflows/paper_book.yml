@@ -1,7 +1,17 @@
 # =============================================================================
-# 📒 Paper Book - seven ways to use the same money, scored on the same prices
+# 📒 Paper Book - eight ways to use the same money, scored on the same prices
 # -----------------------------------------------------------------------------
-# VERSION 1.3.0 (2026-12-03) -- ARM J, THE SAME ENTRIES SOLD UNDER THEIR AVERAGE
+# VERSION 1.4.0 (2026-12-03) -- RISING AND FALLING DAYS; ARM K, CASH IN THE INDEX
+#
+# scripts/paper_book.py 1.4.0 adds one page section - each arm on the market's
+# rising and falling days (its average day on each and the share of the
+# market's day it took; "too few days" under 10 of each) - and arm K: arm A's
+# own orders, exits and cash floor, with the cash above the floor held in SPY
+# (traded at a session's open, a commission each time). Observe only. Same
+# triggers and variables; nothing in the steps changes. The job's display name
+# still says "five arms" and is left as it is here.
+#
+# (1.3.0, 2026-12-03: ARM J, THE SAME ENTRIES SOLD UNDER THEIR AVERAGE)
 #
 # scripts/paper_book.py 1.3.0 adds arm J: arm A's own orders, sold at the open
 # after the first close under the average of the last 21 closes (A's stop, no
