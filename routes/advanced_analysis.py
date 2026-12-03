@@ -2,8 +2,26 @@
 # routes/advanced_analysis.py
 """
 ================================================================================
-Advanced Analysis Root Owner -- v4.19.0
-POST-EARNINGS GUARD INPUTS ON THE PORTFOLIO ROUTE (2026-10-28, D1b)
+Advanced Analysis Root Owner -- v4.20.0
+MEMORY READING ON THE TOP-10 BUILD (2026-12-03, MEM)
+================================================================================
+A worker idles small and grows by well over a gigabyte on the first Top-10
+build it serves; the memory then stays until the worker is recycled. The
+platform's chart shows the total only. The opportunity endpoint now reads the
+worker's own resident size at the start, after the pool is collected, after
+the builder and at the end, and reports it in meta.route.memory (additive)
+and in one log line a build: sizes and counts only.
+TFB_MEM_RELEASE = off | observe | on (core.mem_probe 1.0.0):
+  off      nothing is read and meta.route carries no "memory" key (4.19.0).
+  observe  the code's default: read and report; nothing else changes.
+  on       also, once the response has been sent and a few seconds have
+           passed, gc.collect() and malloc_trim(0) run once on a timer
+           thread; what they gave back is logged and shown on the next build
+           as memory.last_release. The wait starts in a post-response task,
+           so the build's own objects are no longer referenced when it runs.
+No row, decision, selector input or builder input is touched in any mode.
+================================================================================
+v4.19.0 -- POST-EARNINGS GUARD INPUTS ON THE PORTFOLIO ROUTE (2026-10-28, D1b)
 ================================================================================
 portfolio_actions 1.17.0 holds an ADD inside the post-earnings window
 (TFB_PF_ADD_POST_EARN, default off). Its inputs come from Portfolio_Decision
@@ -503,7 +521,7 @@ from datetime import date, datetime, time as dt_time, timezone
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from fastapi import APIRouter, Body, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Body, Header, HTTPException, Query, Request, status
 
 logger = logging.getLogger("routes.advanced_analysis")
 logger.addHandler(logging.NullHandler())
@@ -572,7 +590,10 @@ logger.addHandler(logging.NullHandler())
 # trailing note on the next line is the v4.18.1 entry, kept as it was.
 # v4.19.0 (2026-10-28, D1b): portfolio_actions_post forwards
 # body.post_earnings (a mapping) as upstream_meta["post_earnings"].
-ADVANCED_ANALYSIS_VERSION = "4.19.0"  # bind Insights request criteria and budget
+# v4.20.0 (2026-12-03, MEM): opportunity_candidates_post reads the worker's
+# memory per phase (meta.route.memory, additive); TFB_MEM_RELEASE=on also
+# hands freed heap back after the response. See the module docstring.
+ADVANCED_ANALYSIS_VERSION = "4.20.0"  # memory reading on the Top-10 build
 # =============================================================================
 # v4.14.1 (2026-07-24) — SAFE-DEFAULTS PASS OVER v4.14.0.
 #
@@ -1458,6 +1479,22 @@ except Exception as _trend_err:
         "[advanced_analysis v%s] core.analysis.trend_signals unavailable (%s); "
         "opportunity pool will not be trend-enriched",
         ADVANCED_ANALYSIS_VERSION, _trend_err,
+    )
+
+# v4.20.0 [MEM]: the worker's own memory reading (stdlib only). Unbound means
+# the opportunity endpoint reads nothing and answers exactly as 4.19.0 did.
+try:
+    from core import mem_probe as _mem_probe  # type: ignore
+    logger.info(
+        "[advanced_analysis v%s] memory probe bound (core.mem_probe v%s)",
+        ADVANCED_ANALYSIS_VERSION, _mem_probe.__version__,
+    )
+except Exception as _mem_err:
+    _mem_probe = None  # type: ignore
+    logger.info(
+        "[advanced_analysis v%s] core.mem_probe unavailable (%s); "
+        "the opportunity endpoint will not read worker memory",
+        ADVANCED_ANALYSIS_VERSION, _mem_err,
     )
 
 
@@ -3922,6 +3959,138 @@ def _opp_criteria_from_body(raw: Any) -> Dict[str, Any]:
     return out
 
 
+def _opp_mem_mode() -> str:
+    """v4.20.0 [MEM]: off | observe | on; off when the probe is not bound."""
+    if _mem_probe is None:
+        return "off"
+    try:
+        return _mem_probe.mode()
+    except Exception:
+        return "off"
+
+
+def _opp_mem_mark(mem_mode: str, marks: Dict[str, Any], name: str) -> None:
+    """v4.20.0 [MEM]: the worker's resident size at one point of the build.
+    One small /proc read; never raises; reads nothing when the mode is off."""
+    if mem_mode == "off" or _mem_probe is None:
+        return
+    try:
+        marks[name] = _mem_probe.rss_mb()
+    except Exception:
+        marks[name] = None
+
+
+def _opp_mem_log_release(result: Mapping[str, Any]) -> None:
+    """v4.20.0 [MEM]: one line when a scheduled release has run."""
+    logger.info(
+        "[advanced_analysis v%s] opportunity memory release pid=%s "
+        "before_mb=%s after_mb=%s freed_mb=%s collected=%s gc_ms=%s "
+        "trimmed=%s trim_ms=%s",
+        ADVANCED_ANALYSIS_VERSION, result.get("pid"),
+        result.get("before_mb"), result.get("after_mb"),
+        result.get("freed_mb"), result.get("collected"),
+        result.get("gc_ms"), result.get("trimmed"), result.get("trim_ms"),
+    )
+
+
+def _opp_mem_release_after_response(wait: float) -> None:
+    """v4.20.0 [MEM]: runs as the response's background task, so the wait
+    starts once the body has been sent and the handler's own references
+    (the pool, the body, the payload) are gone. Review finding on #1147: a
+    timer started inside the handler could fire - with a wait of 0, or a slow
+    serialization - while those objects were still held, and the release
+    would then give back less than it could and say so in freed_mb.
+    Never raises."""
+    if _mem_probe is None:
+        return
+    try:
+        started = _mem_probe.schedule_release(
+            wait, on_done=_opp_mem_log_release)
+    except Exception as exc:
+        logger.warning(
+            "[advanced_analysis v%s] opportunity memory release not started: "
+            "%s: %s", ADVANCED_ANALYSIS_VERSION, exc.__class__.__name__, exc,
+        )
+        return
+    if not started:
+        logger.info(
+            "[advanced_analysis v%s] opportunity memory release skipped: "
+            "one is already pending in this worker",
+            ADVANCED_ANALYSIS_VERSION,
+        )
+
+
+def _opp_mem_finish(
+    mem_mode: str,
+    marks: Dict[str, Any],
+    *,
+    pool_source: str,
+    pool_count: int,
+    background_tasks: Optional[BackgroundTasks] = None,
+) -> Optional[Dict[str, Any]]:
+    """v4.20.0 [MEM]: the build's memory block for meta.route, one log line,
+    and - only when the mode is on - one release queued for after the
+    response.
+
+    None when the mode is off (the caller then adds no key). Never raises: a
+    failed reading must not cost the caller its payload."""
+    if mem_mode == "off" or _mem_probe is None:
+        return None
+    try:
+        _opp_mem_mark(mem_mode, marks, "end")
+        reading = _mem_probe.read()
+        start, end = marks.get("start"), marks.get("end")
+        grew = None
+        if isinstance(start, (int, float)) and isinstance(end, (int, float)):
+            grew = round(end - start, 1)
+        out: Dict[str, Any] = {
+            "mode": mem_mode,
+            "probe_version": _mem_probe.__version__,
+            "pid": reading.get("pid"),
+            "worker_age_s": reading.get("worker_age_s"),
+            "build_no": _mem_probe.bump("opportunity_build"),
+            "rss_mb": {
+                key: marks.get(key)
+                for key in ("start", "pool", "build", "end")
+                if key in marks
+            },
+            "grew_mb": grew,
+            "peak_mb": reading.get("peak_mb"),
+            "heap_used_mb": reading.get("heap_used_mb"),
+            "heap_free_mb": reading.get("heap_free_mb"),
+            "heap_mmap_mb": reading.get("heap_mmap_mb"),
+            "blocks": reading.get("blocks"),
+            "last_release": _mem_probe.last_release(),
+        }
+        if mem_mode == "on":
+            wait = _mem_probe.delay_s()
+            queued = False
+            if background_tasks is not None and not _mem_probe.release_pending():
+                background_tasks.add_task(_opp_mem_release_after_response, wait)
+                queued = True
+            out["release"] = {"queued": queued, "delay_s": wait}
+        logger.info(
+            "[advanced_analysis v%s] opportunity memory mode=%s pid=%s "
+            "build_no=%s age_s=%s rss_mb start=%s pool=%s build=%s end=%s "
+            "grew_mb=%s peak_mb=%s heap_used_mb=%s heap_free_mb=%s "
+            "heap_mmap_mb=%s pool_source=%s pool_count=%s release=%s",
+            ADVANCED_ANALYSIS_VERSION, mem_mode, out["pid"], out["build_no"],
+            out["worker_age_s"], marks.get("start"), marks.get("pool"),
+            marks.get("build"), marks.get("end"), grew, out["peak_mb"],
+            out["heap_used_mb"], out["heap_free_mb"], out["heap_mmap_mb"],
+            pool_source, pool_count,
+            "queued" if (out.get("release") or {}).get("queued")
+            else ("pending" if mem_mode == "on" else "no"),
+        )
+        return out
+    except Exception as exc:
+        logger.warning(
+            "[advanced_analysis v%s] opportunity memory reading raised %s: %s",
+            ADVANCED_ANALYSIS_VERSION, exc.__class__.__name__, exc,
+        )
+        return None
+
+
 async def _opp_collect_pool(
     *,
     pool_limit: int,
@@ -3961,6 +4130,7 @@ async def _opp_collect_pool(
 @router.post("/v1/opportunity-candidates")
 async def opportunity_candidates_post(
     request: Request,
+    background_tasks: BackgroundTasks,
     body: Dict[str, Any] = Body(default_factory=dict),
     mode: str = Query(default=""),
     token: Optional[str] = Query(default=None),
@@ -4007,6 +4177,12 @@ async def opportunity_candidates_post(
             detail="Invalid token",
         )
     phases["auth_ms"] = round((time.monotonic() - auth_started) * 1000.0, 3)
+
+    # v4.20.0 [MEM]: after the auth wall, so an unauthenticated caller reads
+    # nothing and costs nothing.
+    mem_mode = _opp_mem_mode()
+    mem_marks: Dict[str, Any] = {}
+    _opp_mem_mark(mem_mode, mem_marks, "start")
 
     merged_body = _merge_body_with_query(body, request)
     criteria = _opp_criteria_from_body(merged_body.get("criteria"))
@@ -4161,6 +4337,7 @@ async def opportunity_candidates_post(
                     finally:
                         phases["pool_ms"] = round(
                             (time.monotonic() - pool_started) * 1000.0, 3)
+                        _opp_mem_mark(mem_mode, mem_marks, "pool")
 
             if payload is None:
                 trend_started = time.monotonic()
@@ -4335,6 +4512,7 @@ async def opportunity_candidates_post(
     finally:
         if lease_acquired and not release_deferred:
             await _opp_release_build_lease(lease)
+    _opp_mem_mark(mem_mode, mem_marks, "build")
 
     if not isinstance(payload, dict):
         payload = {
@@ -4403,6 +4581,14 @@ async def opportunity_candidates_post(
             _remaining_budget(deadline), 3),
         "duration_ms": duration_ms,
     }
+    # v4.20.0 [MEM]: additive; absent when TFB_MEM_RELEASE=off.
+    memory_meta = _opp_mem_finish(
+        mem_mode, mem_marks,
+        pool_source=pool_source, pool_count=len(pool_rows),
+        background_tasks=background_tasks,
+    )
+    if memory_meta is not None:
+        meta["route"]["memory"] = _json_safe(memory_meta)
     return _json_safe(payload)
 
 
