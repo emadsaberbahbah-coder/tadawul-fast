@@ -28,22 +28,24 @@ That last share is the open question. glibc keeps freed heap for reuse and retur
 - One log line a build gives the same figures: sizes and counts, the pool's source and row count, no symbol.
 - **off**: nothing is read and `meta.route` has no `memory` key, as in 4.19.0.
 - **observe**: read and report. Nothing else changes.
-- **on**: also, after the response and the wait, one release runs. What it gave back is logged in its own line and shown on the next build as `memory.last_release`.
+- **on**: also, once the response has been sent and the wait has passed, one release runs. What it gave back is logged in its own line and shown on the next build as `memory.last_release`.
+- **The wait starts after the response** (review finding on #1147). The first push started the timer inside the handler. With a wait of 0, or a slow serialization, the release could then run while the pool, the body and the payload were still referenced, give back less than it could, and say so in `freed_mb`. The route now queues the release as the response's background task, so the wait starts once the body has gone. `memory.release` says `queued`; a release already pending queues no second one.
 - A probe that is not bound, or that raises, costs the caller nothing: the payload is returned without the `memory` key.
 - No row, decision, selector input or builder input is touched in any mode.
 
 **Pins and lanes.** `scripts/verify_deployment.py` pins the route at 4.20.0 and the new module at 1.0.0. `tests/test_auth_wall_scope_path.py` and `tests/test_verify_manifest_pins.py` follow. `.github/workflows/ci.yml` runs the new test file in the contract lane, after `tests/test_board_funding_route.py`; its header VERSION line is left as it is on purpose, so this change and the Daily Plan change opened the same day merge in either order without a conflict.
 
 ## Evidence
-- `tests/test_mem_probe_v100.py`: 26 tests.
+- `tests/test_mem_probe_v100.py`: 30 tests.
   - M1 to M14, the module: the mode words and the default; the bounded wait; the two `/proc` readings from set files; the allocator's figures from a set structure; the release's order, its figures and its failures; one pending release at a time; the real process.
-  - R1 to R12, the mounted endpoint with synthetic rows: off reads nothing and adds no key; observe reports the phases and schedules nothing; the decision is the same in all three modes; on schedules one release with the set wait; the next build shows the last release; the pool mark; an unbound or failing probe; an unread size is not a zero; a caller that fails auth reads nothing; the log lines; the pins.
-- Hand mutants: 78 of 78 killed (48 in the module, 30 in the route); all 78 parse.
-- The same 26 tests pass on Python 3.11, the service's runtime, and on 3.13.
+  - R1 to R12, the mounted endpoint with synthetic rows: off reads nothing and adds no key; observe reports the phases and queues nothing; the decision is the same in all three modes; on starts one release with the set wait, and only after the last body chunk has been sent (also with a wait of 0, and behind two `BaseHTTPMiddleware` layers and GZip, as the service has); a pending release queues no second one; the next build shows the last release; the pool mark; an unbound or failing probe; an unread size is not a zero; a caller that fails auth reads nothing; the log lines; the pins.
+- Hand mutants: 88 of 88 killed (48 in the module, 40 in the route); all 88 parse. One of them moves the release back inside the handler and is killed by the order of the two events.
+- The same 30 tests pass on Python 3.11, the service's runtime, and on 3.13.
 - End to end on 3.11, the real route and builder, the real probe and a real timer, a 3,000-row synthetic pool, three builds:
-  - observe: the worker ends at 255 MB; the allocator's free-but-held figure goes 52, 96, 109 MB.
-  - on: the worker ends at 143 MB. The three releases gave back 39, 113 and 115 MB; `gc.collect()` took 33 to 85 ms and `malloc_trim` under 4 ms.
-- Route, auth wall, manifest pin, Render ENV contract and redaction suites: 3,002 passed, 1 failed. The one failure (`test_l17_tracecontext_rejects_oversized_combined_tracestate`) fails the same way on `main` on this machine and does not touch this change.
+  - observe: the worker ends at 257 MB.
+  - on: the worker ends at 143 MB. The three releases gave back 89, 92 and 85 MB; `gc.collect()` took 31 to 58 ms and `malloc_trim` under 7 ms.
+  - Before the review fix the first release gave back 39 MB on the same run: the timer had fired while the build's objects were still held.
+- The whole suite on the build machine: 8,572 passed, 1 failed. The one failure (`test_l17_tracecontext_rejects_oversized_combined_tracestate`) fails the same way on `main` on that machine and does not touch this change.
 - `ruff --select E9,F63,F7,F82`: clean. Workflow audit: 0 errors, 0 warnings. `scripts/render_env_contract.py --check`: the document is current.
 
 ## Not covered

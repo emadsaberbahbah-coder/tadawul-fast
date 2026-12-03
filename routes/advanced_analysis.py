@@ -14,9 +14,11 @@ and in one log line a build: sizes and counts only.
 TFB_MEM_RELEASE = off | observe | on (core.mem_probe 1.0.0):
   off      nothing is read and meta.route carries no "memory" key (4.19.0).
   observe  the code's default: read and report; nothing else changes.
-  on       also, a few seconds after the response, gc.collect() and
-           malloc_trim(0) run once on a timer thread; what they gave back is
-           logged and shown on the next build as memory.last_release.
+  on       also, once the response has been sent and a few seconds have
+           passed, gc.collect() and malloc_trim(0) run once on a timer
+           thread; what they gave back is logged and shown on the next build
+           as memory.last_release. The wait starts in a post-response task,
+           so the build's own objects are no longer referenced when it runs.
 No row, decision, selector input or builder input is touched in any mode.
 ================================================================================
 v4.19.0 -- POST-EARNINGS GUARD INPUTS ON THE PORTFOLIO ROUTE (2026-10-28, D1b)
@@ -519,7 +521,7 @@ from datetime import date, datetime, time as dt_time, timezone
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
-from fastapi import APIRouter, Body, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Body, Header, HTTPException, Query, Request, status
 
 logger = logging.getLogger("routes.advanced_analysis")
 logger.addHandler(logging.NullHandler())
@@ -3991,15 +3993,44 @@ def _opp_mem_log_release(result: Mapping[str, Any]) -> None:
     )
 
 
+def _opp_mem_release_after_response(wait: float) -> None:
+    """v4.20.0 [MEM]: runs as the response's background task, so the wait
+    starts once the body has been sent and the handler's own references
+    (the pool, the body, the payload) are gone. Review finding on #1147: a
+    timer started inside the handler could fire - with a wait of 0, or a slow
+    serialization - while those objects were still held, and the release
+    would then give back less than it could and say so in freed_mb.
+    Never raises."""
+    if _mem_probe is None:
+        return
+    try:
+        started = _mem_probe.schedule_release(
+            wait, on_done=_opp_mem_log_release)
+    except Exception as exc:
+        logger.warning(
+            "[advanced_analysis v%s] opportunity memory release not started: "
+            "%s: %s", ADVANCED_ANALYSIS_VERSION, exc.__class__.__name__, exc,
+        )
+        return
+    if not started:
+        logger.info(
+            "[advanced_analysis v%s] opportunity memory release skipped: "
+            "one is already pending in this worker",
+            ADVANCED_ANALYSIS_VERSION,
+        )
+
+
 def _opp_mem_finish(
     mem_mode: str,
     marks: Dict[str, Any],
     *,
     pool_source: str,
     pool_count: int,
+    background_tasks: Optional[BackgroundTasks] = None,
 ) -> Optional[Dict[str, Any]]:
     """v4.20.0 [MEM]: the build's memory block for meta.route, one log line,
-    and - only when the mode is on - one deferred release.
+    and - only when the mode is on - one release queued for after the
+    response.
 
     None when the mode is off (the caller then adds no key). Never raises: a
     failed reading must not cost the caller its payload."""
@@ -4033,11 +4064,11 @@ def _opp_mem_finish(
         }
         if mem_mode == "on":
             wait = _mem_probe.delay_s()
-            out["release"] = {
-                "scheduled": bool(_mem_probe.schedule_release(
-                    wait, on_done=_opp_mem_log_release)),
-                "delay_s": wait,
-            }
+            queued = False
+            if background_tasks is not None and not _mem_probe.release_pending():
+                background_tasks.add_task(_opp_mem_release_after_response, wait)
+                queued = True
+            out["release"] = {"queued": queued, "delay_s": wait}
         logger.info(
             "[advanced_analysis v%s] opportunity memory mode=%s pid=%s "
             "build_no=%s age_s=%s rss_mb start=%s pool=%s build=%s end=%s "
@@ -4048,7 +4079,7 @@ def _opp_mem_finish(
             marks.get("build"), marks.get("end"), grew, out["peak_mb"],
             out["heap_used_mb"], out["heap_free_mb"], out["heap_mmap_mb"],
             pool_source, pool_count,
-            "scheduled" if (out.get("release") or {}).get("scheduled")
+            "queued" if (out.get("release") or {}).get("queued")
             else ("pending" if mem_mode == "on" else "no"),
         )
         return out
@@ -4099,6 +4130,7 @@ async def _opp_collect_pool(
 @router.post("/v1/opportunity-candidates")
 async def opportunity_candidates_post(
     request: Request,
+    background_tasks: BackgroundTasks,
     body: Dict[str, Any] = Body(default_factory=dict),
     mode: str = Query(default=""),
     token: Optional[str] = Query(default=None),
@@ -4553,6 +4585,7 @@ async def opportunity_candidates_post(
     memory_meta = _opp_mem_finish(
         mem_mode, mem_marks,
         pool_source=pool_source, pool_count=len(pool_rows),
+        background_tasks=background_tasks,
     )
     if memory_meta is not None:
         meta["route"]["memory"] = _json_safe(memory_meta)

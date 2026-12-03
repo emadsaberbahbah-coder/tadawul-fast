@@ -334,6 +334,24 @@ def _body():
     }
 
 
+EVENTS = []                                      # "sent" (the last body chunk) and "schedule", in order
+
+
+class _SentRecorder:
+    """Outermost ASGI wrapper: notes the moment the last body chunk leaves."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        async def _send(message):
+            await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body"):
+                EVENTS.append("sent")
+
+        await self.app(scope, receive, _send)
+
+
 class _Probe:
     """Counts what the route asks of the probe and feeds it set sizes."""
 
@@ -356,6 +374,7 @@ class _Probe:
 
     def _schedule(self, wait, on_done=None):
         self.scheduled.append((wait, on_done))
+        EVENTS.append("schedule")
         return self.schedule_result
 
 
@@ -387,9 +406,10 @@ def mounted(monkeypatch):
     monkeypatch.setattr(advanced, "_opp_collect_pool", _pool)
     monkeypatch.setattr(advanced, "_opp_acquire_build_lease", _lease)
     monkeypatch.setattr(advanced, "_opp_release_build_lease", _release)
+    del EVENTS[:]
     app = FastAPI()
     app.include_router(advanced.router)
-    with TestClient(app) as client:
+    with TestClient(_SentRecorder(app)) as client:
         yield client
 
 
@@ -441,23 +461,114 @@ def test_r3_the_decision_is_the_same_in_every_mode(mounted, monkeypatch):
     assert seen["off"]["status"] == "ok", seen["off"].get("message")
     assert _decision(seen["off"]) == _decision(seen["observe"]) == _decision(seen["on"])
     assert [t["symbol"] for t in seen["on"]["selected"]][:1] == [SYMBOLS[0]]   # a real decision
+    assert seen["on"]["meta"]["route"]["memory"]["release"]["queued"] is True
     route_keys = {w: set(seen[w]["meta"]["route"]) for w in seen}
     assert route_keys["observe"] - route_keys["off"] == {"memory"}
     assert route_keys["on"] == route_keys["observe"]
 
 
-def test_r4_on_schedules_one_release_after_the_response(mounted, monkeypatch):
+def test_r4_on_starts_one_release_only_after_the_response_has_been_sent(mounted, monkeypatch):
     probe = _Probe(monkeypatch)
     monkeypatch.setenv("TFB_MEM_RELEASE", "on")
     monkeypatch.setenv("TFB_MEM_RELEASE_DELAY_S", "7")
     mem = mounted.post(PATH, json=_body()).json()["meta"]["route"]["memory"]
     assert mem["mode"] == "on"
-    assert mem["release"] == {"scheduled": True, "delay_s": 7.0}
+    assert mem["release"] == {"queued": True, "delay_s": 7.0}
     assert probe.scheduled == [(7.0, advanced._opp_mem_log_release)]
-    probe.sizes, probe.schedule_result = [1.0, 2.0, 3.0], False   # one is pending
+    # Codex P2 on #1147: the wait starts once the body has gone, never inside the handler
+    assert EVENTS == ["sent", "schedule"]
+    # a wait of 0 is the case the finding names: still after the response
+    del EVENTS[:]
+    probe.sizes = [1.0, 2.0, 3.0]
+    monkeypatch.setenv("TFB_MEM_RELEASE_DELAY_S", "0")
     mem = mounted.post(PATH, json=_body()).json()["meta"]["route"]["memory"]
-    assert mem["release"] == {"scheduled": False, "delay_s": 7.0}
-    assert len(probe.scheduled) == 2
+    assert mem["release"] == {"queued": True, "delay_s": 0.0}
+    assert probe.scheduled[-1] == (0.0, advanced._opp_mem_log_release)
+    assert EVENTS == ["sent", "schedule"]
+
+
+def test_r4b_a_pending_release_queues_no_second_one(mounted, monkeypatch, caplog):
+    probe = _Probe(monkeypatch)
+    monkeypatch.setenv("TFB_MEM_RELEASE", "on")
+    monkeypatch.setattr(mp, "_pending", True)                # one is already waiting
+    mem = mounted.post(PATH, json=_body()).json()["meta"]["route"]["memory"]
+    assert mem["release"] == {"queued": False, "delay_s": 5.0}
+    assert probe.scheduled == [] and EVENTS == ["sent"]
+    # one that became pending between the handler and the post-response task: said, not raised
+    monkeypatch.setattr(mp, "_pending", False)
+    probe.sizes, probe.schedule_result = [1.0, 2.0, 3.0], False
+    with caplog.at_level(logging.INFO, logger=advanced.logger.name):
+        mem = mounted.post(PATH, json=_body()).json()["meta"]["route"]["memory"]
+    assert mem["release"] == {"queued": True, "delay_s": 5.0}
+    assert len(probe.scheduled) == 1
+    assert any("opportunity memory release skipped" in r.getMessage() for r in caplog.records)
+
+
+def test_r4c_the_release_waits_for_the_response_behind_the_service_middleware(monkeypatch):
+    """The service wraps its routes in BaseHTTPMiddleware layers and GZip: the
+    post-response task must still run, and still after the body has gone."""
+    from starlette.middleware.base import BaseHTTPMiddleware
+    from starlette.middleware.gzip import GZipMiddleware
+
+    class _Pass(BaseHTTPMiddleware):
+        async def dispatch(self, request, call_next):
+            return await call_next(request)
+
+    probe = _Probe(monkeypatch)
+    monkeypatch.setenv("TFB_OPP_ENABLED", "1")
+    monkeypatch.setenv("TFB_MEM_RELEASE", "on")
+    monkeypatch.setenv("TFB_MEM_RELEASE_DELAY_S", "0")
+    monkeypatch.setattr(advanced, "_auth_passed", lambda **_kwargs: True)
+    monkeypatch.setattr(advanced, "_opp_build_offloop_enabled", lambda: False)
+    monkeypatch.setattr(advanced, "_news_display_enabled", lambda: False)
+
+    async def _health(_timeout_s=None):
+        return {"unavailable": True, "reason": "synthetic-test"}
+
+    async def _lease():
+        return {"acquired": True, "reason": "synthetic-test"}
+
+    async def _release(_lease):
+        return None
+
+    monkeypatch.setattr(advanced, "_provider_health_with_budget", _health)
+    monkeypatch.setattr(advanced, "_opp_acquire_build_lease", _lease)
+    monkeypatch.setattr(advanced, "_opp_release_build_lease", _release)
+    del EVENTS[:]
+    app = FastAPI()
+    app.include_router(advanced.router)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(_Pass)
+    app.add_middleware(_Pass)
+    with TestClient(_SentRecorder(app)) as client:
+        got = client.post(PATH, json=_body())
+    assert got.status_code == 200 and got.json()["status"] == "ok"
+    assert got.json()["meta"]["route"]["memory"]["release"] == {"queued": True, "delay_s": 0.0}
+    assert probe.scheduled == [(0.0, advanced._opp_mem_log_release)]
+    assert EVENTS == ["sent", "schedule"]
+
+
+def test_r4d_the_post_response_task_never_raises(monkeypatch, caplog):
+    def boom(*_a, **_k):
+        raise RuntimeError("cannot start")
+
+    monkeypatch.setattr(mp, "schedule_release", boom)
+    with caplog.at_level(logging.WARNING, logger=advanced.logger.name):
+        advanced._opp_mem_release_after_response(1.0)       # must not raise
+    assert any("release not started" in r.getMessage() for r in caplog.records)
+    caplog.clear()
+    monkeypatch.setattr(advanced, "_mem_probe", None)
+    with caplog.at_level(logging.INFO, logger=advanced.logger.name):
+        advanced._opp_mem_release_after_response(1.0)       # unbound: nothing to do, nothing to say
+    assert [r.getMessage() for r in caplog.records] == []
+
+
+def test_r4e_without_a_post_response_hook_no_release_is_queued(monkeypatch):
+    probe = _Probe(monkeypatch)
+    monkeypatch.setenv("TFB_MEM_RELEASE", "on")
+    out = advanced._opp_mem_finish("on", {"start": 1.0}, pool_source="body_rows", pool_count=2)
+    assert out["release"] == {"queued": False, "delay_s": 5.0}
+    assert probe.scheduled == []                             # never from inside the handler
 
 
 def test_r5_the_next_build_shows_what_the_last_release_gave_back(mounted, monkeypatch):
@@ -497,7 +608,7 @@ def test_r7_an_unbound_or_failing_probe_costs_the_caller_nothing(mounted, monkey
     def boom(*_a, **_k):
         raise RuntimeError("probe is broken")
 
-    for name in ("rss_mb", "read", "schedule_release", "last_release", "bump"):
+    for name in ("rss_mb", "read", "schedule_release", "last_release", "bump", "release_pending"):
         monkeypatch.setattr(mp, name, boom)
     got = mounted.post(PATH, json=copy.deepcopy(body)).json()
     assert got["status"] == "ok" and "memory" not in got["meta"]["route"]
@@ -541,7 +652,7 @@ def test_r10_the_log_lines_carry_sizes_and_counts_only(mounted, monkeypatch, cap
     assert ("mode=on pid=4242 build_no=1 age_s=61.5 rss_mb start=100.0 pool=None "
             "build=1500.0 end=1600.0 grew_mb=1500.0 peak_mb=1900.0 heap_used_mb=300.0 "
             "heap_free_mb=120.0 heap_mmap_mb=40.0 pool_source=body_rows pool_count=2 "
-            "release=scheduled") in build
+            "release=queued") in build
     assert ("release pid=4242 before_mb=1550.0 after_mb=1100.0 freed_mb=450.0 "
             "collected=12 gc_ms=30.0 trimmed=True trim_ms=7.0") in released
     for line in lines:
@@ -550,9 +661,9 @@ def test_r10_the_log_lines_carry_sizes_and_counts_only(mounted, monkeypatch, cap
 
 
 def test_r11_the_release_word_in_the_log_follows_the_mode(mounted, monkeypatch, caplog):
-    def word(mode_word, schedule_result=True):
-        probe = _Probe(monkeypatch)
-        probe.schedule_result = schedule_result
+    def word(mode_word, pending=False):
+        _Probe(monkeypatch)
+        monkeypatch.setattr(mp, "_pending", pending)
         monkeypatch.setenv("TFB_MEM_RELEASE", mode_word)
         caplog.clear()
         with caplog.at_level(logging.INFO, logger=advanced.logger.name):
@@ -562,8 +673,8 @@ def test_r11_the_release_word_in_the_log_follows_the_mode(mounted, monkeypatch, 
         return line.rsplit("release=", 1)[1]
 
     assert word("observe") == "no"
-    assert word("on") == "scheduled"
-    assert word("on", schedule_result=False) == "pending"
+    assert word("on") == "queued"
+    assert word("on", pending=True) == "pending"
 
 
 def test_r12_versions_and_pins_agree():

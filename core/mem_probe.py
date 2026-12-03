@@ -29,7 +29,9 @@ WHAT THIS MODULE DOES
   release()   gc.collect() then malloc_trim(0); returns what it measured
               before and after. It frees nothing that is still referenced.
   schedule_release()  runs release() once, a few seconds later, on a daemon
-              timer thread; at most one is pending per process.
+              timer thread; at most one is pending per process. The caller
+              starts it once its response has been sent, so the request's
+              own objects are no longer referenced when it runs.
   mode()      TFB_MEM_RELEASE = off | observe | on.
                 off      nothing is read; callers add nothing.
                 observe  (the code's default) read and report only.
@@ -95,7 +97,7 @@ def mode(value: Optional[str] = None) -> str:
 
 
 def delay_s(value: Optional[str] = None) -> float:
-    """Seconds between the response and the release: 0..120, default 5."""
+    """Seconds between the sent response and the release: 0..120, default 5."""
     raw = os.getenv(ENV_DELAY) if value is None else value
     try:
         got = float(str(raw).strip())
