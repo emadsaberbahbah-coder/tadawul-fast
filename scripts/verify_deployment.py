@@ -182,6 +182,9 @@ SCRIPT_VERSION = "1.0.61"  # v1.0.49 (2026-10-11) - pins data_engine_v2 5.152.0-
 MODULES: List[Tuple[str, str, str, str]] = [
     ('main', 'APP_ENTRY_VERSION', '8.14.8', 'application route diagnostics'),
     ('core.price_precision', '__version__', '1.0.0', 'price rounding contract'),
+    # 2026-12-03 (new module, pinned on arrival): the worker's memory reading for the Top-10 build
+    # (advanced_analysis 4.20.0 imports it; TFB_MEM_RELEASE off | observe | on, the code's default observe).
+    ('core.mem_probe', '__version__', '1.0.0', 'worker memory probe'),
     ('core.symbols.crypto_identity', '__version__', '1.0.0', 'crypto name vocabulary'),
     ('core.symbols.normalize', '__version__', '5.7.1', 'symbol normalization'),
     ('core.analysis.identity_guard', 'IDENTITY_GUARD_VERSION', '1.3.1', 'surface identity guard'),
@@ -218,7 +221,9 @@ MODULES: List[Tuple[str, str, str, str]] = [
     # post-earnings entry is unknown evidence, never dropped).
     ("core.analysis.portfolio_actions", "PORTFOLIO_ACTIONS_VERSION",
      "1.20.1", "portfolio actions"),
-    ("routes.advanced_analysis", "ADVANCED_ANALYSIS_VERSION", "4.19.0",
+    # 2026-12-03 (pin only): 4.19.0 -> 4.20.0 ([MEM] the opportunity endpoint reads the worker's memory per
+    # phase into meta.route.memory; no row, decision or builder input changes).
+    ("routes.advanced_analysis", "ADVANCED_ANALYSIS_VERSION", "4.20.0",
      "advanced analysis route"),
     # 2026-11-25 (pin only): 4.8.4 -> 4.9.0 (opt-in response_shape=market-objects.v1; default response unchanged).
     ("routes.analysis_sheet_rows", "ANALYSIS_SHEET_ROWS_VERSION", "4.9.0",

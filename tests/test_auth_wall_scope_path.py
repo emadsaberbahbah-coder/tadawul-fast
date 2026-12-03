@@ -502,7 +502,9 @@ ROUTE_FILES = {
     "routes/analysis_sheet_rows.py": ("ANALYSIS_SHEET_ROWS_VERSION", "4.9.0", "_auth_passed"),
     # 4.18.2 -> 4.19.0 (2026-10-28): post-earnings guard inputs forwarded on
     # the portfolio route; _auth_passed and _request_scope_path untouched.
-    "routes/advanced_analysis.py": ("ADVANCED_ANALYSIS_VERSION", "4.19.0", "_auth_passed"),
+    # 4.19.0 -> 4.20.0 (2026-12-03): the opportunity endpoint reads worker memory
+    # after the auth wall; _auth_passed and _request_scope_path untouched.
+    "routes/advanced_analysis.py": ("ADVANCED_ANALYSIS_VERSION", "4.20.0", "_auth_passed"),
     "routes/config.py": ("ROUTER_VERSION", "5.9.1", "_auth_ok"),
     # 8.5.2 -> 8.6.0 (2026-10-19): bridge signature binding + gated instrument
     # fallback; _Service.auth_guard and _request_scope_path untouched.

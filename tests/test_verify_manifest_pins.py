@@ -44,6 +44,7 @@ _VERIFIER = _REPO / "scripts" / "verify_deployment.py"
 _MODULE_FILES = {
     "main": "main.py",
     'core.price_precision': 'core/price_precision.py',
+    'core.mem_probe': 'core/mem_probe.py',
     'core.symbols.crypto_identity': 'core/symbols/crypto_identity.py',
     'core.symbols.normalize': 'core/symbols/normalize.py',
     'core.analysis.identity_guard': 'core/analysis/identity_guard.py',
