@@ -27,7 +27,7 @@ A read-back is hindsight, sold at the signal's own close, and not on the plan's 
 - The stop is A's, and a gap under it leaves at the open as before. No position crosses a price-basis change, as in every arm.
 - J has no horizon. A name that stays above its average is held, so J can still hold a name when the plan picks it again; that pick is then A's alone.
 
-**A AGAINST J (new page section).** Only the entries both arms bought at the same shares are compared: closed, still open, won, P/L, the average result an entry and the sessions held. Entries only one arm bought are counted beside it, not compared. Under 20 entries the reading is "too few orders to read", and it is never a rule.
+**A AGAINST J (new page section).** Only the entries both arms bought at the same shares are compared: closed, still open, won, P/L, the average result an entry and the sessions held. Entries only one arm bought are counted beside it, not compared, and so are entries both bought at different shares. Under 20 entries the reading is "too few orders to read", and it is never a rule.
 
 **THE CLOSED TRADES OF EACH BUYING ARM, IN MONEY (new page section).** For A, B, E, F and J: closed, won, lost, the average gain, the average loss, their ratio, the P/L, the share of all gains the three largest made, the P/L without them, and the sessions held. An open position is not a trade yet.
 
@@ -40,7 +40,7 @@ A read-back is hindsight, sold at the signal's own close, and not on the plan's 
 - The existing 29 cases pass with only their pinned text moved (the title, the version, the section numbers, the first date of the bars read).
 
 ## Evidence
-- `tests/test_paper_book.py`: 41 cases (12 new, P12), passing on Python 3.11 and 3.13. Invented names only.
+- `tests/test_paper_book.py`: 42 cases (13 new, P12), passing on Python 3.11 and 3.13. Invented names only.
 - Arm J against an independent reference written from the rule alone: 4,000 random single orders, the same fill, exit price and exit day in every one (1,574 sold under the average, 504 stopped, 185 gapped under the stop, 110 closed at a basis change, 891 still open, 47 open with the sale set, 689 not filled).
 - What the new cases hold:
   - the average is the mean of the last 21 adjusted closes on or before the day, on one basis; 20 closes are not an average;
@@ -53,8 +53,13 @@ A read-back is hindsight, sold at the signal's own close, and not on the plan's 
   - a later pick of a name J still holds is bought by A alone and is not compared;
   - the trades in money: a flat trade neither won nor lost; an open position is not counted; the three largest gains' share and the result without them;
   - the page sections, their rows and the counts-only log.
-- Hand mutants: 90 of 90 killed (the first run left 7 alive, all gaps in the cases, now closed).
-- Paper book, rebound watch, manifest-pin, workflow and CI harnesses: 179 passed, 4 skipped. `ruff --select E9,F63,F7,F82`: clean. Workflow audit: 0 errors, 0 warnings. The Render environment contract is unchanged.
+- Hand mutants: 96 of 96 killed after the review fix below (the first run left 7 alive, all gaps in the cases, now closed).
+- Paper book, rebound watch, manifest-pin, workflow and CI harnesses: 180 passed, 4 skipped. `ruff --select E9,F63,F7,F82`: clean. Workflow audit: 0 errors, 0 warnings. The Render environment contract is unchanged.
+
+## Review
+Codex, P2 on the first commit: an entry both arms bought at different shares was left out of the comparison, correctly, but was then counted under "Bought by A only", although J had bought it too.
+
+Fixed in the same change. The two "only" counts are now the difference of the two arms' filled entries, and an entry both bought at different shares is counted on its own line ("Left out: N entr(ies) both arms bought at different shares"). A case builds it from prices: J is out of its first name at an open and has the cash for ten shares of that morning's pick, A still holds the name and has the cash for three.
 
 ## How to read it when it has run
 - **Too few orders for weeks.** 22 pick rows exist since 10 Nov and not all were bought. The A AGAINST J reading starts at 20 entries bought by both arms.

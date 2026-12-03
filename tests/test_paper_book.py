@@ -895,7 +895,7 @@ def test_p12_j_still_holds_a_name_the_plan_picks_again():
     assert a[("2026-11-09", "BBB.US")]["fill"] == 101 and a[("2026-11-09", "BBB.US")]["fill_date"] == D(2026, 11, 9)
     assert j[("2026-11-09", "BBB.US")]["result"] == "not bought: already held in this arm"
     ex = pb.exit_compare(res["arms"]["A"]["orders"], res["arms"]["J"]["orders"])
-    assert (ex["n"], ex["a_only"], ex["j_only"]) == (1, 1, 0)
+    assert (ex["n"], ex["a_only"], ex["j_only"], ex["unequal"]) == (1, 1, 0, 0)
     assert ex["A"]["closed"] == 1 and ex["J"]["closed"] == 0 and ex["A"]["held"] == 3 and ex["J"]["held"] is None
     assert ex["A"]["pl"] == pytest.approx(10 * 1 * 3.75 - 15.0)         # 100 to 101, two commissions
     assert ex["J"]["pl"] == pytest.approx(10 * 1 * 3.75 - 7.5)          # marked at the last close, one commission
@@ -931,18 +931,22 @@ def test_p12_only_entries_both_arms_bought_at_the_same_shares_are_counted():
          mk("FFF.US", 4.0, pl=4.0, cost=400.0),
          mk("AAA.US", None, day="2026-11-20")]
     c = pb.exit_compare(a, j)
-    assert c["n"] == 3 and c["a_only"] == 3 and c["j_only"] == 1 and c["no_avg"] == 1 and not c["enough"]
+    # Codex P2 on #1150: CCC was bought by both, at nine and ten shares - left out as unequal, not "A only"
+    assert (c["n"], c["a_only"], c["j_only"], c["unequal"]) == (3, 2, 1, 1) and c["no_avg"] == 1 and not c["enough"]
     assert c["A"] == {"closed": 3, "won": 2, "pl": 46.0, "avg": pytest.approx((5.0 - 8.0 + 9.0) / 3), "held": 10}
     assert c["J"] == {"closed": 1, "won": 0, "pl": 84.0, "avg": pytest.approx((9.0 - 2.0 + 1.0) / 3), "held": 2}
     assert pb.exit_reading(c).startswith("too few orders to read: 3 of 20 entries bought by both")
     empty = pb.exit_compare([], [])
     assert empty["n"] == 0 and pb.exit_reading(empty) == "no entry has been bought by both arms yet"
+    assert (empty["a_only"], empty["j_only"], empty["unequal"]) == (0, 0, 0)
+    nine = pb.exit_compare([mk("AAA.US", 1.0, shares=9, pl=1.0, cost=9.0)], [mk("AAA.US", 1.0, pl=1.0, cost=10.0)])
+    assert (nine["n"], nine["a_only"], nine["j_only"], nine["unequal"]) == (0, 0, 0, 1)   # the reviewer's example
     assert empty["A"] == {"closed": 0, "won": 0, "pl": 0, "avg": None, "held": None}
     many = [mk("S%02d.US" % i, 1.0, pl=1.0, cost=10.0) for i in range(20)]
     assert pb.exit_compare(many, many)["enough"] and not pb.exit_compare(many[:19], many[:19])["enough"]
     assert not pb.exit_compare(many, many[:19])["enough"]                # twenty bought by A, nineteen by both
     side = lambda pl: {"closed": 20, "won": 0, "pl": pl, "avg": 0.0, "held": 5.0}  # noqa: E731
-    base = {"n": 20, "a_only": 0, "j_only": 0, "no_avg": 0, "enough": True}
+    base = {"n": 20, "a_only": 0, "j_only": 0, "unequal": 0, "no_avg": 0, "enough": True}
     up = pb.exit_reading(dict(base, A=side(1000.0), J=side(1750.0)))
     assert up == ("on these 20 entries the exit under the average ended 750 SAR above the horizon exit; observe only "
                   "- no order or plan reads this")
@@ -1006,8 +1010,9 @@ def test_p12_the_page_and_the_public_log(capsys):
     assert page[at + 3][:8] == ["J - the open after a close under the 21-session average", 1, 1, 0, 0,
                                 pb.fmt(j_pl, 0, True), pb.fmt(j_pl / (3750 + 7.46) * 100.0, 2, True), "2.0"]
     # the ledger's 4 Nov pick of the same name meets its session while both arms hold it: bought by neither
-    assert firsts[at + 4] == ("Bought by A only: 0 entr(ies) - J still held the name, or its cash differed. "
+    assert firsts[at + 4] == ("Bought by A only: 0 entr(ies) (J still held the name, or had no cash for it). "
                               "Bought by J only: 0.")
+    assert not any(c.startswith("Left out: ") and "different shares" in c for c in firsts)
     assert firsts[at + 5].startswith("Reading: too few orders to read: 1 of 20 entries bought by both")
     assert not any(c.startswith("Fewer than 21 closes") for c in firsts)
     j_rows = [r for r in page if r[0] == "J" and str(r[1]).startswith("2026")]
@@ -1030,3 +1035,26 @@ def test_p12_the_page_and_the_public_log(capsys):
     assert any(str(r[0]).startswith("Fewer than 21 closes on some session for 1 of J's entries")
                for r in book.tabs["Paper_Book"].values)
     capsys.readouterr()
+
+
+def test_p12_an_entry_the_two_arms_bought_at_different_shares_is_left_out_not_called_as_alone():
+    """Codex P2 on #1150. J is out of its first name at the 5 Nov open and has the cash for ten shares of the next
+    pick that morning; A still holds the first name and has the cash for three."""
+    aaa = _flat()
+    aaa[D(2026, 11, 3)] = bar(100, 101, 99, 100)
+    aaa[D(2026, 11, 4)] = bar(100, 100.5, 98, 99)                        # under its average: J sells at the next open
+    aaa[D(2026, 11, 5)] = bar(98.5, 99, 97, 98)
+    for d in SESSIONS[4:]:
+        aaa[d] = bar(98, 99, 97, 98)
+    res, a, j = _j({"AAA.US": aaa, "YYY.US": _flat(50.0)}, ("2026-11-03", "AAA.US", 92.0),
+                   ("2026-11-05", "YYY.US", 40.0), capital=5000.0)
+    assert (a[("2026-11-05", "YYY.US")]["shares"], j[("2026-11-05", "YYY.US")]["shares"]) == (3, 10)
+    assert a[("2026-11-05", "YYY.US")]["fill"] == j[("2026-11-05", "YYY.US")]["fill"] == 50
+    ex = pb.exit_compare(res["arms"]["A"]["orders"], res["arms"]["J"]["orders"])
+    assert (ex["n"], ex["a_only"], ex["j_only"], ex["unequal"]) == (1, 0, 0, 1)
+    page = pb.page_rows(res, None, 5000.0, "2026-12-03 13:00", (2.0, "test"), 21, 8.0, 10.0, 2, [])
+    firsts = [str(r[0]) for r in page]
+    assert ("Bought by A only: 0 entr(ies) (J still held the name, or had no cash for it). Bought by J only: 0."
+            in firsts)
+    assert ("Left out: 1 entr(ies) both arms bought at different shares (their cash differed) - unequal shares are "
+            "not compared") in firsts

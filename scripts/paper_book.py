@@ -16,7 +16,8 @@ v1.3.0 (2026-12-03) - ARM J, THE SAME ENTRIES SOLD UNDER THEIR 21-SESSION AVERAG
        after that close would get. The stop is A's. J has no horizon: a name that stays above its average is held.
        With fewer than 21 closes the average is not read that session. The page gains J in the whole-book window, in
        the orders and in the daily values, and two sections. A AGAINST J: of the entries both arms bought at the same
-       shares, what each exit closed, won and earned, and the sessions held; it reads "too few orders" under 20.
+       shares, what each exit closed, won and earned, and the sessions held; it reads "too few orders" under 20. An
+       entry both bought at different shares is left out and counted on its own (Codex P2 on #1150).
        THE CLOSED TRADES OF EACH BUYING ARM, in money: the average gain, the average loss, the share of all gains
        the three largest made, and the result without them. The bars are read from 45 days before the first plan
        (10 before), so the first positions have their 21 closes. Nothing about A, B, C, D, E or F changes.
@@ -767,13 +768,14 @@ def limit_reading(c: Dict[str, Any]) -> str:
 def exit_compare(a_orders: Sequence[Dict[str, Any]], j_orders: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     """1.3.0: the same entries under two exits - A's (the horizon) and J's (under the average). Only the entries both
     arms bought, at the same shares, are counted: J holds a name for as long as it stays above its average, so a
-    later pick of that name is bought by A alone, and that is a difference of holdings, not of the exit."""
-    j_by = {(o["plan_date"], o["symbol"]): o for o in j_orders}
-    got = lambda o: o is not None and o.get("fill") is not None  # noqa: E731
-    pairs = [(a, j_by[(a["plan_date"], a["symbol"])]) for a in a_orders
-             if got(a) and got(j_by.get((a["plan_date"], a["symbol"])))
-             and a.get("shares") == j_by[(a["plan_date"], a["symbol"])].get("shares")]
-    a_keys = {(a["plan_date"], a["symbol"]) for a in a_orders if got(a)}
+    later pick of that name is bought by A alone, and that is a difference of holdings, not of the exit. An entry
+    both bought at different shares (their cash differed) is left out and counted on its own, never as one arm's
+    alone (Codex P2 on #1150)."""
+    key = lambda o: (o["plan_date"], o["symbol"])  # noqa: E731
+    j_by = {key(o): o for o in j_orders if o.get("fill") is not None}
+    a_keys = {key(a) for a in a_orders if a.get("fill") is not None}
+    both = [(a, j_by[key(a)]) for a in a_orders if a.get("fill") is not None and key(a) in j_by]
+    pairs = [(a, j) for a, j in both if a.get("shares") == j.get("shares")]
 
     def side(orders: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         rets = [o["pl_sar"] / o["cost_sar"] * 100.0 for o in orders if o.get("pl_sar") is not None and o.get("cost_sar")]
@@ -784,8 +786,7 @@ def exit_compare(a_orders: Sequence[Dict[str, Any]], j_orders: Sequence[Dict[str
                 "held": statistics.fmean(held) if held else None}
 
     return {"n": len(pairs), "A": side([a for a, _ in pairs]), "J": side([j for _, j in pairs]),
-            "a_only": len(a_keys - {(a["plan_date"], a["symbol"]) for a, _ in pairs}),
-            "j_only": sum(1 for o in j_orders if got(o) and (o["plan_date"], o["symbol"]) not in a_keys),
+            "a_only": len(a_keys - set(j_by)), "j_only": len(set(j_by) - a_keys), "unequal": len(both) - len(pairs),
             "no_avg": sum(1 for _, j in pairs if j.get("no_avg")), "enough": len(pairs) >= EXIT_MIN_ORDERS}
 
 
@@ -929,8 +930,11 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
         sd = ex[a]
         out.append(line(name, ex["n"], sd["closed"], ex["n"] - sd["closed"], sd["won"],
                         fmt(sd["pl"], 0, True) if ex["n"] else "", fmt(sd["avg"], 2, True), fmt(sd["held"], 1)))
-    out.append(line("Bought by A only: %d entr(ies) - J still held the name, or its cash differed. Bought by J only: %d."
-                    % (ex["a_only"], ex["j_only"])))
+    out.append(line("Bought by A only: %d entr(ies) (J still held the name, or had no cash for it). Bought by J only: "
+                    "%d." % (ex["a_only"], ex["j_only"])))
+    if ex["unequal"]:
+        out.append(line("Left out: %d entr(ies) both arms bought at different shares (their cash differed) - unequal "
+                        "shares are not compared" % ex["unequal"]))
     if ex["no_avg"]:
         out.append(line("Fewer than %d closes on some session for %d of J's entries: the average was not read there "
                         "(the stop still was)" % (AVG_SESSIONS, ex["no_avg"])))
