@@ -384,7 +384,8 @@ def parse(rows: Sequence[Dict[str, Any]], windows: Sequence[Dict[str, Any]]
           ) -> Tuple[List[Dict[str, Any]], Dict[Tuple[_dt.date, str], Dict[str, int]]]:
     """(the read as typed rows, each with its window's end and market move and its unresolved count; per window, the
     names of the base snapshot without a result, by reason). A row of no planned window, or without a count or an
-    average, is dropped."""
+    average, is dropped; a group whose every name is unresolved is kept with 0 names and no average (avg None), for
+    the frozen-at-entry count only: it enters no average and no comparison."""
     by = {(w["base"], w["hz"]): w for w in windows}
     out, unresolved = [], {}
     for r in rows or []:
@@ -396,14 +397,19 @@ def parse(rows: Sequence[Dict[str, Any]], windows: Sequence[Dict[str, Any]]
             if k > 0 and text(r.get("grp")):
                 unresolved.setdefault((w["base"], w["hz"]), {})[text(r.get("grp"))] = k
             continue
-        n, avg = num(r.get("n")), num(r.get("avg_ret"))
+        n, avg, k = num(r.get("n")), num(r.get("avg_ret")), int(num(r.get("unres")) or 0)
+        if not n and k > 0:                       # every name of the group unresolved: kept for the count only
+            out.append({"base": w["base"], "hz": w["hz"], "end": w["end"], "mkt": w["mkt"], "cut": text(r.get("cut")),
+                        "grp": text(r.get("grp")), "n": 0, "avg": None, "beat": 0.0, "won_n": 0, "lost_n": 0,
+                        "won": 0.0, "lost": 0.0, "unres": k})
+            continue
         if not n or n < 1 or avg is None:
             continue
         n, won, lost = int(n), int(num(r.get("won")) or 0), int(num(r.get("lost")) or 0)
         out.append({"base": w["base"], "hz": w["hz"], "end": w["end"], "mkt": w["mkt"], "cut": text(r.get("cut")),
                     "grp": text(r.get("grp")), "n": n, "avg": avg, "beat": 100.0 * (num(r.get("beat")) or 0.0) / n,
                     "won_n": won, "lost_n": lost, "won": 100.0 * won / n, "lost": 100.0 * lost / n,
-                    "unres": int(num(r.get("unres")) or 0)})
+                    "unres": k})
     return out, unresolved
 
 
@@ -430,15 +436,16 @@ def month_windows(rows: Sequence[Dict[str, Any]]) -> List[_dt.date]:
 def restriction_rows(rows: Sequence[Dict[str, Any]],
                      items: Sequence[Tuple[str, Tuple[str, str]]] = RESTRICTIONS) -> List[Dict[str, Any]]:
     """Per restriction (or, v1.2.0, per alternative set): the separate months read, and in how many the group did at
-    least as well as the investable names (its average result over 4 weeks at or above the investable names')."""
+    least as well as the investable names (its average result over 4 weeks at or above the investable names'). A
+    month whose every name of the group is unresolved is no month read, but it is the latest month shown."""
     by = {(r["base"], r["cut"], r["grp"]): r for r in rows if r["hz"] == MAIN}
     out = []
     for name, (cut, grp) in items:
-        months = [(by[(d, cut, grp)], by[(d,) + INVESTABLE]) for d in month_windows(rows) if (d, cut, grp) in by]
-        gaps = [x["avg"] - inv["avg"] for x, inv in months]
-        out.append({"name": name, "months": len(months), "ok": sum(1 for g in gaps if g >= 0),
+        seen = [(by[(d, cut, grp)], by[(d,) + INVESTABLE]) for d in month_windows(rows) if (d, cut, grp) in by]
+        gaps = [x["avg"] - inv["avg"] for x, inv in seen if x["avg"] is not None]
+        out.append({"name": name, "months": len(gaps), "ok": sum(1 for g in gaps if g >= 0),
                     "gap": sum(gaps) / len(gaps) if gaps else None,
-                    "last": months[-1][0] if months else None, "last_inv": months[-1][1] if months else None})
+                    "last": seen[-1][0] if seen else None, "last_inv": seen[-1][1] if seen else None})
     return out
 
 
@@ -455,7 +462,8 @@ def arm_reading(r: Dict[str, Any]) -> str:
 def factor_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Per score: one 4-week window a calendar month (the month's first with both its top and its bottom fifth), the
     months the top fifth did better than the bottom fifth, the average gap, and the latest month's two fifths."""
-    by = {(r["base"], r["grp"]): r for r in rows if r["hz"] == MAIN and r["cut"] == "factor"}
+    by = {(r["base"], r["grp"]): r for r in rows
+          if r["hz"] == MAIN and r["cut"] == "factor" and r["avg"] is not None}
     out = []
     for key, _, label in FACTORS:
         first: Dict[Tuple[int, int], _dt.date] = {}
@@ -624,6 +632,9 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, meta: Optional[Dict[st
                 continue
             out.append(line(title))
             for r in part:
+                if r["avg"] is None:              # every name unresolved: no average to show
+                    out.append(line(r["grp"], 0, "", "", "", "", "", "%d unresolved" % r["unres"]))
+                    continue
                 out.append(line(r["grp"], r["n"], _f(r["avg"], 2), _f(r["avg"] - r["mkt"], 2), _f(r["beat"], 0, False),
                                 _f(r["won"], 1, False), _f(r["lost"], 1, False)))
     sectors = sector_rows(rows)

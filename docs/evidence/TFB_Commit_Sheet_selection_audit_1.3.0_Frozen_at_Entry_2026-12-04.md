@@ -35,6 +35,7 @@ Universe attrition is small (9 of 2,952 names). The review's point stands all th
 ## Evidence
 - `tests/test_selection_audit.py`: 17 tests, with F1 new: the ranks are computed on the whole cohort, the left join, unresolved names are counted and never averaged, and the page lines. The A1, P1, G1, N1 and V1 tests were updated for the reasons and the new counts.
 - Hand mutants: 25 of 25 on the new code; the 37 still relevant from v1.2.0 are all killed.
+- Review fix (Codex, P2): a set whose every name is unresolved arrives with 0 names and no average. It is now kept with `avg` None for the frozen-at-entry count and shown as the latest month with 0 names, but it is no month read and enters no average or comparison; a score fifth so arriving is read as absent, and a group of the latest window shows "N unresolved". Test `test_f1_a_set_whose_every_name_is_unresolved` (18 tests in all); 12 more hand mutants, all killed.
 - The new SQL was run in BigQuery on the 1 Nov four-week and one-week windows, giving the figures above.
 - Checks: ruff (E9, F63, F7, F82) clean; workflow audit 0 errors; manifest pin tests pass.
 

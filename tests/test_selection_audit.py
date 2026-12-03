@@ -889,3 +889,46 @@ def test_f1_frozen_at_entry():
             "is known; latest month, names in a set without a result (left out, not replaced): 0 of 1345; 1 of 22"] in p
     assert ["Frozen at entry: the fifths are cut from every tradable name of the base snapshot before any later price "
             "is known; latest month, names in a fifth without a result (left out, not replaced): 12 of 3483"] in p
+
+
+def test_f1_a_set_whose_every_name_is_unresolved():
+    """Codex review on #1160: a set with no name resolved is kept for the frozen-at-entry count, never averaged."""
+    windows = [{"base": D("2026-11-02"), "hz": "4W", "end": D("2026-11-30"), "mkt": -3.63}]
+    got, _ = sa.parse([arow("2026-11-02", "4W", "arm", "top per sector", 0, None, unres=22),
+                       arow("2026-11-02", "4W", "status", "INVESTABLE", None, None, unres=3),
+                       arow("2026-11-02", "4W", "arm", "eligible", 0, None),             # nothing at all: dropped
+                       arow("2026-11-02", "4W", "arm", "eligible", 0, 1.0)], windows)    # an average of no name: dropped
+    assert got == [
+        {"base": D("2026-11-02"), "hz": "4W", "end": D("2026-11-30"), "mkt": -3.63, "cut": "arm",
+         "grp": "top per sector", "n": 0, "avg": None, "beat": 0.0, "won_n": 0, "lost_n": 0, "won": 0.0, "lost": 0.0,
+         "unres": 22},
+        {"base": D("2026-11-02"), "hz": "4W", "end": D("2026-11-30"), "mkt": -3.63, "cut": "status",
+         "grp": "INVESTABLE", "n": 0, "avg": None, "beat": 0.0, "won_n": 0, "lost_n": 0, "won": 0.0, "lost": 0.0,
+         "unres": 3}]
+
+    rows = vrows()
+    for r in rows:
+        if (r["cut"], r["grp"], r["base"]) == ("arm", "top per sector", D("2027-02-01")):
+            r.update(n=0, avg=None, beat=0.0, won=0.0, lost=0.0, unres=22)
+        if (r["cut"], r["grp"], r["base"]) == ("arm", "top per sector", D("2026-12-07")):
+            r.update(n=1, unres=21)                       # one name resolved is a month read
+        if (r["cut"], r["grp"], r["base"]) == ("factor", "overall top", D("2027-02-01")):
+            r.update(n=0, avg=None, unres=588)            # a fifth can never arrive so; read as absent if it did
+    arms = {r["name"]: r for r in sa.restriction_rows(rows, sa.ARMS)}
+    top2 = arms[sa.ARMS[1][0]]                    # +1.2, -1.0, +3.0; the last month is no month read
+    assert (top2["months"], top2["ok"]) == (3, 2) and top2["gap"] == pytest.approx((1.2 - 1.0 + 3.0) / 3)
+    assert top2["last"]["base"] == D("2027-02-01") and top2["last"]["n"] == 0 and top2["last_inv"]["avg"] == 6.0
+    o = {r["key"]: r for r in sa.factor_rows(rows)}["overall"]
+    assert (o["months"], o["top"]["base"]) == (3, D("2027-01-04"))
+
+    p = [[c for c in x if c != ""] for x in sa.page_rows(rows, "s")]
+    i = next(n for n, r in enumerate(p) if r and str(r[0]).startswith("2. ALTERNATIVE SETS"))
+    assert p[i + 3] == [sa.ARMS[1][0], 3, 2, "+1.1", 0, 66, "+6.00", "2 of 3 separate month(s) read; a case needs 3"]
+    assert p[i + 4] == ["Frozen at entry: each set is chosen from every tradable name of the base snapshot before any "
+                        "later price is known; latest month, names in a set without a result (left out, not replaced): "
+                        "0 of 1345; 22 of 22"]
+    # the latest window shows the group with no average, and the run does not stop on it
+    rows.append(prow("2027-03-01", "status", "WATCHLIST", None, 1))
+    rows[-1].update(n=0, won=0.0, lost=0.0, unres=5)
+    p = [[c for c in x if c != ""] for x in sa.page_rows(rows, "s")]
+    assert ["WATCHLIST", 0, "5 unresolved"] in p
