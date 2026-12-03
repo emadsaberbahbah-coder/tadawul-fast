@@ -1,0 +1,94 @@
+# =============================================================================
+# Earnings Expectations - read-only provider probe (manual only)
+# =============================================================================
+# VERSION 1.0.0 (2026-12-03) -- NEW WORKFLOW (PEAD-1 slice 1a)
+# WHY: the earnings-surprise trial needs what was expected before each
+#       report, with the time it was seen, and the archive holds none. Before
+#       anything is stored, the provider has to be asked what it carries: the
+#       EPS estimate for reports still to come, a revenue estimate for the
+#       quarter about to be reported, how soon the reported revenue appears,
+#       and what each request costs. The build container cannot reach the
+#       provider. scripts/earnings_expectations.py v1.0.0 asks five questions
+#       and answers each in counts.
+# READ-ONLY: no workbook, no BigQuery, no Render, no state. Dispatch only (no
+#       schedule). Nothing decides on it.
+# OUTPUT: the job summary and an evidence artifact - counts, field names,
+#       period labels and currency codes; no symbol, no estimate, no key.
+# SECRETS: EODHD_API_KEY (existing; scrubbed from every message).
+# PUBLIC LOG: the symbols input is printed in the run's log like every input,
+#       so it is for index names only - never a holding. Left blank, the
+#       script asks twelve large US names of different sectors.
+# COST: of the order of 100 to 200 calls of the provider's daily limit of
+#       100,000 a run (a fundamentals request is 10 by the published price,
+#       and a request with a symbol list is charged per symbol). The run
+#       reports the measured figure for each question.
+# ROLLBACK: delete this file and scripts/earnings_expectations.py.
+# =============================================================================
+name: 🔭 Earnings Expectations
+
+on:
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: "Comma list, at most 25 (blank = twelve large US names). Public log: never enter a holding"
+        required: false
+        default: ""
+        type: string
+      days:
+        description: "Days ahead for the calendar window (1 to 45)"
+        required: false
+        default: "14"
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  probe:
+    name: 🔭 Ask the provider what it carries
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "requests==2.33.1"
+
+      - name: 🔭 Run the probe
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
+          TFB_EARN_PROBE_SYMBOLS: ${{ github.event.inputs.symbols }}
+          TFB_EARN_PROBE_DAYS: ${{ github.event.inputs.days }}
+          TFB_EARN_EVIDENCE_DIR: probe-evidence
+        run: python scripts/earnings_expectations.py --probe
+
+      - name: 📎 Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: earnings-expectations-probe-${{ github.run_id }}
+          path: probe-evidence
+          if-no-files-found: ignore
+          retention-days: 30

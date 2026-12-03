@@ -2,7 +2,17 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.123 (2026-12-03) -- THE TESTS AGAINST AN OLDER REVISION RUN IN CI
+# VERSION 1.1.124 (2026-12-03) -- WHAT THE PROVIDER CARRIES BEFORE A REPORT
+#
+# v1.1.124: run tests/test_earnings_expectations.py (scripts/earnings_expectations.py
+# 1.0.0 and earnings_expectations.yml: a read-only, dispatch-only probe of the
+# provider's earnings calendar, trends and fundamentals - how many reports due
+# carry an EPS estimate, a revenue estimate and a timing, and what each request
+# costs; counts only, no symbol and no figure in the log) right after
+# tests/test_provider_identity_probe.py. It is also collected by the
+# whole-suite job. Nothing is removed and no existing entry moves.
+#
+# (1.1.123, 2026-12-03) -- THE TESTS AGAINST AN OLDER REVISION RUN IN CI
 #
 # v1.1.123: the whole-suite job and the three blocking lanes that name such
 # tests (lean-unit, contract, heavy) check out the whole history
@@ -1570,6 +1580,7 @@ jobs:
             tests/test_news_macro_gate.py \
             tests/test_run_corporate_events.py \
             tests/test_provider_identity_probe.py \
+            tests/test_earnings_expectations.py \
             tests/test_validate_dashboard_decision_surface.py \
             tests/test_validator_transient_read.py \
             tests/test_symbols_reader_thread_local.py \
