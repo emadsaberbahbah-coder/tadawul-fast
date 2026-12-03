@@ -55,7 +55,7 @@ The version on main (1.3.0) and this one, side by side on 600 random books: arms
 - Paper book, rebound watch, manifest-pin, workflow and CI harnesses on Python 3.11: 188 passed, 4 skipped. `ruff --select E9,F63,F7,F82`: clean. Workflow audit: 0 errors, 0 warnings.
 
 ## How to read it when it has run
-- **Too few days for two more weeks.** 17 sessions are scored today; the reading needs 10 rising and 10 falling days.
+- **Too few days yet.** From 10 Nov to 2 Dec SPY rose on 5 days and fell on 11; the reading needs 10 of each.
 - **K is not a recommendation to hold the index.** It answers one question: what the plan's idle cash costs or saves. In a falling market K is expected to do worse than A. That is the measure working.
 - **The share of a falling day can be negative.** An arm that rose on the market's falling days took a negative share of them.
 
