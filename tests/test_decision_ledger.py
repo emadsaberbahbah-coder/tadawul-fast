@@ -171,17 +171,32 @@ class Resp:
 
 
 class Session:
-    """One query job: RUNNING when posted, DONE (or failed) on the first poll."""
+    """Query jobs: RUNNING when posted, DONE (or failed) on the first poll. `taken` names jobs an earlier run left
+    behind: {job id: its state as read ("RUNNING", "DONE" or an error message)}; posting that name answers 409."""
 
-    def __init__(self, http=200, poll_http=200, error=None):
+    def __init__(self, http=200, poll_http=200, error=None, taken=None, read_http=200):
         self.jobs, self.polls, self.http, self.poll_http, self.error = [], [], http, poll_http, error
+        self.taken, self.read_http, self.read = dict(taken or {}), read_http, []
 
     def post(self, url, json=None, timeout=None):
         assert url == "https://bigquery.googleapis.com/bigquery/v2/projects/%s/jobs" % PROJECT
         self.jobs.append(json)
+        if json["jobReference"]["jobId"] in self.taken:
+            return Resp({"error": {"message": "Already Exists"}}, 409)
         return Resp({"status": {"state": "RUNNING"}}, self.http)
 
     def get(self, url, timeout=None):
+        jid = url.split("/jobs/")[1].split("?")[0]
+        if jid in self.taken:
+            self.read.append(jid)
+            state = self.taken[jid]
+            if state == "RUNNING":                       # read once running, then done
+                self.taken[jid] = "DONE"
+                return Resp({"status": {"state": "RUNNING"}}, self.read_http)
+            if state != "DONE":
+                return Resp({"status": {"state": "DONE", "errorResult": {"message": state}}}, self.read_http)
+            return Resp({"status": {"state": "DONE"}, "statistics": {"query": {"totalBytesProcessed": "1000"}}},
+                        self.read_http)
         self.polls.append(url)
         if self.error:
             return Resp({"status": {"state": "DONE", "errorResult": {"message": self.error}}}, self.poll_http)
@@ -190,8 +205,8 @@ class Session:
 
 
 def test_j1_the_freeze_job():
-    s = Session()
-    assert dl.freeze(s, PROJECT, "tfb_archive", "US", "SELECT 1", "4711", sleep=lambda x: None) == 21373850
+    s, first = Session(), D("2026-10-31")
+    assert dl.freeze(s, PROJECT, "tfb_archive", "US", "SELECT 1", first, sleep=lambda x: None) == (21373850, False)
     job = s.jobs[0]
     q = job["configuration"]["query"]
     assert q == {"query": "SELECT 1", "useLegacySql": False,
@@ -200,19 +215,44 @@ def test_j1_the_freeze_job():
                  "timePartitioning": {"type": "DAY", "field": "cut_date"},
                  "clustering": {"fields": ["page", "market", "symbol"]}}            # appended, never truncated
     assert job["configuration"]["labels"] == {"tfb": "decision_ledger"}
-    assert job["jobReference"]["jobId"].startswith("tfb_ledger_4711_") and job["jobReference"]["location"] == "US"
-    assert s.polls == ["https://bigquery.googleapis.com/bigquery/v2/projects/%s/jobs/%s?location=US"
-                       % (PROJECT, job["jobReference"]["jobId"])]
+    # the name is fixed by the layout and the oldest day, never by the run: a rerun meets the earlier job
+    assert job["jobReference"] == {"projectId": PROJECT, "jobId": "tfb_ledger_1-0-0_2026-10-31_0", "location": "US"}
+    assert dl.job_id(D("2026-12-02"), 3) == "tfb_ledger_1-0-0_2026-12-02_3"
+    assert s.polls == ["https://bigquery.googleapis.com/bigquery/v2/projects/%s/jobs/tfb_ledger_1-0-0_2026-10-31_0"
+                       "?location=US" % PROJECT]
     with pytest.raises(RuntimeError, match=r"refused \(HTTP 403\)"):
-        dl.freeze(Session(http=403), PROJECT, "tfb_archive", "US", "SELECT 1", "1", sleep=lambda x: None)
+        dl.freeze(Session(http=403), PROJECT, "tfb_archive", "US", "SELECT 1", first, sleep=lambda x: None)
     with pytest.raises(RuntimeError, match="the freeze failed: Quota exceeded"):
-        dl.freeze(Session(error="Quota exceeded"), PROJECT, "tfb_archive", "US", "SELECT 1", "1", sleep=lambda x: None)
+        dl.freeze(Session(error="Quota exceeded"), PROJECT, "tfb_archive", "US", "SELECT 1", first, sleep=lambda x: None)
     with pytest.raises(RuntimeError, match=r"could not be read \(HTTP 500\)"):
-        dl.freeze(Session(poll_http=500), PROJECT, "tfb_archive", "US", "SELECT 1", "1", sleep=lambda x: None)
+        dl.freeze(Session(poll_http=500), PROJECT, "tfb_archive", "US", "SELECT 1", first, sleep=lambda x: None)
     ticks = iter([0.0, 700.0])
-    with pytest.raises(RuntimeError, match="not done after 600 s"):
-        dl.freeze(Session(), PROJECT, "tfb_archive", "US", "SELECT 1", "1", sleep=lambda x: None,
+    with pytest.raises(RuntimeError, match="not done after 600 s; the next run waits for it, and adds no second one"):
+        dl.freeze(Session(), PROJECT, "tfb_archive", "US", "SELECT 1", first, sleep=lambda x: None,
                   clock=lambda: next(ticks))
+
+
+def test_j1_an_earlier_runs_job_is_waited_for_never_doubled():
+    """Codex review on #1161: a job left running by an earlier run is adopted; no second WRITE_APPEND."""
+    first, n0, n1 = D("2026-10-31"), "tfb_ledger_1-0-0_2026-10-31_0", "tfb_ledger_1-0-0_2026-10-31_1"
+    s = Session(taken={n0: "RUNNING"})                   # still running: waited for, then adopted
+    assert dl.freeze(s, PROJECT, "tfb_archive", "US", "SELECT 1", first, sleep=lambda x: None) == (1000, True)
+    assert len(s.jobs) == 1 and s.read == [n0, n0] and s.polls == []
+    s = Session(taken={n0: "DONE"})                      # done already: adopted, nothing posted again
+    assert dl.freeze(s, PROJECT, "tfb_archive", "US", "SELECT 1", first, sleep=lambda x: None) == (1000, True)
+    assert len(s.jobs) == 1
+    s = Session(taken={n0: "Quota exceeded"})            # it failed and wrote nothing: the next name is tried
+    assert dl.freeze(s, PROJECT, "tfb_archive", "US", "SELECT 1", first, sleep=lambda x: None) == (21373850, False)
+    assert [j["jobReference"]["jobId"] for j in s.jobs] == [n0, n1]
+    s = Session(taken={n0: "Quota exceeded", n1: "DONE"})
+    assert dl.freeze(s, PROJECT, "tfb_archive", "US", "SELECT 1", first, sleep=lambda x: None) == (1000, True)
+    with pytest.raises(RuntimeError, match=r"an earlier freeze job could not be read \(HTTP 403\)"):
+        dl.freeze(Session(taken={n0: "DONE"}, read_http=403), PROJECT, "tfb_archive", "US", "SELECT 1", first,
+                  sleep=lambda x: None)
+    s = Session(taken={dl.job_id(first, k): "failed" for k in range(dl.MAX_ATTEMPTS)})
+    with pytest.raises(RuntimeError, match="the freeze jobs of 2026-10-31 failed 20 times; nothing written"):
+        dl.freeze(s, PROJECT, "tfb_archive", "US", "SELECT 1", first, sleep=lambda x: None)
+    assert len(s.jobs) == 20
 
 
 # ----------------------------------------------------------------------------- S1
@@ -398,6 +438,27 @@ def test_n1_the_run(capsys):
                                                                                                   "2026-12-03")]),
                        now=at("2026-12-04")) == 0 and s.jobs == []
     assert "0 to freeze in this run" in capsys.readouterr().out
+
+
+def test_n1_a_rerun_adopts_the_earlier_runs_job(capsys):
+    """The earlier run's job froze 2 Dec (and more, as it may): its days are read back, nothing is posted twice."""
+    s, b = Session(taken={"tfb_ledger_1-0-0_2026-12-02_0": "RUNNING"}), Book({})
+    q = _Query()
+    after = [d.isoformat() for d in span("2026-10-31", "2026-12-03")]
+    real = q.__call__
+
+    def query(session, project, location, sql):
+        if s.read and sql.startswith("SELECT DISTINCT CAST(cut_date"):
+            q.frozen = after                             # the earlier job is done: the ledger holds its days
+        return real(session, project, location, sql)
+    assert dl.run_once(False, book=b, session=s, query=query, now=at("2026-12-04")) == 0
+    assert len(s.jobs) == 1 and q.sql[2] == dl.sql_frozen(DS)
+    got = [[c for c in r if c != ""] for r in b.tabs["Decision_Ledger"].values]
+    assert got[2][0].startswith("The ledger (BigQuery table decision_ledger) holds 34 day(s), from 2026-10-31 to "
+                                "2026-12-03; this run froze 0 new day(s).")
+    out = capsys.readouterr().out
+    assert ("an earlier run's freeze job from 2026-12-02 was found and is done; nothing more frozen in this run, the "
+            "ledger now holds 34 day(s)") in out and "FROZE" not in out
 
 
 def test_n1_a_failed_write(capsys):

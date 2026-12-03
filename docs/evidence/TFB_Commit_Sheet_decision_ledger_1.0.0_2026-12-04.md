@@ -42,8 +42,9 @@ No record kept any of this per day.
 - `docs/reviews/TFB_Outside_Review_ChatGPT_Round2_2026-12-04.md`: round 2, as the owner received it.
 
 ## Evidence
-- `tests/test_decision_ledger.py`: 21 tests (D1, Q1 ×12, J1, S1, G1, N1 ×4, Y1).
+- `tests/test_decision_ledger.py`: 23 tests (D1, Q1 ×12, J1 ×2, S1, G1, N1 ×5, Y1).
 - Hand mutants: 42 of 42 killed. A first pass left two alive, both on the dry run's page. A test now reads the page through the dry run's log line, and a dry run on the first run makes no summary read.
+- Review fix (Codex, P2): the freeze job's name is now fixed by the ledger layout, the oldest day to freeze and an attempt number (`tfb_ledger_1-0-0_<day>_<n>`), never by the run. A rerun that finds the name taken (HTTP 409) reads that earlier job: still running, it waits for it; done, it adopts it and reads the ledger's days again; failed (nothing written), it tries the next attempt's name (at most 20). So a job left running after a timeout or a failed read can never be joined by a second `WRITE_APPEND` of the same rows. Tests: J1 rewritten, two new (an earlier job running, done, failed; a rerun adopting it); 23 tests in all; 16 more hand mutants, all killed.
 - The freeze SQL ran in BigQuery as a read on 1 Nov: 4,964 US rows (2,952 tradable), 255 Saudi rows, one key per row, and 1 US reason matching no rule.
 - Checks: ruff (E9, F63, F7, F82) clean; workflow audit 0 errors; render env contract current. The manifest pin, workflow and CI-verdict suites pass (63 + 125 tests).
 

@@ -70,7 +70,6 @@ import os
 import re
 import sys
 import time
-import uuid
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from scripts import news_board as nb
@@ -89,6 +88,7 @@ PAGES = ("Global_Markets", "Market_Leaders")      # the US universe, and the Sau
 DAY_TABLE = "global_markets"                       # the page table whose snapshot days define a day
 FIRST_DAY = _dt.date(2026, 10, 31)                 # the first full universe snapshot in the archive
 MAX_DAYS = 40                                      # days frozen in one run (the first backfill fits in one)
+MAX_ATTEMPTS = 20                                  # failed freeze jobs of the same oldest day before the run stops
 SHOW_DAYS = 20                                     # days on the page
 CUT_UTC_MINUTE = 8 * 60                            # a capture before 08:00 UTC precedes the US pre-market
 MIN_PRICE, MIN_CAP, MIN_DOLLAR_VOLUME = 5.0, 3e8, 1e6
@@ -228,40 +228,67 @@ def sql_freeze(ds: str, days: Sequence[_dt.date], run_id: str) -> str:
              cut=CUT_UTC_MINUTE, lv=LEDGER_VERSION, run=run)
 
 
-def freeze(session: Any, project: str, dataset: str, location: str, sql: str, run_id: str,
-           poll_s: float = 2.0, timeout_s: float = 600.0, sleep: Callable[[float], None] = time.sleep,
-           clock: Callable[[], float] = time.monotonic) -> int:
-    """One query job APPENDING to the ledger (created on the first run, partitioned by cut_date). A query job is
-    atomic: all the rows of the run, or none. Returns the bytes processed."""
-    job_id = "tfb_ledger_%s_%s" % (re.sub(r"[^0-9A-Za-z_-]", "", run_id or "") or "local", uuid.uuid4().hex[:8])
-    body = {
-        "jobReference": {"projectId": project, "jobId": job_id, "location": location},
-        "configuration": {"query": {
-            "query": sql, "useLegacySql": False,
-            "destinationTable": {"projectId": project, "datasetId": dataset, "tableId": TABLE},
-            "writeDisposition": "WRITE_APPEND", "createDisposition": "CREATE_IF_NEEDED",
-            "timePartitioning": {"type": "DAY", "field": "cut_date"},
-            "clustering": {"fields": ["page", "market", "symbol"]},
-        }, "labels": {"tfb": "decision_ledger"}},
-    }
-    resp = session.post("%s/projects/%s/jobs" % (BQ_API, project), json=body, timeout=60)
-    if resp.status_code not in (200, 201):
-        raise RuntimeError("the freeze job was refused (HTTP %s)" % resp.status_code)
-    job = resp.json() or {}
+def job_id(first: _dt.date, attempt: int) -> str:
+    """The freeze job's name: fixed by the ledger layout, the oldest day to freeze and the attempt. A run that finds
+    the name taken is looking at an earlier run's job for the same days: it waits for that job, never adds a second
+    one (a second WRITE_APPEND would duplicate every row)."""
+    return "tfb_ledger_%s_%s_%d" % (LEDGER_VERSION.replace(".", "-"), first.isoformat(), attempt)
+
+
+def _job_url(project: str, jid: str, location: str) -> str:
+    return "%s/projects/%s/jobs/%s?location=%s" % (BQ_API, project, jid, location)
+
+
+def _wait(session: Any, project: str, jid: str, location: str, job: Dict[str, Any], poll_s: float, timeout_s: float,
+          sleep: Callable[[float], None], clock: Callable[[], float]) -> Dict[str, Any]:
     deadline = clock() + timeout_s
-    while True:
-        status = job.get("status") or {}
-        if status.get("state") == "DONE":
-            if status.get("errorResult"):
-                raise RuntimeError("the freeze failed: %s" % text(status["errorResult"].get("message", "failed"))[:300])
-            return int(float(((job.get("statistics") or {}).get("query") or {}).get("totalBytesProcessed") or 0))
+    while ((job.get("status") or {}).get("state")) != "DONE":
         if clock() > deadline:
-            raise RuntimeError("the freeze job was not done after %d s" % int(timeout_s))
+            raise RuntimeError("the freeze job was not done after %d s; the next run waits for it, and adds no "
+                               "second one" % int(timeout_s))
         sleep(poll_s)
-        r = session.get("%s/projects/%s/jobs/%s?location=%s" % (BQ_API, project, job_id, location), timeout=60)
+        r = session.get(_job_url(project, jid, location), timeout=60)
         if r.status_code != 200:
             raise RuntimeError("the freeze job could not be read (HTTP %s)" % r.status_code)
         job = r.json() or {}
+    return job
+
+
+def freeze(session: Any, project: str, dataset: str, location: str, sql: str, first: _dt.date,
+           poll_s: float = 2.0, timeout_s: float = 600.0, sleep: Callable[[float], None] = time.sleep,
+           clock: Callable[[], float] = time.monotonic) -> Tuple[int, bool]:
+    """One query job APPENDING to the ledger (created on the first run, partitioned by cut_date). A query job is
+    atomic: all the rows of the run, or none. Returns (the bytes processed, whether the job was an earlier run's).
+    The job's name is fixed (job_id): an earlier run's job of the same name, still running or done, is waited for
+    and adopted; one that failed wrote nothing, and the next attempt's name is tried."""
+    for attempt in range(MAX_ATTEMPTS):
+        jid = job_id(first, attempt)
+        body = {
+            "jobReference": {"projectId": project, "jobId": jid, "location": location},
+            "configuration": {"query": {
+                "query": sql, "useLegacySql": False,
+                "destinationTable": {"projectId": project, "datasetId": dataset, "tableId": TABLE},
+                "writeDisposition": "WRITE_APPEND", "createDisposition": "CREATE_IF_NEEDED",
+                "timePartitioning": {"type": "DAY", "field": "cut_date"},
+                "clustering": {"fields": ["page", "market", "symbol"]},
+            }, "labels": {"tfb": "decision_ledger"}},
+        }
+        resp = session.post("%s/projects/%s/jobs" % (BQ_API, project), json=body, timeout=60)
+        earlier = resp.status_code == 409                # the name is taken: an earlier run's job
+        if earlier:
+            resp = session.get(_job_url(project, jid, location), timeout=60)
+            if resp.status_code != 200:
+                raise RuntimeError("an earlier freeze job could not be read (HTTP %s)" % resp.status_code)
+        elif resp.status_code not in (200, 201):
+            raise RuntimeError("the freeze job was refused (HTTP %s)" % resp.status_code)
+        job = _wait(session, project, jid, location, resp.json() or {}, poll_s, timeout_s, sleep, clock)
+        err = (job.get("status") or {}).get("errorResult")
+        if err and earlier:
+            continue                                     # it failed and wrote nothing: the next name
+        if err:
+            raise RuntimeError("the freeze failed: %s" % text(err.get("message", "failed"))[:300])
+        return int(float(((job.get("statistics") or {}).get("query") or {}).get("totalBytesProcessed") or 0)), earlier
+    raise RuntimeError("the freeze jobs of %s failed %d times; nothing written" % (first.isoformat(), MAX_ATTEMPTS))
 
 
 # ----------------------------------------------------------------------------- #
@@ -406,10 +433,16 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         _out("DAYS %d archived snapshot day(s) from %s, %d in the ledger, %d to freeze in this run (at most %d)"
              % (len(available), FIRST_DAY.isoformat(), len(frozen), len(todo), MAX_DAYS))
         if todo and not dry_run:
-            processed = freeze(session, project, dataset, loc, sql_freeze(ds, todo, run_id), run_id,
-                               sleep=sleep or _SLEEP)
-            _out("FROZE %d day(s), %s to %s (%.2f GB processed)" % (len(todo), todo[0].isoformat(),
-                                                                     todo[-1].isoformat(), processed / 1e9))
+            processed, earlier = freeze(session, project, dataset, loc, sql_freeze(ds, todo, run_id), todo[0],
+                                        sleep=sleep or _SLEEP)
+            if earlier:                                  # its days, not this run's plan: read the ledger again
+                frozen = [d for d in (day(r.get("d")) for r in query(session, project, loc, sql_frozen(ds))) if d]
+                _out("an earlier run's freeze job from %s was found and is done; nothing more frozen in this run, "
+                     "the ledger now holds %d day(s)" % (todo[0].isoformat(), len(set(frozen))))
+                todo = []
+            else:
+                _out("FROZE %d day(s), %s to %s (%.2f GB processed)" % (len(todo), todo[0].isoformat(),
+                                                                         todo[-1].isoformat(), processed / 1e9))
         elif todo:
             _out("dry run: would freeze %d day(s), %s to %s" % (len(todo), todo[0].isoformat(), todo[-1].isoformat()))
         held = sorted(set(frozen) | (set(todo) if not dry_run else set()))
