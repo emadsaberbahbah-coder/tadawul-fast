@@ -4,6 +4,21 @@ scripts/selection_audit.py
 ================================================================================
 TFB Selection Audit - what each restriction kept out, and what that group did next
 --------------------------------------------------------------------------------
+v1.3.0 (2026-12-04)
+  WHY: the outside review of the decision pipeline, round 2 (ChatGPT, 4 Dec 2026, with the owner; recorded in
+       docs/reviews/), found an ordering defect in v1.2.0: the read joined each name's later price, and dropped the
+       names without a usable one (no later row, a move beyond a factor of three, a price that was not a close),
+       BEFORE it ranked the names within their sector and into fifths. A set chosen that way is chosen knowing which
+       names will have a result: when the best name of a sector has no later price, the next one takes its seat after
+       the fact. In a three-name check (A, B, C) the top two became B and C when A had no later price. At decision
+       time the two were A and B, and A's result is unknown. The same holds for the eligible pool and the fifths.
+  WHAT: the sets are FROZEN AT ENTRY. Every tradable name of the base snapshot is ranked and grouped before any
+       later price is joined; the later price is joined afterwards (a left join), and a name without a usable one
+       stays in its set as UNRESOLVED: it is left out of the average, never replaced, and counted. Each group row
+       now carries its unresolved count. The names without a result are reported by reason (no later row, moved more
+       than three times, a price that was not a close), where v1.2.0 counted only the last as 'stale'. The page shows
+       them in each latest window and under the sets and the scoring check; the run log counts them by reason.
+       Nothing else changes; the groups of the other cuts were already decided by the base snapshot alone.
 v1.2.0 (2026-12-03, night)
   WHY: owner, 3 Dec 2026 18:47 Riyadh (in Arabic: a deep review over a larger number of names, then build what is
        required), after the review of the 132 monthly US sector leaders of 2026 he sent. Read that night on the
@@ -98,7 +113,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from scripts import news_board as nb
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 _SLEEP = time.sleep
 
 UTC = _dt.timezone.utc
@@ -144,6 +159,8 @@ FACTORS: Tuple[Tuple[str, str, str], ...] = (
     ("confidence", "forecast_confidence_pts", "Forecast confidence"),
 )
 FIFTHS = 5
+# v1.3.0: why a name of the base snapshot has no result (the order is the order they are tested in)
+UNRESOLVED = ("no later row", "moved more than three times", "a price that was not a close")
 SECTOR_CUTS = (("sector", "IFNULL(NULLIF(sec, ''), '(none)')"),
                ("sector_inv", "IF(inv = 'INVESTABLE', IFNULL(NULLIF(sec, ''), '(none)'), NULL)"))
 CUT_TITLE = (("all", "All tradable names"), ("status", "By investability status"), ("rating", "By the engine's rating"),
@@ -285,7 +302,10 @@ def plan(days: Sequence[_dt.date], index: Dict[_dt.date, float]) -> Tuple[List[D
 def sql_audit(ds: str, windows: Sequence[Dict[str, Any]]) -> str:
     """One row per window, cut and group: the names, the group's average, and how many beat the market, rose 15
     points over it or fell 15 behind it. A name counts only when both of its prices were refreshed after the close
-    of the session they are measured from; the others come back as one row a window (cut 'stale')."""
+    of the session they are measured from. v1.3.0: every tradable name of the base snapshot is in the read, and the
+    sets ranked from it are formed before any later price is joined; a name without a usable later price stays in its
+    set as unresolved (left out of the average, counted in `unres`), and the unresolved names come back by reason
+    (cut 'unresolved')."""
     w = ", ".join("STRUCT(DATE '%s' AS d0, '%s' AS hz, DATE '%s' AS d1, %.6f AS mkt, TIMESTAMP '%s %s+00' AS t0, "
                   "TIMESTAMP '%s %s+00' AS t1)"
                   % (x["base"].isoformat(), x["hz"], x["end"].isoformat(), x["mkt"], x["ref0"].isoformat(), CLOSE_UTC,
@@ -337,45 +357,60 @@ def sql_audit(ds: str, windows: Sequence[Dict[str, Any]]) -> str:
         "WHERE snapshot_date IN ({days}) AND {us} AND {early} "
         "QUALIFY ROW_NUMBER() OVER (PARTITION BY snapshot_date, symbol ORDER BY captured_at DESC) = 1), "
         "j0 AS (SELECT w.d0, w.hz, w.mkt, a.symbol, a.cap, a.risk, a.reco, a.inv, a.why, a.score, a.off_high, a.sec{fpass}, "
-        "(b.p / a.p - 1) * 100 AS ret, IFNULL(a.upd >= w.t0 AND b.upd >= w.t1, FALSE) AS clean "
-        "FROM w JOIN snap a ON a.d = w.d0 JOIN snap b ON b.d = w.d1 AND b.symbol = a.symbol "
-        "WHERE a.p >= {price} AND a.cap >= {cap} AND a.vol * a.p >= {dv} AND b.p / a.p BETWEEN {lo} AND {hi}), "
-        "j AS (SELECT * FROM j0 WHERE clean), "
-        "j3 AS (SELECT *, {elig} AS elig FROM j WHERE hz = '{main}'), "
+        "CASE WHEN b.symbol IS NULL THEN '{u_row}' WHEN b.p / a.p NOT BETWEEN {lo} AND {hi} THEN '{u_move}' "
+        "WHEN NOT IFNULL(a.upd >= w.t0 AND b.upd >= w.t1, FALSE) THEN '{u_close}' END AS unres, b.p AS p1, a.p AS p0 "
+        "FROM w JOIN snap a ON a.d = w.d0 LEFT JOIN snap b ON b.d = w.d1 AND b.symbol = a.symbol "
+        "WHERE a.p >= {price} AND a.cap >= {cap} AND a.vol * a.p >= {dv}), "
+        "j1 AS (SELECT * EXCEPT (p0, p1), IF(unres IS NULL, (p1 / p0 - 1) * 100, NULL) AS ret FROM j0), "
+        "j AS (SELECT * FROM j1 WHERE unres IS NULL), "
+        "j3 AS (SELECT *, {elig} AS elig FROM j1 WHERE hz = '{main}'), "
         "j4 AS (SELECT *, IF(elig, ROW_NUMBER() OVER (PARTITION BY d0, elig, sec ORDER BY score DESC, symbol), NULL) AS rk"
         "{tiles} FROM j3), "
-        "u AS ({union} UNION ALL SELECT d0, hz, 'stale' AS cut, 'stale' AS grp, ret, mkt FROM j0 WHERE NOT clean) "
-        "SELECT CAST(d0 AS STRING) AS base_date, hz, cut, grp, COUNT(*) AS n, AVG(ret) AS avg_ret, "
-        "COUNTIF(ret > mkt) AS beat, COUNTIF(ret - mkt >= {big}) AS won, COUNTIF(ret - mkt <= -{big}) AS lost "
+        "u AS ({union} UNION ALL SELECT d0, hz, 'unresolved' AS cut, unres AS grp, ret, mkt FROM j1 WHERE unres IS NOT NULL) "
+        "SELECT CAST(d0 AS STRING) AS base_date, hz, cut, grp, COUNT(ret) AS n, AVG(ret) AS avg_ret, "
+        "COUNTIF(ret > mkt) AS beat, COUNTIF(ret - mkt >= {big}) AS won, COUNTIF(ret - mkt <= -{big}) AS lost, "
+        "COUNTIF(ret IS NULL) AS unres "
         "FROM u WHERE grp IS NOT NULL GROUP BY d0, hz, cut, grp "
-        "HAVING COUNT(*) >= {min_n} OR (cut = 'status' AND grp = 'INVESTABLE') OR cut IN ('stale', 'sector_inv', 'arm') "
+        "HAVING COUNT(ret) >= {min_n} OR (cut = 'status' AND grp = 'INVESTABLE') "
+        "OR cut IN ('unresolved', 'sector_inv', 'arm') "
         "ORDER BY d0, hz, cut, n DESC"
     ).format(w=w, ds=ds, days=days, us=_US, early=_EARLY, price="%g" % MIN_PRICE, cap="%d" % MIN_CAP,
              dv="%d" % MIN_DOLLAR_VOLUME, lo="%.6f" % (1.0 / MOVE_MAX), hi="%g" % MOVE_MAX, union=union,
-             big="%g" % BIG, min_n=MIN_NAMES, fcols=fcols, fpass=fpass, elig=elig, main=MAIN, tiles=tiles)
+             big="%g" % BIG, min_n=MIN_NAMES, fcols=fcols, fpass=fpass, elig=elig, main=MAIN, tiles=tiles,
+             u_row=UNRESOLVED[0], u_move=UNRESOLVED[1], u_close=UNRESOLVED[2])
 
 
 def parse(rows: Sequence[Dict[str, Any]], windows: Sequence[Dict[str, Any]]
-          ) -> Tuple[List[Dict[str, Any]], Dict[Tuple[_dt.date, str], int]]:
-    """(the read as typed rows, each with its window's end and market move; per window, the names left out because
-    a price of theirs was not a close). A row of no planned window, or without a count or an average, is dropped."""
+          ) -> Tuple[List[Dict[str, Any]], Dict[Tuple[_dt.date, str], Dict[str, int]]]:
+    """(the read as typed rows, each with its window's end and market move and its unresolved count; per window, the
+    names of the base snapshot without a result, by reason). A row of no planned window, or without a count or an
+    average, is dropped."""
     by = {(w["base"], w["hz"]): w for w in windows}
-    out, stale = [], {}
+    out, unresolved = [], {}
     for r in rows or []:
         w = by.get((day(r.get("base_date")), text(r.get("hz"))))
+        if w is None:
+            continue
+        if text(r.get("cut")) == "unresolved":
+            k = int(num(r.get("unres")) or 0)
+            if k > 0 and text(r.get("grp")):
+                unresolved.setdefault((w["base"], w["hz"]), {})[text(r.get("grp"))] = k
+            continue
         n, avg = num(r.get("n")), num(r.get("avg_ret"))
-        if w is None or not n or n < 1:
-            continue
-        if text(r.get("cut")) == "stale":
-            stale[(w["base"], w["hz"])] = int(n)
-            continue
-        if avg is None:
+        if not n or n < 1 or avg is None:
             continue
         n, won, lost = int(n), int(num(r.get("won")) or 0), int(num(r.get("lost")) or 0)
         out.append({"base": w["base"], "hz": w["hz"], "end": w["end"], "mkt": w["mkt"], "cut": text(r.get("cut")),
                     "grp": text(r.get("grp")), "n": n, "avg": avg, "beat": 100.0 * (num(r.get("beat")) or 0.0) / n,
-                    "won_n": won, "lost_n": lost, "won": 100.0 * won / n, "lost": 100.0 * lost / n})
-    return out, stale
+                    "won_n": won, "lost_n": lost, "won": 100.0 * won / n, "lost": 100.0 * lost / n,
+                    "unres": int(num(r.get("unres")) or 0)})
+    return out, unresolved
+
+
+def unresolved_words(by_reason: Dict[str, int]) -> str:
+    """'3 (1 no later row, 2 a price that was not a close)': the count and its reasons, in the tested order."""
+    parts = ["%d %s" % (by_reason[k], k) for k in UNRESOLVED if by_reason.get(k)]
+    return "%d (%s)" % (sum(by_reason.values()), ", ".join(parts)) if parts else "0"
 
 
 # ----------------------------------------------------------------------------- #
@@ -497,7 +532,7 @@ def _f(v: Optional[float], nd: int = 1, sign: bool = True) -> str:
 
 def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, meta: Optional[Dict[str, Any]] = None) -> List[List[Any]]:
     meta = meta or {}
-    stale = meta.get("stale") or {}
+    unresolved = meta.get("unresolved") or {}
     pad = [""] * WIDTH
 
     def line(*cells: Any) -> List[Any]:
@@ -539,6 +574,11 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, meta: Optional[Dict[st
         last, inv = r["last"] or {}, r["last_inv"] or {}
         out.append(line(r["name"], r["months"], r["ok"], _f(r["gap"]), last.get("n", ""), _f(last.get("avg"), 2),
                         inv.get("n", ""), _f(inv.get("avg"), 2), arm_reading(r)))
+    lasts = [r["last"] for r in restriction_rows(rows, ARMS) if r["last"]]
+    if lasts:
+        out.append(line("Frozen at entry: each set is chosen from every tradable name of the base snapshot before any "
+                        "later price is known; latest month, names in a set without a result (left out, not "
+                        "replaced): %s" % "; ".join("%d of %d" % (x.get("unres", 0), x["n"] + x.get("unres", 0)) for x in lasts)))
     out.append(line())
     out.append(line("3. SCORING CHECK - does each score rank the names? The top fifth of the tradable names by the "
                     "score against the bottom fifth, over four weeks, one window a calendar month"))
@@ -550,6 +590,12 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, meta: Optional[Dict[st
         out.append(line(r["name"], r["months"], r["ok"], _f(r["gap"]),
                         top["base"].isoformat() if top else "", _f(top.get("avg"), 2), _f(bot.get("avg"), 2),
                         top.get("n", ""), factor_reading(r)))
+    fifths = [x for r in factor_rows(rows) for x in (r["top"], r["bottom"]) if x]
+    if fifths:
+        out.append(line("Frozen at entry: the fifths are cut from every tradable name of the base snapshot before any "
+                        "later price is known; latest month, names in a fifth without a result (left out, not "
+                        "replaced): %d of %d" % (sum(x.get("unres", 0) for x in fifths),
+                                                 sum(x["n"] + x.get("unres", 0) for x in fifths))))
     section = 3
     for hz, _, word in HORIZONS:
         have = sorted({r["base"] for r in rows if r["hz"] == hz})
@@ -561,9 +607,9 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, meta: Optional[Dict[st
         out.append(line("%d. THE LATEST WINDOW OF %s - the universe of %s, read again on %s (the market: %s %%)"
                         % (section, word.upper(), have[-1].isoformat(), got[0]["end"].isoformat(),
                            _f(got[0]["mkt"], 2))))
-        if stale.get((have[-1], hz)):
-            out.append(line("%d name(s) left out: a price of theirs was last refreshed before the close it is "
-                            "measured from" % stale[(have[-1], hz)]))
+        if unresolved.get((have[-1], hz)):
+            out.append(line("Names of the base snapshot without a result, left out of every average: %s"
+                            % unresolved_words(unresolved[(have[-1], hz)])))
         whole = next((r for r in got if r["cut"] == "all"), None)
         if whole is not None:
             inv = next((r for r in got if (r["cut"], r["grp"]) == INVESTABLE), None) or {}
@@ -614,7 +660,9 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, meta: Optional[Dict[st
               "snapshot cut before %02d:00 UTC is read, and in it only a price refreshed after the close of that "
               "session (%s UTC): the page's prices are those of its last refresh, and on a weekday that is often "
               "before the close. Prices are not adjusted for dividends; a name absent from the later snapshot, or "
-              "whose price moved by more than a factor of %g, is left out."
+              "whose price moved by more than a factor of %g, is left out. Every set is formed from the base "
+              "snapshot before any result is known: a name without a result stays in its set, unresolved, and is "
+              "never replaced by the next one."
               % (INDEX, CUT_UTC_MINUTE // 60, CLOSE_UTC[:5], MOVE_MAX),
               "A restriction is read against the investable names of the same window. A month counts for it when "
               "the names it kept out averaged at least as much as the investable names. %d such separate months "
@@ -681,22 +729,26 @@ def run_once(dry_run: bool, if_new: bool = False, book=None, session=None, now: 
     if len(raw) >= MAX_READ:                      # a capped read is never scored as the whole
         _out("ERROR: the read filled one result page (%d rows); nothing written" % len(raw))
         return 2
-    rows, stale = parse(raw, windows)
+    rows, unresolved = parse(raw, windows)
     if not rows:
         _out("ERROR: no audit row; the previous tab is left in place")
         return 2
     rest = restriction_rows(rows)
     arms, facts = restriction_rows(rows, ARMS), factor_rows(rows)
     scored = {(r["base"], r["hz"]) for r in rows}
-    _out("RECORD %d row(s) over %d window(s), %d without a closing price; %d name-window(s) left out for a price "
-         "that was not a close; %d separate month(s); %d restriction(s) with a case to lift; %d alternative set(s) "
+    reasons: Dict[str, int] = {}
+    for v in unresolved.values():
+        for k, c in v.items():
+            reasons[k] = reasons.get(k, 0) + c
+    _out("RECORD %d row(s) over %d window(s), %d without a closing price; name-windows without a result: %s; "
+         "%d separate month(s); %d restriction(s) with a case to lift; %d alternative set(s) "
          "with a case; %d of %d score(s) ranking the wrong way"
-         % (len(rows), len(scored), len(windows) - len(scored), sum(stale.values()), len(month_windows(rows)),
+         % (len(rows), len(scored), len(windows) - len(scored), unresolved_words(reasons), len(month_windows(rows)),
             sum(1 for r in rest if r["ok"] >= MONTHS_TO_LIFT), sum(1 for r in arms if r["ok"] >= MONTHS_TO_LIFT),
             sum(1 for r in facts if factor_reading(r).startswith("ranks the names the wrong way")), len(facts)))
     page = page_rows(rows, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
                      {"days": len(days), "late": late, "waiting": waiting, "empty": len(windows) - len(scored),
-                      "stale": stale})
+                      "unresolved": unresolved})
     if dry_run:
         _out("dry run: %d line(s) computed, nothing written" % len(page))
         return 0
