@@ -506,7 +506,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-03: 1.2.0 -> 1.3.0 (arm J: A's orders, sold at the open after the first close under the 21-session
     # average; A AGAINST J and each arm's closed trades in money, observe only).
     # 2026-12-03 (pin only): 1.3.0 -> 1.3.1 (a lot sold before the book starts is not read for prices; the note).
-    ("paper_book", "1.3.1", "paper book"),
+    # 2026-12-03: 1.3.1 -> 1.4.0 (each arm on the market's rising and falling days; arm K: A's orders with the idle
+    # cash in the index; observe only).
+    ("paper_book", "1.4.0", "paper book"),
     # 2026-11-29 (new script, pinned on arrival): the Rebound_Watch tab - the fallen US names analysts still see well
     # above the price, frozen once a US weekday in BigQuery rebound_watch_log for the paper book's arm E (observe).
     ("rebound_watch", "1.0.0", "rebound watch"),
