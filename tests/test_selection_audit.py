@@ -13,6 +13,9 @@
   N1  the run: off / bad dataset / failed read / no day / no window / nothing new / a capped read / no row write
       nothing; a dry run writes nothing; a run writes the tab; the run log gives counts and dates only
   Y1  the workflow, the deployment pin, the CI lane
+  S1  (v1.1.0) the sector cut
+  V1  (v1.2.0) the large REDUCE / SELL names, the eligible pool and the best scores of each sector in it, the scoring
+      check: the read, the months, the readings, the two sections of the page, the run log
 
 Synthetic figures only. Run: pytest -q tests/test_selection_audit.py
 """
@@ -187,7 +190,10 @@ def test_a1_the_audit_read():
     assert ("STRUCT(DATE '2026-11-22' AS d0, '1W' AS hz, DATE '2026-11-29' AS d1, 4.201681 AS mkt, "
             "TIMESTAMP '2026-11-20 21:05:00+00' AS t0, TIMESTAMP '2026-11-27 21:05:00+00' AS t1)])), ") in q
     # only the snapshot days of the windows are read, each once, of the universe page, cut before 08:00 UTC
-    assert ("last_updated_at AS upd, sector AS sec FROM `%s.v_universe` WHERE snapshot_date IN (DATE '2026-11-01', DATE '2026-11-08', "
+    assert ("last_updated_at AS upd, sector AS sec, overall_score AS f_overall, sector_adj_score AS f_sector_adj, "
+            "momentum_score AS f_momentum, quality_score AS f_quality, value_score AS f_value, growth_score AS f_growth, "
+            "risk_score AS f_risk, from_52w_high_pct AS f_high, expected_roi_1m_pct AS f_forecast_1m, "
+            "forecast_confidence_pts AS f_confidence FROM `%s.v_universe` WHERE snapshot_date IN (DATE '2026-11-01', DATE '2026-11-08', "
             "DATE '2026-11-15', DATE '2026-11-22', DATE '2026-11-29') AND source_page = 'Global_Markets' AND "
             "REGEXP_CONTAINS(symbol, r'\\.US$') AND current_price > 0 AND DATE(captured_at) = snapshot_date AND "
             "EXTRACT(HOUR FROM captured_at) * 60 + EXTRACT(MINUTE FROM captured_at) < 480 "
@@ -195,11 +201,14 @@ def test_a1_the_audit_read():
     assert "snapshot_date >=" not in q
     # the names an account can trade, and a move beyond a factor of three left out
     # the later price over the base's; a price counts only when refreshed after the close it is measured from
-    assert "a.score, a.off_high, a.sec, (b.p / a.p - 1) * 100 AS ret" in q
+    assert ("j0 AS (SELECT w.d0, w.hz, w.mkt, a.symbol, a.cap, a.risk, a.reco, a.inv, a.why, a.score, a.off_high, a.sec, "
+            "a.f_overall, a.f_sector_adj, a.f_momentum, a.f_quality, a.f_value, a.f_growth, a.f_risk, a.f_high, "
+            "a.f_forecast_1m, a.f_confidence, (b.p / a.p - 1) * 100 AS ret") in q
     assert ("(b.p / a.p - 1) * 100 AS ret, IFNULL(a.upd >= w.t0 AND b.upd >= w.t1, FALSE) AS clean "
             "FROM w JOIN snap a ON a.d = w.d0 JOIN snap b ON b.d = w.d1 AND b.symbol = a.symbol "
             "WHERE a.p >= 5 AND a.cap >= 300000000 AND a.vol * a.p >= 1000000 AND b.p / a.p BETWEEN 0.333333 AND 3), "
-            "j AS (SELECT * FROM j0 WHERE clean), u AS (SELECT d0, hz, 'all' AS cut, 'all' AS grp, ret, mkt FROM j ") in q
+            "j AS (SELECT * FROM j0 WHERE clean), j3 AS (SELECT *, ") in q
+    assert " u AS (SELECT d0, hz, 'all' AS cut, 'all' AS grp, ret, mkt FROM j " in q
     assert " UNION ALL SELECT d0, hz, 'stale' AS cut, 'stale' AS grp, ret, mkt FROM j0 WHERE NOT clean) SELECT " in q
     assert sa.CLOSE_UTC == "21:05:00"
     assert (sa.MIN_PRICE, sa.MIN_CAP, sa.MIN_DOLLAR_VOLUME, sa.MOVE_MAX, sa.BIG, sa.MIN_NAMES) == (5.0, 3e8, 1e6, 3.0, 15.0, 15)
@@ -209,7 +218,7 @@ def test_a1_the_audit_read():
     assert (" UNION ALL SELECT d0, hz, 'sector' AS cut, IFNULL(NULLIF(sec, ''), '(none)') AS grp, ret, mkt FROM j "
             "WHERE hz = '4W' UNION ALL SELECT d0, hz, 'sector_inv' AS cut, IF(inv = 'INVESTABLE', "
             "IFNULL(NULLIF(sec, ''), '(none)'), NULL) AS grp, ret, mkt FROM j WHERE hz = '4W' UNION ALL ") in q
-    assert q.count(" UNION ALL ") == 10 and q.count(" FROM j0 ") == 2 and q.count(" FROM j UNION ALL ") == 8 and [c for c, _ in sa.CUT_TITLE] == [
+    assert q.count(" UNION ALL ") == 11 and q.count(" FROM j0 ") == 2 and q.count(" FROM j UNION ALL ") == 8 and [c for c, _ in sa.CUT_TITLE] == [
         "all", "status", "rating", "reason", "risk", "risk_out", "score", "high"]
     assert ("WHEN reco IN ('BUY', 'ACCUMULATE', 'STRONG_BUY') THEN 'buy' WHEN reco = 'HOLD' THEN 'hold' "
             "WHEN reco IN ('REDUCE', 'SELL') THEN 'reduce or sell' "
@@ -222,11 +231,12 @@ def test_a1_the_audit_read():
         "SELECT CAST(d0 AS STRING) AS base_date, hz, cut, grp, COUNT(*) AS n, AVG(ret) AS avg_ret, "
         "COUNTIF(ret > mkt) AS beat, COUNTIF(ret - mkt >= 15) AS won, COUNTIF(ret - mkt <= -15) AS lost "
         "FROM u WHERE grp IS NOT NULL GROUP BY d0, hz, cut, grp "
-        "HAVING COUNT(*) >= 15 OR (cut = 'status' AND grp = 'INVESTABLE') OR cut IN ('stale', 'sector_inv') "
+        "HAVING COUNT(*) >= 15 OR (cut = 'status' AND grp = 'INVESTABLE') OR cut IN ('stale', 'sector_inv', 'arm') "
         "ORDER BY d0, hz, cut, n DESC")
     # every restriction names a group the read makes
     for _, (cut, grp) in sa.RESTRICTIONS:
-        assert "'%s' AS cut" % cut in q and (grp in q or cut in ("risk_out", "status", "reason")), (cut, grp)
+        assert ("'%s' AS cut" % cut in q or "STRUCT('%s' AS cut" % cut in q) and (
+            grp in q or cut in ("risk_out", "status", "reason")), (cut, grp)
     one = sa.sql_audit(DS, [{"base": D("2026-11-02"), "hz": "4W", "end": D("2026-11-30"), "mkt": -3.6256814,
                              "ref0": D("2026-10-30"), "ref1": D("2026-11-27")}])
     assert ("UNNEST([STRUCT(DATE '2026-11-02' AS d0, '4W' AS hz, DATE '2026-11-30' AS d1, -3.625681 AS mkt, "
@@ -306,7 +316,8 @@ def test_r1_the_restrictions_over_the_months():
     got = {r["name"]: r for r in sa.restriction_rows(rows)}
     assert list(got) == [n for n, _ in sa.RESTRICTIONS] == [
         "Rated REDUCE or SELL", "Rated HOLD (engine neutral)", "Rated STRONG SELL or AVOID", "The conservative gate",
-        "Moderate risk, kept out", "High risk, kept out", "All the names on the watch list"]
+        "Moderate risk, kept out", "High risk, kept out", "All the names on the watch list",
+        "Rated REDUCE or SELL, 2 billion or more, low or moderate risk"]
     rs = got["Rated REDUCE or SELL"]                       # +3.0, +1.0, +3.0, -4.0 against the investable names
     assert (rs["months"], rs["ok"]) == (4, 3) and rs["gap"] == pytest.approx((3.0 + 1.0 + 3.0 - 4.0) / 4)
     assert rs["last"]["avg"] == 2.0 and rs["last"]["n"] == 1500 and rs["last_inv"]["avg"] == 6.0
@@ -325,7 +336,7 @@ def test_r1_the_restrictions_over_the_months():
     assert (strong["months"], strong["ok"]) == (1, 0) and strong["gap"] == pytest.approx(-11.0)
     assert got["All the names on the watch list"]["gap"] == pytest.approx(1.4)
     none = sa.restriction_rows([])
-    assert [(r["months"], r["ok"], r["gap"], r["last"], r["last_inv"]) for r in none] == [(0, 0, None, None, None)] * 7
+    assert [(r["months"], r["ok"], r["gap"], r["last"], r["last_inv"]) for r in none] == [(0, 0, None, None, None)] * 8
 
     assert sa.MONTHS_TO_LIFT == 3
     assert sa.restriction_reading(none[0]) == "no separate month read yet"
@@ -383,9 +394,14 @@ def test_g1_the_page():
     assert heads == [
         "1. EACH RESTRICTION OVER THE MONTHS (one 4W window a calendar month, the month's first with 15 investable "
         "names or more; against the investable names of the same window)",
-        "2. THE LATEST WINDOW OF ONE WEEK - the universe of 2026-11-23, read again on 2026-11-30 (the market: +5.58 %)",
-        "3. THE LATEST WINDOW OF FOUR WEEKS - the universe of 2026-11-02, read again on 2026-11-30 (the market: -3.63 %)",
-        "4. WEEK BY WEEK - the average over one week, the last 12 base weeks"]      # no two-week window: no section
+        "2. ALTERNATIVE SETS OVER THE MONTHS (the same months; against the investable names of the same window; "
+        "four weeks)",
+        "3. SCORING CHECK - does each score rank the names? The top fifth of the tradable names by the score against "
+        "the bottom fifth, over four weeks, one window a calendar month",
+        "4. THE LATEST WINDOW OF ONE WEEK - the universe of 2026-11-23, read again on 2026-11-30 (the market: +5.58 %)",
+        "5. THE LATEST WINDOW OF FOUR WEEKS - the universe of 2026-11-02, read again on 2026-11-30 (the market: -3.63 %)",
+        "6. WEEK BY WEEK - the average over one week, the last 12 base weeks"]      # no two-week window: no section
+    heads = heads[:1] + heads[3:]                         # sections 2 and 3: see V1
     i = cut.index([heads[0]])
     assert cut[i + 1] == ["Restriction", "Separate months read", "Months the names kept out did at least as well",
                           "Average gap to the investable names, points", "Names kept out, latest month",
@@ -397,7 +413,7 @@ def test_g1_the_page():
     assert cut[i + 7] == ["High risk, kept out", 1, 0, "-3.0", 833, "-6.53", 65, "-3.52",
                           "0 of 1 separate month(s) read; a case to lift it needs 3"]
     assert p[i + 5] == ["The conservative gate", 0, 0, "", "", "", "", "", "no separate month read yet"]
-    assert len([r for r in cut[i + 2:i + 9] if r]) == 7 and cut[i + 9] == []
+    assert len([r for r in cut[i + 2:i + 10] if r]) == 8 and cut[i + 10] == []
 
     j = cut.index([heads[1]])                             # the latest week: no investable name, no stale price
     assert cut[j + 1] == ["Large moves: 60 name(s) ended 15 points or more over the market, 0 of them investable; "
@@ -437,20 +453,26 @@ def test_g1_the_page():
     assert cut[m + 6][0].endswith("3 such separate months make a case to lift it; fewer make none. A month is read "
                                   "only when it has 15 investable names or more. The page decides nothing: lifting a "
                                   "restriction is the owner's.")
-    assert cut[m + 7] == ["A group under 15 names is not shown, the investable names excepted. A window waits for the "
-                          "index when a session it needs is not archived yet."] and len(cut) == m + 8
+    assert cut[m + 7][0].startswith("The alternative sets are read the same way, four weeks only: the eligible pool "
+                                    "is the names of 2 billion or more, not rated STRONG SELL or AVOID and within 30% "
+                                    "of their 52-week high, with a sector; the best overall scores are the 2 highest")
+    assert cut[m + 8][0].startswith("The scoring check ranks the tradable names of each month's four-week window by "
+                                    "each score into five equal fifths") and "3 months make a reading." in cut[m + 8][0]
+    assert cut[m + 9] == ["A group under 15 names is not shown, the investable names and the alternative sets excepted. "
+                          "A window waits for the index when a session it needs is not archived yet."] and len(cut) == m + 10
 
     # the week table keeps the last twelve base weeks, and a missing other group is a blank, not "none"
     many = [prow((D("2026-06-01") + dt.timedelta(days=7 * i)).isoformat(), "all", "all", float(i), hz="1W", mkt=1.0)
             for i in range(14)]
     wk = [[c for c in r if c != ""] for r in sa.page_rows(many, "s")]
-    t = next(n for n, r in enumerate(wk) if r and str(r[0]).startswith("3. WEEK BY WEEK"))
+    t = next(n for n, r in enumerate(wk) if r and str(r[0]).startswith("5. WEEK BY WEEK"))
     assert [r[0] for r in wk[t + 2:t + 14]] == [(D("2026-06-15") + dt.timedelta(days=7 * i)).isoformat() for i in range(12)]
     assert wk[t + 2] == ["2026-06-15", "+1.00", 0, "none", "+2.00"] and wk[t + 14] == []
     assert sa.page_rows(many, "s")[t + 2][:8] == ["2026-06-15", "+1.00", 0, "none", "", "", "", "+2.00"]
     empty = [[c for c in r if c != ""] for r in sa.page_rows([], "s")]
     assert empty[3] == ["0 snapshot day(s) read, 0 left out (cut at or after 08:00 UTC) | 0 window(s) scored over 0 base "
-                        "week(s), 0 waiting for the index, 0 without a closing price"] and not any(str(r[0]).startswith("2. ") for r in empty if r)
+                        "week(s), 0 waiting for the index, 0 without a closing price"]
+    assert [str(r[0])[:3] for r in empty if r and re.match(r"\d\. ", str(r[0]))] == ["1. ", "2. ", "3. "]   # always shown
     assert sa._f(None) == "" and sa._f(-0.004, 2) == "+0.00" and sa._f(0.004, 2, False) == "0.00"
     assert sa._f(1234.5) == "+1,234.5" and sa._f(-0.05, 1) == "-0.1" and sa._f(48.2, 0, False) == "48"
 
@@ -556,7 +578,8 @@ def test_n1_the_run(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "DAYS 32 snapshot day(s) read, 1 left out (cut late); 28 index session(s); 8 window(s) ready, 0 waiting" in out
     assert ("RECORD 10 row(s) over 3 window(s), 5 without a closing price; 28 name-window(s) left out for a price "
-            "that was not a close; 1 separate month(s); 0 restriction(s) with a case to lift") in out
+            "that was not a close; 1 separate month(s); 0 restriction(s) with a case to lift; 0 alternative set(s) "
+            "with a case; 0 of 10 score(s) ranking the wrong way") in out
     assert re.search(r"dry run: \d+ line\(s\) computed, nothing written", out)
 
     b = Book({})                                             # the tab is made when it is not there
@@ -666,9 +689,9 @@ def test_s1_by_sector():
     assert sa.spread_reading(tie).startswith("Investable names: 10; 5 of them (50%) in Financial Services;")
     p = [[c for c in r if c != ""] for r in sa.page_rows(rows, "s")]
     heads = [r[0] for r in p if r and re.match(r"\d\. ", str(r[0]))]
-    assert heads[3] == "4. BY SECTOR - the latest 4W window, the universe of 2026-11-02 (the market: -3.63 %)"
-    assert heads[4].startswith("5. WEEK BY WEEK")
-    i = p.index([heads[3]])
+    assert heads[5] == "6. BY SECTOR - the latest 4W window, the universe of 2026-11-02 (the market: -3.63 %)"
+    assert heads[6].startswith("7. WEEK BY WEEK")
+    i = p.index([heads[5]])
     assert p[i + 1] == ["Investable names: 43; 40 of them (93%) in Financial Services; 1 of the 4 sectors had none."]
     assert p[i + 4] == ["Healthcare", 418, "+0.58", "+4.21", "55", 70, 2, "+1.40", 1]
     assert p[i + 2] == ["Sector", "Names", "Average %", "Points over the market", "Beat the market %",
@@ -680,3 +703,124 @@ def test_s1_by_sector():
     assert p[i + 7] == []
     assert sa.MAIN == "4W" and [c for c, _ in sa.SECTOR_CUTS] == ["sector", "sector_inv"]
     assert not any(c in ("sector", "sector_inv") for c, _ in sa.CUT_TITLE)   # not repeated in the window tables
+
+
+# ----------------------------------------------------------------------------- V1 (v1.2.0)
+def test_v1_the_read():
+    windows, _ = sa.plan(DAYS, INDEX)
+    q = sa.sql_audit(DS, windows)
+    assert (sa.ARM_CAP, sa.ARM_OFF_HIGH, sa.ARM_PER_SECTOR, sa.FIFTHS) == (2e9, -30.0, 2, 5)
+    assert [k for k, _, _ in sa.FACTORS] == ["overall", "sector_adj", "momentum", "quality", "value", "growth", "risk",
+                                              "high", "forecast_1m", "confidence"]
+    assert [c for _, c, _ in sa.FACTORS] == ["overall_score", "sector_adj_score", "momentum_score", "quality_score",
+                                              "value_score", "growth_score", "risk_score", "from_52w_high_pct",
+                                              "expected_roi_1m_pct", "forecast_confidence_pts"]
+    # the pool and the ranks are read at four weeks only, from the clean names
+    assert ("j3 AS (SELECT *, cap >= 2000000000 AND IFNULL(reco, '') NOT IN ('STRONG_SELL', 'AVOID') AND off_high >= -30 "
+            "AND IFNULL(sec, '') != '' AS elig FROM j WHERE hz = '4W'), ") in q
+    assert ("j4 AS (SELECT *, IF(elig, ROW_NUMBER() OVER (PARTITION BY d0, elig, sec ORDER BY score DESC, symbol), NULL) "
+            "AS rk, NTILE(5) OVER (PARTITION BY d0, f_overall IS NULL ORDER BY f_overall) AS q_overall, ") in q
+    for k, _, _ in sa.FACTORS:                   # a name without the score is ranked apart, and never counted
+        assert "NTILE(5) OVER (PARTITION BY d0, f_%s IS NULL ORDER BY f_%s) AS q_%s" % (k, k, k) in q
+        assert ("('factor', CASE WHEN f_%s IS NULL THEN NULL WHEN q_%s = 5 THEN '%s top' WHEN q_%s = 1 THEN '%s bottom' END)"
+                % (k, k, k, k, k)) in q
+    # one read of j4 (a CTE named again is computed again: 23 unions of it ran over ten minutes on 3 Dec)
+    assert q.count("FROM j4") == 1 and q.count("FROM j3") == 1
+    assert (" UNION ALL SELECT d0, hz, x.cut, x.grp, ret, mkt FROM j4, UNNEST([STRUCT('rating_large' AS cut, "
+            "IF(reco IN ('REDUCE', 'SELL') AND risk IN ('LOW', 'MODERATE') AND cap >= 2000000000, "
+            "'reduce or sell, large, low or moderate risk', NULL) AS grp), ('arm', IF(elig, 'eligible', NULL)), "
+            "('arm', IF(rk <= 2, 'top per sector', NULL)), ('factor', ") in q
+    assert "('factor', CASE WHEN f_confidence IS NULL THEN NULL WHEN q_confidence = 5 THEN 'confidence top' WHEN " \
+           "q_confidence = 1 THEN 'confidence bottom' END)]) AS x UNION ALL SELECT d0, hz, 'stale' AS cut" in q
+    assert "OR cut IN ('stale', 'sector_inv', 'arm') " in q          # the sets are shown at any size
+    assert not WRITES.search(q)
+
+
+def vrows():
+    """Four months of 4-week windows with the two sets and three scores; a 1W row and a lone top fifth are noise."""
+    r = []
+    for base, inv, pool, top2, (o_t, o_b), (m_t, m_b), (g_t, g_b) in (
+            ("2026-11-02", -3.5, -0.4, -2.3, (1.0, -3.5), (3.3, -2.8), (-3.2, 2.2)),
+            ("2026-11-09", 9.0, -9.0, -9.0, (-9.0, 9.0), (-9.0, 9.0), (-9.0, 9.0)),    # the month's second base: unread
+            ("2026-12-07", 2.0, 2.0, 1.0, (1.0, 2.0), (1.0, 3.0), (1.0, 2.0)),
+            ("2027-01-04", 1.0, 0.5, 4.0, (0.0, 0.0), (2.0, 1.0), (0.5, 1.0)),
+            ("2027-02-01", 6.0, 7.0, 6.0, (1.5, -1.0), (2.0, -2.0), (0.0, 4.0))):
+        r += [prow(base, "status", "INVESTABLE", inv, 66), prow(base, "arm", "eligible", pool, 1345),
+              prow(base, "arm", "top per sector", top2, 22),
+              prow(base, "factor", "overall top", o_t, 588), prow(base, "factor", "overall bottom", o_b, 589),
+              prow(base, "factor", "momentum top", m_t, 588), prow(base, "factor", "momentum bottom", m_b, 589),
+              prow(base, "factor", "growth top", g_t, 558), prow(base, "factor", "growth bottom", g_b, 559)]
+    r += [prow("2026-11-02", "factor", "overall top", 99.0, 500, hz="1W"),
+          prow("2027-03-01", "factor", "value top", 5.0, 500),                             # no bottom fifth: unread
+          prow("2027-03-01", "rating_large", "reduce or sell, large, low or moderate risk", 5.19, 814)]
+    return r
+
+
+def test_v1_the_sets_and_the_scores():
+    rows = vrows()
+    arms = {r["name"]: r for r in sa.restriction_rows(rows, sa.ARMS)}
+    assert list(arms) == [n for n, _ in sa.ARMS] == [
+        "The eligible pool: 2 billion or more, not rated STRONG SELL or AVOID, within 30% of the 52-week high",
+        "The 2 best overall scores of each sector in that pool"]
+    pool = arms[sa.ARMS[0][0]]                    # +3.1, 0.0 (level counts), -0.5, +1.0
+    assert (pool["months"], pool["ok"]) == (4, 3) and pool["gap"] == pytest.approx((3.1 + 0.0 - 0.5 + 1.0) / 4)
+    assert pool["last"]["avg"] == 7.0 and pool["last_inv"]["avg"] == 6.0
+    top2 = arms[sa.ARMS[1][0]]                    # +1.2, -1.0, +3.0, 0.0
+    assert (top2["months"], top2["ok"]) == (4, 3)
+    assert sa.arm_reading(pool) == ("it did at least as well as the investable names in 3 separate months: a case to "
+                                    "follow it as a paper arm, for the owner to decide")
+    assert sa.arm_reading({"months": 2, "ok": 1}) == "1 of 2 separate month(s) read; a case needs 3"
+    assert sa.arm_reading({"months": 0, "ok": 0}) == "no separate month read yet"
+    rest = {r["name"]: r for r in sa.restriction_rows(rows)}
+    assert rest["Rated REDUCE or SELL, 2 billion or more, low or moderate risk"]["months"] == 0   # no investable that month
+
+    got = {r["key"]: r for r in sa.factor_rows(rows)}
+    assert list(got) == [k for k, _, _ in sa.FACTORS]
+    o, m, g = got["overall"], got["momentum"], got["growth"]
+    assert (o["months"], o["ok"]) == (4, 2) and o["gap"] == pytest.approx((4.5 - 1.0 + 0.0 + 2.5) / 4)  # level is no win
+    assert o["top"]["avg"] == 1.5 and o["bottom"]["avg"] == -1.0 and o["top"]["base"] == D("2027-02-01")
+    assert (m["months"], m["ok"]) == (4, 3) and (g["months"], g["ok"]) == (4, 0)
+    assert got["value"]["months"] == 0 and got["value"]["gap"] is None and got["value"]["top"] is None
+    assert sa.factor_reading(m) == "ranks the names the right way in 3 of 4 months"
+    assert sa.factor_reading(g) == ("ranks the names the wrong way in 4 of 4 months: a case to review its weight, for "
+                                    "the owner to decide")
+    assert sa.factor_reading(o) == "mixed: the right way in 2 of 4 months"
+    assert sa.factor_reading(got["value"]) == "0 separate month(s) read; a reading needs 3"
+    assert sa.factor_reading({"months": 3, "ok": 2}).startswith("ranks the names the right way in 2 of 3")   # two of three
+    assert sa.factor_reading({"months": 3, "ok": 1}).startswith("ranks the names the wrong way in 2 of 3")   # one of three
+    assert sa.factor_reading({"months": 5, "ok": 2}) == "mixed: the right way in 2 of 5 months"
+    assert sa.factor_reading({"months": 2, "ok": 2}) == "2 separate month(s) read; a reading needs 3"
+
+    p = [[c for c in r if c != ""] for r in sa.page_rows(rows, "s")]
+    i = next(n for n, r in enumerate(p) if r and str(r[0]).startswith("2. ALTERNATIVE SETS"))
+    assert p[i + 1] == ["Set", "Separate months read", "Months it did at least as well",
+                        "Average gap to the investable names, points", "Names, latest month",
+                        "Their average, latest month %", "Investable names, latest month",
+                        "Their average, latest month %", "Reading"]
+    assert p[i + 2] == [sa.ARMS[0][0], 4, 3, "+0.9", 1345, "+7.00", 66, "+6.00", sa.arm_reading(pool)]
+    assert p[i + 3][:4] == [sa.ARMS[1][0], 4, 3, "+0.8"] and p[i + 4] == []
+    j = next(n for n, r in enumerate(p) if r and str(r[0]).startswith("3. SCORING CHECK"))
+    assert p[j + 1] == ["Score", "Separate months read", "Months the top fifth did better",
+                        "Average gap, top fifth over bottom fifth, points", "Latest month", "Top fifth, latest month %",
+                        "Bottom fifth, latest month %", "Names in each fifth, latest month", "Reading"]
+    assert p[j + 2] == ["Overall score", 4, 2, "+1.5", "2027-02-01", "+1.50", "-1.00", 588,
+                        "mixed: the right way in 2 of 4 months"]
+    assert p[j + 7] == ["Growth score", 4, 0, "-2.7", "2027-02-01", "+0.00", "+4.00", 558, sa.factor_reading(g)]
+    assert p[j + 6] == ["Value score", 0, 0, "0 separate month(s) read; a reading needs 3"]
+    assert len(p[j + 2:j + 12]) == 10 and p[j + 12] == []
+    assert sa.page_rows(rows, "s")[j + 6] == ["Value score", 0, 0, "", "", "", "", "", "0 separate month(s) read; a reading needs 3"]
+
+
+def test_v1_the_run_log_names_no_symbol(capsys):
+    audit = AUDIT + [arow("2026-11-01", "4W", "arm", "eligible", 140, 1.0, 90, 3, 2),
+                     arow("2026-11-01", "4W", "arm", "top per sector", 22, -1.0, 12, 0, 1),
+                     arow("2026-11-01", "4W", "factor", "growth top", 60, -3.0), arow("2026-11-01", "4W", "factor", "growth bottom", 60, 2.0)]
+    b = Book({})
+    assert sa.run_once(False, book=b, session=object(), query=_Query(audit=audit), now=at("2026-12-03")) == 0
+    out = capsys.readouterr().out
+    assert ("1 separate month(s); 0 restriction(s) with a case to lift; 0 alternative set(s) with a case; 0 of 10 "
+            "score(s) ranking the wrong way") in out                     # one month: no reading yet
+    got = [[c for c in r if c != ""] for r in b.tabs["Selection_Audit"].values]
+    assert [sa.ARMS[0][0], 1, 1, "+4.5", 140, "+1.00", 20, "-3.50", "1 of 1 separate month(s) read; a case needs 3"] in got
+    assert ["Growth score", 1, 0, "-5.0", "2026-11-01", "-3.00", "+2.00", 60, "1 separate month(s) read; a reading needs 3"] in got
+    assert not re.search(r"\b[A-Z]{1,5}\.US\b", out)
