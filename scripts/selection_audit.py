@@ -4,6 +4,17 @@ scripts/selection_audit.py
 ================================================================================
 TFB Selection Audit - what each restriction kept out, and what that group did next
 --------------------------------------------------------------------------------
+v1.1.0 (2026-12-03, evening)
+  WHY: owner, 3 Dec 2026 17:54 Riyadh (in Arabic: list the main problems in choosing the best stocks - take the best
+       stock of each sector each month and see how many the system saw and chose). Read that evening on the archive:
+       of the 165 top-3 names of each sector in Jul-Nov 2026 (the US names with archived bars), the system gave a
+       view on 56 and chose 4; of its own 154 choices 43% beat their sector fund; 48% of them were financials and 4
+       were technology. On 1 Nov 40 of the 66 investable US names were financials and four sectors had none, and
+       none of the 55 top-5 names of the eleven sectors in November was investable. No page showed any of this.
+  WHAT: a sector cut, at four weeks only (the month view; it keeps the read under the reader's 5,000 rows): each
+       sector's names and result, its large winners, its investable names, their result, and how many of the large
+       winners were investable; and one line on how the investable names are spread across the sectors.
+       Section 2 of the page is "BY SECTOR". Nothing else changes.
 v1.0.0 (2026-12-03)
   WHY: owner, 3 Dec 2026 15:30 Riyadh (in Arabic: we put many restrictions on the investments - let us free some;
        review the best stocks and why they were excluded). The review of that day, on one month (its window ended on
@@ -67,7 +78,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from scripts import news_board as nb
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 _SLEEP = time.sleep
 
 UTC = _dt.timezone.utc
@@ -89,6 +100,8 @@ MONTHS_TO_LIFT = 3                                # the review's rule: three sep
 HORIZONS: Tuple[Tuple[str, int, str], ...] = (("1W", 7, "one week"), ("2W", 14, "two weeks"), ("4W", 28, "four weeks"))
 MAIN = "4W"
 INVESTABLE = ("status", "INVESTABLE")
+SECTOR_CUTS = (("sector", "IFNULL(NULLIF(sec, ''), '(none)')"),
+               ("sector_inv", "IF(inv = 'INVESTABLE', IFNULL(NULLIF(sec, ''), '(none)'), NULL)"))
 CUT_TITLE = (("all", "All tradable names"), ("status", "By investability status"), ("rating", "By the engine's rating"),
              ("reason", "By the engine's stated reason"), ("risk", "By risk bucket, all tradable names"),
              ("risk_out", "By risk bucket, the names kept out only"), ("score", "By overall-score band"),
@@ -249,14 +262,18 @@ def sql_audit(ds: str, windows: Sequence[Dict[str, Any]]) -> str:
                  "WHEN off_high >= -25 THEN '10 to 25% under' ELSE 'over 25% under' END"),
     ]
     union = " UNION ALL ".join("SELECT d0, hz, '%s' AS cut, %s AS grp, ret, mkt FROM j" % (c, e) for c, e in cuts)
+    # v1.1.0: the sectors, at four weeks only - every name, and the investable names alone (any count)
+    union += "".join(" UNION ALL SELECT d0, hz, '%s' AS cut, %s AS grp, ret, mkt FROM j WHERE hz = '%s'" % (c, e, MAIN)
+                     for c, e in SECTOR_CUTS)
     return (
         "WITH w AS (SELECT * FROM UNNEST([{w}])), "
         "snap AS (SELECT snapshot_date AS d, symbol, current_price AS p, market_cap AS cap, avg_volume_30d AS vol, "
         "risk_bucket AS risk, recommendation AS reco, investability_status AS inv, block_reason AS why, "
-        "overall_score AS score, from_52w_high_pct AS off_high, last_updated_at AS upd FROM `{ds}.v_universe` "
+        "overall_score AS score, from_52w_high_pct AS off_high, last_updated_at AS upd, sector AS sec "
+        "FROM `{ds}.v_universe` "
         "WHERE snapshot_date IN ({days}) AND {us} AND {early} "
         "QUALIFY ROW_NUMBER() OVER (PARTITION BY snapshot_date, symbol ORDER BY captured_at DESC) = 1), "
-        "j0 AS (SELECT w.d0, w.hz, w.mkt, a.risk, a.reco, a.inv, a.why, a.score, a.off_high, "
+        "j0 AS (SELECT w.d0, w.hz, w.mkt, a.risk, a.reco, a.inv, a.why, a.score, a.off_high, a.sec, "
         "(b.p / a.p - 1) * 100 AS ret, IFNULL(a.upd >= w.t0 AND b.upd >= w.t1, FALSE) AS clean "
         "FROM w JOIN snap a ON a.d = w.d0 JOIN snap b ON b.d = w.d1 AND b.symbol = a.symbol "
         "WHERE a.p >= {price} AND a.cap >= {cap} AND a.vol * a.p >= {dv} AND b.p / a.p BETWEEN {lo} AND {hi}), "
@@ -265,7 +282,7 @@ def sql_audit(ds: str, windows: Sequence[Dict[str, Any]]) -> str:
         "SELECT CAST(d0 AS STRING) AS base_date, hz, cut, grp, COUNT(*) AS n, AVG(ret) AS avg_ret, "
         "COUNTIF(ret > mkt) AS beat, COUNTIF(ret - mkt >= {big}) AS won, COUNTIF(ret - mkt <= -{big}) AS lost "
         "FROM u WHERE grp IS NOT NULL GROUP BY d0, hz, cut, grp "
-        "HAVING COUNT(*) >= {min_n} OR (cut = 'status' AND grp = 'INVESTABLE') OR cut = 'stale' "
+        "HAVING COUNT(*) >= {min_n} OR (cut = 'status' AND grp = 'INVESTABLE') OR cut IN ('stale', 'sector_inv') "
         "ORDER BY d0, hz, cut, n DESC"
     ).format(w=w, ds=ds, days=days, us=_US, early=_EARLY, price="%g" % MIN_PRICE, cap="%d" % MIN_CAP,
              dv="%d" % MIN_DOLLAR_VOLUME, lo="%.6f" % (1.0 / MOVE_MAX), hi="%g" % MOVE_MAX, union=union,
@@ -321,6 +338,35 @@ def restriction_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
                     "gap": sum(gaps) / len(gaps) if gaps else None,
                     "last": months[-1][0] if months else None, "last_inv": months[-1][1] if months else None})
     return out
+
+
+def sector_rows(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The latest four-week window by sector: every name of the sector, and its investable names (0 when none),
+    the largest sector first."""
+    have = [r["base"] for r in rows if r["cut"] == "sector" and r["hz"] == MAIN]
+    if not have:
+        return []
+    d = max(have)
+    inv = {r["grp"]: r for r in rows if (r["base"], r["hz"], r["cut"]) == (d, MAIN, "sector_inv")}
+    out = []
+    for r in rows:
+        if (r["base"], r["hz"], r["cut"]) != (d, MAIN, "sector"):
+            continue
+        i = inv.get(r["grp"]) or {}
+        out.append({"base": d, "sector": r["grp"], "n": r["n"], "avg": r["avg"], "mkt": r["mkt"], "beat": r["beat"],
+                    "won_n": r["won_n"], "inv_n": i.get("n", 0), "inv_avg": i.get("avg"), "inv_won": i.get("won_n", 0)})
+    return sorted(out, key=lambda r: (-r["n"], r["sector"]))
+
+
+def spread_reading(sectors: Sequence[Dict[str, Any]]) -> str:
+    """One line: how the investable names are spread across the sectors."""
+    total = sum(r["inv_n"] for r in sectors)
+    if not total:
+        return "No name was investable in any sector."
+    top = max(sectors, key=lambda r: (r["inv_n"], r["n"]))     # a tie: the larger sector
+    none = sum(1 for r in sectors if not r["inv_n"])
+    return ("Investable names: %d; %d of them (%d%%) in %s; %d of the %d sectors had none."
+            % (total, top["inv_n"], round(100.0 * top["inv_n"] / total), top["sector"], none, len(sectors)))
 
 
 def restriction_reading(r: Dict[str, Any]) -> str:
@@ -406,6 +452,19 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str, meta: Optional[Dict[st
             for r in part:
                 out.append(line(r["grp"], r["n"], _f(r["avg"], 2), _f(r["avg"] - r["mkt"], 2), _f(r["beat"], 0, False),
                                 _f(r["won"], 1, False), _f(r["lost"], 1, False)))
+    sectors = sector_rows(rows)
+    if sectors:
+        section += 1
+        out.append(line())
+        out.append(line("%d. BY SECTOR - the latest %s window, the universe of %s (the market: %s %%)"
+                        % (section, MAIN, sectors[0]["base"].isoformat(), _f(sectors[0]["mkt"], 2))))
+        out.append(line(spread_reading(sectors)))
+        out.append(line("Sector", "Names", "Average %", "Points over the market", "Beat the market %",
+                        "%g points or more over it" % BIG, "Investable names", "Their average %",
+                        "Of those %g points over it, investable" % BIG))
+        for r in sectors:
+            out.append(line(r["sector"], r["n"], _f(r["avg"], 2), _f(r["avg"] - r["mkt"], 2), _f(r["beat"], 0, False),
+                            r["won_n"], r["inv_n"], _f(r["inv_avg"], 2) if r["inv_n"] else "none", r["inv_won"]))
     week = [r for r in rows if r["hz"] == HORIZONS[0][0]]
     if week:
         cols = (INVESTABLE, ("rating", "hold"), ("rating", "reduce or sell"), ("rating", "strong sell or avoid"),

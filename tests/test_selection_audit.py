@@ -187,7 +187,7 @@ def test_a1_the_audit_read():
     assert ("STRUCT(DATE '2026-11-22' AS d0, '1W' AS hz, DATE '2026-11-29' AS d1, 4.201681 AS mkt, "
             "TIMESTAMP '2026-11-20 21:05:00+00' AS t0, TIMESTAMP '2026-11-27 21:05:00+00' AS t1)])), ") in q
     # only the snapshot days of the windows are read, each once, of the universe page, cut before 08:00 UTC
-    assert ("last_updated_at AS upd FROM `%s.v_universe` WHERE snapshot_date IN (DATE '2026-11-01', DATE '2026-11-08', "
+    assert ("last_updated_at AS upd, sector AS sec FROM `%s.v_universe` WHERE snapshot_date IN (DATE '2026-11-01', DATE '2026-11-08', "
             "DATE '2026-11-15', DATE '2026-11-22', DATE '2026-11-29') AND source_page = 'Global_Markets' AND "
             "REGEXP_CONTAINS(symbol, r'\\.US$') AND current_price > 0 AND DATE(captured_at) = snapshot_date AND "
             "EXTRACT(HOUR FROM captured_at) * 60 + EXTRACT(MINUTE FROM captured_at) < 480 "
@@ -195,6 +195,7 @@ def test_a1_the_audit_read():
     assert "snapshot_date >=" not in q
     # the names an account can trade, and a move beyond a factor of three left out
     # the later price over the base's; a price counts only when refreshed after the close it is measured from
+    assert "a.score, a.off_high, a.sec, (b.p / a.p - 1) * 100 AS ret" in q
     assert ("(b.p / a.p - 1) * 100 AS ret, IFNULL(a.upd >= w.t0 AND b.upd >= w.t1, FALSE) AS clean "
             "FROM w JOIN snap a ON a.d = w.d0 JOIN snap b ON b.d = w.d1 AND b.symbol = a.symbol "
             "WHERE a.p >= 5 AND a.cap >= 300000000 AND a.vol * a.p >= 1000000 AND b.p / a.p BETWEEN 0.333333 AND 3), "
@@ -204,7 +205,11 @@ def test_a1_the_audit_read():
     assert (sa.MIN_PRICE, sa.MIN_CAP, sa.MIN_DOLLAR_VOLUME, sa.MOVE_MAX, sa.BIG, sa.MIN_NAMES) == (5.0, 3e8, 1e6, 3.0, 15.0, 15)
     for cut in ("all", "status", "rating", "reason", "risk", "risk_out", "score", "high"):
         assert "SELECT d0, hz, '%s' AS cut, " % cut in q and (" AS grp, ret, mkt FROM j " in q)
-    assert q.count(" UNION ALL ") == 8 and q.count(" FROM j0 ") == 2 and q.count(" FROM j UNION ALL ") == 8 and [c for c, _ in sa.CUT_TITLE] == [
+    # v1.1.0: the sectors at four weeks only - every name, and the investable names alone
+    assert (" UNION ALL SELECT d0, hz, 'sector' AS cut, IFNULL(NULLIF(sec, ''), '(none)') AS grp, ret, mkt FROM j "
+            "WHERE hz = '4W' UNION ALL SELECT d0, hz, 'sector_inv' AS cut, IF(inv = 'INVESTABLE', "
+            "IFNULL(NULLIF(sec, ''), '(none)'), NULL) AS grp, ret, mkt FROM j WHERE hz = '4W' UNION ALL ") in q
+    assert q.count(" UNION ALL ") == 10 and q.count(" FROM j0 ") == 2 and q.count(" FROM j UNION ALL ") == 8 and [c for c, _ in sa.CUT_TITLE] == [
         "all", "status", "rating", "reason", "risk", "risk_out", "score", "high"]
     assert ("WHEN reco IN ('BUY', 'ACCUMULATE', 'STRONG_BUY') THEN 'buy' WHEN reco = 'HOLD' THEN 'hold' "
             "WHEN reco IN ('REDUCE', 'SELL') THEN 'reduce or sell' "
@@ -217,7 +222,7 @@ def test_a1_the_audit_read():
         "SELECT CAST(d0 AS STRING) AS base_date, hz, cut, grp, COUNT(*) AS n, AVG(ret) AS avg_ret, "
         "COUNTIF(ret > mkt) AS beat, COUNTIF(ret - mkt >= 15) AS won, COUNTIF(ret - mkt <= -15) AS lost "
         "FROM u WHERE grp IS NOT NULL GROUP BY d0, hz, cut, grp "
-        "HAVING COUNT(*) >= 15 OR (cut = 'status' AND grp = 'INVESTABLE') OR cut = 'stale' "
+        "HAVING COUNT(*) >= 15 OR (cut = 'status' AND grp = 'INVESTABLE') OR cut IN ('stale', 'sector_inv') "
         "ORDER BY d0, hz, cut, n DESC")
     # every restriction names a group the read makes
     for _, (cut, grp) in sa.RESTRICTIONS:
@@ -627,3 +632,51 @@ def test_y1_workflow_pin_and_lane():
     assert '("selection_audit", "%s", "selection audit")' % sa.__version__ in manifest
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_earnings_expectations.py \\\n            tests/test_selection_audit.py \\\n" in ci
+
+
+# ----------------------------------------------------------------------------- S1 (v1.1.0)
+def test_s1_by_sector():
+    w4 = dict(hz="4W", mkt=-3.63, end=D("2026-11-29"))
+    rows = page_rows_fixture() + [
+        prow("2026-11-02", "sector", "Financial Services", -1.0, 600, beat=62.0, won_n=40, **w4),
+        prow("2026-11-02", "sector_inv", "Financial Services", -2.5, 40, won_n=1, **w4),
+        prow("2026-11-02", "sector", "Technology", -6.54, 418, beat=40.0, won_n=60, **w4),
+        prow("2026-11-02", "sector_inv", "Technology", 3.0, 1, won_n=1, **w4),
+        prow("2026-11-02", "sector", "Utilities", 1.16, 76, beat=70.0, won_n=2, **w4),
+        prow("2026-11-02", "sector", "Healthcare", 0.58, 418, beat=55.0, won_n=70, **w4),   # same count: by name
+        prow("2026-11-02", "sector_inv", "Healthcare", 1.4, 2, won_n=1, **w4),
+        prow("2026-10-26", "sector", "Technology", 9.0, 400, **w4),                           # an older window
+        prow("2026-10-26", "sector_inv", "Utilities", 2.0, 9, **w4),                          # its investable
+        prow("2026-11-09", "sector", "Energy", 1.0, 160, hz="1W", mkt=1.0),                  # a later, other horizon
+        prow("2026-11-09", "sector_inv", "Utilities", 1.0, 3, hz="1W", mkt=1.0),
+    ]
+    got = sa.sector_rows(rows)
+    assert [r["sector"] for r in got] == ["Financial Services", "Healthcare", "Technology", "Utilities"]
+    assert got[0] == {"base": D("2026-11-02"), "sector": "Financial Services", "n": 600, "avg": -1.0, "mkt": -3.63, "beat": 62.0, "won_n": 40,
+                      "inv_n": 40, "inv_avg": -2.5, "inv_won": 1}
+    assert got[3]["inv_n"] == 0 and got[3]["inv_avg"] is None and got[3]["inv_won"] == 0
+    assert sa.sector_rows([r for r in rows if r["cut"] != "sector"]) == []
+    assert sa.spread_reading(got) == ("Investable names: 43; 40 of them (93%) in Financial Services; 1 of the 4 "
+                                      "sectors had none.")
+    assert sa.spread_reading(got[2:]) == "Investable names: 1; 1 of them (100%) in Technology; 1 of the 2 sectors had none."
+    assert sa.spread_reading(got[3:]) == "No name was investable in any sector."
+    assert sa.spread_reading([dict(got[0], inv_n=2), dict(got[1], inv_n=1)]).startswith(
+        "Investable names: 3; 2 of them (67%) in")                  # rounded, not cut
+    tie = [dict(got[3], inv_n=5), dict(got[0], inv_n=5)]           # a tie goes to the larger sector
+    assert sa.spread_reading(tie).startswith("Investable names: 10; 5 of them (50%) in Financial Services;")
+    p = [[c for c in r if c != ""] for r in sa.page_rows(rows, "s")]
+    heads = [r[0] for r in p if r and re.match(r"\d\. ", str(r[0]))]
+    assert heads[3] == "4. BY SECTOR - the latest 4W window, the universe of 2026-11-02 (the market: -3.63 %)"
+    assert heads[4].startswith("5. WEEK BY WEEK")
+    i = p.index([heads[3]])
+    assert p[i + 1] == ["Investable names: 43; 40 of them (93%) in Financial Services; 1 of the 4 sectors had none."]
+    assert p[i + 4] == ["Healthcare", 418, "+0.58", "+4.21", "55", 70, 2, "+1.40", 1]
+    assert p[i + 2] == ["Sector", "Names", "Average %", "Points over the market", "Beat the market %",
+                        "15 points or more over it", "Investable names", "Their average %",
+                        "Of those 15 points over it, investable"]
+    assert p[i + 3] == ["Financial Services", 600, "-1.00", "+2.63", "62", 40, 40, "-2.50", 1]
+    assert p[i + 5] == ["Technology", 418, "-6.54", "-2.91", "40", 60, 1, "+3.00", 1]
+    assert p[i + 6] == ["Utilities", 76, "+1.16", "+4.79", "70", 2, 0, "none", 0]
+    assert p[i + 7] == []
+    assert sa.MAIN == "4W" and [c for c, _ in sa.SECTOR_CUTS] == ["sector", "sector_inv"]
+    assert not any(c in ("sector", "sector_inv") for c, _ in sa.CUT_TITLE)   # not repeated in the window tables
