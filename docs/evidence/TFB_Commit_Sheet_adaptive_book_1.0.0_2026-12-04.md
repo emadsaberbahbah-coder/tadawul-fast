@@ -24,7 +24,7 @@ Within the names that passed the conservative score floor, the riskier ones lagg
 
 ## What
 - `scripts/adaptive_book.py` 1.0.0 (new) - each day, using the ledger's own definitions (`decision_ledger.sql_freeze`):
-  - **eligible pool:** US, tradable, 2 billion or more, a sector, within 30 % of the high, not BLOCKED, not STRONG SELL / AVOID, not REDUCE / SELL for a stated reason, not held by incomplete fundamentals, a market hold or unresolved scoring;
+  - **eligible pool:** US, tradable, 2 billion or more, a sector, within 30 % of the high, not BLOCKED, not STRONG SELL / AVOID, not REDUCE / SELL for a stated reason, not held by incomplete fundamentals, a market hold or unresolved scoring, and with an analyst consensus price. The consensus is read from the same capture of the archive, `target_price`. On the ledger, names without one lagged in every group by 1.2 to 1.8 points over two and four weeks;
   - **composite:** the mean percentile of overall score, momentum score and nearness to the high;
   - **three arms:**
     - core: the 3 best of each sector, risk 45 or less, inverse-volatility weights, 8 % name cap (water-filled);
@@ -38,29 +38,32 @@ Within the names that passed the conservative score floor, the riskier ones lagg
 - `ci.yml` 1.1.127 lane; `verify_deployment.py` pins adaptive_book 1.0.0.
 
 ## Evidence
-- Retrospective run of the same rules on the ledger days (the SQL of this script with the book read from the ledger table):
+- Retrospective run of the same rules on the ledger days (the SQL of this script with the book read from the ledger table, the consensus from the archive):
 
 | Arm | 1 week over SPY / over investable / days better | 2 weeks | 4 weeks |
 |---|---|---|---|
-| core | +1.55 / +1.64 / 8 of 11 | +1.91 / +2.22 / 9 of 9 | +3.01 / +3.92 / 5 of 5 |
-| broad | +1.28 / +1.37 / 8 of 11 | +1.58 / +1.89 / 9 of 9 | +2.97 / +3.88 / 5 of 5 |
-| pool | +0.86 / +0.95 / 10 of 11 | +1.40 / +1.71 / 9 of 9 | +2.66 / +3.56 / 5 of 5 |
+| core | +1.56 / +1.64 / 8 of 11 | +1.94 / +2.25 / 9 of 9 | +3.17 / +4.08 / 5 of 5 (worst day +0.78) |
+| broad | +1.33 / +1.42 / 8 of 11 | +1.71 / +2.01 / 9 of 9 | +2.94 / +3.85 / 5 of 5 |
+| pool | +0.89 / +0.98 / 10 of 11 | +1.46 / +1.77 / 9 of 9 | +2.62 / +3.52 / 5 of 5 |
 | investable | -0.09 | -0.31 | -0.90 |
+
+  Without the consensus veto the core arm was +1.55 / +1.91 / +3.01 over SPY, with a worst four-week day of +0.29: the veto helps a little, and consistently.
 
   Weekly chain, 4 non-overlapping weeks from 31 Oct:
 
   | core | broad | pool | investable | all names | SPY |
   |---|---|---|---|---|---|
-  | +0.84 % | -0.65 % | -0.50 % | -3.04 % | -1.87 % | -3.62 % |
+  | +0.76 % | -0.46 % | -0.43 % | -3.04 % | -1.87 % | -3.62 % |
 
-- **Honest reading:** November 2026 was a falling month (SPY 755.7 on 30 Oct, 689.8 on 20 Nov). The core book moves less than the market: -3.5 in the -8.6 week, +3.5 in the +5.6 week. Much of its lead over SPY is that lower swing, which helps in a fall and costs in a rally. The lead over the investable names is broader: on 22 of 25 day-horizons for core, it does better in falls and in rises. Five weeks is a short record.
+- **Honest reading:** November 2026 was a falling month (SPY 755.7 on 30 Oct, 689.8 on 20 Nov). The core book moves less than the market: -3.5 in the -8.6 week, +3.5 in the +5.6 week. Much of its lead over SPY is that lower swing, which helps in a fall and costs in a rally. The lead over the investable names is broader: core was ahead on 22 of 25 day-horizons, in falls and in rises. Five weeks is a short record.
 - Review fixes (Codex, two P2 findings):
   - **The name cap now holds.** A clip followed by a renormalisation could lift a capped name back above 8 % (one name at 10 % volatility and 32 at 45 % gave 8.36 %). The weights are now water-filled: the largest raws take the cap, and the rest share what is left in proportion. A book under 12.5 names is equal-weighted. Test `test_q1_the_weights_steady_names_weigh_more_and_no_name_passes_the_cap`. Live on 2 Nov and 2 Dec: weights sum to 1, and no cap binds (largest 6.6 % and 5.1 %).
   - **Both prices are the close of the session SPY is read at.** Each must be refreshed from that session's close and before the US open of its day (13:30 UTC), so a capture taken after the close (for example the 23:05 UTC archive) scores no name instead of comparing a different week. Every ledger day so far was captured before the open with the previous session's close, so the retrospective figures are unchanged.
-- Hand mutants: 48 of 48 killed (run with `PYTHONDONTWRITEBYTECODE=1`). A first pass showed survivors whose same-size source edits had reused a stale .pyc; the harness now disables bytecode.
+- Hand mutants: 52 of 52 killed (run with `PYTHONDONTWRITEBYTECODE=1`). A first pass showed survivors whose same-size source edits had reused a stale .pyc; the harness now disables bytecode.
 - The book SQL was run in BigQuery for 2 Nov and 2 Dec:
   - 33 names in 11 sectors for core and broad, and about 1,250 for the pool;
   - weights sum to 1, and the largest name is 6.6 % (2 Nov) and 5.1 % (2 Dec).
+- The exact generated SQL, the consensus join included, ran for 2 Dec: core 33 names, pool 1,199, weights summing to 1, largest 5.2 %, no name without a consensus, 21 MB read.
 - Checks: ruff (E9, F63, F7, F82) clean; workflow audit 0 errors; render env contract current; manifest pin tests pass.
 
 ## Cost

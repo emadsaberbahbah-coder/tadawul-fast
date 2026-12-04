@@ -78,9 +78,14 @@ def test_q1_the_book_read():
     assert q.startswith("WITH x AS (%s), " % dl.sql_freeze(DS, [D("2026-12-02"), D("2026-11-02")], "4711; DROP"))
     assert not WRITES.search(q.replace(dl.sql_freeze(DS, [D("2026-11-02"), D("2026-12-02")], "x"), ""))
     assert "'4711DROP' AS source_run" in q and "'1.0.0' AS book_version" in q
-    # one row per day and US symbol an account can trade
-    assert ("e AS (SELECT * FROM x WHERE market = 'US' AND tradable_us QUALIFY ROW_NUMBER() OVER (PARTITION BY "
-            "cut_date, symbol ORDER BY page) = 1)") in q
+    # the analyst consensus of the same capture, joined; one row per day and US symbol an account can trade
+    assert ("t AS (SELECT snapshot_date AS cut_date, source_page AS page, symbol, target_price FROM `%s.v_universe` "
+            "WHERE snapshot_date IN (DATE '2026-11-02', DATE '2026-12-02') AND source_page IN ('Global_Markets', "
+            "'Market_Leaders') QUALIFY ROW_NUMBER() OVER (PARTITION BY snapshot_date, source_page, symbol ORDER BY "
+            "captured_at DESC) = 1)" % DS) in q
+    assert ("e AS (SELECT x.*, t.target_price FROM x LEFT JOIN t USING (cut_date, page, symbol) WHERE market = 'US' "
+            "AND tradable_us QUALIFY ROW_NUMBER() OVER (PARTITION BY cut_date, symbol ORDER BY page) = 1)") in q
+    assert "target_price, 100 * (target_price / price - 1) AS analyst_upside_pct" in q
     # the eligible pool (its own clause: the ledger's freeze carries a pool of its own)
     pool = q[q.index("p AS (SELECT * FROM e WHERE"):q.index("r AS (SELECT *, (PERCENT_RANK()")]
     for part in ("market_cap >= 2000000000", "IFNULL(sector, '') != ''", "overall_score IS NOT NULL",
@@ -88,7 +93,7 @@ def test_q1_the_book_read():
                  "IFNULL(status, '') != 'BLOCKED'", "IFNULL(rating, '') NOT IN ('STRONG_SELL', 'AVOID')",
                  "NOT (IFNULL(rating, '') IN ('REDUCE', 'SELL') AND NOT (score_only_reduce OR score_only_sell))",
                  "IFNULL(first_binding, '') NOT IN ('Incomplete fundamentals', 'Market on hold', "
-                 "'Scoring unresolved after settlement passes')"):
+                 "'Scoring unresolved after settlement passes')", "IFNULL(target_price, 0) > 0"):
         assert part in pool, part
     # the composite: three percentile ranks within the pool of the day
     assert ("(PERCENT_RANK() OVER (PARTITION BY cut_date ORDER BY overall_score) + PERCENT_RANK() OVER (PARTITION BY "

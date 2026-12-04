@@ -35,7 +35,9 @@ v1.0.0 (2026-12-04)
        The ELIGIBLE POOL of a day: US names an account can trade, market value 2 billion or more, a sector, an
        overall score, a momentum score and a 52-week distance, within 30 % of the 52-week high, not BLOCKED, not
        rated STRONG SELL or AVOID, not REDUCE / SELL for a stated reason (the score-only fallbacks are admitted),
-       not held by 'Incomplete fundamentals', 'Market on hold' or unresolved scoring.
+       not held by 'Incomplete fundamentals', 'Market on hold' or unresolved scoring, and WITH an analyst
+       consensus price (read from the same capture of the archive: on the ledger the names without one lagged in
+       every group - by 1.4 to 1.8 points over two and four weeks).
        The COMPOSITE: the mean of three percentile ranks within the pool of the day - overall score, momentum score
        and nearness to the 52-week high (each tested on the ledger and, for the last two, on 15 months of prices).
        Three ARMS, each frozen with its weights:
@@ -132,13 +134,19 @@ def sql_book(ds: str, days: Sequence[_dt.date], run_id: str) -> str:
     veto = ", ".join("'%s'" % v for v in VETO_BINDING)
     return (
         "WITH x AS ({freeze}), "
-        "e AS (SELECT * FROM x WHERE market = 'US' AND tradable_us "
+        # the analyst consensus of the same capture (the ledger does not keep it): names without one lagged in every
+        # group of the ledger, so the pool requires one
+        "t AS (SELECT snapshot_date AS cut_date, source_page AS page, symbol, target_price FROM `{ds}.v_universe` "
+        "WHERE snapshot_date IN ({days}) AND source_page IN ({pages}) "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY snapshot_date, source_page, symbol ORDER BY captured_at DESC) = 1), "
+        "e AS (SELECT x.*, t.target_price FROM x LEFT JOIN t USING (cut_date, page, symbol) "
+        "WHERE market = 'US' AND tradable_us "
         "QUALIFY ROW_NUMBER() OVER (PARTITION BY cut_date, symbol ORDER BY page) = 1), "
         "p AS (SELECT * FROM e WHERE market_cap >= {cap} AND IFNULL(sector, '') != '' AND overall_score IS NOT NULL "
         "AND momentum_score IS NOT NULL AND from_52w_high_pct IS NOT NULL AND from_52w_high_pct >= {off} "
         "AND IFNULL(status, '') != 'BLOCKED' AND IFNULL(rating, '') NOT IN ('STRONG_SELL', 'AVOID') "
         "AND NOT (IFNULL(rating, '') IN ('REDUCE', 'SELL') AND NOT (score_only_reduce OR score_only_sell)) "
-        "AND IFNULL(first_binding, '') NOT IN ({veto})), "
+        "AND IFNULL(first_binding, '') NOT IN ({veto}) AND IFNULL(target_price, 0) > 0), "
         "r AS (SELECT *, (PERCENT_RANK() OVER (PARTITION BY cut_date ORDER BY overall_score) "
         "+ PERCENT_RANK() OVER (PARTITION BY cut_date ORDER BY momentum_score) "
         "+ PERCENT_RANK() OVER (PARTITION BY cut_date ORDER BY from_52w_high_pct)) / 3 AS comp FROM p), "
@@ -161,10 +169,13 @@ def sql_book(ds: str, days: Sequence[_dt.date], run_id: str) -> str:
         "SELECT cut_date AS book_date, arm, symbol, page, sector, industry, price, price_at, market_cap, "
         "CASE WHEN nn * {ncap} < 1 OR js IS NULL THEN 1.0 / nn WHEN j < js THEN {ncap} "
         "ELSE raw * (1 - (js - 1) * {ncap}) / tail_js END AS weight, comp, sector_rank, "
-        "overall_score, momentum_score, from_52w_high_pct, risk_score, volatility_30d_pct, rating, rating_rule, "
+        "overall_score, momentum_score, from_52w_high_pct, risk_score, volatility_30d_pct, target_price, "
+        "100 * (target_price / price - 1) AS analyst_upside_pct, rating, rating_rule, "
         "status, first_binding, decision_key, '{bv}' AS book_version, CURRENT_TIMESTAMP() AS booked_at, "
         "'{run}' AS source_run FROM w3"
-    ).format(freeze=dl.sql_freeze(ds, days, run_id), cap="%d" % POOL_CAP, off="%g" % POOL_OFF_HIGH, veto=veto,
+    ).format(freeze=dl.sql_freeze(ds, days, run_id), ds=ds,
+             days=", ".join("DATE '%s'" % d.isoformat() for d in sorted(days)),
+             pages=", ".join("'%s'" % p for p in dl.PAGES), cap="%d" % POOL_CAP, off="%g" % POOL_OFF_HIGH, veto=veto,
              risk="%g" % CORE_RISK_CAP, per=PER_SECTOR, vmiss="%g" % VOL_MISSING, vfloor="%g" % VOL_FLOOR,
              ncap="%g" % NAME_CAP, bv=BOOK_VERSION, run=run)
 
@@ -440,7 +451,8 @@ def page_rows(today: Sequence[Dict[str, Any]], board: Sequence[Dict[str, Any]], 
               "Eligible pool: US names an account can trade, %s billion or more, a sector, within %g %% of the 52-week "
               "high, not BLOCKED, not rated STRONG SELL or AVOID, not REDUCE / SELL for a stated reason (the "
               "score-only REDUCE / SELL are admitted: on the ledger they beat the universe), not held by incomplete "
-              "fundamentals, a market hold or unresolved scoring. Composite: the mean percentile, within the pool, "
+              "fundamentals, a market hold or unresolved scoring, and with an analyst consensus price. Composite: the "
+              "mean percentile, within the pool, "
               "of the overall score, the momentum score and the nearness to the 52-week high."
               % ("{:,.0f}".format(POOL_CAP / 1e9), -POOL_OFF_HIGH),
               "Weights: inverse 30-day volatility (a volatility under %g %% counts as %g %%; none read counts as "
