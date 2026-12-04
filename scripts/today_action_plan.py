@@ -18,6 +18,10 @@ v1.12.1 (2026-12-04)
          SAR - this page's earlier order", and its reason says that the v2 page copies this page's order when it is
          built and that its next build replaces it. A ticket the main Top 10 page sizes on its own, or any other
          page's sell reading, reads DISAGREE exactly as before. TFB_TAP_LATE_COPY = on (default) | off (= 1.12.0).
+         [AT-THE-STOP] The first live run of 1.12.0 (22:22) showed its new step for AX.US under the chip RAISE STOP:
+         the step carried no kind of its own, and an urgency of 2.0 falls in the family whose chip is RAISE STOP -
+         over a sentence that says a stop there would be a sale. The step now has its own kind, "atstop", and its
+         chip reads AT THE STOP (the same colour). Nothing else of the step changes.
   1.12.0: [STOP-UNDER] A STOP ABOVE THE PRICE IS A SALE, AND THE STEP SAYS SO (owner, Fri 4 Dec 2026 21:23 Riyadh,
          full review of the workbook: "see the state of the recommendations"). Reproduced on 4 Dec: AX.US was at
          83.65 on the Exit Plan's live quote (83.45 at 21:19), under the plan's stop of 83.88, with the broker stop at
@@ -1576,6 +1580,7 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
     def under_step(tail: str, broker: str) -> None:
         """1.12.0 [STOP-UNDER]: the price is at or under the plan's stop, so a sell stop there is a sale now."""
         step(2.0, under_text(h, tail), "last %s · plan stop %s · broker stop %s" % (fmt(h.get("last")), fmt(stop), broker))
+        steps[-1]["kind"] = "atstop"                # 1.12.1: its own chip - an urgency of 2.0 alone reads RAISE STOP
     if act == "SELL":
         step(0, "Sell all %s of %s." % (shares, sym), "last %s · stop %s" % (fmt(h.get("last")), fmt(stop)))
     elif act == "TAKE PROFIT":
@@ -2001,7 +2006,8 @@ CHIP = {"sell": ("C62828", "SELL"), "profit": ("2E7D32", "TAKE PROFIT"), "stop":
         "skip": ("7B1F1F", "DO NOT BUY"), "news": ("8E5A00", "READ FIRST"), "nofund": ("5F6B7A", "NOT FUNDED"),
         "placed": ("00695C", "PLACED"), "verify": ("B26A00", "VERIFY"), "other": ("7B1F1F", "OTHER PAGE"),
         "sold": ("455A64", "SOLD"),                                 # 1.8.0
-        "reduce": ("B26A00", "REDUCE ORDER")}                       # 1.10.0
+        "reduce": ("B26A00", "REDUCE ORDER"),                       # 1.10.0
+        "atstop": ("EF6C00", "AT THE STOP")}                        # 1.12.1
 for _k, (_bg, _label) in CHIP.items():                         # the step number, and the kind's name under it
     STYLES["chip_" + _k] = {"bg": _bg, "fg": "FFFFFF", "bold": True, "size": 15, "align": "CENTER", "valign": "BOTTOM"}
     STYLES["chiplabel_" + _k] = {"bg": _bg, "fg": "FFFFFF", "bold": True, "size": 8, "align": "CENTER", "valign": "TOP"}

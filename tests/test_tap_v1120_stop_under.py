@@ -50,7 +50,7 @@ def test_u4_a_broker_stop_below_the_plan_with_the_price_under_it(monkeypatch):
     assert len(st) == 1 and st[0]["urgency"] == 2.0 and st[0]["source"] == "Exit_Plan"
     assert st[0]["do"] == HEAD + " The broker stop at 82.00 stays working on 10 shares until then."
     assert st[0]["levels"] == "last 83.65 · plan stop 83.88 · broker stop 82.00"
-    assert tap.step_kind(st[0]) == "stop" and "raise it" not in st[0]["do"]
+    assert tap.step_kind(st[0]) == "atstop" and tap.CHIP["atstop"][1] == "AT THE STOP" and "raise it" not in st[0]["do"]
     monkeypatch.setenv("TFB_TAP_STOP_UNDER", "off")                                      # = 1.11.0
     old = tap.holding_steps(AX, 1.0)
     assert old[0]["do"] == "The broker stop on AX.US (82.00) is below the plan's stop (83.88): raise it for all 10 shares."

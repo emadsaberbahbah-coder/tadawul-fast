@@ -128,6 +128,38 @@ def test_l7b_the_tile_beside_the_portfolio_pages():
     assert _tile([]) == ("PAGES", "COPY IS LATE", words, "bad")
 
 
+# ----------------------------------------------------------------------------- A1 [AT-THE-STOP]
+def test_a1_the_stop_under_step_has_its_own_chip():
+    """The first live run of 1.12.0 (4 Dec, 22:22) showed the step under the chip RAISE STOP."""
+    ax = {"symbol": "AX.US", "qty": 10.0, "stop": 83.88, "last": 83.32, "action": "HOLD", "why": "", "broker_stop": 82.0,
+          "broker_cover": 10.0}
+    for h in (ax, dict(ax, action="RAISE STOP"), dict(ax, broker_stop=None, broker_cover=0.0),
+              dict(ax, broker_cover=6.0), dict(ax, broker_cover=None)):
+        st = tap.holding_steps(h, 1.0)
+        assert len(st) == 1 and st[0]["kind"] == "atstop" and tap.step_kind(st[0]) == "atstop", h
+        assert tap.CHIP[tap.step_kind(st[0])][1] == "AT THE STOP"
+    assert tap.CHIP["atstop"][0] == tap.CHIP["stop"][0] and "chip_atstop" in tap.STYLES and "chiplabel_atstop" in tap.STYLES
+    above = tap.holding_steps(dict(ax, last=86.0), 1.0)                                # above the stop: 1.11.0's chip
+    assert "kind" not in above[0] and tap.CHIP[tap.step_kind(above[0])][1] == "CONFIRM"
+    raise_ = tap.holding_steps(dict(ax, last=86.0, action="RAISE STOP"), 1.0)
+    assert tap.CHIP[tap.step_kind(raise_[0])][1] == "RAISE STOP"
+
+
+def test_a2_the_chip_on_the_page():
+    from tests.test_today_action_plan import EXIT, full_book, ib_capture, ib_order
+    rows = [list(r) for r in EXIT]
+    for r in rows:
+        if r and r[0] == "GLPI.US":
+            r[5] = "35.60"                                                              # live under the plan's 35.74
+    book = full_book(Exit_Plan=Sheet(rows))
+    orders = [ib_order("Sell 240 DDI", "STOP", "SELL", "STP 14.80, GTC", 240), ib_order("Sell 79 GLPI", "STOP", "SELL", "STP 34.00, GTC", 79),
+              ib_order("Sell 52 IBOC", "STOP", "SELL", "STP 63.20, GTC", 52), ib_order("Sell 95 SUPN", "STOP", "SELL", "STP 24.25, GTC", 95)]
+    assert tap.run_once(False, book=book, now=NOW, capture=ib_capture(orders)) == 0
+    page = book.tabs["Today_Action_Plan"].values
+    i = [n for n, r in enumerate(page) if len(r) > 2 and r[1] == "GLPI.US" and str(r[2]).startswith("GLPI.US is at 35.60")][0]
+    assert page[i + 1][0] == "AT THE STOP"
+
+
 def test_l8_workflow_pin_and_version():
     raw = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_TAP_LATE_COPY: ${{ vars.TFB_TAP_LATE_COPY || 'on' }}" in raw and "# VERSION 1.10.0 (2026-12-04)" in raw

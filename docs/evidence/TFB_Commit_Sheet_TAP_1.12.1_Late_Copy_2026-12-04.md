@@ -1,4 +1,4 @@
-# Commit sheet: Today Action Plan 1.12.1 [LATE-COPY]: the v2 page's copy of an earlier order is a late copy, not a disagreement
+# Commit sheet: Today Action Plan 1.12.1 [LATE-COPY] [AT-THE-STOP]: a late copy is not a disagreement; the stop-under step has its own chip
 
 Date: Fri 4 Dec 2026, evening, Riyadh.
 
@@ -41,6 +41,15 @@ Switch: `TFB_TAP_LATE_COPY` = on (default) | off (= 1.12.0).
 Not fixed here: the v2 page itself still shows the earlier BUY until its next build. Closing that gap is a change to
 the v2 page's builder (Apps Script), listed in the audit of 4 Dec.
 
+## [AT-THE-STOP]: the chip of the 1.12.0 step
+
+The first live run of 1.12.0, at 22:22, showed its new step for AX.US correctly worded but under the chip RAISE STOP.
+The step carried no kind of its own, and its urgency of 2.0 falls in the family whose chip is RAISE STOP. The chip
+contradicted the sentence under it, which says that a stop there would be a sale.
+
+The step now has its own kind, `atstop`, and its chip reads AT THE STOP in the same colour. Its sentence, levels,
+urgency and place in the order are unchanged.
+
 ## Also in this change
 
 `tests/test_scoring_score_only_hold.py` joins the lean lane of `ci.yml` (1.1.129). It covers the
@@ -59,14 +68,14 @@ Action Plan (`ticket_problem`) to one result over 38,416 tickets. The rule is wr
 | .github/workflows/ci.yml | 1.1.128 -> 1.1.129: three test files in the lean lane |
 | tests/test_ticket_parity.py | new: 2 tests |
 | scripts/verify_deployment.py | the version pin |
-| tests/test_tap_v1121_late_copy.py | new: 9 tests |
+| tests/test_tap_v1121_late_copy.py | new: 11 tests (9 for the late copy, 2 for the chip) |
 | tests/test_today_action_plan.py, test_tap_v1100_order_size.py, test_tap_v1101_duplicate.py, test_tap_v1120_stop_under.py | version checks compare versions as numbers |
 
 ## Evidence
 
-- `tests/test_tap_v1121_late_copy.py`: 9 passed.
-- Every suite that imports the Today Action Plan: 287 passed.
-- Hand mutants: 19 of 19 killed.
+- `tests/test_tap_v1121_late_copy.py`: 11 passed. `tests/test_ticket_parity.py`: 2 passed.
+- Every suite that imports the Today Action Plan: 291 passed.
+- Hand mutants: 22 of 22 killed.
 - ruff (E9, F63, F7, F82): clean. Workflow audit: 0 errors, 0 warnings.
 
 ## Deploy
