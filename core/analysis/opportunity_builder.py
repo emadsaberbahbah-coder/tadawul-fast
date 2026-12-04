@@ -1,12 +1,21 @@
 # -*- coding: utf-8 -*-
 """
 core/analysis/opportunity_builder.py — Opportunity Engine for Top_10_Investments
-Version: 1.31.0  (TFB Final Execution Plan v5.0 — Phase P2;
+Version: 1.31.1  (TFB Final Execution Plan v5.0 — Phase P2;
                  Engineering Audit Phase 1 — unfunded-ticket reclass + optional
                  engine-ROI ordering + minimum-ticket floor + floor near-miss
                  labeling + issuer-level cross-listing dedup + duplicate-issuer
                  near-miss labeling, all env-gated DEFAULT-OFF;
                  A2 — Yahoo->GICS sector map relocated to core.sectors)
+
+v1.31.1 (2026-12-04): a percent read from text keeps its percent sign's
+meaning [PCT-TEXT]. The engine 12M forecast and the 1-day change were parsed by
+_to_float, which drops the "%" sign, and then a magnitude rule read any value
+under 1.5 as a fraction and multiplied it by 100: the text "0.5%" became 50%,
+"-0.9%" became -90%, "1.49%" became 149%. A number read from text that carried
+"%" is now a _PctText (a float) that both converters take as already a percent;
+bare numbers keep the old rule. See the dated WHY block above the version
+constant.
 
 v1.31.0 (2026-11-15): no new money for a name at the forecast cap,
 TFB_OPP_CAP_NO_NEW_MONEY = enforce (default) | observe | off. A name whose
@@ -1814,7 +1823,38 @@ from typing import Optional
 #   _sizing_cohort (skip_cap, default False). Removed: 0.
 #   Rollback: TFB_OPP_CAP_NO_NEW_MONEY=off (read per call), or git revert.
 # -----------------------------------------------------------------------------
-OPPORTUNITY_BUILDER_VERSION = "1.31.0"
+# -----------------------------------------------------------------------------
+# v1.31.1 (2026-12-04) [PCT-TEXT] - a percent read from text is a percent
+# WHY: outside audit for the owner (4 Dec 2026, PDF "TFB Investment Pipeline
+#   Audit"): with the forecast floor set to 5 % in a test, the candidate whose
+#   engine 12M forecast arrived as the text "0.5%" was sized INVEST and the same
+#   forecast as the number 0.005 was DO_NOT_INVEST. Reproduced here:
+#   _engine_roi_to_pct(_to_float("0.5%")) = 50.0, "-0.9%" -> -90.0,
+#   "1.49%" -> 149.0, "1.50%" -> 1.5. _to_float strips "%", and the converter
+#   reads |v| < 1.5 as a fraction (x100). The same rule converts the 1-day
+#   Percent Change in _w52_eval, where "-0.9%" became a -90 % shock.
+#   Under the live cap rule (v1.31.0) a small forecast read as 50 % would be
+#   "at the cap" and get no new money; under a non-zero floor or the
+#   engine-ROI ordering the size of the error matters too.
+#   Live exposure measured the same day: the Sheets readers use
+#   UNFORMATTED_VALUE and the sheet holds 12M ROI as a fraction (all 7,491 US
+#   snapshot rows: sheet value x 100 = percent), and in 315 board seats since
+#   31 Oct the seat's engine ROI agreed with the ledger's percent within a point
+#   on 289 and no seat had a small forecast read as large. So the defect was
+#   latent on the live path; it would bite any source that hands the builder
+#   percent text.
+# CHANGE: _to_float_pct_aware() returns a _PctText (a float subclass) when the
+#   raw value is text carrying "%"; _to_float passes a _PctText through
+#   unchanged; _engine_roi_to_pct and the _w52_eval Percent Change take a
+#   _PctText as already a percent. normalize_candidate and the two view-level
+#   reads (REF-CONSERVATIVE, the pre-gate order mirror) read both fields
+#   through the aware parser. Bare numbers - every live input measured -
+#   follow the old rule, so their results are unchanged.
+#   Functions added: 1 (_to_float_pct_aware) and one class (_PctText).
+#   Changed: _to_float, _engine_roi_to_pct, _w52_eval, normalize_candidate,
+#   the two view reads. Removed: 0. Rollback: git revert.
+# -----------------------------------------------------------------------------
+OPPORTUNITY_BUILDER_VERSION = "1.31.1"
 
 # Final board allocation is an explicit, two-pass contract. A frozen snapshot
 # prevents the stability pass from reserving cash for research/grace seats and
@@ -3552,7 +3592,9 @@ def _w52_eval(cand, low_pct, high_pct, shock_pct):
         chg_raw = _to_float(cand.get("pct_change_1d"))
         chg = None
         if chg_raw is not None:
-            chg = chg_raw * 100.0 if abs(chg_raw) < 1.5 else chg_raw
+            # v1.31.1: text with "%" is already a percent
+            chg = (float(chg_raw) if isinstance(chg_raw, _PctText)
+                   else chg_raw * 100.0 if abs(chg_raw) < 1.5 else chg_raw)
         out["pos"], out["chg"] = pos, chg
         if pos is None and chg is None:
             out["unknown"] = True
@@ -3751,11 +3793,19 @@ _MISSING_TOKENS = {"", "-", "—", "n/a", "na", "none", "null", "nan", "#n/a",
                    "missing", "unknown", "?"}
 
 
+class _PctText(float):
+    """v1.31.1 [PCT-TEXT]: a number read from text that carried a "%" sign -
+    already a percent, never a fraction. Behaves as a float everywhere else."""
+    __slots__ = ()
+
+
 def _to_float(v):
     if v is None:
         return None
     if isinstance(v, bool):
         return None
+    if isinstance(v, _PctText):        # v1.31.1: keep the percent mark
+        return v if math.isfinite(v) else None
     if isinstance(v, (int, float)):
         f = float(v)
         return f if math.isfinite(f) else None
@@ -4093,7 +4143,7 @@ def normalize_candidate(row, fx_rates, criteria):
     # v1.0.3 FORECAST-GATE already governs forecast losers).
     if _ref_conservative_enabled() and price and ref:
         _eng_pct_ref = _engine_roi_to_pct(
-            _to_float(_field(view, "engine_roi_12m_pct")))
+            _to_float_pct_aware(_field(view, "engine_roi_12m_pct")))
         if _eng_pct_ref is not None and _eng_pct_ref > 0.0:
             _ref_eng = price * (1.0 + _eng_pct_ref / 100.0)
             if _ref_eng < ref:
@@ -4166,7 +4216,7 @@ def normalize_candidate(row, fx_rates, criteria):
         "valuation_basis": valuation_basis,
         "roi_pct": roi_pct,
         "ann_roi_pct": ann_roi_pct,
-        "engine_roi_12m_pct": _to_float(_field(view, "engine_roi_12m_pct")),
+        "engine_roi_12m_pct": _to_float_pct_aware(_field(view, "engine_roi_12m_pct")),
         # v1.9.1: basis passthrough for portfolio_actions' synthetic-basis
         # deferral (TFB_PF_REQUIRE_FRESH_BASIS). Always a string; "" absent.
         "forecast_source": _to_text(_field(view, "forecast_source")) or "",
@@ -4226,7 +4276,7 @@ def normalize_candidate(row, fx_rates, criteria):
         cand["w52_high"] = _to_float(_field(view, "w52_high"))
         cand["w52_low"] = _to_float(_field(view, "w52_low"))
         cand["w52_position_pct"] = _to_float(_field(view, "w52_position_pct"))
-        cand["pct_change_1d"] = _to_float(_field(view, "pct_change_1d"))
+        cand["pct_change_1d"] = _to_float_pct_aware(_field(view, "pct_change_1d"))
     # v1.28.0 [RANK-CHALLENGER]: the shadow-order inputs attach ONLY when the
     # gate is shadow/enforce, so the legacy cand dict stays byte-identical.
     if _env_rank_mode() != "legacy":
@@ -4247,6 +4297,16 @@ def _env_rel_floor_mode():
     return "display" if v == "display" else "gate"
 
 
+def _to_float_pct_aware(v):
+    """v1.31.1 [PCT-TEXT]: _to_float, but text that carried "%" comes back as a
+    _PctText so the percent converters do not read a small percent as a
+    fraction. Anything else is exactly _to_float(v)."""
+    f = _to_float(v)
+    if f is not None and isinstance(v, str) and "%" in v:
+        return _PctText(f)
+    return f
+
+
 def _gate(name, passed, fail_class, current, required, note=None):
     return {"gate": name, "passed": bool(passed),
             "fail_class": None if passed else fail_class,
@@ -4261,6 +4321,8 @@ def _engine_roi_to_pct(value):
     either way. Returns None when absent so 'Unknown passes'."""
     if value is None:
         return None
+    if isinstance(value, _PctText):    # v1.31.1: text with "%" is a percent
+        return float(value)
     try:
         v = float(value)
     except (TypeError, ValueError):
@@ -7555,7 +7617,7 @@ def _pregate_quality_order(rows, crit):
             iv = None
         ref = target if target is not None else iv
         eng_pct = _engine_roi_to_pct(
-            _to_float(_field(view, "engine_roi_12m_pct")))
+            _to_float_pct_aware(_field(view, "engine_roi_12m_pct")))
         # mirror of the v1.3.0 REF-CONSERVATIVE bound so the sanity mirror
         # sees the same roi_pct the real Valuation Sanity gate will see.
         if (_ref_conservative_enabled() and price and ref

@@ -149,5 +149,5 @@ def test_n7_the_cap_test_itself():
 
 
 def test_v1_version_and_inventory():
-    assert ob.OPPORTUNITY_BUILDER_VERSION == "1.31.0" and "Version: 1.31.0" in ob.__doc__
+    assert ob.OPPORTUNITY_BUILDER_VERSION in ("1.31.0", "1.31.1") and ("Version: " + ob.OPPORTUNITY_BUILDER_VERSION) in ob.__doc__   # 1.31.1 [PCT-TEXT]
     assert callable(ob._env_cap_no_new_money) and callable(ob._cap_blocks)
