@@ -40,12 +40,16 @@ v1.0.0 (2026-12-04)
        and nearness to the 52-week high (each tested on the ledger and, for the last two, on 15 months of prices).
        Three ARMS, each frozen with its weights:
          core  - the 3 best composites of each sector among names with a risk score of 45 or less; weights by
-                 inverse 30-day volatility, no name above NAME_CAP (the steadier book);
+                 inverse 30-day volatility, no name above NAME_CAP (water-filling: the largest take the cap, the rest
+                 share what is left in proportion; a book too small for the cap - under 1 / NAME_CAP names - is
+                 equal-weighted) (the steadier book);
          broad - the 3 best composites of each sector, any risk; the same weights;
          pool  - the whole eligible pool, equal weights (the reference: breadth alone).
     3. SCORE every booked day once its later snapshot exists, 7, 14 and 28 days on (the price in the later frozen
        ledger day, a close at both ends), weighted, against SPY over the same sessions; and the engine's investable
-       names and all tradable names of the same day, from the ledger.
+       names and all tradable names of the same day, from the ledger. Both prices must be the close of the session
+       SPY is read at - the last session before each day: refreshed at or after that close and before the US open
+       of the day (13:30 UTC). A day captured after the close (its prices are that day's close) scores no name.
     4. The page, Adaptive_Book: today's provisional core book (from the latest snapshot, not frozen until the day
        has passed), the scoreboard of the arms, and a weekly chain (one book a week, held a week, compounded).
   OBSERVE ONLY: nothing reads the book to decide; no rating, gate, plan or order changes. The page lists names for
@@ -96,6 +100,7 @@ VOL_FLOOR = 10.0                                   # a 30-day volatility under 1
 VOL_MISSING = 45.0                                 # no volatility read: weighed as the universe median (about 45 %)
 GAPS = (7, 14, 28)                                 # days from the book to its later snapshot
 CLOSE_UTC = "21:05:00"                             # a price refreshed from this time of a session's day is its close
+OPEN_UTC = "13:30:00"                              # the earliest US open in UTC: a day's price must be from before it
 VETO_BINDING = ("Incomplete fundamentals", "Market on hold", "Scoring unresolved after settlement passes")
 ARMS: Tuple[Tuple[str, str], ...] = (
     ("core", "Core: 3 best of each sector, risk 45 or less, weighted by inverse volatility"),
@@ -145,12 +150,20 @@ def sql_book(ds: str, days: Sequence[_dt.date], run_id: str) -> str:
         "UNION ALL SELECT 'pool' AS arm, k.* FROM k), "
         "w AS (SELECT a.*, IF(arm = 'pool', 1.0, 1.0 / GREATEST(IFNULL(volatility_30d_pct, {vmiss}), {vfloor})) AS raw "
         "FROM a), "
-        "w2 AS (SELECT w.*, LEAST(raw / SUM(raw) OVER (PARTITION BY cut_date, arm), {ncap}) AS clipped FROM w) "
+        # the cap by water-filling: the j-1 largest raws take the cap, the rest share what is left in proportion to
+        # their raw; js = the first j whose share fits under the cap (a threshold on raw, so the capped are a prefix)
+        "w1 AS (SELECT w.*, ROW_NUMBER() OVER (PARTITION BY cut_date, arm ORDER BY raw DESC, symbol) AS j, "
+        "SUM(raw) OVER (PARTITION BY cut_date, arm ORDER BY raw DESC, symbol ROWS BETWEEN CURRENT ROW AND UNBOUNDED "
+        "FOLLOWING) AS tail, COUNT(*) OVER (PARTITION BY cut_date, arm) AS nn FROM w), "
+        "w2 AS (SELECT w1.*, MIN(IF(1 - (j - 1) * {ncap} > 0 AND raw * (1 - (j - 1) * {ncap}) <= {ncap} * tail, j, NULL)) "
+        "OVER (PARTITION BY cut_date, arm) AS js FROM w1), "
+        "w3 AS (SELECT w2.*, MAX(IF(j = js, tail, NULL)) OVER (PARTITION BY cut_date, arm) AS tail_js FROM w2) "
         "SELECT cut_date AS book_date, arm, symbol, page, sector, industry, price, price_at, market_cap, "
-        "clipped / SUM(clipped) OVER (PARTITION BY cut_date, arm) AS weight, comp, sector_rank, "
+        "CASE WHEN nn * {ncap} < 1 OR js IS NULL THEN 1.0 / nn WHEN j < js THEN {ncap} "
+        "ELSE raw * (1 - (js - 1) * {ncap}) / tail_js END AS weight, comp, sector_rank, "
         "overall_score, momentum_score, from_52w_high_pct, risk_score, volatility_30d_pct, rating, rating_rule, "
         "status, first_binding, decision_key, '{bv}' AS book_version, CURRENT_TIMESTAMP() AS booked_at, "
-        "'{run}' AS source_run FROM w2"
+        "'{run}' AS source_run FROM w3"
     ).format(freeze=dl.sql_freeze(ds, days, run_id), cap="%d" % POOL_CAP, off="%g" % POOL_OFF_HIGH, veto=veto,
              risk="%g" % CORE_RISK_CAP, per=PER_SECTOR, vmiss="%g" % VOL_MISSING, vfloor="%g" % VOL_FLOOR,
              ncap="%g" % NAME_CAP, bv=BOOK_VERSION, run=run)
@@ -288,11 +301,13 @@ def sql_score(ds: str) -> str:
         "JOIN pm ON pm.d0 = B.d0 JOIN L e ON e.cut_date = pm.d1 AND e.symbol = B.symbol AND e.page = B.page "
         "WHERE B.price > 0 AND e.price / B.price BETWEEN 1 / 3 AND 3 "
         "AND B.price_at >= TIMESTAMP(DATETIME(pm.s0d, TIME '{close}')) "
-        "AND e.price_at >= TIMESTAMP(DATETIME(pm.s1d, TIME '{close}'))) "
+        "AND B.price_at < TIMESTAMP(DATETIME(B.d0, TIME '{open}')) "
+        "AND e.price_at >= TIMESTAMP(DATETIME(pm.s1d, TIME '{close}')) "
+        "AND e.price_at < TIMESTAMP(DATETIME(pm.d1, TIME '{open}'))) "
         "SELECT arm, CAST(d0 AS STRING) AS d, gap, COUNT(*) AS n, SUM(w * r) / SUM(w) AS ret, ANY_VALUE(mkt) AS mkt "
         "FROM J GROUP BY arm, d0, gap ORDER BY d0, gap, arm"
     ).format(ds=ds, t=TABLE, ledger=dl.TABLE, first=FIRST_DAY.isoformat(),
-             since=(FIRST_DAY - _dt.timedelta(days=10)).isoformat(), gaps=gaps, close=CLOSE_UTC)
+             since=(FIRST_DAY - _dt.timedelta(days=10)).isoformat(), gaps=gaps, close=CLOSE_UTC, open=OPEN_UTC)
 
 
 def parse_scores(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -429,8 +444,9 @@ def page_rows(today: Sequence[Dict[str, Any]], board: Sequence[Dict[str, Any]], 
               "of the overall score, the momentum score and the nearness to the 52-week high."
               % ("{:,.0f}".format(POOL_CAP / 1e9), -POOL_OFF_HIGH),
               "Weights: inverse 30-day volatility (a volatility under %g %% counts as %g %%; none read counts as "
-              "%g %%), no name above %g %% after one clip, then renormalised: steadier names weigh more, so the book "
-              "moves less than its names." % (VOL_FLOOR, VOL_FLOOR, VOL_MISSING, 100 * NAME_CAP),
+              "%g %%), no name above %g %% (the largest take the cap, the rest share what is left): steadier names "
+              "weigh more, so the book moves less than its names." % (VOL_FLOOR, VOL_FLOOR, VOL_MISSING,
+                                                                     100 * NAME_CAP),
               "Five weeks of decisions are a short record: a case to change the engine needs months. The page decides "
               "nothing; adopting any arm is the owner's."):
         out.append(line(h))

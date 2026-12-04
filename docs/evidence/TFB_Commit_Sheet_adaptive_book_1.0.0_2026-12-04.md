@@ -27,7 +27,7 @@ Within the names that passed the conservative score floor, the riskier ones lagg
   - **eligible pool:** US, tradable, 2 billion or more, a sector, within 30 % of the high, not BLOCKED, not STRONG SELL / AVOID, not REDUCE / SELL for a stated reason, not held by incomplete fundamentals, a market hold or unresolved scoring;
   - **composite:** the mean percentile of overall score, momentum score and nearness to the high;
   - **three arms:**
-    - core: the 3 best of each sector, risk 45 or less, inverse-volatility weights, 8 % name cap;
+    - core: the 3 best of each sector, risk 45 or less, inverse-volatility weights, 8 % name cap (water-filled);
     - broad: the same arm with any risk;
     - pool: the whole pool, equal weights.
   - Booked once into `adaptive_book` (partitioned by book_date, append-only, fixed job name per oldest day, the ledger's 409 handling).
@@ -54,7 +54,10 @@ Within the names that passed the conservative score floor, the riskier ones lagg
   | +0.84 % | -0.65 % | -0.50 % | -3.04 % | -1.87 % | -3.62 % |
 
 - **Honest reading:** November 2026 was a falling month (SPY 755.7 on 30 Oct, 689.8 on 20 Nov). The core book moves less than the market: -3.5 in the -8.6 week, +3.5 in the +5.6 week. Much of its lead over SPY is that lower swing, which helps in a fall and costs in a rally. The lead over the investable names is broader: on 22 of 25 day-horizons for core, it does better in falls and in rises. Five weeks is a short record.
-- Hand mutants: 42 of 42 killed (run with `PYTHONDONTWRITEBYTECODE=1`). A first pass showed survivors whose same-size source edits had reused a stale .pyc; the harness now disables bytecode.
+- Review fixes (Codex, two P2 findings):
+  - **The name cap now holds.** A clip followed by a renormalisation could lift a capped name back above 8 % (one name at 10 % volatility and 32 at 45 % gave 8.36 %). The weights are now water-filled: the largest raws take the cap, and the rest share what is left in proportion. A book under 12.5 names is equal-weighted. Test `test_q1_the_weights_steady_names_weigh_more_and_no_name_passes_the_cap`. Live on 2 Nov and 2 Dec: weights sum to 1, and no cap binds (largest 6.6 % and 5.1 %).
+  - **Both prices are the close of the session SPY is read at.** Each must be refreshed from that session's close and before the US open of its day (13:30 UTC), so a capture taken after the close (for example the 23:05 UTC archive) scores no name instead of comparing a different week. Every ledger day so far was captured before the open with the previous session's close, so the retrospective figures are unchanged.
+- Hand mutants: 48 of 48 killed (run with `PYTHONDONTWRITEBYTECODE=1`). A first pass showed survivors whose same-size source edits had reused a stale .pyc; the harness now disables bytecode.
 - The book SQL was run in BigQuery for 2 Nov and 2 Dec:
   - 33 names in 11 sectors for core and broad, and about 1,250 for the pool;
   - weights sum to 1, and the largest name is 6.6 % (2 Nov) and 5.1 % (2 Dec).

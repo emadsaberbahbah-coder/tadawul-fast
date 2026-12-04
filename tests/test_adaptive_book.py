@@ -101,30 +101,68 @@ def test_q1_the_book_read():
     assert ("ROW_NUMBER() OVER (PARTITION BY cut_date, sector, IFNULL(risk_score, 0) <= 45 ORDER BY comp DESC, "
             "symbol) AS sector_rank_capped") in q
     assert "ROW_NUMBER() OVER (PARTITION BY cut_date, sector ORDER BY comp DESC, symbol) AS sector_rank" in q
-    # the weights: inverse volatility (a floor, a missing value), equal for the pool, one clip, renormalised
+    # the weights: inverse volatility (a floor, a missing value), equal for the pool, the cap by water-filling
     assert "IF(arm = 'pool', 1.0, 1.0 / GREATEST(IFNULL(volatility_30d_pct, 45), 10)) AS raw" in q
-    assert "LEAST(raw / SUM(raw) OVER (PARTITION BY cut_date, arm), 0.08) AS clipped" in q
-    assert "clipped / SUM(clipped) OVER (PARTITION BY cut_date, arm) AS weight" in q
+    assert ("ROW_NUMBER() OVER (PARTITION BY cut_date, arm ORDER BY raw DESC, symbol) AS j, SUM(raw) OVER (PARTITION "
+            "BY cut_date, arm ORDER BY raw DESC, symbol ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS tail, "
+            "COUNT(*) OVER (PARTITION BY cut_date, arm) AS nn FROM w") in q
+    assert ("MIN(IF(1 - (j - 1) * 0.08 > 0 AND raw * (1 - (j - 1) * 0.08) <= 0.08 * tail, j, NULL)) OVER (PARTITION BY "
+            "cut_date, arm) AS js FROM w1") in q
+    assert "MAX(IF(j = js, tail, NULL)) OVER (PARTITION BY cut_date, arm) AS tail_js FROM w2" in q
+    assert ("CASE WHEN nn * 0.08 < 1 OR js IS NULL THEN 1.0 / nn WHEN j < js THEN 0.08 ELSE raw * (1 - (js - 1) * 0.08) / "
+            "tail_js END AS weight") in q and q.endswith("'4711DROP' AS source_run FROM w3")
     assert "SELECT cut_date AS book_date, arm, symbol, page, sector" in q and "decision_key" in q
     t = ab.sql_today(DS, D("2026-12-03"))
     assert t.startswith("WITH b AS (%s) " % ab.sql_book(DS, [D("2026-12-03")], "page"))
     assert t.endswith("FROM b WHERE arm = 'core' ORDER BY weight DESC, comp DESC, symbol")
 
 
-def _weights(rows, cap=ab.NAME_CAP):
-    """The weight rule of the read, in Python: what the SQL is asserted to compute."""
-    raw = [1.0 / max(v if v is not None else ab.VOL_MISSING, ab.VOL_FLOOR) for v in rows]
-    s = sum(raw)
-    clipped = [min(r / s, cap) for r in raw]
-    return [c / sum(clipped) for c in clipped]
+def _weights(vols, cap=ab.NAME_CAP):
+    """The weight rule of the read, in Python, step for step as the SQL: raw = 1 / max(vol, floor) (missing = 45),
+    sorted largest first (ties by order); js = the first j whose share fits under the cap once the j-1 before it are
+    capped; a book under 1 / cap names is equal-weighted."""
+    raw = [1.0 / max(v if v is not None else ab.VOL_MISSING, ab.VOL_FLOOR) for v in vols]
+    order = sorted(range(len(raw)), key=lambda i: (-raw[i], i))
+    n = len(raw)
+    tail = {}
+    acc = 0.0
+    for pos in range(n - 1, -1, -1):
+        acc += raw[order[pos]]
+        tail[pos + 1] = acc
+    js = next((j for j in range(1, n + 1)
+               if 1 - (j - 1) * cap > 0 and raw[order[j - 1]] * (1 - (j - 1) * cap) <= cap * tail[j]), None)
+    out = [0.0] * n
+    for pos, i in enumerate(order, start=1):
+        if n * cap < 1 or js is None:
+            out[i] = 1.0 / n
+        elif pos < js:
+            out[i] = cap
+        else:
+            out[i] = raw[i] * (1 - (js - 1) * cap) / tail[js]
+    return out
 
 
-def test_q1_the_weights_steady_names_weigh_more():
-    w = _weights([20.0, 40.0, None, 5.0], cap=1.0)
+def test_q1_the_weights_steady_names_weigh_more_and_no_name_passes_the_cap():
+    # 64 names, none at the cap: weights in proportion to 1 / volatility
+    vols = [20.0, 40.0, None, 5.0] + [45.0] * 60
+    w = _weights(vols)
+    assert sum(w) == pytest.approx(1.0) and max(w) <= ab.NAME_CAP + 1e-12
     assert w[3] == pytest.approx(2 * w[0]) and w[0] == pytest.approx(2 * w[1]) and w[2] == pytest.approx(w[1] * 40 / 45)
-    assert sum(w) == pytest.approx(1.0)
-    # with few names the cap binds on every one: equal weights (a book of 30 or more names is far from it)
+    # the review case (Codex on #1162): one name at 10 %, 32 at 45 % - a clip then a renormalisation gave 8.36 %;
+    # water-filling holds the cap and shares the rest
+    w = _weights([10.0] + [45.0] * 32)
+    assert w[0] == pytest.approx(0.08) and sum(w) == pytest.approx(1.0)
+    assert all(x == pytest.approx(0.92 / 32) for x in w[1:])
+    clip = [min(x / sum(1 / max(v, 10) for v in [10.0] + [45.0] * 32), 0.08)
+            for x in [1 / 10.0] + [1 / 45.0] * 32]
+    assert clip[0] / sum(clip) > 0.083                            # what 1.0.0 as first written gave
+    # several names at the cap
+    w = _weights([5.0, 8.0, 10.0] + [60.0] * 20)
+    assert w[:3] == pytest.approx([0.08] * 3) and sum(w) == pytest.approx(1.0) and max(w) <= 0.08 + 1e-12
+    # fewer than 1 / cap names: equal weights (the cap cannot hold)
     assert _weights([20.0, 40.0, None, 5.0]) == pytest.approx([0.25] * 4)
+    # the pool: equal raw, equal weights
+    assert _weights([None] * 1200) == pytest.approx([1 / 1200] * 1200)
 
 
 # ----------------------------------------------------------------------------- J1
@@ -240,8 +278,11 @@ def test_s1_the_scores():
     assert "UNION ALL SELECT cut_date, 'champion', symbol, page, price, price_at, 1.0 FROM L WHERE market = 'US' AND " \
            "tradable_us AND status = 'INVESTABLE'" in q
     assert "ON DATE_DIFF(c.d, b.d, DAY) IN (7, 14, 28)" in q
-    assert "AND B.price_at >= TIMESTAMP(DATETIME(pm.s0d, TIME '21:05:00')) AND e.price_at >= " \
-           "TIMESTAMP(DATETIME(pm.s1d, TIME '21:05:00'))" in q
+    # both prices are the close of the session SPY is read at: from that close, and before the US open of the day
+    # (Codex on #1162: a capture after the close holds that day's close, a session SPY does not read)
+    assert ("AND B.price_at >= TIMESTAMP(DATETIME(pm.s0d, TIME '21:05:00')) AND B.price_at < TIMESTAMP(DATETIME(B.d0, "
+            "TIME '13:30:00')) AND e.price_at >= TIMESTAMP(DATETIME(pm.s1d, TIME '21:05:00')) AND e.price_at < "
+            "TIMESTAMP(DATETIME(pm.d1, TIME '13:30:00'))") in q
     assert "e.price / B.price BETWEEN 1 / 3 AND 3" in q and "SUM(w * r) / SUM(w) AS ret" in q
     got = ab.parse_scores(scores_fixture())
     assert len(got) == 18 and {g["arm"] for g in got} == {"core", "broad", "pool", "champion", "all"}
