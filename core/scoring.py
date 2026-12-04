@@ -2,11 +2,16 @@
 # core/scoring.py
 """
 ================================================================================
-Scoring Module — v5.11.5
+Scoring Module — v5.12.0
 FULL REVISED VERSION / CONFIDENCE-PENALTY-NEUTRAL-POINT
 ================================================================================
 Canonical scoring and recommendation source for Tadawul Fast Bridge.
 (Top changelog condensed for working copy; code + inline comments verbatim.)
+
+WHY v5.12.0 (owner, 4 Dec 2026: a flexible system that does not shut out opportunities): the score-only
+REDUCE / SELL fallbacks of compute_recommendation cut names that, on the decision ledger, went on to do better
+than all tradable names; SCORING_SCORE_ONLY_FALLBACK=hold makes them HOLD (default reduce = v5.11.5). See the
+v5.12.0 note beside __version__.
 
 WHY v5.11.5 (audit of 23 Nov 2026, finding 6; package 2 "truth in labels and
 units"): _as_fraction("200%") returned 0.02, the same as "2%" - _safe_float
@@ -316,7 +321,26 @@ logger.addHandler(logging.NullHandler())
 # v5.11.3: value-bound margin receipts determine the economic unit for quality
 # scoring. Absent receipts keep the legacy parser; explicit invalid receipts
 # contribute no margin. Source values and all score thresholds stay unchanged.
-__version__ = "5.11.5"
+# -----------------------------------------------------------------------------
+# v5.12.0 (2026-12-04) [SCORE-ONLY-HOLD]: the two score-only fallbacks of
+# compute_recommendation - REDUCE for an overall score from 50 to the HOLD
+# floor, SELL under 50 - fire when no risk rule, no horizon rule and no
+# quality rule has, i.e. on the overall score alone. On the decision ledger
+# (31 Oct - 2 Dec 2026, about 2,900 tradable US names a day, closes only, vs
+# SPY) those names did BETTER than all tradable names - REDUCE on the score
+# alone +1.23 points over two weeks and +1.36 over four, SELL on the score
+# alone +1.15 and +1.93 - while the names REDUCE / SELL for a stated risk
+# reason did not (SELL -1.60 over two weeks) and STRONG SELL / AVOID lagged by
+# -4.84 and -7.03. A REDUCE or SELL label on the score alone tells a holder to
+# cut names that went on to do better. SCORING_SCORE_ONLY_FALLBACK = reduce
+# (default: byte-identical to v5.11.5) | hold: both fallbacks return HOLD
+# instead, and the reason keeps the original words (the decision ledger's
+# rule patterns still read them) with the note "score-only: HOLD, no new
+# capital". AVOID (critically low score, bearish consensus) and every risk
+# rule are untouched; nothing is promoted to a buy rating, so no name becomes
+# investable through this switch. Read at call time; any unknown word reads
+# as reduce. Functions added: 1 (_score_only_fallback_mode). Removed: 0.
+__version__ = "5.12.0"
 SCORING_VERSION = __version__
 SCORING_SCHEMA_VERSION = __version__
 RECOMMENDATION_SOURCE_TAG = f"scoring.py v{__version__}"
@@ -617,6 +641,13 @@ _CONFIG = ScoringConfig.from_env()
 # instead of REDUCE. Validate the full-sample before/after before enabling.
 _RECO_HOLD_FLOOR: float = _env_float("SCORING_RECO_HOLD_FLOOR", 65.0)
 _RECO_ACCUM_FLOOR: float = _env_float("SCORING_RECO_ACCUM_FLOOR", 65.0)
+
+
+def _score_only_fallback_mode() -> str:
+    """v5.12.0: SCORING_SCORE_ONLY_FALLBACK -> 'hold' or 'reduce' (default, and any other word). Read at call time."""
+    raw = (os.getenv("SCORING_SCORE_ONLY_FALLBACK") or "").strip().lower()
+    return "hold" if raw == "hold" else "reduce"
+
 _HORIZON_DAYS_CUTOFFS: Tuple[Tuple[int, Horizon], ...] = (
     (_CONFIG.day_threshold, Horizon.DAY),
     (_CONFIG.week_threshold, Horizon.WEEK),
@@ -2615,6 +2646,11 @@ def compute_recommendation(
         return _reason("HOLD", "Strong profile, but expected return does not justify adding exposure now.")
     if o >= _RECO_HOLD_FLOOR:
         return _reason("HOLD", "Score is acceptable but risk, confidence, or ROI does not justify adding exposure.")
+    if _score_only_fallback_mode() == "hold":
+        # v5.12.0: the score alone no longer cuts a name (see the v5.12.0 note); the original words stay first.
+        if o >= 50:
+            return _reason("HOLD", "Score is below preferred quality threshold (score-only: HOLD, no new capital).")
+        return _reason("HOLD", "Weak score profile does not support new capital (score-only: HOLD, no new capital).")
     if o >= 50:
         return _reason("REDUCE", "Score is below preferred quality threshold.")
     return _reason("SELL", "Weak score profile does not support holding the position.")
