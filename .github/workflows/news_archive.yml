@@ -3,6 +3,11 @@ name: news-archive
 # real collection from a dry run (Codex P2 on #1070); scheduled runs keep the plain name.
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, dry_run={1})', github.workflow, inputs.dry_run) || github.workflow }}
 
+# v1.4.0 (2026-12-04): TFB_NEWS_RECOVERY=on. A symbol whose Google News fetch
+# failed (429 / 503 from the runner) is fetched again after 45 s and 120 s
+# within the same run, instead of turning the run red and waiting an hour for
+# the Collector Catch-up. Still failing after that -> still red, as before.
+# Rollback: set the repository Variable TFB_NEWS_RECOVERY=off.
 # v1.3.3 (2026-10-25): TFB_NEWS_IDENTITY_GAP_POLICY=warn for this workflow.
 # Every run since 22 Oct 23:12Z was red with the single code
 # identity_coverage_incomplete while the batch was fetched 60/60 and the
@@ -139,6 +144,8 @@ jobs:
           TFB_NEWS_ARCHIVE_ADAPTIVE: ${{ github.event_name != 'workflow_dispatch' && 'true' || github.event.inputs.adaptive }}
           # v1.3.3: identity-gap policy (fail = v1.3.2 exit codes; warn = annotation, exit 0 when only the gap failed)
           TFB_NEWS_IDENTITY_GAP_POLICY: ${{ vars.TFB_NEWS_IDENTITY_GAP_POLICY || 'warn' }}
+          # v1.4.0: fetch rate-limited symbols again after a cool-down (off = v1.3.4)
+          TFB_NEWS_RECOVERY: ${{ vars.TFB_NEWS_RECOVERY || 'on' }}
         run: |
           set -euo pipefail
           CMD=(python scripts/news_archive_collector.py --sheet-id "${TARGET_SHEET_ID}" --max-symbols 60 --evidence-json artifacts/news-acquisition.json --verbose)
