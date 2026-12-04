@@ -27,12 +27,17 @@ Reproduced on main (`a66b603c`):
 - **`_parse_ts`** honours a trailing `Z`, `+HH:MM`, `-HH:MM` or `+HHMM`. A time without one is in the column's own
   zone (UTC, or Riyadh for First Seen), as before.
 - **[LOT-CARRY]** `TFB_EXIT_LOT_CARRY` = off | observe (default) | on.
-  - The rule: when a lot's key has no ledger row and the same symbol had a row under another key on the last run day
-    before today, that row is the position's record.
+  - The rule: when a lot's key has no ledger row, the position's record is the latest row of the same symbol under
+    another key whose latest buy date is the buy date of a lot held now. The lots it was written for are still held,
+    so shares were added or some sold.
+  - Codex P2 on #1173: a run with no holdings writes no row, so "the ledger's last day" could join a closed position
+    to a new one. The held lots decide instead.
+  - Codex P1 on #1173: the record's normalised stops are rebased from the old lot's dividend basis to the new lot's,
+    so a dividend between the two buy dates does not scale the carried stop.
   - **observe**: the stop is unchanged. Where the record's stop is higher, the row reads "[observe] the position's
     earlier lot record carries the stop X (key ...): this lot's key starts at Y - carrying it would keep X".
   - **on**: the record is used as the lot's own. The stop never moves down, and TP1 reached stays reached.
-  - A symbol absent on that day was closed and bought again: it starts afresh in every mode.
+  - A position closed and bought again holds none of its old lots: it starts afresh in every mode.
 - **T13** The row says "the first stop uses the ATR of the bars to <date>, after the buy date of <date>: an estimate
   made when the history became available". This is wording only.
 
@@ -46,14 +51,14 @@ Stops, targets and actions are unchanged when the news is dated before the run, 
 | .github/workflows/exit_plan.yml | 1.9.0 -> 1.10.0: `TFB_EXIT_NEWS_ASOF`, `TFB_EXIT_LOT_CARRY` |
 | scripts/verify_deployment.py | the version pin |
 | .github/workflows/ci.yml | the new test file in the lean lane |
-| tests/test_exit_plan_v1100_news_asof.py | new: A1-A7, 19 tests |
+| tests/test_exit_plan_v1100_news_asof.py | new: A1-A7, 25 tests |
 | tests/test_exit_plan.py, tests/test_exit_plan_offers.py, tests/test_sheets_quota.py | version checks compare numbers, not strings ("1.10.0" >= "1.8.0" is false as text) |
 
 ## Evidence
 
-- `tests/test_exit_plan_v1100_news_asof.py`: 19 passed.
+- `tests/test_exit_plan_v1100_news_asof.py`: 25 passed.
 - Every suite that imports the exit plan: 449 passed.
-- Hand mutants: 24 of 24 killed.
+- Hand mutants: 32 of 32 killed (after the two Codex findings).
 - ruff (E9, F63, F7, F82): clean. Workflow audit: 0 errors, 0 warnings.
 
 ## Deploy

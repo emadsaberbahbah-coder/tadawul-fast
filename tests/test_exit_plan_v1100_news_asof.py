@@ -14,8 +14,10 @@ import pytest
 import yaml
 
 from scripts import exit_plan as ep
+import json
+
 from tests.test_exit_plan import (  # noqa: F401  (_env is the autouse fixture)
-    NOW, PLAN, PORT, ROOT, SERIES, TODAY, Book, Sheet, _env, days, lv, mk, opener,
+    NOW, PLAN, PORT, ROOT, SERIES, TODAY, Book, Resp, Sheet, _env, chart, days, lv, mk, opener,
 )
 
 UTC = dt.timezone.utc
@@ -146,6 +148,135 @@ def test_a4_the_record_of_a_position_held_on_the_last_run_day():
     assert ep.carried_row([], "AAA.US", "k", TODAY) == ("", {})
     same_day = _led(("2026-11-11", "AAA.US", "AAA.US|2026-10-01|100.0000", 99.0))
     assert ep.carried_row(same_day, "AAA.US", "AAA.US|2026-11-10|96.0000", TODAY) == ("", {})  # today is not before
+
+
+def test_a4_the_lots_held_now_decide_continuity():
+    led = _led(("2026-11-05", "AAA.US", "AAA.US|2026-09-01|90.0000", 85.0),
+               ("2026-11-09", "AAA.US", "AAA.US|2026-10-01|100.0000", 95.0),
+               ("2026-11-10", "AAA.US", "AAA.US|2026-10-01|100.0000", 99.0))
+    new_key = "AAA.US|2026-11-10|96.0000"
+    held = [dt.date(2026, 10, 1), dt.date(2026, 11, 10)]
+    key, prev = ep.carried_row(led, "AAA.US", new_key, TODAY, None, held)
+    assert key == "AAA.US|2026-10-01|100.0000" and prev["Stop"] == 99.0
+    # the flat book (Codex P2): the ledger's last day still shows the old key - no run wrote a row since - but its
+    # lots are gone: the new position starts afresh
+    assert ep.carried_row(led, "AAA.US", new_key, TODAY, None, [dt.date(2026, 11, 10)]) == ("", {})
+    assert ep.carried_row(led, "AAA.US", new_key, TODAY, None, []) == ("", {})
+    # the latest record of a lot still held, even when it is not on the ledger's last day
+    gap = _led(("2026-11-05", "AAA.US", "AAA.US|2026-10-01|100.0000", 97.0),
+               ("2026-11-10", "BBB.US", "BBB.US|2026-10-01|50.0000", 45.0))
+    assert ep.carried_row(gap, "AAA.US", new_key, TODAY, None, held)[1]["Stop"] == 97.0
+    assert ep.carried_row(led, "AAA.US", new_key, TODAY, None, [dt.date(2026, 9, 1)])[0] == "AAA.US|2026-09-01|90.0000"
+    every = held + [dt.date(2026, 9, 1)]
+    assert ep.carried_row(led, "AAA.US", new_key, TODAY, None, every)[0] == "AAA.US|2026-10-01|100.0000"  # the latest
+    both = led + _led(("2026-11-10", "AAA.US", new_key, 101.0))
+    assert ep.carried_row(both, "AAA.US", new_key, TODAY, None, every) == ("", {})          # its own record exists
+    today_row = _led(("2026-11-11", "AAA.US", "AAA.US|2026-10-01|100.0000", 98.0))
+    assert ep.carried_row(today_row, "AAA.US", new_key, TODAY, None, held)[1]["Stop"] == 98.0   # an earlier run today
+    assert ep.carried_row(today_row, "AAA.US", new_key, TODAY) == ("", {})                  # without lots: days before
+    assert ep._key_day("AAA.US|2026-10-01|100.0000") == dt.date(2026, 10, 1) and ep._key_day("junk") is None
+    assert ep.read_lots(LOTS)["DDI.US"]["dates"] == [days(30)[29]]
+
+
+def _fbars(factors):
+    return [(d, 100.0, 101.0, 99.0, 100.0, f) for d, f in zip(days(len(factors)), factors)]
+
+
+def test_a4_the_carried_stops_are_rebased_to_the_new_lots_dividend_basis():
+    bars = _fbars([0.8] * 20 + [1.0] * 10)
+    old_day, new_day = bars[5][0], bars[25][0]
+    assert ep.factor_at(bars, old_day) == 0.8 and ep.factor_at(bars, new_day) == 1.0
+    assert ep.factor_at(bars, dt.date(2020, 1, 1)) == 1.0 and ep.factor_at(bars, None) == 1.0
+    prev = {"Stop": 95.0, "StopNorm": 118.75, "WasNorm": 112.5, "StopNNNorm": 100.0, "TP1 Reached": "yes"}
+    got = ep.rebase_carried(prev, bars, old_day, new_day)
+    assert got["StopNorm"] == pytest.approx(95.0) and got["WasNorm"] == pytest.approx(90.0)
+    assert got["StopNNNorm"] == pytest.approx(80.0) and got["TP1 Reached"] == "yes" and prev["StopNorm"] == 118.75
+    assert ep.rebase_carried(prev, bars, old_day, old_day)["StopNorm"] == pytest.approx(118.75)   # same basis
+    assert ep.rebase_carried({"Stop": 95.0}, bars, old_day, new_day) == {"Stop": 95.0}
+
+
+def _div_opener(split_at):
+    """The DDI series with every bar before index `split_at` adjusted by 0.9 (a dividend went ex there)."""
+    def op(req, timeout):
+        sym = req.full_url.split("/chart/")[1].split("?")[0]
+        if sym != "DDI":
+            return opener(req, timeout)
+        bars = mk(SERIES["DDI"], 0.015)
+        ts = [int(dt.datetime(b[0].year, b[0].month, b[0].day, 14, 30, tzinfo=UTC).timestamp()) for b in bars]
+        c = [b[4] for b in bars]
+        adj = [x * (0.9 if i < split_at else 1.0) for i, x in enumerate(c)]
+        return Resp(json.dumps(chart(ts, [b[1] for b in bars], [b[2] for b in bars], [b[3] for b in bars], c,
+                                     adj=adj, off=0)).encode())
+    return op
+
+
+def test_a5_the_record_is_carried_on_the_new_lots_basis(monkeypatch):
+    monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
+    monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    b = _book()
+    assert ep.run(False, False, book=b, now=NOW, opener=opener, mailer=lambda *a: None) == 0
+    first, _ = _ddi(b)
+    monkeypatch.setitem(SERIES, "DDI", SERIES["DDI"] + [104.0])
+    grown = deepcopy(LOTS) + [["DDI.US", "DoubleDown", "USD", "Active", days(33)[32].isoformat(), "92", "10"]]
+    later = NOW + dt.timedelta(days=1)
+    monkeypatch.setenv("TFB_EXIT_LOT_CARRY", "on")
+    c = _book(lots=grown, ledger=b.tabs["_Exit_Plan"].values)
+    assert ep.run(False, False, book=c, now=later, opener=_div_opener(32), mailer=lambda *a: None) == 0
+    row, _ = _ddi(c)
+    assert row[10] == pytest.approx(first[10] * 0.9, abs=0.01) and row[13] != "SELL"
+    monkeypatch.setenv("TFB_EXIT_LOT_CARRY", "observe")
+    o = _book(lots=grown, ledger=b.tabs["_Exit_Plan"].values)
+    assert ep.run(False, False, book=o, now=later, opener=_div_opener(32), mailer=lambda *a: None) == 0
+    assert "carries the stop %s (key" % ep.fmt(first[10] * 0.9) in _ddi(o)[1]
+
+
+def test_a5_the_note_states_the_old_stop_on_todays_bars(monkeypatch):
+    monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
+    monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    b = _book()
+    assert ep.run(False, False, book=b, now=NOW, opener=opener, mailer=lambda *a: None) == 0
+    first, _ = _ddi(b)
+    monkeypatch.setitem(SERIES, "DDI", SERIES["DDI"] + [104.0])
+    grown = deepcopy(LOTS) + [["DDI.US", "DoubleDown", "USD", "Active", days(33)[32].isoformat(), "92", "10"]]
+    monkeypatch.setenv("TFB_EXIT_LOT_CARRY", "observe")
+    o = _book(lots=grown, ledger=b.tabs["_Exit_Plan"].values)                  # every bar adjusted 0.9 since
+    assert ep.run(False, False, book=o, now=NOW + dt.timedelta(days=1), opener=_div_opener(33),
+                  mailer=lambda *a: None) == 0
+    assert "carries the stop %s (key" % ep.fmt(first[10] * 0.9) in _ddi(o)[1]
+
+
+def test_a5_no_note_when_the_record_is_lower(monkeypatch):
+    monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
+    monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    monkeypatch.setitem(SERIES, "DDI", [100.0] * 32)
+    b = _book()
+    assert ep.run(False, False, book=b, now=NOW, opener=opener, mailer=lambda *a: None) == 0
+    first, _ = _ddi(b)
+    monkeypatch.setitem(SERIES, "DDI", [100.0] * 32 + [125.0])
+    dear = deepcopy(LOTS) + [["DDI.US", "DoubleDown", "USD", "Active", days(33)[32].isoformat(), "120", "240"]]
+    o = _book(lots=dear, ledger=b.tabs["_Exit_Plan"].values)
+    assert ep.run(False, False, book=o, now=NOW + dt.timedelta(days=1), opener=opener, mailer=lambda *a: None) == 0
+    row, page = _ddi(o)
+    assert row[10] > first[10] and "earlier lot record" not in page
+
+
+def test_a5_a_position_closed_and_bought_again_starts_afresh(monkeypatch):
+    monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
+    monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    b = _book()
+    assert ep.run(False, False, book=b, now=NOW, opener=opener, mailer=lambda *a: None) == 0
+    first, _ = _ddi(b)
+    monkeypatch.setitem(SERIES, "DDI", SERIES["DDI"] + [104.0])
+    again = deepcopy(LOTS)
+    again[1][3] = "Closed"                                      # the old lot was sold; the ledger kept its last row
+    again.append(["DDI.US", "DoubleDown", "USD", "Active", days(33)[32].isoformat(), "92", "10"])
+    later = NOW + dt.timedelta(days=1)
+    for mode in ("on", "observe"):
+        monkeypatch.setenv("TFB_EXIT_LOT_CARRY", mode)
+        c = _book(lots=again, ledger=b.tabs["_Exit_Plan"].values)
+        assert ep.run(False, False, book=c, now=later, opener=opener, mailer=lambda *a: None) == 0
+        row, page = _ddi(c)
+        assert row[10] < first[10] and "earlier lot record" not in page
 
 
 def test_a5_the_run_observes_and_carries_the_record(monkeypatch):

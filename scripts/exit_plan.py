@@ -21,12 +21,15 @@ VERSION 1.10.0 (2026-12-04) - first written 2026-11-11 (1.0.0)
           item(s) dated after this run left out". 'First Seen (Riyadh)' is read when the tab has it.
       (b) _parse_ts honours a trailing 'Z' or '+HH:MM' / '-HH:MM' / '+HHMM'; a time without one is in the column's own
           zone (UTC, or Riyadh for 'First Seen (Riyadh)'), as before.
-      (c) [LOT-CARRY] TFB_EXIT_LOT_CARRY = off | observe (default) | on. When a lot's key has no ledger row and the
-          same symbol had a row under another key on the last run day before today (the position was held then), that
-          row is the position's record. observe: the stop is unchanged and, where the record's stop is above it, the
-          row says "[observe] the position's earlier lot record carries the stop X (key ...): this lot's key starts at
-          Y - carrying it would keep X". on: the record is used as the lot's own (the stop never moves down; TP1
-          reached stays reached). A symbol absent on that day (closed, then bought again) starts afresh in every mode.
+      (c) [LOT-CARRY] TFB_EXIT_LOT_CARRY = off | observe (default) | on. When a lot's key has no ledger row, the
+          position's earlier record is the latest row of the same symbol under another key whose latest buy date is
+          the buy date of a lot held now - the lots it was written for are still held, so shares were added or some
+          sold. A position closed and bought again holds none of its old lots and starts afresh in every mode (Codex
+          P2 on #1173: a run with no holdings writes no row, so the ledger's last day could not tell). The record's
+          stops are rebased from the old lot's dividend basis to the new lot's (Codex P1 on #1173). observe: the stop
+          is unchanged and, where the record's stop is above it, the row says "[observe] the position's earlier lot
+          record carries the stop X (key ...): this lot's key starts at Y - carrying it would keep X". on: the record
+          is used as the lot's own (the stop never moves down; TP1 reached stays reached).
       (d) the row says "the first stop uses the ATR of the bars to <date>, after the buy date of <date>: an estimate
           made when the history became available" (wording only).
     Stops, targets and actions are unchanged with news dated before the run and in observe mode.
@@ -1083,8 +1086,10 @@ def read_lots(values: Sequence[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
         if not px or not sh or px <= 0 or sh <= 0 or bd is None:
             continue
         o = out.setdefault(sym, {"symbol": sym, "name": text(cell(r, col.get("Name"))), "shares": 0.0,
-                                 "cost": 0.0, "date": bd, "ccy": text(cell(r, col.get("Ccy"))), "lots": 0})
+                                 "cost": 0.0, "date": bd, "ccy": text(cell(r, col.get("Ccy"))), "lots": 0,
+                                 "dates": []})
         o["lots"] += 1
+        o["dates"].append(bd)                                    # 1.10.0 [LOT-CARRY]: every lot's buy date
         o["shares"] += sh
         o["cost"] += px * sh
         o["date"] = max(o["date"], bd)
@@ -1460,24 +1465,56 @@ def prior_row(ledger: Sequence[Dict[str, Any]], key: str, today: _dt.date,
     return last
 
 
+def _key_day(key: str) -> Optional[_dt.date]:
+    """The latest buy date written in a lot key (lot_key: symbol | date | buy price)."""
+    parts = text(key).split("|")
+    return parse_date(parts[1]) if len(parts) >= 3 else None
+
+
 def carried_row(ledger: Sequence[Dict[str, Any]], symbol: str, key: str, today: _dt.date,
-                bars_to: Optional[_dt.date] = None) -> Tuple[str, Dict[str, Any]]:
-    """1.10.0 [LOT-CARRY] (pure): (the other key, its prior_row) when `key` has no ledger row up to today and the same
-    symbol had a row under another key on the last run day before today - the position was held then and its basis
-    changed (shares bought or sold). ('', {}) otherwise: a symbol absent on that day was closed and starts afresh."""
+                bars_to: Optional[_dt.date] = None, held: Optional[Sequence[_dt.date]] = None
+                ) -> Tuple[str, Dict[str, Any]]:
+    """1.10.0 [LOT-CARRY] (pure): (the other key, its prior_row) when `key` has no ledger row up to today and the
+    position's earlier record is known; ('', {}) otherwise - the position starts afresh.
+    `held` = the buy dates of the lots held now: the earlier key's latest buy date must be one of them, so the lots
+    it was written for are still held (shares were added or some sold); a row of an earlier run today counts. A
+    position closed and bought again holds none of its old lots, whatever the ledger's last day says - a run with no
+    holdings writes no row (Codex P2 on #1173). Without `held`, the symbol must have a row on the ledger's last day
+    before today."""
     if any(text(d["Lot"]) == key and (parse_date(d["Date"]) or today) <= today for d in ledger):
         return "", {}
-    days = [parse_date(d["Date"]) for d in ledger]
-    days = [x for x in days if x is not None and x < today]
-    if not days:
-        return "", {}
-    last = max(days)
-    mine = [d for d in ledger if parse_date(d["Date"]) == last and text(d["Symbol"]).upper() == symbol.upper()
-            and text(d["Lot"]) != key]
+    earlier = [d for d in ledger if text(d["Symbol"]).upper() == symbol.upper()
+               and parse_date(d["Date"]) is not None and parse_date(d["Date"]) <= today]
+    if held is not None:
+        mine = [d for d in earlier if _key_day(text(d["Lot"])) in set(held)]
+    else:
+        days = [x for x in (parse_date(d["Date"]) for d in ledger) if x is not None and x < today]
+        mine = [d for d in earlier if days and parse_date(d["Date"]) == max(days)]
     if not mine:
         return "", {}
-    other = text(mine[-1]["Lot"])
+    other = text(max(mine, key=lambda d: parse_date(d["Date"]))["Lot"])
     return other, prior_row(ledger, other, today, bars_to)
+
+
+def factor_at(bars: Sequence[Bar], day: Optional[_dt.date]) -> float:
+    """The dividend factor of the last bar on or before `day` (1.0 when there is none) - exit_levels' f_e."""
+    idx = max((i for i, b in enumerate(bars) if day is not None and b[0] <= day), default=None)
+    return bars[idx][5] if idx is not None and len(bars[idx]) > 5 else 1.0
+
+
+def rebase_carried(prev: Dict[str, Any], bars: Sequence[Bar], old_day: Optional[_dt.date],
+                   new_day: _dt.date) -> Dict[str, Any]:
+    """1.10.0 (Codex P1 on #1173, pure): a carried record with its normalised stops on the NEW lot's basis.
+    exit_levels multiplies StopNorm by the factor at the lot's own buy date; the record was normalised on the old
+    lot's, so a dividend between the two buy dates would scale the carried stop. Each *Norm becomes
+    norm x f(old) / f(new), which exit_levels turns back into norm x f(old) - the old stop on today's bars."""
+    f_old, f_new = factor_at(bars, old_day), factor_at(bars, new_day)
+    out = dict(prev)
+    for name in ("StopNorm", "WasNorm", "StopNNNorm"):
+        v = num(out.get(name))
+        if v is not None and f_new > 0:
+            out[name] = v * f_old / f_new
+    return out
 
 
 # ----------------------------------------------------------------------------- #
@@ -1854,14 +1891,18 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         # 1.9.0: a provisional lot has no history - it is never in the ledger
         prev = {} if is_prov else prior_row(ledger, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None)
         c_key, c_prev = ("", {}) if is_prov or prev or k["lot_carry"] == "off" else carried_row(
-            ledger, sym, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None)      # 1.10.0 [LOT-CARRY]
+            ledger, sym, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None,
+            lot.get("dates"))                                                          # 1.10.0 [LOT-CARRY]
+        if c_prev:
+            c_prev = rebase_carried(c_prev, sym_bars, _key_day(c_key), lot["date"])
         if c_prev and k["lot_carry"] == "on":
             prev = c_prev
         res = exit_levels(sym, lot["entry"], lot["date"], sym_bars, inf, prev, k, today)
         if res.get("atr_note") and res.get("ok"):                                     # 1.10.0
             res["why"].append(res["atr_note"])
         if c_prev and res.get("ok"):
-            carried = num(c_prev.get("Stop"))
+            norm = num(c_prev.get("StopNorm"))                 # the old stop on today's bars (rebased above)
+            carried = norm * factor_at(sym_bars, lot["date"]) if norm is not None else num(c_prev.get("Stop"))
             if k["lot_carry"] == "on":
                 res["why"].append("the position's earlier lot record (key %s) is carried: shares were bought or sold "
                                   "since" % c_key)
