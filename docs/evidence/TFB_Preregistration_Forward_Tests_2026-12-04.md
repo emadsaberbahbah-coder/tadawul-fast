@@ -8,6 +8,8 @@ With full investment there is no cash or ETF layer to soften falls. The downside
 
 Because Saudi is left out, H2 (the Saudi mix) moves to the secondary results, which are reported and not tested. The family is now two hypotheses: H1 and H3. The first forward day of any hypothesis matures on 11 Dec 2026 at the earliest, so this change sees no outcome.
 
+**Amended again 4 Dec 2026, evening Riyadh, before any forward result existed** (a second outside audit, passed on by the owner at 20:07). The first H3 window matures on 2 Jan 2027 and the first H1 window on 5 Jan 2027, so this change sees no outcome. It corrects the H3 basket, which was misstated, and fixes how each window is measured. The details are under "Amendment 2" at the end of this file.
+
 ## Why this file exists
 On 4 Dec 2026 the owner had ChatGPT review the system independently. Its main warning was that the results we chose our rules on are not evidence. Our own data agrees:
 - **US mix** (pullback + momentum with high volatility): +1.07 points a month in-sample. Against the best of 41 candidate mixes on zero-edge data with the same month-to-month noise, that has p = 0.21. The median best from noise alone is +0.62. Its last 3 months are -1.42 a month. A recipe learned on past months only (walk-forward) gave -0.19 a month.
@@ -25,7 +27,7 @@ This file fixes, **before any forward result exists**, what will be tested, agai
 | | Rule (frozen as of this commit) | Benchmark | Horizon |
 |---|---|---|---|
 | H1 | US mix: equal parts of `pullback` and `mom_vol` (`MIXES["US"]`, `RECIPES` in selection_scenarios 1.1.0) | equal-weighted average of the US price-history universe, same day; SPY reported beside it | 20 sessions |
-| H3 | Adaptive_Book `steady` arm: `WIDTH` 15, `NAME_CAP` 0.08, `STEADY_DAYS` 20, `BOOK_VERSION` 1.0.0 | SPY over the same sessions | 28 days (the book's longest gap) |
+| H3 | Adaptive_Book `steady` arm as booked by `adaptive_book` 1.1.1, `BOOK_VERSION` 1.0.0: up to `PER_SECTOR` 3 names a sector, `NAME_CAP` 0.08, `STEADY_DAYS` 20 (the full definition is in Amendment 2) | SPY over the same sessions | 20 sessions (Amendment 2; it replaced 28 calendar days) |
 
 Not counted as evidence:
 - the core arm, the 5- and 10-session horizons, single recipes, sectors and regimes;
@@ -63,3 +65,28 @@ This calendar is one change from ChatGPT's advice. ChatGPT advised 240 sessions 
 
 ## What may not change during the test
 The recipe definitions and thresholds, `MIXES`, `FORWARD_FROM`, the book's parameters, the benchmarks and the horizons in this file. A fix to a bug that changes past results must be logged here with its date and its effect.
+
+## Amendment 2 (4 Dec 2026, evening Riyadh, before any forward result)
+
+### H3: the basket as it is booked
+The table above first said "`WIDTH` 15". `WIDTH` is the number of columns on the Adaptive_Book page, not the number of names. On 4 Dec the steady book held 33 names in 11 sectors. The hypothesis is the steady arm exactly as `adaptive_book` 1.1.1 books it (`BOOK_VERSION` 1.0.0):
+- **Pool:** the day's eligible US pool, as described in the script's header (market value of 2 billion or more, within 30 % of the 52-week high, an analyst consensus price, and the listed exclusions).
+- **Selection:** in each sector, the 3 best names by the steady composite. The steady composite is the sum of the name's daily composite over the booked days within the last 20 calendar days, the book day included, divided by the number of those booked days. A day the name was out of the pool counts as 0. The window does not reach further back when a day is missing; it is `RANGE BETWEEN 19 PRECEDING AND CURRENT ROW` on the calendar date in `_steady_ctes` (Codex on #1175). Only names with a risk score of 45 or less are eligible. A name with no risk score is admitted (the code reads a missing score as 0), as booked.
+- **Weights:** inverse 30-day volatility. A volatility under 10 % weighs as 10 %, and a missing one weighs as 45 %. No name may exceed 8 %: the excess is water-filled to the rest. A book of fewer than 13 names cannot be fully invested under an 8 % cap, so it is equal-weighted, and a name may then exceed 8 % (10 names: 10 % each). This is accepted as booked.
+- **Size** varies with the number of sectors, up to 3 a sector.
+
+A 15-name book, a book that excludes names without a risk score, or any other variant is a new hypothesis with its own clock and file.
+
+### How every window is measured (H1 and H3)
+These rules are fixed now. They will be in code before the first window matures (H3: 2 Jan 2027; H1: 5 Jan 2027). Until then, the scores on the pages are the old method and are not the test.
+1. **Sessions, not rows or calendar days.** Windows are counted in US market sessions, using SPY's session calendar. H1: a name enters at the close of the day's session and exits at the close of the 20th session after it. A name with no price at that session has no result; the next row of its own history does not stand in.
+2. **H3: one book per entry session.** A book's entry session is the last session before its book day. Of the books that share an entry session (a Friday, Saturday and Sunday book, say), only the earliest counts. The exit is the close of the 20th session after the entry session; this replaces the 28-calendar-day gap.
+3. **Frozen weights and coverage.** A window's result uses the weights frozen at entry; the weight of a name without an exit price is not handed to the others. Every result carries its coverage: the share of the entry weight priced at both ends.
+   - A window with coverage under 95 % is marked incomplete and left out of the test. The number of such windows is reported beside the result.
+   - If more than 10 % of windows are incomplete, the reading states that the test is not reliable.
+4. **The daily series is stored before any average.** For each window, the arm's return, the benchmark's return, the coverage and the names left out are kept. The block bootstrap draws on these stored daily differences.
+5. **The downside goal is read on months.** The owner's downside goal concerns falling months. Capture is reported on whole calendar months with the daily figure beside it; a partial month never counts as a month.
+6. **Labels on other pages are not this test.** A "PROVEN" row on Learning_Watch (a sector's history, for example) is not evidence for H1 or H3. Only this file's test can pass a hypothesis.
+
+Effect on results: none, because no window has matured. Any later fix that changes a past booked day or window will be logged here with its date and effect.
+
