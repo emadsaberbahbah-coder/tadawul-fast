@@ -123,9 +123,97 @@ def test_q1_the_book_read():
     assert q.endswith(day_row)
     assert len(ab._DAY_ROW_TYPES) == 22
     assert "SELECT cut_date AS book_date, arm, symbol, page, sector" in q and "decision_key" in q
+
+
+# ----------------------------------------------------------------------------- Q2 (1.1.0 [STEADY])
+COLS = "book_date, symbol, page, sector, price, price_at, risk_score, volatility_30d_pct, comp"
+
+
+def test_q2_the_steady_arm_is_derived_from_the_frozen_pool_rows():
+    assert ab.STEADY_DAYS == 20 and ab.BOOK_VERSION == "1.0.0" and ab.DERIVED == ("steady",)
+    assert [a for a, _ in ab.ARMS] == ["core", "steady", "broad", "pool", "champion", "all"]
+    assert ab.BOOK_ARMS == ("core", "steady", "broad", "pool", "all")
+    c = ab._steady_ctes()
+    assert not WRITES.search(c)
+    win = "RANGE BETWEEN 19 PRECEDING AND CURRENT ROW"
+    # the booked days of each day's window: a day the name was not in the pool counts as 0
+    assert c.startswith("dn AS (SELECT book_date, COUNT(*) OVER (ORDER BY UNIX_DATE(book_date) %s) AS ndays FROM "
+                        "(SELECT DISTINCT book_date FROM pl)), " % win)
+    assert ("sm AS (SELECT pl.*, dn.ndays, SUM(comp) OVER (PARTITION BY symbol ORDER BY UNIX_DATE(book_date) %s) / "
+            "dn.ndays AS scomp, COUNT(*) OVER (PARTITION BY symbol ORDER BY UNIX_DATE(book_date) %s) AS sdays FROM pl "
+            "JOIN dn USING (book_date)), " % (win, win)) in c
+    # ranked within the day and the sector, among the names of that day with a risk score of 45 or less: the risk is
+    # the day's own, read AFTER the sum (a name over 45 today still has its history)
+    assert ("sk AS (SELECT sm.*, ROW_NUMBER() OVER (PARTITION BY book_date, sector ORDER BY scomp DESC, symbol) AS "
+            "srank FROM sm WHERE IFNULL(risk_score, 0) <= 45), ") in c
+    assert ("sw AS (SELECT sk.*, 1.0 / GREATEST(IFNULL(volatility_30d_pct, 45), 10) AS rawx FROM sk WHERE srank <= 3), "
+            ) in c
+    # the same water-filled cap as the booked arms, by day
+    assert ("sx1 AS (SELECT sw.*, ROW_NUMBER() OVER (PARTITION BY book_date ORDER BY rawx DESC, symbol) AS jx, "
+            "SUM(rawx) OVER (PARTITION BY book_date ORDER BY rawx DESC, symbol ROWS BETWEEN CURRENT ROW AND UNBOUNDED "
+            "FOLLOWING) AS tailx, COUNT(*) OVER (PARTITION BY book_date) AS nnx FROM sw), ") in c
+    assert ("MIN(IF(1 - (jx - 1) * 0.08 > 0 AND rawx * (1 - (jx - 1) * 0.08) <= 0.08 * tailx, jx, NULL)) OVER "
+            "(PARTITION BY book_date) AS jsx FROM sx1") in c
+    assert "MAX(IF(jx = jsx, tailx, NULL)) OVER (PARTITION BY book_date) AS tail_jsx FROM sx2" in c
+    assert c.endswith("sd AS (SELECT book_date, symbol, page, sector, price, price_at, scomp, sdays, srank, CASE WHEN "
+                      "nnx * 0.08 < 1 OR jsx IS NULL THEN 1.0 / nnx WHEN jx < jsx THEN 0.08 ELSE rawx * (1 - (jsx - 1) "
+                      "* 0.08) / tail_jsx END AS weight FROM sx3)")
+    # the weights are the booked arms' formula, name for name
+    booked = ab.sql_book(DS, [D("2026-12-02")], "x")
+    for mine, theirs in (("nnx * 0.08 < 1 OR jsx IS NULL THEN 1.0 / nnx WHEN jx < jsx THEN 0.08 ELSE rawx * (1 - (jsx - "
+                          "1) * 0.08) / tail_jsx END AS weight",
+                          "nn * 0.08 < 1 OR js IS NULL THEN 1.0 / nn WHEN j < js THEN 0.08 ELSE raw * (1 - (js - 1) * "
+                          "0.08) / tail_js END AS weight"),):
+        assert mine in c and theirs in booked
+        assert re.sub(r"\b(nn|js|j|raw|tail_js)x?\b", lambda m: m.group(1), mine.replace("tail_jsx", "tail_js")) == theirs
+    # today, before it is booked: its own snapshot and the booked pool rows of the 26 days before it (the steady
+    # books of the day, the day before and the day a week before, each with a whole window)
     t = ab.sql_today(DS, D("2026-12-03"))
-    assert t.startswith("WITH b AS (%s) " % ab.sql_book(DS, [D("2026-12-03")], "page"))
-    assert t.endswith("FROM b WHERE arm = 'core' ORDER BY weight DESC, comp DESC, symbol")
+    assert t.startswith("WITH b AS (%s), pl AS (SELECT %s FROM `%s.adaptive_book` WHERE arm = 'pool' AND book_date >= "
+                        "DATE '2026-11-07' AND book_date < DATE '2026-12-03' UNION ALL SELECT %s FROM b WHERE arm = "
+                        "'pool'), %s, " % (ab.sql_book(DS, [D("2026-12-03")], "page"), COLS, DS, COLS, c))
+    rest = t[t.index(c) + len(c):]
+    assert not WRITES.search(rest)
+    # what the page shows comes from the day's own pool rows; 'in the core arm' is the day's CORE arm
+    assert ("tp AS (SELECT symbol, sector, comp, overall_score, momentum_score, from_52w_high_pct, risk_score, "
+            "volatility_30d_pct, analyst_upside_pct, rating, status, first_binding FROM b WHERE arm = 'pool'), "
+            "cr AS (SELECT symbol, weight FROM b WHERE arm = 'core'), ") in rest
+    assert "st AS (SELECT symbol, weight, scomp, sdays FROM sd WHERE book_date = DATE '2026-12-03')" in rest
+    assert "y1 AS (SELECT symbol FROM sd WHERE book_date = DATE_SUB(DATE '2026-12-03', INTERVAL 1 DAY))" in rest
+    assert "y7 AS (SELECT symbol FROM sd WHERE book_date = DATE_SUB(DATE '2026-12-03', INTERVAL 7 DAY))" in rest
+    assert "nx AS (SELECT (SELECT COUNT(*) FROM y1) AS n_1, (SELECT COUNT(*) FROM y7) AS n_7)" in rest
+    assert ("SELECT 'steady' AS lst, '2026-12-03' AS d, st.symbol, tp.sector, st.weight, st.scomp, st.sdays, tp.comp"
+            ) in rest
+    assert ("cr.symbol IS NOT NULL AS in_core, y1.symbol IS NOT NULL AS was_1, y7.symbol IS NOT NULL AS was_7, nx.n_1, "
+            "nx.n_7 FROM st JOIN tp USING (symbol) CROSS JOIN nx LEFT JOIN cr USING (symbol) LEFT JOIN y1 USING "
+            "(symbol) LEFT JOIN y7 USING (symbol) UNION ALL SELECT 'fresh', '2026-12-03', cr.symbol, tp.sector, "
+            "cr.weight, sm.scomp, sm.sdays") in rest
+    # fresh = in the day's core arm and NOT in its steady book
+    assert rest.endswith("FROM cr JOIN tp USING (symbol) CROSS JOIN nx JOIN sm ON sm.symbol = cr.symbol AND "
+                         "sm.book_date = DATE '2026-12-03' LEFT JOIN st ON st.symbol = cr.symbol WHERE st.symbol IS "
+                         "NULL ORDER BY lst DESC, weight DESC, scomp DESC, symbol")
+    # how much each book changes: the day before must be booked too; new = not in the book the day before
+    u = ab.sql_churn(DS)
+    assert not WRITES.search(u)
+    assert u.startswith("WITH pl AS (SELECT %s FROM `%s.adaptive_book` WHERE arm = 'pool'), %s, mb AS (SELECT 'steady' "
+                        "AS arm, book_date AS d, symbol FROM sd UNION ALL SELECT 'core', book_date, symbol FROM "
+                        "`%s.adaptive_book` WHERE arm = 'core'), " % (COLS, DS, c, DS))
+    assert ("ov AS (SELECT cur.arm, cur.d, COUNT(*) AS n, COUNTIF(prv.symbol IS NULL) AS fresh FROM mb cur JOIN dy ON "
+            "dy.arm = cur.arm AND dy.d = DATE_SUB(cur.d, INTERVAL 1 DAY) LEFT JOIN mb prv ON prv.arm = cur.arm AND "
+            "prv.symbol = cur.symbol AND prv.d = dy.d GROUP BY cur.arm, cur.d) SELECT arm, COUNT(*) AS days, AVG(n) AS "
+            "names, AVG(fresh) AS fresh FROM ov GROUP BY arm ORDER BY arm") in u
+    got = ab.parse_churn(churn_fixture())
+    assert got == [{"arm": "core", "days": 33, "names": 33.0, "fresh": 13.97},
+                   {"arm": "steady", "days": 33, "names": 33.0, "fresh": 2.94}]
+    assert ab.parse_churn(None) == []
+
+
+def churn_fixture():
+    return [{"arm": "steady", "days": "33", "names": "33.0", "fresh": "2.94"},
+            {"arm": "core", "days": "33", "names": "33.0", "fresh": "13.97"},
+            {"arm": "pool", "days": "33", "names": "1180", "fresh": "20"}, {"arm": "core", "days": "0", "names": "33",
+                                                                           "fresh": "1"},
+            {"arm": "core", "days": "3", "names": "0", "fresh": "0"}, {"arm": "steady", "days": "3", "names": "33"}]
 
 
 def _weights(vols, cap=ab.NAME_CAP):
@@ -266,15 +354,18 @@ def srow(arm, d, gap, n, ret, mkt):
 
 
 def scores_fixture():
-    """Two weeks of book days; the champion lags, the pool leads; one day without the champion."""
+    """Book days of three weeks; the champion lags, the pool leads; on 10 Nov only the core arm has a result; on 16 Nov
+    every arm of the book has one and no investable name does (the engine's list is empty)."""
     rows = []
-    for d, mkt, (core, broad, pool, champ, allr) in (
-            ("2026-11-02", 1.0, (2.0, 3.0, 2.5, 0.5, 1.5)),
-            ("2026-11-03", -1.0, (-0.5, -2.0, 0.0, -1.5, -0.8)),
-            ("2026-11-09", 0.5, (0.0, 1.0, 1.0, 1.0, 0.7))):
-        for arm, ret in (("core", core), ("broad", broad), ("pool", pool), ("champion", champ), ("all", allr)):
-            rows.append(srow(arm, d, 7, 30 if arm in ("core", "broad") else 900, ret, mkt))
-    rows += [srow("core", "2026-11-10", 7, 33, 9.0, 0.0),                     # no champion that day: not compared
+    for d, mkt, rets in (
+            ("2026-11-02", 1.0, (2.0, 1.8, 3.0, 2.5, 0.5, 1.5)),
+            ("2026-11-03", -1.0, (-0.5, -0.2, -2.0, 0.0, -1.5, -0.8)),
+            ("2026-11-09", 0.5, (0.0, 0.4, 1.0, 1.0, 1.0, 0.7)),
+            ("2026-11-16", 2.0, (1.0, 1.5, 2.5, 1.8, None, 1.6))):
+        for arm, ret in zip(("core", "steady", "broad", "pool", "champion", "all"), rets):
+            if ret is not None:
+                rows.append(srow(arm, d, 7, 30 if arm in ("core", "steady", "broad") else 900, ret, mkt))
+    rows += [srow("core", "2026-11-10", 7, 33, 9.0, 0.0),                     # no champion that day
              srow("core", "2026-11-02", 14, 33, 4.0, 2.0), srow("champion", "2026-11-02", 14, 50, 1.0, 2.0),
              srow("ghost", "2026-11-02", 7, 1, 1, 1), srow("core", "bad", 7, 1, 1, 1), srow("core", "2026-11-02", 5, 1, 1, 1),
              srow("core", "2026-11-02", 7, 0, 1, 1), {"arm": "core", "d": "2026-11-02", "gap": "7", "n": "3"}]
@@ -295,86 +386,159 @@ def test_s1_the_scores():
             "TIME '13:30:00')) AND e.price_at >= TIMESTAMP(DATETIME(pm.s1d, TIME '21:05:00')) AND e.price_at < "
             "TIMESTAMP(DATETIME(pm.d1, TIME '13:30:00'))") in q
     assert "e.price / B.price BETWEEN 1 / 3 AND 3" in q and "SUM(w * r) / SUM(w) AS ret" in q
+    # 1.1.0 [STEADY]: the derived arm is scored beside the booked ones, from the frozen pool rows
+    assert ("bd AS (SELECT DISTINCT book_date AS d FROM `%s.adaptive_book`), pl AS (SELECT %s FROM `%s.adaptive_book` "
+            "WHERE arm = 'pool'), %s, B AS (SELECT book_date AS d0, arm, symbol, page, price, price_at, weight FROM "
+            "`%s.adaptive_book` UNION ALL SELECT book_date, 'steady', symbol, page, price, price_at, weight FROM sd "
+            "UNION ALL SELECT cut_date, 'champion'" % (DS, COLS, DS, ab._steady_ctes(), DS)) in q
     got = ab.parse_scores(scores_fixture())
-    assert len(got) == 18 and {g["arm"] for g in got} == {"core", "broad", "pool", "champion", "all"}
+    assert len(got) == 26 and {g["arm"] for g in got} == {"core", "steady", "broad", "pool", "champion", "all"}
     assert got[0] == {"arm": "core", "d": D("2026-11-02"), "gap": 7, "n": 30, "ret": 2.0, "mkt": 1.0}
     assert ab.parse_scores(None) == []
     board = {(r["gap"], r["arm"]): r for r in ab.scoreboard(got)}
-    core = board[(7, "core")]                       # +1.0, +0.5, -0.5 over SPY; +1.5, +1.0, -1.0 over the champion
-    assert core["days"] == 3 and core["names"] == 30
-    assert core["x_spy"] == pytest.approx(1.0 / 3) and core["x_champ"] == pytest.approx(0.5)
-    assert core["beat"] == 2 and core["worst"] == pytest.approx(-0.5)
-    assert board[(7, "champion")]["x_champ"] == 0 and board[(7, "champion")]["beat"] == 0
+    # 1.1.0 [ALL-DAYS]: over SPY on every scored day of the arm (+1.0, +0.5, -0.5, +9.0 on 10 Nov, -1.0 on 16 Nov);
+    # over the investable names on the three days they have a result (+1.5, +1.0, -1.0)
+    core = board[(7, "core")]
+    assert core["days"] == 5 and core["names"] == 31 and core["vs_days"] == 3
+    assert core["x_spy"] == pytest.approx(1.8) and core["x_champ"] == pytest.approx(0.5)
+    assert core["beat"] == 2 and core["worst"] == pytest.approx(-1.0)
+    steady = board[(7, "steady")]
+    assert steady["days"] == 4 and steady["x_spy"] == pytest.approx(0.25) and steady["vs_days"] == 3
+    assert steady["x_champ"] == pytest.approx(2.0 / 3) and steady["worst"] == pytest.approx(-0.5)
+    champ = board[(7, "champion")]
+    assert champ["days"] == 3 and champ["x_spy"] == pytest.approx(-0.5 / 3) and champ["x_champ"] == 0
+    assert champ["beat"] == 0
     assert board[(14, "core")]["days"] == 1 and board[(14, "core")]["x_champ"] == pytest.approx(3.0)
     assert board[(14, "pool")]["days"] == 0 and board[(14, "pool")]["x_spy"] is None
-    assert board[(28, "core")]["days"] == 0 and len(board) == 15
-    weeks, cum = ab.weekly_chain(got)
-    assert weeks == [D("2026-11-02"), D("2026-11-09")]            # 3 Nov is under 7 days after 2 Nov: left out
-    assert cum["core"] == pytest.approx(100 * (1.02 * 1.0 - 1))
-    assert cum["pool"] == pytest.approx(100 * (1.025 * 1.01 - 1))
-    assert cum["spy"] == pytest.approx(100 * (1.01 * 1.005 - 1))
+    assert board[(14, "pool")]["vs_days"] == 0 and board[(14, "pool")]["x_champ"] is None
+    assert board[(28, "core")]["days"] == 0 and len(board) == 18
+    # an arm scored on a day the investable names are not: counted over SPY, not compared
+    only = ab.scoreboard([g for g in got if g["arm"] != "champion"])
+    lone = next(r for r in only if (r["gap"], r["arm"]) == (7, "core"))
+    assert lone["days"] == 5 and lone["vs_days"] == 0 and lone["x_champ"] is None and lone["beat"] == 0
+    weeks, cum, cash = ab.weekly_chain(got)
+    # 3 Nov is under 7 days after 2 Nov: left out; 10 Nov has the core arm only: left out; 16 Nov has every arm of
+    # the book and no investable name: a week of the chain, cash for the investable arm
+    assert weeks == [D("2026-11-02"), D("2026-11-09"), D("2026-11-16")] and cash == 1
+    assert cum["core"] == pytest.approx(100 * (1.02 * 1.0 * 1.01 - 1))
+    assert cum["steady"] == pytest.approx(100 * (1.018 * 1.004 * 1.015 - 1))
+    assert cum["pool"] == pytest.approx(100 * (1.025 * 1.01 * 1.018 - 1))
+    assert cum["champion"] == pytest.approx(100 * (1.005 * 1.01 - 1))
+    assert cum["spy"] == pytest.approx(100 * (1.01 * 1.005 * 1.02 - 1))
+    # a week needs every arm of the book: without the steady arm's result there is no chain
+    assert ab.weekly_chain([g for g in got if g["arm"] != "steady"]) == (
+        [], {"core": 0.0, "steady": 0.0, "broad": 0.0, "pool": 0.0, "champion": 0.0, "all": 0.0, "spy": 0.0}, 0)
     # a Saturday book and the Monday after it start from the same close: never both
     sat = [dict(g, d=D("2026-10-31")) for g in got if g["d"] == D("2026-11-02") and g["gap"] == 7]
-    assert ab.weekly_chain(sat + got)[0] == [D("2026-10-31"), D("2026-11-09")]
-    assert ab.weekly_chain([]) == ([], {"core": 0.0, "broad": 0.0, "pool": 0.0, "champion": 0.0, "all": 0.0,
-                                        "spy": 0.0})
+    assert ab.weekly_chain(sat + got)[0] == [D("2026-10-31"), D("2026-11-09"), D("2026-11-16")]
+    assert ab.weekly_chain([]) == ([], {"core": 0.0, "steady": 0.0, "broad": 0.0, "pool": 0.0, "champion": 0.0,
+                                        "all": 0.0, "spy": 0.0}, 0)
 
 
 # ----------------------------------------------------------------------------- G1
 def today_fixture():
+    """Three names of the steady book (one new since the day before, two new since a week before), one name of the
+    core arm that is not in it, and rows that are not names."""
     rows = []
-    for i, (sym, sec, w, vol) in enumerate((("AAA.US", "Technology", 0.05, 20.0), ("BBB.US", "Technology", 0.03, 40.0),
-                                            ("CCC.US", "Energy", 0.02, None))):
-        rows.append({"d": "2026-12-03", "symbol": sym, "sector": sec, "weight": str(w), "comp": "0.9%d" % i,
-                     "sector_rank": str(i + 1), "overall_score": "61.5", "momentum_score": "70", "from_52w_high_pct":
-                     "-4.26", "risk_score": "40", "volatility_30d_pct": "" if vol is None else str(vol),
+    for i, (lst, sym, sec, w, vol) in enumerate((("steady", "AAA.US", "Technology", 0.05, 20.0),
+                                                 ("steady", "BBB.US", "Technology", 0.03, 40.0),
+                                                 ("steady", "CCC.US", "Energy", 0.02, None),
+                                                 ("fresh", "EEE.US", "Energy", 0.04, 30.0))):
+        rows.append({"lst": lst, "d": "2026-12-03", "symbol": sym, "sector": sec, "weight": str(w),
+                     "scomp": "0.8%d" % i, "sdays": str(20 - i), "comp": "0.9%d" % i, "overall_score": "61.5",
+                     "momentum_score": "70", "from_52w_high_pct": "-4.26", "risk_score": "40",
+                     "volatility_30d_pct": "" if vol is None else str(vol), "analyst_upside_pct": "12.4",
                      "rating": "REDUCE" if i == 1 else "HOLD", "status": "INVESTABLE" if i == 0 else "WATCHLIST",
-                     "first_binding": "" if i == 0 else "Engine recommends REDUCE"})
-    rows.append({"d": "2026-12-03", "symbol": "", "weight": "0.1"})
-    rows.append({"d": "2026-12-03", "symbol": "DDD.US", "weight": ""})
+                     "first_binding": "" if i == 0 else "Engine recommends REDUCE",
+                     "in_core": "true" if i in (0, 3) else "false", "was_1": "true" if i in (0, 2) else "false",
+                     "was_7": "true" if i == 0 else "false", "n_1": "33", "n_7": "30"})
+    rows.append({"lst": "steady", "d": "2026-12-03", "symbol": "", "weight": "0.1"})
+    rows.append({"lst": "steady", "d": "2026-12-03", "symbol": "DDD.US", "weight": ""})
+    rows.append({"lst": "core", "d": "2026-12-03", "symbol": "FFF.US", "weight": "0.1"})
     return rows
 
 
 def test_g1_the_page():
     today = ab.parse_today(today_fixture())
-    assert [r["symbol"] for r in today] == ["AAA.US", "BBB.US", "CCC.US"] and today[2]["vol"] is None
-    board = ab.scoreboard(ab.parse_scores(scores_fixture()))
-    weeks, cum = ab.weekly_chain(ab.parse_scores(scores_fixture()))
+    assert [(r["lst"], r["symbol"]) for r in today] == [("steady", "AAA.US"), ("steady", "BBB.US"),
+                                                        ("steady", "CCC.US"), ("fresh", "EEE.US")]
+    assert today[2]["vol"] is None and today[0]["in_core"] is True and today[1]["was_1"] is False
+    assert today[0]["n_1"] == 33 and today[0]["n_7"] == 30 and today[0]["upside"] == 12.4 and today[3]["sdays"] == 17
+    assert today[3]["was_1"] is False                              # a fresh name is in no steady book: never 'new'
+    assert ab._flag(True) and ab._flag("TRUE") and not ab._flag("false") and not ab._flag(None) and not ab._flag(1)
+    got = ab.parse_scores(scores_fixture())
+    board = ab.scoreboard(got)
+    weeks, cum, cash = ab.weekly_chain(got)
     p = ab.page_rows(today, board, weeks, cum, "2026-12-04 10:00", {"held": 33, "first": "2026-10-31",
-                                                                     "last": "2026-12-02", "booked": 33})
-    assert all(len(r) == ab.WIDTH for r in p)
+                                                                     "last": "2026-12-02", "booked": 33},
+                     ab.parse_churn(churn_fixture()), cash)
+    assert ab.WIDTH == 15 and all(len(r) == ab.WIDTH for r in p)
     g = [[c for c in r if c != ""] for r in p]
-    assert g[0][0].startswith("ADAPTIVE BOOK") and "OBSERVE ONLY" in g[1][0] and "adaptive_book 1.0.0" in g[1][0]
+    assert g[0][0].startswith("ADAPTIVE BOOK") and "OBSERVE ONLY" in g[1][0] and "adaptive_book 1.1.0" in g[1][0]
     assert g[2] == ["The book (BigQuery table adaptive_book) holds 33 day(s), from 2026-10-31 to 2026-12-02; this run "
                     "booked 33 new day(s)."]
-    i = next(n for n, r in enumerate(g) if r and str(r[0]).startswith("1. TODAY'S CORE BOOK"))
-    assert "snapshot of 2026-12-03" in g[i][0]
+    i = next(n for n, r in enumerate(g) if r and str(r[0]).startswith("1. TODAY'S STEADY BOOK"))
+    assert "snapshot of 2026-12-03" in g[i][0] and "the last 20 days" in g[i][0]
     assert g[i + 1] == ["3 names in 2 sectors; the largest sector Technology at 8.0 % of the book; the largest name at "
                         "5.0 %."]
-    assert g[i + 3] == ["AAA.US", "Technology", "5.0", "90", 1, "61.5", "70.0", "-4.3", "40", "20", "HOLD",
-                        "(investable)"]
-    assert g[i + 4][-2:] == ["REDUCE", "Engine recommends REDUCE"]
-    assert p[i + 5][9] == ""                                       # no volatility read: blank, not 0
+    assert g[i + 2] == ["New since the day before: 1 of 3. New since a week before: 2 of 3."]
+    assert p[i + 3] == list(ab._LIST_HEAD) and len(ab._LIST_HEAD) == ab.WIDTH
+    assert p[i + 4] == ["AAA.US", "Technology", "5.0", "80", "90", 20, "", "61.5", "70.0", "-4.3", "40", "20", "+12",
+                        "HOLD", "(investable)"]
+    assert p[i + 5][6] == "new" and p[i + 5][-2:] == ["REDUCE", "Engine recommends REDUCE"]
+    assert p[i + 6][11] == "" and p[i + 6][6] == ""                # no volatility read: blank, not 0; not new
+    f = next(n for n, r in enumerate(g) if r and str(r[0]).startswith("FRESH TODAY"))
+    assert f == i + 8 and g[f][0].startswith("FRESH TODAY - 1 name(s) of today's core arm")
+    assert p[f + 1] == list(ab._LIST_HEAD)
+    assert p[f + 2][:7] == ["EEE.US", "Energy", "4.0", "83", "93", 17, ""]      # its weight in the core arm
     j = next(n for n, r in enumerate(g) if r and str(r[0]).startswith("2. SCOREBOARD"))
-    assert g[j + 2] == [7, ab.ARMS[0][1], 3, 30, "+0.33", "+0.50", 2, "-0.50"]
-    champ = next(r for r in g[j + 2:] if len(r) > 1 and r[1] == ab.ARMS[3][1])
-    assert champ == [7, ab.ARMS[3][1], 3, 900, "-0.17", "-0.50"]      # no comparison with itself
+    assert p[j + 1][:9] == ["Days on", "Arm", "Days scored", "Names a day (with a result)", "Average over SPY, points",
+                            "Worst day over SPY, points", "Days the investable names have a result",
+                            "Average over the investable names, points", "Days it did better than them"]
+    assert g[j + 2] == [7, ab.ARMS[0][1], 5, 31, "+1.80", "-1.00", 3, "+0.50", 2]
+    assert g[j + 3] == [7, ab.ARMS[1][1], 4, 30, "+0.25", "-0.50", 3, "+0.67", 2]
+    champ = next(r for r in g[j + 2:] if len(r) > 1 and r[1] == ab.ARMS[4][1])
+    assert champ == [7, ab.ARMS[4][1], 3, 900, "-0.17", "-0.50"]      # no comparison with itself
     k = next(n for n, r in enumerate(g) if r and str(r[0]).startswith("3. WEEKLY CHAIN"))
-    assert "2 week(s) from 2026-11-02" in g[k][0] and g[k + 2] == [ab.ARMS[0][1], "+2.00"]
-    assert g[k + 7] == ["SPY", "+1.51"]
+    assert "3 week(s) from 2026-11-02" in g[k][0] and g[k + 2] == [ab.ARMS[0][1], "+3.02"]
+    assert g[k + 6] == [ab.ARMS[4][1], "+1.51"] and g[k + 8] == ["SPY", "+3.54"]
+    assert g[k + 9] == ["On 1 of the 3 week(s) no investable name had a result: that week counts as cash, 0 %, for "
+                        "the investable arm."]
+    c = next(n for n, r in enumerate(g) if r and str(r[0]).startswith("4. HOW MUCH EACH BOOK CHANGES"))
+    assert g[c + 1] == ["Arm", "Days compared", "Names a day", "New names a day (not in the book the day before)",
+                        "Kept from the day before %"]
+    assert g[c + 2] == [ab.ARMS[0][1], 33, "33", "14.0", "58"] and g[c + 3] == [ab.ARMS[1][1], 33, "33", "2.9", "91"]
+    # the day before not booked: no count of new names, and no name is called new
+    alone = ab.parse_today([dict(r, n_1="0", n_7="0", was_1="false", was_7="false") for r in today_fixture()])
+    q = ab.page_rows(alone, board, weeks, cum, "s")
+    n = next(n for n, r in enumerate(q) if str(r[0]).startswith("1. TODAY'S STEADY BOOK"))
+    assert q[n + 2][0] == "The day before is not booked: no count of new names. The day a week before is not booked."
+    assert [r[6] for r in q[n + 4:n + 7]] == ["-", "-", "-"]
+    assert not any(str(r[0]).startswith("On ") and "counts as cash" in str(r[0]) for r in q)     # no cash week said
+    assert ["no two booked days in a row yet"] in [[c for c in r if c != ""] for r in q]
+    # the day before booked, the day a week before not: each half of the line reads its own count
+    half = ab.parse_today([dict(r, n_7="0") for r in today_fixture()])
+    assert ab.page_rows(half, board, weeks, cum, "s")[n + 2][0] == ("New since the day before: 1 of 3. The day a week "
+                                                                    "before is not booked.")
+    # no investable name on any day: the arm is still scored over SPY; nothing is compared, no 'better' count
+    lone = ab.page_rows(today, ab.scoreboard([x for x in got if x["arm"] != "champion"]), weeks, cum, "s")
+    row = next([c for c in r if c != ""] for r in lone if r[0] == 7 and r[1] == ab.ARMS[0][1])
+    assert row == [7, ab.ARMS[0][1], 5, 31, "+1.80", "-1.00", 0]
     empty = [[c for c in r if c != ""] for r in ab.page_rows([], ab.scoreboard([]), [], {}, "s")]
     assert ["no snapshot read for today"] in empty and ["no booked day has its later snapshot yet"] in empty
+    assert any(r and str(r[0]).startswith("FRESH TODAY - 0 name(s)") for r in empty)
     assert ab._f(-0.001) == "+0.00" and ab._f(None) == ""
 
 
 # ----------------------------------------------------------------------------- N1
 class _Query:
-    def __init__(self, days=None, booked=None, error=None, booked_error=None, today=None, scores=None):
+    def __init__(self, days=None, booked=None, error=None, booked_error=None, today=None, scores=None, churn=None):
         self.sql, self.error, self.booked_error = [], error, booked_error
         self.days = [d.isoformat() for d in span("2026-10-31", "2026-12-03")] if days is None else days
         self.booked = [d.isoformat() for d in span("2026-10-31", "2026-12-01")] if booked is None else booked
         self.today = today_fixture() if today is None else today
         self.scores = scores_fixture() if scores is None else scores
+        self.churn = churn_fixture() if churn is None else churn
 
     def __call__(self, session, project, location, sql):
         assert (project, location) == (PROJECT, "US")
@@ -391,6 +555,8 @@ class _Query:
             return list(self.today)
         if sql == ab.sql_score(DS):
             return list(self.scores)
+        if sql == ab.sql_churn(DS):
+            return list(self.churn)
         raise AssertionError("unexpected read")
 
 
@@ -402,7 +568,7 @@ def test_n1_nothing_is_written(monkeypatch, capsys):
     monkeypatch.setenv("TFB_BQ_DATASET", "bad`; DROP")
     assert ab.run_once(False, book=b, session=s, query=q, now=at("2026-12-03")) == 2 and q.sql == []
     monkeypatch.setenv("TFB_BQ_DATASET", "tfb_archive")
-    for nth in (1, 2, 3, 4):                                # the days, the booked days, today's book, the scores
+    for nth in (1, 2, 3, 4, 5):                # the days, the booked days, today's lists, the scores, the changes
         q = _Query(error=(nth, RuntimeError("HTTP 403")))
         assert ab.run_once(False, book=b, session=Session(), query=q, now=at("2026-12-03")) == 2 and len(q.sql) == nth
     s = Session()
@@ -415,7 +581,7 @@ def test_n1_nothing_is_written(monkeypatch, capsys):
     assert b.tabs["Adaptive_Book"].values == [["old"]]
     out = capsys.readouterr().out
     assert "TFB_ADAPTIVE_BOOK is off: nothing read, nothing written" in out and "malformed" in out
-    assert out.count("ERROR: RuntimeError: HTTP 403; nothing written") == 4
+    assert out.count("ERROR: RuntimeError: HTTP 403; nothing written") == 5
     assert "ERROR: RuntimeError: the booking failed: Quota exceeded; nothing written" in out
     assert "dry run: would book 1 day(s), 2026-12-02 to 2026-12-02" in out
     assert re.search(r"dry run: \d+ line\(s\) computed, nothing written \| The book \(BigQuery table adaptive_book\) "
@@ -431,14 +597,25 @@ def test_n1_the_first_run(capsys):
     assert sql == ab.sql_book(DS, span("2026-10-31", "2026-12-03"), "4711")
     assert s.jobs[0]["jobReference"]["jobId"] == "tfb_book_1-0-0_2026-10-31_0"
     assert q.sql[2] == ab.sql_today(DS, D("2026-12-03")) and q.sql[3] == ab.sql_score(DS)
+    assert q.sql[4] == ab.sql_churn(DS) and len(q.sql) == 5
     out = capsys.readouterr().out
     assert "DAYS 34 archived snapshot day(s), 0 booked, 34 to book in this run (at most 40)" in out
     assert "BOOKED 34 day(s), 2026-10-31 to 2026-12-03 (0.70 GB processed)" in out
-    assert "RECORD 7 days on, core: 3 day(s), +0.33 points over SPY, +0.50 over the investable names, better on 2" in out
-    assert "RECORD 7 days on, pool: 3 day(s), +1.00 points over SPY, +1.17 over the investable names, better on 2" in out
+    assert ("RECORD 7 days on, core: 5 day(s), +1.80 points over SPY; on 3 day(s) with investable names, +0.50 over "
+            "them, better on 2") in out
+    assert ("RECORD 7 days on, steady: 4 day(s), +0.25 points over SPY; on 3 day(s) with investable names, +0.67 over "
+            "them, better on 2") in out
+    assert ("RECORD 7 days on, pool: 4 day(s), +0.70 points over SPY; on 3 day(s) with investable names, +1.17 over "
+            "them, better on 2") in out
     assert "RECORD 7 days on, broad" not in out and "RECORD 7 days on, champion" not in out
-    assert "TODAY core book of 2026-12-03: 3 name(s) in 2 sector(s)" in out
+    assert "CHANGE core: 14.0 new name(s) a day of 33, over 33 day(s)" in out
+    assert "CHANGE steady: 2.9 new name(s) a day of 33, over 33 day(s)" in out
+    assert "TODAY steady book of 2026-12-03: 3 name(s) in 2 sector(s); 1 more in the core arm only" in out
     assert re.search(r"wrote the Adaptive_Book tab \(\d+ line\(s\)\)", out) and "ERROR" not in out
+    tab = [[c for c in r if c != ""] for r in b.tabs["Adaptive_Book"].values]
+    assert [ab.ARMS[0][1], 33, "33", "14.0", "58"] in tab and [ab.ARMS[1][1], 33, "33", "2.9", "91"] in tab
+    assert ["On 1 of the 3 week(s) no investable name had a result: that week counts as cash, 0 %, for the investable "
+            "arm."] in tab
     assert not re.search(r"\b[A-Z]{1,5}\.(US|SR)\b", out)         # counts and dates only, never a symbol
     # no snapshot day at all: nothing booked, nothing scored, the page says so
     s, b = Session(), Book({})
@@ -497,6 +674,6 @@ def test_y1_workflow_pin_and_lane():
     assert run["env"]["TFB_ADAPTIVE_BOOK"] == "${{ vars.TFB_ADAPTIVE_BOOK || 'on' }}"
     assert "python scripts/adaptive_book.py" in run["run"]
     from scripts import verify_deployment as vd
-    assert ("adaptive_book", "1.0.0", "adaptive book") in vd.SCRIPTS
+    assert ("adaptive_book", "1.1.0", "adaptive book") in vd.SCRIPTS
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_adaptive_book.py" in ci

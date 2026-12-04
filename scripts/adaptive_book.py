@@ -4,6 +4,35 @@ scripts/adaptive_book.py
 ================================================================================
 TFB Adaptive Book - a broad, diversified daily book beside the engine's investable list (observe)
 --------------------------------------------------------------------------------
+v1.1.0 (2026-12-04) [STEADY] [ALL-DAYS]
+  WHY: owner, 4 Dec 2026 11:09 Riyadh: apply the recommendations so the final decision improves and no opportunity is
+       missed. Read that morning on the book's own table (34 booked days, 31 Oct - 3 Dec 2026):
+         - the core arm is not a list a person can follow: on average 14 of its 33 names are new each day (58 % are
+           kept from one day to the next, 23 % from one week to the next; 226 different names in 34 days). Of the
+           names that left, 3 in 4 were still eligible: their composite had moved a few ranks. The paper record of
+           the core arm buys a fresh book every time, at no cost.
+         - the scoreboard counted only the days on which the engine's investable names had a result. That list has
+           shrunk (3 names on 2 Dec), so the newest days - rising days, on which the book trailed SPY - were left
+           out: one week on, the core arm read +1.56 points over SPY (11 days) when all 14 scored days give +0.86.
+           The weekly chain waited for the investable names too, and so had stopped at 22 Nov.
+  WHAT:
+    [ALL-DAYS] An arm's average over SPY, its worst day and its names use EVERY scored day of the arm. The comparison
+       with the engine's investable names keeps to the days both have, and the page shows that count beside it. The
+       weekly chain takes the weeks the book's own arms and all tradable names have; a week on which no investable
+       name has a result counts as cash (0 %) for the investable arm, and the page says how many such weeks.
+    [STEADY] A fourth arm, 'steady', DERIVED at read time from the frozen pool rows (nothing new is booked; the table
+       and BOOK_VERSION are unchanged): the 3 best names of each sector by the STEADY composite - the sum of a name's
+       composite over the booked days of the last STEADY_DAYS days, divided by the number of those days (a day on
+       which the name was not eligible counts as 0, so a newcomer rises over days, not in one) - among names
+       eligible that day with a risk score of 45 or less; the same inverse-volatility weights and name cap as core.
+       It is scored on the scoreboard and the weekly chain beside the others, from its first day.
+       The page now lists TODAY'S STEADY BOOK (with the analyst upside, whether each name is new since the day
+       before, and what holds it on the engine's page), then FRESH TODAY - the names of today's core arm that are
+       not in the steady book yet - and a new section, how much each book changes from one day to the next.
+  NOT IN THIS VERSION: the booked arms, their weights, the pool, the composite and every booked row are unchanged
+       (sql_book is byte-identical). Observe only, as before.
+  Rollback: git revert (the derived arm leaves no rows behind); TFB_ADAPTIVE_BOOK=off still stops everything.
+
 v1.0.0 (2026-12-04)
   WHY: owner, 4 Dec 2026 02:52 Riyadh (in Arabic): review everything that keeps the system from the best names or
        from a correct evaluation, then correct or rebuild - the system needs substantial changes that move it from a
@@ -83,7 +112,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from scripts import decision_ledger as dl
 from scripts import news_board as nb
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 BOOK_VERSION = "1.0.0"
 _SLEEP = time.sleep
 
@@ -92,7 +121,7 @@ RIYADH = _dt.timezone(_dt.timedelta(hours=3))
 BQ_API = dl.BQ_API
 TABLE = "adaptive_book"
 TAB = "Adaptive_Book"
-WIDTH = 12
+WIDTH = 15
 FIRST_DAY = dl.FIRST_DAY
 MAX_DAYS = 40
 MAX_ATTEMPTS = 20
@@ -103,18 +132,22 @@ CORE_RISK_CAP = 45.0                               # the core arm's risk-score c
 NAME_CAP = 0.08                                    # no name above 8 % of an arm (one clip, then renormalised)
 VOL_FLOOR = 10.0                                   # a 30-day volatility under 10 % weighs as 10 %
 VOL_MISSING = 45.0                                 # no volatility read: weighed as the universe median (about 45 %)
+STEADY_DAYS = 20                                   # days of composite summed for the steady arm (1.1.0)
 GAPS = (7, 14, 28)                                 # days from the book to its later snapshot
 CLOSE_UTC = "21:05:00"                             # a price refreshed from this time of a session's day is its close
 OPEN_UTC = "13:30:00"                              # the earliest US open in UTC: a day's price must be from before it
 VETO_BINDING = ("Incomplete fundamentals", "Market on hold", "Scoring unresolved after settlement passes")
 ARMS: Tuple[Tuple[str, str], ...] = (
     ("core", "Core: 3 best of each sector, risk 45 or less, weighted by inverse volatility"),
+    ("steady", "Steady: 3 best of each sector by the %d-day composite, risk 45 or less, the same weights" % STEADY_DAYS),
     ("broad", "Broad: 3 best of each sector, any risk, weighted by inverse volatility"),
     ("pool", "Pool: every eligible name, equal weights"),
     ("champion", "The engine's investable names (today's system)"),
     ("all", "All tradable US names"),
 )
-SHOW_BOOK = 60                                     # core names shown on the page at most
+DERIVED = ("steady",)                              # arms derived at read time from the frozen pool rows
+BOOK_ARMS = ("core", "steady", "broad", "pool", "all")   # the weekly chain needs these; the investable arm may be cash
+SHOW_BOOK = 60                                     # names shown in a list of the page at most
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 
 text, num, day = nb.text, nb.num, dl.day
@@ -269,27 +302,121 @@ def append(session: Any, project: str, dataset: str, location: str, sql: str, fi
 # ----------------------------------------------------------------------------- #
 # Today's provisional book (read, not frozen)
 # ----------------------------------------------------------------------------- #
+_POOL_COLS = "book_date, symbol, page, sector, price, price_at, risk_score, volatility_30d_pct, comp"
+
+
+def _steady_ctes() -> str:
+    """The steady arm as CTEs over a CTE `pl` the caller defines (the pool rows of the days it needs, _POOL_COLS):
+    dn (the booked days of each day's window), sm (every pool row with its steady composite: the sum of the name's
+    composite over the window divided by the window's booked days - a day the name was not in the pool counts as 0 -
+    and sdays, the days of the window it was in the pool), sk (ranked within the day and sector among risk 45 or
+    less), then the same inverse-volatility weights and water-filled cap as the booked arms, and sd: one row a day
+    and name (weight, scomp, sdays, srank)."""
+    win = "RANGE BETWEEN %d PRECEDING AND CURRENT ROW" % (STEADY_DAYS - 1)
+    return (
+        "dn AS (SELECT book_date, COUNT(*) OVER (ORDER BY UNIX_DATE(book_date) {win}) AS ndays "
+        "FROM (SELECT DISTINCT book_date FROM pl)), "
+        "sm AS (SELECT pl.*, dn.ndays, SUM(comp) OVER (PARTITION BY symbol ORDER BY UNIX_DATE(book_date) {win}) "
+        "/ dn.ndays AS scomp, COUNT(*) OVER (PARTITION BY symbol ORDER BY UNIX_DATE(book_date) {win}) AS sdays "
+        "FROM pl JOIN dn USING (book_date)), "
+        "sk AS (SELECT sm.*, ROW_NUMBER() OVER (PARTITION BY book_date, sector ORDER BY scomp DESC, symbol) AS srank "
+        "FROM sm WHERE IFNULL(risk_score, 0) <= {risk}), "
+        "sw AS (SELECT sk.*, 1.0 / GREATEST(IFNULL(volatility_30d_pct, {vmiss}), {vfloor}) AS rawx FROM sk "
+        "WHERE srank <= {per}), "
+        "sx1 AS (SELECT sw.*, ROW_NUMBER() OVER (PARTITION BY book_date ORDER BY rawx DESC, symbol) AS jx, "
+        "SUM(rawx) OVER (PARTITION BY book_date ORDER BY rawx DESC, symbol ROWS BETWEEN CURRENT ROW AND UNBOUNDED "
+        "FOLLOWING) AS tailx, COUNT(*) OVER (PARTITION BY book_date) AS nnx FROM sw), "
+        "sx2 AS (SELECT sx1.*, MIN(IF(1 - (jx - 1) * {ncap} > 0 AND rawx * (1 - (jx - 1) * {ncap}) <= {ncap} * tailx, "
+        "jx, NULL)) OVER (PARTITION BY book_date) AS jsx FROM sx1), "
+        "sx3 AS (SELECT sx2.*, MAX(IF(jx = jsx, tailx, NULL)) OVER (PARTITION BY book_date) AS tail_jsx FROM sx2), "
+        "sd AS (SELECT book_date, symbol, page, sector, price, price_at, scomp, sdays, srank, "
+        "CASE WHEN nnx * {ncap} < 1 OR jsx IS NULL THEN 1.0 / nnx WHEN jx < jsx THEN {ncap} "
+        "ELSE rawx * (1 - (jsx - 1) * {ncap}) / tail_jsx END AS weight FROM sx3)"
+    ).format(win=win, risk="%g" % CORE_RISK_CAP, vmiss="%g" % VOL_MISSING, vfloor="%g" % VOL_FLOOR, per=PER_SECTOR,
+             ncap="%g" % NAME_CAP)
+
+
 def sql_today(ds: str, d: _dt.date) -> str:
-    """The core arm of day `d`, best first: what the page shows before the day is booked."""
-    return ("WITH b AS ({book}) SELECT CAST(book_date AS STRING) AS d, symbol, sector, weight, comp, sector_rank, "
-            "overall_score, momentum_score, from_52w_high_pct, risk_score, volatility_30d_pct, rating, status, "
-            "first_binding FROM b WHERE arm = 'core' ORDER BY weight DESC, comp DESC, symbol"
-            ).format(book=sql_book(ds, [d], "page"))
+    """Day `d` before it is booked, from its snapshot and the booked pool rows before it: the steady book (lst
+    'steady', heaviest first) and the names of the day's core arm that are not in it (lst 'fresh'), each with what
+    the page shows; was_1 / was_7 = the name was in the steady book 1 / 7 days before (n_1 / n_7 = the names that
+    book held: 0 when that day is not booked)."""
+    since = d - _dt.timedelta(days=STEADY_DAYS - 1 + 7)          # the steady books of d, d-1 and d-7, whole windows
+    show = ("comp, overall_score, momentum_score, from_52w_high_pct, risk_score, volatility_30d_pct, "
+            "analyst_upside_pct, rating, status, first_binding")
+    return (
+        "WITH b AS ({book}), "
+        "pl AS (SELECT {cols} FROM `{ds}.{t}` WHERE arm = 'pool' AND book_date >= DATE '{since}' "
+        "AND book_date < DATE '{d}' UNION ALL SELECT {cols} FROM b WHERE arm = 'pool'), {steady}, "
+        "tp AS (SELECT symbol, sector, {show} FROM b WHERE arm = 'pool'), "
+        "cr AS (SELECT symbol, weight FROM b WHERE arm = 'core'), "
+        "st AS (SELECT symbol, weight, scomp, sdays FROM sd WHERE book_date = DATE '{d}'), "
+        "y1 AS (SELECT symbol FROM sd WHERE book_date = DATE_SUB(DATE '{d}', INTERVAL 1 DAY)), "
+        "y7 AS (SELECT symbol FROM sd WHERE book_date = DATE_SUB(DATE '{d}', INTERVAL 7 DAY)), "
+        "nx AS (SELECT (SELECT COUNT(*) FROM y1) AS n_1, (SELECT COUNT(*) FROM y7) AS n_7) "
+        "SELECT 'steady' AS lst, '{d}' AS d, st.symbol, tp.sector, st.weight, st.scomp, st.sdays, tp.comp, "
+        "tp.overall_score, tp.momentum_score, tp.from_52w_high_pct, tp.risk_score, tp.volatility_30d_pct, "
+        "tp.analyst_upside_pct, tp.rating, tp.status, tp.first_binding, cr.symbol IS NOT NULL AS in_core, "
+        "y1.symbol IS NOT NULL AS was_1, y7.symbol IS NOT NULL AS was_7, nx.n_1, nx.n_7 "
+        "FROM st JOIN tp USING (symbol) CROSS JOIN nx LEFT JOIN cr USING (symbol) LEFT JOIN y1 USING (symbol) "
+        "LEFT JOIN y7 USING (symbol) "
+        "UNION ALL SELECT 'fresh', '{d}', cr.symbol, tp.sector, cr.weight, sm.scomp, sm.sdays, tp.comp, "
+        "tp.overall_score, tp.momentum_score, tp.from_52w_high_pct, tp.risk_score, tp.volatility_30d_pct, "
+        "tp.analyst_upside_pct, tp.rating, tp.status, tp.first_binding, TRUE, FALSE, FALSE, nx.n_1, nx.n_7 "
+        "FROM cr JOIN tp USING (symbol) CROSS JOIN nx JOIN sm ON sm.symbol = cr.symbol AND sm.book_date = DATE '{d}' "
+        "LEFT JOIN st ON st.symbol = cr.symbol WHERE st.symbol IS NULL "
+        "ORDER BY lst DESC, weight DESC, scomp DESC, symbol"
+    ).format(book=sql_book(ds, [d], "page"), cols=_POOL_COLS, ds=ds, t=TABLE, since=since.isoformat(),
+             d=d.isoformat(), steady=_steady_ctes(), show=show)
+
+
+def _flag(v: Any) -> bool:
+    return v is True or text(v).lower() == "true"
 
 
 def parse_today(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Typed rows of the two lists; a row with no symbol, no weight or an unknown list is dropped."""
     out = []
     for r in rows or []:
-        sym, w = text(r.get("symbol")), num(r.get("weight"))
-        if not sym or w is None:
+        sym, w, lst = text(r.get("symbol")), num(r.get("weight")), text(r.get("lst"))
+        if not sym or w is None or lst not in ("steady", "fresh"):
             continue
-        out.append({"d": day(r.get("d")), "symbol": sym, "sector": text(r.get("sector")), "weight": w,
-                    "comp": num(r.get("comp")), "sector_rank": num(r.get("sector_rank")),
-                    "overall": num(r.get("overall_score")), "momentum": num(r.get("momentum_score")),
-                    "off_high": num(r.get("from_52w_high_pct")), "risk": num(r.get("risk_score")),
-                    "vol": num(r.get("volatility_30d_pct")), "rating": text(r.get("rating")),
-                    "status": text(r.get("status")), "binding": text(r.get("first_binding"))})
+        out.append({"lst": lst, "d": day(r.get("d")), "symbol": sym, "sector": text(r.get("sector")), "weight": w,
+                    "scomp": num(r.get("scomp")), "sdays": num(r.get("sdays")),
+                    "comp": num(r.get("comp")), "overall": num(r.get("overall_score")),
+                    "momentum": num(r.get("momentum_score")), "off_high": num(r.get("from_52w_high_pct")),
+                    "risk": num(r.get("risk_score")), "vol": num(r.get("volatility_30d_pct")),
+                    "upside": num(r.get("analyst_upside_pct")), "rating": text(r.get("rating")),
+                    "status": text(r.get("status")), "binding": text(r.get("first_binding")),
+                    "in_core": _flag(r.get("in_core")), "was_1": _flag(r.get("was_1")), "was_7": _flag(r.get("was_7")),
+                    "n_1": int(num(r.get("n_1")) or 0), "n_7": int(num(r.get("n_7")) or 0)})
     return out
+
+
+def sql_churn(ds: str) -> str:
+    """Per arm (core as booked, steady as derived): the booked days that have the day before booked too, the average
+    names a day, and the average names that were not in the book the day before."""
+    return (
+        "WITH pl AS (SELECT {cols} FROM `{ds}.{t}` WHERE arm = 'pool'), {steady}, "
+        "mb AS (SELECT 'steady' AS arm, book_date AS d, symbol FROM sd UNION ALL SELECT 'core', book_date, symbol "
+        "FROM `{ds}.{t}` WHERE arm = 'core'), "
+        "dy AS (SELECT DISTINCT arm, d FROM mb), "
+        "ov AS (SELECT cur.arm, cur.d, COUNT(*) AS n, COUNTIF(prv.symbol IS NULL) AS fresh FROM mb cur "
+        "JOIN dy ON dy.arm = cur.arm AND dy.d = DATE_SUB(cur.d, INTERVAL 1 DAY) "
+        "LEFT JOIN mb prv ON prv.arm = cur.arm AND prv.symbol = cur.symbol AND prv.d = dy.d GROUP BY cur.arm, cur.d) "
+        "SELECT arm, COUNT(*) AS days, AVG(n) AS names, AVG(fresh) AS fresh FROM ov GROUP BY arm ORDER BY arm"
+    ).format(cols=_POOL_COLS, ds=ds, t=TABLE, steady=_steady_ctes())
+
+
+def parse_churn(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Typed rows, core first; an arm that is not core or steady, or with no day or no names, is dropped."""
+    out = []
+    for r in rows or []:
+        arm, days, names, fresh = text(r.get("arm")), num(r.get("days")), num(r.get("names")), num(r.get("fresh"))
+        if arm not in ("core", "steady") or not days or not names or fresh is None:
+            continue
+        out.append({"arm": arm, "days": int(days), "names": names, "fresh": fresh})
+    return sorted(out, key=lambda r: r["arm"])
 
 
 # ----------------------------------------------------------------------------- #
@@ -306,7 +433,9 @@ def sql_score(ds: str) -> str:
         "L AS (SELECT cut_date, page, symbol, price, price_at, status, market, tradable_us FROM `{ds}.{ledger}` "
         "WHERE cut_date >= DATE '{first}'), "
         "bd AS (SELECT DISTINCT book_date AS d FROM `{ds}.{t}`), "
+        "pl AS (SELECT {cols} FROM `{ds}.{t}` WHERE arm = 'pool'), {steady}, "
         "B AS (SELECT book_date AS d0, arm, symbol, page, price, price_at, weight FROM `{ds}.{t}` "
+        "UNION ALL SELECT book_date, 'steady', symbol, page, price, price_at, weight FROM sd "
         "UNION ALL SELECT cut_date, 'champion', symbol, page, price, price_at, 1.0 FROM L "
         "WHERE market = 'US' AND tradable_us AND status = 'INVESTABLE' AND cut_date IN (SELECT d FROM bd) "
         "UNION ALL SELECT cut_date, 'all', symbol, page, price, price_at, 1.0 FROM L "
@@ -329,7 +458,8 @@ def sql_score(ds: str) -> str:
         "SELECT arm, CAST(d0 AS STRING) AS d, gap, COUNT(*) AS n, SUM(w * r) / SUM(w) AS ret, ANY_VALUE(mkt) AS mkt "
         "FROM J GROUP BY arm, d0, gap ORDER BY d0, gap, arm"
     ).format(ds=ds, t=TABLE, ledger=dl.TABLE, first=FIRST_DAY.isoformat(),
-             since=(FIRST_DAY - _dt.timedelta(days=10)).isoformat(), gaps=gaps, close=CLOSE_UTC, open=OPEN_UTC)
+             since=(FIRST_DAY - _dt.timedelta(days=10)).isoformat(), gaps=gaps, close=CLOSE_UTC, open=OPEN_UTC,
+             cols=_POOL_COLS, steady=_steady_ctes())
 
 
 def parse_scores(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -346,40 +476,46 @@ def parse_scores(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def scoreboard(scores: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Per arm and gap, over the book days that have both the arm and the engine's investable names: the days, the
-    average result over SPY, over the investable names, the days it did better than them, and its worst day."""
+    """Per arm and gap. Over EVERY scored day of the arm: the days, the names a day, the average result over SPY and
+    the worst day. Over the days the engine's investable names have a result too (vs_days): the average over them
+    and the days the arm did better (1.1.0: the investable list can be empty, so its days no longer bound the arm's)."""
     by = {(s["arm"], s["d"], s["gap"]): s for s in scores}
     out = []
     for gap in GAPS:
-        days = sorted({d for (a, d, g) in by if g == gap and a == "champion"})
         for arm, name in ARMS:
-            pairs = [(by[(arm, d, gap)], by[("champion", d, gap)]) for d in days if (arm, d, gap) in by]
-            xs = [a["ret"] - a["mkt"] for a, _ in pairs]
+            rows = [by[k] for k in sorted(k for k in by if k[0] == arm and k[2] == gap)]
+            pairs = [(a, by[("champion", a["d"], gap)]) for a in rows if ("champion", a["d"], gap) in by]
+            xs = [a["ret"] - a["mkt"] for a in rows]
             vs = [a["ret"] - c["ret"] for a, c in pairs]
-            out.append({"gap": gap, "arm": arm, "name": name, "days": len(pairs),
-                        "names": round(sum(a["n"] for a, _ in pairs) / len(pairs)) if pairs else 0,
-                        "x_spy": sum(xs) / len(xs) if xs else None, "x_champ": sum(vs) / len(vs) if vs else None,
+            out.append({"gap": gap, "arm": arm, "name": name, "days": len(rows),
+                        "names": round(sum(a["n"] for a in rows) / len(rows)) if rows else 0,
+                        "x_spy": sum(xs) / len(xs) if xs else None, "vs_days": len(pairs),
+                        "x_champ": sum(vs) / len(vs) if vs else None,
                         "beat": sum(1 for v in vs if v > 0), "worst": min(xs) if xs else None})
     return out
 
 
-def weekly_chain(scores: Sequence[Dict[str, Any]]) -> Tuple[List[_dt.date], Dict[str, float]]:
-    """One book a week, held a week and compounded: the first book day whose 7-day result exists for every arm, then
-    each next such day 7 or more days after the last one taken (so no two weeks share a session: a Saturday book and
-    the Monday after it start from the same close), and (the weeks used, the cumulative % of each arm and of SPY)."""
+def weekly_chain(scores: Sequence[Dict[str, Any]]) -> Tuple[List[_dt.date], Dict[str, float], int]:
+    """One book a week, held a week and compounded: the first book day whose 7-day result exists for every arm of
+    BOOK_ARMS, then each next such day 7 or more days after the last one taken (so no two weeks share a session: a
+    Saturday book and the Monday after it start from the same close). Returns the weeks used, the cumulative % of
+    each arm and of SPY, and the weeks on which no investable name had a result: those count as cash, 0 %, for the
+    investable arm (1.1.0: an empty investable list no longer stops the chain)."""
     by = {(s["arm"], s["d"]): s for s in scores if s["gap"] == 7}
-    need = [a for a, _ in ARMS]
     weeks: List[_dt.date] = []
     for d in sorted({d for (_, d) in by}):
-        if all((a, d) in by for a in need) and (not weeks or d >= weeks[-1] + _dt.timedelta(days=7)):
+        if all((a, d) in by for a in BOOK_ARMS) and (not weeks or d >= weeks[-1] + _dt.timedelta(days=7)):
             weeks.append(d)
     cum = {}
-    for a in need + ["spy"]:
+    for a in [a for a, _ in ARMS] + ["spy"]:
         v = 1.0
         for d in weeks:
-            v *= 1 + (by[("champion", d)]["mkt"] if a == "spy" else by[(a, d)]["ret"]) / 100.0
+            if a == "spy":
+                v *= 1 + by[("core", d)]["mkt"] / 100.0
+            elif (a, d) in by:
+                v *= 1 + by[(a, d)]["ret"] / 100.0
         cum[a] = 100.0 * (v - 1)
-    return weeks, cum
+    return weeks, cum, sum(1 for d in weeks if ("champion", d) not in by)
 
 
 # ----------------------------------------------------------------------------- #
@@ -392,8 +528,26 @@ def _f(v: Optional[float], nd: int = 2, sign: bool = True) -> str:
     return ("{:" + ("+" if sign else "") + ",." + str(nd) + "f}").format(v)
 
 
+_LIST_HEAD = ("Symbol", "Sector", "Weight %", "Steady composite (0-100)", "Today's composite (0-100)",
+              "Days eligible of the last %d" % STEADY_DAYS, "New since the day before", "Overall score",
+              "Momentum score", "Under the 52-week high %", "Risk score", "Volatility 30 days %", "Analyst upside %",
+              "Engine rating", "What held it on the engine's page")
+
+
+def _name_line(r: Dict[str, Any]) -> List[Any]:
+    new = "" if r["lst"] != "steady" else ("-" if not r["n_1"] else ("" if r["was_1"] else "new"))
+    return [r["symbol"], r["sector"], _f(100 * r["weight"], 1, False),
+            _f(100 * r["scomp"] if r["scomp"] is not None else None, 0, False),
+            _f(100 * r["comp"] if r["comp"] is not None else None, 0, False),
+            int(r["sdays"]) if r["sdays"] is not None else "", new,
+            _f(r["overall"], 1, False), _f(r["momentum"], 1, False), _f(r["off_high"], 1), _f(r["risk"], 0, False),
+            _f(r["vol"], 0, False), _f(r["upside"], 0), r["rating"],
+            r["binding"] if r["status"] != "INVESTABLE" else "(investable)"]
+
+
 def page_rows(today: Sequence[Dict[str, Any]], board: Sequence[Dict[str, Any]], weeks: Sequence[_dt.date],
-              cum: Dict[str, float], stamp: str, meta: Optional[Dict[str, Any]] = None) -> List[List[Any]]:
+              cum: Dict[str, float], stamp: str, meta: Optional[Dict[str, Any]] = None,
+              churn: Sequence[Dict[str, Any]] = (), cash_weeks: int = 0) -> List[List[Any]]:
     meta = meta or {}
     pad = [""] * WIDTH
 
@@ -408,42 +562,54 @@ def page_rows(today: Sequence[Dict[str, Any]], board: Sequence[Dict[str, Any]], 
            line("The book (BigQuery table %s) holds %d day(s), from %s to %s; this run booked %d new day(s)."
                 % (TABLE, meta.get("held", 0), meta.get("first", "-"), meta.get("last", "-"), meta.get("booked", 0)))]
     out.append(line())
-    d = today[0]["d"].isoformat() if today else "-"
-    out.append(line("1. TODAY'S CORE BOOK - from the snapshot of %s (provisional until the day is booked): the 3 best "
-                    "names of each sector by the composite, risk score %g or less, weighted by inverse volatility"
-                    % (d, CORE_RISK_CAP)))
-    if not today:
+    steady = [r for r in today if r["lst"] == "steady"]
+    fresh = [r for r in today if r["lst"] == "fresh"]
+    d = today[0]["d"].isoformat() if today and today[0]["d"] else "-"
+    out.append(line("1. TODAY'S STEADY BOOK - from the snapshot of %s (provisional until the day is booked): the 3 "
+                    "best names of each sector by the steady composite (a name's composite summed over the booked "
+                    "days of the last %d days, a day it was not eligible counting as 0), risk score %g or less, "
+                    "weighted by inverse volatility" % (d, STEADY_DAYS, CORE_RISK_CAP)))
+    if not steady:
         out.append(line("no snapshot read for today"))
     else:
         sectors: Dict[str, float] = {}
-        for r in today:
+        for r in steady:
             sectors[r["sector"]] = sectors.get(r["sector"], 0.0) + r["weight"]
         top = max(sectors.items(), key=lambda kv: (kv[1], kv[0]))
         out.append(line("%d names in %d sectors; the largest sector %s at %s %% of the book; the largest name at %s %%."
-                        % (len(today), len(sectors), top[0], _f(100 * top[1], 1, False),
-                           _f(100 * max(r["weight"] for r in today), 1, False))))
-        out.append(line("Symbol", "Sector", "Weight %", "Composite (0-100)", "Rank in sector", "Overall score",
-                        "Momentum score", "Under the 52-week high %", "Risk score", "Volatility 30 days %",
-                        "Engine rating", "What held it on the engine's page"))
-        for r in today[:SHOW_BOOK]:
-            out.append(line(r["symbol"], r["sector"], _f(100 * r["weight"], 1, False),
-                            _f(100 * r["comp"] if r["comp"] is not None else None, 0, False),
-                            int(r["sector_rank"]) if r["sector_rank"] is not None else "",
-                            _f(r["overall"], 1, False), _f(r["momentum"], 1, False), _f(r["off_high"], 1),
-                            _f(r["risk"], 0, False), _f(r["vol"], 0, False), r["rating"],
-                            r["binding"] if r["status"] != "INVESTABLE" else "(investable)"))
+                        % (len(steady), len(sectors), top[0], _f(100 * top[1], 1, False),
+                           _f(100 * max(r["weight"] for r in steady), 1, False))))
+        n1, n7 = steady[0]["n_1"], steady[0]["n_7"]
+        out.append(line("%s %s" % (
+            ("New since the day before: %d of %d." % (sum(1 for r in steady if not r["was_1"]), len(steady))) if n1
+            else "The day before is not booked: no count of new names.",
+            ("New since a week before: %d of %d." % (sum(1 for r in steady if not r["was_7"]), len(steady))) if n7
+            else "The day a week before is not booked.")))
+        out.append(line(*_LIST_HEAD))
+        for r in steady[:SHOW_BOOK]:
+            out.append(line(*_name_line(r)))
     out.append(line())
-    out.append(line("2. SCOREBOARD - every booked day, against SPY over the same sessions and against the engine's "
-                    "investable names of the same day (a close at both ends; weighted as booked)"))
+    out.append(line("FRESH TODAY - %d name(s) of today's core arm (the 3 best of each sector on today's composite "
+                    "alone, risk %g or less) that are not in the steady book yet; the weight is the name's weight in "
+                    "the core arm" % (len(fresh), CORE_RISK_CAP)))
+    if fresh:
+        out.append(line(*_LIST_HEAD))
+        for r in fresh[:SHOW_BOOK]:
+            out.append(line(*_name_line(r)))
+    out.append(line())
+    out.append(line("2. SCOREBOARD - every scored day of each arm, against SPY over the same sessions (a close at both "
+                    "ends; weighted as booked); and, on the days the engine's investable names have a result too, "
+                    "against them"))
     out.append(line("Days on", "Arm", "Days scored", "Names a day (with a result)", "Average over SPY, points",
-                    "Average over the investable names, points", "Days it did better than them", "Worst day over "
-                    "SPY, points"))
+                    "Worst day over SPY, points", "Days the investable names have a result",
+                    "Average over the investable names, points", "Days it did better than them"))
     for r in board:
         if not r["days"]:
             continue
-        out.append(line(r["gap"], r["name"], r["days"], r["names"], _f(r["x_spy"]),
-                        _f(r["x_champ"]) if r["arm"] != "champion" else "", r["beat"] if r["arm"] != "champion" else "",
-                        _f(r["worst"])))
+        champ = r["arm"] == "champion"
+        out.append(line(r["gap"], r["name"], r["days"], r["names"], _f(r["x_spy"]), _f(r["worst"]),
+                        "" if champ else r["vs_days"], "" if champ else _f(r["x_champ"]),
+                        "" if champ or not r["vs_days"] else r["beat"]))
     if not any(r["days"] for r in board):
         out.append(line("no booked day has its later snapshot yet"))
     out.append(line())
@@ -454,6 +620,19 @@ def page_rows(today: Sequence[Dict[str, Any]], board: Sequence[Dict[str, Any]], 
         for a, name in ARMS:
             out.append(line(name, _f(cum.get(a))))
         out.append(line("SPY", _f(cum.get("spy"))))
+        if cash_weeks:
+            out.append(line("On %d of the %d week(s) no investable name had a result: that week counts as cash, 0 %%, "
+                            "for the investable arm." % (cash_weeks, len(weeks))))
+    out.append(line())
+    out.append(line("4. HOW MUCH EACH BOOK CHANGES - over the booked days that have the day before booked too"))
+    if churn:
+        out.append(line("Arm", "Days compared", "Names a day", "New names a day (not in the book the day before)",
+                        "Kept from the day before %"))
+        for r in churn:
+            out.append(line(dict(ARMS)[r["arm"]], r["days"], _f(r["names"], 0, False), _f(r["fresh"], 1, False),
+                            _f(100 * (1 - r["fresh"] / r["names"]), 0, False)))
+    else:
+        out.append(line("no two booked days in a row yet"))
     out.append(line())
     for h in ("How to read: each day is booked once, after it has passed, from the archived snapshot - the same "
               "definitions as the decision ledger - and never replaced; a result uses the price in the snapshot 7, "
@@ -466,10 +645,16 @@ def page_rows(today: Sequence[Dict[str, Any]], board: Sequence[Dict[str, Any]], 
               "mean percentile, within the pool, "
               "of the overall score, the momentum score and the nearness to the 52-week high."
               % ("{:,.0f}".format(POOL_CAP / 1e9), -POOL_OFF_HIGH),
+              "Steady arm: derived each run from the frozen pool rows (nothing more is booked). A name's composite "
+              "moves several ranks from day to day, so the core arm replaces many names daily; the steady composite "
+              "moves slowly, so its book can be followed. A name that has just become strong shows under FRESH TODAY "
+              "first, and enters the steady book if it stays strong.",
               "Weights: inverse 30-day volatility (a volatility under %g %% counts as %g %%; none read counts as "
               "%g %%), no name above %g %% (the largest take the cap, the rest share what is left): steadier names "
               "weigh more, so the book moves less than its names." % (VOL_FLOOR, VOL_FLOOR, VOL_MISSING,
                                                                      100 * NAME_CAP),
+              "No result here pays a commission or a spread, and each scored day buys a whole new book: an arm that "
+              "replaces many names a day would cost more to follow than one that replaces few (section 4).",
               "Five weeks of decisions are a short record: a case to change the engine needs months. The page decides "
               "nothing; adopting any arm is the owner's."):
         out.append(line(h))
@@ -525,20 +710,28 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         latest = max(available) if available else None
         now_book = parse_today(query(session, project, loc, sql_today(ds, latest))) if latest else []
         scores = parse_scores(query(session, project, loc, sql_score(ds))) if held else []
+        churn = parse_churn(query(session, project, loc, sql_churn(ds))) if held else []
     except Exception as e:  # noqa: BLE001 - the book appends atomically; a failure leaves the previous page in place
         _out("ERROR: %s: %s; nothing written" % (type(e).__name__, text(e)[:300]))
         return 2
     board = scoreboard(scores)
-    weeks, cum = weekly_chain(scores)
+    weeks, cum, cash_weeks = weekly_chain(scores)
     for r in board:
-        if r["arm"] in ("core", "pool") and r["days"]:
-            _out("RECORD %s days on, %s: %d day(s), %s points over SPY, %s over the investable names, better on %d"
-                 % (r["gap"], r["arm"], r["days"], _f(r["x_spy"]), _f(r["x_champ"]), r["beat"]))
-    _out("TODAY core book of %s: %d name(s) in %d sector(s)" % (latest.isoformat() if latest else "-", len(now_book),
-                                                                 len({r["sector"] for r in now_book})))
+        if r["arm"] in ("core", "steady", "pool") and r["days"]:
+            _out("RECORD %s days on, %s: %d day(s), %s points over SPY; on %d day(s) with investable names, %s over "
+                 "them, better on %d" % (r["gap"], r["arm"], r["days"], _f(r["x_spy"]), r["vs_days"],
+                                         _f(r["x_champ"]), r["beat"]))
+    for r in churn:
+        _out("CHANGE %s: %s new name(s) a day of %s, over %d day(s)" % (r["arm"], _f(r["fresh"], 1, False),
+                                                                        _f(r["names"], 0, False), r["days"]))
+    in_steady = [r for r in now_book if r["lst"] == "steady"]
+    _out("TODAY steady book of %s: %d name(s) in %d sector(s); %d more in the core arm only"
+         % (latest.isoformat() if latest else "-", len(in_steady), len({r["sector"] for r in in_steady}),
+            len(now_book) - len(in_steady)))
     page = page_rows(now_book, board, weeks, cum, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
                      {"held": len(held), "first": held[0].isoformat() if held else "-",
-                      "last": held[-1].isoformat() if held else "-", "booked": 0 if dry_run else len(todo)})
+                      "last": held[-1].isoformat() if held else "-", "booked": 0 if dry_run else len(todo)},
+                     churn, cash_weeks)
     if dry_run:
         _out("dry run: %d line(s) computed, nothing written | %s" % (len(page), page[2][0]))
         return 0
