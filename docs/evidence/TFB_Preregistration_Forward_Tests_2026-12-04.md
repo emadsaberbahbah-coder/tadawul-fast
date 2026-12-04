@@ -26,7 +26,10 @@ These secondary results are reported and not tested.
 ## The test
 - **Data:** the per-day excess return series of each hypothesis, starting from the dates above.
 - **Bootstrap:** dates are resampled in blocks of 20 sessions, jointly across the three hypotheses. A run with 40-session blocks is reported as a sensitivity check.
-- **Multiple testing:** Holm's correction across the three hypotheses, at a one-sided 5 % level. The smallest p-value must be at or below 0.0167 (z of about 2.13), the next at or below 0.025, the last at or below 0.05.
+- **Multiple testing, across hypotheses and across looks.** The overall one-sided false-pass rate is 5 %. It is split between the two decision looks: **1 % at session 120** and **4 % at session 240** (Bonferroni across the looks, so the total stays at or under 5 % whatever the correlation between the readings; Codex on #1169). At each look, Holm's correction runs across the three hypotheses at that look's share:
+  - session 120 (alpha 0.01): the smallest p-value at or below 0.0033 (z about 2.71), the next at or below 0.005 (z 2.58), the last at or below 0.01 (z 2.33);
+  - session 240 (alpha 0.04): at or below 0.0133 (z about 2.22), then 0.02 (z 2.05), then 0.04 (z 1.75).
+  A hypothesis that passes at session 120 stays passed. One that fails there is tested again only at session 240, at that look's thresholds. No other look may authorise anything.
 - **Cost assumption:** the excess return must stay above 0 after **double** the assumed trading costs. The assumption is 10 basis points a side in the US and 15 in Saudi; doubled, that is 20 and 30.
 - **Drawdown:** over the test period, the rule's largest fall may be no more than **2 points** worse than its benchmark's.
 - **Data costs:** the decision is also reported after the subscriptions, at their level on the decision date, as the owner-level return line of the weekly scorecard.
@@ -35,12 +38,12 @@ These secondary results are reported and not tested.
 | Session | About | What is decided |
 |---|---|---|
 | 60 | 3 Mar 2027 | Mechanics only: are fills, prices and counts reconciled? No verdict on returns. |
-| 120 | 27 May 2027 | Interim reading. A hypothesis that passes the full test here may be proposed for a **pilot of at most 10 % of the account**. That proposal is the owner's decision. |
-| 240 | 17 Nov 2027 | Final decision. A rule that has not passed by then is dropped. |
+| 120 | 27 May 2027 | Interim look, at the stricter 1 % share above. A hypothesis that passes the full test here may be proposed for a **pilot of at most 10 % of the account**. That proposal is the owner's decision. |
+| 240 | 17 Nov 2027 | Final look, at the 4 % share. A rule that has not passed by then is dropped. |
 
 An elapsed date alone earns nothing: a wide interval at 240 sessions means no.
 
-This calendar is one change from ChatGPT's advice. ChatGPT advised 240 sessions before any live pilot. The 120-session pilot is allowed because the alternative is not keeping the money in cash: the account's current holdings were never tested at all. The pilot is capped, needs the full statistical test, and needs the owner's approval.
+This calendar is one change from ChatGPT's advice. ChatGPT advised 240 sessions before any live pilot. The 120-session pilot is allowed because the alternative is not keeping the money in cash: the account's current holdings were never tested at all. The pilot is capped, needs the stricter interim test, and needs the owner's approval. The pilot trades the frozen rule only, and the test keeps reading the paper series, so the pilot cannot change what is being tested.
 
 ## Known biases, stated now
 - **Survivorship.** The price history behind H1 and H2 is today's names (about 520 US and 260 Saudi). Names that left the market are missing. The decision ledger has frozen the full daily universe since 31 Oct 2026, so it is point-in-time from that date only.
