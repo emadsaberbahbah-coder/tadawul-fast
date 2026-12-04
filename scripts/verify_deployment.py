@@ -203,7 +203,9 @@ MODULES: List[Tuple[str, str, str, str]] = [
     ("core.regret", "__version__", "1.0.0", "regret ledger"),
     # 2026-11-24 (manifest pin only): 5.11.4 -> 5.11.5 (an explicit percent
     # string is divided once under TFB_LABEL_TRUTH=enforce; legacy otherwise).
-    ("core.scoring", "__version__", '5.11.5', "scoring"),
+    # 2026-12-04: 5.11.5 -> 5.12.0 (SCORING_SCORE_ONLY_FALLBACK=hold: the score-only REDUCE / SELL fallbacks
+    # become HOLD; default reduce = 5.11.5).
+    ("core.scoring", "__version__", '5.12.0', "scoring"),
     ("core.financial_units", "__version__", "1.0.0", "financial unit contract"),
     ("core.execution_accounting", "__version__", "1.0.1", "offline execution accounting"),
     ("core.portfolio_reconciliation", "__version__", '1.1.0', "portfolio input reconciliation"),
