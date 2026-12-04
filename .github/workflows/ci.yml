@@ -2,7 +2,18 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.127 (2026-12-04) -- THE ADAPTIVE BOOK
+# VERSION 1.1.128 (2026-12-04) -- SELECTION SCENARIOS
+#
+# v1.1.128: run tests/test_selection_scenarios.py (scripts/selection_scenarios.py
+# 1.0.0 and selection_scenarios.yml: recipes of choosing names - near the high
+# with low volatility, momentum near the high, momentum with high volatility,
+# momentum pulled back, above the 100-day average with high volatility, low
+# volatility - scored month by month from the daily closes per market and kind
+# of month, against a fixed mix per market, a recipe learned from the months
+# before and per-sector reads; the Selection_Scenarios tab. Observe only) right
+# after tests/test_adaptive_book.py.
+#
+# (1.1.127, 2026-12-04) -- THE ADAPTIVE BOOK
 #
 # v1.1.127: run tests/test_adaptive_book.py (scripts/adaptive_book.py 1.0.0 and
 # adaptive_book.yml: a broad, diversified daily book beside the investable
@@ -1614,6 +1625,7 @@ jobs:
             tests/test_selection_audit.py \
             tests/test_decision_ledger.py \
             tests/test_adaptive_book.py \
+            tests/test_selection_scenarios.py \
             tests/test_validate_dashboard_decision_surface.py \
             tests/test_validator_transient_read.py \
             tests/test_symbols_reader_thread_local.py \

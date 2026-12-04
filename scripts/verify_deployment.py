@@ -595,6 +595,10 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 3 best of each sector by a composite, inverse-volatility weights) booked once a day into BigQuery
     # (adaptive_book) and scored against the investable names and SPY; the Adaptive_Book tab; observe only.
     ("adaptive_book", "1.1.1", "adaptive book"),
+    # 2026-12-04 (new script, pinned on arrival): selection scenarios - recipes of choosing names, scored month by month
+    # from the daily closes per market (US, Saudi) and kind of month, against a fixed mix, a learned recipe and
+    # per-sector reads; the Selection_Scenarios tab; observe only.
+    ("selection_scenarios", "1.0.0", "selection scenarios"),
 ]
 
 # (env name, default, meaning when ARMED, is_kill_switch)
