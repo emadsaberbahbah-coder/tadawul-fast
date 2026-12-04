@@ -170,10 +170,10 @@ def test_k2_build_resets_the_fault_on_every_run():
 
 def test_k3_workflow_pin_and_version():
     raw = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
-    assert "TFB_TAP_TICKET: ${{ vars.TFB_TAP_TICKET || 'on' }}" in raw and "# VERSION 1.8.0 (2026-12-04)" in raw
-    assert tap.__version__ == "1.11.0"
-    assert '("today_action_plan", "1.11.0", "today action plan")' in (ROOT / "scripts/verify_deployment.py").read_text(
-        encoding="utf-8")
+    assert "TFB_TAP_TICKET: ${{ vars.TFB_TAP_TICKET || 'on' }}" in raw and "# 1.8.0: A BUY ONLY ON A WHOLE TICKET" in raw
+    assert tuple(int(x) for x in tap.__version__.split(".")) >= (1, 11, 0)
+    assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (
+        ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
 
 
 # ----------------------------------------------------------------------------- M1 the v2 page as a mirror
