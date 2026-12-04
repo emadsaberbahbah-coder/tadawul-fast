@@ -36,8 +36,9 @@ v1.0.0 (2026-12-04)
        overall score, a momentum score and a 52-week distance, within 30 % of the 52-week high, not BLOCKED, not
        rated STRONG SELL or AVOID, not REDUCE / SELL for a stated reason (the score-only fallbacks are admitted),
        not held by 'Incomplete fundamentals', 'Market on hold' or unresolved scoring, and WITH an analyst
-       consensus price (read from the same capture of the archive: on the ledger the names without one lagged in
-       every group - by 1.4 to 1.8 points over two and four weeks).
+       consensus price (read from the same capture of the archive: on the ledger the names without one did worse
+       than those with one in every group - among names that passed the conservative gate -1.35 points over SPY
+       in two weeks against +0.01 to +0.20; among the rest +0.41 in four weeks against +1.22 to +2.92).
        The COMPOSITE: the mean of three percentile ranks within the pool of the day - overall score, momentum score
        and nearness to the 52-week high (each tested on the ledger and, for the last two, on 15 months of prices).
        Three ARMS, each frozen with its weights:

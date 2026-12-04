@@ -24,7 +24,7 @@ Within the names that passed the conservative score floor, the riskier ones lagg
 
 ## What
 - `scripts/adaptive_book.py` 1.0.0 (new) - each day, using the ledger's own definitions (`decision_ledger.sql_freeze`):
-  - **eligible pool:** US, tradable, 2 billion or more, a sector, within 30 % of the high, not BLOCKED, not STRONG SELL / AVOID, not REDUCE / SELL for a stated reason, not held by incomplete fundamentals, a market hold or unresolved scoring, and with an analyst consensus price. The consensus is read from the same capture of the archive, `target_price`. On the ledger, names without one lagged in every group by 1.2 to 1.8 points over two and four weeks;
+  - **eligible pool:** US, tradable, 2 billion or more, a sector, within 30 % of the high, not BLOCKED, not STRONG SELL / AVOID, not REDUCE / SELL for a stated reason, not held by incomplete fundamentals, a market hold or unresolved scoring, and with an analyst consensus price. The consensus is read from the same capture of the archive, `target_price`. On the ledger, names without one did worse than those with one in every group. Among names that passed the conservative gate they were -1.35 over SPY at two weeks, against +0.01 to +0.20. Among the rest they were +0.41 at four weeks, against +1.22 to +2.92;
   - **composite:** the mean percentile of overall score, momentum score and nearness to the high;
   - **three arms:**
     - core: the 3 best of each sector, risk 45 or less, inverse-volatility weights, 8 % name cap (water-filled);
