@@ -1,4 +1,4 @@
-# Commit sheet: today_action_plan 1.11.0 [TICKET] [MIRROR]: a buy only on a whole ticket; the v2 page read as a copy
+# Commit sheet: today_action_plan 1.11.0 [TICKET] [MIRROR] [STOP-UNREAD]: a buy only on a whole ticket; the v2 page read as a copy; a stop price not read is not a stop in place
 
 Date: Fri 4 Dec 2026, evening, Riyadh.
 
@@ -58,6 +58,20 @@ its order still holds its cash. A whole ticket reads exactly as 1.10.1. `TFB_TAP
 
 When no Top 10 page sizes any of the names, the tile keeps 1.10.1's words. Wording and alignment only.
 
+[STOP-UNREAD] (added 4 Dec, evening: second outside audit, item E02)
+
+- The case: a holding of 10 shares has a plan stop of 95. One stop order covers 1 share at 96. A second covers 9
+  shares, and IBKR's text for it gives no trigger price.
+- 1.10.1 read this as "stop in place" (OK): `stop_cover()` adds up the shares and takes the lowest price it can read.
+- Now the shares whose stop price is not read are counted apart (`broker_unread`). While there are any, the stop
+  reads "unpriced":
+  > Check the stop on <SYM> at IBKR: the trigger price of the stop on 9 of 10 shares could not be read (1 share at
+  > 96.00). The plan's stop is 95.00.
+- The order status adds "price not read on 9". A stop read below the plan still reads "low" first.
+- When the capture (ibkr_capture 1.4.0, #1174) holds working orders whose text it could not read at all, one VERIFY
+  step names them before any stop or buy is placed. Such an order may be a stop already working, and a second stop
+  could sell more shares than are held.
+
 ## What the live page shows today
 
 The live NMM.US ticket of 4 Dec (9 shares, 82.99-86.42, stop 78.72) is whole: its decision does not change. While
@@ -71,14 +85,14 @@ the v2 page carries its ONE DECISION PER STOCK line, the alignment row and the t
 | .github/workflows/today_action_plan.yml | 1.7.0 -> 1.8.0: `TFB_TAP_TICKET` |
 | scripts/verify_deployment.py | the version pin |
 | .github/workflows/ci.yml | the new test file in the lean lane |
-| tests/test_tap_v1110_ticket.py | new: K1-K3, M1-M3, 33 tests |
+| tests/test_tap_v1110_ticket.py | new: K1-K3, M1-M3, S1-S3, 38 tests |
 | tests/test_today_action_plan.py, tests/test_tap_v1100_order_size.py, tests/test_tap_v1101_duplicate.py | version checks accept 1.11.0 |
 
 ## Evidence
 
-- `tests/test_tap_v1110_ticket.py`: 33 passed.
+- `tests/test_tap_v1110_ticket.py`: 38 passed.
 - The four Today Action Plan suites and every suite that imports the script: 375 passed, 6 skipped.
-- Hand mutants: 23 of 23 killed.
+- Hand mutants: 23 of 23 killed for [TICKET] and [MIRROR], and 12 of 12 for [STOP-UNREAD].
 - ruff (E9, F63, F7, F82): clean. Workflow audit: 0 errors, 0 warnings.
 
 ## Deploy

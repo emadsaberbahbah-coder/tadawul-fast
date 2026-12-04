@@ -30,6 +30,15 @@ v1.11.0 (2026-12-04)
          name the same thing per stock ("NMM.US: neither Top 10 page sizes it on its own (Top_10_Investments_v2
          shows this page's order)"). A copy of an earlier BUY on a name this page no longer buys still reads DO NOT BUY. Wording and
          alignment only: no step, size or cash changes.
+         [STOP-UNREAD] (second outside audit, 4 Dec 20:07, item E02): a holding of 10 shares with a plan stop of 95,
+         one stop order of 1 share at 96 and one of 9 shares whose trigger price IBKR's text did not give, read "stop
+         in place" (OK): stop_cover() summed the shares and took the lowest price it could read. Now the shares whose
+         stop price is not read are counted apart (broker_unread); while any are, the stop reads "unpriced" - "Check
+         the stop on <SYM> at IBKR: the trigger price of the stop on 9 of 10 shares could not be read (1 share at
+         96.00). The plan's stop is 95.00." - and the order status adds "price not read on 9". A stop read below the
+         plan still reads "low" first. And when the capture (ibkr_capture 1.4.0) holds working orders whose text
+         could not be read at all, one VERIFY step says so before any stop is placed or changed: such an order may be
+         a stop already working.
 v1.10.1 (2026-11-30)
   1.10.1: [DUPLICATE] TWO WORKING BUYS FOR ONE PICK READ "CANCEL THE DUPLICATE" (owner, Mon 30 Nov 2026 13:13 Riyadh,
          in Arabic: start all the improvements). That day one instruction was submitted twice, 9 seconds apart, on
@@ -1131,6 +1140,8 @@ def _holding_order(h: Dict[str, Any], tol_pct: float) -> str:
         return "NO STOP WORKING at IBKR"
     cover, qty, bs = h.get("broker_cover") or 0, h.get("qty") or 0, h.get("broker_stop")
     out = "stop %s working on %s share(s)" % (fmt(bs) if bs is not None else "(price not read)", fmt(cover, 0))
+    if bs is not None and (h.get("broker_unread") or 0) > 1e-6:      # 1.11.0 [STOP-UNREAD]
+        out += ", price not read on %s" % fmt(h["broker_unread"], 0)
     if state == "partial":
         out += " of %s" % fmt(qty, 0)
     elif state == "low":
@@ -1426,7 +1437,8 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
                 # (lowest read price, shares at a read price, shares at an unread price, shares already held).
                 # The capture does not say which order a stop belongs to, so stops are counted against the
                 # shares already held first (Codex P2 x2, #975).
-                "open_stops": dict((sym, stop_summary(cap, sym)) for sym in picks if (cap.get("stops") or {}).get(sym))})
+                "open_stops": dict((sym, stop_summary(cap, sym)) for sym in picks if (cap.get("stops") or {}).get(sym)),
+                "unread": list(cap.get("unread") or [])})                  # 1.11.0: ibkr_capture 1.4.0's unread orders
     if now is not None:                                             # 1.3.2: market-open hours since the capture
         from scripts.consistency_check import open_hours  # noqa: PLC0415
         out["market_h"] = open_hours(cap["as_of"], now)
@@ -1437,9 +1449,11 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
     for h in holdings:
         h["at_broker"] = h["symbol"] in cap["positions"]
         h.pop("closed_at_broker", None)
+        h.pop("broker_unread", None)
         if h["at_broker"]:
             h["broker_stop"], h["broker_cover"] = stop_cover(cap, h["symbol"])
             h["broker_qty"] = cap["positions"][h["symbol"]]
+            h["broker_unread"] = stop_summary(cap, h["symbol"])[2]                 # 1.11.0 [STOP-UNREAD]
         elif h["symbol"] in closed:
             h["closed_at_broker"] = True                            # 0 shares, with a P&L for the day
             # a sell order still working on a closed position can open a short (Codex P1, #1039)
@@ -1457,7 +1471,8 @@ def open_sells_text(h: Dict[str, Any]) -> str:
 
 def stop_state(h: Dict[str, Any], tol_pct: float) -> str:
     """How the broker's stop orders stand against the plan's stop, when the capture gave them:
-    "" (not known) | none | partial | unpriced | low | ok."""
+    "" (not known) | none | partial | unpriced | low | ok. 1.11.0: shares whose stop price was not read
+    (broker_unread) keep it from "ok" - a read price on some shares says nothing of the others."""
     cover, qty, stop, bs = h.get("broker_cover"), h.get("qty") or 0, h.get("stop"), h.get("broker_stop")
     if cover is None or not stop:
         return ""
@@ -1467,7 +1482,9 @@ def stop_state(h: Dict[str, Any], tol_pct: float) -> str:
         return "partial"
     if bs is None:
         return "unpriced"
-    return "low" if bs < stop * (1 - tol_pct / 100.0) else "ok"
+    if bs < stop * (1 - tol_pct / 100.0):
+        return "low"
+    return "unpriced" if (h.get("broker_unread") or 0) > 1e-6 else "ok"     # 1.11.0 [STOP-UNREAD]
 
 
 # ----------------------------------------------------------------------------- #
@@ -1552,6 +1569,15 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
             step(2.4, "The stop on %s covers %s of %s shares: add a stop at %s for the other %s." % (
                 sym, fmt(h["broker_cover"], 0), fmt(qty, 0), fmt(stop), fmt(qty - h["broker_cover"], 0)),
                 "plan stop %s · broker stop %s" % (fmt(stop), fmt(bs) or "price not read"))
+        elif state == "unpriced" and bs is not None:                 # 1.11.0 [STOP-UNREAD]: some prices read
+            unread = h.get("broker_unread") or 0.0
+            read = (h.get("broker_cover") or 0.0) - unread
+            step(2.5, "Check the stop on %s at IBKR: the trigger price of the stop on %s of %s shares could not be read "
+                      "(%s share%s at %s). The plan's stop is %s." % (
+                          sym, fmt(unread, 0), fmt(qty, 0), fmt(read, 0), "" if abs(read - 1) < 1e-9 else "s", fmt(bs),
+                          fmt(stop)),
+                 "plan stop %s · broker stop %s on %s share(s), price not read on %s" % (
+                     fmt(stop), fmt(bs), fmt(read, 0), fmt(unread, 0)))
         elif state == "unpriced":
             step(2.5, "Check the stop on %s at IBKR: its price could not be read. The plan's stop is %s." % (sym, fmt(stop)),
                  "plan stop %s" % fmt(stop))
@@ -1735,6 +1761,18 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         elif h.get("qty") is None or h.get("broker_qty") is None or abs(h["qty"] - h["broker_qty"]) > 1e-6:
             h["review_reason"] = "plan quantity %s differs from broker quantity %s" % (fmt(h.get("qty"), 0), fmt(h.get("broker_qty"), 0))
         steps += holding_steps(h, k["stop_tol"], not broker_note)
+    unread = (broker.get("unread") or []) if broker.get("used") else []
+    if unread:                                                      # 1.11.0 [STOP-UNREAD]
+        steps.append({"urgency": 2.55, "symbol": "ALL", "kind": "verify", "source": "IBKR",
+                      "do": "%d working order%s at IBKR could not be read from the capture (%s): open the order list at "
+                            "IBKR and check %s before placing or changing any stop or buy." % (
+                                len(unread), "" if len(unread) == 1 else "s",
+                                ", ".join("%s %s %s" % (o.get("side") or "side?", o.get("type") or "type?",
+                                                        fmt(o.get("qty"), 0) or "?") for o in unread[:5]),
+                                "it" if len(unread) == 1 else "them"),
+                      "levels": "the capture gives no symbol for %s" % ("it" if len(unread) == 1 else "them"),
+                      "why": "An order the capture cannot tie to a symbol may be a stop already working on a holding; "
+                             "placing another could sell more shares than are held."})
     # a SELL row is leaving in full: no stop to confirm on it (Codex P2, #967)
     unread = [h["symbol"] for h in holdings
               if h.get("stop") and h.get("broker_stop") is None and h["action"] not in ("NO RULE", "SELL") and not h.get("review_reason")

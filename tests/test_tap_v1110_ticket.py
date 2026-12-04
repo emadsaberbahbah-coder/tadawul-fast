@@ -249,3 +249,85 @@ def test_m3_soft_note_pure():
     assert tap.soft_note([a, w]) == "Top 10 pages size no ticket for A.US"
     assert tap.soft_note([a, b, w]) == ("A.US: the Top 10 pages show no ticket · B.US: only Top_10_Investments sizes a "
                                         "ticket")
+
+
+# ----------------------------------------------------------------------------- S1 [STOP-UNREAD] (second audit, E02)
+def test_s1_a_read_price_on_some_shares_says_nothing_of_the_others():
+    h = {"broker_cover": 10, "qty": 10, "stop": 95, "broker_stop": 96, "broker_unread": 9}
+    assert tap.stop_state(h, 1.0) == "unpriced"
+    assert tap.stop_state(dict(h, broker_unread=0), 1.0) == "ok"                     # every price read: 1.10.1
+    assert tap.stop_state(dict(h, broker_stop=90), 1.0) == "low"                     # a read price below the plan first
+    assert tap.stop_state(dict(h, broker_stop=None, broker_unread=10), 1.0) == "unpriced"
+    assert tap.stop_state(dict(h, broker_cover=5), 1.0) == "partial"
+
+
+def _glpi_capture(*stops):
+    orders = [ib_order("Sell 240 DDI", "STOP", "SELL", "STP 14.24, GTC", 240),
+              ib_order("Sell 52 IBOC", "STOP", "SELL", "STP 63.20, GTC", 52),
+              ib_order("Sell 95 SUPN", "STOP", "SELL", "STP 23.00, GTC", 95)] + list(stops)
+    return ib_capture(orders=orders, cash=17546.82 / tap.PEG, settled=17546.82 / tap.PEG,
+                      at=NOW.astimezone(tap.RIYADH).isoformat(), now=NOW)
+
+
+def test_s2_the_audit_case_on_the_page():
+    cap = _glpi_capture(ib_order("Sell 1 GLPI", "STOP", "SELL", "STP 36.00, GTC", 1),
+                        ib_order("Sell 78 GLPI", "STOP", "SELL", "GTC", 78))
+    book = _final_book()
+    assert tap.run_once(False, book=book, now=NOW, capture=cap) == 0
+    row = _final(book)[1]["GLPI.US"]
+    assert row["Order status"] == "stop 36.00 working on 79 share(s), price not read on 78"
+    steps = [c for c in cards(book.tabs["Today_Action_Plan"].values) if c[1] == "GLPI.US"]
+    assert steps[0][2] == ("Check the stop on GLPI.US at IBKR: the trigger price of the stop on 78 of 79 shares could not "
+                           "be read (1 share at 36.00). The plan's stop is 35.74.")
+    assert steps[0][4] == "plan stop 35.74 · broker stop 36.00 on 1 share(s), price not read on 78"
+    full = _glpi_capture(ib_order("Sell 79 GLPI", "STOP", "SELL", "STP 36.00, GTC", 79))
+    b2 = _final_book()
+    assert tap.run_once(False, book=b2, now=NOW, capture=full) == 0
+    assert _final(b2)[1]["GLPI.US"]["Order status"] == "stop 36.00 working on 79 share(s)"
+    assert not [c for c in cards(b2.tabs["Today_Action_Plan"].values) if c[1] == "GLPI.US"]
+
+
+def test_s2_two_read_shares_are_counted_in_the_words():
+    h = {"symbol": "X.US", "qty": 10, "stop": 95.0, "broker_stop": 96.0, "broker_cover": 10, "broker_unread": 8,
+         "action": "HOLD", "at_broker": True, "why": ""}
+    s = tap.holding_steps(h, 1.0)
+    assert s[0]["do"] == ("Check the stop on X.US at IBKR: the trigger price of the stop on 8 of 10 shares could not be "
+                          "read (2 shares at 96.00). The plan's stop is 95.00.")
+
+
+def test_s3_orders_the_capture_could_not_read_ask_for_a_check_first():
+    cap = plan_capture()
+    cap["unread"] = [{"side": "SELL", "type": "STP", "qty": 79.0, "limit": None}]
+    book = _final_book()
+    assert tap.run_once(False, book=book, now=NOW, capture=cap) == 0
+    alls = [c for c in cards(book.tabs["Today_Action_Plan"].values) if c[1] == "ALL"]
+    assert alls[0][2] == ("1 working order at IBKR could not be read from the capture (SELL STP 79): open the order list "
+                          "at IBKR and check it before placing or changing any stop or buy.")
+    assert alls[0][4] == "the capture gives no symbol for it"
+    cap2 = plan_capture()
+    cap2["unread"] = [{"side": "BUY", "type": "LMT", "qty": 10.0, "limit": 50.0}, {"side": "", "type": "", "qty": None}]
+    b2 = _final_book()
+    assert tap.run_once(False, book=b2, now=NOW, capture=cap2) == 0
+    two = [c for c in cards(b2.tabs["Today_Action_Plan"].values) if c[1] == "ALL"]
+    assert two[0][2].startswith("2 working orders at IBKR could not be read from the capture (BUY LMT 10, side? type? ?)")
+    assert two[0][2].endswith("check them before placing or changing any stop or buy.")
+    b3 = _final_book()
+    assert tap.run_once(False, book=b3, now=NOW, capture=plan_capture()) == 0                # none unread: no step
+    assert not [c for c in cards(b3.tabs["Today_Action_Plan"].values) if c[1] == "ALL"]
+
+
+def test_s3_the_unread_marks_never_outlive_their_capture():
+    h = {"symbol": "GLPI.US", "qty": 79, "stop": 35.74, "action": "HOLD"}
+    plan = {"is_today": True, "picks": []}
+    cap = _glpi_capture(ib_order("Sell 1 GLPI", "STOP", "SELL", "STP 36.00, GTC", 1),
+                        ib_order("Sell 78 GLPI", "STOP", "SELL", "GTC", 78))
+    tap.apply_capture([h], plan, cap, 30.0)
+    assert h["broker_unread"] == 78.0
+    gone = _glpi_capture()
+    gone["positions"].pop("GLPI.US", None)
+    tap.apply_capture([h], plan, gone, 30.0)
+    assert "broker_unread" not in h                                     # not held at IBKR now: no stale count
+    k = {"stale_h": 3.0, "stop_tol": 1.0, "pipeline": 5.0}
+    d = tap.build([], {"is_today": True, "picks": [], "pipeline": [], "quality": "VERIFIED"}, {}, [], {}, k,
+                  extra={"broker": {"used": False, "why": "old", "unread": [{"side": "SELL", "type": "STP", "qty": 1}]}})
+    assert not [s for s in d["steps"] if s["symbol"] == "ALL" and "could not be read" in s["do"]]   # a capture not used
