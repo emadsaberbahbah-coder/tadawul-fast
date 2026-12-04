@@ -50,7 +50,7 @@ def test_u4_a_broker_stop_below_the_plan_with_the_price_under_it(monkeypatch):
     assert len(st) == 1 and st[0]["urgency"] == 2.0 and st[0]["source"] == "Exit_Plan"
     assert st[0]["do"] == HEAD + " The broker stop at 82.00 stays working on 10 shares until then."
     assert st[0]["levels"] == "last 83.65 · plan stop 83.88 · broker stop 82.00"
-    assert tap.step_kind(st[0]) == "stop" and "raise it" not in st[0]["do"]
+    assert tap.step_kind(st[0]) == "atstop" and tap.CHIP["atstop"][1] == "AT THE STOP" and "raise it" not in st[0]["do"]
     monkeypatch.setenv("TFB_TAP_STOP_UNDER", "off")                                      # = 1.11.0
     old = tap.holding_steps(AX, 1.0)
     assert old[0]["do"] == "The broker stop on AX.US (82.00) is below the plan's stop (83.88): raise it for all 10 shares."
@@ -153,7 +153,7 @@ def test_u10_the_page_and_the_final_decision():
 
 def test_u11_workflow_pin_and_version():
     raw = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
-    assert "TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}" in raw and "# VERSION 1.9.0 (2026-12-04)" in raw
-    assert tap.__version__ == "1.12.0"
-    assert '("today_action_plan", "1.12.0", "today action plan")' in (ROOT / "scripts/verify_deployment.py").read_text(
-        encoding="utf-8")
+    assert "TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}" in raw and "# 1.9.0: A STOP ABOVE THE PRICE IS A SALE" in raw
+    assert tuple(int(x) for x in tap.__version__.split(".")) >= (1, 12, 0)
+    assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (
+        ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")

@@ -1,8 +1,12 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
-# VERSION 1.9.0 (2026-12-04)
+# VERSION 1.10.0 (2026-12-04)
 #
+# 1.10.0: A LATE COPY IS NOT A DISAGREEMENT (today_action_plan 1.12.1). A buy
+#        shown only by the v2 page's copy of this page's earlier order reads
+#        COPY IS LATE, with the step kept:
+#        TFB_TAP_LATE_COPY on (default) | off. Rollback: the variable = off.
 # 1.9.0: A STOP ABOVE THE PRICE IS A SALE (today_action_plan 1.12.0). A
 #        holding at or under the plan's stop is not asked to raise or place
 #        a sell stop there; the step says that would sell at market now and
@@ -152,6 +156,7 @@ jobs:
           TFB_TAP_PRECUT: ${{ vars.TFB_TAP_PRECUT || 'on' }}
           TFB_TAP_TICKET: ${{ vars.TFB_TAP_TICKET || 'on' }}
           TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}
+          TFB_TAP_LATE_COPY: ${{ vars.TFB_TAP_LATE_COPY || 'on' }}
           TFB_TAP_NEWS_MAX_H: ${{ vars.TFB_TAP_NEWS_MAX_H || '24' }}
           TFB_TAP_IBKR_MAX_AGE_H: ${{ vars.TFB_TAP_IBKR_MAX_AGE_H || '30' }}
           TFB_TAP_BUY_CAPTURE_MARKET_H: ${{ vars.TFB_TAP_BUY_CAPTURE_MARKET_H || '2' }}
