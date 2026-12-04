@@ -224,7 +224,30 @@
  * ============================================================================
  */
 
-var PL_VERSION = '1.5.1';
+var PL_VERSION = '1.5.2';
+/* v1.5.2 (2026-12-04) — POUNDS ARE NOT PENCE; NO DIVIDEND ON THE EX-DATE
+ * WHY (one-time audit of 4 Dec 2026):
+ *  (1) plFxRates_ upper-cased every CCY of the TFB_FX_LOOKUP table. The
+ *      table lists GBP (pounds, ~4.75) and then GBp (pence, ~0.0475);
+ *      'GBp'.toUpperCase() is 'GBP', so the pence row overwrote the pound
+ *      rate and a lot quoted in GBP was valued at 1/100 of its SAR value
+ *      (MV, Unrealized, Total; a closed lot froze that rate into Realized).
+ *      The Python side fixed the same collision long ago (_pf_fx_key in
+ *      core/data_engine_v2.py). FIX: plCcyKey_ maps the sub-unit spellings
+ *      GBp -> GBX, ZAc -> ZAC, ILa -> ILA (the table's own sub-unit codes)
+ *      and upper-cases everything else; the FX map, the lot currency and
+ *      the My_Portfolio currency all use it. GBX / ZAC / ILA were already
+ *      their own (sub-unit) rows; ZAR / ILS were never overwritten.
+ *  (2) plSyncDividends_ credited a dividend when the ex-date's epoch
+ *      (Yahoo: the ex-date's session open, ~14:30 UTC) was not before the
+ *      lot's buy date at LOCAL midnight (21:00 UTC the day before), so a
+ *      lot bought ON the ex-date was credited a dividend it is not owed.
+ *      FIX: a dividend is credited only when its ex-date is AFTER the buy
+ *      date (calendar keys), the rule scripts/exit_plan.py already uses
+ *      (net_of_tax: `if ex <= after: continue`). Rows already in
+ *      _Dividend_Log are not touched (append-only); see the handover note.
+ * ROLLBACK: git revert (re-push through the GAS sync workflow).
+ */
 /* v1.5.1 (2026-11-29) — ACTIVE LOTS AT THE 3.75 PEG (consistency check C6)
  * WHY (full review of 29 Nov, Consistency_Check 18:51 Riyadh): "C6 FX
  * MISMATCH - the ledger values USD at 3.7532, not the 3.75 peg: USD
@@ -466,6 +489,19 @@ function plDateKey_(d) {
          plPad2_(d.getDate());
 }
 
+/**
+ * v1.5.2 PURE: one key per currency. Sub-unit spellings that collide with
+ * their major currency when upper-cased (GBp/GBP, ZAc/ZAR's ZAC, ILa/ILA)
+ * map to the table's own sub-unit codes; everything else is upper-cased.
+ */
+function plCcyKey_(ccy) {
+  var c = plTrim_(ccy);
+  if (c === 'GBp') { return 'GBX'; }
+  if (c === 'ZAc') { return 'ZAC'; }
+  if (c === 'ILa') { return 'ILA'; }
+  return c.toUpperCase();
+}
+
 /** UTC-calendar key from a unix epoch (dividend ex-dates from Yahoo). */
 function plDateKeyFromEpoch_(ts) {
   var d = new Date(ts * 1000);
@@ -644,7 +680,7 @@ function plReadLot_(rowVals, rowIndex, normOn) {
     row: rowIndex,
     sym: plTrim_(rowVals[PLC.SYM - 1]).toUpperCase(),
     name: plTrim_(rowVals[PLC.NAME - 1]),
-    ccy: plTrim_(rowVals[PLC.CCY - 1]).toUpperCase(),
+    ccy: plCcyKey_(rowVals[PLC.CCY - 1]),
     status: plTrim_(rowVals[PLC.STATUS - 1]) || PL_STATUS_ACTIVE,
     bdate: plIsDate_(rowVals[PLC.BDATE - 1]) ? rowVals[PLC.BDATE - 1] : null,
     bpx: cells[PLC.BPX],
@@ -862,7 +898,7 @@ function plFxRates_(ss) {
     var rate = plNum_(vals[i][3]);
     if (rate === null) { rate = plNum_(vals[i][1]); }
     if (rate === null) { rate = plNum_(vals[i][2]); }
-    if (rate !== null && rate > 0) { map[ccy.toUpperCase()] = rate; }
+    if (rate !== null && rate > 0) { map[plCcyKey_(ccy)] = rate; }   /* v1.5.2 */
   }
   map.SAR = 1;
   return map;
@@ -905,7 +941,7 @@ function plMpMap_(mp, cols) {
     out[sym] = {
       row: i + 2,
       name: cols.name ? plTrim_(vals[i][cols.name - 1]) : '',
-      ccy: cols.ccy ? plTrim_(vals[i][cols.ccy - 1]).toUpperCase() : '',
+      ccy: cols.ccy ? plCcyKey_(vals[i][cols.ccy - 1]) : '',
       price: cols.price ? plNum_(vals[i][cols.price - 1]) : null
     };
   }
@@ -1172,7 +1208,8 @@ function plSyncDividends_(ss, lots) {
       var lk = plLotKey_(lot.sym, buyKey);
       for (var e = 0; e < fetched.list.length; e++) {
         var ev = fetched.list[e];
-        if (ev.ts * 1000 < lot.bdate.getTime()) { continue; }
+        /* v1.5.2: owed only when the ex-date is AFTER the buy date */
+        if (!(ev.exKey > buyKey)) { continue; }
         var dk = plDivKey_(lot.sym, buyKey, ev.exKey);
         if (idx.keys[dk]) { continue; }
         idx.keys[dk] = 1;
