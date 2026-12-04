@@ -2,7 +2,23 @@
 """
 scripts/ibkr_capture.py - the latest read-only IBKR capture, for the plan pages
 ================================================================================
-VERSION 1.3.0 (2026-12-01) - first written 2026-11-13 (1.0.0)
+VERSION 1.4.0 (2026-12-04) - first written 2026-11-13 (1.0.0)
+
+1.4.0: AN ORDER WHOSE DESCRIPTION CANNOT BE READ STILL HOLDS CASH (owner, 4 Dec
+2026 20:07 Riyadh, passing on an outside audit, item E01). parse() took the
+symbol and, through it, the whole order from IBKR's display text
+("BUY 10 DEMO LMT 50.00"); an order whose text did not match was skipped. With
+1,000 USD of cash, a working buy of 10 shares at 50 left 1,875 SAR on the plan
+pages when its text read "BUY 10 DEMO ..." and 3,750 SAR when the same order -
+same status, type, side, shares and limit - read "DEMO - 10 shares":
+reserved_usd() counted only what parse() kept, and called itself complete.
+Now an active order whose text cannot be read is kept under "unread":
+[{"side", "type", "qty", "limit"}] from its structured fields (the capture
+carries no symbol field, so it is not tied to a symbol). reserved_usd() adds
+every unread order that is, or may be, a buy (side BUY, or no side) at its
+limit, whatever symbols it is asked to skip - it may be one of them, so the
+cash is understated rather than overstated - and reports incomplete when one
+of them has no limit. "n_unread" counts them. Every other key is unchanged.
 
 1.3.0: WHAT THE BROKER PAID FOR EACH POSITION. On 30 Nov three buys filled in
 the US session; the portfolio ledger learned of them the next day, and until
@@ -79,7 +95,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -149,7 +165,7 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
     out: Dict[str, Any] = {"ok": False, "reason": "", "name": name, "as_of": None, "age_h": None, "cash_usd": None,
                            "settled_usd": None, "nav_usd": None, "stock_usd": None, "positions": {}, "stops": {},
                            "limits": {}, "buys": {}, "day_buys": {}, "closed_today": {}, "realized_usd": None,
-                           "n_orders": 0, "lots": {}}
+                           "n_orders": 0, "lots": {}, "unread": [], "n_unread": 0}
     if not isinstance(capture, dict) or str(capture.get("schema")) != SCHEMA:
         out["reason"] = "capture schema not recognised"
         return out
@@ -220,7 +236,14 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
         if _DONE_RE.match(re.sub(r"[\s-]+", "_", str(o.get("order_status") or "").strip())):
             continue
         m = _DESC_RE.match(str(o.get("primary_description") or ""))
-        if not m:
+        if not m:                                                   # 1.4.0: kept from its structured fields
+            rem = _num(o.get("remaining_shares_qty"))
+            qty = rem if rem is not None else _num(o.get("total_shares_qty"))
+            if qty is not None and qty <= 0:
+                continue                                            # nothing left to trade
+            out["unread"].append({"side": str(o.get("side") or "").strip().upper(),
+                                  "type": str(o.get("order_type") or "").strip().upper(),
+                                  "qty": qty, "limit": _num(o.get("limit_price"))})
             continue
         side = str(o.get("side") or m.group(1)).upper()
         sym = symbol_of(m.group(2))
@@ -239,6 +262,7 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
             out["stops"].setdefault(sym, []).append((_num(ms.group(1)) if ms else None, qty))
         elif "LIMIT" in typ or "LMT" in typ:
             out["limits"].setdefault(sym, []).append((_num(o.get("limit_price")), qty))
+    out["n_unread"] = len(out["unread"])                                            # 1.4.0
     out["as_of"] = at
     out["age_h"] = max(0.0, (now - at).total_seconds() / 3600.0)
     out["ok"] = True
@@ -254,7 +278,9 @@ def stop_cover(cap: Dict[str, Any], symbol: str) -> Tuple[Optional[float], float
 
 
 def reserved_usd(cap: Dict[str, Any], skip: Any = ()) -> Tuple[float, bool]:
-    """(USD held by working BUY orders on symbols not in `skip`, whether every such order had a limit price)."""
+    """(USD held by working BUY orders on symbols not in `skip`, whether every such order had a limit price).
+    1.4.0: plus every unread order that is or may be a buy (side BUY or none given) - its symbol is not known, so
+    `skip` cannot leave it out; an unread one with no limit (or no share count) makes the answer incomplete."""
     total, complete = 0.0, True
     for sym, rows in (cap.get("buys") or {}).items():
         if sym in skip:
@@ -264,6 +290,13 @@ def reserved_usd(cap: Dict[str, Any], skip: Any = ()) -> Tuple[float, bool]:
                 complete = False
             else:
                 total += px * qty
+    for o in cap.get("unread") or []:                                                # 1.4.0
+        if o.get("side") not in ("BUY", ""):
+            continue
+        if o.get("limit") is None or o.get("qty") is None:
+            complete = False
+        else:
+            total += o["limit"] * o["qty"]
     return total, complete
 
 
