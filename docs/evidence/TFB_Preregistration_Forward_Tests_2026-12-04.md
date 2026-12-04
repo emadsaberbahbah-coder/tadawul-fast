@@ -6,7 +6,7 @@
 
 With full investment there is no cash or ETF layer to soften falls. The downside goal must then come from stock selection and exits, neither of which is proven. So every reading reports each book's upside and downside capture against SPY beside its test.
 
-H2 (the Saudi mix) therefore moves to the secondary results, which are reported and not tested. The family is now two hypotheses: H1 and H3. The first forward day of any hypothesis matures on 11 Dec 2026 at the earliest, so this change sees no outcome.
+Because Saudi is left out, H2 (the Saudi mix) moves to the secondary results, which are reported and not tested. The family is now two hypotheses: H1 and H3. The first forward day of any hypothesis matures on 11 Dec 2026 at the earliest, so this change sees no outcome.
 
 ## Why this file exists
 On 4 Dec 2026 the owner had ChatGPT review the system independently. Its main warning was that the results we chose our rules on are not evidence. Our own data agrees:
