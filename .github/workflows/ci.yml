@@ -2,7 +2,17 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.126 (2026-12-04) -- THE DECISION LEDGER
+# VERSION 1.1.127 (2026-12-04) -- THE ADAPTIVE BOOK
+#
+# v1.1.127: run tests/test_adaptive_book.py (scripts/adaptive_book.py 1.0.0 and
+# adaptive_book.yml: a broad, diversified daily book beside the investable
+# list - the eligible pool, the 3 best of each sector by a composite of overall
+# score, momentum and nearness to the 52-week high, weighted by inverse
+# volatility - booked once a day into the BigQuery table adaptive_book and
+# scored against the engine's investable names and SPY; the Adaptive_Book tab.
+# Observe only) right after tests/test_decision_ledger.py.
+#
+# (1.1.126, 2026-12-04) -- THE DECISION LEDGER
 #
 # v1.1.126: run tests/test_decision_ledger.py (scripts/decision_ledger.py 1.0.0
 # and decision_ledger.yml: each archived snapshot day frozen once into the
@@ -1603,6 +1613,7 @@ jobs:
             tests/test_earnings_expectations.py \
             tests/test_selection_audit.py \
             tests/test_decision_ledger.py \
+            tests/test_adaptive_book.py \
             tests/test_validate_dashboard_decision_surface.py \
             tests/test_validator_transient_read.py \
             tests/test_symbols_reader_thread_local.py \

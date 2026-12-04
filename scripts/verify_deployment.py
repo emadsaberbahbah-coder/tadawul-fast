@@ -591,6 +591,10 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # BigQuery (decision_ledger, append-only) with the rating rule, the first binding gate and the trial flags, and the
     # Decision_Ledger tab; observe only, nothing reads either to decide.
     ("decision_ledger", "1.0.0", "decision ledger"),
+    # 2026-12-04 (new script, pinned on arrival): the adaptive book - a broad, diversified daily book (eligible pool,
+    # 3 best of each sector by a composite, inverse-volatility weights) booked once a day into BigQuery
+    # (adaptive_book) and scored against the investable names and SPY; the Adaptive_Book tab; observe only.
+    ("adaptive_book", "1.0.0", "adaptive book"),
 ]
 
 # (env name, default, meaning when ARMED, is_kill_switch)
