@@ -4,6 +4,22 @@ scripts/adaptive_book.py
 ================================================================================
 TFB Adaptive Book - a broad, diversified daily book beside the engine's investable list (observe)
 --------------------------------------------------------------------------------
+v1.1.1 (2026-12-04) [TODAY-ONCE]
+  WHY: the first live run of 1.1.0 (4 Dec, after the merge) ended with a read timeout and wrote nothing: "Read timed
+       out (read timeout=120)" on today's lists. BigQuery runs a CTE again for every reference to it, and 1.1.0's
+       sql_today referred to the day's own book - which reads the archive - again and again down its chain. The page
+       of the run before stayed in place; the booked rows were not touched. 1.1.0's query had been run live only
+       with the day's rows read from the table, not as generated.
+  WHAT: sql_today reads the day's own book ONCE (t0: one row a name, with its weight in the core arm) and takes the
+       day down one line of CTEs, each read once (m0 to m5). The booked days come from the book's table: the steady
+       books of the day before and the day a week before by _steady_ctes, and for the day itself each name's
+       composite summed over the booked days of its window. The lists, their columns and their order are unchanged.
+       With no booked day a typed empty pool stands in for the table.
+       Run live as generated for 4 Dec: 47 slot-seconds, 23 MB, 33 steady names and 20 fresh. On a booked day (3 Dec)
+       the day's steady book from this query equals the derived arm name for name: 33 of 33, weights equal, the
+       steady composite equal to 3e-16.
+  NOT IN THIS VERSION: sql_book, sql_score, sql_churn, the scoreboard, the chain and the page are unchanged.
+
 v1.1.0 (2026-12-04) [STEADY] [ALL-DAYS]
   WHY: owner, 4 Dec 2026 11:09 Riyadh: apply the recommendations so the final decision improves and no opportunity is
        missed. Read that morning on the book's own table (34 booked days, 31 Oct - 3 Dec 2026):
@@ -113,7 +129,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from scripts import decision_ledger as dl
 from scripts import news_board as nb
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 BOOK_VERSION = "1.0.0"
 _SLEEP = time.sleep
 
@@ -337,41 +353,62 @@ def _steady_ctes() -> str:
              ncap="%g" % NAME_CAP)
 
 
+_EMPTY_POOL = ("SELECT * FROM UNNEST(ARRAY<STRUCT<book_date DATE, symbol STRING, page STRING, sector STRING, "
+               "price FLOAT64, price_at TIMESTAMP, risk_score FLOAT64, volatility_30d_pct FLOAT64, comp FLOAT64>>[])")
+_SHOW = ("comp", "overall_score", "momentum_score", "from_52w_high_pct", "risk_score", "volatility_30d_pct",
+         "analyst_upside_pct", "rating", "status", "first_binding")
+
+
 def sql_today(ds: str, d: _dt.date, history: bool = True) -> str:
-    """Day `d` before it is booked, from its snapshot and the booked pool rows before it: the steady book (lst
-    'steady', heaviest first) and the names of the day's core arm that are not in it (lst 'fresh'), each with what
-    the page shows; was_1 / was_7 = the name was in the steady book 1 / 7 days before (n_1 / n_7 = the names that
-    book held: 0 when that day is not booked). history False = no day is booked yet (a first run, or a dry run
-    before the table exists): the book's table is not read, and the day stands on its own snapshot."""
-    since = d - _dt.timedelta(days=STEADY_DAYS - 1 + 7)          # the steady books of d, d-1 and d-7, whole windows
-    show = ("comp, overall_score, momentum_score, from_52w_high_pct, risk_score, volatility_30d_pct, "
-            "analyst_upside_pct, rating, status, first_binding")
+    """Day `d` before it is booked: the steady book (lst 'steady', heaviest first) and the names of the day's core
+    arm that are not in it (lst 'fresh'), each with what the page shows; was_1 / was_7 = the name was in the steady
+    book 1 / 7 days before (n_1 / n_7 = the names that book held: 0 when that day is not booked).
+    1.1.1 [TODAY-ONCE]: BigQuery runs a CTE again for every reference to it, and the day's own book (b) reads the
+    archive - so b is read ONCE (t0: one row a name), and the day goes down one line of CTEs, each read once (m0 to
+    m5). The booked days come from the book's table (cheap, read as often as needed): the steady books of the day
+    before and the day a week before by _steady_ctes over the 26 days before `d`, and, for `d` itself, each name's
+    composite summed over the booked days of its window (hs) and those days' count (hn) - so the steady composite,
+    the rank and the weights of `d` are exactly what _steady_ctes will give once the day is booked.
+    history False = no day is booked yet (a first run, or a dry run before the table exists): the table is not read."""
+    since = d - _dt.timedelta(days=STEADY_DAYS - 1 + 7)          # the steady books of d-1 and d-7, whole windows
+    back = d - _dt.timedelta(days=STEADY_DAYS - 1)               # the first day of d's own window
+    past = ("SELECT {cols} FROM `{ds}.{t}` WHERE arm = 'pool' AND book_date >= DATE '{since}' AND book_date < DATE "
+            "'{d}'").format(cols=_POOL_COLS, ds=ds, t=TABLE, since=since.isoformat(), d=d.isoformat())
     return (
         "WITH b AS ({book}), "
-        "pl AS ({past}SELECT {cols} FROM b WHERE arm = 'pool'), {steady}, "
-        "tp AS (SELECT symbol, sector, {show} FROM b WHERE arm = 'pool'), "
-        "cr AS (SELECT symbol, weight FROM b WHERE arm = 'core'), "
-        "st AS (SELECT symbol, weight, scomp, sdays FROM sd WHERE book_date = DATE '{d}'), "
-        "y1 AS (SELECT symbol FROM sd WHERE book_date = DATE_SUB(DATE '{d}', INTERVAL 1 DAY)), "
-        "y7 AS (SELECT symbol FROM sd WHERE book_date = DATE_SUB(DATE '{d}', INTERVAL 7 DAY)), "
-        "nx AS (SELECT (SELECT COUNT(*) FROM y1) AS n_1, (SELECT COUNT(*) FROM y7) AS n_7) "
-        "SELECT 'steady' AS lst, '{d}' AS d, st.symbol, tp.sector, st.weight, st.scomp, st.sdays, tp.comp, "
-        "tp.overall_score, tp.momentum_score, tp.from_52w_high_pct, tp.risk_score, tp.volatility_30d_pct, "
-        "tp.analyst_upside_pct, tp.rating, tp.status, tp.first_binding, cr.symbol IS NOT NULL AS in_core, "
-        "y1.symbol IS NOT NULL AS was_1, y7.symbol IS NOT NULL AS was_7, nx.n_1, nx.n_7 "
-        "FROM st JOIN tp USING (symbol) CROSS JOIN nx LEFT JOIN cr USING (symbol) LEFT JOIN y1 USING (symbol) "
-        "LEFT JOIN y7 USING (symbol) "
-        "UNION ALL SELECT 'fresh', '{d}', cr.symbol, tp.sector, cr.weight, sm.scomp, sm.sdays, tp.comp, "
-        "tp.overall_score, tp.momentum_score, tp.from_52w_high_pct, tp.risk_score, tp.volatility_30d_pct, "
-        "tp.analyst_upside_pct, tp.rating, tp.status, tp.first_binding, TRUE, FALSE, FALSE, nx.n_1, nx.n_7 "
-        "FROM cr JOIN tp USING (symbol) CROSS JOIN nx JOIN sm ON sm.symbol = cr.symbol AND sm.book_date = DATE '{d}' "
-        "LEFT JOIN st ON st.symbol = cr.symbol WHERE st.symbol IS NULL "
-        "ORDER BY lst DESC, weight DESC, scomp DESC, symbol"
-    ).format(book=sql_book(ds, [d], "page"), cols=_POOL_COLS, d=d.isoformat(), steady=_steady_ctes(), show=show,
-             past=("SELECT {cols} FROM `{ds}.{t}` WHERE arm = 'pool' AND book_date >= DATE '{since}' "
-                   "AND book_date < DATE '{d}' UNION ALL ").format(cols=_POOL_COLS, ds=ds, t=TABLE,
-                                                                  since=since.isoformat(), d=d.isoformat())
-             if history else "")
+        "t0 AS (SELECT symbol, {pooled}, MAX(IF(arm = 'core', weight, NULL)) AS core_w FROM b "
+        "WHERE arm IN ('pool', 'core') GROUP BY symbol), "
+        "pl AS ({past}), {steady}, "
+        "hs AS (SELECT symbol, SUM(comp) AS hsum, COUNT(*) AS hdays FROM pl WHERE book_date >= DATE '{back}' "
+        "GROUP BY symbol), "
+        "hn AS (SELECT COUNT(DISTINCT book_date) AS hcnt FROM pl WHERE book_date >= DATE '{back}'), "
+        "yy AS (SELECT symbol, COUNTIF(book_date = DATE '{d1}') > 0 AS was_1, COUNTIF(book_date = DATE '{d7}') > 0 "
+        "AS was_7 FROM sd WHERE book_date IN (DATE '{d1}', DATE '{d7}') GROUP BY symbol), "
+        "nx AS (SELECT COUNTIF(book_date = DATE '{d1}') AS n_1, COUNTIF(book_date = DATE '{d7}') AS n_7 FROM sd), "
+        "m0 AS (SELECT t0.*, (IFNULL(hs.hsum, 0) + t0.comp) / (hn.hcnt + 1) AS scomp, IFNULL(hs.hdays, 0) + 1 AS sdays "
+        "FROM t0 LEFT JOIN hs USING (symbol) CROSS JOIN hn), "
+        "m1 AS (SELECT m0.*, IFNULL(risk_score, 0) <= {risk} AND ROW_NUMBER() OVER (PARTITION BY IFNULL(risk_score, 0) "
+        "<= {risk}, sector ORDER BY scomp DESC, symbol) <= {per} AS in_steady FROM m0), "
+        "m2 AS (SELECT m1.*, 1.0 / GREATEST(IFNULL(volatility_30d_pct, {vmiss}), {vfloor}) AS rawx FROM m1 "
+        "WHERE in_steady OR core_w IS NOT NULL), "
+        "m3 AS (SELECT m2.*, ROW_NUMBER() OVER (PARTITION BY in_steady ORDER BY rawx DESC, symbol) AS jx, "
+        "SUM(rawx) OVER (PARTITION BY in_steady ORDER BY rawx DESC, symbol ROWS BETWEEN CURRENT ROW AND UNBOUNDED "
+        "FOLLOWING) AS tailx, COUNT(*) OVER (PARTITION BY in_steady) AS nnx FROM m2), "
+        "m4 AS (SELECT m3.*, MIN(IF(1 - (jx - 1) * {ncap} > 0 AND rawx * (1 - (jx - 1) * {ncap}) <= {ncap} * tailx, "
+        "jx, NULL)) OVER (PARTITION BY in_steady) AS jsx FROM m3), "
+        "m5 AS (SELECT m4.*, MAX(IF(jx = jsx, tailx, NULL)) OVER (PARTITION BY in_steady) AS tail_jsx FROM m4) "
+        "SELECT IF(in_steady, 'steady', 'fresh') AS lst, '{d}' AS d, symbol, sector, IF(in_steady, "
+        "CASE WHEN nnx * {ncap} < 1 OR jsx IS NULL THEN 1.0 / nnx WHEN jx < jsx THEN {ncap} "
+        "ELSE rawx * (1 - (jsx - 1) * {ncap}) / tail_jsx END, core_w) AS weight, scomp, sdays, {show}, "
+        "core_w IS NOT NULL AS in_core, in_steady AND IFNULL(yy.was_1, FALSE) AS was_1, "
+        "in_steady AND IFNULL(yy.was_7, FALSE) AS was_7, nx.n_1, nx.n_7 "
+        "FROM m5 CROSS JOIN nx LEFT JOIN yy USING (symbol) ORDER BY lst DESC, weight DESC, scomp DESC, symbol"
+    ).format(book=sql_book(ds, [d], "page"), d=d.isoformat(), steady=_steady_ctes(), show=", ".join(_SHOW),
+             pooled=", ".join("MAX(IF(arm = 'pool', %s, NULL)) AS %s" % (c, c) for c in ("sector",) + _SHOW),
+             past=past if history else _EMPTY_POOL, back=back.isoformat(),
+             d1=(d - _dt.timedelta(days=1)).isoformat(), d7=(d - _dt.timedelta(days=7)).isoformat(),
+             risk="%g" % CORE_RISK_CAP, per=PER_SECTOR, vmiss="%g" % VOL_MISSING, vfloor="%g" % VOL_FLOOR,
+             ncap="%g" % NAME_CAP)
 
 
 def _flag(v: Any) -> bool:
