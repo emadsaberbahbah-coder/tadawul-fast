@@ -1,8 +1,13 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
-# VERSION 1.7.0 (2026-11-30)
+# VERSION 1.8.0 (2026-12-04)
 #
+# 1.8.0: A BUY ONLY ON A WHOLE TICKET (today_action_plan 1.11.0). An OPEN
+#        pick whose shares are not a positive number, whose limits or stop
+#        are missing, whose range is inverted or whose stop is not under the
+#        range reads WATCH with the fault named, never BUY:
+#        TFB_TAP_TICKET on (default) | off. Rollback: the variable = off.
 # 1.7.0: A WORKING BUY BIGGER THAN TODAY'S PLAN, AND THE NIGHT BEFORE THE CUT
 #        (today_action_plan 1.10.0). A working buy for more shares than the
 #        plan sizes reads REDUCE ORDER, and the cash counts the plan's size:
@@ -140,6 +145,7 @@ jobs:
           TFB_TAP_DAY_ORDER: ${{ vars.TFB_TAP_DAY_ORDER || 'on' }}
           TFB_TAP_ORDER_SIZE: ${{ vars.TFB_TAP_ORDER_SIZE || 'on' }}
           TFB_TAP_PRECUT: ${{ vars.TFB_TAP_PRECUT || 'on' }}
+          TFB_TAP_TICKET: ${{ vars.TFB_TAP_TICKET || 'on' }}
           TFB_TAP_NEWS_MAX_H: ${{ vars.TFB_TAP_NEWS_MAX_H || '24' }}
           TFB_TAP_IBKR_MAX_AGE_H: ${{ vars.TFB_TAP_IBKR_MAX_AGE_H || '30' }}
           TFB_TAP_BUY_CAPTURE_MARKET_H: ${{ vars.TFB_TAP_BUY_CAPTURE_MARKET_H || '2' }}
