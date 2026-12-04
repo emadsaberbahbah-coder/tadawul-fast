@@ -31,7 +31,9 @@ v1.0.0 (2026-12-04)
     2. BOOK each day not yet booked, before the current UTC day (as the ledger), oldest first, MAX_DAYS a run: ONE
        query job builds the day's rows from the archive with the ledger's own definitions
        (decision_ledger.sql_freeze) and appends them to the table adaptive_book (partitioned by book_date). A day
-       is written once and never replaced (a fixed job name per day: a rerun waits for, or adopts, an earlier job).
+       is written once and never replaced (a fixed job name per day: a rerun waits for, or adopts, an earlier job);
+       each day also gets one 'day' row (no symbol, no price), so a day with no eligible name is still booked and
+       never holds back the days after it.
        The ELIGIBLE POOL of a day: US names an account can trade, market value 2 billion or more, a sector, an
        overall score, a momentum score and a 52-week distance, within 30 % of the 52-week high, not BLOCKED, not
        rated STRONG SELL or AVOID, not REDUCE / SELL for a stated reason (the score-only fallbacks are admitted),
@@ -173,12 +175,20 @@ def sql_book(ds: str, days: Sequence[_dt.date], run_id: str) -> str:
         "overall_score, momentum_score, from_52w_high_pct, risk_score, volatility_30d_pct, target_price, "
         "100 * (target_price / price - 1) AS analyst_upside_pct, rating, rating_rule, "
         "status, first_binding, decision_key, '{bv}' AS book_version, CURRENT_TIMESTAMP() AS booked_at, "
-        "'{run}' AS source_run FROM w3"
-    ).format(freeze=dl.sql_freeze(ds, days, run_id), ds=ds,
+        "'{run}' AS source_run FROM w3 "
+        # one 'day' row per day booked, so a day with no eligible name (an outage of the consensus, say) is still
+        # booked once and never blocks the days after it (no symbol, no price: it is scored nowhere)
+        "UNION ALL SELECT DISTINCT cut_date, 'day', {nulls}, '{bv}', CURRENT_TIMESTAMP(), '{run}' FROM x"
+    ).format(nulls=", ".join("CAST(NULL AS %s)" % t for t in _DAY_ROW_TYPES), freeze=dl.sql_freeze(ds, days, run_id), ds=ds,
              days=", ".join("DATE '%s'" % d.isoformat() for d in sorted(days)),
              pages=", ".join("'%s'" % p for p in dl.PAGES), cap="%d" % POOL_CAP, off="%g" % POOL_OFF_HIGH, veto=veto,
              risk="%g" % CORE_RISK_CAP, per=PER_SECTOR, vmiss="%g" % VOL_MISSING, vfloor="%g" % VOL_FLOOR,
              ncap="%g" % NAME_CAP, bv=BOOK_VERSION, run=run)
+
+
+# the types of the 22 columns between arm and book_version, for the 'day' row (a bare NULL reads as INT64)
+_DAY_ROW_TYPES = ("STRING",) * 4 + ("FLOAT64", "TIMESTAMP") + ("FLOAT64",) * 3 + ("INT64",) + ("FLOAT64",) * 7 + \
+    ("STRING",) * 5
 
 
 def sql_booked(ds: str) -> str:

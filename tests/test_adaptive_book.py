@@ -115,7 +115,13 @@ def test_q1_the_book_read():
             "cut_date, arm) AS js FROM w1") in q
     assert "MAX(IF(j = js, tail, NULL)) OVER (PARTITION BY cut_date, arm) AS tail_js FROM w2" in q
     assert ("CASE WHEN nn * 0.08 < 1 OR js IS NULL THEN 1.0 / nn WHEN j < js THEN 0.08 ELSE raw * (1 - (js - 1) * 0.08) / "
-            "tail_js END AS weight") in q and q.endswith("'4711DROP' AS source_run FROM w3")
+            "tail_js END AS weight") in q and "'4711DROP' AS source_run FROM w3 UNION ALL" in q
+    # one 'day' row a day, typed column by column (a bare NULL reads as INT64), so an empty day is still booked
+    day_row = ("UNION ALL SELECT DISTINCT cut_date, 'day', " + ", ".join(
+        "CAST(NULL AS %s)" % t for t in ["STRING"] * 4 + ["FLOAT64", "TIMESTAMP"] + ["FLOAT64"] * 3 + ["INT64"] +
+        ["FLOAT64"] * 7 + ["STRING"] * 5) + ", '1.0.0', CURRENT_TIMESTAMP(), '4711DROP' FROM x")
+    assert q.endswith(day_row)
+    assert len(ab._DAY_ROW_TYPES) == 22
     assert "SELECT cut_date AS book_date, arm, symbol, page, sector" in q and "decision_key" in q
     t = ab.sql_today(DS, D("2026-12-03"))
     assert t.startswith("WITH b AS (%s) " % ab.sql_book(DS, [D("2026-12-03")], "page"))
