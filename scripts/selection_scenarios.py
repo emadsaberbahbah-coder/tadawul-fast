@@ -4,6 +4,32 @@ scripts/selection_scenarios.py
 ================================================================================
 TFB Selection Scenarios - which way of choosing names worked, in which market and in which kind of month (observe)
 --------------------------------------------------------------------------------
+v1.1.0 (2026-12-04) [DAILY-TEST] [ENGINE]
+  WHY: owner, 4 Dec 2026 13:29 Riyadh (in Arabic): let us run the plan and see the current results and what changes.
+       Read that day, live:
+         - on the latest day (2 Dec) each market's mix held 57 US and 91 Saudi names; the engine's ledger of the
+           same day held NONE of them investable (it had 3 investable US names and no Saudi name). The first gate
+           that held the mix names: US - the engine's REDUCE 15, neutral 14, the conservative gate 13, SELL 8,
+           the selection gate 3, STRONG_SELL 1; Saudi - neutral 45, SELL 19, REDUCE 13, the conservative gate 5.
+           The US mix names the engine rates REDUCE / SELL carry a risk score near 70: the risk preference, not
+           a view of the business, is what keeps them out.
+         - the mixes tested day by day (a book every session since mid-2025, each name against its market's
+           equal-weighted average over the next 5, 10 and 20 sessions): US +0.32 / +0.62 / +1.04 points, ahead
+           on 60 / 66 / 67 % of days, where the engine's own style (near the high, low volatility) lagged:
+           -0.22 / -0.39 / -0.69. Saudi +0.14 / +0.27 / +0.63 (ahead 60 / 62 / 69 %). These days are the ones the
+           mixes were chosen on: only the days from 4 Dec 2026 on are a real test.
+  WHAT:
+    [DAILY-TEST] A fourth read: every session of each market, the mix's names (as of that day, from closes up to
+       it) and their result over the next 5, 10 and 20 sessions of each name, against the market's average.
+       Section 5 shows it in two periods: the days the mix was chosen on (before 4 Dec 2026), and the days from
+       4 Dec 2026 on - the forward test, which grows by itself every day (a day counts once its horizon has
+       passed). Nothing is booked: the mix is a fixed rule on past closes, so the same day always picks the same
+       names; a close restated later would restate the day.
+    [ENGINE] Today's read joins each mix name with the engine's verdict on the ledger's latest day (investable,
+       or the first gate that held it). Section 1 shows it per name and, per market, how many are investable and
+       which gates hold the rest - what would change if the engine took the mix.
+  NOT IN THIS VERSION: the months, the sectors, the recipes, the mixes and sections 2 to 4 are unchanged. Observe
+       only: no gate, rating, plan or order changes.
 v1.0.0 (2026-12-04)
   WHY: owner, 4 Dec 2026 12:39 Riyadh: in rising markets the system does not select the best investments; the
        selection needs several scenarios - condition 1 + 2, or 1 + 5, or 8 + 3 - and what works for one country
@@ -28,7 +54,8 @@ v1.0.0 (2026-12-04)
            data, so the record that follows is the real test.
        This script keeps that evidence current and visible: it recomputes the whole record from the closes on
        every run (a month's figures use only closes up to that month's end), so each new month extends it.
-  WHAT, each run (after "🔬 BigQuery Symbol Deep Data", and on dispatch), three SELECT queries and one tab:
+  WHAT, each run (after "🔬 BigQuery Symbol Deep Data", and on dispatch), four SELECT queries (the fourth, the
+  daily test, and the engine's verdict in TODAY since 1.1.0) and one tab:
     1. MONTHS: at each month end of each market, from the closes before it - 6-month momentum (skipping the last
        month), nearness to the 6-month high, price over the 100-day average, 60-day volatility - each as a
        percentile within the market that day; the next month's result of every name against its market's
@@ -67,7 +94,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from scripts import news_board as nb
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 _SLEEP = time.sleep
 
 UTC = _dt.timezone.utc
@@ -76,6 +103,9 @@ TAB = "Selection_Scenarios"
 WIDTH = 9
 BARS = "symbol_bars_daily"
 SECTORS = "snap_universe_latest"
+LEDGER = "decision_ledger"         # the engine's frozen decisions, one cut a day
+FORWARD_FROM = _dt.date(2026, 12, 4)   # the day each mix was chosen: the days from it on are the real test
+HORIZONS = (5, 10, 20)             # sessions of the daily test
 # market, symbol suffix, the names a day must have for the day to count (a holiday half-filled is not a month end)
 MARKETS: Tuple[Tuple[str, str, int], ...] = (("US", ".US", 300), ("SA", ".SR", 150))
 LOOKBACK = 126                     # sessions of history a name needs (6 months)
@@ -227,12 +257,54 @@ def sql_today(ds: str) -> str:
         "lt AS (SELECT mk, MAX(date) AS d FROM (SELECT DISTINCT mk, date, n FROM c) WHERE n >= {floor} GROUP BY mk), "
         "t AS (SELECT f.* FROM f JOIN lt ON lt.mk = f.mk AND lt.d = f.date WHERE nobs = {nobs} AND p126 > 0 AND p21 > 0), "
         "{ranked}, "
-        "br AS (SELECT mk, COUNTIF(tr > 1) / COUNT(*) AS br, COUNT(*) AS names FROM z GROUP BY mk) "
+        "br AS (SELECT mk, COUNTIF(tr > 1) / COUNT(*) AS br, COUNT(*) AS names FROM z GROUP BY mk), "
+        # 1.1.0: the engine's verdict on each name, on the ledger's latest day (one row a name: its first page)
+        "lc AS (SELECT MAX(cut_date) AS cut FROM `{ds}.{ledger}`), "
+        "en AS (SELECT symbol, IF(status = 'INVESTABLE', '(investable)', IFNULL(NULLIF(first_binding, ''), "
+        "'(no reason written)')) AS engine FROM `{ds}.{ledger}` WHERE cut_date = (SELECT cut FROM lc) "
+        "QUALIFY ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY page) = 1) "
         "SELECT z.mk, CAST(z.date AS STRING) AS d, symbol, sector, 100 * mom6 AS mom6, 100 * (hi - 1) AS off_high, "
-        "100 * (tr - 1) AS vs_avg, 100 * sd60 * SQRT(252) AS vol, br.br, br.names, {flags} FROM z JOIN br USING (mk) "
+        "100 * (tr - 1) AS vs_avg, 100 * sd60 * SQRT(252) AS vol, br.br, br.names, en.engine, "
+        "CAST((SELECT cut FROM lc) AS STRING) AS cut, {flags} FROM z JOIN br USING (mk) LEFT JOIN en USING (symbol) "
         "WHERE {anyp} ORDER BY z.mk, mom6 DESC, symbol"
     ).format(feat=_features(ds), floor=_floor(), nobs=LOOKBACK + 1, ranked=_ranked("t").replace("{ds}", ds),
-             flags=flags, anyp=anyp)
+             flags=flags, anyp=anyp, ds=ds, ledger=LEDGER)
+
+
+def _mix_case() -> str:
+    """Whether a row's name is in its market's mix: the OR of the mix's recipes (NULL for a market with none)."""
+    cond = {k: c for k, _, c in RECIPES}
+    return "CASE mk %s END" % " ".join("WHEN '%s' THEN %s" % (m, " OR ".join("(%s)" % cond[k] for k in MIXES[m]))
+                                       for m, _, _ in MARKETS if m in MIXES)
+
+
+def sql_daily(ds: str) -> str:
+    """1.1.0, the daily test: on every full session of each market, the mix's names (percentiles of that day, among
+    every name with a full window) and their result over the next 5, 10 and 20 sessions of each name, against the
+    market's average result; per market, horizon and period (the days before FORWARD_FROM, on which the mix was
+    chosen, and the days from it on): the days, the names a day, the averages, the days the mix was ahead. A day
+    counts at a horizon once at least one mix name has its result; a move past 3x either way is dropped (as the
+    months)."""
+    lead = ", ".join("LEAD(px, %d) OVER w AS p%d" % (h, h) for h in HORIZONS)
+    fw = ", ".join("STRUCT(%d AS h, p%d / px - 1 AS v)" % (h, h) for h in HORIZONS)
+    return (
+        "WITH {feat}, "
+        "g AS (SELECT *, {lead} FROM f WINDOW w AS (PARTITION BY symbol ORDER BY date)), "
+        "t AS (SELECT * FROM g WHERE nobs = {nobs} AND p126 > 0 AND p21 > 0 AND n >= {floor}), "
+        "z AS (SELECT mk, date, [{fw}] AS fw, "
+        "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY p21 / p126) AS k_mom6, "
+        "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY px / hi126) AS k_hi, "
+        "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY px / ma100) AS k_tr, "
+        "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY sd60) AS k_vol FROM t), "
+        "y AS (SELECT mk, date, fw, {mix} AS mix FROM z), "
+        "dd AS (SELECT mk, date, u.h, AVG(IF(mix, u.v, NULL)) AS mx, AVG(u.v) AS ew, COUNTIF(mix) AS nm "
+        "FROM y, UNNEST(fw) AS u WHERE u.v BETWEEN -2 / 3 AND 2 GROUP BY mk, date, u.h) "
+        "SELECT mk, h, IF(date >= DATE '{fwd}', 'forward', 'chosen') AS per, COUNT(*) AS days, AVG(nm) AS names, "
+        "100 * AVG(mx) AS mix, 100 * AVG(ew) AS ew, 100 * AVG(mx - ew) AS ex, COUNTIF(mx > ew) AS ahead, "
+        "CAST(MIN(date) AS STRING) AS d0, CAST(MAX(date) AS STRING) AS d1 FROM dd WHERE mx IS NOT NULL "
+        "GROUP BY mk, h, per ORDER BY mk, per, h"
+    ).format(feat=_features(ds), lead=lead, nobs=LOOKBACK + 1, floor=_floor(), fw=fw, mix=_mix_case(),
+             fwd=FORWARD_FROM.isoformat())
 
 
 # ----------------------------------------------------------------------------- #
@@ -373,13 +445,44 @@ def parse_today(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
         if mk not in MIXES or not sym:
             continue
         m = out.setdefault(mk, {"d": day(r.get("d")), "br": num(r.get("br")), "names": int(num(r.get("names")) or 0),
-                                "mix": []})
+                                "mix": [], "cut": day(r.get("cut")), "engine": Counter()})
         met = [k for k in MIXES[mk] if nb.flag(r.get(k))]
         if met:
+            eng = text(r.get("engine")) or NOT_ON_PAGES
             m["mix"].append({"symbol": sym, "sector": text(r.get("sector")), "met": met, "mom6": num(r.get("mom6")),
-                             "off_high": num(r.get("off_high")), "vs_avg": num(r.get("vs_avg")), "vol": num(r.get("vol"))})
+                             "off_high": num(r.get("off_high")), "vs_avg": num(r.get("vs_avg")), "vol": num(r.get("vol")),
+                             "engine": eng})
+            m["engine"][eng] += 1
     for m in out.values():
         m["mix"].sort(key=lambda x: (-len(x["met"]), -(x["mom6"] if x["mom6"] is not None else -1e9), x["symbol"]))
+    return out
+
+
+NOT_ON_PAGES = "(not on the engine's pages)"
+INVESTABLE = "(investable)"
+
+
+def engine_line(t: Dict[str, Any]) -> str:
+    """How many of the mix's names the engine would buy today, and the gates that hold the rest, most first."""
+    c, n = t.get("engine") or Counter(), len(t.get("mix") or [])
+    held = sorted(((k, v) for k, v in c.items() if k != INVESTABLE), key=lambda kv: (-kv[1], kv[0]))
+    return ("The engine (its ledger of %s): investable %d of %d%s" % (
+        t["cut"].isoformat() if t.get("cut") else "-", c.get(INVESTABLE, 0), n,
+        (" | held first by: " + ", ".join("%s %d" % kv for kv in held)) if held else ""))
+
+
+def parse_daily(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[Tuple[str, int], Dict[str, Any]]]:
+    """Per market: per (period, horizon) the daily test's days, names a day, mix %, market %, mix over the market,
+    days ahead and the first and last day."""
+    out: Dict[str, Dict[Tuple[str, int], Dict[str, Any]]] = {}
+    for r in rows or []:
+        mk, per, h, days = text(r.get("mk")), text(r.get("per")), num(r.get("h")), num(r.get("days"))
+        if mk not in MIXES or per not in ("chosen", "forward") or h is None or int(h) not in HORIZONS or not days:
+            continue
+        out.setdefault(mk, {})[(per, int(h))] = {
+            "days": int(days), "names": num(r.get("names")), "mix": num(r.get("mix")), "ew": num(r.get("ew")),
+            "ex": num(r.get("ex")), "ahead": int(num(r.get("ahead")) or 0), "d0": day(r.get("d0")),
+            "d1": day(r.get("d1"))}
     return out
 
 
@@ -398,7 +501,8 @@ MEASURE = dict(MEASURES)
 
 
 def page_rows(months: Dict[str, List[Dict[str, Any]]], today: Dict[str, Dict[str, Any]],
-              cells: Dict[Tuple[str, str], Dict[_dt.date, Dict[str, float]]], stamp: str) -> List[List[Any]]:
+              cells: Dict[Tuple[str, str], Dict[_dt.date, Dict[str, float]]], stamp: str,
+              daily: Optional[Dict[str, Dict[Tuple[str, int], Dict[str, Any]]]] = None) -> List[List[Any]]:
     pad = [""] * WIDTH
 
     def line(*c: Any) -> List[Any]:
@@ -423,11 +527,12 @@ def page_rows(months: Dict[str, List[Dict[str, Any]]], today: Dict[str, Dict[str
                                                                          0, False), t["names"],
                            " + ".join(LABEL[k] for k in MIXES[mk]), len(t["mix"]))))
         if t["mix"]:
+            out.append(line(engine_line(t)))
             out.append(line("Symbol", "Sector", "Recipes it meets", "6-month momentum %", "Under the 6-month high %",
-                            "Over the 100-day average %", "Volatility (a year) %"))
+                            "Over the 100-day average %", "Volatility (a year) %", "The engine says"))
             for r in t["mix"][:SHOW]:
                 out.append(line(r["symbol"], r["sector"], " + ".join(r["met"]), _f(r["mom6"], 1), _f(r["off_high"], 1),
-                                _f(r["vs_avg"], 1), _f(r["vol"], 0, False)))
+                                _f(r["vs_avg"], 1), _f(r["vol"], 0, False), r.get("engine") or NOT_ON_PAGES))
     out.append(line())
     out.append(line("2. THE RECORD - each recipe and each market's mix: the average month over the market (points), "
                     "the months it was ahead, the last %d months, and by the market's month (rising over +%g %%, "
@@ -475,6 +580,26 @@ def page_rows(months: Dict[str, List[Dict[str, Any]]], today: Dict[str, Dict[str
                         "%s, %s third" % (MEASURE[SECTOR_DEFAULT[mk][:-1]], "top" if SECTOR_DEFAULT[mk][-1] == "+"
                                           else "bottom")))
     out.append(line())
+    out.append(line("5. THE DAILY TEST - each market's mix bought every session, each name's result over the next "
+                    "5, 10 and 20 sessions against its market's average (points); the days before %s are the ones "
+                    "the mix was chosen on, the days from %s on are the real test" % (
+                        FORWARD_FROM.isoformat(), FORWARD_FROM.isoformat())))
+    out.append(line("Market", "Period", "Sessions", "Days", "Names a day", "Mix %", "Market %", "Mix over the market",
+                    "Days ahead"))
+    for mk, _, _ in MARKETS:
+        dm = (daily or {}).get(mk) or {}
+        for per, lab in (("chosen", "chosen on (before %s)" % FORWARD_FROM.isoformat()),
+                         ("forward", "forward (from %s)" % FORWARD_FROM.isoformat())):
+            for h in HORIZONS:
+                r = dm.get((per, h))
+                if r:
+                    out.append(line(mk, lab, h, r["days"], _f(r["names"], 0, False), _f(r["mix"]), _f(r["ew"]),
+                                    _f(r["ex"]), "%d (%s %%)" % (r["ahead"], _f(100.0 * r["ahead"] / r["days"], 0,
+                                                                                False))))
+                else:
+                    out.append(line(mk, lab, h, 0, "", "", "", "", "no day has matured yet" if per == "forward"
+                                    else ""))
+    out.append(line())
     for h in ("How to read: a month end is the last day of the month with a full market; a name needs 6 months of "
               "closes. Momentum skips the last month. A recipe picks the names in the top or bottom third of its "
               "measures that day; its month is the average of their next-month results over the market's average. "
@@ -483,7 +608,8 @@ def page_rows(months: Dict[str, List[Dict[str, Any]]], today: Dict[str, Dict[str
               "chosen from the months before, and a recipe learned per sector, both did worse than the mix and the "
               "market default; they are shown so that the record can change that view, and nothing uses them.",
               "Each market's mix was chosen after reading this record (4 Dec 2026): the months after that day are the "
-              "real test. No result pays a commission or a spread. A sector read rests on 12 or more names; over two "
+              "real test (section 5's forward rows). The engine's verdict is the ledger's latest day, which can be "
+              "a session older than the closes. No result pays a commission or a spread. A sector read rests on 12 or more names; over two "
               "years a sector's best measure can be chance - the 'Months it held' column says how often it held."):
         out.append(line(h))
     return out
@@ -511,6 +637,7 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         months = parse_months(query(session, project, loc, sql_months(ds)))
         cells = parse_sectors(query(session, project, loc, sql_sectors(ds)))
         today = parse_today(query(session, project, loc, sql_today(ds)))
+        daily = parse_daily(query(session, project, loc, sql_daily(ds)))
     except Exception as e:  # noqa: BLE001 - a failure leaves the previous page in place
         _out("ERROR: %s: %s; nothing written" % (type(e).__name__, text(e)[:300]))
         return 2
@@ -524,7 +651,15 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
                 _f(wf["learned"]["avg"]), wf["learned"]["months"], _f(wf["mix"]["avg"]), _f(sw["learned"]["avg"]),
                 _f(sw["default"]["avg"]), len(t.get("mix") or []),
                 _f(100 * t["br"] if t.get("br") is not None else None, 0, False)))
-    page = page_rows(months, today, cells, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"))
+        if t.get("mix"):
+            _out("%s: %s" % (mk, engine_line(t)))
+        dm = daily.get(mk) or {}
+        _out("%s daily test: %s" % (mk, "; ".join(
+            "%s %d session(s) %s over %d day(s), ahead %d" % (per, h, _f(dm[(per, h)]["ex"]), dm[(per, h)]["days"],
+                                                              dm[(per, h)]["ahead"])
+            if (per, h) in dm else "%s %d session(s) none matured" % (per, h)
+            for per in ("chosen", "forward") for h in HORIZONS)))
+    page = page_rows(months, today, cells, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"), daily)
     if dry_run:
         _out("dry run: %d line(s) computed, nothing written" % len(page))
         return 0
