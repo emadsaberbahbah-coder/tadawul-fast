@@ -27,7 +27,8 @@ v1.1.0 (2026-12-04) [STEADY] [ALL-DAYS]
        eligible that day with a risk score of 45 or less; the same inverse-volatility weights and name cap as core.
        It is scored on the scoreboard and the weekly chain beside the others, from its first day.
        The page now lists TODAY'S STEADY BOOK (with the analyst upside, whether each name is new since the day
-       before, and what holds it on the engine's page), then FRESH TODAY - the names of today's core arm that are
+       before, and what holds it on the engine's page; before any day is booked the table is not read and the day
+       stands on its own snapshot), then FRESH TODAY - the names of today's core arm that are
        not in the steady book yet - and a new section, how much each book changes from one day to the next.
   NOT IN THIS VERSION: the booked arms, their weights, the pool, the composite and every booked row are unchanged
        (sql_book is byte-identical). Observe only, as before.
@@ -336,18 +337,18 @@ def _steady_ctes() -> str:
              ncap="%g" % NAME_CAP)
 
 
-def sql_today(ds: str, d: _dt.date) -> str:
+def sql_today(ds: str, d: _dt.date, history: bool = True) -> str:
     """Day `d` before it is booked, from its snapshot and the booked pool rows before it: the steady book (lst
     'steady', heaviest first) and the names of the day's core arm that are not in it (lst 'fresh'), each with what
     the page shows; was_1 / was_7 = the name was in the steady book 1 / 7 days before (n_1 / n_7 = the names that
-    book held: 0 when that day is not booked)."""
+    book held: 0 when that day is not booked). history False = no day is booked yet (a first run, or a dry run
+    before the table exists): the book's table is not read, and the day stands on its own snapshot."""
     since = d - _dt.timedelta(days=STEADY_DAYS - 1 + 7)          # the steady books of d, d-1 and d-7, whole windows
     show = ("comp, overall_score, momentum_score, from_52w_high_pct, risk_score, volatility_30d_pct, "
             "analyst_upside_pct, rating, status, first_binding")
     return (
         "WITH b AS ({book}), "
-        "pl AS (SELECT {cols} FROM `{ds}.{t}` WHERE arm = 'pool' AND book_date >= DATE '{since}' "
-        "AND book_date < DATE '{d}' UNION ALL SELECT {cols} FROM b WHERE arm = 'pool'), {steady}, "
+        "pl AS ({past}SELECT {cols} FROM b WHERE arm = 'pool'), {steady}, "
         "tp AS (SELECT symbol, sector, {show} FROM b WHERE arm = 'pool'), "
         "cr AS (SELECT symbol, weight FROM b WHERE arm = 'core'), "
         "st AS (SELECT symbol, weight, scomp, sdays FROM sd WHERE book_date = DATE '{d}'), "
@@ -366,8 +367,11 @@ def sql_today(ds: str, d: _dt.date) -> str:
         "FROM cr JOIN tp USING (symbol) CROSS JOIN nx JOIN sm ON sm.symbol = cr.symbol AND sm.book_date = DATE '{d}' "
         "LEFT JOIN st ON st.symbol = cr.symbol WHERE st.symbol IS NULL "
         "ORDER BY lst DESC, weight DESC, scomp DESC, symbol"
-    ).format(book=sql_book(ds, [d], "page"), cols=_POOL_COLS, ds=ds, t=TABLE, since=since.isoformat(),
-             d=d.isoformat(), steady=_steady_ctes(), show=show)
+    ).format(book=sql_book(ds, [d], "page"), cols=_POOL_COLS, d=d.isoformat(), steady=_steady_ctes(), show=show,
+             past=("SELECT {cols} FROM `{ds}.{t}` WHERE arm = 'pool' AND book_date >= DATE '{since}' "
+                   "AND book_date < DATE '{d}' UNION ALL ").format(cols=_POOL_COLS, ds=ds, t=TABLE,
+                                                                  since=since.isoformat(), d=d.isoformat())
+             if history else "")
 
 
 def _flag(v: Any) -> bool:
@@ -708,7 +712,8 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
             _out("dry run: would book %d day(s), %s to %s" % (len(todo), todo[0].isoformat(), todo[-1].isoformat()))
         held = sorted(set(booked) | (set(todo) if not dry_run else set()))
         latest = max(available) if available else None
-        now_book = parse_today(query(session, project, loc, sql_today(ds, latest))) if latest else []
+        # no booked day = no table yet (a first run with nothing to book, or a dry run): today stands alone
+        now_book = parse_today(query(session, project, loc, sql_today(ds, latest, bool(held)))) if latest else []
         scores = parse_scores(query(session, project, loc, sql_score(ds))) if held else []
         churn = parse_churn(query(session, project, loc, sql_churn(ds))) if held else []
     except Exception as e:  # noqa: BLE001 - the book appends atomically; a failure leaves the previous page in place

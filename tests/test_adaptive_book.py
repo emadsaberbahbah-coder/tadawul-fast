@@ -174,6 +174,13 @@ def test_q2_the_steady_arm_is_derived_from_the_frozen_pool_rows():
                         "'pool'), %s, " % (ab.sql_book(DS, [D("2026-12-03")], "page"), COLS, DS, COLS, c))
     rest = t[t.index(c) + len(c):]
     assert not WRITES.search(rest)
+    # before any day is booked there is no table: it is not read, and the day stands on its own snapshot (Codex on
+    # #1164: a dry run, or a first run with nothing to book, must still show the day)
+    first = ab.sql_today(DS, D("2026-12-03"), False)
+    assert first == t.replace("SELECT %s FROM `%s.adaptive_book` WHERE arm = 'pool' AND book_date >= DATE "
+                              "'2026-11-07' AND book_date < DATE '2026-12-03' UNION ALL " % (COLS, DS), "")
+    assert first != t and ("`%s.adaptive_book`" % DS) not in first
+    assert "pl AS (SELECT %s FROM b WHERE arm = 'pool'), dn AS (" % COLS in first
     # what the page shows comes from the day's own pool rows; 'in the core arm' is the day's CORE arm
     assert ("tp AS (SELECT symbol, sector, comp, overall_score, momentum_score, from_52w_high_pct, risk_score, "
             "volatility_30d_pct, analyst_upside_pct, rating, status, first_binding FROM b WHERE arm = 'pool'), "
@@ -617,6 +624,15 @@ def test_n1_the_first_run(capsys):
     assert ["On 1 of the 3 week(s) no investable name had a result: that week counts as cash, 0 %, for the investable "
             "arm."] in tab
     assert not re.search(r"\b[A-Z]{1,5}\.(US|SR)\b", out)         # counts and dates only, never a symbol
+    # no table yet and nothing to book (a dry run; or only today's snapshot): the day is shown from its own
+    # snapshot, the table is never read, nothing is scored (Codex on #1164)
+    for dry, days in ((True, None), (False, ["2026-12-04"])):
+        s, b = Session(), Book({})
+        q = _Query(booked_error=missing, days=days)
+        assert ab.run_once(dry, book=b, session=s, query=q, now=at("2026-12-04")) == 0 and s.jobs == []
+        assert len(q.sql) == 3 and q.sql[2] == ab.sql_today(DS, D(days[0] if days else "2026-12-03"), False)
+        assert ("Adaptive_Book" in b.tabs) is (not dry)
+    assert "ERROR" not in capsys.readouterr().out
     # no snapshot day at all: nothing booked, nothing scored, the page says so
     s, b = Session(), Book({})
     q = _Query(days=[], booked=[])

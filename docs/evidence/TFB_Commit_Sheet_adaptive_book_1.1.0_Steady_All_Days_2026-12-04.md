@@ -61,7 +61,8 @@ It counted only the days on which the engine's investable names had a result. Th
   - November 2026 was a falling month and the book moves about half as much as SPY: on the three newest one-week days the core arm trailed SPY by 1.9, 0.5 and 2.7 points.
   - The first 19 days of the steady arm use a shorter window (the record starts on 31 Oct).
   - No costs: section 4 is the measure of what following each arm would cost in trades.
-- Hand mutants: 79 of 79 killed on the new code (7 first survived; the tests were strengthened), run with `PYTHONDONTWRITEBYTECODE=1`. The 1.0.0 set was rerun: 51 of the 51 that still apply are killed (3 targeted lines this version rewrote; their replacements are in the new set).
+- Review fix (Codex, one P2 finding): **before any day is booked there is no table, and today's lists read it.** A dry run on a fresh deployment, or a first run with only today's snapshot, would have ended with an error instead of showing the day. `sql_today` now takes `history`; with no booked day the table is not read and the day stands on its own snapshot (`run_once` passes `bool(held)`). Two new cases in N1, one in Q2.
+- Hand mutants: 86 of 86 killed on the new code (7 first survived; the tests were strengthened), run with `PYTHONDONTWRITEBYTECODE=1`. The 1.0.0 set was rerun: 51 of the 51 that still apply are killed (3 targeted lines this version rewrote; their replacements are in the new set).
 - Checks: ruff (E9, F63, F7, F82) clean; workflow audit 0 errors; render env contract current.
 
 ## Cost
