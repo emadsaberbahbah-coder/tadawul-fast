@@ -608,7 +608,7 @@ def test_h1_hourly_status_uses_the_live_price(monkeypatch):
     assert dp.main([], book=b, now=NOW) == 0                                       # the cut, live price off
     before = frozen(b)
     calls = []
-    at = dt.datetime(2026, 11, 10, 12, 0, tzinfo=UTC)                              # 15:00 Riyadh
+    at = dt.datetime(2026, 11, 10, 7, 55, tzinfo=UTC)          # 10:55 Riyadh, before the run (1.26.0: 15:00 was after it)
     quotes = {"ITRN.US": 55.00, "TEN.US": 22.00}                                   # NMM.US: no live price
 
     def fake(sym):
@@ -620,8 +620,8 @@ def test_h1_hourly_status_uses_the_live_price(monkeypatch):
     assert frozen(b) == before                                                     # levels never move
     rows = {r[6]: r for r in b.tabs["_Daily_Plan"].values[1:] if r[4] == "PICK"}
     st = {s: (r[24], r[25], r[26]) for s, r in rows.items()}
-    assert st["ITRN.US"][0] == "WAIT" and st["ITRN.US"][1].endswith("(live 15:00 Riyadh)") and st["ITRN.US"][2] == 55.0
-    assert st["TEN.US"][0] == "INVALIDATED" and "(live 15:00 Riyadh)" in st["TEN.US"][1]
+    assert st["ITRN.US"][0] == "WAIT" and st["ITRN.US"][1].endswith("(live 10:55 Riyadh)") and st["ITRN.US"][2] == 55.0
+    assert st["TEN.US"][0] == "INVALIDATED" and "(live 10:55 Riyadh)" in st["TEN.US"][1]
     assert st["NMM.US"][0] == "OPEN" and "live" not in st["NMM.US"][1] and st["NMM.US"][2] == 60.0   # page price
     assert sorted(calls) == ["ITRN.US", "NMM.US", "TEN.US"]
     calls.clear()
