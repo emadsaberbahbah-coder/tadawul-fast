@@ -8,7 +8,8 @@
 # covers core/scoring.py 5.12.0's SCORING_SCORE_ONLY_FALLBACK switch and ran
 # only in the whole suite, which is advisory (continue-on-error, not in the CI
 # verdict): on 4 Dec PR #1176 was merged 6 minutes before that suite finished.
-# Also tests/test_tap_v1121_late_copy.py (today_action_plan 1.12.1).
+# Also tests/test_tap_v1121_late_copy.py (today_action_plan 1.12.1) and
+# tests/test_ticket_parity.py (the ticket rule of the two plan pages, one result).
 #
 # v1.1.128: run tests/test_selection_scenarios.py (scripts/selection_scenarios.py
 # 1.0.0 and selection_scenarios.yml: recipes of choosing names - near the high
@@ -1616,6 +1617,7 @@ jobs:
             tests/test_tap_v1110_ticket.py \
             tests/test_tap_v1120_stop_under.py \
             tests/test_tap_v1121_late_copy.py \
+            tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
             tests/test_ibkr_capture_v140_unread.py \

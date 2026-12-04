@@ -47,13 +47,17 @@ the v2 page's builder (Apps Script), listed in the audit of 4 Dec.
 `SCORING_SCORE_ONLY_FALLBACK` switch of `core/scoring.py` 5.12.0 and ran only in the whole suite, which is advisory:
 PR #1176 was merged 6 minutes before that suite finished.
 
+`tests/test_ticket_parity.py` (new, 2 tests) holds the ticket rule of the Daily Plan (`ticket_fault`) and of the Today
+Action Plan (`ticket_problem`) to one result over 38,416 tickets. The rule is written twice; nothing tied the two.
+
 ## Files
 
 | File | Change |
 |---|---|
 | scripts/today_action_plan.py | 1.12.0 -> 1.12.1 |
 | .github/workflows/today_action_plan.yml | 1.9.0 -> 1.10.0, `TFB_TAP_LATE_COPY` |
-| .github/workflows/ci.yml | 1.1.128 -> 1.1.129: two test files in the lean lane |
+| .github/workflows/ci.yml | 1.1.128 -> 1.1.129: three test files in the lean lane |
+| tests/test_ticket_parity.py | new: 2 tests |
 | scripts/verify_deployment.py | the version pin |
 | tests/test_tap_v1121_late_copy.py | new: 9 tests |
 | tests/test_today_action_plan.py, test_tap_v1100_order_size.py, test_tap_v1101_duplicate.py, test_tap_v1120_stop_under.py | version checks compare versions as numbers |
