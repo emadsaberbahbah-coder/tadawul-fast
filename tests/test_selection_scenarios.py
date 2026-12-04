@@ -59,19 +59,26 @@ def test_q1_the_reads():
     assert m.startswith("WITH " + f + ", ") and not WRITES.search(m)
     # a month end: the last day of the month with a full market; a name: a full window; the next month end 25-40
     # days on (the running month is never scored)
+    # (Codex on #1166: the running month - the month of the latest close - has no month end)
     assert ("me AS (SELECT mk, MAX(date) AS d FROM (SELECT DISTINCT mk, date, n FROM c) WHERE n >= CASE mk WHEN 'US' "
-            "THEN 300 WHEN 'SA' THEN 150 END GROUP BY mk, DATE_TRUNC(date, MONTH))") in m
+            "THEN 300 WHEN 'SA' THEN 150 END GROUP BY mk, DATE_TRUNC(date, MONTH) HAVING DATE_TRUNC(MAX(date), MONTH) < "
+            "(SELECT DATE_TRUNC(MAX(date), MONTH) FROM c))") in m
     assert "WHERE nobs = 127 AND p126 > 0 AND p21 > 0" in m
-    assert "WHERE DATE_DIFF(dn, date, DAY) BETWEEN 25 AND 40 AND pn / px BETWEEN 1 / 3 AND 3" in m
-    # the measures: momentum skips the last month; percentiles within the market and day; the market's average
-    assert ("x AS (SELECT mk, symbol, date, pn / px - 1 AS fwd, p21 / p126 - 1 AS mom6, px / p21 - 1 AS mom1, px / hi126 "
-            "AS hi, px / ma100 AS tr, sd60 FROM q)") in m
+    assert ("q AS (SELECT p.*, LEAD(px) OVER (PARTITION BY symbol ORDER BY date) AS pn, LEAD(date) OVER (PARTITION BY "
+            "symbol ORDER BY date) AS dn FROM p), x AS (") in m
+    # the measures: momentum skips the last month; percentiles within the market and day over EVERY name with a
+    # full window - the next month only sets fwd, never who is ranked (Codex on #1166); the market's average
+    assert ("x AS (SELECT mk, symbol, date, IF(DATE_DIFF(dn, date, DAY) BETWEEN 25 AND 40 AND pn / px BETWEEN 1 / 3 AND "
+            "3, pn / px - 1, NULL) AS fwd, p21 / p126 - 1 AS mom6, px / p21 - 1 AS mom1, px / hi126 AS hi, px / ma100 "
+            "AS tr, sd60 FROM q)") in m
+    assert "WHERE DATE_DIFF" not in m and "pn / px BETWEEN 1 / 3 AND 3)" not in m
     assert "sec AS (SELECT symbol, ANY_VALUE(sector) AS sector FROM `%s.snap_universe_latest`" % DS in m
     for k, col in (("k_mom6", "mom6"), ("k_hi", "hi"), ("k_tr", "tr"), ("k_vol", "sd60")):
         assert "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY %s) AS %s" % (col, k) in m
     assert "AVG(fwd) OVER (PARTITION BY mk, date) AS ew" in m
     assert ("st AS (SELECT mk, date, 100 * ANY_VALUE(ew) AS ewp, COUNTIF(tr > 1) / COUNT(*) AS br FROM z GROUP BY mk, "
-            "date)") in m
+            "date HAVING COUNT(fwd) > 0)") in m
+    assert "AS ok)]) WHERE ok AND fwd IS NOT NULL) SELECT st.mk" in m
     assert ("STRUCT('defensive' AS rc, k_hi >= 2/3 AND k_vol < 1/3 AS ok), STRUCT('leader' AS rc, k_mom6 >= 2/3 AND "
             "k_hi >= 2/3 AS ok), STRUCT('mom_vol' AS rc, k_mom6 >= 2/3 AND k_vol >= 2/3 AS ok), STRUCT('pullback' AS rc, "
             "k_mom6 >= 2/3 AND k_hi < 1/3 AS ok), STRUCT('risk_on' AS rc, k_tr >= 2/3 AND k_vol >= 2/3 AS ok), "
@@ -88,7 +95,7 @@ def test_q1_the_reads():
             "'vol' AS fac, sd60 AS v), STRUCT('mom1' AS fac, mom1 AS v)]) WHERE sector != '(none)')") in s
     assert s.endswith("SELECT mk, sector, CAST(date AS STRING) AS d, fac, AVG(IF(k >= 2/3, ex, NULL)) AS hi, "
                       "AVG(IF(k < 1/3, ex, NULL)) AS lo, AVG(ex) AS al, ANY_VALUE(ns) AS ns FROM u WHERE ns >= 12 "
-                      "GROUP BY mk, sector, date, fac ORDER BY mk, sector, d, fac")
+                      "GROUP BY mk, sector, date, fac HAVING COUNT(ex) > 0 ORDER BY mk, sector, d, fac")
     t = ss.sql_today(DS)
     assert t.startswith("WITH " + f + ", ") and not WRITES.search(t)
     assert ("lt AS (SELECT mk, MAX(date) AS d FROM (SELECT DISTINCT mk, date, n FROM c) WHERE n >= CASE mk WHEN 'US' "
@@ -163,13 +170,14 @@ def test_p1_the_months_and_the_record():
     wf = ss.walk_forward(got["US"], ss.MIXES["US"])
     assert wf["learned"] == {"months": 2, "avg": pytest.approx(-4.0), "ahead": 0}
     assert wf["mix"] == {"months": 2, "avg": pytest.approx(2.0), "ahead": 2} and wf["picks"] == [("risk_on", 2)]
-    # a chosen recipe with no pick that month counts as cash, and so does a mix with none
+    # a chosen recipe with no pick that month holds cash: 0 %, which is minus the market's month against the market;
+    # so does a mix with none (Codex on #1166): month 7 (+2.5 %) the mix has none, month 8 (-4 %) nothing at all
     blank = [dict(m, rec={k: v for k, v in m["rec"].items() if k == "risk_on" or i < 6}) for i, m in
              enumerate(got["US"])]
     blank[7] = dict(blank[7], rec={})
     wf2 = ss.walk_forward(blank, ss.MIXES["US"])
-    assert wf2["learned"]["months"] == 2 and wf2["learned"]["avg"] == pytest.approx(-3.0)
-    assert wf2["mix"]["avg"] == pytest.approx(0.0)
+    assert wf2["learned"]["months"] == 2 and wf2["learned"]["avg"] == pytest.approx((-6.0 + 4.0) / 2)
+    assert wf2["mix"]["avg"] == pytest.approx((-2.5 + 4.0) / 2)
     assert ss.walk_forward(got["US"][:6], ss.MIXES["US"])["learned"]["months"] == 0
     # ties go to the first in RECIPES
     tie = [{"d": D("2026-01-%02d" % (i + 1)), "ew": 0, "br": 0.5, "rec": {"leader": (1.0, 5), "defensive": (1.0, 5)}}

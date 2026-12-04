@@ -17,14 +17,14 @@ v1.0.0 (2026-12-04)
            8). The engine prefers low risk and nearness to the high everywhere - the Saudi recipe - so it misses
            US rallies.
          - choosing the recipe from the months before and applying it to the next month did not hold in the US:
-           over the last 12 months -0.20 a month against +0.75 for the mix below (it kept choosing last year's
+           over the last 12 months -0.19 a month against +0.68 for the mix below (it kept choosing last year's
            winner). A recipe learned per sector did worse than one default measure for the whole market, in both
-           markets (US -0.08 against +0.39 a month within the sector; Saudi +0.20 against +0.49): two years are
+           markets (US -0.04 against +0.38 a month within the sector; Saudi +0.20 against +0.49): two years are
            too few to tell a sector's real pattern from chance.
          - an equal mix of a few recipes, with no prediction, held up: Saudi (near the high with low volatility;
            6-month momentum near the high; 6-month momentum with high volatility) +0.73 a month, ahead in 15 of
            18 months and +0.79 over the last 12; US (6-month momentum pulled back from the high; 6-month momentum
-           with high volatility) +1.11, ahead in 12 of 18, +2.48 in rising months - chosen after seeing the
+           with high volatility) +1.07, ahead in 12 of 18, +2.42 in rising months - chosen after seeing the
            data, so the record that follows is the real test.
        This script keeps that evidence current and visible: it recomputes the whole record from the closes on
        every run (a month's figures use only closes up to that month's end), so each new month extends it.
@@ -150,8 +150,11 @@ def _floor() -> str:
 
 
 def _ranked(src: str) -> str:
-    """CTE z over `src` (rows of f with fwd, or without): the measures and their percentiles within the market and
-    day, the sector (from the latest universe snapshot), and the market's equal-weighted average result."""
+    """CTE z over `src` (rows of f, with the next month end's close, or without): the measures and their percentiles
+    within the market and day, the sector (from the latest universe snapshot), the next month's result (fwd: NULL
+    without a close 25 to 40 days on, or with a move past 3x either way) and the market's equal-weighted average of
+    it. The percentiles rank EVERY name with a full window, whatever its next month: what happens later never
+    changes which names a recipe picked (Codex on #1166)."""
     return (
         "x AS (SELECT mk, symbol, date, {fwd} AS fwd, p21 / p126 - 1 AS mom6, px / p21 - 1 AS mom1, px / hi126 AS hi, "
         "px / ma100 AS tr, sd60 FROM {src}), "
@@ -162,23 +165,25 @@ def _ranked(src: str) -> str:
         "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY hi) AS k_hi, "
         "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY tr) AS k_tr, "
         "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY sd60) AS k_vol FROM x LEFT JOIN sec USING (symbol))"
-    ).format(src=src, sectors=SECTORS, fwd="pn / px - 1" if src == "q" else "CAST(NULL AS FLOAT64)")
+    ).format(src=src, sectors=SECTORS, fwd=("IF(DATE_DIFF(dn, date, DAY) BETWEEN %d AND %d AND pn / px BETWEEN 1 / 3 "
+                                            "AND 3, pn / px - 1, NULL)" % (FWD_MIN, FWD_MAX)) if src == "q"
+             else "CAST(NULL AS FLOAT64)")
 
 
 def _month_rows(ds: str) -> str:
-    """CTEs up to z for the month ends: me (the last full day of each market's month), p (the names with a full
-    window there), q (with the next month end's close), the measures ranked."""
+    """CTEs up to z for the month ends: me (the last full day of each market's month, months that have ENDED only:
+    the month of the latest close is running, and its latest day is no month end - Codex on #1166), p (the names
+    with a full window there), q (with the next month end's close and date), the measures ranked."""
     return (
         "WITH {feat}, "
         "me AS (SELECT mk, MAX(date) AS d FROM (SELECT DISTINCT mk, date, n FROM c) WHERE n >= {floor} "
-        "GROUP BY mk, DATE_TRUNC(date, MONTH)), "
+        "GROUP BY mk, DATE_TRUNC(date, MONTH) HAVING DATE_TRUNC(MAX(date), MONTH) < (SELECT DATE_TRUNC(MAX(date), "
+        "MONTH) FROM c)), "
         "p AS (SELECT f.* FROM f JOIN me ON me.mk = f.mk AND me.d = f.date WHERE nobs = {nobs} AND p126 > 0 AND p21 > 0), "
-        "q0 AS (SELECT p.*, LEAD(px) OVER (PARTITION BY symbol ORDER BY date) AS pn, LEAD(date) OVER (PARTITION BY "
+        "q AS (SELECT p.*, LEAD(px) OVER (PARTITION BY symbol ORDER BY date) AS pn, LEAD(date) OVER (PARTITION BY "
         "symbol ORDER BY date) AS dn FROM p), "
-        "q AS (SELECT * FROM q0 WHERE DATE_DIFF(dn, date, DAY) BETWEEN {fmin} AND {fmax} AND pn / px BETWEEN 1 / 3 AND 3), "
         "{ranked}"
-    ).format(feat=_features(ds), floor=_floor(), nobs=LOOKBACK + 1, fmin=FWD_MIN, fmax=FWD_MAX,
-             ranked=_ranked("q").replace("{ds}", ds))
+    ).format(feat=_features(ds), floor=_floor(), nobs=LOOKBACK + 1, ranked=_ranked("q").replace("{ds}", ds))
 
 
 def sql_months(ds: str) -> str:
@@ -187,8 +192,9 @@ def sql_months(ds: str) -> str:
     picks = ", ".join("STRUCT('%s' AS rc, %s AS ok)" % (k, cond) for k, _, cond in RECIPES)
     return (
         "{rows}, "
-        "st AS (SELECT mk, date, 100 * ANY_VALUE(ew) AS ewp, COUNTIF(tr > 1) / COUNT(*) AS br FROM z GROUP BY mk, date), "
-        "r AS (SELECT mk, date, rc, 100 * (fwd - ew) AS ex FROM z, UNNEST([{picks}]) WHERE ok) "
+        "st AS (SELECT mk, date, 100 * ANY_VALUE(ew) AS ewp, COUNTIF(tr > 1) / COUNT(*) AS br FROM z GROUP BY mk, date "
+        "HAVING COUNT(fwd) > 0), "
+        "r AS (SELECT mk, date, rc, 100 * (fwd - ew) AS ex FROM z, UNNEST([{picks}]) WHERE ok AND fwd IS NOT NULL) "
         "SELECT st.mk, CAST(st.date AS STRING) AS d, st.ewp AS ew, st.br, r.rc AS recipe, AVG(r.ex) AS ex, "
         "COUNT(r.ex) AS n FROM st LEFT JOIN r USING (mk, date) GROUP BY st.mk, st.date, st.ewp, st.br, r.rc "
         "ORDER BY st.mk, d, recipe"
@@ -207,7 +213,7 @@ def sql_sectors(ds: str) -> str:
         "WHERE sector != '(none)') "
         "SELECT mk, sector, CAST(date AS STRING) AS d, fac, AVG(IF(k >= 2/3, ex, NULL)) AS hi, "
         "AVG(IF(k < 1/3, ex, NULL)) AS lo, AVG(ex) AS al, ANY_VALUE(ns) AS ns FROM u WHERE ns >= {mins} "
-        "GROUP BY mk, sector, date, fac ORDER BY mk, sector, d, fac"
+        "GROUP BY mk, sector, date, fac HAVING COUNT(ex) > 0 ORDER BY mk, sector, d, fac"
     ).format(rows=_month_rows(ds), meas=meas, mins=MIN_SECTOR)
 
 
@@ -278,7 +284,8 @@ def record(months: Sequence[Dict[str, Any]], keys: Sequence[str]) -> Dict[str, A
 def walk_forward(months: Sequence[Dict[str, Any]], keys: Sequence[str]) -> Dict[str, Any]:
     """Each month from the MIN_LEARN-th on, the recipe with the best average over the months before (a recipe with
     no pick before cannot be chosen; ties go to the first in RECIPES), and its result that month; and the mix of
-    `keys` on the same months. A month whose chosen recipe picked no name counts as 0 (cash)."""
+    `keys` on the same months. A month whose chosen recipe (or the mix) picked no name holds cash: 0 %, which is
+    minus the market's month against the market (Codex on #1166)."""
     got, mix, picks = [], [], Counter()
     for i in range(MIN_LEARN, len(months)):
         past, now = months[:i], months[i]
@@ -290,9 +297,9 @@ def walk_forward(months: Sequence[Dict[str, Any]], keys: Sequence[str]) -> Dict[
         if best is None:
             continue
         picks[best] += 1
-        got.append(now["rec"][best][0] if best in now["rec"] else 0.0)
+        got.append(now["rec"][best][0] if best in now["rec"] else -now["ew"])
         mv = mix_result(now, keys)
-        mix.append(mv if mv is not None else 0.0)
+        mix.append(mv if mv is not None else -now["ew"])
     return {"learned": _stats(got), "mix": _stats(mix), "picks": picks.most_common()}
 
 

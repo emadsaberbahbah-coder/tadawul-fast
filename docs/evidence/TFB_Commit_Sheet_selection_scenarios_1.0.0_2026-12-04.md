@@ -9,26 +9,26 @@ The owner wrote on 4 Dec 2026 at 12:39 Riyadh: in rising markets the system does
 
 | Recipe | US: all months | US: rising months (8) | Saudi: all months | Saudi: falling months (7) |
 |---|---|---|---|---|
-| Near the 6-month high, low volatility (the engine's style) | -0.89 | -1.98 | +0.89 | +3.18 |
-| 6-month momentum, high volatility | +0.83 | +2.56 | +0.42 | +0.48 |
-| Above the 100-day average, high volatility | +0.88 | +3.00 (8 of 8 ahead) | +0.44 | +0.38 |
-| 6-month momentum, pulled back from the high | +1.40 | +2.42 | -0.88 | +1.05 |
+| Near the 6-month high, low volatility (the engine's style) | -0.89 | -1.99 | +0.89 | +3.18 |
+| 6-month momentum, high volatility | +0.82 | +2.59 | +0.42 | +0.48 |
+| Above the 100-day average, high volatility | +0.89 | +3.02 | +0.45 | +0.40 |
+| 6-month momentum, pulled back from the high | +1.31 | +2.26 | -0.88 | +1.05 |
 
-The engine prefers low risk and nearness to the high everywhere. That is the Saudi recipe, and in US rallies it costs about 2 points a month.
+The engine prefers low risk and nearness to the high everywhere. That is the Saudi recipe, and in US rallies it costs about 2 points a month. Above the 100-day average with high volatility was ahead in all 8 rising US months.
 
 **2. Learning the recipe did not hold** (from the months before only, applied to the next month):
 
 | Test | US | Saudi |
 |---|---|---|
-| Recipe chosen from the months before, last 12 months | -0.20 a month (the mix: +0.75) | +0.73 (the mix: +0.79) |
-| Recipe learned per sector, within the sector | -0.08 (one default measure: +0.39) | +0.20 (default: +0.49) |
-| Switching on market breadth, chosen from the months before | -1.03 | +0.72 |
+| Recipe chosen from the months before, last 12 months | -0.19 a month (the mix: +0.68) | +0.73 (the mix: +0.79) |
+| Recipe learned per sector, within the sector | -0.04 (one default measure: +0.38) | +0.20 (default: +0.49) |
+| Switching on market breadth, chosen from the months before (8 recipes, research read) | -1.03 | +0.72 |
 
-In hindsight, sectors differ: in US Technology the trend separated names by +5.2 points a month, and US Consumer Cyclical rewarded the names furthest from their high. Learned from the past, though, the per-sector choice did worse than one measure for the whole market. Two years are too few to tell a sector's real pattern from chance.
+In hindsight, sectors differ: in US Technology the trend separated names by +5.16 points a month, and US Consumer Cyclical rewarded the names furthest from their high. Learned from the past, though, the per-sector choice did worse than one measure for the whole market. Two years are too few to tell a sector's real pattern from chance.
 
 **3. An equal mix of recipes, with no prediction, held up:**
 - **Saudi** (near the high with low volatility; momentum near the high; momentum with high volatility): +0.73 a month, ahead in 15 of 18 months, +0.79 over the last 12.
-- **US** (momentum pulled back from the high; momentum with high volatility): +1.11 a month, ahead in 12 of 18 months, +2.48 in rising months.
+- **US** (momentum pulled back from the high; momentum with high volatility): +1.07 a month, ahead in 12 of 18 months, +2.42 in rising months.
 - Both mixes were chosen after reading the record, so the months after 4 Dec are the real test.
 
 ## What
@@ -56,7 +56,12 @@ In hindsight, sectors differ: in US Technology the trend separated names by +5.2
   - Sectors: 900 US rows (10 sectors) and 710 Saudi rows (8 sectors).
   - Today (2 Dec): US breadth 32 %, 57 names in the mix; Saudi breadth 21 %, 91 names in the mix.
 - **The page logic was run on the researched month and sector data.** It reproduces the figures in the tables above.
-- **Hand mutants:** 52 of 52 killed (6 first survived, and the tests were strengthened). Run with `PYTHONDONTWRITEBYTECODE=1`.
+- **Review fixes (Codex, three P2 findings):**
+  - **The running month is never a month end.** During the last days of a month, its latest full day passed as the month end, and the month before was scored on a partial month. Now only months before the month of the latest close have a month end.
+  - **Ranks see every name; the next month only sets the result.** Names without a next-month close (or with a move past 3x) were dropped before the percentiles were taken, so what happened later changed who a recipe picked. The percentiles and sector thirds now rank every name with a full window; a name without a next-month result is left out of the averages only.
+  - **Cash is measured against the market.** A month when the learned recipe (or the mix) picked no name counted as 0 points; it is now minus the market's month, as cash is 0 %.
+  - All figures in this sheet are from the corrected queries, run live. They moved by at most 0.1 point a month.
+- **Hand mutants:** 58 of 58 killed (6 first survived, and the tests were strengthened). Run with `PYTHONDONTWRITEBYTECODE=1`.
 - **Checks:** ruff (E9, F63, F7, F82) clean; workflow audit 0 errors; render env contract current; manifest pin tests pass.
 
 ## Not covered
