@@ -166,39 +166,62 @@ def test_q2_the_steady_arm_is_derived_from_the_frozen_pool_rows():
                           "0.08) / tail_js END AS weight"),):
         assert mine in c and theirs in booked
         assert re.sub(r"\b(nn|js|j|raw|tail_js)x?\b", lambda m: m.group(1), mine.replace("tail_jsx", "tail_js")) == theirs
-    # today, before it is booked: its own snapshot and the booked pool rows of the 26 days before it (the steady
-    # books of the day, the day before and the day a week before, each with a whole window)
+    # today, before it is booked (1.1.1 [TODAY-ONCE]): the day's own book reads the archive, and BigQuery runs a
+    # CTE again for every reference to it. 1.1.0 referred to it again and again down its chain, and the read timed
+    # out on the first live run. It is read ONCE now, and the day goes down one line of CTEs, each read once.
     t = ab.sql_today(DS, D("2026-12-03"))
-    assert t.startswith("WITH b AS (%s), pl AS (SELECT %s FROM `%s.adaptive_book` WHERE arm = 'pool' AND book_date >= "
-                        "DATE '2026-11-07' AND book_date < DATE '2026-12-03' UNION ALL SELECT %s FROM b WHERE arm = "
-                        "'pool'), %s, " % (ab.sql_book(DS, [D("2026-12-03")], "page"), COLS, DS, COLS, c))
-    rest = t[t.index(c) + len(c):]
+    head = "WITH b AS (%s), " % ab.sql_book(DS, [D("2026-12-03")], "page")
+    assert t.startswith(head)
+    rest = t[len(head):]
     assert not WRITES.search(rest)
-    # before any day is booked there is no table: it is not read, and the day stands on its own snapshot (Codex on
-    # #1164: a dry run, or a first run with nothing to book, must still show the day)
+
+    def refs(name):
+        return len(re.findall(r"\b(?:FROM|JOIN) %s\b" % name, rest))
+    assert [refs(n) for n in ("b", "t0", "m0", "m1", "m2", "m3", "m4", "m5")] == [1] * 8
+    assert rest.startswith("t0 AS (SELECT symbol, MAX(IF(arm = 'pool', sector, NULL)) AS sector, MAX(IF(arm = 'pool', "
+                           "comp, NULL)) AS comp, MAX(IF(arm = 'pool', overall_score, NULL)) AS overall_score, ")
+    assert ("MAX(IF(arm = 'pool', first_binding, NULL)) AS first_binding, MAX(IF(arm = 'core', weight, NULL)) AS "
+            "core_w FROM b WHERE arm IN ('pool', 'core') GROUP BY symbol), ") in rest
+    # the booked days come from the book's table: the 26 days before the day (the steady books of the day before
+    # and the day a week before, each with a whole window), never the day itself
+    past = ("SELECT %s FROM `%s.adaptive_book` WHERE arm = 'pool' AND book_date >= DATE '2026-11-07' AND book_date < "
+            "DATE '2026-12-03'" % (COLS, DS))
+    assert "pl AS (%s), %s, " % (past, c) in rest
+    # the day's own window: the booked days of the 19 days before it, and itself
+    assert ("hs AS (SELECT symbol, SUM(comp) AS hsum, COUNT(*) AS hdays FROM pl WHERE book_date >= DATE '2026-11-14' "
+            "GROUP BY symbol), hn AS (SELECT COUNT(DISTINCT book_date) AS hcnt FROM pl WHERE book_date >= DATE "
+            "'2026-11-14'), ") in rest
+    assert ("yy AS (SELECT symbol, COUNTIF(book_date = DATE '2026-12-02') > 0 AS was_1, COUNTIF(book_date = DATE "
+            "'2026-11-26') > 0 AS was_7 FROM sd WHERE book_date IN (DATE '2026-12-02', DATE '2026-11-26') GROUP BY "
+            "symbol), nx AS (SELECT COUNTIF(book_date = DATE '2026-12-02') AS n_1, COUNTIF(book_date = DATE "
+            "'2026-11-26') AS n_7 FROM sd), ") in rest
+    # the steady composite, the rank and the weights of the day are those of _steady_ctes, name for name
+    assert ("m0 AS (SELECT t0.*, (IFNULL(hs.hsum, 0) + t0.comp) / (hn.hcnt + 1) AS scomp, IFNULL(hs.hdays, 0) + 1 AS "
+            "sdays FROM t0 LEFT JOIN hs USING (symbol) CROSS JOIN hn), ") in rest
+    assert ("m1 AS (SELECT m0.*, IFNULL(risk_score, 0) <= 45 AND ROW_NUMBER() OVER (PARTITION BY IFNULL(risk_score, "
+            "0) <= 45, sector ORDER BY scomp DESC, symbol) <= 3 AS in_steady FROM m0), ") in rest
+    # a name of the core arm that is not in the steady book stays on the line (it is the FRESH list)
+    assert ("m2 AS (SELECT m1.*, 1.0 / GREATEST(IFNULL(volatility_30d_pct, 45), 10) AS rawx FROM m1 WHERE in_steady "
+            "OR core_w IS NOT NULL), ") in rest
+    cap = c[c.index("sx1 AS ("):c.index("sd AS (")].replace("PARTITION BY book_date", "PARTITION BY in_steady")
+    for theirs, mine in (("sx1", "m3"), ("sx2", "m4"), ("sx3", "m5"), ("FROM sw", "FROM m2"), ("sw.*", "m2.*")):
+        cap = cap.replace(theirs, mine)
+    assert rest[rest.index("m3 AS ("):rest.index("SELECT IF(in_steady")] == cap[:-2] + " "
+    assert rest.endswith(
+        "SELECT IF(in_steady, 'steady', 'fresh') AS lst, '2026-12-03' AS d, symbol, sector, IF(in_steady, CASE WHEN "
+        "nnx * 0.08 < 1 OR jsx IS NULL THEN 1.0 / nnx WHEN jx < jsx THEN 0.08 ELSE rawx * (1 - (jsx - 1) * 0.08) / "
+        "tail_jsx END, core_w) AS weight, scomp, sdays, comp, overall_score, momentum_score, from_52w_high_pct, "
+        "risk_score, volatility_30d_pct, analyst_upside_pct, rating, status, first_binding, core_w IS NOT NULL AS "
+        "in_core, in_steady AND IFNULL(yy.was_1, FALSE) AS was_1, in_steady AND IFNULL(yy.was_7, FALSE) AS was_7, "
+        "nx.n_1, nx.n_7 FROM m5 CROSS JOIN nx LEFT JOIN yy USING (symbol) ORDER BY lst DESC, weight DESC, scomp DESC, "
+        "symbol")
+    # before any day is booked there is no table: it is not read (a typed empty pool stands in), and the day stands
+    # on its own snapshot (Codex on #1164: a dry run, or a first run with nothing to book, must still show the day)
     first = ab.sql_today(DS, D("2026-12-03"), False)
-    assert first == t.replace("SELECT %s FROM `%s.adaptive_book` WHERE arm = 'pool' AND book_date >= DATE "
-                              "'2026-11-07' AND book_date < DATE '2026-12-03' UNION ALL " % (COLS, DS), "")
-    assert first != t and ("`%s.adaptive_book`" % DS) not in first
-    assert "pl AS (SELECT %s FROM b WHERE arm = 'pool'), dn AS (" % COLS in first
-    # what the page shows comes from the day's own pool rows; 'in the core arm' is the day's CORE arm
-    assert ("tp AS (SELECT symbol, sector, comp, overall_score, momentum_score, from_52w_high_pct, risk_score, "
-            "volatility_30d_pct, analyst_upside_pct, rating, status, first_binding FROM b WHERE arm = 'pool'), "
-            "cr AS (SELECT symbol, weight FROM b WHERE arm = 'core'), ") in rest
-    assert "st AS (SELECT symbol, weight, scomp, sdays FROM sd WHERE book_date = DATE '2026-12-03')" in rest
-    assert "y1 AS (SELECT symbol FROM sd WHERE book_date = DATE_SUB(DATE '2026-12-03', INTERVAL 1 DAY))" in rest
-    assert "y7 AS (SELECT symbol FROM sd WHERE book_date = DATE_SUB(DATE '2026-12-03', INTERVAL 7 DAY))" in rest
-    assert "nx AS (SELECT (SELECT COUNT(*) FROM y1) AS n_1, (SELECT COUNT(*) FROM y7) AS n_7)" in rest
-    assert ("SELECT 'steady' AS lst, '2026-12-03' AS d, st.symbol, tp.sector, st.weight, st.scomp, st.sdays, tp.comp"
-            ) in rest
-    assert ("cr.symbol IS NOT NULL AS in_core, y1.symbol IS NOT NULL AS was_1, y7.symbol IS NOT NULL AS was_7, nx.n_1, "
-            "nx.n_7 FROM st JOIN tp USING (symbol) CROSS JOIN nx LEFT JOIN cr USING (symbol) LEFT JOIN y1 USING "
-            "(symbol) LEFT JOIN y7 USING (symbol) UNION ALL SELECT 'fresh', '2026-12-03', cr.symbol, tp.sector, "
-            "cr.weight, sm.scomp, sm.sdays") in rest
-    # fresh = in the day's core arm and NOT in its steady book
-    assert rest.endswith("FROM cr JOIN tp USING (symbol) CROSS JOIN nx JOIN sm ON sm.symbol = cr.symbol AND "
-                         "sm.book_date = DATE '2026-12-03' LEFT JOIN st ON st.symbol = cr.symbol WHERE st.symbol IS "
-                         "NULL ORDER BY lst DESC, weight DESC, scomp DESC, symbol")
+    assert first == t.replace(past, ab._EMPTY_POOL) and first != t and ("`%s.adaptive_book`" % DS) not in first
+    assert ab._EMPTY_POOL == ("SELECT * FROM UNNEST(ARRAY<STRUCT<book_date DATE, symbol STRING, page STRING, sector "
+                              "STRING, price FLOAT64, price_at TIMESTAMP, risk_score FLOAT64, volatility_30d_pct "
+                              "FLOAT64, comp FLOAT64>>[])")
     # how much each book changes: the day before must be booked too; new = not in the book the day before
     u = ab.sql_churn(DS)
     assert not WRITES.search(u)
@@ -481,7 +504,7 @@ def test_g1_the_page():
                      ab.parse_churn(churn_fixture()), cash)
     assert ab.WIDTH == 15 and all(len(r) == ab.WIDTH for r in p)
     g = [[c for c in r if c != ""] for r in p]
-    assert g[0][0].startswith("ADAPTIVE BOOK") and "OBSERVE ONLY" in g[1][0] and "adaptive_book 1.1.0" in g[1][0]
+    assert g[0][0].startswith("ADAPTIVE BOOK") and "OBSERVE ONLY" in g[1][0] and "adaptive_book 1.1.1" in g[1][0]
     assert g[2] == ["The book (BigQuery table adaptive_book) holds 33 day(s), from 2026-10-31 to 2026-12-02; this run "
                     "booked 33 new day(s)."]
     i = next(n for n, r in enumerate(g) if r and str(r[0]).startswith("1. TODAY'S STEADY BOOK"))
@@ -690,6 +713,6 @@ def test_y1_workflow_pin_and_lane():
     assert run["env"]["TFB_ADAPTIVE_BOOK"] == "${{ vars.TFB_ADAPTIVE_BOOK || 'on' }}"
     assert "python scripts/adaptive_book.py" in run["run"]
     from scripts import verify_deployment as vd
-    assert ("adaptive_book", "1.1.0", "adaptive book") in vd.SCRIPTS
+    assert ("adaptive_book", "1.1.1", "adaptive book") in vd.SCRIPTS
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_adaptive_book.py" in ci
