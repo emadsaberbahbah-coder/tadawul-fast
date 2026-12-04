@@ -14,13 +14,14 @@ v1.1.0 (2026-12-04) [DAILY-TEST] [ENGINE]
            The US mix names the engine rates REDUCE / SELL carry a risk score near 70: the risk preference, not
            a view of the business, is what keeps them out.
          - the mixes tested day by day (a book every session since mid-2025, each name against its market's
-           equal-weighted average over the next 5, 10 and 20 sessions): US +0.32 / +0.62 / +1.04 points, ahead
-           on 60 / 66 / 67 % of days, where the engine's own style (near the high, low volatility) lagged:
-           -0.22 / -0.39 / -0.69. Saudi +0.14 / +0.27 / +0.63 (ahead 60 / 62 / 69 %). These days are the ones the
+           equal-weighted average over the next 5, 10 and 20 sessions; equal parts of the mix's recipes): US +0.41 /
+           +0.67 / +1.02 points, ahead on 59 / 64 / 66 % of days, where the engine's own style (near the high, low volatility) lagged:
+           -0.22 / -0.39 / -0.69. Saudi +0.15 / +0.33 / +0.68 (ahead 59 / 63 / 69 %). These days are the ones the
            mixes were chosen on: only the days from 4 Dec 2026 on are a real test.
   WHAT:
-    [DAILY-TEST] A fourth read: every session of each market, the mix's names (as of that day, from closes up to
-       it) and their result over the next 5, 10 and 20 sessions of each name, against the market's average.
+    [DAILY-TEST] A fourth read: every session of each market, each recipe of its mix (as of that day, from closes
+       up to it) and its names' result over the next 5, 10 and 20 sessions of each name; the mix is the mean of
+       its recipes that day - equal parts, as the months (Codex on #1167) - against the market's average.
        Section 5 shows it in two periods: the days the mix was chosen on (before 4 Dec 2026), and the days from
        4 Dec 2026 on - the forward test, which grows by itself every day (a day counts once its horizon has
        passed). Nothing is booked: the mix is a fixed rule on past closes, so the same day always picks the same
@@ -278,13 +279,26 @@ def _mix_case() -> str:
                                        for m, _, _ in MARKETS if m in MIXES)
 
 
+def _mix_recipes() -> str:
+    """The array y.rs: one '(all)' entry (every name: the market's average) and one per recipe of some market's mix,
+    true where the name is in that recipe AND the recipe is in its own market's mix."""
+    cond = {k: c for k, _, c in RECIPES}
+    used = [k for k, _, _ in RECIPES if any(k in MIXES.get(m, ()) for m, _, _ in MARKETS)]
+    parts = ["STRUCT('(all)' AS rc, TRUE AS ok)"] + [
+        "STRUCT('%s' AS rc, mk IN (%s) AND (%s) AS ok)" % (
+            k, ", ".join("'%s'" % m for m, _, _ in MARKETS if k in MIXES.get(m, ())), cond[k]) for k in used]
+    return "[%s]" % ", ".join(parts)
+
+
 def sql_daily(ds: str) -> str:
-    """1.1.0, the daily test: on every full session of each market, the mix's names (percentiles of that day, among
-    every name with a full window) and their result over the next 5, 10 and 20 sessions of each name, against the
-    market's average result; per market, horizon and period (the days before FORWARD_FROM, on which the mix was
-    chosen, and the days from it on): the days, the names a day, the averages, the days the mix was ahead. A day
-    counts at a horizon once at least one mix name has its result; a move past 3x either way is dropped (as the
-    months)."""
+    """1.1.0, the daily test: on every full session of each market, each recipe of the market's mix (percentiles of
+    that day, among every name with a full window) and the result of its names over the next 5, 10 and 20 sessions
+    of each name; the mix's result is the mean of its recipes that picked a name that day - equal parts, as the
+    months (mix_result; Codex on #1167) - against the market's average result. Per market, horizon and period (the
+    days before FORWARD_FROM, on which the mix was chosen, and the days from it on): the days, the mix's names a
+    day, the averages, the days the mix was ahead. A day counts at a horizon once a recipe of the mix has a name
+    with its result; a move past 3x either way is dropped (as the months). The day's rows are read once (y), one
+    row per name, horizon and recipe it is in."""
     lead = ", ".join("LEAD(px, %d) OVER w AS p%d" % (h, h) for h in HORIZONS)
     fw = ", ".join("STRUCT(%d AS h, p%d / px - 1 AS v)" % (h, h) for h in HORIZONS)
     return (
@@ -296,15 +310,17 @@ def sql_daily(ds: str) -> str:
         "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY px / hi126) AS k_hi, "
         "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY px / ma100) AS k_tr, "
         "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY sd60) AS k_vol FROM t), "
-        "y AS (SELECT mk, date, fw, {mix} AS mix FROM z), "
-        "dd AS (SELECT mk, date, u.h, AVG(IF(mix, u.v, NULL)) AS mx, AVG(u.v) AS ew, COUNTIF(mix) AS nm "
-        "FROM y, UNNEST(fw) AS u WHERE u.v BETWEEN -2 / 3 AND 2 GROUP BY mk, date, u.h) "
+        "y AS (SELECT mk, date, fw, {mix} AS mix, {rs} AS rs FROM z), "
+        "rv AS (SELECT mk, date, u.h, x.rc, AVG(u.v) AS a, COUNTIF(mix) AS nm FROM y, UNNEST(fw) AS u, UNNEST(rs) AS x "
+        "WHERE x.ok AND u.v BETWEEN -2 / 3 AND 2 GROUP BY mk, date, u.h, x.rc), "
+        "dd AS (SELECT mk, date, h, AVG(IF(rc != '(all)', a, NULL)) AS mx, MAX(IF(rc = '(all)', a, NULL)) AS ew, "
+        "MAX(IF(rc = '(all)', nm, NULL)) AS nm FROM rv GROUP BY mk, date, h) "
         "SELECT mk, h, IF(date >= DATE '{fwd}', 'forward', 'chosen') AS per, COUNT(*) AS days, AVG(nm) AS names, "
         "100 * AVG(mx) AS mix, 100 * AVG(ew) AS ew, 100 * AVG(mx - ew) AS ex, COUNTIF(mx > ew) AS ahead, "
         "CAST(MIN(date) AS STRING) AS d0, CAST(MAX(date) AS STRING) AS d1 FROM dd WHERE mx IS NOT NULL "
         "GROUP BY mk, h, per ORDER BY mk, per, h"
     ).format(feat=_features(ds), lead=lead, nobs=LOOKBACK + 1, floor=_floor(), fw=fw, mix=_mix_case(),
-             fwd=FORWARD_FROM.isoformat())
+             rs=_mix_recipes(), fwd=FORWARD_FROM.isoformat())
 
 
 # ----------------------------------------------------------------------------- #

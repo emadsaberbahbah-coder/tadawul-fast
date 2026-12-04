@@ -24,12 +24,12 @@ The first gate that held each mix name:
 
 The US mix names rated REDUCE or SELL carry an average risk score of 66 to 70. The engine's risk preference, not a view of the business, is what holds them back.
 
-**2. The mixes hold day by day.** The test buys the mix every session from May 2025 and measures each name over the next 5, 10 and 20 sessions against its market's equal-weighted average:
+**2. The mixes hold day by day.** The test buys the mix every session from May 2025, in equal parts of its recipes (as the monthly read does), and measures each name over the next 5, 10 and 20 sessions against its market's equal-weighted average:
 
 | Market | Days | 5 sessions | 10 sessions | 20 sessions | Days ahead (5 / 10 / 20) |
 |---|---|---|---|---|---|
-| US | 390 / 385 / 375 | +0.34 | +0.61 | +1.01 | 61 / 66 / 68 % |
-| Saudi | 390 / 385 / 376 | +0.14 | +0.31 | +0.63 | 59 / 64 / 68 % |
+| US | 390 / 385 / 375 | +0.41 | +0.67 | +1.02 | 59 / 64 / 66 % |
+| Saudi | 390 / 385 / 376 | +0.15 | +0.33 | +0.68 | 59 / 63 / 69 % |
 
 Over the same US days (a hand read from June 2025), the engine's own style, near the high with low volatility, lagged by -0.22 / -0.39 / -0.69.
 
@@ -38,7 +38,7 @@ These are the days the mixes were chosen on, so they are not a test. Only the da
 ## What
 **`scripts/selection_scenarios.py` 1.1.0** (observe only).
 
-- **[DAILY-TEST]** A fourth SELECT query, `sql_daily`, runs on every full session of each market. Each name is ranked by its percentiles of that day, among every name with a full window. The query takes the mix names and their result over the next 5, 10 and 20 sessions against the market's average. Moves past 3x either way are dropped, as in the monthly read.
+- **[DAILY-TEST]** A fourth SELECT query, `sql_daily`, runs on every full session of each market. Each name is ranked by its percentiles of that day, among every name with a full window. The query takes each recipe of the market's mix and its names' result over the next 5, 10 and 20 sessions. The mix's result is the mean of its recipes that picked a name that day: equal parts, as `mix_result` does for the months (Codex on #1167). It is measured against the market's average. Moves past 3x either way are dropped, as in the monthly read. The day's rows are read once.
   - Results are split at `FORWARD_FROM` = 2026-12-04 into two periods: the days the mix was chosen on, and the forward days.
   - Page section 5 shows both periods per market and horizon. The forward rows read "no day has matured yet" until a horizon passes.
   - Nothing is booked. The mix is a fixed rule on past closes, so the same day always picks the same names. A close that is restated later would restate that day.
@@ -52,9 +52,9 @@ These are the days the mixes were chosen on, so they are not a test. Only the da
 
 ## Evidence
 - **The new and changed queries ran live as generated (4 Dec):**
-  - `sql_daily`: 22 MB, 34 slot-seconds. It returned the six rows in the table above. There are no forward rows yet, because the latest close is 2 Dec.
+  - `sql_daily` (equal parts): 22 MB, 30 slot-seconds. It returned the six rows in the table above; the market averages and the names a day equal the first, union-weighted version's to the last digit. There are no forward rows yet, because the latest close is 2 Dec.
   - `sql_today` (wrapped to count names by verdict): 38 MB, 48 slot-seconds. The counts by gate matched the hand read exactly: US 57 names and Saudi 91, with the gate counts as in the table.
-- **Tests:** 11 passed. Hand mutants: 86 of 86 killed (the 58 from 1.0.0 plus 28 new ones). One survivor (the page built without the daily test) was closed by asserting that a daily-test row reaches the tab.
+- **Tests:** 11 passed. Hand mutants: 91 of 91 killed (the 58 from 1.0.0 plus 33 new ones). One survivor (the page built without the daily test) was closed by asserting that a daily-test row reaches the tab.
 - **Checks:** ruff (E9, F63, F7, F82) clean; `audit_repository_workflows.py` and `render_env_contract.py --check` pass.
 
 ## Not in this version

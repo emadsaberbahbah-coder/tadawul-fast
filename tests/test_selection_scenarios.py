@@ -128,9 +128,18 @@ def test_q1_the_reads():
         assert "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY %s) AS %s" % (col, k) in dq
     assert ("y AS (SELECT mk, date, fw, CASE mk WHEN 'US' THEN (k_mom6 >= 2/3 AND k_hi < 1/3) OR (k_mom6 >= 2/3 AND "
             "k_vol >= 2/3) WHEN 'SA' THEN (k_hi >= 2/3 AND k_vol < 1/3) OR (k_mom6 >= 2/3 AND k_hi >= 2/3) OR "
-            "(k_mom6 >= 2/3 AND k_vol >= 2/3) END AS mix FROM z)") in dq
-    assert ("dd AS (SELECT mk, date, u.h, AVG(IF(mix, u.v, NULL)) AS mx, AVG(u.v) AS ew, COUNTIF(mix) AS nm FROM y, "
-            "UNNEST(fw) AS u WHERE u.v BETWEEN -2 / 3 AND 2 GROUP BY mk, date, u.h)") in dq
+            "(k_mom6 >= 2/3 AND k_vol >= 2/3) END AS mix, [STRUCT('(all)' AS rc, TRUE AS ok), "
+            "STRUCT('defensive' AS rc, mk IN ('SA') AND (k_hi >= 2/3 AND k_vol < 1/3) AS ok), "
+            "STRUCT('leader' AS rc, mk IN ('SA') AND (k_mom6 >= 2/3 AND k_hi >= 2/3) AS ok), "
+            "STRUCT('mom_vol' AS rc, mk IN ('US', 'SA') AND (k_mom6 >= 2/3 AND k_vol >= 2/3) AS ok), "
+            "STRUCT('pullback' AS rc, mk IN ('US') AND (k_mom6 >= 2/3 AND k_hi < 1/3) AS ok)] AS rs FROM z)") in dq
+    # equal parts of the recipes, as the months (Codex on #1167): each recipe's average a day, then their mean;
+    # the market's average and the mix's names from the '(all)' entry; the day's rows read once
+    assert ("rv AS (SELECT mk, date, u.h, x.rc, AVG(u.v) AS a, COUNTIF(mix) AS nm FROM y, UNNEST(fw) AS u, UNNEST(rs) "
+            "AS x WHERE x.ok AND u.v BETWEEN -2 / 3 AND 2 GROUP BY mk, date, u.h, x.rc), "
+            "dd AS (SELECT mk, date, h, AVG(IF(rc != '(all)', a, NULL)) AS mx, MAX(IF(rc = '(all)', a, NULL)) AS ew, "
+            "MAX(IF(rc = '(all)', nm, NULL)) AS nm FROM rv GROUP BY mk, date, h)") in dq
+    assert dq.count(" FROM y") == 1 and dq.count(" FROM rv") == 1
     assert dq.endswith("SELECT mk, h, IF(date >= DATE '2026-12-04', 'forward', 'chosen') AS per, COUNT(*) AS days, "
                        "AVG(nm) AS names, 100 * AVG(mx) AS mix, 100 * AVG(ew) AS ew, 100 * AVG(mx - ew) AS ex, "
                        "COUNTIF(mx > ew) AS ahead, CAST(MIN(date) AS STRING) AS d0, CAST(MAX(date) AS STRING) AS d1 "
