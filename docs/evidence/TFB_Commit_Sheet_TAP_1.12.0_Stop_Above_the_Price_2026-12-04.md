@@ -35,6 +35,9 @@ reads instead:
 Unchanged:
 - SELL, TAKE PROFIT, NO RULE, a holding under a tender offer, and a holding whose sale is manual under a cash offer.
 - A price above the stop reads exactly as in 1.11.0.
+- A holding whose sale is the owner's manual decision under a cash offer also reads exactly as in 1.11.0. The Exit
+  Plan does not sell such a holding on its stop, so the new step's "its next run asks for the sale" would be wrong
+  there (Codex P2 on #1176).
 
 Switch: `TFB_TAP_STOP_UNDER` = on (default) | off (= 1.11.0).
 
@@ -46,14 +49,14 @@ Switch: `TFB_TAP_STOP_UNDER` = on (default) | off (= 1.11.0).
 | .github/workflows/today_action_plan.yml | 1.8.0 -> 1.9.0, `TFB_TAP_STOP_UNDER` |
 | scripts/verify_deployment.py | the version pin |
 | .github/workflows/ci.yml | the new test file in the lean lane |
-| tests/test_tap_v1120_stop_under.py | new: 11 tests, including the page and the Final_Decisions row |
+| tests/test_tap_v1120_stop_under.py | new: 12 tests, including the page, the Final_Decisions row and a manual-sale offer |
 | tests/test_today_action_plan.py, test_tap_v1100_order_size.py, test_tap_v1101_duplicate.py, test_tap_v1110_ticket.py | the version checks accept 1.12.0 |
 
 ## Evidence
 
-- `tests/test_tap_v1120_stop_under.py`: 11 passed.
-- Every suite that imports the Today Action Plan: 277 passed.
-- Hand mutants: 18 of 18 killed.
+- `tests/test_tap_v1120_stop_under.py`: 12 passed.
+- Every suite that imports the Today Action Plan: 278 passed.
+- Hand mutants: 19 of 19 killed.
 - ruff (E9, F63, F7, F82): clean.
 
 ## Deploy

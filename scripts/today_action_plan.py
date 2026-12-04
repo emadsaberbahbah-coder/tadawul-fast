@@ -17,8 +17,9 @@ v1.12.0 (2026-12-04)
          is at <price>, at or under the plan's stop <stop>: a sell stop at <stop> now would fill at once - placing it
          is a sale at market today, not a protective stop. The Exit Plan's rule acts on the close: if <sym> closes at
          or under <stop>, its next run asks for the sale." followed by what is working at IBKR. The decision stays the
-         Exit Plan's (HOLD until its rule says SELL); the colour is a stop step. A price above the stop reads exactly
-         as 1.11.0. TFB_TAP_STOP_UNDER = on (default) | off (= 1.11.0).
+         Exit Plan's (HOLD until its rule says SELL); the colour is a stop step. A price above the stop, and a holding
+         whose sale is the owner's manual decision under a cash offer (the Exit Plan does not sell it on its stop),
+         read exactly as 1.11.0. TFB_TAP_STOP_UNDER = on (default) | off (= 1.11.0).
   1.11.0: [TICKET] A BUY IS PUBLISHED ONLY ON A WHOLE TICKET (owner, Fri 4 Dec 2026 19:37 Riyadh, passing on an
          outside audit of the decision path: "fix two conditions before raising risk limits or changing the stock
          selection weights: the validity of the buy ticket, and the correctness of the price time"). Reproduced:
@@ -1554,7 +1555,9 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
     def step(urg: float, do: str, levels: str) -> None:
         steps.append({"urgency": urg, "symbol": sym, "do": do, "levels": levels, "why": h.get("why", ""),
                       "source": "Exit_Plan"})
-    under = stop_under_on() and under_stop(h)                     # 1.12.0 [STOP-UNDER]
+    # 1.12.0 [STOP-UNDER]; a sale that is the owner's manual decision under a cash offer is not a stop sale, so it
+    # keeps 1.11.0's steps (Codex P2, #1176: the raise was filtered out there, a stop-under step would not be)
+    under = stop_under_on() and under_stop(h) and not offer_manual(h)
 
     def under_step(tail: str, broker: str) -> None:
         """1.12.0 [STOP-UNDER]: the price is at or under the plan's stop, so a sell stop there is a sale now."""

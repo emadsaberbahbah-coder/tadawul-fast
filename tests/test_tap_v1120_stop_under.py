@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from scripts import today_action_plan as tap
 from tests.test_today_action_plan import (  # noqa: F401  (_env is the autouse fixture that clears TFB_TAP_*)
-    EXIT, NOW, ROOT, Sheet, _env, cards, full_book, ib_capture, ib_order,
+    EXIT, NOW, ROOT, Sheet, _env, _offer_reg, cards, full_book, ib_capture, ib_order,
 )
 
 AX = {"symbol": "AX.US", "qty": 10.0, "stop": 83.88, "last": 83.65, "action": "HOLD", "why": "+0.0R at the high",
@@ -110,6 +110,23 @@ def test_u9_sell_tender_and_no_rule_are_untouched():
     assert tender[0]["do"].startswith("No stop order is working at IBKR for AX.US, which is under a cash tender offer")
     assert tap.holding_steps(dict(AX, action="NO RULE"), 1.0) == []
     assert tap.holding_steps(dict(AX, stop=None), 1.0) == []
+
+
+def test_u9b_a_manual_sale_under_a_cash_offer_keeps_its_own_steps():
+    """Codex P2, #1176: under a manual cash offer the Exit Plan does not sell on the stop, so no step may say that its
+    next run asks for the sale; 1.11.0 filtered the raise out there, and so does 1.12.0."""
+    o = _offer_reg(symbol="AX.US")[0]
+    man = dict(AX, offer_info=o)
+    for h in (dict(man, action="RAISE STOP", broker_stop=None, broker_cover=0.0),
+              dict(man, action="RAISE STOP", broker_stop=None, broker_cover=None)):
+        st = tap.holding_steps(h, 1.0)
+        assert not any("next run asks for the sale" in s["do"] or s["do"].startswith("Raise the stop") for s in st)
+        assert st == tap.holding_steps(dict(h, last=90.0), 1.0)                          # as when the price is above
+    held = tap.holding_steps(dict(man, action="RAISE STOP"), 1.0)                      # a stop is working at IBKR
+    assert len(held) == 1 and held[0]["do"].startswith("A stop order is working at IBKR on AX.US (82.00 on 10 of 10")
+    assert tap.under_stop(man) is True                                                  # the price test itself is unchanged
+    rule = dict(AX, offer_info=_offer_reg(symbol="AX.US", sale="rule")[0], action="RAISE STOP")
+    assert tap.holding_steps(rule, 1.0)[0]["do"] == HEAD + " The broker stop now: 82.00."   # a rule sale: the new step
 
 
 def test_u10_the_page_and_the_final_decision():
