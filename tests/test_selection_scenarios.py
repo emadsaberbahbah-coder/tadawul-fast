@@ -6,6 +6,7 @@
   G1  the page
   N1  the run: off / bad dataset / a failed read / a dry run / a run / a failed write; the log gives counts only
   Y1  the workflow, the deployment pin, the CI lane
+  1.1.0: the daily test (Q1, P1, G1, N1) and the engine's verdict on today's mix names (Q1, P1, G1, N1)
 
 Synthetic figures only. Run: pytest -q tests/test_selection_scenarios.py
 """
@@ -102,12 +103,48 @@ def test_q1_the_reads():
             "THEN 300 WHEN 'SA' THEN 150 END GROUP BY mk)") in t
     assert "t AS (SELECT f.* FROM f JOIN lt ON lt.mk = f.mk AND lt.d = f.date WHERE nobs = 127 AND p126 > 0 AND p21 > 0)" in t
     assert "x AS (SELECT mk, symbol, date, CAST(NULL AS FLOAT64) AS fwd, p21 / p126 - 1 AS mom6" in t and "FROM t)" in t
-    assert ("br AS (SELECT mk, COUNTIF(tr > 1) / COUNT(*) AS br, COUNT(*) AS names FROM z GROUP BY mk) SELECT z.mk, "
+    assert ("br AS (SELECT mk, COUNTIF(tr > 1) / COUNT(*) AS br, COUNT(*) AS names FROM z GROUP BY mk), "
+            "lc AS (SELECT MAX(cut_date) AS cut FROM `%s.decision_ledger`), "
+            "en AS (SELECT symbol, IF(status = 'INVESTABLE', '(investable)', IFNULL(NULLIF(first_binding, ''), "
+            "'(no reason written)')) AS engine FROM `%s.decision_ledger` WHERE cut_date = (SELECT cut FROM lc) "
+            "QUALIFY ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY page) = 1) SELECT z.mk, "
             "CAST(z.date AS STRING) AS d, symbol, sector, 100 * mom6 AS mom6, 100 * (hi - 1) AS off_high, 100 * (tr - 1) "
-            "AS vs_avg, 100 * sd60 * SQRT(252) AS vol, br.br, br.names, k_hi >= 2/3 AND k_vol < 1/3 AS defensive, ") in t
+            "AS vs_avg, 100 * sd60 * SQRT(252) AS vol, br.br, br.names, en.engine, CAST((SELECT cut FROM lc) AS STRING) "
+            "AS cut, k_hi >= 2/3 AND k_vol < 1/3 AS defensive, " % (DS, DS)) in t
+    assert "FROM z JOIN br USING (mk) LEFT JOIN en USING (symbol) WHERE (" in t      # a name off the ledger stays
     assert t.endswith("WHERE (k_hi >= 2/3 AND k_vol < 1/3) OR (k_mom6 >= 2/3 AND k_hi >= 2/3) OR (k_mom6 >= 2/3 AND "
                       "k_vol >= 2/3) OR (k_mom6 >= 2/3 AND k_hi < 1/3) OR (k_tr >= 2/3 AND k_vol >= 2/3) OR (k_vol < 1/3) "
                       "ORDER BY z.mk, mom6 DESC, symbol")
+    # the daily test: every full session, every name with a full window ranked, the mix of its market, its result
+    # over the next 5, 10 and 20 sessions against the market's average; the two periods split at 4 Dec 2026
+    dq = ss.sql_daily(DS)
+    assert dq.startswith("WITH " + f + ", ") and not WRITES.search(dq)
+    assert ("g AS (SELECT *, LEAD(px, 5) OVER w AS p5, LEAD(px, 10) OVER w AS p10, LEAD(px, 20) OVER w AS p20 FROM f "
+            "WINDOW w AS (PARTITION BY symbol ORDER BY date)), t AS (SELECT * FROM g WHERE nobs = 127 AND p126 > 0 AND "
+            "p21 > 0 AND n >= CASE mk WHEN 'US' THEN 300 WHEN 'SA' THEN 150 END), ") in dq
+    assert ("z AS (SELECT mk, date, [STRUCT(5 AS h, p5 / px - 1 AS v), STRUCT(10 AS h, p10 / px - 1 AS v), "
+            "STRUCT(20 AS h, p20 / px - 1 AS v)] AS fw, ") in dq
+    for k, col in (("k_mom6", "p21 / p126"), ("k_hi", "px / hi126"), ("k_tr", "px / ma100"), ("k_vol", "sd60")):
+        assert "PERCENT_RANK() OVER (PARTITION BY mk, date ORDER BY %s) AS %s" % (col, k) in dq
+    assert ("y AS (SELECT mk, date, fw, CASE mk WHEN 'US' THEN (k_mom6 >= 2/3 AND k_hi < 1/3) OR (k_mom6 >= 2/3 AND "
+            "k_vol >= 2/3) WHEN 'SA' THEN (k_hi >= 2/3 AND k_vol < 1/3) OR (k_mom6 >= 2/3 AND k_hi >= 2/3) OR "
+            "(k_mom6 >= 2/3 AND k_vol >= 2/3) END AS mix, [STRUCT('(all)' AS rc, TRUE AS ok), "
+            "STRUCT('defensive' AS rc, mk IN ('SA') AND (k_hi >= 2/3 AND k_vol < 1/3) AS ok), "
+            "STRUCT('leader' AS rc, mk IN ('SA') AND (k_mom6 >= 2/3 AND k_hi >= 2/3) AS ok), "
+            "STRUCT('mom_vol' AS rc, mk IN ('US', 'SA') AND (k_mom6 >= 2/3 AND k_vol >= 2/3) AS ok), "
+            "STRUCT('pullback' AS rc, mk IN ('US') AND (k_mom6 >= 2/3 AND k_hi < 1/3) AS ok)] AS rs FROM z)") in dq
+    # equal parts of the recipes, as the months (Codex on #1167): each recipe's average a day, then their mean;
+    # the market's average and the mix's names from the '(all)' entry; the day's rows read once
+    assert ("rv AS (SELECT mk, date, u.h, x.rc, AVG(u.v) AS a, COUNTIF(mix) AS nm FROM y, UNNEST(fw) AS u, UNNEST(rs) "
+            "AS x WHERE x.ok AND u.v BETWEEN -2 / 3 AND 2 GROUP BY mk, date, u.h, x.rc), "
+            "dd AS (SELECT mk, date, h, AVG(IF(rc != '(all)', a, NULL)) AS mx, MAX(IF(rc = '(all)', a, NULL)) AS ew, "
+            "MAX(IF(rc = '(all)', nm, NULL)) AS nm FROM rv GROUP BY mk, date, h)") in dq
+    assert dq.count(" FROM y") == 1 and dq.count(" FROM rv") == 1
+    assert dq.endswith("SELECT mk, h, IF(date >= DATE '2026-12-04', 'forward', 'chosen') AS per, COUNT(*) AS days, "
+                       "AVG(nm) AS names, 100 * AVG(mx) AS mix, 100 * AVG(ew) AS ew, 100 * AVG(mx - ew) AS ex, "
+                       "COUNTIF(mx > ew) AS ahead, CAST(MIN(date) AS STRING) AS d0, CAST(MAX(date) AS STRING) AS d1 "
+                       "FROM dd WHERE mx IS NOT NULL GROUP BY mk, h, per ORDER BY mk, per, h")
+    assert ss.FORWARD_FROM == D("2026-12-04") and ss.HORIZONS == (5, 10, 20)
     assert ss.MIXES == {"US": ("pullback", "mom_vol"), "SA": ("defensive", "leader", "mom_vol")}
     assert all(k in {r for r, _, _ in ss.RECIPES} for mix in ss.MIXES.values() for k in mix)
 
@@ -251,14 +288,16 @@ def test_p1_the_sectors():
 
 def today_fixture():
     rows = []
-    for mk, sym, sec, mom, flags in (("US", "AAA.US", "Tech", 40.0, {"pullback": True, "mom_vol": True}),
-                                     ("US", "BBB.US", "Energy", 60.0, {"mom_vol": True}),
-                                     ("US", "CCC.US", "Tech", 80.0, {"risk_on": True}),           # not in the US mix
-                                     ("US", "DDD.US", "Energy", None, {"pullback": True}),
-                                     ("SA", "1111.SR", "Banks", 10.0, {"defensive": True, "leader": True})):
+    for mk, sym, sec, mom, flags, eng in (
+            ("US", "AAA.US", "Tech", 40.0, {"pullback": True, "mom_vol": True}, "Engine recommends REDUCE"),
+            ("US", "BBB.US", "Energy", 60.0, {"mom_vol": True}, "(investable)"),
+            ("US", "CCC.US", "Tech", 80.0, {"risk_on": True}, "Conservative gate"),       # not in the US mix
+            ("US", "DDD.US", "Energy", None, {"pullback": True}, None),                   # not on the ledger
+            ("US", "EEE.US", "Tech", 5.0, {"mom_vol": True}, "Engine recommends REDUCE"),
+            ("SA", "1111.SR", "Banks", 10.0, {"defensive": True, "leader": True}, "Engine neutral")):
         r = {"mk": mk, "d": "2026-12-02", "symbol": sym, "sector": sec, "mom6": None if mom is None else str(mom),
              "off_high": "-12.3", "vs_avg": "4.56", "vol": "31.2", "br": "0.32" if mk == "US" else "0.21",
-             "names": "514" if mk == "US" else "262"}
+             "names": "514" if mk == "US" else "262", "engine": eng, "cut": "2026-12-02"}
         r.update({k: "true" if flags.get(k) else "false" for k, _, _ in ss.RECIPES})
         rows.append(r)
     rows += [{"mk": "XX", "symbol": "X"}, {"mk": "US", "symbol": ""}]
@@ -270,26 +309,63 @@ def test_p1_today():
     assert sorted(t) == ["SA", "US"]
     us = t["US"]
     assert us["d"] == D("2026-12-02") and us["br"] == 0.32 and us["names"] == 514
-    assert [r["symbol"] for r in us["mix"]] == ["AAA.US", "BBB.US", "DDD.US"]       # most recipes, then momentum
-    assert us["mix"][0]["met"] == ["pullback", "mom_vol"] and us["mix"][2]["mom6"] is None
+    assert [r["symbol"] for r in us["mix"]] == ["AAA.US", "BBB.US", "EEE.US", "DDD.US"]   # most recipes, then momentum
+    assert us["mix"][0]["met"] == ["pullback", "mom_vol"] and us["mix"][3]["mom6"] is None
+    # the engine's verdict on the mix names only (CCC.US, outside the mix, is not counted)
+    assert [r["engine"] for r in us["mix"]] == ["Engine recommends REDUCE", "(investable)", "Engine recommends REDUCE",
+                                                ss.NOT_ON_PAGES]
+    assert us["cut"] == D("2026-12-02") and dict(us["engine"]) == {"Engine recommends REDUCE": 2, "(investable)": 1,
+                                                                   ss.NOT_ON_PAGES: 1}
+    assert ss.engine_line(us) == ("The engine (its ledger of 2026-12-02): investable 1 of 4 | held first by: Engine "
+                                  "recommends REDUCE 2, %s 1" % ss.NOT_ON_PAGES)
+    assert ss.engine_line(t["SA"]) == ("The engine (its ledger of 2026-12-02): investable 0 of 1 | held first by: "
+                                       "Engine neutral 1")
+    assert ss.engine_line({"mix": [], "cut": None}) == "The engine (its ledger of -): investable 0 of 0"
     assert t["SA"]["mix"][0]["met"] == ["defensive", "leader"]
     assert ss.parse_today(None) == {}
+
+
+def daily_fixture():
+    def r(mk, h, per, days, ex, ahead):
+        return {"mk": mk, "h": str(h), "per": per, "days": str(days), "names": "84.4", "mix": str(1.0 + ex),
+                "ew": "1.0", "ex": str(ex), "ahead": str(ahead), "d0": "2025-05-08", "d1": "2026-11-24"}
+    return [r("US", 5, "chosen", 390, 0.34, 237), r("US", 10, "chosen", 385, 0.61, 253),
+            r("US", 20, "chosen", 375, 1.01, 255), r("US", 5, "forward", 4, -0.5, 1),
+            r("SA", 20, "chosen", 376, 0.63, 256),
+            r("XX", 5, "chosen", 9, 1, 1), r("US", 7, "chosen", 9, 1, 1), r("US", 5, "later", 9, 1, 1),
+            r("US", 10, "forward", 0, 1, 0), {"mk": "US", "h": None, "per": "chosen", "days": "3"}]
+
+
+def test_p1_the_daily_test():
+    d = ss.parse_daily(daily_fixture())
+    assert sorted(d) == ["SA", "US"]
+    assert sorted(d["US"]) == [("chosen", 5), ("chosen", 10), ("chosen", 20), ("forward", 5)]   # no day, no row
+    c = d["US"][("chosen", 20)]
+    assert (c["days"], c["ex"], c["ahead"], c["ew"], c["names"]) == (375, 1.01, 255, 1.0, 84.4)
+    assert c["mix"] == pytest.approx(2.01) and (c["d0"], c["d1"]) == (D("2025-05-08"), D("2026-11-24"))
+    assert d["US"][("forward", 5)]["ahead"] == 1 and list(d["SA"]) == [("chosen", 20)]
+    assert ss.parse_daily(None) == {}
 
 
 # ----------------------------------------------------------------------------- G1
 def test_g1_the_page():
     months, cells, today = (ss.parse_months(months_fixture()), ss.parse_sectors(sectors_fixture()),
                             ss.parse_today(today_fixture()))
-    p = ss.page_rows(months, today, cells, "2026-12-04 13:00")
+    daily = ss.parse_daily(daily_fixture())
+    p = ss.page_rows(months, today, cells, "2026-12-04 13:00", daily)
     assert all(len(r) == ss.WIDTH for r in p)
     g = [[c for c in r if c != ""] for r in p]
-    assert g[0][0].startswith("SELECTION SCENARIOS") and "OBSERVE ONLY" in g[1][0] and "selection_scenarios 1.0.0" in g[1][0]
+    assert g[0][0].startswith("SELECTION SCENARIOS") and "OBSERVE ONLY" in g[1][0] and "selection_scenarios 1.1.0" in g[1][0]
     i = next(n for n, r in enumerate(g) if r and str(r[0]).startswith("1. TODAY"))
     assert g[i + 1] == ["US, 2026-12-02: 32 % of 514 names above their 100-day average | mix: 6-month momentum, pulled "
-                        "back from the 6-month high + 6-month momentum, high volatility | 3 name(s)"]
-    assert g[i + 3] == ["AAA.US", "Tech", "pullback + mom_vol", "+40.0", "-12.3", "+4.6", "31"]
-    assert g[i + 5][:3] == ["DDD.US", "Energy", "pullback"] and p[i + 5][3] == ""
-    assert g[i + 6][0].startswith("SA, 2026-12-02: 21 % of 262 names") and g[i + 8][0] == "1111.SR"
+                        "back from the 6-month high + 6-month momentum, high volatility | 4 name(s)"]
+    assert g[i + 2] == [ss.engine_line(today["US"])]
+    assert g[i + 3][-1] == "The engine says"
+    assert g[i + 4] == ["AAA.US", "Tech", "pullback + mom_vol", "+40.0", "-12.3", "+4.6", "31", "Engine recommends REDUCE"]
+    assert g[i + 5][-1] == "(investable)" and g[i + 7][-1] == ss.NOT_ON_PAGES
+    assert g[i + 7][:3] == ["DDD.US", "Energy", "pullback"] and p[i + 7][3] == ""
+    assert g[i + 8][0].startswith("SA, 2026-12-02: 21 % of 262 names") and g[i + 9][0].startswith("The engine (its ")
+    assert g[i + 11][0] == "1111.SR"
     j = next(n for n, r in enumerate(g) if r and str(r[0]).startswith("2. THE RECORD"))
     assert g[j + 1] == ["US: 8 month(s), 2026-01-30 to 2026-08-31"]
     assert g[j + 3] == ["MIX: pullback + mom_vol", 8, "+1.03", 5, "+1.03", 5, "+2.00 (3)", "+0.17 (3)", "+0.88 (2)"]
@@ -306,7 +382,18 @@ def test_g1_the_page():
     w = next(n for n, r in enumerate(g) if r and r[0] == "Market" and "Per-sector learned: over the sector" in r)
     assert g[w + 1] == ["US", 2, "+0.15", 2, "-0.30", 0, "6-month momentum, top third"]
     assert g[w + 2] == ["SA", 0, 0, 0, "nearness to the 6-month high, top third"]
+    v = next(n for n, r in enumerate(g) if r and str(r[0]).startswith("5. THE DAILY TEST"))
+    assert "the days from 2026-12-04 on are the real test" in g[v][0]
+    assert g[v + 1] == ["Market", "Period", "Sessions", "Days", "Names a day", "Mix %", "Market %",
+                        "Mix over the market", "Days ahead"]
+    assert g[v + 2] == ["US", "chosen on (before 2026-12-04)", 5, 390, "84", "+1.34", "+1.00", "+0.34", "237 (61 %)"]
+    assert g[v + 4][:4] == ["US", "chosen on (before 2026-12-04)", 20, 375] and g[v + 4][-1] == "255 (68 %)"
+    assert g[v + 5] == ["US", "forward (from 2026-12-04)", 5, 4, "84", "+0.50", "+1.00", "-0.50", "1 (25 %)"]
+    assert g[v + 6] == ["US", "forward (from 2026-12-04)", 10, 0, "no day has matured yet"]
+    assert g[v + 8] == ["SA", "chosen on (before 2026-12-04)", 5, 0]
+    assert g[v + 13] == ["SA", "forward (from 2026-12-04)", 20, 0, "no day has matured yet"]
     empty = [[c for c in r if c != ""] for r in ss.page_rows({}, {}, {}, "s")]
+    assert ["US", "forward (from 2026-12-04)", 5, 0, "no day has matured yet"] in empty
     assert ["US: no full day read"] in empty and ["US: 0 month(s)"] in empty
     assert not any(r and r[0] == "Sector" for r in empty)
     assert ss._f(-0.001) == "+0.00" and ss._f(None) == ""
@@ -328,6 +415,8 @@ class _Query:
             return sectors_fixture()
         if sql == ss.sql_today(DS):
             return today_fixture()
+        if sql == ss.sql_daily(DS):
+            return daily_fixture()
         raise AssertionError("unexpected read")
 
 
@@ -343,29 +432,37 @@ def test_n1_nothing_is_written(monkeypatch, capsys):
     monkeypatch.setenv("TFB_BQ_DATASET", "bad`; DROP")
     assert ss.run_once(False, book=b, session=object(), query=q, now=NOW) == 2 and q.sql == []
     monkeypatch.setenv("TFB_BQ_DATASET", "tfb_archive")
-    for nth in (1, 2, 3):                                    # the months, the sectors, today
+    for nth in (1, 2, 3, 4):                                 # the months, the sectors, today, the daily test
         q = _Query(error=(nth, RuntimeError("HTTP 403")))
         assert ss.run_once(False, book=b, session=object(), query=q, now=NOW) == 2 and len(q.sql) == nth
     assert ss.run_once(True, book=b, session=object(), query=_Query(), now=NOW) == 0
     assert b.tabs["Selection_Scenarios"].values == [["old"]]
     out = capsys.readouterr().out
     assert "TFB_SELECTION_SCENARIOS is off: nothing read, nothing written" in out and "malformed" in out
-    assert out.count("ERROR: RuntimeError: HTTP 403; nothing written") == 3
+    assert out.count("ERROR: RuntimeError: HTTP 403; nothing written") == 4
     assert re.search(r"dry run: \d+ line\(s\) computed, nothing written", out)
 
 
 def test_n1_a_run(capsys):
     b, q = Book({}), _Query()
     assert ss.run_once(False, book=b, session=object(), query=q, now=NOW) == 0
-    assert q.sql == [ss.sql_months(DS), ss.sql_sectors(DS), ss.sql_today(DS)]
+    assert q.sql == [ss.sql_months(DS), ss.sql_sectors(DS), ss.sql_today(DS), ss.sql_daily(DS)]
     out = capsys.readouterr().out
     assert ("US: 8 month(s); mix +1.03 a month, ahead 5; last 12 +1.03; learned recipe -4.00 over 2 month(s) against "
-            "mix +2.00; per-sector learned +0.15 against default -0.30; today 3 name(s) in the mix, breadth 32 %") in out
+            "mix +2.00; per-sector learned +0.15 against default -0.30; today 4 name(s) in the mix, breadth 32 %") in out
+    assert ("US: The engine (its ledger of 2026-12-02): investable 1 of 4 | held first by: Engine recommends REDUCE 2, "
+            "%s 1" % ss.NOT_ON_PAGES) in out
+    assert ("US daily test: chosen 5 session(s) +0.34 over 390 day(s), ahead 237; chosen 10 session(s) +0.61 over 385 "
+            "day(s), ahead 253; chosen 20 session(s) +1.01 over 375 day(s), ahead 255; forward 5 session(s) -0.50 over "
+            "4 day(s), ahead 1; forward 10 session(s) none matured; forward 20 session(s) none matured") in out
+    assert "SA daily test: chosen 5 session(s) none matured; chosen 10 session(s) none matured; chosen 20" in out
     assert "SA: 1 month(s); mix" in out and "today 1 name(s) in the mix, breadth 21 %" in out
     assert re.search(r"wrote the Selection_Scenarios tab \(\d+ line\(s\)\)", out) and "ERROR" not in out
     assert not re.search(r"\b[A-Z0-9]{1,5}\.(US|SR)\b", out)        # counts and figures only, never a symbol
     vals = b.tabs["Selection_Scenarios"].values
     assert vals[0][0].startswith("SELECTION SCENARIOS")
+    assert ["US", "chosen on (before 2026-12-04)", 20, 375] == [c for c in next(
+        r for r in vals if r[:3] == ["US", "chosen on (before 2026-12-04)", 20])][:4]       # the daily test reaches the tab
 
 
 def test_n1_a_failed_write(capsys):
@@ -404,6 +501,6 @@ def test_y1_workflow_pin_and_lane():
     deep = yaml.safe_load((ROOT / ".github/workflows/bq_symbol_deep.yml").read_text(encoding="utf-8"))
     assert deep["name"] == on["workflow_run"]["workflows"][0]
     from scripts import verify_deployment as vd
-    assert ("selection_scenarios", "1.0.0", "selection scenarios") in vd.SCRIPTS
+    assert ("selection_scenarios", "1.1.0", "selection scenarios") in vd.SCRIPTS
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_selection_scenarios.py" in ci
