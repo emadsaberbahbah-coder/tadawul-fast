@@ -4,6 +4,32 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.11.0 (2026-12-04)
+  1.11.0: [TICKET] A BUY IS PUBLISHED ONLY ON A WHOLE TICKET (owner, Fri 4 Dec 2026 19:37 Riyadh, passing on an
+         outside audit of the decision path: "fix two conditions before raising risk limits or changing the stock
+         selection weights: the validity of the buy ticket, and the correctness of the price time"). Reproduced:
+         _pick_decision tested only that the share count was not zero, so an OPEN pick of the ledger with -2 shares,
+         with no upper limit and no stop, or with the range 98 - 95 and a stop of 110 above it, each read BUY with
+         control OK, and the FINAL DECISION said "Buy -2 shares", "... between 98.00 and ; place the stop at ." or
+         "... between 98.00 and 95.00; place the stop at 110.00". The plan's normal cut writes positive whole shares
+         and a stop under the range; an old, partial or damaged ledger row did not. Now an OPEN pick with a share
+         count is checked before anything else (ticket_problem): the shares must be a positive number, the lower
+         limit, upper limit and stop must be there and above zero, the lower limit at or under the upper, and the
+         stop under the lower limit (a long buy). A ticket that fails reads WATCH - "Do not buy: the plan's ticket
+         is not valid - <each fault>." - its control VERIFY, its step a VERIFY step, no cash is set aside for it and
+         a Top 10 page that sizes it reads DO NOT BUY. A buy already working at IBKR for it stays named, with "confirm
+         at IBKR what was ordered before any new buy". A whole ticket reads exactly as 1.10.1. TFB_TAP_TICKET = on
+         (default) | off (= 1.10.1).
+         [MIRROR] With the final decisions on, Top_10_Investments_v2 fills 'Alloc SAR' / 'Buy qty' from THIS page's
+         Final_Decisions (27_Decision_Pages_v2 1.4.0, "ONE DECISION PER STOCK ... show the plan's order on a BUY
+         only"). This page read that copy back as the v2 page's own ticket: on 4 Dec the alignment row of NMM.US said
+         "one Top 10 page shows no ticket" while the tile said "Top 10 pages size no ticket for NMM.US" - two
+         descriptions of one name, and the copy was counted as a page that agreed. Now the v2 page is read as a
+         mirror when its status lines say so: its seat reads "a copy of this page's order: <n> shares, <x> SAR",
+         an OPEN buy is ALIGNED only when the main page sizes it on its own, and the tile and the alignment row
+         name the same thing per stock ("NMM.US: neither Top 10 page sizes it on its own (Top_10_Investments_v2
+         shows this page's order)"). A copy of an earlier BUY on a name this page no longer buys still reads DO NOT BUY. Wording and
+         alignment only: no step, size or cash changes.
 v1.10.1 (2026-11-30)
   1.10.1: [DUPLICATE] TWO WORKING BUYS FOR ONE PICK READ "CANCEL THE DUPLICATE" (owner, Mon 30 Nov 2026 13:13 Riyadh,
          in Arabic: start all the improvements). That day one instruction was submitted twice, 9 seconds apart, on
@@ -324,7 +350,7 @@ ENV
     TFB_TAP_IBKR_MAX_AGE_H (30), TFB_IBKR_CAPTURE (on | off), TFB_IBKR_CAPTURE_FOLDER_ID,
     TFB_TAP_BUY_CAPTURE_MARKET_H (2; 1.3.2), TFB_TAP_BQ (off | on; 1.4.0), TFB_TAP_BQ_TABLE (today_action_plan),
     TFB_TAP_FINAL (on | off; 1.6.0), TFB_TAP_DAY_ORDER (on | off; 1.7.0), TFB_TAP_SOLD_AT_BROKER (on | off; 1.8.0),
-    TFB_TAP_ORDER_SIZE (on | off; 1.10.0), TFB_TAP_PRECUT (on | off; 1.10.0),
+    TFB_TAP_ORDER_SIZE (on | off; 1.10.0), TFB_TAP_PRECUT (on | off; 1.10.0), TFB_TAP_TICKET (on | off; 1.11.0),
     TFB_BQ_PROJECT, TFB_BQ_DATASET.
 ================================================================================
 """
@@ -339,7 +365,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.10.1"
+__version__ = "1.11.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -697,6 +723,8 @@ def read_top10_v2(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
         return out
     preview = sar.startswith("Preview")
     out["read"] = True
+    # 1.11.0 [MIRROR]: with the final decisions on, the page's Alloc SAR / Buy qty are THIS page's order, copied back
+    out["mirror"] = not preview and any(MIRROR_MARK in text(c).upper() for r in rows[:h] for c in r)
     top = [text(c) for c in (rows[0] if rows else []) if text(c)]
     out["banner"] = top[1] if len(top) > 1 else ""
     out["built"] = _stamp(" ".join(top), "page built")
@@ -710,6 +738,9 @@ def read_top10_v2(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
             seat["preview"] = (a, q)
         out["seats"][name.split("·")[0].strip().upper()] = seat
     return out
+
+
+MIRROR_MARK = "ONE DECISION PER STOCK"                           # 27_Decision_Pages_v2 1.4.0's status line
 
 
 def read_news_gate(values: Sequence[Sequence[Any]], now: _dt.datetime) -> Dict[str, Any]:
@@ -787,6 +818,8 @@ def _seat_text(page: Dict[str, Any], sym: str) -> Tuple[str, bool]:
     s = page["seats"].get(sym)
     if s is None:
         return "not seated", False
+    if s["ticket"] > 0 and s["shares"] > 0 and page.get("mirror"):  # 1.11.0 [MIRROR]
+        return "a copy of this page's order: %s shares, %s SAR" % (fmt(s["shares"], 0), fmt(s["ticket"], 0)), True
     if s["ticket"] > 0 and s["shares"] > 0:
         return "ticket: %s shares, %s SAR" % (fmt(s["shares"], 0), fmt(s["ticket"], 0)), True
     if s.get("preview"):
@@ -832,24 +865,34 @@ def align(plan: Dict[str, Any], t10: Dict[str, Any], v2: Dict[str, Any], precut:
             mine, held = "no plan cut today", "no plan has been cut today"
         (a, a_buy), (b, b_buy) = _seat_text(t10, sym), _seat_text(v2, sym)
         sized = [n for n, y in ((T10_TAB, a_buy), (V2_TAB, b_buy)) if y]
+        copy = [n for n in sized if n == V2_TAB and v2.get("mirror")]         # 1.11.0 [MIRROR]: this page's own order
+        own = [n for n in sized if n not in copy]
+        note = ""
         if sized and not buys and sym in last:                      # 1.10.0 [PRE-CUT]: no DO NOT BUY step
             level, reading = "soft", ("WAIT FOR TODAY'S CUT: it was an OPEN pick of the plan of %s; today's plan is cut "
                                       "from 07:20 Riyadh - an order already queued at IBKR stays until the cut keeps or "
                                       "drops it." % (plan.get("date") or "the last day"))
         elif sized and not buys:
             level, reading = "hard", "DO NOT BUY from %s: %s." % (" or ".join(sized), held)
-        elif buys and len(sized) == 2:
+            if copy:                                                # 1.11.0 [MIRROR]: an earlier BUY of this page
+                reading = reading[:-1] + " (%s shows an earlier order of this page)." % copy[0]
+        elif buys and len(own) == 2:
             level, reading = "ok", "ALIGNED: all three pages size it."
+        elif buys and own and copy:                                 # 1.11.0 [MIRROR]
+            level, reading = "ok", "ALIGNED: %s sizes it on its own; %s shows this page's order." % (own[0], copy[0])
         elif buys:
             unread = [n for n, pg in ((T10_TAB, t10), (V2_TAB, v2)) if not pg.get("read")]
             level = "ok" if len(unread) == 2 else "soft"
-            reading = ("Top 10 pages not read." if len(unread) == 2 else
-                       "FOLLOW THIS PAGE: the plan is the order of record; %s no ticket." % (
-                           "the Top 10 pages show" if not sized else "one Top 10 page shows"))
+            note = ("the Top 10 pages show no ticket" if not sized else
+                    "only %s sizes a ticket" % own[0] if own else
+                    "neither Top 10 page sizes it on its own (%s shows this page's order)" % copy[0])
+            reading = "Top 10 pages not read." if len(unread) == 2 else (
+                "FOLLOW THIS PAGE: the plan is the order of record; %s." % note)
         else:
             level, reading = "ok", "ALIGNED: no page sizes it."
         out.append({"symbol": sym, "plan": mine, "main": a, "v2": b, "reading": reading, "level": level,
-                    "sized": sized, "held": held, "precut": bool(sized and not buys and sym in last)})
+                    "sized": sized, "held": held, "precut": bool(sized and not buys and sym in last),
+                    "note": note, "copy": copy})                                                    # 1.11.0
     return out
 
 
@@ -1036,6 +1079,10 @@ def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
 def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
     """(decision, what it means today) for a pick of today's plan - the buy rule of record."""
     st = p.get("status") or ""
+    if st == "OPEN" and p.get("qty") and p.get("ticket_problem"):    # 1.11.0 [TICKET]
+        return "WATCH", "Do not buy: the plan's ticket is not valid - %s.%s" % (p["ticket_problem"], (
+            " A buy order for %s shares was read at IBKR: confirm at IBKR what was ordered before any new buy." % fmt(
+                sum(q for _, q in p["placed"]), 0)) if p.get("placed") else "")
     if st == "OPEN" and p.get("qty"):
         if p.get("placed") and not p.get("placed_stale"):
             return "BUY", "The buy order is working at IBKR (%s shares); nothing new to place." % fmt(
@@ -1270,6 +1317,31 @@ def order_size_on() -> bool:
 def precut_on() -> bool:
     """1.10.0 [PRE-CUT]: before the day's cut, the last plan's OPEN picks read WAIT FOR TODAY'S CUT (off = 1.9.0)."""
     return _env("TFB_TAP_PRECUT", "on").lower() not in ("off", "0", "false", "no")
+
+
+def ticket_on() -> bool:
+    """1.11.0 [TICKET]: an OPEN pick whose ticket is not whole reads WATCH (off = 1.10.1)."""
+    return _env("TFB_TAP_TICKET", "on").lower() not in ("off", "0", "false", "no")
+
+
+def ticket_problem(p: Dict[str, Any]) -> str:
+    """1.11.0 [TICKET] (pure): why the ticket of a pick cannot be published as a long buy, or "" when it can. The
+    shares are a positive number; the lower limit, the upper limit and the stop are there and above zero; the lower
+    limit is at or under the upper; the stop is under the lower limit. Every fault is named, joined by '; '."""
+    out: List[str] = []
+    q = num(p.get("qty"))
+    if q is None or q <= 0:
+        out.append("the share count %s is not a positive number" % (fmt(p.get("qty"), 0) or text(p.get("qty")) or "(blank)"))
+    lo, hi, st = num(p.get("zone_low")), num(p.get("zone_high")), num(p.get("stop"))
+    gone = [n for n, v in (("the lower limit", lo), ("the upper limit", hi), ("the stop", st)) if v is None or v <= 0]
+    if gone:
+        names = gone[0] if len(gone) == 1 else ", ".join(gone[:-1]) + " and " + gone[-1]
+        out.append("%s %s missing or not above zero" % (names, "is" if len(gone) == 1 else "are"))
+    if lo is not None and hi is not None and lo > 0 and hi > 0 and lo > hi:
+        out.append("the buy range is inverted (lower limit %s above the upper limit %s)" % (fmt(lo), fmt(hi)))
+    if st is not None and st > 0 and lo is not None and lo > 0 and st >= lo:
+        out.append("the stop %s is not under the buy range (lower limit %s)" % (fmt(st), fmt(lo)))
+    return "; ".join(out)
 
 
 def order_excess(placed: Sequence[Tuple[Optional[float], float]], plan_qty: Any) -> Optional[Tuple[float, float]]:
@@ -1688,6 +1760,11 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         p.pop("placed_stop", None)
         p.pop("placed_stale", None)
         p.pop("order_excess", None)
+        p.pop("ticket_problem", None)
+        if k.get("ticket", True) and p["status"] == "OPEN" and p.get("qty"):     # 1.11.0 [TICKET]
+            tp = ticket_problem(p)
+            if tp:
+                p["ticket_problem"] = tp
         if p["status"] == "OPEN" and (broker.get("open_orders") or {}).get(p["symbol"]):
             p["placed"] = broker["open_orders"][p["symbol"]]
             if (broker.get("open_stops") or {}).get(p["symbol"]):   # 1.3.3
@@ -1697,7 +1774,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             if (k.get("day_order", True) and broker.get("us_closed") and day_q > 0
                     and day_q >= sum(q for _, q in p["placed"]) - 1e-6):
                 p["placed_stale"] = True
-            if k.get("order_size") and not p.get("placed_stale"):  # 1.10.0 [ORDER-SIZE]
+            if k.get("order_size") and not p.get("placed_stale") and not p.get("ticket_problem"):  # 1.10.0 [ORDER-SIZE]
                 ex = order_excess(p["placed"], p.get("qty"))
                 if ex:
                     p["order_excess"] = ex
@@ -1705,7 +1782,8 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         day_reason = ("the day order read at IBKR at %s Riyadh was for a US session that has since closed - confirm "
                       "at IBKR whether it filled or expired before placing it again" % (broker.get("at") or "?")
                       ) if p.get("placed_stale") else ""
-        reason = plan_reason or custody_reason or day_reason or (funding_reason if not p.get("placed") else "")
+        reason = (("the plan's ticket is not valid: " + p["ticket_problem"]) if p.get("ticket_problem") else
+                  plan_reason or custody_reason or day_reason or (funding_reason if not p.get("placed") else ""))
         if reason and p["status"] == "OPEN" and p.get("qty"):
             p["review_reason"] = reason
     cash_left = fund([p for p in picks if not p.get("review_reason") or p.get("placed")], None if funding_reason else x.get("cash"))
@@ -1913,6 +1991,7 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
         t.append(("NEWS GATE", news["verdict"].replace("_", " "), "%s Riyadh · observe-only" % (news.get("at") or "-"),
                   "bad" if d.get("news_live") else ("good" if news["verdict"] == "GO" else "plain")))
     soft = [a["symbol"] for a in d.get("align") or [] if a["level"] == "soft" and not a.get("precut")]
+    soft_text = soft_note(d.get("align") or [])                                              # 1.11.0 [MIRROR]
     wait = [a["symbol"] for a in d.get("align") or [] if a.get("precut")]                     # 1.10.0 [PRE-CUT]
     h_hard = [a["symbol"] for a in d.get("align_hold") or [] if a["level"] == "hard"]      # 1.5.0
     h_soft = [a["symbol"] for a in d.get("align_hold") or [] if a["level"] == "soft"]
@@ -1922,17 +2001,26 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     if not h_hard and not h_soft:                                   # 1.4.0, word for word
         t.append(("PAGES", "DISAGREE" if hard else ("THIS PAGE LEADS" if soft else "ALIGNED"),
                   ("do not buy: " + ", ".join(hard)) if hard else
-                  ("Top 10 pages size no ticket for " + ", ".join(soft) if soft else "no page sizes anything else"),
+                  (soft_text if soft else "no page sizes anything else"),
                   "bad" if hard else ("warn" if soft else "good")))
         return t
     bad = bool(hard or h_hard)
     notes = ((["do not buy: " + ", ".join(hard)] if hard else []) +
              (["another page says sell: " + ", ".join(h_hard)] if h_hard else []))
     if not bad:
-        notes = ((["Top 10 pages size no ticket for " + ", ".join(soft)] if soft else []) +
+        notes = (([soft_text] if soft else []) +
                  ["another stop on Portfolio v2: " + ", ".join(h_soft)])
     t.append(("PAGES", "DISAGREE" if bad else "THIS PAGE LEADS", " · ".join(notes), "bad" if bad else "warn"))
     return t
+
+
+def soft_note(rows: Sequence[Dict[str, Any]]) -> str:
+    """1.11.0 [MIRROR] (pure): the tile's words for the names this page buys and the Top 10 pages do not size on their
+    own - the same words as each name's alignment row. All unsized: 1.10.1's words."""
+    soft = [a for a in rows if a["level"] == "soft" and not a.get("precut")]
+    if all(not a.get("sized") for a in soft):
+        return "Top 10 pages size no ticket for " + ", ".join(a["symbol"] for a in soft)
+    return " · ".join("%s: %s" % (a["symbol"], a.get("note") or "the Top 10 pages show no ticket") for a in soft)
 
 
 def day_counts(d: Dict[str, Any]) -> Dict[str, Any]:
@@ -2386,7 +2474,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
          "ibkr_max_h": _env_num("TFB_TAP_IBKR_MAX_AGE_H", 30, 0.5, 96),
          "buy_market_h": _env_num("TFB_TAP_BUY_CAPTURE_MARKET_H", 2, 0.25, 48),
          "day_order": day_order_on(),                               # 1.7.0
-         "order_size": order_size_on(), "precut": precut_on()}      # 1.10.0
+         "order_size": order_size_on(), "precut": precut_on(),      # 1.10.0
+         "ticket": ticket_on()}                                     # 1.11.0
     aligned = _env("TFB_TAP_ALIGN", "on").lower() not in ("off", "0", "false", "no")
     hold_align = aligned and hold_align_on()                        # 1.5.0
     retries, sleep = int(_env_num("TFB_TAP_RETRIES", 3, 0, 5)), sleep or time.sleep
