@@ -2,7 +2,37 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.9.0 (2026-12-01) - first written 2026-11-11 (1.0.0)
+VERSION 1.10.0 (2026-12-04) - first written 2026-11-11 (1.0.0)
+1.10.0 (4 Dec 2026): NO NEWS FROM AFTER THE RUN, TIME ZONES READ, AND THE STOP OF A LOT THAT GREW [NEWS-ASOF]
+    [LOT-CARRY] (owner, 4 Dec 2026 19:37 Riyadh, passing on an outside audit of the decision path). Reproduced on 1.9.0:
+      (a) read_news dropped an item published before the window and kept one dated AFTER the run: one item dated the
+          next day tightened the trail and the stop rose from 108.5125 to 112.6750 on the same prices. It did not read
+          the item's 'First Seen (Riyadh)' either.
+      (b) _parse_ts read the first 16 characters and called them UTC: "2026-12-04 16:00 +03:00" read 16:00 UTC, not
+          13:00 UTC.
+      (c) a lot's ledger key is symbol | latest buy date | weighted buy price. Buying 10 more shares changes both, so
+          prior_row() finds no row: the stop record of the position (the highest stop recommended, the TP1 state) is
+          not read, and the new key starts again from its initial stop.
+      (d) a lot bought before the first daily bar takes its first ATR from the 14 bars after the history starts -
+          bars from after the buy date - with nothing on the page saying so.
+    FIX:
+      (a) [NEWS-ASOF] TFB_EXIT_NEWS_ASOF = on (default) | off (= 1.9.0). An item whose 'Published (UTC)' or 'First Seen
+          (Riyadh)' is more than 5 minutes after the run is left out of the count, and the row says so: "<n> news
+          item(s) dated after this run left out". 'First Seen (Riyadh)' is read when the tab has it.
+      (b) _parse_ts honours a trailing 'Z' or '+HH:MM' / '-HH:MM' / '+HHMM'; a time without one is in the column's own
+          zone (UTC, or Riyadh for 'First Seen (Riyadh)'), as before.
+      (c) [LOT-CARRY] TFB_EXIT_LOT_CARRY = off | observe (default) | on. When a lot's key has no ledger row, the
+          position's earlier record is the latest row of the same symbol under another key whose latest buy date is
+          the buy date of a lot held now - the lots it was written for are still held, so shares were added or some
+          sold. A position closed and bought again holds none of its old lots and starts afresh in every mode (Codex
+          P2 on #1173: a run with no holdings writes no row, so the ledger's last day could not tell). The record's
+          stops are rebased from the old lot's dividend basis to the new lot's (Codex P1 on #1173). observe: the stop
+          is unchanged and, where the record's stop is above it, the row says "[observe] the position's earlier lot
+          record carries the stop X (key ...): this lot's key starts at Y - carrying it would keep X". on: the record
+          is used as the lot's own (the stop never moves down; TP1 reached stays reached).
+      (d) the row says "the first stop uses the ATR of the bars to <date>, after the buy date of <date>: an estimate
+          made when the history became available" (wording only).
+    Stops, targets and actions are unchanged with news dated before the run and in observe mode.
 1.9.0 (1 Dec 2026): A POSITION THE BROKER HOLDS AND THE LEDGER DOES NOT YET [CAPTURE-LOTS] (owner, 1 Dec 2026 09:33
     Riyadh, on the review of that morning: "build all needs and requirements"). This page reads its lots from the
     portfolio ledger (_Portfolio_CostBasis), which learns of a buy when the owner records it. On 30 Nov three buys
@@ -330,7 +360,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.9.0"
+__version__ = "1.10.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -425,6 +455,16 @@ def capture_lots_mode() -> str:
     return v if v in ("off", "observe", "on") else "off"
 
 
+def lot_carry_mode() -> str:
+    """1.10.0 [LOT-CARRY]: TFB_EXIT_LOT_CARRY = observe (default; also an unknown word) | on | off."""
+    v = _env("TFB_EXIT_LOT_CARRY", "observe").lower()
+    if v in ("on", "1", "true", "yes"):
+        return "on"
+    if v in ("off", "0", "false", "no"):
+        return "off"
+    return "observe"
+
+
 def market_turn_labels() -> frozenset:
     """1.6.0: TFB_EXIT_MARKET_TURN_LABELS, the labels that turn a market (calm and unknown words skipped)."""
     raw = os.environ.get("TFB_EXIT_MARKET_TURN_LABELS")
@@ -469,6 +509,8 @@ def knobs() -> Dict[str, Any]:
         "sj_near": _env_num("TFB_EXIT_SJ_NEAR_PCT", 3.0, 0.0, 30.0),
         "capture_lots": capture_lots_mode(),                                                            # 1.9.0
         "capture_lot_days": int(_env_num("TFB_EXIT_CAPTURE_LOT_DAYS", 7, 1, 30)),
+        "news_asof": _env("TFB_EXIT_NEWS_ASOF", "on").lower() not in ("off", "0", "false", "no"),       # 1.10.0
+        "lot_carry": lot_carry_mode(),                                                                  # 1.10.0
     }
     k["sj_alone"] = min(k["sj_alone"], k["sj_market"])
     k["min_pct"] = min(k["min_pct"], k["max_pct"])
@@ -623,6 +665,10 @@ def exit_levels(symbol: str, entry: float, entry_date: _dt.date, bars: Sequence[
     a_e = atr(bars, idx_e) if idx_e is not None else None
     if a_e is None:
         a_e = atr(bars, min(len(bars) - 1, 14))      # bought before the history starts: the earliest ATR
+        if a_e is not None and bars[min(len(bars) - 1, 14)][0] > entry_date:                      # 1.10.0
+            res["atr_note"] = ("the first stop uses the ATR of the bars to %s, after the buy date of %s: an estimate "
+                               "made when the history became available" % (
+                                   bars[min(len(bars) - 1, 14)][0].isoformat(), entry_date.isoformat()))
     a_now = atr(bars, len(bars) - 1)
     if a_e is None or a_now is None:
         res["action"], res["why"] = "CHECK", ["not enough daily bars for an ATR"]
@@ -1040,8 +1086,10 @@ def read_lots(values: Sequence[Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
         if not px or not sh or px <= 0 or sh <= 0 or bd is None:
             continue
         o = out.setdefault(sym, {"symbol": sym, "name": text(cell(r, col.get("Name"))), "shares": 0.0,
-                                 "cost": 0.0, "date": bd, "ccy": text(cell(r, col.get("Ccy"))), "lots": 0})
+                                 "cost": 0.0, "date": bd, "ccy": text(cell(r, col.get("Ccy"))), "lots": 0,
+                                 "dates": []})
         o["lots"] += 1
+        o["dates"].append(bd)                                    # 1.10.0 [LOT-CARRY]: every lot's buy date
         o["shares"] += sh
         o["cost"] += px * sh
         o["date"] = max(o["date"], bd)
@@ -1089,14 +1137,19 @@ def news_is_noise(event_type: Any, headline: Any, grade: Any) -> bool:
     return g is not None and g >= 4
 
 
-def read_news(values: Sequence[Sequence[Any]], now: _dt.datetime, days: int) -> Dict[str, Dict[str, Any]]:
+NEWS_CLOCK_TOL = _dt.timedelta(minutes=5)              # 1.10.0: the clocks of the news run and this run
+
+
+def read_news(values: Sequence[Sequence[Any]], now: _dt.datetime, days: int,
+              asof: bool = False) -> Dict[str, Dict[str, Any]]:
     """Negative symbol news (direction -1, severity H or M) published in the last `days` days. 1.3.0: items that
-    news_is_noise() are counted under 'ignored' and never under 'n'."""
+    news_is_noise() are counted under 'ignored' and never under 'n'. 1.10.0 [NEWS-ASOF] (asof): an item published or
+    first seen more than NEWS_CLOCK_TOL after `now` is counted under 'future' and never under 'n'."""
     h, col = table_index(values, ("Scope", "Direction", "Severity"))
     out: Dict[str, Dict[str, Any]] = {}
     if h is None or days <= 0:
         return out
-    since = now - _dt.timedelta(days=days)
+    since, until = now - _dt.timedelta(days=days), now + NEWS_CLOCK_TOL
     for r in list(values)[h + 1:]:
         scope = text(cell(r, col.get("Scope"))).upper()
         if not scope or scope == "MACRO":
@@ -1105,6 +1158,11 @@ def read_news(values: Sequence[Sequence[Any]], now: _dt.datetime, days: int) -> 
             continue
         pub = _parse_ts(cell(r, col.get("Published (UTC)")))
         if pub is None or pub < since:
+            continue
+        seen = _parse_ts(cell(r, col.get("First Seen (Riyadh)")), RIYADH) if asof else None
+        if asof and (pub > until or (seen is not None and seen > until)):
+            out.setdefault(scope, {"n": 0, "headline": "", "at": None, "ignored": 0, "future": 0})
+            out[scope]["future"] = out[scope].get("future", 0) + 1
             continue
         o = out.setdefault(scope, {"n": 0, "headline": "", "at": None, "ignored": 0})
         if news_is_noise(cell(r, col.get("Event Type")), cell(r, col.get("Headline")), cell(r, col.get("Cluster Grade"))):
@@ -1116,14 +1174,26 @@ def read_news(values: Sequence[Sequence[Any]], now: _dt.datetime, days: int) -> 
     return out
 
 
-def _parse_ts(v: Any) -> Optional[_dt.datetime]:
-    """'2026-11-10 16:30' / '2026-11-10T16:30...' / '2026-11-10' as UTC; None otherwise."""
+_TZ_TAIL = re.compile(r"^(?::\d{2}(?:\.\d+)?)?\s*(Z|[+-]\d{2}:?\d{2})\b", re.I)
+
+
+def _parse_ts(v: Any, tz: _dt.tzinfo = UTC) -> Optional[_dt.datetime]:
+    """'2026-11-10 16:30' / '2026-11-10T16:30...' / '2026-11-10' in `tz` (UTC); None otherwise.
+    1.10.0: a trailing offset ('+03:00', '-0500', 'Z') after the minutes or seconds wins over `tz`."""
     s = text(v)
     for f, n in (("%Y-%m-%d %H:%M", 16), ("%Y-%m-%dT%H:%M", 16), ("%Y-%m-%d", 10)):
         try:
-            return _dt.datetime.strptime(s[:n], f).replace(tzinfo=UTC)
+            at = _dt.datetime.strptime(s[:n], f)
         except ValueError:
             continue
+        z = _TZ_TAIL.match(s[n:]) if n == 16 else None
+        if not z:
+            return at.replace(tzinfo=tz)
+        if z.group(1).upper() == "Z":
+            return at.replace(tzinfo=UTC)
+        o = z.group(1).replace(":", "")
+        off = _dt.timedelta(hours=int(o[1:3]), minutes=int(o[3:5]))
+        return at.replace(tzinfo=_dt.timezone(off if o[0] == "+" else -off))
     return None
 
 
@@ -1395,6 +1465,58 @@ def prior_row(ledger: Sequence[Dict[str, Any]], key: str, today: _dt.date,
     return last
 
 
+def _key_day(key: str) -> Optional[_dt.date]:
+    """The latest buy date written in a lot key (lot_key: symbol | date | buy price)."""
+    parts = text(key).split("|")
+    return parse_date(parts[1]) if len(parts) >= 3 else None
+
+
+def carried_row(ledger: Sequence[Dict[str, Any]], symbol: str, key: str, today: _dt.date,
+                bars_to: Optional[_dt.date] = None, held: Optional[Sequence[_dt.date]] = None
+                ) -> Tuple[str, Dict[str, Any]]:
+    """1.10.0 [LOT-CARRY] (pure): (the other key, its prior_row) when `key` has no ledger row up to today and the
+    position's earlier record is known; ('', {}) otherwise - the position starts afresh.
+    `held` = the buy dates of the lots held now: the earlier key's latest buy date must be one of them, so the lots
+    it was written for are still held (shares were added or some sold); a row of an earlier run today counts. A
+    position closed and bought again holds none of its old lots, whatever the ledger's last day says - a run with no
+    holdings writes no row (Codex P2 on #1173). Without `held`, the symbol must have a row on the ledger's last day
+    before today."""
+    if any(text(d["Lot"]) == key and (parse_date(d["Date"]) or today) <= today for d in ledger):
+        return "", {}
+    earlier = [d for d in ledger if text(d["Symbol"]).upper() == symbol.upper()
+               and parse_date(d["Date"]) is not None and parse_date(d["Date"]) <= today]
+    if held is not None:
+        mine = [d for d in earlier if _key_day(text(d["Lot"])) in set(held)]
+    else:
+        days = [x for x in (parse_date(d["Date"]) for d in ledger) if x is not None and x < today]
+        mine = [d for d in earlier if days and parse_date(d["Date"]) == max(days)]
+    if not mine:
+        return "", {}
+    other = text(max(mine, key=lambda d: parse_date(d["Date"]))["Lot"])
+    return other, prior_row(ledger, other, today, bars_to)
+
+
+def factor_at(bars: Sequence[Bar], day: Optional[_dt.date]) -> float:
+    """The dividend factor of the last bar on or before `day` (1.0 when there is none) - exit_levels' f_e."""
+    idx = max((i for i, b in enumerate(bars) if day is not None and b[0] <= day), default=None)
+    return bars[idx][5] if idx is not None and len(bars[idx]) > 5 else 1.0
+
+
+def rebase_carried(prev: Dict[str, Any], bars: Sequence[Bar], old_day: Optional[_dt.date],
+                   new_day: _dt.date) -> Dict[str, Any]:
+    """1.10.0 (Codex P1 on #1173, pure): a carried record with its normalised stops on the NEW lot's basis.
+    exit_levels multiplies StopNorm by the factor at the lot's own buy date; the record was normalised on the old
+    lot's, so a dividend between the two buy dates would scale the carried stop. Each *Norm becomes
+    norm x f(old) / f(new), which exit_levels turns back into norm x f(old) - the old stop on today's bars."""
+    f_old, f_new = factor_at(bars, old_day), factor_at(bars, new_day)
+    out = dict(prev)
+    for name in ("StopNorm", "WasNorm", "StopNNNorm"):
+        v = num(out.get(name))
+        if v is not None and f_new > 0:
+            out[name] = v * f_old / f_new
+    return out
+
+
 # ----------------------------------------------------------------------------- #
 # Output
 # ----------------------------------------------------------------------------- #
@@ -1580,7 +1702,8 @@ def live_quote(symbol: str, opener: Optional[Callable[..., Any]] = None) -> Opti
 # the ones a page needs. 20,000 rows are about a month at the rate of November 2026 (650 a day) and eleven days
 # at the gate's ceiling (200 rows x 9 runs a day).
 NEWS_ROWS = 20000
-NEWS_COLS = ("Published (UTC)", "Scope", "Event Type", "Direction", "Severity", "Cluster Grade", "Headline")
+NEWS_COLS = ("Published (UTC)", "Scope", "Event Type", "Direction", "Severity", "Cluster Grade", "Headline",
+             "First Seen (Riyadh)")                         # 1.10.0 [NEWS-ASOF]
 
 
 def read_newest(book, tab: str, names: Sequence[str], rows: int = NEWS_ROWS
@@ -1672,7 +1795,7 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                                 today)
             taxes = read_dividend_tax(_read(book, "_Dividend_Log", "A1:J3000")) if k["div_net"] else {}   # 1.4.0
             news_grid, news_span = read_newest(book, "_News_Items", NEWS_COLS)        # 1.7.1: the newest rows
-            news = read_news(news_grid, now, k["news_days"])
+            news = read_news(news_grid, now, k["news_days"], k["news_asof"])             # 1.10.0 [NEWS-ASOF]
             stops, broker_note = read_broker_stops(_read(book, "_IBKR_Account", "A1:B40"),
                                                    _read(book, "_IBKR_Orders", "A1:H200"), now)
             plan_grid = _read(book, "_Daily_Plan", "A1:AB2001")
@@ -1691,6 +1814,9 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     if news_span:                                                 # 1.7.1: row numbers only - no name, no headline
         _out("news: rows %d-%d of _News_Items read (the newest %d)" % (news_span[0], news_span[1],
                                                                       news_span[1] - news_span[0] + 1))
+        later = sum(int(v.get("future", 0)) for v in news.values())
+        if later:                                                 # 1.10.0 [NEWS-ASOF]: a count, no name
+            _out("news: %d item(s) dated after this run left out" % later)
     if capture is None and own_book:                              # 1.3.2: the broker's own working stops
         from scripts import ibkr_capture  # noqa: PLC0415
         capture = ibkr_capture.latest(now, out=_out)
@@ -1764,7 +1890,26 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             sym_bars, inf["div_tax_pct"] = net_of_tax(sym_bars, taxes[sym], lot["date"])
         # 1.9.0: a provisional lot has no history - it is never in the ledger
         prev = {} if is_prov else prior_row(ledger, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None)
+        c_key, c_prev = ("", {}) if is_prov or prev or k["lot_carry"] == "off" else carried_row(
+            ledger, sym, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None,
+            lot.get("dates"))                                                          # 1.10.0 [LOT-CARRY]
+        if c_prev:
+            c_prev = rebase_carried(c_prev, sym_bars, _key_day(c_key), lot["date"])
+        if c_prev and k["lot_carry"] == "on":
+            prev = c_prev
         res = exit_levels(sym, lot["entry"], lot["date"], sym_bars, inf, prev, k, today)
+        if res.get("atr_note") and res.get("ok"):                                     # 1.10.0
+            res["why"].append(res["atr_note"])
+        if c_prev and res.get("ok"):
+            norm = num(c_prev.get("StopNorm"))                 # the old stop on today's bars (rebased above)
+            carried = norm * factor_at(sym_bars, lot["date"]) if norm is not None else num(c_prev.get("Stop"))
+            if k["lot_carry"] == "on":
+                res["why"].append("the position's earlier lot record (key %s) is carried: shares were bought or sold "
+                                  "since" % c_key)
+            elif carried is not None and res.get("stop") is not None and carried > res["stop"] * 1.0005:
+                res["why"].append("[observe] the position's earlier lot record carries the stop %s (key %s): this lot's "
+                                  "key starts at %s - carrying it would keep %s" % (
+                                      fmt(carried), c_key, fmt(res["stop"]), fmt(carried)))
         res.update({"name": inf.get("name") or lot["name"], "shares": lot["shares"], "lot": lot_key(sym, lot),
                     "broker_stop": bstop, "prev": prev})
         if labels:                                                                     # 1.6.0 [MARKET-TURN]
@@ -1789,6 +1934,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             res["why"].append("latest negative item: %s" % news[sym]["headline"])
         if (news.get(sym) or {}).get("ignored"):                                       # 1.3.0 [NEWS-NOISE]
             res["why"].append("%d news item(s) ignored: law-firm notice or unconfirmed" % news[sym]["ignored"])
+        if (news.get(sym) or {}).get("future"):                                        # 1.10.0 [NEWS-ASOF]
+            res["why"].append("%d news item(s) dated after this run left out" % news[sym]["future"])
         if lot.get("lots", 1) > 1:                                                     # 1.3.0: the merged basis, stated
             res["why"].append("entry is the weighted price of %d buys; days are counted from the latest buy"
                               % lot["lots"])

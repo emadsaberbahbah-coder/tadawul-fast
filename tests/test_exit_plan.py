@@ -994,7 +994,7 @@ def test_x17b_run_stores_the_brokers_stop(monkeypatch):
     step_env = yaml.safe_load((ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8"))
     step = [s for s in step_env["jobs"]["exit_plan"]["steps"] if "exit_plan.py" in str(s.get("run", ""))][0]
     assert step["env"]["TFB_EXIT_BROKER_FLOOR"] == "${{ vars.TFB_EXIT_BROKER_FLOOR || 'on' }}"
-    assert ep.__version__ >= "1.8.0"                                         # 2026-11-26: 1.7.0, 1.7.1; 27 Nov: 1.8.0
+    assert tuple(int(x) for x in ep.__version__.split(".")) >= (1, 8, 0)                                         # 2026-11-26: 1.7.0, 1.7.1; 27 Nov: 1.8.0
     assert '("exit_plan", "%s", "exit plan")' % ep.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
 
@@ -1665,8 +1665,8 @@ def test_x31i_workflow_and_pins():
     step = [s for s in yaml.safe_load(raw)["jobs"]["exit_plan"]["steps"] if "exit_plan.py" in str(s.get("run", ""))][0]
     assert step["env"]["TFB_EXIT_CAPTURE_LOTS"] == "${{ vars.TFB_EXIT_CAPTURE_LOTS || 'on' }}"
     assert step["env"]["TFB_EXIT_CAPTURE_LOT_DAYS"] == "${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}"
-    assert "# VERSION 1.9.0 (2026-12-01)" in raw
-    assert ep.__version__ == "1.9.0" and "VERSION 1.9.0 (2026-12-01)" in (ep.__doc__ or "")
+    assert "# VERSION 1.9.0 (2026-12-01)" in raw or "# VERSION 1.10.0 (2026-12-04)" in raw
+    assert ep.__version__ in ("1.9.0", "1.10.0") and "1.9.0 (1 Dec 2026)" in (ep.__doc__ or "")
     gs = (ROOT / "apps_script/32_Risk_Watch.gs").read_text(encoding="utf-8")
     assert "/^HOLDINGS \\((\\d+)\\)/" in gs                       # the watch's own anchor: only the HOLDINGS band
     assert ep.PROVISIONAL == "PROVISIONAL"
