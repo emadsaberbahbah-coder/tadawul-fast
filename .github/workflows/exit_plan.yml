@@ -1,8 +1,15 @@
 # =============================================================================
 # 🎯 Exit Plan - the stop and the target of every holding, reviewed every morning
 # -----------------------------------------------------------------------------
-# VERSION 1.9.0 (2026-12-01)
+# VERSION 1.10.0 (2026-12-04)
 #
+# 1.10.0: NO NEWS FROM AFTER THE RUN, AND THE STOP OF A LOT THAT GREW
+# (exit_plan 1.10.0; owner, 4 Dec 2026 19:37 Riyadh, passing on an outside
+# audit). A news item published or first seen more than 5 minutes after the
+# run never tightens a stop: TFB_EXIT_NEWS_ASOF on (default) | off. When
+# shares are bought or sold the lot's key changes; the position's earlier
+# lot record is read: TFB_EXIT_LOT_CARRY observe (default: a note where it
+# would keep a higher stop) | on | off. Rollback: the variables = off.
 # 1.9.0: A POSITION THE BROKER HOLDS AND THE LEDGER DOES NOT YET (exit_plan
 # 1.9.0 [CAPTURE-LOTS]; owner, 1 Dec 2026 09:33 Riyadh). A share the hourly
 # IBKR capture holds and the portfolio ledger does not list is a PROVISIONAL
@@ -174,6 +181,8 @@ jobs:
           TFB_EXIT_STOP_JUDGMENT: ${{ vars.TFB_EXIT_STOP_JUDGMENT || 'observe' }}
           # 1.9.0: a share at the broker and not yet in the ledger is a provisional row of HOLDINGS
           TFB_EXIT_CAPTURE_LOTS: ${{ vars.TFB_EXIT_CAPTURE_LOTS || 'on' }}
+          TFB_EXIT_NEWS_ASOF: ${{ vars.TFB_EXIT_NEWS_ASOF || 'on' }}
+          TFB_EXIT_LOT_CARRY: ${{ vars.TFB_EXIT_LOT_CARRY || 'observe' }}
           TFB_EXIT_CAPTURE_LOT_DAYS: ${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}
           TFB_IBKR_CAPTURE: ${{ vars.TFB_IBKR_CAPTURE || 'on' }}
           TFB_IBKR_CAPTURE_FOLDER_ID: ${{ vars.TFB_IBKR_CAPTURE_FOLDER_ID || '1WbO2y3xMzPU0lKQ3gHJQ28L19IIAQdNH' }}
