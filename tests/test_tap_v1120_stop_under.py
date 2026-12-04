@@ -153,7 +153,7 @@ def test_u10_the_page_and_the_final_decision():
 
 def test_u11_workflow_pin_and_version():
     raw = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
-    assert "TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}" in raw and "# VERSION 1.9.0 (2026-12-04)" in raw
-    assert tap.__version__ == "1.12.0"
-    assert '("today_action_plan", "1.12.0", "today action plan")' in (ROOT / "scripts/verify_deployment.py").read_text(
-        encoding="utf-8")
+    assert "TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}" in raw and "# 1.9.0: A STOP ABOVE THE PRICE IS A SALE" in raw
+    assert tuple(int(x) for x in tap.__version__.split(".")) >= (1, 12, 0)
+    assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (
+        ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")

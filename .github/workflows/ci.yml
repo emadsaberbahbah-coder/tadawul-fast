@@ -2,7 +2,13 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.128 (2026-12-04) -- SELECTION SCENARIOS
+# VERSION 1.1.129 (2026-12-04) -- THE SCORING SWITCH IN THE GATING LANE
+#
+# v1.1.129: run tests/test_scoring_score_only_hold.py in the lean lane. It
+# covers core/scoring.py 5.12.0's SCORING_SCORE_ONLY_FALLBACK switch and ran
+# only in the whole suite, which is advisory (continue-on-error, not in the CI
+# verdict): on 4 Dec PR #1176 was merged 6 minutes before that suite finished.
+# Also tests/test_tap_v1121_late_copy.py (today_action_plan 1.12.1).
 #
 # v1.1.128: run tests/test_selection_scenarios.py (scripts/selection_scenarios.py
 # 1.0.0 and selection_scenarios.yml: recipes of choosing names - near the high
@@ -1609,6 +1615,7 @@ jobs:
             tests/test_today_action_plan.py \
             tests/test_tap_v1110_ticket.py \
             tests/test_tap_v1120_stop_under.py \
+            tests/test_tap_v1121_late_copy.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
             tests/test_ibkr_capture_v140_unread.py \
@@ -1679,6 +1686,7 @@ jobs:
             tests/test_pf_confirm_calendar_failclosed.py \
             tests/test_pf_confirm_session_p168b.py \
             tests/test_scoring_engine_contract.py \
+            tests/test_scoring_score_only_hold.py \
             tests/test_top10_selector.py \
             tests/test_top10_kpi_label_compat.py \
             tests/test_learning_guards.py \

@@ -572,7 +572,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("evidence_board", "1.2.1", "evidence board"),
     # 2026-11-26 (pin only): 1.8.2 -> 1.9.0 (a holding under a standing cash offer whose sale is manual is not asked
     # for a stop: config/corporate_offers.json; TFB_TAP_OFFERS on).
-    ("today_action_plan", "1.12.0", "today action plan"),
+    ("today_action_plan", "1.12.1", "today action plan"),
     ("plan_archive", "1.1.1", "plan archive"),
     ("ibkr_capture", "1.4.0", "ibkr capture"),   # 2026-12-04: 1.4.0 "unread" orders hold cash (1.3.0 "lots")
     # 2026-11-21 (new script, pinned on arrival): _IBKR_NAV_History, _IBKR_Fills and _IBKR_Trades from the daily

@@ -4,7 +4,20 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
-v1.12.0 (2026-12-04)
+v1.12.1 (2026-12-04)
+  1.12.1: [LATE-COPY] THE V2 PAGE'S COPY OF THIS PAGE'S EARLIER ORDER IS A LATE COPY, NOT A DISAGREEMENT (owner, Fri
+         4 Dec 2026 21:54 Riyadh: "full review and analysis check audit for all update that we make today"). Found
+         live the same evening: at 21:22 NMM.US went from BUY to WAIT (price 86.47 above the entry zone), and the
+         runs of 21:22 and 21:42 read PAGES "DISAGREE - do not buy: NMM.US", with a step whose reason said "The Top
+         10 pages size from their own rules and times". Since 1.11.0 the only sized ticket was the v2 page's own copy
+         of this page's order (27_Decision_Pages_v2 fills 'Alloc SAR' / 'Buy qty' from Final_Decisions when it is
+         built), still showing the BUY of this page's earlier run: one decision shown late, not a second opinion. The
+         step stays (the v2 page is the one the owner reads, and it must not be bought from) and so does the red
+         tone, but the words are true now: the tile reads "COPY IS LATE - Top_10_Investments_v2 still shows this
+         page's earlier order - do not buy from it: NMM.US", the step's levels "still shown there: 9 shares, 2,917
+         SAR - this page's earlier order", and its reason says that the v2 page copies this page's order when it is
+         built and that its next build replaces it. A ticket the main Top 10 page sizes on its own, or any other
+         page's sell reading, reads DISAGREE exactly as before. TFB_TAP_LATE_COPY = on (default) | off (= 1.12.0).
   1.12.0: [STOP-UNDER] A STOP ABOVE THE PRICE IS A SALE, AND THE STEP SAYS SO (owner, Fri 4 Dec 2026 21:23 Riyadh,
          full review of the workbook: "see the state of the recommendations"). Reproduced on 4 Dec: AX.US was at
          83.65 on the Exit Plan's live quote (83.45 at 21:19), under the plan's stop of 83.88, with the broker stop at
@@ -375,7 +388,7 @@ ENV
     TFB_TAP_BUY_CAPTURE_MARKET_H (2; 1.3.2), TFB_TAP_BQ (off | on; 1.4.0), TFB_TAP_BQ_TABLE (today_action_plan),
     TFB_TAP_FINAL (on | off; 1.6.0), TFB_TAP_DAY_ORDER (on | off; 1.7.0), TFB_TAP_SOLD_AT_BROKER (on | off; 1.8.0),
     TFB_TAP_ORDER_SIZE (on | off; 1.10.0), TFB_TAP_PRECUT (on | off; 1.10.0), TFB_TAP_TICKET (on | off; 1.11.0),
-    TFB_TAP_STOP_UNDER (on | off; 1.12.0),
+    TFB_TAP_STOP_UNDER (on | off; 1.12.0), TFB_TAP_LATE_COPY (on | off; 1.12.1),
     TFB_BQ_PROJECT, TFB_BQ_DATASET.
 ================================================================================
 """
@@ -390,7 +403,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.12.0"
+__version__ = "1.12.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -917,7 +930,8 @@ def align(plan: Dict[str, Any], t10: Dict[str, Any], v2: Dict[str, Any], precut:
             level, reading = "ok", "ALIGNED: no page sizes it."
         out.append({"symbol": sym, "plan": mine, "main": a, "v2": b, "reading": reading, "level": level,
                     "sized": sized, "held": held, "precut": bool(sized and not buys and sym in last),
-                    "note": note, "copy": copy})                                                    # 1.11.0
+                    "note": note, "copy": copy,                                                     # 1.11.0
+                    "late_copy": bool(level == "hard" and copy and not own)})                       # 1.12.1 [LATE-COPY]
     return out
 
 
@@ -1891,10 +1905,13 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         if a["level"] == "hard":
             src = x["t10"] if T10_TAB in a["sized"] else x["v2"]
             seat = src["seats"][a["symbol"]]
+            late = bool(a.get("late_copy") and k.get("late_copy", True))                # 1.12.1 [LATE-COPY]
             steps.append({"urgency": 4.6, "symbol": a["symbol"], "kind": "skip", "source": " / ".join(a["sized"]),
                           "do": "Do not buy %s from %s: %s." % (a["symbol"], " or ".join(a["sized"]), a["held"]),
-                          "levels": "shown there: %s shares, %s SAR" % (fmt(seat["shares"], 0), fmt(seat["ticket"], 0)),
-                          "why": "Orders come from this page only. The Top 10 pages size from their own rules and "
+                          "levels": ("still shown there: %s shares, %s SAR - this page's earlier order" if late else
+                                     "shown there: %s shares, %s SAR") % (fmt(seat["shares"], 0), fmt(seat["ticket"], 0)),
+                          "why": LATE_COPY_WHY % a["copy"][0] if late else
+                                 "Orders come from this page only. The Top 10 pages size from their own rules and "
                                  "times; the Daily Plan is the one cut for the day."})
     hold_rows = (align_holdings(holdings, x.get("pf") or {}, x.get("pf2") or {}, k["stop_tol"])
                  if x.get("hold_align") else [])
@@ -1926,7 +1943,8 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             "t10": x.get("t10") or {}, "v2": x.get("v2") or {}, "aligned": bool(x), "broker": broker,
             "align_hold": hold_rows, "hold_align": bool(x.get("hold_align")),
             "pf": x.get("pf") or {}, "pf2": x.get("pf2") or {},
-            "cash_src": x.get("cash_src", ""), "funding_reason": funding_reason}
+            "cash_src": x.get("cash_src", ""), "funding_reason": funding_reason,
+            "late_copy": bool(k.get("late_copy", True))}                                # 1.12.1 [LATE-COPY]
 
 
 # ----------------------------------------------------------------------------- #
@@ -2093,20 +2111,49 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     if wait and not hard and not soft and not h_hard and not h_soft:
         t.append(("PAGES", "WAITING FOR THE CUT", "today's plan is cut from 07:20 Riyadh: " + ", ".join(wait), "warn"))
         return t
+    late = late_copies(d.get("align") or [], hard) if d.get("late_copy", True) else []     # 1.12.1 [LATE-COPY]
+    only_late = bool(hard) and len(late) == len(hard)
+    do_not = (late_note(d.get("align") or [], late) if only_late else "do not buy: " + ", ".join(hard)) if hard else ""
     if not h_hard and not h_soft:                                   # 1.4.0, word for word
-        t.append(("PAGES", "DISAGREE" if hard else ("THIS PAGE LEADS" if soft else "ALIGNED"),
-                  ("do not buy: " + ", ".join(hard)) if hard else
+        t.append(("PAGES", ("COPY IS LATE" if only_late else "DISAGREE") if hard else (
+            "THIS PAGE LEADS" if soft else "ALIGNED"),
+                  do_not if hard else
                   (soft_text if soft else "no page sizes anything else"),
                   "bad" if hard else ("warn" if soft else "good")))
         return t
     bad = bool(hard or h_hard)
-    notes = ((["do not buy: " + ", ".join(hard)] if hard else []) +
+    notes = (([do_not] if hard else []) +
              (["another page says sell: " + ", ".join(h_hard)] if h_hard else []))
     if not bad:
         notes = (([soft_text] if soft else []) +
                  ["another stop on Portfolio v2: " + ", ".join(h_soft)])
-    t.append(("PAGES", "DISAGREE" if bad else "THIS PAGE LEADS", " · ".join(notes), "bad" if bad else "warn"))
+    t.append(("PAGES", ("COPY IS LATE" if only_late and not h_hard else "DISAGREE") if bad else "THIS PAGE LEADS",
+              " · ".join(notes), "bad" if bad else "warn"))
     return t
+
+
+LATE_COPY_WHY = ("Orders come from this page only. %s copies this page's order when it is built: what it shows is this "
+                 "page's earlier decision, and its next build replaces it. It is one decision shown late, not a second "
+                 "opinion.")
+
+
+def late_copy_on() -> bool:
+    """1.12.1 [LATE-COPY]: a buy shown only by the v2 page's copy of this page's earlier order is named a late copy,
+    not a disagreement (off = 1.12.0's words)."""
+    return _env("TFB_TAP_LATE_COPY", "on").lower() not in ("off", "0", "false", "no")
+
+
+def late_copies(rows: Sequence[Dict[str, Any]], hard: Sequence[str]) -> List[str]:
+    """1.12.1 [LATE-COPY] (pure): the names of `hard` whose only sized ticket is the v2 page's copy of this page's own
+    earlier order, in the order of `hard`."""
+    late = set(a["symbol"] for a in rows if a.get("level") == "hard" and a.get("late_copy"))
+    return [s for s in hard if s in late]
+
+
+def late_note(rows: Sequence[Dict[str, Any]], late: Sequence[str]) -> str:
+    """1.12.1 [LATE-COPY] (pure): the tile's words when every do-not-buy name is a late copy."""
+    page = next((a["copy"][0] for a in rows if a.get("late_copy") and a.get("copy")), V2_TAB)
+    return "%s still shows this page's earlier order - do not buy from it: %s" % (page, ", ".join(late))
 
 
 def soft_note(rows: Sequence[Dict[str, Any]]) -> str:
@@ -2570,7 +2617,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
          "buy_market_h": _env_num("TFB_TAP_BUY_CAPTURE_MARKET_H", 2, 0.25, 48),
          "day_order": day_order_on(),                               # 1.7.0
          "order_size": order_size_on(), "precut": precut_on(),      # 1.10.0
-         "ticket": ticket_on()}                                     # 1.11.0
+         "ticket": ticket_on(),                                     # 1.11.0
+         "late_copy": late_copy_on()}                               # 1.12.1
     aligned = _env("TFB_TAP_ALIGN", "on").lower() not in ("off", "0", "false", "no")
     hold_align = aligned and hold_align_on()                        # 1.5.0
     retries, sleep = int(_env_num("TFB_TAP_RETRIES", 3, 0, 5)), sleep or time.sleep
