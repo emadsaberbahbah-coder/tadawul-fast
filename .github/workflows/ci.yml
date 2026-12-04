@@ -1606,6 +1606,7 @@ jobs:
             tests/test_daily_plan.py \
             tests/test_market_regime.py \
             tests/test_today_action_plan.py \
+            tests/test_tap_v1110_ticket.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
             tests/test_ibkr_capture_v140_unread.py \
