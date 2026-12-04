@@ -1562,6 +1562,7 @@ jobs:
             tests/test_daily_plan_v1230_seat_wait.py \
             tests/test_daily_plan_v1240_profit_test.py \
             tests/test_daily_plan_v1250_cost.py \
+            tests/test_daily_plan_v1260_price_time.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \
