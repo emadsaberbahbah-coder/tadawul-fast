@@ -223,6 +223,30 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.26.0 (2026-12-04): NO OPEN PICK ON A PRICE FROM THE FUTURE OR ON A TICKET THAT IS NOT WHOLE (owner, 4 Dec 19:37
+Riyadh, passing on an outside audit of the decision path: fix the validity of the buy ticket and the correctness of the
+price time before raising any risk limit or changing the selection weights). Reproduced on 1.25.0:
+  (a) pick_status measured a price's age as (now - quote time) and tested only that it was not over
+      TFB_PLAN_QUOTE_MAX_AGE_H. A quote time 24 hours AFTER the run gave an age of -24 h, which passed: the pick read
+      OPEN on that price. The opportunity builder refuses the same quote ("quote as-of is in the future").
+  (b) parse_utc read the first 19 characters of a time and called them UTC: "2026-12-04 16:00 +03:00" was read as
+      16:00 UTC instead of 13:00 UTC.
+  (c) refresh_status turned a blank stop or limit into 0.0: a ledger row with no stop never reached "at or below the
+      stop" and a row with no lower limit read "inside the entry zone" - OPEN on a ticket that cannot be placed.
+FIX:
+  (a) [QUOTE-FUTURE] a quote time more than TFB_PLAN_QUOTE_FUTURE_MIN minutes (5; 0-60, 0 = no check) after the run
+      reads CHECK - "the price X is dated <n> min after this run (clock tolerance 5 min): not a known quote" - and can
+      neither open nor invalidate the pick, like a price past the age limit. The tolerance covers the clocks of the
+      sync service and the runner; the builder allows 60 seconds on one clock.
+  (b) parse_utc honours a trailing 'Z' or '+HH:MM' / '-HH:MM' / '+HHMM'; a time without one is UTC, as before.
+  (c) [TICKET] with TFB_PLAN_TICKET = on (default) | off, a pick whose ledger row has shares that are not a positive
+      number, a missing or non-positive limit or stop, an inverted range, or a stop not under the lower limit reads
+      CHECK - "the ticket is not whole: <each fault>" - after EXECUTED and an earnings invalidation, before any price
+      test. The Today Action Plan (1.11.0) holds the same ticket from its side.
+The cut, the picks, their sizes and levels are unchanged; a whole ticket and a quote time at or before the run read
+exactly as 1.25.0. The page price still carries the source row's sync time ('Last Updated (UTC)'), not a trade time:
+the sheet has no trade-time column, so a price read from the page (live quote off or failed) is dated by its sync.
+
 1.25.0 (2026-12-03): A TICKET WHOSE COMMISSION IS TOO LARGE A SHARE OF IT WAITS - OFF IN THE CODE, OBSERVE IN THE
 WORKFLOW (owner, 3 Dec 09:29 Riyadh, after the external audit of 3 Dec: "we can start for the improvement also take
 more check and analysis review before doing the update"). The broker's fills give the fee: USD 0.0199 a share, USD
@@ -558,7 +582,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.25.0"
+__version__ = "1.26.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -990,17 +1014,28 @@ def ready_read(c: Dict[str, Any]) -> List[str]:
     return out
 
 
+_TZ_RE = re.compile(r"^(?:\.\d+)?\s*(Z|[+-]\d{2}:?\d{2})\b", re.I)
+
+
 def parse_utc(v: Any) -> Optional[_dt.datetime]:
-    """'2026-11-11 19:22:31' / '2026-11-11T19:22:31Z' / a datetime, as UTC; None when it is not a time."""
+    """'2026-11-11 19:22:31' / '2026-11-11T19:22:31Z' / a datetime, as UTC; None when it is not a time.
+    1.26.0: a trailing offset ('+03:00', '-0500', 'Z') is honoured; a time without one is UTC."""
     if isinstance(v, _dt.datetime):
         return v if v.tzinfo else v.replace(tzinfo=UTC)
-    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?", text(v))
+    raw = text(v)
+    m = re.match(r"^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?", raw)
     if not m:
         return None
     try:
-        return _dt.datetime(*[int(x or 0) for x in m.groups()], tzinfo=UTC)
+        at = _dt.datetime(*[int(x or 0) for x in m.groups()], tzinfo=UTC)
     except ValueError:
         return None
+    z = _TZ_RE.match(raw[m.end():])
+    if z and z.group(1).upper() != "Z":
+        o = z.group(1).replace(":", "")
+        off = _dt.timedelta(hours=int(o[1:3]), minutes=int(o[3:5]))
+        at = at - off if o[0] == "+" else at + off
+    return at
 
 
 def knobs() -> Dict[str, Any]:
@@ -1023,6 +1058,8 @@ def knobs() -> Dict[str, Any]:
         "cut_h": _env_num("TFB_PLAN_CUT_FROM_H", 7, 0, 23),
         "quote_max_h": _env_num("TFB_PLAN_QUOTE_MAX_AGE_H", 96, 0, 720),          # 1.5.0: 0 = no age check
         "quote_time": _env("TFB_PLAN_QUOTE_TIME", "required").lower() not in ("optional", "off", "0", "false", "no"),  # 1.9.1
+        "quote_future_min": _env_num("TFB_PLAN_QUOTE_FUTURE_MIN", 5, 0, 60),     # 1.26.0: 0 = no check
+        "ticket": _env("TFB_PLAN_TICKET", "on").lower() not in ("off", "0", "false", "no"),                         # 1.26.0
         "day_order": _env("TFB_PLAN_DAY_ORDER", "on").lower() not in ("off", "0", "false", "no"),                    # 1.9.2
         "stable": stable_mode(),                                                  # 1.5.0 [TWO-LEVEL]
         "cash_source": cash_source_mode(),                                        # 1.6.0; 1.7.0 adds ibkr
@@ -2507,20 +2544,49 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             "reentry_test": rtest, "seat_wait": swt, "cost": cst}
 
 
+def ticket_fault(qty: Any, low: Any, high: Any, stop: Any) -> str:
+    """1.26.0 [TICKET] (pure): why a pick's ticket cannot be placed as a long buy, or "" when it can - the shares a
+    positive number; the lower limit, the upper limit and the stop above zero; the lower limit at or under the upper;
+    the stop under the lower limit. Every fault is named, joined by '; '."""
+    out: List[str] = []
+    q = num(qty)
+    if q is None or q <= 0:
+        out.append("the share count %s is not a positive number" % (fmt(qty, 0) or text(qty) or "(blank)"))
+    lo, hi, st = num(low), num(high), num(stop)
+    gone = [n for n, v in (("the lower limit", lo), ("the upper limit", hi), ("the stop", st)) if v is None or v <= 0]
+    if gone:
+        names = gone[0] if len(gone) == 1 else ", ".join(gone[:-1]) + " and " + gone[-1]
+        out.append("%s %s missing or not above zero" % (names, "is" if len(gone) == 1 else "are"))
+    if lo is not None and hi is not None and lo > 0 and hi > 0 and lo > hi:
+        out.append("the buy range is inverted (lower limit %s above the upper limit %s)" % (fmt(lo), fmt(hi)))
+    if st is not None and st > 0 and lo is not None and lo > 0 and st >= lo:
+        out.append("the stop %s is not under the buy range (lower limit %s)" % (fmt(st), fmt(lo)))
+    return "; ".join(out)
+
+
 def pick_status(row: Dict[str, Any], price: Optional[float], held: Dict[str, _dt.date], plan_date: _dt.date,
                 earn_days: Optional[float], earn_guard: int, quality: str,
                 quote_at: Optional[_dt.datetime] = None, now: Optional[_dt.datetime] = None,
-                max_age_h: float = 0.0, need_time: bool = False) -> Tuple[str, str]:
+                max_age_h: float = 0.0, need_time: bool = False, fault: str = "",
+                future_min: float = 0.0) -> Tuple[str, str]:
     """Status of a frozen pick now. Order: EXECUTED, INVALIDATED, WAIT, CHECK, OPEN.
     1.5.0 [QUOTE-AGE]: a price older than max_age_h reads CHECK - it can neither open nor invalidate a pick.
-    1.9.1 [QUOTE-TIME]: with need_time and the age limit on, a price whose quote time is not known reads CHECK too."""
+    1.9.1 [QUOTE-TIME]: with need_time and the age limit on, a price whose quote time is not known reads CHECK too.
+    1.26.0 [TICKET]: a ticket fault (ticket_fault) reads CHECK before any price test. [QUOTE-FUTURE]: with future_min
+    above 0, a quote time more than future_min minutes after `now` reads CHECK."""
     bd = held.get(row["symbol"])
     if bd is not None and bd >= plan_date:
         return "EXECUTED", "bought %s" % bd.isoformat()
     if earn_days is not None and 0 <= earn_days <= earn_guard:
         return "INVALIDATED", "earnings in %d day(s)" % earn_days
+    if fault:
+        return "CHECK", "the ticket is not whole: %s" % fault
     if price is None or price <= 0:
         return "CHECK", "no current price"
+    if future_min > 0 and quote_at is not None and now is not None and (quote_at - now).total_seconds() > future_min * 60:
+        ahead = (quote_at - now).total_seconds() / 60.0
+        return "CHECK", "the price %s is dated %s after this run (clock tolerance %d min): not a known quote" % (
+            fmt(price), ("%d h" % (ahead // 60)) if ahead >= 120 else ("%d min" % ahead), future_min)
     if need_time and max_age_h > 0 and now is not None and quote_at is None:      # 1.9.1: no time, no proof it is current
         return "CHECK", "the price %s has no quote time: not shown to be current" % fmt(price)
     if max_age_h > 0 and quote_at is not None and now is not None:
@@ -2602,7 +2668,8 @@ def live_overlay(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, An
 def refresh_status(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]],
                    cal: Dict[str, Dict[str, Any]], held: Dict[str, _dt.date], plan_date: _dt.date,
                    earn_guard: int, stamp: str, live: Optional[Dict[str, str]] = None,
-                   now: Optional[_dt.datetime] = None, max_age_h: float = 0.0, need_time: bool = False) -> None:
+                   now: Optional[_dt.datetime] = None, max_age_h: float = 0.0, need_time: bool = False,
+                   ticket: bool = False, future_min: float = 0.0) -> None:
     for d in day_rows:
         if text(d["Kind"]) != "PICK":
             continue
@@ -2616,8 +2683,9 @@ def refresh_status(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, 
         amt = pre_exdiv_amount(text(d.get("Labels")), q_at, plan_date, session_market(sym, text(d.get("Ccy"))))   # 1.15.0
         shifted = bool(amt and price is not None and price > amt)
         seen = round(price - amt, 4) if shifted else price
+        fault = ticket_fault(d.get("Qty"), d["Zone Low"], d["Zone High"], d["Stop"]) if ticket else ""   # 1.26.0
         st, why = pick_status(row, seen, held, plan_date, (cal.get(sym) or {}).get("earn_days"), earn_guard,
-                              text(d["Cut Quality"]), q_at, now, max_age_h, need_time)
+                              text(d["Cut Quality"]), q_at, now, max_age_h, need_time, fault, future_min)
         if shifted:
             why += " (%s before the %s dividend)" % (fmt(price), fmt(amt))
         if live and sym in live and price is not None:
@@ -3013,7 +3081,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         elif live:
             _out("live prices for %d plan row(s)" % len(live))                       # 1.10.2 [LOG-PRIVACY]
         refresh_status(today_rows, sources, cal, lots["held"], today, k["earn_days"], stamp, live,
-                       now=now, max_age_h=k["quote_max_h"], need_time=k["quote_time"])
+                       now=now, max_age_h=k["quote_max_h"], need_time=k["quote_time"],
+                       ticket=k["ticket"], future_min=k["quote_future_min"])                    # 1.26.0
         first = today_rows[0]
         info["headline"] = "Plan of %s · cut %s Riyadh from the main page's render of %s (%s) · status " \
                            "checked %s" % (day, text(first["Cut At (Riyadh)"]), text(first["Source Render"]),

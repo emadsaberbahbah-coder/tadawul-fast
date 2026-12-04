@@ -1,8 +1,16 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.22.0 (2026-12-03)
+# VERSION 1.23.0 (2026-12-04)
 #
+# 1.23.0: NO OPEN PICK ON A PRICE FROM THE FUTURE OR ON A TICKET THAT IS NOT
+# WHOLE (daily_plan 1.26.0; owner, 4 Dec 19:37 Riyadh, passing on an outside
+# audit). A quote time more than TFB_PLAN_QUOTE_FUTURE_MIN minutes (5; 0 = no
+# check) after the run reads CHECK; a pick whose ledger row has no positive
+# shares, a missing limit or stop, an inverted range or a stop not under the
+# range reads CHECK: TFB_PLAN_TICKET on (default) | off. A trailing time-zone
+# offset on a sheet time is honoured. Rollback: TFB_PLAN_TICKET=off and
+# TFB_PLAN_QUOTE_FUTURE_MIN=0.
 # 1.22.0: A TICKET WHOSE COMMISSION IS TOO LARGE A SHARE OF IT WAITS (daily_plan
 # 1.25.0; owner, 3 Dec 09:29 Riyadh). TFB_PLAN_COST is off | observe | on; the
 # code's default is off (1.24.0, value for value) and this workflow sets
@@ -350,6 +358,8 @@ jobs:
           TFB_PLAN_STABLE_EXIT: ${{ vars.TFB_PLAN_STABLE_EXIT || '67' }}
           TFB_PLAN_QUOTE_MAX_AGE_H: ${{ vars.TFB_PLAN_QUOTE_MAX_AGE_H || '96' }}
           TFB_PLAN_QUOTE_TIME: ${{ vars.TFB_PLAN_QUOTE_TIME || 'required' }}
+          TFB_PLAN_QUOTE_FUTURE_MIN: ${{ vars.TFB_PLAN_QUOTE_FUTURE_MIN || '5' }}
+          TFB_PLAN_TICKET: ${{ vars.TFB_PLAN_TICKET || 'on' }}
           TFB_PLAN_DAY_ORDER: ${{ vars.TFB_PLAN_DAY_ORDER || 'on' }}
           TFB_PLAN_REGIME: ${{ vars.TFB_PLAN_REGIME || 'enforce' }}
           TFB_PLAN_REGIME_BLOCK: ${{ vars.TFB_PLAN_REGIME_BLOCK || 'weak,stress,drawdown,crash_day' }}
