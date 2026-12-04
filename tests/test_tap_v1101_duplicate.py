@@ -90,7 +90,7 @@ def test_d2_one_bigger_order_is_still_1_10_0_and_a_split_order_is_unchanged():
 
 
 def test_d2_off_is_1_9_0_and_the_version(monkeypatch):
-    assert tap.__version__ in ("1.10.1", "1.11.0")
+    assert tap.__version__ in ("1.10.1", "1.11.0", "1.12.0")
     monkeypatch.setenv("TFB_TAP_ORDER_SIZE", "off")
     book = aligned_book()
     assert tap.run_once(False, book=book, now=NOW, capture=_capture(24, 24)) == 0

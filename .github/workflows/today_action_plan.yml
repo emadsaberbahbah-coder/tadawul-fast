@@ -1,8 +1,13 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
-# VERSION 1.8.0 (2026-12-04)
+# VERSION 1.9.0 (2026-12-04)
 #
+# 1.9.0: A STOP ABOVE THE PRICE IS A SALE (today_action_plan 1.12.0). A
+#        holding at or under the plan's stop is not asked to raise or place
+#        a sell stop there; the step says that would sell at market now and
+#        that the Exit Plan acts on the close:
+#        TFB_TAP_STOP_UNDER on (default) | off. Rollback: the variable = off.
 # 1.8.0: A BUY ONLY ON A WHOLE TICKET (today_action_plan 1.11.0). An OPEN
 #        pick whose shares are not a positive number, whose limits or stop
 #        are missing, whose range is inverted or whose stop is not under the
@@ -146,6 +151,7 @@ jobs:
           TFB_TAP_ORDER_SIZE: ${{ vars.TFB_TAP_ORDER_SIZE || 'on' }}
           TFB_TAP_PRECUT: ${{ vars.TFB_TAP_PRECUT || 'on' }}
           TFB_TAP_TICKET: ${{ vars.TFB_TAP_TICKET || 'on' }}
+          TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}
           TFB_TAP_NEWS_MAX_H: ${{ vars.TFB_TAP_NEWS_MAX_H || '24' }}
           TFB_TAP_IBKR_MAX_AGE_H: ${{ vars.TFB_TAP_IBKR_MAX_AGE_H || '30' }}
           TFB_TAP_BUY_CAPTURE_MARKET_H: ${{ vars.TFB_TAP_BUY_CAPTURE_MARKET_H || '2' }}

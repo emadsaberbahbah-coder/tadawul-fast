@@ -4,7 +4,22 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
-v1.11.0 (2026-12-04)
+v1.12.0 (2026-12-04)
+  1.12.0: [STOP-UNDER] A STOP ABOVE THE PRICE IS A SALE, AND THE STEP SAYS SO (owner, Fri 4 Dec 2026 21:23 Riyadh,
+         full review of the workbook: "see the state of the recommendations"). Reproduced on 4 Dec: AX.US was at
+         83.65 on the Exit Plan's live quote (83.45 at 21:19), under the plan's stop of 83.88, with the broker stop at
+         82.00; the step and the FINAL DECISION read "The broker stop on AX.US (82.00) is below the plan's stop
+         (83.88): raise it for all 10 shares." A sell stop placed above the price triggers at once, so that step asks
+         for a sale at market while the Exit Plan's own rule acts on the close ("a broker stop fills intraday; the
+         rule acts on the close"). Now, when the holding's price (the Exit Plan's live quote, else its last close) is
+         at or under the plan's stop, every step that would raise or place a sell stop at the plan's stop (RAISE
+         STOP, no stop working, a stop on part of the shares, a broker stop below the plan's) reads instead: "<sym>
+         is at <price>, at or under the plan's stop <stop>: a sell stop at <stop> now would fill at once - placing it
+         is a sale at market today, not a protective stop. The Exit Plan's rule acts on the close: if <sym> closes at
+         or under <stop>, its next run asks for the sale." followed by what is working at IBKR. The decision stays the
+         Exit Plan's (HOLD until its rule says SELL); the colour is a stop step. A price above the stop, and a holding
+         whose sale is the owner's manual decision under a cash offer (the Exit Plan does not sell it on its stop),
+         read exactly as 1.11.0. TFB_TAP_STOP_UNDER = on (default) | off (= 1.11.0).
   1.11.0: [TICKET] A BUY IS PUBLISHED ONLY ON A WHOLE TICKET (owner, Fri 4 Dec 2026 19:37 Riyadh, passing on an
          outside audit of the decision path: "fix two conditions before raising risk limits or changing the stock
          selection weights: the validity of the buy ticket, and the correctness of the price time"). Reproduced:
@@ -360,6 +375,7 @@ ENV
     TFB_TAP_BUY_CAPTURE_MARKET_H (2; 1.3.2), TFB_TAP_BQ (off | on; 1.4.0), TFB_TAP_BQ_TABLE (today_action_plan),
     TFB_TAP_FINAL (on | off; 1.6.0), TFB_TAP_DAY_ORDER (on | off; 1.7.0), TFB_TAP_SOLD_AT_BROKER (on | off; 1.8.0),
     TFB_TAP_ORDER_SIZE (on | off; 1.10.0), TFB_TAP_PRECUT (on | off; 1.10.0), TFB_TAP_TICKET (on | off; 1.11.0),
+    TFB_TAP_STOP_UNDER (on | off; 1.12.0),
     TFB_BQ_PROJECT, TFB_BQ_DATASET.
 ================================================================================
 """
@@ -374,7 +390,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.11.0"
+__version__ = "1.12.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1335,6 +1351,28 @@ def ticket_on() -> bool:
     return _env("TFB_TAP_TICKET", "on").lower() not in ("off", "0", "false", "no")
 
 
+def stop_under_on() -> bool:
+    """1.12.0 [STOP-UNDER]: a holding priced at or under the plan's stop is not asked to raise or place a sell stop
+    there without saying that it is a sale now (off = 1.11.0)."""
+    return _env("TFB_TAP_STOP_UNDER", "on").lower() not in ("off", "0", "false", "no")
+
+
+def under_stop(h: Dict[str, Any]) -> bool:
+    """1.12.0 [STOP-UNDER] (pure): the holding's price (the Exit Plan's live quote, else its last close) is at or
+    under the plan's stop, so a sell stop at the plan's stop would trigger at once."""
+    last, stop = h.get("last"), h.get("stop")
+    return bool(last and stop and 0 < last <= stop)                # a price above zero at or under the stop
+
+
+def under_text(h: Dict[str, Any], tail: str) -> str:
+    """1.12.0 [STOP-UNDER] (pure): the step for a holding at or under its plan stop. The Exit Plan's rule acts on
+    the close; a sell stop placed above the price fills at once, so placing it is the decision to sell today."""
+    sym, stop = h["symbol"], fmt(h.get("stop"))
+    return ("%s is at %s, at or under the plan's stop %s: a sell stop at %s now would fill at once - placing it is a "
+            "sale at market today, not a protective stop. The Exit Plan's rule acts on the close: if %s closes at or "
+            "under %s, its next run asks for the sale. %s" % (sym, fmt(h.get("last")), stop, stop, sym, stop, tail)).strip()
+
+
 def ticket_problem(p: Dict[str, Any]) -> str:
     """1.11.0 [TICKET] (pure): why the ticket of a pick cannot be published as a long buy, or "" when it can. The
     shares are a positive number; the lower limit, the upper limit and the stop are there and above zero; the lower
@@ -1517,6 +1555,13 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
     def step(urg: float, do: str, levels: str) -> None:
         steps.append({"urgency": urg, "symbol": sym, "do": do, "levels": levels, "why": h.get("why", ""),
                       "source": "Exit_Plan"})
+    # 1.12.0 [STOP-UNDER]; a sale that is the owner's manual decision under a cash offer is not a stop sale, so it
+    # keeps 1.11.0's steps (Codex P2, #1176: the raise was filtered out there, a stop-under step would not be)
+    under = stop_under_on() and under_stop(h) and not offer_manual(h)
+
+    def under_step(tail: str, broker: str) -> None:
+        """1.12.0 [STOP-UNDER]: the price is at or under the plan's stop, so a sell stop there is a sale now."""
+        step(2.0, under_text(h, tail), "last %s · plan stop %s · broker stop %s" % (fmt(h.get("last")), fmt(stop), broker))
     if act == "SELL":
         step(0, "Sell all %s of %s." % (shares, sym), "last %s · stop %s" % (fmt(h.get("last")), fmt(stop)))
     elif act == "TAKE PROFIT":
@@ -1533,6 +1578,9 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
         cover = h.get("broker_cover")
         if raise_covered(h):
             pass                                    # 1.3.0: the broker already carries this stop on every share
+        elif under:
+            under_step("The broker stop now: %s." % (fmt(bs) or ("none" if cover is not None else "not read")),
+                       fmt(bs) or ("none" if cover is not None else "not read"))
         else:
             at_ib = "" if cover is None else " on %s of %s shares" % (fmt(cover, 0), fmt(qty, 0))
             step(2, "Raise the stop on %s to %s for all %s." % (sym, fmt(stop), shares),
@@ -1562,9 +1610,14 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
                       "tendered, place no sell order on them (selling tendered shares can open a short position); if "
                       "not, place a stop at %s for all %s." % (sym, fmt(stop), shares),
                  "plan stop %s · no stop at the broker · tender offer" % fmt(stop))
+        elif state == "none" and under:
+            under_step("No stop order is working at IBKR for %s." % sym, "none")
         elif state == "none":
             step(2.4, "No stop order is working at IBKR for %s: place one at %s for all %s." % (sym, fmt(stop), shares),
                  "plan stop %s · no stop at the broker" % fmt(stop))
+        elif state == "partial" and under:
+            under_step("The stop at IBKR covers %s of %s shares." % (fmt(h["broker_cover"], 0), fmt(qty, 0)),
+                       fmt(bs) or "price not read")
         elif state == "partial":
             step(2.4, "The stop on %s covers %s of %s shares: add a stop at %s for the other %s." % (
                 sym, fmt(h["broker_cover"], 0), fmt(qty, 0), fmt(stop), fmt(qty - h["broker_cover"], 0)),
@@ -1581,6 +1634,8 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
         elif state == "unpriced":
             step(2.5, "Check the stop on %s at IBKR: its price could not be read. The plan's stop is %s." % (sym, fmt(stop)),
                  "plan stop %s" % fmt(stop))
+        elif state == "low" and under:
+            under_step("The broker stop at %s stays working on %s until then." % (fmt(bs), shares), fmt(bs))
         elif state == "low":
             step(2.5, "The broker stop on %s (%s) is below the plan's stop (%s): raise it for all %s." % (
                 sym, fmt(bs), fmt(stop), shares), "plan stop %s · broker stop %s" % (fmt(stop), fmt(bs)))
@@ -1593,6 +1648,8 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
         elif bs is None:
             step(2.5, "Check the broker stop on %s: none was read for it. The plan's stop is %s." % (sym, fmt(stop)),
                  "plan stop %s · broker stop not read" % fmt(stop))
+        elif bs < stop * (1 - tol_pct / 100.0) and under:
+            under_step("The broker stop at %s stays working on %s until then." % (fmt(bs), shares), fmt(bs))
         elif bs < stop * (1 - tol_pct / 100.0):
             step(2.5, "The broker stop on %s (%s) is below the plan's stop (%s): raise it for all %s." % (
                 sym, fmt(bs), fmt(stop), shares), "plan stop %s · broker stop %s" % (fmt(stop), fmt(bs)))
