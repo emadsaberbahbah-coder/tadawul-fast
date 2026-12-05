@@ -23,12 +23,17 @@ cash 24,763.73 and holdings 68,957 => floor 9,372 = the PF page's
 cash_floor, x3 identical digest) is on the commit sheet.
 """
 import copy
+from datetime import datetime, timedelta, timezone
 import hashlib
 import importlib
 import json
 import os
 from pathlib import Path
 import sys
+import time
+import types
+
+import pytest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -36,7 +41,8 @@ from decision_evidence_fixtures import observed_price_fields
 
 ob = importlib.import_module("core.analysis.opportunity_builder")
 
-from decision_evidence_fixtures import build_with_observed_inputs, observed_portfolio
+from decision_evidence_fixtures import (build_with_observed_inputs, held_clock, held_layers, hold_clock,
+                                        observed_portfolio, one_instant)
 
 FX = {"USD": 3.7576, "SAR": 1.0}
 CRIT = ob.make_criteria({"period_months": 3, "required_roi_pct": 12,
@@ -218,6 +224,92 @@ def test_t7_idempotent():
     assert _digest(_build(pct="10")) == _digest(_build(pct="10"))
     assert _digest(_build(pct="10", mode="enforce")) == _digest(_build(pct="10", mode="enforce"))
     assert _digest(_build()) == _digest(_build(pct=""))
+
+
+def test_t7a_during_a_test_the_builders_clock_stands_still():
+    """tests/conftest.py holds it for every test, which is what T2 and T7 above rest on."""
+    first = ob.datetime.now(timezone.utc)
+    time.sleep(0.005)
+    assert ob.datetime.now(timezone.utc) == first and first.tzinfo is not None
+    assert held_layers(ob.datetime) == 1                                       # held once, on the clock that ran
+    assert abs((datetime.now(timezone.utc) - first).total_seconds()) < 60       # before, at this test's own start
+
+
+def test_t7b_two_builds_agree_only_at_one_instant(monkeypatch):
+    """4 Dec 2026: T7 failed on one of two runs of one commit. The rows above are stamped when this file is
+    imported and the builder writes each quote's age at the time of the build, so two builds disagree whenever a
+    rounding step of that age falls between them. Here this test installs a clock of its own (which replaces the
+    held one) and moves it between two builds on purpose."""
+    running, ahead = ob.datetime, {"seconds": 0}
+
+    class Set(running):
+        @classmethod
+        def now(cls, tz=None):
+            return running.now(tz) + timedelta(seconds=ahead["seconds"])
+
+    monkeypatch.setattr(ob, "datetime", Set)
+    age = lambda p: [g["freshness_detail"]["age_min"] for c in p["candidates_rows"] for g in c["gates"]   # noqa: E731
+                     if "freshness_detail" in g]
+    first = _build(pct="10")
+    ahead["seconds"] = 40
+    second = _build(pct="10")
+    assert age(first) and age(first) != age(second) and first != second      # 4 Dec's failure, made certain
+    ahead["seconds"] = 0
+    with one_instant(ob):
+        third = _build(pct="10")
+        ahead["seconds"] = 40                                                # the clock underneath moves again
+        fourth = _build(pct="10")
+        assert ob.datetime.now(timezone.utc) == ob.datetime.now(timezone.utc)
+    assert third == fourth and age(third) == age(fourth)
+    assert ob.datetime is Set                                                # the block put this test's clock back
+
+
+def test_t7c_the_clock_is_held_for_every_module_given_and_put_back(monkeypatch):
+    running = ob.datetime
+    noon = datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc)
+
+    class Noon(running):                                                     # a clock this test installs itself
+        @classmethod
+        def now(cls, tz=None):
+            return noon
+
+    class One(running):                                                      # the clock of a second builder copy
+        @classmethod
+        def now(cls, tz=None):
+            return noon + timedelta(hours=1)
+
+    assert held_clock(Noon).now(timezone.utc) == noon                        # by default: the reading of that clock
+    assert held_layers(Noon) == 1 and held_layers(datetime) == 0             # Noon is made on this test's hold
+    assert held_layers(held_clock(held_clock(Noon))) == 3
+    assert held_clock(Noon, noon - timedelta(hours=5)).now(timezone.utc) == noon - timedelta(hours=5)
+    monkeypatch.setattr(ob, "datetime", Noon)
+    other = types.SimpleNamespace(datetime=One)
+    with one_instant(ob, other):
+        assert ob.datetime is not Noon and other.datetime is not One
+        assert ob.datetime.now(timezone.utc) == noon                         # read from the first module's own clock
+        assert other.datetime.now(timezone.utc) == noon                      # and the same instant for every module
+        riyadh = ob.datetime.now(timezone(timedelta(hours=3)))
+        assert riyadh == noon and riyadh.utcoffset() == timedelta(hours=3)
+        assert ob.datetime.now() == noon.astimezone().replace(tzinfo=None)   # the naive reading is the same instant
+        assert ob.datetime.fromisoformat("2026-12-04T10:00:00+00:00") == noon - timedelta(hours=2)   # the rest works
+    assert ob.datetime is Noon and other.datetime is One
+    with pytest.raises(RuntimeError):
+        with one_instant(ob, other):
+            raise RuntimeError("a failing test body")
+    assert ob.datetime is Noon and other.datetime is One                     # put back after an error too
+    release = hold_clock(ob)
+    assert ob.datetime is not Noon
+    release()
+    release()                                                                # letting go twice is harmless
+    assert ob.datetime is Noon
+
+
+def test_t7d_after_a_test_that_installed_its_own_clock_the_real_one_is_back():
+    """T7b and T7c above install a clock of their own with monkeypatch. If the hold were released before that
+    undo ran, the undo would put the held clock back for good: this test would find it under its own hold, and
+    every later test would read a clock that stopped at T7c."""
+    assert held_layers(ob.datetime) == 1                                       # this test's own hold, nothing under it
+    assert abs((datetime.now(timezone.utc) - ob.datetime.now(timezone.utc)).total_seconds()) < 60
 
 
 # ---- T8 wiring --------------------------------------------------------------------

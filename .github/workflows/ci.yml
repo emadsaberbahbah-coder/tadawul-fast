@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.129 (2026-12-04) -- THE SCORING SWITCH IN THE GATING LANE
+# VERSION 1.1.130 (2026-12-04) -- THE BUILDER'S CLOCK STANDS STILL DURING A TEST
+#
+# v1.1.130: run tests/test_ob_cash_floor_pct.py in the lean lane. Its
+# test_t7_idempotent failed on one of two whole-suite runs of one commit
+# (4 Dec, PR #1177): the builder writes the age of every quote at build time,
+# so two builds differ when a rounding step of an age falls between them.
+# tests/conftest.py now holds the builder's clock during every test, and this
+# file carries the test that proves it does (test_t7a). Six more tests compared
+# two builds the same way, five of them in the blocking lanes.
 #
 # v1.1.129: run tests/test_scoring_score_only_hold.py in the lean lane. It
 # covers core/scoring.py 5.12.0's SCORING_SCORE_ONLY_FALLBACK switch and ran
@@ -1600,6 +1608,7 @@ jobs:
             tests/test_ob_research_quote.py \
             tests/test_ob_pct_text.py \
             tests/test_ob_cap_no_new_money.py \
+            tests/test_ob_cash_floor_pct.py \
             tests/test_executable_quote_conflicts.py \
             tests/test_ob_portfolio_certification.py \
             tests/test_sheet_presentation_contract.py \

@@ -48,7 +48,7 @@ import sys
 
 
 def main():
-    import contextlib, copy, hashlib, importlib.util, io, json, logging, os, tempfile
+    import contextlib, copy, hashlib, importlib.util, io, json, logging, os, tempfile, time
 
     HERE = os.path.dirname(os.path.abspath(__file__))
     ROOT = os.path.abspath(os.path.join(HERE, ".."))
@@ -60,6 +60,7 @@ def main():
 
     from core.analysis import opportunity_builder as ob
     from decision_evidence_fixtures import (build_with_observed_inputs,
+                                            hold_clock,
                                             observed_portfolio,
                                             observed_price_fields)
 
@@ -223,6 +224,16 @@ def main():
         sys.modules["ob_base_v1_27_2"] = base
         spec.loader.exec_module(base)
     VERS = [ob.OPPORTUNITY_BUILDER_VERSION] + ([base.OPPORTUNITY_BUILDER_VERSION] if base else [])
+    # Every payload below is compared with another one, some built much later and some by the base module. This
+    # file runs as its own process, where tests/conftest.py holds nothing: both clocks are held at one instant from
+    # here on, or a rounding step of a quote's age can fall between two builds (it did whenever the steps above
+    # took 2.9 seconds).
+    builders = [ob] + ([base] if base is not None else [])
+    release_clock = hold_clock(*builders)
+    held = [m.datetime.now() for m in builders]
+    time.sleep(0.002)
+    T("P2 every builder reads one clock instant from here on",
+      all(m.datetime.now() == held[0] for m in builders) and held.count(held[0]) == len(held))
 
     # Research + allocate helpers (the test_ob_board_funding pattern).
     BF_CRIT = {"max_selected": 2, "max_per_sector": 1, "max_per_market": 10,
@@ -466,6 +477,7 @@ def main():
     print("\n".join(out))
     print("RESULT %d PASS / %d FAIL, digest %s" % (sum(1 for l in out if l.startswith("PASS")),
                                                   sum(1 for l in out if l.startswith("FAIL")), digest))
+    release_clock()
 
 
 def test_all():
