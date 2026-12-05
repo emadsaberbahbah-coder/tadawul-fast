@@ -9,10 +9,11 @@
 --   forecasts  the holding's own price forecasts for 1M, 3M and 12M (the engine's columns). For most names the 1M
 --              and 3M figures are fixed shares of the 12M (0.18 and 0.42), so the horizons can read differently:
 --              each is held against cash over its own days.
---   cash       the US 13-week Treasury bill (^IRX in market_series_daily): its newest close, used only when it is at
---              most 7 days older than the snapshot. Bought at discount rate d it returns d x 91/360 /
---              (1 - d x 91/360) over its 91 days; over h days that return x h / 91 (h = 30, 91, 365), as
---              v_cash_hurdle_eval: over 365 days it is the bill's bond-equivalent yield.
+--   cash       the US 13-week Treasury bill (^IRX in market_series_daily): its newest close on or before the
+--              snapshot's date, used only when it is at most 7 days older (Codex P2 on #1188: a later quote, from
+--              a market archive that ran on while the portfolio's did not, is never used). Bought at discount rate
+--              d it returns d x 91/360 / (1 - d x 91/360) over its 91 days; over h days that return x h / 91
+--              (h = 30, 91, 365), as v_cash_hurdle_eval: over 365 days it is the bill's bond-equivalent yield.
 --   dividend   what the name paid over the last year, read from its own bars (v_bars_clean): the ratio of close
 --              to adjusted close on the bar nearest a year before the newest bar (358 to 372 days back, on the
 --              same price basis) against the same ratio on the newest bar - the dividends of the year, reinvested.
@@ -25,7 +26,7 @@
 --   No trade cost: the sale is paid whether it is made now or at the end of the period.
 -- VERDICT, in this order:
 --   NO CASH RATE     not a US name: no cash rate of its currency is archived (the bill is a dollar rate)
---   NO DATA          no forecast for the horizon, or no bill rate within 7 days of the snapshot
+--   NO DATA          no forecast for the horizon, or no bill rate in the 7 days up to the snapshot
 --   ABOVE CASH       the price forecast alone is above cash - not proof: the engine's forecasts have run above
 --                    their results (v_forecast_record, v_switch_calibration)
 --   DIVIDEND COVERS  the price forecast is under cash; with the year's dividend it is not
@@ -39,6 +40,7 @@ WITH bill AS (
   SELECT date AS bill_date, close AS rate_pct
   FROM `{{DS}}.market_series_daily`
   WHERE symbol = '^IRX' AND close > 0 AND close < 25
+    AND date <= (SELECT MAX(snapshot_date) FROM `{{DS}}.v_my_portfolio`)
   QUALIFY ROW_NUMBER() OVER (ORDER BY date DESC, captured_at DESC) = 1
 ),
 hz AS (
@@ -111,7 +113,7 @@ j AS (
 c AS (
   SELECT
     j.*,
-    IF(DATE_DIFF(snapshot_date, bill_date, DAY) <= 7,
+    IF(DATE_DIFF(snapshot_date, bill_date, DAY) BETWEEN 0 AND 7,
        100 * (rate_pct / 100 * 91 / 360) / (1 - rate_pct / 100 * 91 / 360) * horizon_days / 91, NULL) AS cash,
     dividend_12m * horizon_days / 365 AS dividend
   FROM j
@@ -155,7 +157,7 @@ SELECT
     WHEN market_group != 'US' THEN CONCAT('no cash rate of ', IFNULL(currency, 'its currency'),
                                           ' is archived: the bill is a dollar rate')
     WHEN price_f IS NULL THEN 'the holding has no forecast for this period'
-    WHEN cash IS NULL THEN 'no bill rate within 7 days of the snapshot'
+    WHEN cash IS NULL THEN 'no bill rate in the 7 days up to the snapshot'
     WHEN price_margin >= 0 THEN 'its own price forecast is above what the bill pays over the same days - not proof: engine forecasts have run above their results'
     WHEN dividend IS NOT NULL AND total_margin >= 0 THEN 'its price forecast is under the bill, but not with the dividend it paid over the last year'
     WHEN dividend IS NULL THEN 'its price forecast is under what the bill pays over the same days, and no dividend could be read from its bars'

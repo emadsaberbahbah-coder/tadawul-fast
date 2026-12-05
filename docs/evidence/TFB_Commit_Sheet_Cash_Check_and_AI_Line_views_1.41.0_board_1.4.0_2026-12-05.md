@@ -72,6 +72,13 @@ are read on US listings only). The AI line reads 0 %, against the project's them
 A string escape BigQuery does not read (`''` inside a string) was found when the full body was run, and fixed before
 the pins were taken. Case v72 now refuses it in both views.
 
+**Codex review (P2), fixed.** `v_hold_vs_cash` took the newest bill quote of all and accepted it when it was at most
+7 days older than the snapshot, so a quote from after the snapshot passed (a negative age). That can happen when the
+market archive runs on while the portfolio archive does not. The view now takes the newest quote on or before the
+snapshot's date, and only when it is 0 to 7 days old. Case v72 checks both parts. Three mutants were caught: the date
+limit removed, the old `<= 7` and `-7 to 7`. The corrected body was run in BigQuery: 27 rows, the quote of 4 Dec
+against the snapshot of 5 Dec.
+
 ## Owner steps
 
 1. Merge.

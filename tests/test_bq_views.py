@@ -421,7 +421,7 @@ PENDING = {
     # apply_bq_views 1.41.0 (5 Dec 2026): the holdings against the 13-week Treasury bill and what a forecast under
     # cash has been followed by (research only)
     "v_cash_hurdle_eval": "6c63023dc30300217803d1853451baad2b3805323a7cf3cd0bd1e92ab6c0019d",
-    "v_hold_vs_cash": "1d4f95d49db3e8b02a746e7f779bc29d90c02e78d68a1aeed047747f1971ab85",
+    "v_hold_vs_cash": "1afa8cf859d88e988622434b9ef239e39b0908287e0d2433b8bfba22d9c71772",
 }
 EXPECTED_ORDER = [
     "f_cell", "f_num", "f_ts", "f_col", "f_at", "f_ts_utc",
@@ -4943,9 +4943,13 @@ def case_v72():
     bill = "100 * (rate_pct / 100 * 91 / 360) / (1 - rate_pct / 100 * 91 / 360)"
     quote = "WHERE symbol = '^IRX' AND close > 0 AND close < 25"
     assert ec.count(bill) == hc.count(bill) == 1 and ec.count(quote) == hc.count(quote) == 1
-    assert "WHERE DATE_DIFF(d, bill_date, DAY) <= 7" in ec and "IF(DATE_DIFF(snapshot_date, bill_date, DAY) <= 7," in hc
+    assert "WHERE DATE_DIFF(d, bill_date, DAY) <= 7" in ec
     assert "LAST_VALUE(b.rate_pct IGNORE NULLS) OVER w AS rate_pct" in ec          # as of the record's day
-    assert "QUALIFY ROW_NUMBER() OVER (ORDER BY date DESC, captured_at DESC) = 1" in hc   # the newest close
+    # the holdings: the newest close on or before the snapshot, 0 to 7 days old - never a later quote (Codex P2, #1188)
+    assert ("WHERE symbol = '^IRX' AND close > 0 AND close < 25\n"
+            "    AND date <= (SELECT MAX(snapshot_date) FROM `{{DS}}.v_my_portfolio`)\n"
+            "  QUALIFY ROW_NUMBER() OVER (ORDER BY date DESC, captured_at DESC) = 1") in hc
+    assert "IF(DATE_DIFF(snapshot_date, bill_date, DAY) BETWEEN 0 AND 7," in hc and "<= 7," not in hc
     # the evidence: the records v_switch_calibration reads, US only, split at cash, the fixed rule on the daily gap
     for frag in ("WHERE in_engine_cohort", "AND market = 'US'",
                  "ABS(target_roi_pp) < 100 AND ABS(engine_roi_pp) < 100",

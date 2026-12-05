@@ -16,7 +16,8 @@ the rest - each group's result less the bill, how often it beat the bill,
 and the daily gap (days with 3 names or more on each side) with its
 overlap-adjusted t, both halves and the fixed reading of v_signal_edge.
 v_hold_vs_cash (154): per holding and horizon (1M, 3M, 12M), its own price
-forecast, the bill over the same days (a discount rate d returns
+forecast, the bill over the same days (its newest quote on or before the
+snapshot, 0 to 7 days old - Codex P2 on #1188; a discount rate d returns
 d x 91/360 / (1 - d x 91/360) over 91 days, pro rata), the dividend it paid
 over the last year read from its own bars (v_bars_clean: close / adjusted
 close a year back against the newest bar, one price basis, 0-30 %), the
