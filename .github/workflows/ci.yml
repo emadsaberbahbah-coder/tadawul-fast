@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.130 (2026-12-04) -- THE BUILDER'S CLOCK STANDS STILL DURING A TEST
+# VERSION 1.1.131 (2026-12-05) -- THE LABEL STABILITY
+#
+# v1.1.131: run tests/test_decision_ledger_v110_stability.py right after
+# tests/test_decision_ledger.py: scripts/decision_ledger.py 1.1.0
+# [LABEL-STABILITY] - per ledger day, how many INVEST names still read INVEST
+# the next day and 3 days later, a shadow label "INVEST on 2 of the last 3
+# days" beside it, why names left INVEST, today's names with their days on the
+# label. Observe only.
+#
+# (1.1.130, 2026-12-04) -- THE BUILDER'S CLOCK STANDS STILL DURING A TEST
 #
 # v1.1.130: run tests/test_ob_cash_floor_pct.py in the lean lane. Its
 # test_t7_idempotent failed on one of two whole-suite runs of one commit
@@ -11,6 +20,8 @@
 # tests/conftest.py now holds the builder's clock during every test, and this
 # file carries the test that proves it does (test_t7a). Six more tests compared
 # two builds the same way, five of them in the blocking lanes.
+#
+# (1.1.129, 2026-12-04) -- THE SCORING SWITCH IN THE GATING LANE
 #
 # v1.1.129: run tests/test_scoring_score_only_hold.py in the lean lane. It
 # covers core/scoring.py 5.12.0's SCORING_SCORE_ONLY_FALLBACK switch and ran
@@ -1648,6 +1659,7 @@ jobs:
             tests/test_earnings_expectations.py \
             tests/test_selection_audit.py \
             tests/test_decision_ledger.py \
+            tests/test_decision_ledger_v110_stability.py \
             tests/test_adaptive_book.py \
             tests/test_selection_scenarios.py \
             tests/test_validate_dashboard_decision_surface.py \
