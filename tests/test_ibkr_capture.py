@@ -237,7 +237,7 @@ def test_c6_what_the_broker_paid_for_each_position():
         {"contract_description": "HHH", "position": 6.0, "average_price": 0.0, "currency": "usd"},
         {"contract_description": "ZZZ", "position": 0.0, "average_price": 8.0, "currency": "USD"}]}
     p = ic.parse(capture(positions=pos), CREATED, NOW)
-    assert p["ok"] and ic.__version__ in ("1.3.0", "1.4.0")
+    assert p["ok"] and tuple(int(x) for x in ic.__version__.split(".")) >= (1, 3, 0)
     lots = p["lots"]
     assert set(lots) == set(p["positions"]) == {"AAA.US", "BBB.US", "CCC.US", "DDD.US", "EEE.US", "FFF.US", "GGG.US", "HHH.US"}
     assert lots["AAA.US"] == {"qty": 40.0, "avg": 50.25, "ccy": "USD"}                            # the class is not kept

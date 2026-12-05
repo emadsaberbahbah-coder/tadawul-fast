@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.131 (2026-12-05) -- THE LABEL STABILITY
+# VERSION 1.1.132 (2026-12-05) -- A BUY WITHOUT A USABLE PRICE
+#
+# v1.1.132: run tests/test_ibkr_capture_v141_unpriced_buy.py right after
+# tests/test_ibkr_capture_v140_unread.py: scripts/ibkr_capture.py 1.4.1
+# [UNPRICED-BUY] - a working buy whose price or share count is zero, below
+# zero or not a number holds an unknown amount of cash, so the plan pages
+# stop using the broker's cash for funding instead of showing it as free
+# (outside review, 5 Dec 2026, finding 1).
+#
+# (1.1.131, 2026-12-05) -- THE LABEL STABILITY
 #
 # v1.1.131: run tests/test_decision_ledger_v110_stability.py right after
 # tests/test_decision_ledger.py: scripts/decision_ledger.py 1.1.0
@@ -1641,6 +1650,7 @@ jobs:
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
             tests/test_ibkr_capture_v140_unread.py \
+            tests/test_ibkr_capture_v141_unpriced_buy.py \
             tests/test_ibkr_history.py \
             tests/test_exit_plan.py \
             tests/test_exit_plan_offers.py \
