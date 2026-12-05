@@ -1,7 +1,18 @@
 /**
  * 01_Menu.gs
  * Emad Bahbah Financial Advisor — Tadawul Tracker Menu Bar
- * Version: 2.20.3
+ * Version: 2.20.4
+ *
+ * v2.20.4 REFORMAT ALL SHEETS SAYS WHERE IT STOPPED (2026-12-06)
+ * --------------------------------------------------------------------------
+ * 05_Refresh.gs v1.21.0 stops 'Reformat All Sheets' between pages before the
+ * 6-minute limit and continues on the next run. The action's message now
+ * comes from the result: a stopped run says how many pages are left and the
+ * page the next run continues from; a finished run with failed pages - in
+ * this run or an earlier one of the same pass (failedPages) - names them
+ * (before, it always read 'All supported sheets were reformatted.').
+ * The menu structure, titles and every other action are unchanged.
+ * Added: menuReformatMessageCore_. Removed: 0.
  *
  * v2.20.3 DECISION PAGES v2 — MENU-BAR ENTRY (2026-10-20)
  * --------------------------------------------------------------------------
@@ -411,7 +422,7 @@
  *    page-specific function is not available.
  */
 'use strict';
-var SCRIPT_MENU_VERSION = '2.20.3';
+var SCRIPT_MENU_VERSION = '2.20.4';
 var ROOT_MENU_TITLE_ = '👤 Emad Bahbah Financial Advisor';
 /* =========================================================
  * Lifecycle
@@ -1246,8 +1257,33 @@ function menuTrimCurrentSheetToExpectedColumns_() {
 }
 function menuReformatAllSheets_() {
   return invokeMenuAction_('Reformat All Sheets', function () {
-    return menuCallFirstAvailable_(['reformatAllSheets_', 'reformatAllSheets'], [], 'reformatAllSheets_() not found. Deploy 05_Refresh.gs v1.11.2 or later.');
-  }, { successMessage: 'All supported sheets were reformatted.' });
+    var res = menuCallFirstAvailable_(['reformatAllSheets_', 'reformatAllSheets'], [], 'reformatAllSheets_() not found. Deploy 05_Refresh.gs v1.11.2 or later.');
+    /* v2.20.4: the message comes from the result (05_Refresh.gs v1.21.0 may stop early). */
+    var ui = SpreadsheetApp.getUi();
+    ui.alert(ROOT_MENU_TITLE_, menuReformatMessageCore_(res), ui.ButtonSet.OK);
+    return res;
+  }, { showSuccess: false });
+}
+function menuReformatMessageCore_(res) {
+  var r = res || {};
+  var seconds = ((Number(r.durationMs) || 0) / 1000).toFixed(2);
+  var tail = '\n\nAction: Reformat All Sheets\nDuration: ' + seconds + ' sec';
+  var failed = Number(r.failCount) || 0;
+  var failedPages = (r.failedPages && r.failedPages.length) ? r.failedPages : null;
+  if (r.partial) {
+    return 'Reformatted ' + (Number(r.successCount) || 0) + ' page(s) in this run' +
+      (failed ? ' (' + failed + ' failed, see _Run_Log)' : '') + '; ' + (Number(r.remaining) || 0) + ' page(s) left.\n\n' +
+      'Run "Reformat All Sheets" again to continue from ' + r.nextPage + '.' +
+      (failedPages ? '\nFailed so far: ' + failedPages.join(', ') + '.' : '') + tail;
+  }
+  if (failedPages) {
+    return 'Reformat finished with ' + failedPages.length + ' failed page(s): ' + failedPages.join(', ') + '.\n\n' +
+      'Open each one and use "Apply Format To Current Page" (see _Run_Log).' + tail;
+  }
+  if (failed) {
+    return 'Reformat finished: ' + (Number(r.successCount) || 0) + ' page(s) ok, ' + failed + ' failed (see _Run_Log).' + tail;
+  }
+  return 'All supported sheets were reformatted.' + tail;
 }
 function menuVerifyFormatVersion_() {
   return invokeMenuAction_('Verify Format Version', function () {

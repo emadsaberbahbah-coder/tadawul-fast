@@ -2018,6 +2018,7 @@ jobs:
             tests/test_analysis_fallback_publication.py \
             tests/test_analysis_compact_shape.py \
             tests/test_refresh_v1200_failed_ledger.py \
+            tests/test_refresh_v1210_reformat_resume.py \
             tests/test_reviewed_instrument_classes.py \
             tests/test_sukuk_industry_classification.py \
             tests/test_analysis_sheet_rows_rank_withheld.py \

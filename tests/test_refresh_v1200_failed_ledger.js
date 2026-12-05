@@ -27,7 +27,10 @@ const path = require('path');
 const vm = require('vm');
 const ROOT = path.join(__dirname, '..');
 const FILE = path.join(ROOT, 'apps_script', '05_Refresh.gs');
-const NEW = fs.readFileSync(FILE, 'utf8');
+// 6 Dec 2026: the delivered file is v1.21.0 [REFORMAT-RESUME]; this harness tests the v1.20.0 file, rebuilt from it
+// through tests/js/refresh_history.js (SHA-256 pinned). An empty rebuild fails R1 loudly.
+const HISTORY = require('./js/refresh_history.js');
+const NEW = HISTORY.v1200Source(fs.readFileSync(FILE, 'utf8'));
 
 const crypto = require('crypto');
 const EDITS = JSON.parse(fs.readFileSync(path.join(__dirname, 'js', 'refresh_edits_v1200.json'), 'utf8'));
