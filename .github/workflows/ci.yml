@@ -2,6 +2,14 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.138 (2026-12-05) -- NO PORTFOLIO SYMBOL IN A PUBLIC RUN LOG
+#
+# v1.1.138: run tests/test_public_log_privacy.py (news_archive_collector
+# 1.4.1, audit_full_refresh_coverage 1.3.4, send_digest 2.1.3: this
+# repository is public, so its run logs and artifacts are public; the three
+# scripts printed portfolio symbols and now print counts) beside
+# tests/test_secret_redaction.py.
+#
 # VERSION 1.1.137 (2026-12-05) -- CASH AS THE FLOOR, AND HOW MUCH SITS ON AI
 #
 # v1.1.137: run tests/test_theme_exposure.py (scripts/theme_exposure.py
@@ -1657,6 +1665,7 @@ jobs:
             tests/test_ci_required_verdict.py \
             tests/test_ci_full_history.py \
             tests/test_secret_redaction.py \
+            tests/test_public_log_privacy.py \
             tests/test_task_error_redaction.py \
             tests/test_de_forecast_score_basis.py \
             tests/test_portfolio_fee_basis.py \

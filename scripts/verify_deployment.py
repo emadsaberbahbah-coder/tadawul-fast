@@ -293,7 +293,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("workflow_activation_receipt", "1.0.1", "non-secret DQ/tracker execution receipts"),
     ("run_inline_page_recovery", "1.2.1", "recovery with child write-receipt retention"),
     ("approved_universe_scope", "1.0.1", "approved exact physical roster membership"),
-    ("audit_full_refresh_coverage", "1.3.3", "read-only full row coverage audit"),
+    # 2026-12-05 (pin only): 1.3.3 -> 1.3.4 (the printed and uploaded report is public_payload(): no holding symbol;
+    # payload(), rules, verdicts and exit codes unchanged).
+    ("audit_full_refresh_coverage", "1.3.4", "read-only full row coverage audit"),
     # 2026-10-28 (audit; pin only, SCRIPT_VERSION unchanged): 1.3.3 -> 1.3.4
     # (the FEED banner detail keeps up to 1,000 characters).
     ("validate_dashboard", "1.3.5", "scoped literal contract and native cockpit validation"),   # 2026-11-21: v1.3.5 transient Sheets reads waited out
@@ -357,7 +359,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-10-28 (audit; pin only): 1.19.0 -> 1.20.0 (send-time label and
     # session hours from the IANA zones).
     ("run_daily_brief", "1.20.0", "daily brief"),
-    ("send_digest", "2.1.2", "digest"),
+    # 2026-12-05 (pin only): 2.1.2 -> 2.1.3 (no portfolio symbol in the public run log; the e-mail is unchanged).
+    ("send_digest", "2.1.3", "digest"),
     # 2026-10-27 (A4; pin only): 1.1.4 -> 1.2.0 (TFB_CAL_LAST_REPORT, default off).
     # 2026-11-03 (pin only, SCRIPT_VERSION unchanged): 1.2.0 -> 1.3.0 (the
     # Dividend_Events tab behind vars.TFB_CAL_DIVIDENDS, default off;

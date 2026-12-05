@@ -134,7 +134,14 @@ from typing import Any, Dict, List, Optional, Tuple
 #   TFB_SYNC_STATUS_STAMP is armed — until then the gate blocks, which is
 #   the correct fail-closed answer.
 # =============================================================================
-__version__ = "2.1.2"
+__version__ = "2.1.3"
+# v2.1.3 (2026-12-05): no portfolio symbol in the public run log. This
+# repository is public, so its Actions logs are public; run 47539688546 (5 Dec)
+# printed the ledger's inactive symbols and "holdings excluded from SELL/SWAP:"
+# with names. Those lines, the issuer-swap note and the "email sent" line now
+# print counts only (the e-mail itself is unchanged), and a dry run prints the
+# preview (subject, recipients, body) only when DIGEST_PREVIEW_STDOUT=1 is set,
+# never by default. Selection, gates, the e-mail and exit codes are unchanged.
 # v2.1.2 (2026-10-14): retain both displayed Top10 cash titles in the state
 # brief. Exactly one valid Selected/Passed strip is required; ambiguous strips
 # stay unknown. Entered cash is never renamed as funding/deployable evidence.
@@ -861,7 +868,7 @@ def _load_inactive_symbols(read_range, sheet_id: str) -> set:
         status = _norm(row[st_i]) if st_i < len(row) else ""
         if status in _LEDGER_INACTIVE_TOKENS:
             out.add(sym)
-    _log(f"ledger '{page}': {len(out)} inactive symbol(s)" + (f" ({', '.join(sorted(out))})" if out else ""))
+    _log(f"ledger '{page}': {len(out)} inactive symbol(s)")   # v2.1.3: names stay out of the public log
     return out
 
 
@@ -881,8 +888,13 @@ def _filter_holdings(rows: List[Dict[str, Any]], inactive: set) -> List[Dict[str
             dropped.append(f"{sym}(qty<=0)")
             continue
         kept.append(r)
-    if dropped:
-        _log("holdings excluded from SELL/SWAP: " + ", ".join(dropped))
+    if dropped:   # v2.1.3: counts by reason only, no symbol in the public log
+        reasons: Dict[str, int] = {}
+        for item in dropped:
+            why = item[item.find("(") + 1:-1] if item.endswith(")") and "(" in item else "other"
+            reasons[why] = reasons.get(why, 0) + 1
+        _log(f"holdings excluded from SELL/SWAP: {len(dropped)} ("
+             + ", ".join(f"{k} {v}" for k, v in sorted(reasons.items())) + ")")
     return kept
 
 
@@ -1009,7 +1021,7 @@ def _pick_best_swap(
     # BUY BBDO.US) is share-class churn, not a portfolio improvement.
     ks, kb = _issuer_key(best_sell.get("name")), _issuer_key(best_buy.get("name"))
     if ks and ks == kb:
-        _log(f"swap suppressed: {best_sell['symbol']} -> {best_buy['symbol']} share one issuer")
+        _log("swap suppressed: its two legs share one issuer")   # v2.1.3: no symbol in the public log
         return None
     return (best_sell, best_buy)
 
@@ -1154,6 +1166,10 @@ def _send_email(subject: str, text: str, html: str, dry_run: bool) -> int:
     msg.attach(MIMEText(text, "plain", "utf-8"))
     msg.attach(MIMEText(html, "html", "utf-8"))
 
+    if dry_run and not _env_bool("DIGEST_PREVIEW_STDOUT", False):   # v2.1.3: the run log is public
+        _log(f"DRY RUN — email not sent. Preview withheld from the public log ({len(text.splitlines())} text line(s), "
+             f"{len(recips)} recipient(s)); set DIGEST_PREVIEW_STDOUT=1 to print it where the log is private.")
+        return 0
     if dry_run:
         _log("DRY RUN — email not sent. Preview below:")
         print("-" * 70)
@@ -1189,7 +1205,7 @@ def _send_email(subject: str, text: str, html: str, dry_run: bool) -> int:
                 if user:
                     s.login(user, pwd)
                 s.sendmail(msg["From"], recips, msg.as_string())
-        _log(f"email sent to {len(recips)} recipient(s): {subject}")
+        _log(f"email sent to {len(recips)} recipient(s)")   # v2.1.3: the subject names the picks
         return 0
     except Exception as exc:  # noqa: BLE001
         _log(f"ERROR sending email: {exc}")
