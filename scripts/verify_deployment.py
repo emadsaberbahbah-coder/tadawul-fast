@@ -591,8 +591,10 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("selection_audit", "1.3.0", "selection audit"),
     # 2026-12-04 (new script, pinned on arrival): the decision ledger - each archived snapshot day frozen once into
     # BigQuery (decision_ledger, append-only) with the rating rule, the first binding gate and the trial flags, and the
-    # Decision_Ledger tab; observe only, nothing reads either to decide.
-    ("decision_ledger", "1.0.0", "decision ledger"),
+    # Decision_Ledger tab; observe only, nothing reads either to decide. 1.1.0 (2026-12-05) [LABEL-STABILITY]: the tab
+    # also shows how long an INVEST label lasts, a shadow 2-of-3 label beside it, why names left INVEST, and today's
+    # names with their days on the label; the ledger's layout is unchanged.
+    ("decision_ledger", "1.1.0", "decision ledger"),
     # 2026-12-04 (new script, pinned on arrival): the adaptive book - a broad, diversified daily book (eligible pool,
     # 3 best of each sector by a composite, inverse-volatility weights) booked once a day into BigQuery
     # (adaptive_book) and scored against the investable names and SPY; the Adaptive_Book tab; observe only.
