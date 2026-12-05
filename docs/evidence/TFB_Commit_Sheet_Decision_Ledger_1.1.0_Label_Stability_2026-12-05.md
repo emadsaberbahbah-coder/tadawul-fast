@@ -52,7 +52,7 @@ The run log adds one line of counts (never a symbol).
 
 The replay of 4 Dec had four causes. Read again on the whole ledger (312 exits, 31 Oct to 4 Dec), 28 of the exits
 had the momentum score cut by 5 points or more while the price held or rose: on average the momentum score fell 12
-points. This is the page's RSI (a plain 14-bar average) losing old up-days from its window, the GSL.US case of 1 Dec.
+points. This is the page's RSI (a plain 14-bar average) losing old up-days from its window.
 They sat inside "on the line" (23) and "growth" (5). Split out:
 
 | Cause | 4 Dec replay | 1.1.0 |
@@ -80,9 +80,9 @@ the 34-day replay (68% to 81%, 48% to 55%): the window holds the collapse of the
 Nov, while the market gate was on hold).
 
 The last 7 ledger days (28 Nov to 4 Dec) had 10 exits: 5 where the price fell with the momentum cut, 1 with the
-momentum cut while the price rose (GSL.US), 3 on a growth-score move (EFC.US, MBIN.US and RNST.US; RNST.US left on a
-Sunday-to-Monday step with the same price, its growth score 65.86 to 50.33), none on the line, and 1 that left the
-tradable list (PINE.US). On 4 Dec one name read INVEST (NMM.US, on 3 of 3 and 5 of 5 days, overall 71.3).
+momentum cut while the price rose, 3 on a growth-score move (one of them left on a Sunday-to-Monday step at the same
+price, its growth score 65.86 to 50.33), none on the line, and 1 that left the tradable list. On 4 Dec one name read
+INVEST, on 3 of 3 and 5 of 5 days, overall 71.3. (The repository is public: the names are on the page, not here.)
 
 The script's own computations were checked against the independent query on the real rows of 24 Nov to 4 Dec
 (11 ledger days, 11 names): every count of (a) matched, and the exits and today's names were the ones above.
@@ -92,7 +92,7 @@ The script's own computations were checked against the independent query on the 
 The page shows when each day's snapshot was taken, because this repository's scheduled runs start late: the archive's
 02:05 Riyadh schedule started between 4.6 and 23 hours late over the last eight days. So a ledger day is not always
 the same point of the US trading day: 2 Dec was taken during the US session, 3 Dec after the close, 4 Dec before the
-open. The label can also change on a day without a US session (RNST.US above).
+open. The label can also change on a day without a US session (the Sunday-to-Monday exit above).
 
 ## Checks
 

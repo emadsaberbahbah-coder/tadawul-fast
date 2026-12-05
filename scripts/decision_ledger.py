@@ -515,7 +515,7 @@ def exit_cause(before: Dict[str, Any], after: Optional[Dict[str, Any]]) -> str:
         return "other"
     p0, p1, m0, m1 = before.get("price"), after.get("price"), before.get("momentum"), after.get("momentum")
     if None not in (p0, p1, m0, m1) and m1 <= m0 - MOMENTUM_CUT:
-        return "momentum" if p1 < p0 else "momentum_held"   # held or rose: the 14-day RSI window (GSL.US, 1 Dec)
+        return "momentum" if p1 < p0 else "momentum_held"   # held or rose: the 14-bar RSI window
     g0, g1 = before.get("growth"), after.get("growth")
     if None not in (g0, g1) and abs(g1 - g0) >= GROWTH_MOVE:
         return "growth"
