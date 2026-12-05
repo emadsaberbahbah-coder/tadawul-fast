@@ -2,7 +2,23 @@
 # core/providers/yahoo_fundamentals_provider.py
 """
 ================================================================================
-Yahoo Finance Fundamentals Provider -- v6.9.1
+Yahoo Finance Fundamentals Provider -- v6.10.0
+================================================================================
+v6.10.0 -- [DIV-UNITS] DIVIDEND YIELD IN PERCENT POINTS, PAYOUT AS A FRACTION
+WHY (archive check, v_universe 23 Nov - 5 Dec 2026): Yahoo's dividendYield
+arrives in PERCENT POINTS (0.30 means 0.30%) while payoutRatio is a fraction.
+_as_fraction() guesses the unit from the size (> 1.5 -> / 100), so every
+yield of 1.5% or less is read 100x too large: AAPL.US was published at a
+30.00% yield on Yahoo days (EODHD's own value for it is 0.003, i.e. 0.30%),
+yields between 0.30% and 1.5% are nulled by the engine's 0.30 ceiling, and
+on 5 Dec only 4 of 6,569 Global_Markets equity rows sat between 0.5% and
+1.5%. The same guess divides a payout above 150% by 100.
+CHANGE (TFB_DIVIDEND_UNITS, default off = byte-identical): observe tags each
+value the field contract would change ("dividend_units:<field>:yahoo:
+observe"); enforce publishes dividendYield / 100 and payoutRatio as given
+and tags "dividend_units:<field>:yahoo". The fundamentals cache key gains
+"divo1:" / "div1:" so a patch cached under one contract is never served
+under another (Redis included).
 ================================================================================
 v6.9.1 -- PRODUCER-OWNED MARGIN UNIT RECEIPTS (TFB-05)
 Yahoo margin fields are fractions: preserve their quantities, including genuine
@@ -293,7 +309,7 @@ logger.addHandler(logging.NullHandler())
 # =============================================================================
 
 PROVIDER_NAME = "yahoo_fundamentals"
-PROVIDER_VERSION = "6.9.1"
+PROVIDER_VERSION = "6.10.0"
 VERSION = PROVIDER_VERSION
 PROVIDER_BATCH_SUPPORTED = True
 
@@ -897,6 +913,62 @@ def _as_fraction(x: Any) -> Optional[float]:
     if v is None:
         return None
     return v / 100.0 if abs(v) > 1.5 else v
+
+
+# v6.10.0 [DIV-UNITS] dividend yield / payout ratio field contract.
+_DIV_UNITS_ENV = "TFB_DIVIDEND_UNITS"
+_DIV_UNITS_TAG = "dividend_units"
+
+
+def _dividend_units_mode() -> str:
+    """v6.10.0 [DIV-UNITS]: TFB_DIVIDEND_UNITS = off (default) | observe |
+    enforce. Explicit words only ("1"/"true"/"on" read as off). Read at call
+    time. The same words drive eodhd_provider, yahoo_chart_provider and
+    data_engine_v2."""
+    raw = (os.getenv(_DIV_UNITS_ENV) or "").strip().lower()
+    return raw if raw in ("observe", "enforce") else "off"
+
+
+def _dividend_units_cache_segment() -> str:
+    """Fundamentals cache key segment: '' when off (key byte-identical),
+    'divo1:' in observe, 'div1:' in enforce."""
+    mode = _dividend_units_mode()
+    if mode == "enforce":
+        return "div1:"
+    if mode == "observe":
+        return "divo1:"
+    return ""
+
+
+def _pct_points_to_fraction(x: Any) -> Optional[float]:
+    """A value the supplier ships in percent points -> fraction, always / 100.
+    No size test: 0.30 from dividendYield means 0.30%."""
+    v = safe_float(x)
+    if v is None:
+        return None
+    return v / 100.0
+
+
+def _dividend_units_apply(legacy: Optional[float], contract: Optional[float], field: str,
+                          mode: str, warnings_list: List[str]) -> Optional[float]:
+    """v6.10.0 [DIV-UNITS]: the published value of one dividend field.
+
+    legacy   -- _as_fraction() (the > 1.5 size guess).
+    contract -- the field's declared unit: dividendYield is percent points
+                (/ 100), payoutRatio is a fraction (as given).
+    When the two differ the patch is tagged "dividend_units:<field>:yahoo"
+    (":observe" appended in observe). Enforce returns the contract value;
+    observe and off return the legacy one."""
+    if mode not in ("observe", "enforce"):
+        return legacy
+    same = (legacy is None and contract is None) or (
+        legacy is not None and contract is not None
+        and math.isclose(legacy, contract, rel_tol=1e-9, abs_tol=1e-12))
+    if not same:
+        tag = "%s:%s:yahoo%s" % (_DIV_UNITS_TAG, field, "" if mode == "enforce" else ":observe")
+        if tag not in warnings_list:
+            warnings_list.append(tag)
+    return contract if mode == "enforce" else legacy
 
 
 _MARGIN_UNIT_KEY = "_margin_unit_basis"
@@ -2317,8 +2389,20 @@ class YahooFundamentalsProvider:
                 operating_cash_flow = safe_float(_pick(info, "operatingCashflow", "operatingCashFlow"))
 
                 # Dividend + shares
-                dividend_yield = _as_fraction(_pick(info, "dividendYield"))
-                payout_ratio = _as_fraction(_pick(info, "payoutRatio"))
+                _dy_raw = _pick(info, "dividendYield")
+                _pr_raw = _pick(info, "payoutRatio")
+                dividend_yield = _as_fraction(_dy_raw)
+                payout_ratio = _as_fraction(_pr_raw)
+                # v6.10.0 [DIV-UNITS]: dividendYield ships in percent points,
+                # payoutRatio as a fraction. enforce publishes those units;
+                # observe only tags the values it would change; off unchanged.
+                _div_mode = _dividend_units_mode()
+                if _div_mode != "off":
+                    dividend_yield = _dividend_units_apply(
+                        dividend_yield, _pct_points_to_fraction(_dy_raw), "dividend_yield",
+                        _div_mode, warnings_list)
+                    payout_ratio = _dividend_units_apply(
+                        payout_ratio, safe_float(_pr_raw), "payout_ratio", _div_mode, warnings_list)
                 eps_ttm = safe_float(_pick(info, "trailingEps"))
                 eps_forward = safe_float(_pick(info, "forwardEps"))
                 debt_to_equity = safe_float(_pick(info, "debtToEquity"))
@@ -2620,7 +2704,8 @@ class YahooFundamentalsProvider:
         if not norm:
             return {}
 
-        cache_key = f"{_MARGIN_FRACTION_VERSION}:{norm}"
+        # v6.10.0: the dividend contract gets its own segment ('' when off).
+        cache_key = f"{_MARGIN_FRACTION_VERSION}:{_dividend_units_cache_segment()}{norm}"
         cached = await self.fund_cache.get(cache_key)
         if cached:
             return cached

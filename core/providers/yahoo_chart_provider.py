@@ -2,7 +2,17 @@
 # core/providers/yahoo_chart_provider.py
 """
 ================================================================================
-Yahoo Chart Provider (Global + KSA History) -- v8.15.1
+Yahoo Chart Provider (Global + KSA History) -- v8.16.0
+
+v8.16.0 -- [DIV-UNITS] Yahoo's dividendYield arrives in percent points (0.30
+means 0.30%); trailingAnnualDividendYield is a fraction. The > 1.5 size guess
+read every yield of 1.5% or less 100x too large (the archive check of
+5 Dec 2026 is in yahoo_fundamentals_provider v6.10.0). TFB_DIVIDEND_UNITS
+(default off = byte-identical): observe tags "dividend_units:dividend_yield:
+yahoo_chart:observe" when the field contract would change the value; enforce
+publishes dividendYield / 100 (else trailingAnnualDividendYield as given)
+and tags without ":observe". The quote cache is per process; changing the
+setting on Render restarts the service, so no entry crosses contracts.
 
 v8.15.1 -- isolate symbol-local quote misses from provider outages. A 404
 or an empty instrument cannot open the shared quote breaker. Mixed host
@@ -749,7 +759,7 @@ PROVIDER_NAME = "yahoo_chart"
 # 252 closes, each side independently. ENV TFB_YC_RANGE_FALLBACKS default ON;
 # =0/false/off/no restores v8.11.0 behavior byte-identically.
 # ---------------------------------------------------------------------------
-PROVIDER_VERSION = "8.15.1"
+PROVIDER_VERSION = "8.16.0"
 # -----------------------------------------------------------------------------
 # v8.14.0 (2026-09-01) - OPEN HEALED FROM THE SESSION CANDLE, COHERENCE-GUARDED
 # -----------------------------------------------------------------------------
@@ -1626,6 +1636,29 @@ def _as_fraction(value: Any) -> Optional[float]:
     if f is None:
         return None
     return f / 100.0 if abs(f) > 1.5 else f
+
+
+# v8.16.0 [DIV-UNITS] dividend yield field contract.
+_DIV_UNITS_ENV = "TFB_DIVIDEND_UNITS"
+_DIV_UNITS_TAG = "dividend_units"
+
+
+def _dividend_units_mode() -> str:
+    """v8.16.0 [DIV-UNITS]: TFB_DIVIDEND_UNITS = off (default) | observe |
+    enforce. Explicit words only ("1"/"true"/"on" read as off). Read at call
+    time. The same words drive eodhd_provider, yahoo_fundamentals_provider
+    and data_engine_v2."""
+    raw = (os.getenv(_DIV_UNITS_ENV) or "").strip().lower()
+    return raw if raw in ("observe", "enforce") else "off"
+
+
+def _dividend_yield_by_contract(info: Dict[str, Any]) -> Optional[float]:
+    """v8.16.0 [DIV-UNITS]: dividendYield is percent points (always / 100);
+    trailingAnnualDividendYield, the fallback, is a fraction (as given)."""
+    pts = _safe_float(info.get("dividendYield"))
+    if pts is not None:
+        return pts / 100.0
+    return _safe_float(info.get("trailingAnnualDividendYield"))
 
 
 def _first_number(*values: Any) -> Optional[float]:
@@ -2729,6 +2762,20 @@ def _enrich_data(
         info.get("dividendYield"),
         info.get("trailingAnnualDividendYield"),
     )
+    # v8.16.0 [DIV-UNITS]: off -> unchanged; observe -> tag only; enforce ->
+    # the field contract's value, tagged.
+    _div_tag = ""
+    _div_mode = _dividend_units_mode()
+    if _div_mode != "off":
+        _div_contract = _dividend_yield_by_contract(info)
+        _div_same = (dividend_yield is None and _div_contract is None) or (
+            dividend_yield is not None and _div_contract is not None
+            and math.isclose(dividend_yield, _div_contract, rel_tol=1e-9, abs_tol=1e-12))
+        if not _div_same:
+            _div_tag = "%s:dividend_yield:yahoo_chart%s" % (
+                _DIV_UNITS_TAG, "" if _div_mode == "enforce" else ":observe")
+        if _div_mode == "enforce":
+            dividend_yield = _div_contract
     gross_margin = _first_fraction(info.get("grossMargins"))
     operating_margin = _first_fraction(info.get("operatingMargins"))
     profit_margin = _first_fraction(info.get("profitMargins"))
@@ -2844,6 +2891,8 @@ def _enrich_data(
         "asset_class": asset_class,
         "exchange": exchange,
     }
+    if _div_tag:
+        result["warnings"] = [_div_tag]   # v8.16.0 [DIV-UNITS]; absent when off
 
     return clean_dict(result)
 

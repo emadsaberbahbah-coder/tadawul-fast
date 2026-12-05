@@ -2,8 +2,43 @@
 # core/data_engine_v2.py
 """
 ================================================================================
-Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.166.0
+Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.167.0
 ================================================================================
+
+WHY v5.167.0 - DIVIDEND YIELD AND PAYOUT RATIO IN ONE UNIT [DIV-UNITS]
+(TFB_DIVIDEND_UNITS = off (default) | observe | enforce, the same words read by
+eodhd_provider 4.21.0, yahoo_fundamentals_provider 6.10.0 and
+yahoo_chart_provider 8.16.0; off -> byte-identical to v5.166.0)
+- EVIDENCE (archive check, v_universe 23 Nov - 5 Dec 2026): the sheet stores
+  both columns as fractions under a 0.00% format, but the sources disagree by
+  100x. EODHD documents its yield and payout fields as fractions (AAPL.US
+  example: DividendYield 0.0034, PayoutRatio 0.127) and eodhd_provider divided
+  them by 100: KO.US read 0.0226% on EODHD days and 2.21% on Yahoo days, and
+  on the 5 Dec snapshot 783 of 843 Global_Markets rows filled from the fund
+  cache sat at 1/100 of the same name's Yahoo value. Yahoo's dividendYield
+  arrives in percent points and both Yahoo providers kept every value of 1.5
+  or less as a fraction: AAPL.US read 30.00% on Yahoo days, yields between
+  0.30% and 1.5% were nulled by the 0.30 sanitizer ceiling, and only 4 of
+  6,569 Global_Markets equity rows sat between 0.5% and 1.5%. The fund LKG
+  (120 h) and the fund cache (24 h) carry such values on, and scoring reads
+  the yield (the "Dividend income" factor at 3%+, the dividend sanitizer), so
+  the error reached scores as well as the page.
+- CHANGE: the providers apply each field's supplier unit (EODHD fractions as
+  given; Yahoo dividendYield / 100, payoutRatio as given) and tag each value
+  that changes ("dividend_units:<field>:<source>", ":observe" in observe).
+  This file carries those tags onto the row for the fields that landed (the
+  Yahoo pass and the EODHD fallback drop "warnings" in their field filter).
+  In enforce a fund-LKG capture is stamped dividend_contract_version =
+  dividend_units_v1 (memory and Redis L2); a snapshot without the stamp keeps
+  its other fields but withholds dividend_yield and payout_ratio from the
+  cache-first fill and the LKG restore. Its unit depends on which provider
+  filled the row, which the snapshot does not record: drop, never convert.
+  A row that lacked such a withheld field is tagged
+  "dividend_units:snapshot_withheld". observe changes no value and stamps
+  nothing. Mode in /health engine_gates.dividend_units and the [GUARDS] boot
+  line (div_units=).
+- READ-BACK: one observe cycle counts the dividend_units:*:observe tags; under
+  enforce KO.US reads about 2.2% and AAPL.US about 0.3% on every day.
 
 WHY v5.166.0 - ONE SOURCE OF RECORD PER FUNDAMENTALS FIELD (observe first)
 (TFB_FUND_OF_RECORD = off (default) | observe; TFB_FUND_OF_RECORD_TTL_D = 10;
@@ -4723,7 +4758,7 @@ from core.financial_units import (
 #   TFB_MARKET_GATE / TFB_SELECTION_GATE default off = byte-identical.
 #   Tests: tests/test_de_market_and_selection_gate.py,
 #   tests/test_market_condition.py.
-__version__ = "5.166.0"
+__version__ = "5.167.0"
 
 from core.sheet_presentation import present_instrument_row
 from core.eps_basis import FIELDS as _EPS_FIELDS, KEY as _EPS_BASIS_KEY, copy_basis as _copy_eps_basis
@@ -6740,6 +6775,7 @@ def surface_gate_states() -> Dict[str, Any]:
             "gate_evidence": _gate_evidence_mode(),                    # v5.162.0
             "rel_tags_exact": _rel_tags_exact_enabled(),               # v5.162.0
             "label_truth": _label_truth_mode(),                        # v5.163.0
+            "dividend_units": _dividend_units_mode(),                  # v5.167.0 [DIV-UNITS]
         }
     except Exception:
         return {}
@@ -14777,6 +14813,78 @@ def _fund_lkg_store_size() -> int:
     return len(_FUND_LKG_STORE)
 
 
+# =============================================================================
+# v5.167.0 [DIV-UNITS] dividend yield / payout ratio unit contract. See the
+# WHY v5.167.0 block. off (default): every helper returns early and rows and
+# snapshots are byte-identical to v5.166.0.
+# =============================================================================
+_DIV_UNITS_ENV: str = "TFB_DIVIDEND_UNITS"
+_DIV_UNITS_TAG: str = "dividend_units"               # substring-safe for the investability gate
+_DIV_UNITS_FIELDS: Tuple[str, ...] = ("dividend_yield", "payout_ratio")
+_DIV_CACHE_CONTRACT_VERSION: str = "dividend_units_v1"
+_DIV_WITHHELD_KEY: str = "_dividend_units_withheld"  # private; in no field whitelist
+_DIV_SNAPSHOT_WITHHELD_TAG: str = "dividend_units:snapshot_withheld"
+
+
+def _dividend_units_mode() -> str:
+    """TFB_DIVIDEND_UNITS: off (default) | observe | enforce. Explicit words
+    only ("1"/"true"/"on" read as off). Read at call time."""
+    raw = (os.getenv(_DIV_UNITS_ENV) or "").strip().lower()
+    return raw if raw in ("observe", "enforce") else "off"
+
+
+def _div_units_carry(row: Dict[str, Any], patch: Mapping[str, Any],
+                     landed: Mapping[str, Any]) -> int:
+    """Carry a provider's "dividend_units:<field>:<source>[:observe]" tags onto
+    the row for the fields that actually landed (the fill-only filter's
+    output; that filter drops "warnings"). Returns the number carried. Never
+    raises."""
+    try:
+        if _dividend_units_mode() == "off":
+            return 0
+        if not isinstance(row, dict) or not isinstance(patch, Mapping) or not landed:
+            return 0
+        raw = patch.get("warnings")
+        if isinstance(raw, (list, tuple, set)):
+            parts = [_safe_str(x).strip() for x in raw]
+        else:
+            parts = [p.strip() for p in _safe_str(raw).split(";")]
+        carried = 0
+        for tag in parts:
+            bits = tag.split(":")
+            if len(bits) >= 3 and bits[0] == _DIV_UNITS_TAG \
+                    and bits[1] in _DIV_UNITS_FIELDS and bits[1] in landed:
+                _v573_append_warning(row, tag)
+                carried += 1
+        return carried
+    except Exception:
+        return 0
+
+
+def _div_units_quarantine(entry: Mapping[str, Any], fields: Dict[str, Any]) -> List[str]:
+    """Enforce only: withhold dividend_yield / payout_ratio from a fund-LKG
+    snapshot that is not stamped with _DIV_CACHE_CONTRACT_VERSION. The unit
+    of an unstamped value depends on which provider filled the row, which the
+    snapshot does not record, so it is dropped, never converted. Mutates
+    `fields` (the caller's own copy). Returns the withheld keys that held a
+    value. Never raises."""
+    try:
+        if _dividend_units_mode() != "enforce" or not isinstance(fields, dict):
+            return []
+        if isinstance(entry, Mapping) \
+                and entry.get("dividend_contract_version") == _DIV_CACHE_CONTRACT_VERSION:
+            return []
+        withheld: List[str] = []
+        for k in _DIV_UNITS_FIELDS:
+            if k in fields:
+                v = fields.pop(k)
+                if not _is_missing_or_unknown_field(v):
+                    withheld.append(k)
+        return withheld
+    except Exception:
+        return []
+
+
 def _fund_lkg_capture(sym: str, row: Mapping[str, Any]) -> bool:
     """AZ-1: seed/refresh the store from an organically-complete,
     conviction-free row. Fill-only philosophy applies to the STORE too: the
@@ -14829,6 +14937,10 @@ def _fund_lkg_capture(sym: str, row: Mapping[str, Any]) -> bool:
             "fields": fields,
             "margin_contract_version": _MARGIN_CACHE_CONTRACT_VERSION,
         }
+        # v5.167.0 [DIV-UNITS]: only an enforce-era capture certifies its
+        # dividend fields (off / observe: no key, the entry is unchanged).
+        if _dividend_units_mode() == "enforce":
+            _FUND_LKG_STORE[s]["dividend_contract_version"] = _DIV_CACHE_CONTRACT_VERSION
         units = _margin_unit_snapshot(row, fields)
         if units:
             _FUND_LKG_STORE[s]["margin_units"] = units
@@ -14885,6 +14997,12 @@ def _fund_lkg_restore(sym: str, row: Dict[str, Any]) -> Optional[str]:
         fields = entry.get("fields")
         if not isinstance(fields, dict) or not fields:
             return None
+        # v5.167.0 [DIV-UNITS]: enforce withholds an unstamped snapshot's
+        # dividend fields; the row is told when it lacked one of them.
+        fields = dict(fields)
+        _div_withheld = _div_units_quarantine(entry, fields)
+        if any(_is_missing_or_unknown_field(row.get(k)) for k in _div_withheld):
+            _v573_append_warning(row, _DIV_SNAPSHOT_WITHHELD_TAG)
         filtered, filled = _filter_patch_to_missing_fields(row, fields, _FUND_LKG_FIELDS)
         if not filtered:
             return None
@@ -15046,6 +15164,10 @@ def _fund_lkg_redis_set(sym: str, entry: Mapping[str, Any]) -> bool:
         version = entry.get("margin_contract_version")
         if isinstance(version, str) and version:
             cached["margin_contract_version"] = version
+        # v5.167.0 [DIV-UNITS]: the dividend stamp travels with the entry.
+        div_version = entry.get("dividend_contract_version")
+        if isinstance(div_version, str) and div_version:
+            cached["dividend_contract_version"] = div_version
         units = _margin_cache_units(entry, cached["fields"])
         if units:
             cached["margin_units"] = units
@@ -15100,6 +15222,10 @@ def _fund_lkg_redis_get(sym: str) -> Optional[Dict[str, Any]]:
         version = d.get("margin_contract_version")
         if isinstance(version, str) and version:
             entry["margin_contract_version"] = version
+        # v5.167.0 [DIV-UNITS]: read the dividend stamp back with the entry.
+        div_version = d.get("dividend_contract_version")
+        if isinstance(div_version, str) and div_version:
+            entry["dividend_contract_version"] = div_version
         units = _margin_cache_units(d, fields)
         if units:
             entry["margin_units"] = units
@@ -15476,9 +15602,15 @@ def _fund_cache_lookup(sym: str) -> Optional[Tuple[Dict[str, Any], float]]:
         if not _eodhd_analyst_target_enabled():
             for _k in _EODHD_ANALYST_SNAPSHOT_FIELDS:
                 fields.pop(_k, None)
+        # v5.167.0 [DIV-UNITS]: enforce withholds an unstamped snapshot's
+        # dividend fields; the private marker (in no field whitelist) lets
+        # _fund_cache_decide tell the caller.
+        _div_withheld = _div_units_quarantine(entry, fields)
         units = _margin_cache_units(entry, fields)
         if _margin_unit_tracking_enabled() or units:
             fields[_MPC_UNIT_KEY] = units
+        if _div_withheld:
+            fields[_DIV_WITHHELD_KEY] = tuple(_div_withheld)
         return fields, age_s
     except Exception:
         return None
@@ -15592,6 +15724,12 @@ def _fund_cache_decide(row: Mapping[str, Any], symbol: str, page: str,
                     tag += ":nt"
                 if mode == "enforce":
                     _margin_unit_copy(filtered, fields, list(filtered))
+                    # v5.167.0 [DIV-UNITS]: the withheld dividend fields this
+                    # row lacked (private key; the caller pops it before the merge).
+                    _dw = tuple(k for k in (fields.get(_DIV_WITHHELD_KEY) or ())
+                                if _is_missing_or_unknown_field(row.get(k)))
+                    if _dw:
+                        filtered[_DIV_WITHHELD_KEY] = _dw
                 return kind, tag, (filtered if mode == "enforce" else {})
         _fund_cache_bump("miss")
         return "miss", "", {}
@@ -19829,7 +19967,7 @@ class DataEngineV5:
                 "fund_identity=%s snapshot_refusal=%s final_action_invariant=%s "
                 "fund_lkg=%s fund_unit_sentry=%s scoring_settle=%s scoring_settle_pages=%s fc_tuple=%s "
                 "w52_ceiling=%s fund_cache=%s margin_publish=%s r12_ceiling=%s tuple_noise=%s "
-                "settle_unresolved=%s price_precision=%s",
+                "settle_unresolved=%s price_precision=%s div_units=%s",
                 __version__,
                 _g(_engine_identity_guard_enabled),
                 _g(_engine_price_coherence_enabled),
@@ -19854,6 +19992,7 @@ class DataEngineV5:
                 _tuple_noise_mode(),        # v5.152.0 (WP-3a): noise release mode provable at boot
                 _f7_unresolved_mode(),      # v5.153.0 (WP-2b): unresolved publication provable at boot
                 "on" if _price_precision_enabled() else "off",  # v5.152.0 (WP-03)
+                _dividend_units_mode(),     # v5.167.0 [DIV-UNITS]: unit contract provable at boot
             )
         except Exception:
             pass
@@ -20723,6 +20862,8 @@ class DataEngineV5:
                     row = self._merge(row, filtered)
                     _margin_unit_copy(row, canon_patch, filtered)
                     _append_yahoo_warning_tag(row, "yahoo_enrichment_applied")
+                    # v5.167.0 [DIV-UNITS]: unit tags for the fields that landed.
+                    _div_units_carry(row, canon_patch, filtered)
                     # v5.140.0 (P-115): disclose each contract-converted key
                     # that actually landed on the row (survived the filter).
                     for _fus_k in _fus_keys:
@@ -20943,6 +21084,9 @@ class DataEngineV5:
         _fc_mode = _fund_cache_mode()
         if _fc_mode != "off":
             _fc_kind, _fc_tag, _fc_fill = _fund_cache_decide(row, symbol, page, _fc_mode)
+            # v5.167.0 [DIV-UNITS]: a private marker, never merged onto the row.
+            _fc_div_withheld = _fc_fill.pop(_DIV_WITHHELD_KEY, None) \
+                if isinstance(_fc_fill, dict) else None
             if _fc_mode == "enforce" and _fc_kind in _FUND_CACHE_SHORT_CIRCUIT_KINDS:
                 if _fc_fill and _fill_carries_eodhd_target(_fc_fill):
                     # v5.159.0: the snapshot carries an EODHD target (armed
@@ -20971,6 +21115,8 @@ class DataEngineV5:
                     _margin_unit_copy(row, _fc_fill, _fc_fill)
                 if _fc_tag:
                     _v573_append_warning(row, _fc_tag)
+                if _fc_div_withheld:
+                    _v573_append_warning(row, _DIV_SNAPSHOT_WITHHELD_TAG)
                 return row
             if _fc_tag:
                 _v573_append_warning(row, _fc_tag)
@@ -21074,6 +21220,8 @@ class DataEngineV5:
             _margin_unit_copy(row, canon_patch, filtered)
             _copy_eps_basis(row, canon_patch, filtered)
             _v573_append_warning(row, "eodhd_fundamentals_fallback_applied")
+            # v5.167.0 [DIV-UNITS]: unit tags for the fields that landed.
+            _div_units_carry(row, canon_patch, filtered)
             if _eat_target and "forecast_price_12m" in filtered:
                 # v5.159.0: provenance of a 12M leg that came from EODHD.
                 # Substring-safe for the reliability scan (no cap / forecast

@@ -453,11 +453,11 @@ def test_f10_a_margin_the_sentry_quarantines_and_the_lkg_refills_is_a_copy(monke
 
 # ----------------------------------------------------------------------------- F9
 def test_f9_version_pin_lane():
-    assert de.__version__ == "5.166.0"
+    assert de.__version__ == "5.167.0"
     src = Path(de.__file__).read_text(encoding="utf-8")
-    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.166.0" in src
+    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.167.0" in src
     assert "WHY v5.166.0 - ONE SOURCE OF RECORD PER FUNDAMENTALS FIELD (observe first)" in src
     vd = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("core.data_engine_v2", "__version__", "5.166.0", "data engine")' in vd
+    assert '("core.data_engine_v2", "__version__", "5.167.0", "data engine")' in vd
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_de_fund_of_record_v5166.py" in ci
