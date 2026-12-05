@@ -195,3 +195,94 @@ def test_digest_sent_line_has_no_subject():
     src = (ROOT / "scripts" / "send_digest.py").read_text(encoding="utf-8")
     assert '_log(f"email sent to {len(recips)} recipient(s)")' in src
     assert "recipient(s): {subject}" not in src
+
+
+# --------------------------------------------------------------------------- 6 Dec 2026: two more public logs
+# archive_symbol_deep 1.4.1 named failed calls by symbol; run_calendar_sync 1.3.2 let yfinance's own error
+# line name a symbol and printed the calendar provider's rejected-code list. Fixture symbols stay invented.
+def _symbol_deep():
+    scripts_dir = str(ROOT / "scripts")
+    if scripts_dir not in sys.path:
+        sys.path.insert(0, scripts_dir)
+    import archive_symbol_deep  # noqa: PLC0415 - same-folder imports, as the workflow runs it
+    return archive_symbol_deep
+
+
+def test_symbol_deep_version_and_call_site():
+    asd = _symbol_deep()
+    assert asd.__version__ == "1.4.1"
+    src = (ROOT / "scripts" / "archive_symbol_deep.py").read_text(encoding="utf-8")
+    assert "{public_failures(failed)}" in src and "'; '.join(failed[:8])" not in src
+
+
+def test_symbol_deep_public_failures_count_without_symbols():
+    asd = _symbol_deep()
+    failed = ["PF01.SR analyst (EODHD fundamentals: HTTP 404)", "PF01.SR news (EODHD news: HTTP 404)",
+              "PF02.US analyst (EODHD fundamentals: HTTP 404)", "PF03.US news (timeout for PF03.US)",
+              "PF09.US news (no answer for PF09)"]
+    line = asd.public_failures(failed)
+    assert line == ("2 x analyst (EODHD fundamentals: HTTP 404); 1 x news (EODHD news: HTTP 404); "
+                    "1 x news (no answer for <symbol>); 1 x news (timeout for <symbol>)")
+    assert _no_private(line)
+    many = ["PF%02d.US news (error %d)" % (i, i) for i in range(20)]
+    assert asd.public_failures(many).count(" x ") == 8 and _no_private(asd.public_failures(many))
+    assert asd.public_failures([]) == ""
+
+
+def _calendar_sync():
+    import scripts.run_calendar_sync as cal  # noqa: PLC0415
+    return cal
+
+
+def test_calendar_sync_version():
+    assert _calendar_sync().__version__ == "1.3.2"
+
+
+def test_calendar_sync_quiets_yfinance_and_filters_the_provider(monkeypatch):
+    cal = _calendar_sync()
+    yf_log = logging.getLogger("yfinance")
+    provider_log = logging.getLogger("core.providers.calendar_provider")
+    monkeypatch.setattr(yf_log, "level", logging.NOTSET)
+    monkeypatch.setattr(provider_log, "filters", [])
+    records = []
+
+    class _Keep(logging.Handler):
+        def emit(self, record):
+            records.append(record.getMessage())
+
+    keep = _Keep()
+    yf_log.addHandler(keep)
+    provider_log.addHandler(keep)
+    try:
+        cal._quiet_public_log()
+        cal._quiet_public_log()                                   # idempotent: one filter
+        assert yf_log.level == logging.CRITICAL
+        assert sum(isinstance(f, cal._PublicLogFilter) for f in provider_log.filters) == 1
+        yf_log.error("%s: No earnings dates found, symbol may be delisted", "PF01.SR")
+        provider_log.warning("[calendar_provider v%s] %s: 404 batches split %d time(s), %d request(s); "
+                             "EODHD rejected %d code(s)%s%s%s", "1.4.0", "earnings", 2, 5, 2,
+                             ": PF01.SR, PF02.US", "; 1 code(s) dropped at the request cap 9",
+                             "; sent as EODHD exchange codes: SR->SE x2")
+        provider_log.error("[calendar_provider v%s] earnings batch failed (%d syms): %s", "1.4.0", 2,
+                           "Client error for url 'https://h/api/calendar/earnings?from=1&symbols=PF01.SR,PF02.US&to=2'")
+        provider_log.warning("[calendar_provider v%s] plain line", "1.4.0")
+    finally:
+        yf_log.removeHandler(keep)
+        provider_log.removeHandler(keep)
+    assert records == [
+        "[calendar_provider v1.4.0] earnings: 404 batches split 2 time(s), 5 request(s); EODHD rejected 2 "
+        "code(s) (codes not printed: public log); 1 code(s) dropped at the request cap 9; "
+        "sent as EODHD exchange codes: SR->SE x2",
+        "[calendar_provider v1.4.0] earnings batch failed (2 syms): Client error for url "
+        "'https://h/api/calendar/earnings?from=1&symbols=<not printed>&to=2'",
+        "[calendar_provider v1.4.0] plain line",
+    ]
+    assert all(_no_private(r) for r in records)
+
+
+def test_calendar_sync_command_line_quiets_first():
+    src = (ROOT / "scripts" / "run_calendar_sync.py").read_text(encoding="utf-8")
+    block = src.split('if __name__ == "__main__":\n', 1)[1]
+    assert block.lstrip().startswith("_quiet_public_log()")
+    calls = [line for line in src.splitlines() if "_quiet_public_log()" in line and "def _quiet_public_log" not in line]
+    assert len(calls) == 1                                 # main() stays a library call for the tests

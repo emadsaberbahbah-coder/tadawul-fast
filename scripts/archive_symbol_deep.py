@@ -2,8 +2,18 @@
 # scripts/archive_symbol_deep.py
 """
 ================================================================================
-TFB Symbol Deep Data - v1.4.0 (program register C8, Phase 3)
+TFB Symbol Deep Data - v1.4.1 (program register C8, Phase 3)
 ================================================================================
+v1.4.1 (2026-12-06) - NO SYMBOL IN THE PUBLIC FAILURE LINE
+--------------------------------------------------------------------------------
+WHY: this repository is public, so its run logs are public. The deep set
+includes the owner's holdings, and the "analyst/news: N call(s) failed" line
+named the first eight failed calls by symbol (the 5 Dec 08:08 run named a
+holding). The line now counts each stage and error once, without the symbol:
+"analyst/news: 6 call(s) failed: 3 x analyst (EODHD fundamentals: HTTP 404);
+3 x news (EODHD news: HTTP 404) (symbols not printed: public log)". Values,
+loads and the exit code are unchanged.
+--------------------------------------------------------------------------------
 v1.4.0 (2026-11-29) - BARS FOR THE REBOUND LIST
 --------------------------------------------------------------------------------
 WHY (owner, 29 Nov 2026 11:32 Riyadh, go-ahead to arm E of the paper book):
@@ -194,7 +204,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 BQ_API = "https://bigquery.googleapis.com/bigquery/v2"
 BQ_UPLOAD = "https://bigquery.googleapis.com/upload/bigquery/v2"
@@ -297,6 +307,22 @@ _SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-^=]{0,24}$")
 
 def _out(msg: str) -> None:
     sys.stderr.write(f"[symbol_deep v{__version__}] {msg}\n")
+
+
+def public_failures(failed: Sequence[str]) -> str:
+    """v1.4.1: the failed calls for a public run log - each "<stage> (<error>)"
+    once with its count, most frequent first (up to eight kinds), never the
+    symbol. collect_eodhd() writes each entry as "<symbol> <stage> (<error>)";
+    a symbol that reappears inside the error text is masked as well."""
+    kinds: Dict[str, int] = {}
+    for entry in failed:
+        sym, _sep, rest = str(entry).partition(" ")
+        for form in dict.fromkeys((sym, sym.split(".")[0])):   # the full symbol first, then its base
+            if form:
+                rest = re.sub(r"(?<![A-Za-z0-9])%s(?![A-Za-z0-9])" % re.escape(form), "<symbol>", rest)
+        kinds[rest] = kinds.get(rest, 0) + 1
+    ranked = sorted(kinds.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+    return "; ".join("%d x %s" % (n, kind) for kind, n in ranked)
 
 
 def _env(name: str, default: str = "") -> str:
@@ -913,7 +939,8 @@ def run(session: Any, *, project: str, dataset: str, location: str, extra: Seque
                 _out(f"analyst/news: {why}")
                 analyst, news, failed = collect_eodhd(core, token, day, captured_at, run_id, eod, opener, sleep)
                 if failed:
-                    _out(f"analyst/news: {len(failed)} call(s) failed: {'; '.join(failed[:8])}")
+                    _out(f"analyst/news: {len(failed)} call(s) failed: {public_failures(failed)} "
+                         "(symbols not printed: public log)")
                     calls = len(core) * len(eod)
                     if calls and len(failed) > MAX_EODHD_FAIL_SHARE * calls:
                         rc = 1

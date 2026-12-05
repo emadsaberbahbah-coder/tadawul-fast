@@ -687,7 +687,7 @@ function battery() {
     ok(refresh(newSource, { [GUARD]: 'observe', [KNOB]: '3', [PCTK]: '25' }).status.indexOf(' | tguard: would hold CRC.US(earn 0d) EFC.US(earn 2d) | ') > 0, 'pct 25 via the property: INDV passes');
   });
 
-  test('E3 enforce (days 3): INDV.US takes the research path exactly like an earnings hold; CRC / EFC are the v1.20.0 holds; KPIs recomputed; banner + 3 HELD BY GUARD; survivors byte-identical; REAL refresh', () => {
+  test('E3 enforce (days 3): INDV.US takes the research path exactly like an earnings hold; CRC / the held name are the v1.20.0 holds; KPIs recomputed; banner + 3 HELD BY GUARD; survivors byte-identical; REAL refresh', () => {
     const e = render(newSource, { tguard: XD('enforce') });
     const g = render(newSource, { tguard: guardCfg('enforce') });                    // the v1.20.0 guard (earnings only)
     const ctl = render(newSource, { unfunded: ['CRC.US', 'EFC.US', 'INDV.US'] });     // the existing path: the replay left all three unfunded

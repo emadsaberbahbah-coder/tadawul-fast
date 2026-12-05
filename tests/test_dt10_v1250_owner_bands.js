@@ -135,7 +135,7 @@ function battery() {
     eq(sha256(history.v1240Source(newSource)), history.V1240_SHA256, 'reversal of the delivered file');
   });
 
-  test('O1 GOLDEN NEGATIVE on v1.24.0: EFC.US (Medium, ROI 20.1) is held by the owner rule even with the band set in cfg; v1.25.0 armed keeps it, holds Low and the Medium at the ROI cap; earnings first; the cap applies after the rule', function () {
+  test('O1 GOLDEN NEGATIVE on v1.24.0: the Medium name (ROI 20.1) is held by the owner rule even with the band set in cfg; v1.25.0 armed keeps it, holds Low and the Medium at the ROI cap; earnings first; the cap applies after the rule', function () {
     var cfgArmed = { earnDays: 3, ownerRule: true, ownerBands: HM };
     var b = guard(B, cfgArmed), n = guard(N, cfgArmed);
     eq(heldSyms(b), 'EFC.US:rule,LOW.US:rule,CAP.US:rule,ERN.US:earn', 'base holds EFC.US (owner rule)');
