@@ -342,7 +342,7 @@ def _src(page, status="OK", stable=True, recent=True, pub_status="OK", run="r1",
 
 
 def test_v134_source_page_reasons_name_the_page_and_the_check():
-    assert archive.SCRIPT_VERSION == "1.3.4"
+    assert tuple(int(x) for x in archive.SCRIPT_VERSION.split(".")) >= (1, 3, 4)
     ok = [_src("Global_Markets"), _src("Top_10_Investments")]
     assert archive._source_page_reasons({"source_read_complete": True, "sources": ok + [_src("X", status="INCOMPLETE")]}) == []
     assert archive._source_page_reasons({"sources": ok}) == []                       # not a news run's adaptive read
@@ -390,3 +390,114 @@ def test_v134_collect_prints_the_reasons_and_keeps_the_exit(monkeypatch, tmp_pat
     evidence = json.loads(path.read_text())
     assert "identity_source_read_incomplete" in evidence["failure_codes"]
     assert rc == 1                                                         # the code still fails the run, as in 1.3.3
+
+
+# --- v1.4.0: a rate-limited symbol is fetched again after a cool-down (TFB_NEWS_RECOVERY) ---
+
+def _res(symbol, status):
+    return {"symbol": symbol, "collection_evidence": {"status": status}}
+
+
+class _RetryNews:
+    """batch_news_intelligence stub: answers each round from a script of statuses."""
+
+    def __init__(self, rounds):
+        self.rounds = list(rounds)
+        self.calls = []
+
+    async def batch_news_intelligence(self, items, include_articles=False):
+        self.calls.append([item["symbol"] for item in items])
+        answer = self.rounds.pop(0) if self.rounds else {}
+        return SimpleNamespace(items=[_res(item["symbol"], answer.get(item["symbol"], "ERROR"))
+                                      for item in items if answer.get(item["symbol"]) != "MISSING"])
+
+
+def _recover(monkeypatch, raw, rounds, *, delays="45,120", budget=600.0):
+    monkeypatch.setenv("TFB_NEWS_RECOVERY_DELAYS", delays)
+    news = _RetryNews(rounds)
+    slept = []
+    clock = {"t": 0.0}
+
+    async def sleep(seconds):
+        slept.append(seconds)
+        clock["t"] += seconds
+
+    items = [{"symbol": s} for s in ("AAA", "BBB", "CCC", "DDD")]
+    evidence = asyncio.run(archive._recover_failed_symbols(
+        news, items, raw, budget, sleep=sleep, clock=lambda: clock["t"]))
+    return news, slept, evidence
+
+
+def test_v140_recovery_is_off_by_default_and_on_only_when_set(monkeypatch):
+    assert archive.SCRIPT_VERSION == "1.4.0"
+    monkeypatch.delenv("TFB_NEWS_RECOVERY", raising=False)
+    assert archive._recovery_enabled() is False
+    for value, expected in (("on", True), ("1", True), ("off", False), ("observe", False)):
+        monkeypatch.setenv("TFB_NEWS_RECOVERY", value)
+        assert archive._recovery_enabled() is expected
+    monkeypatch.delenv("TFB_NEWS_RECOVERY_DELAYS", raising=False)
+    assert archive._recovery_delays() == [45, 120]
+    monkeypatch.setenv("TFB_NEWS_RECOVERY_DELAYS", "5; x, 9999, 1, 2")
+    assert archive._recovery_delays() == [5, 600, 1]
+
+
+def test_v140_only_failed_symbols_are_refetched_and_only_a_success_replaces(monkeypatch):
+    raw = [_res("AAA", "OK"), _res("BBB", "ERROR"), _res("CCC", "PARTIAL"), _res("DDD", "EMPTY")]
+    news, slept, ev = _recover(monkeypatch, raw, [{"BBB": "OK", "CCC": "ERROR"}, {"CCC": "EMPTY"}])
+    assert news.calls == [["BBB", "CCC"], ["CCC"]] and slept == [45, 120]
+    assert [archive._collection_status(r) for r in raw] == ["OK", "OK", "EMPTY", "EMPTY"]
+    assert ev == {"enabled": True, "rounds": 2, "attempted": 3, "recovered": 2,
+                  "still_failing": 0, "stopped": None}
+
+
+def test_v140_a_failed_retry_never_overwrites_and_still_failing_is_counted(monkeypatch):
+    raw = [_res("AAA", "OK"), _res("BBB", "PARTIAL"), _res("CCC", "OK"), _res("DDD", "OK")]
+    news, slept, ev = _recover(monkeypatch, raw, [{"BBB": "ERROR"}, {"BBB": "UNAVAILABLE"}])
+    assert raw[1] == _res("BBB", "PARTIAL")
+    assert ev["recovered"] == 0 and ev["still_failing"] == 1 and ev["rounds"] == 2
+
+
+def test_v140_nothing_failed_means_no_wait_and_no_fetch(monkeypatch):
+    raw = [_res(s, "OK") for s in ("AAA", "BBB", "CCC", "DDD")]
+    news, slept, ev = _recover(monkeypatch, raw, [])
+    assert news.calls == [] and slept == [] and ev["rounds"] == 0 and ev["still_failing"] == 0
+
+
+def test_v140_a_missing_symbol_is_fetched_and_a_duplicate_is_left_for_validation(monkeypatch):
+    raw = [_res("AAA", "OK"), _res("BBB", "ERROR"), _res("BBB", "ERROR"), _res("CCC", "OK")]
+    news, slept, ev = _recover(monkeypatch, raw, [{"DDD": "OK"}])
+    assert news.calls == [["DDD"]]                       # BBB answered twice: not touched
+    assert len(raw) == 5 and raw[-1]["symbol"] == "DDD"
+    results, validation = archive._validated_news_results(raw, [{"symbol": s} for s in ("AAA", "BBB", "CCC", "DDD")])
+    assert validation["duplicate_symbol_count"] == 1 and {r["symbol"] for r in results} == {"AAA", "CCC", "DDD"}
+
+
+def test_v140_recovery_stops_when_the_time_budget_is_short(monkeypatch):
+    raw = [_res("AAA", "ERROR"), _res("BBB", "OK"), _res("CCC", "OK"), _res("DDD", "OK")]
+    news, slept, ev = _recover(monkeypatch, raw, [{"AAA": "OK"}], budget=60.0)
+    assert news.calls == [] and slept == [] and ev["stopped"] == "time_budget" and ev["still_failing"] == 1
+
+
+def test_v140_collect_with_recovery_archives_the_recovered_symbol(monkeypatch, tmp_path):
+    """End to end through collect(): a 429 on the first pass, OK after the cool-down."""
+    monkeypatch.setenv("TFB_NEWS_RECOVERY", "on")
+    monkeypatch.setenv("TFB_NEWS_RECOVERY_DELAYS", "0")
+    calls = []
+
+    async def batch(items, include_articles=False):
+        calls.append([i["symbol"] for i in items])
+        status = "ERROR" if len(calls) == 1 else "OK"
+        return SimpleNamespace(items=[{"symbol": i["symbol"], "sentiment": 0.1, "confidence": 0.5,
+                                       "news_boost": 0.0, "articles_analyzed": 1,
+                                       "collection_evidence": {"status": status}} for i in items],
+                               meta={"status": "error" if status == "ERROR" else "success", "errors": 0})
+
+    monkeypatch.setattr(archive, "_import_news_module", lambda: SimpleNamespace(batch_news_intelligence=batch))
+    path = tmp_path / "evidence.json"
+    args = argparse.Namespace(universe=["AAA"], sheet_id="", dry_run=True, adaptive=False, max_symbols=60,
+                              evidence_json=str(path), timeout_seconds=600, verbose=False)
+    code = asyncio.run(archive.collect(args))
+    report = json.loads(path.read_text())
+    assert calls == [["AAA"], ["AAA"]]
+    assert report["recovery"]["recovered"] == 1 and report["recovery"]["still_failing"] == 0
+    assert report["status_counts"] == {"OK": 1} and code == 0
