@@ -209,9 +209,10 @@ def test_eodhd_legacy_receipts_keep_origin_without_certifying_units(monkeypatch,
         client, _ = eodhd_wire(monkeypatch, highlights={"GrossMargin": "0.9%"})
         raw_value, raw_unit = 0.9, "percent_points"
     else:
-        client, _ = eodhd_wire(monkeypatch, financials={
+        client, _ = eodhd_wire(monkeypatch, financials={   # 4.20.0: four quarters make twelve months
             "Income_Statement": {"quarterly": {
-                "2026-10-01": {"date": "2026-10-01", "totalRevenue": 100.0, "grossProfit": 180.0},
+                d: {"date": d, "totalRevenue": 100.0, "grossProfit": 180.0}
+                for d in ("2026-10-01", "2026-07-01", "2026-04-01", "2026-01-01")
             }},
         })
         raw_value, raw_unit = 1.8, "fraction"

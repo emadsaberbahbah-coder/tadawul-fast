@@ -120,8 +120,12 @@ def test_old_persisted_fundamentals_namespace_is_not_consumed(monkeypatch):
     assert reads and "tfb:fund_lkg:v1:SYNTH.US" not in reads
 
 
-@pytest.mark.parametrize("quarters", [1, 3, 4])
-def test_income_over_current_shares_proxy_never_becomes_reported_ttm(monkeypatch, quarters):
+@pytest.mark.parametrize("quarters, strict", [(1, "0"), (3, "0"), (4, "0"), (4, "1")])
+def test_income_over_current_shares_proxy_never_becomes_reported_ttm(monkeypatch, quarters, strict):
+    # 2026-12-05 (eodhd_provider 4.20.0 TTM-PERIODS): with TFB_EODHD_TTM_STRICT on, one or
+    # three quarters are not twelve months, so no proxy is derived from them (covered in
+    # tests/test_eodhd_ttm_periods_v420.py); the legacy sums keep their old proxy here.
+    monkeypatch.setenv("TFB_EODHD_TTM_STRICT", strict)
     periods = ["2026-09-30", "2026-06-30", "2026-03-31", "2025-12-31"][:quarters]
     financials = {"Income_Statement": {"quarterly": {
         date: {"date": date, "netIncome": 200.0} for date in periods
@@ -182,8 +186,9 @@ def test_lkg_restore_does_not_attach_the_degraded_rows_proof(monkeypatch):
 
 
 def test_proxy_receipt_identifies_highlights_denominator(monkeypatch):
-    client, _ = wire(monkeypatch, {"SharesOutstanding": 100.0}, {
-        "Income_Statement": {"quarterly": {"2026-09-30": {"netIncome": 200.0}}}})
+    client, _ = wire(monkeypatch, {"SharesOutstanding": 100.0}, {   # 4.20.0: four quarters make twelve months
+        "Income_Statement": {"quarterly": {d: {"netIncome": 50.0}
+                                           for d in ("2026-09-30", "2026-06-30", "2026-03-31", "2025-12-31")}}})
     row, _ = asyncio.run(client.fetch_fundamentals("SYNTH.US"))
     assert row.get("eps_ttm") is None
     assert row["_eps_basis"]["eps_net_income_current_shares"]["source_field"].endswith("/Highlights.SharesOutstanding")

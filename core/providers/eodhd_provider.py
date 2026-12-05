@@ -1173,7 +1173,35 @@ def _build_error_patch_with_geo(
 # =============================================================================
 # v4.18.5: current-year EPS estimates are not reported trailing earnings.
 # Version the fundamentals cache so an old estimated eps_ttm cannot survive.
-PROVIDER_VERSION = "4.19.0"
+# =============================================================================
+# v4.20.0 WHY (2026-12-05) [TTM-PERIODS]: deep audit of the scripts, checked
+# on the archive (v_universe, 31 Oct - 4 Dec 2026, names filled by both the
+# Yahoo pass and the EODHD fallback). revenue_ttm was the sum of whatever the
+# first four rows of Income_Statement.quarterly held. For an issuer that
+# reports every six months those rows are half-years, so the "TTM" covered
+# two years: EODHD/Yahoo revenue had median ratios of 1.92-1.98 on London, Hong
+# Kong, Australian and Paris listings and about 1.9 on US-listed ADRs of
+# half-year reporters; 540 of 4,386 names were above 1.4. A missing quarter
+# gave three quarters instead (59 names at 0.70-0.80). The same sums fed
+# gross profit, operating and net income, operating cash flow and capex, so
+# margins could mix windows, free cash flow fell back to operating cash flow
+# when capex was missing, and the EPS fallback (net income / shares) and the
+# ROE/ROA fallbacks doubled with revenue. Growth compared the newest value
+# with the fifth row: two years back for a half-year reporter, three
+# quarters back when the newest row was empty.
+# Now (TFB_EODHD_TTM_STRICT, default ON): twelve-month figures are summed
+# over four consecutive quarters or two consecutive half-years, read from
+# the period dates (60-120 or 150-215 days apart); newest periods not yet
+# filled are skipped; a gap inside the year falls back to the latest fiscal
+# year (ended within ~15 months), else no value. Margins use a numerator
+# over the same periods as revenue. Free cash flow needs capex over the same
+# periods (else empty, tag eodhd_fcf:no_capex). Growth pairs a period with
+# the one 320-410 days earlier, by date, then the fiscal years; none over a
+# loss. Tag eodhd_ttm:2h|fy|none:<reason> when the figure is not four
+# quarters. The fundamentals cache key gains "ttm1:". TFB_EODHD_TTM_STRICT=0
+# restores the 4.19.0 sums byte-for-byte.
+# =============================================================================
+PROVIDER_VERSION = "4.20.0"
 # =============================================================================
 # v4.17.0 (2026-08-03) — P0-4 STRICT-403 PLAN-RESTRICTED GATE (external audit)
 # The isolation branch sat inside `if sc in (401, 403)` with broad tokens
@@ -2069,6 +2097,131 @@ def _sum_latest_n(rows: List[Dict[str, Any]], n: int, *keys: str) -> Optional[fl
     return sum(vals)
 
 
+# =============================================================================
+# v4.20.0 [TTM-PERIODS] helpers. A trailing-twelve-month figure is the sum of
+# the periods that cover the latest twelve months: four consecutive quarters,
+# or two consecutive half-years for an issuer that reports every six months.
+# The legacy _sum_latest_n(rows, 4) above summed whatever values the first
+# four rows held, so a half-year reporter got two years (about 2x) and a
+# missing quarter gave three quarters (about 0.75x).
+# =============================================================================
+_TTM_QUARTER_GAP_DAYS = (60, 120)     # between consecutive quarterly period ends
+_TTM_HALF_GAP_DAYS = (150, 215)       # between consecutive half-year period ends
+_TTM_YOY_GAP_DAYS = (320, 410)        # a period and the same period a year earlier
+_TTM_ANNUAL_MAX_AGE_DAYS = 456        # an annual figure older than ~15 months is not "trailing"
+
+
+def _eodhd_ttm_strict_enabled() -> bool:
+    """v4.20.0: TFB_EODHD_TTM_STRICT, default ON; 0/false/off restores the legacy sums."""
+    return _env_bool("TFB_EODHD_TTM_STRICT", True)
+
+
+def _period_day(row: Dict[str, Any]) -> Optional[Any]:
+    """The period-end date of a statement row (its 'date', set from the dict key), else None."""
+    s = (safe_str(row.get("date")) or "")[:10]
+    try:
+        return datetime.strptime(s, "%Y-%m-%d").date()
+    except (TypeError, ValueError):
+        return None
+
+
+def _dated_rows(rows: List[Dict[str, Any]]) -> List[Tuple[Any, Dict[str, Any]]]:
+    """(period end, row) newest first, rows without a readable date left out."""
+    out = [(d, r) for d, r in ((_period_day(r), r) for r in rows) if d is not None]
+    out.sort(key=lambda x: x[0], reverse=True)
+    return out
+
+
+def _statement_cadence(rows: List[Dict[str, Any]]) -> int:
+    """4 when the latest periods of a statement are quarters, 2 when they are half-years,
+    0 when their dates show neither (too few rows, or irregular gaps)."""
+    days = [d for d, _ in _dated_rows(rows)[:5]]
+    gaps = sorted((a - b).days for a, b in zip(days, days[1:]))
+    if not gaps:
+        return 0
+    med = gaps[len(gaps) // 2]
+    if _TTM_QUARTER_GAP_DAYS[0] <= med <= _TTM_QUARTER_GAP_DAYS[1]:
+        return 4
+    if _TTM_HALF_GAP_DAYS[0] <= med <= _TTM_HALF_GAP_DAYS[1]:
+        return 2
+    return 0
+
+
+def _ttm_from_periods(rows: List[Dict[str, Any]], *keys: str) -> Tuple[Optional[float], Optional[Any], str]:
+    """(sum, end of the latest period summed, basis) over the latest twelve months of periods
+    that carry the field: four consecutive quarters ('4q') or two consecutive half-years ('2h').
+    Newest periods without the field (not yet filled) are skipped; a missing period inside the
+    year, an irregular gap or an unknown cadence gives (None, None, reason)."""
+    n = _statement_cadence(rows)
+    if n == 0:
+        return None, None, "cadence"
+    lo, hi = _TTM_QUARTER_GAP_DAYS if n == 4 else _TTM_HALF_GAP_DAYS
+    dated = _dated_rows(rows)
+    start = None
+    for i, (_, r) in enumerate(dated):
+        if _pick_numeric(r, *keys) is not None:
+            start = i
+            break
+    if start is None:
+        return None, None, "empty"
+    window = dated[start:start + n]
+    if len(window) < n:
+        return None, None, "short"
+    total = 0.0
+    for j, (d, r) in enumerate(window):
+        v = _pick_numeric(r, *keys)
+        if v is None:
+            return None, None, "gap"
+        if j and not (lo <= (window[j - 1][0] - d).days <= hi):
+            return None, None, "gap"
+        total += v
+    return total, window[0][0], ("4q" if n == 4 else "2h")
+
+
+def _annual_latest(rows_y: List[Dict[str, Any]], today: Any, *keys: str) -> Tuple[Optional[float], Optional[Any]]:
+    """The latest fiscal-year figure and its period end, when that year ended within ~15 months."""
+    for d, r in _dated_rows(rows_y):
+        v = _pick_numeric(r, *keys)
+        if v is None:
+            continue
+        if 0 <= (today - d).days <= _TTM_ANNUAL_MAX_AGE_DAYS:
+            return v, d
+        return None, None
+    return None, None
+
+
+def _ttm_value(rows_q: List[Dict[str, Any]], rows_y: List[Dict[str, Any]], today: Any,
+               *keys: str) -> Tuple[Optional[float], Optional[Any], str]:
+    """Twelve-month figure: whole periods of the period statement first ('4q'/'2h'), else the
+    latest fiscal year ('fy'), else (None, None, 'none:<reason>')."""
+    v, end, basis = _ttm_from_periods(rows_q, *keys)
+    if v is not None:
+        return v, end, basis
+    fy, fy_end = _annual_latest(rows_y, today, *keys)
+    if fy is not None:
+        return fy, fy_end, "fy"
+    return None, None, "none:" + basis
+
+
+def _yoy_change(rows_q: List[Dict[str, Any]], rows_y: List[Dict[str, Any]], *keys: str) -> Optional[float]:
+    """Growth of the latest period over the same period a year earlier (320-410 days before),
+    found by date, not by row position; the fiscal years when the periods cannot pair. None
+    when the earlier value is not positive (a ratio over a loss has no meaning)."""
+    for rows in (rows_q, rows_y):
+        dated = [(d, _pick_numeric(r, *keys)) for d, r in _dated_rows(rows)]
+        dated = [(d, v) for d, v in dated if v is not None]
+        if not dated:
+            continue
+        d0, v0 = dated[0]
+        for d1, v1 in dated[1:]:
+            gap = (d0 - d1).days
+            if gap > _TTM_YOY_GAP_DAYS[1]:
+                break
+            if gap >= _TTM_YOY_GAP_DAYS[0]:
+                return (v0 / v1) - 1.0 if v1 > 0 else None
+    return None
+
+
 def _infer_asset_class(general: Dict[str, Any], etf_data: Dict[str, Any]) -> Optional[str]:
     t = (safe_str(general.get("Type")) or safe_str(general.get("Category")) or "").strip().lower()
     if not t and etf_data:
@@ -2689,7 +2842,10 @@ class EODHDClient:
         # v4.19.0: an armed patch carries two more keys, so it gets its own
         # cache segment; off, the key is byte-identical to v4.18.5.
         analyst_target = _eodhd_analyst_target_enabled()
-        ck = f"f:eps_basis_v1:{margin_version}:{'at1:' if analyst_target else ''}{sym}"
+        # v4.20.0: strict twelve-month figures get their own cache segment ('ttm1:'), so a
+        # cached legacy patch (half-years summed as quarters) is never served as a strict one.
+        ck = (f"f:eps_basis_v1:{margin_version}:{'at1:' if analyst_target else ''}"
+              f"{'ttm1:' if _eodhd_ttm_strict_enabled() else ''}{sym}")
         cached = await self.fund_cache.get(ck)
         if cached:
             return cached, None
@@ -2753,40 +2909,77 @@ class EODHDClient:
             balance_q = _statement_rows(financials, "Balance_Sheet", "quarterly")
             balance_y = _statement_rows(financials, "Balance_Sheet", "yearly")
 
-            revenue_ttm = _sum_latest_n(income_q, 4, "totalRevenue", "revenue", "Revenue")
-            gross_profit_ttm = _sum_latest_n(income_q, 4, "grossProfit", "GrossProfit")
-            operating_income_ttm = _sum_latest_n(income_q, 4, "operatingIncome", "OperatingIncome")
-            net_income_ttm = _sum_latest_n(income_q, 4, "netIncome", "NetIncome")
-            cfo_ttm = _sum_latest_n(cash_q, 4, "totalCashFromOperatingActivities", "operatingCashFlow", "OperatingCashFlow")
-            capex_ttm = _sum_latest_n(cash_q, 4, "capitalExpenditures", "CapitalExpenditure", "capitalExpenditure")
-            fcf_ttm = None
-            if cfo_ttm is not None and capex_ttm is not None:
-                fcf_ttm = cfo_ttm - abs(capex_ttm)
-            elif cfo_ttm is not None:
-                fcf_ttm = cfo_ttm
+            # v4.20.0 [TTM-PERIODS]: twelve-month figures from whole periods (four
+            # quarters or two half-years, by their dates) and growth against the
+            # same period a year earlier by date. TFB_EODHD_TTM_STRICT=0 keeps the
+            # legacy sums of the first four rows below.
+            if _eodhd_ttm_strict_enabled():
+                _today = datetime.now(timezone.utc).date()
+                _rev_keys = ("totalRevenue", "revenue", "Revenue")
+                revenue_ttm, _rev_end, _rev_basis = _ttm_value(income_q, income_y, _today, *_rev_keys)
 
-            latest_rev_q = _latest_numeric(income_q, "totalRevenue", "revenue", "Revenue")
-            prev_year_rev_q = None
-            if len(income_q) >= 5:
-                prev_year_rev_q = _pick_numeric(income_q[4], "totalRevenue", "revenue", "Revenue")
-            revenue_growth_yoy = None
-            if latest_rev_q is not None and prev_year_rev_q not in (None, 0.0):
-                revenue_growth_yoy = (latest_rev_q / prev_year_rev_q) - 1.0
-            if revenue_growth_yoy is None:
-                latest_rev_y = _latest_numeric(income_y, "totalRevenue", "revenue", "Revenue")
-                prev_rev_y = _pick_numeric(income_y[1], "totalRevenue", "revenue", "Revenue") if len(income_y) >= 2 else None
-                if latest_rev_y is not None and prev_rev_y not in (None, 0.0):
-                    revenue_growth_yoy = (latest_rev_y / prev_rev_y) - 1.0
+                def _over_revenue_window(rows_q: List[Dict[str, Any]], rows_y: List[Dict[str, Any]],
+                                         *keys: str) -> Optional[float]:
+                    """A twelve-month figure over the same periods as revenue_ttm, else None."""
+                    v, end_, basis_ = _ttm_value(rows_q, rows_y, _today, *keys)
+                    return v if (v is not None and end_ == _rev_end and basis_ == _rev_basis) else None
 
-            latest_net_q = _latest_numeric(income_q, "netIncome", "NetIncome")
-            prev_year_net_q = _pick_numeric(income_q[4], "netIncome", "NetIncome") if len(income_q) >= 5 else None
-            earnings_growth = None
-            if latest_net_q is not None and prev_year_net_q not in (None, 0.0):
-                earnings_growth = (latest_net_q / prev_year_net_q) - 1.0
+                gross_profit_ttm = _over_revenue_window(income_q, income_y, "grossProfit", "GrossProfit")
+                operating_income_ttm = _over_revenue_window(income_q, income_y, "operatingIncome", "OperatingIncome")
+                net_income_ttm, _ni_end, _ni_basis = _ttm_value(income_q, income_y, _today, "netIncome", "NetIncome")
+                cfo_ttm, _cfo_end, _cfo_basis = _ttm_value(
+                    cash_q, cash_y, _today, "totalCashFromOperatingActivities", "operatingCashFlow", "OperatingCashFlow")
+                capex_ttm, _cx_end, _cx_basis = _ttm_value(
+                    cash_q, cash_y, _today, "capitalExpenditures", "CapitalExpenditure", "capitalExpenditure")
+                fcf_ttm = None
+                if cfo_ttm is not None and capex_ttm is not None and (_cfo_end, _cfo_basis) == (_cx_end, _cx_basis):
+                    fcf_ttm = cfo_ttm - abs(capex_ttm)
+                elif cfo_ttm is not None:
+                    warnings_list.append("eodhd_fcf:no_capex")   # free cash flow needs capex: left empty
+                revenue_growth_yoy = _yoy_change(income_q, income_y, *_rev_keys)
+                earnings_growth = _yoy_change(income_q, income_y, "netIncome", "NetIncome")
+                gross_margin = _safe_div(gross_profit_ttm, revenue_ttm)
+                operating_margin = _safe_div(operating_income_ttm, revenue_ttm)
+                profit_margin = (_safe_div(net_income_ttm, revenue_ttm)
+                                 if (_ni_end, _ni_basis) == (_rev_end, _rev_basis) else None)
+                if _rev_basis != "4q":
+                    warnings_list.append("eodhd_ttm:" + _rev_basis)   # 2h, fy or none:<reason>
+            else:
+                _rev_basis = "legacy"
+                revenue_ttm = _sum_latest_n(income_q, 4, "totalRevenue", "revenue", "Revenue")
+                gross_profit_ttm = _sum_latest_n(income_q, 4, "grossProfit", "GrossProfit")
+                operating_income_ttm = _sum_latest_n(income_q, 4, "operatingIncome", "OperatingIncome")
+                net_income_ttm = _sum_latest_n(income_q, 4, "netIncome", "NetIncome")
+                cfo_ttm = _sum_latest_n(cash_q, 4, "totalCashFromOperatingActivities", "operatingCashFlow", "OperatingCashFlow")
+                capex_ttm = _sum_latest_n(cash_q, 4, "capitalExpenditures", "CapitalExpenditure", "capitalExpenditure")
+                fcf_ttm = None
+                if cfo_ttm is not None and capex_ttm is not None:
+                    fcf_ttm = cfo_ttm - abs(capex_ttm)
+                elif cfo_ttm is not None:
+                    fcf_ttm = cfo_ttm
 
-            gross_margin = _safe_div(gross_profit_ttm, revenue_ttm)
-            operating_margin = _safe_div(operating_income_ttm, revenue_ttm)
-            profit_margin = _safe_div(net_income_ttm, revenue_ttm)
+                latest_rev_q = _latest_numeric(income_q, "totalRevenue", "revenue", "Revenue")
+                prev_year_rev_q = None
+                if len(income_q) >= 5:
+                    prev_year_rev_q = _pick_numeric(income_q[4], "totalRevenue", "revenue", "Revenue")
+                revenue_growth_yoy = None
+                if latest_rev_q is not None and prev_year_rev_q not in (None, 0.0):
+                    revenue_growth_yoy = (latest_rev_q / prev_year_rev_q) - 1.0
+                if revenue_growth_yoy is None:
+                    latest_rev_y = _latest_numeric(income_y, "totalRevenue", "revenue", "Revenue")
+                    prev_rev_y = _pick_numeric(income_y[1], "totalRevenue", "revenue", "Revenue") if len(income_y) >= 2 else None
+                    if latest_rev_y is not None and prev_rev_y not in (None, 0.0):
+                        revenue_growth_yoy = (latest_rev_y / prev_rev_y) - 1.0
+
+                latest_net_q = _latest_numeric(income_q, "netIncome", "NetIncome")
+                prev_year_net_q = _pick_numeric(income_q[4], "netIncome", "NetIncome") if len(income_q) >= 5 else None
+                earnings_growth = None
+                if latest_net_q is not None and prev_year_net_q not in (None, 0.0):
+                    earnings_growth = (latest_net_q / prev_year_net_q) - 1.0
+
+                gross_margin = _safe_div(gross_profit_ttm, revenue_ttm)
+                operating_margin = _safe_div(operating_income_ttm, revenue_ttm)
+                profit_margin = _safe_div(net_income_ttm, revenue_ttm)
             margin_values: Dict[str, Optional[float]] = {}
             margin_units: Dict[str, Dict[str, Any]] = {}
             operating_key = "OperatingMarginTTM" if margin_unit_aware \
@@ -2799,7 +2992,7 @@ class EODHDClient:
             ):
                 value, receipt = _margin_from_sources(
                     highlights.get(supplier_key), fraction, f"Highlights.{supplier_key}",
-                    f"Financials.Income_Statement.quarterly:{numerator}_ttm/revenue_ttm",
+                    f"Financials.Income_Statement.{'yearly' if _rev_basis == 'fy' else 'quarterly'}:{numerator}_ttm/revenue_ttm",
                     unit_aware=margin_unit_aware, source_unit=source_unit,
                 )
                 margin_values[field] = value
