@@ -659,11 +659,11 @@ function battery() {
     for (const k of ['dp2ExitAnchorMiss_', 'dp2ExitDivAdjust_', 'dp2ExitSanityOn_', 'DP2_EXIT_SANITY_PROP']) eq(typeof e.ctx[k], 'undefined', 'the base lacks ' + k);
     eq(makeEnv(NEW, {}).ctx.DP2_EXIT_SANITY_PROP, GATE, 'the gate name');
   });
-  test('P1 GOLDEN NEGATIVE: the gate absent / blank / off / junk / a fault -> Portfolio_Decision_v2 (cells, formats, calls, e-mails, chart requests, return) = the v1.2.32 build on the three SUPN shapes; both pages = v1.2.32 on three fixture boards', () => {
+  test('P1 GOLDEN NEGATIVE: the gate absent / blank / off / junk / a fault -> Portfolio_Decision_v2 (cells, formats, calls, e-mails, chart requests, return) = the v1.2.32 build on the three held-name shapes; both pages = v1.2.32 on three fixture boards', () => {
     checkGoldenNegative(NEW);
     digest.push(sha256(JSON.stringify(norm(shapeBuild(NEW, 'oldLine', 'pd')))));
   });
-  test('P2 the 3 Nov shape (the chart of the old listing), gate on: HOLD -- exit engine n/a, the engine cell names the bar and the entry, one CHECK action, no SELL action or e-mail for SUPN.US; the base sells', () => {
+  test('P2 the 3 Nov shape (the chart of the old listing), gate on: HOLD -- exit engine n/a, the engine cell names the bar and the entry, one CHECK action, no SELL action or e-mail for the held name; the base sells', () => {
     const n = checkOldLine(NEW);
     digest.push(holding(n, 'SUPN.US').engine);
   });

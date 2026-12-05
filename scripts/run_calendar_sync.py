@@ -56,6 +56,7 @@ import argparse
 import base64
 import datetime as _dt
 import json
+import logging
 import os
 import re
 import sys
@@ -177,7 +178,19 @@ from zoneinfo import ZoneInfo
 # every request, the open included, waits out an HTTP 429 (65 s + 0-20 s, at
 # most three times). TFB_SHEETS_BACKOFF=off in a job's env, or any
 # failure building the client, = the plain client of 1.3.0. Functions added: 0.
-__version__ = "1.3.1"
+# v1.3.2 (2026-12-06): NO HOLDING IN THE PUBLIC JOB LOG. This repository is
+# public, so the job log is public, and the harvest is Top_10_Investments +
+# My_Portfolio. The 5 Dec run printed yfinance's own error line for a holding
+# ("<symbol>: No earnings dates found, symbol may be delisted"), and the
+# calendar provider's 404-split warning lists up to 40 codes EODHD rejected.
+# The command line (python scripts/run_calendar_sync.py, as the workflow runs
+# it) now (1) sets the "yfinance" logger to CRITICAL for this process only
+# and (2) adds a filter to the calendar provider's logger that prints the
+# rejected codes as a count and masks a "symbols=" query value in an error.
+# The provider, the tab, the values and the exit codes are unchanged; the
+# web service (private logs) is untouched. Added: _PublicLogFilter,
+# _quiet_public_log. Removed: 0.
+__version__ = "1.3.2"
 _RIYADH = ZoneInfo("Asia/Riyadh")
 _MAX_CALENDAR_BODY_ROWS = 5000
 
@@ -775,6 +788,36 @@ def dividend_lane(book: Any, symbols: List[str], write: bool) -> int:
 # ----------------------------------------------------------------------------- #
 # Main
 # ----------------------------------------------------------------------------- #
+class _PublicLogFilter(logging.Filter):
+    """v1.3.2: the calendar provider's warnings, as this public job prints them.
+    The 404-split line's rejected-code list becomes a count; a "symbols=" query
+    value inside an error text is masked. Never drops a record."""
+
+    _REJECTED = re.compile(r"(EODHD rejected \d+ code\(s\)): [^;]*")
+    _QUERY = re.compile(r"(symbols=)[^&\s'\"]+")
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            msg = record.getMessage()
+            new = self._REJECTED.sub(r"\1 (codes not printed: public log)", msg)
+            new = self._QUERY.sub(r"\1<not printed>", new)
+            if new != msg:
+                record.msg, record.args = new, ()
+        except Exception:  # noqa: BLE001 - a log filter must never fail the job
+            pass
+        return True
+
+
+def _quiet_public_log() -> None:
+    """v1.3.2: this job's log is public. yfinance names the symbol in its own
+    error lines, so its logger is set to CRITICAL here (this process only),
+    and the calendar provider's logger gets _PublicLogFilter once."""
+    logging.getLogger("yfinance").setLevel(logging.CRITICAL)
+    provider_log = logging.getLogger("core.providers.calendar_provider")
+    if not any(isinstance(f, _PublicLogFilter) for f in provider_log.filters):
+        provider_log.addFilter(_PublicLogFilter())
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description="Write the Calendar_Events tab.")
     g = ap.add_mutually_exclusive_group()
@@ -1076,4 +1119,5 @@ def _selftest() -> int:
 
 
 if __name__ == "__main__":
+    _quiet_public_log()      # v1.3.2: the job log is public (the command line only; main() stays a library call)
     raise SystemExit(main())

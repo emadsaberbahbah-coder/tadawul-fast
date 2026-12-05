@@ -257,7 +257,7 @@ for (let round = 0; round < 3; round++) {
   const log = console.log; console.log = m => out.push(m);
   test('R0 oracle: reversal = v1.4.6 (SHA-256 pinned, history chain); versions; both compile; +5 functions, 0 removed; ES5 / ASCII hunks', checkOracle);
   test('R1 GOLDEN NEGATIVE: DP2_DIV_LOG off (five spellings) and every no-log call equal the v1.4.6 dividend sources', checkGoldenNegative);
-  test('R2 the SUPN shape through the real cache fallback: v1.4.6 blank currency, STOP_HIT; v1.4.7 USD, entry 29.89 net of tax, stop under the last, no double count; gate off blank', checkSupn);
+  test('R2 the held-name shape through the real cache fallback: v1.4.6 blank currency, STOP_HIT; v1.4.7 USD, entry 29.89 net of tax, stop under the last, no double count; gate off blank', checkSupn);
   test('R3 the pure parser, the source rules, the gate spellings and the self-test line', checkPure);
   test('R4 mutants: eight guards removed, each caught', checkMutants);
   console.log = log;

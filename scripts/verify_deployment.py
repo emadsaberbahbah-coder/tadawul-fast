@@ -370,7 +370,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-03 (pin only, SCRIPT_VERSION unchanged): 1.2.0 -> 1.3.0 (the
     # Dividend_Events tab behind vars.TFB_CAL_DIVIDENDS, default off;
     # workflow-scoped, never on Render).
-    ("run_calendar_sync", "1.3.1", "calendar sync"),
+    # 2026-12-06 (pin only): 1.3.1 -> 1.3.2 (no holding in the public job log: yfinance's own error lines off,
+    # the calendar provider's rejected codes printed as a count; the tab is unchanged).
+    ("run_calendar_sync", "1.3.2", "calendar sync"),
     # 2026-10-27 (C8 Phase 1; pin only): the read-only BigQuery archive.
     # 2026-11-26 (pin only): 1.1.0 -> 1.2.0 (the _News_LLM tab, the language
     # model's reading of the news gate's headlines).
@@ -459,7 +461,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # scripts/news_now.py; every call of the nightly job keeps its defaults).
     # 2026-11-29 (pin only): 1.3.1 -> 1.4.0 (arm E's names of the rebound list join the deep set, bars only;
     # TFB_DEEP_REBOUND default on, nothing changes until rebound_watch_log exists).
-    ("archive_symbol_deep", "1.4.0", "bigquery symbol deep data"),
+    # 2026-12-06 (pin only): 1.4.0 -> 1.4.1 (the failed-call line counts stage and error, never the symbol).
+    ("archive_symbol_deep", "1.4.1", "bigquery symbol deep data"),
     # 2026-11-19 (new script, pinned on arrival): the daily world-news themes
     # (GDELT) the news learning loop is taught from; research table only.
     # 2026-11-21: 1.0.0 -> 1.1.0 (three more sources: the fights, the share
