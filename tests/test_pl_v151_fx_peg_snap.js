@@ -66,9 +66,9 @@ function battery(src, label) {
     assert.ok(src.indexOf('if (psA.snapped && !pgA.guarded) { fxSnapped[ccy] = rate; }') > 0, 'a band-guarded rate is named by the guard, not twice');
   });
   test(label + 'K4 plSelfTest: version, fixture OK, the property listed', () => {
-    assert.equal(on.PL_VERSION, '1.5.1');
+    assert.ok(/^1\.5\.[1-9]\d*$/.test(on.PL_VERSION), on.PL_VERSION);   // 1.5.1 or a later 1.5.x
     const msg = on.plSelfTest();
-    assert.ok(/^\[PL v1\.5\.1\] self-test/.test(msg), msg.slice(0, 80));
+    assert.ok(/^\[PL v1\.5\.[1-9]\d*\] self-test/.test(msg), msg.slice(0, 80));
     assert.ok(msg.indexOf('fx peg snap (active lots): OK') >= 0, msg);
     assert.ok(msg.indexOf('fx peg guard: OK') >= 0, 'the v1.4.1 fixture still passes');
     assert.ok(msg.indexOf('PL_FX_PEG_SNAP=(unset=on)') >= 0, msg);
