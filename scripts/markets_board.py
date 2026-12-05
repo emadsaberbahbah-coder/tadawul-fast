@@ -4,6 +4,31 @@ scripts/markets_board.py
 ================================================================================
 TFB Markets Board - the condition of every market, their order, and the score
 --------------------------------------------------------------------------------
+v1.4.0 (2026-12-05) - CASH AS THE FLOOR, AND HOW MUCH SITS ON AI. Owner, 5 Dec
+    2026 16:28 Riyadh: two videos to review "and if can take any benfit from
+    that". The review's two additions, both observe only, under section 5:
+    5b. THE CASH CHECK - each holding's own forecast against what the US
+        13-week Treasury bill pays over the same days (v_hold_vs_cash, views
+        1.41.0): its 3-month and 12-month lines side by side - price
+        forecast, the dividend it paid over the last year (read from its own
+        bars), the bill, the margin and a verdict (BELOW CASH first; DIVIDEND
+        COVERS; ABOVE CASH, which is not proof; NO CASH RATE outside the US).
+        Under it, what the rule has been worth (v_cash_hurdle_eval): per
+        horizon, the US engine records whose forecast was under the bill
+        against the rest, their results less the bill, the daily gap with
+        its overlap-adjusted t and the fixed reading, then one sentence each
+        for 1 and 3 months. Read on 5 Dec: thin at every horizon.
+    5c. AI AND DATA CENTRES - how many holdings, today's buys and qualified
+        names sit in the AI group or the data-centre build-out group of IBKR's
+        investment themes (data/theme_ai_data_centres.json, read 5 Dec 2026;
+        scripts/theme_exposure.py), the share of the holdings' value in SAR
+        (USD at the peg) and the project's theme limit (30 %, core/
+        risk_limits), which is named, never applied.
+    Until views 1.41.0 are in BigQuery 5b says so and the page is built all
+    the same; a theme map that cannot be read is said in 5c. The run log
+    gains two lines of counts (no symbol, no value). The switch check reads
+    each holding's value and currency for 5c; every other section is
+    unchanged.
 v1.3.0 (2026-11-28) - THE LIVE BUY RULE, SAID AS CONFIGURED. Owner, 28 Nov 2026
     14:24 Riyadh, in Arabic: the important thing is that the pages agree and
     do not contradict each other. That day the owner narrowed the buy hold to
@@ -103,8 +128,11 @@ SAFETY
     it reads Final_Decisions!A1:C400 (1.1.0) and writes only Markets_Board.
     No symbol is printed in the run log, only counts. Observe only: no decision,
     gate, list or order reads this page; the Daily Plan keeps its US rule;
-    only the Today Action Plan gives orders. Nothing of the owner's account or
-    holdings is read, written or printed. TFB_MARKETS_BOARD = on (default) |
+    only the Today Action Plan gives orders. Nothing of the broker account is
+    read; the holdings come only from the archive's views (v_hold_vs_switch,
+    v_hold_vs_cash) and appear only on the page, never in the run log (1.4.0:
+    their values too, for section 5c; it also reads one file of the
+    repository, data/theme_ai_data_centres.json). TFB_MARKETS_BOARD = on (default) |
     off. --dry-run prints the counts and writes nothing. A failed query or
     write leaves the previous tab in place (exit 2). A Sheets quota answer
     (HTTP 429) is waited out and tried again.
@@ -132,7 +160,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from scripts import news_board as nb
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 _SLEEP = time.sleep                                     # the wait after a Sheets quota answer
 
 UTC = _dt.timezone.utc
@@ -158,6 +186,17 @@ SWITCH_HEAD = ["Holding", "Name", "Verdict", "Horizon", "Holding forecast %", "B
                "Net after both trades, pp", "Chance it ends ahead %", "Why"]
 TRIAL_HEAD = ["Period", "Horizon", "Group", "Name-days", "Days", "Mean change %", "Against the day's median, pp",
               "Rose %", "Worst 5 % %"]
+# 1.4.0: the cash check (views 1.41.0) and the AI and data-centre line (scripts/theme_exposure.py)
+CASH_HEAD = ["Holding", "Name", "3 months", "Price forecast %", "Dividend %", "The bill %", "Margin, pp",
+             "12 months", "Price forecast %", "Dividend %", "The bill %", "Margin, pp", "Why"]
+CASH_EVIDENCE_HEAD = ["Horizon", "Records under cash", "Their result less cash, pp", "Beat cash %",
+                      "Records over cash", "Their result less cash, pp", "Beat cash %", "Days with both",
+                      "Daily gap, pp", "t (overlap-adjusted)", "First half, pp", "Second half, pp", "Reading"]
+THEME_HEAD = ["Group", "Themes", "Names", "Holdings", "Share of the holdings' value %", "Today's buys", "READY 1-3",
+              "Every qualified name", "Which (held / buys / READY)"]
+CASH_VIEWS = "v_hold_vs_cash and v_cash_hurdle_eval (apply_bq_views 1.41.0)"
+CASH_ORDER = {"BELOW CASH": 0, "DIVIDEND COVERS": 1, "ABOVE CASH": 2, "NO DATA": 3, "NO CASH RATE": 4}
+CASH_READ_HORIZONS = (("1M", "1 MONTH"), ("3M", "3 MONTHS"))
 READY_N = 3
 PLAN_LABELS = ("crash_day", "drawdown", "stress", "weak", "calm")
 # 1.2.0: the events (views 1.21.0)
@@ -223,13 +262,26 @@ def sql_ready(ds: str, today: _dt.date) -> str:
 
 
 def sql_switch(ds: str) -> str:
-    """1.1.0: the switch check of every holding and horizon."""
+    """1.1.0: the switch check of every holding and horizon (1.4.0: with its value and currency, for the theme line)."""
     return ("SELECT symbol, name, horizon, horizon_order, holding_forecast_pp, best_symbol, best_forecast_pp, net_pp, "
-            "chance_pct, verdict, reason FROM `%s.v_hold_vs_switch` ORDER BY symbol, horizon_order" % ds)
+            "chance_pct, verdict, reason, position_value, currency FROM `%s.v_hold_vs_switch` "
+            "ORDER BY symbol, horizon_order" % ds)
 
 
 def sql_ready_trial(ds: str) -> str:
     return "SELECT * FROM `%s.v_ready_trial` ORDER BY period, horizon, grp" % ds
+
+
+def sql_cash(ds: str) -> str:
+    """1.4.0: each holding's own forecast against the 13-week Treasury bill, per horizon (views 1.41.0)."""
+    return ("SELECT symbol, name, market_group, currency, horizon, horizon_order, price_forecast_pp, dividend_12m_pct, "
+            "dividend_pp, bill_date, bill_rate_pct, cash_pp, price_margin_pp, total_margin_pp, verdict, reason "
+            "FROM `%s.v_hold_vs_cash` ORDER BY symbol, horizon_order" % ds)
+
+
+def sql_cash_eval(ds: str) -> str:
+    """1.4.0: what a forecast under cash has been followed by, per horizon (views 1.41.0)."""
+    return "SELECT * FROM `%s.v_cash_hurdle_eval` ORDER BY horizon_order" % ds
 
 
 def _ts(t: _dt.datetime) -> str:
@@ -608,6 +660,149 @@ def switch_rows(switch: Sequence[Dict[str, Any]]) -> List[List[Any]]:
     return out
 
 
+# ----------------------------------------------------------------------------- 1.4.0 the cash check
+def bill_words(cash: Sequence[Dict[str, Any]]) -> str:
+    """The bill the cash check holds every US holding against: its rate, its date and what it pays."""
+    rate = next((r for r in cash if num(r.get("bill_rate_pct")) is not None), None)
+    if rate is None:
+        return "no bill rate read"
+    pays = {text(r.get("horizon")): num(r.get("cash_pp")) for r in cash if num(r.get("cash_pp")) is not None}
+    words = "the US 13-week Treasury bill at a %.3f %% discount rate on %s" % (num(rate.get("bill_rate_pct")),
+                                                                            short_day(day(rate.get("bill_date"))))
+    if pays.get("3M") is not None and pays.get("12M") is not None:
+        words += ": %.2f %% over its 13 weeks, %.2f %% a year (bond-equivalent)" % (pays["3M"], pays["12M"])
+    return words
+
+
+def cash_rows(cash: Sequence[Dict[str, Any]]) -> List[List[Any]]:
+    """One row per holding: its 3-month and 12-month lines side by side, BELOW CASH first."""
+    by: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for r in cash:
+        by.setdefault(text(r.get("symbol")), {})[text(r.get("horizon"))] = r
+
+    def part(r: Dict[str, Any]) -> List[Any]:
+        if not r:
+            return ["NO DATA", "", "", "", ""]
+        v = text(r.get("verdict"))
+        if v == "NO CASH RATE":                       # no comparison is made: no bill, no margin
+            return [v, r2(r.get("price_forecast_pp")), "", "", ""]
+        return [v, r2(r.get("price_forecast_pp")), r2(r.get("dividend_pp")), r2(r.get("cash_pp")),
+                r2(r.get("total_margin_pp"))]
+
+    out = []
+    for sym, h in by.items():
+        m3, y1 = h.get("3M", {}), h.get("12M", {})
+        v3, v12 = text(m3.get("verdict")) or "NO DATA", text(y1.get("verdict")) or "NO DATA"
+        why = text(m3.get("reason")) or text(y1.get("reason"))
+        if v3 != v12 and m3 and y1:
+            why = "3 months: %s | 12 months: %s (the engine's 3-month figure is a fixed share of its 12-month one for " \
+                  "most names, so the two can differ)" % (text(m3.get("reason")), text(y1.get("reason")))
+        name = text(m3.get("name")) or text(y1.get("name"))
+        out.append((min(CASH_ORDER.get(v3, 9), CASH_ORDER.get(v12, 9)), sym,
+                    [sym, name] + part(m3) + part(y1) + [why]))
+    return [row for _, _, row in sorted(out, key=lambda x: (x[0], x[1]))]
+
+
+def cash_evidence_rows(ev: Sequence[Dict[str, Any]]) -> List[List[Any]]:
+    return [[text(r.get("horizon")), int(num(r.get("records_under")) or 0), r2(r.get("under_less_cash_pp")),
+             r2(r.get("under_beat_cash_pct")), int(num(r.get("records_over")) or 0), r2(r.get("over_less_cash_pp")),
+             r2(r.get("over_beat_cash_pct")), int(num(r.get("days")) or 0), r2(r.get("mean_gap_pp")),
+             r2(r.get("t_adj")), r2(r.get("gap_first_half_pp")), r2(r.get("gap_second_half_pp")),
+             text(r.get("verdict"))] for r in sorted(ev, key=lambda x: num(x.get("horizon_order")) or 9)]
+
+
+CASH_VERDICT_WORDS = {
+    "thin": "thin - not enough days yet to call it",
+    "proven": "proven - a forecast under cash has been followed by a worse result than the rest, in both halves of "
+              "the days",
+    "inverse": "inverse - a forecast under cash has been followed by a better result than the rest",
+    "no edge": "no edge - a forecast under cash has told nothing about the result",
+    "unstable": "unstable - the gap changes sign from one stretch of days to the next",
+}
+
+
+def cash_reading(ev: Sequence[Dict[str, Any]], horizon: str, word: str) -> str:
+    r = next((x for x in ev if text(x.get("horizon")) == horizon), None)
+    if r is None or not int(num(r.get("records_under")) or 0) + int(num(r.get("records_over")) or 0):
+        return "CASH EVIDENCE, %s: no matured US record to read yet." % word
+    span = "%s - %s" % (short_day(day(r.get("first_record")), False), short_day(day(r.get("last_record"))))
+    txt = ("CASH EVIDENCE, %s (US engine records of %s): the %d records whose forecast was under the bill returned "
+           "%s pp against it and beat it %s %% of the time; the other %d returned %s pp and beat it %s %%."
+           % (word, span, int(num(r.get("records_under")) or 0), nb.fmt(r.get("under_less_cash_pp"), 2, True),
+              nb.fmt(r.get("under_beat_cash_pct"), 0), int(num(r.get("records_over")) or 0),
+              nb.fmt(r.get("over_less_cash_pp"), 2, True), nb.fmt(r.get("over_beat_cash_pct"), 0)))
+    days = int(num(r.get("days")) or 0)
+    verdict = text(r.get("verdict"))
+    if days:
+        txt += (" On the %d days with 3 names or more on each side the gap averaged %s pp (t %s; first half %s, "
+                "second half %s): %s." % (days, nb.fmt(r.get("mean_gap_pp"), 2, True), nb.fmt(r.get("t_adj"), 2, True),
+                                         nb.fmt(r.get("gap_first_half_pp"), 2, True),
+                                         nb.fmt(r.get("gap_second_half_pp"), 2, True),
+                                         CASH_VERDICT_WORDS.get(verdict, verdict)))
+    else:
+        txt += " No day had 3 names or more on each side: %s." % CASH_VERDICT_WORDS.get(verdict, verdict)
+    return txt
+
+
+CASH_HOW_TO = ("How to read the cash check: BELOW CASH = even with the dividend it paid over the last year, the "
+               "holding's own forecast pays less than the bill over the same days - it is paid nothing for its risk; "
+               "DIVIDEND COVERS = the price forecast alone is under the bill and the dividend makes up the gap; ABOVE "
+               "CASH is not proof: the engine's forecasts have run above their results (Forecast_Record). The bill "
+               "is a dollar rate, so only US holdings are read. No trade cost is charged: the sale is paid now or at "
+               "the end of the period. A special dividend of the last year counts as if it were paid again. Observe "
+               "only - the Today Action Plan gives the orders.")
+
+
+# ----------------------------------------------------------------------------- 1.4.0 the AI and data-centre line
+def theme_inputs(switch: Sequence[Dict[str, Any]], final: Dict[str, Tuple[str, str]],
+                 ready: Sequence[Dict[str, Any]]) -> Tuple[List[Tuple[str, Any, Any]], List[str], List[Tuple[str, bool]]]:
+    """The holdings (one row each, with value and currency), today's BUY decisions and the qualified names."""
+    holdings, seen = [], set()
+    for r in switch:
+        sym = text(r.get("symbol"))
+        if sym and sym.upper() not in seen:
+            seen.add(sym.upper())
+            holdings.append((sym, r.get("position_value"), r.get("currency")))
+    buys = sorted(s for s, (d, _) in final.items() if d == "BUY")
+    return holdings, buys, [(text(r.get("symbol")), flag(r.get("in_ready"))) for r in ready]
+
+
+def theme_rows(tm: Any, ex: Dict[str, Any]) -> List[List[Any]]:
+    from scripts import theme_exposure as te  # noqa: PLC0415 - the theme map's own rules
+    out = []
+    for g, label in (("ai", tm.labels["ai"]), ("build_out", tm.labels["build_out"]), ("either", "Either group")):
+        p = ex[g]
+        themes = ", ".join(tm.themes[g]) if g in tm.themes else "AI or the build-out"
+        which = "; ".join(x for x in (
+            "held: " + ", ".join(p["held"]) if p["held"] else "",
+            "buys: " + ", ".join(p["buys"]) if p["buys"] else "",
+            "READY: " + ", ".join(p["ready_top"]) if p["ready_top"] else "") if x) or "none"
+        share = p["share_pct"]
+        out.append([label, themes, te.names_in(tm, g), "%d of %d" % (len(p["held"]), ex["holdings_n"]),
+                    "" if share is None else round(share, 1), "%d of %d" % (len(p["buys"]), ex["buys_n"]),
+                    "%d of %d" % (len(p["ready_top"]), ex["ready_top_n"]),
+                    "%d of %d" % (len(p["ready_all"]), ex["ready_n"]), which])
+    return out
+
+
+def theme_reading(tm: Any, ex: Dict[str, Any], limit: float, today: _dt.date) -> str:
+    from scripts import theme_exposure as te  # noqa: PLC0415
+    share = ex["either"]["share_pct"]
+    if share is None:
+        txt = "AI AND DATA CENTRES: no holding could be valued, so no share is read"
+    else:
+        txt = ("AI AND DATA CENTRES: %.1f %% of the holdings' value sits in either group - %s the project's theme limit "
+               "of %.0f %% (core/risk_limits)" % (share, "OVER" if share > limit else "under", limit))
+        if share > limit:
+            txt += ": for the owner's review, no limit is applied here"
+    if ex["unvalued"]:
+        txt += "; %d holding(s) in another currency not valued (%s)" % (len(ex["unvalued"]), ", ".join(ex["unvalued"]))
+    txt += ". Names: every US-listed name of the eight themes as the IBKR screener listed them on %s" % short_day(tm.as_of)
+    if te.stale(tm, today):
+        txt += " - %d days old: refresh due" % (today - tm.as_of).days
+    return txt + "."
+
+
 def trial_rows(trial: Sequence[Dict[str, Any]]) -> List[List[Any]]:
     return [[text(r.get("period")), text(r.get("horizon")), text(r.get("grp")), int(num(r.get("n")) or 0),
              int(num(r.get("days")) or 0), r2(r.get("mean_ret_pp")), r2(r.get("mean_excess_pp")), r2(r.get("up_pct")),
@@ -830,17 +1025,34 @@ def next_event_line(ahead: Sequence[Dict[str, Any]]) -> Optional[Tuple[str, str]
                   "no earlier event of its kind to read yet")
 
 
-def _optional(session: Any, project: str, location: str, sql: str, query: Any) -> Optional[List[Dict[str, Any]]]:
-    """The rows of a view of apply_bq_views 1.21.0, or None while it is not in BigQuery yet (the sections say so and
-    the page is built all the same); any other refusal still fails the run."""
+def _optional(session: Any, project: str, location: str, sql: str, query: Any,
+              views: str = "1.21.0") -> Optional[List[Dict[str, Any]]]:
+    """The rows of a view of apply_bq_views `views` (1.21.0: the events; 1.41.0: the cash check), or None while it is
+    not in BigQuery yet (the sections say so and the page is built all the same); any other refusal still fails the
+    run."""
     try:
         return query(session, project, location, sql)
     except RuntimeError as e:
         if "Not found" not in text(e):
             raise
-        _out("a view of apply_bq_views 1.21.0 is not in BigQuery yet: %s"
-             % sql.split("FROM `", 1)[1].split("`", 1)[0].rsplit(".", 1)[-1])
+        _out("a view of apply_bq_views %s is not in BigQuery yet: %s"
+             % (views, sql.split("FROM `", 1)[1].split("`", 1)[0].rsplit(".", 1)[-1]))
         return None
+
+
+def cash_counts(cash: Optional[Sequence[Dict[str, Any]]], cash_eval: Optional[Sequence[Dict[str, Any]]]) -> str:
+    """1.4.0: counts only, for the public run log (no symbol, no value)."""
+    if cash is None or cash_eval is None:
+        return "CASH CHECK: views 1.41.0 not in BigQuery yet"
+    tally: Dict[str, int] = {}
+    for r in cash_rows(cash):
+        tally["3M " + r[2]] = tally.get("3M " + r[2], 0) + 1
+        tally["12M " + r[7]] = tally.get("12M " + r[7], 0) + 1
+    readings = ", ".join("%s %s" % (text(r.get("horizon")), text(r.get("verdict")))
+                         for r in sorted(cash_eval, key=lambda x: num(x.get("horizon_order")) or 9))
+    return ("CASH CHECK: %d holding(s) read (%s) | evidence: %s"
+            % (len({text(r.get("symbol")) for r in cash}), ", ".join("%s %d" % kv for kv in sorted(tally.items()))
+               or "none", readings or "none"))
 
 
 def event_counts(ahead: Optional[Sequence[Dict[str, Any]]], last: Optional[Sequence[Dict[str, Any]]],
@@ -882,8 +1094,13 @@ def page_rows(days: Sequence[Tuple[_dt.date, List[Dict[str, Any]]]], summary: Se
               switch: Sequence[Dict[str, Any]] = (), trial: Sequence[Dict[str, Any]] = (),
               rule: Optional[Dict[str, Any]] = None, events: Optional[Sequence[Dict[str, Any]]] = None,
               last: Optional[Sequence[Dict[str, Any]]] = None,
-              ev_summary: Optional[Sequence[Dict[str, Any]]] = None) -> List[List[Any]]:
-    """1.2.0: events / last / ev_summary are None while views 1.21.0 are not in BigQuery (the sections say so)."""
+              ev_summary: Optional[Sequence[Dict[str, Any]]] = None,
+              cash: Optional[Sequence[Dict[str, Any]]] = None,
+              cash_eval: Optional[Sequence[Dict[str, Any]]] = None,
+              theme: Optional[Dict[str, Any]] = None) -> List[List[Any]]:
+    """1.2.0: events / last / ev_summary are None while views 1.21.0 are not in BigQuery (the sections say so).
+    1.4.0: cash / cash_eval likewise until views 1.41.0 are; theme = {'map', 'exposure', 'limit', 'today'} or
+    {'error': ...} when the theme map could not be read."""
     def line(*cells: Any) -> List[Any]:
         return (list(cells) + [""] * WIDTH)[:WIDTH]
 
@@ -949,6 +1166,34 @@ def page_rows(days: Sequence[Tuple[_dt.date, List[Dict[str, Any]]]], summary: Se
                           "charged; SWITCH CANDIDATE only when proven, positive and 60 % likely - never an order)"),
              list(SWITCH_HEAD) + [""] * (WIDTH - len(SWITCH_HEAD))]
     rows += [line(*r) for r in switch_rows(switch)] or [line("", "no holding read (v_hold_vs_switch)")]
+    # 1.4.0: the cash check and the AI and data-centre line
+    if cash is None:
+        rows += [line(), line("5b. THE CASH CHECK - each holding's own forecast against what a US Treasury bill pays "
+                              "over the same days (observe only, never an order)"),
+                 line("", "the cash views are not in BigQuery yet: %s" % CASH_VIEWS)]
+    else:
+        rows += [line(), line("5b. THE CASH CHECK - each holding's own forecast against what cash pays over the same "
+                              "days (v_hold_vs_cash; cash = %s; observe only, never an order)" % bill_words(cash)),
+                 list(CASH_HEAD) + [""] * (WIDTH - len(CASH_HEAD))]
+        rows += [line(*r) for r in cash_rows(cash)] or [line("", "no holding read (v_hold_vs_cash)")]
+        rows.append(line("WHAT THE RULE HAS BEEN WORTH (v_cash_hurdle_eval: US engine records, each group's result "
+                         "less what the bill paid over the same days; the windows of consecutive days overlap)"))
+        if cash_eval is None:
+            rows.append(line("", "the cash views are not in BigQuery yet: %s" % CASH_VIEWS))
+        else:
+            rows.append(list(CASH_EVIDENCE_HEAD) + [""] * (WIDTH - len(CASH_EVIDENCE_HEAD)))
+            rows += [line(*r) for r in cash_evidence_rows(cash_eval)] or [line("", "no matured record yet")]
+            rows += [line(cash_reading(cash_eval, h, w)) for h, w in CASH_READ_HORIZONS]
+        rows.append(line(CASH_HOW_TO))
+    rows += [line(), line("5c. AI AND DATA CENTRES - how much of the holdings and of today's plan sits on AI and on "
+                          "the data centres built for it (IBKR's investment themes, US-listed names; observe only, "
+                          "no limit is applied)")]
+    if not theme or theme.get("error"):
+        rows.append(line("", "the theme map could not be read: %s" % ((theme or {}).get("error") or "not given")))
+    else:
+        rows.append(list(THEME_HEAD) + [""] * (WIDTH - len(THEME_HEAD)))
+        rows += [line(*r) for r in theme_rows(theme["map"], theme["exposure"])]
+        rows.append(line(theme_reading(theme["map"], theme["exposure"], theme["limit"], theme["today"])))
     rows += [line(), line("6. THE READY LIST SCORECARD - what the qualified names did next (v_ready_trial: a week and "
                           "two weeks, local currency, against the day's median name)"),
              list(TRIAL_HEAD) + [""] * (WIDTH - len(TRIAL_HEAD))]
@@ -1029,6 +1274,9 @@ def collect(session: Any, project: str, dataset: str, location: str, today: _dt.
     ready = query(session, project, location, sql_ready(ds, today))                      # 1.1.0
     switch = query(session, project, location, sql_switch(ds))
     trial = query(session, project, location, sql_ready_trial(ds))
+    cash = _optional(session, project, location, sql_cash(ds), query, "1.41.0")          # 1.4.0
+    cash_eval = (_optional(session, project, location, sql_cash_eval(ds), query, "1.41.0")
+                 if cash is not None else None)
     events = last = ev_summary = None                                                    # 1.2.0
     if now is not None:
         events = _optional(session, project, location, sql_events_ahead(ds, now), query)
@@ -1036,7 +1284,20 @@ def collect(session: Any, project: str, dataset: str, location: str, today: _dt.
             last = _optional(session, project, location, sql_events_last(ds, now), query)
             ev_summary = _optional(session, project, location, sql_events_summary(ds), query)
     return {"days": days, "summary": summary, "ready": ready, "switch": switch, "trial": trial, "events": events,
-            "last": last, "ev_summary": ev_summary}
+            "last": last, "ev_summary": ev_summary, "cash": cash, "cash_eval": cash_eval}
+
+
+def theme_line(switch: Sequence[Dict[str, Any]], final: Dict[str, Tuple[str, str]], ready: Sequence[Dict[str, Any]],
+               today: _dt.date, path: Any = None) -> Dict[str, Any]:
+    """1.4.0: the theme map and the day's exposure to it, or {'error': ...} when the map cannot be read (the section
+    says so; the rest of the page is built all the same)."""
+    from scripts import theme_exposure as te  # noqa: PLC0415
+    try:
+        tm = te.load(path) if path is not None else te.load()
+        ex = te.exposure(tm, *theme_inputs(switch, final, ready))
+        return {"map": tm, "exposure": ex, "limit": te.theme_limit_pct(), "today": today}
+    except Exception as e:  # noqa: BLE001 - the line never stops the page; the section says what failed
+        return {"error": "%s: %s" % (type(e).__name__, text(e)[:200])}
 
 
 def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime] = None, query=None) -> int:
@@ -1070,9 +1331,16 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     _out("MARKETS %s" % counts(data["days"], data["summary"]))
     _out("%s | Final_Decisions: %d stock(s) read" % (ready_counts(data["ready"], data["switch"], data["trial"]), len(final)))
     _out(event_counts(data["events"], data["last"], data["ev_summary"]))                  # 1.2.0
+    _out(cash_counts(data["cash"], data["cash_eval"]))                                   # 1.4.0
+    theme = theme_line(data["switch"], final, data["ready"], now.astimezone(RIYADH).date())
+    if theme.get("error"):
+        _out("AI AND DATA CENTRES: the theme map could not be read (%s)" % theme["error"])
+    else:
+        from scripts import theme_exposure as te  # noqa: PLC0415
+        _out(te.summary(theme["exposure"]))
     page = page_rows(data["days"], data["summary"], now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M Riyadh"),
                      data["ready"], final, data["switch"], data["trial"], plan_rule(), data["events"], data["last"],
-                     data["ev_summary"])
+                     data["ev_summary"], data["cash"], data["cash_eval"], theme)
     if dry_run:
         _out("dry run: %d row(s) computed, nothing written" % len(page))
         return 0

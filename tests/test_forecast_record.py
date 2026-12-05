@@ -103,7 +103,11 @@ def _view():
 
 def test_v1_the_view_installs_last_and_reads_two_sources():
     objs = bv.load_objects()
-    assert [o.name for o in objs][-1] == "v_forecast_record" and bv.__version__ == "1.40.0"
+    names = [o.name for o in objs]
+    # views 1.41.0 install the two cash views after it; it still follows the regime views
+    assert names[names.index("v_regime_shadow_insample") + 1] == "v_forecast_record"
+    assert names[names.index("v_forecast_record") + 1:] == ["v_cash_hurdle_eval", "v_hold_vs_cash"]
+    assert tuple(int(x) for x in bv.__version__.split(".")) >= (1, 40, 0)
     v = _view()
     assert v.path.name == "152_v_forecast_record.sql" and v.kind == "VIEW" and bv.check_objects(objs) == []
     code = bv._code(v.template)

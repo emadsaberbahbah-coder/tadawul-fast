@@ -1,7 +1,8 @@
 """scripts/markets_board.py v1.2.0 - the Markets_Board tab: the condition of every market, their order by trend and
 risk, the last 14 days, the scorecard of the forward test, (1.1.0) the ready list, the switch check and the ready
 list's scorecard, and (1.2.0) the next event, the events of the next 14 days with what the earlier ones did, the last
-7 days against their band and the events scorecard, observe-only. Pure functions, the SQL, full runs through
+7 days against their band and the events scorecard, and (1.4.0) the cash check against the 13-week Treasury bill
+with what the rule has been worth and the AI and data-centre line, observe-only. Pure functions, the SQL, full runs through
 the real BigQuery reader on a fake session and a fake workbook (no network), and the workflow's gate run in bash.
 Every figure here is invented."""
 from __future__ import annotations
@@ -96,12 +97,53 @@ FINALS = [["Symbol", "Decision", "Do today"], ["AAA.SR", "BUY", "Buy 12 at 31.5 
 def sw(sym, h, order, verdict, best="ZZZ.US", net=-0.5, chance=40, reason="the holding has the higher forecast"):
     return {"symbol": sym, "name": "Name " + sym, "horizon": h, "horizon_order": str(order), "holding_forecast_pp": "1.2",
             "best_symbol": best, "best_forecast_pp": "3.4", "net_pp": str(net), "chance_pct": str(chance),
-            "verdict": verdict, "reason": reason}
+            "verdict": verdict, "reason": reason, "position_value": "1000" if sym == "HHH.US" else "2000.5",
+            "currency": "USD"}
 
 
 SWITCH = ([sw("HHH.US", h, i + 1, "KEEP") for i, h in enumerate(("1W", "2W", "1M", "3M"))]
           + [sw("JJJ.US", "1W", 1, "KEEP", best="CCC.HK"),
              sw("JJJ.US", "1M", 3, "SWITCH CANDIDATE", best="CCC.HK", net=1.25, chance=66, reason="proven signal")])
+
+
+def crow(sym, h, order, verdict, pf, div12, divpp, cash, pm, tm, reason, mg="US", ccy="USD"):
+    """1.4.0: a v_hold_vs_cash row as the REST API returns it."""
+    return {"symbol": sym, "name": "Name " + sym, "market_group": mg, "currency": ccy, "horizon": h,
+            "horizon_order": str(order), "price_forecast_pp": pf, "dividend_12m_pct": div12, "dividend_pp": divpp,
+            "bill_date": "2026-11-20", "bill_rate_pct": "4.218", "cash_pp": cash, "price_margin_pp": pm,
+            "total_margin_pp": tm, "verdict": verdict, "reason": reason}
+
+
+ABOVE = "its own price forecast is above what the bill pays over the same days - not proof"
+NO_DIV = "its price forecast is under what the bill pays over the same days, and it paid no dividend over the last year"
+CASH = [crow("HHH.US", "1M", 1, "ABOVE CASH", "0.69", "0.0", "0.0", "0.36", "0.33", "0.33", ABOVE),
+        crow("HHH.US", "3M", 2, "ABOVE CASH", "1.61", "0.0", "0.0", "1.08", "0.53", "0.53", ABOVE),
+        crow("HHH.US", "12M", 3, "BELOW CASH", "3.83", "0.0", "0.0", "4.32", "-0.49", "-0.49", NO_DIV),
+        crow("JJJ.US", "3M", 2, "DIVIDEND COVERS", "0.9", "6.0", "1.5", "1.08", "-0.18", "1.32",
+             "its price forecast is under the bill, but not with the dividend it paid over the last year"),
+        crow("JJJ.US", "12M", 3, "ABOVE CASH", "5.0", "6.0", "6.0", "4.32", "0.68", "6.68", ABOVE),
+        crow("KKK.SR", "3M", 2, "NO CASH RATE", "-0.48", None, None, "1.08", "-1.56", "-1.56",
+             "no cash rate of SAR is archived: the bill is a dollar rate", mg="Tadawul", ccy="SAR"),
+        crow("KKK.SR", "12M", 3, "NO CASH RATE", "-1.36", None, None, "4.32", "-5.68", "-5.68",
+             "no cash rate of SAR is archived: the bill is a dollar rate", mg="Tadawul", ccy="SAR")]
+
+
+def cerow(h, order, hd, ru, ulc, ubc, ro, olc, obc, days, g, t, g1, g2, verdict, fr="2026-06-28", lr="2026-11-04"):
+    """1.4.0: a v_cash_hurdle_eval row (the figures of the first read, 5 Dec 2026)."""
+    return {"horizon": h, "horizon_order": str(order), "horizon_days": str(hd), "records_under": str(ru),
+            "days_under": "55", "under_less_cash_pp": ulc, "under_beat_cash_pct": ubc, "records_over": str(ro),
+            "over_less_cash_pp": olc, "over_beat_cash_pct": obc, "first_record": fr, "last_record": lr,
+            "days": str(days), "first_day": None, "last_day": None, "avg_under": None, "avg_over": None,
+            "mean_gap_pp": g, "t_adj": t, "gap_first_half_pp": g1, "gap_second_half_pp": g2, "verdict": verdict}
+
+
+CASH_EVAL = [cerow("3M", 4, 91, 154, "-5.06", "25.3", 572, "-0.99", "43.2", 17, "2.92", "0.18", "5.77", "-0.27", "thin",
+                   lr="2026-09-05"),
+             cerow("1W", 1, 7, 608, "0.08", "46.2", 670, "-0.13", "51.0", 0, None, None, None, None, "thin",
+                   fr="2026-07-20", lr="2026-11-27"),
+             cerow("1M", 3, 30, 210, "-1.82", "40.0", 1243, "1.65", "56.1", 24, "2.08", "0.3", "5.95", "-1.8", "thin"),
+             cerow("2W", 2, 14, 609, "-0.15", "46.6", 636, "-0.05", "45.6", 0, None, None, None, None, "thin",
+                   fr="2026-07-20", lr="2026-11-20")]
 
 
 def trow(period, h, grp, n, m, ex, up=50, p5=-4.0, days=15):
@@ -188,7 +230,7 @@ class Resp:
 
 class Session:
     def __init__(self, rank=None, summary=None, fail=None, ready=None, switch=None, trial=None, events=None, last=None,
-                 ev_summary=None, no_event_views=False):
+                 ev_summary=None, no_event_views=False, cash=None, cash_eval=None, no_cash_views=False):
         self.sql, self.fail = [], fail
         self.rank = RANK if rank is None else rank
         self.summary = SUMMARY if summary is None else summary
@@ -199,6 +241,9 @@ class Session:
         self.last = LAST if last is None else last
         self.ev_summary = EV_SUMMARY if ev_summary is None else ev_summary
         self.no_event_views = no_event_views
+        self.cash = CASH if cash is None else cash                            # 1.4.0
+        self.cash_eval = CASH_EVAL if cash_eval is None else cash_eval
+        self.no_cash_views = no_cash_views
 
     def post(self, url, timeout=None, json=None):
         sql = json["query"]
@@ -216,6 +261,12 @@ class Session:
             return Resp(payload(self.switch))
         if ".v_ready_trial`" in sql:
             return Resp(payload(self.trial))
+        for view, rows in ((".v_hold_vs_cash`", self.cash), (".v_cash_hurdle_eval`", self.cash_eval)):   # 1.4.0
+            if view in sql:
+                if self.no_cash_views:
+                    return Resp({}, 404, "Not found: Table proj-1:tfb_archive%s was not found in location US"
+                                % view.rstrip("`"))
+                return Resp(payload(rows))
         for view, rows in ((".v_event_scenarios`", self.events), (".v_event_trial`", self.last),
                            (".v_event_trial_summary`", self.ev_summary)):
             if view in sql:
@@ -412,16 +463,16 @@ def test_m5_a_full_run_writes_one_tab(monkeypatch, capsys):
     assert mb.run_once(False, book=book, session=sess, now=NOW, query=eb.bq_query) == 0
     assert list(book.tabs) == ["Final_Decisions", "Markets_Board"] and book.tabs["Markets_Board"].updates == 1
     assert book.tabs["Final_Decisions"].ranges == ["A1:C400"] and book.tabs["Final_Decisions"].updates == 0
-    assert len(sess.sql) == 8 and ".v_market_rank`" in sess.sql[0] and ".v_market_trial_summary`" in sess.sql[1]
+    assert len(sess.sql) == 10 and ".v_market_rank`" in sess.sql[0] and ".v_market_trial_summary`" in sess.sql[1]
     assert [q.split("FROM `proj-1.tfb_archive.", 1)[1].split("`", 1)[0] for q in sess.sql[2:]] == [
-        "v_ready_list", "v_hold_vs_switch", "v_ready_trial", "v_event_scenarios", "v_event_trial",
-        "v_event_trial_summary"]
+        "v_ready_list", "v_hold_vs_switch", "v_ready_trial", "v_hold_vs_cash", "v_cash_hurdle_eval",   # 1.4.0
+        "v_event_scenarios", "v_event_trial", "v_event_trial_summary"]
     page = book.tabs["Markets_Board"].values
     assert all(len(r) == mb.WIDTH for r in page) and len(page) >= 160
     cells = cells_of(page)
     assert not any("None" in c or c.lower() in ("nan", "inf") for c in cells)
     assert page[0][0].startswith("MARKETS BOARD - ") and "OBSERVE ONLY" in page[0][0]
-    assert page[1][0] == ("Built 2026-11-21 11:40 Riyadh | markets_board 1.3.0 | as of Fri 20 Nov 2026 (each market's "
+    assert page[1][0] == ("Built 2026-11-21 11:40 Riyadh | markets_board 1.4.0 | as of Fri 20 Nov 2026 (each market's "
                           "latest close, 6 days at most) | BigQuery v_market_rank | only the Today Action Plan gives orders")
     assert page[2][:3] == ["VERDICT", "ALL ON HOLD (market test: calm only)",
                            "none of the 10 markets with a fund is calm (oil is a reading only); every market on hold for "
@@ -517,16 +568,56 @@ def test_m5_a_full_run_writes_one_tab(monkeypatch, capsys):
             "crash_day 3, drawdown 6, weak 1; scorecard rows: backtest 3, forward 0") in out
     assert ("READY 3 of 6 qualified (hold 2, not read 1, open 3) | switch check: 2 holding(s), 1 with a SWITCH CANDIDATE | "
             "ready scorecard rows: 7 | Final_Decisions: 3 stock(s) read") in out
-    assert "wrote the Markets_Board tab (101 row(s))" in out                   # the rows written before the blank tail (1.3.0: + LIVE RULE)
+    assert "wrote the Markets_Board tab (123 row(s))" in out                   # the rows written before the blank tail (1.4.0: + 5b, 5c)
     assert ("EVENTS ahead (14 days): 2 event(s) with a scenario | last 7 days: 1 | event scorecard lines: backtest 2, "
             "forward 1") in out
-    for sym in ("AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "HHH", "JJJ", "ZZZ"):
-        assert sym not in out, sym                                              # no symbol in the public run log
+    for sym in ("AAA", "BBB", "CCC", "DDD", "EEE", "FFF", "HHH", "JJJ", "KKK", "ZZZ", "1000", "2000"):
+        assert sym not in out, sym                                              # no symbol, no value in the public run log
+    # 1.4.0: 5b the cash check and what the rule has been worth, 5c the AI and data-centre line
+    five_b = [r for r in page if str(r[0]).startswith("5b. THE CASH CHECK")][0]
+    assert five_b[0] == ("5b. THE CASH CHECK - each holding's own forecast against what cash pays over the same days "
+                         "(v_hold_vs_cash; cash = the US 13-week Treasury bill at a 4.218 % discount rate on Fri 20 Nov "
+                         "2026: 1.08 % over its 13 weeks, 4.32 % a year (bond-equivalent); observe only, never an order)")
+    c_head = page.index(mb.CASH_HEAD + [""] * (mb.WIDTH - len(mb.CASH_HEAD)))
+    assert page[c_head - 1] == five_b and [r[0] for r in page[c_head + 1:c_head + 4]] == ["HHH.US", "JJJ.US", "KKK.SR"]
+    assert page[c_head + 1][2:12] == ["ABOVE CASH", 1.61, 0.0, 1.08, 0.53, "BELOW CASH", 3.83, 0.0, 4.32, -0.49]
+    assert page[c_head + 1][12] == ("3 months: " + ABOVE + " | 12 months: " + NO_DIV + " (the engine's 3-month figure "
+                                    "is a fixed share of its 12-month one for most names, so the two can differ)")
+    assert page[c_head + 2][2:12] == ["DIVIDEND COVERS", 0.9, 1.5, 1.08, 1.32, "ABOVE CASH", 5.0, 6.0, 4.32, 6.68]
+    assert page[c_head + 3][2:13] == ["NO CASH RATE", -0.48, "", "", "", "NO CASH RATE", -1.36, "", "", "",
+                                      "no cash rate of SAR is archived: the bill is a dollar rate"]
+    e_head = page.index(mb.CASH_EVIDENCE_HEAD + [""] * (mb.WIDTH - len(mb.CASH_EVIDENCE_HEAD)))
+    assert str(page[e_head - 1][0]).startswith("WHAT THE RULE HAS BEEN WORTH (v_cash_hurdle_eval")
+    assert [r[0] for r in page[e_head + 1:e_head + 5]] == ["1W", "2W", "1M", "3M"]          # in horizon order
+    assert page[e_head + 3][:13] == ["1M", 210, -1.82, 40.0, 1243, 1.65, 56.1, 24, 2.08, 0.3, 5.95, -1.8, "thin"]
+    assert page[e_head + 1][7:13] == [0, "", "", "", "", "thin"]
+    assert page[e_head + 5][0] == ("CASH EVIDENCE, 1 MONTH (US engine records of Sun 28 Jun - Wed 4 Nov 2026): the 210 "
+                                   "records whose forecast was under the bill returned -1.82 pp against it and beat it "
+                                   "40 % of the time; the other 1243 returned +1.65 pp and beat it 56 %. On the 24 days "
+                                   "with 3 names or more on each side the gap averaged +2.08 pp (t +0.30; first half "
+                                   "+5.95, second half -1.80): thin - not enough days yet to call it.")
+    assert page[e_head + 6][0].startswith("CASH EVIDENCE, 3 MONTHS (US engine records of Sun 28 Jun - Sat 5 Sep 2026): "
+                                          "the 154 records")
+    assert page[e_head + 7][0] == mb.CASH_HOW_TO and "BELOW CASH = even with the dividend" in mb.CASH_HOW_TO
+    t_head = page.index(mb.THEME_HEAD + [""] * (mb.WIDTH - len(mb.THEME_HEAD)))
+    assert str(page[t_head - 1][0]).startswith("5c. AI AND DATA CENTRES - how much of the holdings and of today's plan")
+    assert page[t_head + 1][:9] == ["AI", "Artificial Intelligence, AI Chips, AI Infrastructure, Accelerated Computing, "
+                                          "AI Inference", 100, "0 of 2", 0.0, "0 of 1", "0 of 3", "0 of 6", "none"]
+    assert [r[0] for r in page[t_head + 2:t_head + 4]] == ["Data-centre build-out", "Either group"]
+    assert page[t_head + 4][0] == ("AI AND DATA CENTRES: 0.0 % of the holdings' value sits in either group - under the "
+                                   "project's theme limit of 30 % (core/risk_limits). Names: every US-listed name of the "
+                                   "eight themes as the IBKR screener listed them on Sat 5 Dec 2026.")
+    assert str(page[t_head + 6][0]).startswith("6. THE READY LIST SCORECARD")
+    assert ("CASH CHECK: 3 holding(s) read (12M ABOVE CASH 1, 12M BELOW CASH 1, 12M NO CASH RATE 1, 3M ABOVE CASH 1, "
+            "3M DIVIDEND COVERS 1, 3M NO CASH RATE 1) | evidence: 1W thin, 2W thin, 1M thin, 3M thin") in out
+    assert ("AI AND DATA CENTRES: holdings 0 of 2 (AI 0, build-out 0) | today's buys 0 of 1 | READY 0 of 3 | every "
+            "qualified name 0 of 6") in out
 
 
 def test_m5_empty_views_still_make_an_honest_tab(monkeypatch, capsys):
     _env(monkeypatch)
-    book, sess = Book(), Session(rank=[], summary=[], ready=[], switch=[], trial=[], events=[], last=[], ev_summary=[])
+    book, sess = Book(), Session(rank=[], summary=[], ready=[], switch=[], trial=[], events=[], last=[], ev_summary=[],
+                                 cash=[], cash_eval=[])
     assert mb.run_once(False, book=book, session=sess, now=NOW, query=eb.bq_query) == 0
     page = book.tabs["Markets_Board"].values
     assert "no market could be read from v_market_rank" in page[1][0]
@@ -536,6 +627,10 @@ def test_m5_empty_views_still_make_an_honest_tab(monkeypatch, capsys):
     assert "nothing has matured yet" in cells
     assert "no event with earlier ones of its kind in the next 14 days" in cells and "no event scored yet" in cells
     assert "no event in the last 7 days" in cells and "EVENTS, BACKTEST: no event scored yet." in cells
+    assert "no holding read (v_hold_vs_cash)" in cells and "no matured record yet" in cells          # 1.4.0
+    assert "CASH EVIDENCE, 1 MONTH: no matured US record to read yet." in cells
+    assert any(c.startswith("5b. THE CASH CHECK") and "cash = no bill rate read;" in c for c in cells)
+    assert any(c.startswith("AI AND DATA CENTRES: no holding could be valued, so no share is read.") for c in cells)
     out = capsys.readouterr().out
     assert "MARKETS no market read" in out and "Final_Decisions: 0 stock(s) read" in out    # no tab: nothing read
 
@@ -546,7 +641,7 @@ def test_m5_before_the_event_views_exist_the_page_is_built_all_the_same(monkeypa
     _env(monkeypatch)
     book, sess = world(), Session(no_event_views=True)
     assert mb.run_once(False, book=book, session=sess, now=NOW, query=eb.bq_query) == 0
-    assert len(sess.sql) == 6 and ".v_event_scenarios`" in sess.sql[-1]
+    assert len(sess.sql) == 8 and ".v_event_scenarios`" in sess.sql[-1]
     page = book.tabs["Markets_Board"].values
     cells = cells_of(page)
     msg = ("the event views are not in BigQuery yet: v_event_scenarios, v_event_trial and v_event_trial_summary "
@@ -563,11 +658,12 @@ def test_m6_dry_run_off_switch_and_failures_write_nothing(monkeypatch, capsys):
     _env(monkeypatch)
     book, sess = world(), Session()
     assert mb.run_once(True, book=book, session=sess, now=NOW, query=eb.bq_query) == 0
-    assert list(book.tabs) == ["Final_Decisions"] and len(sess.sql) == 8 and "dry run:" in capsys.readouterr().out
+    assert list(book.tabs) == ["Final_Decisions"] and len(sess.sql) == 10 and "dry run:" in capsys.readouterr().out
     assert mb.main(["--dry-run"], book=book, session=Session(), now=NOW, query=eb.bq_query) == 0
     assert list(book.tabs) == ["Final_Decisions"]
     for view in ("v_market_rank", "v_market_trial_summary", "v_ready_list", "v_hold_vs_switch", "v_ready_trial",
-                 "v_event_scenarios`", "v_event_trial`", "v_event_trial_summary`"):          # 1.2.0: a refusal fails
+                 "v_event_scenarios`", "v_event_trial`", "v_event_trial_summary`",          # 1.2.0: a refusal fails
+                 "v_hold_vs_cash`", "v_cash_hurdle_eval`"):                                 # 1.4.0: so does this one
         old = world(Markets_Board=Sheet([["old tab"]]))
         assert mb.run_once(False, book=old, session=Session(fail=view), now=NOW, query=eb.bq_query) == 2, view
         assert old.tabs["Markets_Board"].values == [["old tab"]] and old.tabs["Markets_Board"].updates == 0
@@ -665,7 +761,8 @@ def test_m7_workflow_manifest_and_read_only_scope():
     src = (ROOT / "scripts/markets_board.py").read_text(encoding="utf-8")
     for name in re.findall(r"(TFB_[A-Z_]+): \$\{\{", raw):
         assert name in src or name.startswith("TFB_BQ_"), name
-    assert src.isascii() and mb.__version__ == "1.3.0" and "v1.3.0 (2026-11-28)" in src and "v1.2.0 (2026-11-21)" in src
+    assert src.isascii() and mb.__version__ == "1.4.0" and "v1.4.0 (2026-12-05)" in src and "v1.3.0 (2026-11-28)" in src
+    assert "v1.2.0 (2026-11-21)" in src
     assert "v1.1.0 (2026-11-21)" in src
     assert "v1.0.0 (2026-11-21)" in src
     assert ('("markets_board", "%s", "markets board")' % mb.__version__
@@ -888,3 +985,105 @@ def test_m9_event_cells_and_readings():
     assert "and the family's chance of one scored +0.12 against any day's (it told more)" in \
         mb.event_reading(narrow, "backtest")
     assert mb.event_counts(None, [], []) == "EVENTS: views 1.21.0 not in BigQuery yet"
+
+
+# ----------------------------------------------------------------------------- M10 the cash check and the AI line (1.4.0)
+def test_m10_before_the_cash_views_exist_the_page_is_built_all_the_same(monkeypatch, capsys):
+    """Until views 1.41.0 are in BigQuery, 5b says so, only v_hold_vs_cash is asked, and 5c is built all the same;
+    any other refusal of a cash view still fails the run (test M6)."""
+    _env(monkeypatch)
+    book, sess = world(), Session(no_cash_views=True)
+    assert mb.run_once(False, book=book, session=sess, now=NOW, query=eb.bq_query) == 0
+    views = [q.split("FROM `proj-1.tfb_archive.", 1)[1].split("`", 1)[0] for q in sess.sql]
+    assert "v_hold_vs_cash" in views and "v_cash_hurdle_eval" not in views and len(sess.sql) == 9
+    page = book.tabs["Markets_Board"].values
+    cells = cells_of(page)
+    assert cells.count("the cash views are not in BigQuery yet: v_hold_vs_cash and v_cash_hurdle_eval "
+                       "(apply_bq_views 1.41.0)") == 1
+    assert any(c.startswith("5b. THE CASH CHECK - each holding's own forecast against what a US Treasury bill pays")
+               for c in cells)
+    assert mb.CASH_HEAD + [""] * (mb.WIDTH - len(mb.CASH_HEAD)) not in page                           # no table
+    assert any(str(r[0]).startswith("5c. AI AND DATA CENTRES") for r in page) and any(r[0] == "VERDICT" for r in page)
+    out = capsys.readouterr().out
+    assert "a view of apply_bq_views 1.41.0 is not in BigQuery yet: v_hold_vs_cash" in out
+    assert "CASH CHECK: views 1.41.0 not in BigQuery yet" in out and "wrote the Markets_Board tab" in out
+
+
+def test_m10_the_cash_pieces():
+    rows = mb.cash_rows(list(reversed(CASH)))                                    # the order is the verdict's, then the name
+    assert [r[0] for r in rows] == ["HHH.US", "JJJ.US", "KKK.SR"] and all(len(r) == len(mb.CASH_HEAD) for r in rows)
+    mixed = mb.cash_rows([crow("AAA.US", "3M", 2, "ABOVE CASH", "9", "0", "0", "1.08", "7.92", "7.92", ABOVE),
+                          crow("MMM.US", "3M", 2, "NO DATA", None, "0", "0", None, None, None, "x"),
+                          crow("ZZZ.US", "3M", 2, "BELOW CASH", "0.2", "0", "0", "1.08", "-0.88", "-0.88", NO_DIV)])
+    assert [r[0] for r in mixed] == ["ZZZ.US", "AAA.US", "MMM.US"]              # BELOW CASH first, not by name
+    one = mb.cash_rows([crow("ZZZ.US", "3M", 2, "BELOW CASH", "0.2", "1.0", "0.25", "1.08", "-0.88", "-0.63", NO_DIV)])
+    assert one == [["ZZZ.US", "Name ZZZ.US", "BELOW CASH", 0.2, 0.25, 1.08, -0.63, "NO DATA", "", "", "", "",
+                    NO_DIV]]                                                     # no 12-month row: NO DATA, one reason
+    same = mb.cash_rows([crow("Y.US", "3M", 2, "ABOVE CASH", "9", "0", "0", "1.08", "7.92", "7.92", ABOVE),
+                         crow("Y.US", "12M", 3, "ABOVE CASH", "20", "0", "0", "4.32", "15.68", "15.68", ABOVE)])
+    assert same[0][12] == ABOVE                                                  # the same verdict: one reason
+    assert mb.bill_words([]) == "no bill rate read"
+    assert mb.bill_words([crow("Y.US", "1M", 1, "ABOVE CASH", "1", "0", "0", "0.36", "0.64", "0.64", ABOVE)]) == (
+        "the US 13-week Treasury bill at a 4.218 % discount rate on Fri 20 Nov 2026")   # no 3- and 12-month figures
+    assert mb.cash_reading([], "1M", "1 MONTH") == "CASH EVIDENCE, 1 MONTH: no matured US record to read yet."
+    none_days = mb.cash_reading(CASH_EVAL, "1W", "1 WEEK")
+    assert none_days.endswith("No day had 3 names or more on each side: thin - not enough days yet to call it.")
+    proven = [dict(CASH_EVAL[2], verdict="proven", days="90", t_adj="2.4")]
+    assert mb.cash_reading(proven, "1M", "1 MONTH").endswith(
+        "(t +2.40; first half +5.95, second half -1.80): proven - a forecast under cash has been followed by a worse "
+        "result than the rest, in both halves of the days.")
+    assert set(mb.CASH_VERDICT_WORDS) == {"thin", "proven", "inverse", "no edge", "unstable"}
+    assert mb.cash_counts(None, CASH_EVAL) == mb.cash_counts(CASH, None) == "CASH CHECK: views 1.41.0 not in BigQuery yet"
+    sql = mb.sql_cash(DS) + " " + mb.sql_cash_eval(DS)
+    assert "FROM `proj-1.tfb_archive.v_hold_vs_cash` ORDER BY symbol, horizon_order" in sql
+    assert "FROM `proj-1.tfb_archive.v_cash_hurdle_eval` ORDER BY horizon_order" in sql
+    assert not re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE)\b", sql, re.I)
+    assert "position_value, currency FROM `proj-1.tfb_archive.v_hold_vs_switch`" in mb.sql_switch(DS)
+    # the view gives every column the board reads
+    view = (ROOT / "sql/bigquery/154_v_hold_vs_cash.sql").read_text(encoding="utf-8")
+    for col in mb.sql_cash(DS).split("SELECT ", 1)[1].split(" FROM", 1)[0].split(", "):
+        assert re.search(r"\b%s\b" % col, view), col
+    ev_view = (ROOT / "sql/bigquery/153_v_cash_hurdle_eval.sql").read_text(encoding="utf-8")
+    for col in CASH_EVAL[0]:
+        assert re.search(r"\b%s\b" % col, ev_view), col
+
+
+def test_m10_the_ai_line_names_what_sits_in_the_themes(tmp_path):
+    from scripts import theme_exposure as te
+    switch = [sw("NVDA.US", "1M", 3, "KEEP"), sw("NVDA.US", "3M", 4, "KEEP"), sw("KO.US", "1M", 3, "KEEP")]
+    switch[0]["position_value"] = switch[1]["position_value"] = "2000"                     # 7,500 SAR of 15,000
+    switch[2]["position_value"] = "2000"
+    final = {"VRT.US": ("BUY", "Buy 3"), "KO.US": ("HOLD", "keep"), "EQIX.US": ("WATCH", "x")}
+    ready = [rdy(1, "EQIX.US", "reits_us", "open"), rdy(2, "AAPL.US", "us", "open"), rdy(4, "MU.US", "us", "hold")]
+    day = dt.date(2026, 12, 6)
+    theme = mb.theme_line(switch, final, ready, day)
+    assert set(theme) == {"map", "exposure", "limit", "today"} and theme["limit"] == 30.0
+    rows = mb.theme_rows(theme["map"], theme["exposure"])
+    assert rows[0] == ["AI", ", ".join(theme["map"].themes["ai"]), 100, "1 of 2", 50.0, "1 of 1", "1 of 2",
+                       "2 of 3", "held: NVDA.US; buys: VRT.US; READY: AAPL.US"]
+    assert rows[1][3:9] == ["1 of 2", 50.0, "1 of 1", "1 of 2", "2 of 3", "held: NVDA.US; buys: VRT.US; READY: EQIX.US"]
+    assert rows[2][:2] == ["Either group", "AI or the build-out"] and rows[2][2] == 175 and rows[2][7] == "3 of 3"
+    words = mb.theme_reading(theme["map"], theme["exposure"], theme["limit"], day)
+    assert words.startswith("AI AND DATA CENTRES: 50.0 % of the holdings' value sits in either group - OVER the "
+                            "project's theme limit of 30 % (core/risk_limits): for the owner's review, no limit is "
+                            "applied here. Names:")
+    assert "refresh due" not in words
+    edge = mb.theme_reading(theme["map"], theme["exposure"], 50.0, day)            # at the limit is not over it
+    assert " - under the project's theme limit of 50 % (core/risk_limits). Names:" in edge
+    later = mb.theme_reading(theme["map"], theme["exposure"], 60.0, dt.date(2027, 4, 5))
+    assert " - under the project's theme limit of 60 %" in later and later.endswith("- 121 days old: refresh due.")
+    gbp = mb.theme_line([dict(sw("BP.L", "1M", 3, "KEEP"), currency="GBP")] + switch, {}, [], day)
+    assert "; 1 holding(s) in another currency not valued (BP.L)." in mb.theme_reading(
+        gbp["map"], gbp["exposure"], 30.0, day)
+    # a map that cannot be read is said in 5c and stops nothing
+    bad = tmp_path / "map.json"
+    bad.write_text("{not json", encoding="utf-8")
+    broken = mb.theme_line(switch, final, ready, day, path=bad)
+    assert set(broken) == {"error"} and broken["error"].startswith("JSONDecodeError: ")
+    missing = mb.theme_line(switch, final, ready, day, path=tmp_path / "none.json")
+    assert missing["error"].startswith("FileNotFoundError: ")
+    page = mb.page_rows([], [], "x", theme=broken)
+    cells = cells_of(page)
+    assert any(c.startswith("the theme map could not be read: JSONDecodeError: ") for c in cells)
+    assert any(c == "the theme map could not be read: not given" for c in cells_of(mb.page_rows([], [], "x")))
+    assert te.load().as_of == dt.date(2026, 12, 5)

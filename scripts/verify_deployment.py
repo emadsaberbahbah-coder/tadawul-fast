@@ -419,7 +419,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-28 (pin only): 1.37.0 -> 1.38.0 (the shadow regime rule: v_regime_shadow, v_regime_shadow_insample).
     # 2026-11-28 (pin only): 1.38.0 -> 1.39.0 (the forecast record: v_forecast_record, the honest forecast's source).
     # 2026-11-28 (pin only): 1.39.0 -> 1.40.0 (v_forecast_record: the cuts of the thirds are constants in the view).
-    ("apply_bq_views", "1.40.0", "bigquery looker views"),
+    # 2026-12-05 (pin only): 1.40.0 -> 1.41.0 (v_cash_hurdle_eval and v_hold_vs_cash: the holdings against the
+    # 13-week Treasury bill and what the rule has been worth; research only).
+    ("apply_bq_views", "1.41.0", "bigquery looker views"),
     # 2026-10-29 (same rule): 1.0.0 -> 1.1.0 (a series Yahoo serves with one
     # daily bar - ^TASI.SR, 000300.SS - is rebuilt from hourly bars; a history
     # still shorter than MIN_BARS fails and keeps its rows).
@@ -531,7 +533,12 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-21: v1.1.0 the ready list, the switch check; v1.2.0 the events ahead and their scorecard (views 1.21.0).
     # 2026-11-28 (pin only): 1.2.0 -> 1.3.0 (the US line and a LIVE RULE line say the live buy rule as configured; the
     # verdict is named as the page's own calm-only market test).
-    ("markets_board", "1.3.0", "markets board"),
+    # 2026-12-05 (pin only): 1.3.0 -> 1.4.0 (5b the cash check against the 13-week bill, views 1.41.0; 5c the AI and
+    # data-centre line from data/theme_ai_data_centres.json through scripts/theme_exposure.py 1.0.0; observe only).
+    ("markets_board", "1.4.0", "markets board"),
+    # 2026-12-05 (new script, pinned on arrival): the theme map behind the board's section 5c - the US-listed names of
+    # eight IBKR investment themes on AI and the data-centre build-out, and the holdings' and the plan's share in them.
+    ("theme_exposure", "1.0.0", "theme exposure"),
     # 2026-10-28 (A7 news layer, observe-only; pin only): the news & macro gate.
     # 2026-10-28 (same rule): 1.0.0 -> 1.0.1 (--write needs a workbook session).
     # 2026-11-26 (pin only): 1.8.0 -> 1.8.1 (the public run log names no holding).

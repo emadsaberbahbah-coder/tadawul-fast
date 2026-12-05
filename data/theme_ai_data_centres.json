@@ -1,0 +1,29 @@
+{
+ "schema": "tfb.theme-map/v1",
+ "name": "ai_and_data_centres",
+ "as_of": "2026-12-05",
+ "source": "IBKR investment themes, read through the IBKR stock screener (selector STK, location STK.US.MAJOR: NYSE, NASDAQ, AMEX, ARCA, BATS and TXSE; filter stockThemeIs) on 5 Dec 2026, every matched name of each theme. Tickers as IBKR lists them; TFB symbols match without their .US suffix.",
+ "groups": {
+  "ai": {"label": "AI", "themes": ["Artificial Intelligence", "AI Chips", "AI Infrastructure", "Accelerated Computing", "AI Inference"]},
+  "build_out": {"label": "Data-centre build-out", "themes": ["Data Centers", "Data Center Power", "Data Center Cooling"]}
+ },
+ "aliases": {"GOOG": "GOOGL"},
+ "themes": [
+  {"name": "Artificial Intelligence", "screener_value": "27", "matched": 59,
+   "symbols": ["ACN", "ADBE", "AI", "ALAB", "AMBA", "AMD", "AMZN", "ANET", "APP", "ARM", "AUR", "AVGO", "BBAI", "CBRS", "CDNS", "CGNX", "CRDO", "CRM", "CRWD", "CRWV", "DELL", "DT", "ESTC", "EXLS", "FIVN", "GOOGL", "HPE", "HSAI", "HTFL", "IBM", "INOD", "INTC", "MBLY", "META", "MRVL", "MSFT", "MU", "NBIS", "NOW", "NVDA", "ORCL", "PATH", "PENG", "PGY", "PLTR", "QCOM", "RSKD", "RXRX", "S", "SMCI", "SNOW", "SOUN", "SYM", "TEM", "TSLA", "TTD", "UPST", "WRD", "ZETA"]},
+  {"name": "AI Chips", "screener_value": "16", "matched": 34,
+   "symbols": ["AAPL", "ALAB", "AMAT", "AMBA", "AMBQ", "AMD", "AMKR", "AMZN", "ARM", "AVGO", "CAMT", "CBRS", "CDNS", "ENTG", "FORM", "GOOGL", "INTC", "KLAC", "LRCX", "LSCC", "MBLY", "MKSI", "MRVL", "MU", "NVDA", "NVMI", "NXPI", "ONTO", "Q", "QCOM", "RMBS", "SNPS", "SYNA", "TER"]},
+  {"name": "AI Infrastructure", "screener_value": "20", "matched": 50,
+   "symbols": ["AAOI", "ALAB", "AMAT", "AMD", "AMZN", "ANET", "APH", "APLD", "ARM", "AVGO", "BABA", "CBRS", "CDNS", "CIEN", "CLS", "COHR", "CORZ", "CRDO", "CRWV", "CSCO", "DELL", "ESTC", "FN", "GLW", "GOOGL", "HPE", "IBM", "INOD", "INTC", "IREN", "JBL", "KLAC", "LITE", "MRVL", "MSFT", "MU", "NBIS", "NTAP", "NVDA", "ORCL", "PENG", "PLTR", "RMBS", "SMCI", "SNOW", "SNPS", "STX", "VRT", "WDC", "WULF"]},
+  {"name": "Accelerated Computing", "screener_value": "5", "matched": 38,
+   "symbols": ["ALAB", "AMAT", "AMBA", "AMD", "AMZN", "ANET", "APH", "ARM", "AVGO", "CAMT", "CBRS", "CDNS", "CLS", "COHR", "CRDO", "CRWV", "DELL", "FN", "GOOGL", "HPE", "IREN", "KLAC", "LITE", "LRCX", "MPWR", "MRVL", "MSFT", "MU", "NBIS", "NVDA", "ORCL", "PENG", "QCOM", "RMBS", "SMCI", "SNPS", "TER", "VRT"]},
+  {"name": "AI Inference", "screener_value": "483", "matched": 50,
+   "symbols": ["AAPL", "ADBE", "AI", "ALAB", "AMAT", "AMBA", "AMD", "AMZN", "ANET", "APP", "ARM", "AVGO", "BABA", "BIDU", "CBRS", "CDNS", "CGNX", "CLS", "COHR", "CRDO", "CRM", "CRWD", "CRWV", "DELL", "FICO", "GOOGL", "HPE", "HTFL", "INTC", "META", "MRVL", "MSFT", "MU", "NBIS", "NOW", "NVDA", "ORCL", "PGY", "PLTR", "QCOM", "S", "SMCI", "SNOW", "SOUN", "SYM", "TSLA", "TTD", "UPST", "VRT", "ZETA"]},
+  {"name": "Data Centers", "screener_value": "127", "matched": 54,
+   "symbols": ["AAOI", "AAON", "AEIS", "ALAB", "AMD", "AMZN", "ANET", "APH", "APLD", "AVGO", "CBRS", "CIEN", "CIFR", "CLS", "COHR", "CORZ", "CRDO", "CRWV", "CSCO", "DELL", "DLR", "DOCN", "EME", "EQIX", "ETN", "FIX", "FN", "GDS", "GLW", "GOOGL", "HPE", "INTC", "IREN", "IRM", "JBL", "LITE", "MOD", "MRVL", "MSFT", "MU", "NBIS", "NVDA", "NVT", "ORCL", "PWR", "RMBS", "SMCI", "STRL", "STX", "VNET", "VRT", "WCC", "WDC", "WULF"]},
+  {"name": "Data Center Power", "screener_value": "486", "matched": 53,
+   "symbols": ["ADI", "AEIS", "AEP", "AGX", "ALNT", "AMSC", "APH", "BE", "BELFB", "CAT", "CEG", "CMI", "D", "DLR", "DUK", "ECG", "EME", "ENS", "ETN", "ETR", "FIX", "FLEX", "GEV", "GNRC", "HUBB", "IESC", "JBL", "KEX", "LFUS", "LNT", "MPWR", "MYRG", "NEE", "NI", "NVT", "NVTS", "ON", "POR", "POWL", "PPL", "PRIM", "PSIX", "PWR", "SEI", "SO", "TEL", "TLN", "TXN", "VICR", "VRT", "VST", "WCC", "WLDN"]},
+  {"name": "Data Center Cooling", "screener_value": "616", "matched": 32,
+   "symbols": ["AAON", "ABM", "CARR", "CC", "DELL", "DOV", "ECL", "EME", "ETN", "FIX", "FLEX", "HPE", "IESC", "IEX", "J", "JBL", "JCI", "LGN", "MOD", "NVT", "PH", "Q", "RRX", "SMCI", "SOLS", "SPXC", "TT", "TTEK", "VRT", "WCC", "WTS", "XYL"]}
+ ]
+}
