@@ -45,6 +45,27 @@
 #   - news_intelligence uses Google-News RSS and configured feeds: no provider API key required;
 #     only GOOGLE_SHEETS_CREDENTIALS + a spreadsheet id are needed.
 # =============================================================================
+# v1.4.0 (2026-12-04) -- RECOVERY PASS FOR RATE-LIMITED SYMBOLS (ENV-GATED)
+# WHY: of the last 30 news_archive runs, 9 ended red; 6 of them on
+#   selected_acquisition_incomplete because Google News answered 429 (2-4 of 60
+#   symbols) or 503 (all 60) from the runner. news_intelligence retries a feed
+#   3 times within about 2 seconds, which does not outlast a rate limit, and a
+#   failed symbol was retried only by the next catch-up run an hour later (the
+#   Collector Catch-up stayed red in between).
+# WHAT: TFB_NEWS_RECOVERY = off (code default, byte-identical to v1.3.4) | on.
+#   Under on, after the batch, every queried symbol whose acquisition is not
+#   OK/EMPTY (or that came back missing) is fetched again after a cool-down
+#   (TFB_NEWS_RECOVERY_DELAYS, seconds, default "45,120": up to two rounds),
+#   within the same overall timeout. A retry replaces the first answer ONLY
+#   when the retry is OK or EMPTY; failed answers are never cached, so a retry
+#   is a real new fetch. Duplicate / unexpected / malformed answers of the
+#   first pass are left as they were, so response validation still sees them.
+#   The evidence JSON gains "recovery" (rounds, attempted, recovered, still
+#   failing). The archive grain, rows, exit codes and failure codes are
+#   unchanged: a symbol still failing after recovery keeps the run red.
+#   news_archive.yml sets on.
+# ROLLBACK: TFB_NEWS_RECOVERY=off (or unset).
+# =============================================================================
 # v1.3.4 (2026-12-03) -- SAY WHICH IDENTITY SOURCE PAGE WAS NOT COMPLETE
 # WHY: on 2 Dec the scheduled run and two catch-up runs ended red with
 #   identity_source_read_incomplete while 60 of 60 symbols were fetched and
@@ -130,7 +151,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SCRIPT_VERSION = "1.3.4"
+SCRIPT_VERSION = "1.4.0"
 SCRIPT_NAME = "news_archive_collector"
 
 # --- optional gspread (sheet write); script still runs in --dry-run without it
@@ -918,6 +939,98 @@ def _write_collection_report(path: Optional[str], report: Dict[str, Any]) -> Non
         target.write_text(json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
 
 
+_RECOVERABLE_STATUSES = frozenset({"ERROR", "PARTIAL", "UNAVAILABLE", "UNKNOWN"})
+
+
+def _recovery_enabled() -> bool:
+    return (os.getenv("TFB_NEWS_RECOVERY", "") or "").strip().lower() in {"on", "1", "true", "yes"}
+
+
+def _recovery_delays() -> List[int]:
+    """Cool-down before each recovery round, seconds (at most 3 rounds, 0-600 s each)."""
+    raw = (os.getenv("TFB_NEWS_RECOVERY_DELAYS", "") or "").strip() or "45,120"
+    delays: List[int] = []
+    for token in raw.replace(";", ",").split(","):
+        token = token.strip()
+        if not token:
+            continue
+        try:
+            delays.append(max(0, min(600, int(float(token)))))
+        except ValueError:
+            continue
+    return delays[:3]
+
+
+async def _recover_failed_symbols(news, items: List[Dict[str, Any]], raw: List[Any],
+                                  deadline: float, *, sleep=asyncio.sleep,
+                                  clock=time.monotonic) -> Dict[str, Any]:
+    """Fetch again the queried symbols whose acquisition was not OK/EMPTY.
+
+    ``raw`` (the batch's items) is updated in place: a symbol's single answer is
+    replaced only by an OK/EMPTY retry; a missing symbol gains an OK/EMPTY
+    retry. Symbols answered more than once, unexpected symbols and malformed
+    answers are left untouched so _validated_news_results still judges them.
+    """
+    evidence: Dict[str, Any] = {"enabled": True, "rounds": 0, "attempted": 0,
+                                "recovered": 0, "still_failing": 0, "stopped": None}
+    by_symbol_item = {item["symbol"]: item for item in items}
+    for delay in _recovery_delays():
+        positions: Dict[str, List[int]] = {}
+        for index, result in enumerate(raw):
+            if isinstance(result, dict) and isinstance(result.get("symbol"), str):
+                positions.setdefault(result["symbol"].strip().upper(), []).append(index)
+        targets = [symbol for symbol in by_symbol_item
+                   if symbol not in positions
+                   or (len(positions[symbol]) == 1
+                       and _collection_status(raw[positions[symbol][0]]) in _RECOVERABLE_STATUSES)]
+        if not targets:
+            break
+        remaining = deadline - clock()
+        if remaining < delay + 30:
+            evidence["stopped"] = "time_budget"
+            break
+        await sleep(delay)
+        evidence["rounds"] += 1
+        evidence["attempted"] += len(targets)
+        try:
+            retry = await asyncio.wait_for(
+                news.batch_news_intelligence([by_symbol_item[s] for s in targets], include_articles=True),
+                timeout=max(1.0, deadline - clock()))
+        except Exception as exc:
+            evidence["stopped"] = ("news_batch_timeout" if isinstance(exc, (TimeoutError, asyncio.TimeoutError))
+                                   else "news_batch_failed")
+            break
+        wanted = set(targets)
+        seen: Dict[str, int] = {}
+        answers: Dict[str, Dict[str, Any]] = {}
+        for result in list(getattr(retry, "items", None) or []):
+            if not isinstance(result, dict) or not isinstance(result.get("symbol"), str):
+                continue
+            symbol = result["symbol"].strip().upper()
+            if symbol not in wanted:
+                continue
+            seen[symbol] = seen.get(symbol, 0) + 1
+            answers[symbol] = {**result, "symbol": symbol}
+        for symbol, result in answers.items():
+            if seen[symbol] != 1 or _collection_status(result) not in {"OK", "EMPTY"}:
+                continue
+            if symbol in positions:
+                raw[positions[symbol][0]] = result
+            else:
+                raw.append(result)
+            evidence["recovered"] += 1
+    by_symbol_results: Dict[str, List[Dict[str, Any]]] = {}
+    for result in raw:
+        if isinstance(result, dict) and isinstance(result.get("symbol"), str):
+            by_symbol_results.setdefault(result["symbol"].strip().upper(), []).append(result)
+    evidence["still_failing"] = sum(
+        1 for symbol in by_symbol_item
+        if symbol not in by_symbol_results
+        or (len(by_symbol_results[symbol]) == 1
+            and _collection_status(by_symbol_results[symbol][0]) in _RECOVERABLE_STATUSES))
+    return evidence
+
+
 def _validated_news_results(raw, items):
     """Only exact, uniquely returned queried symbols may reach the archive."""
     from collections import Counter
@@ -1109,6 +1222,8 @@ def _finish_collection_report(args: argparse.Namespace, report: Dict[str, Any],
                "archive_write": write, "failure_codes": report["failure_codes"],
                "identity_gap_policy": report["identity_gap_policy"],
                "identity_gap_tolerated": report["identity_gap_tolerated"]}
+    if report.get("recovery") is not None:
+        summary["recovery"] = report["recovery"]
     print("[news_archive] evidence " + json.dumps(summary, sort_keys=True))
     for line in _source_page_reasons(selection):                 # v1.3.4: which page, and why
         print(line)
@@ -1142,6 +1257,7 @@ async def collect(args: argparse.Namespace) -> int:
 
     try:
         timeout = max(30, min(600, int(getattr(args, "timeout_seconds", 600))))
+        started = time.monotonic()
         batch = await asyncio.wait_for(news.batch_news_intelligence(items, include_articles=True), timeout=timeout)
     except Exception as e:
         code = "news_batch_timeout" if isinstance(e, (TimeoutError, asyncio.TimeoutError)) else "news_batch_failed"
@@ -1152,9 +1268,19 @@ async def collect(args: argparse.Namespace) -> int:
         logger.error("batch_news_intelligence failed (%s)", code)
         return 1
 
-    results, response_validation = _validated_news_results(list(getattr(batch, "items", None) or []), items)
+    raw_results = list(getattr(batch, "items", None) or [])
+    recovery = None
+    if _recovery_enabled():
+        recovery = await _recover_failed_symbols(news, items, raw_results, started + timeout)
+        print("[news_archive] recovery: rounds=%d attempted=%d recovered=%d still_failing=%d%s"
+              % (recovery["rounds"], recovery["attempted"], recovery["recovered"],
+                 recovery["still_failing"],
+                 (" stopped=" + recovery["stopped"]) if recovery["stopped"] else ""))
+    results, response_validation = _validated_news_results(raw_results, items)
     report = _collection_report(universe, results, date_str)
     report["response_validation"] = response_validation
+    if recovery is not None:
+        report["recovery"] = recovery
     report["complete"] = report["complete"] and response_validation["complete"]
     report["selection"] = selection
     report["selected_acquisition_complete"] = report["complete"]
