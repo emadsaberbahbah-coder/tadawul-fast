@@ -2,8 +2,47 @@
 # core/data_engine_v2.py
 """
 ================================================================================
-Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.165.0
+Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.166.0
 ================================================================================
+
+WHY v5.166.0 - ONE SOURCE OF RECORD PER FUNDAMENTALS FIELD (observe first)
+(TFB_FUND_OF_RECORD = off (default) | observe; TFB_FUND_OF_RECORD_TTL_D = 10;
+off -> byte-identical to v5.165.0)
+- EVIDENCE (outside review by ChatGPT, 5 Dec 2026, finding 7, checked on the
+  archive the same day, the tradable US names of Global_Markets, 31 Oct to
+  4 Dec): revenue_ttm changed 9,381 times in 35 days across 3,049 names, and
+  3,192 of those changes went back to the value of two days before. The
+  provenance tags show why: the Yahoo pass fills the fundamentals block when
+  Yahoo answers; when it does not, the EODHD fallback or the fund cache fills
+  it, and the two sources do not agree. 2,862 names were filled by each
+  source on some day; on 1,970 of them (69%) the usual revenue (by 2%), gross
+  margin (by half a point) or revenue growth (by half a point) differs by
+  source. On replays of the same US session, with no new price, 75 of 134
+  INVEST label changes came with the growth score moving 8+ points (about 20)
+  on such a switch. Every pass is fill-only, so the value a row carries
+  depends on which source answered first that day.
+- CHANGE (observe only): the quote factory labels each of eight fundamentals
+  (revenue, revenue growth, the three margins, EPS, free cash flow, debt to
+  equity) with the pass that filled it (the quote provider, yahoo, eodhd, the
+  fund cache, the LKG restore). The provider's label is taken right after
+  the provider loop, before the bar-age failover can rename data_provider
+  and before the history/snapshot fallbacks fill under that name (those
+  fills are copies); a field the sentry quarantines loses its label, so its
+  LKG refill is a copy as well (Codex review of PR #1185). After every
+  source has spoken,
+  _fund_of_record_pass keeps per symbol and field a value of record
+  [value, source, time]: a source adopts it when no live record exists
+  (younger than the TTL) or when its rank is at least the record's (yahoo 2,
+  the designed primary, over eodhd 1); a lower-ranked source, or a copy
+  (cache, LKG, snapshot), is compared with it - margins in points through
+  their unit receipts, within half a point; growth within 0.005 or 2%;
+  debt to equity within 5%; amounts within 2%. A field that differs from a
+  higher-ranked live record is named in the tag
+  "fund_of_record:observe:field@source~record-source" (joined by '+').
+  No value, score, rating or gate changes. The store is per worker and
+  written through to Redis on the fund-LKG client when that layer is on.
+- NEXT (not here): with the observe counts in, an enforce mode that serves
+  the value of record (with its unit receipt) in place of the switched one.
 
 WHY v5.165.0 - A HOLD ROW NO LONGER SAYS "SCALE IN"
 (TFB_HOLD_PROSE_POST_GATE = on (default) | off; off -> byte-identical to v5.164.0)
@@ -4684,7 +4723,7 @@ from core.financial_units import (
 #   TFB_MARKET_GATE / TFB_SELECTION_GATE default off = byte-identical.
 #   Tests: tests/test_de_market_and_selection_gate.py,
 #   tests/test_market_condition.py.
-__version__ = "5.165.0"
+__version__ = "5.166.0"
 
 from core.sheet_presentation import present_instrument_row
 from core.eps_basis import FIELDS as _EPS_FIELDS, KEY as _EPS_BASIS_KEY, copy_basis as _copy_eps_basis
@@ -15071,6 +15110,247 @@ def _fund_lkg_redis_get(sym: str) -> Optional[Dict[str, Any]]:
 
 
 # =============================================================================
+# v5.166.0 [FUND-OF-RECORD] - ONE SOURCE OF RECORD PER FUNDAMENTALS FIELD (observe)
+# =============================================================================
+# See the WHY v5.166.0 header block. Per symbol and field the store keeps the
+# value of record: [value, source, epoch seconds]. A source adopts the record
+# when no live record exists, or when its rank is at least the record's
+# (Yahoo 2 - the designed primary - over EODHD 1); a lower-ranked source or a
+# copy (fund cache, LKG restore, snapshot: rank 0) is only COMPARED with it.
+# observe tags the fields whose value differs from a live record held by a
+# higher-ranked source and never changes a value. The store is per worker,
+# written through to Redis on the fund-LKG client (no client: memory only).
+_FOR_FIELDS: Tuple[str, ...] = (
+    "revenue_ttm", "revenue_growth_yoy", "gross_margin", "operating_margin",
+    "profit_margin", "eps_ttm", "free_cash_flow_ttm", "debt_to_equity",
+)
+_FOR_MARGINS: Tuple[str, ...] = ("gross_margin", "operating_margin", "profit_margin")
+_FOR_RANK: Dict[str, int] = {"yahoo": 2, "eodhd": 1}      # cache, lkg, copy: 0
+_FOR_STORE: Dict[str, Dict[str, Any]] = {}                # SYM -> {"ts", "fields": {f: [v, src, ts]}}
+_FOR_REDIS_KEY_PREFIX: str = "tfb:fund_of_record:v1:"
+_FOR_MAX_SYMBOLS: int = 20000
+_FOR_TAG: str = "fund_of_record"
+_FOR_STATS: Dict[str, int] = {"rows": 0, "held_rows": 0, "held_fields": 0, "adopted": 0}
+
+
+def _fund_of_record_mode() -> str:
+    """v5.166.0: TFB_FUND_OF_RECORD = off (default) | observe. Any other value
+    is off: nothing is tracked, read, stored or tagged (byte-identical)."""
+    v = (os.getenv("TFB_FUND_OF_RECORD") or "off").strip().lower()
+    return "observe" if v == "observe" else "off"
+
+
+def _fund_of_record_ttl_s() -> float:
+    """How long a value of record stays live without its source reporting it
+    again: TFB_FUND_OF_RECORD_TTL_D days (default 10, floor 1, ceiling 120)."""
+    try:
+        d = float((os.getenv("TFB_FUND_OF_RECORD_TTL_D") or "10").strip())
+    except Exception:
+        d = 10.0
+    if not math.isfinite(d):
+        d = 10.0
+    return max(1.0, min(120.0, d)) * 86400.0
+
+
+def _for_value(row: Mapping[str, Any], field: str) -> Optional[float]:
+    """The field's number for comparison: margins in percent points through
+    their unit receipt (no receipt: the legacy points reading); others as held.
+    None when absent, not finite, or a margin whose receipt cannot prove it."""
+    try:
+        if field in _FOR_MARGINS:
+            v = _margin_value(row, field, row.get(field), output_unit="percent_points",
+                              legacy_parser=_as_float)
+        else:
+            v = _as_float(row.get(field))
+        if v is None or isinstance(row.get(field), bool) or not math.isfinite(float(v)):
+            return None
+        return float(v)
+    except Exception:
+        return None
+
+
+def _for_close(field: str, a: float, b: float) -> bool:
+    """Two readings of a field agree: margins within 0.5 points; the growth
+    rate within 0.005 or 2%; debt to equity within 5%; amounts within 2%."""
+    d = abs(a - b)
+    big = max(abs(a), abs(b))
+    if field in _FOR_MARGINS:
+        return d <= 0.5
+    if field == "revenue_growth_yoy":
+        return d <= 0.005 or d <= 0.02 * big
+    if field == "debt_to_equity":
+        return d <= 0.01 or d <= 0.05 * big
+    if field == "eps_ttm":
+        return d <= 0.01 or d <= 0.02 * big
+    return d <= 1.0 or d <= 0.02 * big
+
+
+def _for_decide(field: str, rec: Optional[List[Any]], value: float, source: str,
+                now: float, ttl_s: float) -> Tuple[str, Optional[List[Any]]]:
+    """(verdict, record): "adopt" - the record becomes [value, source, now];
+    "agree" / "hold" - a lower-ranked source or a copy matches / differs from
+    a live record (kept); "skip" - a copy with no live record (nothing kept)."""
+    rank = _FOR_RANK.get(source, 0)
+    try:
+        live = rec is not None and (now - float(rec[2])) <= ttl_s
+    except Exception:
+        live = False
+    if not live:
+        return ("adopt", [value, source, now]) if rank > 0 else ("skip", None)
+    if rank > 0 and rank >= _FOR_RANK.get(_safe_str(rec[1]), 0):
+        return "adopt", [value, source, now]
+    try:
+        agree = _for_close(field, value, float(rec[0]))
+    except Exception:
+        agree = False
+    return ("agree" if agree else "hold"), rec
+
+
+def _for_track(row: Mapping[str, Any], sources: Dict[str, str], label: str) -> Dict[str, str]:
+    """Label each fundamentals field that became present since the last call
+    with the pass that filled it. A field keeps its label while it stays
+    present (the passes are fill-only); a field found missing loses it, so a
+    later refill - the LKG restore of a margin the sentry quarantined -
+    carries the refilling pass's label, not the first source's."""
+    for f in _FOR_FIELDS:
+        if _is_missing_or_unknown_field(row.get(f)):
+            sources.pop(f, None)
+        elif f not in sources:
+            sources[f] = label
+    return sources
+
+
+def _for_provider_label(row: Mapping[str, Any]) -> str:
+    """The source of the fields the provider loop delivered, read right after
+    the loop (yahoo* / eodhd* from data_provider), else a copy."""
+    dp = _safe_str(row.get("data_provider")).strip().lower()
+    if dp.startswith("yahoo"):
+        return "yahoo"
+    if dp.startswith("eodhd"):
+        return "eodhd"
+    return "copy"
+
+
+def _for_fallback_label(warnings_before: Any, row: Mapping[str, Any]) -> str:
+    """The EODHD fallback pass filled from the fund cache (a new
+    'fund_cache:hit:' tag) or from a live EODHD answer."""
+    before = _safe_str(warnings_before)
+    after = _safe_str(row.get("warnings"))
+    return "cache" if ("fund_cache:hit:" in after and "fund_cache:hit:" not in before) else "eodhd"
+
+
+def _for_redis_key(sym: str) -> str:
+    return _FOR_REDIS_KEY_PREFIX + _safe_str(sym).strip().upper()
+
+
+def _for_clean(fields_in: Any) -> Dict[str, List[Any]]:
+    """Only well-formed [finite value, known source, ts > 0] records of _FOR_FIELDS."""
+    out: Dict[str, List[Any]] = {}
+    if not isinstance(fields_in, Mapping):
+        return out
+    for f in _FOR_FIELDS:
+        r = fields_in.get(f)
+        if not isinstance(r, (list, tuple)) or len(r) != 3:
+            continue
+        v, src, ts = _as_float(r[0]), _safe_str(r[1]), _as_float(r[2])
+        if v is None or not math.isfinite(v) or src not in _FOR_RANK or ts is None or ts <= 0:
+            continue
+        out[f] = [v, src, ts]
+    return out
+
+
+def _for_load(sym: str) -> Dict[str, List[Any]]:
+    """The symbol's records: memory first, then Redis. Never raises."""
+    s = _safe_str(sym).strip().upper()
+    entry = _FOR_STORE.get(s)
+    if isinstance(entry, dict):
+        return dict(_for_clean(entry.get("fields")))
+    try:
+        client = _fund_lkg_redis_client()
+        if client is None:
+            return {}
+        import json  # local import - module convention
+        raw = client.get(_for_redis_key(s))
+        _fund_lkg_redis_note_ok()
+        if not raw:
+            return {}
+        d = json.loads(raw)
+        fields = _for_clean(d.get("fields") if isinstance(d, dict) else None)
+        if fields:
+            _FOR_STORE[s] = {"ts": time.time(), "fields": dict(fields)}
+        return dict(fields)
+    except Exception:
+        _fund_lkg_redis_note_error()
+        return {}
+
+
+def _for_save(sym: str, fields: Mapping[str, List[Any]], now: float) -> None:
+    """Memory, then a write-through to Redis (ttl: the record ttl plus a week).
+    The store keeps the newest _FOR_MAX_SYMBOLS symbols. Never raises."""
+    s = _safe_str(sym).strip().upper()
+    try:
+        _FOR_STORE[s] = {"ts": now, "fields": {f: list(r) for f, r in fields.items()}}
+        if len(_FOR_STORE) > _FOR_MAX_SYMBOLS:
+            by_age = sorted(_FOR_STORE.items(), key=lambda kv: float(kv[1].get("ts") or 0.0))
+            for k, _e in by_age[: len(_FOR_STORE) - _FOR_MAX_SYMBOLS]:
+                _FOR_STORE.pop(k, None)
+        client = _fund_lkg_redis_client()
+        if client is None:
+            return
+        import json  # local import - module convention
+        client.setex(_for_redis_key(s), int(_fund_of_record_ttl_s() + 7 * 86400),
+                     json.dumps({"ts": now, "fields": _FOR_STORE[s]["fields"]}, separators=(",", ":")))
+        _fund_lkg_redis_note_ok()
+    except Exception:
+        _fund_lkg_redis_note_error()
+
+
+def _fund_of_record_pass(sym: str, row: Mapping[str, Any], sources: Mapping[str, str],
+                         now: Optional[float] = None) -> Optional[str]:
+    """v5.166.0 observe: update the symbol's records from this row's fields and
+    their sources, and return the tag naming the fields that differ from a live
+    record of a higher-ranked source - "fund_of_record:observe:" then
+    field@source~record-source joined by '+' - or None. The row is not
+    changed. Off, a bad row or any failure: None."""
+    try:
+        if _fund_of_record_mode() == "off" or not isinstance(row, Mapping):
+            return None
+        s = _safe_str(sym).strip().upper()
+        if not s:
+            return None
+        now = time.time() if now is None else float(now)
+        ttl = _fund_of_record_ttl_s()
+        rec = _for_load(s)
+        held: List[str] = []
+        changed = False
+        for f in _FOR_FIELDS:
+            src = _safe_str(sources.get(f))
+            if not src:
+                continue
+            v = _for_value(row, f)
+            if v is None:
+                continue
+            old = rec.get(f)
+            verdict, new = _for_decide(f, old, v, src, now, ttl)
+            if verdict == "adopt" and new is not None:
+                rec[f] = new
+                changed = True
+                _FOR_STATS["adopted"] += 1
+            elif verdict == "hold" and old is not None:
+                held.append("%s@%s~%s" % (f, src, old[1]))
+        if changed:
+            _for_save(s, rec, now)
+        _FOR_STATS["rows"] += 1
+        if not held:
+            return None
+        _FOR_STATS["held_rows"] += 1
+        _FOR_STATS["held_fields"] += len(held)
+        return _FOR_TAG + ":observe:" + "+".join(held)
+    except Exception:
+        return None
+
+
+# =============================================================================
 # v5.150.0 (P-154c) - EODHD FUNDAMENTALS CACHE-FIRST / NEGATIVE CACHE / PAGE SKIP
 # =============================================================================
 # See the WHY v5.150.0 header block. The cache IS the fund-LKG snapshot
@@ -20902,6 +21182,18 @@ class DataEngineV5:
             for attempted_provider in unpriced_attempts:
                 _aq_append_warning(merged, "quote_attempt:" + attempted_provider + ":unpriced")
 
+            # v5.166.0 [FUND-OF-RECORD]: label the fields the quote provider
+            # delivered HERE - before the bar-age failover can rename
+            # data_provider and before the history/snapshot fallbacks fill
+            # more fields under the same name (an unpriced shell keeps its
+            # provider's name through the snapshot fill). Observe only; off
+            # -> nothing is tracked, byte-identical.
+            _for_on = _fund_of_record_mode() != "off"
+            _for_src: Dict[str, str] = {}
+            _for_w0: Any = None
+            if _for_on:
+                _for_track(merged, _for_src, _for_provider_label(merged))
+
             # --- v5.105.0 (Fix AR-2) BAR-AGE PROVIDER FAILOVER ---------------
             # The loop above stops at the first provider with a price; when
             # that price rides a stale bar, the remaining providers may hold
@@ -21067,8 +21359,17 @@ class DataEngineV5:
 
             merged = _apply_symbol_context_defaults(merged, symbol=sym, page=page_ctx)
 
+            # v5.166.0 [FUND-OF-RECORD]: what the history and snapshot
+            # fallbacks or the context defaults filled since the provider
+            # label is a copy: compared with the record, never adopted.
+            if _for_on:
+                _for_track(merged, _for_src, "copy")
+
             # Yahoo enrichment pass (filtered to truly-missing fields).
             merged = await self._apply_yahoo_enrichment_pass(merged, sym, page_ctx)
+            if _for_on:
+                _for_track(merged, _for_src, "yahoo")
+                _for_w0 = merged.get("warnings")
 
             # v5.79.0: EODHD fundamentals fallback. Yahoo is the primary
             # fundamentals source but leaves debt_to_equity / free_cash_flow_ttm
@@ -21078,6 +21379,8 @@ class DataEngineV5:
             # scoring and the investability gate. Fetches only when a gap
             # remains. Env-toggleable (TFB_EODHD_FUNDAMENTALS_FALLBACK).
             merged = await self._apply_eodhd_fundamentals_fallback(merged, sym, page_ctx)
+            if _for_on:
+                _for_track(merged, _for_src, _for_fallback_label(_for_w0, merged))
 
             # --- v5.140.0 (P-115) FUND-SENTRY margin/PE coherence ------------
             # Runs BEFORE the LKG block so a quarantined margin is never
@@ -21085,6 +21388,10 @@ class DataEngineV5:
             _fus_tag = _fund_coherence_sentry(merged, _fund_unit_sentry_mode())
             if _fus_tag:
                 _aq_append_warning(merged, _fus_tag)
+            # v5.166.0 [FUND-OF-RECORD]: a margin the sentry quarantined loses
+            # its label here, so an LKG refill below is labeled "lkg" (a copy).
+            if _for_on:
+                _for_track(merged, _for_src, "copy")
 
             # --- v5.117.0 (Fix AZ) FUNDAMENTALS LKG CONTINUITY ---------------
             # Every live fundamentals source (provider loop, Yahoo enrichment,
@@ -21103,6 +21410,16 @@ class DataEngineV5:
                         __version__, sym, page_ctx or "?", _az_tag,
                     )
                 _fund_lkg_capture(sym, merged)
+
+            # --- v5.166.0 [FUND-OF-RECORD] observe ----------------------------
+            # Every source has spoken: update the values of record and tag the
+            # fields that differ from a higher-ranked source's live record. The
+            # row's values are not changed.
+            if _for_on and not _is_empty_data_row(merged):
+                _for_track(merged, _for_src, "lkg")
+                _for_tag = _fund_of_record_pass(sym, merged, _for_src)
+                if _for_tag:
+                    _aq_append_warning(merged, _for_tag)
 
             # Phase BB sanity normalization.
             merged = _apply_phase_bb_sanity(merged)

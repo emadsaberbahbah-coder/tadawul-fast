@@ -2,7 +2,17 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.133 (2026-12-05) -- THE LABEL ON US SESSIONS
+# VERSION 1.1.134 (2026-12-05) -- ONE SOURCE OF RECORD PER FUNDAMENTALS FIELD
+#
+# v1.1.134: run tests/test_de_fund_of_record_v5166.py right after
+# tests/test_de_hold_prose_post_gate.py: core/data_engine_v2.py 5.166.0
+# [FUND-OF-RECORD] - the quote factory labels eight fundamentals with the
+# pass that filled them and keeps one value of record per symbol and field
+# (yahoo over eodhd; the fund cache and the LKG restore only compared); in
+# observe it tags the fields that differ from a higher-ranked live record
+# (outside review, 5 Dec 2026, finding 7). TFB_FUND_OF_RECORD default off.
+#
+# (1.1.133, 2026-12-05) -- THE LABEL ON US SESSIONS
 #
 # v1.1.133: run tests/test_decision_ledger_v111_sessions.py right after
 # tests/test_decision_ledger_v110_stability.py: scripts/decision_ledger.py
@@ -2057,6 +2067,7 @@ jobs:
             tests/test_de_gate_evidence.py \
             tests/test_de_label_truth.py \
             tests/test_de_hold_prose_post_gate.py \
+            tests/test_de_fund_of_record_v5166.py \
             tests/test_export_audit_v120.py \
             tests/test_export_audit_v123.py \
             tests/test_trim_workbook_grid.py \
