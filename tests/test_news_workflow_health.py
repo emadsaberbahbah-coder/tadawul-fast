@@ -429,7 +429,7 @@ def _recover(monkeypatch, raw, rounds, *, delays="45,120", budget=600.0):
 
 
 def test_v140_recovery_is_off_by_default_and_on_only_when_set(monkeypatch):
-    assert archive.SCRIPT_VERSION == "1.4.0"
+    assert archive.SCRIPT_VERSION == "1.4.1"   # 1.4.1 (5 Dec) changed only what the public log shows
     monkeypatch.delenv("TFB_NEWS_RECOVERY", raising=False)
     assert archive._recovery_enabled() is False
     for value, expected in (("on", True), ("1", True), ("off", False), ("observe", False)):

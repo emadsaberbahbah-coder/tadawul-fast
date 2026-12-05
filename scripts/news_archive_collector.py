@@ -45,6 +45,20 @@
 #   - news_intelligence uses Google-News RSS and configured feeds: no provider API key required;
 #     only GOOGLE_SHEETS_CREDENTIALS + a spreadsheet id are needed.
 # =============================================================================
+# v1.4.1 (2026-12-05) -- NO PORTFOLIO NAME IN THE PUBLIC RUN LOG
+# WHY: this repository is public, so every Actions run log and artifact is
+#   public. The adaptive selection queries portfolio names first, and the log of
+#   run 47549406474 (5 Dec) showed them in that order three ways: httpx printed
+#   each Google News request URL at INFO (the query names the symbol), the
+#   preview printed the first 8 archived rows by symbol with their sentiment,
+#   and the evidence artifact kept the selection order.
+# WHAT: the httpx / httpcore / hpack / h2 / urllib3 loggers stay at WARNING
+#   whatever LOG_LEVEL or --verbose says (their request lines are dropped, their
+#   warnings and errors stay); the preview prints counts only; the evidence
+#   artifact lists symbols in alphabetical order. The sheet rows, the archive
+#   write, the selection, the exit codes and every count are unchanged.
+# ROLLBACK: git revert.
+# =============================================================================
 # v1.4.0 (2026-12-04) -- RECOVERY PASS FOR RATE-LIMITED SYMBOLS (ENV-GATED)
 # WHY: of the last 30 news_archive runs, 9 ended red; 6 of them on
 #   selected_acquisition_incomplete because Google News answered 429 (2-4 of 60
@@ -151,7 +165,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-SCRIPT_VERSION = "1.4.0"
+SCRIPT_VERSION = "1.4.1"
 SCRIPT_NAME = "news_archive_collector"
 
 # --- optional gspread (sheet write); script still runs in --dry-run without it
@@ -176,6 +190,17 @@ logging.basicConfig(
     datefmt=DATE_FORMAT,
 )
 logger = logging.getLogger("NewsArchive")
+# v1.4.1: third-party HTTP loggers print each request URL, and a Google News
+# query names its symbol; the run log of this public repository must not.
+QUIET_HTTP_LOGGERS = ("httpx", "httpcore", "hpack", "h2", "urllib3")
+
+
+def _quiet_http_loggers() -> None:
+    for name in QUIET_HTTP_LOGGERS:
+        logging.getLogger(name).setLevel(logging.WARNING)
+
+
+_quiet_http_loggers()
 
 _RIYADH_TZ = timezone(timedelta(hours=3))
 
@@ -893,6 +918,14 @@ def _row_from_result(r: Dict[str, Any], date_str: str) -> Optional[List[Any]]:
     ]
 
 
+def _preview_line(rows: List[List[Any]]) -> str:
+    """Count-only preview of the rows about to be archived (v1.4.1): no symbol."""
+    moved = sum(1 for row in rows if abs(_safe_float(row[3])) > 0)
+    topics = sum(1 for row in rows if str(row[8] or "").strip())
+    return ("[news_archive] preview: %d row(s) ready, %d with a non-zero sentiment, %d with topics "
+            "(symbols are not printed: this log is public)" % (len(rows), moved, topics))
+
+
 def _collection_status(result: Dict[str, Any]) -> str:
     return str((result.get("collection_evidence") or {}).get("status") or "UNKNOWN").upper()
 
@@ -906,7 +939,7 @@ def _collection_report(universe: List[str], results: List[Dict[str, Any]],
     """
     by_symbol = {str(r.get("symbol") or "").strip().upper(): r for r in results}
     observations = []
-    for symbol in universe:
+    for symbol in sorted(universe):   # v1.4.1: no selection order in the public artifact
         result = by_symbol.get(symbol, {})
         provenance = []
         for article in (result.get("articles") or [])[:5]:
@@ -1303,14 +1336,8 @@ async def collect(args: argparse.Namespace) -> int:
         if row:
             rows.append(row)
 
-    # show a compact preview
-    for row in rows[:8]:
-        print(
-            "  %-9s sent=%+.3f conf=%.2f boost=%+.3f vel=%.2f topics=[%s]"
-            % (row[1], row[3], row[4], row[5], row[6], (row[8] or "")[:48])
-        )
-    if len(rows) > 8:
-        print("  ... (%d more)" % (len(rows) - 8))
+    # v1.4.1: a count-only preview; the rows themselves go to the sheet, never to the public log
+    print(_preview_line(rows))
 
     if args.dry_run:
         print("[news_archive] DRY RUN -- %d rows NOT written" % len(rows))
@@ -1406,6 +1433,7 @@ def main() -> int:
     args = create_parser().parse_args()
     if args.verbose:
         logging.getLogger().setLevel(logging.DEBUG)
+        _quiet_http_loggers()   # v1.4.1: --verbose never re-opens the request lines
     if sys.platform == "win32":
         try:
             asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())  # type: ignore[attr-defined]

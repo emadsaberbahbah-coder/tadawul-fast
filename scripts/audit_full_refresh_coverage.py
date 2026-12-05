@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """Read-only, full-row audit for the GitHub automatic refresh pipeline.
 
+VERSION 1.3.4 (2026-12-05) — no holding symbol in the public run log or artifact.
+This repository is public, so its Actions logs and artifacts are public. The audit
+printed its whole report (and uploaded it as full_refresh_coverage.json) with the
+ledger's active_holdings list and the portfolio checks' symbol lists (run
+47566066056, 5 Dec). The printed and written report is now public_payload(): the
+holdings list becomes {count, sha256}, the four portfolio symbol lists become counts,
+and their failure/warning lines keep their wording with a count in place of the
+symbols. Report.payload(), every rule, floor, verdict and exit code are UNTOUCHED, so
+the callers that read the audit in-process (the final publication guard, the coherent
+archive) see exactly what they saw before.
+
 VERSION 1.3.3 (2026-11-20) — a passing Sheets fault is waited out, not scored.
 Run 44812767456 (20 Nov 20:36 UTC) went red in the same quota minute in which
 Release Decision Feed met HTTP 429 "Read requests per minute per user"; a page
@@ -54,14 +65,14 @@ thin wrapper returning only the datetime — same signature, uniform basis.
 floors, coverage math, exit codes: UNTOUCHED.
 """
 from __future__ import annotations
-import argparse, asyncio, importlib, inspect, json, math, os, sys
+import argparse, asyncio, copy, hashlib, importlib, inspect, json, math, os, sys
 from collections import Counter
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-VERSION = "1.3.3"
+VERSION = "1.3.4"
 END_COL, DEFAULT_MAX_ROWS = "EZ", 20000
 SYMBOL = ("Symbol", "Ticker")
 NAME = ("Name", "Company Name", "Instrument Name")
@@ -125,6 +136,34 @@ class Report:
                             "warnings": sum(bool(p.warnings) for p in self.pages), "exit_code": self.code, "fatal": self.fatal},
                 "active_holdings": self.active_holdings, "approved_scope": self.approved_scope,
                 "pages": [asdict(p) for p in self.pages]}
+
+# 1.3.4: the public form of the report (run log and uploaded artifact of a public repository).
+PRIVATE_SYMBOL_LISTS = ("missing_portfolio", "extra_portfolio", "missing_qty", "missing_cost")
+PRIVATE_LINE_PREFIXES = ("active ledger symbols missing: ", "portfolio symbols not active in ledger: ",
+                         "missing/non-positive quantity: ", "missing/non-positive cost: ")
+
+def public_line(line):
+    """A failure/warning line with any portfolio symbol list replaced by its count."""
+    if isinstance(line, str):
+        for prefix in PRIVATE_LINE_PREFIXES:
+            if line.startswith(prefix):
+                count = len([x for x in line[len(prefix):].split(",") if x.strip()])
+                return f"{prefix}{count} symbol(s), not printed (public log)"
+    return line
+
+def public_payload(payload):
+    """payload() without a holding symbol: active_holdings -> {count, sha256}; portfolio lists -> counts."""
+    out = copy.deepcopy(payload)
+    held = [str(x) for x in (out.get("active_holdings") or [])]
+    out["active_holdings"] = {"count": len(held), "sha256": hashlib.sha256("\n".join(sorted(held)).encode("utf-8")).hexdigest()}
+    for page in out.get("pages") or []:
+        for key in PRIVATE_SYMBOL_LISTS:
+            if isinstance(page.get(key), list):
+                page[key] = len(page[key])
+        for key in ("failures", "warnings"):
+            if isinstance(page.get(key), list):
+                page[key] = [public_line(x) for x in page[key]]
+    return out
 
 def s(v):
     try: return "" if v is None else str(v).strip()
@@ -417,8 +456,8 @@ async def run(sid, limit=DEFAULT_MAX_ROWS, reader=None, registry=None, now=None,
 
 def main(argv=None):
     ap=argparse.ArgumentParser(description=__doc__); ap.add_argument("--sheet-id",default=os.getenv("DEFAULT_SPREADSHEET_ID", "")); ap.add_argument("--max-rows",type=int,default=env_i("TFB_REFRESH_AUDIT_MAX_ROWS",DEFAULT_MAX_ROWS)); ap.add_argument("--json-out",default=""); a=ap.parse_args(argv)
-    rep=asyncio.run(run(a.sheet_id,max(100,a.max_rows))); text=json.dumps(rep.payload(),ensure_ascii=False,indent=2); print(text)
-    for p in rep.pages: print(f"::{'error' if p.failures else ('warning' if p.warnings else 'notice')}::{p.page}: {p.status}, rows={p.rows}, unique={p.unique}, fresh_pct={p.fresh_pct}, failures={'; '.join(p.failures[:3]) or 'none'}")
+    rep=asyncio.run(run(a.sheet_id,max(100,a.max_rows))); text=json.dumps(public_payload(rep.payload()),ensure_ascii=False,indent=2); print(text)   # 1.3.4: public form
+    for p in rep.pages: print(f"::{'error' if p.failures else ('warning' if p.warnings else 'notice')}::{p.page}: {p.status}, rows={p.rows}, unique={p.unique}, fresh_pct={p.fresh_pct}, failures={'; '.join(public_line(x) for x in p.failures[:3]) or 'none'}")
     if rep.fatal: print(f"::error::FULL_REFRESH_AUDIT_FATAL: {rep.fatal}")
     if a.json_out: Path(a.json_out).write_text(text+"\n",encoding="utf-8")
     return rep.code
