@@ -2,6 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.139 (2026-12-06) -- DIVIDEND YIELD AND PAYOUT IN ONE UNIT
+#
+# v1.1.139: run tests/test_dividend_units_v5167.py with the supplier and
+# scoring unit regressions: [DIV-UNITS] eodhd_provider 4.21.0 (yield and
+# payout are fractions as given), yahoo_fundamentals_provider 6.10.0 and
+# yahoo_chart_provider 8.16.0 (dividendYield in percent points, payoutRatio
+# a fraction), data_engine_v2 5.167.0 (tags carried for landed fields; a
+# fund-LKG snapshot without the contract stamp keeps its dividend fields
+# out under enforce). TFB_DIVIDEND_UNITS default off = byte-identical.
+#
 # VERSION 1.1.138 (2026-12-05) -- NO PORTFOLIO SYMBOL IN A PUBLIC RUN LOG
 #
 # v1.1.138: run tests/test_public_log_privacy.py (news_archive_collector
@@ -2092,7 +2102,8 @@ jobs:
             tests/test_margin_scoring_unit_contract.py \
             tests/test_margin_producer_unit_receipts.py \
             tests/test_eps_basis_contract.py \
-            tests/test_eodhd_ttm_periods_v420.py
+            tests/test_eodhd_ttm_periods_v420.py \
+            tests/test_dividend_units_v5167.py
 
       - name: 🧪 Work-brief publication, policy and workbook regressions
         # Full production dependencies exercise the real engine/provider

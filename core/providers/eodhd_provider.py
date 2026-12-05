@@ -1203,7 +1203,25 @@ def _build_error_patch_with_geo(
 # quarters. The fundamentals cache key gains "ttm1:". TFB_EODHD_TTM_STRICT=0
 # restores the 4.19.0 sums byte-for-byte.
 # =============================================================================
-PROVIDER_VERSION = "4.20.0"
+# v4.21.0 WHY (2026-12-06) [DIV-UNITS]: checked on the archive (v_universe,
+# 23 Nov - 5 Dec 2026) and against EODHD's own fundamentals example. The
+# yield and payout fields of Highlights / SplitsDividends are FRACTIONS (the
+# documented AAPL.US example: DividendYield 0.0034, ForwardAnnualDividendYield
+# 0.0034, PayoutRatio 0.127), the same finding v4.18.2 made for the native
+# margins. v4.15.0 read all five as percent points and divided by 100, so
+# every value filled by this provider is 100x too small: KO.US shows 0.0226%
+# on EODHD days and 2.21% on Yahoo days. On EODHD-filled rows of the US
+# listings (fallback or fund-cache hit) 4,767 values sat at 1/100 of the same
+# name's Yahoo value and 490 were equal; every other exchange with such rows
+# also had more values at 1/100 than equal.
+# Now (TFB_DIVIDEND_UNITS, default off = byte-identical): observe tags each
+# value the supplier contract would change ("dividend_units:<field>:eodhd:
+# observe"); enforce publishes the raw fraction and tags
+# "dividend_units:<field>:eodhd". The fundamentals cache key gains "divo1:"
+# (observe) or "div1:" (enforce), so a patch cached under one contract is
+# never served under another.
+# =============================================================================
+PROVIDER_VERSION = "4.21.0"
 # =============================================================================
 # v4.17.0 (2026-08-03) — P0-4 STRICT-403 PLAN-RESTRICTED GATE (external audit)
 # The isolation branch sat inside `if sc in (401, 403)` with broad tokens
@@ -1810,6 +1828,53 @@ def _pct_merge(pct_source: Any, frac_fallback: Any = None) -> Optional[float]:
     if converted is not None:
         return converted
     return _already_frac(frac_fallback)
+
+
+# v4.21.0 [DIV-UNITS] dividend yield / payout ratio supplier contract.
+_DIV_UNITS_ENV = "TFB_DIVIDEND_UNITS"
+_DIV_UNITS_TAG = "dividend_units"
+
+
+def _dividend_units_mode() -> str:
+    """v4.21.0 [DIV-UNITS]: TFB_DIVIDEND_UNITS = off (default) | observe |
+    enforce. Explicit words only ("1"/"true"/"on" read as off). Read at call
+    time. The same words drive yahoo_fundamentals_provider, yahoo_chart_provider
+    and data_engine_v2."""
+    raw = (os.getenv(_DIV_UNITS_ENV) or "").strip().lower()
+    return raw if raw in ("observe", "enforce") else "off"
+
+
+def _dividend_units_cache_segment() -> str:
+    """Fundamentals cache key segment: '' when off (key byte-identical),
+    'divo1:' in observe, 'div1:' in enforce."""
+    mode = _dividend_units_mode()
+    if mode == "enforce":
+        return "div1:"
+    if mode == "observe":
+        return "divo1:"
+    return ""
+
+
+def _dividend_units_apply(legacy: Optional[float], contract: Optional[float], field: str,
+                          mode: str, warnings_list: List[str]) -> Optional[float]:
+    """v4.21.0 [DIV-UNITS]: the published value of one dividend field.
+
+    legacy   -- the v4.15.0 reading (raw / 100, or the v4.14.1 heuristic when
+                TFB_EODHD_UNIT_AWARE=0).
+    contract -- the supplier's documented unit: a FRACTION, so the raw value.
+    When the two differ the patch is tagged "dividend_units:<field>:eodhd"
+    (":observe" appended in observe). Enforce returns the contract value;
+    observe and off return the legacy one."""
+    if mode not in ("observe", "enforce"):
+        return legacy
+    same = (legacy is None and contract is None) or (
+        legacy is not None and contract is not None
+        and math.isclose(legacy, contract, rel_tol=1e-9, abs_tol=1e-12))
+    if not same:
+        tag = "%s:%s:eodhd%s" % (_DIV_UNITS_TAG, field, "" if mode == "enforce" else ":observe")
+        if tag not in warnings_list:
+            warnings_list.append(tag)
+    return contract if mode == "enforce" else legacy
 
 
 _MARGIN_UNIT_KEY = "_margin_unit_basis"
@@ -2882,8 +2947,10 @@ class EODHDClient:
         analyst_target = _eodhd_analyst_target_enabled()
         # v4.20.0: strict twelve-month figures get their own cache segment ('ttm1:'), so a
         # cached legacy patch (half-years summed as quarters) is never served as a strict one.
+        # v4.21.0: the dividend contract gets its own segment ('' when off).
         ck = (f"f:eps_basis_v1:{margin_version}:{'at1:' if analyst_target else ''}"
-              f"{'ttm1:' if _eodhd_ttm_strict_enabled() else ''}{sym}")
+              f"{'ttm1:' if _eodhd_ttm_strict_enabled() else ''}"
+              f"{_dividend_units_cache_segment()}{sym}")
         cached = await self.fund_cache.get(ck)
         if cached:
             return cached, None
@@ -3098,14 +3165,23 @@ class EODHDClient:
             # v4.15.0: all three yield sources are PERCENT POINTS. This is the field that
             # broke hardest (40% of rows, median 104x) because so many equities yield
             # under 1.5% and therefore fell into the old passthrough branch.
-            dividend_yield = _pct_merge(
-                _first_present(
-                    splits.get("ForwardAnnualDividendYield"),
-                    highlights.get("DividendYield"),
-                    splits.get("TrailingAnnualDividendYield"),
-                )
+            _dy_raw = _first_present(
+                splits.get("ForwardAnnualDividendYield"),
+                highlights.get("DividendYield"),
+                splits.get("TrailingAnnualDividendYield"),
             )
-            payout_ratio = _pct_merge(_first_present(splits.get("PayoutRatio"), highlights.get("PayoutRatio")))
+            dividend_yield = _pct_merge(_dy_raw)
+            _pr_raw = _first_present(splits.get("PayoutRatio"), highlights.get("PayoutRatio"))
+            payout_ratio = _pct_merge(_pr_raw)
+            # v4.21.0 [DIV-UNITS]: the supplier documents all five fields as
+            # FRACTIONS. enforce publishes the raw value; observe only tags the
+            # values it would change; off is byte-identical.
+            _div_mode = _dividend_units_mode()
+            if _div_mode != "off":
+                dividend_yield = _dividend_units_apply(
+                    dividend_yield, _already_frac(_dy_raw), "dividend_yield", _div_mode, warnings_list)
+                payout_ratio = _dividend_units_apply(
+                    payout_ratio, _already_frac(_pr_raw), "payout_ratio", _div_mode, warnings_list)
 
             # ---- Separate reported TTM, analyst estimates and derived proxies ----
             _EPS_FALLBACK_CEILING = 500.0
