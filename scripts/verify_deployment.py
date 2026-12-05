@@ -236,13 +236,16 @@ MODULES: List[Tuple[str, str, str, str]] = [
      "top10 selector"),
     ("core.analysis.insights_builder", "INSIGHTS_BUILDER_VERSION", "8.7.2",
      "insights builder"),
-    ("core.providers.yahoo_chart_provider", "PROVIDER_VERSION", "8.15.1",
+    # 2026-12-06 (same rule): yahoo_chart_provider 8.15.1 -> 8.16.0, eodhd_provider 4.20.0 -> 4.21.0 and
+    # yahoo_fundamentals_provider 6.9.1 -> 6.10.0 ([DIV-UNITS] each dividend field in its supplier unit
+    # behind TFB_DIVIDEND_UNITS, default off = byte-identical).
+    ("core.providers.yahoo_chart_provider", "PROVIDER_VERSION", "8.16.0",
      "yahoo chart provider"),
     # 2026-12-05 (same rule): eodhd_provider 4.19.0 -> 4.20.0 (TTM-PERIODS: twelve-month
     # figures over whole quarters or half-years, TFB_EODHD_TTM_STRICT default on).
-    ("core.providers.eodhd_provider", "PROVIDER_VERSION", '4.20.0',
+    ("core.providers.eodhd_provider", "PROVIDER_VERSION", '4.21.0',
      "eodhd provider"),
-    ("core.providers.yahoo_fundamentals_provider", "PROVIDER_VERSION", "6.9.1",
+    ("core.providers.yahoo_fundamentals_provider", "PROVIDER_VERSION", "6.10.0",
      "yahoo fundamentals provider"),
     # 2026-10-27 (A4; manifest pin only, SCRIPT_VERSION unchanged as in the
     # 2026-10-21 note): 1.2.2 -> 1.3.0 (fetch_last_earnings_map, additive).
@@ -276,7 +279,9 @@ MODULES: List[Tuple[str, str, str, str]] = [
     # the post-gate HOLD owns the reason and sizing hint; the pre-gate text stays, labelled).
     # 2026-12-05 (manifest pin only): 5.165.0 -> 5.166.0 ([FUND-OF-RECORD] one source of record per fundamentals
     # field, observe only; TFB_FUND_OF_RECORD default off).
-    ("core.data_engine_v2", "__version__", "5.166.0", "data engine"),
+    # 2026-12-06 (manifest pin only): 5.166.0 -> 5.167.0 ([DIV-UNITS] dividend yield and payout ratio in one
+    # unit: provider unit tags carried for landed fields, fund-LKG stamp; TFB_DIVIDEND_UNITS default off).
+    ("core.data_engine_v2", "__version__", "5.167.0", "data engine"),
     # 2026-11-21 (manifest pin only): NEW 1.0.0 - the live condition of the
     # US / Saudi / European / Japanese / Hong Kong markets, read only by the
     # engine's [MARKET-HOLD] tier (stdlib only; reads nothing at import).
@@ -365,7 +370,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-03 (pin only, SCRIPT_VERSION unchanged): 1.2.0 -> 1.3.0 (the
     # Dividend_Events tab behind vars.TFB_CAL_DIVIDENDS, default off;
     # workflow-scoped, never on Render).
-    ("run_calendar_sync", "1.3.1", "calendar sync"),
+    # 2026-12-06 (pin only): 1.3.1 -> 1.3.2 (no holding in the public job log: yfinance's own error lines off,
+    # the calendar provider's rejected codes printed as a count; the tab is unchanged).
+    ("run_calendar_sync", "1.3.2", "calendar sync"),
     # 2026-10-27 (C8 Phase 1; pin only): the read-only BigQuery archive.
     # 2026-11-26 (pin only): 1.1.0 -> 1.2.0 (the _News_LLM tab, the language
     # model's reading of the news gate's headlines).
@@ -454,7 +461,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # scripts/news_now.py; every call of the nightly job keeps its defaults).
     # 2026-11-29 (pin only): 1.3.1 -> 1.4.0 (arm E's names of the rebound list join the deep set, bars only;
     # TFB_DEEP_REBOUND default on, nothing changes until rebound_watch_log exists).
-    ("archive_symbol_deep", "1.4.0", "bigquery symbol deep data"),
+    # 2026-12-06 (pin only): 1.4.0 -> 1.4.1 (the failed-call line counts stage and error, never the symbol).
+    ("archive_symbol_deep", "1.4.1", "bigquery symbol deep data"),
     # 2026-11-19 (new script, pinned on arrival): the daily world-news themes
     # (GDELT) the news learning loop is taught from; research table only.
     # 2026-11-21: 1.0.0 -> 1.1.0 (three more sources: the fights, the share

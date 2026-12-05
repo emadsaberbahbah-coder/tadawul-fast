@@ -648,7 +648,7 @@ function battery() {
     eq(nv(fn.status), fb.status, 'refresh under a property outage: B2'); deq(nv(fn.calls), fb.calls, 'refresh under a property outage: writes');
   });
 
-  test('V2 observe: every cell identical to off; token names CRC.US(earn 0d) EFC.US(earn 2d); one Logger line; the REAL refresh adds only the B2 token', () => {
+  test('V2 observe: every cell identical to off; token names CRC.US(earn 0d) and a held name (earn 2d); one Logger line; the REAL refresh adds only the B2 token', () => {
     for (const sp of ['observe', ' OBSERVE ', 'Observe']) {
       const o = render(newSource, { tguard: guardCfg('observe') });
       deq(o.snap, getOff().snap, 'observe changes no cell (' + sp + ')');
@@ -688,7 +688,7 @@ function battery() {
     deq(KNOBS.map(k => r.propReads.byKey[k]), [1, 1, 1], 'armed: each knob read once');
   });
 
-  test('V3 enforce (earnings 3): CRC / EFC take the research path exactly (Funds From + the [held] prefix apart); KPIs recomputed; Unallocated +19,994; banner 4 EXECUTABLE + 2 HELD BY GUARD; nothing re-sized', () => {
+  test('V3 enforce (earnings 3): CRC / the held name take the research path exactly (Funds From + the [held] prefix apart); KPIs recomputed; Unallocated +19,994; banner 4 EXECUTABLE + 2 HELD BY GUARD; nothing re-sized', () => {
     const e = render(newSource, { tguard: guardCfg('enforce') });
     const ctl = render(newSource, { unfunded: ['CRC.US', 'EFC.US'] });   // the existing path: the replay left both unfunded
     eq(e.token, 'tguard: held 2 (CRC.US earn 0d, EFC.US earn 2d)', 'token');
@@ -758,7 +758,7 @@ function battery() {
     ok(!/SEAT-CHECK/.test(r.status), 'funded KPI and board agree (no SEAT-CHECK)');
   });
 
-  test('V4 enforce + owner rule: only GLPI.US remains (High, 29.2 %, no earnings); EFC fails earnings, the Medium ones fail the rule', () => {
+  test('V4 enforce + owner rule: only the High held name remains (29.2 %, no earnings); the held name with earnings fails them, the Medium ones fail the rule', () => {
     const e = render(newSource, { tguard: guardCfg('enforce', { ownerRule: true }) });
     eq(e.token, 'tguard: held 5 (ITRN.US owner rule, DDI.US owner rule, CRC.US earn 0d, EFC.US earn 2d, INDV.US owner rule)', 'token');
     eq(execOf(e.ctx, e.payload), 1, 'one ticket');
@@ -780,7 +780,7 @@ function battery() {
     eq(kpiRow(hi.snap)[1], 0, 'Exp. Gain 12M 0'); eq(kpiRow(hi.snap)[7], 72747, 'everything unallocated');
   });
 
-  test('V5 cap 2 without the owner rule: the first two survivors by board rank keep their plan (ITRN.US, DDI.US)', () => {
+  test('V5 cap 2 without the owner rule: the first two survivors by board rank keep their plan (ITRN.US and a held name)', () => {
     const e = render(newSource, { tguard: guardCfg('enforce', { maxTickets: 2 }) });
     eq(e.token, 'tguard: held 4 (CRC.US earn 0d, GLPI.US cap 2, EFC.US earn 2d, INDV.US cap 2)', 'token (board order)');
     deq(e.payload.selected.filter(t => Number(t.suggested_sar) > 0).map(t => t.symbol), ['ITRN.US', 'DDI.US'], 'ITRN and DDI');

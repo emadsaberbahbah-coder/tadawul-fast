@@ -139,6 +139,7 @@ ENV names are derived statically from each entry's expression and the functions 
 | `gate_evidence` | `TFB_GATE_EVIDENCE` | '' | 'observe' | not recorded |
 | `rel_tags_exact` | `TFB_REL_TAGS_EXACT` | '' | False | not recorded |
 | `label_truth` | `TFB_LABEL_TRUTH` | '' | 'observe' | not recorded |
+| `dividend_units` | `TFB_DIVIDEND_UNITS` | '' | 'off' | not recorded |
 
 #### Cross-key rules behind `env_combo`
 
