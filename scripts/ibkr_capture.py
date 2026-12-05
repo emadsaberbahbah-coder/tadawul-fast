@@ -2,7 +2,18 @@
 """
 scripts/ibkr_capture.py - the latest read-only IBKR capture, for the plan pages
 ================================================================================
-VERSION 1.4.0 (2026-12-04) - first written 2026-11-13 (1.0.0)
+VERSION 1.4.1 (2026-12-05) - first written 2026-11-13 (1.0.0)
+
+1.4.1 [UNPRICED-BUY]: A BUY ORDER WITHOUT A USABLE PRICE LEAVES THE CASH UNKNOWN
+(outside review by ChatGPT, 5 Dec 2026, finding 1, critical). reserved_usd()
+added price x shares for every working buy and was "complete" whenever a
+price was present, so a price of 0 or below - a market order reported with a
+zero limit, a malformed field - held nothing or less than nothing, and the
+plan pages showed that cash as free to spend. Now a working buy (read, or
+unread and possibly a buy) whose price or share count is missing, zero or
+negative adds nothing and makes the reservation incomplete: both plan pages
+then do not use the broker's cash for funding (their existing path for an
+order without a limit). Every other key and result is unchanged.
 
 1.4.0: AN ORDER WHOSE DESCRIPTION CANNOT BE READ STILL HOLDS CASH (owner, 4 Dec
 2026 20:07 Riyadh, passing on an outside audit, item E01). parse() took the
@@ -95,7 +106,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -277,26 +288,33 @@ def stop_cover(cap: Dict[str, Any], symbol: str) -> Tuple[Optional[float], float
     return (min(prices) if prices else None), sum(q for _, q in rows)
 
 
+def _usable(x: Any) -> bool:
+    """1.4.1: a price or share count that can hold cash: a finite number above zero (NaN fails 0 < x)."""
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and 0 < x < float("inf")
+
+
 def reserved_usd(cap: Dict[str, Any], skip: Any = ()) -> Tuple[float, bool]:
-    """(USD held by working BUY orders on symbols not in `skip`, whether every such order had a limit price).
+    """(USD held by working BUY orders on symbols not in `skip`, whether every such order had a usable price).
     1.4.0: plus every unread order that is or may be a buy (side BUY or none given) - its symbol is not known, so
-    `skip` cannot leave it out; an unread one with no limit (or no share count) makes the answer incomplete."""
+    `skip` cannot leave it out; an unread one with no limit (or no share count) makes the answer incomplete.
+    1.4.1: a price or share count that is missing, zero or negative adds nothing and makes the answer incomplete -
+    such an order holds an amount nobody knows, never less than nothing."""
     total, complete = 0.0, True
     for sym, rows in (cap.get("buys") or {}).items():
         if sym in skip:
             continue
         for px, qty in rows:
-            if px is None:
-                complete = False
-            else:
+            if _usable(px) and _usable(qty):
                 total += px * qty
+            else:
+                complete = False
     for o in cap.get("unread") or []:                                                # 1.4.0
         if o.get("side") not in ("BUY", ""):
             continue
-        if o.get("limit") is None or o.get("qty") is None:
-            complete = False
-        else:
+        if _usable(o.get("limit")) and _usable(o.get("qty")):
             total += o["limit"] * o["qty"]
+        else:
+            complete = False
     return total, complete
 
 
