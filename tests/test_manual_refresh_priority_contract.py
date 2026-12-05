@@ -81,7 +81,7 @@ class ManualRefreshPriorityContractTests(unittest.TestCase):
             "function tfbManualRefresh()",
             "function tfbManualRefreshDeferred_()",
             "function tfbRunAutomaticRefresh_(callback, label)",
-            "function tfbAutomaticYieldPoint_(label)",
+            "function tfbCoordinatorYieldPoint_(label)",   # v1.1.1: 02_Core.gs owns tfbAutomaticYieldPoint_
             "function tfbManualRefreshStatus()",
             "function tfbClearStaleManualRefreshPause()",
         )
@@ -94,7 +94,9 @@ class ManualRefreshPriorityContractTests(unittest.TestCase):
         # [SYNC-HOLD]); gate TFB_GAS_BACKEND_HOLD default OFF. The pin
         # tracks the reviewed version deliberately - bump it only with a
         # reviewed coordinator change.
-        self.assertIn("TFB_REFRESH_COORDINATOR_VERSION = '1.1.0'", self.source)
+        # v1.1.1 (2026-12-05): the yield point renamed, so the global name is 02_Core.gs's.
+        self.assertIn("TFB_REFRESH_COORDINATOR_VERSION = '1.1.1'", self.source)
+        self.assertNotIn("function tfbAutomaticYieldPoint_(", self.source)
         self.assertIn("TFB_GAS_BACKEND_HOLD", self.source)
         self.assertIn("automatic-skipped-for-backend-hold", self.source)
         self.assertIn("automatic-yielded-for-backend-hold", self.source)

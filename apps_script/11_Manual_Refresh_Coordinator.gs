@@ -35,7 +35,28 @@
 // never freeze automation; the backend TTL (default 180s) self-clears.
 // Manual operator priority is checked FIRST and always outranks the hold.
 // -----------------------------------------------------------------------------
-var TFB_REFRESH_COORDINATOR_VERSION = '1.1.0';
+// -----------------------------------------------------------------------------
+// v1.1.1 (2026-12-05, deep audit of the scripts): ONE GLOBAL NAME, ONE MEANING.
+// Every .gs file of the project shares one global scope, and a later function
+// declaration replaces an earlier one with the same name. This file and
+// 02_Core.gs both declared tfbAutomaticYieldPoint_ with different contracts:
+// 02_Core.gs returns an object ({yield, action, reason, ...}, from the manual
+// priority claimed by the menu's withManualRefreshPriority_), this file
+// returned true/false (its own pause and the backend hold). The callers are
+// 02_Core.gs withAutomaticRefreshPriorityLock_ (`if (pre.yield)`, used by the
+// automatic cockpit refresh of 13_AutoRefresh.gs), the 13_AutoRefresh.gs
+// probe (`result.yield === true`), 05_Refresh.gs (either shape) and this
+// file's tfbRunAutomaticRefresh_ (truthiness). Whichever file loaded last
+// won: with this file last (its name sorts after 02), `true.yield` is
+// undefined, so the automatic refresh never yielded to a manual refresh it
+// was designed to make way for; with 02_Core.gs last, an object is always
+// truthy, so tfbRunAutomaticRefresh_ would stop at its first boundary.
+// This file's version is renamed tfbCoordinatorYieldPoint_ and called only
+// by tfbRunAutomaticRefresh_ (which no entrypoint calls today). The global
+// tfbAutomaticYieldPoint_ is 02_Core.gs's, whatever the file order.
+// tfbAutomaticRefreshAllowed_ (used by 26_Decision_Chain.gs) is unchanged.
+// -----------------------------------------------------------------------------
+var TFB_REFRESH_COORDINATOR_VERSION = '1.1.1';
 
 var TFB_REFRESH_COORDINATOR_ = Object.freeze({
   PROP_MANUAL_UNTIL_MS: 'TFB_MANUAL_REFRESH_UNTIL_MS',
@@ -445,8 +466,9 @@ function tfbAutomaticRefreshAllowed_(label) {
   return false;
 }
 
-/** Automatic loops call this only between completed, safely persisted steps. */
-function tfbAutomaticYieldPoint_(label) {
+/** Automatic loops call this only between completed, safely persisted steps.
+ *  v1.1.1: renamed from tfbAutomaticYieldPoint_ - 02_Core.gs owns that global name (see the WHY). */
+function tfbCoordinatorYieldPoint_(label) {
   var pause = tfbReadManualPause_();
   if (!pause.active) {
     // v1.1.0: yield at the next safe boundary while the backend is writing.
@@ -491,7 +513,7 @@ function tfbRunAutomaticRefresh_(callback, label) {
     }
     tfbRecordRefreshEvent_('automatic-started', String(label || ''));
     var result = callback(function(boundaryLabel) {
-      return tfbAutomaticYieldPoint_(boundaryLabel || label);
+      return tfbCoordinatorYieldPoint_(boundaryLabel || label);
     });
     tfbRecordRefreshEvent_('automatic-finished', String(label || ''));
     return result;

@@ -2,6 +2,17 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.136 (2026-12-05) -- ONE GLOBAL NAME PER APPS SCRIPT FUNCTION
+#
+# v1.1.136: run tests/test_gas_global_names_unique.py and
+# tests/test_manual_refresh_priority_contract.py beside the Apps Script syntax
+# check. Every .gs file shares one global scope, and a later declaration of a
+# name replaces an earlier one. 02_Core.gs and 11_Manual_Refresh_Coordinator.gs
+# both declared tfbAutomaticYieldPoint_ with different return types (an
+# object / true-false), so the automatic refresh's yield to a manual refresh
+# depended on the file order. The coordinator's copy is renamed (v1.1.1); the
+# guard fails on any new duplicate top-level name (deep audit, 5 Dec 2026).
+#
 # VERSION 1.1.135 (2026-12-05) -- TWELVE-MONTH FIGURES OVER WHOLE PERIODS
 #
 # v1.1.135: run tests/test_eodhd_ttm_periods_v420.py with the margin unit
@@ -1855,6 +1866,11 @@ jobs:
 
       - name: 🧪 Syntax of every versioned Apps Script source
         run: node tests/js/apps_script_syntax.test.js
+      - name: 🧭 Apps Script global names and the refresh coordinator contract
+        run: |
+          python -m pytest -q \
+            tests/test_gas_global_names_unique.py \
+            tests/test_manual_refresh_priority_contract.py
 
       - name: 🧪 Native reconciliation and complete calendar inputs
         run: |
