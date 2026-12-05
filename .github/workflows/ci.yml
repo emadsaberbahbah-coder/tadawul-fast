@@ -2,7 +2,17 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.132 (2026-12-05) -- A BUY WITHOUT A USABLE PRICE
+# VERSION 1.1.133 (2026-12-05) -- THE LABEL ON US SESSIONS
+#
+# v1.1.133: run tests/test_decision_ledger_v111_sessions.py right after
+# tests/test_decision_ledger_v110_stability.py: scripts/decision_ledger.py
+# 1.1.1 [SESSIONS-AND-VETOES] - the label-stability part counts US sessions
+# (the NYSE calendar), shows where each session's quotes were taken and the
+# label changes without a new session, ends the 2-of-3 shadow label at any
+# other gate, reads only a growth fall as an exit cause and calls a cause it
+# cannot read unknown (outside review, 5 Dec 2026, findings 3 to 5).
+#
+# (1.1.132, 2026-12-05) -- A BUY WITHOUT A USABLE PRICE
 #
 # v1.1.132: run tests/test_ibkr_capture_v141_unpriced_buy.py right after
 # tests/test_ibkr_capture_v140_unread.py: scripts/ibkr_capture.py 1.4.1
@@ -1670,6 +1680,7 @@ jobs:
             tests/test_selection_audit.py \
             tests/test_decision_ledger.py \
             tests/test_decision_ledger_v110_stability.py \
+            tests/test_decision_ledger_v111_sessions.py \
             tests/test_adaptive_book.py \
             tests/test_selection_scenarios.py \
             tests/test_validate_dashboard_decision_surface.py \
