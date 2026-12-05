@@ -14,6 +14,11 @@ it solved? 1.1.0 puts on the Decision_Ledger page, every day, how long an INVEST
   L8  the run: the fourth read and its first day, the log (counts only), the switch, a failed read
   L9  the workflow switch, the deployment pin, the CI lane
 
+1.1.1 (5 Dec 2026, outside review findings 3 and 4): a growth score that rose is no longer an exit cause, a cause
+that cannot be read is "unknown", and the shadow label ends at any other gate; the page and the run now count US
+sessions - their tests are in tests/test_decision_ledger_v111_sessions.py. The tests here call the step functions on
+ledger days, which they still accept.
+
 Synthetic figures only. Run: pytest -q tests/test_decision_ledger_v110_stability.py
 """
 from __future__ import annotations
@@ -183,8 +188,8 @@ def test_l4_why_names_left_invest():
     out = dl.exits(days, names)
     assert [(r["d"].isoformat(), r["symbol"], r["cause"]) for r in out] == [
         ("2026-12-04", "EEE.US", "growth"), ("2026-12-04", "FFF.US", "line"), ("2026-12-03", "CCC.US", "line"),
-        ("2026-12-02", "BBB.US", "growth"), ("2026-12-02", "DDD.US", "other"), ("2026-11-30", "BBB.US", "momentum"),
-        ("2026-11-30", "DDD.US", "other")]
+        ("2026-12-02", "BBB.US", "line"), ("2026-12-02", "DDD.US", "other"), ("2026-11-30", "BBB.US", "momentum"),
+        ("2026-11-30", "DDD.US", "other")]                                     # 1.1.1: BBB's growth ROSE 12
     back = {(r["d"].isoformat(), r["symbol"]): r["back"] for r in out}
     assert back[("2026-12-02", "BBB.US")] == D("2026-12-04") and back[("2026-11-30", "BBB.US")] == D("2026-12-01")
     assert back[("2026-11-30", "DDD.US")] == D("2026-12-01") and back[("2026-12-02", "DDD.US")] is None
@@ -212,11 +217,13 @@ def test_l4_why_names_left_invest():
     ({"price": 50, "momentum": 60, "growth": 40}, {"fb": CG, "price": 51, "momentum": 55.01, "growth": 40}, "line"),
     ({"price": 50, "momentum": 60, "growth": 40}, {"fb": CG, "price": 49, "momentum": 50, "growth": 70},
      "momentum"),                                                                                  # both: the first
-    ({"price": 50, "momentum": 60, "growth": 40}, {"fb": CG, "price": 51, "momentum": 56, "growth": 48}, "growth"),
+    ({"price": 50, "momentum": 60, "growth": 40}, {"fb": CG, "price": 51, "momentum": 56, "growth": 48}, "line"),
+    # 1.1.1: a growth score that rose cannot have held a name back
     ({"price": 50, "momentum": 60, "growth": 40}, {"fb": CG, "price": 51, "momentum": 56, "growth": 32}, "growth"),
     ({"price": 50, "momentum": 60, "growth": 40}, {"fb": CG, "price": 51, "momentum": 56, "growth": 47.99}, "line"),
-    ({"price": None, "momentum": 60, "growth": None}, {"fb": CG, "price": 40, "momentum": 10, "growth": 90}, "line"),
-    ({}, {"fb": CG}, "line"),
+    ({"price": None, "momentum": 60, "growth": None}, {"fb": CG, "price": 40, "momentum": 10, "growth": 90},
+     "unknown"),                                                                                   # 1.1.1
+    ({}, {"fb": CG}, "unknown"),
 ])
 def test_l4_each_cause(before, after, cause):
     assert dl.exit_cause(before, after) == cause
@@ -249,12 +256,12 @@ def test_l5_todays_names():
     early = {"OLD.US": ("Energy", [(I, 71, 50, 50, 9, INV)] * 3 + [(I, 71, 50, 90, 9, INV)] * 5)}
     d3, n3 = dl.parse_stability(rows(early))
     assert dl.today_names(d3, n3)[0]["jump"] is None                         # 29 Nov -> 30 Nov: 6 days back
-    # a name the shadow label keeps that left the tradable list today
+    # a name the 2-of-3 count keeps that left the tradable list today: 1.1.1 - not on the shadow label, shown as held
     left = {"LLL.US": ("Energy", [(W, 60, 50, 50, 9, CG)] * 5 + [(I, 71, 50, 50, 9, INV)] * 2 + [None])}
     d4, n4 = dl.parse_stability(rows(left))
     row = dl.today_names(d4, n4)[0]
-    assert (row["invest"], row["shadow"], row["in_list"], row["overall"], row["vs_line"], row["label"]) == \
-        (False, True, False, None, None, "")
+    assert (row["invest"], row["shadow"], row["vetoed"], row["in_list"], row["overall"], row["vs_line"],
+            row["label"]) == (False, False, True, False, None, None, "")
     # with fewer than 5 days, k of the days there are
     d5, n5 = dl.parse_stability(rows({"AAA.US": NAMES["AAA.US"]}, DAYS[:2], CAPS[:2]))
     assert dl.today_names(d5, n5)[0]["k5"] == (2, 2) and dl.today_names(d5, n5)[0]["shadow"] is False
@@ -295,77 +302,14 @@ def _stab():
     return {"stats": dl.stability(days, names), "exits": dl.exits(days, names), "today": dl.today_names(days, names)}
 
 
-def test_l7_the_page():
-    p = _page(_stab())
-    assert all(len(r) == dl.WIDTH == 9 for r in p)
-    cut = [[c for c in r if c != ""] for r in p]
-    assert cut[3] == [] and cut[4] == ["LABEL STABILITY - the tradable US names of the Global_Markets page, the last 8 "
-                                       "ledger days. OBSERVE ONLY: the shadow label decides nothing; it shows what a "
-                                       "label decided over 3 days would have kept."]   # first after the header
-    assert cut[5] == ["Day", "Snapshot taken (Riyadh)", "INVEST", "Still INVEST the next ledger day",
-                      "Still INVEST 3 ledger days later", "Shadow label: INVEST on 2 of the last 3 days",
-                      "Shadow label still on the next day", "Shadow label still on 3 days later",
-                      "New to INVEST that day"]
-    assert p[6] == ["2026-12-04 Fri", "Fri 14:29, before the US open", 2, "not yet", "not yet", 2, "not yet",
-                    "not yet", 1]
-    assert p[8] == ["2026-12-02 Wed", "Wed 21:08, during the US session", 3, "2 of 3", "not yet", 1, "1 of 1",
-                    "not yet", 2]
-    assert p[9] == ["2026-12-01 Tue", "unknown", 3, "1 of 3", "2 of 3", 3, "1 of 3", "1 of 3", 2]
-    assert p[13] == ["2026-11-27 Fri", "Fri 08:10, before the US open", 1, "1 of 1", "1 of 1", "-", "not yet",
-                     "not yet", ""]
-    assert p[14] == ["All 8 days", "", 18, "9 of 16 (56%)", "7 of 10 (70%)", 12, "8 of 10 (80%)", "3 of 7 (43%)", 8]
-    i = cut.index(["WHY NAMES LEFT INVEST - the last 7 ledger days, from 2026-11-28 (the cause is read in this "
-                   "order)"])
-    assert cut[i + 1] == ["Cause", "Names"]
-    assert p[i + 2][:2] == ["The price fell and the momentum score was cut by 5 points or more", 1]
-    assert p[i + 3][:2] == ["The momentum score was cut by 5 points or more while the price held or rose", 0]
-    assert p[i + 4][:2] == ["The growth score moved 8 points or more", 2]
-    assert p[i + 5][:2] == ["On the line: the Conservative gate held it, with none of the above", 2]
-    assert p[i + 6][:2] == ["Other: another gate held it, or it left the tradable list", 2]
-    assert cut[i + 7] == ["Day it stopped", "Name", "Cause", "Overall, before -> after", "Price change %",
-                          "Momentum score, before -> after", "Growth score, before -> after", "What held it",
-                          "Back to INVEST"]
-    assert p[i + 8] == ["2026-12-04", "EEE.US", "The growth score moved 8 points or more", "72.0 -> 62.5", "+5.0",
-                        "52.0 -> 52.0", "100.0 -> 18.0", "Conservative gate", "not since"]
-    assert p[i + 10] == ["2026-12-03", "CCC.US", "On the line", "70.2 -> 69.6", "-0.3", "70.0 -> 67.0",
-                         "50.0 -> 55.0", "Conservative gate", "not since"]
-    assert p[i + 12] == ["2026-12-02", "DDD.US", "Other", "70.4 -> ?", "", "46.0 -> ?", "30.0 -> ?",
-                         "left the tradable list", "not since"]
-    assert p[i + 13][:3] == ["2026-11-30", "BBB.US",
-                             "The price fell and the momentum score was cut by 5 points or more"]
-    assert p[i + 13][4] == "-4.0" and p[i + 13][8] == "2026-12-01"
-    assert p[i + 14][7] == "Engine neutral"
-    k = cut.index(["TODAY'S INVESTABLE NAMES, 2026-12-04, and the names only the shadow label would keep"])
-    assert cut[k + 1] == ["Name", "Sector", "Today's label", "Shadow label (2 of 3)", "INVEST on the last 3 days",
-                          "INVEST on the last 5 days", "Overall score", "Against the line at 70",
-                          "Growth score jump of 20+ in the last 5 days"]
-    assert p[k + 2] == ["AAA.US", "Technology", "INVEST", "yes", "3 of 3", "5 of 5", "75.0", "+5.0", "no"]
-    assert p[k + 3] == ["BBB.US", "Financial Services", "INVEST", "no", "1 of 3", "2 of 5", "71.5", "+1.5",
-                        "yes: 52.0 -> 75.0 on 2026-12-04"]
-    assert p[k + 4] == ["FFF.US", "Utilities", "WATCH", "yes", "2 of 3", "2 of 5", "69.0", "-1.0", "no"]
-    assert cut[k + 5][0].startswith("How to read the label stability: a ledger day is one archived snapshot")
-    assert cut[k + 6] == [] and cut[k + 7][0].startswith("US names an account can trade")   # then the 1.0.0 page
-
-
-def test_l7_the_empty_cases_and_the_page_without_the_part():
+def test_l7_the_page_without_the_part():
     without = _page(None)
     from tests.test_decision_ledger import SUMMARY as summary  # noqa: PLC0415
     days, binds = dl.parse_summary(summary)
     old = dl.page_rows(days, binds, "2026-12-05 09:00", {"held": 34, "first": "2026-10-31", "last": "2026-12-04",
                                                         "froze": 1})
     assert without == old and not [r for r in old if "LABEL STABILITY" in str(r[0])]   # 1.0.0's page, unchanged
-    empty = [[c for c in r if c != ""] for r in _page({"stats": [], "exits": [], "today": []})]
-    assert empty[5] == ["no ledger day to read yet"] and empty[6][0].startswith("How to read the label stability")
-    one = dl.stability([(D("2026-12-04"), None)], {})
-    p = [[c for c in r if c != ""] for r in _page({"stats": one, "exits": [], "today": []})]
-    assert ["WHY NAMES LEFT INVEST - the last 1 ledger days, from 2026-12-04 (the cause is read in this order)"] in p
-    assert p[6] == ["2026-12-04 Fri", "unknown", 0, "not yet", "not yet", "-", "not yet", "not yet"]
-    assert ["Other: another gate held it, or it left the tradable list", 0] in p
-    assert ["The momentum score was cut by 5 points or more while the price held or rose", 0] in p
-    assert ["Day it stopped", "Name", "Cause", "Overall, before -> after", "Price change %",
-            "Momentum score, before -> after", "Growth score, before -> after", "What held it",
-            "Back to INVEST"] not in p                                           # no exit: no list
-    assert ["none on either label"] in p
+    assert all(len(r) == dl.WIDTH == 9 for r in _page(_stab()))        # the page and its parts: tests/..._v111_...
 
 
 # ----------------------------------------------------------------------------- L8
@@ -382,29 +326,6 @@ class _StabQuery(_Query):
                 raise self.error[1]
             return list(self.stab)
         return super().__call__(session, project, location, sql)
-
-
-def test_l8_the_run(capsys):
-    s, b, q = Session(), Book({}), _StabQuery()
-    assert dl.run_once(False, book=b, session=s, query=q, now=at("2026-12-04", 13)) == 0
-    assert len(q.sql) == 4 and q.sql[3] == dl.sql_stability(DS, D("2026-11-12"))   # the 22nd ledger day back
-    got = [[c for c in r if c != ""] for r in b.tabs["Decision_Ledger"].values]
-    assert got[3][0].startswith("LABEL STABILITY - the tradable US names of the Global_Markets page, the last 8")
-    assert ["AAA.US", "Technology", "INVEST", "yes", "3 of 3", "5 of 5", "75.0", "+5.0", "no"] in got
-    out = capsys.readouterr().out
-    assert ("STABILITY the last 8 ledger day(s) to 2026-12-04: still INVEST the next day 9 of 16, 3 days later 7 of "
-            "10; shadow label (2 of 3 days) 8 of 10 and 3 of 7; left INVEST in the last 7 day(s): 7 (momentum 1, "
-            "momentum_held 0, growth 2, line 2, other 2); the latest day: 2 INVEST, 1 only under the shadow label") in out
-    assert not re.search(r"\b[A-Z]{1,5}\.(US|SR)\b", out) and "ERROR" not in out   # counts only, never a symbol
-    two = {k: NAMES[k] for k in ("AAA.US", "FFF.US")}                       # today: 1 INVEST, 1 under the shadow only
-    assert dl.run_once(True, book=Book({}), session=Session(), query=_StabQuery(stab=rows(two)),
-                       now=at("2026-12-04", 13)) == 0
-    assert "the latest day: 1 INVEST, 1 only under the shadow label" in capsys.readouterr().out
-    # fewer ledger days than the page shows: from the first
-    q = _StabQuery(days=[d.isoformat() for d in (D("2026-11-30") + dt.timedelta(days=i) for i in range(4))],
-                   frozen=[d.isoformat() for d in (D("2026-11-30") + dt.timedelta(days=i) for i in range(4))])
-    assert dl.run_once(True, book=Book({}), session=Session(), query=q, now=at("2026-12-04")) == 0
-    assert q.sql[3] == dl.sql_stability(DS, D("2026-11-30"))
 
 
 def test_l8_the_switch_and_a_failed_read(monkeypatch, capsys):
@@ -430,7 +351,8 @@ def test_l8_the_switch_and_a_failed_read(monkeypatch, capsys):
     # a dry run reads it and writes nothing
     q = _StabQuery()
     assert dl.run_once(True, book=b, session=Session(), query=q, now=at("2026-12-04")) == 0 and len(q.sql) == 4
-    assert b.tabs["Decision_Ledger"].values == [["old"]] and "STABILITY the last 8" in capsys.readouterr().out
+    assert b.tabs["Decision_Ledger"].values == [["old"]] and "STABILITY the last 4 US session(s)" in \
+        capsys.readouterr().out                                              # 1.1.1: 8 ledger days, 4 sessions
 
 
 # ----------------------------------------------------------------------------- L9
@@ -440,9 +362,9 @@ def test_l9_workflow_pin_and_lane():
     for step in wf["jobs"]["ledger"]["steps"]:
         env.update(step.get("env") or {})
     assert env["TFB_DECISION_LEDGER_STABILITY"] == "${{ vars.TFB_DECISION_LEDGER_STABILITY || 'on' }}"
-    assert dl.__version__ == "1.1.0" and dl.LEDGER_VERSION == "1.0.0"     # the page changes, the ledger's keys do not
+    assert tuple(int(x) for x in dl.__version__.split(".")) >= (1, 1, 0) and dl.LEDGER_VERSION == "1.0.0"
     manifest = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("decision_ledger", "1.1.0", "decision ledger")' in manifest
+    assert '("decision_ledger", "%s", "decision ledger")' % dl.__version__ in manifest
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_decision_ledger.py \\\n            tests/test_decision_ledger_v110_stability.py \\\n" in ci
     assert SUMMARY                                                          # the 1.0.0 fixtures are shared
