@@ -1,7 +1,17 @@
 # =============================================================================
 # 📒 Decision Ledger - every row's decision, frozen once a day, before any result
 # -----------------------------------------------------------------------------
-# VERSION 1.0.0 (2026-12-04)
+# VERSION 1.1.0 (2026-12-05) -- [LABEL-STABILITY]
+#
+# 1.1.0: the script (decision_ledger 1.1.0) also writes how long an INVEST label
+# lasts - per ledger day, how many INVEST names still read INVEST the next day
+# and 3 days later, a shadow label "INVEST on 2 of the last 3 days" beside it,
+# why names left INVEST in the last 7 days, and today's names with their days
+# on the label (owner, 4 Dec 22:59). One more SELECT of the ledger; observe
+# only. Rollback of that part: repository variable
+# TFB_DECISION_LEDGER_STABILITY=off.
+#
+# 1.0.0 (2026-12-04)
 #
 # WHY: owner, 4 Dec 2026 00:19 Riyadh (in Arabic): take ChatGPT's advice on
 # every script behind the investable / watch / do-not-invest decision and keep
@@ -93,6 +103,7 @@ jobs:
           TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
           TFB_BQ_LOCATION: ${{ vars.TFB_BQ_LOCATION || 'US' }}
           TFB_DECISION_LEDGER: ${{ vars.TFB_DECISION_LEDGER || 'on' }}
+          TFB_DECISION_LEDGER_STABILITY: ${{ vars.TFB_DECISION_LEDGER_STABILITY || 'on' }}
           EVENT_NAME: ${{ github.event_name }}
           IN_DRY_RUN: ${{ inputs.dry_run }}
         run: |

@@ -4,6 +4,34 @@ scripts/decision_ledger.py
 ================================================================================
 TFB Decision Ledger - every row's decision, frozen once a day, before any result is known
 --------------------------------------------------------------------------------
+v1.1.0 (2026-12-05) [LABEL-STABILITY] - how long an INVEST label lasts, on the page every day. OBSERVE ONLY.
+  WHY: owner, 4 Dec 2026 22:59 Riyadh (in Arabic): a stock is bought while it reads INVEST and, the same day or the
+       next, it shows a loss and reads WATCH or DO NOT INVEST - why, how do we avoid it, and is it solved? Read on
+       the ledger that night (tradable US names of the Global_Markets page, 34 days): 29% of investable names lose
+       the label the next day and half within 3 days; 6 of the 11 names bought as INVEST since 2 Nov lost it within 3
+       days. Replayed, a label decided over several days ("INVEST on 2 of the last 3 days") kept 81% the next day
+       against 68% for today's label, with about as many names a day. The build order agreed that night starts here:
+       a daily figure of label stability, and the 2-of-3 label beside today's, in observe mode, before any change.
+  WHAT, on the Decision_Ledger page (one more read of the ledger, after the freeze; nothing else changes):
+    (a) LABEL STABILITY, per ledger day, the last SHOW_DAYS days: the INVEST names; how many still read INVEST the
+        next ledger day and 3 ledger days later; the same two counts for a SHADOW label, "INVEST on 2 of the last 3
+        days"; the names new to INVEST that day; and when the day's snapshot was taken (Riyadh) against the US
+        session - this repository's schedules start hours late, so a ledger day is not always the same point of the
+        US trading day. Totals over the days, pooled.
+    (b) WHY NAMES LEFT INVEST, the last EXIT_DAYS ledger days, each name with its cause, read in this order:
+        a Conservative-gate exit where the price fell and the momentum score was cut by 5 points or more; one where
+        the momentum score was cut as much while the price held or rose (the page's RSI is a plain 14-bar average:
+        old up-days leaving the window cut it - on the whole ledger 28 of 312 exits, the momentum score 12 points
+        lower on average); one where the growth score moved 8 points or more; any other Conservative-gate exit ("on
+        the line": 61 of 312, the overall score 0.8 points lower on average); anything else (another gate, or the
+        name left the tradable list). With the scores before and after, and whether it came back to INVEST. The
+        replay of 4 Dec had the second kind inside "on the line" (84) and "growth" (74).
+    (c) TODAY'S INVESTABLE NAMES, and the names the shadow label would keep: on how many of the last 3 and of the
+        last 5 ledger days each read INVEST, its overall score against the line at 70, and whether its growth score
+        jumped 20 points or more between two of the last 5 ledger days (the fundamentals switched provider).
+  The log gives counts only. A failed read of this part fails the run as any other read does: the previous page stays.
+  OBSERVE ONLY: the shadow label decides nothing; no rating, gate, plan or order reads the page.
+  ROLLBACK: repository variable TFB_DECISION_LEDGER_STABILITY=off (the page as in 1.0.0, one read less).
 v1.0.0 (2026-12-04)
   WHY: owner, 4 Dec 2026 00:19 Riyadh (in Arabic): take ChatGPT's advice on every script that contributes to the
        investable / watch / do-not-invest decision and discuss until the best way is found - the decisions have been
@@ -56,7 +84,8 @@ v1.0.0 (2026-12-04)
 
 ENV
     DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_DATASET (tfb_archive),
-    TFB_BQ_LOCATION (US), TFB_DECISION_LEDGER (on | off), GITHUB_RUN_ID (recorded on each frozen row).
+    TFB_BQ_LOCATION (US), TFB_DECISION_LEDGER (on | off), TFB_DECISION_LEDGER_STABILITY (on | off, 1.1.0),
+    GITHUB_RUN_ID (recorded on each frozen row).
 Exit: 0 written (or computed in a dry run, or nothing new, or switched off), 2 a read, the freeze or the write failed.
 
 Not a licensed financial adviser; the owner decides and executes every trade.
@@ -74,8 +103,9 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from scripts import news_board as nb
 
-__version__ = "1.0.0"
-LEDGER_VERSION = "1.0.0"                          # part of every decision_key: a new layout is a new key
+__version__ = "1.1.0"
+LEDGER_VERSION = "1.0.0"                          # part of every decision_key: a new layout is a new key (1.1.0 adds
+                                                   # to the page only: the ledger's layout and its keys are unchanged)
 _SLEEP = time.sleep
 
 UTC = _dt.timezone.utc
@@ -115,6 +145,22 @@ RULES: Tuple[Tuple[str, str, str], ...] = (
     (r"Insufficient data to score", "hold_no_score", "HOLD"),
     (r"current price unavailable", "not_actionable", "HOLD"),
 )
+# 1.1.0 [LABEL-STABILITY]: the tradable US names of this page; a step is one ledger day
+STAB_PAGE = "Global_Markets"
+EXIT_DAYS = 7                                      # ledger days whose exits are listed one by one
+LINE = 70.0                                        # the Conservative gate's overall-score line (68 until 9 Nov 2026)
+SHADOW_OF, SHADOW_NEED = 3, 2                      # the shadow label: INVEST on 2 of the last 3 ledger days
+AHEAD = 3                                          # "3 ledger days later"
+MOMENTUM_CUT, GROWTH_MOVE = 5.0, 8.0               # the exit causes (the replay of 4 Dec 2026)
+GROWTH_JUMP, JUMP_DAYS = 20.0, 5                   # a growth-score jump of 20 points between two of the last 5 days
+CONSERVATIVE = "Conservative gate"                 # the first binding reason of the score line
+CAUSES = (
+    ("momentum", "The price fell and the momentum score was cut by %g points or more" % MOMENTUM_CUT),
+    ("momentum_held", "The momentum score was cut by %g points or more while the price held or rose" % MOMENTUM_CUT),
+    ("growth", "The growth score moved %g points or more" % GROWTH_MOVE),
+    ("line", "On the line: the Conservative gate held it, with none of the above"),
+    ("other", "Other: another gate held it, or it left the tradable list"),
+)
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 
 text, num = nb.text, nb.num
@@ -126,6 +172,11 @@ def _out(msg: str) -> None:
 
 def enabled() -> bool:
     return (os.environ.get("TFB_DECISION_LEDGER") or "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def stability_on() -> bool:
+    """1.1.0: the label-stability part of the page (TFB_DECISION_LEDGER_STABILITY, default on)."""
+    return (os.environ.get("TFB_DECISION_LEDGER_STABILITY") or "on").strip().lower() not in ("off", "0", "false", "no")
 
 
 def day(v: Any) -> Optional[_dt.date]:
@@ -335,8 +386,305 @@ def _pct(part: int, whole: int) -> str:
     return "%.0f" % (100.0 * part / whole) if whole else ""
 
 
+# ----------------------------------------------------------------------------- #
+# 1.1.0 [LABEL-STABILITY]: how long an INVEST label lasts (observe only)
+# ----------------------------------------------------------------------------- #
+_FIELDS = ("action", "overall", "momentum", "growth", "price", "fb")
+
+
+def sql_stability(ds: str, since: _dt.date) -> str:
+    """The ledger days from `since` with the time each day's snapshot was taken; and, one row per name, every day of
+    each tradable US name of the page that read INVEST on at least one of those days, packed into one text (a name
+    a row keeps the read far under the reader's 5,000 rows): day|action|overall|momentum|growth|price|first binding,
+    the days joined by ';'."""
+    return (
+        "WITH l AS (SELECT cut_date, symbol, sector, action, overall_score, momentum_score, growth_score, price, "
+        "first_binding FROM `{ds}.{t}` WHERE cut_date >= DATE '{since}' AND page = '{page}' AND market = 'US' "
+        "AND tradable_us), "
+        "s AS (SELECT DISTINCT symbol FROM l WHERE action = 'INVEST') "
+        "SELECT 'day' AS kind, CAST(cut_date AS STRING) AS d, "
+        "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%SZ', MIN(captured_at)) AS cap, '' AS symbol, '' AS sector, '' AS days "
+        "FROM `{ds}.{t}` WHERE cut_date >= DATE '{since}' AND page = '{page}' GROUP BY cut_date "
+        "UNION ALL SELECT 'name', '', '', symbol, "
+        "ARRAY_AGG(IFNULL(sector, '') ORDER BY cut_date DESC LIMIT 1)[OFFSET(0)], "
+        "STRING_AGG(CONCAT(CAST(cut_date AS STRING), '|', IFNULL(action, ''), '|', "
+        "IFNULL(CAST(overall_score AS STRING), ''), '|', IFNULL(CAST(momentum_score AS STRING), ''), '|', "
+        "IFNULL(CAST(growth_score AS STRING), ''), '|', IFNULL(CAST(price AS STRING), ''), '|', "
+        "REPLACE(REPLACE(IFNULL(first_binding, ''), '|', '/'), ';', ',')), ';' ORDER BY cut_date) "
+        "FROM l JOIN s USING (symbol) GROUP BY symbol "
+        "ORDER BY kind, d, symbol"
+    ).format(ds=ds, t=TABLE, since=since.isoformat(), page=STAB_PAGE)
+
+
+def unpack(packed: Any) -> Dict[_dt.date, Dict[str, Any]]:
+    """One name's days, from the packed text of sql_stability; a day that cannot be read is dropped."""
+    out: Dict[_dt.date, Dict[str, Any]] = {}
+    for part in text(packed).split(";"):
+        bits = part.split("|")
+        d = day(bits[0]) if bits else None
+        if d is None or len(bits) < len(_FIELDS) + 1:
+            continue
+        row = {"action": text(bits[1]).strip().upper(), "fb": text(bits[6]).strip()}
+        for k, v in zip(("overall", "momentum", "growth", "price"), bits[2:6]):
+            row[k] = num(v)
+        out[d] = row
+    return out
+
+
+def _stamp(v: Any) -> Optional[_dt.datetime]:
+    try:
+        t = _dt.datetime.fromisoformat(text(v).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return t if t.tzinfo else t.replace(tzinfo=UTC)
+
+
+def parse_stability(rows: Sequence[Dict[str, Any]]) -> Tuple[List[Tuple[_dt.date, Optional[_dt.datetime]]],
+                                                              Dict[str, Dict[str, Any]]]:
+    """(the ledger days, oldest first, each with the time its snapshot was taken; the names: symbol -> sector and
+    days). Only the days listed as days count: a name's day outside them is dropped."""
+    days: Dict[_dt.date, Optional[_dt.datetime]] = {}
+    names: Dict[str, Dict[str, Any]] = {}
+    for r in rows or []:
+        kind = text(r.get("kind"))
+        if kind == "day":
+            d = day(r.get("d"))
+            if d is not None:
+                days[d] = _stamp(r.get("cap"))
+        elif kind == "name" and text(r.get("symbol")):
+            names[text(r.get("symbol"))] = {"sector": text(r.get("sector")), "rows": unpack(r.get("days"))}
+    for rec in names.values():
+        rec["rows"] = {d: v for d, v in rec["rows"].items() if d in days}
+    return sorted(days.items()), names
+
+
+def _invest(names: Dict[str, Dict[str, Any]], d: _dt.date) -> set:
+    return {sym for sym, rec in names.items() if (rec["rows"].get(d) or {}).get("action") == "INVEST"}
+
+
+def _shadow(inv: Sequence[set], i: int) -> Optional[set]:
+    """The names INVEST on SHADOW_NEED of the SHADOW_OF ledger days up to day i; None without those days."""
+    if i < SHADOW_OF - 1:
+        return None
+    seen: Dict[str, int] = {}
+    for got in inv[i - SHADOW_OF + 1:i + 1]:
+        for sym in got:
+            seen[sym] = seen.get(sym, 0) + 1
+    return {sym for sym, n in seen.items() if n >= SHADOW_NEED}
+
+
+def _kept(group: Optional[set], later: Optional[set]) -> Optional[Tuple[int, int]]:
+    """(kept, of) - how many of a day's group are in the later day's; None when that later day is not in yet."""
+    if group is None or later is None:
+        return None
+    return len(group & later), len(group)
+
+
+def stability(days: Sequence[Tuple[_dt.date, Optional[_dt.datetime]]], names: Dict[str, Dict[str, Any]],
+              show: int = SHOW_DAYS) -> List[Dict[str, Any]]:
+    """Per ledger day, the last `show` days, newest first: the INVEST names, how many still read INVEST the next
+    ledger day and AHEAD ledger days later, the names new to INVEST, and the same two counts for the shadow label."""
+    ds = [d for d, _ in days]
+    inv = [_invest(names, d) for d in ds]
+    sh = [_shadow(inv, i) for i in range(len(ds))]
+    out = []
+    for i in range(max(0, len(ds) - show), len(ds)):
+        nxt = i + 1 if i + 1 < len(ds) else None
+        far = i + AHEAD if i + AHEAD < len(ds) else None
+        out.append({
+            "d": ds[i], "cap": days[i][1], "invest": len(inv[i]),
+            "new": len(inv[i] - inv[i - 1]) if i > 0 else None,
+            "next": _kept(inv[i], inv[nxt] if nxt is not None else None),
+            "ahead": _kept(inv[i], inv[far] if far is not None else None),
+            "shadow": None if sh[i] is None else len(sh[i]),
+            "shadow_next": _kept(sh[i], sh[nxt] if nxt is not None else None),
+            "shadow_ahead": _kept(sh[i], sh[far] if far is not None else None),
+        })
+    return out[::-1]
+
+
+def pooled(stats: Sequence[Dict[str, Any]], key: str) -> Tuple[int, int]:
+    """(kept, of) over the days whose later day is in."""
+    got = [r[key] for r in stats if r.get(key) is not None]
+    return sum(k for k, _ in got), sum(n for _, n in got)
+
+
+def exit_cause(before: Dict[str, Any], after: Optional[Dict[str, Any]]) -> str:
+    """Why a name that read INVEST did not the next ledger day, read in the order of CAUSES."""
+    if after is None or text(after.get("fb")) != CONSERVATIVE:
+        return "other"
+    p0, p1, m0, m1 = before.get("price"), after.get("price"), before.get("momentum"), after.get("momentum")
+    if None not in (p0, p1, m0, m1) and m1 <= m0 - MOMENTUM_CUT:
+        return "momentum" if p1 < p0 else "momentum_held"   # held or rose: the 14-bar RSI window
+    g0, g1 = before.get("growth"), after.get("growth")
+    if None not in (g0, g1) and abs(g1 - g0) >= GROWTH_MOVE:
+        return "growth"
+    return "line"
+
+
+def exits(days: Sequence[Tuple[_dt.date, Optional[_dt.datetime]]], names: Dict[str, Dict[str, Any]],
+          last: int = EXIT_DAYS) -> List[Dict[str, Any]]:
+    """Each name that read INVEST on a ledger day and not on the next, for the last `last` ledger days (the day it
+    stopped), newest first: its cause, its scores before and after, and the first later day it read INVEST again."""
+    ds = [d for d, _ in days]
+    inv = [_invest(names, d) for d in ds]
+    out = []
+    for i in range(max(1, len(ds) - last), len(ds)):
+        for sym in sorted(inv[i - 1] - inv[i]):
+            rows = names[sym]["rows"]
+            before, after = rows.get(ds[i - 1]) or {}, rows.get(ds[i])
+            back = next((ds[j] for j in range(i + 1, len(ds)) if sym in inv[j]), None)
+            out.append({"d": ds[i], "symbol": sym, "cause": exit_cause(before, after), "before": before,
+                        "after": after, "back": back})
+    return sorted(out, key=lambda r: (-r["d"].toordinal(), r["symbol"]))
+
+
+def _growth_jump(rows: Dict[_dt.date, Dict[str, Any]], ds: Sequence[_dt.date]) -> Optional[Tuple[float, float,
+                                                                                                    _dt.date]]:
+    """The largest move of the growth score between two consecutive ledger days of `ds`, when GROWTH_JUMP or more:
+    (from, to, the later day)."""
+    best = None
+    for a, b in zip(ds, ds[1:]):
+        g0, g1 = (rows.get(a) or {}).get("growth"), (rows.get(b) or {}).get("growth")
+        if g0 is None or g1 is None or abs(g1 - g0) < GROWTH_JUMP:
+            continue
+        if best is None or abs(g1 - g0) > abs(best[1] - best[0]):
+            best = (g0, g1, b)
+    return best
+
+
+def today_names(days: Sequence[Tuple[_dt.date, Optional[_dt.datetime]]],
+                names: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The names reading INVEST on the latest ledger day, then those only the shadow label keeps: on how many of the
+    last 3 and the last 5 ledger days each read INVEST, its overall score against LINE, and a growth-score jump."""
+    ds = [d for d, _ in days]
+    if not ds:
+        return []
+    inv = [_invest(names, d) for d in ds]
+    sh = _shadow(inv, len(ds) - 1) or set()
+    out = []
+    for sym in inv[-1] | sh:
+        rows = names[sym]["rows"]
+        today = rows.get(ds[-1])
+        overall = (today or {}).get("overall")
+        out.append({
+            "symbol": sym, "sector": names[sym]["sector"], "invest": sym in inv[-1], "shadow": sym in sh,
+            "in_list": today is not None, "label": (today or {}).get("action") or "",
+            "k3": (sum(sym in got for got in inv[-3:]), len(inv[-3:])),
+            "k5": (sum(sym in got for got in inv[-5:]), len(inv[-5:])),
+            "overall": overall, "vs_line": None if overall is None else overall - LINE,
+            "jump": _growth_jump(rows, ds[-JUMP_DAYS:]),
+        })
+    return sorted(out, key=lambda r: (not r["invest"], -(r["overall"] if r["overall"] is not None else -1e9),
+                                      r["symbol"]))
+
+
+def _et() -> _dt.tzinfo:
+    try:
+        from zoneinfo import ZoneInfo  # noqa: PLC0415 - the standard library
+        return ZoneInfo("America/New_York")
+    except Exception:  # noqa: BLE001 - no time-zone data: US standard time
+        return _dt.timezone(_dt.timedelta(hours=-5))
+
+
+def snapshot_when(cap: Optional[_dt.datetime]) -> str:
+    """When a day's snapshot was taken, in Riyadh, against the US regular session (09:30 to 16:00 New York)."""
+    if cap is None:
+        return "unknown"
+    ny = cap.astimezone(_et())
+    minute = ny.hour * 60 + ny.minute
+    where = ("weekend in New York" if ny.weekday() >= 5 else "before the US open" if minute < 9 * 60 + 30
+             else "during the US session" if minute < 16 * 60 else "after the US close")
+    return "%s, %s" % (cap.astimezone(RIYADH).strftime("%a %H:%M"), where)
+
+
+def _kn(v: Optional[Tuple[int, int]], share: bool = False) -> str:
+    if v is None:
+        return "not yet"
+    kept, of = v
+    if not of:
+        return "-"
+    return "%d of %d (%s%%)" % (kept, of, _pct(kept, of)) if share else "%d of %d" % (kept, of)
+
+
+def _sc(v: Optional[float]) -> str:
+    return "" if v is None else "%.1f" % v
+
+
+def _move(a: Optional[float], b: Optional[float]) -> str:
+    return "%s -> %s" % (_sc(a) or "?", _sc(b) or "?")
+
+
+def stability_rows(stats: Sequence[Dict[str, Any]], outs: Sequence[Dict[str, Any]], today: Sequence[Dict[str, Any]],
+                   line: Callable[..., List[Any]]) -> List[List[Any]]:
+    """The page's 1.1.0 part: (a) label stability, (b) why names left INVEST, (c) today's names."""
+    out = [line(), line("LABEL STABILITY - the tradable US names of the %s page, the last %d ledger days. OBSERVE "
+                        "ONLY: the shadow label decides nothing; it shows what a label decided over %d days would "
+                        "have kept." % (STAB_PAGE, len(stats), SHADOW_OF))]
+    if not stats:
+        return out + [line("no ledger day to read yet")]
+    out.append(line("Day", "Snapshot taken (Riyadh)", "INVEST", "Still INVEST the next ledger day",
+                    "Still INVEST %d ledger days later" % AHEAD,
+                    "Shadow label: INVEST on %d of the last %d days" % (SHADOW_NEED, SHADOW_OF),
+                    "Shadow label still on the next day", "Shadow label still on %d days later" % AHEAD,
+                    "New to INVEST that day"))
+    for r in stats:
+        out.append(line("%s %s" % (r["d"].isoformat(), r["d"].strftime("%a")), snapshot_when(r["cap"]), r["invest"],
+                        _kn(r["next"]), _kn(r["ahead"]), "-" if r["shadow"] is None else r["shadow"],
+                        _kn(r["shadow_next"]), _kn(r["shadow_ahead"]), "" if r["new"] is None else r["new"]))
+    out.append(line("All %d days" % len(stats), "", sum(r["invest"] for r in stats), _kn(pooled(stats, "next"), True),
+                    _kn(pooled(stats, "ahead"), True), sum(r["shadow"] or 0 for r in stats),
+                    _kn(pooled(stats, "shadow_next"), True), _kn(pooled(stats, "shadow_ahead"), True),
+                    sum(r["new"] or 0 for r in stats)))
+    first = min(r["d"] for r in stats[:EXIT_DAYS]) if stats else None
+    out += [line(), line("WHY NAMES LEFT INVEST - the last %d ledger days, from %s (the cause is read in this order)"
+                         % (min(EXIT_DAYS, len(stats)), first.isoformat() if first else "-")),
+            line("Cause", "Names")]
+    for key, label in CAUSES:
+        out.append(line(label, sum(1 for r in outs if r["cause"] == key)))
+    if outs:
+        out.append(line("Day it stopped", "Name", "Cause", "Overall, before -> after", "Price change %",
+                        "Momentum score, before -> after", "Growth score, before -> after", "What held it",
+                        "Back to INVEST"))
+        labels = dict(CAUSES)
+        for r in outs:
+            b, a = r["before"], r["after"] or {}
+            p0, p1 = b.get("price"), a.get("price")
+            chg = "%+.1f" % (100.0 * (p1 / p0 - 1.0)) if p0 and p1 is not None else ""
+            out.append(line(r["d"].isoformat(), r["symbol"], labels[r["cause"]].split(":")[0],
+                            _move(b.get("overall"), a.get("overall")), chg,
+                            _move(b.get("momentum"), a.get("momentum")), _move(b.get("growth"), a.get("growth")),
+                            "left the tradable list" if r["after"] is None else (a.get("fb") or "(none)"),
+                            r["back"].isoformat() if r["back"] else "not since"))
+    latest = stats[0]["d"]
+    out += [line(), line("TODAY'S INVESTABLE NAMES, %s, and the names only the shadow label would keep" %
+                         latest.isoformat())]
+    if not today:
+        return out + [line("none on either label")]
+    out.append(line("Name", "Sector", "Today's label", "Shadow label (%d of %d)" % (SHADOW_NEED, SHADOW_OF),
+                    "INVEST on the last 3 days", "INVEST on the last 5 days", "Overall score",
+                    "Against the line at %g" % LINE,
+                    "Growth score jump of %g+ in the last %d days" % (GROWTH_JUMP, JUMP_DAYS)))
+    for r in today:
+        j = r["jump"]
+        out.append(line(r["symbol"], r["sector"], r["label"] if r["in_list"] else "not in the tradable list today",
+                        "yes" if r["shadow"] else "no", "%d of %d" % r["k3"], "%d of %d" % r["k5"], _sc(r["overall"]),
+                        "" if r["vs_line"] is None else "%+.1f" % r["vs_line"],
+                        "yes: %s -> %s on %s" % (_sc(j[0]), _sc(j[1]), j[2].isoformat()) if j else "no"))
+    return out
+
+
+STABILITY_HOW = ("How to read the label stability: a ledger day is one archived snapshot of the page, weekends "
+                 "included (the label can change on a day without a US session, when a provider's data changes). Of "
+                 "the names reading INVEST on a day, 'still INVEST' counts those reading INVEST on the later ledger "
+                 "day; a name that left the tradable list counts as not. The shadow label reads INVEST for a name "
+                 "that read INVEST on %d of the last %d ledger days; it decides nothing. The totals pool every day "
+                 "whose later day is in. A day with a handful of names says little on its own; the totals say more."
+                 % (SHADOW_NEED, SHADOW_OF))
+
+
 def page_rows(days: Sequence[Dict[str, Any]], binds: Sequence[Dict[str, Any]], stamp: str,
-              meta: Optional[Dict[str, Any]] = None) -> List[List[Any]]:
+              meta: Optional[Dict[str, Any]] = None, stab: Optional[Dict[str, Any]] = None) -> List[List[Any]]:
     meta = meta or {}
     pad = [""] * WIDTH
 
@@ -351,6 +699,9 @@ def page_rows(days: Sequence[Dict[str, Any]], binds: Sequence[Dict[str, Any]], s
            line("The ledger (BigQuery table %s) holds %d day(s), from %s to %s; this run froze %d new day(s). A day is "
                 "written once and never replaced." % (TABLE, meta.get("held", 0), meta.get("first", "-"),
                                                         meta.get("last", "-"), meta.get("froze", 0)))]
+    if stab is not None:                                 # 1.1.0: first on the page, the owner's question of 4 Dec
+        out += stability_rows(stab.get("stats") or [], stab.get("exits") or [], stab.get("today") or [], line)
+        out.append(line(STABILITY_HOW))
     for market, title, cols in (
             ("US", "US names an account can trade (price %g or more, value %s million or more, %s million dollars or "
                    "more a day)" % (MIN_PRICE, "{:,.0f}".format(MIN_CAP / 1e6), "{:,.0f}".format(MIN_DOLLAR_VOLUME / 1e6)),
@@ -451,6 +802,12 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
             return 0
         days, binds = parse_summary(query(session, project, loc,
                                           sql_summary(ds, held[-1] - _dt.timedelta(days=40))))
+        stab = None
+        if stability_on():                               # 1.1.0: the label-stability part, one read more
+            since = held[max(0, len(held) - (SHOW_DAYS + SHADOW_OF - 1))]
+            sdays, snames = parse_stability(query(session, project, loc, sql_stability(ds, since)))
+            stab = {"stats": stability(sdays, snames), "exits": exits(sdays, snames),
+                    "today": today_names(sdays, snames)}
     except Exception as e:  # noqa: BLE001 - the ledger appends atomically; a failure leaves the previous page in place
         _out("ERROR: %s: %s; nothing written" % (type(e).__name__, text(e)[:300]))
         return 2
@@ -461,9 +818,19 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
              "and held back %d, forecasts disagreeing %d, no 1-month forecast %d, eligible pool %d"
              % (latest.isoformat(), us["names"], us["investable"], us["score_only_reduce"],
                 us["accumulate_held_back"], us["horizon_disagree"], us["forecast_1m_missing"], us["eligible_pool"]))
+    if stab is not None:
+        st, ex, td = stab["stats"], stab["exits"], stab["today"]
+        nx, ah, sn, sa = (pooled(st, k) for k in ("next", "ahead", "shadow_next", "shadow_ahead"))
+        _out("STABILITY the last %d ledger day(s) to %s: still INVEST the next day %d of %d, %d days later %d of %d; "
+             "shadow label (%d of %d days) %d of %d and %d of %d; left INVEST in the last %d day(s): %d (%s); the "
+             "latest day: %d INVEST, %d only under the shadow label"
+             % (len(st), st[0]["d"].isoformat() if st else "-", nx[0], nx[1], AHEAD, ah[0], ah[1], SHADOW_NEED,
+                SHADOW_OF, sn[0], sn[1], sa[0], sa[1], min(EXIT_DAYS, len(st)), len(ex),
+                ", ".join("%s %d" % (k, sum(1 for r in ex if r["cause"] == k)) for k, _ in CAUSES),
+                sum(1 for r in td if r["invest"]), sum(1 for r in td if not r["invest"])))
     page = page_rows(days, binds, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
                      {"held": len(held), "first": held[0].isoformat(), "last": held[-1].isoformat(),
-                      "froze": 0 if dry_run else len(todo)})
+                      "froze": 0 if dry_run else len(todo)}, stab)
     if dry_run:
         _out("dry run: %d line(s) computed, nothing written | %s" % (len(page), page[2][0]))
         return 0
