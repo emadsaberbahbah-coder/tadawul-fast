@@ -238,7 +238,9 @@ MODULES: List[Tuple[str, str, str, str]] = [
      "insights builder"),
     ("core.providers.yahoo_chart_provider", "PROVIDER_VERSION", "8.15.1",
      "yahoo chart provider"),
-    ("core.providers.eodhd_provider", "PROVIDER_VERSION", '4.19.0',
+    # 2026-12-05 (same rule): eodhd_provider 4.19.0 -> 4.20.0 (TTM-PERIODS: twelve-month
+    # figures over whole quarters or half-years, TFB_EODHD_TTM_STRICT default on).
+    ("core.providers.eodhd_provider", "PROVIDER_VERSION", '4.20.0',
      "eodhd provider"),
     ("core.providers.yahoo_fundamentals_provider", "PROVIDER_VERSION", "6.9.1",
      "yahoo fundamentals provider"),
