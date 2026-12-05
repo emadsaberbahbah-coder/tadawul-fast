@@ -26,7 +26,9 @@ The outside review's order puts this before any smoothing of the INVEST label; t
 1. **Labels.** The quote factory labels each of eight fields - revenue, revenue growth, gross, operating and profit
    margin, EPS, free cash flow, debt to equity - with the pass that filled it: the quote provider (yahoo or eodhd;
    a snapshot or history price: a copy), the Yahoo pass, the EODHD fallback (live, or the fund cache when that pass
-   added a `fund_cache:hit:` tag), the LKG restore.
+   added a `fund_cache:hit:` tag), the LKG restore. The provider's label is read right after the provider loop;
+   whatever the history and snapshot fallbacks fill after that is a copy. A field that goes missing (the sentry's
+   quarantine) loses its label, so a later refill carries the refilling pass's label.
 2. **The value of record.** After every source has spoken (after the LKG block, before the phase-BB sanity and the
    scoring), `_fund_of_record_pass` keeps per symbol and field `[value, source, time]`:
    - a source adopts the record when no live record exists (younger than `TFB_FUND_OF_RECORD_TTL_D`, default 10
@@ -41,6 +43,21 @@ The outside review's order puts this before any smoothing of the INVEST label; t
    (`TFB_ENGINE_FUND_LKG_REDIS`); without it the records live in memory and restart with each deploy. A failure of the
    store never fails a row.
 
+## Codex review of the pull request, checked and fixed
+
+Two automated findings (P2), both confirmed on the code; a third case of the same kind found while checking them.
+
+| Finding | Checked | Fix |
+|---|---|---|
+| A snapshot filling an unpriced provider shell is labeled as the live provider | Confirmed. When every quote attempt is unpriced, the factory keeps the last provider's shell, and a canonical shell carries `data_provider` (it is a canonical field). The snapshot fallback keeps a live provider's name (v5.109.0 AU-2a relabels only a row no provider claimed), and the first label was read after that fill: the snapshot's copied figures were labeled eodhd or yahoo and could seed a record or refresh an old one. | The provider label is read right after the provider loop, before the fallbacks; what the history and snapshot fallbacks fill is labeled a copy. |
+| A margin the sentry quarantines and the LKG restore refills keeps the first source's label | Confirmed. In enforce the sentry sets `profit_margin` to None; the LKG restore then fills it from the cache, and "a field keeps its first label" attributed the cached figure to Yahoo or EODHD, which would adopt it as a fresh live record. | A field found missing loses its label, and the factory takes the labels once more right after the sentry: an LKG refill is labeled `lkg` (a copy). The sentry's in-place scale repair keeps the field present, so the repaired figure stays with its source. |
+| Found while checking: the bar-age failover renames `data_provider` | With `TFB_GATE_PROVIDER_BAR_AGE` and `TFB_BAR_AGE_FAILOVER` on, the failover copies only the price fields from another provider but sets `data_provider` to it, so EODHD's figures could have been labeled yahoo. | The same fix: the label is read before the failover. |
+
+Tests added on the real factory (F10): the snapshot copy seeds no record and does not refresh a nine-day-old one
+(`gross_margin@copy~eodhd`); with the failover renaming the provider, EODHD's figures are still compared with Yahoo's
+record (`revenue_ttm@eodhd~yahoo...`); a quarantined and refilled margin is compared, not adopted
+(`profit_margin@lkg~yahoo`). Five hand mutants of the fixes are caught by the behaviour tests alone.
+
 ## How to read it once it runs
 
 After the deploy with `TFB_FUND_OF_RECORD=observe`, the archive's warnings column answers, per day and field: how many
@@ -51,10 +68,10 @@ next step: an enforce mode that serves the value of record (with its unit receip
 
 | Check | Result |
 |---|---|
-| tests/test_de_fund_of_record_v5166.py | new, 59 passed (the real quote factory with fake providers included) |
-| The 65 test files that touch the engine | 1,803 passed, 11 skipped |
+| tests/test_de_fund_of_record_v5166.py | new, 62 passed (the real quote factory with fake providers included) |
+| The 65 test files that touch the engine | 1,806 passed, 11 skipped (after the review fixes) |
 | The 39 test files that read `ci.yml` | 985 passed, 2 skipped |
-| Hand mutants | 27 of 27 caught |
+| Hand mutants | 27 of 27 caught; after the review fixes 5 of 5 more |
 | ruff `E9,F63,F7,F82`; `py_compile` | clean |
 | `scripts/audit_repository_workflows.py` | errors=0 warnings=0 |
 
@@ -77,7 +94,7 @@ Seven older test files pin the engine version exactly; their pins move from 5.16
 | File | Change |
 |---|---|
 | core/data_engine_v2.py | 5.165.0 -> 5.166.0: the helpers, the factory labels and the observe pass, the WHY block |
-| tests/test_de_fund_of_record_v5166.py | new, 59 tests |
+| tests/test_de_fund_of_record_v5166.py | new, 62 tests |
 | seven engine test files | the exact version pin: 5.166.0 |
 | scripts/verify_deployment.py | the pin: data_engine_v2 5.166.0 |
 | .github/workflows/ci.yml | 1.1.134: the new test file in the heavy job |

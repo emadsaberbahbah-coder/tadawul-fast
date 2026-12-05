@@ -24,7 +24,12 @@ off -> byte-identical to v5.165.0)
 - CHANGE (observe only): the quote factory labels each of eight fundamentals
   (revenue, revenue growth, the three margins, EPS, free cash flow, debt to
   equity) with the pass that filled it (the quote provider, yahoo, eodhd, the
-  fund cache, the LKG restore). After every source has spoken,
+  fund cache, the LKG restore). The provider's label is taken right after
+  the provider loop, before the bar-age failover can rename data_provider
+  and before the history/snapshot fallbacks fill under that name (those
+  fills are copies); a field the sentry quarantines loses its label, so its
+  LKG refill is a copy as well (Codex review of PR #1185). After every
+  source has spoken,
   _fund_of_record_pass keeps per symbol and field a value of record
   [value, source, time]: a source adopts it when no live record exists
   (younger than the TTL) or when its rank is at least the record's (yahoo 2,
@@ -15203,16 +15208,21 @@ def _for_decide(field: str, rec: Optional[List[Any]], value: float, source: str,
 
 def _for_track(row: Mapping[str, Any], sources: Dict[str, str], label: str) -> Dict[str, str]:
     """Label each fundamentals field that became present since the last call
-    with the pass that filled it. A field keeps its first label."""
+    with the pass that filled it. A field keeps its label while it stays
+    present (the passes are fill-only); a field found missing loses it, so a
+    later refill - the LKG restore of a margin the sentry quarantined -
+    carries the refilling pass's label, not the first source's."""
     for f in _FOR_FIELDS:
-        if f not in sources and not _is_missing_or_unknown_field(row.get(f)):
+        if _is_missing_or_unknown_field(row.get(f)):
+            sources.pop(f, None)
+        elif f not in sources:
             sources[f] = label
     return sources
 
 
 def _for_provider_label(row: Mapping[str, Any]) -> str:
-    """The source of the fields present before the enrichment passes: the
-    quote provider that priced the row (yahoo / eodhd), else a copy."""
+    """The source of the fields the provider loop delivered, read right after
+    the loop (yahoo* / eodhd* from data_provider), else a copy."""
     dp = _safe_str(row.get("data_provider")).strip().lower()
     if dp.startswith("yahoo"):
         return "yahoo"
@@ -21172,6 +21182,18 @@ class DataEngineV5:
             for attempted_provider in unpriced_attempts:
                 _aq_append_warning(merged, "quote_attempt:" + attempted_provider + ":unpriced")
 
+            # v5.166.0 [FUND-OF-RECORD]: label the fields the quote provider
+            # delivered HERE - before the bar-age failover can rename
+            # data_provider and before the history/snapshot fallbacks fill
+            # more fields under the same name (an unpriced shell keeps its
+            # provider's name through the snapshot fill). Observe only; off
+            # -> nothing is tracked, byte-identical.
+            _for_on = _fund_of_record_mode() != "off"
+            _for_src: Dict[str, str] = {}
+            _for_w0: Any = None
+            if _for_on:
+                _for_track(merged, _for_src, _for_provider_label(merged))
+
             # --- v5.105.0 (Fix AR-2) BAR-AGE PROVIDER FAILOVER ---------------
             # The loop above stops at the first provider with a price; when
             # that price rides a stale bar, the remaining providers may hold
@@ -21337,13 +21359,11 @@ class DataEngineV5:
 
             merged = _apply_symbol_context_defaults(merged, symbol=sym, page=page_ctx)
 
-            # v5.166.0 [FUND-OF-RECORD]: which pass filled each fundamentals
-            # field (observe only). Off -> nothing tracked, byte-identical.
-            _for_on = _fund_of_record_mode() != "off" and not _is_empty_data_row(merged)
-            _for_src: Dict[str, str] = {}
-            _for_w0: Any = None
+            # v5.166.0 [FUND-OF-RECORD]: what the history and snapshot
+            # fallbacks or the context defaults filled since the provider
+            # label is a copy: compared with the record, never adopted.
             if _for_on:
-                _for_track(merged, _for_src, _for_provider_label(merged))
+                _for_track(merged, _for_src, "copy")
 
             # Yahoo enrichment pass (filtered to truly-missing fields).
             merged = await self._apply_yahoo_enrichment_pass(merged, sym, page_ctx)
@@ -21368,6 +21388,10 @@ class DataEngineV5:
             _fus_tag = _fund_coherence_sentry(merged, _fund_unit_sentry_mode())
             if _fus_tag:
                 _aq_append_warning(merged, _fus_tag)
+            # v5.166.0 [FUND-OF-RECORD]: a margin the sentry quarantined loses
+            # its label here, so an LKG refill below is labeled "lkg" (a copy).
+            if _for_on:
+                _for_track(merged, _for_src, "copy")
 
             # --- v5.117.0 (Fix AZ) FUNDAMENTALS LKG CONTINUITY ---------------
             # Every live fundamentals source (provider loop, Yahoo enrichment,
@@ -21391,7 +21415,7 @@ class DataEngineV5:
             # Every source has spoken: update the values of record and tag the
             # fields that differ from a higher-ranked source's live record. The
             # row's values are not changed.
-            if _for_on:
+            if _for_on and not _is_empty_data_row(merged):
                 _for_track(merged, _for_src, "lkg")
                 _for_tag = _fund_of_record_pass(sym, merged, _for_src)
                 if _for_tag:

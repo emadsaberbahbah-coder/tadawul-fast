@@ -10,11 +10,14 @@ from a higher-ranked live record. Nothing on the row changes.
   F2  reading a field: margins in points through their unit receipt, bad values
   F3  when two readings agree, per kind of field
   F4  the decision: adopt, agree, hold, skip; the TTL; the ranks
-  F5  the labels: the quote provider, the fallback (live or the fund cache), the first label stays
+  F5  the labels: the quote provider, the fallback (live or the fund cache), a label stays while its field does
   F6  the pass over runs: the store, the tag, off, a failure
   F7  the store: memory, Redis (a fake client), bad entries, the size cap
-  F8  the real quote factory with fake providers: observe tags, off is byte-identical
+  F8  the real quote factory with fake providers: observe tags, off is byte-identical, where each label is taken
   F9  version, pin, lane
+  F10 Codex review of PR #1185 on the real factory: a snapshot filling an unpriced provider shell is a copy (never
+      seeds or refreshes a record); the bar-age failover renaming data_provider does not relabel the provider's
+      fields; a margin the sentry quarantines and the LKG refills is a copy
 
 Synthetic figures only. Run: pytest -q tests/test_de_fund_of_record_v5166.py
 """
@@ -24,6 +27,7 @@ import asyncio
 import copy
 import json
 import os
+import time
 import urllib.request
 from pathlib import Path
 from types import SimpleNamespace
@@ -138,10 +142,22 @@ def test_f4_the_decision(rec, source, value, verdict, kept):
 def test_f5_the_labels():
     src = de._for_track({"revenue_ttm": 1.0, "eps_ttm": None, "gross_margin": "n/a"}, {}, "eodhd")
     assert src == {"revenue_ttm": "eodhd"}
-    de._for_track({"revenue_ttm": 2.0, "eps_ttm": 3.0, "gross_margin": 20.0}, src, "yahoo")
-    assert src == {"revenue_ttm": "eodhd", "eps_ttm": "yahoo", "gross_margin": "yahoo"}   # the first label stays
-    de._for_track({"debt_to_equity": 0.5, "pe_ttm": 9.0}, src, "lkg")
+    row = {"revenue_ttm": 2.0, "eps_ttm": 3.0, "gross_margin": 20.0}
+    de._for_track(row, src, "yahoo")
+    assert src == {"revenue_ttm": "eodhd", "eps_ttm": "yahoo", "gross_margin": "yahoo"}   # a present field keeps its label
+    row.update(debt_to_equity=0.5, pe_ttm=9.0)
+    de._for_track(row, src, "lkg")
     assert src["debt_to_equity"] == "lkg" and "pe_ttm" not in src                         # only the eight fields
+    assert src["revenue_ttm"] == "eodhd"
+    row["gross_margin"] = None                                                             # quarantined: the label goes
+    de._for_track(row, src, "copy")
+    assert "gross_margin" not in src and src["eps_ttm"] == "yahoo"
+    row["gross_margin"] = 18.0                                                             # refilled: the refill's label
+    de._for_track(row, src, "lkg")
+    assert src["gross_margin"] == "lkg"
+    row["eps_ttm"] = "n/a"
+    de._for_track(row, src, "lkg")
+    assert "eps_ttm" not in src                                                            # unknown counts as missing
     assert [de._for_provider_label({"data_provider": dp}) for dp in
             ("eodhd", "EODHD", "yahoo_chart", "yahoo", "snapshot:eodhd", "history_or_fallback", "", None)] == \
         ["eodhd", "eodhd", "yahoo", "yahoo", "copy", "copy", "copy", "copy"]
@@ -276,7 +292,7 @@ SOURCE = {
 }
 
 
-def run_factory(monkeypatch, yahoo_up, cache_hit=False):
+def run_factory(monkeypatch, yahoo_up, cache_hit=False, patch=None, snapshot=None):
     async def yahoo(row, *args):
         row = dict(row)
         if yahoo_up:
@@ -294,10 +310,13 @@ def run_factory(monkeypatch, yahoo_up, cache_hit=False):
 
     engine = de.DataEngineV5(settings=SimpleNamespace(), providers=["eodhd"])
     monkeypatch.setattr(engine, "_providers_for_instrument", lambda *args: ["eodhd"])
-    monkeypatch.setattr(engine, "_fetch_patch", AsyncMock(side_effect=lambda *a, **kw: copy.deepcopy(SOURCE)))
+    source = SOURCE if patch is None else patch
+    monkeypatch.setattr(engine, "_fetch_patch", AsyncMock(side_effect=lambda *a, **kw: copy.deepcopy(source)))
     monkeypatch.setattr(engine, "_apply_yahoo_enrichment_pass", yahoo)
     monkeypatch.setattr(engine, "_apply_eodhd_fundamentals_fallback", fallback)
     monkeypatch.setattr(engine, "_get_history_patch_best_effort", AsyncMock(return_value={}))
+    monkeypatch.setattr(engine, "_get_symbol_snapshot_row", AsyncMock(return_value=copy.deepcopy(snapshot)))
+    monkeypatch.setattr(engine, "_get_best_snapshot_row", AsyncMock(return_value=None))
     monkeypatch.setattr(engine, "_apply_news_veto", AsyncMock(return_value=None))
     return asyncio.run(engine._get_enriched_quote_impl("SYNTH.US", "Global_Markets"))
 
@@ -344,18 +363,92 @@ def test_f8_off_is_byte_identical(monkeypatch, quiet):
     src = Path(de.__file__).read_text(encoding="utf-8")
     i = src.index("async def _get_enriched_quote_impl")
     body = src[i:src.index("async def get_enriched_quote(", i)]
-    order = [body.index(s) for s in (
-        "_for_on = _fund_of_record_mode() != \"off\" and not _is_empty_data_row(merged)",
-        "_for_track(merged, _for_src, _for_provider_label(merged))",
-        "merged = await self._apply_yahoo_enrichment_pass(merged, sym, page_ctx)",
-        "_for_track(merged, _for_src, \"yahoo\")",
-        "merged = await self._apply_eodhd_fundamentals_fallback(merged, sym, page_ctx)",
-        "_for_track(merged, _for_src, _for_fallback_label(_for_w0, merged))",
-        "_fund_lkg_capture(sym, merged)",
-        "_for_track(merged, _for_src, \"lkg\")",
-        "_for_tag = _fund_of_record_pass(sym, merged, _for_src)",
-        "merged = _apply_phase_bb_sanity(merged)")]
-    assert order == sorted(order)                       # labels at each pass, the record after every source spoke
+    pos = -1
+    for mark in (                                      # labels at each pass, the record after every source spoke
+            "for attempted_provider in unpriced_attempts:",
+            "_for_on = _fund_of_record_mode() != \"off\"\n",
+            "_for_track(merged, _for_src, _for_provider_label(merged))",   # before the failover and the fallbacks
+            "_ar2_tag = await _bar_age_failover_attempt(",
+            "merged.setdefault(\"data_provider\", \"history_or_fallback\")",
+            "snap = await self._get_symbol_snapshot_row(page_ctx, sym)",
+            "_for_track(merged, _for_src, \"copy\")",                       # fallback fills are copies
+            "merged = await self._apply_yahoo_enrichment_pass(merged, sym, page_ctx)",
+            "_for_track(merged, _for_src, \"yahoo\")",
+            "merged = await self._apply_eodhd_fundamentals_fallback(merged, sym, page_ctx)",
+            "_for_track(merged, _for_src, _for_fallback_label(_for_w0, merged))",
+            "_fus_tag = _fund_coherence_sentry(merged, _fund_unit_sentry_mode())",
+            "_for_track(merged, _for_src, \"copy\")",                       # a quarantined field loses its label
+            "_az_tag = _fund_lkg_restore(sym, merged)",
+            "_fund_lkg_capture(sym, merged)",
+            "if _for_on and not _is_empty_data_row(merged):",
+            "_for_track(merged, _for_src, \"lkg\")",
+            "_for_tag = _fund_of_record_pass(sym, merged, _for_src)",
+            "merged = _apply_phase_bb_sanity(merged)"):
+        pos = body.index(mark, pos + 1)
+    assert body.count("_for_on = ") == 1 and body.count("_for_provider_label(") == 1
+
+
+# ----------------------------------------------------------------------------- F10
+SHELL = {"symbol": "SYNTH.US", "name": "Synthetic equity", "data_provider": "eodhd",
+         "eps_ttm": 2.32, "debt_to_equity": 0.4}                               # the provider answered, with no price
+SNAP = dict(SOURCE, data_provider="yahoo_chart", revenue_ttm=659.1e6, revenue_growth_yoy=0.1809,
+            gross_margin=25.5, operating_margin=12.2, profit_margin=9.5, free_cash_flow_ttm=91e6)   # an older row
+
+
+def test_f10_a_snapshot_filling_an_unpriced_shell_is_a_copy(monkeypatch, quiet):
+    observe(monkeypatch)
+    row = run_factory(monkeypatch, yahoo_up=False, patch=SHELL, snapshot=SNAP)
+    assert row["revenue_ttm"] == 659.1e6 and "quote_attempt:eodhd:unpriced" in de._mpc_warning_parts(row)
+    rec = de._FOR_STORE["SYNTH.US"]["fields"]
+    assert sorted(rec) == ["debt_to_equity", "eps_ttm"]                     # the shell's own fields seed records
+    assert rec["eps_ttm"][1] == rec["debt_to_equity"][1] == "eodhd"         # the snapshot's never do
+    old = time.time() - 9 * DAY                                             # a live EODHD record, nine days old
+    rec["gross_margin"] = [30.0, "eodhd", old]
+    row = run_factory(monkeypatch, yahoo_up=False, patch=SHELL, snapshot=SNAP)
+    assert tags(row) == ["fund_of_record:observe:gross_margin@copy~eodhd"]
+    assert de._FOR_STORE["SYNTH.US"]["fields"]["gross_margin"] == [30.0, "eodhd", old]   # not refreshed by a copy
+
+
+def test_f10_the_bar_age_failover_does_not_relabel_the_provider_fields(monkeypatch, quiet):
+    observe(monkeypatch)
+    run_factory(monkeypatch, yahoo_up=True)                                 # day 1: Yahoo's figures are the record
+
+    async def failover(sym, page_ctx, merged, providers, fetch):
+        merged["data_provider"] = "yahoo_chart"                             # the price moved to another provider
+        return "bar_age_failover:eodhd->yahoo_chart:999s"
+    monkeypatch.setattr(de, "_bar_age_gate_enabled", lambda: True)
+    monkeypatch.setattr(de, "_bar_age_failover_enabled", lambda: True)
+    monkeypatch.setattr(de, "_bar_age_failover_attempt", failover)
+    monkeypatch.setattr(de, "_bar_age_check", lambda *a, **kw: None)
+    row = run_factory(monkeypatch, yahoo_up=False, patch=dict(SOURCE, **EODHD))   # EODHD's quote carries its figures
+    assert "bar_age_failover:eodhd->yahoo_chart:999s" in de._mpc_warning_parts(row)
+    assert tags(row) == ["fund_of_record:observe:revenue_ttm@eodhd~yahoo+revenue_growth_yoy@eodhd~yahoo+"
+                         "gross_margin@eodhd~yahoo"]
+    assert de._FOR_STORE["SYNTH.US"]["fields"]["revenue_ttm"][:2] == [YAHOO["revenue_ttm"], "yahoo"]
+
+
+def test_f10_a_margin_the_sentry_quarantines_and_the_lkg_refills_is_a_copy(monkeypatch, quiet):
+    observe(monkeypatch)
+    run_factory(monkeypatch, yahoo_up=True)                                 # day 1: Yahoo's 9.5 is the record
+    first = list(de._FOR_STORE["SYNTH.US"]["fields"]["profit_margin"])
+
+    def sentry(row, mode):
+        row["profit_margin"] = None
+        return "fund_sentry_quarantine:profit_margin"
+
+    def restore(sym, row):
+        if row.get("profit_margin") is None:
+            row["profit_margin"] = 4.0
+            return "fund_lkg_restore:profit_margin"
+        return None
+    monkeypatch.setattr(de, "_fund_coherence_sentry", sentry)
+    monkeypatch.setattr(de, "_fund_lkg_enabled", lambda: True)
+    monkeypatch.setattr(de, "_fund_lkg_restore", restore)
+    monkeypatch.setattr(de, "_fund_lkg_capture", lambda *a, **kw: False)
+    row = run_factory(monkeypatch, yahoo_up=True)
+    assert "fund_lkg_restore:profit_margin" in de._mpc_warning_parts(row)
+    assert tags(row) == ["fund_of_record:observe:profit_margin@lkg~yahoo"]
+    assert de._FOR_STORE["SYNTH.US"]["fields"]["profit_margin"] == first     # not adopted, its time not refreshed
 
 
 # ----------------------------------------------------------------------------- F9
