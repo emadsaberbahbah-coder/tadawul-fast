@@ -1,7 +1,27 @@
 /**
  * 27_Decision_Pages_v2.gs
  * Emad Bahbah Financial Advisor — Decision Pages v2 renderer
- * Version: 1.4.11 (2026-11-30)
+ * Version: 1.4.12 (2026-12-05)
+ *   1.4.12: [RUN-GUARD] A PAGE IS CLEARED ONLY WHEN ITS DRAWING CAN FINISH, AND THE LAST STEP FITS THE LIMIT (review of
+ *          the Apps Script project, Sat 5 Dec 2026: buildDecisionPagesV2 stopped at the 6-minute limit on 16 hourly
+ *          runs from 1 to 5 Dec, 11.3% of its runs. The 1.4.11 step lines place each stop: 6 after both pages were
+ *          done or skipped, in the stale-row flags step that no budget covered; 9 inside the run's first page, whose
+ *          price-history step ended at 93-157 s against about 55 s on a normal run; 1 inside a second page that the
+ *          run budget had admitted). Script Property DP2_RUN_GUARD (default ON; 0 / off / false / no = the 1.4.11
+ *          run). In a 'both pages' run (the render-priority or run-budget path of buildDecisionPagesV2):
+ *          (a) the run's first page clears and draws only when its drawing step starts by DP2_RUN_DRAW_START_MAX_S
+ *              seconds (default 150; 30-330); the second page only when the time used plus its own longest recent
+ *              drawing time (x 1.15; DP2X.DRAW_MS_DEFAULT while none is recorded) fits under DP2X.RUN_HARD_MS (330 s).
+ *              Otherwise nothing on the page is cleared: the previous page stays, the page is stamped as tried (so the
+ *              other page goes first at the next run, as after a failed page) and no build time is recorded. A run
+ *              whose first page was kept builds no second page and no flags (a slow run). Each drawing time is
+ *              recorded (DP2_PAGE_MS keys pd_draw / t10_draw, the last 5); each drawing writes a 'draw start' line.
+ *          (b) the stale-row flags step (the live red-row rule on the four market pages) runs at most once every
+ *              DP2X.FLAGS_EVERY_MS (6 h; Script Property DP2_FLAGS_AT = its last full pass), only when it starts by
+ *              DP2X.FLAGS_START_MAX_MS (240 s), without the red-row count (the menu item still shows it), and checks
+ *              no further market page once DP2X.RUN_HARD_MS is passed; one step line per market page.
+ *          A page built from the menu, the slot trigger and the legacy order are unchanged. dp2SelfTest adds one
+ *          line. Nothing on either page changes. Rollback: DP2_RUN_GUARD = off, or Project History -> 1.4.11.
  *   1.4.11: [STEP-LOG] A RUN THAT IS STOPPED SAYS WHERE IT WAS (full review of 30 Nov: of the 9 hourly runs after 1.4.10
  *          went live, the 02:40 run was still stopped at the 6-minute limit and the 04:40 run took 328 s, while the
  *          recorded page builds took 33-144 s; the stopped run's log held only 'Exceeded maximum execution time').
@@ -595,7 +615,7 @@
  * CONVENTIONS: ES5 only; no onOpen here (01_Menu owns the menu).
  */
 'use strict';
-var DP2_VERSION = '1.4.11';   // lockstep with the header
+var DP2_VERSION = '1.4.12';   // lockstep with the header
 var DP2 = {
   SHEET_PD: 'Portfolio_Decision_v2',
   SHEET_T10: 'Top_10_Investments_v2',
@@ -665,6 +685,9 @@ var DP2X = {
   RUN_SOFT_LIMIT_MS: 270000, // v1.2.23: 'Refresh both' skips Top_10_v2 when Portfolio_Decision_v2 alone took 4.5 min (limit 6 min)
   RUN_HARD_MS: 330000,       // v1.4.10 [RUN-BUDGET]: the second page must be expected to finish by 5.5 min (limit 6 min)
   PAGE_MS_DEFAULT: 150000,   // v1.4.10: a page's expected build time while none is recorded
+  DRAW_MS_DEFAULT: 90000,    // v1.4.12 [RUN-GUARD]: a second page's expected drawing time while none is recorded
+  FLAGS_START_MAX_MS: 240000, // v1.4.12: the stale-row flags step of a 'both pages' run starts by 4 min
+  FLAGS_EVERY_MS: 21600000,  // v1.4.12: ... and runs at most once every 6 h (the red-row rule is a live conditional format)
   FIXED_STOP_PCT: 8,         // v1.2.35 [STOP-RULE]: the fixed stop under the entry (DP2_STOP_RULE on)
   TIME_STOP_SESSIONS: 45,    // v1.2.35 [STOP-RULE]: sessions after the entry bar
   PROP_ALERTS: 'DP2_EXIT_ALERTS',
@@ -828,6 +851,79 @@ function dp2StepCoreOk_() {
     return line && no && cell;
   } catch (e) { return false; }
 }
+/* v1.4.12 [RUN-GUARD]: Script Property DP2_RUN_GUARD (default ON; 0 / off / false / no = the 1.4.11 run). Inside a
+ * 'both pages' run (dp2RpBuildBoth_) a page clears and draws only when its drawing can be expected to finish, and the
+ * stale-row flags step runs only when it fits. A page built from the menu always draws. No symbol and no amount. */
+var DP2_GUARD_PROP_ = 'DP2_RUN_GUARD';
+var DP2_GUARD_DRAW_PROP_ = 'DP2_RUN_DRAW_START_MAX_S';   // seconds (30-330, default 150): the first page's latest drawing start
+var DP2_FLAGS_AT_PROP_ = 'DP2_FLAGS_AT';                 // epoch ms of the last full stale-row flags pass of such a run
+var DP2_GUARD_RUN_ = false, DP2_GUARD_FIRST_ = false, DP2_GUARD_NOTE_ = '', DP2_DRAW_T0_ = 0;
+function dp2GuardOn_() { return !/^\s*(0|off|false|no)\s*$/i.test(dp2Prop_(DP2_GUARD_PROP_)); }
+/* PURE: may this page clear and draw now? first = the run's first page: it draws when its drawing step starts by
+ * startMaxMs. The second page draws when the time used plus its longest recent drawing time x 1.15 (defaultMs while
+ * none is recorded) fits under hardMs. Returns { admit, need, left, first }. Never throws. */
+function dp2DrawAdmitCore_(elapsed, first, hist, startMaxMs, hardMs, defaultMs) {
+  var e = Number(elapsed) || 0;
+  if (first) return { admit: e <= startMaxMs, need: null, left: startMaxMs - e, first: true };
+  var a = dp2BudgetAdmitCore_(e, hist, true, hardMs, hardMs, defaultMs);
+  return { admit: a.admit, need: a.need, left: a.left, first: false };
+}
+/* PURE: why a page was kept as it was. */
+function dp2DrawKeptNote_(adm, elapsed, startMaxMs) {
+  if (!adm) return '';
+  if (adm.first) return 'its drawing step would have started at ' + Math.round((Number(elapsed) || 0) / 1000) + ' s (limit ' + Math.round((Number(startMaxMs) || 0) / 1000) + ' s)';
+  return 'its drawing needs about ' + Math.round((Number(adm.need) || 0) / 1000) + ' s and ' + Math.max(0, Math.round((Number(adm.left) || 0) / 1000)) + ' s were left before 5.5 min';
+}
+/* PURE: is a stale-row flags pass due? lastRaw = DP2_FLAGS_AT; blank, unreadable or later than now = due. */
+function dp2FlagsDueCore_(nowMs, lastRaw, everyMs) {
+  var t = String(lastRaw === null || lastRaw === undefined ? '' : lastRaw).replace(/^\s+|\s+$/g, '');
+  var last = t === '' ? NaN : Number(t);
+  if (!isFinite(last) || last <= 0 || last > nowMs) return true;
+  return nowMs - last >= everyMs;
+}
+/* The drawing step's admission, called where a page would clear itself: the v1.3.0 slot rule in a slot build, the run
+ * guard inside a guarded 'both pages' run, nothing otherwise. Admitted inside a guarded run, it marks the drawing start. */
+function dp2DrawLate_(page) {
+  DP2_DRAW_T0_ = 0;
+  if (dp2SlotTooLate_()) return true;   // v1.3.0 [REFRESH-SLOTS]
+  if (!DP2_GUARD_RUN_) return false;
+  var e = dp2RunElapsed_(), startMax = dp2SlotDrawMaxMsCore_(dp2Prop_(DP2_GUARD_DRAW_PROP_));
+  var adm = dp2DrawAdmitCore_(e, DP2_GUARD_FIRST_, dp2PageMsHist_(page + '_draw'), startMax, DP2X.RUN_HARD_MS, DP2X.DRAW_MS_DEFAULT);
+  if (!adm.admit) { DP2_GUARD_NOTE_ = dp2DrawKeptNote_(adm, e, startMax); return true; }
+  DP2_DRAW_T0_ = new Date().getTime();
+  dp2StepLog_(page + ' draw start');
+  return false;
+}
+/* The stale-row flags step of a guarded 'both pages' run: the red-row rule is a live conditional format, so a pass
+ * every DP2X.FLAGS_EVERY_MS keeps it in place. It starts by DP2X.FLAGS_START_MAX_MS, skips the red-row count and checks
+ * no further market page past DP2X.RUN_HARD_MS; DP2_FLAGS_AT is stamped only after every page was checked. */
+function dp2GuardFlags_(slow) {
+  var why = '', e = dp2RunElapsed_();
+  if (slow) why = 'the first page was kept (a slow run)';
+  else if (!dp2FlagsDueCore_(new Date().getTime(), dp2Prop_(DP2_FLAGS_AT_PROP_), DP2X.FLAGS_EVERY_MS)) why = 'a pass ran in the last ' + Math.round(DP2X.FLAGS_EVERY_MS / 3600000) + ' h';
+  else if (e > DP2X.FLAGS_START_MAX_MS) why = Math.round(e / 1000) + ' s used (it starts by ' + Math.round(DP2X.FLAGS_START_MAX_MS / 1000) + ' s)';
+  if (why) { dp2StepLog_('stale-row flags skipped: ' + why); return null; }
+  var out = null, done = false;
+  try { out = dp2EnsureStaleFlags_({ count: false, deadlineMs: DP2X.RUN_HARD_MS }); } catch (eF) { out = null; Logger.log('stale-row flags skipped: ' + eF); }
+  if (out) { done = true; for (var i = 0; i < out.length; i++) if (out[i].late) done = false; }
+  if (done) { try { PropertiesService.getScriptProperties().setProperty(DP2_FLAGS_AT_PROP_, String(new Date().getTime())); } catch (eS) {} }
+  dp2StepLog_('stale-row flags ' + (done ? 'done' : 'stopped'));
+  return out;
+}
+/* PURE (v1.4.12): the dp2SelfTest line of the run-guard rules on fixed inputs. */
+function dp2GuardCoreOk_() {
+  try {
+    var f1 = dp2DrawAdmitCore_(150000, true, [999999], 150000, 330000, 90000), f2 = dp2DrawAdmitCore_(150001, true, [], 150000, 330000, 90000);
+    var s1 = dp2DrawAdmitCore_(200000, false, [100000, 40000], 150000, 330000, 90000);
+    var s2 = dp2DrawAdmitCore_(226500, false, [], 150000, 330000, 90000), s3 = dp2DrawAdmitCore_(226501, false, [], 150000, 330000, 90000);
+    var nt = dp2DrawKeptNote_(f2, 151000, 150000) === 'its drawing step would have started at 151 s (limit 150 s)' &&
+             dp2DrawKeptNote_(s3, 226501, 150000) === 'its drawing needs about 104 s and 103 s were left before 5.5 min';
+    var t = 1764900000000, h6 = 21600000;
+    var due = dp2FlagsDueCore_(t, '', h6) && dp2FlagsDueCore_(t, 'x', h6) && dp2FlagsDueCore_(t, String(t - h6), h6) &&
+              !dp2FlagsDueCore_(t, String(t - h6 + 1), h6) && dp2FlagsDueCore_(t, String(t + 60000), h6);
+    return f1.admit && !f2.admit && s1.admit && s1.need === 115000 && s2.admit && !s3.admit && nt && due;
+  } catch (e) { return false; }
+}
 /* PURE: the note for a copied cockpit status whose state reads 'running' ('' otherwise). lastRun is that line's
  * 'Last run yyyy-MM-dd HH:mm:ss' (Riyadh), which a running render stamps with its start. */
 function dp2RpRunningNoteCore_(status, lastRun, nowMs) {
@@ -849,29 +945,46 @@ function dp2RpBuildBoth_(ss, t0, noYield) {
   }
   var order = dp2RpOrderCore_(dp2Prop_(DP2_RP_BUILT_PROP_));
   var res = { pd: null, t10: null }, skipped = '', firstErr = null, skipNote = '';
+  var guard = dp2GuardOn_(), keptFirst = false, kept = '';   // v1.4.12 [RUN-GUARD]
+  DP2_GUARD_RUN_ = guard;
   for (var i = 0; i < order.length; i++) {
     var page = order[i];
+    if (keptFirst) { res[page] = { rows: 0, skipped: true, slow: true }; skipped = page; dp2StepLog_(page + ' skipped: the first page was kept (a slow run)'); continue; }   // v1.4.12
     var adm = i > 0 ? dp2BudgetAdmit_(page) : null;   // v1.4.10 [RUN-BUDGET]
     if (adm && !adm.admit) { res[page] = { rows: 0, skipped: true }; skipped = page; skipNote = dp2BudgetSkipNote_(adm); dp2StepLog_(page + ' skipped: ' + skipNote); continue; }
     var pageT0 = new Date().getTime();
     dp2StepLog_(page + ' start');   // v1.4.11 [STEP-LOG]
+    DP2_GUARD_FIRST_ = i === 0; DP2_GUARD_NOTE_ = ''; DP2_DRAW_T0_ = 0;   // v1.4.12
     try { res[page] = page === 'pd' ? buildPortfolioDecisionV2() : buildTop10V2(); }
     catch (eB) { res[page] = { rows: 0, error: String(eB && eB.message || eB) }; if (!firstErr) firstErr = eB; }
+    if (guard && res[page] && res[page].late) {   // v1.4.12: nothing on the page was cleared; stamped as tried, like a failed page
+      res[page].note = DP2_GUARD_NOTE_; kept = page; if (i === 0) keptFirst = true;
+      dp2StepLog_(page + ' kept: ' + DP2_GUARD_NOTE_);
+      dp2RpStamp_(page, new Date().getTime());
+      continue;
+    }
     if (res[page] && res[page].error === undefined) dp2PageMsRecord_(page, new Date().getTime() - pageT0);   // a failed build is not a build time
+    if (guard && DP2_DRAW_T0_ && res[page] && res[page].error === undefined) dp2PageMsRecord_(page + '_draw', new Date().getTime() - DP2_DRAW_T0_);   // v1.4.12
     dp2StepLog_(page + (res[page] && res[page].error !== undefined ? ' failed' : ' done') + ' in ' + Math.round((new Date().getTime() - pageT0) / 1000) + 's');
     dp2RpStamp_(page, new Date().getTime());
   }
+  DP2_GUARD_RUN_ = false;   // v1.4.12
   var name = function (p) { return p === 'pd' ? DP2.SHEET_PD : DP2.SHEET_T10; };
   var part = function (p) {
     var r = res[p];
+    if (r.late) return name(p) + ' kept as it was (' + r.note + '; nothing on it was cleared)';   // v1.4.12
+    if (r.slow) return name(p) + ' NOT rebuilt (the first page was kept: a slow run)';   // v1.4.12
     if (r.skipped) return name(p) + ' NOT rebuilt (' + skipNote + '; it goes first at the next hourly run)';
     if (r.error) return name(p) + ' FAILED (' + r.error + ')';
     return name(p) + ' (' + r.rows + ' rows)';
   };
   var msg = 'Decision Pages v2 built in ' + Math.round((Date.now() - t0) / 1000) + 's - ' + part(order[0]) + ' \u00b7 ' + part(order[1]);
-  try { dp2EnsureStaleFlags_(); } catch (eF) { Logger.log('stale-row flags skipped: ' + eF); }
-  dp2StepLog_('stale-row flags done');   // v1.4.11 [STEP-LOG]
-  try { ss.toast(msg, 'Decision Pages v2 ' + DP2_VERSION, skipped || firstErr ? 20 : 8); } catch (e) {}
+  if (guard) dp2GuardFlags_(keptFirst);   // v1.4.12 [RUN-GUARD]
+  else {
+    try { dp2EnsureStaleFlags_(); } catch (eF) { Logger.log('stale-row flags skipped: ' + eF); }
+    dp2StepLog_('stale-row flags done');   // v1.4.11 [STEP-LOG]
+  }
+  try { ss.toast(msg, 'Decision Pages v2 ' + DP2_VERSION, skipped || kept || firstErr ? 20 : 8); } catch (e) {}
   if (firstErr) throw firstErr;
   return { ok: true, pd: res.pd, t10: res.t10, ms: Date.now() - t0, order: order.join(',') };
 }
@@ -1327,10 +1440,11 @@ function dp2StaleRow_(warnings, lastUtc, today) {
   var days = (Date.UTC(+t[1], +t[2] - 1, +t[3]) - Date.UTC(+d[1], +d[2] - 1, +d[3])) / 86400000;
   return days > DP2.FLAG_STALE_DAYS;
 }
-function dp2EnsureStaleFlags_() {
-  var ss = dp2Ss_(), out = [];
+function dp2EnsureStaleFlags_(opts) {
+  var ss = dp2Ss_(), out = [], noCount = !!opts && opts.count === false, deadline = (opts && opts.deadlineMs) || 0;   // v1.4.12 [RUN-GUARD]
   for (var p = 0; p < DP2_FLAG_PAGES_.length; p++) {
-    var page = DP2_FLAG_PAGES_[p], sh = ss.getSheetByName(page);
+    if (deadline && dp2RunElapsed_() > deadline) { out.push({ page: DP2_FLAG_PAGES_[p], note: 'not checked (time)', late: true }); dp2StepLog_('stale-row flags: ' + DP2_FLAG_PAGES_[p] + ' not checked (time)'); continue; }   // v1.4.12
+    var page = DP2_FLAG_PAGES_[p], sh = ss.getSheetByName(page), pT0 = new Date().getTime();
     if (!sh) continue;
     var lc = sh.getLastColumn(), lr = sh.getLastRow();
     if (lc < 2 || lr < 2) { out.push({ page: page, note: 'empty' }); continue; }
@@ -1354,6 +1468,7 @@ function dp2EnsureStaleFlags_() {
       var rule = SpreadsheetApp.newConditionalFormatRule().whenFormulaSatisfied(formula).setBackground(DP2.FLAG_BG).setFontColor(DP2.FLAG_FG).setRanges([rng]).build();
       sh.setConditionalFormatRules([rule].concat(keep));
     }
+    if (noCount) { out.push({ page: page, note: same ? 'rule in place' : 'rule set' }); dp2StepLog_('stale-row flags: ' + page + ' ' + (same ? 'rule in place' : 'rule set') + ' in ' + Math.round((new Date().getTime() - pT0) / 1000) + 's'); continue; }   // v1.4.12: the count is the menu item's
     // count today's red rows with the same predicate (Symbol, Warnings, Last Updated (UTC) only)
     var n = lr - 1, sv = sh.getRange(2, 1, n, 1).getValues(), wv = sh.getRange(2, w, n, 1).getValues(), uv = sh.getRange(2, u, n, 1).getValues(), red = 0, rows = 0, today = dp2Today_();
     for (var r = 0; r < n; r++) { if (!dp2Str_(sv[r][0]).trim()) continue; rows++; if (dp2StaleRow_(wv[r][0], uv[r][0], today)) red++; }
@@ -4289,7 +4404,7 @@ function buildPortfolioDecisionV2() {
   var stopOuts = 0; for (i = 0; i < losses.length; i++) if (/stop/i.test(losses[i].exit)) stopOuts++;
 
   // ---------------------------------------------------------------- render
-  if (dp2SlotTooLate_()) return { rows: 0, late: true, ms: dp2RunElapsed_() };   // v1.3.0 [REFRESH-SLOTS]
+  if (dp2DrawLate_('pd')) return { rows: 0, late: true, ms: dp2RunElapsed_() };   // v1.3.0 [REFRESH-SLOTS]; v1.4.12 [RUN-GUARD]
   var sh = dp2Sheet_(DP2.SHEET_PD, true);
   dp2ResetSheet_(sh);
   dp2ChartsBegin_(DP2.SHEET_CHARTS_PD);
@@ -4674,7 +4789,7 @@ function buildTop10V2() {
   var state = feed.state ? fv.label : (t.output || 'n/a');
   var chipKind = feed.state ? fv.kind : 'amber';
 
-  if (dp2SlotTooLate_()) return { rows: 0, late: true, ms: dp2RunElapsed_() };   // v1.3.0 [REFRESH-SLOTS]
+  if (dp2DrawLate_('t10')) return { rows: 0, late: true, ms: dp2RunElapsed_() };   // v1.3.0 [REFRESH-SLOTS]; v1.4.12 [RUN-GUARD]
   var sh = dp2Sheet_(DP2.SHEET_T10, true);
   dp2ResetSheet_(sh);
   dp2ChartsBegin_(DP2.SHEET_CHARTS_T10);
@@ -5067,6 +5182,7 @@ function dp2SelfTest() {
   checks.push({ name: 'one word on the engine tiles (DP2_ONE_WORD): ' + (dp2OneWordOn_() ? 'on' : 'off') + ' \u00b7 core ' + (dp2OneWordCoreOk_() ? 'ok' : 'FAIL'), ok: dp2OneWordCoreOk_() });   // v1.4.9
   checks.push({ name: 'run budget (DP2_RUN_BUDGET): ' + (dp2BudgetOn_() ? 'on' : 'off') + ' \u00b7 recorded pd ' + dp2PageMsHist_('pd').length + ', t10 ' + dp2PageMsHist_('t10').length + ' \u00b7 core ' + (dp2BudgetCoreOk_() ? 'ok' : 'FAIL'), ok: dp2BudgetCoreOk_() });   // v1.4.10
   checks.push({ name: 'step log (DP2_STEP_LOG): ' + (dp2StepLogOn_() ? 'on' : 'off') + ' \u00b7 offer stop wording \u00b7 core ' + (dp2StepCoreOk_() ? 'ok' : 'FAIL'), ok: dp2StepCoreOk_() });   // v1.4.11
+  checks.push({ name: 'run guard (DP2_RUN_GUARD): ' + (dp2GuardOn_() ? 'on' : 'off') + ' \u00b7 recorded draws pd ' + dp2PageMsHist_('pd_draw').length + ', t10 ' + dp2PageMsHist_('t10_draw').length + ' \u00b7 stale-row flags every ' + Math.round(DP2X.FLAGS_EVERY_MS / 3600000) + ' h \u00b7 core ' + (dp2GuardCoreOk_() ? 'ok' : 'FAIL'), ok: dp2GuardCoreOk_() });   // v1.4.12
   var fOk = dp2FinalCoreOk_(), fNow = dp2ReadFinal_(); checks.push({ name: 'one decision per stock (DP2_FINAL): ' + (fNow.on ? 'on' : 'off') + ' \u00b7 core ' + (fOk ? 'ok' : 'FAIL') + ' \u00b7 ' + (fNow.ok ? DP2_FINAL_SHEET + ' of ' + fNow.at + ' (' + Object.keys(fNow.rows).length + ' stocks)' : fNow.why), ok: fOk && (!fNow.on || fNow.ok) });   // v1.4.0
   if (dp2ExitSanityOn_()) { var xsOk = dp2ExitSanityCoreOk_(); checks.push({ name: 'exit sanity (DP2_EXIT_SANITY): on \u00b7 core ' + (xsOk ? 'ok' : 'FAIL') + ' (a history of another listing gives no signal; an ex-dividend gap is not a stop)', ok: xsOk }); }   // v1.2.33
   if (dp2StopRule_()) { var srOk = dp2StopRuleCoreOk_(); checks.push({ name: 'stop rule (DP2_STOP_RULE): fixed from ' + dp2StopRule_().from + ' \u00b7 core ' + (srOk ? 'ok' : 'FAIL') + ' (' + DP2X.FIXED_STOP_PCT + '% under the entry, time stop after ' + DP2X.TIME_STOP_SESSIONS + ' sessions)', ok: srOk }); }   // v1.2.35
