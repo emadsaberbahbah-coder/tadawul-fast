@@ -131,7 +131,7 @@ A probe that checks after every test whether the builder's clock is the real one
 |---|---|
 | First version, `test_intraday_quote_refresh_contract` and two more builder files | every test from the first one on |
 | This version, the four files that install a clock and one more | none |
-| This version, whole suite | LEAK_PROBE_RESULT |
+| This version, whole suite (8,956 tests) | none |
 
 ## Checks
 
@@ -142,7 +142,7 @@ A probe that checks after every test whether the builder's clock is the real one
 | The same 30 files, clock moving 7 s at every reading | 6 failed, 745 passed, 2 skipped | 755 passed, 2 skipped |
 | The own-process test, start delayed 2.80 to 3.05 s | 13 of 26 runs failed | 0 of 26 |
 | The same, around the 9-second and 30-second steps too | - | 0 of 78 |
-| Whole suite, real clock | CI: passed on main | WHOLE_SUITE_RESULT |
+| Whole suite, real clock (local, Python 3.13) | CI: passed on main | 8,890 passed, 65 skipped, 1 failed: test_security_pins_libsmoke `test_l17_...`, which fails on this machine on main too (see above) |
 | The 50 test files that read `ci.yml` | - | 1009 passed, 7 skipped |
 | ruff `E9,F63,F7,F82` on `tests/` | - | clean |
 | `scripts/audit_repository_workflows.py` | - | errors=0 warnings=0 |
