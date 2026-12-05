@@ -4,6 +4,7 @@ The HTTP acquisition boundary has separate tests. These fixtures represent
 its successful output without calling a provider or disabling ticket guards.
 """
 from datetime import datetime, timezone
+import contextlib
 import copy
 import json
 
@@ -77,3 +78,66 @@ def build_with_observed_inputs(builder, rows, criteria=None, portfolio=None,
         rows, criteria=criteria,
         portfolio=observed_portfolio(portfolio or {}, fx_rates),
         fx_rates=fx_rates, upstream_meta=upstream_meta)
+
+
+def held_clock(running, instant=None):
+    """A copy of the clock class `running` whose `now()` is one instant (by default: its reading at this call)."""
+    if instant is None:
+        instant = running.now(timezone.utc)
+
+    class Held(running):
+        _tfb_held_clock = True
+
+        @classmethod
+        def now(cls, tz=None):
+            return instant.astimezone(tz) if tz is not None else instant.astimezone().replace(tzinfo=None)
+
+    return Held
+
+
+def held_layers(clock) -> int:
+    """How many held clocks a clock class is made of: 1 during a test, 0 outside one. More than 1 means a held
+    clock was left behind by an earlier test and the current hold sits on top of it."""
+    return sum(1 for cls in getattr(clock, "__mro__", ()) if cls.__dict__.get("_tfb_held_clock"))
+
+
+def hold_clock(builder, *more):
+    """Hold `datetime.now()` of the given builder modules at one instant; returns the call that lets it run again.
+
+    Two builds of one input agree in everything except what the wall clock sets: the build's own stamp and the age
+    of each quote at that build (`freshness_detail.age_min` to 0.1 minute, the gate text "live Nm old",
+    `trust_detail.age_hours` to 0.1 hour). Builds that are compared must be made at one instant; otherwise a
+    rounding step of an age can fall between them. On 4 Dec 2026 `test_ob_cash_floor_pct::test_t7_idempotent` failed
+    that way on one of two runs of one commit, and six more tests compared builds the same way.
+
+    tests/conftest.py does this for `core.analysis.opportunity_builder` during every test, through `monkeypatch`.
+    Call this yourself where that cannot reach: a test that runs as its own process, or one that also builds with a
+    second copy of the builder (pass both modules: they get the same instant).
+
+    The instant is read from the first module's own clock, so a clock a test installed is respected. Only
+    `datetime.now()` inside the given modules stops: a fixture stamp taken after the hold is ahead of that clock,
+    which the freshness rule accepts for 60 seconds.
+
+    Release puts back the clock that was running at the hold. Inside the block, replace a module's clock only in a
+    way that is undone before the release: an undo that runs later would put the held clock back for good."""
+    instant = builder.datetime.now(timezone.utc)
+    held = []
+    for module in (builder,) + more:
+        held.append((module, module.datetime))
+        module.datetime = held_clock(module.datetime, instant)
+
+    def release():
+        while held:
+            module, running = held.pop()
+            module.datetime = running
+    return release
+
+
+@contextlib.contextmanager
+def one_instant(builder, *more):
+    """Every build made inside the block reads one clock instant (see hold_clock)."""
+    release = hold_clock(builder, *more)
+    try:
+        yield
+    finally:
+        release()

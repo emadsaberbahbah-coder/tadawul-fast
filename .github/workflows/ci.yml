@@ -9,7 +9,17 @@
 # [LABEL-STABILITY] - per ledger day, how many INVEST names still read INVEST
 # the next day and 3 days later, a shadow label "INVEST on 2 of the last 3
 # days" beside it, why names left INVEST, today's names with their days on the
-# label. Observe only. (1.1.130 is the test clock of PR #1180.)
+# label. Observe only.
+#
+# (1.1.130, 2026-12-04) -- THE BUILDER'S CLOCK STANDS STILL DURING A TEST
+#
+# v1.1.130: run tests/test_ob_cash_floor_pct.py in the lean lane. Its
+# test_t7_idempotent failed on one of two whole-suite runs of one commit
+# (4 Dec, PR #1177): the builder writes the age of every quote at build time,
+# so two builds differ when a rounding step of an age falls between them.
+# tests/conftest.py now holds the builder's clock during every test, and this
+# file carries the test that proves it does (test_t7a). Six more tests compared
+# two builds the same way, five of them in the blocking lanes.
 #
 # (1.1.129, 2026-12-04) -- THE SCORING SWITCH IN THE GATING LANE
 #
@@ -1609,6 +1619,7 @@ jobs:
             tests/test_ob_research_quote.py \
             tests/test_ob_pct_text.py \
             tests/test_ob_cap_no_new_money.py \
+            tests/test_ob_cash_floor_pct.py \
             tests/test_executable_quote_conflicts.py \
             tests/test_ob_portfolio_certification.py \
             tests/test_sheet_presentation_contract.py \

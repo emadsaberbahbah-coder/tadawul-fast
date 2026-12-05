@@ -155,6 +155,28 @@ def _ob_cap_rule_scope(request, monkeypatch):
     yield
 
 
+# 2026-12-04: the opportunity builder writes the age of every quote at the time of a build (freshness_detail.age_min
+# to 0.1 minute, the gate text "live Nm old", trust_detail.age_hours to 0.1 hour), so two builds of one input
+# disagree whenever a rounding step of an age falls between them. tests/test_ob_cash_floor_pct.py::test_t7_idempotent
+# failed that way on one of two whole-suite runs of one commit, and six more tests compared two builds the same way.
+# During a test the builder's clock therefore stands still at the instant the test began.
+# - A test that needs another clock installs its own: monkeypatch.setattr(builder, "datetime", ...).
+# - The hold goes through the test's own `monkeypatch`, the one such tests use. One undo list then puts everything
+#   back in reverse order and ends at the real clock. A hold released by this fixture itself would be released
+#   BEFORE monkeypatch undoes the test's clock (monkeypatch is set up first, by the fixtures above), and that undo
+#   would then put the held clock back for good: every later test would read a clock that stopped minutes ago, and
+#   the builder rejects a quote stamped more than 60 seconds ahead of its clock.
+# - A quote that a test stamps later is ahead of the held clock by the test's own run time, within those 60 seconds.
+# - A builder module that is not loaded yet when a test starts is not held for that test.
+@pytest.fixture(autouse=True)
+def _ob_clock_held(monkeypatch):
+    module = sys.modules.get("core.analysis.opportunity_builder")
+    if module is not None and hasattr(module, "datetime"):
+        from decision_evidence_fixtures import held_clock
+        monkeypatch.setattr(module, "datetime", held_clock(module.datetime))
+    yield
+
+
 # Example placeholder -- uncomment and expand when shared fixtures are needed:
 #
 # import pytest
