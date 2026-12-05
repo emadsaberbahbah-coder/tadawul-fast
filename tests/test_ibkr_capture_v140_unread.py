@@ -74,7 +74,8 @@ def test_u3_the_today_action_plan_reads_the_same_cash_for_both_texts():
 
 
 def test_u4_version_pin_lane():
-    assert ic.__version__ == "1.4.0" and "VERSION 1.4.0 (2026-12-04)" in (ic.__doc__ or "")
-    assert '("ibkr_capture", "1.4.0", "ibkr capture")' in (ROOT / "scripts/verify_deployment.py").read_text(
+    assert tuple(int(x) for x in ic.__version__.split(".")) >= (1, 4, 0)
+    assert "1.4.0: AN ORDER WHOSE DESCRIPTION CANNOT BE READ STILL HOLDS CASH" in (ic.__doc__ or "")
+    assert '("ibkr_capture", "%s", "ibkr capture")' % ic.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
     assert "tests/test_ibkr_capture_v140_unread.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
