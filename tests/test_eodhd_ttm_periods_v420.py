@@ -298,7 +298,7 @@ def test_t4_cache_key_segment(monkeypatch, strict, segment):
 
 # ----------------------------------------------------------------------------- T5 version and pin
 def test_t5_version_and_pin():
-    assert ep.PROVIDER_VERSION == "4.20.0"
+    assert ep.PROVIDER_VERSION == "4.21.0"
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert "(\"core.providers.eodhd_provider\", \"PROVIDER_VERSION\", '4.20.0'," in vd
+    assert "(\"core.providers.eodhd_provider\", \"PROVIDER_VERSION\", '4.21.0'," in vd
     assert ep._eodhd_ttm_strict_enabled() is True
