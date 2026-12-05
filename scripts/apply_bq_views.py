@@ -2,8 +2,35 @@
 # scripts/apply_bq_views.py
 """
 ================================================================================
-TFB BigQuery Looker views - v1.40.0 (program register C8, Phase 2)
+TFB BigQuery Looker views - v1.41.0 (program register C8, Phase 2)
 ================================================================================
+v1.41.0 (5 Dec 2026, cash as the floor). WHY (owner, 5 Dec 2026 16:28
+Riyadh: two videos to review "and if can take any benfit from that"; the
+review's first addition, observe only): v_hold_vs_switch holds each holding
+against the best other stock of its market and never against cash, while a
+US Treasury bill pays a known yield without a stock's risk. Two new views,
+research only. v_cash_hurdle_eval (153): per horizon (1W, 2W, 1M, 3M), the
+US engine records of v_outcome_excess whose forecast was under what the
+13-week bill (^IRX, as of the record's day) paid over the same days against
+the rest - each group's result less the bill, how often it beat the bill,
+and the daily gap (days with 3 names or more on each side) with its
+overlap-adjusted t, both halves and the fixed reading of v_signal_edge.
+v_hold_vs_cash (154): per holding and horizon (1M, 3M, 12M), its own price
+forecast, the bill over the same days (its newest quote on or before the
+snapshot, 0 to 7 days old - Codex P2 on #1188; a discount rate d returns
+d x 91/360 / (1 - d x 91/360) over 91 days, pro rata), the dividend it paid
+over the last year read from its own bars (v_bars_clean: close / adjusted
+close a year back against the newest bar, one price basis, 0-30 %), the
+margins and a fixed verdict: ABOVE CASH, DIVIDEND COVERS, BELOW CASH, or NO
+CASH RATE outside the US. Read on 5 Dec: the bill at 4.218 % (4.32 % a year);
+every horizon of the evidence is thin (1M: 210 records under cash returned
+-1.82 pp against it, the other 1,243 +1.65 pp, but over 24 days with both
+groups the daily gap's t is 0.30 and its halves disagree). scripts/
+markets_board.py 1.4.0 shows both views in its section 5b. No existing view
+changes. Rollback: git revert, then bq_views write (the two views can be
+dropped by hand; nothing reads them but the board, which says when they are
+missing).
+
 v1.40.0 (28 Nov 2026, the thirds are constants). WHY (external audit of 28 Nov
 2026, finding 08; owner, 28 Nov 18:30 Riyadh, in Arabic: a full review to
 improve the return and the recommendations): v_forecast_record 1.39.0 worked
@@ -814,7 +841,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.40.0"
+__version__ = "1.41.0"
 
 PLACEHOLDER = "{{DS}}"
 DEFAULT_PROJECT = "project-2e3530e6-2311-4aa3-b36"

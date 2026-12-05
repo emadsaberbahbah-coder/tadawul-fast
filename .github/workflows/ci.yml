@@ -2,6 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.137 (2026-12-05) -- CASH AS THE FLOOR, AND HOW MUCH SITS ON AI
+#
+# v1.1.137: run tests/test_theme_exposure.py (scripts/theme_exposure.py
+# 1.0.0: the US-listed names of eight IBKR investment themes on AI and the
+# data-centre build-out, data/theme_ai_data_centres.json) beside
+# tests/test_markets_board.py, whose section 5c reads it; markets_board
+# 1.4.0 also adds 5b, the cash check (views 1.41.0, v_cash_hurdle_eval and
+# v_hold_vs_cash, tested by tests/test_bq_views.py case v72). Observe only.
+#
 # VERSION 1.1.136 (2026-12-05) -- ONE GLOBAL NAME PER APPS SCRIPT FUNCTION
 #
 # v1.1.136: run tests/test_gas_global_names_unique.py and
@@ -1640,6 +1649,7 @@ jobs:
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \
+            tests/test_theme_exposure.py \
             tests/test_market_condition.py \
             tests/test_tfb_backtest_rank_evidence.py \
             tests/test_tfb_backtest_walk_forward.py \
