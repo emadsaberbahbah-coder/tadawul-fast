@@ -8,8 +8,9 @@
  * 05_Refresh.gs v1.21.0 stops 'Reformat All Sheets' between pages before the
  * 6-minute limit and continues on the next run. The action's message now
  * comes from the result: a stopped run says how many pages are left and the
- * page the next run continues from; a finished run with failed pages says
- * so (before, it always read 'All supported sheets were reformatted.').
+ * page the next run continues from; a finished run with failed pages - in
+ * this run or an earlier one of the same pass (failedPages) - names them
+ * (before, it always read 'All supported sheets were reformatted.').
  * The menu structure, titles and every other action are unchanged.
  * Added: menuReformatMessageCore_. Removed: 0.
  *
@@ -1268,10 +1269,16 @@ function menuReformatMessageCore_(res) {
   var seconds = ((Number(r.durationMs) || 0) / 1000).toFixed(2);
   var tail = '\n\nAction: Reformat All Sheets\nDuration: ' + seconds + ' sec';
   var failed = Number(r.failCount) || 0;
+  var failedPages = (r.failedPages && r.failedPages.length) ? r.failedPages : null;
   if (r.partial) {
     return 'Reformatted ' + (Number(r.successCount) || 0) + ' page(s) in this run' +
       (failed ? ' (' + failed + ' failed, see _Run_Log)' : '') + '; ' + (Number(r.remaining) || 0) + ' page(s) left.\n\n' +
-      'Run "Reformat All Sheets" again to continue from ' + r.nextPage + '.' + tail;
+      'Run "Reformat All Sheets" again to continue from ' + r.nextPage + '.' +
+      (failedPages ? '\nFailed so far: ' + failedPages.join(', ') + '.' : '') + tail;
+  }
+  if (failedPages) {
+    return 'Reformat finished with ' + failedPages.length + ' failed page(s): ' + failedPages.join(', ') + '.\n\n' +
+      'Open each one and use "Apply Format To Current Page" (see _Run_Log).' + tail;
   }
   if (failed) {
     return 'Reformat finished: ' + (Number(r.successCount) || 0) + ' page(s) ok, ' + failed + ' failed (see _Run_Log).' + tail;

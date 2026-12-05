@@ -8,7 +8,7 @@
  * Two trees over the REAL file, each in its own vm context: the delivered source (NEW) and the v1.20.0 file (OLD,
  * rebuilt from NEW through tests/js/refresh_history.js, SHA-256 pinned). Every dependency of reformatAllSheets_
  * is a stub that records what the run did; the clock is fake and each page advances it by its own duration.
- *   F1 version lockstep, inventory (+5, 0 removed), ASCII header block
+ *   F1 version lockstep, inventory (+6, 0 removed), ASCII header block
  *   F2 GOLDEN NEGATIVE: a run from the first page that fits = the v1.20.0 run (pages, logs, statuses, result keys)
  *   F3 slow pages: the run stops before the budget, saves the cursor; the next runs continue; every page once
  *   F4 the first page of a run always starts, even when it alone passes the budget
@@ -18,6 +18,7 @@
  *   F8 the admission rule
  *   F9 no Script Properties: the run still stops in time (no cursor kept)
  *   F10 01_Menu 2.20.4: the message comes from the result
+ *   F11 a page that failed in an earlier run of the pass is named when the pass finishes (Codex P2 on #1193)
  * The last line is 'PASS k/k' (exit 1 on any failure).
  */
 'use strict';
@@ -98,14 +99,14 @@ function fns(src) {
 const OLD_KEYS = ['ok', 'action', 'successCount', 'failCount', 'totalSheets', 'durationMs', 'results'];
 const pick = (r, keys) => keys.reduce((a, k) => { a[k] = r[k]; return a; }, {});
 
-test('F1 version lockstep, inventory (+5, 0 removed), ASCII header block', () => {
+test('F1 version lockstep, inventory (+6, 0 removed), ASCII header block', () => {
   ok(OLD, 'the v1.20.0 rebuild is empty: tests/js/refresh_edits_v1210.json no longer matches');
   ok(NEW.indexOf(' * Version: 1.21.0') >= 0 && NEW.indexOf("var REFRESH_VERSION = '1.21.0';") >= 0, 'version 1.21.0');
   ok(OLD.indexOf(' * Version: 1.20.0') >= 0 && OLD.indexOf("var REFRESH_VERSION = '1.20.0';") >= 0, 'rebuilt 1.20.0');
   const a = fns(OLD), b = fns(NEW);
   eq([...a].filter((n) => !b.has(n)), [], 'removed');
-  eq([...b].filter((n) => !a.has(n)).sort(), ['reformatAdmitCore_', 'reformatBudgetMsCore_', 'reformatCursorJsonCore_',
-    'reformatCursorStartCore_', 'reformatProps_'], 'added');
+  eq([...b].filter((n) => !a.has(n)).sort(), ['reformatAdmitCore_', 'reformatBudgetMsCore_', 'reformatCursorFailedCore_',
+    'reformatCursorJsonCore_', 'reformatCursorStartCore_', 'reformatProps_'], 'added');
   ok(!/[^\x00-\x7F]/.test(NEW.split(' * v1.21.0 (2026-12-06)')[1].split(' * v1.20.0 (2026-11-25)')[0]), 'ASCII header');
 });
 
@@ -117,7 +118,7 @@ test('F2 GOLDEN NEGATIVE: a run from the first page that fits = the v1.20.0 run'
     eq(w2.logs, w1.logs, 'logs');
     eq(w2.status, w1.status, 'statuses');
     eq(pick(b, OLD_KEYS), pick(a, OLD_KEYS), 'result');
-    eq([b.partial, b.startIndex, b.nextPage, b.remaining], [false, 0, '', 0], 'new keys');
+    eq([b.partial, b.startIndex, b.nextPage, b.remaining, b.failedPages], [false, 0, '', 0, Object.keys(fails)], 'new keys');
     eq(w2.propOps.filter((x) => x[0] !== 'get'), [], 'no property written');
     eq(w2.formatted, PAGES, 'every page once');
   }
@@ -188,6 +189,34 @@ test('F6 a failed page is counted and passed; the cursor moves on', () => {
   eq(w.logs[1][4].status, 'WARN');
   const r2 = run(NEW, w, {each: 60000}).res;
   eq(r2.startIndex, 3);
+  eq(JSON.parse(w.props.REFORMAT_ALL_CURSOR).failed, ['Commodities_FX'], 'the cursor keeps the failure');
+  eq(r2.failedPages, ['Commodities_FX']);
+});
+
+test('F11 a page that failed in an earlier run of the pass is named when the pass finishes', () => {
+  const w = world();
+  run(NEW, w, {each: 60000, fails: {Commodities_FX: true}});
+  run(NEW, w, {each: 60000});
+  run(NEW, w, {each: 60000});
+  const r4 = run(NEW, w, {each: 60000}).res;
+  eq([r4.partial, r4.failCount, r4.ok, r4.failedPages], [false, 0, false, ['Commodities_FX']]);
+  const last = w.logs[w.logs.length - 1];
+  eq([last[0], last[4].status], ['WARN', 'WARN']);
+  ok(last[3] === 'Reformat all sheets completed: 3 ok, 0 failed in 180000 ms (continued from page 10 of 12); ' +
+    '1 page(s) failed in an earlier run: Commodities_FX.', last[3]);
+  ok(w.status[w.status.length - 1].message.indexOf('1 page(s) failed in an earlier run: Commodities_FX') > 0, 'status');
+  ok(!('REFORMAT_ALL_CURSOR' in w.props), 'cursor deleted');
+  const ctx = run(NEW, world(), {}).ctx;
+  const now = Date.UTC(2026, 11, 6, 6, 0, 0);
+  const cur = (o) => JSON.stringify(Object.assign({next: 4, pages: PAGES.join('|'), at: now - 1000}, o));
+  eq(ctx.reformatCursorFailedCore_(cur({failed: ['Mutual_Funds', 'Nope', 'Mutual_Funds']}), PAGES, now), ['Mutual_Funds']);
+  eq(ctx.reformatCursorFailedCore_(cur({failed: 'Mutual_Funds'}), PAGES, now), []);
+  eq(ctx.reformatCursorFailedCore_(cur({failed: ['Mutual_Funds'], at: now - 86400001}), PAGES, now), [], 'stale cursor');
+  eq(ctx.reformatCursorJsonCore_(3, ['a', 'b'], 7, ['a']), '{"next":3,"pages":"a|b","at":7,"failed":["a"]}');
+  const msg = vm.runInContext('menuReformatMessageCore_', (() => { const c = vm.createContext({console, JSON, Math, Object,
+    Array, String, Number, Date}); vm.runInContext(fs.readFileSync(MENU, 'utf8'), c); return c; })());
+  eq(msg(r4), 'Reformat finished with 1 failed page(s): Commodities_FX.\n\nOpen each one and use "Apply Format To Current ' +
+    'Page" (see _Run_Log).\n\nAction: Reformat All Sheets\nDuration: 180.00 sec');
 });
 
 test('F7 the budget property: bounds, default, junk', () => {
@@ -227,9 +256,10 @@ test('F10 01_Menu 2.20.4: the message comes from the result', () => {
   eq(ctx.menuReformatMessageCore_({partial: true, successCount: 3, failCount: 0, remaining: 9, nextPage: 'Mutual_Funds', durationMs: 180000}),
     'Reformatted 3 page(s) in this run; 9 page(s) left.\n\nRun "Reformat All Sheets" again to continue from Mutual_Funds.' +
     '\n\nAction: Reformat All Sheets\nDuration: 180.00 sec');
-  eq(ctx.menuReformatMessageCore_({partial: true, successCount: 2, failCount: 1, remaining: 9, nextPage: 'X', durationMs: 1}),
+  eq(ctx.menuReformatMessageCore_({partial: true, successCount: 2, failCount: 1, remaining: 9, nextPage: 'X', durationMs: 1,
+    failedPages: ['Y']}),
     'Reformatted 2 page(s) in this run (1 failed, see _Run_Log); 9 page(s) left.\n\nRun "Reformat All Sheets" again to continue from X.' +
-    '\n\nAction: Reformat All Sheets\nDuration: 0.00 sec');
+    '\nFailed so far: Y.\n\nAction: Reformat All Sheets\nDuration: 0.00 sec');
   eq(ctx.menuReformatMessageCore_({partial: false, successCount: 11, failCount: 1, durationMs: 2500}),
     'Reformat finished: 11 page(s) ok, 1 failed (see _Run_Log).\n\nAction: Reformat All Sheets\nDuration: 2.50 sec');
   eq(ctx.menuReformatMessageCore_({partial: false, successCount: 12, failCount: 0, durationMs: 2500}),

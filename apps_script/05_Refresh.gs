@@ -20,11 +20,15 @@
  *      old, else it starts from the first page. A finished run deletes it;
  *  (3) a stopped run logs 'Reformat all sheets paused: ...' with the page to
  *      continue from and sets status REFORMAT_ALL_PARTIAL; the result gains
- *      partial, startIndex, nextPage and remaining (01_Menu 2.20.4 shows
- *      them). A run from the first page that finishes in time is the v1.20.0
- *      run (log, status and result keys).
+ *      partial, startIndex, nextPage, remaining and failedPages (01_Menu
+ *      2.20.4 shows them). A run from the first page that finishes in time is
+ *      the v1.20.0 run (log, status and result keys);
+ *  (4) a page that failed in an earlier run of the same pass is kept in the
+ *      cursor; the run that finishes the pass names it in its log and status
+ *      and returns ok=false with it in failedPages (Codex review on #1193).
  * Added: reformatBudgetMsCore_, reformatAdmitCore_, reformatCursorStartCore_,
- * reformatCursorJsonCore_, reformatProps_. Removed: 0.
+ * reformatCursorFailedCore_, reformatCursorJsonCore_, reformatProps_.
+ * Removed: 0.
  *
  * v1.20.0 (2026-11-25) - FAILED-BATCH LEDGER, ONE BOUNDED RETRY, PARTIAL STATUS
  * --------------------------------------------------------------------------
@@ -3876,8 +3880,27 @@ function reformatCursorStartCore_(raw, pages, nowMs) {
   if (String(cursor.pages) !== pages.join('|')) return 0;
   return next;
 }
-function reformatCursorJsonCore_(next, pages, nowMs) {
-  return JSON.stringify({ next: next, pages: pages.join('|'), at: nowMs });
+function reformatCursorFailedCore_(raw, pages, nowMs) {
+  if (reformatCursorStartCore_(raw, pages, nowMs) <= 0) return [];
+  var cursor;
+  try {
+    cursor = JSON.parse(String(raw));
+  } catch (e) {
+    return [];
+  }
+  var list = cursor ? cursor.failed : null;
+  if (Object.prototype.toString.call(list) !== '[object Array]') return [];
+  var out = [];
+  for (var i = 0; i < list.length; i++) {
+    var name = String(list[i]);
+    if (pages.indexOf(name) >= 0 && out.indexOf(name) < 0) out.push(name);
+  }
+  return out;
+}
+function reformatCursorJsonCore_(next, pages, nowMs, failed) {
+  var cursor = { next: next, pages: pages.join('|'), at: nowMs };
+  if (failed && failed.length) cursor.failed = failed;
+  return JSON.stringify(cursor);
 }
 function reformatProps_() {
   try {
@@ -3900,6 +3923,8 @@ function reformatAllSheets_() {
     try { cursorRaw = props ? (props.getProperty(REFORMAT_CURSOR_PROP_) || '') : ''; } catch (cursorErr) {}
     try { budgetRaw = props ? (props.getProperty(REFORMAT_BUDGET_PROP_) || '') : ''; } catch (budgetErr) {}
     var startIndex = reformatCursorStartCore_(cursorRaw, pages, startedAt);
+    var carriedFailed = reformatCursorFailedCore_(cursorRaw, pages, startedAt);
+    var failedPages = carriedFailed.slice();
     var budgetMs = reformatBudgetMsCore_(budgetRaw);
     var slowestMs = 0;
     var stopIndex = -1;
@@ -3942,31 +3967,37 @@ function reformatAllSheets_() {
       if (tookMs > slowestMs) slowestMs = tookMs;
     }
     var partial = stopIndex >= 0;
+    for (var f = 0; f < results.length; f++) {
+      if (!results[f].ok) failedPages.push(results[f].pageName);
+    }
     try {
       if (props && partial) {
-        props.setProperty(REFORMAT_CURSOR_PROP_, reformatCursorJsonCore_(stopIndex, pages, new Date().getTime()));
+        props.setProperty(REFORMAT_CURSOR_PROP_, reformatCursorJsonCore_(stopIndex, pages, new Date().getTime(), failedPages));
       } else if (props && cursorRaw) {
         props.deleteProperty(REFORMAT_CURSOR_PROP_);
       }
     } catch (cursorWriteErr) {}
     var totalDuration = new Date().getTime() - startedAt;
     var resumedNote = startIndex > 0 ? ' (continued from page ' + (startIndex + 1) + ' of ' + pages.length + ')' : '';
+    var earlierNote = carriedFailed.length ?
+      '; ' + carriedFailed.length + ' page(s) failed in an earlier run: ' + carriedFailed.join(', ') : '';
     if (partial) {
       var leftCount = pages.length - stopIndex;
       logRun_(
-        failCount ? 'WARN' : 'INFO',
+        failedPages.length ? 'WARN' : 'INFO',
         'reformatAllSheets',
         '',
         'Reformat all sheets paused: ' + successCount + ' ok, ' + failCount + ' failed in ' + totalDuration + ' ms' + resumedNote +
-          '; ' + leftCount + ' page(s) left. Run Reformat All Sheets again to continue from ' + pages[stopIndex] + '.',
+          earlierNote + '; ' + leftCount + ' page(s) left. Run Reformat All Sheets again to continue from ' + pages[stopIndex] + '.',
         {
-          status: failCount ? 'WARN' : 'PARTIAL',
+          status: failedPages.length ? 'WARN' : 'PARTIAL',
           successCount: successCount,
           failCount: failCount,
           totalSheets: pages.length,
           durationMs: totalDuration,
           nextPage: pages[stopIndex],
-          remaining: leftCount
+          remaining: leftCount,
+          failedPages: failedPages
         }
       );
       writeGlobalStatus_({
@@ -3977,12 +4008,13 @@ function reformatAllSheets_() {
       });
     } else {
       logRun_(
-        failCount ? 'WARN' : 'INFO',
+        failedPages.length ? 'WARN' : 'INFO',
         'reformatAllSheets',
         '',
-        'Reformat all sheets completed: ' + successCount + ' ok, ' + failCount + ' failed in ' + totalDuration + ' ms' + resumedNote + '.',
+        'Reformat all sheets completed: ' + successCount + ' ok, ' + failCount + ' failed in ' + totalDuration + ' ms' + resumedNote +
+          earlierNote + '.',
         {
-          status: failCount ? 'WARN' : 'OK',
+          status: failedPages.length ? 'WARN' : 'OK',
           successCount: successCount,
           failCount: failCount,
           totalSheets: pages.length,
@@ -3992,11 +4024,12 @@ function reformatAllSheets_() {
       writeGlobalStatus_({
         healthStatus: 'REFORMAT_ALL_DONE',
         version: '',
-        message: 'Reformat all sheets: ' + successCount + ' ok, ' + failCount + ' failed in ' + totalDuration + ' ms' + resumedNote + '.'
+        message: 'Reformat all sheets: ' + successCount + ' ok, ' + failCount + ' failed in ' + totalDuration + ' ms' + resumedNote +
+          earlierNote + '.'
       });
     }
     return {
-      ok: failCount === 0,
+      ok: failCount === 0 && carriedFailed.length === 0,
       action: 'reformatAllSheets',
       successCount: successCount,
       failCount: failCount,
@@ -4006,7 +4039,8 @@ function reformatAllSheets_() {
       partial: partial,
       startIndex: startIndex,
       nextPage: partial ? pages[stopIndex] : '',
-      remaining: partial ? pages.length - stopIndex : 0
+      remaining: partial ? pages.length - stopIndex : 0,
+      failedPages: failedPages
     };
   });
 }

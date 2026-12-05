@@ -25,10 +25,12 @@ sheets were reformatted." whatever happened, failed pages included.
    - A stopped run logs `Reformat all sheets paused: ...` with the number of pages left and the page to continue
      from, and sets the status `REFORMAT_ALL_PARTIAL`.
    - A finished run that had resumed adds "(continued from page n of m)".
-   - The result gains `partial`, `startIndex`, `nextPage` and `remaining`.
+   - The result gains `partial`, `startIndex`, `nextPage`, `remaining` and `failedPages`.
+   - A page that failed in an earlier run of the same pass is kept in the cursor. The run that finishes the pass names
+     it in its log and status and returns `ok: false` with it in `failedPages` (Codex review on #1193).
 4. **The menu message comes from the result** (01_Menu.gs 2.20.4).
    - A stopped run says how many pages are left and asks to run the action again.
-   - A finished run with failed pages says so.
+   - A finished run with failed pages, from this run or an earlier one of the pass, names them.
    - The menu structure, titles and other actions are unchanged.
 
 A run from the first page that finishes in time is the 1.20.0 run: same pages, log lines, statuses and result keys.
@@ -37,11 +39,11 @@ A run from the first page that finishes in time is the 1.20.0 run: same pages, l
 
 | Check | Result |
 |---|---|
-| Harness | `tests/test_refresh_v1210_reformat_resume.js` runs the REAL files in a vm against the 1.20.0 file, which is rebuilt through `tests/js/refresh_history.js` (SHA-256 pinned): 10/10, three identical runs. The checks: golden negative, stop and resume over four runs with every page formatted once, the first page always running, unusable cursors, failed pages, budget bounds, the admission rule, no Script Properties, and the menu messages. |
+| Harness | `tests/test_refresh_v1210_reformat_resume.js` runs the REAL files in a vm against the 1.20.0 file, which is rebuilt through `tests/js/refresh_history.js` (SHA-256 pinned): 11/11, three identical runs. The checks: golden negative, stop and resume over four runs with every page formatted once, the first page always running, unusable cursors, failed pages (also across runs), budget bounds, the admission rule, no Script Properties, and the menu messages. |
 | Older harness | `tests/test_refresh_v1200_failed_ledger.js` now tests the rebuilt 1.20.0 file through the same chain: 11/11. |
-| Mutants | 10 hand mutants: first page not guaranteed, no budget, page list unchecked, no cursor age limit, cursor never deleted, slowest page untracked, cursor ignored, default page time, menu hiding failures, menu fixed message. 10 of 10 caught. |
+| Mutants | 14 hand mutants: first page not guaranteed, no budget, page list unchecked, no cursor age limit, cursor never deleted, slowest page untracked, cursor ignored, default page time, menu hiding failures, menu fixed message, cursor dropping failures, `ok` ignoring earlier failures, the completion log hiding them, the menu ignoring `failedPages`. 14 of 14 caught. |
 | Syntax | 05_Refresh.gs parses as ES5 (acorn, ecmaVersion 5), and so does the new menu block. `tests/js/apps_script_syntax.test.js` compiles all 34 sources; global names stay unique (`tests/test_gas_global_names_unique.py`). |
-| Inventory | 05_Refresh: +5 functions (`reformatBudgetMsCore_`, `reformatAdmitCore_`, `reformatCursorStartCore_`, `reformatCursorJsonCore_`, `reformatProps_`), 0 removed. 01_Menu: +1 (`menuReformatMessageCore_`), 0 removed. |
+| Inventory | 05_Refresh: +6 functions (`reformatBudgetMsCore_`, `reformatAdmitCore_`, `reformatCursorStartCore_`, `reformatCursorFailedCore_`, `reformatCursorJsonCore_`, `reformatProps_`), 0 removed. 01_Menu: +1 (`menuReformatMessageCore_`), 0 removed. |
 | CI | `ci.yml` runs `tests/test_refresh_v1210_reformat_resume.py` beside the 1.20.0 harness. The CI version header is left for the PR that bumps it next, to avoid a header conflict. |
 
 ## Owner steps
