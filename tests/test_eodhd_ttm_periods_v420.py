@@ -132,6 +132,32 @@ def test_t1_growth_pairs_periods_by_date():
     assert ep._yoy_change([], [], *keys) is None
 
 
+def test_t1_a_missing_quarter_is_not_read_as_half_years():
+    # Codex review of #1186: quarters with gaps (gaps 182, 91, 183, 91 days) are a quarterly
+    # statement; the median gap must not make them half-years and sum two quarters as a year.
+    ages = [40, 222, 313, 496, 587]
+    q = [{"date": day(a), "totalRevenue": 100.0} for a in ages]
+    assert ep._statement_cadence(q) == 4
+    assert ep._ttm_from_periods(q, "totalRevenue")[2] == "gap"
+    years = listified(rows(365, [400.0, 380.0], first_age=40))
+    assert ep._ttm_value(q, years, TODAY, "totalRevenue")[::2] == (400.0, "fy")
+
+
+def test_t1_a_figure_over_exactly_another_figures_periods():
+    q = listified(rows(91, [10, 20, 30, 40, 50], grossProfit=[1, 2, 3, 4, 5]))
+    y = listified(rows(365, [100, 90], first_age=100, grossProfit=[30, 20]))
+    end_q = _dt.date.fromisoformat(day(40))
+    assert ep._ttm_value_at(q, y, end_q, "4q", "grossProfit") == 10.0
+    end_2 = _dt.date.fromisoformat(day(131))                                    # the window one quarter older
+    assert ep._ttm_value_at(q, y, end_2, "4q", "grossProfit") == 14.0
+    assert ep._ttm_value_at(q, y, _dt.date.fromisoformat(day(100)), "fy", "grossProfit") == 30.0
+    assert ep._ttm_value_at(q, y, _dt.date.fromisoformat(day(465)), "fy", "grossProfit") == 20.0   # that year, not the newest
+    assert ep._ttm_value_at(q, y, _dt.date.fromisoformat(day(101)), "fy", "grossProfit") is None
+    assert ep._ttm_value_at(q, y, _dt.date.fromisoformat(day(41)), "4q", "grossProfit") is None   # no such period
+    assert ep._ttm_value_at(q, y, end_q, "none:gap", "grossProfit") is None
+    assert ep._ttm_value_at(q, y, None, "4q", "grossProfit") is None
+
+
 # ----------------------------------------------------------------------------- T2 the provider patch
 @pytest.mark.parametrize("case", ["quarters", "half_years", "empty_newest", "gap_with_year", "gap_without_year"])
 def test_t2_revenue_ttm_and_growth(monkeypatch, case):
@@ -182,6 +208,21 @@ def test_t3_a_numerator_over_other_periods_gives_no_computed_margin(monkeypatch)
     assert patch["_margin_unit_basis"]["gross_margin"]["source_field"] == "Highlights.GrossMargin"
 
 
+def test_t3_fiscal_year_revenue_takes_its_numerators_from_the_same_year(monkeypatch):
+    # Codex review of #1186: quarterly revenue has a gap (fiscal-year fallback) while gross profit,
+    # operating income and net income are complete by quarter; the margins come from the same fiscal year.
+    fin = {"Income_Statement": {
+        "quarterly": rows(91, [30, None, 25, 20, 24], grossProfit=[9, 9, 9, 9, 9], operatingIncome=[4, 4, 4, 4, 4],
+                          netIncome=[2, 2, 2, 2, 2]),
+        "yearly": rows(365, [100, 80], first_age=100, grossProfit=[40, 30], operatingIncome=[15, 10],
+                       netIncome=[8, 6])}}
+    patch, _ = fetch(monkeypatch, fin)
+    assert patch["revenue_ttm"] == pytest.approx(100.0)
+    assert patch["gross_margin"] == pytest.approx(0.40)
+    assert patch["operating_margin"] == pytest.approx(0.15)
+    assert patch["profit_margin"] == pytest.approx(0.08)
+
+
 def test_t3_annual_margins_name_the_yearly_statement(monkeypatch):
     fin = {"Income_Statement": {"quarterly": rows(91, [30, None, 25, 20, 24]),
                                 "yearly": rows(365, [100, 80], first_age=100, grossProfit=[40, 30])}}
@@ -196,6 +237,10 @@ def test_t3_free_cash_flow_needs_capex_over_the_same_periods(monkeypatch):
                 capitalExpenditures=[-3, -3, -3, -3])
     patch, _ = fetch(monkeypatch, dict(base, Cash_Flow={"quarterly": cash}))
     assert patch["free_cash_flow_ttm"] == pytest.approx(40 - 12)
+    later_capex = rows(91, [None] * 5, totalCashFromOperatingActivities=[10, 10, 10, 10, None],
+                       capitalExpenditures=[None, -3, -3, -3, -3])          # capex over other quarters than CFO
+    patch, _ = fetch(monkeypatch, dict(base, Cash_Flow={"quarterly": later_capex}))
+    assert patch.get("free_cash_flow_ttm") is None
     no_capex = rows(91, [None] * 4, totalCashFromOperatingActivities=[10, 10, 10, 10])
     patch, _ = fetch(monkeypatch, dict(base, Cash_Flow={"quarterly": no_capex}))
     assert patch.get("free_cash_flow_ttm") is None                             # was operating cash flow (40)

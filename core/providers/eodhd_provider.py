@@ -1194,10 +1194,12 @@ def _build_error_patch_with_geo(
 # the period dates (60-120 or 150-215 days apart); newest periods not yet
 # filled are skipped; a gap inside the year falls back to the latest fiscal
 # year (ended within ~15 months), else no value. Margins use a numerator
-# over the same periods as revenue. Free cash flow needs capex over the same
-# periods (else empty, tag eodhd_fcf:no_capex). Growth pairs a period with
-# the one 320-410 days earlier, by date, then the fiscal years; none over a
-# loss. Tag eodhd_ttm:2h|fy|none:<reason> when the figure is not four
+# over the same periods as revenue (the same rows or the same fiscal year).
+# Free cash flow needs capex over CFO's periods (else empty, tag
+# eodhd_fcf:no_capex). A statement with any quarter-sized gap is quarterly
+# (a quarter missing must not read as half-years). Growth pairs a period
+# with the one 320-410 days earlier, by date, then the fiscal years; none
+# over a loss. Tag eodhd_ttm:2h|fy|none:<reason> when the figure is not four
 # quarters. The fundamentals cache key gains "ttm1:". TFB_EODHD_TTM_STRICT=0
 # restores the 4.19.0 sums byte-for-byte.
 # =============================================================================
@@ -2132,19 +2134,41 @@ def _dated_rows(rows: List[Dict[str, Any]]) -> List[Tuple[Any, Dict[str, Any]]]:
     return out
 
 
+def _in_band(gap: int, band: Tuple[int, int]) -> bool:
+    return band[0] <= gap <= band[1]
+
+
 def _statement_cadence(rows: List[Dict[str, Any]]) -> int:
     """4 when the latest periods of a statement are quarters, 2 when they are half-years,
-    0 when their dates show neither (too few rows, or irregular gaps)."""
+    0 when their dates show neither (too few rows, or irregular gaps). Any quarter-sized gap
+    among the latest periods makes the statement quarterly: a half-year reporter never has
+    one, while a quarterly reporter with a missing quarter shows half-year-sized gaps too
+    (Codex review of #1186), and its missing quarter must fall back to the fiscal year."""
     days = [d for d, _ in _dated_rows(rows)[:5]]
-    gaps = sorted((a - b).days for a, b in zip(days, days[1:]))
+    gaps = [(a - b).days for a, b in zip(days, days[1:])]
     if not gaps:
         return 0
-    med = gaps[len(gaps) // 2]
-    if _TTM_QUARTER_GAP_DAYS[0] <= med <= _TTM_QUARTER_GAP_DAYS[1]:
+    if any(_in_band(g, _TTM_QUARTER_GAP_DAYS) for g in gaps):
         return 4
-    if _TTM_HALF_GAP_DAYS[0] <= med <= _TTM_HALF_GAP_DAYS[1]:
+    if all(_in_band(g, _TTM_HALF_GAP_DAYS) for g in gaps):
         return 2
     return 0
+
+
+def _window_sum(dated: List[Tuple[Any, Dict[str, Any]]], start: int, n: int,
+                band: Tuple[int, int], *keys: str) -> Optional[float]:
+    """Sum of `keys` over dated[start:start+n] when every period carries it and consecutive
+    period ends are `band` days apart, else None."""
+    window = dated[start:start + n]
+    if len(window) < n:
+        return None
+    total = 0.0
+    for j, (d, r) in enumerate(window):
+        v = _pick_numeric(r, *keys)
+        if v is None or (j and not _in_band((window[j - 1][0] - d).days, band)):
+            return None
+        total += v
+    return total
 
 
 def _ttm_from_periods(rows: List[Dict[str, Any]], *keys: str) -> Tuple[Optional[float], Optional[Any], str]:
@@ -2164,18 +2188,12 @@ def _ttm_from_periods(rows: List[Dict[str, Any]], *keys: str) -> Tuple[Optional[
             break
     if start is None:
         return None, None, "empty"
-    window = dated[start:start + n]
-    if len(window) < n:
+    if len(dated) - start < n:
         return None, None, "short"
-    total = 0.0
-    for j, (d, r) in enumerate(window):
-        v = _pick_numeric(r, *keys)
-        if v is None:
-            return None, None, "gap"
-        if j and not (lo <= (window[j - 1][0] - d).days <= hi):
-            return None, None, "gap"
-        total += v
-    return total, window[0][0], ("4q" if n == 4 else "2h")
+    total = _window_sum(dated, start, n, (lo, hi), *keys)
+    if total is None:
+        return None, None, "gap"
+    return total, dated[start][0], ("4q" if n == 4 else "2h")
 
 
 def _annual_latest(rows_y: List[Dict[str, Any]], today: Any, *keys: str) -> Tuple[Optional[float], Optional[Any]]:
@@ -2188,6 +2206,26 @@ def _annual_latest(rows_y: List[Dict[str, Any]], today: Any, *keys: str) -> Tupl
             return v, d
         return None, None
     return None, None
+
+
+def _ttm_value_at(rows_q: List[Dict[str, Any]], rows_y: List[Dict[str, Any]], end: Any, basis: str,
+                  *keys: str) -> Optional[float]:
+    """The figure over exactly the periods another twelve-month figure used: the same period
+    rows ending at `end` ('4q'/'2h') or the same fiscal year ('fy'), else None. Used for the
+    numerators of margins and free cash flow (Codex review of #1186)."""
+    if end is None or basis not in ("4q", "2h", "fy"):
+        return None
+    if basis == "fy":
+        for d, r in _dated_rows(rows_y):
+            if d == end:
+                return _pick_numeric(r, *keys)
+        return None
+    dated = _dated_rows(rows_q)
+    for i, (d, _) in enumerate(dated):
+        if d == end:
+            n, band = (4, _TTM_QUARTER_GAP_DAYS) if basis == "4q" else (2, _TTM_HALF_GAP_DAYS)
+            return _window_sum(dated, i, n, band, *keys)
+    return None
 
 
 def _ttm_value(rows_q: List[Dict[str, Any]], rows_y: List[Dict[str, Any]], today: Any,
@@ -2918,21 +2956,19 @@ class EODHDClient:
                 _rev_keys = ("totalRevenue", "revenue", "Revenue")
                 revenue_ttm, _rev_end, _rev_basis = _ttm_value(income_q, income_y, _today, *_rev_keys)
 
-                def _over_revenue_window(rows_q: List[Dict[str, Any]], rows_y: List[Dict[str, Any]],
-                                         *keys: str) -> Optional[float]:
-                    """A twelve-month figure over the same periods as revenue_ttm, else None."""
-                    v, end_, basis_ = _ttm_value(rows_q, rows_y, _today, *keys)
-                    return v if (v is not None and end_ == _rev_end and basis_ == _rev_basis) else None
-
-                gross_profit_ttm = _over_revenue_window(income_q, income_y, "grossProfit", "GrossProfit")
-                operating_income_ttm = _over_revenue_window(income_q, income_y, "operatingIncome", "OperatingIncome")
+                # Margin numerators over exactly revenue's periods (the same quarters, half-years
+                # or fiscal year); net income keeps its own best window for the EPS/ROE/ROA fallbacks.
+                gross_profit_ttm = _ttm_value_at(income_q, income_y, _rev_end, _rev_basis, "grossProfit", "GrossProfit")
+                operating_income_ttm = _ttm_value_at(
+                    income_q, income_y, _rev_end, _rev_basis, "operatingIncome", "OperatingIncome")
                 net_income_ttm, _ni_end, _ni_basis = _ttm_value(income_q, income_y, _today, "netIncome", "NetIncome")
+                _ni_on_revenue = _ttm_value_at(income_q, income_y, _rev_end, _rev_basis, "netIncome", "NetIncome")
                 cfo_ttm, _cfo_end, _cfo_basis = _ttm_value(
                     cash_q, cash_y, _today, "totalCashFromOperatingActivities", "operatingCashFlow", "OperatingCashFlow")
-                capex_ttm, _cx_end, _cx_basis = _ttm_value(
-                    cash_q, cash_y, _today, "capitalExpenditures", "CapitalExpenditure", "capitalExpenditure")
+                capex_ttm = _ttm_value_at(cash_q, cash_y, _cfo_end, _cfo_basis,
+                                          "capitalExpenditures", "CapitalExpenditure", "capitalExpenditure")
                 fcf_ttm = None
-                if cfo_ttm is not None and capex_ttm is not None and (_cfo_end, _cfo_basis) == (_cx_end, _cx_basis):
+                if cfo_ttm is not None and capex_ttm is not None:
                     fcf_ttm = cfo_ttm - abs(capex_ttm)
                 elif cfo_ttm is not None:
                     warnings_list.append("eodhd_fcf:no_capex")   # free cash flow needs capex: left empty
@@ -2940,8 +2976,7 @@ class EODHDClient:
                 earnings_growth = _yoy_change(income_q, income_y, "netIncome", "NetIncome")
                 gross_margin = _safe_div(gross_profit_ttm, revenue_ttm)
                 operating_margin = _safe_div(operating_income_ttm, revenue_ttm)
-                profit_margin = (_safe_div(net_income_ttm, revenue_ttm)
-                                 if (_ni_end, _ni_basis) == (_rev_end, _rev_basis) else None)
+                profit_margin = _safe_div(_ni_on_revenue, revenue_ttm)
                 if _rev_basis != "4q":
                     warnings_list.append("eodhd_ttm:" + _rev_basis)   # 2h, fy or none:<reason>
             else:

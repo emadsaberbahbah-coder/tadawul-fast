@@ -43,9 +43,9 @@ US session, 75 of 134 INVEST label changes came with the growth score moving 8 p
 | Figure | 4.19.0 | 4.20.0 (strict) |
 |---|---|---|
 | Revenue, gross profit, operating income, net income, operating cash flow, capex | sum of the first 4 rows with a value | 4 consecutive quarters (60-120 days apart) or 2 consecutive half-years (150-215 days apart); newest unfilled periods skipped; a gap inside the year: the latest fiscal year if it ended within ~15 months, else none |
-| Gross and operating margin from statements | numerator sum / revenue sum | only when the numerator covers the same periods as revenue |
-| Profit margin from statements | net income sum / revenue sum | only when net income covers the same periods as revenue |
-| Free cash flow | CFO - capex, or CFO alone when capex is missing | CFO - capex over the same periods; capex missing: none, tag `eodhd_fcf:no_capex` |
+| Gross, operating and profit margin from statements | numerator sum / revenue sum | numerator taken over exactly revenue's periods: the same quarter or half-year rows, or the same fiscal year |
+| Free cash flow | CFO - capex, or CFO alone when capex is missing | CFO - capex with capex over CFO's periods; capex missing: none, tag `eodhd_fcf:no_capex` |
+| Cadence | - | any quarter-sized gap among the latest periods makes a statement quarterly, so a missing quarter falls back to the fiscal year instead of reading as half-years |
 | Revenue and earnings growth | newest value / fifth row - 1 | the period 320-410 days earlier, by date, then the fiscal years; none over a loss |
 | Tag | - | `eodhd_ttm:2h`, `eodhd_ttm:fy` or `eodhd_ttm:none:<reason>` when revenue is not four quarters |
 | Fundamentals cache key | `f:eps_basis_v1:<margin>:[at1:]<SYM>` | adds `ttm1:` so no cached legacy patch is served |
@@ -56,11 +56,19 @@ Supplier figures (`Highlights.GrossMargin`, `ProfitMargin`, `OperatingMarginTTM`
 
 | Check | Result |
 |---|---|
-| tests/test_eodhd_ttm_periods_v420.py | new, 18 passed (pure helpers and the real `fetch_fundamentals` with the wire replaced) |
-| Hand mutants of the fix | 14 of 14 caught |
+| tests/test_eodhd_ttm_periods_v420.py | new, 21 passed (pure helpers and the real `fetch_fundamentals` with the wire replaced) |
+| Hand mutants of the fix | 19 of 19 caught |
 | The 65 test files that touch the engine, every test that touches the provider, the files that read `ci.yml` | 2,980 passed, 18 skipped |
 | Four older tests pinned the legacy partial sums or the cache key | updated: one-row and three-quarter fixtures now carry four quarters; the proxy test runs both switch states |
 | ruff `E9,F63,F7,F82`, `py_compile`, `scripts/audit_repository_workflows.py` | clean |
+
+## Codex review of the pull request, checked and fixed
+
+Two P2 findings, both confirmed. A quarterly statement with missing quarters (gaps of 91 and 183 days) had a median
+gap of a half-year, so two quarters could be summed as twelve months; any quarter-sized gap now makes the statement
+quarterly, and the gap falls back to the fiscal year. A margin numerator chose its own window and was dropped when
+revenue fell back to the fiscal year; numerators (and capex for free cash flow) are now taken over exactly the
+periods of the figure they divide or subtract from. Three tests and five mutants added.
 
 ## Also in this pull request
 
@@ -81,7 +89,7 @@ main.
 | File | Change |
 |---|---|
 | core/providers/eodhd_provider.py | 4.19.0 -> 4.20.0: period helpers, the strict block, the cache segment, the WHY block |
-| tests/test_eodhd_ttm_periods_v420.py | new, 18 tests |
+| tests/test_eodhd_ttm_periods_v420.py | new, 21 tests |
 | tests/test_eps_basis_contract.py, test_margin_producer_unit_receipts.py, test_eodhd_analyst_target.py | fixtures and pins for 4.20.0 |
 | scripts/verify_deployment.py | the pin: eodhd_provider 4.20.0 |
 | .github/workflows/ci.yml | 1.1.135 |
