@@ -2,7 +2,28 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.11.0 (2026-12-06) - first written 2026-11-11 (1.0.0)
+VERSION 1.12.0 (2026-12-06) - first written 2026-11-11 (1.0.0)
+1.12.0 (6 Dec 2026): THE EXITS FOLLOW THE US MARKET'S STATE [STATE] (owner, 6 Dec 2026 16:17 Riyadh: build and apply
+    every improvement of the study of that day now). The study replayed 45,209 entries on 523 US shares over two
+    years: the rule below kept +1.78 % a trade, and the same rule with a wider trail and no half sale while the
+    market is calm or rising out of a shock kept +2.30 %, with the worst 5 % of trades unchanged (-12 %) for entries
+    made in a weak or shocked market. A first stop reached on a day the whole market is in a shock and still
+    falling was the costliest sale. (A replay of the last falling quarter did worse with it; the weekly review
+    measures it.)
+    TFB_EXIT_STATE = off (default; value for value 1.11.0) | observe | enforce. One read of the US market's state
+    on every session (scripts/market_regime.py 1.1.0: calm, weak, shock; rising = the 5-session change above zero
+    and the close above its 10-session average). For a US share:
+      - the market is calm, or in a shock and rising: the trail is TFB_EXIT_WIDE_TRAIL_ATR (4) x ATR (a tightening
+        reason still tightens it) and reaching the first target sells no half - TAKE PROFIT waits for a close above
+        the first target in a weak or falling market;
+      - a lot bought on or after TFB_EXIT_STATE_FROM (2026-12-07) in such a market has a first stop of
+        TFB_EXIT_WIDE_ATR_INIT (4) x ATR kept between TFB_EXIT_WIDE_MIN_PCT (10) and TFB_EXIT_WIDE_MAX_PCT (15) % of
+        the entry; a lot bought earlier, or in a weak or falling market, keeps the rule below;
+      - the market is in a shock and still falling: a close at or below a FIRST stop (the lot never reached +1R)
+        is not a SELL while it stays above TFB_EXIT_STATE_FLOOR_PCT (15) % under the entry - it reads HOLD and says
+        so. The stop of record does not move; a stop order working at the broker still fills intraday.
+    observe adds the notes and changes no level or action. A state that was not read changes nothing. The stop
+    still never moves down, so a market that turns weak can only raise it.
 1.11.0 (6 Dec 2026): A US SHARE'S FALL IS ALSO READ AGAINST ITS SECTOR FUND [SJ-SECTOR] (owner, 6 Dec 2026 10:48
     Riyadh: build the five improvements of the morning review; one was "the stop judgment compares the share with its
     sector fund, e.g. KRE for regional banks, beside SPY"). The 1.7.0 stop judgment names a fall WITH ITS MARKET, ON
@@ -375,7 +396,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.11.0"
+__version__ = "1.12.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -485,6 +506,32 @@ def lot_carry_mode() -> str:
     return "observe"
 
 
+def state_mode() -> str:
+    """1.12.0 [STATE]: TFB_EXIT_STATE = off (default; also an unknown word) | observe | enforce."""
+    v = _env("TFB_EXIT_STATE", "off").lower()
+    return v if v in ("observe", "enforce") else "off"
+
+
+def state_from() -> _dt.date:
+    """1.12.0 [STATE]: the first purchase date whose first stop the state rule sets (TFB_EXIT_STATE_FROM, ISO date;
+    2026-12-07 by default and for a word that is not a date). An earlier lot keeps the first stop it was given."""
+    try:
+        return _dt.date.fromisoformat(_env("TFB_EXIT_STATE_FROM", "2026-12-07"))
+    except ValueError:
+        return _dt.date(2026, 12, 7)
+
+
+def _state_wide(s: Optional[Dict[str, Any]]) -> bool:
+    """1.12.0 [STATE]: calm, or a shock that is rising - the states in which the wide rule applies."""
+    return bool(s) and (s.get("state") == "calm" or (s.get("state") == "shock" and bool(s.get("rising"))))
+
+
+def _state_words(s: Dict[str, Any]) -> str:
+    if s.get("state") == "shock":
+        return "in a shock and %s" % ("rising" if s.get("rising") else "still falling")
+    return text(s.get("state")) or "not read"
+
+
 def market_turn_labels() -> frozenset:
     """1.6.0: TFB_EXIT_MARKET_TURN_LABELS, the labels that turn a market (calm and unknown words skipped)."""
     raw = os.environ.get("TFB_EXIT_MARKET_TURN_LABELS")
@@ -532,9 +579,17 @@ def knobs() -> Dict[str, Any]:
         "capture_lot_days": int(_env_num("TFB_EXIT_CAPTURE_LOT_DAYS", 7, 1, 30)),
         "news_asof": _env("TFB_EXIT_NEWS_ASOF", "on").lower() not in ("off", "0", "false", "no"),       # 1.10.0
         "lot_carry": lot_carry_mode(),                                                                  # 1.10.0
+        "state_mode": state_mode(),                                                                     # 1.12.0
+        "wide_atr_init": _env_num("TFB_EXIT_WIDE_ATR_INIT", 4.0, 1.0, 8.0),
+        "wide_min_pct": _env_num("TFB_EXIT_WIDE_MIN_PCT", 10.0, 2.0, 30.0),
+        "wide_max_pct": _env_num("TFB_EXIT_WIDE_MAX_PCT", 15.0, 2.0, 30.0),
+        "wide_trail": _env_num("TFB_EXIT_WIDE_TRAIL_ATR", 4.0, 1.0, 8.0),
+        "state_floor_pct": _env_num("TFB_EXIT_STATE_FLOOR_PCT", 15.0, 5.0, 50.0),
+        "state_from": state_from(),
     }
     k["sj_alone"] = min(k["sj_alone"], k["sj_market"])
     k["min_pct"] = min(k["min_pct"], k["max_pct"])
+    k["wide_min_pct"] = min(k["wide_min_pct"], k["wide_max_pct"])                                      # 1.12.0
     k["trail_tight"] = min(k["trail_tight"], k["trail"])
     return k
 
@@ -694,9 +749,17 @@ def exit_levels(symbol: str, entry: float, entry_date: _dt.date, bars: Sequence[
     if a_e is None or a_now is None:
         res["action"], res["why"] = "CHECK", ["not enough daily bars for an ATR"]
         return res
+    sm = k.get("state_mode", "off")                                                # 1.12.0 [STATE]
+    s_now, s_entry = info.get("state_now") or {}, info.get("state_entry") or {}
+    st_live, wide_now = sm == "enforce", _state_wide(s_now)
+    wide_first = sm != "off" and _state_wide(s_entry) and entry_date >= k.get("state_from", _dt.date.max)
     hi_pct = k["sr_max_pct"] if symbol.upper().endswith(".SR") else k["max_pct"]
     lo_pct = min(k["min_pct"], hi_pct)
-    dist_pct = min(hi_pct, max(lo_pct, k["atr_init"] * a_e / entry * 100.0))
+    atr_init = k["atr_init"]
+    if wide_first and st_live:                          # bought in a calm or rising market: the wide first stop
+        hi_pct, atr_init = k["wide_max_pct"], k["wide_atr_init"]
+        lo_pct = min(k["wide_min_pct"], hi_pct)
+    dist_pct = min(hi_pct, max(lo_pct, atr_init * a_e / entry * 100.0))
     r = entry * dist_pct / 100.0
     init_stop = entry - r
     since = [b for b in bars if b[0] >= entry_date] or [bars[-1]]
@@ -721,13 +784,14 @@ def exit_levels(symbol: str, entry: float, entry_date: _dt.date, bars: Sequence[
         res["tighten"].append("1-month forecast %s is below the last close (reliability %.0f)" % (fmt(fc), rel))
     if r_high >= 2 and last[4] < sma20:
         res["tighten"].append("close under its 20-day average after +%.1fR" % r_high)
-    trail_k = k["trail_tight"] if res["tighten"] else k["trail"]
+    trail_base = k["wide_trail"] if (st_live and wide_now) else k["trail"]        # 1.12.0 [STATE]
+    trail_k = k["trail_tight"] if res["tighten"] else trail_base
     stop = init_stop
     if r_high >= 1:
         stop = max(stop, entry * (1 + k["be_pct"] / 100.0), hc - trail_k * a_now)
     # 1.8.0 [NEWS-SHADOW]: the same stop with the negative-news reason taken out (any other reason still tightens)
     news_reasons = [t for t in res["tighten"] if t.startswith("negative news")]
-    trail_nn = k["trail_tight"] if len(res["tighten"]) > len(news_reasons) else k["trail"]
+    trail_nn = k["trail_tight"] if len(res["tighten"]) > len(news_reasons) else trail_base
     stop_nn = init_stop
     if r_high >= 1:
         stop_nn = max(stop_nn, entry * (1 + k["be_pct"] / 100.0), hc - trail_nn * a_now)
@@ -800,16 +864,35 @@ def exit_levels(symbol: str, entry: float, entry_date: _dt.date, bars: Sequence[
     elif held:
         offer_action(res, offer, bars, k, today)
     elif last[4] <= stop:
-        res["action"] = "SELL"
-        res["why"].append("last close %s is at or below the stop %s" % (fmt(last[4]), fmt(stop)))
+        # 1.12.0 [STATE]: a first stop reached on a day the whole market is in a shock and still falling
+        floor = entry * (1 - k.get("state_floor_pct", 15.0) / 100.0)
+        pause = (sm != "off" and s_now.get("state") == "shock" and not s_now.get("rising") and r_high < 1
+                 and last[4] > floor)
+        if pause and st_live:
+            res["action"] = "HOLD"
+            res["state_pause"] = True
+            res["why"].append("last close %s is at or below the first stop %s on a day the US market is in a shock "
+                              "and still falling: the state rule does not sell it while the close stays above %s "
+                              "(%g%% under the entry); the stop of record is unchanged, and a stop order working at "
+                              "the broker still fills" % (fmt(last[4]), fmt(stop), fmt(floor),
+                                                          k.get("state_floor_pct", 15.0)))
+        else:
+            res["action"] = "SELL"
+            res["why"].append("last close %s is at or below the stop %s" % (fmt(last[4]), fmt(stop)))
+            if pause:
+                res["why"].append("[observe] state rule: the US market is in a shock and still falling - a first "
+                                  "stop would not be sold while the close stays above %s" % fmt(floor))
     elif tp1_today:                                       # issued on this close by an earlier run: it stays
         res["action"] = "TAKE PROFIT"
         res["why"].append("first target %s reached (+1R): sell half (issued on the close of %s); the stop rises to "
                           "at least the entry" % (fmt(entry + r), last[0].isoformat()))
-    elif tp1 and not tp1_before and tp1_now:
+    elif tp1 and not tp1_before and tp1_now and not (st_live and wide_now):
         res["action"] = "TAKE PROFIT"
         res["why"].append("first target %s reached (+1R): sell half; the stop rises to at least the entry"
                           % fmt(entry + r))
+        if sm == "observe" and wide_now:
+            res["why"].append("[observe] state rule: the US market is %s - no half would be sold at the first target"
+                              % _state_words(s_now))
     elif was_stop is not None and stop > was_stop * 1.0025 and not carried:
         res["action"] = "RAISE STOP"
         res["why"].append("raise the stop %s -> %s" % (fmt(was_stop), fmt(stop)))
@@ -823,6 +906,22 @@ def exit_levels(symbol: str, entry: float, entry_date: _dt.date, bars: Sequence[
         res["action"] = "HOLD"
         res["why"].append("+%.1fR at the high; stop %.1f%% under the last close" % (
             max(0.0, r_high), res["stop_gap_pct"]))
+    if st_live and not held and not fresh and res["action"] != "SELL":             # 1.12.0 [STATE]: what it changed
+        if wide_now and tp1 and not tp1_before and tp1_now and not tp1_today:
+            res["why"].append("state rule: first target %s reached (+1R) while the US market is %s - no half is sold; "
+                              "the half sale waits for a weak or falling market" % (fmt(entry + r),
+                                                                                    _state_words(s_now)))
+        if wide_now and r_high >= 1 and not res["tighten"]:
+            res["why"].append("state rule: the US market is %s - the trail is %gxATR" % (_state_words(s_now),
+                                                                                         trail_base))
+        if wide_first:
+            res["why"].append("state rule: bought in a market that was %s - the first stop is %gxATR, kept between "
+                              "%g%% and %g%% of the entry" % (_state_words(s_entry), k["wide_atr_init"],
+                                                              k["wide_min_pct"], k["wide_max_pct"]))
+    elif sm == "observe" and wide_first and not held and not fresh:
+        res["why"].append("[observe] state rule: bought in a market that was %s - the first stop would be %gxATR, "
+                          "kept between %g%% and %g%% of the entry" % (_state_words(s_entry), k["wide_atr_init"],
+                                                                       k["wide_min_pct"], k["wide_max_pct"]))
     if tp1 and not tp1_now and not tp1_before and touch is not None and not held:
         res["why"].append("the first target %s was touched on %s (high %s) and the price is back under it" % (
             fmt(entry + r), touch[0].isoformat(), fmt(touch[2])))
@@ -1149,15 +1248,21 @@ def dividend_note(symbol: str, shares: Any, last: Any, ev: Dict[str, Any], k: Di
     return msg
 
 
-def pick_levels(symbol: str, entry: float, bars: Sequence[Bar], k: Dict[str, Any]) -> Dict[str, Any]:
-    """Initial stop and first target for a new pick, from its own ATR."""
+def pick_levels(symbol: str, entry: float, bars: Sequence[Bar], k: Dict[str, Any], wide: bool = False
+                ) -> Dict[str, Any]:
+    """Initial stop and first target for a new pick, from its own ATR. `wide` (1.12.0 [STATE]): the pick's market is
+    calm or rising out of a shock and the state rule is enforced - the wide first stop."""
     if not bars or entry <= 0:
         return {"ok": False}
     a = atr(bars, len(bars) - 1)
     if a is None:
         return {"ok": False}
     hi_pct = k["sr_max_pct"] if symbol.upper().endswith(".SR") else k["max_pct"]
-    dist = min(hi_pct, max(min(k["min_pct"], hi_pct), k["atr_init"] * a / entry * 100.0))
+    lo_pct, init = min(k["min_pct"], hi_pct), k["atr_init"]
+    if wide and not symbol.upper().endswith(".SR"):
+        hi_pct, init = k["wide_max_pct"], k["wide_atr_init"]
+        lo_pct = min(k["wide_min_pct"], hi_pct)
+    dist = min(hi_pct, max(lo_pct, init * a / entry * 100.0))
     r = entry * dist / 100.0
     return {"ok": True, "stop": entry - r, "dist_pct": dist, "target": entry + r, "atr_pct": a / entry * 100.0}
 
@@ -1646,6 +1751,37 @@ def stop_judgment_rule(k: Dict[str, Any]) -> str:
              else ""))
 
 
+def state_rule_words(k: Dict[str, Any]) -> str:
+    """1.12.0 [STATE]: the page's words for the state rule ('' while it is off)."""
+    if k.get("state_mode", "off") == "off":
+        return ""
+    return (" Market state (%s): for a US share, while the US market is calm or rising out of a shock the trail is "
+            "%gxATR and no half is sold at the first target, and a share bought then (from %s) has a first stop of "
+            "%gxATR between %g%% and %g%%; in a weak or falling market the rule above applies; a first stop reached "
+            "on a day the market is in a shock and still falling is not sold unless the close is %g%% under the "
+            "entry.%s" % (k["state_mode"], k["wide_trail"], k["state_from"].isoformat(), k["wide_atr_init"],
+                          k["wide_min_pct"], k["wide_max_pct"], k["state_floor_pct"],
+                          "" if k["state_mode"] == "enforce" else " It is a note and changes no level or action."))
+
+
+def state_before(st_by: Dict[_dt.date, Dict[str, Any]], day: Optional[_dt.date]) -> Dict[str, Any]:
+    """1.12.0 [STATE] PURE: the state of the last session strictly BEFORE `day` - what was known when a lot was bought
+    on `day`. The buy day's own close was not known at the purchase, and reading it would change the lot's first stop
+    and target on the run after that close (Codex P2 on #1199). {} when no earlier session was read."""
+    past = [d for d in st_by if day is not None and d < day]
+    return st_by[max(past)] if past else {}
+
+
+def read_states(now: _dt.datetime, opener: Callable[..., Any]) -> Dict[str, Any]:
+    """1.12.0 [STATE]: the US market's state on every session read (scripts.market_regime 1.1.0 read_states);
+    {"ok": False, "why"} on any fault - then the state rule changes nothing this run."""
+    try:
+        from scripts import market_regime  # noqa: PLC0415 - stdlib only; it imports this module's chart parser
+        return market_regime.read_states(now, opener)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "why": type(e).__name__}
+
+
 def page_rows(results: List[Dict[str, Any]], picks: List[Dict[str, Any]], info: Dict[str, Any],
               k: Dict[str, Any], shadow: Optional[List[Dict[str, Any]]] = None) -> List[List[Any]]:
     """`shadow` (1.9.0, observe): the provisional lots, in their own table under the plan picks. Its header shares
@@ -1659,7 +1795,7 @@ def page_rows(results: List[Dict[str, Any]], picks: List[Dict[str, Any]], info: 
          "news, a falling forecast or a lost 20-day average after +2R); the stop never moves down; target = the "
          "next +1R step (sell half at the first)." % (k["atr_init"], k["min_pct"], k["max_pct"], k["sr_max_pct"],
                                                       k["trail"], k["trail_tight"])
-         + market_turn_rule(k) + offer_rule(k, results) + stop_judgment_rule(k)],
+         + market_turn_rule(k) + offer_rule(k, results) + stop_judgment_rule(k) + state_rule_words(k)],
         [info["summary"]],
         [],
         ["HOLDINGS (%d)" % len(results)],
@@ -1857,7 +1993,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         opener: Optional[Callable[..., Any]] = None, mailer: Optional[Callable[[str, str, str], None]] = None,
         capture: Optional[Dict[str, Any]] = None, market: Optional[Dict[str, Dict[str, Any]]] = None,
         offers: Optional[Sequence[Dict[str, Any]]] = None,
-        market_closes: Optional[Dict[str, Sequence[Tuple[_dt.date, float]]]] = None) -> int:
+        market_closes: Optional[Dict[str, Sequence[Tuple[_dt.date, float]]]] = None,
+        states: Optional[Dict[str, Any]] = None) -> int:
     """`capture` (1.3.2): a parsed IBKR capture; left out, the live run (no `book` given) reads the newest one.
     `market` (1.6.0): the market labels ({market id: {"label", "day", "text"}}); left out, they are read live.
     `offers` (1.7.0): the parsed offers registry; left out, the live run reads config/corporate_offers.json.
@@ -1933,6 +2070,18 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     labels: Dict[str, Dict[str, Any]] = {}
     if k["market_turn"] != "off":                                                  # 1.6.0 [MARKET-TURN]
         labels = market if market is not None else read_market(now, opener)
+    st_by: Dict[_dt.date, Dict[str, Any]] = {}                                     # 1.12.0 [STATE]
+    if k["state_mode"] != "off":
+        sread = states if states is not None else read_states(now, opener)
+        st_by = (sread.get("by_day") or {}) if sread.get("ok") else {}
+        if st_by:
+            _out("US market state: %s on %s - state rule %s" % (_state_words(st_by[max(st_by)]),
+                                                                max(st_by).isoformat(), k["state_mode"]))
+        else:
+            _out("US market states not read (%s): the state rule changes nothing this run" % (
+                sread.get("why") or "no read"))
+    st_days = sorted(st_by)
+
     from core import corporate_offers as _co  # noqa: PLC0415 - stdlib only
     if not k["offers"]:                                                            # 1.7.0 [OFFER]
         offers = []
@@ -1985,6 +2134,9 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         if is_prov:
             inf["no_buy_date"] = True                      # the close rules wait, whatever the last bar's date
         inf["live"] = fetched(sym)[1]
+        if st_days and market_of(sym) == "us":                                         # 1.12.0 [STATE]
+            inf["state_now"] = st_by[st_days[-1]]
+            inf["state_entry"] = state_before(st_by, lot.get("date"))
         if offers:                                                                     # 1.7.0 [OFFER]
             inf["offer"] = _co.standing(offers, sym, today)
         sym_bars = bars_for(sym)
@@ -2053,7 +2205,10 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             provisional_reading(res, lot)
         sink.append(res)
     for p in picks:
-        p["levels"] = pick_levels(p["symbol"], p["entry"] or 0.0, bars_for(p["symbol"]), k) if p.get("entry") else {}
+        p_wide = (k["state_mode"] == "enforce" and bool(st_days) and market_of(p["symbol"]) == "us"
+                  and _state_wide(st_by[st_days[-1]]))                                # 1.12.0 [STATE]
+        p["levels"] = (pick_levels(p["symbol"], p["entry"] or 0.0, bars_for(p["symbol"]), k, p_wide)
+                       if p.get("entry") else {})
     counts: Dict[str, int] = {}
     for r in results:
         counts[r["action"]] = counts.get(r["action"], 0) + 1

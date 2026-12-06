@@ -223,6 +223,23 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.27.0 (2026-12-06): THE BUY RULE AND THE RISK LIMIT FOLLOW THE MARKET'S STATE (owner, 6 Dec 16:17 Riyadh: build
+and apply every improvement of the study of that day now; purchases wait for him). The study measured three years of
+the S&P 500 fund and two years of the followed US shares: a buy made in a weak market was the worst entry, a buy made
+in a shock (stress, drawdown, crash day) the best, and a risk score of 30 to 40 cost nothing in a calm market.
+  [STATE] TFB_PLAN_STATE off (the code's default; value for value 1.26.0) | observe | enforce. One read of the US
+  market per cut (scripts/market_regime.py 1.1.0) gives the state - calm, weak, shock - and whether it is rising (the
+  5-session change above zero and the close above its 10-session average):
+    calm, or a shock that is rising   the usual size; the evidence rule's risk limit is TFB_PLAN_EV_RISK_MAX_CALM (40)
+    a shock that is still falling     TFB_PLAN_STATE_HALF_PCT (50) % of the size and TFB_PLAN_STATE_SHOCK_PICKS (1)
+                                      new name(s) a cut; the risk limit stays TFB_PLAN_EV_RISK_MAX (30)
+    weak                              nothing changes here: the regime rule's block list holds the buy
+    TFB_PLAN_STATE_DEEP_PCT (20) % or more under the 250-session high and not rising: no new buy (the deep-fall
+    guard; the three years measured never went deeper than 19 %)
+  The size is the cut's own (the plan funds one currency); the names it covers are TFB_PLAN_REGIME_CCY. observe
+  labels each name with what the rule would do and changes no pick, size or reason. A state that was not read
+  changes nothing. For a shock to be open to a buy at all, the regime rule's block list (TFB_PLAN_REGIME_BLOCK, and
+  TFB_MARKET_GATE_HOLD on Render) must hold weak alone: both are the owner's settings.
 1.26.0 (2026-12-04): NO OPEN PICK ON A PRICE FROM THE FUTURE OR ON A TICKET THAT IS NOT WHOLE (owner, 4 Dec 19:37
 Riyadh, passing on an outside audit of the decision path: fix the validity of the buy ticket and the correctness of the
 price time before raising any risk limit or changing the selection weights). Reproduced on 1.25.0:
@@ -582,7 +599,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.26.0"
+__version__ = "1.27.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -729,6 +746,55 @@ def regime_rule(reg: Optional[Dict[str, Any]], mode: str, block: Sequence[str], 
         out["watch"] = True
         out["watch_words"] = ("regime watch: the US market reads %s; a watched state, not held "
                               "(TFB_PLAN_REGIME_BLOCK)" % reg["text"])
+    return out
+
+
+# 1.27.0 [STATE] ------------------------------------------------------------------
+def state_mode() -> str:
+    """1.27.0 [STATE]: off (default) | observe | enforce; any other word is off."""
+    v = _env("TFB_PLAN_STATE", "off").lower()
+    return v if v in ("off", "observe", "enforce") else "off"
+
+
+def state_rule(reg: Optional[Dict[str, Any]], mode: str, ccy: Sequence[str], half_pct: float = 50.0,
+               shock_picks: int = 1, deep_pct: float = 20.0, risk_calm: float = 40.0,
+               risk_other: float = 30.0) -> Dict[str, Any]:
+    """PURE (1.27.0). What a cut does in each state of the US market: {"mode", "applies", "state", "rising", "deep",
+    "size_mult", "picks", "risk_max", "hold", "words", "note", "ccy"}. `reg` = scripts.market_regime.read() or None;
+    a regime that was not read changes nothing ("applies" False). Calm, or a shock that is rising: the usual size
+    and `risk_calm`. A shock still falling: `half_pct` % of the size, `shock_picks` name(s), `risk_other`. Weak: no
+    change here (the regime rule's block list holds the buy). `deep_pct` % or more under the high and not rising:
+    "hold". Rising = 5-session change above zero and the close above its 10-session average; unknown is not rising."""
+    out = {"mode": mode, "applies": False, "state": "", "rising": False, "deep": False, "size_mult": 1.0,
+           "picks": None, "risk_max": risk_other, "hold": False, "words": "", "note": "", "ccy": tuple(ccy)}
+    if mode == "off":
+        return out
+    if not reg or not reg.get("ok"):
+        out["note"] = "market state not read (%s): the state rule is not applied" % ((reg or {}).get("why") or "no read")
+        return out
+    label, m = reg["label"], reg.get("metrics") or {}
+    state = "calm" if label == "calm" else "weak" if label == "weak" else "shock"
+    r5, vs10, dd = m.get("r5"), m.get("vs10"), m.get("dd")
+    rising = r5 is not None and vs10 is not None and r5 > 0 and vs10 > 0
+    deep = dd is not None and dd <= -abs(deep_pct)
+    out.update({"applies": True, "state": state, "rising": rising, "deep": deep})
+    if deep and not rising:
+        out["hold"] = True
+        out["words"] = ("US market is %.0f%% under its high and not rising: no new US buy until it turns up "
+                        "(deep-fall guard, %g%%)" % (abs(dd), deep_pct))
+    elif state == "calm" or (state == "shock" and rising):
+        out["risk_max"] = risk_calm
+        out["words"] = "US market is %s: the usual size, risk limit %g" % (
+            "calm" if state == "calm" else "in a shock and rising", risk_calm)
+    elif state == "shock":
+        out["size_mult"] = max(0.0, min(1.0, half_pct / 100.0))
+        out["picks"] = max(1, int(shock_picks))
+        out["words"] = ("US market is in a shock and still falling: %g%% of the size, %d new name(s) a cut, "
+                        "risk limit %g" % (half_pct, out["picks"], risk_other))
+    else:
+        out["words"] = "US market is weak: the regime rule's block list decides the buy, risk limit %g" % risk_other
+    out["note"] = "US market state: %s, %s (%s)" % (state, "rising" if rising else "not rising",
+                                                     reg.get("text") or label)
     return out
 
 
@@ -1082,6 +1148,11 @@ def knobs() -> Dict[str, Any]:
         "regime_ccy": [c.strip().upper() for c in _env("TFB_PLAN_REGIME_CCY", "USD").split(",") if c.strip()],
         "regime_watch": [x for x in (p.strip().lower() for p in _env(                # 1.17.0 [REGIME-WATCH]
             "TFB_PLAN_REGIME_WATCH", "weak,stress").split(",")) if x in REGIME_LABELS and x != "calm"],
+        "state_mode": state_mode(),                                               # 1.27.0 [STATE]
+        "state_half_pct": _env_num("TFB_PLAN_STATE_HALF_PCT", 50, 0, 100),
+        "state_shock_picks": int(_env_num("TFB_PLAN_STATE_SHOCK_PICKS", 1, 1, 5)),
+        "state_deep_pct": _env_num("TFB_PLAN_STATE_DEEP_PCT", 20, 5, 60),
+        "ev_risk_max_calm": _env_num("TFB_PLAN_EV_RISK_MAX_CALM", 40, 1, 100),
         "sector_watch": watch_mode("TFB_PLAN_SECTOR_WATCH"),                      # 1.17.0 [SECTOR-WATCH]
         "group_strength": watch_mode("TFB_PLAN_GROUP_STRENGTH"),                  # 1.17.0 [GROUP-STRENGTH]
         "ranker": ranker_mode(),                                                  # 1.11.0 [RANKER]
@@ -1865,13 +1936,19 @@ def pre_exdiv_amount(labels: str, quote_at: Optional[_dt.datetime], plan_date: O
 
 
 def keep_size_plan(picks: Sequence[Dict[str, Any]], entries: Dict[str, float], prior: Dict[str, Any],
-                   deployable: float, cap: float, min_ticket: float) -> Dict[str, Any]:
+                   deployable: float, cap: float, min_ticket: float,
+                   caps: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     """1.16.0 [KEEP-SIZE] (pure): the shares of each pick when a pick kept from the previous plan keeps that plan's
     shares. {"applies", "why", "qty": {symbol: shares}, "kept": [symbols], "wait": {symbol: (SAR left per new pick,
     what it is below)}}. A kept pick takes the cap's shares when the cap allows fewer; the new picks share what is
-    left, each up to the cap; a new pick under one share or under the minimum ticket waits (the last one first)."""
+    left, each up to the cap; a new pick under one share or under the minimum ticket waits (the last one first).
+    1.27.0: `caps` = {symbol: its own cap} where a name's cap is under the plan's (the state rule's cut); None = `cap`
+    for every name, value for value."""
     def px(p: Dict[str, Any]) -> float:
         return entries[p["symbol"]] * FX_TO_SAR[p["ccy"]]
+
+    def own(p: Dict[str, Any]) -> float:
+        return min(cap, (caps or {}).get(p["symbol"], cap))
 
     def shares(p: Dict[str, Any]) -> int:
         try:
@@ -1884,7 +1961,7 @@ def keep_size_plan(picks: Sequence[Dict[str, Any]], entries: Dict[str, float], p
     if not kept:
         out["why"] = "no pick is kept from the previous plan"
         return out
-    qty = {p["symbol"]: (shares(p) if shares(p) * px(p) <= cap + 1e-6 else int(cap // px(p))) for p in kept}
+    qty = {p["symbol"]: (shares(p) if shares(p) * px(p) <= own(p) + 1e-6 else int(own(p) // px(p))) for p in kept}
     used = sum(qty[p["symbol"]] * px(p) for p in kept)
     if used > deployable + 1e-6:
         out["why"] = "the cash no longer covers the kept sizes"
@@ -1893,14 +1970,16 @@ def keep_size_plan(picks: Sequence[Dict[str, Any]], entries: Dict[str, float], p
     a = 0.0
     while new:
         a = min(cap, (deployable - used) / len(new))
-        under = [p for p in new if px(p) <= 0 or int(a // px(p)) * px(p) < max(min_ticket, px(p)) - 1e-6]
+        under = [p for p in new
+                 if px(p) <= 0 or int(min(a, own(p)) // px(p)) * px(p) < max(min_ticket, px(p)) - 1e-6]
         if not under:
             break
         drop = under[-1]
-        out["wait"][drop["symbol"]] = (a, "one share" if px(drop) <= 0 or int(a // px(drop)) <= 0 else "the minimum ticket")
+        out["wait"][drop["symbol"]] = (min(a, own(drop)), "one share" if px(drop) <= 0
+                                       or int(min(a, own(drop)) // px(drop)) <= 0 else "the minimum ticket")
         new.remove(drop)
     for p in new:
-        qty[p["symbol"]] = int(a // px(p))
+        qty[p["symbol"]] = int(min(a, own(p)) // px(p))
     out.update({"applies": True, "qty": qty, "kept": [p["symbol"] for p in kept]})
     return out
 
@@ -2026,9 +2105,18 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                                                                                          dt["cost_pct"]))
         if ed is None:
             c["labels"].append("earnings date not on the calendar")
+        st = k.get("state") or {}                                                 # 1.27.0 [STATE]
+        st_on = bool(st.get("applies")) and c["ccy"] in st.get("ccy", ())
+        st_live = st_on and st.get("mode") == "enforce"
         if k.get("ev_mode", "off") != "off":
-            c["ev"], ev_label = evidence_rule(q["symbol"], src, k["ev_risk_max"], k["ev_upside_min"])
+            c["ev"], ev_label = evidence_rule(q["symbol"], src, st["risk_max"] if st_live else k["ev_risk_max"],
+                                              k["ev_upside_min"])
             c["labels"].append(ev_label)
+            if st_on and not st_live and st["risk_max"] != k["ev_risk_max"]:
+                alt = evidence_rule(q["symbol"], src, st["risk_max"], k["ev_upside_min"])[0]
+                if alt != c["ev"]:
+                    c["labels"].append("[observe] state rule: at risk limit %g the evidence rule would read %s" % (
+                        st["risk_max"], alt))
             if k["ev_mode"] == "on" and c["ev"] != "PASS" and not reason:
                 reason = "evidence rule not met"
         cap_mode, roi12 = k.get("roi_cap", "off"), q.get("roi12")
@@ -2047,6 +2135,13 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 c["labels"].append("[observe] " + rg["words"])
         elif rg.get("watch") and c["ccy"] in rg.get("ccy", ()):                  # 1.17.0 [REGIME-WATCH]: a label
             c["labels"].append("[observe] " + rg["watch_words"])
+        if st_on and st.get("hold"):                                              # 1.27.0 [STATE]: the deep-fall guard
+            if st_live and not reason:
+                reason = st["words"]
+            elif not st_live:
+                c["labels"].append("[observe] state rule: " + st["words"])
+        elif st_on and (st.get("size_mult", 1.0) < 1.0 or st["risk_max"] != k["ev_risk_max"]):
+            c["labels"].append(("state rule: " if st_live else "[observe] state rule: ") + st["words"])
         ll = k.get("loss") or {}                                                  # 1.19.0 [LOSS-LIMIT]: the account
         if ll.get("blocks"):
             if ll.get("mode") == "on" and not reason:
@@ -2201,6 +2296,21 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 held_sec[hs] = held_sec.get(hs, 0) + 1
     deployable = max(0.0, cash_sar - k["floor_pct"] / 100.0 * nav)
     cap = min(k["weight_pct"] / 100.0 * nav, k["risk_pct"] / 100.0 * nav / (k["stop_pct"] / 100.0))
+    max_picks = k["picks"]
+    # 1.27.0 [STATE]: a falling shock cuts the size and the count of the names priced in the state rule's currencies
+    # only - the US market's state does not size a name of another market (Codex P2 on #1199)
+    stt = k.get("state") or {}
+    st_cut = bool(stt.get("applies")) and stt.get("mode") == "enforce" and stt.get("size_mult", 1.0) < 1.0
+    st_ccy = tuple(stt.get("ccy", ())) if st_cut else ()
+    st_picks = min(max_picks, stt.get("picks") or max_picks) if st_cut else max_picks
+
+    def cap_of(p: Dict[str, Any]) -> float:
+        """The most one name may take, in SAR: the cap, cut by the state rule for a name in its currencies."""
+        return cap * stt["size_mult"] if p.get("ccy") in st_ccy else cap
+
+    def amt(p: Dict[str, Any], a: float) -> float:
+        """What `p` takes of an equal share `a`: never over its own cap."""
+        return min(a, cap_of(p))
 
     def entry_of(p: Dict[str, Any]) -> Tuple[float, str]:
         """(the entry price, the ex-dividend label or '') of one name; it changes nothing."""
@@ -2235,10 +2345,11 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         chosen: List[Dict[str, Any]] = []
         left: List[Tuple[Dict[str, Any], Tuple]] = []
         per: Dict[str, int] = {}
+        n_cut = 0                                                               # 1.27.0: the names the state rule cut
         for c in names:
             shown = c["sector"] or "?"
             sec = sector_key(c["sector"]) or "?"                                    # 1.10.1: counted under GICS
-            if len(chosen) >= k["picks"]:
+            if len(chosen) >= max_picks or (c.get("ccy") in st_ccy and n_cut >= st_picks):
                 left.append((c, ("next",)))
             elif per.get(sec, 0) >= max(1, max_per_sector):
                 left.append((c, ("sector", shown, per[sec])))
@@ -2247,30 +2358,31 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             else:
                 per[sec] = per.get(sec, 0) + 1
                 chosen.append(c)
+                n_cut += 1 if c.get("ccy") in st_ccy else 0
         first = list(chosen)
         while chosen:
-            a = min(cap, deployable / len(chosen))
+            a = min(max(cap_of(p) for p in chosen), deployable / len(chosen))
             # the ticket that is published is whole shares, so the minimum is tested on that amount
-            under = [p for p in chosen if whole(p, a) <= 0 or whole(p, a) < k["min_ticket"]]
+            under = [p for p in chosen if whole(p, amt(p, a)) <= 0 or whole(p, amt(p, a)) < k["min_ticket"]]
             if a < k["min_ticket"]:
                 drop, what = chosen[-1], "the minimum ticket"
             elif under:
                 drop = under[-1]
-                what = "one share" if whole(drop, a) <= 0 else "the minimum ticket in whole shares"
+                what = "one share" if whole(drop, amt(drop, a)) <= 0 else "the minimum ticket in whole shares"
             else:
                 # 1.25.0 [COST]: the ticket's round-trip commission is tested as the minimum ticket is, on the shares
                 # the plan would publish at the entry price; the lowest-placed pick over the limit gives way
-                dear = [p for p in chosen if fee_over(*shares_at(p, a), p["ccy"], k)] if fee else []
+                dear = [p for p in chosen if fee_over(*shares_at(p, amt(p, a)), p["ccy"], k)] if fee else []
                 if not dear:
                     break
                 drop = dear[-1]
-                n, e = shares_at(drop, a)
+                n, e = shares_at(drop, amt(drop, a))
                 left.append((drop, ("fee", round_trip_fee(n, e, k)[1], n)))
                 chosen.remove(drop)
                 continue
-            left.append((drop, ("cash", a, what)))
+            left.append((drop, ("cash", amt(drop, a), what)))
             chosen.remove(drop)
-        return chosen, left, (min(cap, deployable / len(chosen)) if chosen else 0.0), first
+        return chosen, left, (min(max(cap_of(p) for p in chosen), deployable / len(chosen)) if chosen else 0.0), first
 
     def why_not(c: Dict[str, Any], why: Tuple) -> str:
         if why[0] == "next":
@@ -2295,8 +2407,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             # 1.25.0 [COST] (Codex P2 on #1146): with the commission test on, the arm records the ticket that test
             # read - the shares at the entry price - so it holds no ticket the test would have refused (an
             # ex-dividend entry buys more shares than the source price does). Off and observe record as 1.13.0 did.
-            qty, at = (shares_at(c, b_alloc) if costm == "on"
-                       else (int(b_alloc // (c["price"] * FX_TO_SAR[c["ccy"]])), c["price"]))
+            qty, at = (shares_at(c, amt(c, b_alloc)) if costm == "on"
+                       else (int(amt(c, b_alloc) // (c["price"] * FX_TO_SAR[c["ccy"]])), c["price"]))
             arm.append({"symbol": c["symbol"], "qty": qty, "entry": at})
             c["labels"].append("[observe] upside arm: %d share(s) at %s (the plan's cash, sector and holdings "
                                "checks)" % (qty, fmt(at)))
@@ -2311,8 +2423,9 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         picks_, left_, alloc_, first_ = choose(names, fee)
         priced_ = {c["symbol"]: entry_of(c) for c in first_}
         entries_: Dict[str, float] = {s: e for s, (e, _) in priced_.items()}
-        sized_ = {p["symbol"]: int(alloc_ // (entries_[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks_}
-        ks_ = (keep_size_plan(first_, entries_, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"])
+        sized_ = {p["symbol"]: int(amt(p, alloc_) // (entries_[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks_}
+        ks_ = (keep_size_plan(first_, entries_, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"],
+                              {c["symbol"]: cap_of(c) for c in first_} if st_cut else None)
                if ksm in ("observe", "on") else None)
         if fee and ks_ and ks_["applies"] and any(                              # 1.25.0 [COST]: a kept or new size
                 fee_over(ks_["qty"][c["symbol"]], entries_[c["symbol"]], c["ccy"], k)
@@ -2930,8 +3043,16 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             else:
                 _out("cash for sizing: from the %s | snapshot %s" % (             # no amount in the run log
                     cash_from, snap_at if snap is not None else "not read"))
+                reg = None
+                if k.get("regime_mode", "off") != "off" or k.get("state_mode", "off") != "off":
+                    reg = regime if regime is not None else _read_regime(now)   # one read per cut for both rules
+                if k.get("state_mode", "off") != "off":                  # 1.27.0 [STATE]
+                    k["state"] = state_rule(reg, k["state_mode"], k["regime_ccy"], k["state_half_pct"],
+                                            k["state_shock_picks"], k["state_deep_pct"], k["ev_risk_max_calm"],
+                                            k["ev_risk_max"])
+                    _out("%s%s - %s" % (k["state"]["note"], (": " + k["state"]["words"]) if k["state"]["words"]
+                                        else "", k["state_mode"]))
                 if k.get("regime_mode", "off") != "off":                 # 1.10.0 [REGIME]: one read per cut
-                    reg = regime if regime is not None else _read_regime(now)
                     k["regime"] = regime_rule(reg, k["regime_mode"], k["regime_block"], k["regime_ccy"],
                                               k.get("regime_watch", ()))
                     _out(k["regime"]["note"] + (" - %s" % k["regime_mode"] if k["regime"]["blocks"] else ""))

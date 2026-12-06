@@ -339,7 +339,7 @@ def test_a6_the_run_shows_it(monkeypatch):
 
 # ----------------------------------------------------------------------------- A7 knobs, workflow, pin
 def test_a7_knobs_workflow_pin_version(monkeypatch):
-    assert ep.__version__ in ("1.10.0", "1.11.0") and "1.10.0 (4 Dec 2026)" in (ep.__doc__ or "")   # 6 Dec: 1.11.0
+    assert ep.__version__ in ("1.10.0", "1.11.0", "1.12.0") and "1.10.0 (4 Dec 2026)" in (ep.__doc__ or "")
     k = ep.knobs()
     assert k["news_asof"] is True and k["lot_carry"] == "observe"
     monkeypatch.setenv("TFB_EXIT_NEWS_ASOF", "off")
@@ -348,6 +348,6 @@ def test_a7_knobs_workflow_pin_version(monkeypatch):
     wf = yaml.safe_load((ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8"))
     step = [s for s in wf["jobs"]["exit_plan"]["steps"] if "exit_plan.py" in str(s.get("run", ""))][0]
     assert step["env"]["TFB_EXIT_NEWS_ASOF"] == "${{ vars.TFB_EXIT_NEWS_ASOF || 'on' }}"
-    assert step["env"]["TFB_EXIT_LOT_CARRY"] == "${{ vars.TFB_EXIT_LOT_CARRY || 'observe' }}"
+    assert step["env"]["TFB_EXIT_LOT_CARRY"] == "${{ vars.TFB_EXIT_LOT_CARRY || 'on' }}"
     assert '("exit_plan", "%s", "exit plan")' % ep.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_exit_plan_v1100_news_asof.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

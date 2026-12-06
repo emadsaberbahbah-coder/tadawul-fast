@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.140 (2026-12-06) -- AN OLD SOURCE HOLDS BACK THE STEP, NOT THE DECISION
+# VERSION 1.1.141 (2026-12-06) -- THE MARKET'S STATE CHOOSES THE RULES
+#
+# v1.1.141: run tests/test_daily_plan_v1270_state.py (daily_plan 1.27.0
+# [STATE] and market_regime 1.1.0: the buy rule and the risk limit follow the
+# US market's state), tests/test_exit_plan_v1120_state.py (exit_plan 1.12.0
+# [STATE]: the exits follow it too); tests/test_bq_views.py case v73 covers
+# views 1.42.0 (v_market_state, the scorecard and the limits split by the
+# market's state, the tracked names and their rank trial - research only).
+#
+# (1.1.140, 2026-12-06: AN OLD SOURCE HOLDS BACK THE STEP, NOT THE DECISION)
 #
 # v1.1.140: run tests/test_tap_v1130_keep_decision.py (today_action_plan
 # 1.13.0 [KEEP-DECISION]: a US holding the Exit Plan sells keeps the final
@@ -1669,6 +1678,7 @@ jobs:
             tests/test_daily_plan_v1240_profit_test.py \
             tests/test_daily_plan_v1250_cost.py \
             tests/test_daily_plan_v1260_price_time.py \
+            tests/test_daily_plan_v1270_state.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \
@@ -1731,6 +1741,7 @@ jobs:
             tests/test_exit_plan_offers.py \
             tests/test_exit_plan_v1100_news_asof.py \
             tests/test_exit_plan_v1110_sj_sector.py \
+            tests/test_exit_plan_v1120_state.py \
             tests/test_holding_read.py \
             tests/test_consistency_check.py \
             tests/test_cash_cells.py \

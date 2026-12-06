@@ -1,7 +1,22 @@
 # =============================================================================
 # 🎯 Exit Plan - the stop and the target of every holding, reviewed every morning
 # -----------------------------------------------------------------------------
-# VERSION 1.11.0 (2026-12-06)
+# VERSION 1.12.0 (2026-12-06)
+# 1.12.0: THE EXITS FOLLOW THE US MARKET'S STATE (exit_plan 1.12.0 [STATE];
+# owner, 6 Dec 2026 16:17 Riyadh: build and apply every pending improvement
+# now). TFB_EXIT_STATE enforce (here) | observe | off (the code's default).
+# While the US market is calm or rising out of a shock, a US share's trail is
+# TFB_EXIT_WIDE_TRAIL_ATR (4) x ATR and no half is sold at the first target;
+# a lot bought then, on or after TFB_EXIT_STATE_FROM (2026-12-07), has a
+# first stop of TFB_EXIT_WIDE_ATR_INIT (4) x ATR between
+# TFB_EXIT_WIDE_MIN_PCT (10) and TFB_EXIT_WIDE_MAX_PCT (15) %. In a weak or
+# falling market the 1.11.0 rule applies. A first stop reached on a day the
+# market is in a shock and still falling is not a SELL above
+# TFB_EXIT_STATE_FLOOR_PCT (15) % under the entry. The same decision switches
+# TFB_EXIT_LOT_CARRY on (was observe). The market-turn sell rule stays a
+# note: the study found selling in a weak or shocked market the costliest
+# exit. Rollback: TFB_EXIT_STATE=off, TFB_EXIT_LOT_CARRY=observe.
+# (1.11.0, 2026-12-06)
 #
 # 1.11.0: A US SHARE'S FALL IS ALSO READ AGAINST ITS SECTOR FUND (exit_plan
 # 1.11.0 [SJ-SECTOR]; owner, 6 Dec 2026 10:48 Riyadh). The stop judgment note
@@ -191,7 +206,15 @@ jobs:
           # 1.9.0: a share at the broker and not yet in the ledger is a provisional row of HOLDINGS
           TFB_EXIT_CAPTURE_LOTS: ${{ vars.TFB_EXIT_CAPTURE_LOTS || 'on' }}
           TFB_EXIT_NEWS_ASOF: ${{ vars.TFB_EXIT_NEWS_ASOF || 'on' }}
-          TFB_EXIT_LOT_CARRY: ${{ vars.TFB_EXIT_LOT_CARRY || 'observe' }}
+          TFB_EXIT_LOT_CARRY: ${{ vars.TFB_EXIT_LOT_CARRY || 'on' }}
+          # 1.12.0 [STATE]: the exits follow the US market's state
+          TFB_EXIT_STATE: ${{ vars.TFB_EXIT_STATE || 'enforce' }}
+          TFB_EXIT_STATE_FROM: ${{ vars.TFB_EXIT_STATE_FROM || '2026-12-07' }}
+          TFB_EXIT_WIDE_ATR_INIT: ${{ vars.TFB_EXIT_WIDE_ATR_INIT || '4' }}
+          TFB_EXIT_WIDE_MIN_PCT: ${{ vars.TFB_EXIT_WIDE_MIN_PCT || '10' }}
+          TFB_EXIT_WIDE_MAX_PCT: ${{ vars.TFB_EXIT_WIDE_MAX_PCT || '15' }}
+          TFB_EXIT_WIDE_TRAIL_ATR: ${{ vars.TFB_EXIT_WIDE_TRAIL_ATR || '4' }}
+          TFB_EXIT_STATE_FLOOR_PCT: ${{ vars.TFB_EXIT_STATE_FLOOR_PCT || '15' }}
           TFB_EXIT_CAPTURE_LOT_DAYS: ${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}
           TFB_IBKR_CAPTURE: ${{ vars.TFB_IBKR_CAPTURE || 'on' }}
           TFB_IBKR_CAPTURE_FOLDER_ID: ${{ vars.TFB_IBKR_CAPTURE_FOLDER_ID || '1WbO2y3xMzPU0lKQ3gHJQ28L19IIAQdNH' }}

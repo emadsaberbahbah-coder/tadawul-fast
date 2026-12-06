@@ -247,7 +247,7 @@ def test_s7_a_fund_not_read_adds_nothing_and_the_log_names_none(monkeypatch, cap
 
 # ----------------------------------------------------------------------------- S8 knobs, info, workflow, pins
 def test_s8_knobs_info_workflow_pins(monkeypatch):
-    assert ep.__version__ == "1.11.0" and "VERSION 1.11.0 (2026-12-06)" in (ep.__doc__ or "")
+    assert ep.__version__ in ("1.11.0", "1.12.0") and "1.11.0 (6 Dec 2026): A US SHARE'S FALL" in (ep.__doc__ or "")
     assert ep.knobs()["sj_sector"] == "observe"
     for word, want in (("off", "off"), ("0", "off"), ("No", "off"), ("observe", "observe"), ("on", "observe"), ("x", "observe")):
         monkeypatch.setenv("TFB_EXIT_SJ_SECTOR", word)
@@ -257,8 +257,8 @@ def test_s8_knobs_info_workflow_pins(monkeypatch):
     assert (info["KD1.US"]["sector"], info["KD1.US"]["industry"]) == ("Financial Services", "Banks - Regional")
     assert ep.stop_judgment_rule(K(sj_sector="off")).endswith("changes no action.")
     raw = (ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8")
-    assert "# VERSION 1.11.0 (2026-12-06)" in raw
+    assert "# VERSION 1.11.0 (2026-12-06)" in raw or "# (1.11.0, 2026-12-06)" in raw
     step = [s for s in yaml.safe_load(raw)["jobs"]["exit_plan"]["steps"] if "exit_plan.py" in str(s.get("run", ""))][0]
     assert step["env"]["TFB_EXIT_SJ_SECTOR"] == "${{ vars.TFB_EXIT_SJ_SECTOR || 'observe' }}"
-    assert '("exit_plan", "1.11.0", "exit plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert '("exit_plan", "%s", "exit plan")' % ep.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_exit_plan_v1110_sj_sector.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

@@ -2,7 +2,12 @@
 """
 scripts/market_regime.py - the US market regime, for the live plan
 ==================================================================
-VERSION 1.0.0 (2026-11-18)
+VERSION 1.1.0 (2026-12-06) - first written 2026-11-18 (1.0.0)
+1.1.0 [STATE]: the three market states of the study of 6 Dec 2026 (calm, weak, shock) with "rising" (the
+5-session change above zero and the close above its 10-session average) and "deep" (20 % or more under the
+250-session high): state_of(), the "state", "rising" and "deep" keys of read(), and states_by_day() /
+read_states() for a rule that needs the state of an earlier session (exit_plan 1.12.0). metrics() adds "vs10".
+The five labels and every figure of 1.0.0 are unchanged.
 
 WHY (owner, Wed 18 Nov 2026 14:51 and 14:56 Riyadh, after two weeks of market shocks: "do we need to change the
 limits ... or the scoring? ... on a scientific basis and continuous learning" - "yes, let's start building and
@@ -42,7 +47,7 @@ if __package__ in (None, ""):
 
 from scripts.exit_plan import YAHOO_HOSTS, YAHOO_UA, parse_chart, split_open_session  # noqa: E402
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 UTC = _dt.timezone.utc
 LABELS = ("crash_day", "drawdown", "stress", "weak", "calm")
 PATH = "/v8/finance/chart/{sym}?range=2y&interval=1d"
@@ -66,6 +71,7 @@ def metrics(closes: Sequence[float], vix: Optional[float]) -> Dict[str, Optional
             "r5": _pct(c, closes[-6]) if n >= 6 else None,
             "r20": _pct(c, closes[-21]) if n >= 21 else None,
             "vs50": _pct(c, sum(closes[-50:]) / 50.0) if n >= 50 else None,
+            "vs10": _pct(c, sum(closes[-10:]) / 10.0) if n >= 10 else None,     # 1.1.0 [STATE]
             "vol20": vol,
             "dd": _pct(c, max(closes[-250:])),
             "vix": vix}
@@ -88,6 +94,36 @@ def classify(m: Dict[str, Optional[float]]) -> str:
     if m.get("vs50") is not None and m["vs50"] < 0:
         return "weak"
     return "calm"
+
+
+SHOCK_LABELS = ("stress", "drawdown", "crash_day")
+DEEP_PCT = 20.0
+
+
+def state_of(label: str, m: Dict[str, Optional[float]], deep_pct: float = DEEP_PCT) -> Dict[str, Any]:
+    """1.1.0 [STATE] PURE: {"state": calm | weak | shock, "rising", "deep"}. Shock groups stress, drawdown and crash
+    day. Rising = the 5-session change above zero AND the close above its 10-session average; a figure that is not
+    known is never rising and never deep."""
+    state = "calm" if label == "calm" else "weak" if label == "weak" else "shock"
+    r5, vs10, dd = m.get("r5"), m.get("vs10"), m.get("dd")
+    return {"state": state,
+            "rising": r5 is not None and vs10 is not None and r5 > 0 and vs10 > 0,
+            "deep": dd is not None and dd <= -abs(deep_pct)}
+
+
+def states_by_day(spy: Sequence[Any], vix: Sequence[Any], deep_pct: float = DEEP_PCT) -> Dict[_dt.date, Dict[str, Any]]:
+    """1.1.0 [STATE] PURE: the label and the state of every session that has 50 sessions before it (bars oldest
+    first, as _bars returns them). The VIX close is that session's own, as in read()."""
+    vix_at = {b[0]: b[4] / (b[5] or 1.0) for b in vix}
+    closes = [b[4] for b in spy]
+    out: Dict[_dt.date, Dict[str, Any]] = {}
+    for i in range(50, len(spy)):
+        m = metrics(closes[: i + 1], vix_at.get(spy[i][0]))
+        label = classify(m)
+        row = state_of(label, m, deep_pct)
+        row["label"] = label
+        out[spy[i][0]] = row
+    return out
 
 
 def describe(label: str, m: Dict[str, Optional[float]], day: Optional[_dt.date]) -> str:
@@ -140,4 +176,23 @@ def read(now: Optional[_dt.datetime] = None, opener: Optional[Callable[..., Any]
     vix = next((b[4] / (b[5] or 1.0) for b in vix_bars if b[0] == day), None)
     m = metrics([b[4] for b in spy], vix)
     label = classify(m)
-    return {"ok": True, "label": label, "date": day, "metrics": m, "text": describe(label, m, day)}
+    out = {"ok": True, "label": label, "date": day, "metrics": m, "text": describe(label, m, day)}
+    out.update(state_of(label, m))                                              # 1.1.0 [STATE]
+    return out
+
+
+def read_states(now: Optional[_dt.datetime] = None, opener: Optional[Callable[..., Any]] = None,
+                deep_pct: float = DEEP_PCT, max_age_days: int = 5) -> Dict[str, Any]:
+    """1.1.0 [STATE]: {"ok", "by_day", "last"} - the state of every session read (states_by_day), or
+    {"ok": False, "why"}. One read of the same two series as read(), with read()'s freshness test: a history whose
+    last session is more than `max_age_days` old is refused, so an old shock or an old calm never stands for today
+    (Codex P2 on #1199)."""
+    now = now or _dt.datetime.now(UTC)
+    opener = opener or _default_opener
+    spy = _bars("SPY", opener, now.timestamp())
+    if len(spy) < 51:
+        return {"ok": False, "why": "S&P 500 fund history not read (%d sessions)" % len(spy)}
+    if (now.date() - spy[-1][0]).days > max_age_days:
+        return {"ok": False, "why": "the last S&P 500 fund session read is %s" % spy[-1][0].isoformat()}
+    by_day = states_by_day(spy, _bars("%5EVIX", opener, now.timestamp()), deep_pct)
+    return {"ok": True, "by_day": by_day, "last": spy[-1][0]}
