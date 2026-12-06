@@ -246,6 +246,69 @@ def test_s7_read_carries_the_state_and_read_states_reads_once(monkeypatch):
     assert mr.read_states(now) == {"ok": False, "why": "S&P 500 fund history not read (30 sessions)"}
 
 
+# ----------------------------------------------------------------------------- S9 (Codex P2 on #1199)
+QUAL_SA = [qrow(1, "SA1.SR", "Materials", 30, ""), qrow(2, "SA2.SR", "Financials", 30, ""),
+           qrow(3, "SA3.SR", "Energy", 30, "")]
+SRC_SA = [SRC_EV[0], ["SA1.SR", "", "SAR", "Materials", "100", "", "20", "130"],
+          ["SA2.SR", "", "SAR", "Financials", "50", "", "20", "65"],
+          ["SA3.SR", "", "SAR", "Energy", "25", "", "20", "33"]]
+QUAL_MIX = [qrow(1, "LOW1.US", "Technology", 30, ""), qrow(2, "SA1.SR", "Materials", 30, ""),
+            qrow(3, "MID1.US", "Energy", 30, ""), qrow(4, "SA2.SR", "Financials", 30, "")]
+SRC_MIX = [SRC_EV[0], SRC3[1], SRC3[2], SRC_SA[1], SRC_SA[2]]
+
+
+def test_s9_the_cut_acts_only_on_the_names_in_the_state_rules_currencies():
+    def run(qual, src, k):
+        return dp.decide(dp.read_qualified(board(qual=qual)), dp.read_sources([src]), {}, lots(), 33125.0, 4, k)
+
+    def sized(p):
+        return [(c["symbol"], c["qty"]) for c in p["picks"]]
+
+    # a plan of Tadawul names only: the US market's state sizes none of them and leaves none out
+    base = run(QUAL_SA, SRC_SA, K())
+    assert [s for s, _ in sized(base)] == ["SA1.SR", "SA2.SR", "SA3.SR"]
+    cut = run(QUAL_SA, SRC_SA, K(state=rule(FALLING)))
+    assert sized(cut) == sized(base) and cut["per_pick"] == base["per_pick"] and not cut["pipeline"]
+    assert not any("state rule" in x for c in cut["picks"] for x in c["labels"])
+    # a mixed plan: one US name, at half its cap; the Tadawul names keep their count and their equal share
+    cap = run(QUAL_MIX, SRC_MIX, K(picks=1))["per_pick"]                 # one pick: the size cap binds
+    mix = run(QUAL_MIX, SRC_MIX, K(picks=4, state=rule(FALLING)))
+    assert [s for s, _ in sized(mix)] == ["LOW1.US", "SA1.SR", "SA2.SR"]
+    share = mix["per_pick"]
+    assert share == pytest.approx(mix["deployable"] / 3) and cap / 2 < share < cap
+    got = dict(sized(mix))
+    assert got["LOW1.US"] == int((cap / 2) // (50 * dp.FX_TO_SAR["USD"])) == 29        # not the equal share's 42
+    assert got["SA1.SR"] == int(share // 100) == 80 and got["SA2.SR"] == int(share // 50) == 161
+    assert [(c["symbol"], c["waiting"]) for c in mix["pipeline"]] == [("MID1.US", "next in line (rank 3)")]
+    # the same plan without the cut buys all four; a calm market changes nothing
+    four = run(QUAL_MIX, SRC_MIX, K(picks=4))
+    assert len(four["picks"]) == 4 and sized(run(QUAL_MIX, SRC_MIX, K(picks=4, state=rule(CALM)))) == sized(four)
+    # keep-size with a cut name: a kept US pick takes its own (cut) cap's shares, a kept Tadawul pick keeps its size
+    ks = dp.keep_size_plan([{"symbol": "LOW1.US", "ccy": "USD"}, {"symbol": "SA1.SR", "ccy": "SAR"}],
+                           {"LOW1.US": 50.0, "SA1.SR": 100.0}, {"LOW1.US": 59, "SA1.SR": 80}, 24000.0, cap, 1000.0,
+                           {"LOW1.US": cap / 2, "SA1.SR": cap})
+    assert ks["applies"] and ks["qty"] == {"LOW1.US": 29, "SA1.SR": 80}
+    same = dp.keep_size_plan([{"symbol": "LOW1.US", "ccy": "USD"}], {"LOW1.US": 50.0}, {"LOW1.US": 59}, 24000.0, cap,
+                             1000.0)
+    assert same["qty"] == {"LOW1.US": 59}                                # no caps: the plan's cap, as 1.16.0
+
+
+def test_s9_read_states_refuses_a_stale_history(monkeypatch):
+    days = [dt.date(2026, 8, 1) + dt.timedelta(days=i) for i in range(80)]
+    bars = {"SPY": [(d, 100.0, 100.0, 100.0, 100.0, 1.0) for d in days],
+            "%5EVIX": [(d, 15.0, 15.0, 15.0, 15.0, 1.0) for d in days]}
+    monkeypatch.setattr(mr, "_bars", lambda ysym, opener, now_ts, timeout=20.0: list(bars.get(ysym, [])))
+    last = days[-1]                                                      # 19 Oct 2026
+
+    def at(n):
+        return dt.datetime.combine(last + dt.timedelta(days=n), dt.time(12, 0), tzinfo=mr.UTC)
+
+    assert mr.read_states(at(5))["ok"] and mr.read(at(5))["ok"]          # five days: a long weekend still reads
+    stale = {"ok": False, "why": "the last S&P 500 fund session read is 2026-10-19"}
+    assert mr.read_states(at(6)) == stale and mr.read(at(6)) == stale    # the reader of the exits refuses as read() does
+    assert mr.read_states(at(30), max_age_days=40)["ok"]
+
+
 # ----------------------------------------------------------------------------- S8
 def test_s8_knobs_workflow_and_pins(monkeypatch):
     k = dp.knobs()

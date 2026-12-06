@@ -182,13 +182,17 @@ def read(now: Optional[_dt.datetime] = None, opener: Optional[Callable[..., Any]
 
 
 def read_states(now: Optional[_dt.datetime] = None, opener: Optional[Callable[..., Any]] = None,
-                deep_pct: float = DEEP_PCT) -> Dict[str, Any]:
+                deep_pct: float = DEEP_PCT, max_age_days: int = 5) -> Dict[str, Any]:
     """1.1.0 [STATE]: {"ok", "by_day", "last"} - the state of every session read (states_by_day), or
-    {"ok": False, "why"}. One read of the same two series as read()."""
+    {"ok": False, "why"}. One read of the same two series as read(), with read()'s freshness test: a history whose
+    last session is more than `max_age_days` old is refused, so an old shock or an old calm never stands for today
+    (Codex P2 on #1199)."""
     now = now or _dt.datetime.now(UTC)
     opener = opener or _default_opener
     spy = _bars("SPY", opener, now.timestamp())
     if len(spy) < 51:
         return {"ok": False, "why": "S&P 500 fund history not read (%d sessions)" % len(spy)}
+    if (now.date() - spy[-1][0]).days > max_age_days:
+        return {"ok": False, "why": "the last S&P 500 fund session read is %s" % spy[-1][0].isoformat()}
     by_day = states_by_day(spy, _bars("%5EVIX", opener, now.timestamp()), deep_pct)
     return {"ok": True, "by_day": by_day, "last": spy[-1][0]}

@@ -1764,6 +1764,14 @@ def state_rule_words(k: Dict[str, Any]) -> str:
                           "" if k["state_mode"] == "enforce" else " It is a note and changes no level or action."))
 
 
+def state_before(st_by: Dict[_dt.date, Dict[str, Any]], day: Optional[_dt.date]) -> Dict[str, Any]:
+    """1.12.0 [STATE] PURE: the state of the last session strictly BEFORE `day` - what was known when a lot was bought
+    on `day`. The buy day's own close was not known at the purchase, and reading it would change the lot's first stop
+    and target on the run after that close (Codex P2 on #1199). {} when no earlier session was read."""
+    past = [d for d in st_by if day is not None and d < day]
+    return st_by[max(past)] if past else {}
+
+
 def read_states(now: _dt.datetime, opener: Callable[..., Any]) -> Dict[str, Any]:
     """1.12.0 [STATE]: the US market's state on every session read (scripts.market_regime 1.1.0 read_states);
     {"ok": False, "why"} on any fault - then the state rule changes nothing this run."""
@@ -2074,10 +2082,6 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                 sread.get("why") or "no read"))
     st_days = sorted(st_by)
 
-    def state_at(day: Optional[_dt.date]) -> Dict[str, Any]:
-        past = [d for d in st_days if day is not None and d <= day]
-        return st_by[past[-1]] if past else {}
-
     from core import corporate_offers as _co  # noqa: PLC0415 - stdlib only
     if not k["offers"]:                                                            # 1.7.0 [OFFER]
         offers = []
@@ -2132,7 +2136,7 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         inf["live"] = fetched(sym)[1]
         if st_days and market_of(sym) == "us":                                         # 1.12.0 [STATE]
             inf["state_now"] = st_by[st_days[-1]]
-            inf["state_entry"] = state_at(lot.get("date"))
+            inf["state_entry"] = state_before(st_by, lot.get("date"))
         if offers:                                                                     # 1.7.0 [OFFER]
             inf["offer"] = _co.standing(offers, sym, today)
         sym_bars = bars_for(sym)

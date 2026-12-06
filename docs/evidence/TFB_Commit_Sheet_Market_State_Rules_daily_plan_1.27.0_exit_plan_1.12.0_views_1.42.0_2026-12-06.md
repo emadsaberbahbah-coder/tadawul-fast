@@ -149,12 +149,13 @@ Read from the new views on 6 December (BigQuery `tfb_archive`):
 
 ## Verification
 
-- `tests/test_daily_plan_v1270_state.py`, 9 tests: the state and the rule in every state, the size and the pick
-  count, the risk limit, the deep-fall guard, observe and off, the labels, the run log, the workflow and pins.
-- `tests/test_exit_plan_v1120_state.py`, 9 tests: modes and knobs; off = 1.11.0 value for value; the trail; no half
+- `tests/test_daily_plan_v1270_state.py`, 11 tests: the state and the rule in every state, the size and the pick
+  count, the risk limit, the deep-fall guard, observe and off, the labels, the run log, a plan of another market's
+  names and a mixed plan, a stale history, the workflow and pins.
+- `tests/test_exit_plan_v1120_state.py`, 10 tests: modes and knobs; off = 1.11.0 value for value; the trail; no half
   sale while calm or rising and the half sale later; the wide first stop by buy date and state; the paused first
   stop, its floor and the armed stop; observe changes no level or action; the pick levels; a whole run with one read
-  of the states and an unread state; the workflow and pins.
+  of the states and an unread state; the entry state read from the session before the buy; the workflow and pins.
 - `tests/test_bq_views.py` case v73: the five views, their sources read once, the state rule equal to
   `market_regime.state_of` and to the plan's rule on twelve sample closes, the day-to-close mapping, the fixed
   verdict rules, the screen's numbers equal to the plan's defaults.
@@ -163,6 +164,18 @@ Read from the new views on 6 December (BigQuery `tfb_archive`):
 - The lean CI list (314 files) passes locally, except one library smoke test that depends on the installed
   OpenTelemetry version and fails the same way without this branch.
 - All tests use invented symbols.
+
+## Review (Codex on #1199, three P2 findings, fixed before the merge)
+
+1. **The cut reached names of other markets.** A falling US shock halved the cap and limited the whole plan to
+   one pick, whatever the names' currency. Now the size and the count are cut only for the names priced in the
+   state rule's currencies (`TFB_PLAN_REGIME_CCY`, USD): a plan of Tadawul names is unchanged, and in a mixed plan
+   the other names keep their count and their equal share.
+2. **A lot's entry state read the buy day's own close.** That close is not known at the purchase, so the first
+   stop and target could change on the next run. The entry state is now the last session strictly before the buy
+   date (`exit_plan.state_before`).
+3. **The exits' state reader accepted a stale history.** `market_regime.read_states` now refuses a history whose
+   last session is more than 5 days old, as `read()` does; the state rule then changes nothing in that run.
 
 ## Limits
 

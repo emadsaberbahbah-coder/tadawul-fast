@@ -1936,13 +1936,19 @@ def pre_exdiv_amount(labels: str, quote_at: Optional[_dt.datetime], plan_date: O
 
 
 def keep_size_plan(picks: Sequence[Dict[str, Any]], entries: Dict[str, float], prior: Dict[str, Any],
-                   deployable: float, cap: float, min_ticket: float) -> Dict[str, Any]:
+                   deployable: float, cap: float, min_ticket: float,
+                   caps: Optional[Dict[str, float]] = None) -> Dict[str, Any]:
     """1.16.0 [KEEP-SIZE] (pure): the shares of each pick when a pick kept from the previous plan keeps that plan's
     shares. {"applies", "why", "qty": {symbol: shares}, "kept": [symbols], "wait": {symbol: (SAR left per new pick,
     what it is below)}}. A kept pick takes the cap's shares when the cap allows fewer; the new picks share what is
-    left, each up to the cap; a new pick under one share or under the minimum ticket waits (the last one first)."""
+    left, each up to the cap; a new pick under one share or under the minimum ticket waits (the last one first).
+    1.27.0: `caps` = {symbol: its own cap} where a name's cap is under the plan's (the state rule's cut); None = `cap`
+    for every name, value for value."""
     def px(p: Dict[str, Any]) -> float:
         return entries[p["symbol"]] * FX_TO_SAR[p["ccy"]]
+
+    def own(p: Dict[str, Any]) -> float:
+        return min(cap, (caps or {}).get(p["symbol"], cap))
 
     def shares(p: Dict[str, Any]) -> int:
         try:
@@ -1955,7 +1961,7 @@ def keep_size_plan(picks: Sequence[Dict[str, Any]], entries: Dict[str, float], p
     if not kept:
         out["why"] = "no pick is kept from the previous plan"
         return out
-    qty = {p["symbol"]: (shares(p) if shares(p) * px(p) <= cap + 1e-6 else int(cap // px(p))) for p in kept}
+    qty = {p["symbol"]: (shares(p) if shares(p) * px(p) <= own(p) + 1e-6 else int(own(p) // px(p))) for p in kept}
     used = sum(qty[p["symbol"]] * px(p) for p in kept)
     if used > deployable + 1e-6:
         out["why"] = "the cash no longer covers the kept sizes"
@@ -1964,14 +1970,16 @@ def keep_size_plan(picks: Sequence[Dict[str, Any]], entries: Dict[str, float], p
     a = 0.0
     while new:
         a = min(cap, (deployable - used) / len(new))
-        under = [p for p in new if px(p) <= 0 or int(a // px(p)) * px(p) < max(min_ticket, px(p)) - 1e-6]
+        under = [p for p in new
+                 if px(p) <= 0 or int(min(a, own(p)) // px(p)) * px(p) < max(min_ticket, px(p)) - 1e-6]
         if not under:
             break
         drop = under[-1]
-        out["wait"][drop["symbol"]] = (a, "one share" if px(drop) <= 0 or int(a // px(drop)) <= 0 else "the minimum ticket")
+        out["wait"][drop["symbol"]] = (min(a, own(drop)), "one share" if px(drop) <= 0
+                                       or int(min(a, own(drop)) // px(drop)) <= 0 else "the minimum ticket")
         new.remove(drop)
     for p in new:
-        qty[p["symbol"]] = int(a // px(p))
+        qty[p["symbol"]] = int(min(a, own(p)) // px(p))
     out.update({"applies": True, "qty": qty, "kept": [p["symbol"] for p in kept]})
     return out
 
@@ -2289,10 +2297,20 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     deployable = max(0.0, cash_sar - k["floor_pct"] / 100.0 * nav)
     cap = min(k["weight_pct"] / 100.0 * nav, k["risk_pct"] / 100.0 * nav / (k["stop_pct"] / 100.0))
     max_picks = k["picks"]
-    stt = k.get("state") or {}                                                    # 1.27.0 [STATE]: a falling shock
-    if stt.get("applies") and stt.get("mode") == "enforce" and stt.get("size_mult", 1.0) < 1.0:
-        cap *= stt["size_mult"]
-        max_picks = min(max_picks, stt.get("picks") or max_picks)
+    # 1.27.0 [STATE]: a falling shock cuts the size and the count of the names priced in the state rule's currencies
+    # only - the US market's state does not size a name of another market (Codex P2 on #1199)
+    stt = k.get("state") or {}
+    st_cut = bool(stt.get("applies")) and stt.get("mode") == "enforce" and stt.get("size_mult", 1.0) < 1.0
+    st_ccy = tuple(stt.get("ccy", ())) if st_cut else ()
+    st_picks = min(max_picks, stt.get("picks") or max_picks) if st_cut else max_picks
+
+    def cap_of(p: Dict[str, Any]) -> float:
+        """The most one name may take, in SAR: the cap, cut by the state rule for a name in its currencies."""
+        return cap * stt["size_mult"] if p.get("ccy") in st_ccy else cap
+
+    def amt(p: Dict[str, Any], a: float) -> float:
+        """What `p` takes of an equal share `a`: never over its own cap."""
+        return min(a, cap_of(p))
 
     def entry_of(p: Dict[str, Any]) -> Tuple[float, str]:
         """(the entry price, the ex-dividend label or '') of one name; it changes nothing."""
@@ -2327,10 +2345,11 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         chosen: List[Dict[str, Any]] = []
         left: List[Tuple[Dict[str, Any], Tuple]] = []
         per: Dict[str, int] = {}
+        n_cut = 0                                                               # 1.27.0: the names the state rule cut
         for c in names:
             shown = c["sector"] or "?"
             sec = sector_key(c["sector"]) or "?"                                    # 1.10.1: counted under GICS
-            if len(chosen) >= max_picks:
+            if len(chosen) >= max_picks or (c.get("ccy") in st_ccy and n_cut >= st_picks):
                 left.append((c, ("next",)))
             elif per.get(sec, 0) >= max(1, max_per_sector):
                 left.append((c, ("sector", shown, per[sec])))
@@ -2339,30 +2358,31 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             else:
                 per[sec] = per.get(sec, 0) + 1
                 chosen.append(c)
+                n_cut += 1 if c.get("ccy") in st_ccy else 0
         first = list(chosen)
         while chosen:
-            a = min(cap, deployable / len(chosen))
+            a = min(max(cap_of(p) for p in chosen), deployable / len(chosen))
             # the ticket that is published is whole shares, so the minimum is tested on that amount
-            under = [p for p in chosen if whole(p, a) <= 0 or whole(p, a) < k["min_ticket"]]
+            under = [p for p in chosen if whole(p, amt(p, a)) <= 0 or whole(p, amt(p, a)) < k["min_ticket"]]
             if a < k["min_ticket"]:
                 drop, what = chosen[-1], "the minimum ticket"
             elif under:
                 drop = under[-1]
-                what = "one share" if whole(drop, a) <= 0 else "the minimum ticket in whole shares"
+                what = "one share" if whole(drop, amt(drop, a)) <= 0 else "the minimum ticket in whole shares"
             else:
                 # 1.25.0 [COST]: the ticket's round-trip commission is tested as the minimum ticket is, on the shares
                 # the plan would publish at the entry price; the lowest-placed pick over the limit gives way
-                dear = [p for p in chosen if fee_over(*shares_at(p, a), p["ccy"], k)] if fee else []
+                dear = [p for p in chosen if fee_over(*shares_at(p, amt(p, a)), p["ccy"], k)] if fee else []
                 if not dear:
                     break
                 drop = dear[-1]
-                n, e = shares_at(drop, a)
+                n, e = shares_at(drop, amt(drop, a))
                 left.append((drop, ("fee", round_trip_fee(n, e, k)[1], n)))
                 chosen.remove(drop)
                 continue
-            left.append((drop, ("cash", a, what)))
+            left.append((drop, ("cash", amt(drop, a), what)))
             chosen.remove(drop)
-        return chosen, left, (min(cap, deployable / len(chosen)) if chosen else 0.0), first
+        return chosen, left, (min(max(cap_of(p) for p in chosen), deployable / len(chosen)) if chosen else 0.0), first
 
     def why_not(c: Dict[str, Any], why: Tuple) -> str:
         if why[0] == "next":
@@ -2387,8 +2407,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             # 1.25.0 [COST] (Codex P2 on #1146): with the commission test on, the arm records the ticket that test
             # read - the shares at the entry price - so it holds no ticket the test would have refused (an
             # ex-dividend entry buys more shares than the source price does). Off and observe record as 1.13.0 did.
-            qty, at = (shares_at(c, b_alloc) if costm == "on"
-                       else (int(b_alloc // (c["price"] * FX_TO_SAR[c["ccy"]])), c["price"]))
+            qty, at = (shares_at(c, amt(c, b_alloc)) if costm == "on"
+                       else (int(amt(c, b_alloc) // (c["price"] * FX_TO_SAR[c["ccy"]])), c["price"]))
             arm.append({"symbol": c["symbol"], "qty": qty, "entry": at})
             c["labels"].append("[observe] upside arm: %d share(s) at %s (the plan's cash, sector and holdings "
                                "checks)" % (qty, fmt(at)))
@@ -2403,8 +2423,9 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         picks_, left_, alloc_, first_ = choose(names, fee)
         priced_ = {c["symbol"]: entry_of(c) for c in first_}
         entries_: Dict[str, float] = {s: e for s, (e, _) in priced_.items()}
-        sized_ = {p["symbol"]: int(alloc_ // (entries_[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks_}
-        ks_ = (keep_size_plan(first_, entries_, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"])
+        sized_ = {p["symbol"]: int(amt(p, alloc_) // (entries_[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks_}
+        ks_ = (keep_size_plan(first_, entries_, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"],
+                              {c["symbol"]: cap_of(c) for c in first_} if st_cut else None)
                if ksm in ("observe", "on") else None)
         if fee and ks_ and ks_["applies"] and any(                              # 1.25.0 [COST]: a kept or new size
                 fee_over(ks_["qty"][c["symbol"]], entries_[c["symbol"]], c["ccy"], k)

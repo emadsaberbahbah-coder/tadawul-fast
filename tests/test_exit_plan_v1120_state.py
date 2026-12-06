@@ -279,6 +279,31 @@ def test_t8_the_run_reads_the_states_once(monkeypatch, capsys):
     assert "[observe] state rule: the US market is in a shock and still falling" in _page(b4)
 
 
+# ----------------------------------------------------------------------------- T8b (Codex P2 on #1199)
+def test_t8b_the_entry_state_is_the_last_session_before_the_buy(monkeypatch, capsys):
+    d = days(45)
+    by = {x: dict(CALM) for x in d}
+    buy = d[29]
+    by[buy] = dict(WEAK)                                         # the buy day's own close: not known at the purchase
+    assert ep.state_before(by, buy) == CALM and ep.state_before(by, d[30]) == WEAK
+    assert ep.state_before(by, d[0]) == {} and ep.state_before(by, None) == {} and ep.state_before({}, buy) == {}
+    assert ep.state_before({d[5]: dict(FALLING)}, d[40]) == FALLING   # the newest earlier session, however old
+    # a whole run: a lot bought after a calm close keeps the wide first stop when its own day closes weak
+    monkeypatch.setenv("TFB_EXIT_STATE", "enforce")
+    monkeypatch.setenv("TFB_EXIT_STATE_FROM", buy.isoformat())
+    monkeypatch.setitem(base.SERIES, "KD1", [100.0] * 45)
+    mkt = {"us": {"label": "calm", "day": dt.date(2026, 11, 10), "text": "the US market is calm"}}
+    args = dict(now=NOW, opener=base.opener, market=mkt, market_closes={"us": [(x, 100.0) for x in d]})
+    b = _book()
+    assert ep.run(False, False, book=b, states={"ok": True, "by_day": by, "last": d[-1]}, **args) == 0
+    assert "state rule: bought in a market that was calm - the first stop is 4xATR" in _page(b)
+    by2 = {x: dict(WEAK) for x in d}
+    by2[buy] = dict(CALM)                                         # calm only on the buy day's own close: not read
+    b2 = _book()
+    assert ep.run(False, False, book=b2, states={"ok": True, "by_day": by2, "last": d[-1]}, **args) == 0
+    assert "bought in a market that was" not in _page(b2)
+
+
 # ----------------------------------------------------------------------------- T9
 def test_t9_workflow_and_pins():
     wf = yaml.safe_load((ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8"))
