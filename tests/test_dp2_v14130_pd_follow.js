@@ -39,8 +39,9 @@ const pdLine = (hm, status) => 'Last run 2026-12-06 ' + hm + ' | status: ' + (st
 const t10Line = (hm) => 'Last run 2026-12-06 ' + hm + ' | status: ok | output: EXECUTABLE';
 function formatDate(d, tz, pattern) {
   const ms = (d && typeof d.getTime === 'function') ? d.getTime() : Date.parse(String(d));
-  const off = /Riyadh/.test(String(tz)) ? 3 : 0;
+  const off = /Riyadh/.test(String(tz)) ? 3 : (/New_York/.test(String(tz)) ? -5 : 0);
   const t = new Date(ms + off * 3600000), p = n => (n < 10 ? '0' : '') + n;
+  if (pattern === 'Z') return (off < 0 ? '-' : '+') + p(Math.abs(off)) + '00';
   return String(pattern).replace('yyyy', t.getUTCFullYear()).replace('MM', p(t.getUTCMonth() + 1)).replace('dd', p(t.getUTCDate()))
     .replace('HH', p(t.getUTCHours())).replace('mm', p(t.getUTCMinutes())).replace('ss', p(t.getUTCSeconds()));
 }
@@ -72,7 +73,8 @@ function tick(w, nowMs, during) {
     PropertiesService: { getScriptProperties: () => ({ getProperty: k => Object.prototype.hasOwnProperty.call(P, k) ? P[k] : null, setProperty: (k, v) => { P[k] = String(v); }, getProperties: () => Object.assign({}, P) }) },
     Utilities: { formatDate, sleep() {} },
     Logger: { log: m => w.lines.push(String(m)) }, LockService: { getScriptLock: () => ({ tryLock: () => true, releaseLock() {} }) },
-    ScriptApp: { getProjectTriggers: () => [] }, MailApp: {}, UrlFetchApp: {}, Session: {}, Charts: {}, HtmlService: {}
+    ScriptApp: { getProjectTriggers: () => [] }, MailApp: {}, UrlFetchApp: {}, Charts: {}, HtmlService: {},
+    Session: w.zone ? { getScriptTimeZone: () => w.zone } : {}
   };
   vm.createContext(ctx);
   vm.runInContext(w.source, ctx, { filename: '27_Decision_Pages_v2.gs' });
@@ -113,7 +115,8 @@ function battery(src, label) {
     const names = s => { const o = {}; let m; const re = /^function\s+([A-Za-z_$][\w$]*)\s*\(/mg; while ((m = re.exec(s)) !== null) o[m[1]] = 1; return o; };
     const a = names(OLD), b = names(src);
     eq(Object.keys(a).filter(k => !b[k]), [], 'functions removed');
-    eq(Object.keys(b).filter(k => !a[k]).sort(), ['dp2PdFollowCoreOk_', 'dp2PdFollowCore_', 'dp2PdFollowOn_', 'dp2PdRunMsCore_', 'dp2RiyadhHmCore_', 'dp2RiyadhMsCore_'], 'functions added');
+    eq(Object.keys(b).filter(k => !a[k]).sort(), ['dp2OffsetMinCore_', 'dp2PdFollowCoreOk_', 'dp2PdFollowCore_', 'dp2PdFollowOn_', 'dp2PdRunMsCore_',
+      'dp2RiyadhHmCore_', 'dp2RiyadhMsCore_', 'dp2ScriptOffsetMin_', 'dp2ZoneMsCore_'], 'functions added');
   });
 
   test(label + 'F1 PURE: Riyadh time, the finished run, the follow rule and its self-test', () => {
@@ -277,6 +280,36 @@ function battery(src, label) {
     ok(slotLines(w2).some(l => /Portfolio_Decision_v2 failed - synthetic pd failure/.test(l)), 'failed line');
   });
 
+  test(label + 'F9 Portfolio_Decision\'s time is read in the script\'s own zone (Codex P2 on #1196)', () => {
+    const c = pure(src);
+    eq([c.dp2OffsetMinCore_('+0300'), c.dp2OffsetMinCore_('-0430'), c.dp2OffsetMinCore_('+0000')], [180, -270, 0]);
+    ok([null, '', '0300', '+3:00', 'Z', '+03000'].every(z => isNaN(c.dp2OffsetMinCore_(z))), 'unreadable offsets');
+    eq([c.dp2ZoneMsCore_('2026-12-06 06:20:00', 0), c.dp2ZoneMsCore_('2026-12-06 06:20:00', -300), c.dp2ZoneMsCore_('2026-12-06 06:20', 'x')],
+       [Date.UTC(2026, 11, 6, 6, 20), Date.UTC(2026, 11, 6, 11, 20), NaN]);
+    eq(c.dp2PdRunMsCore_('Last run 2026-12-06 06:20:00 | status: ok', 0), at(9, 20), 'UTC 06:20 = Riyadh 09:20');
+    eq(c.dp2PdRunMsCore_('Last run 2026-12-06 09:20:00 | status: ok'), at(9, 20), 'no zone given: Riyadh');
+    eq(c.dp2PdRunMsCore_('Last run 2026-12-06 09:20:00 | status: ok', NaN), at(9, 20), 'an unreadable zone: Riyadh');
+    eq(c.dp2PdFollowCore_(true, '2026-12-06 09', ST({}), '', 'Last run 2026-12-06 06:20:00 | status: ok', false, null, 0).act, 'follow');
+    eq(c.dp2PdFollowCore_(true, '2026-12-06 09', ST({}), '', 'Last run 2026-12-06 06:20:00 | status: ok', false, null).act, 'none', 'read as Riyadh it is before the build');
+    // the tick: a UTC script writes 06:31 for 09:31 Riyadh
+    const w = world(src, H9, { pd: 'Last run 2026-12-06 06:31:12 | status: ok' });
+    w.zone = 'Etc/UTC';
+    w.P.DP2_SLOT_DONE = ST({});
+    const a = tick(w, at(9, 35));
+    eq([a.ret.act, a.ret.follow, a.ret.why], ['built', true, 'rebuilt after the Portfolio_Decision run of 09:31 (the 09:05 build read the run before)']);
+    const w2 = world(src, H9, { pd: 'Last run 2026-12-06 06:31:12 | status: ok' });   // no zone readable: Riyadh, so 06:31 is before
+    w2.P.DP2_SLOT_DONE = ST({});
+    eq(tick(w2, at(9, 35)).ret.act, 'idle');
+    const w3 = world(src, H9, { pd: 'Last run 2026-12-06 09:31:12 | status: ok' });
+    w3.zone = 'Asia/Riyadh';
+    w3.P.DP2_SLOT_DONE = ST({});
+    eq(tick(w3, at(9, 35)).ret.follow, true, 'the project zone');
+    const w4 = world(src, H9, { pd: 'Last run 2026-12-06 01:31:12 | status: ok' });
+    w4.zone = 'America/New_York';
+    w4.P.DP2_SLOT_DONE = ST({});
+    eq(tick(w4, at(9, 35)).ret.follow, true, 'a zone west of UTC');
+  });
+
   test(label + 'F8 dp2SlotStatus and dp2SelfTest', () => {
     ok(src.indexOf("  if (slotN) { var slOk = dp2SlotCoreOk_() && dp2PdFollowCoreOk_(); checks.push(") > 0, 'self-test wiring');
     for (const [v, want] of [['', 'on - Portfolio_Decision_v2 is built once more in a slot when Portfolio_Decision finishes after it'], ['off', 'off']]) {
@@ -294,9 +327,13 @@ function battery(src, label) {
 battery(NEW, '');
 const MUTANTS = [
   ['switch ignored', 'function dp2PdFollowOn_() { return !/', 'function dp2PdFollowOn_() { return true || !/'],
-  ['UTC read as Riyadh', 'Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4] - 3, +(m[5] || 0), +(m[6] || 0));', 'Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +(m[5] || 0), +(m[6] || 0));'],
+  ['the zone ignored', "+(m[5] || 0), +(m[6] || 0)) - offMin * 60000;", "+(m[5] || 0), +(m[6] || 0)) - 180 * 60000;"],
+  ['Riyadh not 180', "function dp2RiyadhMsCore_(s) { return dp2ZoneMsCore_(s, 180); }", "function dp2RiyadhMsCore_(s) { return dp2ZoneMsCore_(s, 0); }"],
+  ['west read as east', "return m ? (m[1] === '-' ? -1 : 1) *", "return m ? 1 *"],
+  ['script zone not passed', "pdStatus, busyNow, claimAge, dp2ScriptOffsetMin_(nowMs));", "pdStatus, busyNow, claimAge);"],
+  ['offset dropped in the run reader', "var run = dp2PdRunMsCore_(pdStatus, pdOffMin);", "var run = dp2PdRunMsCore_(pdStatus);"],
   ['the hour after returns the plan', "  if (follow && plan.act === 'idle') return { act: 'idle', page: '', why: 'not a refresh hour' };", "  if (follow && plan.act === 'idle') return plan;"],
-  ['running read as finished', "return (m && st && st[1].toLowerCase() === 'ok') ? dp2RiyadhMsCore_(m[1]) : NaN;", 'return m ? dp2RiyadhMsCore_(m[1]) : NaN;'],
+  ['running read as finished', "return (m && st && st[1].toLowerCase() === 'ok') ? dp2ZoneMsCore_(", 'return m ? dp2ZoneMsCore_('],
   ['no once-per-slot', "    if (st.follow) return { act: 'none', why: 'already built again in this slot' };\n", ''],
   ['any slot', "if (!isFinite(at) || !isFinite(slotMs) || at < slotMs) return", "if (!isFinite(at) || !isFinite(slotMs)) return"],
   ['equal run follows', 'if (run <= at) return', 'if (run < at) return'],

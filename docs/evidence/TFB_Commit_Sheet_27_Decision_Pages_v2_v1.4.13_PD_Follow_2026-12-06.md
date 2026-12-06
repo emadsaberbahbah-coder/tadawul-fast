@@ -30,8 +30,12 @@ Under the slot trigger, once per slot:
   only while the slot's Portfolio_Decision_v2 is built and not yet followed.
 - `dp2SlotStatus` adds one line; `dp2SelfTest`'s refresh-slots line also checks the follow rule.
 
-New functions: `dp2PdFollowOn_`, and the pure `dp2RiyadhMsCore_`, `dp2RiyadhHmCore_`, `dp2PdRunMsCore_`,
-`dp2PdFollowCore_`, `dp2PdFollowCoreOk_`. Nothing on either page changes.
+- Portfolio_Decision writes its `Last run` in the script's own time zone (`pdStatusLine_` in 10_My_Portfolio.gs). The
+  follow rule reads it in that zone (`Session.getScriptTimeZone()`; Riyadh when it cannot be read). Codex P2 on #1196.
+
+New functions: `dp2PdFollowOn_`, `dp2ScriptOffsetMin_`, and the pure `dp2ZoneMsCore_`, `dp2RiyadhMsCore_`,
+`dp2OffsetMinCore_`, `dp2RiyadhHmCore_`, `dp2PdRunMsCore_`, `dp2PdFollowCore_`, `dp2PdFollowCoreOk_`. Nothing on either
+page changes.
 
 ## Switch and rollback
 
@@ -49,11 +53,11 @@ line `Follow Portfolio_Decision (DP2_PD_FOLLOW): on - ...`.
 ## Verification
 
 - New harness: `tests/test_dp2_v14130_pd_follow.js` (pytest wrapper `tests/test_dp2_v14130_pd_follow.py`), the REAL
-  file in a vm: 9 checks and 17 of 17 hand mutants killed (26/26).
+  file in a vm: 10 checks and 21 of 21 hand mutants killed (31/31).
   - B0: the delivered file = the v1.4.12 file + 8 enumerated hunks (`tests/js/dp2_edits_v14130.json`), SHA-256
     pinned; ES5 and ASCII.
-  - F1-F8: the pure rules, the slot hour, the hour after, waiting, no follow-up cases, off = 1.4.12, the follow-up's
-    try, a late or failed follow-up, the status and self-test lines.
+  - F1-F9: the pure rules, the slot hour, the hour after, waiting, no follow-up cases, off = 1.4.12, the follow-up's
+    try, a late or failed follow-up, the status and self-test lines, the script's time zone (UTC, Riyadh, New York).
 - The 21 older v2-page harnesses pass through the history chain (`tests/js/dp2_history.js` gains `v14120Source`; the
   v1.4.12 harness reads the v1.4.12 file rebuilt).
 - 558 other tests that read the Apps Script files pass (13 skipped).
