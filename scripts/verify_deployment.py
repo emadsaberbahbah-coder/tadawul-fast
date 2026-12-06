@@ -596,7 +596,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("evidence_board", "1.2.1", "evidence board"),
     # 2026-11-26 (pin only): 1.8.2 -> 1.9.0 (a holding under a standing cash offer whose sale is manual is not asked
     # for a stop: config/corporate_offers.json; TFB_TAP_OFFERS on).
-    ("today_action_plan", "1.14.0", "today action plan"),
+    # 2026-12-06 (pin only): 1.14.0 -> 1.14.1 (the at-the-stop step says what the Exit Plan's state rule does).
+    ("today_action_plan", "1.14.1", "today action plan"),
     ("plan_archive", "1.1.1", "plan archive"),
     ("ibkr_capture", "1.4.1", "ibkr capture"),   # 2026-12-05: 1.4.1 a buy without a usable price leaves the cash
     # unknown (1.4.0 "unread" orders hold cash; 1.3.0 "lots")
