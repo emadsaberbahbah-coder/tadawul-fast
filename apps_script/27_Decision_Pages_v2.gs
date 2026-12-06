@@ -1,7 +1,24 @@
 /**
  * 27_Decision_Pages_v2.gs
  * Emad Bahbah Financial Advisor — Decision Pages v2 renderer
- * Version: 1.4.12 (2026-12-05)
+ * Version: 1.4.13 (2026-12-06)
+ *   1.4.13: [PD-FOLLOW] PORTFOLIO_DECISION_V2 IS BUILT AGAIN WHEN PORTFOLIO_DECISION FINISHES AFTER IT (full review of
+ *          Sun 6 Dec 2026: in a slot hour the v2 page can be built before that hour's Portfolio_Decision run has
+ *          finished - the slot waits for the main page (Top_10_Investments) only - and it then shows the run before
+ *          until the next slot, two hours later). Script Property DP2_PD_FOLLOW (default ON; 0 / off / false / no = the
+ *          1.4.12 slots exactly). Under the slot trigger, once per slot: when Portfolio_Decision_v2 was built in the
+ *          slot and Portfolio_Decision's status line (B2) then shows a FINISHED run ('Last run <time> | status: ok')
+ *          later than the start of that build, the next tick builds Portfolio_Decision_v2 again - in the slot hour, or
+ *          in the hour after it when that hour is no slot hour. The busy and claim rules of the slot stand (a running
+ *          render or a v2 build under 7 minutes old makes it wait); the follow-up is recorded before it starts
+ *          (DP2_SLOT_DONE 'follow') and the build start of each Portfolio_Decision_v2 slot build is kept ('pdAt'), so
+ *          there is at most one follow-up per slot (10 a day with the default hours). The drawing-step limit and the
+ *          run guard apply as to every slot build. Log line: 'rebuilt after the Portfolio_Decision run of HH:mm (the
+ *          HH:mm build read the run before)'; no symbol and no amount. Portfolio_Decision's 'Last run' is read in the
+ *          script's own time zone, as pdStatusLine_ writes it (Codex P2 on #1196). PURE dp2ZoneMsCore_,
+ *          dp2RiyadhMsCore_, dp2OffsetMinCore_, dp2RiyadhHmCore_, dp2PdRunMsCore_, dp2PdFollowCore_, dp2PdFollowCoreOk_. dp2SlotStatus adds one line; dp2SelfTest's
+ *          refresh-slots line also checks the follow rule. Nothing on either page changes. Rollback: DP2_PD_FOLLOW =
+ *          off, or Project History -> 1.4.12.
  *   1.4.12: [RUN-GUARD] A PAGE IS CLEARED ONLY WHEN ITS DRAWING CAN FINISH, AND THE LAST STEP FITS THE LIMIT (review of
  *          the Apps Script project, Sat 5 Dec 2026: buildDecisionPagesV2 stopped at the 6-minute limit on 16 hourly
  *          runs from 1 to 5 Dec, 11.3% of its runs. The 1.4.11 step lines place each stop: 6 after both pages were
@@ -615,7 +632,7 @@
  * CONVENTIONS: ES5 only; no onOpen here (01_Menu owns the menu).
  */
 'use strict';
-var DP2_VERSION = '1.4.12';   // lockstep with the header
+var DP2_VERSION = '1.4.13';   // lockstep with the header
 var DP2 = {
   SHEET_PD: 'Portfolio_Decision_v2',
   SHEET_T10: 'Top_10_Investments_v2',
@@ -1113,6 +1130,84 @@ function dp2SlotCarryCore_(hours, key, prevKey, stateRaw) {
   }
   return '';
 }
+/* v1.4.13 [PD-FOLLOW]: Script Property DP2_PD_FOLLOW (default ON; 0 / off / false / no = the 1.4.12 slots). */
+var DP2_PD_FOLLOW_PROP_ = 'DP2_PD_FOLLOW';
+function dp2PdFollowOn_() { return !/^\s*(0|off|false|no)\s*$/i.test(dp2Prop_(DP2_PD_FOLLOW_PROP_)); }
+/* PURE: epoch ms of 'yyyy-MM-dd HH[:mm[:ss]]' read as local time `offMin` minutes east of UTC; NaN when unreadable. */
+function dp2ZoneMsCore_(s, offMin) {
+  var m = /^(\d{4})-(\d{2})-(\d{2}) (\d{2})(?::(\d{2}))?(?::(\d{2}))?/.exec(String(s === null || s === undefined ? '' : s));
+  if (!m || typeof offMin !== 'number' || !isFinite(offMin)) return NaN;
+  return Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +(m[5] || 0), +(m[6] || 0)) - offMin * 60000;
+}
+/* PURE: the same, read as Riyadh time (UTC+3, no daylight saving): the slot keys. */
+function dp2RiyadhMsCore_(s) { return dp2ZoneMsCore_(s, 180); }
+/* PURE: minutes east of UTC of a 'Z' offset ('+0300', '-0430'); NaN when unreadable. */
+function dp2OffsetMinCore_(z) {
+  var m = /^([+-])(\d{2})(\d{2})$/.exec(String(z === null || z === undefined ? '' : z));
+  return m ? (m[1] === '-' ? -1 : 1) * (+m[2] * 60 + +m[3]) : NaN;
+}
+/* Codex P2 on #1196: Portfolio_Decision writes its 'Last run' in the script's own time zone (pdStatusLine_ in
+ * 10_My_Portfolio.gs); its offset at nowMs, in minutes east of UTC - Riyadh's 180 when it cannot be read. */
+function dp2ScriptOffsetMin_(nowMs) {
+  try {
+    var z = Session.getScriptTimeZone();
+    var off = (typeof z === 'string' && z) ? dp2OffsetMinCore_(Utilities.formatDate(new Date(nowMs), z, 'Z')) : NaN;
+    return isFinite(off) ? off : 180;
+  } catch (e) { return 180; }
+}
+/* PURE: 'HH:mm' in Riyadh time of epoch ms; '?' when unreadable. */
+function dp2RiyadhHmCore_(ms) {
+  if (typeof ms !== 'number' || !isFinite(ms)) return '?';
+  var t = new Date(ms + 3 * 3600000), p = function (n) { return (n < 10 ? '0' : '') + n; };
+  return p(t.getUTCHours()) + ':' + p(t.getUTCMinutes());
+}
+/* PURE: the FINISHED Portfolio_Decision run in its status line (B2: 'Last run yyyy-MM-dd HH:mm:ss | status: ok ...'),
+ * epoch ms, its time read `offMin` minutes east of UTC (the script's zone; Riyadh's 180 when not given); NaN when there
+ * is none, or that run is running or failed. */
+function dp2PdRunMsCore_(status, offMin) {
+  var s = String(status === null || status === undefined ? '' : status);
+  var m = /Last run (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/.exec(s), st = /\|\s*status:\s*([A-Za-z_]+)/.exec(s);
+  return (m && st && st[1].toLowerCase() === 'ok') ? dp2ZoneMsCore_(m[1], typeof offMin === 'number' && isFinite(offMin) ? offMin : 180) : NaN;
+}
+/* PURE: the one follow-up build of Portfolio_Decision_v2 in slot `key` ('yyyy-MM-dd HH'). stateRaw = DP2_SLOT_DONE;
+ * builtRaw = DP2_LAST_BUILT (its pd time stands in for a slot state without 'pdAt'); pdStatus = Portfolio_Decision!B2;
+ * busy / claimAgeMin as for dp2SlotPlanCore_; pdOffMin = the script zone's offset (dp2ScriptOffsetMin_; 180 when not
+ * given). Returns {act: 'follow' | 'wait' | 'none', why}. Never throws. */
+function dp2PdFollowCore_(on, key, stateRaw, builtRaw, pdStatus, busy, claimAgeMin, pdOffMin) {
+  try {
+    if (!on) return { act: 'none', why: 'off' };
+    var st = dp2SlotStateCore_(stateRaw, key);
+    if (!st.pd) return { act: 'none', why: 'not built in this slot' };
+    if (st.follow) return { act: 'none', why: 'already built again in this slot' };
+    var b = null;
+    try { b = JSON.parse(String(builtRaw || '')); } catch (eJ) { b = null; }
+    var at = typeof st.pdAt === 'number' ? st.pdAt : (b && typeof b === 'object' && typeof b.pd === 'number' ? b.pd : NaN);
+    var slotMs = dp2RiyadhMsCore_(key);
+    if (!isFinite(at) || !isFinite(slotMs) || at < slotMs) return { act: 'none', why: 'no build time in this slot' };
+    var run = dp2PdRunMsCore_(pdStatus, pdOffMin);
+    if (!isFinite(run)) return { act: 'none', why: 'no finished Portfolio_Decision run' };
+    if (run <= at) return { act: 'none', why: 'built after the last Portfolio_Decision run' };
+    if (claimAgeMin !== null && claimAgeMin >= 0 && claimAgeMin < DP2_RP_BUSY_MIN_) return { act: 'wait', why: 'a v2 build started ' + Math.floor(claimAgeMin) + ' min ago' };
+    if (busy) return { act: 'wait', why: 'a Top_10 / Portfolio_Decision render is running' };
+    return { act: 'follow', why: 'rebuilt after the Portfolio_Decision run of ' + dp2RiyadhHmCore_(run) + ' (the ' + dp2RiyadhHmCore_(at) + ' build read the run before)' };
+  } catch (e) { return { act: 'none', why: 'unreadable' }; }
+}
+/* v1.4.13: the follow rule on fixed inputs (dp2SelfTest's refresh-slots line). */
+function dp2PdFollowCoreOk_() {
+  try {
+    var k = '2026-12-06 09', at = Date.UTC(2026, 11, 6, 6, 3, 0);
+    var st = function (o) { var s = { slot: k, pd: 1, t10: 0, tries: { pd: 1, t10: 0 }, pdAt: at }; for (var x in o) if (o.hasOwnProperty(x)) s[x] = o[x]; return JSON.stringify(s); };
+    var ln = function (t, s) { return 'Last run 2026-12-06 ' + t + ' | status: ' + s; };
+    var f = function (stRaw, line, busy, claim) { return dp2PdFollowCore_(true, k, stRaw, '', line, busy, claim).act; };
+    return f(st({}), ln('09:20:00', 'ok'), false, null) === 'follow' && f(st({}), ln('09:02:59', 'ok'), false, null) === 'none' &&
+           f(st({}), ln('09:20:00', 'running\u2026'), false, null) === 'none' && f(st({ follow: 1 }), ln('09:20:00', 'ok'), false, null) === 'none' &&
+           f(st({ pd: 0 }), ln('09:20:00', 'ok'), false, null) === 'none' && f(st({}), ln('09:20:00', 'ok'), true, null) === 'wait' &&
+           f(st({}), ln('09:20:00', 'ok'), false, 3) === 'wait' && dp2PdFollowCore_(false, k, st({}), '', ln('09:20:00', 'ok'), false, null).act === 'none' &&
+           dp2RiyadhMsCore_('2026-12-06 09') === Date.UTC(2026, 11, 6, 6, 0, 0) && dp2RiyadhHmCore_(at) === '09:03' &&
+           dp2PdFollowCore_(true, k, st({}), '', 'Last run 2026-12-06 06:20:00 | status: ok', false, null, 0).act === 'follow' &&
+           dp2PdFollowCore_(true, k, st({}), '', 'Last run 2026-12-06 06:02:00 | status: ok', false, null, 0).act === 'none';
+  } catch (e) { return false; }
+}
 /* (v1.3.0) a slot build that reaches the drawing step late keeps the page it would clear. False outside a slot build. */
 function dp2SlotTooLate_() { return DP2_SLOT_RUN_ && dp2RunElapsed_() > DP2_SLOT_DRAW_MS_; }
 /* The time trigger: at most ONE page per execution. */
@@ -1121,23 +1216,35 @@ function dp2SlotTick() {
   var now = new Date(), nowMs = now.getTime(), p = null;
   try { p = PropertiesService.getScriptProperties(); } catch (eP) { return { act: 'idle', page: '', why: 'Script Properties unreadable' }; }
   var key = Utilities.formatDate(now, DP2.TZ, 'yyyy-MM-dd HH'), minute = +Utilities.formatDate(now, DP2.TZ, 'mm');
-  var hours = dp2SlotHoursCore_(p.getProperty(DP2_SLOT_HOURS_PROP_)), carry = '';
+  var hours = dp2SlotHoursCore_(p.getProperty(DP2_SLOT_HOURS_PROP_)), carry = '', follow = '', followOn = dp2PdFollowOn_();
   if (hours.indexOf(+key.slice(11, 13)) < 0) {   // v1.3.1 [SLOT-CARRY]: a slot left unfinished goes on in the next hour
-    carry = dp2SlotCarryCore_(hours, key, Utilities.formatDate(new Date(nowMs - 3600000), DP2.TZ, 'yyyy-MM-dd HH'), p.getProperty(DP2_SLOT_DONE_PROP_));
-    if (!carry) return { act: 'idle', page: '', why: 'not a refresh hour' };
-    key = carry; minute = 60;
+    var prevKey = Utilities.formatDate(new Date(nowMs - 3600000), DP2.TZ, 'yyyy-MM-dd HH');
+    carry = dp2SlotCarryCore_(hours, key, prevKey, p.getProperty(DP2_SLOT_DONE_PROP_));
+    if (!carry) {   // v1.4.13 [PD-FOLLOW]: the slot of the hour before may still owe Portfolio_Decision_v2 its follow-up
+      if (!followOn || hours.indexOf(+prevKey.slice(11, 13)) < 0) return { act: 'idle', page: '', why: 'not a refresh hour' };
+      follow = prevKey;
+    }
+    key = carry || follow; minute = 60;
   }
   var mainKey = '';
-  try { var src = dp2Sheet_(DP2.SRC_T10, false); if (src) mainKey = dp2SlotMainKeyCore_(src.getRange(1, 1, 6, Math.min(26, Math.max(1, src.getMaxColumns()))).getValues()); } catch (eM) { mainKey = ''; }
+  if (!follow) { try { var src = dp2Sheet_(DP2.SRC_T10, false); if (src) mainKey = dp2SlotMainKeyCore_(src.getRange(1, 1, 6, Math.min(26, Math.max(1, src.getMaxColumns()))).getValues()); } catch (eM) { mainKey = ''; } }
   var claimRaw = String(p.getProperty(DP2_SLOT_CLAIM_PROP_) || ''), claimMs = Number(claimRaw);
-  var claimAge = (claimRaw !== '' && isFinite(claimMs)) ? (nowMs - claimMs) / 60000 : null;
-  var plan = dp2SlotPlanCore_(hours, key, minute, p.getProperty(DP2_SLOT_DONE_PROP_), mainKey, dp2RpBusy_(nowMs), claimAge, p.getProperty(DP2_RP_BUILT_PROP_));
+  var claimAge = (claimRaw !== '' && isFinite(claimMs)) ? (nowMs - claimMs) / 60000 : null, busyNow = dp2RpBusy_(nowMs);
+  var plan = follow ? { act: 'idle', page: '', why: 'not a refresh hour' } : dp2SlotPlanCore_(hours, key, minute, p.getProperty(DP2_SLOT_DONE_PROP_), mainKey, busyNow, claimAge, p.getProperty(DP2_RP_BUILT_PROP_));
   plan.slot = key;
   if (carry && plan.act === 'build') plan.why = 'carried over from the ' + carry.slice(11, 13) + ':00 slot';   // v1.3.1
+  if (plan.act !== 'build' && followOn && dp2SlotStateCore_(p.getProperty(DP2_SLOT_DONE_PROP_), key).pd && !dp2SlotStateCore_(p.getProperty(DP2_SLOT_DONE_PROP_), key).follow) {   // v1.4.13
+    var pdStatus = '';
+    try { var pdSh = dp2Sheet_(DP2.SRC_PD, false); if (pdSh) pdStatus = pdSh.getRange(2, 2).getValue(); } catch (eS) { pdStatus = ''; }
+    var fl = dp2PdFollowCore_(true, key, p.getProperty(DP2_SLOT_DONE_PROP_), p.getProperty(DP2_RP_BUILT_PROP_), pdStatus, busyNow, claimAge, dp2ScriptOffsetMin_(nowMs));
+    if (fl.act === 'follow') plan = { act: 'build', page: 'pd', why: fl.why, slot: key, follow: true };
+    else if (fl.act === 'wait' && follow) plan = { act: 'wait', page: 'pd', why: 'follow-up: ' + fl.why, slot: key };
+  }
+  if (follow && plan.act === 'idle') return { act: 'idle', page: '', why: 'not a refresh hour' };   // v1.4.13: nothing to do: no line, as before
   if (plan.act !== 'build') { try { Logger.log('v2 refresh slot ' + key + ': ' + plan.act + ' - ' + plan.why); } catch (eL) {} return plan; }
   // the try is recorded first: Apps Script stops an execution at 6 minutes and runs nothing after that
   var st = dp2SlotStateCore_(p.getProperty(DP2_SLOT_DONE_PROP_), key);
-  st.tries[plan.page]++;
+  if (plan.follow) st.follow = 1; else st.tries[plan.page]++;   // v1.4.13: a follow-up spends no try
   p.setProperty(DP2_SLOT_DONE_PROP_, JSON.stringify(st));
   p.setProperty(DP2_SLOT_CLAIM_PROP_, String(nowMs));
   DP2_SLOT_DRAW_MS_ = dp2SlotDrawMaxMsCore_(p.getProperty(DP2_SLOT_DRAW_PROP_));
@@ -1149,6 +1256,7 @@ function dp2SlotTick() {
   DP2_SLOT_RUN_ = false;
   try { p.setProperty(DP2_SLOT_CLAIM_PROP_, ''); } catch (eC) {}
   var name = plan.page === 'pd' ? DP2.SHEET_PD : DP2.SHEET_T10, out = { act: 'built', page: plan.page, why: plan.why, slot: key };
+  if (plan.follow) out.follow = true;   // v1.4.13
   if (err) {
     out.act = 'failed'; out.why = String(err && err.message || err);
   } else if (res && res.late) {
@@ -1156,6 +1264,7 @@ function dp2SlotTick() {
   } else {
     st = dp2SlotStateCore_(p.getProperty(DP2_SLOT_DONE_PROP_), key);
     st[plan.page] = 1;
+    if (plan.page === 'pd' && followOn) st.pdAt = nowMs;   // v1.4.13 [PD-FOLLOW]: when this build began
     p.setProperty(DP2_SLOT_DONE_PROP_, JSON.stringify(st));
     dp2RpStamp_(plan.page, new Date().getTime());
     out.rows = res && res.rows;
@@ -1199,7 +1308,8 @@ function dp2SlotStatus() {
     'Slot hours (Riyadh): ' + (hours.length ? hours.join(', ') + ' = ' + hours.length + ' a day per page' : 'off') + (props[DP2_SLOT_HOURS_PROP_] ? '' : ' (default)'),
     'Last slot: ' + String(props[DP2_SLOT_DONE_PROP_] || 'none'),
     'Last builds: ' + DP2.SHEET_PD + ' ' + at(built && built.pd) + ' \u00b7 ' + DP2.SHEET_T10 + ' ' + at(built && built.t10),
-    'Drawing-step limit: ' + Math.round(dp2SlotDrawMaxMsCore_(props[DP2_SLOT_DRAW_PROP_]) / 1000) + ' s'
+    'Drawing-step limit: ' + Math.round(dp2SlotDrawMaxMsCore_(props[DP2_SLOT_DRAW_PROP_]) / 1000) + ' s',
+    'Follow Portfolio_Decision (' + DP2_PD_FOLLOW_PROP_ + '): ' + (/^\s*(0|off|false|no)\s*$/i.test(String(props[DP2_PD_FOLLOW_PROP_] || '')) ? 'off' : 'on - ' + DP2.SHEET_PD + ' is built once more in a slot when ' + DP2.SRC_PD + ' finishes after it')   // v1.4.13
   ];
   var msg = lines.join('\n');
   dp2Notify_(msg, 'Decision Pages v2 ' + DP2_VERSION + ' - refresh slots');
@@ -5194,7 +5304,7 @@ function dp2SelfTest() {
   checks.push({ name: 'v1.4.8 core: a finished empty Top 10 render is the live board (DP2_T10_EMPTY_LIVE: ' + (dp2T10EmptyLiveOn_() ? 'on' : 'off') + ')', ok: dp2V148CoreOk_() });
   if (dp2RpOn_()) { var rpOk = dp2RpCoreOk_(); checks.push({ name: 'render priority (TFB_RENDER_PRIORITY): on \u00b7 core ' + (rpOk ? 'ok' : 'FAIL') + ' (yields to a running decision render; the page built longest ago goes first; a stopped cockpit render is named)', ok: rpOk }); }   // v1.2.34
   var slotN = 0; try { ScriptApp.getProjectTriggers().forEach(function (tr) { if (tr.getHandlerFunction() === DP2_SLOT_HANDLER_) slotN++; }); } catch (eSl) { slotN = 0; }
-  if (slotN) { var slOk = dp2SlotCoreOk_(); checks.push({ name: 'refresh slots (' + DP2_SLOT_HANDLER_ + ' every ' + DP2_SLOT_EVERY_MIN_ + ' min): ' + dp2SlotHoursCore_(dp2Prop_(DP2_SLOT_HOURS_PROP_)).join(',') + ' \u00b7 core ' + (slOk ? 'ok' : 'FAIL') + ' (one page per execution, after the main-page render of the hour)', ok: slOk }); }   // v1.3.0
+  if (slotN) { var slOk = dp2SlotCoreOk_() && dp2PdFollowCoreOk_(); checks.push({ name: 'refresh slots (' + DP2_SLOT_HANDLER_ + ' every ' + DP2_SLOT_EVERY_MIN_ + ' min): ' + dp2SlotHoursCore_(dp2Prop_(DP2_SLOT_HOURS_PROP_)).join(',') + ' \u00b7 core ' + (slOk ? 'ok' : 'FAIL') + ' (one page per execution, after the main-page render of the hour)', ok: slOk }); }   // v1.3.0
   var probe = null;
   var probeSym = 'SPY';
   for (var li = 0; li < led.lots.length; li++) { if (/\.US$/i.test(led.lots[li].symbol)) { probeSym = led.lots[li].symbol; break; } }

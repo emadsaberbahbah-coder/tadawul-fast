@@ -105,6 +105,7 @@ defaults:
     shell: bash
 
 env:
+  TFB_SHEETS_READ_RETRY: ${{ vars.TFB_SHEETS_READ_RETRY || 'on' }}   # sheets_backoff 1.1.0: off = no read retry
   PYTHON_VERSION: "3.11"
   PYTHONUNBUFFERED: 1
   TZ: Asia/Riyadh
