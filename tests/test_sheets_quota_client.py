@@ -120,9 +120,9 @@ def test_q6_the_shared_opener_passes_the_client(monkeypatch):
 
 def test_q7_versions_manifest_and_the_unchanged_pure_helper():
     from scripts import sheets_quota as pure
-    assert sq.__version__ == "1.0.0" and cal.__version__ == "1.3.2" and pure.__version__ == "1.1.0"
+    assert sq.__version__ == "1.1.0" and cal.__version__ == "1.3.2" and pure.__version__ == "1.1.0"   # 1.1.0 [READ-RETRY]
     assert pure.WAITS == (65.0, 65.0) and pure.RETRIES == 2       # call() is unchanged
     assert sq.CLIENT_WAITS == (65.0, 65.0, 65.0) and sq.CLIENT_JITTER == 20.0
     man = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("sheets_backoff", "1.0.0", "sheets backoff")' in man and '("run_calendar_sync", "1.3.2", "calendar sync")' in man
+    assert '("sheets_backoff", "1.1.0", "sheets backoff")' in man and '("run_calendar_sync", "1.3.2", "calendar sync")' in man
     assert "tests/test_sheets_quota_client.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

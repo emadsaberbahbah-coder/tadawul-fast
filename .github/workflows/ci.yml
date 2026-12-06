@@ -1730,11 +1730,13 @@ jobs:
             tests/test_exit_plan.py \
             tests/test_exit_plan_offers.py \
             tests/test_exit_plan_v1100_news_asof.py \
+            tests/test_exit_plan_v1110_sj_sector.py \
             tests/test_holding_read.py \
             tests/test_consistency_check.py \
             tests/test_cash_cells.py \
             tests/test_sheets_quota.py \
             tests/test_sheets_quota_client.py \
+            tests/test_sheets_backoff_v110_read_retry.py \
             tests/test_s1_lastscored_nov9_replay.py \
             tests/test_daily_sync_stamp_budget.py \
             tests/test_fw2_stale_pe.py \
