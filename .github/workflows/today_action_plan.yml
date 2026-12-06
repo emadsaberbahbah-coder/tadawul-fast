@@ -1,8 +1,13 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
-# VERSION 1.10.0 (2026-12-04)
+# VERSION 1.11.0 (2026-12-06)
 #
+# 1.11.0: AN OLD SOURCE HOLDS BACK THE STEP, NOT THE DECISION
+#        (today_action_plan 1.13.0). A US holding the Exit Plan sells keeps
+#        the decision SELL, to be verified first, while a source is only old
+#        and the US market has not traded since:
+#        TFB_TAP_KEEP_DECISION on (default) | off. Rollback: the variable = off.
 # 1.10.0: A LATE COPY IS NOT A DISAGREEMENT (today_action_plan 1.12.1). A buy
 #        shown only by the v2 page's copy of this page's earlier order reads
 #        COPY IS LATE, with the step kept:
@@ -157,6 +162,7 @@ jobs:
           TFB_TAP_TICKET: ${{ vars.TFB_TAP_TICKET || 'on' }}
           TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}
           TFB_TAP_LATE_COPY: ${{ vars.TFB_TAP_LATE_COPY || 'on' }}
+          TFB_TAP_KEEP_DECISION: ${{ vars.TFB_TAP_KEEP_DECISION || 'on' }}
           TFB_TAP_NEWS_MAX_H: ${{ vars.TFB_TAP_NEWS_MAX_H || '24' }}
           TFB_TAP_IBKR_MAX_AGE_H: ${{ vars.TFB_TAP_IBKR_MAX_AGE_H || '30' }}
           TFB_TAP_BUY_CAPTURE_MARKET_H: ${{ vars.TFB_TAP_BUY_CAPTURE_MARKET_H || '2' }}

@@ -4,7 +4,31 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
-v1.12.1 (2026-12-04)
+v1.13.0 (2026-12-06)
+  1.13.0: [KEEP-DECISION] AN OLD SOURCE HOLDS BACK THE STEP, NOT THE DECISION (owner, Sun 6 Dec 2026 09:25 Riyadh:
+         "full review ... audit scan health check"). Read in the archive of this page (table today_action_plan): the
+         Exit Plan asked for the sale of a holding on the US close of Fri 4 Dec, and the FINAL DECISION read SELL on
+         every run - except the first morning runs of each day, where it read HOLD: 5 Dec 07:22 ("Exit_Plan is 4.9 h
+         old"), 6 Dec 07:22 ("5.9 h old"), 6 Dec 07:32 and 08:22 ("the newest capture is 31 h / 32 h old (limit 30
+         h)"), then SELL again at 08:42. The Exit Plan does not run between 00:35 and 07:30 Riyadh, and no capture is
+         taken on a Saturday, so every morning opened with the decision of record replaced by HOLD while nothing had
+         traded; a page built in that window (the v2 Top 10 of 6 Dec 08:41) showed no sale at all. The owner's
+         rule since 16 Nov is one final decision per stock, and since 10 Nov that it does not change from one hour to
+         the next without a reason.
+         Now, for a US-listed holding whose Exit Plan action is SELL or TAKE PROFIT, a source that is only OLD keeps
+         the decision: SELL, with the words "... - after verifying it at IBKR: <what is old>". The step keeps its
+         VERIFY chip and its control status VERIFY, and it is listed with the sales; no instruction to place or
+         change an order is given until the sources are current. "Only old" means the US market cannot have moved
+         what the source said: (a) an old Exit_Plan page whose build time is known, with no US session close since
+         it was built (its action belongs to the last completed close, and there is none after it); (b) a capture
+         that exists but is older than TFB_TAP_IBKR_MAX_AGE_H, with no part of a regular US session since it was
+         taken (no stop can have filled). Everything else reads HOLD - Verify, as before: a page whose time is
+         unknown, a US close or a session since the old source, no capture or an unreadable one, a holding absent
+         from the capture, a quantity that differs ("never a sale on an unverified book" stands - also when the page
+         is old and a current capture disagrees with the book: Codex P2 on #1194), a holding listed
+         outside the US, a sale that is the owner's manual decision under a cash offer, and every action that is
+         not a sale. Session hours are consistency_check.SESSIONS (a holiday counts as a session: the answer errs
+         toward HOLD). TFB_TAP_KEEP_DECISION = on (default) | off (= 1.12.1).
   1.12.1: [LATE-COPY] THE V2 PAGE'S COPY OF THIS PAGE'S EARLIER ORDER IS A LATE COPY, NOT A DISAGREEMENT (owner, Fri
          4 Dec 2026 21:54 Riyadh: "full review and analysis check audit for all update that we make today"). Found
          live the same evening: at 21:22 NMM.US went from BUY to WAIT (price 86.47 above the entry zone), and the
@@ -407,7 +431,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.12.1"
+__version__ = "1.13.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -659,6 +683,42 @@ OFFER_READ = "PINNED BY AN OFFER"
 def sold_on() -> bool:
     """1.8.0: a holding the broker sold today reads SOLD AT IBKR (off = the 1.7.1 'absent from the capture' check)."""
     return _env("TFB_TAP_SOLD_AT_BROKER", "on").lower() not in ("off", "0", "false", "no")
+
+
+def keep_decision_on() -> bool:
+    """1.13.0 [KEEP-DECISION]: a source that is only old keeps the Exit Plan's sale as the decision (off = 1.12.1)."""
+    return _env("TFB_TAP_KEEP_DECISION", "on").lower() not in ("off", "0", "false", "no")
+
+
+def kept_sale(h: Dict[str, Any]) -> bool:
+    """1.13.0 [KEEP-DECISION]: the holding's review reason is only the age of a source (build() says so), its Exit
+    Plan action is a sale, it is listed in the US (the session table read is the US one) and the sale is not the
+    owner's manual decision under a cash offer."""
+    return bool(h.get("review_reason") and h.get("review_kind") == "age" and h.get("action") in ("SELL", "TAKE PROFIT")
+                and text(h.get("symbol")).upper().endswith(".US") and not offer_manual(h) and keep_decision_on())
+
+
+def custody_differs(h: Dict[str, Any], broker_used: bool) -> bool:
+    """1.13.0 [KEEP-DECISION] (Codex P2, #1194): a capture that was read disagrees with the plan's book on this
+    holding - absent from it, or another quantity. Such a holding is never "only old": it reads HOLD - Verify."""
+    if not broker_used:
+        return False                                                # no capture applied: nothing to compare
+    if h.get("at_broker") is False:
+        return True
+    qty, held = h.get("qty"), h.get("broker_qty")
+    return qty is None or held is None or abs(qty - held) > 1e-6
+
+
+def kept_sale_text(h: Dict[str, Any], named: bool) -> str:
+    """The words of a kept sale: what the Exit Plan asked for, then what has to be checked first."""
+    qty = h.get("qty") or 0
+    of = " of %s" % h["symbol"] if named else ""
+    if h["action"] == "SELL":
+        what = "Sell all %s%s" % ("%s shares" % fmt(qty, 0) if qty else "the position", of)
+    else:
+        half = int(qty // 2) if qty else 0
+        what = "Sell half%s (%s)" % (of, "%d shares" % half if half else "half the position")
+    return "%s - after verifying it at IBKR: %s." % (what, h["review_reason"])
 
 
 def offers_on() -> bool:
@@ -1092,6 +1152,8 @@ def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
                             "shares it can open a short position), then record the sale in the ledger.")
         return "SELL", ("Sold at IBKR today: the position is 0 and no stop is working on it - nothing to place. Record "
                         "the sale in the ledger from the broker's confirmation.")
+    if kept_sale(h):                                                # 1.13.0 [KEEP-DECISION]
+        return "SELL", kept_sale_text(h, False)
     if h.get("review_reason") and act != "NO RULE":
         return "HOLD", "Hold. Verify at IBKR before any change: %s." % h["review_reason"]
     om = offer_manual(h)                                            # 1.9.0
@@ -1464,6 +1526,26 @@ def us_close_between(a: _dt.datetime, b: _dt.datetime) -> bool:
     return False
 
 
+def us_traded_between(a: _dt.datetime, b: _dt.datetime) -> bool:
+    """1.13.0 [KEEP-DECISION]: some part of a regular US session lies in (a, b] - a close in it, or b inside a
+    session. The same table as us_close_between, so a holiday counts as a session: the answer errs toward True."""
+    if b <= a:
+        return False
+    if us_close_between(a, b):
+        return True
+    from scripts.consistency_check import SESSIONS, _NEW_YORK  # noqa: PLC0415
+    for tz, days, opens, closes in SESSIONS:
+        if tz is not _NEW_YORK:
+            continue
+        t = b.astimezone(tz)
+        if t.weekday() in days:
+            start = _dt.datetime(t.year, t.month, t.day, opens[0], opens[1], tzinfo=tz)
+            end = _dt.datetime(t.year, t.month, t.day, closes[0], closes[1], tzinfo=tz)
+            if start < t <= end:
+                return True
+    return False
+
+
 def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Optional[Dict[str, Any]],
                   max_age_h: float, now: Optional[_dt.datetime] = None) -> Dict[str, Any]:
     """Put the capture's working stops on the holdings and return the broker view:
@@ -1478,6 +1560,9 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
         return out
     if cap["age_h"] > max_age_h:
         out["why"] = "the newest capture is %.0f h old (limit %.0f h)" % (cap["age_h"], max_age_h)
+        at = cap.get("as_of")                                       # 1.13.0 [KEEP-DECISION]: only old, market shut since
+        out["quiet"] = bool(now is not None and isinstance(at, _dt.datetime) and at.tzinfo is not None
+                            and not us_traded_between(at, now))
         return out
     from scripts.ibkr_capture import reserved_usd, stop_cover  # noqa: PLC0415
     picks = set(p["symbol"] for p in (plan["picks"] if plan.get("is_today") else []) if p["status"] == "OPEN")
@@ -1564,6 +1649,11 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
                  "do": "IBKR shows %s sold today: the position is 0 and no stop is working on it. Record the sale in "
                        "the ledger (_Portfolio_CostBasis) from the broker's confirmation; nothing to place." % sym,
                  "levels": "plan stop %s · last %s" % (fmt(stop), fmt(h.get("last"))), "why": h.get("why", "")}]
+    if kept_sale(h):                                                # 1.13.0 [KEEP-DECISION]: listed with the sales
+        return [{"urgency": 0.6, "symbol": sym, "kind": "verify", "source": "Exit_Plan",
+                 "do": kept_sale_text(h, True),
+                 "levels": "research: %s shares · last %s · plan stop %s" % (fmt(qty, 0), fmt(h.get("last")), fmt(stop)),
+                 "why": h.get("why", "")}]
     if h.get("review_reason") and act != "NO RULE":
         return [{"urgency": 2.6, "symbol": sym, "kind": "verify", "source": "Exit_Plan",
                  "do": "Verify %s at IBKR before acting: %s." % (sym, h["review_reason"]),
@@ -1820,16 +1910,25 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
     broker = x.get("broker") or {}
     custody_reason = "" if broker.get("used") else "broker cash and orders are unverified (%s)" % (broker.get("why") or "no capture")
     exit_reason = action_source_reason("Exit_Plan", ages, k) or custody_reason
+    # 1.13.0 [KEEP-DECISION]: the reason is only an age when each failing source is old with a known time and the
+    # US market has not moved it since (run_once and apply_capture say so); anything else is not "only old"
+    page_old = bool(action_source_reason("Exit_Plan", ages, k))
+    only_age = bool(exit_reason) and (
+        not page_old or (ages.get("Exit_Plan") is not None and bool(x.get("exit_quiet")))) and (
+        not custody_reason or bool(broker.get("quiet")))
     steps: List[Dict[str, Any]] = []
     offers = set(x.get("offers") or ())                             # 1.8.0
     book = x.get("offer_book") or {}                                # 1.9.0
     for h in holdings:
         h.pop("review_reason", None)
+        h.pop("review_kind", None)
         h.pop("sold_at_broker", None)
         h["offer_info"] = book.get(h["symbol"])                    # 1.9.0: the registry's standing offer
         h["offer"] = h["symbol"] in offers or bool(h["offer_info"])
         if exit_reason:
             h["review_reason"] = exit_reason
+            if only_age and not custody_differs(h, bool(broker.get("used"))):
+                h["review_kind"] = "age"                            # 1.13.0: a sale keeps its decision (kept_sale)
         elif h.get("at_broker") is False and h.get("closed_at_broker") and sold_on():
             h["sold_at_broker"] = True                              # 1.8.0: the broker sold it today
         elif h.get("at_broker") is False:
@@ -2682,6 +2781,9 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         if hold_align:                                              # 1.5.0
             extra.update(hold_align=True, pf=read_pf_main(more.get(PFD_TAB) or []),
                          pf2=read_pf_v2(more.get(PF2_TAB) or []))
+        exit_age = ages.get("Exit_Plan")                            # 1.13.0 [KEEP-DECISION]: no US close since the page
+        extra["exit_quiet"] = bool(exit_age is not None and not us_close_between(
+            now - _dt.timedelta(hours=exit_age), now))
     holdings, broker_note = read_holdings(pages["Exit_Plan"]), broker_unknown(pages["Exit_Plan"])
     if extra is not None and offers_on():                           # 1.9.0: the offers registry
         if offers is None and own_book:

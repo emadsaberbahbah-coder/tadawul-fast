@@ -2,7 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.139 (2026-12-06) -- DIVIDEND YIELD AND PAYOUT IN ONE UNIT
+# VERSION 1.1.140 (2026-12-06) -- AN OLD SOURCE HOLDS BACK THE STEP, NOT THE DECISION
+#
+# v1.1.140: run tests/test_tap_v1130_keep_decision.py (today_action_plan
+# 1.13.0 [KEEP-DECISION]: a US holding the Exit Plan sells keeps the final
+# decision SELL, to be verified first, while a source is only old and the US
+# market has not traded since; everything else reads HOLD - Verify as before).
 #
 # v1.1.139: run tests/test_dividend_units_v5167.py with the supplier and
 # scoring unit regressions: [DIV-UNITS] eodhd_provider 4.21.0 (yield and
@@ -1714,6 +1719,7 @@ jobs:
             tests/test_tap_v1110_ticket.py \
             tests/test_tap_v1120_stop_under.py \
             tests/test_tap_v1121_late_copy.py \
+            tests/test_tap_v1130_keep_decision.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
