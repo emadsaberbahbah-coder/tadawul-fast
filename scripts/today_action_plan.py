@@ -4,6 +4,15 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.14.1 (2026-12-06)
+  1.14.1: [STATE-PAUSE] THE AT-THE-STOP STEP SAYS WHAT THE EXIT PLAN'S STATE RULE DOES (owner, Sun 6 Dec 2026 19:10
+         Riyadh: a full health check after the state rules went live). exit_plan 1.12.0 does not sell a first stop
+         reached on a day the US market is in a shock and still falling while the close stays above a floor (15 %
+         under the entry). The step for a holding at or under its stop still read "if <symbol> closes at or under
+         <stop>, its next run asks for the sale" - on 6 Dec a US holding had already closed under it and the Exit
+         Plan read HOLD. When the Exit Plan's Why carries the state rule's pause, the step now says the plan holds it while the
+         close stays above the floor, and that the stop working at IBKR still fills. Nothing else changes; the
+         decision is the Exit Plan's, as before. Rollback: TFB_TAP_STOP_UNDER=off (= 1.11.0) or git revert.
 v1.14.0 (2026-12-06)
   1.14.0: [OWNER-HOLD] A HOLD BY THE OWNER'S OWN DECISION, WITH ITS REASON, ITS REVIEW DATE AND ITS RESULT (owner, Sun 6
          Dec 2026 10:48 Riyadh: build the five improvements of the morning review; one was "Hold by the owner's
@@ -453,7 +462,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.14.0"
+__version__ = "1.14.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1585,13 +1594,31 @@ def under_stop(h: Dict[str, Any]) -> bool:
     return bool(last and stop and 0 < last <= stop)                # a price above zero at or under the stop
 
 
+STATE_PAUSE = re.compile(r"the state rule does not sell it while the close stays above ([0-9][0-9,]*(?:\.[0-9]+)?)")
+
+
+def state_pause_floor(h: Dict[str, Any]) -> Optional[str]:
+    """1.14.1 [STATE-PAUSE] (pure): the floor exit_plan 1.12.0's state rule holds a first stop above, read from the
+    Exit Plan's Why ("... the state rule does not sell it while the close stays above 77.69 ..."); None without it.
+    Its "[observe]" note ("a first stop would not be sold") changes nothing and is not read."""
+    m = STATE_PAUSE.search(text(h.get("why")))
+    return m.group(1) if m else None
+
+
 def under_text(h: Dict[str, Any], tail: str) -> str:
     """1.12.0 [STOP-UNDER] (pure): the step for a holding at or under its plan stop. The Exit Plan's rule acts on
-    the close; a sell stop placed above the price fills at once, so placing it is the decision to sell today."""
+    the close; a sell stop placed above the price fills at once, so placing it is the decision to sell today.
+    1.14.1 [STATE-PAUSE]: when the Exit Plan holds the stop under the state rule, the step says so."""
     sym, stop = h["symbol"], fmt(h.get("stop"))
-    return ("%s is at %s, at or under the plan's stop %s: a sell stop at %s now would fill at once - placing it is a "
-            "sale at market today, not a protective stop. The Exit Plan's rule acts on the close: if %s closes at or "
-            "under %s, its next run asks for the sale. %s" % (sym, fmt(h.get("last")), stop, stop, sym, stop, tail)).strip()
+    head = ("%s is at %s, at or under the plan's stop %s: a sell stop at %s now would fill at once - placing it is a "
+            "sale at market today, not a protective stop. " % (sym, fmt(h.get("last")), stop, stop))
+    floor = state_pause_floor(h)
+    if floor:
+        return (head + "The Exit Plan holds it under the state rule: the US market is in a shock and still falling, "
+                "so the plan does not sell while %s closes above %s; a close at or under %s, or any other market state, "
+                "returns the sale. A stop working at IBKR still fills. %s" % (sym, floor, floor, tail)).strip()
+    return (head + "The Exit Plan's rule acts on the close: if %s closes at or under %s, its next run asks for the "
+            "sale. %s" % (sym, stop, tail)).strip()
 
 
 def ticket_problem(p: Dict[str, Any]) -> str:
