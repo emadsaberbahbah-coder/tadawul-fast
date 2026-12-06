@@ -2,7 +2,22 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.10.0 (2026-12-04) - first written 2026-11-11 (1.0.0)
+VERSION 1.11.0 (2026-12-06) - first written 2026-11-11 (1.0.0)
+1.11.0 (6 Dec 2026): A US SHARE'S FALL IS ALSO READ AGAINST ITS SECTOR FUND [SJ-SECTOR] (owner, 6 Dec 2026 10:48
+    Riyadh: build the five improvements of the morning review; one was "the stop judgment compares the share with its
+    sector fund, e.g. KRE for regional banks, beside SPY"). The 1.7.0 stop judgment names a fall WITH ITS MARKET, ON
+    ITS OWN or mixed against the S&P 500 fund only. A regional bank that falls with the regional banks while SPY holds
+    read ON ITS OWN, and the note then said the rule under test keeps the stop - though the fall was the industry's.
+    FIX: TFB_EXIT_SJ_SECTOR = observe (default) | off (= 1.10.0). For a US share that fell (the judgment's cause is
+    not 'no fall'), the note adds its sector fund over the same sessions, and one sentence:
+        "[observe] against its sector fund (KRE, Banks - Regional, -6.0%) it fell WITH ITS SECTOR (3.0 points worse
+         than it) - read against the sector, the rule under test would wait"
+    The fund is chosen from My_Portfolio / Global_Markets 'Industry' first (a short list of industry funds: KRE, XBI,
+    SMH, XOP, OIH, XPH, GDX, REM, KIE, ITA, XHB, IGV, IHI), then 'Sector' (the eleven Select Sector SPDR funds); a
+    share with neither, or outside the US, gets no sector reading. The fund's closes are read as the market's are
+    (core.market_condition.series), once per fund and run, and only for a share that fell. The cause, the verdict,
+    the ledger's Judgment code and every action are those of 1.10.0: the sector is a reading beside the rule, kept in
+    the note until its record has been reviewed. The run log names no fund and no symbol.
 1.10.0 (4 Dec 2026): NO NEWS FROM AFTER THE RUN, TIME ZONES READ, AND THE STOP OF A LOT THAT GREW [NEWS-ASOF]
     [LOT-CARRY] (owner, 4 Dec 2026 19:37 Riyadh, passing on an outside audit of the decision path). Reproduced on 1.9.0:
       (a) read_news dropped an item published before the window and kept one dated AFTER the run: one item dated the
@@ -360,7 +375,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.10.0"
+__version__ = "1.11.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -382,7 +397,7 @@ MARKET_TURN_HOLDABLE = ("crash_day", "drawdown", "stress", "weak")      # calm n
 MARKET_TURN_EXEMPT = ("commodity", "fx", "currency", "forex", "index", "fixed income", "sukuk", "bond", "crypto",
                       "future")
 INFO_COLS = ("Symbol", "Name", "Asset Class", "Current Price", "Forecast Price (1M)", "Forecast Reliability Score",
-             "Confidence Score", "Target Price")
+             "Confidence Score", "Target Price", "Sector", "Industry")                  # 1.11.0: Sector, Industry
 YAHOO_HOSTS = ("query1.finance.yahoo.com", "query2.finance.yahoo.com")
 YAHOO_PATH = "/v8/finance/chart/{sym}?range=1y&interval=1d"
 YAHOO_UA = "Mozilla/5.0 (tfb-exit-plan)"
@@ -449,6 +464,11 @@ def stop_judgment_mode() -> str:
     return "off" if _env("TFB_EXIT_STOP_JUDGMENT", "observe").lower() in ("off", "0", "false", "no") else "observe"
 
 
+def sj_sector_mode() -> str:
+    """1.11.0 [SJ-SECTOR]: TFB_EXIT_SJ_SECTOR = observe (default; also an unknown word) | off (= 1.10.0)."""
+    return "off" if _env("TFB_EXIT_SJ_SECTOR", "observe").lower() in ("off", "0", "false", "no") else "observe"
+
+
 def capture_lots_mode() -> str:
     """1.9.0 [CAPTURE-LOTS]: off (the code's default) | observe (their own table) | on (rows of HOLDINGS)."""
     v = _env("TFB_EXIT_CAPTURE_LOTS", "off").lower()
@@ -507,6 +527,7 @@ def knobs() -> Dict[str, Any]:
         "sj_margin": _env_num("TFB_EXIT_SJ_MARGIN_PCT", 5.0, 0.0, 50.0),
         "sj_hard": _env_num("TFB_EXIT_SJ_HARD_PCT", 15.0, 2.0, 80.0),
         "sj_near": _env_num("TFB_EXIT_SJ_NEAR_PCT", 3.0, 0.0, 30.0),
+        "sj_sector": sj_sector_mode(),                                                                  # 1.11.0
         "capture_lots": capture_lots_mode(),                                                            # 1.9.0
         "capture_lot_days": int(_env_num("TFB_EXIT_CAPTURE_LOT_DAYS", 7, 1, 30)),
         "news_asof": _env("TFB_EXIT_NEWS_ASOF", "on").lower() not in ("off", "0", "false", "no"),       # 1.10.0
@@ -896,25 +917,68 @@ def offer_action(res: Dict[str, Any], offer: Dict[str, Any], bars: Sequence[Bar]
 # 1.7.0 [STOP-JUDGMENT] -----------------------------------------------------------
 SJ_WORDS = {"with_market": "WITH ITS MARKET", "alone": "ON ITS OWN", "mixed": "partly with its market", "no_fall": ""}
 SJ_MARKET_MAX_GAP_DAYS = 4
+# 1.11.0 [SJ-SECTOR]: the fund a US share's fall is read against - its industry's when one is listed, else its sector's
+SJ_SECTOR_FUNDS = {
+    "technology": "XLK", "financial services": "XLF", "financials": "XLF", "healthcare": "XLV", "health care": "XLV",
+    "industrials": "XLI", "consumer cyclical": "XLY", "consumer discretionary": "XLY", "consumer defensive": "XLP",
+    "consumer staples": "XLP", "basic materials": "XLB", "materials": "XLB", "real estate": "XLRE", "energy": "XLE",
+    "communication services": "XLC", "utilities": "XLU",
+}
+SJ_INDUSTRY_FUNDS = {
+    "banks - regional": "KRE", "biotechnology": "XBI", "semiconductors": "SMH", "semiconductor equipment & materials": "SMH",
+    "oil & gas e&p": "XOP", "oil & gas equipment & services": "OIH", "drug manufacturers - specialty & generic": "XPH",
+    "gold": "GDX", "reit - mortgage": "REM", "insurance - property & casualty": "KIE", "insurance - life": "KIE",
+    "insurance - diversified": "KIE", "aerospace & defense": "ITA", "residential construction": "XHB",
+    "software - application": "IGV", "software - infrastructure": "IGV", "medical devices": "IHI",
+}
+SJ_SECTOR_WORDS = {"with_market": "WITH ITS SECTOR", "alone": "ON ITS OWN while its sector held",
+                   "mixed": "partly with its sector"}
+
+
+def _label_key(v: Any) -> str:
+    """'Banks - Regional', written with an en or em dash or extra spaces, -> 'banks - regional'."""
+    t = re.sub(r"\s*[-\u2013\u2014]\s*", " - ", text(v).lower())
+    return re.sub(r"\s+", " ", t).strip()
+
+
+def sector_fund(symbol: str, sector: Any, industry: Any) -> Optional[Tuple[str, str]]:
+    """1.11.0: (fund, the label it stands for) for a US share - its industry's fund, else its sector's; None for a
+    share outside the US, with neither label listed, or that is itself the fund."""
+    if not text(symbol).upper().endswith(".US"):
+        return None
+    for label, table in ((industry, SJ_INDUSTRY_FUNDS), (sector, SJ_SECTOR_FUNDS)):
+        fund = table.get(_label_key(label))
+        if fund and text(symbol).upper() != fund + ".US":
+            return fund, text(label)
+    return None
+
+
+def _close_at(series: Sequence[Tuple[_dt.date, float]], day: _dt.date) -> Optional[float]:
+    prior = [(d, c) for d, c in series if d <= day and c and c > 0]
+    if not prior or (day - prior[-1][0]).days > SJ_MARKET_MAX_GAP_DAYS:
+        return None
+    return prior[-1][1]
 
 
 def stop_judgment(bars: Sequence[Bar], market: Sequence[Tuple[_dt.date, float]], res: Dict[str, Any],
-                  k: Dict[str, Any], market_name: str = "") -> Optional[Dict[str, Any]]:
+                  k: Dict[str, Any], market_name: str = "",
+                  sector: Optional[Tuple[str, str, Sequence[Tuple[_dt.date, float]]]] = None
+                  ) -> Optional[Dict[str, Any]]:
     """{"cause", "verdict", "stock_pct", "market_pct", "code", "show", "text"} - observe only. The holding's move over
     the window beside its market's over the same days; a fall is named with the market, on its own or mixed, and the
     rule under test would wait only on a fall with the market that stays within the margin and above the hard limit.
     None when the holding has no rule result, the history is shorter than the window, or the market reading has no
-    close within SJ_MARKET_MAX_GAP_DAYS days of either end."""
+    close within SJ_MARKET_MAX_GAP_DAYS days of either end.
+    1.11.0: `sector` = (fund, label, its closes): a fall is also read against the fund (keys "sector_fund",
+    "sector_pct", "sector_cause", "sector_verdict" and one sentence in the text); the cause, the verdict, the code and
+    "show" are those of the market reading. A fund with no close near either end adds nothing."""
     n = k["sj_window"]
     if not res.get("ok") or res.get("fresh") or len(bars) <= n or not market:
         return None
     (d1, c1), (d0, c0) = (bars[-1][0], bars[-1][4]), (bars[-1 - n][0], bars[-1 - n][4])
 
     def at(day: _dt.date) -> Optional[float]:
-        prior = [(d, c) for d, c in market if d <= day and c and c > 0]
-        if not prior or (day - prior[-1][0]).days > SJ_MARKET_MAX_GAP_DAYS:
-            return None
-        return prior[-1][1]
+        return _close_at(market, day)
     m1, m0 = at(d1), at(d0)
     if not (c0 and c0 > 0 and c1 and c1 > 0 and m1 and m0):
         return None
@@ -957,10 +1021,29 @@ def stop_judgment(bars: Sequence[Bar], market: Sequence[Tuple[_dt.date, float]],
         body = "it fell %s while its market held - the rule under test keeps the stop" % SJ_WORDS[cause]
     else:
         body = "it fell %s, partly on its own - the rule under test keeps the stop" % SJ_WORDS[cause]
-    return {"cause": cause, "verdict": verdict, "stock_pct": s, "market_pct": m,
-            "code": "%s:%s:%+.1f:%+.1f" % (cause, verdict, s, m),
-            "show": cause != "no_fall" or near or res.get("action") == "SELL" or verdict == "hard_limit",
-            "text": "%s: %s. Nothing changes: the stop of record and the stop at the broker stand" % (head, body)}
+    out = {"cause": cause, "verdict": verdict, "stock_pct": s, "market_pct": m,
+           "code": "%s:%s:%+.1f:%+.1f" % (cause, verdict, s, m),
+           "show": cause != "no_fall" or near or res.get("action") == "SELL" or verdict == "hard_limit",
+           "text": "%s: %s. Nothing changes: the stop of record and the stop at the broker stand" % (head, body)}
+    if sector and cause != "no_fall":                                                  # 1.11.0 [SJ-SECTOR]
+        fund, label, closes = sector
+        f1, f0 = _close_at(closes or [], d1), _close_at(closes or [], d0)
+        if f1 and f0:
+            sp = (f1 / f0 - 1.0) * 100.0
+            xs = s - sp
+            sc = "with_market" if sp <= -k["sj_market"] else ("alone" if sp >= -k["sj_alone"] else "mixed")
+            if verdict == "hard_limit":
+                sv, tail = "hard_limit", "the loss from the entry is past the hard limit whatever the sector did"
+            elif sc == "with_market" and xs >= -k["sj_margin"]:
+                sv, tail = "wait", "read against the sector, the rule under test would wait"
+            else:
+                sv, tail = "stands", "read against the sector, the rule under test keeps the stop"
+            sentence = "[observe] against its sector fund (%s, %s, %+.1f%%) it fell %s (%.1f points %s) - %s" % (
+                fund, label, sp, SJ_SECTOR_WORDS[sc], abs(xs), "worse than it" if xs < 0 else "better than it", tail)
+            out.update({"sector_fund": fund, "sector_pct": sp, "sector_cause": sc, "sector_verdict": sv,
+                        "text": "%s: %s. %s. Nothing changes: the stop of record and the stop at the broker stand" % (
+                            head, body, sentence)})
+    return out
 
 
 def read_market_closes(market_id: str, now: _dt.datetime, opener: Callable[..., Any]
@@ -972,6 +1055,17 @@ def read_market_closes(market_id: str, now: _dt.datetime, opener: Callable[..., 
         return list(mc.series(mc.MARKETS[market_id][0], now.timestamp(), opener, _SLEEP))
     except Exception as e:  # noqa: BLE001
         _out("market closes not read (%s): no stop judgment for that market this run" % type(e).__name__)
+        return []
+
+
+def read_fund_closes(fund: str, now: _dt.datetime, opener: Callable[..., Any]) -> List[Tuple[_dt.date, float]]:
+    """1.11.0: the completed daily closes of a sector fund, read as a market's are; [] on any fault (the log names no
+    fund: it would tell the holding's industry)."""
+    try:
+        from core import market_condition as mc  # noqa: PLC0415 - stdlib only
+        return list(mc.series(fund, now.timestamp(), opener, _SLEEP))
+    except Exception as e:  # noqa: BLE001
+        _out("a sector fund's closes not read (%s): no sector reading for it this run" % type(e).__name__)
         return []
 
 
@@ -1114,7 +1208,8 @@ def read_info(grids: Sequence[Sequence[Sequence[Any]]]) -> Dict[str, Dict[str, A
                         "price": num(cell(r, col.get("Current Price"))),
                         "forecast_1m": num(cell(r, col.get("Forecast Price (1M)"))),
                         "reliability": num(cell(r, rel_col)), "confidence": num(cell(r, col.get("Confidence Score"))),
-                        "target": num(cell(r, col.get("Target Price")))}
+                        "target": num(cell(r, col.get("Target Price"))),
+                        "sector": text(cell(r, col.get("Sector"))), "industry": text(cell(r, col.get("Industry")))}
     return out
 
 
@@ -1546,7 +1641,9 @@ def stop_judgment_rule(k: Dict[str, Any]) -> str:
     if k.get("stop_judgment", "off") == "off":
         return ""
     return (" Stop judgment, under test: a fall of %g%% or more in %d sessions is named with its market or on its "
-            "own; it is a note and changes no action." % (k["sj_drop"], k["sj_window"]))
+            "own; it is a note and changes no action." % (k["sj_drop"], k["sj_window"]) +
+            (" A US share's fall is also read against its sector fund, a reading beside the market's." if k.get("sj_sector", "off") != "off"
+             else ""))
 
 
 def page_rows(results: List[Dict[str, Any]], picks: List[Dict[str, Any]], info: Dict[str, Any],
@@ -1846,7 +1943,12 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
 
     def closes_of(mid: str) -> Sequence[Tuple[_dt.date, float]]:
         if mid and mid not in closes_cache:
-            closes_cache[mid] = read_market_closes(mid, now, opener) if live_closes else []
+            if not live_closes:
+                closes_cache[mid] = []
+            elif mid.startswith("fund:"):                                              # 1.11.0: a sector fund
+                closes_cache[mid] = read_fund_closes(mid[5:], now, opener)
+            else:
+                closes_cache[mid] = read_market_closes(mid, now, opener)
         return closes_cache.get(mid) or []
     bars_cache: Dict[str, Tuple[List[Bar], Optional[float]]] = {}
     now_ts = now.timestamp()
@@ -1920,6 +2022,11 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                 tok in inf.get("asset", "").lower() for tok in MARKET_TURN_EXEMPT):     # 1.7.0 [STOP-JUDGMENT]
             mid = market_of(sym)
             sj = stop_judgment(sym_bars, closes_of(mid), res, k, market_reading_name(mid)) if mid else None
+            sf = sector_fund(sym, inf.get("sector"), inf.get("industry")) if (
+                sj and sj["cause"] != "no_fall" and k["sj_sector"] != "off") else None    # 1.11.0 [SJ-SECTOR]
+            if sf:
+                sj = stop_judgment(sym_bars, closes_of(mid), res, k, market_reading_name(mid),
+                                   sector=(sf[0], sf[1], closes_of("fund:" + sf[0]))) or sj
             if sj:
                 res["judgment"], res["sj"] = sj["code"], sj
                 if sj["show"]:

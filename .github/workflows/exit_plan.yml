@@ -1,8 +1,14 @@
 # =============================================================================
 # 🎯 Exit Plan - the stop and the target of every holding, reviewed every morning
 # -----------------------------------------------------------------------------
-# VERSION 1.10.0 (2026-12-04)
+# VERSION 1.11.0 (2026-12-06)
 #
+# 1.11.0: A US SHARE'S FALL IS ALSO READ AGAINST ITS SECTOR FUND (exit_plan
+# 1.11.0 [SJ-SECTOR]; owner, 6 Dec 2026 10:48 Riyadh). The stop judgment note
+# adds the share's industry or sector fund (KRE for a regional bank, else the
+# sector's Select Sector SPDR fund) over the same sessions, beside SPY. The
+# cause, the verdict, the ledger column and every action are unchanged.
+# TFB_EXIT_SJ_SECTOR observe (default) | off (= 1.10.0).
 # 1.10.0: NO NEWS FROM AFTER THE RUN, AND THE STOP OF A LOT THAT GREW
 # (exit_plan 1.10.0; owner, 4 Dec 2026 19:37 Riyadh, passing on an outside
 # audit). A news item published or first seen more than 5 minutes after the
@@ -179,6 +185,8 @@ jobs:
           TFB_EXIT_IBKR_MAX_AGE_H: ${{ vars.TFB_EXIT_IBKR_MAX_AGE_H || '30' }}
           TFB_EXIT_OFFERS: ${{ vars.TFB_EXIT_OFFERS || 'on' }}
           TFB_EXIT_STOP_JUDGMENT: ${{ vars.TFB_EXIT_STOP_JUDGMENT || 'observe' }}
+          # 1.11.0: the stop judgment also reads a US share against its sector fund
+          TFB_EXIT_SJ_SECTOR: ${{ vars.TFB_EXIT_SJ_SECTOR || 'observe' }}
           # 1.9.0: a share at the broker and not yet in the ledger is a provisional row of HOLDINGS
           TFB_EXIT_CAPTURE_LOTS: ${{ vars.TFB_EXIT_CAPTURE_LOTS || 'on' }}
           TFB_EXIT_NEWS_ASOF: ${{ vars.TFB_EXIT_NEWS_ASOF || 'on' }}
