@@ -52,14 +52,23 @@ def test_o1_reading_the_owner_decisions_tab():
             ["", "HOLD", "no symbol", "2026-11-10", "", ""],
             ["KD5.US", "HOLD", "", "2026-11-11", "", "1,234.5"]]
     rows, counts = tap.read_owner_decisions(vals)
-    assert counts == {"rows": 7, "ignored": 3}
+    assert counts == {"rows": 7, "ignored": 2, "other": 1}                                 # KD2's newest row is a SELL
     assert sorted(rows) == ["KD1.US", "KD5.US"]
     assert rows["KD1.US"] == {"decided": D(2026, 11, 10), "review": D(2026, 11, 20), "reason": "second reason", "price": None}
     assert rows["KD5.US"] == {"decided": D(2026, 11, 11), "review": None, "reason": "", "price": 1234.5}
     same_day = [tap.OWNER_HEAD, ["KD1.US", "HOLD", "a", "2026-11-10", "", ""], ["KD1.US", "HOLD", "b", "2026-11-10", "", ""]]
     assert tap.read_owner_decisions(same_day)[0]["KD1.US"]["reason"] == "b"               # a later row wins a tie
-    assert tap.read_owner_decisions([]) == ({}, {"rows": 0, "ignored": 0})
-    assert tap.read_owner_decisions([["Symbol", "Reason"], ["KD1.US", "x"]]) == ({}, {"rows": 0, "ignored": 0})
+    # Codex P2 on #1198: a later row with another decision ends the hold; an earlier one does not
+    ended = [tap.OWNER_HEAD, ["KD1.US", "HOLD", "a", "2026-11-10", "", ""], ["KD1.US", "SELL", "changed my mind", "2026-11-11", "", ""]]
+    assert tap.read_owner_decisions(ended) == ({}, {"rows": 2, "ignored": 0, "other": 1})
+    tie = [tap.OWNER_HEAD, ["KD1.US", "HOLD", "a", "2026-11-10", "", ""], ["KD1.US", "sell", "", "2026-11-10", "", ""]]
+    assert tap.read_owner_decisions(tie)[0] == {}                                         # the later row on the same day
+    before = [tap.OWNER_HEAD, ["KD1.US", "SELL", "", "2026-11-09", "", ""], ["KD1.US", "HOLD", "a", "2026-11-10", "", ""]]
+    assert list(tap.read_owner_decisions(before)[0]) == ["KD1.US"]
+    nodec = [tap.OWNER_HEAD, ["KD1.US", "HOLD", "a", "2026-11-10", "", ""], ["KD1.US", "", "a blank", "2026-11-11", "", ""]]
+    assert list(tap.read_owner_decisions(nodec)[0]) == ["KD1.US"] and tap.read_owner_decisions(nodec)[1]["ignored"] == 1
+    assert tap.read_owner_decisions([]) == ({}, {"rows": 0, "ignored": 0, "other": 0})
+    assert tap.read_owner_decisions([["Symbol", "Reason"], ["KD1.US", "x"]]) == ({}, {"rows": 0, "ignored": 0, "other": 0})
 
 
 # ----------------------------------------------------------------------------- O2 the state
@@ -206,7 +215,8 @@ def test_o6_the_run_holds_by_the_row_and_the_archive_keeps_it(monkeypatch, capsy
     assert page[i + 1][0] == "OWNER HOLD"
     fin = [r for r in kept if r.get("row_type") == "final" and r.get("symbol") == "KD1.US"]
     assert fin and fin[0]["label"] == "HOLD" and fin[0]["source"] == "Owner" and "64.00 -> 62.90" in fin[0]["why"]
-    assert "owner decisions (on): read · 1 row(s), 0 ignored · 1 hold(s) in force, 0 ended, 0 past the loss limit" in out
+    assert ("owner decisions (on): read · 1 row(s), 0 ignored, 0 symbol(s) whose newest row is not a hold · 1 hold(s) "
+            "in force, 0 ended, 0 past the loss limit") in out
     assert "KD1" not in out and "earnings" not in out
     assert book.tabs["Owner_Decisions"].values == OWNER_ROWS                              # the owner's tab: read only
 
@@ -251,6 +261,8 @@ def test_o8_observe_and_off(monkeypatch, capsys):
         for col in ("Decision", "Do today", "Why", "Rule of record", "Control status", "Order status"):
             assert r_off[sym][col] == r_base[sym][col], (sym, col)
     assert "Owner_Decisions" not in base.tabs                                             # off: neither read nor created
+    ended = _run(monkeypatch, {"Owner_Decisions": Sheet(OWNER_ROWS + [["KD1.US", "SELL", "", "2026-11-11", "", ""]])}, mode="on")
+    assert _final(ended)[1]["KD1.US"]["Decision"] == "SELL"                               # ended by the later row
     for word in ("0", "false", "No", "OFF"):
         monkeypatch.setenv("TFB_TAP_OWNER_HOLD", word)
         assert tap.owner_hold_mode() == "off"

@@ -756,14 +756,15 @@ def owner_hold_mode() -> str:
 
 
 def read_owner_decisions(values: Sequence[Sequence[Any]]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
-    """({SYMBOL: the newest HOLD row}, counts) from the Owner_Decisions tab. A row needs a symbol, the decision HOLD
-    and a Decided On date; the newest Decided On wins (a later row on the same date wins a tie)."""
+    """({SYMBOL: its HOLD row}, counts) from the Owner_Decisions tab. A row needs a symbol, a decision and a Decided On
+    date; the newest Decided On of a symbol wins (a later row on the same date wins a tie), and only a newest row that
+    reads HOLD holds - a later row with another decision ends an earlier hold (Codex P2 on #1198)."""
     from scripts.daily_plan import parse_date  # noqa: PLC0415
     h, col = find_table(values, ("Symbol", "Decision", "Decided On"))
-    out: Dict[str, Dict[str, Any]] = {}
-    counts = {"rows": 0, "ignored": 0}
+    latest: Dict[str, Dict[str, Any]] = {}
+    counts = {"rows": 0, "ignored": 0, "other": 0}
     if h is None:
-        return out, counts
+        return {}, counts
     for r in list(values)[h + 1:]:
         sym = text(cell(r, col.get("Symbol"))).upper()
         if not sym:
@@ -771,13 +772,19 @@ def read_owner_decisions(values: Sequence[Sequence[Any]]) -> Tuple[Dict[str, Dic
         counts["rows"] += 1
         dec = text(cell(r, col.get("Decision"))).upper()
         day = parse_date(cell(r, col.get("Decided On")))
-        if dec != "HOLD" or day is None or " " in sym:
+        if not dec or day is None or " " in sym:
             counts["ignored"] += 1
             continue
-        row = {"decided": day, "review": parse_date(cell(r, col.get("Review By"))),
+        row = {"decision": dec, "decided": day, "review": parse_date(cell(r, col.get("Review By"))),
                "reason": text(cell(r, col.get("Reason"))), "price": num(cell(r, col.get("Price At Decision")))}
-        if sym not in out or day >= out[sym]["decided"]:
+        if sym not in latest or day >= latest[sym]["decided"]:
+            latest[sym] = row
+    out: Dict[str, Dict[str, Any]] = {}
+    for sym, row in latest.items():
+        if row.pop("decision") == "HOLD":
             out[sym] = row
+        else:
+            counts["other"] += 1
     return out, counts
 
 
@@ -2971,10 +2978,11 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
               read_consistency(pages["Consistency_Check"]), ages, k, missing, broker_note, extra)
     if extra is not None and extra.get("owner_mode"):               # 1.14.0 [OWNER-HOLD]: counts only, no symbol
         st = [h["owner"]["state"] for h in d["holdings"] if h.get("owner")]
-        _out("owner decisions (%s): %s · %d row(s), %d ignored · %d hold(s) in force, %d ended, %d past the loss "
-             "limit" % (extra["owner_mode"], "read" if extra.get("owner_read") else "tab missing or empty",
-                        extra["owner_counts"]["rows"], extra["owner_counts"]["ignored"], st.count("active"),
-                        st.count("ended"), st.count("lapsed")))
+        _out("owner decisions (%s): %s · %d row(s), %d ignored, %d symbol(s) whose newest row is not a hold · %d hold(s) "
+             "in force, %d ended, %d past the loss limit" % (
+                 extra["owner_mode"], "read" if extra.get("owner_read") else "tab missing or empty",
+                 extra["owner_counts"]["rows"], extra["owner_counts"]["ignored"], extra["owner_counts"]["other"],
+                 st.count("active"), st.count("ended"), st.count("lapsed")))
     for tab, page in (((T10_TAB, d["t10"]), (V2_TAB, d["v2"])) if aligned else ()):
         if not page.get("read"):                                    # say what was read, so a moved header is visible
             got = (held.get("more") or {}).get(tab) or []

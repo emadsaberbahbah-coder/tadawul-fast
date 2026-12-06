@@ -78,6 +78,7 @@ past the loss limit").
 ## Limits
 
 - One decision per symbol: the newest row wins. To end a hold early, delete the row or write a later row with
-  another decision.
+  another decision (for example SELL); a later row that is not HOLD ends the hold (Codex P2 on #1198: the first
+  version dropped such a row before choosing the newest, so the earlier hold stayed).
 - The measurement shown is against the price written in the row. The archive keeps every run for a later review
   across holds.
