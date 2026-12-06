@@ -2,8 +2,35 @@
 # scripts/apply_bq_views.py
 """
 ================================================================================
-TFB BigQuery Looker views - v1.41.0 (program register C8, Phase 2)
+TFB BigQuery Looker views - v1.42.0 (program register C8, Phase 2)
 ================================================================================
+v1.42.0 (6 Dec 2026, the market's state). WHY (owner, 6 Dec 2026 15:43
+Riyadh, in Arabic: the risk limit stops the losses and the profits alike -
+one rule for a collapsing or stumbling market, another for a growing or
+normal one; 16:17: "start building now all updates"): from 6 Dec the Daily
+Plan (1.27.0) and the Exit Plan (1.12.0) choose their rules by the state of
+the US market, and the study's two measurements had no view. Five new views,
+research only. v_market_state (155): per US close, the state the plans read
+(calm / weak / shock), rising, deep and the rule set at the default settings.
+v_state_scorecard (156): the signal scorecard of v_signal_edge for the US
+names, split by the state at the newest close before the signal day.
+v_state_names (157): per signal day and US name, the state, the scores,
+three ranks (upside: analyst upside with no risk or investability test;
+screened: the plan's screen and ranker; score: the order before it) and the
+realized 1W / 2W result. v_state_limits (158): what each band of the risk
+score, the analyst upside and the investability was followed by, per state.
+v_state_rank_trial (159): the top 5 by unscreened upside against the top 5
+of each rival, per sample (in-sample up to 6 Dec, forward from 7 Dec), state
+group and horizon, with the fixed verdict. Read on 6 Dec: 705 closes, 86 of
+them in a shock (21 rising), none deep; the overall score ranks the US names
+forwards in a calm market (+0.10) and backwards in a shock (-0.14); the
+unscreened upside list is behind both rivals in the sample so far and stays
+a trial. These views read the names the engine tracks; the Rebound Watch
+(arm E of the paper book) keeps its own frozen list and record.
+Each view reads every source once (a CTE is worked again at every use). No
+existing view changes. Rollback: git revert, then bq_views write (the five
+views can be dropped by hand; nothing reads them).
+
 v1.41.0 (5 Dec 2026, cash as the floor). WHY (owner, 5 Dec 2026 16:28
 Riyadh: two videos to review "and if can take any benfit from that"; the
 review's first addition, observe only): v_hold_vs_switch holds each holding
@@ -841,7 +868,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.41.0"
+__version__ = "1.42.0"
 
 PLACEHOLDER = "{{DS}}"
 DEFAULT_PROJECT = "project-2e3530e6-2311-4aa3-b36"

@@ -431,7 +431,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-28 (pin only): 1.39.0 -> 1.40.0 (v_forecast_record: the cuts of the thirds are constants in the view).
     # 2026-12-05 (pin only): 1.40.0 -> 1.41.0 (v_cash_hurdle_eval and v_hold_vs_cash: the holdings against the
     # 13-week Treasury bill and what the rule has been worth; research only).
-    ("apply_bq_views", "1.41.0", "bigquery looker views"),
+    # 2026-12-06 (pin only): 1.41.0 -> 1.42.0 (the market's state: v_market_state, v_state_scorecard,
+    # v_state_names, v_state_limits, v_state_rank_trial; research only).
+    ("apply_bq_views", "1.42.0", "bigquery looker views"),
     # 2026-10-29 (same rule): 1.0.0 -> 1.1.0 (a series Yahoo serves with one
     # daily bar - ^TASI.SR, 000300.SS - is rebuilt from hourly bars; a history
     # still shorter than MIN_BARS fails and keeps its rows).
