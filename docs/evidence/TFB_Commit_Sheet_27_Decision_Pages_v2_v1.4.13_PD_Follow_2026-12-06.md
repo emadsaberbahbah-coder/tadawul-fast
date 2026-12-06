@@ -43,7 +43,7 @@ New functions: `dp2PdFollowOn_`, and the pure `dp2RiyadhMsCore_`, `dp2RiyadhHmCo
 
 Apps Script is not deployed from the repository. After the merge, paste the whole file
 `apps_script/27_Decision_Pages_v2.gs` over the project's file of the same name and save. The slot trigger already
-installed picks it up at its next tick; nothing to reinstall. Check: 📊 Decision v2 ▸ refresh-slot status shows the
+installed picks it up at its next tick; nothing to reinstall. Check: 📊 Decision v2 ▸ ℹ v2 refresh slots - status shows the
 line `Follow Portfolio_Decision (DP2_PD_FOLLOW): on - ...`.
 
 ## Verification
