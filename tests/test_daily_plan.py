@@ -588,7 +588,7 @@ def test_d10_workflow_manifest_ci():
     assert "github.event.workflow_run.event == 'schedule'" in job["if"] and "'workflow_dispatch'" in job["if"]
     step = [s for s in job["steps"] if "daily_plan.py" in str(s.get("run", ""))][0]
     assert step["env"]["TFB_DAILY_PLAN"] == "${{ vars.TFB_DAILY_PLAN || 'on' }}"
-    assert step["env"]["TFB_PLAN_EVIDENCE"] == "${{ vars.TFB_PLAN_EVIDENCE || 'observe' }}"   # 1.1.0: a label, not a gate
+    assert step["env"]["TFB_PLAN_EVIDENCE"] == "${{ vars.TFB_PLAN_EVIDENCE || 'on' }}"   # 1.27.0: switched on (6 Dec 2026)
     assert step["env"]["TFB_PLAN_LIVE_PRICE"] == "${{ vars.TFB_PLAN_LIVE_PRICE || 'on' }}"    # 1.2.0
     assert on["schedule"] == [{"cron": "20 4-20 * * *"}]                                      # 1.3.0: active hours
     assert "--wait-min 45" in step["run"] and "--dry-run" in step["run"]
@@ -1672,7 +1672,7 @@ def test_r6_the_run_log_gives_counts_only(monkeypatch, capsys):
 def test_r7_the_workflow_arms_observe_and_the_header_says_why():
     wf = yaml.safe_load((ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8"))
     env = [s for s in wf["jobs"]["daily_plan"]["steps"] if "daily_plan.py" in str(s.get("run", ""))][0]["env"]
-    assert env["TFB_PLAN_RANKER"] == "${{ vars.TFB_PLAN_RANKER || 'observe' }}"
+    assert env["TFB_PLAN_RANKER"] == "${{ vars.TFB_PLAN_RANKER || 'upside' }}"
     assert env["TFB_PLAN_RANKER_CCY"] == "${{ vars.TFB_PLAN_RANKER_CCY || 'USD' }}"
     src = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
     assert _ver(dp.__version__) >= (1, 11, 0) and "1.11.0 (2026-11-28): THE RANKER CAN BE THE ANALYST UPSIDE" in src

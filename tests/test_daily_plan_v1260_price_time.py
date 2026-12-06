@@ -169,7 +169,7 @@ def test_p5_a_live_quote_from_the_future_reads_check(monkeypatch):
 
 # ----------------------------------------------------------------------------- P6 knobs, workflow, pin
 def test_p6_knobs_workflow_pin_lane_version(monkeypatch):
-    assert dp.__version__ == "1.26.0"
+    assert dp.__version__ in ("1.26.0", "1.27.0")
     monkeypatch.delenv("TFB_PLAN_TICKET", raising=False)
     monkeypatch.delenv("TFB_PLAN_QUOTE_FUTURE_MIN", raising=False)
     k = dp.knobs()
@@ -187,6 +187,6 @@ def test_p6_knobs_workflow_pin_lane_version(monkeypatch):
             env.update(st.get("env") or {})
     assert env["TFB_PLAN_TICKET"] == "${{ vars.TFB_PLAN_TICKET || 'on' }}"
     assert env["TFB_PLAN_QUOTE_FUTURE_MIN"] == "${{ vars.TFB_PLAN_QUOTE_FUTURE_MIN || '5' }}"
-    assert '("daily_plan", "1.26.0", "daily plan")' in open(ROOT / "scripts" / "verify_deployment.py", encoding="utf-8").read()
+    assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in open(ROOT / "scripts" / "verify_deployment.py", encoding="utf-8").read()
     assert "tests/test_daily_plan_v1260_price_time.py" in open(ROOT / ".github" / "workflows" / "ci.yml",
                                                                encoding="utf-8").read()

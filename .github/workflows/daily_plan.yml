@@ -1,7 +1,26 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.23.0 (2026-12-04)
+# VERSION 1.24.0 (2026-12-06)
+# 1.24.0: THE BUY RULE AND THE RISK LIMIT FOLLOW THE MARKET'S STATE, AND THE
+# RULES THAT WERE WAITING ARE SWITCHED ON (daily_plan 1.27.0 [STATE]; owner,
+# 6 Dec 16:17 Riyadh: build and apply every pending improvement now; the
+# purchases wait for him). TFB_PLAN_STATE enforce (here) | observe | off (the
+# code's default): a shock - stress, drawdown or crash day - that is still
+# falling buys TFB_PLAN_STATE_HALF_PCT (50) % of the size and
+# TFB_PLAN_STATE_SHOCK_PICKS (1) name a cut; a calm market, or a shock that
+# is rising, reads the evidence rule at TFB_PLAN_EV_RISK_MAX_CALM (40);
+# TFB_PLAN_STATE_DEEP_PCT (20) % under the high and not rising holds every
+# new buy. Switched on by the same decision: TFB_PLAN_EVIDENCE on (was
+# observe), TFB_PLAN_RANKER upside (was observe) and TFB_PLAN_KEEP_SIZE on
+# (was observe). Left in observe: TFB_PLAN_CONFIRM (the owner's standing
+# no), TFB_PLAN_LOSS_LIMIT (his limits are not chosen), TFB_PLAN_GROUP_CAP,
+# TFB_PLAN_READY and TFB_PLAN_COST. A shock is open to a buy only when the
+# regime rule's block list holds weak alone: TFB_PLAN_REGIME_BLOCK here and
+# TFB_MARKET_GATE_HOLD on Render are the owner's settings. Rollback:
+# TFB_PLAN_STATE=off, TFB_PLAN_EVIDENCE=observe, TFB_PLAN_RANKER=observe,
+# TFB_PLAN_KEEP_SIZE=observe.
+# (1.23.0, 2026-12-04)
 #
 # 1.23.0: NO OPEN PICK ON A PRICE FROM THE FUTURE OR ON A TICKET THAT IS NOT
 # WHOLE (daily_plan 1.26.0; owner, 4 Dec 19:37 Riyadh, passing on an outside
@@ -308,14 +327,14 @@ jobs:
           TFB_PLAN_KEEP_RANK: ${{ vars.TFB_PLAN_KEEP_RANK || '8' }}
           TFB_PLAN_COOLDOWN_DAYS: ${{ vars.TFB_PLAN_COOLDOWN_DAYS || '10' }}
           TFB_PLAN_UNVERIFIED_AFTER_H: ${{ vars.TFB_PLAN_UNVERIFIED_AFTER_H || '15' }}
-          TFB_PLAN_EVIDENCE: ${{ vars.TFB_PLAN_EVIDENCE || 'observe' }}
+          TFB_PLAN_EVIDENCE: ${{ vars.TFB_PLAN_EVIDENCE || 'on' }}
           TFB_PLAN_EV_RISK_MAX: ${{ vars.TFB_PLAN_EV_RISK_MAX || '30' }}
           TFB_PLAN_EV_UPSIDE_MIN: ${{ vars.TFB_PLAN_EV_UPSIDE_MIN || '15' }}
           TFB_PLAN_LIVE_PRICE: ${{ vars.TFB_PLAN_LIVE_PRICE || 'on' }}
           TFB_PLAN_CUT_FROM_H: ${{ vars.TFB_PLAN_CUT_FROM_H || '7' }}
           TFB_PLAN_DIV_TAX: ${{ vars.TFB_PLAN_DIV_TAX || 'on' }}
           TFB_PLAN_EXDIV_SHIFT: ${{ vars.TFB_PLAN_EXDIV_SHIFT || 'on' }}
-          TFB_PLAN_KEEP_SIZE: ${{ vars.TFB_PLAN_KEEP_SIZE || 'observe' }}
+          TFB_PLAN_KEEP_SIZE: ${{ vars.TFB_PLAN_KEEP_SIZE || 'on' }}
           TFB_PLAN_REGIME_WATCH: ${{ vars.TFB_PLAN_REGIME_WATCH || 'weak,stress' }}   # 1.14.0: daily_plan 1.17.0
           TFB_PLAN_SECTOR_WATCH: ${{ vars.TFB_PLAN_SECTOR_WATCH || 'observe' }}
           TFB_PLAN_GROUP_STRENGTH: ${{ vars.TFB_PLAN_GROUP_STRENGTH || 'observe' }}
@@ -366,9 +385,15 @@ jobs:
           TFB_PLAN_REGIME_BLOCK: ${{ vars.TFB_PLAN_REGIME_BLOCK || 'weak,stress,drawdown,crash_day' }}
           TFB_PLAN_REGIME_CCY: ${{ vars.TFB_PLAN_REGIME_CCY || 'USD' }}
           TFB_PLAN_SECTOR_HELD_MAX: ${{ vars.TFB_PLAN_SECTOR_HELD_MAX || '3' }}
+          # 1.24.0 [STATE]: daily_plan 1.27.0 - the buy rule and the risk limit by the US market's state
+          TFB_PLAN_STATE: ${{ vars.TFB_PLAN_STATE || 'enforce' }}
+          TFB_PLAN_STATE_HALF_PCT: ${{ vars.TFB_PLAN_STATE_HALF_PCT || '50' }}
+          TFB_PLAN_STATE_SHOCK_PICKS: ${{ vars.TFB_PLAN_STATE_SHOCK_PICKS || '1' }}
+          TFB_PLAN_STATE_DEEP_PCT: ${{ vars.TFB_PLAN_STATE_DEEP_PCT || '20' }}
+          TFB_PLAN_EV_RISK_MAX_CALM: ${{ vars.TFB_PLAN_EV_RISK_MAX_CALM || '40' }}
           # 1.11.0 [RANKER]: observe labels each candidate with its analyst upside and the picks that order
           # would make; upside orders the US candidates by it (the owner's switch). Rollback: engine.
-          TFB_PLAN_RANKER: ${{ vars.TFB_PLAN_RANKER || 'observe' }}
+          TFB_PLAN_RANKER: ${{ vars.TFB_PLAN_RANKER || 'upside' }}
           TFB_PLAN_RANKER_CCY: ${{ vars.TFB_PLAN_RANKER_CCY || 'USD' }}
           # 1.12.0 [HONEST]: observe labels each name with what calls like it delivered (the Forecast_Record tab);
           # it changes no pick, order or size. Rollback: off.

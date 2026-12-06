@@ -146,6 +146,6 @@ def test_r5_read():
 
 def test_r6_manifest_and_ci():
     vd = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("market_regime", "%s", "market regime")' % mr.__version__ in vd and mr.__version__ == "1.0.0"
+    assert '("market_regime", "%s", "market regime")' % mr.__version__ in vd and mr.__version__ == "1.1.0"
     ci = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
     assert any("tests/test_market_regime.py" in s.get("run", "") for s in ci["jobs"]["lean-unit"]["steps"])

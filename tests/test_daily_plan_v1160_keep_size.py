@@ -141,7 +141,7 @@ def test_k3_switch_pin_and_workflow(monkeypatch):
         monkeypatch.setenv("TFB_PLAN_KEEP_SIZE", value)
         assert dp.knobs()["keep_size"] == want
     raw = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
-    assert "TFB_PLAN_KEEP_SIZE: ${{ vars.TFB_PLAN_KEEP_SIZE || 'observe' }}" in raw
+    assert "TFB_PLAN_KEEP_SIZE: ${{ vars.TFB_PLAN_KEEP_SIZE || 'on' }}" in raw
 
 
 # ----------------------------------------------------------------------------- K4 before the cash filter (Codex P2)

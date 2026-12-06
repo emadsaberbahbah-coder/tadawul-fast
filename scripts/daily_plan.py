@@ -223,6 +223,23 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.27.0 (2026-12-06): THE BUY RULE AND THE RISK LIMIT FOLLOW THE MARKET'S STATE (owner, 6 Dec 16:17 Riyadh: build
+and apply every improvement of the study of that day now; purchases wait for him). The study measured three years of
+the S&P 500 fund and two years of the followed US shares: a buy made in a weak market was the worst entry, a buy made
+in a shock (stress, drawdown, crash day) the best, and a risk score of 30 to 40 cost nothing in a calm market.
+  [STATE] TFB_PLAN_STATE off (the code's default; value for value 1.26.0) | observe | enforce. One read of the US
+  market per cut (scripts/market_regime.py 1.1.0) gives the state - calm, weak, shock - and whether it is rising (the
+  5-session change above zero and the close above its 10-session average):
+    calm, or a shock that is rising   the usual size; the evidence rule's risk limit is TFB_PLAN_EV_RISK_MAX_CALM (40)
+    a shock that is still falling     TFB_PLAN_STATE_HALF_PCT (50) % of the size and TFB_PLAN_STATE_SHOCK_PICKS (1)
+                                      new name(s) a cut; the risk limit stays TFB_PLAN_EV_RISK_MAX (30)
+    weak                              nothing changes here: the regime rule's block list holds the buy
+    TFB_PLAN_STATE_DEEP_PCT (20) % or more under the 250-session high and not rising: no new buy (the deep-fall
+    guard; the three years measured never went deeper than 19 %)
+  The size is the cut's own (the plan funds one currency); the names it covers are TFB_PLAN_REGIME_CCY. observe
+  labels each name with what the rule would do and changes no pick, size or reason. A state that was not read
+  changes nothing. For a shock to be open to a buy at all, the regime rule's block list (TFB_PLAN_REGIME_BLOCK, and
+  TFB_MARKET_GATE_HOLD on Render) must hold weak alone: both are the owner's settings.
 1.26.0 (2026-12-04): NO OPEN PICK ON A PRICE FROM THE FUTURE OR ON A TICKET THAT IS NOT WHOLE (owner, 4 Dec 19:37
 Riyadh, passing on an outside audit of the decision path: fix the validity of the buy ticket and the correctness of the
 price time before raising any risk limit or changing the selection weights). Reproduced on 1.25.0:
@@ -582,7 +599,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.26.0"
+__version__ = "1.27.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -729,6 +746,55 @@ def regime_rule(reg: Optional[Dict[str, Any]], mode: str, block: Sequence[str], 
         out["watch"] = True
         out["watch_words"] = ("regime watch: the US market reads %s; a watched state, not held "
                               "(TFB_PLAN_REGIME_BLOCK)" % reg["text"])
+    return out
+
+
+# 1.27.0 [STATE] ------------------------------------------------------------------
+def state_mode() -> str:
+    """1.27.0 [STATE]: off (default) | observe | enforce; any other word is off."""
+    v = _env("TFB_PLAN_STATE", "off").lower()
+    return v if v in ("off", "observe", "enforce") else "off"
+
+
+def state_rule(reg: Optional[Dict[str, Any]], mode: str, ccy: Sequence[str], half_pct: float = 50.0,
+               shock_picks: int = 1, deep_pct: float = 20.0, risk_calm: float = 40.0,
+               risk_other: float = 30.0) -> Dict[str, Any]:
+    """PURE (1.27.0). What a cut does in each state of the US market: {"mode", "applies", "state", "rising", "deep",
+    "size_mult", "picks", "risk_max", "hold", "words", "note", "ccy"}. `reg` = scripts.market_regime.read() or None;
+    a regime that was not read changes nothing ("applies" False). Calm, or a shock that is rising: the usual size
+    and `risk_calm`. A shock still falling: `half_pct` % of the size, `shock_picks` name(s), `risk_other`. Weak: no
+    change here (the regime rule's block list holds the buy). `deep_pct` % or more under the high and not rising:
+    "hold". Rising = 5-session change above zero and the close above its 10-session average; unknown is not rising."""
+    out = {"mode": mode, "applies": False, "state": "", "rising": False, "deep": False, "size_mult": 1.0,
+           "picks": None, "risk_max": risk_other, "hold": False, "words": "", "note": "", "ccy": tuple(ccy)}
+    if mode == "off":
+        return out
+    if not reg or not reg.get("ok"):
+        out["note"] = "market state not read (%s): the state rule is not applied" % ((reg or {}).get("why") or "no read")
+        return out
+    label, m = reg["label"], reg.get("metrics") or {}
+    state = "calm" if label == "calm" else "weak" if label == "weak" else "shock"
+    r5, vs10, dd = m.get("r5"), m.get("vs10"), m.get("dd")
+    rising = r5 is not None and vs10 is not None and r5 > 0 and vs10 > 0
+    deep = dd is not None and dd <= -abs(deep_pct)
+    out.update({"applies": True, "state": state, "rising": rising, "deep": deep})
+    if deep and not rising:
+        out["hold"] = True
+        out["words"] = ("US market is %.0f%% under its high and not rising: no new US buy until it turns up "
+                        "(deep-fall guard, %g%%)" % (abs(dd), deep_pct))
+    elif state == "calm" or (state == "shock" and rising):
+        out["risk_max"] = risk_calm
+        out["words"] = "US market is %s: the usual size, risk limit %g" % (
+            "calm" if state == "calm" else "in a shock and rising", risk_calm)
+    elif state == "shock":
+        out["size_mult"] = max(0.0, min(1.0, half_pct / 100.0))
+        out["picks"] = max(1, int(shock_picks))
+        out["words"] = ("US market is in a shock and still falling: %g%% of the size, %d new name(s) a cut, "
+                        "risk limit %g" % (half_pct, out["picks"], risk_other))
+    else:
+        out["words"] = "US market is weak: the regime rule's block list decides the buy, risk limit %g" % risk_other
+    out["note"] = "US market state: %s, %s (%s)" % (state, "rising" if rising else "not rising",
+                                                     reg.get("text") or label)
     return out
 
 
@@ -1082,6 +1148,11 @@ def knobs() -> Dict[str, Any]:
         "regime_ccy": [c.strip().upper() for c in _env("TFB_PLAN_REGIME_CCY", "USD").split(",") if c.strip()],
         "regime_watch": [x for x in (p.strip().lower() for p in _env(                # 1.17.0 [REGIME-WATCH]
             "TFB_PLAN_REGIME_WATCH", "weak,stress").split(",")) if x in REGIME_LABELS and x != "calm"],
+        "state_mode": state_mode(),                                               # 1.27.0 [STATE]
+        "state_half_pct": _env_num("TFB_PLAN_STATE_HALF_PCT", 50, 0, 100),
+        "state_shock_picks": int(_env_num("TFB_PLAN_STATE_SHOCK_PICKS", 1, 1, 5)),
+        "state_deep_pct": _env_num("TFB_PLAN_STATE_DEEP_PCT", 20, 5, 60),
+        "ev_risk_max_calm": _env_num("TFB_PLAN_EV_RISK_MAX_CALM", 40, 1, 100),
         "sector_watch": watch_mode("TFB_PLAN_SECTOR_WATCH"),                      # 1.17.0 [SECTOR-WATCH]
         "group_strength": watch_mode("TFB_PLAN_GROUP_STRENGTH"),                  # 1.17.0 [GROUP-STRENGTH]
         "ranker": ranker_mode(),                                                  # 1.11.0 [RANKER]
@@ -2026,9 +2097,18 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                                                                                          dt["cost_pct"]))
         if ed is None:
             c["labels"].append("earnings date not on the calendar")
+        st = k.get("state") or {}                                                 # 1.27.0 [STATE]
+        st_on = bool(st.get("applies")) and c["ccy"] in st.get("ccy", ())
+        st_live = st_on and st.get("mode") == "enforce"
         if k.get("ev_mode", "off") != "off":
-            c["ev"], ev_label = evidence_rule(q["symbol"], src, k["ev_risk_max"], k["ev_upside_min"])
+            c["ev"], ev_label = evidence_rule(q["symbol"], src, st["risk_max"] if st_live else k["ev_risk_max"],
+                                              k["ev_upside_min"])
             c["labels"].append(ev_label)
+            if st_on and not st_live and st["risk_max"] != k["ev_risk_max"]:
+                alt = evidence_rule(q["symbol"], src, st["risk_max"], k["ev_upside_min"])[0]
+                if alt != c["ev"]:
+                    c["labels"].append("[observe] state rule: at risk limit %g the evidence rule would read %s" % (
+                        st["risk_max"], alt))
             if k["ev_mode"] == "on" and c["ev"] != "PASS" and not reason:
                 reason = "evidence rule not met"
         cap_mode, roi12 = k.get("roi_cap", "off"), q.get("roi12")
@@ -2047,6 +2127,13 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 c["labels"].append("[observe] " + rg["words"])
         elif rg.get("watch") and c["ccy"] in rg.get("ccy", ()):                  # 1.17.0 [REGIME-WATCH]: a label
             c["labels"].append("[observe] " + rg["watch_words"])
+        if st_on and st.get("hold"):                                              # 1.27.0 [STATE]: the deep-fall guard
+            if st_live and not reason:
+                reason = st["words"]
+            elif not st_live:
+                c["labels"].append("[observe] state rule: " + st["words"])
+        elif st_on and (st.get("size_mult", 1.0) < 1.0 or st["risk_max"] != k["ev_risk_max"]):
+            c["labels"].append(("state rule: " if st_live else "[observe] state rule: ") + st["words"])
         ll = k.get("loss") or {}                                                  # 1.19.0 [LOSS-LIMIT]: the account
         if ll.get("blocks"):
             if ll.get("mode") == "on" and not reason:
@@ -2201,6 +2288,11 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
                 held_sec[hs] = held_sec.get(hs, 0) + 1
     deployable = max(0.0, cash_sar - k["floor_pct"] / 100.0 * nav)
     cap = min(k["weight_pct"] / 100.0 * nav, k["risk_pct"] / 100.0 * nav / (k["stop_pct"] / 100.0))
+    max_picks = k["picks"]
+    stt = k.get("state") or {}                                                    # 1.27.0 [STATE]: a falling shock
+    if stt.get("applies") and stt.get("mode") == "enforce" and stt.get("size_mult", 1.0) < 1.0:
+        cap *= stt["size_mult"]
+        max_picks = min(max_picks, stt.get("picks") or max_picks)
 
     def entry_of(p: Dict[str, Any]) -> Tuple[float, str]:
         """(the entry price, the ex-dividend label or '') of one name; it changes nothing."""
@@ -2238,7 +2330,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         for c in names:
             shown = c["sector"] or "?"
             sec = sector_key(c["sector"]) or "?"                                    # 1.10.1: counted under GICS
-            if len(chosen) >= k["picks"]:
+            if len(chosen) >= max_picks:
                 left.append((c, ("next",)))
             elif per.get(sec, 0) >= max(1, max_per_sector):
                 left.append((c, ("sector", shown, per[sec])))
@@ -2930,8 +3022,16 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             else:
                 _out("cash for sizing: from the %s | snapshot %s" % (             # no amount in the run log
                     cash_from, snap_at if snap is not None else "not read"))
+                reg = None
+                if k.get("regime_mode", "off") != "off" or k.get("state_mode", "off") != "off":
+                    reg = regime if regime is not None else _read_regime(now)   # one read per cut for both rules
+                if k.get("state_mode", "off") != "off":                  # 1.27.0 [STATE]
+                    k["state"] = state_rule(reg, k["state_mode"], k["regime_ccy"], k["state_half_pct"],
+                                            k["state_shock_picks"], k["state_deep_pct"], k["ev_risk_max_calm"],
+                                            k["ev_risk_max"])
+                    _out("%s%s - %s" % (k["state"]["note"], (": " + k["state"]["words"]) if k["state"]["words"]
+                                        else "", k["state_mode"]))
                 if k.get("regime_mode", "off") != "off":                 # 1.10.0 [REGIME]: one read per cut
-                    reg = regime if regime is not None else _read_regime(now)
                     k["regime"] = regime_rule(reg, k["regime_mode"], k["regime_block"], k["regime_ccy"],
                                               k.get("regime_watch", ()))
                     _out(k["regime"]["note"] + (" - %s" % k["regime_mode"] if k["regime"]["blocks"] else ""))
