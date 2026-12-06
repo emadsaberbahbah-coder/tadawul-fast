@@ -36,8 +36,10 @@ The longest added wait is about 135 s for one read, only when Google keeps answe
 
 ## Switch and rollback
 
-- `TFB_SHEETS_READ_RETRY` = `on` (default) | `off` (= 1.0.0 exactly). A repository variable read by the jobs; no Render
-  change.
+- `TFB_SHEETS_READ_RETRY` = `on` (default) | `off` (= 1.0.0 exactly). A repository variable; no Render change. Codex P2
+  on #1195: the variable reaches a script only through its workflow's env, so the 27 workflows that run a script
+  opening the workbook through `_open_book` now pass it in their top-level `env:` (a test checks every one). Three
+  older tests that list a workflow's variables accept the shared client's switch.
 - `TFB_SHEETS_BACKOFF = off` still turns the whole shared client off, as before.
 - Rollback: set `TFB_SHEETS_READ_RETRY` to `off`, or revert this commit.
 

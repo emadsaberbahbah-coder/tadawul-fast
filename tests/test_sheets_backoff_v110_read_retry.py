@@ -142,3 +142,22 @@ def test_r8_version_manifest_and_ci():
     man = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert '("sheets_backoff", "1.1.0", "sheets backoff")' in man
     assert "tests/test_sheets_backoff_v110_read_retry.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+
+def test_r9_every_job_that_opens_the_workbook_gets_the_switch():
+    """Codex P2 on #1195: the repository variable reaches the scripts only through the workflows' env."""
+    import re
+
+    yaml = pytest.importorskip("yaml")
+    users = sorted(p.stem for p in (ROOT / "scripts").glob("*.py") if "_open_book" in p.read_text(encoding="utf-8"))
+    seen = 0
+    for wf in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        if wf.name == "ci.yml":
+            continue
+        raw = wf.read_text(encoding="utf-8")
+        if not any(re.search(r"scripts[/.]%s(\.py)?\b" % re.escape(u), raw) for u in users):
+            continue
+        seen += 1
+        env = yaml.safe_load(raw).get("env") or {}
+        assert env.get("TFB_SHEETS_READ_RETRY") == "${{ vars.TFB_SHEETS_READ_RETRY || 'on' }}", wf.name
+    assert seen >= 25
