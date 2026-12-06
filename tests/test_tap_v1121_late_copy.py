@@ -162,7 +162,7 @@ def test_a2_the_chip_on_the_page():
 
 def test_l8_workflow_pin_and_version():
     raw = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
-    assert "TFB_TAP_LATE_COPY: ${{ vars.TFB_TAP_LATE_COPY || 'on' }}" in raw and "# VERSION 1.10.0 (2026-12-04)" in raw
-    assert tap.__version__ == "1.12.1"
-    assert '("today_action_plan", "1.12.1", "today action plan")' in (ROOT / "scripts/verify_deployment.py").read_text(
+    assert "TFB_TAP_LATE_COPY: ${{ vars.TFB_TAP_LATE_COPY || 'on' }}" in raw and "# 1.10.0: A LATE COPY IS NOT A DISAGREEMENT" in raw
+    assert tap.__version__ == "1.13.0"                                                   # moved by 1.13.0 [KEEP-DECISION]
+    assert '("today_action_plan", "1.13.0", "today action plan")' in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
