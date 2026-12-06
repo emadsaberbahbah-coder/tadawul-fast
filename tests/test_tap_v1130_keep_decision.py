@@ -135,6 +135,19 @@ def test_k5_only_old_sources_with_a_quiet_market_mark_the_reason_an_age():
     assert diff["review_reason"] == "plan quantity 10 differs from broker quantity 4" and "review_kind" not in diff
     gone = _build(fresh, used, True, [_held(at_broker=False, review_kind="age")])
     assert gone["review_reason"] == "the holding is absent from the broker capture" and "review_kind" not in gone
+    # Codex P2 on #1194: the page is old AND a current capture disagrees with the book - not "only old"
+    for part in ({"at_broker": True, "broker_qty": 4}, {"at_broker": False}, {"at_broker": False, "broker_qty": 10},
+                 {"at_broker": True, "broker_qty": None},
+                 {"at_broker": True, "broker_qty": 10, "qty": None}):
+        odd = _build(stale, used, True, [_held(**part)])
+        assert odd["review_reason"] == OLD_PAGE and "review_kind" not in odd, part
+        assert tap._holding_decision(odd)[0] == "HOLD", part
+        assert tap.holding_steps(odd, 1.0)[0]["do"].startswith("Verify KD1.US at IBKR before acting:"), part
+    same = _build(stale, used, True, [_held(at_broker=True, broker_qty=10)])
+    assert same["review_kind"] == "age" and tap._holding_decision(same)[0] == "SELL"
+    # an old capture is not applied to the holdings, so there is nothing to compare: the quiet market decides
+    assert tap.custody_differs(_held(), False) is False and tap.custody_differs(_held(at_broker=True, broker_qty=10), True) is False
+    assert tap.custody_differs(_held(at_broker=True, broker_qty=10.0000001), True) is False
 
 
 def test_k6_an_old_capture_says_whether_the_market_was_shut_since():

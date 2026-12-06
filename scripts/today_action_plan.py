@@ -24,7 +24,8 @@ v1.13.0 (2026-12-06)
          that exists but is older than TFB_TAP_IBKR_MAX_AGE_H, with no part of a regular US session since it was
          taken (no stop can have filled). Everything else reads HOLD - Verify, as before: a page whose time is
          unknown, a US close or a session since the old source, no capture or an unreadable one, a holding absent
-         from the capture, a quantity that differs ("never a sale on an unverified book" stands), a holding listed
+         from the capture, a quantity that differs ("never a sale on an unverified book" stands - also when the page
+         is old and a current capture disagrees with the book: Codex P2 on #1194), a holding listed
          outside the US, a sale that is the owner's manual decision under a cash offer, and every action that is
          not a sale. Session hours are consistency_check.SESSIONS (a holiday counts as a session: the answer errs
          toward HOLD). TFB_TAP_KEEP_DECISION = on (default) | off (= 1.12.1).
@@ -695,6 +696,17 @@ def kept_sale(h: Dict[str, Any]) -> bool:
     owner's manual decision under a cash offer."""
     return bool(h.get("review_reason") and h.get("review_kind") == "age" and h.get("action") in ("SELL", "TAKE PROFIT")
                 and text(h.get("symbol")).upper().endswith(".US") and not offer_manual(h) and keep_decision_on())
+
+
+def custody_differs(h: Dict[str, Any], broker_used: bool) -> bool:
+    """1.13.0 [KEEP-DECISION] (Codex P2, #1194): a capture that was read disagrees with the plan's book on this
+    holding - absent from it, or another quantity. Such a holding is never "only old": it reads HOLD - Verify."""
+    if not broker_used:
+        return False                                                # no capture applied: nothing to compare
+    if h.get("at_broker") is False:
+        return True
+    qty, held = h.get("qty"), h.get("broker_qty")
+    return qty is None or held is None or abs(qty - held) > 1e-6
 
 
 def kept_sale_text(h: Dict[str, Any], named: bool) -> str:
@@ -1915,7 +1927,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         h["offer"] = h["symbol"] in offers or bool(h["offer_info"])
         if exit_reason:
             h["review_reason"] = exit_reason
-            if only_age:
+            if only_age and not custody_differs(h, bool(broker.get("used"))):
                 h["review_kind"] = "age"                            # 1.13.0: a sale keeps its decision (kept_sale)
         elif h.get("at_broker") is False and h.get("closed_at_broker") and sold_on():
             h["sold_at_broker"] = True                              # 1.8.0: the broker sold it today

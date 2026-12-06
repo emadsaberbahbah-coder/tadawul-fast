@@ -45,10 +45,17 @@ manual sale under a cash offer, and every action that is not a sale.
 ## Verification
 
 - New tests: `tests/test_tap_v1130_keep_decision.py`, 8 tests, invented symbols; three identical runs.
-- Hand mutants: 24 of 24 caught.
+- Hand mutants: 28 of 28 caught.
 - 2,465 tests passed in the 105 test files that touch the plan, the verifier or the CI file.
-- AST: no function removed; four added (`keep_decision_on`, `kept_sale`, `kept_sale_text`, `us_traded_between`).
+- AST: no function removed; five added (`keep_decision_on`, `kept_sale`, `kept_sale_text`, `custody_differs`,
+  `us_traded_between`).
 - Pins moved: `verify_deployment` and one test to 1.13.0; workflow header 1.11.0; ci.yml 1.1.140.
+
+## Review
+
+Codex P2 on #1194, confirmed and fixed: with an old Exit_Plan page the custody checks did not run, so a holding a
+current capture showed absent, or at another quantity, would have kept the sale at the plan's quantity. A capture
+that was read and disagrees with the book is never "only old": it reads HOLD - Verify.
 
 ## Limits
 
