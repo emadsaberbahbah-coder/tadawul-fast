@@ -225,9 +225,9 @@ def test_k7_the_morning_run_keeps_the_sale_as_the_decision(monkeypatch):
 
 def test_k8_workflow_pin_and_version():
     raw = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
-    assert "TFB_TAP_KEEP_DECISION: ${{ vars.TFB_TAP_KEEP_DECISION || 'on' }}" in raw and "# VERSION 1.11.0 (2026-12-06)" in raw
-    assert tap.__version__ == "1.13.0" and "1.13.0: [KEEP-DECISION]" in (tap.__doc__ or "")
-    assert '("today_action_plan", "1.13.0", "today action plan")' in (ROOT / "scripts/verify_deployment.py").read_text(
+    assert "TFB_TAP_KEEP_DECISION: ${{ vars.TFB_TAP_KEEP_DECISION || 'on' }}" in raw and "1.11.0: AN OLD SOURCE HOLDS BACK" in raw
+    assert tap.__version__ in ("1.13.0", "1.14.0") and "1.13.0: [KEEP-DECISION]" in (tap.__doc__ or "")   # 1.14.0 [OWNER-HOLD]
+    assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_tap_v1130_keep_decision.py" in ci

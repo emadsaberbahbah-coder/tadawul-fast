@@ -4,7 +4,29 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
-v1.13.0 (2026-12-06)
+v1.14.0 (2026-12-06)
+  1.14.0: [OWNER-HOLD] A HOLD BY THE OWNER'S OWN DECISION, WITH ITS REASON, ITS REVIEW DATE AND ITS RESULT (owner, Sun 6
+         Dec 2026 10:48 Riyadh: build the five improvements of the morning review; one was "Hold by the owner's
+         decision": a recorded choice with its reason and a review date, measured afterwards). Until now a holding the
+         Exit Plan sells reads SELL here on every run; an owner who chooses to keep it had no place to say so, so the
+         page asked for the sale every hour and the choice was nowhere on record.
+         Now the owner writes one row in the workbook tab Owner_Decisions (this run creates it with its header when it
+         is missing): Symbol | Decision (HOLD) | Reason | Decided On | Review By | Price At Decision (optional). For a
+         holding whose final decision would be the Exit Plan's sale (SELL or TAKE PROFIT, also a kept sale of 1.13.0),
+         the newest HOLD row of that symbol makes the final decision HOLD, rule of record "Owner", while:
+           - it was decided on or before today (Riyadh) and today is on or before its review date - the Review By date,
+             at most TFB_TAP_OWNER_HOLD_MAX_DAYS (14) days after Decided On (an empty Review By reads that limit);
+           - the loss from the entry is under TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT (15%): at that loss the hold ends and the
+             sale is the decision again, whatever the row says.
+         The step reads OWNER HOLD: hold by the owner's decision of <date> until <date>, with the reason; the Exit
+         Plan's reading is named; a stop at or above the loss limit's price is asked to stay working at IBKR. The Why
+         measures the choice: the price at the decision (the row's own, when given) against the last price, so the
+         archive of this page (rule "Owner") keeps what the hold did. A hold that has ended (the date passed or the
+         loss limit) reads SELL again and says so. A sale that is not the decision anyway - a holding to verify for
+         another reason, one sold at the broker, a cash offer's manual sale - is untouched. Nothing places, changes or
+         cancels an order. TFB_TAP_OWNER_HOLD = on (default; nothing changes until the owner writes a row) | observe
+         (the decision stays the sale; the row is named in the Why) | off (= 1.13.0: the tab is neither read nor
+         created). The run log gives counts only.
   1.13.0: [KEEP-DECISION] AN OLD SOURCE HOLDS BACK THE STEP, NOT THE DECISION (owner, Sun 6 Dec 2026 09:25 Riyadh:
          "full review ... audit scan health check"). Read in the archive of this page (table today_action_plan): the
          Exit Plan asked for the sale of a holding on the US close of Fri 4 Dec, and the FINAL DECISION read SELL on
@@ -431,7 +453,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.13.0"
+__version__ = "1.14.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -719,6 +741,118 @@ def kept_sale_text(h: Dict[str, Any], named: bool) -> str:
         half = int(qty // 2) if qty else 0
         what = "Sell half%s (%s)" % (of, "%d shares" % half if half else "half the position")
     return "%s - after verifying it at IBKR: %s." % (what, h["review_reason"])
+
+
+# 1.14.0 [OWNER-HOLD] ---------------------------------------------------------------
+OWNER_TAB = "Owner_Decisions"
+OWNER_HEAD = ["Symbol", "Decision", "Reason", "Decided On", "Review By", "Price At Decision"]
+OWNER_RANGE = "A1:F300"
+
+
+def owner_hold_mode() -> str:
+    """1.14.0: TFB_TAP_OWNER_HOLD = on (default; also an unknown word) | observe | off (= 1.13.0)."""
+    v = _env("TFB_TAP_OWNER_HOLD", "on").lower()
+    return "off" if v in ("off", "0", "false", "no") else ("observe" if v == "observe" else "on")
+
+
+def read_owner_decisions(values: Sequence[Sequence[Any]]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, int]]:
+    """({SYMBOL: its HOLD row}, counts) from the Owner_Decisions tab. A row needs a symbol, a decision and a Decided On
+    date; the newest Decided On of a symbol wins (a later row on the same date wins a tie), and only a newest row that
+    reads HOLD holds - a later row with another decision ends an earlier hold (Codex P2 on #1198)."""
+    from scripts.daily_plan import parse_date  # noqa: PLC0415
+    h, col = find_table(values, ("Symbol", "Decision", "Decided On"))
+    latest: Dict[str, Dict[str, Any]] = {}
+    counts = {"rows": 0, "ignored": 0, "other": 0}
+    if h is None:
+        return {}, counts
+    for r in list(values)[h + 1:]:
+        sym = text(cell(r, col.get("Symbol"))).upper()
+        if not sym:
+            continue
+        counts["rows"] += 1
+        dec = text(cell(r, col.get("Decision"))).upper()
+        day = parse_date(cell(r, col.get("Decided On")))
+        if not dec or day is None or " " in sym:
+            counts["ignored"] += 1
+            continue
+        row = {"decision": dec, "decided": day, "review": parse_date(cell(r, col.get("Review By"))),
+               "reason": text(cell(r, col.get("Reason"))), "price": num(cell(r, col.get("Price At Decision")))}
+        if sym not in latest or day >= latest[sym]["decided"]:
+            latest[sym] = row
+    out: Dict[str, Dict[str, Any]] = {}
+    for sym, row in latest.items():
+        if row.pop("decision") == "HOLD":
+            out[sym] = row
+        else:
+            counts["other"] += 1
+    return out, counts
+
+
+def owner_state(h: Dict[str, Any], row: Optional[Dict[str, Any]], today: _dt.date, mode: str, max_days: float,
+                max_loss: float) -> Optional[Dict[str, Any]]:
+    """1.14.0: the owner's row as it stands today for a holding whose decision would be the Exit Plan's sale -
+    {"state": "active" | "ended" | "lapsed", "mode", "decided", "until", "capped", "reason", "price", "loss"} -
+    or None (no row, a row not yet in force, mode off, or a decision that is not the rule's sale anyway)."""
+    if mode == "off" or not row or h.get("action") not in ("SELL", "TAKE PROFIT") or h.get("sold_at_broker"):
+        return None
+    if offer_manual(h) or (h.get("review_reason") and not kept_sale(h)):
+        return None                                                 # not the rule's sale: HOLD - Verify, or the offer
+    decided = row["decided"]
+    if decided > today:
+        return None
+    limit = decided + _dt.timedelta(days=int(max_days))
+    until = min(row["review"], limit) if row.get("review") and row["review"] >= decided else limit
+    loss = num(h.get("pl_pct"))
+    out = {"mode": mode, "decided": decided, "until": until, "capped": bool(row.get("review") and row["review"] > limit),
+           "reason": row.get("reason") or "", "price": row.get("price"), "loss": loss,
+           "state": "active"}
+    if loss is not None and loss <= -max_loss:
+        out["state"] = "lapsed"
+    elif today > until:
+        out["state"] = "ended"
+    return out
+
+
+def owner_floor(h: Dict[str, Any], max_loss: float) -> Optional[float]:
+    entry = h.get("entry")
+    return round(entry * (1.0 - max_loss / 100.0), 2) if entry else None
+
+
+def owner_hold_text(h: Dict[str, Any], oh: Dict[str, Any], named: bool, max_loss: float) -> str:
+    """The words of an owner's hold: the decision, its reason and date, what the rule reads, the stop to keep."""
+    of = " %s" % h["symbol"] if named else ""
+    floor = owner_floor(h, max_loss)
+    return ("Hold%s by your decision of %s, until %s%s: %s. The Exit Plan reads %s - its sale is set aside until then. "
+            "Keep a stop working at IBKR at or above %s: at a loss of %g%% the hold ends and the sale returns." % (
+                of, oh["decided"].isoformat(), oh["until"].isoformat(), " (capped at the limit)" if oh["capped"] else "",
+                oh["reason"] or "no reason written", h["action"],
+                fmt(floor) if floor else "the loss limit's price", max_loss))
+
+
+def owner_measure(h: Dict[str, Any], oh: Dict[str, Any]) -> str:
+    """The result of the choice so far: the price at the decision against the last price."""
+    p0, p1 = oh.get("price"), h.get("last")
+    if p0 and p1:
+        return "since the decision of %s: %s -> %s (%+.1f%% against selling then)" % (
+            oh["decided"].isoformat(), fmt(p0), fmt(p1), (p1 / p0 - 1.0) * 100.0)
+    return "the price at the decision is not recorded: add it to Owner_Decisions to measure the hold"
+
+
+def owner_note(h: Dict[str, Any], oh: Dict[str, Any], max_loss: float) -> str:
+    """The note on a sale the owner's row no longer holds, or holds only in observe."""
+    if oh["state"] == "lapsed":
+        return "Your hold of %s has ended: the loss from the entry (%s%%) reached the %g%% limit, so the Exit Plan's " \
+               "sale is the decision again." % (oh["decided"].isoformat(), fmt(oh["loss"], 1), max_loss)
+    if oh["state"] == "ended":
+        return "Your hold of %s ended on %s: the Exit Plan's sale is the decision again (write a new row in %s to hold " \
+               "longer)." % (oh["decided"].isoformat(), oh["until"].isoformat(), OWNER_TAB)
+    return "[observe] %s holds it until %s by your decision of %s (%s); with TFB_TAP_OWNER_HOLD=on it would read " \
+           "HOLD." % (OWNER_TAB, oh["until"].isoformat(), oh["decided"].isoformat(), oh["reason"] or "no reason written")
+
+
+def owner_holding(h: Dict[str, Any]) -> bool:
+    oh = h.get("owner")
+    return bool(oh and oh["state"] == "active" and oh["mode"] == "on")
 
 
 def offers_on() -> bool:
@@ -1152,6 +1286,8 @@ def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
                             "shares it can open a short position), then record the sale in the ledger.")
         return "SELL", ("Sold at IBKR today: the position is 0 and no stop is working on it - nothing to place. Record "
                         "the sale in the ledger from the broker's confirmation.")
+    if owner_holding(h):                                            # 1.14.0 [OWNER-HOLD]
+        return "HOLD", owner_hold_text(h, h["owner"], False, h["owner"]["max_loss"])
     if kept_sale(h):                                                # 1.13.0 [KEEP-DECISION]
         return "SELL", kept_sale_text(h, False)
     if h.get("review_reason") and act != "NO RULE":
@@ -1359,7 +1495,12 @@ def final_decisions(d: Dict[str, Any], tol_pct: float = 1.0) -> List[Dict[str, A
             do = " ".join(own_steps[h["symbol"]])
         if pf.get("read") and (pf.get("rows") or {}).get(h["symbol"], "").startswith("TRIM") and dec == "HOLD":
             do += " Above the position cap: no new buys of it (a trim is the owner's call)."
-        put(h["symbol"], dec, do, "Exit Plan", h.get("why", ""), True, h, qty=h.get("qty"), stop=h.get("stop"),
+        rule, why, oh = "Exit Plan", h.get("why", ""), h.get("owner")           # 1.14.0 [OWNER-HOLD]
+        if owner_holding(h):
+            rule, why = "Owner", "%s. Exit Plan: %s" % (owner_measure(h, oh), why)
+        elif oh:
+            why = "%s %s" % (owner_note(h, oh, oh["max_loss"]), why)
+        put(h["symbol"], dec, do, rule, why, True, h, qty=h.get("qty"), stop=h.get("stop"),
             control=_holding_control(h), order=_holding_order(h, tol_pct))
     plan_rows = [(p, False) for p in d.get("picks") or []] + [(p, True) for p in d.get("pipeline") or []]
     for p, in_pipe in plan_rows:
@@ -1649,6 +1790,14 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
                  "do": "IBKR shows %s sold today: the position is 0 and no stop is working on it. Record the sale in "
                        "the ledger (_Portfolio_CostBasis) from the broker's confirmation; nothing to place." % sym,
                  "levels": "plan stop %s · last %s" % (fmt(stop), fmt(h.get("last"))), "why": h.get("why", "")}]
+    if owner_holding(h):                                            # 1.14.0 [OWNER-HOLD]
+        oh = h["owner"]
+        return [{"urgency": 2.7, "symbol": sym, "kind": "owner", "source": "Exit_Plan",
+                 "do": owner_hold_text(h, oh, True, oh["max_loss"]),
+                 "levels": "last %s · entry %s · loss limit %s (%g%%) · plan stop %s" % (
+                     fmt(h.get("last")), fmt(h.get("entry")), fmt(owner_floor(h, oh["max_loss"])) or "-",
+                     oh["max_loss"], fmt(stop)),
+                 "why": "%s. Exit Plan: %s" % (owner_measure(h, oh), h.get("why", ""))}]
     if kept_sale(h):                                                # 1.13.0 [KEEP-DECISION]: listed with the sales
         return [{"urgency": 0.6, "symbol": sym, "kind": "verify", "source": "Exit_Plan",
                  "do": kept_sale_text(h, True),
@@ -1923,6 +2072,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         h.pop("review_reason", None)
         h.pop("review_kind", None)
         h.pop("sold_at_broker", None)
+        h.pop("owner", None)
         h["offer_info"] = book.get(h["symbol"])                    # 1.9.0: the registry's standing offer
         h["offer"] = h["symbol"] in offers or bool(h["offer_info"])
         if exit_reason:
@@ -1935,7 +2085,16 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             h["review_reason"] = "the holding is absent from the broker capture"
         elif h.get("qty") is None or h.get("broker_qty") is None or abs(h["qty"] - h["broker_qty"]) > 1e-6:
             h["review_reason"] = "plan quantity %s differs from broker quantity %s" % (fmt(h.get("qty"), 0), fmt(h.get("broker_qty"), 0))
-        steps += holding_steps(h, k["stop_tol"], not broker_note)
+        oh = owner_state(h, (x.get("owner") or {}).get(h["symbol"]), x.get("today") or _dt.date.min,
+                         x.get("owner_mode", "off"), k.get("owner_days", 14), k.get("owner_loss", 15))   # 1.14.0
+        if oh:
+            oh["max_loss"] = k.get("owner_loss", 15)
+            h["owner"] = oh
+        h_steps = holding_steps(h, k["stop_tol"], not broker_note)
+        if oh and not owner_holding(h):                             # 1.14.0: the sale says the hold has ended
+            for st in h_steps:
+                st["why"] = "%s %s" % (owner_note(h, oh, oh["max_loss"]), st.get("why", ""))
+        steps += h_steps
     unread = (broker.get("unread") or []) if broker.get("used") else []
     if unread:                                                      # 1.11.0 [STOP-UNREAD]
         steps.append({"urgency": 2.55, "symbol": "ALL", "kind": "verify", "source": "IBKR",
@@ -2105,6 +2264,7 @@ CHIP = {"sell": ("C62828", "SELL"), "profit": ("2E7D32", "TAKE PROFIT"), "stop":
         "skip": ("7B1F1F", "DO NOT BUY"), "news": ("8E5A00", "READ FIRST"), "nofund": ("5F6B7A", "NOT FUNDED"),
         "placed": ("00695C", "PLACED"), "verify": ("B26A00", "VERIFY"), "other": ("7B1F1F", "OTHER PAGE"),
         "sold": ("455A64", "SOLD"),                                 # 1.8.0
+        "owner": ("37474F", "OWNER HOLD"),                          # 1.14.0
         "reduce": ("B26A00", "REDUCE ORDER"),                       # 1.10.0
         "atstop": ("EF6C00", "AT THE STOP")}                        # 1.12.1
 for _k, (_bg, _label) in CHIP.items():                         # the step number, and the kind's name under it
@@ -2723,7 +2883,9 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
          "day_order": day_order_on(),                               # 1.7.0
          "order_size": order_size_on(), "precut": precut_on(),      # 1.10.0
          "ticket": ticket_on(),                                     # 1.11.0
-         "late_copy": late_copy_on()}                               # 1.12.1
+         "late_copy": late_copy_on(),                               # 1.12.1
+         "owner_days": _env_num("TFB_TAP_OWNER_HOLD_MAX_DAYS", 14, 1, 60),          # 1.14.0 [OWNER-HOLD]
+         "owner_loss": _env_num("TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT", 15, 1, 80)}
     aligned = _env("TFB_TAP_ALIGN", "on").lower() not in ("off", "0", "false", "no")
     hold_align = aligned and hold_align_on()                        # 1.5.0
     retries, sleep = int(_env_num("TFB_TAP_RETRIES", 3, 0, 5)), sleep or time.sleep
@@ -2743,6 +2905,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 (HR_TAB, HR_RANGE)) if aligned else ()               # 1.8.0: Holding_Read (optional)
         if aligned and hold_align:                                  # 1.5.0
             tabs = tabs + ((PFD_TAB, PFD_RANGE), (PF2_TAB, PF2_RANGE))
+        if aligned and owner_hold_mode() != "off":                  # 1.14.0 [OWNER-HOLD]
+            tabs = tabs + ((OWNER_TAB, OWNER_RANGE),)
         for tab, rng in tabs:
             try:                                                    # optional: a tab that cannot be read changes no step
                 more[tab] = _read(b, tab, rng)
@@ -2781,6 +2945,11 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         if hold_align:                                              # 1.5.0
             extra.update(hold_align=True, pf=read_pf_main(more.get(PFD_TAB) or []),
                          pf2=read_pf_v2(more.get(PF2_TAB) or []))
+        omode = owner_hold_mode()                                   # 1.14.0 [OWNER-HOLD]
+        if omode != "off":
+            owner_rows, owner_counts = read_owner_decisions(more.get(OWNER_TAB) or [])
+            extra.update(owner=owner_rows, owner_mode=omode, today=local.date(),
+                         owner_read=bool(more.get(OWNER_TAB)), owner_counts=owner_counts)
         exit_age = ages.get("Exit_Plan")                            # 1.13.0 [KEEP-DECISION]: no US close since the page
         extra["exit_quiet"] = bool(exit_age is not None and not us_close_between(
             now - _dt.timedelta(hours=exit_age), now))
@@ -2807,6 +2976,13 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             _out("IBKR capture not used: %s" % broker["why"])
     d = build(holdings, plan, read_evidence(pages["Evidence_Board"]),
               read_consistency(pages["Consistency_Check"]), ages, k, missing, broker_note, extra)
+    if extra is not None and extra.get("owner_mode"):               # 1.14.0 [OWNER-HOLD]: counts only, no symbol
+        st = [h["owner"]["state"] for h in d["holdings"] if h.get("owner")]
+        _out("owner decisions (%s): %s · %d row(s), %d ignored, %d symbol(s) whose newest row is not a hold · %d hold(s) "
+             "in force, %d ended, %d past the loss limit" % (
+                 extra["owner_mode"], "read" if extra.get("owner_read") else "tab missing or empty",
+                 extra["owner_counts"]["rows"], extra["owner_counts"]["ignored"], extra["owner_counts"]["other"],
+                 st.count("active"), st.count("ended"), st.count("lapsed")))
     for tab, page in (((T10_TAB, d["t10"]), (V2_TAB, d["v2"])) if aligned else ()):
         if not page.get("read"):                                    # say what was read, so a moved header is visible
             got = (held.get("more") or {}).get(tab) or []
@@ -2871,6 +3047,20 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             print("::warning::Today Action Plan: the %s tab was not written (%s)" % (FINAL_TAB, type(e).__name__),
                   flush=True)
             _out("%s not written: %s: %s" % (FINAL_TAB, type(e).__name__, text(e)[:300]))
+    if not preview and extra is not None and extra.get("owner_mode") and not extra.get("owner_read"):   # 1.14.0
+        try:
+            try:
+                book.worksheet(OWNER_TAB)                           # there, but not read this run: leave it alone
+            except Exception as e0:  # noqa: BLE001
+                if type(e0).__name__ != "WorksheetNotFound":
+                    raise
+                ws = book.add_worksheet(title=OWNER_TAB, rows=300, cols=len(OWNER_HEAD))
+                ws.update(values=[OWNER_HEAD], range_name="A1")
+                _out("created the %s tab (header only)" % OWNER_TAB)
+        except Exception as e:  # noqa: BLE001 - the plan stands without it
+            if quota_error(e):
+                raise
+            _out("%s not created: %s" % (OWNER_TAB, type(e).__name__))
     if not preview:                                                 # 1.4.0: the run, kept for the dashboard
         from scripts import plan_archive  # noqa: PLC0415
         plan_archive.archive(archive_rows(d, now, plan_archive.run_id(now)), _out, session=bq_session)

@@ -1720,6 +1720,7 @@ jobs:
             tests/test_tap_v1120_stop_under.py \
             tests/test_tap_v1121_late_copy.py \
             tests/test_tap_v1130_keep_decision.py \
+            tests/test_tap_v1140_owner_hold.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \

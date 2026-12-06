@@ -1,8 +1,16 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
-# VERSION 1.11.0 (2026-12-06)
+# VERSION 1.12.0 (2026-12-06)
 #
+# 1.12.0: A HOLD BY THE OWNER'S OWN DECISION (today_action_plan 1.14.0). A
+#        row in the workbook tab Owner_Decisions (Symbol, Decision HOLD,
+#        Reason, Decided On, Review By, Price At Decision) makes the final
+#        decision of a holding the Exit Plan sells HOLD, rule "Owner", until
+#        its review date (at most TFB_TAP_OWNER_HOLD_MAX_DAYS, 14) and while
+#        the loss stays under TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT (15%).
+#        TFB_TAP_OWNER_HOLD on (default; nothing changes until a row is
+#        written) | observe | off. Rollback: the variable = off.
 # 1.11.0: AN OLD SOURCE HOLDS BACK THE STEP, NOT THE DECISION
 #        (today_action_plan 1.13.0). A US holding the Exit Plan sells keeps
 #        the decision SELL, to be verified first, while a source is only old
@@ -164,6 +172,9 @@ jobs:
           TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}
           TFB_TAP_LATE_COPY: ${{ vars.TFB_TAP_LATE_COPY || 'on' }}
           TFB_TAP_KEEP_DECISION: ${{ vars.TFB_TAP_KEEP_DECISION || 'on' }}
+          TFB_TAP_OWNER_HOLD: ${{ vars.TFB_TAP_OWNER_HOLD || 'on' }}
+          TFB_TAP_OWNER_HOLD_MAX_DAYS: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_DAYS || '14' }}
+          TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT || '15' }}
           TFB_TAP_NEWS_MAX_H: ${{ vars.TFB_TAP_NEWS_MAX_H || '24' }}
           TFB_TAP_IBKR_MAX_AGE_H: ${{ vars.TFB_TAP_IBKR_MAX_AGE_H || '30' }}
           TFB_TAP_BUY_CAPTURE_MARKET_H: ${{ vars.TFB_TAP_BUY_CAPTURE_MARKET_H || '2' }}
