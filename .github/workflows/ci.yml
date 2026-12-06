@@ -2,7 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.141 (2026-12-06) -- THE MARKET'S STATE CHOOSES THE RULES
+# VERSION 1.1.142 (2026-12-06) -- THE ACTION PAGE SAYS WHAT THE STATE RULE DOES
+#
+# v1.1.142: run tests/test_tap_v1141_state_pause.py (today_action_plan 1.14.1
+# [STATE-PAUSE]: the at-the-stop step reads the Exit Plan's state-rule hold).
+#
+# (1.1.141, 2026-12-06: THE MARKET'S STATE CHOOSES THE RULES)
 #
 # v1.1.141: run tests/test_daily_plan_v1270_state.py (daily_plan 1.27.0
 # [STATE] and market_regime 1.1.0: the buy rule and the risk limit follow the
@@ -1731,6 +1736,7 @@ jobs:
             tests/test_tap_v1121_late_copy.py \
             tests/test_tap_v1130_keep_decision.py \
             tests/test_tap_v1140_owner_hold.py \
+            tests/test_tap_v1141_state_pause.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
