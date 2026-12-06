@@ -1740,6 +1740,7 @@ jobs:
             tests/test_exit_plan_offers.py \
             tests/test_exit_plan_v1100_news_asof.py \
             tests/test_exit_plan_v1110_sj_sector.py \
+            tests/test_exit_plan_v1120_state.py \
             tests/test_holding_read.py \
             tests/test_consistency_check.py \
             tests/test_cash_cells.py \

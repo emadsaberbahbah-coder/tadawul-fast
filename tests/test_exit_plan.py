@@ -1665,8 +1665,9 @@ def test_x31i_workflow_and_pins():
     step = [s for s in yaml.safe_load(raw)["jobs"]["exit_plan"]["steps"] if "exit_plan.py" in str(s.get("run", ""))][0]
     assert step["env"]["TFB_EXIT_CAPTURE_LOTS"] == "${{ vars.TFB_EXIT_CAPTURE_LOTS || 'on' }}"
     assert step["env"]["TFB_EXIT_CAPTURE_LOT_DAYS"] == "${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}"
-    assert any("# VERSION %s" % v in raw for v in ("1.9.0 (2026-12-01)", "1.10.0 (2026-12-04)", "1.11.0 (2026-12-06)"))
-    assert ep.__version__ in ("1.9.0", "1.10.0", "1.11.0") and "1.9.0 (1 Dec 2026)" in (ep.__doc__ or "")
+    assert any("# VERSION %s" % v in raw for v in ("1.9.0 (2026-12-01)", "1.10.0 (2026-12-04)", "1.11.0 (2026-12-06)",
+                                                    "1.12.0 (2026-12-06)"))
+    assert ep.__version__ in ("1.9.0", "1.10.0", "1.11.0", "1.12.0") and "1.9.0 (1 Dec 2026)" in (ep.__doc__ or "")
     gs = (ROOT / "apps_script/32_Risk_Watch.gs").read_text(encoding="utf-8")
     assert "/^HOLDINGS \\((\\d+)\\)/" in gs                       # the watch's own anchor: only the HOLDINGS band
     assert ep.PROVISIONAL == "PROVISIONAL"
