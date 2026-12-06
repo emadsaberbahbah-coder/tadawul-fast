@@ -87,6 +87,9 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  TFB_SHEETS_READ_RETRY: ${{ vars.TFB_SHEETS_READ_RETRY || 'on' }}   # sheets_backoff 1.1.0: off = no read retry
+
 jobs:
   scorecard:
     runs-on: ubuntu-24.04

@@ -782,8 +782,9 @@ def test_n7_workflow_manifest_and_read_only_scope():
     assert step["env"]["TFB_BQ_DATASET"] == "${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}"
     assert "--dry-run" in step["run"] and 'python scripts/news_board.py "${ARGS[@]}"' in step["run"]
     src = (ROOT / "scripts/news_board.py").read_text(encoding="utf-8")
+    shared = (ROOT / "scripts/sheets_backoff.py").read_text(encoding="utf-8")       # the workbook client every job opens with
     for name in re.findall(r"(TFB_[A-Z_]+): \$\{\{", raw):
-        assert '"%s"' % name in src, name
+        assert '"%s"' % name in src or '"%s"' % name in shared, name
     assert src.isascii() and nb.__version__ == "1.7.1" and "v1.7.1 (2026-11-29)" in src
     assert '("news_board", "%s", "news board")' % nb.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert src.count("write_grid(") == 1 and "write_grid(book, TAB," in src and nb.TAB == "News_Board"

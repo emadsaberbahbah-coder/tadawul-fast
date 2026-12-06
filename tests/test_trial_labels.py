@@ -356,8 +356,9 @@ def test_l7_workflow_manifest_and_read_only_scope():
     assert step["env"]["TFB_BQ_PROJECT"] == "${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}"
     assert "--dry-run" in step["run"] and 'python scripts/trial_labels.py "${ARGS[@]}"' in step["run"]
     src = (ROOT / "scripts/trial_labels.py").read_text(encoding="utf-8")
+    shared = (ROOT / "scripts/sheets_backoff.py").read_text(encoding="utf-8")       # the workbook client every job opens with
     for name in re.findall(r"(TFB_[A-Z_]+): \$\{\{", raw):
-        assert name in src, name
+        assert name in src or name in shared, name
     assert src.isascii() and tl.__version__ == "1.0.0" and "v1.0.0 (2026-11-19)" in src
     assert '("trial_labels", "%s", "trial labels")' % tl.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert src.count("write_grid(") == 1 and "write_grid(book, TAB," in src and tl.TAB == "Trial_Labels"

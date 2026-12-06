@@ -759,8 +759,9 @@ def test_m7_workflow_manifest_and_read_only_scope():
     for name in ("TFB_PLAN_REGIME", "TFB_PLAN_REGIME_BLOCK", "TFB_PLAN_REGIME_CCY"):
         assert step["env"][name] == plan_env[name], name
     src = (ROOT / "scripts/markets_board.py").read_text(encoding="utf-8")
+    shared = (ROOT / "scripts/sheets_backoff.py").read_text(encoding="utf-8")       # the workbook client every job opens with
     for name in re.findall(r"(TFB_[A-Z_]+): \$\{\{", raw):
-        assert name in src or name.startswith("TFB_BQ_"), name
+        assert name in src or name.startswith("TFB_BQ_") or name in shared, name
     assert src.isascii() and mb.__version__ == "1.4.0" and "v1.4.0 (2026-12-05)" in src and "v1.3.0 (2026-11-28)" in src
     assert "v1.2.0 (2026-11-21)" in src
     assert "v1.1.0 (2026-11-21)" in src
