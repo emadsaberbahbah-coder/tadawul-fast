@@ -10,19 +10,27 @@ Owner, Mon 7 Dec 2026 11:53 Riyadh: "we can move to the next step ... make your 
 
 The archive check (v_signal_history targets against v_state_names outcomes, US, in-sample, 1W, gap to the list's mean that day) found:
 
-| Top 5 by upside | days | gap pp | t_adj | verdict |
+| Top 5 by upside (revision as of the day before) | days | gap pp | t_adj | verdict |
 |---|---|---|---|---|
-| target raised, last 14 days | 17 | +7.12 | 1.66 | unstable |
-| target cut, last 14 days | 50 | +0.36 | 0.24 | no edge |
-| target cut, earlier | 43 | -1.30 | -0.80 | no edge |
-| unchanged, name first seen 15+ days ago | 57 | +1.92 | 1.24 | unstable |
-| unchanged, name first seen in the last 14 days | 55 | -2.08 | -1.38 | unstable |
+| target raised, last 14 days | 16 | +7.75 | 1.84 | unstable |
+| target cut, last 14 days | 45 | +0.17 | 0.10 | no edge |
+| target cut, earlier | 44 | -1.13 | -0.70 | no edge |
+| unchanged, name first seen 15+ days ago | 56 | +1.89 | 1.21 | unstable |
+| unchanged, name first seen in the last 14 days | 49 | -1.54 | -1.19 | unstable |
+| no earlier target | 17 | -2.28 | -0.45 | no edge |
 
-Over the wider "upside 15+" list, a target raised in the last 14 days read +2.30 pp (63 days, t 1.82, unstable).
+Over the wider "upside 15+" list, a target raised in the last 14 days read +2.56 pp (61 days, t 1.99, unstable).
 
 An old target was not the weak case. A recent raise was the strong case, but on few names. No band reads "ahead" or "behind", so the evidence does not support a penalty for an old target, and the live ranker does not change.
 
 `v_target_revision` (file 160) keeps the count with a verdict fixed now. Forward days start on 8 Dec. A band reaches the ranker only on the owner's word, after its forward rows read "ahead" or "behind".
+
+## Review fixes (Codex P2 x2 on #1204)
+
+| Finding | Fix |
+|---|---|
+| The band used the day's last target, which could be recorded after the ranked observation | The revision is read as of the day before the signal day (`a.day < n.d`, the last such day). A name with no earlier target gets its own band, `no earlier target`. |
+| A day counted while only some of the list had a result | A day counts only when at least 2 of the list's names, 4 in 5 of them, and 4 in 5 of the band's names carry a result. This is the coverage rule of `v_state_rank_trial`. |
 
 ## Files
 

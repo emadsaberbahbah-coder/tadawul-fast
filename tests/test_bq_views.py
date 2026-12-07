@@ -432,7 +432,7 @@ PENDING = {
     "v_state_limits": "e1ab3d5e359be89a3e371b8e70800e0d71b0cb6b3117d9032a72f83bfe59bc6f",
     "v_state_rank_trial": "8c3613048b7a8ef4693627b2f87a0de2be8f9e14a3829fdf3c064c74b44ae250",
     # apply_bq_views 1.44.0 (7 Dec 2026): the analyst target's age and direction against the upside list (research only)
-    "v_target_revision": "5fe8a1caf6bec36e5bd05cb01961e9d1283626c8bb5201e94c30e0a2dff33031",
+    "v_target_revision": "6ef3f8c0c77c1fe0b76d07b6c1efce9f8bfa478e37e75076d74a22fc290d39f1",
 }
 EXPECTED_ORDER = [
     "f_cell", "f_num", "f_ts", "f_col", "f_at", "f_ts_utc",
@@ -5196,10 +5196,13 @@ def case_v74():
                  "WINDOW w AS (PARTITION BY symbol ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
                  "WHEN a.last_chg IS NULL AND DATE_DIFF(n.d, a.first_day, DAY) <= 14 THEN 'unchanged, first seen 0-14d'",
                  "WHEN DATE_DIFF(n.d, a.last_chg, DAY) <= 14 AND a.last_dir > 0 THEN 'raised, 0-14d'",
-                 "JOIN a ON a.symbol = n.symbol AND a.day = n.d",
-                 "IF(r.upside_rank <= 5, r.excess_1w_pp, NULL) AS xs",
-                 "STRUCT('upside 15+', '2W', 14, IF(r.target_upside_pp >= 15, r.excess_2w_pp, NULL))",
-                 "AVG(x.xs) OVER (PARTITION BY r.d, x.list, x.horizon) AS list_xs",
+                 "WHEN a.day IS NULL THEN 'no earlier target'",
+                 "LEFT JOIN a\n    ON a.symbol = n.symbol AND a.day < n.d AND (a.next_day IS NULL OR a.next_day >= n.d)",
+                 "LEAD(day) OVER (PARTITION BY symbol ORDER BY day) AS next_day",
+                 "COUNT(*) OVER p AS list_k", "COUNT(x.xs) OVER p AS list_n", "WHERE x.member",
+                 "WHERE list_n >= 2 AND list_n * 5 >= list_k * 4 AND n >= 1 AND n * 5 >= band_k * 4",
+                 "r.upside_rank <= 5 AS member,", "STRUCT('upside 15+', '2W', 14, r.target_upside_pp >= 15, r.excess_2w_pp)",
+                 "AVG(x.xs) OVER p AS list_xs", "WINDOW p AS (PARTITION BY r.d, x.list, x.horizon)",
                  "band_pp - list_pp AS gap",
                  "IF(d >= DATE '2026-12-08', 'forward', 'in-sample') AS sample",
                  "SAFE_DIVIDE(m, sd) * SQRT(days / horizon_days) AS t_adj",
@@ -5226,6 +5229,10 @@ def case_v74():
     assert "READ ON 7 DEC 2026" in tpl and "No band reads ahead or behind" in tpl
     assert "the live system never reads BigQuery" in tpl and "Observe only: never an order" in tpl
     assert "the live ranker stays as it is" in tpl
+    assert "a.day = n.d" not in code                                   # no same-day target (Codex P2 on #1204)
+    assert "the coverage\n-- rule of v_state_rank_trial" in tpl          # 4 in 5 of the list and the band
+    trial_cov = "ups_n * 5 >= ups_k * 4 AND riv_n * 5 >= riv_k * 4"
+    assert trial_cov in trial
 
 
 def test_v1(): case_v1()
