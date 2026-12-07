@@ -20,7 +20,9 @@
 --   usual    calm, or a shock that is rising: the usual size, risk limit 40,
 --            the wide trail, no half sale at the first target
 --   half     a shock that is not rising: half the size, one new name a cut,
---            risk limit 30, a first stop is not sold above the floor
+--            risk limit 30, a first stop is not sold above the floor; and
+--            from daily_plan 1.29.0 (7 Dec 2026) deep and rising: a first
+--            rise from a deep fall buys half the size, one name, risk limit 30
 --   weak     a weak market: the regime rule's block list decides the buy
 --            (weak is on it), the usual exits
 --   hold     deep and not rising: no new buy until it turns up
@@ -63,6 +65,7 @@ SELECT
   END AS state_group,
   CASE
     WHEN deep AND NOT rising THEN 'hold'
+    WHEN deep THEN 'half'
     WHEN state = 'calm' OR (state = 'shock' AND rising) THEN 'usual'
     WHEN state = 'shock' THEN 'half'
     ELSE 'weak'

@@ -40,7 +40,8 @@ FLAGS = ("TFB_MARKET_GATE", "TFB_MARKET_GATE_HOLD", "TFB_MARKET_GATE_MARKETS", "
          "TFB_SELECTION_MIN_UPSIDE", "TFB_SELECTION_MAX_RISK", "TFB_MARKET_CONDITION_TTL_SEC",
          "TFB_EVIDENCE_GATE", "TFB_EVIDENCE_DEMOTE_COHORTS", "TFB_CONSERVATIVE_GATE",
          "TFB_CONSERVATIVE_GATE_SCORE_FLOOR", "TFB_MARKET_REGIME", "TFB_STRICT_INVEST_GATE",
-         "TFB_CALIBRATION_ADJUST", "TFB_RELIABILITY_RECALIBRATION", "TFB_THIN_HISTORY_GUARD")
+         "TFB_CALIBRATION_ADJUST", "TFB_RELIABILITY_RECALIBRATION", "TFB_THIN_HISTORY_GUARD",
+         "TFB_SELECTION_RISK_REQUIRED")
 BANNED = ("cap", "forecast", "target", "roi", "drop", "reject")
 DAY = dt.date(2026, 11, 20)
 
@@ -235,7 +236,7 @@ def test_g4_no_label_never_holds(monkeypatch):
     ({"target_mean_price": None, "target_price": 105.0}, "analyst upside 5.0% < 15%", "upside_lt15"),
     ({"risk_score": 29.99}, None, None),
     ({"risk_score": 30.0}, "risk 30 >= 30", "risk_ge30"),
-    ({"risk_score": None}, None, None),                                           # no risk score: that test passes
+    ({"risk_score": None}, "no risk score", "no_risk"),                         # v5.168.0 [RISK-REQUIRED]
     ({"risk_score": 33.0, "target_mean_price": 101.0}, "analyst upside 1.0% < 15%; risk 33 >= 30",
      "upside_lt15+risk_ge30"),
 ])
@@ -386,13 +387,13 @@ def test_g9_health_surface(monkeypatch):
 
 def test_g10_version_manifest_and_why():
     from core import data_engine_v2 as de
-    assert de.__version__ == "5.167.0"                                  # 5.162.0 [GATE-EVIDENCE] on top
+    assert de.__version__ == "5.168.0"                                  # 5.162.0 [GATE-EVIDENCE] on top
     assert (de._MARKET_HOLD_TAG, de._SELECTION_TAG) == ("market_hold_watch", "selection_watch")
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("core.data_engine_v2", "__version__", "5.167.0",' in vd
+    assert '("core.data_engine_v2", "__version__", "5.168.0",' in vd
     src = (_REPO / "core" / "data_engine_v2.py").read_text(encoding="utf-8")
     assert src.count("WHY v5.161.0 - NO NEW BUY IN A MARKET THAT IS NOT CALM;") == 1
-    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.167.0" in src
+    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.168.0" in src
     assert de._MARKET_GATE_KNOWN_MARKETS == tuple(mc.MARKETS)
 
 

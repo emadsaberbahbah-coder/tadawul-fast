@@ -2,8 +2,28 @@
 # core/data_engine_v2.py
 """
 ================================================================================
-Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.167.0
+Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.168.0
 ================================================================================
+
+WHY v5.168.0 - A SHARE WITH NO RISK SCORE DOES NOT PASS THE RISK LIMIT
+[RISK-REQUIRED] (TFB_SELECTION_RISK_REQUIRED = on (default) | off; read only
+while TFB_SELECTION_GATE is observe or enforce; off -> byte-identical to
+v5.167.0)
+- EVIDENCE (owner, 7 Dec 2026 10:54 Riyadh: "let's move to the next update
+  requirements" - the defects of the morning's review): the selection rule
+  of v5.161.0 tests "risk_score at or over TFB_SELECTION_MAX_RISK" and let a
+  row WITHOUT a risk score pass that test, as the v5.81.0 risk cap does. The
+  limit was raised to 40 on 6 Dec for calm markets; a share whose risk was
+  never measured then counts as under 40. The Daily Plan already refuses it
+  (its evidence rule reads NA without a risk score). Archive check
+  (v_signal_history, 27 Nov - 7 Dec): no row lacked a risk score, so this
+  changes no verdict today; it closes the hole before a provider gap opens it.
+- CHANGE: in _selection_check a share with no risk score fails with "no risk
+  score" (tag code no_risk) while TFB_SELECTION_RISK_REQUIRED is on.
+  DEMOTE-only like the rest of the gate; funds, commodities, currencies,
+  indices, bonds, sukuk, crypto and futures are still exempt from the whole
+  rule. surface_gate_states() reports the knob.
+- ROLLBACK: TFB_SELECTION_RISK_REQUIRED=off (Render).
 
 WHY v5.167.0 - DIVIDEND YIELD AND PAYOUT RATIO IN ONE UNIT [DIV-UNITS]
 (TFB_DIVIDEND_UNITS = off (default) | observe | enforce, the same words read by
@@ -4758,7 +4778,7 @@ from core.financial_units import (
 #   TFB_MARKET_GATE / TFB_SELECTION_GATE default off = byte-identical.
 #   Tests: tests/test_de_market_and_selection_gate.py,
 #   tests/test_market_condition.py.
-__version__ = "5.167.0"
+__version__ = "5.168.0"
 
 from core.sheet_presentation import present_instrument_row
 from core.eps_basis import FIELDS as _EPS_FIELDS, KEY as _EPS_BASIS_KEY, copy_basis as _copy_eps_basis
@@ -6772,6 +6792,7 @@ def surface_gate_states() -> Dict[str, Any]:
             "selection_gate": _selection_gate_mode(),                  # v5.161.0
             "selection_min_upside_pp": _selection_min_upside_pp(),     # v5.161.0
             "selection_max_risk": _selection_max_risk(),               # v5.161.0
+            "selection_risk_required": _selection_risk_required(),     # v5.168.0 [RISK-REQUIRED]
             "gate_evidence": _gate_evidence_mode(),                    # v5.162.0
             "rel_tags_exact": _rel_tags_exact_enabled(),               # v5.162.0
             "label_truth": _label_truth_mode(),                        # v5.163.0
@@ -8210,6 +8231,14 @@ def _selection_min_upside_pp() -> float:
     return round(v * 100.0, 4) if v < 1.0 else v
 
 
+def _selection_risk_required() -> bool:
+    """v5.168.0 [RISK-REQUIRED]: TFB_SELECTION_RISK_REQUIRED (default on): a
+    share with no risk score fails the selection rule's risk test. Only the
+    words off / 0 / false / no turn it off."""
+    raw = (os.getenv("TFB_SELECTION_RISK_REQUIRED") or "").strip().lower()
+    return raw not in {"off", "0", "false", "no"}
+
+
 def _selection_max_risk() -> float:
     """v5.161.0: TFB_SELECTION_MAX_RISK, risk_score 0-100 (a row AT the limit
     fails); outside (0, 100] -> 30."""
@@ -8289,7 +8318,8 @@ def _selection_check(row: Dict[str, Any], price: Optional[float]) -> Tuple[List[
     """v5.161.0: (reasons, tag codes) for a share that fails the selection
     rule: no analyst consensus price (target_mean_price, else the projected
     target_price) or no price; consensus under TFB_SELECTION_MIN_UPSIDE above
-    the price; risk_score at or over TFB_SELECTION_MAX_RISK (a row without a
+    the price; risk_score at or over TFB_SELECTION_MAX_RISK; v5.168.0: no
+    risk score while TFB_SELECTION_RISK_REQUIRED is on (off: a row without a
     risk score passes that test, as the v5.81.0 risk cap does)."""
     fails: List[str] = []
     codes: List[str] = []
@@ -8310,6 +8340,9 @@ def _selection_check(row: Dict[str, Any], price: Optional[float]) -> Tuple[List[
     if rk is not None and rk >= max_rk:
         fails.append("risk %.0f >= %g" % (rk, max_rk))
         codes.append("risk_ge%g" % max_rk)
+    elif rk is None and _selection_risk_required():                  # v5.168.0 [RISK-REQUIRED]
+        fails.append("no risk score")
+        codes.append("no_risk")
     return fails, codes
 
 

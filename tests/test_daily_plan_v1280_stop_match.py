@@ -157,9 +157,10 @@ def test_m5_workflow_and_pins():
                  "TFB_EXIT_STATE_FROM", "TFB_EXIT_WIDE_ATR_INIT", "TFB_EXIT_WIDE_MIN_PCT", "TFB_EXIT_WIDE_MAX_PCT"):
         assert pe[name] == xe[name], name                                         # one set of numbers for both plans
     raw = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
-    assert "# VERSION 1.25.0 (2026-12-07)" in raw
-    assert dp.__version__ == "1.28.0" and "1.28.0 (2026-12-07): A PICK IS SIZED AND TICKETED" in (dp.__doc__ or "")
-    assert '("daily_plan", "1.28.0", "daily plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert "# VERSION 1.25.0 (2026-12-07)" in raw or "# VERSION 1.26.0 (2026-12-07)" in raw   # 1.26.0: daily_plan 1.29.0
+    assert dp.__version__ in ("1.28.0", "1.29.0") and "1.28.0 (2026-12-07): A PICK IS SIZED AND TICKETED" in (dp.__doc__ or "")
+    assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
+        encoding="utf-8")
     assert "tests/test_daily_plan_v1280_stop_match.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 
