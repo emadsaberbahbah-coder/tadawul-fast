@@ -431,6 +431,8 @@ PENDING = {
     "v_state_names": "27623d9f1711db0110c44e4febeb4cbddfb43e9980ab4f457a7fc4bb7f4b6a3a",
     "v_state_limits": "e1ab3d5e359be89a3e371b8e70800e0d71b0cb6b3117d9032a72f83bfe59bc6f",
     "v_state_rank_trial": "8c3613048b7a8ef4693627b2f87a0de2be8f9e14a3829fdf3c064c74b44ae250",
+    # apply_bq_views 1.44.0 (7 Dec 2026): the analyst target's age and direction against the upside list (research only)
+    "v_target_revision": "5fe8a1caf6bec36e5bd05cb01961e9d1283626c8bb5201e94c30e0a2dff33031",
 }
 EXPECTED_ORDER = [
     "f_cell", "f_num", "f_ts", "f_col", "f_at", "f_ts_utc",
@@ -481,9 +483,11 @@ EXPECTED_ORDER = [
     "v_cash_hurdle_eval", "v_hold_vs_cash",
     # views 1.42.0: the market's state, what it splits, and the tracked names with their rank trial
     "v_market_state", "v_state_scorecard", "v_state_names", "v_state_limits", "v_state_rank_trial",
+    # views 1.44.0: the analyst target's age and direction against the upside list
+    "v_target_revision",
 ]
 EXPECTED_KINDS = (["FUNCTION"] * 6 + ["VIEW"] * 11 + ["TABLE FUNCTION"] * 2 + ["VIEW"] * 5
-                  + ["TABLE FUNCTION"] + ["VIEW"] * 5 + ["TABLE FUNCTION"] + ["VIEW"] * 97)
+                  + ["TABLE FUNCTION"] + ["VIEW"] * 5 + ["TABLE FUNCTION"] + ["VIEW"] * 98)
 # view -> the archive table whose header row its f_cell calls read
 VIEW_SOURCE = {
     "v_board_episodes": "board_scorecard",
@@ -3269,10 +3273,10 @@ def case_v44():
 def case_v45():
     """apply_bq_views 1.18.0 (kept in 1.32.0): a file number may have three digits, and the files are applied in number
     order (99 before 100); every two-digit file keeps its place."""
-    assert bv.__version__ in ("1.42.0", "1.43.0")                       # 1.43.0: no new file
+    assert bv.__version__ in ("1.42.0", "1.43.0", "1.44.0")             # 1.43.0: no new file; 1.44.0: 160
     objs = bv.load_objects()
     files = [o.path.name for o in objs]
-    assert files[-59:] == ["99_v_market_condition.sql", "100_v_market_rank.sql", "101_v_market_trial.sql",
+    assert files[-60:] == ["99_v_market_condition.sql", "100_v_market_rank.sql", "101_v_market_trial.sql",
                            "102_v_market_trial_summary.sql", "103_v_ready_list.sql", "104_v_ready_trial.sql",
                            "105_v_market_news.sql", "106_v_people_news.sql", "107_v_news_trial.sql",
                            "108_v_news_trial_summary.sql", "109_v_event_calendar.sql", "110_v_event_reactions.sql",
@@ -3297,8 +3301,9 @@ def case_v45():
                            "150_v_regime_shadow.sql", "151_v_regime_shadow_insample.sql",
                            "152_v_forecast_record.sql", "153_v_cash_hurdle_eval.sql", "154_v_hold_vs_cash.sql",
                            "155_v_market_state.sql", "156_v_state_scorecard.sql", "157_v_state_names.sql",
-                           "158_v_state_limits.sql", "159_v_state_rank_trial.sql"]
-    assert files[:-58] == sorted(files[:-58])                                       # the two-digit order is unchanged
+                           "158_v_state_limits.sql", "159_v_state_rank_trial.sql",
+                           "160_v_target_revision.sql"]
+    assert files[:-59] == sorted(files[:-59])                                       # the two-digit order is unchanged
     assert [bv.file_order(Path(n)) for n in ("99_a.sql", "100_b.sql", "x.sql")] == [(99, "99_a.sql"), (100, "100_b.sql"),
                                                                                    (10 ** 9, "x.sql")]
     later = GOOD_VIEW.replace("`{{DS}}.v_a`", "`{{DS}}.v_b`", 1).replace("`{{DS}}.run_log`", "`{{DS}}.v_a`")
@@ -3578,7 +3583,7 @@ def case_v51():
     names = [o.name for o in bv.load_objects()]
     v = objs["v_news_trial_summary"]
     assert v.path.name == "108_v_news_trial_summary.sql" and v.kind == "VIEW"
-    assert names.index("v_news_trial_summary") == names.index("v_news_trial") + 1 == len(names) - 50
+    assert names.index("v_news_trial_summary") == names.index("v_news_trial") + 1 == len(names) - 51
     code = bv._code(v.template)
     assert set(bv._REF.findall(code)) - {"v_news_trial_summary"} == {"v_news_trial"}
     assert code.count("`{{DS}}.v_news_trial`") == 1
@@ -3871,7 +3876,7 @@ def case_v58():
     assert bv.OPTIONS_TABLES == {op.TABLE} == {"options_daily"} and bv.OPTIONS_TABLES <= bv.SOURCE_TABLES
     objs, code = _driver_view("v_options_reading", 115, {"options_daily"})
     names = [o.name for o in bv.load_objects()]
-    assert names[-43:-38] == ["v_options_reading", "v_market_drivers", "v_market_driver_learning", "v_price_drivers",
+    assert names[-44:-39] == ["v_options_reading", "v_market_drivers", "v_market_driver_learning", "v_price_drivers",
                             "v_driver_learning"]
     for frag in ("IF(h.iv_days >= 20, ROUND(h.iv_pctile, 0), NULL) AS iv_pctile_1y",
                  "ROWS BETWEEN 20 PRECEDING AND 1 PRECEDING) AS short_mean_20",
@@ -3951,7 +3956,7 @@ def case_v61():
     no look-ahead (the state and the volatility of the last close BEFORE the call), a within-day lift for the stock
     rule and a between-days lift for the market rules, read only at 20 call days and 40 forward calls."""
     names = [o.name for o in bv.load_objects()]
-    assert names[-38:-36] == ["v_projection_context", "v_projection_scorecard"]
+    assert names[-39:-37] == ["v_projection_context", "v_projection_scorecard"]
     _, pc = _driver_view("v_projection_context", 120, {"v_universe_latest", "v_options_reading", "v_market_drivers"},
                          "1.24.0")
     for frag in ("COALESCE(o.iv30, u.volatility_30d_pct) AS vol",
@@ -4000,7 +4005,7 @@ def case_v62():
     was read; the outcome starts at the close AFTER the reaction window (no look-ahead); every t is overlap-adjusted;
     only sessions from 24 Nov 2026 are evidence; today's reading sits beside TFB's own view."""
     names = [o.name for o in bv.load_objects()]
-    assert names[-36:-33] == ["v_news_trend_daily", "v_news_trend_learning", "v_news_understanding"]
+    assert names[-37:-34] == ["v_news_trend_daily", "v_news_trend_learning", "v_news_understanding"]
     _, nd = _driver_view("v_news_trend_daily", 122,
                          {"market_series_daily", "v_symbol_news_class", "v_news_items", "symbol_bars_daily"}, "1.25.0")
     _, nl = _driver_view("v_news_trend_learning", 123, {"v_news_trend_daily"}, "1.25.0")
@@ -4058,7 +4063,7 @@ def case_v63():
     the shock-drop shadow rule on the 100 largest US equities with bars, two ways of entering fixed before reading,
     the outcome from the signal close only, the history read as in-sample (survivorship), forward from 24 Nov 2026."""
     names = [o.name for o in bv.load_objects()]
-    assert names[-33:-30] == ["v_confidence_calibration", "v_shock_drop_events", "v_shock_drop_learning"]
+    assert names[-34:-31] == ["v_confidence_calibration", "v_shock_drop_events", "v_shock_drop_learning"]
     _, cc = _driver_view("v_confidence_calibration", 125, {"v_performance_log", "market_series_daily"}, "1.26.0")
     _, se = _driver_view("v_shock_drop_events", 126, {"v_universe", "market_series_daily", "symbol_bars_daily"},
                          "1.26.0")
@@ -4121,7 +4126,7 @@ def case_v64():
     assert bv.NOW_TABLES <= bv.SOURCE_TABLES and not (bv.NOW_TABLES & bv.DEEP_TABLES)
     assert nn.SCHEMA_NEWS is asd.SCHEMA_NEWS                                  # the same columns as the nightly feed
     objs = {o.name: o for o in bv.load_objects()}
-    assert [o.name for o in bv.load_objects()][-30] == "v_symbol_news_class_now"
+    assert [o.name for o in bv.load_objects()][-31] == "v_symbol_news_class_now"
     _, now = _driver_view("v_symbol_news_class_now", 128, {"symbol_news_intraday", "snap_universe_latest"}, "1.29.0")
     night = bv._code(objs["v_symbol_news_class"].template)
     desc = re.compile(r'OPTIONS \(description = "[^"]*"\)')
@@ -4143,7 +4148,7 @@ def case_v65():
     v_news_trend_learning does, with the reading fixed before any outcome was seen."""
     import news_now as nn
     names = [o.name for o in bv.load_objects()]
-    assert names[-29:-27] == ["v_news_now_eval", "v_news_now_learning"]
+    assert names[-30:-28] == ["v_news_now_eval", "v_news_now_learning"]
     _, ev = _driver_view("v_news_now_eval", 129, {"news_now_log", "symbol_bars_daily", "market_series_daily"}, "1.28.0")
     _, le = _driver_view("v_news_now_learning", 130, {"v_news_now_eval"}, "1.28.0")
     log_cols = {f["name"] for f in nn.SCHEMA_LOG}
@@ -4184,7 +4189,7 @@ def case_v67():
     signal against the benchmark of its own market net of a stated cost, the names the gates kept out beside the
     names they let in, and the ledger's counts held to the outcome engine's."""
     names = [o.name for o in bv.load_objects()]
-    assert names[-21:-18] == ["v_forward_signals", "v_forward_signal_gates", "v_forward_signal_recon"]
+    assert names[-22:-19] == ["v_forward_signals", "v_forward_signal_gates", "v_forward_signal_recon"]
     objs, fs = _driver_view("v_forward_signals", 137,
                             {"v_outcome_engine", "symbol_bars_daily", "v_universe", "market_series_daily"}, "1.31.0")
     _, fg = _driver_view("v_forward_signal_gates", 138, {"v_forward_signals"}, "1.31.0")
@@ -4297,7 +4302,7 @@ def case_v66():
     the engine's labels, cash entered after a not-calm reading. Each rule is fixed on 26 Nov 2026, every earlier row
     is in-sample, and the outcome is the only look forward."""
     names = [o.name for o in bv.load_objects()]
-    assert names[-27:-21] == ["v_stop_cause_events", "v_stop_cause_learning", "v_value_screen", "v_trial_value_screen",
+    assert names[-28:-22] == ["v_stop_cause_events", "v_stop_cause_learning", "v_value_screen", "v_trial_value_screen",
                             "v_cash_entry_events", "v_cash_entry_trial"]
     _, se = _driver_view("v_stop_cause_events", 131, {"market_series_daily", "symbol_bars_daily"}, "1.30.0")
     _, sl = _driver_view("v_stop_cause_learning", 132, {"v_stop_cause_events"}, "1.30.0")
@@ -4455,7 +4460,7 @@ def case_v68():
     import archive_to_bigquery as arc
     import news_llm_reader as llm
     names = [o.name for o in bv.load_objects()]
-    assert names[-18:-14] == ["v_news_llm", "v_news_llm_days", "v_news_llm_eval", "v_news_llm_duel"]
+    assert names[-19:-15] == ["v_news_llm", "v_news_llm_days", "v_news_llm_eval", "v_news_llm_duel"]
     # the source: the reader's tab, copied nightly by archive 1.2.0 with header row 1
     assert arc.TABS[-1] == ("_News_LLM", 1) and arc.table_name("_News_LLM") == "news_llm" == llm.TAB.strip("_").lower()
     assert "news_llm" in bv.ARCHIVE_TABLES and "news_llm" in bv.SOURCE_TABLES
@@ -4533,7 +4538,7 @@ def case_v69():
     names = [o.name for o in objs]
     chain = ["v_challenger_v0_features", "v_challenger_v0_ranks", "v_challenger_v0_walkforward",
              "v_challenger_v0_scorecard"]
-    assert names[-14:-10] == chain
+    assert names[-15:-11] == chain
     by, fe = _driver_view("v_challenger_v0_features", 144, {"v_bars_clean", "v_symbol_sector"}, "1.34.0")
     _, rk = _driver_view("v_challenger_v0_ranks", 145, {"v_challenger_v0_features", "market_series_daily"}, "1.34.0")
     _, wf = _driver_view("v_challenger_v0_walkforward", 146, {"v_challenger_v0_ranks"}, "1.34.0")
@@ -4948,7 +4953,7 @@ def case_v72():
     names = [o.name for o in bv.load_objects()]
     ev, hv = objs["v_cash_hurdle_eval"], objs["v_hold_vs_cash"]
     assert ev.path.name == "153_v_cash_hurdle_eval.sql" and hv.path.name == "154_v_hold_vs_cash.sql"
-    assert names[-7:-5] == ["v_cash_hurdle_eval", "v_hold_vs_cash"] and ev.kind == hv.kind == "VIEW"
+    assert names[-8:-6] == ["v_cash_hurdle_eval", "v_hold_vs_cash"] and ev.kind == hv.kind == "VIEW"
     ec, hc = bv._code(ev.template), bv._code(hv.template)
     assert set(bv._REF.findall(ec)) - {"v_cash_hurdle_eval"} == {"market_series_daily", "v_outcome_excess"}
     assert set(bv._REF.findall(hc)) - {"v_hold_vs_cash"} == {"market_series_daily", "v_my_portfolio", "v_bars_clean"}
@@ -5018,7 +5023,7 @@ def case_v73():
     objs = {o.name: o for o in all_objs}
     names = [o.name for o in all_objs]
     new = ["v_market_state", "v_state_scorecard", "v_state_names", "v_state_limits", "v_state_rank_trial"]
-    assert names[-5:] == new and all(objs[n].kind == "VIEW" for n in new)
+    assert names[-6:-1] == new and all(objs[n].kind == "VIEW" for n in new)
     assert [objs[n].path.name for n in new] == ["155_v_market_state.sql", "156_v_state_scorecard.sql",
                                                 "157_v_state_names.sql", "158_v_state_limits.sql",
                                                 "159_v_state_rank_trial.sql"]
@@ -5175,6 +5180,54 @@ def case_v73():
     assert "rebound_watch_log" not in bv.SOURCE_TABLES and "rebound_watch_log" not in "".join(code.values())
 
 
+def case_v74():
+    """apply_bq_views 1.44.0: v_target_revision - the age and direction of the analyst target's last change, each band
+    against its list that day, the fixed rule of v_state_rank_trial, forward from 8 Dec 2026; research only."""
+    objs = {o.name: o for o in bv.load_objects()}
+    v = objs["v_target_revision"]
+    assert v.path.name == "160_v_target_revision.sql" and v.kind == "VIEW"
+    code = bv._code(v.template)
+    assert set(bv._REF.findall(code)) - {"v_target_revision"} == {"v_signal_history", "v_state_names"}
+    for src in ("`{{DS}}.v_signal_history`", "`{{DS}}.v_state_names`"):
+        assert code.count(src) == 1, src                                   # each source read once
+    for frag in ("ARRAY_AGG(target_price ORDER BY recorded_at DESC LIMIT 1)[OFFSET(0)] AS tp",
+                 "WHERE target_price > 0 AND signal_date IS NOT NULL",
+                 "ABS(tp / prev - 1) > 0.005",
+                 "WINDOW w AS (PARTITION BY symbol ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)",
+                 "WHEN a.last_chg IS NULL AND DATE_DIFF(n.d, a.first_day, DAY) <= 14 THEN 'unchanged, first seen 0-14d'",
+                 "WHEN DATE_DIFF(n.d, a.last_chg, DAY) <= 14 AND a.last_dir > 0 THEN 'raised, 0-14d'",
+                 "JOIN a ON a.symbol = n.symbol AND a.day = n.d",
+                 "IF(r.upside_rank <= 5, r.excess_1w_pp, NULL) AS xs",
+                 "STRUCT('upside 15+', '2W', 14, IF(r.target_upside_pp >= 15, r.excess_2w_pp, NULL))",
+                 "AVG(x.xs) OVER (PARTITION BY r.d, x.list, x.horizon) AS list_xs",
+                 "band_pp - list_pp AS gap",
+                 "IF(d >= DATE '2026-12-08', 'forward', 'in-sample') AS sample",
+                 "SAFE_DIVIDE(m, sd) * SQRT(days / horizon_days) AS t_adj",
+                 "WHEN days < 10 OR days < 2 * horizon_days THEN 'thin'",
+                 "WHEN t_adj >= 2 AND m1 > 0 AND m2 > 0 THEN 'ahead'",
+                 "WHEN t_adj <= -2 AND m1 < 0 AND m2 < 0 THEN 'behind'", "WHEN ABS(t_adj) < 1 THEN 'no edge'"):
+        assert frag in code, frag
+    trial = bv._code(objs["v_state_rank_trial"].template)
+    for frag in ("SAFE_DIVIDE(m, sd) * SQRT(days / horizon_days) AS t_adj",
+                 "WHEN days < 10 OR days < 2 * horizon_days THEN 'thin'", "WHEN ABS(t_adj) < 1 THEN 'no edge'"):
+        assert frag in trial, frag                                         # the same fixed rule as the rank trial
+
+    def band(age_chg, direction, age_first):                               # the view's CASE, in Python
+        if age_chg is None:
+            return "unchanged, first seen 0-14d" if age_first <= 14 else "unchanged, first seen 15d+"
+        if age_chg <= 14:
+            return "raised, 0-14d" if direction > 0 else "cut, 0-14d"
+        return "raised, 15d+" if direction > 0 else "cut, 15d+"
+
+    assert [band(None, None, 3), band(None, None, 40), band(14, 1, 60), band(14, -1, 60), band(15, 1, 60),
+            band(30, -1, 60)] == ["unchanged, first seen 0-14d", "unchanged, first seen 15d+", "raised, 0-14d",
+                                  "cut, 0-14d", "raised, 15d+", "cut, 15d+"]
+    tpl = v.template
+    assert "READ ON 7 DEC 2026" in tpl and "No band reads ahead or behind" in tpl
+    assert "the live system never reads BigQuery" in tpl and "Observe only: never an order" in tpl
+    assert "the live ranker stays as it is" in tpl
+
+
 def test_v1(): case_v1()
 def test_v2(): case_v2()
 def test_v3(): case_v3()
@@ -5248,6 +5301,7 @@ def test_v70(): case_v70()
 def test_v71(): case_v71()
 def test_v72(): case_v72()
 def test_v73(): case_v73()
+def test_v74(): case_v74()
 
 
 if __name__ == "__main__":
