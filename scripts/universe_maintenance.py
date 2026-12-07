@@ -1,5 +1,36 @@
 #!/usr/bin/env python3
-"""scripts/universe_maintenance.py -- Global_Markets universe maintenance v1.1.0 (2026-11-22)
+"""scripts/universe_maintenance.py -- Global_Markets universe maintenance v1.2.0 (2026-12-08)
+v1.2.0 (2026-12-08) -- OTHER MARKETS IN DOLLARS, AND WEAK NAMES OUT.
+WHY (owner, 8 Dec 2026 01:12 Riyadh): add the other markets, traded in dollars, for diversification and a
+better return; the system must add the best missing names and remove incomplete or poor ones on its own.
+Read on 8 Dec: since 29 Nov every weekly additions run found nothing ("added: none" - the US top 1,000 is
+all on the page); 75 of the 81 largest foreign companies already trade on the page through their US
+dollar line, and four of the six missing (HSBC, Unilever, RELX, Lloyds) are refused only because their
+London line is on the page ("same company"), although a London line cannot be funded (the Daily Plan
+funds dollars only); of the 4,933 US rows, 401 trade under USD 1, 1,041 are worth under USD 100 million
+and 28 carry a blank-check (SPAC) name - none of them ever leaves.
+WHAT (two new lanes, each with its own switch; v1.1.0 behaviour is unchanged when both are off):
+  6. USD LINE -- TFB_UNIVERSE_USD_LINE = off | observe (DEFAULT) | enforce. A screener candidate whose
+     company is on the page ONLY through lines outside the US (every line has a non-US suffix: VOD.L,
+     ASML.AS) is no longer refused as "same company": its US dollar line goes through every other
+     addition filter, the foreign-issuer filter excepted (that line is the reason it is added). A
+     company with any US line on the page is still refused, as before. In observe the candidate is
+     reported ("USD line of a company listed only abroad") and not added, with no fundamentals call.
+  7. WEAK NAMES -- TFB_UNIVERSE_QUALITY = off | observe (DEFAULT) | enforce; read only when the park
+     lane is not off. A `.US` row whose Current Price is under TFB_UNIVERSE_PENNY_USD (1.00), whose
+     Market Cap is under TFB_UNIVERSE_MICRO_CAP_M (50 = USD 50 million), or whose name is a blank-check
+     company ("Acquisition Corp", "SPAC", "Merger Corp", "blank check") joins `_Universe_Watch` with a
+     "quality: weak:" reason, counted like any quality row: a row that reads well one day leaves the
+     watch and its count restarts, so only a name that stays weak for TFB_UNIVERSE_PARK_DAYS (20)
+     trading days in a row is parked. It is parked through the park lane (same cap, same row floor,
+     never a held symbol) and only when this lane is enforce; in observe it is reported as "would park".
+     A blank cell never flags; a held name is never parked.
+GATE: a lane writes only when TFB_UNIVERSE_MAINT is enforce AND its own switch is enforce. The workflow
+maps, from 1.2.0, TFB_UNIVERSE_IPO, TFB_UNIVERSE_USD_LINE and TFB_UNIVERSE_QUALITY to enforce and
+TFB_UNIVERSE_ADD_FOREIGN to 1 when their repository variables are empty (owner approval, 8 Dec).
+Rollback: the repository variables TFB_UNIVERSE_USD_LINE=off and TFB_UNIVERSE_QUALITY=off give v1.1.0
+exactly; TFB_UNIVERSE_IPO=observe and TFB_UNIVERSE_ADD_FOREIGN=0 give the v1.1.0 defaults.
+--- v1.1.0 (2026-11-22) ---
 
 v1.1.0 (2026-11-22) -- NEW LISTINGS, STALE PRICE BARS, AND A PARKED LIST.
 WHY (owner request, 22 Nov 2026): "new IPOs should be added automatically ... the bad symbols should be
@@ -100,7 +131,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-SCRIPT_VERSION = "1.1.0"
+SCRIPT_VERSION = "1.2.0"
 PAGE = "Global_Markets"
 WATCH_TAB = "_Universe_Watch"
 REPORT_TAB = "_Universe_Report"
@@ -121,6 +152,9 @@ RED_RE = re.compile(r"acquisition_status:(unavailable|preserved)|identity_quaran
 STALE_BAR_RE = re.compile(r"stale price bar \(provider data (\d+) session", re.I)
 IDENTITY_RE = re.compile(r"identity unverified", re.I)
 QUALITY = "quality: "
+WEAK = "weak: "                     # v1.2.0: the reason stem of the weak-name lane (after QUALITY)
+SHELL_RE = re.compile(r"acquisition\s+(corp|co\b|company|inc|ltd|limited|holdings)|merger\s+corp|blank\s+check"
+                      r"|\bspac\b", re.I)
 LANES = ("off", "observe", "enforce")
 _US_CODE = re.compile(r"^[A-Z][A-Z0-9]{0,5}(-[A-Z])?$")
 _NAME_DROP = {
@@ -147,6 +181,16 @@ def env_int(name: str, default: int, lo: int, hi: int) -> int:
     return max(lo, min(hi, v))
 
 
+def env_float(name: str, default: float, lo: float, hi: float) -> float:
+    try:
+        v = float((os.getenv(name) or "").strip())
+    except Exception:
+        return default
+    if v != v:
+        return default
+    return max(lo, min(hi, v))
+
+
 def lane(name: str) -> str:
     """v1.1.0 lane switch: off | observe | enforce; unset or unreadable = observe (reported, never written)."""
     raw = (os.getenv(name) or "observe").strip().lower()
@@ -163,6 +207,10 @@ def settings() -> Dict[str, Any]:
         "ipo_min_cap_m": env_int("TFB_UNIVERSE_IPO_MIN_CAP_M", 1000, 50, 1000000),
         "park": lane("TFB_UNIVERSE_PARK"),
         "park_days": env_int("TFB_UNIVERSE_PARK_DAYS", 20, 5, 120),
+        "usd_line": lane("TFB_UNIVERSE_USD_LINE"),                                  # v1.2.0
+        "quality": lane("TFB_UNIVERSE_QUALITY"),                                    # v1.2.0
+        "penny_usd": env_float("TFB_UNIVERSE_PENNY_USD", 1.0, 0.1, 5.0),
+        "micro_cap_m": env_int("TFB_UNIVERSE_MICRO_CAP_M", 50, 5, 2000),
         "mode": mode(),
         "add_max": env_int("TFB_UNIVERSE_ADD_MAX", 25, 0, 200),
         "retire_max": env_int("TFB_UNIVERSE_RETIRE_MAX", 25, 0, 200),
@@ -212,6 +260,65 @@ def quality_flag(block: Any) -> Tuple[bool, str, int]:
     return False, "", 0
 
 
+_NUM_RE = re.compile(r"^\(?(-?[0-9]*\.?[0-9]+)\)?\s*([KMBT])?$", re.I)
+_NUM_MULT = {"K": 1e3, "M": 1e6, "B": 1e9, "T": 1e12}
+
+
+def parse_num(cell: Any) -> Optional[float]:
+    """v1.2.0 PURE: a sheet cell as a number - 1234.5, "$1,234.50", "USD 3.2B", "350M", "12.3K" -
+    or None for a blank, a dash, "N/A" or any other text. A shown value is read as shown."""
+    if isinstance(cell, (int, float)) and not isinstance(cell, bool):
+        return float(cell) if cell == cell else None
+    t = str(cell or "").strip().upper().replace(",", "").replace("$", "").replace("USD", "").strip()
+    m = _NUM_RE.match(t)
+    if not m:
+        return None
+    try:
+        return float(m.group(1)) * _NUM_MULT.get(m.group(2) or "", 1.0)
+    except ValueError:
+        return None
+
+
+def weak_flag(row: Dict[str, Any], penny_usd: float, micro_cap_m: float) -> Tuple[bool, str]:
+    """v1.2.0 PURE (flagged, reason) for a `.US` row: a blank-check (SPAC) name, a price under
+    penny_usd, a market value under micro_cap_m million. A blank or unreadable cell never flags;
+    a row outside the US never flags (its price and value are not in dollars)."""
+    sym = str(row.get("symbol") or "").strip().upper()
+    if not sym.endswith(".US"):
+        return False, ""
+    why: List[str] = []
+    if SHELL_RE.search(str(row.get("name") or "")):
+        why.append("blank-check (SPAC) name")
+    px = parse_num(row.get("price"))
+    if px is not None and 0 < px < penny_usd:
+        why.append(f"price {px:.2f} under {penny_usd:.2f}")
+    cap = parse_num(row.get("mcap"))
+    if cap is not None and 0 < cap < micro_cap_m * 1e6:
+        why.append(f"market value USD {cap / 1e6:.0f}M under {micro_cap_m:.0f}M")
+    return (True, WEAK + "; ".join(why)) if why else (False, "")
+
+
+def is_weak_reason(reason: Any) -> bool:
+    return str(reason or "").startswith(QUALITY + WEAK)
+
+
+def evidence_kind(reason: Any) -> str:
+    """v1.2.0: the kind of evidence a watch row counts - "red" (unreadable), "quality" (stale bar,
+    identity) or "weak" (the weak-name lane). Each kind keeps its own count (review on PR #1208)."""
+    r = str(reason or "")
+    return "weak" if is_weak_reason(r) else "quality" if r.startswith(QUALITY) else "red"
+
+
+def weak_order(reason: Any) -> int:
+    """v1.2.0: among rows watched for the same number of days, the worst leaves first: a blank-check
+    name, then a price under the floor, then a small market value. Every other reason sorts as 0, so
+    the v1.1.0 order of the stale-bar and identity rows is unchanged."""
+    r = str(reason or "")
+    if not is_weak_reason(r):
+        return 0
+    return 1 if "blank-check" in r else 2 if "price " in r else 3
+
+
 def norm_name(name: Any) -> str:
     """Company identity for duplicate detection across lines, ADRs and share classes."""
     s = re.sub(r"[^a-z0-9 ]+", " ", str(name or "").lower().replace("&", " and "))
@@ -219,7 +326,7 @@ def norm_name(name: Any) -> str:
 
 
 def sym_keys(sym: Any) -> set:
-    """A symbol and its US twin spelling (DDI <-> DDI.US): both count as the same line."""
+    """A symbol and its US twin spelling (ABC <-> ABC.US): both count as the same line."""
     s = str(sym or "").strip().upper()
     if not s:
         return set()
@@ -239,7 +346,9 @@ def key_set(symbols: Iterable[Any]) -> set:
 
 
 def update_watch(prev: Dict[str, Dict[str, Any]], rows: Sequence[Dict[str, Any]], today: dt.date,
-                 stale_days: int) -> Tuple[Dict[str, Dict[str, Any]], int]:
+                 stale_days: int,
+                 weak_of: Optional[Callable[[Dict[str, Any]], Tuple[bool, str]]] = None,
+                 ) -> Tuple[Dict[str, Dict[str, Any]], int]:
     """New streak state: a red row keeps or extends its streak (+1 on each new weekday); a row that
     reads well again leaves the watch, so its count restarts. Returns (state, red_today).
     v1.1.0: an unreadable row (red) and a quality flag are two kinds of evidence, and each keeps its
@@ -256,13 +365,17 @@ def update_watch(prev: Dict[str, Dict[str, Any]], rows: Sequence[Dict[str, Any]]
             red_n += 1
         else:
             flagged, qwhy, sessions = quality_flag(r.get("block"))      # v1.1.0
+            if not flagged and weak_of is not None:                     # v1.2.0
+                flagged, qwhy = weak_of(r)
             if not flagged:
                 continue
             why = QUALITY + qwhy
         sym = r["symbol"]
         p = prev.get(sym) or {}
-        if p and str(p.get("reason") or "").startswith(QUALITY) != why.startswith(QUALITY):
+        if p and evidence_kind(p.get("reason")) != evidence_kind(why):
             p = {"name": p.get("name")}     # another kind of evidence: its own count starts today
+            # (v1.2.0: a weak name is a third kind - a stale bar of 30 sessions that turns into a
+            # weak name starts at 1, and a weak name is never carried on by a stale bar; PR #1208)
         days = int(p.get("days") or 0)
         last = str(p.get("last") or "")
         if weekday and last != iso:
@@ -316,7 +429,7 @@ def plan_retire(watch: Dict[str, Dict[str, Any]], rows_on_page: int, held: Optio
 def plan_park(watch: Dict[str, Dict[str, Any]], retire: Sequence[Dict[str, Any]], rows_on_page: int,
               held: Optional[Iterable[str]], retired: Iterable[str], us_active: Optional[set],
               park_days: int, min_rows: int, retire_max: int,
-              pending: int = 0) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+              pending: int = 0, weak_lane: str = "enforce") -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """v1.1.0 (park, kept). Rows the page cannot use for park_days trading days and that the
     retirement rule left in place. A quality row of any market, or a non-US row the sync cannot read.
     Never: a held symbol (nothing at all when holdings are unknown), a `.US` row that is only
@@ -328,7 +441,8 @@ def plan_park(watch: Dict[str, Dict[str, Any]], retire: Sequence[Dict[str, Any]]
     room = max(0, min(retire_max - len(retire), rows_on_page - pending - min_rows - len(retire)))
     park: List[Dict[str, Any]] = []
     kept: List[Dict[str, Any]] = []
-    for sym, w in sorted(watch.items(), key=lambda kv: (-int(kv[1].get("days") or 0), kv[0])):
+    for sym, w in sorted(watch.items(), key=lambda kv: (-int(kv[1].get("days") or 0),
+                                                        weak_order(kv[1].get("reason")), kv[0])):
         days = int(w.get("days") or 0)
         su = sym.strip().upper()
         reason = str(w.get("reason") or "")
@@ -345,6 +459,8 @@ def plan_park(watch: Dict[str, Dict[str, Any]], retire: Sequence[Dict[str, Any]]
             kept.append(dict(item, why="held on My_Portfolio - never parked"))
         elif su.endswith(".US") and us_active is None:
             kept.append(dict(item, why="US exchange list unavailable this run - delisting not ruled out"))
+        elif is_weak_reason(reason) and weak_lane != "enforce":                   # v1.2.0
+            kept.append(dict(item, why=f"weak name for {days} trading days - quality lane {weak_lane}: would park"))
         elif len(park) >= room:
             kept.append(dict(item, why=f"cap reached ({retire_max} per run with retirements; floor {min_rows} rows) - next run"))
         else:
@@ -432,12 +548,21 @@ def plan_add(candidates: Sequence[Dict[str, Any]], page_symbols: Iterable[str], 
              add_foreign: bool = False,
              extra_check: Optional[Callable[[Dict[str, Any], Optional[Dict[str, Any]]], Optional[str]]] = None,
              why_of: Optional[Callable[[int, Dict[str, Any]], str]] = None,
+             usd_line: str = "off",
              ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[str]]:
     """(add, skipped, notes). candidates = screener rows ranked by market cap (Code, Name, MarketCap).
     v1.1.0: extra_check(candidate, fundamentals) may refuse a candidate that passed every other
     filter (the new-listing value floor); why_of(rank, candidate) words the reason it is added."""
+    page_symbols, page_names = list(page_symbols), list(page_names)
     have, retired_k = key_set(page_symbols), key_set(retired)
     names = {n for n in (norm_name(x) for x in page_names) if n}
+    # v1.2.0: the page's lines of each company, to tell a company listed only abroad (USD line lane).
+    lines_of: Dict[str, List[str]] = {}
+    if len(page_symbols) == len(page_names):
+        for sym_p, nm_p in zip(page_symbols, page_names):
+            k = norm_name(nm_p)
+            if k:
+                lines_of.setdefault(k, []).append(str(sym_p).strip().upper())
     curated = list(curated)
     add: List[Dict[str, Any]] = []
     skipped: List[Dict[str, Any]] = []
@@ -454,16 +579,26 @@ def plan_add(candidates: Sequence[Dict[str, Any]], page_symbols: Iterable[str], 
         base = {"symbol": sym, "name": nm, "rank": rank, "market_cap": c.get("MarketCap")}
         nn = norm_name(nm)
         meta = us_list.get(code)
+        usd_ok = False
+        abroad = [x for x in lines_of.get(nn, []) if "." in x and not x.endswith(".US")] if nn else []
+        only_abroad = bool(nn) and nn in names and bool(abroad) and len(abroad) == len(lines_of.get(nn, []))
         if sym in retired_k:
             why = "listed on _Retired_Symbols"
+        elif only_abroad and usd_line == "enforce":
+            why, usd_ok = None, True                                    # v1.2.0: the dollar line of it
+        elif only_abroad and usd_line == "observe":
+            why = f"USD line of a company listed only abroad ({', '.join(abroad[:3])}) - lane observe, not added"
         elif nn and nn in names:
             why = "same company already on the page (another line, ADR or share class)"
+        else:
+            why = None
+        if why is not None:
+            pass                                                        # refused above
         elif meta is None or str(meta.get("Type") or "") != "Common Stock":
             why = "not a Common Stock on the active US list"
         elif str(meta.get("Exchange") or "").strip().upper() not in US_VENUES:
             why = f"venue {meta.get('Exchange') or '?'} is not NYSE / Nasdaq (OTC lines are never added)"
         else:
-            why = None
             pol = is_israeli(code, meta.get("Isin"), None, curated)
             if pol:
                 why = "policy: " + pol
@@ -487,7 +622,7 @@ def plan_add(candidates: Sequence[Dict[str, Any]], page_symbols: Iterable[str], 
                     why = "fundamentals empty - not added this week"
                 elif str(g.get("IsDelisted") or "").strip().lower() in ("true", "1"):
                     why = "fundamentals: delisted"
-                elif fc and not add_foreign:
+                elif fc and not add_foreign and not usd_ok:
                     why = f"foreign issuer ({fc}) - add by hand if its home line is not on the page"
                 elif extra_check is not None:
                     why = extra_check(c, fund)
@@ -495,10 +630,15 @@ def plan_add(candidates: Sequence[Dict[str, Any]], page_symbols: Iterable[str], 
         if why:
             skipped.append(dict(base, why=why))
             continue
-        add.append(dict(base, why=why_of(rank, c) if why_of else f"US #{rank} by market cap, missing from {PAGE}"))
+        if usd_ok:                                                      # v1.2.0
+            add.append(dict(base, why=f"USD line of a company on {PAGE} only abroad ({', '.join(abroad[:3])}); "
+                                      f"US #{rank} by market cap"))
+        else:
+            add.append(dict(base, why=why_of(rank, c) if why_of else f"US #{rank} by market cap, missing from {PAGE}"))
         have |= sym_keys(sym)
         if nn:
             names.add(nn)
+            lines_of.setdefault(nn, []).append(sym)                     # v1.2.0: now a US line exists
     return add, skipped, notes
 
 
@@ -677,7 +817,8 @@ def _worksheet(sh, name: str):
 
 def read_page(ws) -> Tuple[List[Dict[str, Any]], int]:
     """Global_Markets rows (Symbol, Name, Warnings, Last Updated (UTC)) and the last used row.
-    v1.1.0: Block Reason is read too when the page has that column ("block"; blank otherwise)."""
+    v1.1.0: Block Reason is read too when the page has that column ("block"; blank otherwise).
+    v1.2.0: Current Price ("price") and Market Cap ("mcap") too, when the page has them."""
     header = [str(h).strip() for h in ws.row_values(1)]
     need = ["Symbol", "Name", "Warnings", "Last Updated (UTC)"]
     missing = [n for n in need if n not in header]
@@ -686,6 +827,8 @@ def read_page(ws) -> Tuple[List[Dict[str, Any]], int]:
     has_block = "Block Reason" in header
     if has_block:
         need = need + ["Block Reason"]
+    extra = [n for n in ("Current Price", "Market Cap") if n in header]         # v1.2.0 (weak-name lane)
+    need = need + extra
     cols = ws.batch_get([f"{_col_letter(header.index(n) + 1)}2:{_col_letter(header.index(n) + 1)}" for n in need])
     flat = [[(r[0] if r else "") for r in c] for c in cols]
     rows: List[Dict[str, Any]] = []
@@ -696,8 +839,12 @@ def read_page(ws) -> Tuple[List[Dict[str, Any]], int]:
         if not sym:
             continue
         last = i + 2
-        rows.append({"symbol": sym, "name": cell(1), "warnings": cell(2), "last_utc": cell(3),
-                     "block": cell(4) if has_block else ""})
+        k = 5 if has_block else 4
+        row = {"symbol": sym, "name": cell(1), "warnings": cell(2), "last_utc": cell(3),
+               "block": cell(4) if has_block else ""}
+        for j, n in enumerate(extra):
+            row["price" if n == "Current Price" else "mcap"] = cell(k + j)
+        rows.append(row)
     return rows, last
 
 
@@ -910,9 +1057,12 @@ def run(sh, eod, cfg: Dict[str, Any], now_utc: dt.datetime, force_add: bool = Fa
                            "kept_red": [], "notes": [], "additions_ran": False, "deferred": False, "wrote": False,
                            "ipo_added": [], "ipo_skipped": [], "parked": [], "quality_delisted": [], "kept_quality": []}
     lane_ipo, lane_park = cfg.get("ipo", "off"), cfg.get("park", "off")     # v1.1.0 (a cfg without them = v1.0.0)
+    lane_usd, lane_q = cfg.get("usd_line", "off"), cfg.get("quality", "off")   # v1.2.0 (without them = v1.1.0)
+    if lane_park == "off":
+        lane_q = "off"                      # weak names leave only through the park lane
     ipo_writes = cfg["mode"] == "enforce" and lane_ipo == "enforce"
     park_writes = cfg["mode"] == "enforce" and lane_park == "enforce"
-    out["lanes"] = {"ipo": lane_ipo, "park": lane_park}
+    out["lanes"] = {"ipo": lane_ipo, "park": lane_park, "usd_line": lane_usd, "quality": lane_q}
     # ---- reads (all before the first write: an unreadable tab stops the run with nothing written)
     ws = sh.worksheet(PAGE)
     rows, last_row = read_page(ws)
@@ -930,7 +1080,12 @@ def run(sh, eod, cfg: Dict[str, Any], now_utc: dt.datetime, force_add: bool = Fa
     last_add, last_mode, report_extent = read_state(sh)
     # v1.1.0: with the park lane off, Block Reason is ignored, so only unreadable rows are watched (v1.0.0).
     watch_rows = rows if lane_park != "off" else [dict(r, block="") for r in rows]
-    watch, out["red_today"] = update_watch(prev_watch, watch_rows, today, cfg["stale_days"])
+    weak_of = None
+    if lane_q != "off":                                                  # v1.2.0
+        penny, micro = float(cfg.get("penny_usd", 1.0)), float(cfg.get("micro_cap_m", 50))
+        weak_of = lambda r: weak_flag(r, penny, micro)  # noqa: E731
+    watch, out["red_today"] = update_watch(prev_watch, watch_rows, today, cfg["stale_days"], weak_of)
+    out["weak_today"] = sum(1 for w in watch.values() if is_weak_reason(w.get("reason")))
     out["quality_today"] = sum(1 for w in watch.values() if str(w.get("reason") or "").startswith(QUALITY))
     us_list: Optional[Dict[str, Dict[str, Any]]] = None
     try:
@@ -945,8 +1100,11 @@ def run(sh, eod, cfg: Dict[str, Any], now_utc: dt.datetime, force_add: bool = Fa
     # that lane is enforce, reported otherwise. It is planned AFTER the unreadable rows and from the
     # room they leave, so a lane that only observes can never take a slot (cap or row floor) from a
     # retirement the main mode would write (Codex P2 on #1056).
-    quality_watch = {s: w for s, w in watch.items() if str(w.get("reason") or "").startswith(QUALITY)}
-    legacy_watch = {s: w for s, w in watch.items() if s not in quality_watch}
+    quality_watch = {s: w for s, w in watch.items() if str(w.get("reason") or "").startswith(QUALITY)
+                     and (lane_q == "enforce" or not is_weak_reason(w.get("reason")))}
+    # v1.2.0: an observe-only weak name never reaches the retirement plan either: it is reported by
+    # plan_park as "would park" (review on PR #1208)
+    legacy_watch = {s: w for s, w in watch.items() if not str(w.get("reason") or "").startswith(QUALITY)}
     retire_legacy, kept = plan_retire(legacy_watch, n_rows, held, retired, us_active,
                                       cfg["red_days"], cfg["min_rows"], cfg["retire_max"], pending)
     q_delisted, kept_q = plan_retire(quality_watch, n_rows, held, retired, us_active, cfg["red_days"], cfg["min_rows"],
@@ -955,7 +1113,8 @@ def run(sh, eod, cfg: Dict[str, Any], now_utc: dt.datetime, force_add: bool = Fa
     park: List[Dict[str, Any]] = []
     if lane_park != "off":
         park, out["kept_quality"] = plan_park(watch, retire_all, n_rows, held, retired, us_active,
-                                              int(cfg.get("park_days", 20)), cfg["min_rows"], cfg["retire_max"], pending)
+                                              int(cfg.get("park_days", 20)), cfg["min_rows"], cfg["retire_max"], pending,
+                                              weak_lane=lane_q)
         seen = {i["symbol"] for i in park} | {i["symbol"] for i in out["kept_quality"]}
         kept = [k for k in kept if k["symbol"] not in seen]
     retire = retire_all if park_writes else retire_legacy
@@ -990,7 +1149,8 @@ def run(sh, eod, cfg: Dict[str, Any], now_utc: dt.datetime, force_add: bool = Fa
             adds, skipped, notes = plan_add(cands, [r["symbol"] for r in rows] + [a["symbol"] for a in taken],
                                             [r["name"] for r in rows] + [a["name"] for a in taken],
                                             retired, us_list, load_curated(), eod.fundamentals,
-                                            room - len(taken), cfg["fund_max"], cfg["add_foreign"])
+                                            room - len(taken), cfg["fund_max"], cfg["add_foreign"],
+                                            usd_line=lane_usd)
             out["added"], out["skipped_add"] = adds, skipped
             out["notes"] += notes
             out["screened"] = len(cands)
@@ -1037,7 +1197,9 @@ def run(sh, eod, cfg: Dict[str, Any], now_utc: dt.datetime, force_add: bool = Fa
             "kept_red": len(kept), "skipped_add": len(out["skipped_add"]), "pending_retired": pending,
             "new_listings": [a["symbol"] for a in out["ipo_added"]],
             "parked": [i["symbol"] for i in park] + [i["symbol"] for i in out["quality_delisted"]],
-            "kept_quality": len(out["kept_quality"]), "lanes": out["lanes"], "notes": out["notes"]})
+            "kept_quality": len(out["kept_quality"]), "lanes": out["lanes"], "notes": out["notes"],
+            "weak_today": out.get("weak_today", 0),
+            "usd_lines": [a["symbol"] for a in out["added"] if str(a.get("why", "")).startswith("USD line")]})
     return out
 
 
@@ -1053,7 +1215,8 @@ def report_lines(out: Dict[str, Any], cfg: Dict[str, Any], state: Dict[str, Any]
         [f"UNIVERSE MAINTENANCE v{SCRIPT_VERSION} - {PAGE}", f"mode {out['mode']}", f"run {out['today_utc']} (UTC)", banner],
         [STATE_LABEL, state.get("date", ""), state.get("n", ""), state.get("mode", "")],
         ["rows", out["rows"], "red today", out["red_today"], "floor / cap", f"{cfg['min_rows']} / {cfg['max_rows']}",
-         "already listed on _Retired_Symbols", out.get("pending_retired", 0), "quality rows watched", out.get("quality_today", 0)],
+         "already listed on _Retired_Symbols", out.get("pending_retired", 0), "quality rows watched", out.get("quality_today", 0),
+         "of them weak names", out.get("weak_today", 0)],
         [],
         [verb_add, "Name", "US rank by market cap", "Market cap", "Why"],
     ]
@@ -1142,6 +1305,24 @@ def selftest() -> List[str]:
     chk = ipo_cap_check(1000)
     if chk({}, {"Highlights": {"MarketCapitalization": 2.5e9}}) is not None or chk({}, {"Highlights": {"MarketCapitalization": 4e8}}) is None or chk({}, {}) is None:
         bad.append("new-listing value floor")
+    # v1.2.0
+    if (parse_num("$1,234.50") != 1234.5 or parse_num("3.2B") != 3.2e9 or parse_num("350M") != 3.5e8
+            or parse_num("") is not None or parse_num("N/A") is not None or parse_num("-") is not None):
+        bad.append("number parse")
+    if (not weak_flag({"symbol": "Q.US", "name": "Q Acquisition Corp", "price": "10.10", "mcap": "2B"}, 1.0, 50)[0]
+            or not weak_flag({"symbol": "Q.US", "name": "Q Inc", "price": "0.40", "mcap": ""}, 1.0, 50)[0]
+            or not weak_flag({"symbol": "Q.US", "name": "Q Inc", "price": "3", "mcap": "20M"}, 1.0, 50)[0]
+            or weak_flag({"symbol": "Q.US", "name": "Q Inc", "price": "3", "mcap": "2B"}, 1.0, 50)[0]
+            or weak_flag({"symbol": "Q.L", "name": "Q plc", "price": "0.40", "mcap": "20M"}, 1.0, 50)[0]):
+        bad.append("weak flag")
+    a, sk, _ = plan_add([{"Code": "ABRD", "Name": "Abroad Plc", "MarketCap": 5e10}], ["ABRD.L"], ["Abroad plc"], [],
+                        {"ABRD": {"Type": "Common Stock", "Exchange": "NYSE", "Isin": "US0000000009"}}, [],
+                        lambda c: {"General": {"CountryISO": "GB", "Name": "Abroad"}}, 5, usd_line="enforce")
+    b, _, _ = plan_add([{"Code": "ABRD", "Name": "Abroad Plc", "MarketCap": 5e10}], ["ABRD.L", "ABRD2"], ["Abroad plc", "Abroad plc"], [],
+                       {"ABRD": {"Type": "Common Stock", "Exchange": "NYSE", "Isin": "US0000000009"}}, [],
+                       lambda c: {"General": {"CountryISO": "GB", "Name": "Abroad"}}, 5, usd_line="enforce")
+    if [x["symbol"] for x in a] != ["ABRD.US"] or b:
+        bad.append("usd line")
     return bad
 
 

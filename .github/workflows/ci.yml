@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.147 (2026-12-08) -- A SYNC THAT NEVER STARTED IS NOT A SYNC
+# VERSION 1.1.148 (2026-12-08) -- OTHER MARKETS IN DOLLARS, AND WEAK NAMES OUT
+#
+# v1.1.148: run tests/test_universe_maintenance_v120.py
+# (scripts/universe_maintenance.py 1.2.0: the US dollar line of a company the
+# page holds only abroad; weak US names - under USD 1, worth under USD 50
+# million, or a blank-check name for 20 trading days - parked through the park
+# lane) in the lean lane, next to the 1.0.0 / 1.1.0 suite.
+#
+# (1.1.147, 2026-12-08: A SYNC THAT NEVER STARTED IS NOT A SYNC)
 #
 # v1.1.147: run tests/test_sync_watchdog_v110.py (scripts/sync_watchdog.py
 # 1.1.0 [START-FAIL]: a run GitHub never started is not counted as a sync, one
@@ -1869,6 +1877,7 @@ jobs:
             tests/test_verified_name_labels.py \
             tests/test_renew_verified_name_labels.py \
             tests/test_universe_maintenance.py \
+            tests/test_universe_maintenance_v120.py \
             tests/test_sheet_payload_digest.py \
             tests/test_ob_settle_unresolved.py \
             tests/test_workflow_flag_mappings.py \
