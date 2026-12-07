@@ -39,6 +39,13 @@ The evening sync was therefore lost. The pages kept the 14:14 Riyadh sync, and t
 - **No loop.** When the two newest production runs both never started, nothing is sent and the run exits 1, so it
   shows red. A third request would not help; GitHub or `daily_sync.yml` needs a look.
 - The run log line now carries the two new settings: `mode on | retry 3 h | stuck 60 min | <verdict>: <reason>`.
+- **A stuck run is cancelled before it is replaced** (review on PR #1207). A run queued past the limit could still
+  start later and run a second full sync. Before it sends the retry, the watchdog reads that run again:
+  - still `queued`: it cancels it, then sends the retry;
+  - started meanwhile: it sends nothing;
+  - finished meanwhile: it does not cancel, and sends the retry.
+
+  A cancel that fails sends nothing and exits 1. A `startup_failure` is already finished and needs no cancel.
 
 **`.github/workflows/sync_watchdog.yml` 1.1.0**
 
@@ -82,6 +89,8 @@ The dispatcher's slots are 06:23, 14:14 and 22:22 Riyadh. With the hourly check 
 - **S5:** `main` posts once on a retry, posts nothing when observing or blocked, and posts nothing with retry 0.
 - **S6:** the workflow's trigger, its concurrency and the knob mapping. The `workflow_run` name is read from
   `consistency_check.yml` itself, so a rename breaks the test, not the trigger.
+- **S7:** a stuck run is read again and cancelled only while still queued. A run that started is never cancelled, and
+  a failed cancel sends nothing.
 
 `tests/test_sync_watchdog.py` (1.0.0, W1 to W6) passes unchanged apart from its version pin, which is widened to
 `1.`. The repository workflow audit shows 0 errors and 0 warnings.

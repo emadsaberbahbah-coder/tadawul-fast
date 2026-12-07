@@ -14,6 +14,9 @@ cron was delivered twice that day. The run ids and times below are the real
   S5 main: the retry posts the dispatcher's request once; blocked posts nothing
   S6 workflow: runs after each Consistency Check, queues instead of
      cancelling, maps the two new knobs
+  S7 a stuck queued run is read again and cancelled (only while still queued)
+     before its replacement is sent; a failed cancel sends nothing
+     (review on PR #1207)
 """
 import datetime as dt
 import sys
@@ -121,15 +124,21 @@ def test_s4_knobs(env):
 
 
 class Api:
-    def __init__(self, runs):
+    def __init__(self, runs, now_status=None, fail_cancel=False):
         self.runs, self.calls = runs, []
+        self.now_status, self.fail_cancel = now_status or {}, fail_cancel
 
     def __call__(self, method, path, token, body=None):
         self.calls.append((method, path, body))
-        if method == "GET":
+        if method == "GET" and "event=" in path:
             ev = path.split("event=")[1].split("&")[0]
             return 200, {"workflow_runs": [r for r in self.runs if r["event"] == ev]}
-        return 204, None
+        if method == "GET":
+            rid = int(path.rsplit("/", 1)[1])
+            return 200, {"id": rid, "status": self.now_status.get(rid, "queued")}
+        if path.endswith("/cancel") and self.fail_cancel:
+            raise OSError("409 conflict")
+        return (202 if path.endswith("/cancel") else 204), None
 
 
 def test_s5_main(env, capsys):
@@ -172,3 +181,38 @@ def test_s6_workflow():
     text = (ROOT / ".github" / "workflows" / "sync_watchdog.yml").read_text(encoding="utf-8")
     assert "# VERSION 1.1.0 (2026-12-08) -- A SYNC THAT NEVER STARTED IS NOT A SYNC" in text
     assert wd.__version__ == "1.1.0"
+
+
+STUCK = run(47900181999, "queued", "2026-12-07T19:21:26Z", None)
+
+
+def test_s7_stuck_run_is_cancelled_before_its_replacement(env, capsys):
+    assert wd.stale_queued([GOOD, STUCK], at("20:30"), 60.0) == [47900181999]
+    assert wd.stale_queued([GOOD, STUCK], at("20:00"), 60.0) == []          # not stuck yet
+    assert wd.stale_queued(DEC7, at("19:54"), 60.0) == []                   # startup_failure: finished
+    env.setenv("TFB_SYNC_WATCHDOG", "on")
+    api = Api([GOOD, STUCK])
+    assert wd.main([], api=api, now=at("20:30")) == 0
+    assert [(c[0], c[1].rsplit("/", 2)[-2:]) for c in api.calls[2:]] == [
+        ("GET", ["runs", "47900181999"]), ("POST", ["47900181999", "cancel"]),
+        ("POST", ["daily_sync.yml", "dispatches"])]
+    assert "cancelled stuck run 47900181999" in capsys.readouterr().out
+    # it started in the meantime: never cancelled, nothing sent
+    api = Api([GOOD, STUCK], now_status={47900181999: "in_progress"})
+    assert wd.main([], api=api, now=at("20:30")) == 0
+    assert [c[0] for c in api.calls] == ["GET", "GET", "GET"]
+    # it finished in the meantime: not cancelled, the retry is still sent
+    api = Api([GOOD, STUCK], now_status={47900181999: "completed"})
+    assert wd.main([], api=api, now=at("20:30")) == 0
+    assert [c[0] for c in api.calls] == ["GET", "GET", "GET", "POST"]
+    assert api.calls[-1][1].endswith("/dispatches")
+    # a cancel that fails sends nothing
+    api = Api([GOOD, STUCK], fail_cancel=True)
+    assert wd.main([], api=api, now=at("20:30")) == 1
+    assert not any(c[1].endswith("/dispatches") for c in api.calls)
+    # observe says both steps and posts nothing
+    env.setenv("TFB_SYNC_WATCHDOG", "observe")
+    api = Api([GOOD, STUCK])
+    assert wd.main([], api=api, now=at("20:30")) == 0 and [c[0] for c in api.calls] == ["GET", "GET"]
+    out = capsys.readouterr().out
+    assert "would cancel the stuck run(s) 47900181999 first" in out and "would dispatch" in out

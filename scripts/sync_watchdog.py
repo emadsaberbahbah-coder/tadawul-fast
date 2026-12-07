@@ -54,6 +54,10 @@ WHAT:
   - the workflow also runs after each Consistency Check (the dispatcher sends
     one every hour at :51), so the check no longer waits on GitHub's cron;
     the cron stays as the backstop when the dispatcher itself stops.
+  - a stuck queued run is cancelled before its replacement is sent (review on
+    PR #1207): read again first, and cancelled only while it is still queued.
+    It could otherwise start later and run a second full sync. A cancel that
+    fails sends nothing (exit 1).
 GATE: unchanged (TFB_SYNC_WATCHDOG off | observe | on). TFB_SYNC_WATCHDOG_RETRY_H
   =0 turns the prompt retry off; the never-started rule has no separate flag
   (a run with no job is not a sync under any setting).
@@ -197,6 +201,19 @@ def decide(runs: Sequence[Dict[str, Any]], now: _dt.datetime, gap_h: float,
         age_h, gap_h, st.get("id"), note)
 
 
+def stale_queued(runs: Sequence[Dict[str, Any]], now: _dt.datetime,
+                 stuck: Optional[float]) -> List[Any]:
+    """PURE (v1.1.0): ids of the production runs that never started and are
+    still queued - each must be cancelled before a replacement is sent, or it
+    could start later and run a second full sync (review on PR #1207). A
+    startup_failure is finished and needs nothing."""
+    prod = [r for r in (runs or []) if r.get("event") in PRODUCTION_EVENTS]
+    running = any(str(r.get("status") or "").lower() == "in_progress" for r in prod)
+    return [r.get("id") for r in prod
+            if str(r.get("status") or "").lower() == "queued"
+            and never_started(r, now, stuck, running).startswith("queued")]
+
+
 def _api(method: str, path: str, token: str, body: Optional[Dict[str, Any]] = None,
          opener=urllib.request.urlopen) -> Tuple[int, Any]:  # pragma: no cover - network
     base = (os.getenv("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
@@ -234,15 +251,36 @@ def main(argv: Optional[Sequence[str]] = None, *, api=_api, now: Optional[_dt.da
     except Exception as e:  # noqa: BLE001
         _out(f"ERROR: cannot list the sync runs ({type(e).__name__}) - nothing dispatched")
         return 1
-    verdict, why = decide(runs, now or _dt.datetime.now(UTC), gap, retry, stuck)
+    t_now = now or _dt.datetime.now(UTC)
+    verdict, why = decide(runs, t_now, gap, retry, stuck)
     _out(f"mode {m} | retry {retry:g} h | stuck {stuck:g} min | {verdict}: {why}")
     if verdict in ("unknown", "blocked"):
         return 1
     if verdict != "dispatch":
         return 0
+    stale = stale_queued(runs, t_now, stuck)
     if m == "observe":
+        if stale:
+            _out("observe: would cancel the stuck run(s) %s first" % ", ".join(str(x) for x in stale))
         _out("observe: would dispatch one full sync")
         return 0
+    for rid in stale:
+        # v1.1.0: read the run again; cancel only while it is still queued, so a
+        # sync that has just started is never cancelled.
+        try:
+            _c, cur = api("GET", f"/repos/{repo}/actions/runs/{rid}", token)
+            status = str((cur or {}).get("status") or "").lower()
+            if status == "queued":
+                api("POST", f"/repos/{repo}/actions/runs/{rid}/cancel", token, {})
+                _out(f"cancelled stuck run {rid} (queued with no job)")
+            elif status in ACTIVE_STATUSES:
+                _out(f"run {rid} is {status} now - nothing dispatched")
+                return 0
+            else:
+                _out(f"run {rid} is {status or 'gone'} now - not cancelled")
+        except Exception as e:  # noqa: BLE001
+            _out(f"ERROR: cannot cancel stuck run {rid} ({type(e).__name__}) - nothing dispatched")
+            return 1
     try:
         code, _ = api("POST", f"/repos/{repo}/actions/workflows/{WORKFLOW_FILE}/dispatches", token,
                       {"ref": ref, "inputs": dict(DISPATCH_INPUTS)})
