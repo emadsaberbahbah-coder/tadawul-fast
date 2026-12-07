@@ -223,6 +223,20 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.28.0 (2026-12-07): A PICK IS SIZED AND TICKETED ON THE STOP THE EXIT PLAN WILL SET FOR IT (owner, Mon 7 Dec 09:24
+Riyadh: fix the defects an outside review found; ChatGPT's review of 7 Dec, confirmed in the code). The plan sized a
+pick so that a stop TFB_PLAN_STOP_PCT (8) % under the entry loses TFB_PLAN_RISK_PCT_NAV (1) % of the account, and
+printed that 8 % stop on the ticket. The Exit Plan sets the first stop of the same lot from the share's own ATR:
+3 x ATR between 8 % and 12 %, and from 1.12.0, for a lot bought in a calm or rising US market, 4 x ATR between 10 %
+and 15 %. A wide stop of 15 % on a lot sized for 8 % loses 1.9 % of the account, not 1 %, and the ticket's stop was
+not the stop the Exit Plan then managed.
+  [STOP-MATCH] TFB_PLAN_STOP_MATCH off (the code's default; value for value 1.27.0) | on. Each candidate priced in
+  a fundable currency, other than a Tadawul share, takes its stop distance from scripts/exit_plan.pick_levels on its
+  own daily bars, with the Exit Plan's knobs and its wide rule (the US market calm or rising, the state rule
+  enforced, the plan date on or after TFB_EXIT_STATE_FROM). The size cap, the ticket's stop and its Risk SAR use
+  that distance, so a stop still loses the same share of the account. A share whose bars cannot be read takes the
+  top of its band (12 %, or 15 % when wide): the smaller size, never the larger. A Tadawul share keeps
+  TFB_PLAN_STOP_PCT. The Exit Plan's TFB_EXIT_* knobs are passed to this workflow, so both read the same numbers.
 1.27.0 (2026-12-06): THE BUY RULE AND THE RISK LIMIT FOLLOW THE MARKET'S STATE (owner, 6 Dec 16:17 Riyadh: build
 and apply every improvement of the study of that day now; purchases wait for him). The study measured three years of
 the S&P 500 fund and two years of the followed US shares: a buy made in a weak market was the worst entry, a buy made
@@ -597,9 +611,9 @@ import os
 import re
 import sys
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.27.0"
+__version__ = "1.28.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -746,6 +760,46 @@ def regime_rule(reg: Optional[Dict[str, Any]], mode: str, block: Sequence[str], 
         out["watch"] = True
         out["watch_words"] = ("regime watch: the US market reads %s; a watched state, not held "
                               "(TFB_PLAN_REGIME_BLOCK)" % reg["text"])
+    return out
+
+
+# 1.28.0 [STOP-MATCH] -------------------------------------------------------------
+def stop_match_mode() -> str:
+    """1.28.0 [STOP-MATCH]: off (default) | on; any other word is off."""
+    return "on" if _env("TFB_PLAN_STOP_MATCH", "off").lower() in ("on", "1", "true", "yes") else "off"
+
+
+def stop_wide(state: Optional[Dict[str, Any]], plan_date: _dt.date, state_from: _dt.date) -> bool:
+    """PURE (1.28.0). True when the Exit Plan gives a lot bought on `plan_date` its wide first stop: the state rule is
+    enforced and read, the US market is calm or in a shock that is rising, and the date is on or after its start."""
+    st = state or {}
+    if not (st.get("applies") and st.get("mode") == "enforce") or plan_date < state_from:
+        return False
+    return st.get("state") == "calm" or (st.get("state") == "shock" and bool(st.get("rising")))
+
+
+def pick_stops(rows: Sequence[Dict[str, Any]], ccy_of: Callable[[str], str], fundable: Sequence[str], wide: bool,
+               bars_of: Callable[[str], Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
+    """1.28.0 [STOP-MATCH]: {symbol: {"pct", "read", "wide"}} - the first-stop distance the Exit Plan will set for each
+    candidate in a fundable currency (a Tadawul share is left to TFB_PLAN_STOP_PCT). `bars_of(symbol)` returns the
+    share's completed daily bars or [] (it may raise; a share it cannot read takes the top of its band)."""
+    from scripts import exit_plan as ep  # noqa: PLC0415 - exit_plan imports this module
+    ek = ep.knobs()
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        sym = text(r.get("symbol")).upper()
+        if not sym or sym in out or sym.endswith(".SR") or ccy_of(sym) not in fundable:
+            continue
+        try:
+            bars = list(bars_of(sym) or [])
+        except Exception:  # noqa: BLE001 - a share that cannot be read takes the top of its band
+            bars = []
+        entry = float(bars[-1][4]) if bars else 0.0
+        lv = ep.pick_levels(sym, entry, bars, ek, wide) if entry > 0 else {"ok": False}
+        if lv.get("ok"):
+            out[sym] = {"pct": round(float(lv["dist_pct"]), 4), "read": True, "wide": wide}
+        else:
+            out[sym] = {"pct": float(ek["wide_max_pct"] if wide else ek["max_pct"]), "read": False, "wide": wide}
     return out
 
 
@@ -1149,6 +1203,7 @@ def knobs() -> Dict[str, Any]:
         "regime_watch": [x for x in (p.strip().lower() for p in _env(                # 1.17.0 [REGIME-WATCH]
             "TFB_PLAN_REGIME_WATCH", "weak,stress").split(",")) if x in REGIME_LABELS and x != "calm"],
         "state_mode": state_mode(),                                               # 1.27.0 [STATE]
+        "stop_match": stop_match_mode(),                                          # 1.28.0 [STOP-MATCH]
         "state_half_pct": _env_num("TFB_PLAN_STATE_HALF_PCT", 50, 0, 100),
         "state_shock_picks": int(_env_num("TFB_PLAN_STATE_SHOCK_PICKS", 1, 1, 5)),
         "state_deep_pct": _env_num("TFB_PLAN_STATE_DEEP_PCT", 20, 5, 60),
@@ -2297,6 +2352,17 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     deployable = max(0.0, cash_sar - k["floor_pct"] / 100.0 * nav)
     cap = min(k["weight_pct"] / 100.0 * nav, k["risk_pct"] / 100.0 * nav / (k["stop_pct"] / 100.0))
     max_picks = k["picks"]
+    stop_by = (k.get("stop_by") or {}) if k.get("stop_match") == "on" else {}       # 1.28.0 [STOP-MATCH]
+
+    def stop_pct_of(p: Dict[str, Any]) -> float:
+        """The pick's first-stop distance in %: the Exit Plan's for it (1.28.0), else TFB_PLAN_STOP_PCT."""
+        return float((stop_by.get(p.get("symbol")) or {}).get("pct") or k["stop_pct"])
+
+    def base_cap(p: Dict[str, Any]) -> float:
+        """The size at which the pick's own stop loses TFB_PLAN_RISK_PCT_NAV % of the account, under the weight cap."""
+        if p.get("symbol") not in stop_by:
+            return cap
+        return min(k["weight_pct"] / 100.0 * nav, k["risk_pct"] / 100.0 * nav / (stop_pct_of(p) / 100.0))
     # 1.27.0 [STATE]: a falling shock cuts the size and the count of the names priced in the state rule's currencies
     # only - the US market's state does not size a name of another market (Codex P2 on #1199)
     stt = k.get("state") or {}
@@ -2306,7 +2372,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
 
     def cap_of(p: Dict[str, Any]) -> float:
         """The most one name may take, in SAR: the cap, cut by the state rule for a name in its currencies."""
-        return cap * stt["size_mult"] if p.get("ccy") in st_ccy else cap
+        return base_cap(p) * stt["size_mult"] if p.get("ccy") in st_ccy else base_cap(p)
 
     def amt(p: Dict[str, Any], a: float) -> float:
         """What `p` takes of an equal share `a`: never over its own cap."""
@@ -2425,7 +2491,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         entries_: Dict[str, float] = {s: e for s, (e, _) in priced_.items()}
         sized_ = {p["symbol"]: int(amt(p, alloc_) // (entries_[p["symbol"]] * FX_TO_SAR[p["ccy"]])) for p in picks_}
         ks_ = (keep_size_plan(first_, entries_, k.get("prior_sizes") or {}, deployable, cap, k["min_ticket"],
-                              {c["symbol"]: cap_of(c) for c in first_} if st_cut else None)
+                              {c["symbol"]: cap_of(c) for c in first_} if (st_cut or stop_by) else None)
                if ksm in ("observe", "on") else None)
         if fee and ks_ and ks_["applies"] and any(                              # 1.25.0 [COST]: a kept or new size
                 fee_over(ks_["qty"][c["symbol"]], entries_[c["symbol"]], c["ccy"], k)
@@ -2565,7 +2631,13 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         fx = FX_TO_SAR[p["ccy"]]
         entry = entries[p["symbol"]]
         qty = sized[p["symbol"]]
-        stop = round(entry * (1 - k["stop_pct"] / 100.0), 4)
+        stop = round(entry * (1 - stop_pct_of(p) / 100.0), 4)                  # 1.28.0: the Exit Plan's stop
+        if p["symbol"] in stop_by:
+            sb = stop_by[p["symbol"]]
+            p["labels"].append("stop %s%% under the entry: %s" % (
+                fmt(sb["pct"], 1), ("the Exit Plan's first stop from its ATR%s" % (" (wide: the US market is calm or "
+                                                                                   "rising)" if sb["wide"] else ""))
+                if sb["read"] else "the top of the Exit Plan's band (its daily bars were not read)"))
         roi = (p.get("roi12") or 0.0) / 100.0
         if roi <= 0:
             p["labels"].append("no 12-month target")
@@ -2932,6 +3004,18 @@ def main(argv: Optional[Sequence[str]] = None, *, book=None, now: Optional[_dt.d
         waited += 5
 
 
+def _read_stops(qualified: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], k: Dict[str, Any],
+                today: _dt.date, now: _dt.datetime) -> Dict[str, Dict[str, Any]]:  # pragma: no cover - network
+    """1.28.0 [STOP-MATCH]: the candidates' first stops, from their own daily bars (the Exit Plan's reader)."""
+    from scripts import exit_plan as ep  # noqa: PLC0415
+    wide = stop_wide(k.get("state"), today, ep.state_from())
+
+    def bars_of(sym: str) -> Sequence[Any]:
+        return ep.fetch_bars(ep.yahoo_symbol(sym), ep._default_opener, now.timestamp())[0]
+
+    return pick_stops(qualified, lambda s: text((sources.get(s) or {}).get("ccy")).upper(), k["ccy"], wide, bars_of)
+
+
 def _read_regime(now: _dt.datetime) -> Dict[str, Any]:  # pragma: no cover - network
     """1.10.0: the live read; any failure is a regime that was not read (the rule is then not applied)."""
     try:
@@ -3073,6 +3157,12 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     k["loss"] = loss_limit_rule(twr, today, k["loss_limit"], k["loss_window_d"],
                                                 k["loss_window_pct"], k["loss_dd_pct"], k["loss_max_age_d"])
                 k["plan_date"], k["cut_at"] = today, now            # 1.15.0 [EXDIV-SHIFT]: each listing's session
+                if k.get("stop_match") == "on":                          # 1.28.0 [STOP-MATCH]: one read per cut
+                    k["stop_by"] = _read_stops(qualified, sources, k, today, now)
+                    sb = k["stop_by"]
+                    _out("stop match on: %d candidate(s) take the Exit Plan's first stop (%d wide, %d not read: the "
+                         "top of the band)" % (len(sb), sum(1 for v in sb.values() if v["wide"]),
+                                                sum(1 for v in sb.values() if not v["read"])))
                 k["prior_sizes"] = prior_sizes                       # 1.16.0 [KEEP-SIZE]
                 k["confirm_history"] = history                       # 1.18.0 [CONFIRM]
                 if k.get("reentry_basis", "price") == "profit":            # 1.24.0 [PROFIT-TEST]: the entries
@@ -3210,8 +3300,9 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                            text(first["Cut Quality"]), stamp)
         alloc = sum(num(d["Alloc SAR"]) or 0.0 for d in today_rows if text(d["Kind"]) == "PICK")
         risk = sum(num(d["Risk SAR"]) or 0.0 for d in today_rows if text(d["Kind"]) == "PICK")
-        info["money"] = "Planned %s SAR over the picks · loss if every stop is hit %s SAR · stop %s%% " \
-                        "under the entry" % (fmt(alloc, 0), fmt(risk, 0), fmt(k["stop_pct"], 0))
+        info["money"] = "Planned %s SAR over the picks · loss if every stop is hit %s SAR · %s" % (
+            fmt(alloc, 0), fmt(risk, 0), "each stop is the Exit Plan's first stop for the pick"
+            if k.get("stop_match") == "on" else "stop %s%% under the entry" % fmt(k["stop_pct"], 0))
     else:
         info["headline"] = "Plan of %s · not cut yet · checked %s Riyadh" % (day, stamp)
         _out(info.get("no_picks", "no plan"))

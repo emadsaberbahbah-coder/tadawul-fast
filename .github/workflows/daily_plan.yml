@@ -1,7 +1,12 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.24.0 (2026-12-06)
+# VERSION 1.25.0 (2026-12-07)
+# 1.25.0: A PICK IS SIZED AND TICKETED ON THE STOP THE EXIT PLAN WILL SET
+# FOR IT (daily_plan 1.28.0 [STOP-MATCH]). TFB_PLAN_STOP_MATCH on (here) |
+# off (= 1.27.0). The Exit Plan's stop knobs are passed here with the same
+# defaults as .github/workflows/exit_plan.yml, so both plans read one set of
+# numbers; a repository Variable changes both.
 # 1.24.0: THE BUY RULE AND THE RISK LIMIT FOLLOW THE MARKET'S STATE, AND THE
 # RULES THAT WERE WAITING ARE SWITCHED ON (daily_plan 1.27.0 [STATE]; owner,
 # 6 Dec 16:17 Riyadh: build and apply every pending improvement now; the
@@ -391,6 +396,17 @@ jobs:
           TFB_PLAN_STATE_SHOCK_PICKS: ${{ vars.TFB_PLAN_STATE_SHOCK_PICKS || '1' }}
           TFB_PLAN_STATE_DEEP_PCT: ${{ vars.TFB_PLAN_STATE_DEEP_PCT || '20' }}
           TFB_PLAN_EV_RISK_MAX_CALM: ${{ vars.TFB_PLAN_EV_RISK_MAX_CALM || '40' }}
+          # 1.25.0 [STOP-MATCH]: daily_plan 1.28.0 - size and ticket on the Exit Plan's first stop
+          TFB_PLAN_STOP_MATCH: ${{ vars.TFB_PLAN_STOP_MATCH || 'on' }}
+          TFB_EXIT_ATR_INIT: ${{ vars.TFB_EXIT_ATR_INIT || '3' }}
+          TFB_EXIT_MIN_PCT: ${{ vars.TFB_EXIT_MIN_PCT || '8' }}
+          TFB_EXIT_MAX_PCT: ${{ vars.TFB_EXIT_MAX_PCT || '12' }}
+          TFB_EXIT_SR_MAX_PCT: ${{ vars.TFB_EXIT_SR_MAX_PCT || '8' }}
+          TFB_EXIT_STATE: ${{ vars.TFB_EXIT_STATE || 'enforce' }}
+          TFB_EXIT_STATE_FROM: ${{ vars.TFB_EXIT_STATE_FROM || '2026-12-07' }}
+          TFB_EXIT_WIDE_ATR_INIT: ${{ vars.TFB_EXIT_WIDE_ATR_INIT || '4' }}
+          TFB_EXIT_WIDE_MIN_PCT: ${{ vars.TFB_EXIT_WIDE_MIN_PCT || '10' }}
+          TFB_EXIT_WIDE_MAX_PCT: ${{ vars.TFB_EXIT_WIDE_MAX_PCT || '15' }}
           # 1.11.0 [RANKER]: observe labels each candidate with its analyst upside and the picks that order
           # would make; upside orders the US candidates by it (the owner's switch). Rollback: engine.
           TFB_PLAN_RANKER: ${{ vars.TFB_PLAN_RANKER || 'upside' }}
