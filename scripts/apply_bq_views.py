@@ -2,8 +2,23 @@
 # scripts/apply_bq_views.py
 """
 ================================================================================
-TFB BigQuery Looker views - v1.42.0 (program register C8, Phase 2)
+TFB BigQuery Looker views - v1.43.0 (program register C8, Phase 2)
 ================================================================================
+v1.43.0 (7 Dec 2026, the state views read as the plans do). WHY (owner,
+7 Dec 2026 10:54 Riyadh: "let's move to the next update requirements" -
+the defects of the morning's review): three views of 1.42.0 did not count
+as the plans now decide. v_market_state (155): from daily_plan 1.29.0 a
+first rise from a deep fall (20 % or more under the high, rising) buys
+half the size, so its rule_set is 'half', not 'usual'. v_state_scorecard
+(156) and v_state_names (157): a close served the signal days up to 7 days
+after it; scripts/market_regime.py refuses a state more than 5 days old, so
+a view could give a day a state no plan read - now 5. v_state_rank_trial
+(159): a list counted on a day when 2 of its top 5 carried a result, so a
+day could be the mean of the 2 names whose result had come in; now at
+least 2 and at least 4 in 5 of the names it holds that day. Fixed before
+the first forward result (forward days begin 7 Dec; a 1W result comes in
+from 14 Dec). Rollback: git revert, then bq_views write.
+
 v1.42.0 (6 Dec 2026, the market's state). WHY (owner, 6 Dec 2026 15:43
 Riyadh, in Arabic: the risk limit stops the losses and the profits alike -
 one rule for a collapsing or stumbling market, another for a growing or
@@ -868,7 +883,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.42.0"
+__version__ = "1.43.0"
 
 PLACEHOLDER = "{{DS}}"
 DEFAULT_PROJECT = "project-2e3530e6-2311-4aa3-b36"

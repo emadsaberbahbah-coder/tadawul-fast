@@ -424,11 +424,13 @@ PENDING = {
     "v_hold_vs_cash": "1afa8cf859d88e988622434b9ef239e39b0908287e0d2433b8bfba22d9c71772",
     # apply_bq_views 1.42.0 (6 Dec 2026): the state of the US market as the two plans read it, the signal scorecard and
     # the limits split by it, and the tracked names with their rank trial (research only)
-    "v_market_state": "0d4a3c3cfd12f658e9665780b14e70606f05b772c4e521b3baf8dec81fd00f3c",
-    "v_state_scorecard": "c273e9ed94ae32d2dceed945897f550a3d913295d125588549f213cd26188be2",
-    "v_state_names": "176baf6c38b17b45e19bf4f9ce62d6a1db3914b4e50392a723030e6b1d47b191",
+    # 1.43.0 (7 Dec 2026): a deep rise is 'half' (was 0d4a3c3cfd12), a state at most 5 days old (scorecard was
+    # c273e9ed94ae, names 176baf6c38b1), the trial needs 4 in 5 of a list's results (was 7d741781579e)
+    "v_market_state": "a3b4e63338db9160b6bddcd4ed5f2ef26507959842bd4b11e7f801c5835a0b3d",
+    "v_state_scorecard": "5d6051bebab46828582e77576e825da7732c2ecd8f9d2f3105d0614d4e4f126b",
+    "v_state_names": "27623d9f1711db0110c44e4febeb4cbddfb43e9980ab4f457a7fc4bb7f4b6a3a",
     "v_state_limits": "e1ab3d5e359be89a3e371b8e70800e0d71b0cb6b3117d9032a72f83bfe59bc6f",
-    "v_state_rank_trial": "7d741781579eb0ded6357df3d9b22f6ecb15a19be7ab82b013a3860716fe0e33",
+    "v_state_rank_trial": "8c3613048b7a8ef4693627b2f87a0de2be8f9e14a3829fdf3c064c74b44ae250",
 }
 EXPECTED_ORDER = [
     "f_cell", "f_num", "f_ts", "f_col", "f_at", "f_ts_utc",
@@ -3267,7 +3269,7 @@ def case_v44():
 def case_v45():
     """apply_bq_views 1.18.0 (kept in 1.32.0): a file number may have three digits, and the files are applied in number
     order (99 before 100); every two-digit file keeps its place."""
-    assert bv.__version__ == "1.42.0"
+    assert bv.__version__ in ("1.42.0", "1.43.0")                       # 1.43.0: no new file
     objs = bv.load_objects()
     files = [o.path.name for o in objs]
     assert files[-59:] == ["99_v_market_condition.sql", "100_v_market_rank.sql", "101_v_market_trial.sql",
@@ -5047,7 +5049,8 @@ def case_v73():
                  "WHERE c.label IS NOT NULL AND c.vs_50d_pct IS NOT NULL"):
         assert frag in ms, frag
     assert "LEAD(" not in ms and "LAG(" not in ms                       # a row is its close and the closes before it
-    order = ["WHEN deep AND NOT rising THEN 'hold'", "WHEN state = 'calm' OR (state = 'shock' AND rising) THEN 'usual'",
+    order = ["WHEN deep AND NOT rising THEN 'hold'", "WHEN deep THEN 'half'",        # 1.43.0: a deep rise is half
+             "WHEN state = 'calm' OR (state = 'shock' AND rising) THEN 'usual'",
              "WHEN state = 'shock' THEN 'half'", "ELSE 'weak'"]
     at = [ms.index(x) for x in order]
     assert at == sorted(at), at
@@ -5057,7 +5060,8 @@ def case_v73():
         state = "calm" if label == "calm" else "weak" if label == "weak" else "shock"
         rising = r5 is not None and vs10 is not None and r5 > 0 and vs10 > 0
         deep = dd is not None and dd <= -20
-        rule = ("hold" if deep and not rising else "usual" if state == "calm" or (state == "shock" and rising)
+        rule = ("hold" if deep and not rising else "half" if deep
+                else "usual" if state == "calm" or (state == "shock" and rising)
                 else "half" if state == "shock" else "weak")
         return state, rising, deep, rule
 
@@ -5074,7 +5078,8 @@ def case_v73():
             m = {"r5": r5, "vs10": vs10, "dd": dd}
             got = mr.state_of(label, m)
             assert (got["state"], got["rising"], got["deep"]) == (state, rising, deep), (label, m)
-            plan = dp.state_rule({"ok": True, "label": label, "metrics": m}, "enforce", ("USD",))
+            plan = dp.state_rule({"ok": True, "label": label, "metrics": m}, "enforce", ("USD",),
+                                 deep_rise_pct=50.0)                    # daily_plan 1.29.0 at the workflow's 50
             plan_rule = ("hold" if plan["hold"] else "half" if plan["size_mult"] < 1 else
                          "usual" if plan["risk_max"] == 40 else "weak")
             assert plan_rule == rule, (label, m, plan_rule, rule)       # the view's rule set is the plan's
@@ -5085,19 +5090,21 @@ def case_v73():
     assert view_row("stress", -0.03, 0.37, -6.5)[3] == "half"           # the close of 4 Dec 2026
     # ---- a signal day reads the newest close BEFORE it: each close serves the days after it up to the next close
     serve = ("UNNEST(GENERATE_DATE_ARRAY(\n      DATE_ADD(ms.date, INTERVAL 1 DAY),\n      LEAST(IFNULL(ms.next_date, "
-             "DATE_ADD(ms.date, INTERVAL 7 DAY)), DATE_ADD(ms.date, INTERVAL 7 DAY))))")
+             "DATE_ADD(ms.date, INTERVAL 5 DAY)), DATE_ADD(ms.date, INTERVAL 5 DAY))))")   # 1.43.0: market_regime's 5
     for n in ("v_state_scorecard", "v_state_names"):
         assert code[n].count(serve) == 1 and code[n].count("LEAD(") == 1, n
         assert "LEAD(date) OVER (ORDER BY date) AS next_date" in code[n], n
 
     def served(date, next_date):
-        last = min(next_date or date + dt.timedelta(days=7), date + dt.timedelta(days=7))
+        last = min(next_date or date + dt.timedelta(days=5), date + dt.timedelta(days=5))
         return [date + dt.timedelta(days=i) for i in range(1, (last - date).days + 1)]
 
     fri, mon = dt.date(2026, 12, 4), dt.date(2026, 12, 7)
     assert served(fri, mon) == [dt.date(2026, 12, 5), dt.date(2026, 12, 6), mon]      # Monday's run reads Friday's
     assert served(mon, dt.date(2026, 12, 8)) == [dt.date(2026, 12, 8)]                # never the close's own day
-    assert served(fri, None)[-1] == dt.date(2026, 12, 11) and len(served(fri, dt.date(2026, 12, 20))) == 7
+    assert served(fri, None)[-1] == dt.date(2026, 12, 9) and len(served(fri, dt.date(2026, 12, 20))) == 5
+    import inspect
+    assert inspect.signature(mr.read).parameters["max_age_days"].default == 5   # market_regime refuses an older state
     # ---- the scorecard: the fixed rule of v_signal_edge, worked within the state, US names only
     sc, edge = code["v_state_scorecard"], bv._code(objs["v_signal_edge"].template)
     for frag in ("SAFE_DIVIDE(m, sd) * SQRT(days / horizon_days) AS t_adj",
@@ -5147,11 +5154,15 @@ def case_v73():
     for frag in ("AVG(IF(upside_rank <= 5, roi_1w_pp, NULL)) AS ups_1w",
                  "AVG(IF(screened_rank <= 5, roi_2w_pp, NULL)) AS scr_2w",
                  "COUNT(IF(score_rank <= 5, roi_1w_pp, NULL)) AS sco_n1",
-                 "STRUCT('2W', 14, 'screened', day.all_2w, day.ups_2w, day.scr_2w, day.ups_n2, day.scr_n2)",
-                 "STRUCT('1W', 7, 'score', day.all_1w, day.ups_1w, day.sco_1w, day.ups_n1, day.sco_n1)",
+                 "STRUCT('2W', 14, 'screened', day.all_2w, day.ups_2w, day.scr_2w, day.ups_n2, day.scr_n2, day.ups_k, "
+                 "day.scr_k)",
+                 "STRUCT('1W', 7, 'score', day.all_1w, day.ups_1w, day.sco_1w, day.ups_n1, day.sco_n1, day.ups_k, day.sco_k)",
+                 "COUNTIF(upside_rank <= 5) AS ups_k", "COUNTIF(screened_rank <= 5) AS scr_k",
+                 "COUNTIF(score_rank <= 5) AS sco_k",
                  "IF(d >= DATE '2026-12-07', 'forward', 'in-sample') AS sample",
                  "PARTITION BY d >= DATE '2026-12-07', state_group, horizon, rival ORDER BY d) AS half",
-                 "WHERE ups_n >= 2 AND riv_n >= 2", "ups - riv AS gap",
+                 "WHERE ups_n >= 2 AND riv_n >= 2 AND ups_n * 5 >= ups_k * 4 AND riv_n * 5 >= riv_k * 4",
+                 "ups - riv AS gap",
                  "SAFE_DIVIDE(m, sd) * SQRT(days / horizon_days) AS t_adj",
                  "WHEN days < 10 OR days < 2 * horizon_days THEN 'thin'",
                  "WHEN t_adj >= 2 AND m1 > 0 AND m2 > 0 THEN 'ahead'",

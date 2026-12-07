@@ -223,6 +223,24 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.29.0 (2026-12-07): A FIRST RISE FROM A DEEP FALL, AND A MARKET THAT WAS NOT READ, BUY HALF THE SIZE (owner, Mon 7
+Dec 10:54 Riyadh: "let's move to the next update requirements" - the defects found in the review of that morning).
+Two holes in the state rule of 1.27.0:
+  (a) 20 % or more under the 250-session high, the rule held every new US buy while the market fell; the first
+      session it rose (5-session change above zero, close above its 10-session average) it went straight back to
+      the usual size and the calm risk limit 40. A first rise out of a deep fall is a bear-market rally as often as a
+      turn: the three years measured never went deeper than 19 %, so no rule was ever tested there.
+  (b) a state that was not read (the chart did not answer, or its last session was more than 5 days old) changed
+      nothing: the cut ran at the full size with no state rule at all, on the days the plan knew least.
+  [DEEP-RISE] TFB_PLAN_STATE_DEEP_RISE_PCT (100 = the code's default, value for value 1.28.0; 50 in the workflow):
+  deep and rising buys that % of the size, TFB_PLAN_STATE_SHOCK_PICKS (1) new name a cut, at the risk limit
+  TFB_PLAN_EV_RISK_MAX (30), until the market is no longer deep (above 20 % under its high).
+  [STATE-UNREAD] TFB_PLAN_STATE_UNREAD ignore (the code's default, value for value 1.28.0) | cautious (the
+  workflow): a state that was not read buys TFB_PLAN_STATE_HALF_PCT (50) % of the size, TFB_PLAN_STATE_SHOCK_PICKS
+  (1) new name, at the risk limit TFB_PLAN_EV_RISK_MAX (30) - the falling-shock rule - and says so on each name.
+  Both follow TFB_PLAN_STATE: observe labels the names, enforce cuts. The regime rule's block list is unchanged.
+  Rollback: TFB_PLAN_STATE_DEEP_RISE_PCT=100, TFB_PLAN_STATE_UNREAD=ignore (repository Variables).
+
 1.28.0 (2026-12-07): A PICK IS SIZED AND TICKETED ON THE STOP THE EXIT PLAN WILL SET FOR IT (owner, Mon 7 Dec 09:24
 Riyadh: fix the defects an outside review found; ChatGPT's review of 7 Dec, confirmed in the code). The plan sized a
 pick so that a stop TFB_PLAN_STOP_PCT (8) % under the entry loses TFB_PLAN_RISK_PCT_NAV (1) % of the account, and
@@ -613,7 +631,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.28.0"
+__version__ = "1.29.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -826,21 +844,36 @@ def state_mode() -> str:
     return v if v in ("off", "observe", "enforce") else "off"
 
 
+def state_unread_mode() -> str:
+    """1.29.0 [STATE-UNREAD]: ignore (default) | cautious; any other word is ignore."""
+    return "cautious" if _env("TFB_PLAN_STATE_UNREAD", "ignore").lower() == "cautious" else "ignore"
+
+
 def state_rule(reg: Optional[Dict[str, Any]], mode: str, ccy: Sequence[str], half_pct: float = 50.0,
                shock_picks: int = 1, deep_pct: float = 20.0, risk_calm: float = 40.0,
-               risk_other: float = 30.0) -> Dict[str, Any]:
+               risk_other: float = 30.0, deep_rise_pct: float = 100.0, unread: str = "ignore") -> Dict[str, Any]:
     """PURE (1.27.0). What a cut does in each state of the US market: {"mode", "applies", "state", "rising", "deep",
     "size_mult", "picks", "risk_max", "hold", "words", "note", "ccy"}. `reg` = scripts.market_regime.read() or None;
     a regime that was not read changes nothing ("applies" False). Calm, or a shock that is rising: the usual size
     and `risk_calm`. A shock still falling: `half_pct` % of the size, `shock_picks` name(s), `risk_other`. Weak: no
     change here (the regime rule's block list holds the buy). `deep_pct` % or more under the high and not rising:
-    "hold". Rising = 5-session change above zero and the close above its 10-session average; unknown is not rising."""
+    "hold". Rising = 5-session change above zero and the close above its 10-session average; unknown is not rising.
+    1.29.0: deep and rising buys `deep_rise_pct` % of the size (100 = 1.28.0), `shock_picks` name(s), `risk_other`
+    [DEEP-RISE]; with `unread` "cautious" a state that was not read takes the falling-shock rule [STATE-UNREAD]."""
     out = {"mode": mode, "applies": False, "state": "", "rising": False, "deep": False, "size_mult": 1.0,
            "picks": None, "risk_max": risk_other, "hold": False, "words": "", "note": "", "ccy": tuple(ccy)}
     if mode == "off":
         return out
     if not reg or not reg.get("ok"):
-        out["note"] = "market state not read (%s): the state rule is not applied" % ((reg or {}).get("why") or "no read")
+        why = (reg or {}).get("why") or "no read"
+        if unread != "cautious":
+            out["note"] = "market state not read (%s): the state rule is not applied" % why
+            return out
+        out.update({"applies": True, "state": "unread", "size_mult": max(0.0, min(1.0, half_pct / 100.0)),
+                    "picks": max(1, int(shock_picks))})
+        out["words"] = ("US market state not read: %g%% of the size, %d new name(s) a cut, risk limit %g until it is "
+                        "read" % (half_pct, out["picks"], risk_other))
+        out["note"] = "market state not read (%s): the cautious rule applies" % why
         return out
     label, m = reg["label"], reg.get("metrics") or {}
     state = "calm" if label == "calm" else "weak" if label == "weak" else "shock"
@@ -852,6 +885,12 @@ def state_rule(reg: Optional[Dict[str, Any]], mode: str, ccy: Sequence[str], hal
         out["hold"] = True
         out["words"] = ("US market is %.0f%% under its high and not rising: no new US buy until it turns up "
                         "(deep-fall guard, %g%%)" % (abs(dd), deep_pct))
+    elif deep and deep_rise_pct < 100:                                            # 1.29.0 [DEEP-RISE]
+        out["size_mult"] = max(0.0, min(1.0, deep_rise_pct / 100.0))
+        out["picks"] = max(1, int(shock_picks))
+        out["words"] = ("US market is %.0f%% under its high and rising: %g%% of the size, %d new name(s) a cut, risk "
+                        "limit %g (a first rise from a deep fall)" % (abs(dd), deep_rise_pct, out["picks"],
+                                                                     risk_other))
     elif state == "calm" or (state == "shock" and rising):
         out["risk_max"] = risk_calm
         out["words"] = "US market is %s: the usual size, risk limit %g" % (
@@ -1223,6 +1262,8 @@ def knobs() -> Dict[str, Any]:
         "state_half_pct": _env_num("TFB_PLAN_STATE_HALF_PCT", 50, 0, 100),
         "state_shock_picks": int(_env_num("TFB_PLAN_STATE_SHOCK_PICKS", 1, 1, 5)),
         "state_deep_pct": _env_num("TFB_PLAN_STATE_DEEP_PCT", 20, 5, 60),
+        "state_deep_rise_pct": _env_num("TFB_PLAN_STATE_DEEP_RISE_PCT", 100, 0, 100),   # 1.29.0 [DEEP-RISE]
+        "state_unread": state_unread_mode(),                                      # 1.29.0 [STATE-UNREAD]
         "ev_risk_max_calm": _env_num("TFB_PLAN_EV_RISK_MAX_CALM", 40, 1, 100),
         "sector_watch": watch_mode("TFB_PLAN_SECTOR_WATCH"),                      # 1.17.0 [SECTOR-WATCH]
         "group_strength": watch_mode("TFB_PLAN_GROUP_STRENGTH"),                  # 1.17.0 [GROUP-STRENGTH]
@@ -3155,7 +3196,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 if k.get("state_mode", "off") != "off":                  # 1.27.0 [STATE]
                     k["state"] = state_rule(reg, k["state_mode"], k["regime_ccy"], k["state_half_pct"],
                                             k["state_shock_picks"], k["state_deep_pct"], k["ev_risk_max_calm"],
-                                            k["ev_risk_max"])
+                                            k["ev_risk_max"], k.get("state_deep_rise_pct", 100.0),
+                                            k.get("state_unread", "ignore"))
                     _out("%s%s - %s" % (k["state"]["note"], (": " + k["state"]["words"]) if k["state"]["words"]
                                         else "", k["state_mode"]))
                 if k.get("regime_mode", "off") != "off":                 # 1.10.0 [REGIME]: one read per cut

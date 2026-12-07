@@ -2,7 +2,14 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.143 (2026-12-07) -- A PICK'S SIZE AND TICKET USE THE EXIT PLAN'S STOP
+# VERSION 1.1.144 (2026-12-07) -- HALF THE SIZE ON A DEEP RISE OR AN UNREAD MARKET
+#
+# v1.1.144: run tests/test_daily_plan_v1290_state_gaps.py (daily_plan 1.29.0
+# [DEEP-RISE][STATE-UNREAD]) in the lean lane and
+# tests/test_de_risk_required_v5168.py (data_engine_v2 5.168.0
+# [RISK-REQUIRED]: no risk score fails the selection rule) in the engine job.
+#
+# (1.1.143, 2026-12-07: A PICK'S SIZE AND TICKET USE THE EXIT PLAN'S STOP)
 #
 # v1.1.143: run tests/test_daily_plan_v1280_stop_match.py (daily_plan 1.28.0
 # [STOP-MATCH]) and tests/test_archive_symbol_deep_v150.py (archive_symbol_deep
@@ -1692,6 +1699,7 @@ jobs:
             tests/test_daily_plan_v1270_state.py \
             tests/test_daily_plan_v1280_stop_match.py \
             tests/test_archive_symbol_deep_v150.py \
+            tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \
@@ -2161,6 +2169,7 @@ jobs:
             tests/test_de_label_truth.py \
             tests/test_de_hold_prose_post_gate.py \
             tests/test_de_fund_of_record_v5166.py \
+            tests/test_de_risk_required_v5168.py \
             tests/test_export_audit_v120.py \
             tests/test_export_audit_v123.py \
             tests/test_trim_workbook_grid.py \

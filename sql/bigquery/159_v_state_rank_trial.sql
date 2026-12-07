@@ -10,7 +10,10 @@
 -- frozen list and its own record.)
 -- RULE: per signal day of v_state_names, the mean realized change of the top
 -- 5 names of each list (upside_rank, screened_rank, score_rank; a list counts
--- on a day with 2 or more of its top 5 carrying a result):
+-- on a day when at least 2 of its names, and at least 4 in 5 of the names it
+-- holds that day, carry a result - views 1.43.0, fixed on 7 Dec 2026 before
+-- the first forward result; it was 2 or more of 5, so a day of a 5-name list
+-- could count on the 2 names whose result had come in):
 --   gap = the unscreened upside list - the other list, in percent points, for
 --   the 1W and the 2W result, against the screened list (the plan's screen
 --   and ranker from 6 Dec) and against the score list (the order before it).
@@ -56,19 +59,24 @@ WITH day AS (
     AVG(IF(score_rank <= 5, roi_1w_pp, NULL)) AS sco_1w,
     AVG(IF(score_rank <= 5, roi_2w_pp, NULL)) AS sco_2w,
     COUNT(IF(score_rank <= 5, roi_1w_pp, NULL)) AS sco_n1,
-    COUNT(IF(score_rank <= 5, roi_2w_pp, NULL)) AS sco_n2
+    COUNT(IF(score_rank <= 5, roi_2w_pp, NULL)) AS sco_n2,
+    COUNTIF(upside_rank <= 5) AS ups_k,
+    COUNTIF(screened_rank <= 5) AS scr_k,
+    COUNTIF(score_rank <= 5) AS sco_k
   FROM `{{DS}}.v_state_names`
   GROUP BY d
 ),
 long AS (
-  SELECT day.d, day.state_group, x.horizon, x.horizon_days, x.rival, x.all_pp, x.ups, x.riv, x.ups_n, x.riv_n
+  SELECT day.d, day.state_group, x.horizon, x.horizon_days, x.rival, x.all_pp, x.ups, x.riv, x.ups_n, x.riv_n,
+    x.ups_k, x.riv_k
   FROM day,
     UNNEST([
       STRUCT('1W' AS horizon, 7 AS horizon_days, 'screened' AS rival, day.all_1w AS all_pp,
-             day.ups_1w AS ups, day.scr_1w AS riv, day.ups_n1 AS ups_n, day.scr_n1 AS riv_n),
-      STRUCT('2W', 14, 'screened', day.all_2w, day.ups_2w, day.scr_2w, day.ups_n2, day.scr_n2),
-      STRUCT('1W', 7, 'score', day.all_1w, day.ups_1w, day.sco_1w, day.ups_n1, day.sco_n1),
-      STRUCT('2W', 14, 'score', day.all_2w, day.ups_2w, day.sco_2w, day.ups_n2, day.sco_n2)
+             day.ups_1w AS ups, day.scr_1w AS riv, day.ups_n1 AS ups_n, day.scr_n1 AS riv_n,
+             day.ups_k AS ups_k, day.scr_k AS riv_k),
+      STRUCT('2W', 14, 'screened', day.all_2w, day.ups_2w, day.scr_2w, day.ups_n2, day.scr_n2, day.ups_k, day.scr_k),
+      STRUCT('1W', 7, 'score', day.all_1w, day.ups_1w, day.sco_1w, day.ups_n1, day.sco_n1, day.ups_k, day.sco_k),
+      STRUCT('2W', 14, 'score', day.all_2w, day.ups_2w, day.sco_2w, day.ups_n2, day.sco_n2, day.ups_k, day.sco_k)
     ]) AS x
 ),
 g AS (
@@ -78,7 +86,7 @@ g AS (
     NTILE(2) OVER (
       PARTITION BY d >= DATE '2026-12-07', state_group, horizon, rival ORDER BY d) AS half
   FROM long
-  WHERE ups_n >= 2 AND riv_n >= 2
+  WHERE ups_n >= 2 AND riv_n >= 2 AND ups_n * 5 >= ups_k * 4 AND riv_n * 5 >= riv_k * 4
 ),
 s AS (
   SELECT

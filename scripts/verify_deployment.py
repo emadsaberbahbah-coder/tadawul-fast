@@ -281,7 +281,7 @@ MODULES: List[Tuple[str, str, str, str]] = [
     # field, observe only; TFB_FUND_OF_RECORD default off).
     # 2026-12-06 (manifest pin only): 5.166.0 -> 5.167.0 ([DIV-UNITS] dividend yield and payout ratio in one
     # unit: provider unit tags carried for landed fields, fund-LKG stamp; TFB_DIVIDEND_UNITS default off).
-    ("core.data_engine_v2", "__version__", "5.167.0", "data engine"),
+    ("core.data_engine_v2", "__version__", "5.168.0", "data engine"),
     # 2026-11-21 (manifest pin only): NEW 1.0.0 - the live condition of the
     # US / Saudi / European / Japanese / Hong Kong markets, read only by the
     # engine's [MARKET-HOLD] tier (stdlib only; reads nothing at import).
@@ -433,7 +433,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 13-week Treasury bill and what the rule has been worth; research only).
     # 2026-12-06 (pin only): 1.41.0 -> 1.42.0 (the market's state: v_market_state, v_state_scorecard,
     # v_state_names, v_state_limits, v_state_rank_trial; research only).
-    ("apply_bq_views", "1.42.0", "bigquery looker views"),
+    # 2026-12-07 (pin only): 1.42.0 -> 1.43.0 (the state views read as the plans do: a deep rise is 'half',
+    # a state at most 5 days old, the rank trial needs 4 in 5 of a list's results)
+    ("apply_bq_views", "1.43.0", "bigquery looker views"),
     # 2026-10-29 (same rule): 1.0.0 -> 1.1.0 (a series Yahoo serves with one
     # daily bar - ^TASI.SR, 000300.SS - is rebuilt from hourly bars; a history
     # still shorter than MIN_BARS fails and keeps its rows).
@@ -578,7 +580,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("collector_catchup", "1.0.0", "collector catch-up"),
     # 2026-11-28 (pin only): 1.12.0 -> 1.13.0 (the upside arm goes through the plan's own cash and sector checks).
     # 2026-11-28 (pin only): 1.13.0 -> 1.14.0 (TFB_PLAN_HONEST enforce: the record holds what lost, the best third first).
-    ("daily_plan", "1.28.0", "daily plan"),   # 2026-12-07: 1.28.0 [STOP-MATCH] sized and ticketed on the Exit Plan's stop   # 2026-12-06: 1.27.0 [STATE] the buy rule and the risk limit follow the market's state; 2026-12-03: 1.25.0 [COST] a ticket whose round-trip commission is over the limit waits (observe); 1.24.0 [PROFIT-TEST] the re-entry test reads the chance of profit (observe); 2026-12-02: 1.23.0 [SEAT-WAIT] a seat the main page has not sized waits (observe); 1.22.0 [RE-ENTRY-TEST] a name back after a loss is tested (observe); 1.21.0 [CHOICE][RE-ENTRY] two labels (observe); 1.20.0 [LOT-AT-COST] a holding not priced yet counts at its cost (observe); 2026-12-01: 1.19.0 [LOSS-LIMIT] the account's own loss limit (observe); 1.18.0 [CONFIRM][GROUP-CAP][READY] off in the code, observe in the workflow; 1.17.0 [REGIME-WATCH][SECTOR-WATCH][GROUP-STRENGTH] observe labels;   # 2026-11-23: 1.10.2 the quota waited out; no pick in the run log; 1.10.3 the open too; 2026-11-28: 1.11.0 the ranker (TFB_PLAN_RANKER); 1.12.0 the honest forecast (TFB_PLAN_HONEST)
+    ("daily_plan", "1.29.0", "daily plan"),   # 2026-12-07: 1.29.0 [DEEP-RISE][STATE-UNREAD] half the size on a first rise from a deep fall and on a state not read; 1.28.0 [STOP-MATCH] sized and ticketed on the Exit Plan's stop   # 2026-12-06: 1.27.0 [STATE] the buy rule and the risk limit follow the market's state; 2026-12-03: 1.25.0 [COST] a ticket whose round-trip commission is over the limit waits (observe); 1.24.0 [PROFIT-TEST] the re-entry test reads the chance of profit (observe); 2026-12-02: 1.23.0 [SEAT-WAIT] a seat the main page has not sized waits (observe); 1.22.0 [RE-ENTRY-TEST] a name back after a loss is tested (observe); 1.21.0 [CHOICE][RE-ENTRY] two labels (observe); 1.20.0 [LOT-AT-COST] a holding not priced yet counts at its cost (observe); 2026-12-01: 1.19.0 [LOSS-LIMIT] the account's own loss limit (observe); 1.18.0 [CONFIRM][GROUP-CAP][READY] off in the code, observe in the workflow; 1.17.0 [REGIME-WATCH][SECTOR-WATCH][GROUP-STRENGTH] observe labels;   # 2026-11-23: 1.10.2 the quota waited out; no pick in the run log; 1.10.3 the open too; 2026-11-28: 1.11.0 the ranker (TFB_PLAN_RANKER); 1.12.0 the honest forecast (TFB_PLAN_HONEST)
     # 2026-11-18 (new module, pinned on arrival): the US market regime for the live plan (daily_plan 1.10.0).
     ("market_regime", "1.1.0", "market regime"),   # 2026-12-06: 1.1.0 [STATE] calm / weak / shock, rising, deep
     # 2026-11-26 (pin only): 1.6.3 -> 1.7.0 ([OFFER] a holding under a standing cash offer is read on the offer's own

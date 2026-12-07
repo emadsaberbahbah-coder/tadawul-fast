@@ -11,7 +11,8 @@
 -- RULE: every US row of v_signal_edge_daily (one per signal day, feature and
 -- horizon, with its rank IC and its top- and bottom-third excess) takes the
 -- state of v_market_state at the newest US close BEFORE the signal day, at
--- most 7 days old - the state a plan run on that day read (each close serves
+-- most 5 days old, as scripts/market_regime.py refuses an older one (views
+-- 1.43.0; was 7) - the state a plan run on that day read (each close serves
 -- the days after it up to the next close; the source views are read once
 -- each). Then, per state,
 -- feature and horizon, the figures and the fixed verdict of v_signal_edge,
@@ -44,7 +45,7 @@ st AS (
   FROM ms,
     UNNEST(GENERATE_DATE_ARRAY(
       DATE_ADD(ms.date, INTERVAL 1 DAY),
-      LEAST(IFNULL(ms.next_date, DATE_ADD(ms.date, INTERVAL 7 DAY)), DATE_ADD(ms.date, INTERVAL 7 DAY)))) AS signal_day
+      LEAST(IFNULL(ms.next_date, DATE_ADD(ms.date, INTERVAL 5 DAY)), DATE_ADD(ms.date, INTERVAL 5 DAY)))) AS signal_day
 ),
 d AS (
   SELECT

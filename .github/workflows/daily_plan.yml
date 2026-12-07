@@ -1,7 +1,14 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.25.0 (2026-12-07)
+# VERSION 1.26.0 (2026-12-07)
+# 1.26.0: A FIRST RISE FROM A DEEP FALL, AND A MARKET THAT WAS NOT READ, BUY
+# HALF THE SIZE (daily_plan 1.29.0). TFB_PLAN_STATE_DEEP_RISE_PCT 50 (here;
+# 100 = the code's default = 1.28.0): 20 % or more under the high and rising
+# buys half the size, one name a cut, risk limit 30. TFB_PLAN_STATE_UNREAD
+# cautious (here) | ignore (the code's default): a market state that was not
+# read takes the falling-shock rule instead of no rule. Rollback: repository
+# Variables TFB_PLAN_STATE_DEEP_RISE_PCT=100, TFB_PLAN_STATE_UNREAD=ignore.
 # 1.25.0: A PICK IS SIZED AND TICKETED ON THE STOP THE EXIT PLAN WILL SET
 # FOR IT (daily_plan 1.28.0 [STOP-MATCH]). TFB_PLAN_STOP_MATCH on (here) |
 # off (= 1.27.0). The Exit Plan's stop knobs are passed here with the same
@@ -395,6 +402,8 @@ jobs:
           TFB_PLAN_STATE_HALF_PCT: ${{ vars.TFB_PLAN_STATE_HALF_PCT || '50' }}
           TFB_PLAN_STATE_SHOCK_PICKS: ${{ vars.TFB_PLAN_STATE_SHOCK_PICKS || '1' }}
           TFB_PLAN_STATE_DEEP_PCT: ${{ vars.TFB_PLAN_STATE_DEEP_PCT || '20' }}
+          TFB_PLAN_STATE_DEEP_RISE_PCT: ${{ vars.TFB_PLAN_STATE_DEEP_RISE_PCT || '50' }}
+          TFB_PLAN_STATE_UNREAD: ${{ vars.TFB_PLAN_STATE_UNREAD || 'cautious' }}
           TFB_PLAN_EV_RISK_MAX_CALM: ${{ vars.TFB_PLAN_EV_RISK_MAX_CALM || '40' }}
           # 1.25.0 [STOP-MATCH]: daily_plan 1.28.0 - size and ticket on the Exit Plan's first stop
           TFB_PLAN_STOP_MATCH: ${{ vars.TFB_PLAN_STOP_MATCH || 'on' }}

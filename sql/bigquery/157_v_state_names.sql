@@ -18,7 +18,8 @@
 -- signal recorded 0-60 s after the forecast, else the newest one before it,
 -- at most 3 days older (the join of v_signal_edge_daily; nothing from a
 -- later run is read). The state is v_market_state at the newest US close
--- BEFORE the signal day, at most 7 days old (each close serves the days after
+-- BEFORE the signal day, at most 5 days old, as scripts/market_regime.py
+-- refuses an older one (views 1.43.0; was 7) (each close serves the days after
 -- it up to the next close). Every source view is read once.
 -- THE THREE RANKS (1 = first; ties by symbol; NULL = not on that list):
 --   upside_rank    by target_upside_pp, among every name with an analyst
@@ -67,7 +68,7 @@ st AS (
   FROM ms,
     UNNEST(GENERATE_DATE_ARRAY(
       DATE_ADD(ms.date, INTERVAL 1 DAY),
-      LEAST(IFNULL(ms.next_date, DATE_ADD(ms.date, INTERVAL 7 DAY)), DATE_ADD(ms.date, INTERVAL 7 DAY)))) AS d
+      LEAST(IFNULL(ms.next_date, DATE_ADD(ms.date, INTERVAL 5 DAY)), DATE_ADD(ms.date, INTERVAL 5 DAY)))) AS d
 ),
 sig AS (
   SELECT
