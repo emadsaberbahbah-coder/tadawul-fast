@@ -4,6 +4,12 @@ scripts/rebound_watch.py
 ================================================================================
 TFB Rebound Watch - the US names that fell hard and that analysts still see well above the price (observe only)
 --------------------------------------------------------------------------------
+v1.0.1 (2026-12-07)
+  The page's words only: from daily_plan 1.31.0 [REBOUND] the Daily Plan reads this list while the US market is weak
+  or in a shock and may buy one of its first names at half the usual size (owner, 7 Dec 15:06 Riyadh: apply the
+  proposed updates to the live system now; no purchase or sale without a review first). The page said "observe only"
+  and "real money after four weeks"; it now says what the plan does with the list. The screen, the list, the freeze
+  and arm E are unchanged.
 v1.0.0 (2026-11-29)
   WHY: owner, 29 Nov 2026 11:26 Riyadh (in Arabic): is the market's fall temporary, and if so are there names that
        fell a lot and should rise more soon? About 14 investable names out of more than 6,000 on the Global page - is
@@ -60,7 +66,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -444,8 +450,9 @@ def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]]
     listed = sorted([c for c in cands if c.get("list_rank")], key=lambda c: c["list_rank"])
     out = [line("REBOUND WATCH - US names %g-%g %% under their 52-week high that analysts still see %g %% or more above "
                 "the price" % (k["fall_min"], k["fall_max"], k["min_upside"])),
-           line("Cut %s Riyadh (%s) | rebound_watch %s | OBSERVE ONLY: arm E of the Paper_Book page buys the top %d on "
-                "paper; no real order comes from this page - only the Today Action Plan gives orders."
+           line("Cut %s Riyadh (%s) | rebound_watch %s | Arm E of the Paper_Book page buys the top %d on paper. While "
+                "the US market is weak or in a shock the Daily Plan may take one of the first names at half the usual "
+                "size; only the Today Action Plan gives orders, each one after a review."
                 % (cut, session_note, __version__, k["buy_n"])),
            line("Funnel: " + funnel_text(funnel) +
                 " | no earnings within %d day(s) %d | on the list %d" % (
@@ -485,9 +492,10 @@ def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]]
               "over the price, a stop %g %% under it, out at the stop or the paper book's horizon - the same rules "
               "as the other arms, on the same capital, beside the Daily Plan, the upside arm, doing nothing and SPY."
               % (k["buy_n"], "{:,.0f}".format(k["ticket_sar"]), k["stop_pct"]),
-              "The list is frozen once a US weekday in BigQuery rebound_watch_log and never redrawn. Real money only "
-              "with the owner's approval after about four weeks of the paper record; the first look is the 8 Dec "
-              "review. Not investment advice."):
+              "The list is frozen once a US weekday in BigQuery rebound_watch_log and never redrawn. From 7 Dec 2026 "
+              "the Daily Plan reads it (its first names, re-checked on the day's price, through the plan's own rules, "
+              "the size halved) while the US market is weak or in a shock; the paper record had five days then, so the "
+              "weekly review measures it forward. Not investment advice."):
         out.append(line(h))
     return out
 

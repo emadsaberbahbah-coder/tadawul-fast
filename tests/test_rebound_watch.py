@@ -257,7 +257,7 @@ def test_r5_a_whole_run_freezes_and_writes(capsys):
     assert {r["captured_at"] for r in rows} == {"2026-11-30T04:20:00Z"} and {r["ccy"] for r in rows} == {"USD"}
     page = book.tabs["Rebound_Watch"].values
     assert page[0][0].startswith("REBOUND WATCH - US names 20-50 % under their 52-week high")
-    assert "Cut 2026-11-30 07:20 Riyadh (for the US session of 2026-11-30) | rebound_watch 1.0.0 | OBSERVE ONLY" \
+    assert "Cut 2026-11-30 07:20 Riyadh (for the US session of 2026-11-30) | rebound_watch 1.0.1 | Arm E of" \
         in page[1][0]
     assert "on the list 3" in page[2][0] and page[3][0].startswith("Earnings check: checked")
     head = [r[0] for r in page].index("List")
@@ -269,7 +269,8 @@ def test_r5_a_whole_run_freezes_and_writes(capsys):
     assert any("Left out for earnings within 7 day(s)" in str(r[0]) and "DDD.US (2026-12-02)" in str(r[0])
                for r in page)
     assert all(len(r) == rw.WIDTH for r in page)
-    assert any("first look is the 8 Dec review" in str(r[0]) for r in page)
+    assert any("From 7 Dec 2026 the Daily Plan reads it" in str(r[0]) for r in page)      # 1.0.1
+    assert "the Daily Plan may take one of the first names at half the usual size" in page[1][0]
 
 
 def test_r5_once_a_day_the_weekend_and_the_switches(monkeypatch, capsys):
@@ -325,7 +326,7 @@ def test_r5_failures(capsys):
 # ----------------------------------------------------------------------------- R6
 def test_r6_source_workflow_pin_and_lane():
     src = Path(rw.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and rw.__version__ == "1.0.0" and "v1.0.0 (2026-11-29)" in src
+    assert src.isascii() and rw.__version__ == "1.0.1" and "v1.0.0 (2026-11-29)" in src and "v1.0.1 (2026-12-07)" in src
     names = [f["name"] for f in rw.SCHEMA]
     assert len(names) == len(set(names)) and names[0] == "plan_date" and rw.SPEC[1] == "plan_date"
     assert {"arm_e", "qty", "zone_high", "stop", "list_rank", "cut_at", "symbol", "ccy"} <= set(names)
