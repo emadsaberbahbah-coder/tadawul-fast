@@ -59,6 +59,9 @@ them. Every other rule of the plan applies as it stands: the evidence rule's ana
 list, the cool-down, the re-entry test, the sector limit with holdings, the cash floor, the minimum ticket and the
 Exit Plan's stop. One limit is lifted: the evidence rule's risk score, because the list's screen stands in for it.
 
+- **The first pass's picks are in the second pass's account** (Codex, two P2 on #1206, fixed before the merge):
+  - their sectors count against the day's sector cap and, with the holdings, against the limit with holdings;
+  - their cost is out of the cash and in the holdings' value, by symbol too, so the group cap reads them.
 - **Size:** `TFB_PLAN_REBOUND_SIZE_PCT` (50) % of the usual one, or the state rule's cut when that is smaller.
 - **Targets:** the analyst target's (half way, and all of it).
 - **The row:** a PICK like any other, rank 900 + its place on the list. Its first label reads, for example:
@@ -128,7 +131,8 @@ a list cut by 1.0.0 carries no last report, so the plan buys nothing from it.
 - R4 a pick: through `decide()`, half the size of the same name on the engine's list (49 shares against 99), rank
   901, the first label, the targets, the Exit Plan's stop when read, a failed stop read, the size knob, the regime
   rule's block list.
-- R5 beside the engine's picks: the sector cap, the cash the first pass took, a third pick, two names a cut.
+- R5 beside the engine's picks: the sector cap, the cash the first pass took, a third pick, two names a cut; a cap
+  of two a sector counts both passes; an enforced group cap reads the first pass's buy.
 - R6 a whole run: off reads nothing; on writes the PICK row and no waiting name of the list; a page that is not
   there changes nothing.
 - R7 the knobs, the workflow's defaults, the version, the pins, the CI list.

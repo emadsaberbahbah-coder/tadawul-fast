@@ -251,6 +251,32 @@ def test_r5_beside_the_engines_own_picks(monkeypatch):
     plan, sources, k = setup(RISING, qual=[], cash=60000.0, rebound_picks=2)
     add(plan, sources, k, cash=60000.0)
     assert syms(plan) == ["FALA.US", "FALC.US"]
+    # the day's sector cap counts both passes (Codex P2 on #1206): a cap of two, one Technology pick of the engine's,
+    # two Technology names on the list - one is bought, the other waits for the cap
+    tech = dp.read_rebound(page(rows=[prow(1, "FALA.US", "Technology", 30, 50, 45, "SELL", "2026-12-20"),
+                                      prow(2, "FALT.US", "Technology", 30, 50, 45, "SELL", "2026-12-20")]))
+    src2 = SRC + [["FALT.US", "", "USD", "Technology", "30", "", "50", "45"]]
+    k = K(rebound_picks=2, sector_held_max=3)
+    k["state"] = dp.state_rule(RISING, "enforce", ["USD"])
+    sources = dp.read_sources([src2])
+    plan = dp.decide(dp.read_qualified(board(qual=QUAL3[:1])), sources, {}, lots(), 90000.0, 2, k)
+    assert syms(plan) == ["LOW1.US"]
+    got = dp.second_source(plan, tech, sources, {}, lots(), 90000.0, 2, k, TODAY)
+    assert syms(plan) == ["LOW1.US", "FALA.US"] and got["left"] == {"sector cap": 1}
+    # the group cap reads the first pass's buy (Codex P2 on #1206): with the cap enforced, a list name of the same
+    # group waits when the two buys together would pass the limit
+    k = K(rebound_picks=1, group_cap="on", group_max=15.0, group_map=dp.group_map("LOW1.US=chips;FALC.US=chips"))
+    k["state"] = dp.state_rule(RISING, "enforce", ["USD"])
+    one = dp.read_rebound(page(rows=[prow(1, "FALC.US", "Health Care", 40, 60, 60, "HOLD", "2027-01-15")]))
+    src3 = SRC[:-3] + [["FALC.US", "", "USD", "Health Care", "40", "", "48", "60"]]
+    sources = dp.read_sources([src3])
+    plan = dp.decide(dp.read_qualified(board(qual=QUAL3[:1])), sources, {}, lots(), 90000.0, 2, k)
+    assert syms(plan) == ["LOW1.US"] and plan["picks"][0]["group"] == "chips"
+    got = dp.second_source(plan, one, sources, {}, lots(), 90000.0, 2, k, TODAY)
+    assert syms(plan) == ["LOW1.US"] and got["picked"] == 0 and got["left"] == {"group cap": 1}    # 12.4 % + 6.2 %
+    k["group_max"] = 30.0
+    plan = dp.decide(dp.read_qualified(board(qual=QUAL3[:1])), sources, {}, lots(), 90000.0, 2, k)
+    assert dp.second_source(plan, one, sources, {}, lots(), 90000.0, 2, k, TODAY)["picked"] == 1   # under the limit
 
 
 # ----------------------------------------------------------------------------- R6

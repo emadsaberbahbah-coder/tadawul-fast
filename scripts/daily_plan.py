@@ -2572,7 +2572,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         fee = (costm == "on") if fee is None else fee                           # 1.25.0 [COST]
         chosen: List[Dict[str, Any]] = []
         left: List[Tuple[Dict[str, Any], Tuple]] = []
-        per: Dict[str, int] = {}
+        # 1.31.0 [REBOUND]: the second pass starts from the sectors the first pass's picks took that day
+        per: Dict[str, int] = dict(k.get("sector_day_used") or {})
         n_cut = 0                                                               # 1.27.0: the names the state rule cut
         for c in names:
             shown = c["sector"] or "?"
@@ -3034,13 +3035,18 @@ def second_source(plan: Dict[str, Any], reb: Dict[str, Any], sources: Dict[str, 
             stops = dict(stops_of(qual2) or {})
         except Exception:  # noqa: BLE001 - a stop that cannot be read is TFB_PLAN_STOP_PCT, as for any name
             stops = {}
+    # the first pass's picks are in the second pass's account: their sectors count against the day's cap and, with
+    # the holdings, against the limit with holdings ("sector_day_used"); their cost is out of the cash and in the
+    # holdings' value, by symbol too, so the group cap reads them (Codex P2 x2 on #1206)
     k2 = dict(k, picks=seats, state=st2, ranker="engine", stable="off", confirm="off", ready="on", choice="off",
               seat_wait="off", roi_cap="off", keep_size="off", prior_sizes={}, confirm_history={},
               honest="observe" if k.get("honest") == "enforce" else k.get("honest", "off"),
-              stop_by=dict(k.get("stop_by") or {}, **stops))
+              stop_by=dict(k.get("stop_by") or {}, **stops), sector_day_used=dict(per))
     spent = sum(float(p.get("alloc_sar") or 0.0) for p in plan["picks"])
-    lots2 = dict(lots, mv_sar=float(lots.get("mv_sar", 0.0) or 0.0) + spent,
-                 held=dict(lots.get("held") or {}, **{p["symbol"]: today for p in plan["picks"]}))
+    mv_by = dict(lots.get("mv_by") or {})
+    for p in plan["picks"]:
+        mv_by[p["symbol"]] = mv_by.get(p["symbol"], 0.0) + float(p.get("alloc_sar") or 0.0)
+    lots2 = dict(lots, mv_sar=float(lots.get("mv_sar", 0.0) or 0.0) + spent, mv_by=mv_by)
     p2 = decide(qual2, sources, cal, lots2, max(0.0, cash_sar - spent), max_per_sector, k2)
     for p in p2["picks"][:seats]:
         rb = p.get("rebound") or {}
