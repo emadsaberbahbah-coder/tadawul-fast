@@ -537,7 +537,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("paper_book", "1.4.0", "paper book"),
     # 2026-11-29 (new script, pinned on arrival): the Rebound_Watch tab - the fallen US names analysts still see well
     # above the price, frozen once a US weekday in BigQuery rebound_watch_log for the paper book's arm E (observe).
-    ("rebound_watch", "1.0.1", "rebound watch"),   # 2026-12-07: 1.0.1 the page says how the Daily Plan uses the list (daily_plan 1.31.0)
+    ("rebound_watch", "1.1.0", "rebound watch"),   # 2026-12-07: 1.1.0 [EARN-LAST] a name that reported in the last 60 days reads "reported <date>"; the page says how the Daily Plan uses the list (daily_plan 1.31.0)
     # 2026-11-30 (new script, pinned on arrival): the IPO_Watch tab - every new listing from its filing to the end of
     # its seasoning, one snapshot a Riyadh day frozen in BigQuery ipo_watch_log (observe only).
     ("ipo_watch", "1.0.0", "ipo watch"),

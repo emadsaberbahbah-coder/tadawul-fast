@@ -240,9 +240,11 @@ average name over four weeks in a weak or shocked market, and in November the na
   The first TFB_PLAN_REBOUND_TOP (5) names of the list are read in the list's order and re-checked on today's price:
   still TFB_PLAN_REBOUND_FALL_MIN to _MAX (20-50) % under the high, no earnings inside the plan's window, not on the
   engine's list, not a sector the day's picks already fill. TFB_PLAN_REBOUND_NEED_EARN on (default) | off: a name
-  whose next earnings date the list does not carry is not bought - its window cannot be checked. (Read on 7 Dec:
-  the list's earnings calendar answered for under a quarter of its names on each of its six days, and none of the
-  first five carried a date; until the calendar covers the list, this rule leaves most of it out.) What is left
+  the list gives no earnings date for is not bought - its window cannot be checked. A date counts when it is the
+  next report's and ahead, or the last report's ("reported YYYY-MM-DD", rebound_watch 1.1.0) and
+  TFB_PLAN_REBOUND_EARN_CLEAR_D (60) days old or less on the plan's day: the next report is then weeks away. (Read
+  on 7 Dec: the list's earnings calendar answered for under a quarter of its names on each of its six days, and
+  none of the first five carried a date; the calendar lists a report only once it is announced.) What is left
   goes through decide() itself - a second
   pass with the cash and the holdings as the first pass left them - so every other rule of the plan applies as it
   stands: the evidence rule's analyst upside (the risk limit alone is lifted: the list's screen stands in for it),
@@ -1343,6 +1345,7 @@ def knobs() -> Dict[str, Any]:
         "rebound_fall_min": _env_num("TFB_PLAN_REBOUND_FALL_MIN", 20, 0, 95),
         "rebound_fall_max": _env_num("TFB_PLAN_REBOUND_FALL_MAX", 50, 0, 95),
         "rebound_need_earn": _env("TFB_PLAN_REBOUND_NEED_EARN", "on").strip().lower() not in ("off", "0", "false", "no"),
+        "rebound_earn_clear_d": int(_env_num("TFB_PLAN_REBOUND_EARN_CLEAR_D", 60, 0, 90)),
         "roi_cap_pct": _env_num("TFB_PLAN_ROI_CAP_PCT", 34, 20, 100),
         "exdiv_shift": _env("TFB_PLAN_EXDIV_SHIFT", "on").lower() not in ("off", "0", "false", "no"),  # 1.15.0
         "keep_size": (_env("TFB_PLAN_KEEP_SIZE", "observe").lower()                # 1.16.0 [KEEP-SIZE]
@@ -2894,7 +2897,9 @@ _REBOUND_CUT_RE = re.compile(r"\bCut (\d{4}-\d{2}-\d{2})\b")
 
 def read_rebound(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     """PURE (1.31.0). The Rebound_Watch page as {"cut": the day the list was cut or None, "rows": [{"list", "symbol",
-    "name", "sector", "high52", "engine", "earn"}] in the list's order}. A page with no list reads as no row."""
+    "name", "sector", "high52", "engine", "earn", "earn_last"}] in the list's order}. "earn" is the next earnings
+    date; "earn_last" the last report's, when the cell reads 'reported YYYY-MM-DD' (rebound_watch 1.1.0). A page
+    with no list reads as no row."""
     rows = [list(r) for r in values]
     cut = None
     for r in rows[:4]:
@@ -2911,10 +2916,13 @@ def read_rebound(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
         place, sym = num(cell(r, col.get("List"))), text(cell(r, col.get("Symbol"))).upper()
         if place is None or not sym or " " in sym:
             break
+        earn = text(cell(r, col.get("Next earnings")))
+        reported = earn.lower().startswith("reported ")
         out.append({"list": int(place), "symbol": sym, "name": text(cell(r, col.get("Name"))),
                     "sector": text(cell(r, col.get("Sector"))), "high52": num(cell(r, col.get("52W high"))),
                     "engine": text(cell(r, col.get("Engine says"))),
-                    "earn": parse_date(cell(r, col.get("Next earnings")))})
+                    "earn": None if reported else parse_date(cell(r, col.get("Next earnings"))),
+                    "earn_last": parse_date(earn[9:].strip()) if reported else None})
     return {"cut": cut, "rows": out}
 
 
@@ -2944,7 +2952,10 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
             leave("no longer %g-%g%% under its high" % (k["rebound_fall_min"], k["rebound_fall_max"]))
         elif r.get("earn") is not None and 0 <= (r["earn"] - today).days <= k["earn_days"]:
             leave("earnings inside the window")
-        elif k.get("rebound_need_earn", True) and (r.get("earn") is None or r["earn"] < today):
+        elif k.get("rebound_need_earn", True) and not (
+                (r.get("earn") is not None and r["earn"] >= today)
+                or (r.get("earn_last") is not None
+                    and 0 <= (today - r["earn_last"]).days <= int(k.get("rebound_earn_clear_d", 60)))):
             leave("no earnings date ahead on the list")              # the window cannot be checked: not bought
         elif per.get(sector_key(sec) or "?", 0) >= max(1, max_per_sector):
             leave("sector cap")
@@ -2954,7 +2965,8 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
                          "roi12": None, "risk": "", "score": None, "rel": None,
                          "selected": True, "why": "",
                          "rebound": {"list": r["list"], "under": round((1.0 - price / high) * 100.0, 1),
-                                     "engine": r.get("engine") or "?", "earn": r.get("earn")}})
+                                     "engine": r.get("engine") or "?", "earn": r.get("earn"),
+                                     "earn_last": r.get("earn_last")}})
     return rows, left
 
 
@@ -3037,6 +3049,7 @@ def second_source(plan: Dict[str, Any], reb: Dict[str, Any], sources: Dict[str, 
                               "order" % (
                                   cut.isoformat(), rb.get("list", 0), fmt(rb.get("under"), 1), rb.get("engine", "?"),
                                   ("next earnings %s" % rb["earn"].isoformat()) if rb.get("earn") else
+                                  ("last reported %s" % rb["earn_last"].isoformat()) if rb.get("earn_last") else
                                   "no earnings date on the list", size * 100.0))
         plan["picks"].append(p)
         out["picked"] += 1

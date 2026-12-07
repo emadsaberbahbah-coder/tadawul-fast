@@ -12,11 +12,13 @@
 # usual size, TFB_PLAN_REBOUND_PICKS (1) a cut, inside the state rule's
 # count. A pick from the list is a PICK row, rank 900 + its place, and its
 # first label says where it came from and what the engine says of it.
-# TFB_PLAN_REBOUND_NEED_EARN on (here and in the code): a name whose next
-# earnings date the list does not carry is not bought. Read on 7 Dec: the
-# list's earnings calendar answered for under a quarter of its names on each
-# of its six days and none of the first five carried a date, so until the
-# calendar covers the list this source buys little or nothing.
+# TFB_PLAN_REBOUND_NEED_EARN on (here and in the code): a name the list
+# gives no earnings date for is not bought. Read on 7 Dec: the list's
+# earnings calendar answered for under a quarter of its names on each of its
+# six days and none of the first five carried a date. rebound_watch 1.1.0
+# reads the last report too: one that is TFB_PLAN_REBOUND_EARN_CLEAR_D (60)
+# days old or less clears the name. The first list cut by 1.1.0 is the first
+# this source can buy from.
 # Read back, not proven forward: the list's paper arm has five days of
 # record. No order comes from the plan by itself: the owner places each one
 # after a review. Rollback: repository Variable TFB_PLAN_REBOUND=off.
@@ -433,6 +435,7 @@ jobs:
           TFB_PLAN_REBOUND_SIZE_PCT: ${{ vars.TFB_PLAN_REBOUND_SIZE_PCT || '50' }}
           TFB_PLAN_REBOUND_MAX_AGE_D: ${{ vars.TFB_PLAN_REBOUND_MAX_AGE_D || '4' }}
           TFB_PLAN_REBOUND_NEED_EARN: ${{ vars.TFB_PLAN_REBOUND_NEED_EARN || 'on' }}
+          TFB_PLAN_REBOUND_EARN_CLEAR_D: ${{ vars.TFB_PLAN_REBOUND_EARN_CLEAR_D || '60' }}
           # 1.24.0 [STATE]: daily_plan 1.27.0 - the buy rule and the risk limit by the US market's state
           TFB_PLAN_STATE: ${{ vars.TFB_PLAN_STATE || 'enforce' }}
           TFB_PLAN_STATE_HALF_PCT: ${{ vars.TFB_PLAN_STATE_HALF_PCT || '50' }}

@@ -97,7 +97,8 @@ def test_r2_the_recheck_on_todays_price():
     rows, left = dp.rebound_rows(dp.read_rebound(page()), sources, TODAY, k, ["LOW1.US"], {}, 1)
     assert [(r["rank"], r["symbol"], r["selected"], r["roi12"]) for r in rows] == [
         (901, "FALA.US", True, None), (903, "FALC.US", True, None)]
-    assert rows[0]["rebound"] == {"list": 1, "under": 40.0, "engine": "SELL", "earn": dt.date(2026, 12, 20)}
+    assert rows[0]["rebound"] == {"list": 1, "under": 40.0, "engine": "SELL", "earn": dt.date(2026, 12, 20),
+                                  "earn_last": None}
     assert left == {"earnings inside the window": 1, "no longer 20-50% under its high": 1, "on the engine's list": 1}
     # the day's picks fill Technology: the list's Technology name waits for the sector cap
     rows, left = dp.rebound_rows(dp.read_rebound(page()), sources, TODAY, k, [], {dp.sector_key("Technology"): 1}, 1)
@@ -202,6 +203,16 @@ def test_r4_a_pick_from_the_list_goes_through_the_plans_rules(monkeypatch):
         plan, sources, k = setup(FALLING, qual=QUAL3[1:], rebound_size_pct=pct)
         add(plan, sources, k)
         assert plan["picks"][0]["qty"] == want, pct
+    # a name that reported lately has no next date yet: its last report, 60 days old or less, clears it
+    lately = dp.read_rebound(page(rows=[prow(1, "FALA.US", "Technology", 30, 50, 45, "SELL", "reported 2026-11-03")]))
+    assert (lately["rows"][0]["earn"], lately["rows"][0]["earn_last"]) == (None, dt.date(2026, 11, 3))
+    plan, sources, k = setup(FALLING, qual=QUAL3[1:])
+    assert add(plan, sources, k, reb=lately)["picked"] == 1
+    assert "; last reported 2026-11-03. 50% of the usual size" in plan["picks"][0]["labels"][0]
+    for cell_, days in (("reported 2026-09-01", 60), ("reported 2026-11-03", 5), ("reported 2026-11-12", 60)):
+        stale = dp.read_rebound(page(rows=[prow(1, "FALA.US", "Technology", 30, 50, 45, "SELL", cell_)]))
+        plan, sources, k = setup(FALLING, qual=QUAL3[1:], rebound_earn_clear_d=days)
+        assert add(plan, sources, k, reb=stale)["left"] == {"no earnings date ahead on the list": 1}, cell_
     # with the earnings rule off, a name with no date on the list is bought, and its first label says so
     nodate = dp.read_rebound(page(rows=[prow(1, "FALA.US", "Technology", 30, 50, 45, "SELL")]))
     plan, sources, k = setup(FALLING, qual=QUAL3[1:])
@@ -278,7 +289,8 @@ def test_r6_a_whole_run(monkeypatch, capsys):
 def test_r7_knobs_workflow_and_pins(monkeypatch):
     k = dp.knobs()
     assert (k["rebound"], k["rebound_top"], k["rebound_picks"], k["rebound_size_pct"], k["rebound_max_age_d"],
-            k["rebound_fall_min"], k["rebound_fall_max"], k["rebound_need_earn"]) == ("off", 5, 1, 50, 4, 20, 50, True)
+            k["rebound_fall_min"], k["rebound_fall_max"], k["rebound_need_earn"], k["rebound_earn_clear_d"]) == (
+        "off", 5, 1, 50, 4, 20, 50, True, 60)
     monkeypatch.setenv("TFB_PLAN_REBOUND_NEED_EARN", "off")
     assert dp.knobs()["rebound_need_earn"] is False
     for word, want in (("on", "on"), (" ON ", "on"), ("observe", "off"), ("1", "off"), ("", "off")):

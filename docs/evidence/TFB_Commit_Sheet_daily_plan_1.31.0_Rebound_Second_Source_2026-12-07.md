@@ -1,4 +1,4 @@
-# Commit sheet: daily_plan 1.31.0 [REBOUND] + rebound_watch 1.0.1 + workflow 1.28.0: the rebound list as a second source of names
+# Commit sheet: daily_plan 1.31.0 [REBOUND] + rebound_watch 1.1.0 [EARN-LAST] + workflows: the rebound list as a second source of names
 
 Date: Mon 7 Dec 2026, afternoon, Riyadh. It follows daily_plan 1.30.0 (#1205) and is stacked on it.
 
@@ -26,8 +26,14 @@ answered for under a quarter of the candidates each day (68 of 291 on 7 Dec). No
 list carried an earnings date on five of the six days.
 
 So the screen "no earnings within 7 days" was not applied to most names, and arm E's paper record includes names
-bought without that check. This change does not buy such a name (see `TFB_PLAN_REBOUND_NEED_EARN`). Covering the list
-with earnings dates is the next change; until then this source buys little or nothing.
+bought without that check.
+
+**Cause:** the calendar lists a report only once the company has announced it. A name that reported last week has no
+"next" date for about two months. Read on 7 Dec for the list's first five names: one had reported on 1 Dec, and none
+had a next date listed.
+
+**Fix, in this change:** `rebound_watch` 1.1.0 reads the last report too, and the plan does not buy a name the list
+gives no earnings date for (`TFB_PLAN_REBOUND_NEED_EARN`).
 
 ## What
 
@@ -67,17 +73,36 @@ Exit Plan's stop. One limit is lifted: the evidence rule's risk score, because t
 
 New pure functions: `read_rebound`, `rebound_rows`, `second_source`; `rebound_mode`.
 
-**`scripts/rebound_watch.py` 1.0.1** - the page's words only. It said "observe only" and "real money after four
-weeks"; it now says what the Daily Plan does with the list. The screen, the list, the freeze and arm E are unchanged.
+**`scripts/rebound_watch.py` 1.1.0 [EARN-LAST]**
 
-**`.github/workflows/daily_plan.yml` 1.28.0** - `TFB_PLAN_REBOUND` on, with the five knobs at the code's defaults.
+- For a name with no next earnings date, the calendar's last report is read (100 days back, a few batched calls).
+- A report in the last `TFB_REBOUND_EARN_CLEAR_D` (60) days means the next one is weeks away. The name's earnings
+  cell then reads `reported YYYY-MM-DD`, it counts as answered, and it is not left out. 0 turns the read off.
+- The value is stored in the frozen log's existing `earn_date` text column. No schema change.
+- A name with neither date stays on the list as before; the plan does not buy it.
+- The page's words: it said "observe only" and "real money after four weeks". It now says what the Daily Plan does
+  with the list. The screen's other tests, the list's order, the freeze and arm E's rules are unchanged.
 
-Also: `verify_deployment` pins `daily_plan` 1.31.0 and `rebound_watch` 1.0.1; ci.yml 1.1.146 lists the new test file;
+On the plan's side a date counts when it is the next report's and ahead, or the last report's and
+`TFB_PLAN_REBOUND_EARN_CLEAR_D` (60) days old or less on the plan's day. The pick's label then reads
+`last reported 2026-12-01` in place of `next earnings ...`.
+
+**Workflows:** `daily_plan.yml` 1.28.0 (`TFB_PLAN_REBOUND` on, the knobs at the code's defaults) and
+`rebound_watch.yml` 1.1.0 (`TFB_REBOUND_EARN_CLEAR_D` 60).
+
+Also: `verify_deployment` pins `daily_plan` 1.31.0 and `rebound_watch` 1.1.0; ci.yml 1.1.146 lists the new test file;
 older test files accept the new versions.
+
+**When it starts:** the list is frozen once a day. The first list cut by 1.1.0 is the first the plan can buy from;
+a list cut by 1.0.0 carries no last report, so the plan buys nothing from it.
 
 ## Known gaps
 
-- **Earnings dates** (above): the list needs a calendar that covers it.
+- **Earnings dates:** a name whose last report is 61 to about 80 days old, with no next date announced, reads as
+  not checked and is not bought. The 60 days rest on quarterly reporting about 90 days apart; a company that reports
+  twice a year is cleared for 60 days all the same, which is safe (its next report is further away).
+- **The paper arm's record** before 1.1.0 includes names bought without the earnings check. Measure arm E from the
+  first day its check reads "checked".
 - **Ex-dividend dates:** `Calendar_Events` carries few of the list's names, so the plan's dividend-tax rule seldom
   reads one for them. The pick then carries the label "earnings date not on the calendar" from the plan's own check.
 - **One name, two calls:** the main page shows the engine's call (often SELL or REDUCE) for a name the plan buys from
@@ -97,6 +122,7 @@ older test files accept the new versions.
 - R1 `read_rebound`: the cut day and the rows; a page with no list.
 - R2 `rebound_rows`: the fall range, the earnings window, a missing or past earnings date, the engine's list, the
   sector cap, the count of names read.
+- (in R4) a last report clears a name inside the 60 days and not outside them; the label reads `last reported ...`.
 - R3 `second_source` says why it does not read: off, a calm market, the deep-fall guard, a state only observed or
   not read, an old list, no cut date, an empty list, no seat.
 - R4 a pick: through `decide()`, half the size of the same name on the engine's list (49 shares against 99), rank
@@ -107,9 +133,13 @@ older test files accept the new versions.
   there changes nothing.
 - R7 the knobs, the workflow's defaults, the version, the pins, the CI list.
 
-With the Daily Plan's other files and the suites that read the plan, the list or the workflow (19 files): 488 passed.
+`tests/test_rebound_watch.py`: R2b - a name that reported lately is answered and stays on the list; 0 days or no
+reader is 1.0.0; a reader that fails changes nothing else.
+
+With the Daily Plan's other files and the suites that read the plan, the list or the workflow (19 files): 489 passed.
 
 ## Read-back after the merge
 
+- The next 🔁 Rebound Watch cut: `earnings check checked (N of M answered)` in its run log.
 - The next 🗓️ Daily Plan cut: the `rebound source on: ...` line and its counts.
 - Weekly: the picks from the list against the engine's picks and the S&P 500 fund.
