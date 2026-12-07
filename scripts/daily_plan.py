@@ -223,6 +223,29 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.30.0 (2026-12-07): ONE NAME A SECTOR A DAY; THE WORKFLOW ASKS FOR AN ANALYST UPSIDE OF 30 % (owner, Mon 7 Dec 15:06
+Riyadh, in Arabic: apply every required and proposed update to the live system now, measure, and correct the live
+system where it is wrong; no purchase or sale without a review first). The review of that afternoon read the buy list
+of 1 Sep to 4 Dec back through the rules in force (the engine's archived calls, the market state of the day before,
+the Exit Plan's stops on dividend-adjusted bars, commissions and the 30 % dividend tax; a book of the account's size):
+  - of the lots the rules would have filled, the ones with an analyst upside of 15 to 30 % made money 33 % of the time
+    (100 lots, -2.7 % a lot) and the ones at 30 % or more 55 % of the time (33 lots, +0.6 %; one name under a cash
+    offer left out);
+  - Financials were 72 of 156 lots (21 names) and made money 22 % of the time (-4.3 % a lot): the day's sector cap of
+    two and the limit of three with holdings still let one sector fill the book;
+  - the book: -0.7 % under the rules in force; +3.1 % at an upside of 30 %; +0.1 % at one name a sector a day and two
+    with holdings; +4.3 % with both (+2.0 % without the name under the offer), on 11 trades and 36 % of the account
+    invested on average, against -4.8 % for the S&P 500 fund. One falling quarter, read back: the weekly review
+    measures it forward.
+  [SECTOR-DAY] TFB_PLAN_SECTOR_DAY_MAX 0 (the code's default: the board's own "T10: Max Per Sector", value for value
+  1.29.0) | n. With n > 0 the day's sector cap is the smaller of the board's and n. The workflow sets 1.
+  The run log states the limits of each cut on one line ("rules in force: ..."): the evidence rule's upside, the
+  day's sector cap and the limit with holdings.
+  The other two changes are workflow defaults, no code: TFB_PLAN_EV_UPSIDE_MIN 30 (was 15: the evidence rule's
+  analyst upside) and TFB_PLAN_SECTOR_HELD_MAX 2 (was 3). A name the rules hold waits in the pipeline with its reason,
+  as before. Rollback: repository Variables TFB_PLAN_SECTOR_DAY_MAX=0, TFB_PLAN_EV_UPSIDE_MIN=15,
+  TFB_PLAN_SECTOR_HELD_MAX=3.
+
 1.29.0 (2026-12-07): A FIRST RISE FROM A DEEP FALL, AND A MARKET THAT WAS NOT READ, BUY HALF THE SIZE (owner, Mon 7
 Dec 10:54 Riyadh: "let's move to the next update requirements" - the defects found in the review of that morning).
 Two holes in the state rule of 1.27.0:
@@ -631,7 +654,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.29.0"
+__version__ = "1.30.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1272,6 +1295,7 @@ def knobs() -> Dict[str, Any]:
         or ["USD"],
         "honest": honest_mode(),                                                  # 1.12.0 [HONEST]
         "sector_held_max": int(_env_num("TFB_PLAN_SECTOR_HELD_MAX", 0, 0, 20)),   # 1.10.0: 0 = off
+        "sector_day_max": int(_env_num("TFB_PLAN_SECTOR_DAY_MAX", 0, 0, 20)),     # 1.30.0 [SECTOR-DAY]: 0 = the board's
         "roi_cap_pct": _env_num("TFB_PLAN_ROI_CAP_PCT", 34, 20, 100),
         "exdiv_shift": _env("TFB_PLAN_EXDIV_SHIFT", "on").lower() not in ("off", "0", "false", "no"),  # 1.15.0
         "keep_size": (_env("TFB_PLAN_KEEP_SIZE", "observe").lower()                # 1.16.0 [KEEP-SIZE]
@@ -1517,6 +1541,30 @@ def table_index(values: Sequence[Sequence[Any]], need: Sequence[str]) -> Tuple[O
         if all(n in cells for n in need):
             return i, {name: cells.index(name) for name in cells if name}
     return None, {}
+
+
+def sector_day_cap(board_value: Any, knob: Any) -> int:
+    """1.30.0 [SECTOR-DAY] PURE: the most names of one sector a cut may pick - the board's "T10: Max Per Sector" (2
+    when the board gives none), and with TFB_PLAN_SECTOR_DAY_MAX above zero the smaller of the two. Never under 1."""
+    try:
+        board = int(float(board_value)) if board_value not in (None, "") else 0
+    except (TypeError, ValueError):
+        board = 0
+    board = board if board > 0 else 2
+    try:
+        n = int(knob or 0)
+    except (TypeError, ValueError):
+        n = 0
+    return max(1, min(board, n) if n > 0 else board)
+
+
+def rules_line(k: Dict[str, Any], mps: int) -> str:
+    """1.30.0 [SECTOR-DAY] PURE: the run log's line of the limits a cut was made under - the evidence rule's analyst
+    upside and the two sector limits (the risk limit follows the market's state: the state line names it). Limits
+    only: no name, no amount."""
+    held = int(k.get("sector_held_max", 0) or 0)
+    return ("rules in force: evidence rule %s (analyst upside %g%% or more) | one sector: %d a day, %s with holdings"
+            % (k.get("ev_mode", "off"), k.get("ev_upside_min", 0), int(mps), ("%d" % held) if held > 0 else "no limit"))
 
 
 def read_sources(grids: Sequence[Sequence[Sequence[Any]]]) -> Dict[str, Dict[str, Any]]:
@@ -3180,7 +3228,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             looked = cap is not None and (capture is not None or capture_expected())
             no_broker = looked and ibkr_cash is None and k.get("ibkr_wait_h", 0) > 0
             cash, cash_from = sizing_cash(panel_cash, snap, k.get("cash_source", "ibkr"), ibkr_cash)
-            mps = int(num(panel_value(board, "T10: Max Per Sector")) or 2)
+            mps = sector_day_cap(num(panel_value(board, "T10: Max Per Sector")), k.get("sector_day_max", 0))
             waits = no_broker and hour < k["ibkr_wait_h"]
             plan = None
             if waits:
@@ -3190,6 +3238,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             else:
                 _out("cash for sizing: from the %s | snapshot %s" % (             # no amount in the run log
                     cash_from, snap_at if snap is not None else "not read"))
+                _out(rules_line(k, mps))                                 # 1.30.0 [SECTOR-DAY]
                 reg = None
                 if k.get("regime_mode", "off") != "off" or k.get("state_mode", "off") != "off":
                     reg = regime if regime is not None else _read_regime(now)   # one read per cut for both rules

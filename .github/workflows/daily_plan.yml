@@ -1,7 +1,17 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
-# VERSION 1.26.0 (2026-12-07)
+# VERSION 1.27.0 (2026-12-07)
+# 1.27.0: ONE NAME A SECTOR A DAY, TWO WITH HOLDINGS, AND AN ANALYST UPSIDE
+# OF 30 % (daily_plan 1.30.0 [SECTOR-DAY]; owner, 7 Dec 15:06 Riyadh: apply
+# the proposed updates to the live system now and measure them).
+# TFB_PLAN_SECTOR_DAY_MAX 1 (here; 0 = the board's own cap = 1.29.0),
+# TFB_PLAN_SECTOR_HELD_MAX 2 (was 3), TFB_PLAN_EV_UPSIDE_MIN 30 (was 15).
+# Read back on 1 Sep to 4 Dec: the book +4.3 % with both against -0.7 %
+# under the rules in force and -4.8 % for the S&P 500 fund. Rollback:
+# repository Variables TFB_PLAN_SECTOR_DAY_MAX=0, TFB_PLAN_SECTOR_HELD_MAX=3,
+# TFB_PLAN_EV_UPSIDE_MIN=15.
+# (1.26.0, 2026-12-07)
 # 1.26.0: A FIRST RISE FROM A DEEP FALL, AND A MARKET THAT WAS NOT READ, BUY
 # HALF THE SIZE (daily_plan 1.29.0). TFB_PLAN_STATE_DEEP_RISE_PCT 50 (here;
 # 100 = the code's default = 1.28.0): 20 % or more under the high and rising
@@ -341,7 +351,7 @@ jobs:
           TFB_PLAN_UNVERIFIED_AFTER_H: ${{ vars.TFB_PLAN_UNVERIFIED_AFTER_H || '15' }}
           TFB_PLAN_EVIDENCE: ${{ vars.TFB_PLAN_EVIDENCE || 'on' }}
           TFB_PLAN_EV_RISK_MAX: ${{ vars.TFB_PLAN_EV_RISK_MAX || '30' }}
-          TFB_PLAN_EV_UPSIDE_MIN: ${{ vars.TFB_PLAN_EV_UPSIDE_MIN || '15' }}
+          TFB_PLAN_EV_UPSIDE_MIN: ${{ vars.TFB_PLAN_EV_UPSIDE_MIN || '30' }}   # 1.27.0: was 15
           TFB_PLAN_LIVE_PRICE: ${{ vars.TFB_PLAN_LIVE_PRICE || 'on' }}
           TFB_PLAN_CUT_FROM_H: ${{ vars.TFB_PLAN_CUT_FROM_H || '7' }}
           TFB_PLAN_DIV_TAX: ${{ vars.TFB_PLAN_DIV_TAX || 'on' }}
@@ -396,7 +406,8 @@ jobs:
           TFB_PLAN_REGIME: ${{ vars.TFB_PLAN_REGIME || 'enforce' }}
           TFB_PLAN_REGIME_BLOCK: ${{ vars.TFB_PLAN_REGIME_BLOCK || 'weak,stress,drawdown,crash_day' }}
           TFB_PLAN_REGIME_CCY: ${{ vars.TFB_PLAN_REGIME_CCY || 'USD' }}
-          TFB_PLAN_SECTOR_HELD_MAX: ${{ vars.TFB_PLAN_SECTOR_HELD_MAX || '3' }}
+          TFB_PLAN_SECTOR_HELD_MAX: ${{ vars.TFB_PLAN_SECTOR_HELD_MAX || '2' }}   # 1.27.0: was 3
+          TFB_PLAN_SECTOR_DAY_MAX: ${{ vars.TFB_PLAN_SECTOR_DAY_MAX || '1' }}     # 1.27.0: daily_plan 1.30.0 [SECTOR-DAY]
           # 1.24.0 [STATE]: daily_plan 1.27.0 - the buy rule and the risk limit by the US market's state
           TFB_PLAN_STATE: ${{ vars.TFB_PLAN_STATE || 'enforce' }}
           TFB_PLAN_STATE_HALF_PCT: ${{ vars.TFB_PLAN_STATE_HALF_PCT || '50' }}

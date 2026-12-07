@@ -2,7 +2,13 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.144 (2026-12-07) -- HALF THE SIZE ON A DEEP RISE OR AN UNREAD MARKET
+# VERSION 1.1.145 (2026-12-07) -- ONE NAME A SECTOR A DAY
+#
+# v1.1.145: run tests/test_daily_plan_v1300_sector_day.py (daily_plan 1.30.0
+# [SECTOR-DAY]: the day's sector cap, and the workflow's analyst upside of
+# 30 %) in the lean lane.
+#
+# (1.1.144, 2026-12-07: HALF THE SIZE ON A DEEP RISE OR AN UNREAD MARKET)
 #
 # v1.1.144: run tests/test_daily_plan_v1290_state_gaps.py (daily_plan 1.29.0
 # [DEEP-RISE][STATE-UNREAD]) in the lean lane and
@@ -1700,6 +1706,7 @@ jobs:
             tests/test_daily_plan_v1280_stop_match.py \
             tests/test_archive_symbol_deep_v150.py \
             tests/test_daily_plan_v1290_state_gaps.py \
+            tests/test_daily_plan_v1300_sector_day.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \

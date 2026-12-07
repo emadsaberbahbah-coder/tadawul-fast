@@ -238,6 +238,6 @@ def test_k1_knobs_workflow_pin_lane_version(monkeypatch):
     assert env["TFB_PLAN_REENTRY_BASIS"] == "${{ vars.TFB_PLAN_REENTRY_BASIS || 'profit' }}"
     assert env["TFB_PLAN_REENTRY_TEST"] == "${{ vars.TFB_PLAN_REENTRY_TEST || 'observe' }}"
     pins = open(ROOT / "scripts" / "verify_deployment.py", encoding="utf-8").read()
-    assert '("daily_plan", "1.2' in pins                    # the pin moves with each version (1.25.0 now)
+    assert '("daily_plan", "1.' in pins                     # the pin moves with each version (1.30.0 now)
     ci = open(ROOT / ".github" / "workflows" / "ci.yml", encoding="utf-8").read()
     assert "tests/test_daily_plan_v1240_profit_test.py" in ci

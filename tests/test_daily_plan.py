@@ -1379,7 +1379,7 @@ def test_g4_the_run_reads_the_regime_once_and_says_what_it_did(monkeypatch, caps
     assert env["TFB_PLAN_REGIME"] == "${{ vars.TFB_PLAN_REGIME || 'enforce' }}"
     assert env["TFB_PLAN_REGIME_BLOCK"] == "${{ vars.TFB_PLAN_REGIME_BLOCK || 'weak,stress,drawdown,crash_day' }}"
     assert env["TFB_PLAN_REGIME_CCY"] == "${{ vars.TFB_PLAN_REGIME_CCY || 'USD' }}"
-    assert env["TFB_PLAN_SECTOR_HELD_MAX"] == "${{ vars.TFB_PLAN_SECTOR_HELD_MAX || '3' }}"
+    assert env["TFB_PLAN_SECTOR_HELD_MAX"] == "${{ vars.TFB_PLAN_SECTOR_HELD_MAX || '2' }}"    # 1.27.0 of the workflow: was 3
 
 
 def text_ccy(d):
