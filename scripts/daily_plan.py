@@ -769,20 +769,32 @@ def stop_match_mode() -> str:
     return "on" if _env("TFB_PLAN_STOP_MATCH", "off").lower() in ("on", "1", "true", "yes") else "off"
 
 
-def stop_wide(state: Optional[Dict[str, Any]], plan_date: _dt.date, state_from: _dt.date) -> bool:
-    """PURE (1.28.0). True when the Exit Plan gives a lot bought on `plan_date` its wide first stop: the state rule is
-    enforced and read, the US market is calm or in a shock that is rising, and the date is on or after its start."""
-    st = state or {}
-    if not (st.get("applies") and st.get("mode") == "enforce") or plan_date < state_from:
+def stop_wide(reg: Optional[Dict[str, Any]], exit_mode: str, plan_date: _dt.date, state_from: _dt.date) -> bool:
+    """PURE (1.28.0). True when the Exit Plan gives a lot bought on `plan_date` its wide first stop: the Exit Plan's own
+    state rule (TFB_EXIT_STATE, not this plan's) is enforced, the US market was read (`reg` = market_regime.read()) and
+    is calm or in a shock that is rising, and the date is on or after TFB_EXIT_STATE_FROM (Codex P2 on #1202)."""
+    r = reg or {}
+    if exit_mode != "enforce" or not r.get("ok") or plan_date < state_from:
         return False
-    return st.get("state") == "calm" or (st.get("state") == "shock" and bool(st.get("rising")))
+    return r.get("state") == "calm" or (r.get("state") == "shock" and bool(r.get("rising")))
+
+
+def stop_pct_at(sb: Dict[str, Any], entry: float) -> float:
+    """PURE (1.28.0). The Exit Plan's first-stop distance in % for an entry price - its own rule (init x ATR over the
+    entry, kept inside the band) worked on the ticket's entry, not on the last close (Codex P2 on #1202). A share whose
+    bars were not read, or an entry that is not a price, takes the band's top."""
+    if not sb.get("read") or not sb.get("atr") or not entry or entry <= 0:
+        return float(sb.get("hi") or sb.get("pct") or 0.0)
+    return min(float(sb["hi"]), max(float(sb["lo"]), float(sb["init"]) * float(sb["atr"]) / entry * 100.0))
 
 
 def pick_stops(rows: Sequence[Dict[str, Any]], ccy_of: Callable[[str], str], fundable: Sequence[str], wide: bool,
                bars_of: Callable[[str], Sequence[Any]]) -> Dict[str, Dict[str, Any]]:
-    """1.28.0 [STOP-MATCH]: {symbol: {"pct", "read", "wide"}} - the first-stop distance the Exit Plan will set for each
-    candidate in a fundable currency (a Tadawul share is left to TFB_PLAN_STOP_PCT). `bars_of(symbol)` returns the
-    share's completed daily bars or [] (it may raise; a share it cannot read takes the top of its band)."""
+    """1.28.0 [STOP-MATCH]: {symbol: {"atr", "init", "lo", "hi", "pct", "read", "wide"}} - the Exit Plan's first-stop
+    rule for each candidate in a fundable currency (a Tadawul share is left to TFB_PLAN_STOP_PCT): its ATR, the band and
+    the multiple (exit_plan.pick_levels), and "pct", the distance at the last close (for the run log; decide works it
+    on the ticket's entry with stop_pct_at). `bars_of(symbol)` returns the share's completed daily bars or [] (it may
+    raise; a share it cannot read takes the top of its band)."""
     from scripts import exit_plan as ep  # noqa: PLC0415 - exit_plan imports this module
     ek = ep.knobs()
     out: Dict[str, Dict[str, Any]] = {}
@@ -796,10 +808,14 @@ def pick_stops(rows: Sequence[Dict[str, Any]], ccy_of: Callable[[str], str], fun
             bars = []
         entry = float(bars[-1][4]) if bars else 0.0
         lv = ep.pick_levels(sym, entry, bars, ek, wide) if entry > 0 else {"ok": False}
+        hi, init = (ek["wide_max_pct"], ek["wide_atr_init"]) if wide else (ek["max_pct"], ek["atr_init"])
+        lo = min(ek["wide_min_pct"] if wide else ek["min_pct"], hi)
+        band = {"init": float(init), "lo": float(lo), "hi": float(hi), "wide": wide}
         if lv.get("ok"):
-            out[sym] = {"pct": round(float(lv["dist_pct"]), 4), "read": True, "wide": wide}
+            out[sym] = dict(band, atr=float(lv["atr_pct"]) * entry / 100.0, pct=round(float(lv["dist_pct"]), 4),
+                            read=True)
         else:
-            out[sym] = {"pct": float(ek["wide_max_pct"] if wide else ek["max_pct"]), "read": False, "wide": wide}
+            out[sym] = dict(band, atr=None, pct=float(hi), read=False)
     return out
 
 
@@ -2355,8 +2371,14 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     stop_by = (k.get("stop_by") or {}) if k.get("stop_match") == "on" else {}       # 1.28.0 [STOP-MATCH]
 
     def stop_pct_of(p: Dict[str, Any]) -> float:
-        """The pick's first-stop distance in %: the Exit Plan's for it (1.28.0), else TFB_PLAN_STOP_PCT."""
-        return float((stop_by.get(p.get("symbol")) or {}).get("pct") or k["stop_pct"])
+        """The pick's first-stop distance in %: the Exit Plan's for it on the ticket's entry (1.28.0), else
+        TFB_PLAN_STOP_PCT."""
+        sb = stop_by.get(p.get("symbol"))
+        if not sb:
+            return float(k["stop_pct"])
+        if "init" not in sb:                                                    # a bare distance (no ATR)
+            return float(sb.get("pct") or k["stop_pct"])
+        return stop_pct_at(sb, entry_of(p)[0])
 
     def base_cap(p: Dict[str, Any]) -> float:
         """The size at which the pick's own stop loses TFB_PLAN_RISK_PCT_NAV % of the account, under the weight cap."""
@@ -2635,7 +2657,7 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         if p["symbol"] in stop_by:
             sb = stop_by[p["symbol"]]
             p["labels"].append("stop %s%% under the entry: %s" % (
-                fmt(sb["pct"], 1), ("the Exit Plan's first stop from its ATR%s" % (" (wide: the US market is calm or "
+                fmt(stop_pct_of(p), 1), ("the Exit Plan's first stop from its ATR%s" % (" (wide: the US market is calm or "
                                                                                    "rising)" if sb["wide"] else ""))
                 if sb["read"] else "the top of the Exit Plan's band (its daily bars were not read)"))
         roi = (p.get("roi12") or 0.0) / 100.0
@@ -3008,7 +3030,7 @@ def _read_stops(qualified: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str
                 today: _dt.date, now: _dt.datetime) -> Dict[str, Dict[str, Any]]:  # pragma: no cover - network
     """1.28.0 [STOP-MATCH]: the candidates' first stops, from their own daily bars (the Exit Plan's reader)."""
     from scripts import exit_plan as ep  # noqa: PLC0415
-    wide = stop_wide(k.get("state"), today, ep.state_from())
+    wide = stop_wide(k.get("regime_read"), ep.state_mode(), today, ep.state_from())
 
     def bars_of(sym: str) -> Sequence[Any]:
         return ep.fetch_bars(ep.yahoo_symbol(sym), ep._default_opener, now.timestamp())[0]
@@ -3158,6 +3180,9 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                                 k["loss_window_pct"], k["loss_dd_pct"], k["loss_max_age_d"])
                 k["plan_date"], k["cut_at"] = today, now            # 1.15.0 [EXDIV-SHIFT]: each listing's session
                 if k.get("stop_match") == "on":                          # 1.28.0 [STOP-MATCH]: one read per cut
+                    if reg is None:                                      # the wide band needs the market's state
+                        reg = regime if regime is not None else _read_regime(now)
+                    k["regime_read"] = reg
                     k["stop_by"] = _read_stops(qualified, sources, k, today, now)
                     sb = k["stop_by"]
                     _out("stop match on: %d candidate(s) take the Exit Plan's first stop (%d wide, %d not read: the "

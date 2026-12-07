@@ -9,6 +9,8 @@ M2  pick_stops: the Exit Plan's distance per candidate; the top of the band when
 M3  decide: the size cap, the ticket's stop, Risk SAR and the label follow the pick's stop; off = 1.27.0
 M4  the state cut and keep-size still apply on top of the pick's own cap
 M5  the workflow passes the Exit Plan's knobs with the Exit Plan's defaults; pins
+M6  Codex P2 x2 on #1202: the wide band follows TFB_EXIT_STATE and the market read; the distance is worked on the
+    ticket's entry (an ex-dividend entry included), so the ticket's stop is the Exit Plan's entry - init x ATR
 """
 from __future__ import annotations
 
@@ -20,6 +22,7 @@ import yaml
 from scripts import daily_plan as dp
 from scripts import exit_plan as ep
 from tests.test_daily_plan import ROOT, K, board, lots
+from tests.test_daily_plan_v1150_exdiv_shift import DIV, _decide as _decide_div
 from tests.test_daily_plan_v1270_state import CALM, FALLING, QUAL_MIX, SRC_MIX, rule
 from tests.test_exit_plan import mk
 
@@ -47,13 +50,15 @@ def test_m1_the_switch_and_the_wide_test(monkeypatch):
     for word, want in (("on", "on"), (" ON ", "on"), ("1", "on"), ("off", "off"), ("observe", "off"), ("", "off")):
         monkeypatch.setenv("TFB_PLAN_STOP_MATCH", word)
         assert dp.stop_match_mode() == want, word
-    rising = dict(rule(FALLING), state="shock", rising=True)
-    assert dp.stop_wide(rule(CALM), D7, D7) and dp.stop_wide(rising, D7, D7)
-    assert not dp.stop_wide(rule(FALLING), D7, D7)                                 # a falling shock: the usual band
-    assert not dp.stop_wide(rule(CALM), D7, D7 + dt.timedelta(days=1))              # before the Exit Plan's start date
-    assert not dp.stop_wide(dict(rule(CALM), mode="observe"), D7, D7)
-    assert not dp.stop_wide(dict(rule(CALM), applies=False), D7, D7)
-    assert not dp.stop_wide(None, D7, D7) and not dp.stop_wide({}, D7, D7)
+    calm = {"ok": True, "state": "calm", "rising": False}
+    rising, falling = dict(calm, state="shock", rising=True), dict(calm, state="shock", rising=False)
+    assert dp.stop_wide(calm, "enforce", D7, D7) and dp.stop_wide(rising, "enforce", D7, D7)
+    assert not dp.stop_wide(falling, "enforce", D7, D7)                          # a falling shock: the usual band
+    assert not dp.stop_wide(dict(calm, state="weak"), "enforce", D7, D7)
+    assert not dp.stop_wide(calm, "enforce", D7, D7 + dt.timedelta(days=1))      # before the Exit Plan's start date
+    assert not dp.stop_wide(calm, "observe", D7, D7) and not dp.stop_wide(calm, "off", D7, D7)
+    assert not dp.stop_wide(dict(calm, ok=False), "enforce", D7, D7)             # the market was not read
+    assert not dp.stop_wide(None, "enforce", D7, D7) and not dp.stop_wide({}, "enforce", D7, D7)
 
 
 # ----------------------------------------------------------------------------- M2
@@ -69,19 +74,31 @@ def test_m2_pick_stops_reads_the_exit_plans_distance():
         return bars.get(sym, [])
 
     usual = dp.pick_stops(rows, ccy, ["USD", "SAR"], False, bars_of)
-    assert usual == {"LOW1.US": {"pct": 8.0, "read": True, "wide": False},       # 3 x 2 % = 6, under the floor 8
-                     "MID1.US": {"pct": 12.0, "read": True, "wide": False},      # 3 x 5 % = 15, over the top 12
-                     "GONE.US": {"pct": 12.0, "read": False, "wide": False}}     # not read: the top of the band
+    assert set(usual) == {"LOW1.US", "MID1.US", "GONE.US"}                       # no Tadawul, no unfundable name
+    assert {s: (v["pct"], v["read"], v["wide"]) for s, v in usual.items()} == {
+        "LOW1.US": (8.0, True, False),                                           # 3 x 2 % = 6, under the floor 8
+        "MID1.US": (12.0, True, False),                                          # 3 x 5 % = 15, over the top 12
+        "GONE.US": (12.0, False, False)}                                         # not read: the top of the band
+    assert {s: (v["init"], v["lo"], v["hi"]) for s, v in usual.items()} == {s: (3.0, 8.0, 12.0) for s in usual}
+    assert usual["LOW1.US"]["atr"] == pytest.approx(2.0) and usual["MID1.US"]["atr"] == pytest.approx(5.0)
+    assert usual["GONE.US"]["atr"] is None
     wide = dp.pick_stops(rows, ccy, ["USD", "SAR"], True, bars_of)
+    assert {s: (v["init"], v["lo"], v["hi"]) for s, v in wide.items()} == {s: (4.0, 10.0, 15.0) for s in wide}
     assert {s: v["pct"] for s, v in wide.items()} == {"LOW1.US": 10.0, "MID1.US": 15.0, "GONE.US": 15.0}
     assert all(v["wide"] for v in wide.values())
     # the distance is the Exit Plan's own for the same bars and knobs
     for sym, w in (("LOW1.US", False), ("MID1.US", True)):
         b = bars[sym]
         assert ep.pick_levels(sym, b[-1][4], b, ep.knobs(), w)["dist_pct"] == (usual if not w else wide)[sym]["pct"]
-    assert dp.pick_stops(rows, ccy, ["USD"], False, lambda s: []) == {
-        "LOW1.US": {"pct": 12.0, "read": False, "wide": False}, "MID1.US": {"pct": 12.0, "read": False, "wide": False},
-        "GONE.US": {"pct": 12.0, "read": False, "wide": False}}
+    none = dp.pick_stops(rows, ccy, ["USD"], False, lambda s: [])
+    assert {s: (v["pct"], v["read"]) for s, v in none.items()} == {s: (12.0, False) for s in ("LOW1.US", "MID1.US",
+                                                                                              "GONE.US")}
+    # the distance on another entry is the Exit Plan's rule on that entry (stop_pct_at)
+    for sym, w in (("LOW1.US", False), ("MID1.US", False), ("MID1.US", True)):
+        sb = (wide if w else usual)[sym]
+        assert dp.stop_pct_at(sb, 100.0) == pytest.approx(sb["pct"])
+    assert dp.stop_pct_at(usual["MID1.US"], 140.0) == pytest.approx(3 * 5.0 / 140.0 * 100)   # 10.7 %, in the band
+    assert dp.stop_pct_at(usual["GONE.US"], 140.0) == 12.0 and dp.stop_pct_at(usual["LOW1.US"], 0) == 12.0
 
 
 # ----------------------------------------------------------------------------- M3
@@ -144,3 +161,16 @@ def test_m5_workflow_and_pins():
     assert dp.__version__ == "1.28.0" and "1.28.0 (2026-12-07): A PICK IS SIZED AND TICKETED" in (dp.__doc__ or "")
     assert '("daily_plan", "1.28.0", "daily plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_daily_plan_v1280_stop_match.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+
+# ----------------------------------------------------------------------------- M6
+def test_m6_the_stop_is_worked_on_the_tickets_entry():
+    by = {"X.US": {"atr": 0.4, "init": 3.0, "lo": 8.0, "hi": 12.0, "pct": 10.3896, "read": True, "wide": False}}
+    plan = _decide_div(DIV, K(picks=2, session_offset=0, stop_match="on", stop_by=by))
+    x = _pick(plan, "X.US")
+    assert x["entry"] == pytest.approx(11.42)                                     # 11.55 less the 0.13 dividend
+    assert x["stop"] == pytest.approx(10.22)                                      # the Exit Plan's 11.42 - 3 x 0.40
+    assert "stop 10.5% under the entry: the Exit Plan's first stop from its ATR" in x["labels"]
+    nav = plan["nav"]
+    assert x["qty"] <= int((0.01 * nav / (1.2 / 11.42)) // (11.42 * dp.FX_TO_SAR["USD"]))
+    assert x["risk_sar"] <= 0.01 * nav + 1e-6

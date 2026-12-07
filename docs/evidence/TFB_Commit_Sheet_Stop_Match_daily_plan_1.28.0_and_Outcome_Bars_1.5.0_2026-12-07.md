@@ -73,3 +73,12 @@ BigQuery, 7 Dec: 832 of the 1,399 US symbols with a forecast record had no daily
   cap, the workflow and the version.
 - Every test that reads the workflows or the deployment pins passes (3,388 tests), along with every plan, exit, regime,
   action-page and consistency test file (587). All tests use invented symbols.
+
+## Review fixes (Codex P2 x2 on #1202)
+
+| Finding | Fix |
+|---|---|
+| The wide first stop followed the plan's own `TFB_PLAN_STATE` rule | `stop_wide(reg, exit_mode, date, from)` now follows the Exit Plan's `TFB_EXIT_STATE` (`exit_plan.state_mode()`) and the market read itself (`market_regime.read()`: calm, or a shock that is rising). The run reads the market once per cut when stop match is on, even with the plan's own state rule off. |
+| The distance was worked on the last close, not the ticket's entry | `pick_stops` keeps the Exit Plan's ATR, band and multiple; `decide` works the distance with `stop_pct_at` on `entry_of(p)` (the ex-dividend entry included), so the ticket's stop is the Exit Plan's `entry - init x ATR` inside its band. |
+
+Tests: M1 (the wide test on the Exit Plan's mode and the market read), M2 (the ATR and band per candidate; `stop_pct_at`), M6 (an ex-dividend entry: 11.42, stop 10.22 = 11.42 - 3 x 0.40). Related suites: 891 passed, 2 skipped.
