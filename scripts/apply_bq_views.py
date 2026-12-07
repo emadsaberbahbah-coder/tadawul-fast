@@ -2,8 +2,24 @@
 # scripts/apply_bq_views.py
 """
 ================================================================================
-TFB BigQuery Looker views - v1.43.0 (program register C8, Phase 2)
+TFB BigQuery Looker views - v1.44.0 (program register C8, Phase 2)
 ================================================================================
+v1.44.0 (7 Dec 2026, the analyst target's revision). WHY (owner, 7 Dec
+2026 11:53 Riyadh: "we can move to the next step ... make your check and if
+required update"; defect 7 of the morning's review: the upside ranker of
+daily_plan 1.11.0 orders by the distance to the analyst target and never
+asks how old the target is): one new view, research only.
+v_target_revision (160): for the US names of v_state_names with an analyst
+upside, the age and direction of the target's last change in Signal_History
+(raised / cut within 14 days or longer ago, or unchanged since the name was
+first seen), each band's excess against its list's that day (top 5 by
+upside; upside 15+), per sample (in-sample up to 7 Dec, forward from 8 Dec),
+with the fixed verdict of v_state_rank_trial. Read on 7 Dec: no band reads
+ahead or behind; an old target was not the weak case; a recent raise was the
+strong one on few names. The ranker is not changed. No existing view
+changes. Rollback: git revert, then bq_views write (the view can be dropped
+by hand; nothing reads it).
+
 v1.43.0 (7 Dec 2026, the state views read as the plans do). WHY (owner,
 7 Dec 2026 10:54 Riyadh: "let's move to the next update requirements" -
 the defects of the morning's review): three views of 1.42.0 did not count
@@ -883,7 +899,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.43.0"
+__version__ = "1.44.0"
 
 PLACEHOLDER = "{{DS}}"
 DEFAULT_PROJECT = "project-2e3530e6-2311-4aa3-b36"
