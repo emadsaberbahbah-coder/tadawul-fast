@@ -551,7 +551,7 @@ def test_u9_enforce_appends_retirements_and_additions():
     assert [r["symbol"] for r in out["retired"]] == ["DEAD.US"]
     tail = sh.tabs["_Retired_Symbols"].values[-1]
     assert tail[0] == "Global_Markets" and tail[1] == "DEAD.US" and tail[3] == "2026-10-20"
-    assert tail[2].startswith("universe_maintenance v1.1.0: delisted")
+    assert tail[2].startswith(f"universe_maintenance v{um.SCRIPT_VERSION}: delisted")
     assert "DEAD.US" not in {r[0] for r in sh.tabs["_Universe_Watch"].get_all_values()[1:]}
     assert [r[0] for r in gm.values[last_row:]] == ["NEWA.US", "NEWB.US", "NEWC.US"]
     assert all(len([c for c in r if c != ""]) == 1 for r in gm.values[last_row:])     # column A only
@@ -1002,7 +1002,7 @@ def test_u14_park_lane_off_is_v1_0_0_exactly():
     assert not any("PARK" in str(r[0]) or "NEW LISTING" in str(r[0]) for r in report if r)
     # a v1.0.0 cfg (no lane keys at all) is the same
     out0 = _run(_bookq(), _eod11(), _cfg(), TUE)
-    assert out0["lanes"] == {"ipo": "off", "park": "off"} and out0["quality_today"] == 0
+    assert out0["lanes"] == {"ipo": "off", "park": "off", "usd_line": "off", "quality": "off"} and out0["quality_today"] == 0
 
 
 def test_u14_page_without_the_block_reason_column_still_runs():
@@ -1132,8 +1132,8 @@ def test_u17_enforce_parks_retires_and_adds_new_listings_first():
     assert [r["symbol"] for r in out["retired"]] == ["SGONE.US"] and out["quality_delisted"] == []
     listed = {r[0]: r[2] for r in sh.tabs["_Retired_Symbols"].values[len(RETIRED_DEFAULT):]}
     assert set(listed) == {"SGONE.US", "SLIVE.US"}
-    assert listed["SGONE.US"] == "universe_maintenance v1.1.0: delisted: absent from the active US exchange list (red 27 trading days)"
-    assert listed["SLIVE.US"] == "universe_maintenance v1.1.0: parked: stale price bar (30 sessions) for 30 trading days"
+    assert listed["SGONE.US"] == f"universe_maintenance v{um.SCRIPT_VERSION}: delisted: absent from the active US exchange list (red 27 trading days)"
+    assert listed["SLIVE.US"] == f"universe_maintenance v{um.SCRIPT_VERSION}: parked: stale price bar (30 sessions) for 30 trading days"
     assert all(r[4] == "Global_Markets" for r in sh.tabs["_Retired_Symbols"].values[len(RETIRED_DEFAULT):])
     assert [r[0] for r in gm.values[last_row:]] == ["IPOA.US", "IPOC.US", "NEWA.US", "NEWB.US", "NEWC.US"]
     assert [a["symbol"] for a in out["ipo_added"]] == ["IPOA.US", "IPOC.US", "NEWA.US"]
@@ -1261,9 +1261,11 @@ def test_u19_workflow_maps_the_new_switches_and_keeps_the_floors_in_code():
     job = _wf()["jobs"]["universe-maintenance"]
     step = next(s for s in job["steps"] if "universe_maintenance.py" in s.get("run", "") and "--json-out" in s.get("run", ""))
     env = step["env"]
-    for name in ("TFB_UNIVERSE_IPO", "TFB_UNIVERSE_PARK", "TFB_UNIVERSE_IPO_MAX", "TFB_UNIVERSE_IPO_MIN_DAYS",
+    for name in ("TFB_UNIVERSE_PARK", "TFB_UNIVERSE_IPO_MAX", "TFB_UNIVERSE_IPO_MIN_DAYS",
                  "TFB_UNIVERSE_IPO_MAX_DAYS", "TFB_UNIVERSE_IPO_MIN_CAP_M", "TFB_UNIVERSE_PARK_DAYS"):
         assert env[name] == "${{ vars.%s }}" % name
+    # 1.2.0 (owner approval 8 Dec): new listings enforce unless the Variable says otherwise
+    assert env["TFB_UNIVERSE_IPO"] == "${{ vars.TFB_UNIVERSE_IPO || 'enforce' }}"
     assert not any(k in env for k in ("TFB_UNIVERSE_MIN_ROWS", "TFB_UNIVERSE_MAX_ROWS"))
 
 

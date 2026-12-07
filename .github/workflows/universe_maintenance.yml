@@ -1,6 +1,20 @@
 # =============================================================================
 # Universe Maintenance - .github/workflows/universe_maintenance.yml
 # =============================================================================
+# VERSION 1.2.0 (2026-12-08) -- OTHER MARKETS IN DOLLARS, AND WEAK NAMES OUT
+# scripts/universe_maintenance.py v1.2.0. Owner, 8 Dec 2026 (approved): add the
+# other markets traded in dollars, and let the system add the best missing names
+# and remove poor ones on its own. Two new lanes and their Variables:
+# TFB_UNIVERSE_USD_LINE (the dollar line of a company the page holds only
+# abroad, e.g. a London line) and TFB_UNIVERSE_QUALITY (a US row under USD 1, or
+# worth under USD 50 million, or a blank-check name, for 20 trading days in a
+# row, is parked through the park lane). An empty Variable now maps to enforce
+# for TFB_UNIVERSE_IPO, TFB_UNIVERSE_USD_LINE and TFB_UNIVERSE_QUALITY, and to 1
+# for TFB_UNIVERSE_ADD_FOREIGN (foreign companies' US dollar lines join the
+# weekly additions). A lane still writes only when TFB_UNIVERSE_MAINT is
+# enforce; the row floor and cap stay in code. Rollback: set any of the four
+# Variables (off / observe / 0).
+#
 # VERSION 1.1.0 (2026-11-22) -- NEW LISTINGS AND THE PARKED LIST
 # scripts/universe_maintenance.py v1.1.0 adds two lanes, each with its own
 # repository Variable: TFB_UNIVERSE_IPO (priced US listings, seasoned 30 days,
@@ -203,12 +217,12 @@ jobs:
           # Optional tuning; empty = the script defaults (25 / SUN / 0 / 10 / 25).
           TFB_UNIVERSE_ADD_MAX: ${{ vars.TFB_UNIVERSE_ADD_MAX }}
           TFB_UNIVERSE_ADD_WEEKDAY: ${{ vars.TFB_UNIVERSE_ADD_WEEKDAY }}
-          TFB_UNIVERSE_ADD_FOREIGN: ${{ vars.TFB_UNIVERSE_ADD_FOREIGN }}
+          TFB_UNIVERSE_ADD_FOREIGN: ${{ vars.TFB_UNIVERSE_ADD_FOREIGN || '1' }}
           TFB_UNIVERSE_RED_DAYS: ${{ vars.TFB_UNIVERSE_RED_DAYS }}
           TFB_UNIVERSE_RETIRE_MAX: ${{ vars.TFB_UNIVERSE_RETIRE_MAX }}
           # v1.1.0 lanes: empty = observe (computed and reported, never written). A lane writes only
           # when TFB_UNIVERSE_MAINT is enforce AND its own switch is enforce; off = v1.0.0 exactly.
-          TFB_UNIVERSE_IPO: ${{ vars.TFB_UNIVERSE_IPO }}
+          TFB_UNIVERSE_IPO: ${{ vars.TFB_UNIVERSE_IPO || 'enforce' }}
           TFB_UNIVERSE_PARK: ${{ vars.TFB_UNIVERSE_PARK }}
           # Optional tuning; empty = the script defaults (5 / 30 / 180 / 1000 / 20).
           TFB_UNIVERSE_IPO_MAX: ${{ vars.TFB_UNIVERSE_IPO_MAX }}
@@ -216,6 +230,12 @@ jobs:
           TFB_UNIVERSE_IPO_MAX_DAYS: ${{ vars.TFB_UNIVERSE_IPO_MAX_DAYS }}
           TFB_UNIVERSE_IPO_MIN_CAP_M: ${{ vars.TFB_UNIVERSE_IPO_MIN_CAP_M }}
           TFB_UNIVERSE_PARK_DAYS: ${{ vars.TFB_UNIVERSE_PARK_DAYS }}
+          # v1.2.0 lanes (owner approval 8 Dec): empty = enforce. Weak names need the park lane on.
+          TFB_UNIVERSE_USD_LINE: ${{ vars.TFB_UNIVERSE_USD_LINE || 'enforce' }}
+          TFB_UNIVERSE_QUALITY: ${{ vars.TFB_UNIVERSE_QUALITY || 'enforce' }}
+          # Optional tuning; empty = the script defaults (1.00 USD / 50 = USD 50 million).
+          TFB_UNIVERSE_PENNY_USD: ${{ vars.TFB_UNIVERSE_PENNY_USD }}
+          TFB_UNIVERSE_MICRO_CAP_M: ${{ vars.TFB_UNIVERSE_MICRO_CAP_M }}
         run: |
           set -euo pipefail
           if [[ -z "${DEFAULT_SPREADSHEET_ID:-}" ]]; then
