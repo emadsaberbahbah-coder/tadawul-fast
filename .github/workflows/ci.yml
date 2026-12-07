@@ -2,7 +2,14 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.146 (2026-12-07) -- THE REBOUND LIST AS A SECOND SOURCE
+# VERSION 1.1.147 (2026-12-08) -- A SYNC THAT NEVER STARTED IS NOT A SYNC
+#
+# v1.1.147: run tests/test_sync_watchdog_v110.py (scripts/sync_watchdog.py
+# 1.1.0 [START-FAIL]: a run GitHub never started is not counted as a sync, one
+# prompt retry, red without a request after two in a row; the watchdog also
+# runs after each Consistency Check) in the lean lane, next to the 1.0.0 suite.
+#
+# (1.1.146, 2026-12-07: THE REBOUND LIST AS A SECOND SOURCE)
 #
 # v1.1.146: run tests/test_daily_plan_v1310_rebound.py (daily_plan 1.31.0
 # [REBOUND]: the rebound list's names through the plan's own rules in a weak
@@ -1757,6 +1764,7 @@ jobs:
             tests/test_sync_stamp_repair.py \
             tests/test_sync_portfolio_route_capacity.py \
             tests/test_sync_watchdog.py \
+            tests/test_sync_watchdog_v110.py \
             tests/test_collector_catchup.py \
             tests/test_daily_plan.py \
             tests/test_market_regime.py \

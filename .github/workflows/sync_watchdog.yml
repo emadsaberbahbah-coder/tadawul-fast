@@ -12,16 +12,32 @@
 # the dispatcher's slots are 8 hours apart). It writes nothing to the workbook.
 # This cron is late too; that only delays the safety net.
 # Rollback: set the repository variable TFB_SYNC_WATCHDOG=off.
+#
+# VERSION 1.1.0 (2026-12-08) -- A SYNC THAT NEVER STARTED IS NOT A SYNC
+# 7 Dec: the 22:22 Riyadh sync ended startup_failure (no job ever ran) and
+# v1.0.0 read it as a fresh start, so the evening sync was lost; this cron was
+# delivered only twice that day (03:46 and 16:11 UTC). scripts/sync_watchdog.py
+# 1.1.0 does not count a run that never started (startup_failure, or queued
+# with no job for TFB_SYNC_WATCHDOG_STUCK_MIN minutes, default 60), sends one
+# retry when that happened at most TFB_SYNC_WATCHDOG_RETRY_H hours ago
+# (default 3; 0 = off), and goes red without a request when two runs in a row
+# never started. The workflow now also runs after each Consistency Check (the
+# dispatcher sends one every hour at :51), so the check does not wait on this
+# cron; the cron stays as the backstop. Runs queue instead of cancelling each
+# other, so two triggers a few seconds apart can never send two requests.
 name: 🐕 Sync Watchdog
 
 on:
   schedule:
     - cron: "37 */2 * * *"
   workflow_dispatch:
+  workflow_run:
+    workflows: ["🧮 Consistency Check"]
+    types: [completed]
 
 concurrency:
   group: tfb-sync-watchdog
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 permissions:
   contents: read
@@ -50,6 +66,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           TFB_SYNC_WATCHDOG: ${{ vars.TFB_SYNC_WATCHDOG || 'on' }}
           TFB_SYNC_WATCHDOG_MAX_GAP_H: ${{ vars.TFB_SYNC_WATCHDOG_MAX_GAP_H || '10' }}
+          TFB_SYNC_WATCHDOG_RETRY_H: ${{ vars.TFB_SYNC_WATCHDOG_RETRY_H || '3' }}
+          TFB_SYNC_WATCHDOG_STUCK_MIN: ${{ vars.TFB_SYNC_WATCHDOG_STUCK_MIN || '60' }}
         run: |
           set -euo pipefail
           python scripts/sync_watchdog.py

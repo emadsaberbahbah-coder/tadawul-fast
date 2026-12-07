@@ -152,7 +152,7 @@ def test_w6_workflows():
     text = (ROOT / ".github" / "workflows" / "daily_sync.yml").read_text(encoding="utf-8")
     assert "# VERSION 1.0.13 (2026-11-10) -- THE DISPATCHER IS THE CLOCK" in text
     assert '#     - cron: "17 4,12,20 * * *"' in text                              # the rollback line
-    wdoc, won = _wf("sync_watchdog.yml")
+    wdoc, won = _wf("sync_watchdog.yml")  # 1.1.0 adds a workflow_run trigger (tests/test_sync_watchdog_v110.py)
     assert won["schedule"] == [{"cron": "37 */2 * * *"}] and "workflow_dispatch" in won
     assert wdoc["permissions"] == {"contents": "read", "actions": "write"}
     step = [s for s in wdoc["jobs"]["sync_watchdog"]["steps"] if "sync_watchdog.py" in (s.get("run") or "")][0]
@@ -162,4 +162,4 @@ def test_w6_workflows():
     adoc, _ = _wf("sync_outcome_audit.yml")
     cond = adoc["jobs"]["audit-scheduled-run"]["if"]
     assert "github.event.workflow_run.event == 'schedule' || github.event.workflow_run.event == 'workflow_dispatch'" in cond
-    assert wd.__version__ == "1.0.0"
+    assert wd.__version__.startswith("1.")
