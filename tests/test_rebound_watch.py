@@ -108,6 +108,41 @@ def test_r2_the_earnings_check():
     assert cands[0]["earn_days"] == 1
 
 
+def test_r2b_a_name_that_reported_lately_is_answered():
+    """1.1.0 [EARN-LAST]: the calendar lists a report only once it is announced, so a name that reported last week
+    has no next date. Its last report, 60 days old or less, says the next one is weeks away."""
+    day = NOW.date()
+    asked = []
+
+    def last(syms):
+        asked.append(list(syms))
+        return {"bbb.us": (day - dt.timedelta(days=6)).isoformat(),          # 6 days ago: clear
+                "CCC.US": (day - dt.timedelta(days=61)).isoformat(),         # 61 days ago: the next may be near
+                "DDD.US": (day + dt.timedelta(days=3)).isoformat(),          # a date ahead is not a last report
+                "EEE.US": "not a date"}
+    cands, _ = rw.screen(ROWS, rw.knobs(), NOW)
+    status, answered = rw.earnings(cands, day, lambda s: {"AAA.US": "2027-02-10"}, {}, last, 60)
+    assert asked == [["BBB.US", "CCC.US", "DDD.US", "EEE.US"]]               # only the names with no next date
+    assert (status, answered) == ("checked", 2)                              # AAA (next) and BBB (last): 2 of 5
+    by = {c["symbol"]: c for c in cands}
+    assert by["BBB.US"]["earn_date"] == "reported %s" % (day - dt.timedelta(days=6)).isoformat()
+    assert by["BBB.US"]["earn_days"] is None                                 # never left out for it
+    assert by["AAA.US"]["earn_date"] == "2027-02-10" and by["CCC.US"]["earn_date"] == "" and by["DDD.US"]["earn_date"] == ""
+    left = rw.build_list(cands, rw.knobs())
+    assert by["BBB.US"]["list_rank"] and not any(w.startswith("earnings") for w in left)   # on the list, not left out
+    # 0 days, or no reader, is 1.0.0; a reader that fails changes nothing else
+    for args in ((last, 0), (None, 60)):
+        cands, _ = rw.screen(ROWS, rw.knobs(), NOW)
+        assert rw.earnings(cands, day, lambda s: {"AAA.US": "2027-02-10"}, {}, *args) == ("unchecked", 1)
+        assert all(not c["earn_date"].startswith("reported") for c in cands)
+
+    def boom(syms):
+        raise OSError("network")
+    cands, _ = rw.screen(ROWS, rw.knobs(), NOW)
+    assert rw.earnings(cands, day, lambda s: {"AAA.US": "2027-02-10"}, {}, boom, 60) == ("unchecked", 1)
+    assert rw.knobs()["earn_clear_d"] == 60
+
+
 # ----------------------------------------------------------------------------- R3
 def test_r3_the_list_and_arm_e():
     k = dict(rw.knobs(), list_n=3)
@@ -257,7 +292,7 @@ def test_r5_a_whole_run_freezes_and_writes(capsys):
     assert {r["captured_at"] for r in rows} == {"2026-11-30T04:20:00Z"} and {r["ccy"] for r in rows} == {"USD"}
     page = book.tabs["Rebound_Watch"].values
     assert page[0][0].startswith("REBOUND WATCH - US names 20-50 % under their 52-week high")
-    assert "Cut 2026-11-30 07:20 Riyadh (for the US session of 2026-11-30) | rebound_watch 1.0.0 | OBSERVE ONLY" \
+    assert "Cut 2026-11-30 07:20 Riyadh (for the US session of 2026-11-30) | rebound_watch 1.1.0 | Arm E of" \
         in page[1][0]
     assert "on the list 3" in page[2][0] and page[3][0].startswith("Earnings check: checked")
     head = [r[0] for r in page].index("List")
@@ -269,7 +304,8 @@ def test_r5_a_whole_run_freezes_and_writes(capsys):
     assert any("Left out for earnings within 7 day(s)" in str(r[0]) and "DDD.US (2026-12-02)" in str(r[0])
                for r in page)
     assert all(len(r) == rw.WIDTH for r in page)
-    assert any("first look is the 8 Dec review" in str(r[0]) for r in page)
+    assert any("From 7 Dec 2026 the Daily Plan reads it" in str(r[0]) for r in page)      # 1.0.1
+    assert "the Daily Plan may take one of the first names at half the usual size" in page[1][0]
 
 
 def test_r5_once_a_day_the_weekend_and_the_switches(monkeypatch, capsys):
@@ -325,7 +361,7 @@ def test_r5_failures(capsys):
 # ----------------------------------------------------------------------------- R6
 def test_r6_source_workflow_pin_and_lane():
     src = Path(rw.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and rw.__version__ == "1.0.0" and "v1.0.0 (2026-11-29)" in src
+    assert src.isascii() and rw.__version__ == "1.1.0" and "v1.0.0 (2026-11-29)" in src and "v1.1.0 (2026-12-07)" in src
     names = [f["name"] for f in rw.SCHEMA]
     assert len(names) == len(set(names)) and names[0] == "plan_date" and rw.SPEC[1] == "plan_date"
     assert {"arm_e", "qty", "zone_high", "stop", "list_rank", "cut_at", "symbol", "ccy"} <= set(names)
@@ -342,7 +378,7 @@ def test_r6_source_workflow_pin_and_lane():
     assert env["TFB_REBOUND_WATCH"] == "${{ vars.TFB_REBOUND_WATCH || 'on' }}"
     assert env["EODHD_API_KEY"] == "${{ secrets.EODHD_API_KEY }}" and env["TFB_CALENDAR_ENABLED"] == "1"
     for name, default in (("MIN_MCAP_B", "2"), ("FALL_MIN", "20"), ("FALL_MAX", "50"), ("MIN_UPSIDE", "25"),
-                          ("EARN_DAYS", "7"), ("PER_SECTOR", "2"), ("LIST", "20"), ("BUY", "3"),
+                          ("EARN_DAYS", "7"), ("EARN_CLEAR_D", "60"), ("PER_SECTOR", "2"), ("LIST", "20"), ("BUY", "3"),
                           ("TICKET_SAR", "8000"), ("STOP_PCT", "8"), ("MAX_AGE_H", "36")):
         assert env["TFB_REBOUND_" + name] == "${{ vars.TFB_REBOUND_%s || '%s' }}" % (name, default)
     manifest = (root / "scripts/verify_deployment.py").read_text(encoding="utf-8")

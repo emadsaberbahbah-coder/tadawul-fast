@@ -4,6 +4,19 @@ scripts/rebound_watch.py
 ================================================================================
 TFB Rebound Watch - the US names that fell hard and that analysts still see well above the price (observe only)
 --------------------------------------------------------------------------------
+v1.1.0 (2026-12-07)
+  WHY: owner, 7 Dec 15:06 Riyadh (in Arabic): apply the proposed updates to the live system now; no purchase or sale
+       without a review first. From daily_plan 1.31.0 [REBOUND] the Daily Plan reads this list while the US market is
+       weak or in a shock and may buy one of its first names at half the usual size. Read that afternoon: the
+       earnings check had read "unchecked" on each of the list's six days, and none of the first five names carried
+       a date on five of them. The EODHD calendar lists a report only once the company has announced it, so a name
+       that reported last week has no "next" date for about two months.
+  [EARN-LAST] For a name with no next date, the calendar's last report is read (EARN_LOOKBACK days back). A report
+       in the last TFB_REBOUND_EARN_CLEAR_D (60) days means the next one is weeks away: the name's earnings cell
+       reads "reported YYYY-MM-DD", it counts as answered, and it is not left out. 0 turns the read off (= 1.0.0).
+       A name with neither date stays on the list as before; the Daily Plan does not buy it.
+  The page's words: it said "observe only" and "real money after four weeks"; it now says what the plan does with
+       the list. The screen's other tests, the list's order, the freeze and arm E's rules are unchanged.
 v1.0.0 (2026-11-29)
   WHY: owner, 29 Nov 2026 11:26 Riyadh (in Arabic): is the market's fall temporary, and if so are there names that
        fell a lot and should rise more soon? About 14 investable names out of more than 6,000 on the Global page - is
@@ -37,7 +50,8 @@ ENV
     DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_DATASET (tfb_archive),
     TFB_BQ_LOCATION (US), EODHD_API_KEY with TFB_CALENDAR_ENABLED=1 (the earnings check), TFB_REBOUND_WATCH (on | off),
     TFB_REBOUND_MIN_MCAP_B (2), TFB_REBOUND_FALL_MIN (20), TFB_REBOUND_FALL_MAX (50), TFB_REBOUND_MIN_UPSIDE (25),
-    TFB_REBOUND_EARN_DAYS (7), TFB_REBOUND_PER_SECTOR (2), TFB_REBOUND_LIST (20), TFB_REBOUND_BUY (3),
+    TFB_REBOUND_EARN_DAYS (7), TFB_REBOUND_EARN_CLEAR_D (60; 0 = no last-report read), TFB_REBOUND_PER_SECTOR (2),
+    TFB_REBOUND_LIST (20), TFB_REBOUND_BUY (3),
     TFB_REBOUND_TICKET_SAR (8000), TFB_REBOUND_STOP_PCT (8), TFB_REBOUND_MAX_AGE_H (36).
 Exit: 0 frozen and written (or already frozen today, a weekend day, a dry run, switched off), 1 the page was written
       but the list was not frozen, 2 a read or the write failed.
@@ -60,7 +74,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -77,6 +91,7 @@ NEED = ("Symbol", "Exchange", "Currency", "Current Price", "52W High", "Market C
 DATA_BLOCKS = ("identity unverified", "stale price")      # a block reason that says the price itself is not sound
 EARN_COVERAGE = 0.25                                       # under this share answered, the earnings check is unchecked
 EARN_LOOKAHEAD = 100                                       # days asked of the calendar (most names have a date)
+EARN_LOOKBACK = 100                                        # 1.1.0 [EARN-LAST]: days back for the last report
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 _SYM_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,19}$")
 _SLEEP = time.sleep
@@ -188,6 +203,7 @@ def knobs() -> Dict[str, Any]:
         "fall_max": _env_num("TFB_REBOUND_FALL_MAX", 50.0, 1.0, 99.0),
         "min_upside": _env_num("TFB_REBOUND_MIN_UPSIDE", 25.0, 0.0, 500.0),
         "earn_days": int(_env_num("TFB_REBOUND_EARN_DAYS", 7, 0, 30)),
+        "earn_clear_d": int(_env_num("TFB_REBOUND_EARN_CLEAR_D", 60, 0, 90)),      # 1.1.0 [EARN-LAST]: 0 = off
         "per_sector": int(_env_num("TFB_REBOUND_PER_SECTOR", 2, 1, 50)),
         "list_n": int(_env_num("TFB_REBOUND_LIST", 20, 1, 100)),
         "buy_n": int(_env_num("TFB_REBOUND_BUY", 3, 0, 20)),
@@ -291,11 +307,29 @@ def eodhd_earnings(symbols: Sequence[str], days_ahead: int = EARN_LOOKAHEAD) -> 
     return cp._run_sync(cp.fetch_earnings_map(list(symbols), days_ahead))
 
 
+def eodhd_last_earnings(symbols: Sequence[str], days_back: int = EARN_LOOKBACK) -> Dict[str, str]:  # pragma: no cover
+    """1.1.0 [EARN-LAST]: {SYMBOL: its last earnings report's date} from the EODHD calendar ({} without the key)."""
+    import logging  # noqa: PLC0415
+    from core.providers import calendar_provider as cp  # noqa: PLC0415
+    logging.getLogger("core.providers.calendar_provider").setLevel(logging.CRITICAL + 1)
+    got = cp._run_sync(cp.fetch_last_earnings_map(list(symbols), days_back)) or {}
+    return {s: v["last_earnings_date"] for s, v in got.items() if isinstance(v, dict) and v.get("last_earnings_date")}
+
+
+def _iso_day(v: Any) -> Optional[_dt.date]:
+    try:
+        return _dt.date.fromisoformat(text(v)[:10]) if v else None
+    except ValueError:
+        return None
+
+
 def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callable[..., Dict[str, str]],
-             calendar: Dict[str, Dict[str, Any]]) -> Tuple[str, int]:
+             calendar: Dict[str, Dict[str, Any]], fetch_last: Optional[Callable[..., Dict[str, str]]] = None,
+             clear_d: int = 0) -> Tuple[str, int]:
     """Set earn_date / earn_days on each candidate; (checked | unchecked, the names the calendar answered for).
     The EODHD calendar first; under a quarter answered, the check is 'unchecked' and the workbook's own
-    Calendar_Events fills the names it carries."""
+    Calendar_Events fills the names it carries. 1.1.0 [EARN-LAST]: with `fetch_last` and `clear_d` above 0, a name
+    with no next date whose last report is `clear_d` days old or less reads 'reported YYYY-MM-DD' and is answered."""
     syms = [c["symbol"] for c in cands]
     try:
         got = fetch(syms) if syms else {}
@@ -303,7 +337,18 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
         _out("WARNING: the earnings calendar failed (%s)" % type(e).__name__)
         got = {}
     got = {text(s).upper(): v for s, v in (got or {}).items()}
-    answered = sum(1 for s in syms if s in got)
+    last: Dict[str, _dt.date] = {}
+    ask = [s for s in syms if s not in got] if fetch_last is not None and clear_d > 0 else []
+    if ask:
+        try:
+            for s, v in (fetch_last(ask) or {}).items():
+                d0 = _iso_day(v)
+                if d0 is not None and 0 <= (plan_day - d0).days <= clear_d:
+                    last[text(s).upper()] = d0
+        except Exception as e:  # noqa: BLE001 - the names keep an empty cell, as in 1.0.0
+            _out("WARNING: the last-report read failed (%s)" % type(e).__name__)
+            last = {}
+    answered = sum(1 for s in syms if s in got or s in last)
     status = "checked" if syms and answered >= EARN_COVERAGE * len(syms) else "unchecked"
     for c in cands:
         d = None
@@ -320,6 +365,8 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
         c["earn_date"] = d.isoformat() if d else ""
         c["earn_days"] = days
         c["earn_status"] = status
+        if d is None and c["symbol"] in last:                       # 1.1.0 [EARN-LAST]: the next one is weeks away
+            c["earn_date"] = "reported %s" % last[c["symbol"]].isoformat()
     return status, answered
 
 
@@ -444,16 +491,19 @@ def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]]
     listed = sorted([c for c in cands if c.get("list_rank")], key=lambda c: c["list_rank"])
     out = [line("REBOUND WATCH - US names %g-%g %% under their 52-week high that analysts still see %g %% or more above "
                 "the price" % (k["fall_min"], k["fall_max"], k["min_upside"])),
-           line("Cut %s Riyadh (%s) | rebound_watch %s | OBSERVE ONLY: arm E of the Paper_Book page buys the top %d on "
-                "paper; no real order comes from this page - only the Today Action Plan gives orders."
+           line("Cut %s Riyadh (%s) | rebound_watch %s | Arm E of the Paper_Book page buys the top %d on paper. While "
+                "the US market is weak or in a shock the Daily Plan may take one of the first names at half the usual "
+                "size; only the Today Action Plan gives orders, each one after a review."
                 % (cut, session_note, __version__, k["buy_n"])),
            line("Funnel: " + funnel_text(funnel) +
                 " | no earnings within %d day(s) %d | on the list %d" % (
                     k["earn_days"], sum(1 for c in cands if not text(c.get("left_out")).startswith("earnings")),
                     len(listed))),
-           line("Earnings check: %s (the EODHD calendar answered for %d of %d name(s)%s)" % (
+           line("Earnings check: %s (the EODHD calendar answered for %d of %d name(s)%s)%s" % (
                status, answered, len(cands),
-               "" if status == "checked" else "; Calendar_Events used for the names it carries"))]
+               "" if status == "checked" else "; Calendar_Events used for the names it carries",
+               (" | 'reported <date>' = its last report, %d days ago or less: the next one is weeks away"
+                % k["earn_clear_d"]) if k.get("earn_clear_d") else ""))]
     if left:
         out.append(line("Left out after the upside screen: " + ", ".join("%s %d" % (w, n) for w, n in sorted(left.items()))))
     out += [line("Note: " + n) for n in notes]
@@ -485,9 +535,10 @@ def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]]
               "over the price, a stop %g %% under it, out at the stop or the paper book's horizon - the same rules "
               "as the other arms, on the same capital, beside the Daily Plan, the upside arm, doing nothing and SPY."
               % (k["buy_n"], "{:,.0f}".format(k["ticket_sar"]), k["stop_pct"]),
-              "The list is frozen once a US weekday in BigQuery rebound_watch_log and never redrawn. Real money only "
-              "with the owner's approval after about four weeks of the paper record; the first look is the 8 Dec "
-              "review. Not investment advice."):
+              "The list is frozen once a US weekday in BigQuery rebound_watch_log and never redrawn. From 7 Dec 2026 "
+              "the Daily Plan reads it (its first names, re-checked on the day's price, through the plan's own rules, "
+              "the size halved) while the US market is weak or in a shock; the paper record had five days then, so the "
+              "weekly review measures it forward. Not investment advice."):
         out.append(line(h))
     return out
 
@@ -496,7 +547,7 @@ def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]]
 # The run
 # ----------------------------------------------------------------------------- #
 def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime] = None, query=None,
-             ensure=None, load=None, fetch_earnings=None) -> int:
+             ensure=None, load=None, fetch_earnings=None, fetch_last_earnings=None) -> int:
     now = now or _dt.datetime.now(UTC)
     if not enabled():
         _out("TFB_REBOUND_WATCH is off: nothing read, nothing written")
@@ -595,7 +646,10 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         _out("ERROR: %s has none of the rows or columns the screen needs; nothing written" % SOURCE_TAB)
         return 2
     cands, funnel = screen(rows, k, now)
-    status, answered = earnings(cands, plan_day, fetch_earnings or eodhd_earnings, cal)
+    # 1.1.0 [EARN-LAST]: the live run reads the last reports too; a run given its own calendar reads only what it gives
+    fetch_last = fetch_last_earnings if fetch_last_earnings is not None else (
+        eodhd_last_earnings if fetch_earnings is None else None)
+    status, answered = earnings(cands, plan_day, fetch_earnings or eodhd_earnings, cal, fetch_last, k["earn_clear_d"])
     left = build_list(cands, k)
     listed = sum(1 for c in cands if c["list_rank"])
     sectors = len({c["sector"] or "?" for c in cands if c["list_rank"]})

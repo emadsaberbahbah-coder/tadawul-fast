@@ -223,6 +223,39 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.31.0 (2026-12-07): A SECOND SOURCE OF NAMES IN A WEAK OR SHOCKED MARKET - THE REBOUND LIST (owner, Mon 7 Dec 15:06
+Riyadh, the same message as 1.30.0: apply every proposed update to the live system now and measure it; no purchase or
+sale without a review first). At an analyst upside of 30 % and a risk score under 30 the engine's own list gives the
+plan almost no name while the US market falls: its score keeps a fallen name at HOLD, REDUCE or SELL. The review of
+that afternoon read 59 weeks of prices: the names 20 to 50 % under their high gave 2.1 to 2.6 points more than the
+average name over four weeks in a weak or shocked market, and in November the names of the rebound list's screen gave
+3.1 points more. The list's paper arm has five days of record, mixed: the rule is read back, not proven forward.
+  [REBOUND] TFB_PLAN_REBOUND off (the code's default: no read, value for value 1.30.0) | on. With on, after the cut
+  of the engine's list, the plan reads the Rebound_Watch page (scripts/rebound_watch.py: US names of 2 B USD or more,
+  20 to 50 % under their 52-week high, an analyst target 25 % or more above the price, no earnings within 7 days, at
+  most 2 a sector; frozen once a US weekday) and buys from it when ALL of these hold:
+    - the state rule is enforced and reads the US market as weak or in a shock, and the deep-fall guard does not hold;
+    - the list was cut TFB_PLAN_REBOUND_MAX_AGE_D (4) days ago or less;
+    - the plan's own picks leave a seat (TFB_PLAN_REBOUND_PICKS, 1 a cut, inside the state rule's count).
+  The first TFB_PLAN_REBOUND_TOP (5) names of the list are read in the list's order and re-checked on today's price:
+  still TFB_PLAN_REBOUND_FALL_MIN to _MAX (20-50) % under the high, no earnings inside the plan's window, not on the
+  engine's list, not a sector the day's picks already fill. TFB_PLAN_REBOUND_NEED_EARN on (default) | off: a name
+  the list gives no earnings date for is not bought - its window cannot be checked. A date counts when it is the
+  next report's and ahead, or the last report's ("reported YYYY-MM-DD", rebound_watch 1.1.0) and
+  TFB_PLAN_REBOUND_EARN_CLEAR_D (60) days old or less on the plan's day: the next report is then weeks away. (Read
+  on 7 Dec: the list's earnings calendar answered for under a quarter of its names on each of its six days, and
+  none of the first five carried a date; the calendar lists a report only once it is announced.) What is left
+  goes through decide() itself - a second
+  pass with the cash and the holdings as the first pass left them - so every other rule of the plan applies as it
+  stands: the evidence rule's analyst upside (the risk limit alone is lifted: the list's screen stands in for it),
+  the regime rule's block list, the cool-down, the re-entry test, the dividend tax, the sector limit with holdings,
+  the cash floor, the minimum ticket, the Exit Plan's stop. The size is TFB_PLAN_REBOUND_SIZE_PCT (50) % of the
+  usual one, or the state rule's cut when that is smaller. The targets are the analyst target's (half way, and all
+  of it). A pick from the list is a PICK row like any other, rank 900 + its place on the list, and its first label
+  says where it came from and what the engine says of it. The names of the list that wait are not written to the
+  ledger (they are not the engine's qualified names); the run log counts them by reason, with no symbol.
+  Rollback: repository Variable TFB_PLAN_REBOUND=off.
+
 1.30.0 (2026-12-07): ONE NAME A SECTOR A DAY; THE WORKFLOW ASKS FOR AN ANALYST UPSIDE OF 30 % (owner, Mon 7 Dec 15:06
 Riyadh, in Arabic: apply every required and proposed update to the live system now, measure, and correct the live
 system where it is wrong; no purchase or sale without a review first). The review of that afternoon read the buy list
@@ -654,7 +687,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.30.0"
+__version__ = "1.31.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -695,6 +728,9 @@ READ_RETRY_S = 20
 OK_OUTPUTS = ("EXECUTABLE", "QUALIFIED_UNFUNDED", "HELD", "WITHHELD", "NO_TRADE", "EMPTY")
 RECORD_TAB = "Forecast_Record"                                                   # 1.12.0 [HONEST]
 NEWS_GATE_TAB = "_News_Gate"                                                     # 1.17.0 [SECTOR-WATCH]
+REBOUND_TAB = "Rebound_Watch"                                                    # 1.31.0 [REBOUND]
+REBOUND_RANK = 900                                                               # a list pick's rank = this + its place
+REBOUND_STATES = ("weak", "shock")                                               # the states the list is bought in
 RECORD_NEED = ("Market", "Horizon", "Band", "Period", "Calls", "Days", "Delivered %", "Reading")
 HONEST_HORIZONS = (("1M", "fp1m"), ("3M", "fp3m"))
 
@@ -865,6 +901,11 @@ def state_mode() -> str:
     """1.27.0 [STATE]: off (default) | observe | enforce; any other word is off."""
     v = _env("TFB_PLAN_STATE", "off").lower()
     return v if v in ("off", "observe", "enforce") else "off"
+
+
+def rebound_mode() -> str:
+    """1.31.0 [REBOUND]: off (default) | on; any other word is off."""
+    return "on" if _env("TFB_PLAN_REBOUND", "off").strip().lower() == "on" else "off"
 
 
 def state_unread_mode() -> str:
@@ -1296,6 +1337,15 @@ def knobs() -> Dict[str, Any]:
         "honest": honest_mode(),                                                  # 1.12.0 [HONEST]
         "sector_held_max": int(_env_num("TFB_PLAN_SECTOR_HELD_MAX", 0, 0, 20)),   # 1.10.0: 0 = off
         "sector_day_max": int(_env_num("TFB_PLAN_SECTOR_DAY_MAX", 0, 0, 20)),     # 1.30.0 [SECTOR-DAY]: 0 = the board's
+        "rebound": rebound_mode(),                                                # 1.31.0 [REBOUND]
+        "rebound_top": int(_env_num("TFB_PLAN_REBOUND_TOP", 5, 1, 20)),
+        "rebound_picks": int(_env_num("TFB_PLAN_REBOUND_PICKS", 1, 1, 3)),
+        "rebound_size_pct": _env_num("TFB_PLAN_REBOUND_SIZE_PCT", 50, 1, 100),
+        "rebound_max_age_d": int(_env_num("TFB_PLAN_REBOUND_MAX_AGE_D", 4, 0, 10)),
+        "rebound_fall_min": _env_num("TFB_PLAN_REBOUND_FALL_MIN", 20, 0, 95),
+        "rebound_fall_max": _env_num("TFB_PLAN_REBOUND_FALL_MAX", 50, 0, 95),
+        "rebound_need_earn": _env("TFB_PLAN_REBOUND_NEED_EARN", "on").strip().lower() not in ("off", "0", "false", "no"),
+        "rebound_earn_clear_d": int(_env_num("TFB_PLAN_REBOUND_EARN_CLEAR_D", 60, 0, 90)),
         "roi_cap_pct": _env_num("TFB_PLAN_ROI_CAP_PCT", 34, 20, 100),
         "exdiv_shift": _env("TFB_PLAN_EXDIV_SHIFT", "on").lower() not in ("off", "0", "false", "no"),  # 1.15.0
         "keep_size": (_env("TFB_PLAN_KEEP_SIZE", "observe").lower()                # 1.16.0 [KEEP-SIZE]
@@ -1563,8 +1613,9 @@ def rules_line(k: Dict[str, Any], mps: int) -> str:
     upside and the two sector limits (the risk limit follows the market's state: the state line names it). Limits
     only: no name, no amount."""
     held = int(k.get("sector_held_max", 0) or 0)
-    return ("rules in force: evidence rule %s (analyst upside %g%% or more) | one sector: %d a day, %s with holdings"
-            % (k.get("ev_mode", "off"), k.get("ev_upside_min", 0), int(mps), ("%d" % held) if held > 0 else "no limit"))
+    return ("rules in force: evidence rule %s (analyst upside %g%% or more) | one sector: %d a day, %s with holdings%s"
+            % (k.get("ev_mode", "off"), k.get("ev_upside_min", 0), int(mps), ("%d" % held) if held > 0 else "no limit",
+               " | rebound list: on" if k.get("rebound", "off") == "on" else ""))           # 1.31.0 [REBOUND]
 
 
 def read_sources(grids: Sequence[Sequence[Sequence[Any]]]) -> Dict[str, Dict[str, Any]]:
@@ -2521,7 +2572,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
         fee = (costm == "on") if fee is None else fee                           # 1.25.0 [COST]
         chosen: List[Dict[str, Any]] = []
         left: List[Tuple[Dict[str, Any], Tuple]] = []
-        per: Dict[str, int] = {}
+        # 1.31.0 [REBOUND]: the second pass starts from the sectors the first pass's picks took that day
+        per: Dict[str, int] = dict(k.get("sector_day_used") or {})
         n_cut = 0                                                               # 1.27.0: the names the state rule cut
         for c in names:
             shown = c["sector"] or "?"
@@ -2838,6 +2890,180 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             "per_pick": alloc, "ranker": ranker, "keep_size": keep_info,
             "confirm": conf, "group_cap": grp, "ready": rdy, "lot_at_cost": lac, "choice": ch, "reentry": ren,
             "reentry_test": rtest, "seat_wait": swt, "cost": cst}
+
+
+# 1.31.0 [REBOUND] ----------------------------------------------------------------
+_REBOUND_CUT_RE = re.compile(r"\bCut (\d{4}-\d{2}-\d{2})\b")
+
+
+def read_rebound(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
+    """PURE (1.31.0). The Rebound_Watch page as {"cut": the day the list was cut or None, "rows": [{"list", "symbol",
+    "name", "sector", "high52", "engine", "earn", "earn_last"}] in the list's order}. "earn" is the next earnings
+    date; "earn_last" the last report's, when the cell reads 'reported YYYY-MM-DD' (rebound_watch 1.1.0). A page
+    with no list reads as no row."""
+    rows = [list(r) for r in values]
+    cut = None
+    for r in rows[:4]:
+        m = _REBOUND_CUT_RE.search(text(cell(r, 0)))
+        if m:
+            cut = parse_date(m.group(1))
+            break
+    hdr = next((i for i, r in enumerate(rows) if text(cell(r, 0)) == "List" and "Symbol" in [text(c) for c in r]), None)
+    out: List[Dict[str, Any]] = []
+    if hdr is None:
+        return {"cut": cut, "rows": out}
+    col = {text(c): i for i, c in enumerate(rows[hdr]) if text(c)}
+    for r in rows[hdr + 1:]:
+        place, sym = num(cell(r, col.get("List"))), text(cell(r, col.get("Symbol"))).upper()
+        if place is None or not sym or " " in sym:
+            break
+        earn = text(cell(r, col.get("Next earnings")))
+        reported = earn.lower().startswith("reported ")
+        out.append({"list": int(place), "symbol": sym, "name": text(cell(r, col.get("Name"))),
+                    "sector": text(cell(r, col.get("Sector"))), "high52": num(cell(r, col.get("52W high"))),
+                    "engine": text(cell(r, col.get("Engine says"))),
+                    "earn": None if reported else parse_date(cell(r, col.get("Next earnings"))),
+                    "earn_last": parse_date(earn[9:].strip()) if reported else None})
+    return {"cut": cut, "rows": out}
+
+
+def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today: _dt.date, k: Dict[str, Any],
+                 seen: Sequence[str], per: Dict[str, int], max_per_sector: int
+                 ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """PURE (1.31.0). The first TFB_PLAN_REBOUND_TOP names of the list, re-checked on today's source price, as rows
+    decide() reads (rank 900 + the place on the list), with the count of the names left out by each reason. `seen` =
+    the names the engine's list already carries (its own pass decided them); `per` = the day's picks by sector."""
+    rows: List[Dict[str, Any]] = []
+    left: Dict[str, int] = {}
+    known = {text(x).upper() for x in seen}
+
+    def leave(why: str) -> None:
+        left[why] = left.get(why, 0) + 1
+
+    for r in list(reb.get("rows") or [])[:max(1, int(k.get("rebound_top", 5)))]:
+        sym = r["symbol"]
+        src = sources.get(sym) or {}
+        price, high = num(src.get("price")), r.get("high52")
+        sec = r.get("sector") or src.get("sector") or ""
+        if sym in known:
+            leave("on the engine's list")
+        elif not price or price <= 0 or not high or high <= 0:
+            leave("no price today or no 52-week high")
+        elif not k["rebound_fall_min"] <= (1.0 - price / high) * 100.0 <= k["rebound_fall_max"]:
+            leave("no longer %g-%g%% under its high" % (k["rebound_fall_min"], k["rebound_fall_max"]))
+        elif r.get("earn") is not None and 0 <= (r["earn"] - today).days <= k["earn_days"]:
+            leave("earnings inside the window")
+        elif k.get("rebound_need_earn", True) and not (
+                (r.get("earn") is not None and r["earn"] >= today)
+                or (r.get("earn_last") is not None
+                    and 0 <= (today - r["earn_last"]).days <= int(k.get("rebound_earn_clear_d", 60)))):
+            leave("no earnings date ahead on the list")              # the window cannot be checked: not bought
+        elif per.get(sector_key(sec) or "?", 0) >= max(1, max_per_sector):
+            leave("sector cap")
+        else:
+            rows.append({"rank": REBOUND_RANK + r["list"], "symbol": sym,
+                         "name": r.get("name") or src.get("name") or "", "market": "NYSE/NASDAQ", "sector": sec,
+                         "roi12": None, "risk": "", "score": None, "rel": None,
+                         "selected": True, "why": "",
+                         "rebound": {"list": r["list"], "under": round((1.0 - price / high) * 100.0, 1),
+                                     "engine": r.get("engine") or "?", "earn": r.get("earn"),
+                                     "earn_last": r.get("earn_last")}})
+    return rows, left
+
+
+def second_source(plan: Dict[str, Any], reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]],
+                  cal: Dict[str, Dict[str, Any]], lots: Dict[str, Any], cash_sar: float, max_per_sector: int,
+                  k: Dict[str, Any], today: _dt.date,
+                  stops_of: Optional[Callable[[Sequence[Dict[str, Any]]], Dict[str, Dict[str, Any]]]] = None
+                  ) -> Dict[str, Any]:
+    """1.31.0 [REBOUND]. The rebound list's names the plan buys beside the engine's: appended to plan["picks"]. It
+    writes nothing else of the plan and never raises on a list it cannot use: it says why in "why". Returns {"mode",
+    "read", "tried", "picked", "why", "left", "line"}; "line" is the run log's (counts and rule words, no symbol, no
+    amount). The names go through decide() - every rule of the plan but the evidence rule's risk limit."""
+    out: Dict[str, Any] = {"mode": k.get("rebound", "off"), "read": 0, "tried": 0, "picked": 0, "why": "", "left": {}}
+
+    def done(why: str = "") -> Dict[str, Any]:
+        out["why"] = why
+        left = "; ".join("%d %s" % (n, w) for w, n in sorted(out["left"].items()))
+        out["line"] = "rebound source %s: %s" % (out["mode"], ("not read - " + why) if why and not out["read"] else (
+            "%d name(s) read, %d through the re-check, %d bought%s%s" % (
+                out["read"], out["tried"], out["picked"], (" - " + why) if why else "",
+                (" | left out: " + left) if left else "")))
+        return out
+
+    if out["mode"] == "off":
+        return done("switched off")
+    st = k.get("state") or {}
+    if not st.get("applies") or st.get("mode") != "enforce":
+        return done("the state rule is not enforced or the market's state was not read")
+    if st.get("state") not in REBOUND_STATES:
+        return done("the US market reads %s: the list is bought only while it is weak or in a shock" % (
+            st.get("state") or "?"))
+    if st.get("hold"):
+        return done("the deep-fall guard holds every new US buy")
+    if reb.get("why"):
+        return done(text(reb["why"]))
+    cut = reb.get("cut")
+    age = (today - cut).days if cut is not None else None
+    if age is None or age < 0 or age > int(k.get("rebound_max_age_d", 4)):
+        return done("the list %s (limit %d day(s))" % (
+            "carries no cut date" if age is None else "is %d day(s) old" % age, int(k.get("rebound_max_age_d", 4))))
+    ccy = tuple(st.get("ccy", ()))
+    cut_count = float(st.get("size_mult", 1.0) or 1.0) < 1.0
+    allowed = min(k["picks"], st.get("picks") or k["picks"]) if cut_count else k["picks"]
+    seats = min(int(k.get("rebound_picks", 1)), allowed - sum(1 for p in plan["picks"] if p.get("ccy") in ccy),
+                k["picks"] - len(plan["picks"]))
+    if seats <= 0:
+        return done("the plan's own pick(s) hold the day's seat(s)")
+    per: Dict[str, int] = {}
+    for p in plan["picks"]:
+        sec = sector_key(p.get("sector")) or "?"
+        per[sec] = per.get(sec, 0) + 1
+    qual2, out["left"] = rebound_rows(reb, sources, today, k,
+                                      [c.get("symbol") for c in plan["picks"] + plan["pipeline"]], per, max_per_sector)
+    out["read"] = min(len(reb.get("rows") or []), max(1, int(k.get("rebound_top", 5))))
+    out["tried"] = len(qual2)
+    if not qual2:
+        return done("no name of the list passed the re-check" if out["read"] else "the list is empty")
+    size = max(0.01, min(1.0, float(k.get("rebound_size_pct", 50)) / 100.0, float(st.get("size_mult", 1.0) or 1.0)))
+    st2 = dict(st, risk_max=101.0, size_mult=size, picks=seats, hold=False,
+               words="the second source (the rebound list) buys %g%% of the usual size, %d name(s) a cut; the list's "
+                     "own screen stands in for the risk limit" % (size * 100.0, seats))
+    stops: Dict[str, Dict[str, Any]] = {}
+    if stops_of is not None:
+        try:
+            stops = dict(stops_of(qual2) or {})
+        except Exception:  # noqa: BLE001 - a stop that cannot be read is TFB_PLAN_STOP_PCT, as for any name
+            stops = {}
+    # the first pass's picks are in the second pass's account: their sectors count against the day's cap and, with
+    # the holdings, against the limit with holdings ("sector_day_used"); their cost is out of the cash and in the
+    # holdings' value, by symbol too, so the group cap reads them (Codex P2 x2 on #1206)
+    k2 = dict(k, picks=seats, state=st2, ranker="engine", stable="off", confirm="off", ready="on", choice="off",
+              seat_wait="off", roi_cap="off", keep_size="off", prior_sizes={}, confirm_history={},
+              honest="observe" if k.get("honest") == "enforce" else k.get("honest", "off"),
+              stop_by=dict(k.get("stop_by") or {}, **stops), sector_day_used=dict(per))
+    spent = sum(float(p.get("alloc_sar") or 0.0) for p in plan["picks"])
+    mv_by = dict(lots.get("mv_by") or {})
+    for p in plan["picks"]:
+        mv_by[p["symbol"]] = mv_by.get(p["symbol"], 0.0) + float(p.get("alloc_sar") or 0.0)
+    lots2 = dict(lots, mv_sar=float(lots.get("mv_sar", 0.0) or 0.0) + spent, mv_by=mv_by)
+    p2 = decide(qual2, sources, cal, lots2, max(0.0, cash_sar - spent), max_per_sector, k2)
+    for p in p2["picks"][:seats]:
+        rb = p.get("rebound") or {}
+        p["labels"].insert(0, "SECOND SOURCE - the rebound list of %s, place %d: %s%% under its 52-week high; the "
+                              "engine's own call on it is %s; %s. %g%% of the usual size. Review it before any "
+                              "order" % (
+                                  cut.isoformat(), rb.get("list", 0), fmt(rb.get("under"), 1), rb.get("engine", "?"),
+                                  ("next earnings %s" % rb["earn"].isoformat()) if rb.get("earn") else
+                                  ("last reported %s" % rb["earn_last"].isoformat()) if rb.get("earn_last") else
+                                  "no earnings date on the list", size * 100.0))
+        plan["picks"].append(p)
+        out["picked"] += 1
+    for c in p2["pipeline"]:
+        why = text(c.get("waiting")).split(":")[0].split("(")[0].strip() or "another rule"
+        out["left"][why] = out["left"].get(why, 0) + 1
+    plan["second_source"] = {"mode": out["mode"], "picked": out["picked"], "tried": out["tried"]}
+    return done()
 
 
 def ticket_fault(qty: Any, low: Any, high: Any, stop: Any) -> str:
@@ -3284,6 +3510,20 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 if k.get("reentry_basis", "price") == "profit":            # 1.24.0 [PROFIT-TEST]: the entries
                     k["entry_reads"] = entry_reads(older)
                 plan = decide(qualified, sources, cal, lots, cash, mps, k, prior_picks=prev_picks)
+                if k.get("rebound", "off") != "off":                     # 1.31.0 [REBOUND]: the second source
+                    try:
+                        reb = read_rebound(_read(book, REBOUND_TAB, "A1:P60"))
+                    except Exception as e:  # noqa: BLE001 - a list that cannot be read is not bought; the cut goes on
+                        reb = {"cut": None, "rows": [], "why": "the %s tab was not read (%s%s)" % (
+                            REBOUND_TAB, type(e).__name__, _status_of(e))}
+                    n_own = len(plan["picks"])
+                    try:
+                        _out(second_source(plan, reb, sources, cal, lots, cash, mps, k, today,
+                                           (lambda rows: _read_stops(rows, sources, k, today, now))
+                                           if k.get("stop_match") == "on" else None)["line"])
+                    except Exception as e:  # noqa: BLE001 - the engine's own plan is never lost to the second source
+                        del plan["picks"][n_own:]
+                        _out("rebound source on: failed (%s) - the plan is cut without it" % type(e).__name__)
                 cf, gp, rd = plan.get("confirm") or {}, plan.get("group_cap") or {}, plan.get("ready") or {}
                 if cf.get("mode", "off") != "off":                     # 1.18.0: counts only
                     _out("confirm %s: %d of %d new candidate(s) short of %d market session(s); the ledger holds "

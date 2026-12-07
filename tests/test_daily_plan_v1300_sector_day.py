@@ -81,7 +81,7 @@ def test_h5_run_workflow_and_pins():
     assert env["TFB_PLAN_SECTOR_DAY_MAX"] == "${{ vars.TFB_PLAN_SECTOR_DAY_MAX || '1' }}"
     assert env["TFB_PLAN_SECTOR_HELD_MAX"] == "${{ vars.TFB_PLAN_SECTOR_HELD_MAX || '2' }}"
     assert env["TFB_PLAN_EV_UPSIDE_MIN"] == "${{ vars.TFB_PLAN_EV_UPSIDE_MIN || '30' }}"
-    assert "# VERSION 1.27.0 (2026-12-07)" in raw
-    assert dp.__version__ == "1.30.0" and "1.30.0 (2026-12-07): ONE NAME A SECTOR A DAY" in (dp.__doc__ or "")
-    assert '("daily_plan", "1.30.0", "daily plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert "# VERSION 1.27.0 (2026-12-07)" in raw or "# VERSION 1.28.0 (2026-12-07)" in raw   # 1.28.0: daily_plan 1.31.0
+    assert dp.__version__ in ("1.30.0", "1.31.0") and "1.30.0 (2026-12-07): ONE NAME A SECTOR A DAY" in (dp.__doc__ or "")
+    assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_daily_plan_v1300_sector_day.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

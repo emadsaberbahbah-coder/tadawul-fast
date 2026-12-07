@@ -169,7 +169,7 @@ def test_p5_a_live_quote_from_the_future_reads_check(monkeypatch):
 
 # ----------------------------------------------------------------------------- P6 knobs, workflow, pin
 def test_p6_knobs_workflow_pin_lane_version(monkeypatch):
-    assert dp.__version__ in ("1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0")
+    assert dp.__version__ in ("1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0")
     monkeypatch.delenv("TFB_PLAN_TICKET", raising=False)
     monkeypatch.delenv("TFB_PLAN_QUOTE_FUTURE_MIN", raising=False)
     k = dp.knobs()

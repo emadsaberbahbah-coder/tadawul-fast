@@ -1,7 +1,17 @@
 # =============================================================================
 # 🔁 Rebound Watch - the fallen US names analysts still see well above the price
 # -----------------------------------------------------------------------------
-# VERSION 1.0.0 (2026-11-29)
+# VERSION 1.1.0 (2026-12-07)
+# 1.1.0: A NAME THAT REPORTED IN THE LAST 60 DAYS IS CHECKED, AND THE DAILY
+# PLAN READS THE LIST (scripts/rebound_watch.py 1.1.0 [EARN-LAST];
+# daily_plan 1.31.0 [REBOUND]; owner, 7 Dec 15:06 Riyadh). The earnings
+# check read "unchecked" on each of the list's six days: the calendar lists
+# a report only once it is announced. TFB_REBOUND_EARN_CLEAR_D 60 (here and
+# in the code; 0 = 1.0.0): a name with no next date whose last report is 60
+# days old or less reads "reported <date>" and counts as answered. While
+# the US market is weak or in a shock the Daily Plan may take one of the
+# list's first names at half the usual size; each order waits for a review.
+# (1.0.0, 2026-11-29)
 #
 # WHY: owner, 29 Nov 2026 11:26 Riyadh (in Arabic): are there names that fell
 # a lot and should rise more soon - about 14 investable names out of more than
@@ -107,6 +117,7 @@ jobs:
           TFB_REBOUND_FALL_MAX: ${{ vars.TFB_REBOUND_FALL_MAX || '50' }}
           TFB_REBOUND_MIN_UPSIDE: ${{ vars.TFB_REBOUND_MIN_UPSIDE || '25' }}
           TFB_REBOUND_EARN_DAYS: ${{ vars.TFB_REBOUND_EARN_DAYS || '7' }}
+          TFB_REBOUND_EARN_CLEAR_D: ${{ vars.TFB_REBOUND_EARN_CLEAR_D || '60' }}   # 1.1.0 [EARN-LAST]
           TFB_REBOUND_PER_SECTOR: ${{ vars.TFB_REBOUND_PER_SECTOR || '2' }}
           TFB_REBOUND_LIST: ${{ vars.TFB_REBOUND_LIST || '20' }}
           TFB_REBOUND_BUY: ${{ vars.TFB_REBOUND_BUY || '3' }}
