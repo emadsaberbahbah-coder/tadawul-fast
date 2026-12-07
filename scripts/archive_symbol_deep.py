@@ -2,8 +2,25 @@
 # scripts/archive_symbol_deep.py
 """
 ================================================================================
-TFB Symbol Deep Data - v1.4.1 (program register C8, Phase 3)
+TFB Symbol Deep Data - v1.5.0 (program register C8, Phase 3)
 ================================================================================
+v1.5.0 (2026-12-07) - BARS FOR EVERY CALLED SYMBOL, NOT ONLY TODAY'S
+--------------------------------------------------------------------------------
+WHY (owner, Mon 7 Dec 2026 09:29 Riyadh: fill the missing prices for the
+measurement; ChatGPT's review of 7 Dec, confirmed in BigQuery): 897 of the
+1,829 symbols with a forecast record had no bars in symbol_bars_daily - 832
+of 1,399 US symbols, 23 % of the US records - so the outcome views could not
+score them. The table is replaced on every run, and the outcome set held only
+the active records and the matured buy and sell calls: a symbol called once
+and then dropped, or called HOLD, lost its bars the next night.
+WHAT: with TFB_DEEP_OUTCOME_ALL on (the workflow's default; the code's
+default is off = v1.4.1) the set query also lists every symbol of a record
+of any status and stance recorded in the last MATURED_DAYS (400) days, as
+'outcome' rows (bars only, Yahoo, no EODHD call), and the outcome cap is
+OUTCOME_CAP_ALL (2,000). The time budget (25 minutes) and the single load
+are unchanged: a symbol not reached is said in the run line, never a failure.
+ROLLBACK: repository Variable TFB_DEEP_OUTCOME_ALL=off.
+--------------------------------------------------------------------------------
 v1.4.1 (2026-12-06) - NO SYMBOL IN THE PUBLIC FAILURE LINE
 --------------------------------------------------------------------------------
 WHY: this repository is public, so its run logs are public. The deep set
@@ -204,7 +221,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 
-__version__ = "1.4.1"
+__version__ = "1.5.0"
 
 BQ_API = "https://bigquery.googleapis.com/bigquery/v2"
 BQ_UPLOAD = "https://bigquery.googleapis.com/upload/bigquery/v2"
@@ -220,6 +237,7 @@ MOVERS_CAP_RANK = 500           # v1.3.0: movers only among the 500 largest of t
 MOVERS_MIN_MOVE = 5.0           # v1.3.0: percent
 MOVERS_MIN_Z = 3.0              # v1.3.0: daily standard deviations
 OUTCOME_CAP = 1600              # v1.1.0: symbols with an active forecast record (bars only)
+OUTCOME_CAP_ALL = 2000          # v1.5.0: the cap while TFB_DEEP_OUTCOME_ALL is on
 OUTCOME_REASON = "outcome"
 OUTCOME_TIME_S = 1500.0         # v1.1.0: the outcome set stops asking Yahoo after 25 minutes
 MATURED_DAYS = 400              # v1.2.0: matured / expired buy and sell calls of the last 400 days
@@ -340,6 +358,11 @@ def eodhd_enabled() -> bool:
 def outcome_bars_enabled() -> bool:
     """v1.1.0: TFB_DEEP_OUTCOME_BARS arms the outcome set (default off)."""
     return _env("TFB_DEEP_OUTCOME_BARS").lower() in ("on", "1", "true", "yes")
+
+
+def outcome_all_enabled() -> bool:
+    """v1.5.0: TFB_DEEP_OUTCOME_ALL adds every called symbol of the last MATURED_DAYS days (default off)."""
+    return _env("TFB_DEEP_OUTCOME_ALL").lower() in ("on", "1", "true", "yes")
 
 
 def outcome_matured_enabled() -> bool:
@@ -488,6 +511,13 @@ MATURED_SQL = (
 )
 
 
+# v1.5.0: every called symbol of the last {days} days, any status and stance, appended when TFB_DEEP_OUTCOME_ALL is on
+ALL_SQL = (
+    "UNION ALL SELECT DISTINCT symbol, 'outcome' FROM `{ds}.v_performance_log` "
+    "WHERE recorded_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL {days} DAY)\n"
+)
+
+
 # v1.3.0: one row per listing of the latest universe - read from v_universe, every page's own latest night, so a
 # symbol is equity on every page that carries it and never on the Mutual_Funds page (SPY, IVV and VTI are labelled
 # EQUITY there; v_universe_latest keeps one page per symbol and could hide that - Codex P2 on #1068); a positive
@@ -527,13 +557,16 @@ REBOUND_SQL = (
 )
 
 
-def set_query(ds: str, matured: bool, wide: bool = False, rebound: bool = False) -> str:
+def set_query(ds: str, matured: bool, wide: bool = False, rebound: bool = False, all_calls: bool = False) -> str:
     """v1.2.0: the set query - the v1.1.0 text, plus the matured calls when asked;
     v1.3.0: plus the movers and the largest US names when asked;
-    v1.4.0: plus arm E's names of the rebound list when asked."""
+    v1.4.0: plus arm E's names of the rebound list when asked;
+    v1.5.0: plus every called symbol of the last MATURED_DAYS days when asked (after the matured calls)."""
     q = SET_SQL.format(ds=ds)
     if matured:
         q += MATURED_SQL.format(ds=ds, days=MATURED_DAYS)
+    if all_calls:
+        q += ALL_SQL.format(ds=ds, days=MATURED_DAYS)
     if wide:
         q += WIDE_SQL.format(ds=ds, cap_rank=MOVERS_CAP_RANK, min_move=MOVERS_MIN_MOVE,
                              min_z=MOVERS_MIN_Z, movers=MOVERS_N, mega=MEGA_N)
@@ -866,17 +899,19 @@ def run(session: Any, *, project: str, dataset: str, location: str, extra: Seque
             _out(f"ERROR: dataset {project}.{dataset} not found")
             return 2
         matured_on = outcome_bars_enabled() and outcome_matured_enabled() and "bars" in stages   # v1.2.0
+        all_on = outcome_bars_enabled() and outcome_all_enabled() and "bars" in stages          # v1.5.0
         wide_on = news_wide_enabled()   # v1.3.0, default on
         rebound_on = (rebound_enabled() and "bars" in stages and
                       table_exists(session, project, dataset, REBOUND_TABLE))   # v1.4.0, default on
         rows = run_query(session, project, location,
-                         set_query(f"{project}.{dataset}", matured_on, wide_on, rebound_on))
+                         set_query(f"{project}.{dataset}", matured_on, wide_on, rebound_on, all_on))
     except Exception as exc:  # noqa: BLE001
         _out(f"ERROR: {str(exc)[:400]}")
         return 2
     core, deep = build_sets(rows, extra, core_cap=CORE_CAP_WIDE) if wide_on else build_sets(rows, extra)
     outcome_on = outcome_bars_enabled() and "bars" in stages   # v1.1.0, default off
-    outcome = build_outcome_set(rows, deep) if outcome_on else {}
+    outcome = (build_outcome_set(rows, deep, OUTCOME_CAP_ALL if all_on else OUTCOME_CAP)
+               if outcome_on else {})
     day = now.astimezone(_dt.timezone.utc).strftime("%Y-%m-%d")
     captured_at = now.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     sets_msg = (f"sets: core {len(core)} (holdings, board, top-25 ROI, extra, movers, top-{MEGA_N} US), deep {len(deep)}"
