@@ -104,6 +104,14 @@ unchanged: it is enforce today.
 
 **`ci.yml` 1.1.148** runs `tests/test_universe_maintenance_v120.py` (W1 to W7) in the lean lane.
 
+**Review on PR #1208 (Codex P2 ×2), fixed in the same PR:**
+
+- **A weak name is its own kind of evidence.** `evidence_kind` names three kinds: red, quality and weak. A stale-bar
+  row of 30 sessions that turns into a weak name starts at 1, not 31, and a stale bar never carries a weak count on.
+- **A weak name in observe never reaches the retirement plan,** neither the quality path nor the unreadable-row path.
+  In observe it is reported only as "would park". In enforce, a weak name that left the active US list still retires
+  as a delisting. Tests: W8.
+
 ## The row floor binds the removals
 
 Global_Markets has 6,571 rows. The floor is 6,512, the same figure the publication finaliser

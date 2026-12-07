@@ -16,6 +16,9 @@ Cases
   W6  run(): the page's price and value columns feed the lane end to end; observe parks nothing;
       the park lane off switches the weak lane off; the report counts weak names
   W7  knobs and the workflow mapping (owner approval: enforce / 1 when the Variable is empty)
+  W8  review on PR #1208: a weak name is its own kind of evidence - its count restarts when a stale-bar
+      row turns weak and when a weak row turns stale; an observe-only weak name that left the active US
+      list is never written to _Retired_Symbols
 """
 from __future__ import annotations
 
@@ -265,3 +268,38 @@ def test_w7_workflow_maps_the_owner_defaults():
     assert "# VERSION 1.2.0 (2026-12-08) -- OTHER MARKETS IN DOLLARS, AND WEAK NAMES OUT" in \
         (ROOT / ".github" / "workflows" / "universe_maintenance.yml").read_text(encoding="utf-8")
     assert um.SCRIPT_VERSION == "1.2.0" and um.selftest() == []
+
+
+# ---- W8 (review on PR #1208) ------------------------------------------------
+def test_w8_weak_is_its_own_kind_of_evidence():
+    weak_of = lambda r: um.weak_flag(r, 1.0, 50)  # noqa: E731
+    d = dt.date(2026, 12, 8)
+    stale = {"WX.US": {"first": "2026-10-20", "last": "2026-12-07", "days": 30,
+                       "reason": um.QUALITY + "stale price bar (30 sessions)", "name": "Wx Inc"}}
+    row = {"symbol": "WX.US", "name": "Wx Inc", "warnings": "", "last_utc": "2026-12-08", "block": "",
+           "price": "0.40", "mcap": "80M"}
+    w, _ = um.update_watch(stale, [row], d, 2, weak_of)
+    assert w["WX.US"]["days"] == 1 and um.is_weak_reason(w["WX.US"]["reason"])           # not 31
+    weak = {"WX.US": dict(w["WX.US"], days=12, last="2026-12-07")}
+    w2, _ = um.update_watch(weak, [dict(row, block="Stale price bar (provider data 3 session(s) old)", price="2")],
+                            d, 2, weak_of)
+    assert w2["WX.US"]["days"] == 3 and not um.is_weak_reason(w2["WX.US"]["reason"])    # the stale bar's own count
+    assert [um.evidence_kind(r) for r in ("identity_quarantined", um.QUALITY + "identity unverified",
+                                          um.QUALITY + "weak: price 0.4 under 1.00")] == ["red", "quality", "weak"]
+
+
+def test_w8_observe_weak_name_off_the_us_list_is_never_retired():
+    sh = _bookw()
+    _seed(sh, 19)
+    eod = _eodw()
+    eod._us.pop("WPENNY", None)                                       # WPENNY left the active US list
+    out = base._run(sh, eod, _cfgw(mode="enforce", quality="observe"), TUE)
+    listed = [r[0] for r in sh.tabs["_Retired_Symbols"].get_all_values()[1:] if r and r[0]]
+    assert "WPENNY.US" not in listed and "WPENNY.US" not in [r["symbol"] for r in out["retired"]]
+    assert any(k["symbol"] == "WPENNY.US" and "would park" in k["why"] for k in out["kept_quality"])
+    sh = _bookw()
+    _seed(sh, 19)
+    eod = _eodw()
+    eod._us.pop("WPENNY", None)
+    out = base._run(sh, eod, _cfgw(mode="enforce"), TUE)              # lane enforce: a delisting retires it
+    assert "WPENNY.US" in [r["symbol"] for r in out["retired"]]

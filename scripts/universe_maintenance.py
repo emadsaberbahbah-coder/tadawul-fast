@@ -302,6 +302,13 @@ def is_weak_reason(reason: Any) -> bool:
     return str(reason or "").startswith(QUALITY + WEAK)
 
 
+def evidence_kind(reason: Any) -> str:
+    """v1.2.0: the kind of evidence a watch row counts - "red" (unreadable), "quality" (stale bar,
+    identity) or "weak" (the weak-name lane). Each kind keeps its own count (review on PR #1208)."""
+    r = str(reason or "")
+    return "weak" if is_weak_reason(r) else "quality" if r.startswith(QUALITY) else "red"
+
+
 def weak_order(reason: Any) -> int:
     """v1.2.0: among rows watched for the same number of days, the worst leaves first: a blank-check
     name, then a price under the floor, then a small market value. Every other reason sorts as 0, so
@@ -365,8 +372,10 @@ def update_watch(prev: Dict[str, Dict[str, Any]], rows: Sequence[Dict[str, Any]]
             why = QUALITY + qwhy
         sym = r["symbol"]
         p = prev.get(sym) or {}
-        if p and str(p.get("reason") or "").startswith(QUALITY) != why.startswith(QUALITY):
+        if p and evidence_kind(p.get("reason")) != evidence_kind(why):
             p = {"name": p.get("name")}     # another kind of evidence: its own count starts today
+            # (v1.2.0: a weak name is a third kind - a stale bar of 30 sessions that turns into a
+            # weak name starts at 1, and a weak name is never carried on by a stale bar; PR #1208)
         days = int(p.get("days") or 0)
         last = str(p.get("last") or "")
         if weekday and last != iso:
@@ -1091,8 +1100,11 @@ def run(sh, eod, cfg: Dict[str, Any], now_utc: dt.datetime, force_add: bool = Fa
     # that lane is enforce, reported otherwise. It is planned AFTER the unreadable rows and from the
     # room they leave, so a lane that only observes can never take a slot (cap or row floor) from a
     # retirement the main mode would write (Codex P2 on #1056).
-    quality_watch = {s: w for s, w in watch.items() if str(w.get("reason") or "").startswith(QUALITY)}
-    legacy_watch = {s: w for s, w in watch.items() if s not in quality_watch}
+    quality_watch = {s: w for s, w in watch.items() if str(w.get("reason") or "").startswith(QUALITY)
+                     and (lane_q == "enforce" or not is_weak_reason(w.get("reason")))}
+    # v1.2.0: an observe-only weak name never reaches the retirement plan either: it is reported by
+    # plan_park as "would park" (review on PR #1208)
+    legacy_watch = {s: w for s, w in watch.items() if not str(w.get("reason") or "").startswith(QUALITY)}
     retire_legacy, kept = plan_retire(legacy_watch, n_rows, held, retired, us_active,
                                       cfg["red_days"], cfg["min_rows"], cfg["retire_max"], pending)
     q_delisted, kept_q = plan_retire(quality_watch, n_rows, held, retired, us_active, cfg["red_days"], cfg["min_rows"],
