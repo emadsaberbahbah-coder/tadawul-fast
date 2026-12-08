@@ -284,13 +284,17 @@ INSTALLED = {
     "v_news_trial_summary": "832a7677fd5408d617fc36578d708cff344d76d24095db62544cdc432ee2039c",
     # apply_bq_views 1.19.0 (21 Nov 2026): the ready list - every qualified name with the market it tracks, that
     # market's state, the day's ready order - and its scorecard on the names (observe only)
-    "v_ready_list": "64f7822e70358028b8a09392636d4775be69dba0678d93f7f18685a7a9e8a15e",
+    # 1.46.0 (8 Dec 2026): India, South Korea, Taiwan and Malaysia (was 64f7822e7035)
+    "v_ready_list": "3eec8f90af1dd26aab3d07a80b715bc9a7957b1eade0c438ef3905438ac80b7a",
     "v_ready_trial": "c1a6d83a31feae9a302dc814016ea6347e650566f398ee843aa355245b9dd468",
     # apply_bq_views 1.18.0 (21 Nov 2026): the condition of every market, their order, the forward test and its
     # scorecard (observe only)
-    "v_market_condition": "73a161bea603ebe303c160438f3e74039da889df2ded39b0e76e3db623c74995",
-    "v_market_rank": "e393fbb23ccc0f5a8308e6c3f73bcbc3c14f4d3c9d1101652e9837cc4cc90ec1",
-    "v_market_trial": "183d8109018a0d71007379bcb229ef319ee9543eb03bab2821707731474d6464",
+    # 1.46.0 (8 Dec 2026): India, South Korea, Taiwan and Malaysia (was 73a161bea603)
+    "v_market_condition": "099eb1affaa9f7aee7f5e9cb181c1988f1c02fb465a628f11347ebda7daa0947",
+    # 1.46.0 (8 Dec 2026): India, South Korea, Taiwan and Malaysia (was e393fbb23ccc)
+    "v_market_rank": "9d1046c7d94cced7639e5497f23f46b047c052811140b13be21058f516cee689",
+    # 1.46.0 (8 Dec 2026): India, South Korea, Taiwan and Malaysia (was 183d8109018a)
+    "v_market_trial": "21422f2d3dbc8371bb7039f272b6d2df41f48e240766b54922f2e0c82fe0eec3",
     "v_market_trial_summary": "94a456bfff6f321693ddbe6369a5635285b20f170caf6dc5fd86f0115fb8293a",
     # apply_bq_views 1.17.0 (21 Nov 2026): the company news scoreboard against the same-day US names, not only SPY
     # (replaces the 1.16.0 body 130256c0270d)
@@ -3102,6 +3106,10 @@ def case_v41():
     assert "same-day average of the US names (the reading)" in v.template      # the description says it too
 
 
+NEW_MARKETS_1460 = ("in", "kr", "tw", "my")          # views 1.46.0: ranked from 8 Dec 2026, the day they were added
+NEW_FUNDS_1460 = ("INDA", "EWY", "EWT", "EWM")
+
+
 def _in_list(code, cte):
     """The quoted symbols of the `s.symbol IN (...)` filter inside the CTE `cte`."""
     import re
@@ -3137,8 +3145,11 @@ def case_v42():
     assert [(int(n), m, r) for n, m, _, r in rows] == [
         (1, "us", "SPY"), (2, "sa", "^TASI.SR"), (3, "eu", "^STOXX"), (4, "jp", "^N225"), (5, "cn", "^HSI"),
         (6, "gold", "GC=F"), (7, "oil", "BZ=F"), (8, "bonds", "IEF"), (9, "sukuk", "SPSK"), (10, "reits_us", "VNQ"),
-        (11, "reits_sa", "SA_REITS")]
-    assert _mk_funds(code) == ["SPY", "KSA", "VGK", "EWJ", "MCHI", "GLD", "", "IEF", "SPSK", "VNQ", "SA_REITS"]
+        (11, "reits_sa", "SA_REITS"),
+        # 1.46.0: India, South Korea, Taiwan and Malaysia (read on its fund: no index of Malaysia is archived)
+        (12, "in", "^NSEI"), (13, "kr", "^KS11"), (14, "tw", "^TWII"), (15, "my", "EWM")]
+    assert _mk_funds(code) == ["SPY", "KSA", "VGK", "EWJ", "MCHI", "GLD", "", "IEF", "SPSK", "VNQ", "SA_REITS",
+                               "INDA", "EWY", "EWT", "EWM"]
     assert "CAST(NULL AS STRING), FALSE)" in code                                   # oil: a reading only
     import archive_market_series as ms
     archived = {s[1] for s in ms.SERIES}
@@ -3275,7 +3286,7 @@ def case_v44():
 def case_v45():
     """apply_bq_views 1.18.0 (kept in 1.32.0): a file number may have three digits, and the files are applied in number
     order (99 before 100); every two-digit file keeps its place."""
-    assert bv.__version__ in ("1.42.0", "1.43.0", "1.44.0", "1.45.0")   # 1.43.0, 1.45.0: no new file; 1.44.0: 160
+    assert bv.__version__ in ("1.42.0", "1.43.0", "1.44.0", "1.45.0", "1.46.0")   # 1.44.0: 160; the others no new file
     objs = bv.load_objects()
     files = [o.path.name for o in objs]
     assert files[-60:] == ["99_v_market_condition.sql", "100_v_market_rank.sql", "101_v_market_trial.sql",
@@ -3356,7 +3367,10 @@ def case_v46():
     ids = [m for _, m, _, _ in re.findall(r"STRUCT\((\d+)(?: AS market_order)?, '([a-z_]+)'(?: AS market_id)?, "
                                           r"'([^']+)'(?: AS market)?, '([^']+)'", cond)]
     for mid, fund in zip(ids, _mk_funds(cond)):
-        if fund not in ("", "SPY", "SA_REITS"):
+        if fund in NEW_FUNDS_1460:                                             # 1.46.0: from 8 Dec (case_v76)
+            assert ("AND IFNULL(u.market_code, 'US') = 'US' AND u.base = '%s'\n        THEN '%s'" % (fund, mid)
+                    in code), fund
+        elif fund not in ("", "SPY", "SA_REITS"):
             assert "WHEN IFNULL(u.market_code, 'US') = 'US' AND u.base = '%s' THEN '%s'" % (fund, mid) in code, fund
     mapped = set(re.findall(r"THEN '([a-z_]+)'", code.split("END AS market_id", 1)[0].split("CASE", 1)[1]))
     assert mapped | {"reits_us", "us"} <= set(ids) and "oil" in mapped                # only markets that are read
@@ -3474,8 +3488,10 @@ def case_v48():
     # the markets are v_market_condition's, in its order and with its names; each reads a place the loader archives
     rows = _structs(code, "mk AS (")
     cond = _structs(bv._code(objs["v_market_condition"].template), "WITH mk AS (")
+    # 1.46.0: the first eleven markets - no news place of India, Korea, Taiwan or Malaysia is archived
     assert [(r[0], r[1].strip("'"), r[2].strip("'")) for r in rows] == [
-        (c[0], c[1].strip("'"), c[2].strip("'")) for c in cond]
+        (c[0], c[1].strip("'"), c[2].strip("'")) for c in cond[:11]]
+    assert [c[1].strip("'") for c in cond[11:]] == list(NEW_MARKETS_1460)
     places = {p for p, _ in nt.PLACES}
     assert {r[3].strip("'") for r in rows} == places
     sign = {r[1].strip("'"): int(r[5]) for r in rows}
@@ -3699,10 +3715,12 @@ def case_v53():
     assert names.index("v_event_reactions") == names.index("v_event_calendar") + 1
     mk = _structs(code, "WITH mk AS (")
     cond = _structs(bv._code(objs["v_market_condition"].template), "WITH mk AS (")
-    assert [(r[0], r[1], r[2]) for r in mk] == [(c[0], c[1], c[2]) for c in cond]
+    # 1.46.0: the first eleven markets - the event trial's forward record began on 23 Nov with them
+    assert [(r[0], r[1], r[2]) for r in mk] == [(c[0], c[1], c[2]) for c in cond[:11]]
+    assert [c[1].strip("'") for c in cond[11:]] == list(NEW_MARKETS_1460)
     trial = bv._code(objs["v_market_trial"].template)
-    syms = re.search(r"s\.symbol IN \(([^)]*)\)", trial).group(1)
-    assert "s.symbol IN (%s)" % syms in code                                       # the same outcome series
+    syms = [x for x in _in_list(trial, "out_px") if x not in NEW_FUNDS_1460]
+    assert _in_list(code, "px") == syms                                            # the same outcome series
     zones = {r[1].strip("'"): (r[3].strip("'"), r[4].strip("'")) for r in mk}
     assert zones["oil"] == ("'BZ=F'".strip("'"), "Europe/London") and zones["reits_sa"] == ("SA_REITS", "Asia/Riyadh")
     assert {z for m, (_, z) in zones.items() if m not in ("oil", "reits_sa")} == {"America/New_York"}
@@ -5242,7 +5260,7 @@ def case_v75():
     """apply_bq_views 1.45.0 (outside review of 8 Dec 2026, CG-8): the state views read each signal day with the Daily
     Plan's screen of that day - an analyst upside of 15 % or more to 6 Dec 2026, 30 % or more from 7 Dec (daily_plan
     1.30.0) - and the limits view splits the upside at both limits; research only."""
-    assert bv.__version__ == "1.45.0"
+    assert bv.__version__ in ("1.45.0", "1.46.0")
     objs = {o.name: o for o in bv.load_objects()}
     names, limits, trial = objs["v_state_names"], objs["v_state_limits"], objs["v_state_rank_trial"]
     rl, lm, tr = bv._code(names.template), bv._code(limits.template), bv._code(trial.template)
@@ -5285,6 +5303,62 @@ def case_v75():
     assert "the whole forward sample is read against the 30 %" in trial.template.replace("\n-- ", " ")
     for o in (names, limits, trial):
         assert "the live system never reads BigQuery" in o.template, o.name
+
+
+def case_v76():
+    """apply_bq_views 1.46.0: India, South Korea, Taiwan and Malaysia in the market views - read like the others,
+    ranked from 8 Dec 2026 (the day they were added) so the forward records begun on 23 Nov keep their eleven
+    markets; the ready list maps their funds and listings; the news and event views keep the eleven."""
+    assert bv.__version__ == "1.46.0"
+    objs = {o.name: o for o in bv.load_objects()}
+    cond = bv._code(objs["v_market_condition"].template)
+    for frag in ("STRUCT(12, 'in', 'India', '^NSEI', 'Nifty 50', 'INDA', TRUE)",
+                 "STRUCT(13, 'kr', 'South Korea', '^KS11', 'KOSPI', 'EWY', TRUE)",
+                 "STRUCT(14, 'tw', 'Taiwan', '^TWII', 'Taiwan Weighted (TAIEX)', 'EWT', TRUE)",
+                 "STRUCT(15, 'my', 'Malaysia', 'EWM', 'Malaysia fund (EWM)', 'EWM', TRUE)"):
+        assert frag in cond, frag
+    rank = bv._code(objs["v_market_rank"].template)
+    assert ("AND (c.market_id NOT IN ('in', 'kr', 'tw', 'my') OR fl.as_of >= DATE '2026-12-08')" in rank)
+    assert _in_list(rank, "fund") == [f for f in _mk_funds(cond) if f not in ("", "SA_REITS")]
+    assert "JOINING (views 1.46.0)" in objs["v_market_rank"].template
+
+    def ranked(mid, as_of):                                                # the joining rule, in Python
+        return mid not in NEW_MARKETS_1460 or as_of >= dt.date(2026, 12, 8)
+
+    assert ranked("jp", dt.date(2026, 11, 23)) and not ranked("in", dt.date(2026, 12, 7))
+    assert ranked("in", dt.date(2026, 12, 8)) and ranked("my", dt.date(2026, 12, 9))
+    ready = bv._code(objs["v_ready_list"].template)
+    # the eight mappings apply from 8 Dec only (Codex P2 on #1216): a day before it maps as it did, so the ready list
+    # and v_ready_trial's forward record (from 23 Nov) are not rewritten
+    for base, mid in zip(NEW_FUNDS_1460, NEW_MARKETS_1460):
+        assert ("WHEN u.snapshot_date >= DATE '2026-12-08' AND IFNULL(u.market_code, 'US') = 'US' AND u.base = '%s'\n"
+                "        THEN '%s'" % (base, mid)) in ready, base
+    for code, mid in (("NS", "in"), ("KS", "kr"), ("TW", "tw"), ("KL", "my")):
+        assert "WHEN u.snapshot_date >= DATE '2026-12-08' AND u.market_code = '%s' THEN '%s'" % (code, mid) in ready, code
+        assert "WHEN u.market_code = '%s' THEN" % code not in ready, code      # no ungated mapping is left
+    assert ready.count("u.snapshot_date >= DATE '2026-12-08'") == 8
+    # a fund is mapped before the US-listing rule that would read it as a US name
+    assert ready.index("u.base = 'EWM'\n        THEN 'my'") < ready.index("THEN IF(STARTS_WITH(UPPER(IFNULL(u.industry")
+
+    def market_of(day, base, code, equity=True):                           # the mapping, in Python (the four only)
+        new = day >= dt.date(2026, 12, 8)
+        funds = dict(zip(NEW_FUNDS_1460, NEW_MARKETS_1460))
+        if new and code in (None, "US") and base in funds:
+            return funds[base]
+        if not equity:
+            return None
+        if code in (None, "US"):
+            return "us"
+        return {"NS": "in", "KS": "kr", "TW": "tw", "KL": "my"}.get(code) if new else None
+
+    assert market_of(dt.date(2026, 12, 7), "INDA", "US") == "us" and market_of(dt.date(2026, 12, 8), "INDA", "US") == "in"
+    assert market_of(dt.date(2026, 12, 7), "X", "NS") is None and market_of(dt.date(2026, 12, 8), "X", "NS") == "in"
+    assert "JOINING (views 1.46.0; Codex P2 on #1216)" in objs["v_ready_list"].template
+    import archive_market_series as ms
+    import markets_board as mb
+    archived = {s[1] for s in ms.SERIES}
+    assert {"^NSEI", "^KS11", "^TWII", "INDA", "EWY", "EWT", "EWM"} <= archived and "^KLSE" not in archived
+    assert mb.MARKETS[-4:] == NEW_MARKETS_1460 and "in" not in dict(mb.LIVE_MARKETS)      # the live gate keeps five
 
 
 def test_v1(): case_v1()
@@ -5362,6 +5436,7 @@ def test_v72(): case_v72()
 def test_v73(): case_v73()
 def test_v74(): case_v74()
 def test_v75(): case_v75()
+def test_v76(): case_v76()
 
 
 if __name__ == "__main__":

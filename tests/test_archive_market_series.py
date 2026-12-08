@@ -72,7 +72,7 @@ PINNED_IDS = {
     15: "^STOXX", 16: "^NSEI", 17: "^KS11", 18: "^TWII",
     20: "SPY", 21: "VGK", 22: "MCHI", 23: "EWJ", 24: "KSA", 25: "UAE", 26: "QAT", 27: "KWT",
     28: "ACWI", 29: "EEM",
-    30: "GLD", 31: "IEF", 32: "SPSK", 33: "VNQ", 34: "INDA", 35: "EWY", 36: "EWT",
+    30: "GLD", 31: "IEF", 32: "SPSK", 33: "VNQ", 34: "INDA", 35: "EWY", 36: "EWT", 37: "EWM",
     40: "XLK", 41: "XLF", 42: "XLE", 43: "XLV", 44: "XLI", 45: "XLY", 46: "XLP", 47: "XLU",
     48: "XLB", 49: "XLRE", 50: "XLC",
     60: "BZ=F", 61: "CL=F", 62: "GC=F",
@@ -207,7 +207,7 @@ def _run(monkeypatch, argv, session, fetch, capsys=None):
 # --------------------------------------------------------------------------- M1
 def test_m1_series_integrity():
     ids = [s[0] for s in ms.SERIES]
-    assert len(ids) == len(set(ids)) == 81
+    assert len(ids) == len(set(ids)) == 82                           # v1.6.0: + EWM
     assert {s[0]: s[1] for s in ms.SERIES} == PINNED_IDS
     assert all(1 <= i <= ms.MAX_SERIES_ID for i in ids)
     syms = [s[1] for s in ms.SERIES]
@@ -229,13 +229,14 @@ def test_m1_series_integrity():
     assert asia == {"^NSEI": ("India", "Index", "INR"), "^KS11": ("South Korea", "Index", "KRW"),
                     "^TWII": ("Taiwan", "Index", "TWD"), "INDA": ("India", "Market ETF (USD)", "USD"),
                     "EWY": ("South Korea", "Market ETF (USD)", "USD"),
-                    "EWT": ("Taiwan", "Market ETF (USD)", "USD")}, asia
+                    "EWT": ("Taiwan", "Market ETF (USD)", "USD"),
+                    "EWM": ("Malaysia", "Market ETF (USD)", "USD")}, asia          # v1.6.0: the fund only
     assert regions == set(ms.REGIONS) and ms.REGIONS[-1] == "Asia-Pacific"
     # v1.3.0: one fund per asset class for the market readings, each with its asset class in `sector`
     funds = {s[1]: (s[3], s[7]) for s in ms.SERIES if s[5] == "Asset class ETF (USD)"}
     assert funds == {"GLD": ("Commodities", "Precious metals"), "IEF": ("US", "Treasury bonds"),
                      "SPSK": ("World", "Sukuk"), "VNQ": ("US", "Real Estate")}, funds
-    assert local["^STOXX"] == "EUR" and ms.__version__ == "1.5.0"
+    assert local["^STOXX"] == "EUR" and ms.__version__ == "1.6.0"
     # v1.4.0: the volatility curve, index futures, and rates / dollar / credit / breadth, each in its own kind
     vol = {s[1] for s in ms.SERIES if s[5] == "Volatility index"}
     assert vol == {"^VIX", "^VIX9D", "^VIX3M", "^VIX6M", "^VVIX", "^SKEW", "^MOVE"}, vol

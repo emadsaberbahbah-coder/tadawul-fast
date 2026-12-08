@@ -437,7 +437,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # a state at most 5 days old, the rank trial needs 4 in 5 of a list's results)
     # 2026-12-07 (pin only): 1.43.0 -> 1.44.0 (v_target_revision: the analyst target's age and direction)
     # 2026-12-08 (pin only): 1.44.0 -> 1.45.0 (the state views read each day with the plan's screen of that day)
-    ("apply_bq_views", "1.45.0", "bigquery looker views"),
+    # 2026-12-08 (pin only): 1.45.0 -> 1.46.0 (India, South Korea, Taiwan and Malaysia in the market views)
+    ("apply_bq_views", "1.46.0", "bigquery looker views"),
     # 2026-10-29 (same rule): 1.0.0 -> 1.1.0 (a series Yahoo serves with one
     # daily bar - ^TASI.SR, 000300.SS - is rebuilt from hourly bars; a history
     # still shorter than MIN_BARS fails and keeps its rows).
@@ -449,7 +450,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # VNQ, for the market condition views).
     # 2026-11-22 (manifest pin only): 1.3.0 -> 1.4.0 (the VIX curve, VVIX, SKEW, MOVE, index futures, Treasury
     # yields, the dollar, credit and breadth funds, for the market driver views).
-    ("archive_market_series", "1.5.0", "bigquery market series"),
+    # 2026-12-08 (pin only): 1.5.0 -> 1.6.0 (EWM, the Malaysia fund)
+    ("archive_market_series", "1.6.0", "bigquery market series"),
     # 2026-11-22 (new script, pinned on arrival): the nightly options reading (Cboe's delayed chains) and FINRA's
     # daily short volume for the names TFB holds, rates and the largest US names; research table only.
     # 2026-11-22: 1.0.0 -> 1.0.1 (the browser request Cboe's pages make; a failed run counts its misses by reason).
@@ -552,7 +554,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # verdict is named as the page's own calm-only market test).
     # 2026-12-05 (pin only): 1.3.0 -> 1.4.0 (5b the cash check against the 13-week bill, views 1.41.0; 5c the AI and
     # data-centre line from data/theme_ai_data_centres.json through scripts/theme_exposure.py 1.0.0; observe only).
-    ("markets_board", "1.4.0", "markets board"),
+    # 2026-12-08 (pin only): 1.4.0 -> 1.5.0 (India, South Korea, Taiwan and Malaysia on the page)
+    ("markets_board", "1.5.0", "markets board"),
     # 2026-12-05 (new script, pinned on arrival): the theme map behind the board's section 5c - the US-listed names of
     # eight IBKR investment themes on AI and the data-centre build-out, and the holdings' and the plan's share in them.
     ("theme_exposure", "1.0.0", "theme exposure"),

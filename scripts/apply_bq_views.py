@@ -2,9 +2,8 @@
 # scripts/apply_bq_views.py
 """
 ================================================================================
-TFB BigQuery Looker views - v1.45.0 (program register C8, Phase 2)
-================================================================================
-v1.45.0 (8 Dec 2026, a research cohort is read with its own day's rules).
+TFB BigQuery Looker views - v1.46.0 (program register C8, Phase 2)
+=========================================================================v1.45.0 (8 Dec 2026, a research cohort is read with its own day's rules).
 WHY (outside review of 8 Dec 2026, finding CG-8: the state-ranking SQL
 screened the analyst upside at 15 % although the live Daily Plan asks 30 %
 since daily_plan 1.30.0, merged 7 Dec 15:38 Riyadh; owner, 8 Dec 2026: "if
@@ -922,7 +921,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.45.0"
+__version__ = "1.46.0"
 
 PLACEHOLDER = "{{DS}}"
 DEFAULT_PROJECT = "project-2e3530e6-2311-4aa3-b36"

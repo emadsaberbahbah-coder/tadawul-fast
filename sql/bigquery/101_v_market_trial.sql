@@ -39,7 +39,8 @@ us AS (
 out_px AS (
   SELECT s.symbol, s.date, COALESCE(s.adj_close, s.close) AS px
   FROM `{{DS}}.market_series_daily` AS s
-  WHERE s.close > 0 AND s.symbol IN ('SPY', 'KSA', 'VGK', 'EWJ', 'MCHI', 'GLD', 'IEF', 'SPSK', 'VNQ', 'BZ=F')
+  WHERE s.close > 0 AND s.symbol IN ('SPY', 'KSA', 'VGK', 'EWJ', 'MCHI', 'GLD', 'IEF', 'SPSK', 'VNQ',
+                                         'INDA', 'EWY', 'EWT', 'EWM', 'BZ=F')
   UNION ALL
   SELECT 'SA_REITS', date, close
   FROM `{{DS}}.v_market_condition`
