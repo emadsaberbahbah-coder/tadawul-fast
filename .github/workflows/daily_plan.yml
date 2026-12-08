@@ -9,8 +9,9 @@
 # a rebound-list pick whose last report is TFB_REBOUND_EARN_DROP_D (20) days
 # old or less and whose price is TFB_REBOUND_EARN_DROP_PCT (10) % or more
 # under the last close before it is withdrawn - read from the EODHD calendar
-# and daily bars, so this step now carries EODHD_API_KEY (as the Rebound
-# Watch's step does). Rollback: both Variables = off.
+# and daily bars, so this step now carries EODHD_API_KEY, the calendar
+# reader's switch (TFB_CALENDAR_ENABLED) and httpx, as the Rebound Watch's
+# step does. Rollback: both Variables = off.
 #
 # VERSION 1.30.0 (2026-12-08)
 # 1.30.0: A NAME PRICED IN DOLLARS IS BOUGHT ONLY AS A US LISTING (daily_plan
@@ -373,7 +374,8 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: 📦 Install dependencies
-        run: python -m pip install --quiet gspread==6.2.1 google-auth
+        # httpx: core/providers/calendar_provider.py, the reader of 1.31.0's fresh-report rule (Codex P2 on #1218)
+        run: python -m pip install --quiet gspread==6.2.1 google-auth httpx
 
       - name: 🔎 Resolve spreadsheet id
         id: sheet
@@ -486,6 +488,10 @@ jobs:
           TFB_REBOUND_EARN_DROP_D: ${{ vars.TFB_REBOUND_EARN_DROP_D || '20' }}
           TFB_REBOUND_EARN_DROP_PCT: ${{ vars.TFB_REBOUND_EARN_DROP_PCT || '10' }}
           EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
+          # the calendar reader answers only with its master switch on - as the Rebound Watch's step sets it
+          # (Codex P2 on #1218: without it and httpx the rule read nothing and withdrew nothing, silently)
+          TFB_CALENDAR_ENABLED: "1"
+          TFB_CALENDAR_SPLIT_404: "on"
           # 1.24.0 [STATE]: daily_plan 1.27.0 - the buy rule and the risk limit by the US market's state
           TFB_PLAN_STATE: ${{ vars.TFB_PLAN_STATE || 'enforce' }}
           TFB_PLAN_STATE_HALF_PCT: ${{ vars.TFB_PLAN_STATE_HALF_PCT || '50' }}
