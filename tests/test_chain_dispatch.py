@@ -59,6 +59,9 @@ def test_k1_table_mirrors_workflow_run_triggers():
                 if wname in ups.values():
                     expected.setdefault(names[wname], set()).add(p.name)
     got = {u: {f for f, _ in steps} for u, steps in cd.CHAIN.items()}
+    for u, left in cd.NOT_CHAINED.items():                                  # 1.1.0: left out on purpose, with a reason
+        assert left and all(r for r in left.values()) and not set(left) & got[u]
+        got[u] |= set(left)
     assert got == expected
 
 
@@ -69,7 +72,7 @@ def test_k2_steps_dispatchable_and_write():
             assert "workflow_dispatch" in on, f
             form = (on.get("workflow_dispatch") or {}).get("inputs") or {}
             for k, v in inp.items():
-                assert k in form and v == "true", (f, k)
+                assert k in form and v == ("{run_id}" if k == "run_id" else "true"), (f, k)
             if "dry_run" in form:
                 assert form["dry_run"].get("default") is False and "dry_run" not in inp, f
             if "write" in form:
@@ -79,7 +82,18 @@ def test_k2_steps_dispatchable_and_write():
 def test_k3_chain_job_condition():
     jobs = {"bq_archive.yml": "archive", "bq_symbol_deep.yml": "deep", "bq_markets.yml": "markets",
             "decision_ledger.yml": "ledger"}
-    assert set(jobs) == set(cd.CHAIN)
+    assert set(jobs) | {"daily_sync.yml"} == set(cd.CHAIN)
+    # 1.1.0: the sync's chain job - after the sync job ran (success or failure) and the final job, always()
+    ch = _wf("daily_sync.yml")["jobs"]["chain"]
+    assert ch["needs"] == ["sync-dashboard", "verify-final-decision-publication"]
+    cond = " ".join(str(ch["if"]).split())
+    for part in ("always()", "github.event_name == 'workflow_dispatch'",
+                 "github.triggering_actor == 'github-actions[bot]'",
+                 """contains(fromJSON('["success", "failure"]'), needs.sync-dashboard.result)"""):
+        assert part in cond, part
+    assert ch["permissions"] == {"contents": "read", "actions": "write"}
+    assert ch["steps"][-1]["run"] == "python scripts/chain_dispatch.py --upstream daily_sync.yml"
+    assert _wf("daily_sync.yml")["permissions"] == {"contents": "read", "actions": "read"}
     for f, job in jobs.items():
         d = _wf(f)
         ch = d["jobs"]["chain"]
@@ -172,9 +186,29 @@ def test_k5_no_dispatch_outside_bot_runs_and_failure_is_red(monkeypatch, capsys)
 
 def test_k6_selftest_version_pin():
     assert cd.selftest() == 0
-    assert cd.__version__ == cd.SCRIPT_VERSION == "1.0.0"
-    assert "v1.0.0 (2026-12-08) [BOT-CHAIN]" in (cd.__doc__ or "")
-    assert '("chain_dispatch", "1.0.0", "chain dispatch")' in (ROOT / "scripts" / "verify_deployment.py").read_text(
+    assert cd.__version__ == cd.SCRIPT_VERSION == "1.1.0"
+    assert "v1.0.0 (2026-12-08) [BOT-CHAIN]" in (cd.__doc__ or "") and "v1.1.0 (2026-12-08) [SYNC-CHAIN]" in cd.__doc__
+    assert '("chain_dispatch", "1.1.0", "chain dispatch")' in (ROOT / "scripts" / "verify_deployment.py").read_text(
         encoding="utf-8")
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_chain_dispatch.py" in ci
+
+
+def test_k7_the_sync_chain_and_its_run_id(monkeypatch, capsys):
+    """1.1.0 [SYNC-CHAIN]: a sync the watchdog started starts the plan and the three audits, the outcome audit with
+    this run's id; the archive and Release After Sync are left to their own slots."""
+    _env(monkeypatch)
+    monkeypatch.setenv("GITHUB_RUN_ID", "48000000001")
+    api = Api()
+    assert cd.main(["--upstream", "daily_sync.yml"], api=api) == 0
+    assert [(c[1].split("/workflows/")[1].split("/")[0], c[2]) for c in api.calls] == [
+        ("daily_plan.yml", {"ref": "main"}), ("decision_surface_freshness.yml", {"ref": "main"}),
+        ("full_refresh_coverage.yml", {"ref": "main"}),
+        ("sync_outcome_audit.yml", {"ref": "main", "inputs": {"run_id": "48000000001"}})]
+    assert cd.plan("daily_sync.yml", "7")[-1] == ("sync_outcome_audit.yml", {"run_id": "7"})
+    assert set(cd.NOT_CHAINED["daily_sync.yml"]) == {"bq_archive.yml", "release_after_sync.yml"}
+    # no run id: nothing is started (an audit of an unknown run would read the wrong one)
+    monkeypatch.delenv("GITHUB_RUN_ID")
+    api = Api()
+    assert cd.main(["--upstream", "daily_sync.yml"], api=api) == 1 and api.calls == []
+    assert "needs this run's id" in capsys.readouterr().out
