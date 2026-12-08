@@ -202,7 +202,8 @@ def test_k7_the_sync_chain_and_its_run_id(monkeypatch, capsys):
     api = Api()
     assert cd.main(["--upstream", "daily_sync.yml"], api=api) == 0
     assert [(c[1].split("/workflows/")[1].split("/")[0], c[2]) for c in api.calls] == [
-        ("daily_plan.yml", {"ref": "main"}), ("decision_surface_freshness.yml", {"ref": "main"}),
+        ("daily_plan.yml", {"ref": "main", "inputs": {"post_sync": "true"}}),
+        ("decision_surface_freshness.yml", {"ref": "main"}),
         ("full_refresh_coverage.yml", {"ref": "main"}),
         ("sync_outcome_audit.yml", {"ref": "main", "inputs": {"run_id": "48000000001"}})]
     assert cd.plan("daily_sync.yml", "7")[-1] == ("sync_outcome_audit.yml", {"run_id": "7"})
@@ -212,3 +213,13 @@ def test_k7_the_sync_chain_and_its_run_id(monkeypatch, capsys):
     api = Api()
     assert cd.main(["--upstream", "daily_sync.yml"], api=api) == 1 and api.calls == []
     assert "needs this run's id" in capsys.readouterr().out
+
+
+def test_k8_a_chained_daily_plan_waits_for_the_render():
+    """Codex P2 on #1214: a Daily Plan dispatched after a sync waits as a workflow_run does (--wait-min 45)."""
+    d = _wf("daily_plan.yml")
+    form = _on(d)["workflow_dispatch"]["inputs"]
+    assert form["post_sync"]["default"] is False and form["post_sync"]["type"] == "boolean"
+    run = [s for s in d["jobs"]["daily_plan"]["steps"] if "daily_plan.py" in str(s.get("run", ""))][0]["run"]
+    assert ('if [[ "${{ github.event_name }}" == "workflow_run" || "${{ github.event.inputs.post_sync }}" == "true" ]]'
+            in run) and "--wait-min 45" in run

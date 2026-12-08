@@ -12,7 +12,8 @@ v1.1.0 (2026-12-08) [SYNC-CHAIN]
   WHAT: daily_sync.yml gets the same last job. A sync the workflow token started, whose sync job ran (success or
        failure - the final job vetoes pre-render, so a healthy sync can end red), starts the Daily Plan, the
        Decision Surface Freshness audit, the Full Refresh Coverage audit and the Sync Outcome Audit (with run_id =
-       this run). Two steps that follow the sync are left out on purpose (NOT_CHAINED): the archive (its own cron
+       this run; the Daily Plan with post_sync=true, so it waits for the sync's render as a workflow_run does).
+       Two steps that follow the sync are left out on purpose (NOT_CHAINED): the archive (its own cron
        and the catch-up start it) and Release After Sync (no dispatch trigger; the decision feed is released by
        release_decision_feed.yml's own slots, its gates unchanged). An input value '{run_id}' is replaced by this
        run's id.
@@ -98,7 +99,7 @@ CHAIN: Dict[str, Tuple[Tuple[str, Dict[str, str]], ...]] = {
         ("adaptive_book.yml", NONE),
     ),
     "daily_sync.yml": (                                                   # 1.1.0 [SYNC-CHAIN]
-        ("daily_plan.yml", NONE),
+        ("daily_plan.yml", {"post_sync": "true"}),                      # waits for the render (Codex P2 on #1214)
         ("decision_surface_freshness.yml", NONE),
         ("full_refresh_coverage.yml", NONE),
         ("sync_outcome_audit.yml", {"run_id": "{run_id}"}),

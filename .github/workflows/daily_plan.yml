@@ -311,6 +311,12 @@ on:
         description: "Compute and print only (write nothing)"
         type: boolean
         default: false
+      # 2026-12-08: a Daily Plan the chain dispatches after a sync the watchdog started (chain_dispatch 1.1.0)
+      # waits up to 45 minutes for the sync's render, as a workflow_run does (Codex P2 on #1214).
+      post_sync:
+        description: "Started after a sync (chain_dispatch 1.1.0): wait for the sync's render as a workflow_run does"
+        type: boolean
+        default: false
 
 concurrency:
   group: tfb-daily-plan
@@ -485,8 +491,8 @@ jobs:
           TFB_PLAN_ROI_CAP_PCT: ${{ vars.TFB_PLAN_ROI_CAP_PCT || '34' }}
         run: |
           EXTRA=""
-          if [[ "${{ github.event_name }}" == "workflow_run" ]]; then
-            EXTRA="--wait-min 45"
+          if [[ "${{ github.event_name }}" == "workflow_run" || "${{ github.event.inputs.post_sync }}" == "true" ]]; then
+            EXTRA="--wait-min 45"      # 1.31.0: a chained dispatch after a sync waits as a workflow_run does
           fi
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ github.event.inputs.dry_run }}" == "true" ]]; then
             EXTRA="--dry-run"
