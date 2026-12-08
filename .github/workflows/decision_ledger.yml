@@ -1,6 +1,12 @@
 # =============================================================================
 # 📒 Decision Ledger - every row's decision, frozen once a day, before any result
 # -----------------------------------------------------------------------------
+# VERSION 1.2.0 (2026-12-08) -- [BOT-CHAIN] a write run started by the workflow token
+#   (Collector Catch-up, or the chain from the archive) starts the steps that follow it: GitHub raises no
+#   workflow_run event for such a run, so the last job (chain) dispatches them through
+#   scripts/chain_dispatch.py. Runs started by a person or a cron are unchanged.
+#   Rollback: repository Variable TFB_CHAIN_DISPATCH=off.
+#
 # VERSION 1.1.0 (2026-12-05) -- [LABEL-STABILITY]
 #
 # 1.1.0: the script (decision_ledger 1.1.0) also writes how long an INVEST label
@@ -113,3 +119,34 @@ jobs:
             ARGS+=(--dry-run)
           fi
           python scripts/decision_ledger.py "${ARGS[@]}"
+
+  # 2026-12-08 [BOT-CHAIN]: a run started by the workflow token (Collector Catch-up, or the
+  # chain itself) raises no workflow_run event, so the steps that follow this workflow by
+  # workflow_run are started here (scripts/chain_dispatch.py; TFB_CHAIN_DISPATCH=off rolls back).
+  chain:
+    name: 🔗 Start the next steps (a run a workflow started)
+    needs: [ledger]
+    if: >-
+      ${{ needs.ledger.result == 'success' &&
+          github.event_name == 'workflow_dispatch' &&
+          github.triggering_actor == 'github-actions[bot]' &&
+          !inputs.dry_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+      - name: 🔗 Start the steps that follow
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          TFB_CHAIN_DISPATCH: ${{ vars.TFB_CHAIN_DISPATCH || 'on' }}
+        run: python scripts/chain_dispatch.py --upstream decision_ledger.yml
