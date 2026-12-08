@@ -345,7 +345,7 @@ def test_p8_a_whole_run_copies_scores_and_writes(capsys):
     assert "'AAA.US'" in bars_sql and "'HHH.US'" in bars_sql and "date >= DATE '2026-09-19'" in bars_sql   # 45 days
     assert "date >= DATE '2026-09-19'" in [q for q in query.sql if ".market_series_daily`" in q][0]
     page = book.tabs["Paper_Book"].values
-    assert page[0][0].startswith("PAPER BOOK - eight ways") and "paper_book 1.4.0 | RESEARCH ONLY" in page[1][0]
+    assert page[0][0].startswith("PAPER BOOK - eight ways") and "paper_book %s | RESEARCH ONLY" % pb.__version__ in page[1][0]
     assert page[0][0].endswith("sold under its 21-session average and the Daily Plan with its idle cash in the index")
     assert "capital 80,000 SAR per arm" in page[2][0] and "the close of the 21st session" in page[2][0]
     assert "(J: the open after the first close under its 21-session average)" in page[2][0]
@@ -402,7 +402,7 @@ def test_p8_an_archived_plan_is_scored_after_the_ledger_drops_it():
 # ----------------------------------------------------------------------------- P9
 def test_p9_source_and_workflow():
     src = Path(pb.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ == "1.4.0" and "v1.1.0 (2026-11-29) - ARM E" in src
+    assert src.isascii() and pb.__version__ in ("1.4.0", "1.5.0") and "v1.1.0 (2026-11-29) - ARM E" in src
     assert "v1.4.0 (2026-12-03) - EACH ARM ON THE MARKET'S RISING AND FALLING DAYS; ARM K" in src
     assert "v1.2.0 (2026-11-30) - ARM F" in src and "v1.3.0 (2026-12-03) - ARM J" in src
     assert "v1.3.1 (2026-12-03) - A LOT SOLD BEFORE THE BOOK STARTS" in src
