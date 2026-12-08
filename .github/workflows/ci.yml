@@ -1744,6 +1744,7 @@ jobs:
             tests/test_paper_book_v150.py \
             tests/test_paper_book_v160.py \
             tests/test_paper_book_v170.py \
+            tests/test_upside_trial.py \
             tests/test_news_gate_sector_watch.py \
             tests/test_daily_plan_v1170_watch.py \
             tests/test_daily_plan_v1180_confirm_group.py \

@@ -158,7 +158,7 @@ def test_m5_workflow_and_pins():
         assert pe[name] == xe[name], name                                         # one set of numbers for both plans
     raw = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
     assert any("# VERSION 1.%d.0 (2026-12-07)" % v in raw for v in (25, 26, 27, 28))   # 1.26.0: daily_plan 1.29.0
-    assert dp.__version__ in ("1.28.0", "1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0", "1.34.0") and "1.28.0 (2026-12-07): A PICK IS SIZED AND TICKETED" in (dp.__doc__ or "")
+    assert dp.__version__ in ("1.28.0", "1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0", "1.34.0", "1.35.0") and "1.28.0 (2026-12-07): A PICK IS SIZED AND TICKETED" in (dp.__doc__ or "")
     assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
     assert "tests/test_daily_plan_v1280_stop_match.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

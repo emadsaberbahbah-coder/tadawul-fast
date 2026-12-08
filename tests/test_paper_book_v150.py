@@ -108,7 +108,7 @@ def test_r5_knobs_page_workflow_version_pin_lane(monkeypatch):
     assert env["TFB_PAPER_DIV_KEEP_PCT"] == "${{ vars.TFB_PAPER_DIV_KEEP_PCT || '70' }}"
     assert "# VERSION 1.5.0 (2026-12-08)" in raw
     src = (ROOT / "scripts/paper_book.py").read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ in ("1.5.0", "1.6.0", "1.7.0") and "v1.5.0 (2026-12-08) - [REAL]" in src
+    assert src.isascii() and pb.__version__ in ("1.5.0", "1.6.0", "1.7.0", "1.8.0") and "v1.5.0 (2026-12-08) - [REAL]" in src
     assert 'entry_stop = _env("TFB_PAPER_ENTRY_STOP", "off")' in src
     assert '_env_num("TFB_PAPER_DIV_KEEP_PCT", 100.0, 0.0, 100.0)' in src
     assert ('("paper_book", "%s", "paper book")' % pb.__version__

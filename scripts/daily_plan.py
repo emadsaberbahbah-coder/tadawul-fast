@@ -223,6 +223,21 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.35.0 (2026-12-08): THE UPSIDE TRIAL - THE SAME PLAN AT 15 % AND AT 30 %, WRITTEN DOWN AT EACH CUT (the outside
+review's second round of 8 Dec, CG-31 and CG-34 to CG-38, and the reading of views 1.45.0: the 30 % limit of 1.30.0 was
+chosen and scored on the same quarter, on 11 trades; whether it beats 15 % is not known. Registered on 8 Dec 2026 in
+docs/evidence/TFB_Preregistration_Upside_Trial_15_vs_30_2026-12-08.md before any trial day).
+  [TRIAL] TFB_PLAN_TRIAL off (the code's default: value for value 1.34.0) | observe. With observe, at each cut the
+  engine's list goes through decide() twice more - once with the evidence rule enforced at an analyst upside of 15 %,
+  once at 30 % (TRIAL_LIMITS: fixed here, not a Variable - a registered trial does not move with the live setting) -
+  and nothing else changed: the same cash, holdings, state rule, sector limits, stops and previous picks. Each name
+  an arm would buy is labelled on the plan's own row of it, pick or pipeline:
+  "[observe] trial 15: N share(s), limit Z, stop S" (the arm's shares, the top of its entry zone, its stop). The
+  second source is in neither arm: the trial measures the limit alone. The labels are frozen in the ledger with the
+  cut; the Paper Book (1.8.0) buys them as arms L and M and counts every day, a day of one name or of none included.
+  A trial pass that fails is said in the log and the plan is cut without it. It changes no pick, size or status.
+  Rollback: TFB_PLAN_TRIAL=off.
+
 1.34.0 (2026-12-08): A FILL IS A FACT; A WITHDRAWN PICK LEAVES THE MONEY LINE (the outside review's second round of
 8 Dec, findings CG-22, CG-23, CG-24 / CG-48 and its note on the page's third line, each checked that day on this file).
   [FILL-WINS] TFB_PLAN_FILL_WINS off (the code's default = 1.33.0) | on. INVALIDATED was final: a pick withdrawn at
@@ -743,7 +758,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.34.0"
+__version__ = "1.35.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1426,6 +1441,7 @@ def knobs() -> Dict[str, Any]:
         "nav_scope": "fundable" if _env("TFB_PLAN_NAV_SCOPE", "all").strip().lower() == "fundable" else "all",
         "us_listing": "on" if _env("TFB_PLAN_US_LISTING", "off").strip().lower() == "on" else "off",   # 1.33.0
         "fill_wins": _env("TFB_PLAN_FILL_WINS", "off").strip().lower() == "on",                      # 1.34.0
+        "trial": "observe" if _env("TFB_PLAN_TRIAL", "off").strip().lower() == "observe" else "off",   # 1.35.0
         "revoke_report": _env("TFB_PLAN_REVOKE_REPORT", "off").strip().lower() == "on",              # 1.34.0
         "report_drop_d": int(_env_num("TFB_REBOUND_EARN_DROP_D", 20, 0, 60)),      # rebound_watch's own Variables
         "report_drop_pct": _env_num("TFB_REBOUND_EARN_DROP_PCT", 10, 1, 60),
@@ -3037,6 +3053,46 @@ def read_rebound(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     return {"cut": cut, "rows": out}
 
 
+# 1.35.0 [TRIAL]: the registered upside trial (docs/evidence/TFB_Preregistration_Upside_Trial_15_vs_30_2026-12-08.md)
+TRIAL_LIMITS = (15, 30)                                # fixed with the registration: not a Variable
+
+
+def _plain(v: Any) -> str:
+    """A price as the Paper Book reads it back: up to 4 places, no thousands mark."""
+    return ("%.4f" % float(v)).rstrip("0").rstrip(".")
+
+
+def trial_arms(plan: Dict[str, Any], qualified: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str, Any]],
+               cal: Dict[str, Dict[str, Any]], lots: Dict[str, Any], cash_sar: float, max_per_sector: int,
+               k: Dict[str, Any], prior_picks: Sequence[str] = ()) -> Dict[int, int]:
+    """1.35.0 [TRIAL]. For each limit of TRIAL_LIMITS: decide() on a copy of the engine's list with the evidence rule
+    enforced at that analyst upside and nothing else changed; each name it would buy is labelled on the plan's own
+    row of it ("[observe] trial 15: N share(s), limit Z, stop S"). Returns {limit: names labelled}, -1 for a pass
+    that failed (the other pass and the plan stand). Changes no pick, size, reason or order of the plan."""
+    import copy  # noqa: PLC0415
+    rows = {c["symbol"]: c for c in list(plan.get("picks") or []) + list(plan.get("pipeline") or [])}
+    out: Dict[int, int] = {}
+    for lim in TRIAL_LIMITS:
+        kt = dict(k, ev_mode="on", ev_upside_min=float(lim), trial="off", rebound="off")
+        try:
+            p = decide(copy.deepcopy(list(qualified)), sources, cal, lots, cash_sar, max_per_sector, kt,
+                       prior_picks=prior_picks)
+        except Exception:  # noqa: BLE001 - a trial pass never costs the plan its cut
+            out[lim] = -1
+            continue
+        n = 0
+        for c in p.get("picks") or []:
+            row = rows.get(c["symbol"])
+            qty, top, stop = num(c.get("qty")), num(c.get("zone_high")), num(c.get("stop"))
+            if row is None or not qty or qty <= 0 or not top or not stop:
+                continue
+            row.setdefault("labels", []).append("[observe] trial %d: %d share(s), limit %s, stop %s" % (
+                lim, int(qty), _plain(top), _plain(stop)))
+            n += 1
+        out[lim] = n
+    return out
+
+
 # 1.34.0 [EXEMPT] (CG-22): the rules second_source() runs its pass without (k2), said on the pick
 SECOND_SOURCE_EXEMPT = ("second source - rules of the plan not applied to this name: the forecast cap and the "
                         "honest-forecast test (the list carries no forecast of the engine), the confirm, seat-wait, "
@@ -3752,6 +3808,14 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 if k.get("reentry_basis", "price") == "profit":            # 1.24.0 [PROFIT-TEST]: the entries
                     k["entry_reads"] = entry_reads(older)
                 plan = decide(qualified, sources, cal, lots, cash, mps, k, prior_picks=prev_picks)
+                if k.get("trial") == "observe":                          # 1.35.0 [TRIAL]: counts only in the log
+                    try:
+                        tr = trial_arms(plan, qualified, sources, cal, lots, cash, mps, k, prev_picks)
+                        _out("upside trial observe: " + "; ".join(
+                            "at %d %%: %s" % (lim, "%d name(s)" % n if n >= 0 else "the pass failed")
+                            for lim, n in sorted(tr.items())))
+                    except Exception as e:  # noqa: BLE001 - the plan is never lost to the trial
+                        _out("upside trial observe: failed (%s) - the plan is cut without it" % type(e).__name__)
                 if k.get("rebound", "off") != "off":                     # 1.31.0 [REBOUND]: the second source
                     try:
                         reb = read_rebound(_read(book, REBOUND_TAB, "A1:P60"))

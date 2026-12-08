@@ -167,7 +167,7 @@ def test_t6_the_most_shares_the_cash_pays_for():
 
 def test_t7_switch_workflow_version_pin_lane():
     src = (ROOT / "scripts/paper_book.py").read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ == "1.7.0" and "v1.7.0 (2026-12-08) - [STATUS-TIME]" in src
+    assert src.isascii() and pb.__version__ in ("1.7.0", "1.8.0") and "v1.7.0 (2026-12-08) - [STATUS-TIME]" in src
     assert '_env("TFB_PAPER_STATUS_TIME", "off")' in src                     # the code's default is 1.6.0
     raw = (ROOT / ".github/workflows/paper_book.yml").read_text(encoding="utf-8")
     env = {}
@@ -177,5 +177,5 @@ def test_t7_switch_workflow_version_pin_lane():
     assert env["TFB_PAPER_STATUS_TIME"] == "${{ vars.TFB_PAPER_STATUS_TIME || 'on' }}"
     assert "# VERSION 1.7.0 (2026-12-08)" in raw and "# VERSION 1.6.0 (2026-12-08)" in raw
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("paper_book", "1.7.0", "paper book")' in pins
+    assert '("paper_book", "%s", "paper book")' % pb.__version__ in pins
     assert "tests/test_paper_book_v170.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

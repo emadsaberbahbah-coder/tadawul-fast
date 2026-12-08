@@ -80,7 +80,7 @@ def test_s4_spy_and_the_index_pay_their_own_orders():
 
 def test_s5_switch_page_workflow_version_pin_lane():
     src = (ROOT / "scripts/paper_book.py").read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ in ("1.6.0", "1.7.0") and "v1.6.0 (2026-12-08) - [FEE-SCHEDULE]" in src
+    assert src.isascii() and pb.__version__ in ("1.6.0", "1.7.0", "1.8.0") and "v1.6.0 (2026-12-08) - [FEE-SCHEDULE]" in src
     assert '_env("TFB_PAPER_FEE", "flat")' in src                             # the code's default is 1.5.0
     for name, default in (("TFB_PLAN_FEE_PER_SHARE_USD", "0.0199"), ("TFB_PLAN_FEE_MIN_USD", "1.99"),
                           ("TFB_PLAN_FEE_VAT_PCT", "15.0")):

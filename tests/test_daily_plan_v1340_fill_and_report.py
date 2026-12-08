@@ -217,8 +217,8 @@ def test_f8_workflow_version_pin_lane():
         assert "%s: %s" % (name, env[name]) in reb, name
     assert env["EODHD_API_KEY"] == "${{ secrets.EODHD_API_KEY }}"                          # the calendar's key, as the list's
     assert "# VERSION 1.31.0 (2026-12-08)" in raw and "# VERSION 1.30.0 (2026-12-08)" in raw
-    assert dp.__version__ == "1.34.0" and "1.34.0 (2026-12-08): A FILL IS A FACT" in (dp.__doc__ or "")
+    assert dp.__version__ in ("1.34.0", "1.35.0") and "1.34.0 (2026-12-08): A FILL IS A FACT" in (dp.__doc__ or "")
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("daily_plan", "1.34.0", "daily plan")' in pins
+    assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in pins
     assert "tests/test_daily_plan_v1340_fill_and_report.py" in (ROOT / ".github/workflows/ci.yml").read_text(
         encoding="utf-8")
