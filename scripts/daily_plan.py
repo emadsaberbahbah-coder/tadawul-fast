@@ -223,6 +223,15 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.33.0 (2026-12-08): A NAME PRICED IN DOLLARS IS BOUGHT ONLY AS A US LISTING (the outside review of 8 Dec, CG-11,
+checked that day on the archive: of the US-dollar rows of the pages, 4,911 are NYSE / NASDAQ rows with the '.US'
+suffix, but 29 rows of the Global page priced in dollars carry a foreign suffix under an 'NASDAQ/NYSE' label (a '.VN'
+row among them), four a Bahrain suffix, and the Commodities page carries coins, futures and FX pairs in dollars; the
+plan's fundable test read the currency only).
+  [US-LISTING] TFB_PLAN_US_LISTING off (the code's default = 1.32.0) | on (the workflow). With on, a candidate priced
+  in USD whose symbol does not end in '.US' is not picked: "priced in USD but not a US listing (<symbol>)". A name in
+  another fundable currency is untouched. Rollback: TFB_PLAN_US_LISTING=off.
+
 1.32.0 (2026-12-08): ONE SAFETY RULE FOR EVERY SOURCE, A PICK WITHDRAWN AFTER THE CUT, AND THE BROKER ACCOUNT'S OWN
 VALUE (owner, Tue 8 Dec 11:30 Riyadh: the outside review of that morning, to be checked and built where it holds).
 The day's pick came from the rebound list (1.31.0) although the engine called it STRONG_SELL and its risk score was
@@ -711,7 +720,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.32.0"
+__version__ = "1.33.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1160,6 +1169,15 @@ def label_mode(name: str) -> str:
     return "observe" if _env(name, "off").strip().lower() in ("observe", "on") else "off"
 
 
+def not_us_listing(symbol: str, ccy: str, k: Dict[str, Any]) -> str:
+    """PURE (1.33.0 [US-LISTING], CG-11): why a name priced in US dollars is not bought as a US listing, or ''. With
+    us_listing on, a USD name must carry the page's US suffix '.US' (every NYSE / NASDAQ row of the universe does):
+    a USD price on a foreign venue (a '.BH' or '.VN' row in dollars), a coin, a future or an FX pair is left out."""
+    if k.get("us_listing", "off") != "on" or text(ccy).upper() != "USD":
+        return ""
+    return "" if text(symbol).upper().endswith(".US") else "priced in USD but not a US listing (%s)" % text(symbol)
+
+
 def call_list(name: str, default: str) -> List[str]:
     """1.32.0: an upper-case list of engine calls from a comma list; 'none' or empty = no call."""
     v = _env(name, default).strip()
@@ -1383,6 +1401,7 @@ def knobs() -> Dict[str, Any]:
         "revoke": "on" if _env("TFB_PLAN_REVOKE", "off").strip().lower() == "on" else "off",   # 1.32.0 [REVOKE]
         "revoke_calls": call_list("TFB_PLAN_REVOKE_CALLS", "STRONG_SELL,AVOID"),
         "nav_scope": "fundable" if _env("TFB_PLAN_NAV_SCOPE", "all").strip().lower() == "fundable" else "all",
+        "us_listing": "on" if _env("TFB_PLAN_US_LISTING", "off").strip().lower() == "on" else "off",   # 1.33.0
         "roi_cap_pct": _env_num("TFB_PLAN_ROI_CAP_PCT", 34, 20, 100),
         "exdiv_shift": _env("TFB_PLAN_EXDIV_SHIFT", "on").lower() not in ("off", "0", "false", "no"),  # 1.15.0
         "keep_size": (_env("TFB_PLAN_KEEP_SIZE", "observe").lower()                # 1.16.0 [KEEP-SIZE]
@@ -2360,6 +2379,8 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
             reason = "no price on its source page"
         elif c["ccy"] not in k["ccy"]:
             reason = "currency %s is not fundable (%s)" % (c["ccy"] or "?", "/".join(k["ccy"]))
+        elif not_us_listing(q["symbol"], c["ccy"], k):                            # 1.33.0 [US-LISTING]
+            reason = not_us_listing(q["symbol"], c["ccy"], k)
         elif tmode == "on" and retest:                                            # 1.22.0: did not pass the test
             reason = "re-entry test: " + retest
         elif smode == "on" and unsized:                                           # 1.23.0: not sized yet

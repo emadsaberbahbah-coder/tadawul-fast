@@ -1,6 +1,13 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
+# VERSION 1.30.0 (2026-12-08)
+# 1.30.0: A NAME PRICED IN DOLLARS IS BOUGHT ONLY AS A US LISTING (daily_plan
+# 1.33.0 [US-LISTING]; the outside review of 8 Dec, CG-11). TFB_PLAN_US_LISTING
+# on (here; off in the code): a USD candidate whose symbol does not end in
+# '.US' - a foreign venue priced in dollars, a coin, a future, an FX pair -
+# is not picked. Rollback: TFB_PLAN_US_LISTING=off.
+#
 # VERSION 1.29.0 (2026-12-08)
 # 1.29.0: ONE SAFETY RULE FOR EVERY SOURCE, A PICK WITHDRAWN AFTER THE CUT,
 # AND THE BROKER ACCOUNT'S OWN VALUE (daily_plan 1.32.0; owner, 8 Dec 11:30
@@ -461,6 +468,7 @@ jobs:
           TFB_PLAN_REVOKE: ${{ vars.TFB_PLAN_REVOKE || 'on' }}
           TFB_PLAN_REVOKE_CALLS: ${{ vars.TFB_PLAN_REVOKE_CALLS || 'STRONG_SELL,AVOID' }}
           TFB_PLAN_NAV_SCOPE: ${{ vars.TFB_PLAN_NAV_SCOPE || 'fundable' }}
+          TFB_PLAN_US_LISTING: ${{ vars.TFB_PLAN_US_LISTING || 'on' }}            # 1.30.0: daily_plan 1.33.0 [US-LISTING]
           # 1.24.0 [STATE]: daily_plan 1.27.0 - the buy rule and the risk limit by the US market's state
           TFB_PLAN_STATE: ${{ vars.TFB_PLAN_STATE || 'enforce' }}
           TFB_PLAN_STATE_HALF_PCT: ${{ vars.TFB_PLAN_STATE_HALF_PCT || '50' }}
