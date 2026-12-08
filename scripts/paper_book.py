@@ -4,6 +4,18 @@ scripts/paper_book.py
 ================================================================================
 TFB Paper Book - eight ways to use the same money, scored on the same prices
 --------------------------------------------------------------------------------
+v1.6.0 (2026-12-08) - [FEE-SCHEDULE] EACH ORDER PAYS THE BROKER'S OWN SCHEDULE
+  WHY: owner, 8 Dec 2026 14:37 Riyadh, the broker's commission table (Derayah Global): US shares USD 0.0199 a share,
+       USD 1.99 at least an order, plus 15 % VAT (its own example: 100 shares, 1.99 + 0.30 VAT = 2.29). The Daily
+       Plan's cost check reads exactly that (daily_plan 1.25.0, TFB_PLAN_FEE_*); this book charged one flat amount an
+       order - the account's median per order from _IBKR_Fills, else 1.99 without VAT - so an order of 300 shares
+       paid what an order of 20 pays, and the default left the VAT out.
+  WHAT: TFB_PAPER_FEE schedule (workflow) | flat (the code's default = 1.5.0): an order of n shares pays
+       max(TFB_PLAN_FEE_MIN_USD, TFB_PLAN_FEE_PER_SHARE_USD x n) x (1 + TFB_PLAN_FEE_VAT_PCT / 100) - the Daily
+       Plan's Variables, one schedule for both - at USD 3.75, on every buy and sale of every arm (A, B, E, F, J and
+       K, the index trades of K, and D's one SPY order). The account's median from _IBKR_Fills is still read and
+       named on the page beside the schedule, as a check. The arms buy US listings only (daily_plan 1.33.0); a
+       share bought elsewhere would pay 0.199 % with a higher minimum, which this schedule does not model.
 v1.5.0 (2026-12-08) - [REAL] A STOP ON THE DAY OF THE BUY; DIVIDENDS AS THE ACCOUNT KEEPS THEM
   WHY: the outside review of 8 Dec (CG-3, CG-7), checked that day against this file: (1) the stops of a session were
        read for the positions held at its open only - a position bought that session was first checked the next
@@ -146,13 +158,13 @@ import re
 import statistics
 import sys
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -389,6 +401,20 @@ def parse_lots(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def schedule_fee(per_share_usd: float, min_usd: float, vat_pct: float) -> Callable[[float], float]:
+    """1.6.0 [FEE-SCHEDULE] PURE: the broker's schedule as a function of the shares of an order, in SAR - max(the order
+    minimum, the per-share fee x shares) x (1 + VAT) at USD 3.75 (daily_plan 1.25.0's fee model, the same numbers)."""
+    def fee(n: float) -> float:
+        return max(min_usd, per_share_usd * max(0.0, n)) * (1.0 + vat_pct / 100.0) * FX["USD"]
+    return fee
+
+
+def schedule_words(per_share_usd: float, min_usd: float, vat_pct: float) -> str:
+    """1.6.0 PURE: the schedule as the page says it, with the smallest order's fee."""
+    return "the broker's schedule: USD %s a share, %s at least an order, + %g %% VAT (%.2f the smallest order)" % (
+        ("%g" % per_share_usd), ("%.2f" % min_usd), vat_pct, min_usd * (1.0 + vat_pct / 100.0))
+
+
 def commission_usd(values: Sequence[Sequence[Any]]) -> Tuple[float, str]:
     """The account's own commission: the median, per order, of the stock orders that paid one (_IBKR_Fills)."""
     rows = list(values or [])
@@ -595,11 +621,14 @@ def kept(g: float, keep: float) -> float:
 
 def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence[Dict[str, Any]], start: _dt.date,
              capital: float, commission_sar: float, horizon: int, floor_pct: float,
-             only_after: Optional[_dt.date] = None, entry_stop: bool = False, div_keep: float = 1.0
-             ) -> Dict[str, Any]:
+             only_after: Optional[_dt.date] = None, entry_stop: bool = False, div_keep: float = 1.0,
+             fee: Optional[Callable[[float], float]] = None) -> Dict[str, Any]:
     """Simulate the eight arms from the close of `start`. Returns per arm the daily values and the order results.
     1.5.0 [REAL]: entry_stop - a position bought at a session's open is stopped that session when its low reaches the
-    stop; div_keep - the part of a dividend the account keeps (1.0 = all, 1.4.0)."""
+    stop; div_keep - the part of a dividend the account keeps (1.0 = all, 1.4.0).
+    1.6.0 [FEE-SCHEDULE]: fee(n) - the commission in SAR of an order of n shares; None = commission_sar an order
+    (1.5.0, value for value)."""
+    fee_of: Callable[[float], float] = fee or (lambda n: commission_sar)
     sessions = [s for s in bars.sessions if s >= start]
     res: Dict[str, Any] = {"start": start, "sessions": sessions, "arms": {}}
     if not sessions:
@@ -626,7 +655,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
         def close_out(p: Dict[str, Any], px: float, on: _dt.date, why: str) -> float:
             fx = FX.get(p["ccy"], 3.75)
             grow = bars.growth(p["symbol"], p["fill_date"], on, p["basis"], div_keep)
-            proceeds = p["shares"] * px * grow * fx - commission_sar
+            proceeds = p["shares"] * px * grow * fx - fee_of(p["shares"])
             p.update(exit=px, exit_date=on, result=p["result"] + "; " + why, pl_sar=proceeds - p["cost_sar"])
             open_pos.remove(p)
             done.append(p)
@@ -670,17 +699,20 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 placed = [r for r in due if bars.bar(r["symbol"], s) is not None
                           and not any(p["symbol"] == r["symbol"] for p in open_pos)]
                 # a DAY limit order needs its cash at the open, whether or not it fills later
-                free = cash - floor - sum(r["qty"] * r["limit"] * FX.get(r["ccy"], 3.75) + commission_sar
+                free = cash - floor - sum(r["qty"] * r["limit"] * FX.get(r["ccy"], 3.75) + fee_of(r["qty"])
                                           for r in placed)
                 if placed and free < 0 and idx["shares"] > 0:     # the index is sold only to pay an order
-                    n = min(idx["shares"], float(math.ceil((commission_sar - free) / share_sar)))
-                    cash += n * share_sar - commission_sar
+                    n = float(math.ceil((fee_of(1) - free) / share_sar))
+                    n = min(idx["shares"], float(math.ceil((fee_of(n) - free) / share_sar)))   # 1.6.0: its own fee
+                    cash += n * share_sar - fee_of(n)
                     idx["shares"] -= n
                     idx["sells"] += 1
                 elif free > 0:
-                    n = int(max(0.0, free - commission_sar) // share_sar)
-                    if n >= 1 and commission_sar <= n * share_sar * SWEEP_COST_PCT / 100.0:
-                        cash -= n * share_sar + commission_sar
+                    n = int(max(0.0, free - fee_of(1)) // share_sar)
+                    while n >= 1 and n * share_sar + fee_of(n) > free:               # 1.6.0: a larger order's fee
+                        n -= 1
+                    if n >= 1 and fee_of(n) <= n * share_sar * SWEEP_COST_PCT / 100.0:
+                        cash -= n * share_sar + fee_of(n)
                         idx["shares"] += n
                         idx["buys"] += 1
             for r in due:
@@ -701,13 +733,13 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                     continue
                 fx = FX.get(r["ccy"], 3.75)
                 floor = nav_prev * floor_pct / 100.0
-                room = cash - floor - commission_sar
+                room = cash - floor - fee_of(r["qty"])            # 1.6.0: the plan's order size bounds the fee
                 shares = min(r["qty"], int(max(0.0, room) // (px * fx)))
                 if shares < 1:
                     r["result"] = "not bought: the arm's cash is under its floor"
                     done.append(r)
                     continue
-                cost = shares * px * fx + commission_sar
+                cost = shares * px * fx + fee_of(shares)
                 cash -= cost
                 r.update(shares=shares, fill=px, fill_date=s, cost_sar=cost, held=0, basis=bar[5], bar=bar,
                          f0=bars.factor(r["symbol"], s, bar[5]),
@@ -784,8 +816,10 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
     spy0 = bars.bar(SPY, sessions[0])
     values_d: Dict[_dt.date, float] = {}
     if spy0:
-        sh = int((capital - commission_sar) // (spy0[3] * 3.75))
-        cash_d = capital - commission_sar - sh * spy0[3] * 3.75
+        sh = int((capital - fee_of(1)) // (spy0[3] * 3.75))
+        while sh > 0 and sh * spy0[3] * 3.75 + fee_of(sh) > capital:       # 1.6.0: the order's own fee
+            sh -= 1
+        cash_d = capital - fee_of(sh) - sh * spy0[3] * 3.75
         f0 = bars.factor(SPY, sessions[0])
         for s in sessions:
             b = bars.bar(SPY, s)
@@ -985,11 +1019,13 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
                 "sold under its %d-session average and the Daily Plan with its idle cash in the index" % AVG_SESSIONS),
            line("Built %s Riyadh | paper_book %s | RESEARCH ONLY: nothing here places an order or changes a plan, a "
                 "gate or another page; only the Today Action Plan gives orders." % (stamp, __version__)),
-           line("Prices to %s | capital %s SAR per arm | commission %s USD an order (%s) | %d plan row(s) scored | "
+           line("Prices to %s | capital %s SAR per arm | commission %s | %d plan row(s) scored | "
                 "exits: the plan's stop, else the close of the %s session (J: the open after the first close under "
                 "its %d-session average) | dividends counted | USD at 3.75"
-                % (last, "{:,.0f}".format(capital), "%.2f" % commission[0], commission[1], plans, ordinal(horizon),
-                   AVG_SESSIONS))]
+                % (last, "{:,.0f}".format(capital),
+                   commission[1] if commission[1].startswith("the broker's schedule")             # 1.6.0
+                   else "%.2f USD an order (%s)" % (commission[0], commission[1]),
+                   plans, ordinal(horizon), AVG_SESSIONS))]
     out += [line("Note: " + n) for n in notes]
 
     def window(title: str, bk: Dict[str, Any], arms: Sequence[str] = ARMS) -> None:
@@ -1201,6 +1237,9 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     floor_pct = _env_num("TFB_PAPER_FLOOR_PCT", 10.0, 0.0, 90.0)
     entry_stop = _env("TFB_PAPER_ENTRY_STOP", "off").strip().lower() == "on"          # 1.5.0 [REAL]
     div_keep = _env_num("TFB_PAPER_DIV_KEEP_PCT", 100.0, 0.0, 100.0) / 100.0             # 1.5.0 [REAL]
+    fee_mode = "schedule" if _env("TFB_PAPER_FEE", "flat").strip().lower() == "schedule" else "flat"   # 1.6.0
+    fee_k = (_env_num("TFB_PLAN_FEE_PER_SHARE_USD", 0.0199, 0.0, 1.0), _env_num("TFB_PLAN_FEE_MIN_USD", 1.99, 0.0, 100.0),
+             _env_num("TFB_PLAN_FEE_VAT_PCT", 15.0, 0.0, 50.0))
     run_id = _env("GITHUB_RUN_ID", "local")
     notes: List[str] = []
     rc = 0
@@ -1311,7 +1350,12 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         return prior[-1] if prior else bars.sessions[0]
 
     comm_sar = commission[0] * 3.75
-    real = {"entry_stop": entry_stop, "div_keep": div_keep}                            # 1.5.0 [REAL]
+    real: Dict[str, Any] = {"entry_stop": entry_stop, "div_keep": div_keep}           # 1.5.0 [REAL]
+    if fee_mode == "schedule":                                                        # 1.6.0 [FEE-SCHEDULE]
+        real["fee"] = schedule_fee(*fee_k)
+        commission = (commission[0], "%s; the account's median %.2f USD an order - %s" % (
+            schedule_words(*fee_k), commission[0], commission[1]))
+        _out("commission: the broker's schedule (USD %g a share, %.2f at least, + %g %% VAT)" % fee_k)
     notes.append("rules of 1.5.0: %s; dividends %s" % (
         "a buy whose session low reaches its stop is sold at the stop that day (the account's worst case)"
         if entry_stop else "a buy is first checked against its stop the session after it", (
