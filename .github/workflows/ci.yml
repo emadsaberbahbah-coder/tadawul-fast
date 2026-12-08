@@ -2,7 +2,14 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.149 (2026-12-08) -- THE STEPS AFTER A RUN A WORKFLOW STARTED
+# VERSION 1.1.150 (2026-12-08) -- A FRESH REPORT'S DROP LEAVES A NAME OFF THE REBOUND LIST
+#
+# v1.1.150: run tests/test_rebound_watch_v120.py (scripts/rebound_watch.py
+# 1.2.0 [EARN-DROP]: a name that reported in the last 20 days and trades
+# 10 % or more under its last close before the report is left out) in the
+# lean lane, next to the 1.0.0 / 1.1.0 suite.
+#
+# (1.1.149, 2026-12-08: THE STEPS AFTER A RUN A WORKFLOW STARTED)
 #
 # v1.1.149: run tests/test_chain_dispatch.py (scripts/chain_dispatch.py
 # 1.0.0 [BOT-CHAIN]: a collector run started by the workflow token - GitHub
@@ -1719,6 +1726,7 @@ jobs:
             tests/test_paper_book.py \
             tests/test_rebound_watch.py \
             tests/test_ipo_watch.py \
+            tests/test_rebound_watch_v120.py \
             tests/test_news_gate_sector_watch.py \
             tests/test_daily_plan_v1170_watch.py \
             tests/test_daily_plan_v1180_confirm_group.py \
