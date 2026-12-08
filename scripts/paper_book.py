@@ -4,6 +4,21 @@ scripts/paper_book.py
 ================================================================================
 TFB Paper Book - eight ways to use the same money, scored on the same prices
 --------------------------------------------------------------------------------
+v1.5.0 (2026-12-08) - [REAL] A STOP ON THE DAY OF THE BUY; DIVIDENDS AS THE ACCOUNT KEEPS THEM
+  WHY: the outside review of 8 Dec (CG-3, CG-7), checked that day against this file: (1) the stops of a session were
+       read for the positions held at its open only - a position bought that session was first checked the next
+       day, so a buy that fell through its stop on the day it was bought was carried a night longer than the order
+       at the broker would allow; (2) every position, SPY included, grew by the full dividend through the adjusted
+       close (adj_close / close), while the account - a Saudi resident's - keeps 70 % of a US dividend: the book
+       showed more money than the account would hold.
+  WHAT: (1) TFB_PAPER_ENTRY_STOP on (workflow) | off (the code's default = 1.4.0): a position bought at a session's
+       open whose session low reaches its stop is sold at the stop that session ("stopped the day it was bought").
+       A daily bar cannot say whether the low came before or after the fill; the book takes the account's worst
+       case. (2) TFB_PAPER_DIV_KEEP_PCT (the code's default 100 = 1.4.0; the workflow 70): the part of a dividend
+       the account keeps. A position's growth by its dividends - the adjusted close over the close since it was
+       bought - counts that part of the step only: g -> 1 + (g - 1) x keep. Every arm, SPY and the index of arm K
+       alike, so the arms stay comparable; a foreign issuer whose dividend carries no US tax is read at the same
+       rate (the conservative side). The page names both rules.
 v1.4.0 (2026-12-03) - EACH ARM ON THE MARKET'S RISING AND FALLING DAYS; ARM K, IDLE CASH IN THE INDEX
   WHY: owner, 3 Dec 2026 15:02 Riyadh (in Arabic: has the system become better - holding in a fall and rising more
        than the market in a rise?) and 15:08 (look for better opportunities and redesign so the return is above the
@@ -137,7 +152,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -451,6 +466,23 @@ class Bars:
         b = got[1]
         return b[4] / b[3] if b[3] else 1.0
 
+    def growth(self, sym: str, d0: _dt.date, d: _dt.date, basis: Optional[int], keep: float) -> float:
+        """1.5.0 [REAL]: the dividend growth from the close of d0 to d as the account keeps it - each step of the
+        factor (bar to bar, on one price basis) counted at `keep` and compounded (Codex P2 on #1212: one haircut on the
+        whole factor would keep part of the withheld money's own growth). keep 1.0 is factor(d) / factor(d0)."""
+        f0 = self.factor(sym, d0, basis)
+        if keep >= 1.0:
+            return self.factor(sym, d, basis) / f0 if f0 else 1.0
+        days = sorted(x for x, b in self.by.get(sym, {}).items() if d0 < x <= d and (basis is None or b[5] == basis))
+        out, prev = 1.0, f0
+        for x in days:
+            b = self.by[sym][x]
+            f = b[4] / b[3] if b[3] else prev
+            if prev:
+                out *= kept(f / prev, keep)
+            prev = f
+        return out
+
 
 def sql_bars(ds: str, symbols: Sequence[str], since: _dt.date) -> str:
     return ("SELECT symbol, CAST(date AS STRING) AS date, open, high, low, close, adj_close, basis "
@@ -555,10 +587,19 @@ def fill_of(bar: Tuple[float, ...], limit: float, stop: float) -> Tuple[Optional
     return None, "not filled: the price stayed above the limit"
 
 
+def kept(g: float, keep: float) -> float:
+    """1.5.0 [REAL]: a dividend growth factor g as the account keeps it - the part `keep` (0..1) of its step above 1.
+    A factor at or under 1 (no dividend) is returned as it is."""
+    return 1.0 + (g - 1.0) * keep if g > 1.0 else g
+
+
 def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence[Dict[str, Any]], start: _dt.date,
              capital: float, commission_sar: float, horizon: int, floor_pct: float,
-             only_after: Optional[_dt.date] = None) -> Dict[str, Any]:
-    """Simulate the eight arms from the close of `start`. Returns per arm the daily values and the order results."""
+             only_after: Optional[_dt.date] = None, entry_stop: bool = False, div_keep: float = 1.0
+             ) -> Dict[str, Any]:
+    """Simulate the eight arms from the close of `start`. Returns per arm the daily values and the order results.
+    1.5.0 [REAL]: entry_stop - a position bought at a session's open is stopped that session when its low reaches the
+    stop; div_keep - the part of a dividend the account keeps (1.0 = all, 1.4.0)."""
     sessions = [s for s in bars.sessions if s >= start]
     res: Dict[str, Any] = {"start": start, "sessions": sessions, "arms": {}}
     if not sessions:
@@ -584,7 +625,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
 
         def close_out(p: Dict[str, Any], px: float, on: _dt.date, why: str) -> float:
             fx = FX.get(p["ccy"], 3.75)
-            grow = bars.factor(p["symbol"], on, p["basis"]) / p["f0"]
+            grow = bars.growth(p["symbol"], p["fill_date"], on, p["basis"], div_keep)
             proceeds = p["shares"] * px * grow * fx - commission_sar
             p.update(exit=px, exit_date=on, result=p["result"] + "; " + why, pl_sar=proceeds - p["cost_sar"])
             open_pos.remove(p)
@@ -622,7 +663,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 spy_bar = bars.bar(SPY, s)
                 grow = bars.factor(SPY, s)
                 if idx["shares"] and idx["factor"]:
-                    idx["shares"] *= grow / idx["factor"]         # a dividend of the index, as in every position
+                    idx["shares"] *= kept(grow / idx["factor"], div_keep)   # a dividend of the index, as kept
                 idx["factor"] = grow
                 share_sar = spy_bar[0] * FX["USD"]
                 floor = nav_prev * floor_pct / 100.0
@@ -668,10 +709,14 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                     continue
                 cost = shares * px * fx + commission_sar
                 cash -= cost
-                r.update(shares=shares, fill=px, fill_date=s, cost_sar=cost, held=0, basis=bar[5],
+                r.update(shares=shares, fill=px, fill_date=s, cost_sar=cost, held=0, basis=bar[5], bar=bar,
                          f0=bars.factor(r["symbol"], s, bar[5]),
                          result=why + ("" if shares == r["qty"] else " (%d of the plan's shares: the arm's cash)" % shares))
                 open_pos.append(r)
+            if entry_stop:                            # 1.5.0 [REAL]: the day of the buy - the account's worst case
+                for p in [p for p in open_pos if p not in before and p.get("fill_date") == s]:
+                    if p["bar"][2] <= p["stop"]:
+                        cash += close_out(p, min(p["stop"], p["fill"]), s, "stopped the day it was bought")
             for p in [p for p in before if p in open_pos and p.get("bar") is not None]:
                 if p["bar"][2] <= p["stop"]:
                     cash += close_out(p, p["stop"], s, "stopped")
@@ -687,7 +732,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
             for p in open_pos:
                 got = bars.close_on_or_before(p["symbol"], s, p["basis"])
                 close = got[1][3] if got else p["fill"]
-                mv += p["shares"] * close * (bars.factor(p["symbol"], s, p["basis"]) / p["f0"]) * \
+                mv += p["shares"] * close * bars.growth(p["symbol"], p["fill_date"], s, p["basis"], div_keep) * \
                     FX.get(p["ccy"], 3.75)
             if idx["shares"]:
                 mv += idx["shares"] * bars.bar(SPY, s)[3] * FX["USD"]
@@ -696,8 +741,8 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
             got = bars.close_on_or_before(p["symbol"], sessions[-1], p["basis"])
             close = got[1][3] if got else p["fill"]
             p["mark"] = close
-            p["pl_sar"] = p["shares"] * close * (bars.factor(p["symbol"], sessions[-1], p["basis"]) / p["f0"]) * \
-                FX.get(p["ccy"], 3.75) - p["cost_sar"]
+            p["pl_sar"] = p["shares"] * close * bars.growth(p["symbol"], p["fill_date"], sessions[-1], p["basis"],
+                                                            div_keep) * FX.get(p["ccy"], 3.75) - p["cost_sar"]
             p["result"] += "; open" + (" (closed under its average: to be sold at the next open)"
                                        if p.get("sell_next") else "")
         for p in done + open_pos:
@@ -732,7 +777,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 got = bars.close_on_or_before(sym, s, b0)        # held on its start basis (a later basis: the last close)
                 lot_price = next((l.get("buy_price") for l in held if l["symbol"] == sym), None)
                 price = got[1][3] if got else lot_price
-                v += sh * (price or 0.0) * (bars.factor(sym, s, b0) / f0) * FX.get(ccy, 3.75)
+                v += sh * (price or 0.0) * bars.growth(sym, start, s, b0, div_keep) * FX.get(ccy, 3.75)
             values_c[s] = v * scale
     res["arms"]["C"] = {"values": values_c, "orders": [], "cash": 0.0, "open": len(units), "names": len(units)}
     # ---- D: SPY in whole shares at the start close, one commission
@@ -744,7 +789,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
         f0 = bars.factor(SPY, sessions[0])
         for s in sessions:
             b = bars.bar(SPY, s)
-            values_d[s] = cash_d + sh * b[3] * (bars.factor(SPY, s) / f0) * 3.75
+            values_d[s] = cash_d + sh * b[3] * bars.growth(SPY, sessions[0], s, None, div_keep) * 3.75
     res["arms"]["D"] = {"values": values_d, "orders": [], "cash": 0.0, "open": 1 if spy0 else 0}
     return res
 
@@ -1154,6 +1199,8 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     horizon = int(_env_num("TFB_PAPER_HORIZON", 21, 1, 250))
     stop_pct = _env_num("TFB_PAPER_STOP_PCT", 8.0, 0.5, 50.0)
     floor_pct = _env_num("TFB_PAPER_FLOOR_PCT", 10.0, 0.0, 90.0)
+    entry_stop = _env("TFB_PAPER_ENTRY_STOP", "off").strip().lower() == "on"          # 1.5.0 [REAL]
+    div_keep = _env_num("TFB_PAPER_DIV_KEEP_PCT", 100.0, 0.0, 100.0) / 100.0             # 1.5.0 [REAL]
     run_id = _env("GITHUB_RUN_ID", "local")
     notes: List[str] = []
     rc = 0
@@ -1264,11 +1311,17 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         return prior[-1] if prior else bars.sessions[0]
 
     comm_sar = commission[0] * 3.75
-    full = run_arms(orders, bars, lots, start_before(first), capital, comm_sar, horizon, floor_pct)
+    real = {"entry_stop": entry_stop, "div_keep": div_keep}                            # 1.5.0 [REAL]
+    notes.append("rules of 1.5.0: %s; dividends %s" % (
+        "a buy whose session low reaches its stop is sold at the stop that day (the account's worst case)"
+        if entry_stop else "a buy is first checked against its stop the session after it", (
+            "as the account keeps them - %g %% of each (US withholding 30 %% on a Saudi resident)" % (div_keep * 100)
+            if div_keep < 1.0 else "in full")))
+    full = run_arms(orders, bars, lots, start_before(first), capital, comm_sar, horizon, floor_pct, **real)
     both = run_arms(orders, bars, lots, start_before(first_b), capital, comm_sar, horizon, floor_pct,
-                    only_after=first_b) if first_b else None
+                    only_after=first_b, **real) if first_b else None
     from_e = run_arms(orders, bars, lots, start_before(first_e), capital, comm_sar, horizon, floor_pct,
-                      only_after=first_e) if first_e else None
+                      only_after=first_e, **real) if first_e else None
     for a in ARMS:
         s = stats(full["arms"].get(a, {}).get("values", {}), capital)
         c = order_counts(full["arms"].get(a, {}).get("orders", []))

@@ -5,6 +5,18 @@ scripts/chain_dispatch.py
 TFB CHAIN DISPATCH -- start the next steps after a collector run that a
 workflow (not a person, not a cron) started
 ================================================================================
+v1.1.0 (2026-12-08) [SYNC-CHAIN]
+  WHY: the gap 1.0.0 named: the sync watchdog (scripts/sync_watchdog.py) starts the full sync with the workflow
+       token, so a sync it starts chains nothing either - no Daily Plan refresh, no surface or coverage audit, no
+       outcome audit after it.
+  WHAT: daily_sync.yml gets the same last job. A sync the workflow token started, whose sync job ran (success or
+       failure - the final job vetoes pre-render, so a healthy sync can end red), starts the Daily Plan, the
+       Decision Surface Freshness audit, the Full Refresh Coverage audit and the Sync Outcome Audit (with run_id =
+       this run; the Daily Plan with post_sync=true, so it waits for the sync's render as a workflow_run does).
+       Two steps that follow the sync are left out on purpose (NOT_CHAINED): the archive (its own cron
+       and the catch-up start it) and Release After Sync (no dispatch trigger; the decision feed is released by
+       release_decision_feed.yml's own slots, its gates unchanged). An input value '{run_id}' is replaced by this
+       run's id.
 v1.0.0 (2026-12-08) [BOT-CHAIN]
 
 WHY (owner, 8 Dec 2026 09:51 Riyadh: "morning sessions review health check
@@ -49,7 +61,7 @@ import sys
 import urllib.request
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 SCRIPT_VERSION = __version__
 
 BOT = "github-actions[bot]"
@@ -86,6 +98,20 @@ CHAIN: Dict[str, Tuple[Tuple[str, Dict[str, str]], ...]] = {
     "decision_ledger.yml": (
         ("adaptive_book.yml", NONE),
     ),
+    "daily_sync.yml": (                                                   # 1.1.0 [SYNC-CHAIN]
+        ("daily_plan.yml", {"post_sync": "true"}),                      # waits for the render (Codex P2 on #1214)
+        ("decision_surface_freshness.yml", NONE),
+        ("full_refresh_coverage.yml", NONE),
+        ("sync_outcome_audit.yml", {"run_id": "{run_id}"}),
+    ),
+}
+
+# 1.1.0: steps that follow an upstream by workflow_run and are left out of its chain on purpose, with the reason
+NOT_CHAINED: Dict[str, Dict[str, str]] = {
+    "daily_sync.yml": {
+        "bq_archive.yml": "its own cron and Collector Catch-up start it",
+        "release_after_sync.yml": "no dispatch trigger; release_decision_feed.yml's own slots release the feed",
+    },
 }
 
 
@@ -98,9 +124,11 @@ def mode() -> str:
     return v if v in ("off", "observe", "on") else "off"
 
 
-def plan(upstream: str) -> List[Tuple[str, Dict[str, str]]]:
-    """PURE: the (workflow file, inputs) dispatches that follow `upstream`; [] for a file not in CHAIN."""
-    return [(f, dict(inp)) for f, inp in CHAIN.get(os.path.basename(str(upstream or "").strip()), ())]
+def plan(upstream: str, run_id: str = "") -> List[Tuple[str, Dict[str, str]]]:
+    """PURE: the (workflow file, inputs) dispatches that follow `upstream`; [] for a file not in CHAIN. 1.1.0: an
+    input value '{run_id}' is this run's id."""
+    return [(f, {k: (run_id if v == "{run_id}" else v) for k, v in inp.items()})
+            for f, inp in CHAIN.get(os.path.basename(str(upstream or "").strip()), ())]
 
 
 def started_by_bot(actor: str, event: str) -> bool:
@@ -153,7 +181,10 @@ def main(argv: Optional[Sequence[str]] = None, *, api=_api) -> int:
     if m == "off":
         _out(f"off (TFB_CHAIN_DISPATCH) - nothing started after {up or 'the run'}")
         return 0
-    steps = plan(up)
+    steps = plan(up, (os.getenv("GITHUB_RUN_ID") or "").strip())
+    if any(v == "" for _, inp in steps for v in inp.values()):
+        _out("ERROR: %s needs this run's id (GITHUB_RUN_ID) - nothing started" % up)
+        return 1
     if not steps:
         _out(f"ERROR: {up or '(none)'} has no chain - nothing started")
         return 1
