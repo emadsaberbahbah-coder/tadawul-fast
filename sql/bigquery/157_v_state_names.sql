@@ -25,11 +25,22 @@
 --   upside_rank    by target_upside_pp, among every name with an analyst
 --                  target - no investability, risk or score test
 --   screened_rank  by target_upside_pp, among the names the plan's screen
---                  passes: INVESTABLE, upside 15 % or more, risk score under
---                  the state's limit (40 under rule set 'usual', else 30) -
---                  the defaults of daily_plan 1.27.0
+--                  passes ON THAT DAY: INVESTABLE, an analyst upside at or
+--                  over screen_upside_min, risk score under the state's limit
+--                  (40 under rule set 'usual', else 30)
 --   score_rank     by overall_score, among the INVESTABLE names - the order
 --                  before the upside ranker
+-- THE SCREEN BY DATE (views 1.45.0; outside review of 8 Dec 2026, CG-8: a
+-- research cohort is read with the rules in force on its own day, not
+-- today's). screen_upside_min, the Daily Plan's evidence-rule upside
+-- (TFB_PLAN_EV_UPSIDE_MIN in .github/workflows/daily_plan.yml):
+--   15  signal days up to 6 Dec 2026 (daily_plan 1.27.0 to 1.29.0)
+--   30  from 7 Dec 2026 (daily_plan 1.30.0, merged 7 Dec 15:38 Riyadh,
+--       before that day's US session)
+-- The risk limits (40 / 30) and the INVESTABLE test did not change. Not
+-- replayed here: the day's sector caps (1.30.0), the limits with holdings,
+-- the second source and the rebound pipeline. A change of the repository
+-- Variable needs a new WHEN line below: the view cannot read it.
 -- WHAT FOLLOWED: roi_1w_pp / roi_2w_pp, the realized ladder of the record (the
 --   close of the first archived bar 7 / 14 days after the recording against
 --   the entry price; NULL until reached) and excess_1w_pp / excess_2w_pp, the
@@ -37,13 +48,13 @@
 --   beyond +/-100 % is a data error and is left out (12 of 6,283 symbol-days
 --   on 6 Dec 2026).
 -- COLUMNS: d, symbol, state_date, state, rising, state_group, rule_set,
---   overall_score, risk_score, target_upside_pp, investability, upside_rank,
---   screened_rank, score_rank, roi_1w_pp, roi_2w_pp, excess_1w_pp,
---   excess_2w_pp, is_newest (the newest signal day).
+--   overall_score, risk_score, target_upside_pp, investability,
+--   screen_upside_min, upside_rank, screened_rank, score_rank, roi_1w_pp,
+--   roi_2w_pp, excess_1w_pp, excess_2w_pp, is_newest (the newest signal day).
 -- Research view: the live system never reads BigQuery; no decision, gate,
 -- count or broker action depends on it. Observe only: never an order.
 CREATE OR REPLACE VIEW `{{DS}}.v_state_names`
-OPTIONS (description = "TFB market state v1 (6 Dec 2026): per signal day and US name - the state of the US market (v_market_state, the newest close before the day), the scores of the forecast's own observation, three ranks (upside = analyst upside among every name with a target, no risk or investability test / screened = analyst upside among the names the screen of the Daily Plan passes / score = overall score among the INVESTABLE names) and the realized 1W / 2W return and excess over the S&P 500 fund. It controls no buy. Research only.")
+OPTIONS (description = "TFB market state v1 (6 Dec 2026): per signal day and US name - the state of the US market (v_market_state, the newest close before the day), the scores of the forecast's own observation, three ranks (upside = analyst upside among every name with a target, no risk or investability test / screened = analyst upside among the names the screen of the Daily Plan in force that day passes - upside 15 % to 6 Dec 2026, 30 % from 7 Dec / score = overall score among the INVESTABLE names) and the realized 1W / 2W return and excess over the S&P 500 fund. It controls no buy. Research only.")
 AS
 WITH rec AS (
   SELECT
@@ -96,18 +107,27 @@ j AS (
   FROM sig AS g
   JOIN st ON st.d = g.d
 ),
-k AS (
+c AS (
   SELECT
     j.*,
-    j.target_upside_pp IS NOT NULL AS on_upside,
-    IFNULL(j.investability = 'INVESTABLE' AND j.target_upside_pp >= 15
-           AND j.risk_score < IF(j.rule_set = 'usual', 40, 30), FALSE) AS on_screened,
-    IFNULL(j.investability = 'INVESTABLE' AND j.overall_score IS NOT NULL, FALSE) AS on_score
+    CASE
+      WHEN j.d >= DATE '2026-12-07' THEN 30
+      ELSE 15
+    END AS screen_upside_min
   FROM j
+),
+k AS (
+  SELECT
+    c.*,
+    c.target_upside_pp IS NOT NULL AS on_upside,
+    IFNULL(c.investability = 'INVESTABLE' AND c.target_upside_pp >= c.screen_upside_min
+           AND c.risk_score < IF(c.rule_set = 'usual', 40, 30), FALSE) AS on_screened,
+    IFNULL(c.investability = 'INVESTABLE' AND c.overall_score IS NOT NULL, FALSE) AS on_score
+  FROM c
 )
 SELECT
   d, symbol, state_date, state, rising, state_group, rule_set,
-  overall_score, risk_score, target_upside_pp, investability,
+  overall_score, risk_score, target_upside_pp, investability, screen_upside_min,
   IF(on_upside,
      ROW_NUMBER() OVER (PARTITION BY d, on_upside ORDER BY target_upside_pp DESC, symbol), NULL) AS upside_rank,
   IF(on_screened,
