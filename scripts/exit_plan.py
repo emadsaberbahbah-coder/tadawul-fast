@@ -2,7 +2,16 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.13.0 (2026-12-08) - first written 2026-11-11 (1.0.0)
+VERSION 1.13.1 (2026-12-08) - first written 2026-11-11 (1.0.0)
+1.13.1 (8 Dec 2026): ON A ROW THE STATE RULE HOLDS, THE STOP IS SET BESIDE THE FLOOR [STOP-CHECK]. The first live
+    run of 1.13.0 named a holding CONFLICT: the state rule held it down to a close of its floor while a stop worked
+    at IBKR above the floor. The owner moved the broker's stop to the floor, the level the page then sells on,
+    and 1.13.0 would have named that row BROKER LOOSER beside the stop of record the rule holds - with a sentence
+    saying only the page's close rule sells between the two levels, which the page does not while it holds. On a
+    held row the working stops are now set beside the floor, under the same tolerance: above it by more, CONFLICT
+    (as before, now with the tolerance); under it by more, BROKER LOOSER beside the floor; within it, ALIGNED (or
+    SHARES DIFFER). The cover, the facts and every row the rule does not hold are judged as in 1.13.0. No level,
+    action, column or knob changes.
 1.13.0 (8 Dec 2026): ONE WORD SAYS WHETHER THE BROKER'S STOP MATCHES THE STOP OF RECORD [STOP-CHECK] (outside review
     round 2, uploaded by the owner on 8 Dec 2026 15:20 Riyadh, findings CG-46 and CG-47; built under the owner's
     standing instruction to go ahead with the recommended step). A holding has up to four levels that mean four
@@ -21,8 +30,9 @@ VERSION 1.13.0 (2026-12-08) - first written 2026-11-11 (1.0.0)
       BROKER LOOSER   every share covered; the lowest working stop is under the stop of record by more than that:
                       between the two only this page's close rule sells;
       CONFLICT        the row reads HOLD under the state rule and a sell stop works at IBKR above the rule's
-                      floor: the broker would sell where the page would not. The floor is named as a reading,
-                      never as an order;
+                      floor (1.13.1: by more than the tolerance; on such a row every price word is set beside the
+                      floor, the close the page then sells on): the broker would sell where the page would not.
+                      The floor is named as a reading, never as an order;
       PART COVERED    stop orders cover fewer shares than IBKR holds;
       OVER COVERED    stop orders cover more shares than IBKR holds - after a part sale, or with no shares left
                       and no closing record of today (Codex P2 on #1220: the capture names a position closed
@@ -441,7 +451,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.13.0"
+__version__ = "1.13.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1607,11 +1617,25 @@ def stop_check(symbol: str, res: Dict[str, Any], ev: Optional[Dict[str, Any]], k
             working, seen, fmt(stop), counts)
     low, high, tol = prices[0], prices[-1], float(k.get("stop_check_tol", 1.0)) / 100.0
     floor = res.get("state_floor")
-    if res.get("state_pause") and floor is not None and high > floor:
-        return "CONFLICT", (
-            "this page holds it under the state rule down to a close of %s - a reading of this page, not an order - "
-            "while at IBKR %s: the broker sells there, during the session, where this page would not; the stop of "
-            "record is %s (%s)%s" % (fmt(floor), working, fmt(stop), seen, counts))
+    if res.get("state_pause") and floor is not None:
+        # 1.13.1: while the state rule holds the row, the level this page sells on is a close under the floor, so
+        # the working stops are set beside the floor, not beside the stop of record the rule holds
+        if high > floor * (1.0 + tol):
+            return "CONFLICT", (
+                "this page holds it under the state rule down to a close of %s - a reading of this page, not an "
+                "order - while at IBKR %s: the broker sells there, during the session, where this page would not; "
+                "the stop of record is %s (%s)%s" % (fmt(floor), working, fmt(stop), seen, counts))
+        if low < floor * (1.0 - tol):
+            return "BROKER LOOSER", (
+                "at IBKR %s, %.1f%% under the state rule's floor %s, the close this page sells on while the US market "
+                "is in a shock and still falling: between the two levels only this page's close rule sells "
+                "(%s)%s" % (working, (1.0 - low / floor) * 100.0, fmt(floor), seen, counts))
+        if counts:
+            return "SHARES DIFFER", ("at IBKR %s, at the state rule's floor %s (%s)%s: a buy or a part sale the "
+                                     "ledger does not carry yet" % (working, fmt(floor), seen, counts))
+        return "ALIGNED", ("at IBKR %s, at the state rule's floor %s, the close this page sells on while the US "
+                           "market is in a shock and still falling; the stop of record %s is held (%s)" % (
+                               working, fmt(floor), fmt(stop), seen))
     if low < stop * (1.0 - tol):
         return "BROKER LOOSER", (
             "at IBKR %s, %.1f%% under the stop of record %s: between the two levels only this page's close rule "
