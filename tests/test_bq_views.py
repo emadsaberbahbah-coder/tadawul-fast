@@ -432,9 +432,10 @@ PENDING = {
     # c273e9ed94ae, names 176baf6c38b1), the trial needs 4 in 5 of a list's results (was 7d741781579e)
     # 1.45.0 (8 Dec 2026): the screened list uses the plan's screen of its own day - 15 % to 6 Dec, 30 % from 7 Dec
     # (names was 27623d9f1711), and the upside band is split at both limits (limits was e1ab3d5e359b)
+    # 1.47.0 (8 Dec 2026, CG-30): 30 % from 8 Dec - the plan of 7 Dec was cut under 15 % (names was 146661611bd1)
     "v_market_state": "a3b4e63338db9160b6bddcd4ed5f2ef26507959842bd4b11e7f801c5835a0b3d",
     "v_state_scorecard": "5d6051bebab46828582e77576e825da7732c2ecd8f9d2f3105d0614d4e4f126b",
-    "v_state_names": "146661611bd16e613bbf76aa581e80338770904b53382a6c6dd6aceda9f01bea",
+    "v_state_names": "a0b82d5e82f2afafd11b465e88a7e9ad319d8b26a065540de362c8f9fc52b488",
     "v_state_limits": "ff597fb0c3ff79f8241b922139b6e8ac9f318afd674eb52ceccac08ea34259d7",
     "v_state_rank_trial": "8c3613048b7a8ef4693627b2f87a0de2be8f9e14a3829fdf3c064c74b44ae250",
     # apply_bq_views 1.44.0 (7 Dec 2026): the analyst target's age and direction against the upside list (research only)
@@ -3286,7 +3287,7 @@ def case_v44():
 def case_v45():
     """apply_bq_views 1.18.0 (kept in 1.32.0): a file number may have three digits, and the files are applied in number
     order (99 before 100); every two-digit file keeps its place."""
-    assert bv.__version__ in ("1.42.0", "1.43.0", "1.44.0", "1.45.0", "1.46.0")   # 1.44.0: 160; the others no new file
+    assert bv.__version__ in ("1.42.0", "1.43.0", "1.44.0", "1.45.0", "1.46.0", "1.47.0")   # 1.44.0: 160; no other new file
     objs = bv.load_objects()
     files = [o.path.name for o in objs]
     assert files[-60:] == ["99_v_market_condition.sql", "100_v_market_rank.sql", "101_v_market_trial.sql",
@@ -5260,22 +5261,23 @@ def case_v75():
     """apply_bq_views 1.45.0 (outside review of 8 Dec 2026, CG-8): the state views read each signal day with the Daily
     Plan's screen of that day - an analyst upside of 15 % or more to 6 Dec 2026, 30 % or more from 7 Dec (daily_plan
     1.30.0) - and the limits view splits the upside at both limits; research only."""
-    assert bv.__version__ in ("1.45.0", "1.46.0")
+    assert bv.__version__ in ("1.45.0", "1.46.0", "1.47.0")
     objs = {o.name: o for o in bv.load_objects()}
     names, limits, trial = objs["v_state_names"], objs["v_state_limits"], objs["v_state_rank_trial"]
     rl, lm, tr = bv._code(names.template), bv._code(limits.template), bv._code(trial.template)
     # ---- the screen by date: one CASE, the newest rule first, the old rule as the ELSE
-    assert "CASE\n      WHEN j.d >= DATE '2026-12-07' THEN 30\n      ELSE 15\n    END AS screen_upside_min" in rl
+    # 1.47.0 (CG-30): from 8 Dec - the plan of 7 Dec was cut at 07:29 under 15 %, before 1.30.0 was merged that day
+    assert "CASE\n      WHEN j.d >= DATE '2026-12-08' THEN 30\n      ELSE 15\n    END AS screen_upside_min" in rl
     assert "c.target_upside_pp >= c.screen_upside_min" in rl
     assert "target_upside_pp >= 15" not in rl and "target_upside_pp >= 30" not in rl   # no fixed limit is left
     assert "investability, screen_upside_min," in rl                       # the limit of the day is a column
 
     def screened(d, inv, up, risk, rule_set):                              # the view's test, in Python
-        lim = 30 if d >= dt.date(2026, 12, 7) else 15
+        lim = 30 if d >= dt.date(2026, 12, 8) else 15
         return inv == "INVESTABLE" and up is not None and risk is not None and up >= lim \
             and risk < (40 if rule_set == "usual" else 30)
 
-    d6, d7 = dt.date(2026, 12, 6), dt.date(2026, 12, 7)
+    d6, d7 = dt.date(2026, 12, 7), dt.date(2026, 12, 8)             # the last day of 15 %, the first of 30 %
     assert screened(d6, "INVESTABLE", 20, 25, "usual") and not screened(d7, "INVESTABLE", 20, 25, "usual")
     assert screened(d6, "INVESTABLE", 15, 25, "usual") and screened(d7, "INVESTABLE", 30, 25, "usual")
     assert not screened(d7, "INVESTABLE", 29.99, 10, "usual")
@@ -5300,7 +5302,9 @@ def case_v75():
     # ---- the trial: its SQL is that of 1.43.0; it reads the dated list, and says so
     assert "WHERE ups_n >= 2 AND riv_n >= 2 AND ups_n * 5 >= ups_k * 4 AND riv_n * 5 >= riv_k * 4" in tr
     assert "IF(d >= DATE '2026-12-07', 'forward', 'in-sample') AS sample" in tr
-    assert "the whole forward sample is read against the 30 %" in trial.template.replace("\n-- ", " ")
+    words = trial.template.replace("\n--   ", " ").replace("\n-- ", " ")
+    assert "to 7 Dec 2026, 30 % or more from 8 Dec" in words and "the plan of 7 Dec was cut under 15 %" in words
+    assert "a day of one name, or of none, is not scored here (CG-31)" in words
     for o in (names, limits, trial):
         assert "the live system never reads BigQuery" in o.template, o.name
 
@@ -5309,7 +5313,7 @@ def case_v76():
     """apply_bq_views 1.46.0: India, South Korea, Taiwan and Malaysia in the market views - read like the others,
     ranked from 8 Dec 2026 (the day they were added) so the forward records begun on 23 Nov keep their eleven
     markets; the ready list maps their funds and listings; the news and event views keep the eleven."""
-    assert bv.__version__ == "1.46.0"
+    assert bv.__version__ in ("1.46.0", "1.47.0")
     objs = {o.name: o for o in bv.load_objects()}
     cond = bv._code(objs["v_market_condition"].template)
     for frag in ("STRUCT(12, 'in', 'India', '^NSEI', 'Nifty 50', 'INDA', TRUE)",

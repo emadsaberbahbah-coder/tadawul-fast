@@ -1,6 +1,17 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
+# VERSION 1.31.0 (2026-12-08)
+# 1.31.0: A FILL IS A FACT; A REBOUND PICK IS WITHDRAWN ON A FRESH REPORT DROP
+# (daily_plan 1.34.0; the outside review's second round of 8 Dec, CG-23 and
+# CG-24 / CG-48). TFB_PLAN_FILL_WINS on (here; off in the code): a withdrawn
+# pick the cost basis shows bought reads EXECUTED. TFB_PLAN_REVOKE_REPORT on:
+# a rebound-list pick whose last report is TFB_REBOUND_EARN_DROP_D (20) days
+# old or less and whose price is TFB_REBOUND_EARN_DROP_PCT (10) % or more
+# under the last close before it is withdrawn - read from the EODHD calendar
+# and daily bars, so this step now carries EODHD_API_KEY (as the Rebound
+# Watch's step does). Rollback: both Variables = off.
+#
 # VERSION 1.30.0 (2026-12-08)
 # 1.30.0: A NAME PRICED IN DOLLARS IS BOUGHT ONLY AS A US LISTING (daily_plan
 # 1.33.0 [US-LISTING]; the outside review of 8 Dec, CG-11). TFB_PLAN_US_LISTING
@@ -469,6 +480,12 @@ jobs:
           TFB_PLAN_REVOKE_CALLS: ${{ vars.TFB_PLAN_REVOKE_CALLS || 'STRONG_SELL,AVOID' }}
           TFB_PLAN_NAV_SCOPE: ${{ vars.TFB_PLAN_NAV_SCOPE || 'fundable' }}
           TFB_PLAN_US_LISTING: ${{ vars.TFB_PLAN_US_LISTING || 'on' }}            # 1.30.0: daily_plan 1.33.0 [US-LISTING]
+          # 1.31.0: daily_plan 1.34.0 [FILL-WINS][REVOKE-REPORT] - the fresh-report rule reads the EODHD calendar
+          TFB_PLAN_FILL_WINS: ${{ vars.TFB_PLAN_FILL_WINS || 'on' }}
+          TFB_PLAN_REVOKE_REPORT: ${{ vars.TFB_PLAN_REVOKE_REPORT || 'on' }}
+          TFB_REBOUND_EARN_DROP_D: ${{ vars.TFB_REBOUND_EARN_DROP_D || '20' }}
+          TFB_REBOUND_EARN_DROP_PCT: ${{ vars.TFB_REBOUND_EARN_DROP_PCT || '10' }}
+          EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
           # 1.24.0 [STATE]: daily_plan 1.27.0 - the buy rule and the risk limit by the US market's state
           TFB_PLAN_STATE: ${{ vars.TFB_PLAN_STATE || 'enforce' }}
           TFB_PLAN_STATE_HALF_PCT: ${{ vars.TFB_PLAN_STATE_HALF_PCT || '50' }}

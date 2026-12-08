@@ -339,7 +339,7 @@ def test_s8_knobs_workflow_and_pins(monkeypatch):
     assert env["TFB_PLAN_KEEP_SIZE"] == "${{ vars.TFB_PLAN_KEEP_SIZE || 'on' }}"
     assert env["TFB_PLAN_CONFIRM"].startswith("${{ vars.TFB_PLAN_CONFIRM || 'observe' }}")
     assert env["TFB_PLAN_LOSS_LIMIT"].startswith("${{ vars.TFB_PLAN_LOSS_LIMIT || 'observe' }}")
-    assert dp.__version__ in ("1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0") and mr.__version__ == "1.1.0"   # 1.28.0 [STOP-MATCH]
+    assert dp.__version__ in ("1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0", "1.34.0") and mr.__version__ == "1.1.0"   # 1.28.0 [STOP-MATCH]
     src = open(ROOT / "scripts" / "daily_plan.py", encoding="utf-8").read()
     assert "1.27.0 (2026-12-06): THE BUY RULE AND THE RISK LIMIT FOLLOW THE MARKET'S STATE" in src
     pins = open(ROOT / "scripts" / "verify_deployment.py", encoding="utf-8").read()

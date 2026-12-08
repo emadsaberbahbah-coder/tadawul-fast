@@ -4,6 +4,24 @@ scripts/paper_book.py
 ================================================================================
 TFB Paper Book - eight ways to use the same money, scored on the same prices
 --------------------------------------------------------------------------------
+v1.7.0 (2026-12-08) - [STATUS-TIME] A PICK WITHDRAWN AFTER ITS ORDER WAS WORKING IS STILL AN ORDER; [AFFORD]
+  WHY: the outside review's second round of 8 Dec (CG-33, CG-29), checked that day on this file and the archive.
+       (1) Arm A (and F, J, K, which place its orders) read each PICK's LAST status of the day: an INVALIDATED pick
+       was "not ordered". The plan refreshes that status through the US session, so a pick whose price fell to its
+       stop AFTER the open - when its DAY limit order had already filled - read INVALIDATED that evening, and the
+       book dropped the order and its loss: hindsight in favour of the plan. Read on 8 Dec: of 25 picks since
+       10 Nov, 2 were INVALIDATED, both before their session's open (an earnings date; a withdrawal at 14:21
+       Riyadh), so no result so far was changed by it - a fault waiting, not a wrong figure. The ledger keeps each
+       status's time ("Status At (Riyadh)"); the archive did not.
+       (2) A buy kept back the fee of the plan's whole order when the arm could afford only part of it (1.6.0 said
+       so: an upper bound), so it could buy a share fewer than its cash paid for.
+  WHAT: (1) TFB_PAPER_STATUS_TIME on (workflow) | off (the code's default = 1.6.0). An INVALIDATED pick whose
+       status time is at or after the regular open of its order's session was already working at the open: the
+       order is placed and simulated like any other (its result says when it was withdrawn). Withdrawn before
+       that open, or with no status time: not ordered, as before. The archive gains a column, status_at (the
+       table is widened once by this script; a table that cannot be widened is loaded without it and the page
+       says so). (2) A buy is the most whole shares the arm's cash over its floor pays for, each count with its own
+       fee. With a flat fee the count is 1.6.0's.
 v1.6.0 (2026-12-08) - [FEE-SCHEDULE] EACH ORDER PAYS THE BROKER'S OWN SCHEDULE
   WHY: owner, 8 Dec 2026 14:37 Riyadh, the broker's commission table (Derayah Global): US shares USD 0.0199 a share,
        USD 1.99 at least an order, plus 15 % VAT (its own example: 100 shares, 1.99 + 0.30 VAT = 2.29). The Daily
@@ -164,7 +182,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.6.0"
+__version__ = "1.7.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -218,7 +236,12 @@ SCHEMA: List[Dict[str, str]] = [
     {"name": "status", "type": "STRING", "mode": "NULLABLE", "description": "the plan's last status of the day"},
     {"name": "status_reason", "type": "STRING", "mode": "NULLABLE", "description": "why"},
     {"name": "run_id", "type": "STRING", "mode": "NULLABLE", "description": "GitHub Actions run id"},
+    # 1.7.0 [STATUS-TIME]: the last column, so the table of 1.6.0 is this schema less its end (widen_table)
+    {"name": "status_at", "type": "STRING", "mode": "NULLABLE",
+     "description": "when the status was set, Riyadh YYYY-MM-DD HH:MM (the ledger's 'Status At (Riyadh)')"},
 ]
+SCHEMA_160 = SCHEMA[:-1]                           # the archive before 1.7.0
+BQ_API = "https://bigquery.googleapis.com/bigquery/v2"
 SPEC = (SCHEMA, "snapshot_date", ["plan_date", "symbol"],
         "TFB Daily Plan rows copied each run by scripts/paper_book.py (one snapshot partition per day), so the paper "
         "book scores plans after the 30-day ledger drops them. Research only.")
@@ -348,13 +371,37 @@ def parse_ledger(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
                     "ccy": ccy_of(sym, d["Ccy"]), "entry": num(d["Entry"]), "zone_low": num(d["Zone Low"]),
                     "zone_high": num(d["Zone High"]), "qty": int(qty) if qty is not None else None,
                     "stop": num(d["Stop"]), "labels": text(d["Labels"]), "status": text(d["Status"]).upper(),
-                    "status_reason": text(d["Status Reason"])})
+                    "status_reason": text(d["Status Reason"]),
+                    "status_at": text(d["Status At (Riyadh)"])})                   # 1.7.0 [STATUS-TIME]
     return out
 
 
+def widen_table(session: Any, project: str, dataset: str, table: str, schema: Sequence[Dict[str, str]]) -> bool:
+    """1.7.0: add to `table` the NULLABLE columns at the end of `schema` it does not have yet (one tables.patch).
+    True when the table then carries the schema; False - and nothing changed - when its columns are not the
+    schema's first ones name for name, when a missing column is not NULLABLE, or when the patch is refused."""
+    url = "%s/projects/%s/datasets/%s/tables/%s" % (BQ_API, project, dataset, table)
+    try:
+        got = session.get(url, timeout=60)
+        if getattr(got, "status_code", 0) != 200:
+            return False
+        have = [text(f.get("name")) for f in (((got.json() or {}).get("schema") or {}).get("fields") or [])]
+        want = [f["name"] for f in schema]
+        if have == want:
+            return True
+        if not have or have != want[:len(have)] or any(f.get("mode") != "NULLABLE" for f in schema[len(have):]):
+            return False
+        done = session.patch(url, json={"schema": {"fields": list(schema)}}, timeout=60)
+        return getattr(done, "status_code", 0) == 200
+    except Exception:  # noqa: BLE001 - not widened: the caller loads the 1.6.0 columns
+        return False
+
+
 def sql_plans(ds: str) -> str:
+    # 1.7.0: status_at is read through the row's JSON, so the query also runs on a table not widened yet (NULL)
     return ("SELECT CAST(plan_date AS STRING) AS plan_date, cut_at, cut_quality, kind, rank, symbol, ccy, entry, "
-            "zone_low, zone_high, qty, stop, labels, status, status_reason FROM `%s.%s` "
+            "zone_low, zone_high, qty, stop, labels, status, status_reason, "
+            "JSON_VALUE(TO_JSON_STRING(t), '$.status_at') AS status_at FROM `%s.%s` AS t "
             "WHERE kind = 'PICK' OR STRPOS(IFNULL(labels, ''), 'upside arm:') > 0 "
             "QUALIFY ROW_NUMBER() OVER (PARTITION BY plan_date, kind, symbol ORDER BY snapshot_date DESC, "
             "captured_at DESC) = 1" % (ds, TABLE))
@@ -374,7 +421,7 @@ def merge_plans(archived: Sequence[Dict[str, Any]], ledger: Sequence[Dict[str, A
                   "zone_low": num(r.get("zone_low")), "zone_high": num(r.get("zone_high")),
                   "qty": int(q) if q is not None else None, "stop": num(r.get("stop")),
                   "labels": text(r.get("labels")), "status": text(r.get("status")).upper(),
-                  "status_reason": text(r.get("status_reason"))}
+                  "status_reason": text(r.get("status_reason")), "status_at": text(r.get("status_at"))}
     for r in ledger or []:
         out[(r["plan_date"], r["kind"], r["symbol"])] = dict(r)
     return sorted(out.values(), key=lambda r: (r["plan_date"], r["kind"] != "PICK", r["rank"] or 0, r["symbol"]))
@@ -536,10 +583,13 @@ def first_session_after(cut: Optional[_dt.datetime], plan_day: _dt.date, session
     return None
 
 
-def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float) -> Dict[str, List[Dict[str, Any]]]:
+def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float, status_time: bool = False
+               ) -> Dict[str, List[Dict[str, Any]]]:
     """A: the PICK rows; B: the rows labelled as the upside arm's; F (1.2.0): A's orders with the limit at the plan's
     entry price; J (1.3.0): A's orders as they are (its exit differs, not its entry); K (1.4.0): A's orders as they
-    are (its idle cash differs). One order per arm, plan day and symbol."""
+    are (its idle cash differs). One order per arm, plan day and symbol.
+    1.7.0 [STATUS-TIME]: with status_time, an INVALIDATED pick that carries its status time is not refused here -
+    it carries "withdrawn_at" / "withdrawn_why" and run_arms() decides on its session's open."""
     a: List[Dict[str, Any]] = []
     b: List[Dict[str, Any]] = []
     f: List[Dict[str, Any]] = []
@@ -553,6 +603,10 @@ def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float) -> Dict[str, Li
             if p["status"] not in ORDER_STATUSES:
                 o["why"] = "not ordered: %s%s" % (p["status"] or "no status",
                                                  (" - " + p["status_reason"]) if p["status_reason"] else "")
+                if (status_time and p["status"] == "INVALIDATED" and o["qty"] and o["limit"] and o["stop"]
+                        and re.search(r"\d{1,2}:\d{2}", text(p.get("status_at")))
+                        and riyadh_time(p.get("status_at")) is not None):
+                    o["withdrawn_at"], o["withdrawn_why"], o["why"] = text(p["status_at"]), o["why"], ""
             elif not o["qty"] or not o["limit"] or not o["stop"]:
                 o["why"] = "not ordered: the plan row has no shares, limit or stop"
             a.append(o)
@@ -648,6 +702,14 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 done.append(r)
                 continue
             r["session"] = first_session_after(riyadh_time(r["cut_at"]), day(r["plan_date"]), bars.sessions)
+            if r.get("withdrawn_at"):                 # 1.7.0 [STATUS-TIME]: withdrawn before or after its open?
+                w = riyadh_time(r["withdrawn_at"])
+                if r["session"] is None or w is None or w.astimezone(UTC) < ny_open(r["session"]):
+                    r["result"] = r["withdrawn_why"]
+                    done.append(r)
+                    continue
+                r["late"] = " (withdrawn %s Riyadh, after the session's open: the order was already working)" % (
+                    w.strftime("%Y-%m-%d %H:%M"))
             pending.append(r)
         values: Dict[_dt.date, float] = {}
         idx = {"shares": 0.0, "buys": 0, "sells": 0, "factor": None}     # 1.4.0, arm K: the index it holds
@@ -733,8 +795,10 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                     continue
                 fx = FX.get(r["ccy"], 3.75)
                 floor = nav_prev * floor_pct / 100.0
-                room = cash - floor - fee_of(r["qty"])            # 1.6.0: the plan's order size bounds the fee
-                shares = min(r["qty"], int(max(0.0, room) // (px * fx)))
+                room = cash - floor                               # 1.7.0 [AFFORD]: each count with its own fee
+                shares = min(r["qty"], int(max(0.0, room - fee_of(1)) // (px * fx)))
+                while shares >= 1 and shares * px * fx + fee_of(shares) > room + 1e-9:
+                    shares -= 1
                 if shares < 1:
                     r["result"] = "not bought: the arm's cash is under its floor"
                     done.append(r)
@@ -743,7 +807,8 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 cash -= cost
                 r.update(shares=shares, fill=px, fill_date=s, cost_sar=cost, held=0, basis=bar[5], bar=bar,
                          f0=bars.factor(r["symbol"], s, bar[5]),
-                         result=why + ("" if shares == r["qty"] else " (%d of the plan's shares: the arm's cash)" % shares))
+                         result=why + ("" if shares == r["qty"] else " (%d of the plan's shares: the arm's cash)" % shares)
+                         + r.get("late", ""))
                 open_pos.append(r)
             if entry_stop:                            # 1.5.0 [REAL]: the day of the buy - the account's worst case
                 for p in [p for p in open_pos if p not in before and p.get("fill_date") == s]:
@@ -1237,6 +1302,7 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     floor_pct = _env_num("TFB_PAPER_FLOOR_PCT", 10.0, 0.0, 90.0)
     entry_stop = _env("TFB_PAPER_ENTRY_STOP", "off").strip().lower() == "on"          # 1.5.0 [REAL]
     div_keep = _env_num("TFB_PAPER_DIV_KEEP_PCT", 100.0, 0.0, 100.0) / 100.0             # 1.5.0 [REAL]
+    status_time = _env("TFB_PAPER_STATUS_TIME", "off").strip().lower() == "on"         # 1.7.0 [STATUS-TIME]
     fee_mode = "schedule" if _env("TFB_PAPER_FEE", "flat").strip().lower() == "schedule" else "flat"   # 1.6.0
     fee_k = (_env_num("TFB_PLAN_FEE_PER_SHARE_USD", 0.0199, 0.0, 1.0), _env_num("TFB_PLAN_FEE_MIN_USD", 1.99, 0.0, 100.0),
              _env_num("TFB_PLAN_FEE_VAT_PCT", 15.0, 0.0, 50.0))
@@ -1272,10 +1338,24 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     stamp_utc = now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     if ledger and not dry_run:
         try:
-            ensure(session, project, dataset, TABLE, spec=SPEC)
+            plan_schema = SCHEMA
+            try:
+                ensure(session, project, dataset, TABLE, spec=SPEC)
+            except RuntimeError as e:             # 1.7.0: the archive of 1.6.0 has no status_at column yet
+                if "columns differ" not in text(e):
+                    raise
+                if widen_table(session, project, dataset, TABLE, SCHEMA):
+                    _out("the plan archive gained its status_at column")
+                else:
+                    ensure(session, project, dataset, TABLE, spec=(SCHEMA_160,) + tuple(SPEC[1:]))
+                    plan_schema = SCHEMA_160
+                    _out("WARNING: the plan archive could not be widened: copied without the status time")
+                    notes.append("the plan archive has no status-time column yet: a pick leaving the ledger loses "
+                                 "the time it was withdrawn")
+            keep = {f["name"] for f in plan_schema}
             n = load(session, project, dataset, location, TABLE, snap,
-                     [dict(r, snapshot_date=snap, captured_at=stamp_utc, run_id=run_id) for r in ledger], run_id,
-                     schema=SCHEMA)
+                     [{c: v for c, v in dict(r, snapshot_date=snap, captured_at=stamp_utc, run_id=run_id).items()
+                       if c in keep} for r in ledger], run_id, schema=plan_schema)
             _out("copied %d plan row(s) into %s$%s" % (n, TABLE, snap.replace("-", "")))
         except Exception as e:  # noqa: BLE001 - the page is still built from the ledger; the run is marked
             _out("ERROR: the plans were not copied (%s: %s)" % (type(e).__name__, text(e)[:200]))
@@ -1306,7 +1386,10 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         _out("ERROR: the rebound lists filled one result page (%d rows); nothing written" % len(rebound))
         return 2
     first = day(plans[0]["plan_date"])
-    orders = arm_orders(plans, stop_pct)          # A, B and (1.2.0) F
+    orders = arm_orders(plans, stop_pct, status_time)          # A, B and (1.2.0) F; 1.7.0 [STATUS-TIME]
+    if status_time:
+        late = sum(1 for o in orders["A"] if o.get("withdrawn_at"))
+        _out("status time: %d withdrawn pick(s) carry the time of it" % late)
     orders["E"] = rebound_orders(rebound)
     first_b = min((day(o["plan_date"]) for o in orders["B"]), default=None)
     first_e = min((day(o["plan_date"]) for o in orders["E"]), default=None)
@@ -1351,6 +1434,9 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
 
     comm_sar = commission[0] * 3.75
     real: Dict[str, Any] = {"entry_stop": entry_stop, "div_keep": div_keep}           # 1.5.0 [REAL]
+    if status_time:                                                                   # 1.7.0 [STATUS-TIME]
+        notes.append("rule of 1.7.0: a pick withdrawn (INVALIDATED) at or after the open of its order's session "
+                     "was already a working order - it is placed and scored; withdrawn before that open, it is not")
     if fee_mode == "schedule":                                                        # 1.6.0 [FEE-SCHEDULE]
         real["fee"] = schedule_fee(*fee_k)
         commission = (commission[0], "%s; the account's median %.2f USD an order - %s" % (

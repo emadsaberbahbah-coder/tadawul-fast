@@ -223,6 +223,29 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.34.0 (2026-12-08): A FILL IS A FACT; A WITHDRAWN PICK LEAVES THE MONEY LINE (the outside review's second round of
+8 Dec, findings CG-22, CG-23, CG-24 / CG-48 and its note on the page's third line, each checked that day on this file).
+  [FILL-WINS] TFB_PLAN_FILL_WINS off (the code's default = 1.33.0) | on. INVALIDATED was final: a pick withdrawn at
+  14:00 whose order had been placed in the morning and filled at the open stayed "INVALIDATED" for good, and the
+  ledger said a holding was never bought. With on, an INVALIDATED pick the cost basis shows bought on or after the
+  plan's day reads EXECUTED - "bought <day> after it was withdrawn (<the reason>)". The broker's fact wins; the
+  reason is kept. A withdrawn pick that is not bought stays withdrawn.
+  [REVOKE-REPORT] TFB_PLAN_REVOKE_REPORT off (the code's default) | on, with TFB_PLAN_REVOKE on. A pick from the
+  rebound list is withdrawn too when its last earnings report is TFB_REBOUND_EARN_DROP_D (20) days old or less and
+  today's price is TFB_REBOUND_EARN_DROP_PCT (10) % or more under the last close before it - the list's own
+  fresh-report rule (rebound_watch 1.2.0), which the withdrawal did not repeat. Read from the EODHD calendar and
+  daily bars (the workflow passes the key to this step). A withdrawal is final, so only a report and a close that
+  WERE read can withdraw: a failed read, a name the calendar does not date and a price that is not current change
+  nothing.
+  [MONEY-LINE] The page's third line summed the amount and the risk of every pick, a withdrawn one included. Now,
+  when a pick of the day is INVALIDATED, the line says what was planned at the cut and what still stands. No
+  switch: a plan with no withdrawn pick reads as 1.33.0.
+  [EXEMPT] A pick from the rebound list carries a second label naming the rules of the plan that are NOT applied to
+  it (the note of 1.31.0 said "the risk limit alone is lifted"; the second pass also runs without the forecast cap
+  and the honest-forecast test - the list carries no forecast of the engine - and without the confirm, seat-wait,
+  choice and keep-size rules and the upside order). Words only: the second pass is unchanged.
+  Rollback: TFB_PLAN_FILL_WINS=off, TFB_PLAN_REVOKE_REPORT=off.
+
 1.33.0 (2026-12-08): A NAME PRICED IN DOLLARS IS BOUGHT ONLY AS A US LISTING (the outside review of 8 Dec, CG-11,
 checked that day on the archive: of the US-dollar rows of the pages, 4,911 are NYSE / NASDAQ rows with the '.US'
 suffix, but 29 rows of the Global page priced in dollars carry a foreign suffix under an 'NASDAQ/NYSE' label (a '.VN'
@@ -720,7 +743,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.33.0"
+__version__ = "1.34.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1402,6 +1425,10 @@ def knobs() -> Dict[str, Any]:
         "revoke_calls": call_list("TFB_PLAN_REVOKE_CALLS", "STRONG_SELL,AVOID"),
         "nav_scope": "fundable" if _env("TFB_PLAN_NAV_SCOPE", "all").strip().lower() == "fundable" else "all",
         "us_listing": "on" if _env("TFB_PLAN_US_LISTING", "off").strip().lower() == "on" else "off",   # 1.33.0
+        "fill_wins": _env("TFB_PLAN_FILL_WINS", "off").strip().lower() == "on",                      # 1.34.0
+        "revoke_report": _env("TFB_PLAN_REVOKE_REPORT", "off").strip().lower() == "on",              # 1.34.0
+        "report_drop_d": int(_env_num("TFB_REBOUND_EARN_DROP_D", 20, 0, 60)),      # rebound_watch's own Variables
+        "report_drop_pct": _env_num("TFB_REBOUND_EARN_DROP_PCT", 10, 1, 60),
         "roi_cap_pct": _env_num("TFB_PLAN_ROI_CAP_PCT", 34, 20, 100),
         "exdiv_shift": _env("TFB_PLAN_EXDIV_SHIFT", "on").lower() not in ("off", "0", "false", "no"),  # 1.15.0
         "keep_size": (_env("TFB_PLAN_KEEP_SIZE", "observe").lower()                # 1.16.0 [KEEP-SIZE]
@@ -3010,6 +3037,45 @@ def read_rebound(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     return {"cut": cut, "rows": out}
 
 
+# 1.34.0 [EXEMPT] (CG-22): the rules second_source() runs its pass without (k2), said on the pick
+SECOND_SOURCE_EXEMPT = ("second source - rules of the plan not applied to this name: the forecast cap and the "
+                        "honest-forecast test (the list carries no forecast of the engine), the confirm, seat-wait, "
+                        "choice and keep-size rules, the upside order (the list's own order stands)")
+
+
+def report_drop(symbol: str, price: Optional[float], today: _dt.date, k: Dict[str, Any],
+                fetch_last: Optional[Callable[..., Dict[str, Any]]] = None,
+                fetch_close: Optional[Callable[..., Dict[str, float]]] = None) -> str:
+    """1.34.0 [REVOKE-REPORT] (CG-23): '' or why a rebound-list pick fails the list's fresh-report rule now - its last
+    report is k['report_drop_d'] days old or less and `price` is k['report_drop_pct'] % or more under the last close
+    before it. Positive evidence only: no price, a read that fails, a name the calendar does not date or a close that
+    is not read gives '' (a withdrawal is final). The readers are rebound_watch's own."""
+    days = int(k.get("report_drop_d", 0) or 0)
+    if not price or price <= 0 or days <= 0:
+        return ""
+    try:
+        if fetch_last is None or fetch_close is None:
+            from scripts import rebound_watch as rw  # noqa: PLC0415 - rebound_watch reads this module's helpers
+            fetch_last, fetch_close = fetch_last or rw.eodhd_last_earnings, fetch_close or rw.eodhd_close_before
+        got = {text(s).upper(): v for s, v in (fetch_last([symbol]) or {}).items()}
+        try:
+            d0 = _dt.date.fromisoformat(text(got.get(symbol.upper()))[:10])
+        except ValueError:
+            return ""
+        if not 0 <= (today - d0).days <= days:
+            return ""
+        closes = {text(s).upper(): v for s, v in (fetch_close([(symbol, d0)]) or {}).items()}
+        base = num(closes.get(symbol.upper()))
+        if base is None or base <= 0:
+            return ""
+        chg = round((float(price) / base - 1.0) * 100.0, 6)
+        if chg <= -float(k.get("report_drop_pct", 10)):
+            return "fell %.1f%% since its report of %s" % (-chg, d0.isoformat())
+    except Exception:  # noqa: BLE001 - a read that fails withdraws nothing
+        return ""
+    return ""
+
+
 def rebound_unsafe(r: Dict[str, Any], src: Dict[str, Any], k: Dict[str, Any]) -> str:
     """PURE (1.32.0 [REBOUND-SAFE]): why a rebound-list name fails the second source's safety rule, or ''. The engine's
     call is today's source page's when it has one, else the list's; the risk score is the source page's."""
@@ -3080,7 +3146,8 @@ def second_source(plan: Dict[str, Any], reb: Dict[str, Any], sources: Dict[str, 
     """1.31.0 [REBOUND]. The rebound list's names the plan buys beside the engine's: appended to plan["picks"]. It
     writes nothing else of the plan and never raises on a list it cannot use: it says why in "why". Returns {"mode",
     "read", "tried", "picked", "why", "left", "line"}; "line" is the run log's (counts and rule words, no symbol, no
-    amount). The names go through decide() - every rule of the plan but the evidence rule's risk limit."""
+    amount). The names go through decide() with the evidence rule's risk limit replaced by the list's and without
+    the rules SECOND_SOURCE_EXEMPT names (1.34.0: said on the pick)."""
     out: Dict[str, Any] = {"mode": k.get("rebound", "off"), "read": 0, "tried": 0, "picked": 0, "why": "", "left": {}}
 
     def done(why: str = "") -> Dict[str, Any]:
@@ -3160,6 +3227,7 @@ def second_source(plan: Dict[str, Any], reb: Dict[str, Any], sources: Dict[str, 
                                   ("next earnings %s" % rb["earn"].isoformat()) if rb.get("earn") else
                                   ("last reported %s" % rb["earn_last"].isoformat()) if rb.get("earn_last") else
                                   "no earnings date on the list", size * 100.0))
+        p["labels"].insert(1, SECOND_SOURCE_EXEMPT)                                # 1.34.0 [EXEMPT] (CG-22)
         plan["picks"].append(p)
         out["picked"] += 1
     for c in p2["pipeline"]:
@@ -3291,12 +3359,15 @@ def live_overlay(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, An
 
 
 def revocations(day_rows: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], k: Dict[str, Any],
-                today: _dt.date, now: Optional[_dt.datetime] = None) -> Dict[str, str]:
+                today: _dt.date, now: Optional[_dt.datetime] = None,
+                fresh_report: Optional[Callable[[str, Optional[float]], str]] = None) -> Dict[str, str]:
     """PURE (1.32.0 [REVOKE]): {SYMBOL: why} for the frozen picks to withdraw on this refresh - the engine's call is now
     one of revoke_calls; a pick from the rebound list also when today's second-source checks fail it. Empty when the
     rule is off. A bought or already invalidated pick is left to refresh_status (it never reopens one). The 20-50 %
     band is read only on a price pick_status would accept as current (a known quote time, not older than
-    quote_max_h, not ahead of `now`): a withdrawal is final (Codex P2 on #1211)."""
+    quote_max_h, not ahead of `now`): a withdrawal is final (Codex P2 on #1211).
+    1.34.0 [REVOKE-REPORT]: with k['revoke_report'], a rebound-list pick that passes those checks is asked
+    `fresh_report(symbol, price)` (report_drop by default) on the same current price - the list's fresh-report rule."""
     out: Dict[str, str] = {}
     if k.get("revoke", "off") != "on":
         return out
@@ -3320,6 +3391,12 @@ def revocations(day_rows: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str,
                 under = (1.0 - price / high) * 100.0
                 if not k["rebound_fall_min"] <= under <= k["rebound_fall_max"]:
                     why = "no longer %g-%g%% under its high" % (k["rebound_fall_min"], k["rebound_fall_max"])
+            if not why and fresh and price and k.get("revoke_report"):               # 1.34.0 [REVOKE-REPORT]
+                ask = fresh_report or (lambda s, p: report_drop(s, p, today, k))
+                try:
+                    why = text(ask(sym, price))
+                except Exception:  # noqa: BLE001 - a read that fails withdraws nothing
+                    why = ""
             if why:
                 out[sym] = "withdrawn after the cut: the rebound list's check of today fails (%s)" % why
     return out
@@ -3330,11 +3407,18 @@ def refresh_status(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, 
                    earn_guard: int, stamp: str, live: Optional[Dict[str, str]] = None,
                    now: Optional[_dt.datetime] = None, max_age_h: float = 0.0, need_time: bool = False,
                    ticket: bool = False, future_min: float = 0.0,
-                   revoke: Optional[Dict[str, str]] = None) -> None:
+                   revoke: Optional[Dict[str, str]] = None, fill_wins: bool = False) -> None:
     for d in day_rows:
         if text(d["Kind"]) != "PICK":
             continue
         sym = text(d["Symbol"]).upper()
+        if fill_wins and text(d["Status"]) == "INVALIDATED":           # 1.34.0 [FILL-WINS] (CG-24, CG-48)
+            bd = held.get(sym)
+            if bd is not None and bd >= plan_date:                     # the broker's fact wins; the reason is kept
+                was = text(d["Status Reason"])
+                d["Status"], d["Status At (Riyadh)"] = "EXECUTED", stamp
+                d["Status Reason"] = "bought %s after it was withdrawn%s" % (bd.isoformat(),
+                                                                           (" (%s)" % was) if was else "")
         if text(d["Status"]) in ("EXECUTED", "INVALIDATED"):
             continue   # terminal: a later run never reopens or re-labels it
         price = (sources.get(sym) or {}).get("price")
@@ -3355,6 +3439,23 @@ def refresh_status(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, 
             why += " (live %s Riyadh)" % live[sym]
         d["Status"], d["Status Reason"], d["Status At (Riyadh)"] = st, why, stamp
         d["Last Price"] = price if price is not None else ""
+
+
+def money_line(day_rows: Sequence[Dict[str, Any]], stop_words: str) -> str:
+    """PURE: the page's third line. 1.34.0 [MONEY-LINE]: a withdrawn (INVALIDATED) pick is no longer in the money the
+    line says is planned - the cut's figures and what still stands are said apart. No withdrawn pick: as 1.33.0."""
+    picks = [d for d in day_rows if text(d["Kind"]) == "PICK"]
+    alloc = sum(num(d["Alloc SAR"]) or 0.0 for d in picks)
+    risk = sum(num(d["Risk SAR"]) or 0.0 for d in picks)
+    gone = [d for d in picks if text(d["Status"]) == "INVALIDATED"]
+    if not gone:
+        return "Planned %s SAR over the picks · loss if every stop is hit %s SAR · %s" % (
+            fmt(alloc, 0), fmt(risk, 0), stop_words)
+    a_now = alloc - sum(num(d["Alloc SAR"]) or 0.0 for d in gone)
+    r_now = risk - sum(num(d["Risk SAR"]) or 0.0 for d in gone)
+    return ("Planned at the cut %s SAR over %d pick(s) · %d withdrawn since · still standing %s SAR · loss if every "
+            "standing stop is hit %s SAR (at the cut %s) · %s" % (
+                fmt(alloc, 0), len(picks), len(gone), fmt(a_now, 0), fmt(r_now, 0), fmt(risk, 0), stop_words))
 
 
 def page_rows(today_rows: List[Dict[str, Any]], prev_picks: Sequence[str], info: Dict[str, Any]) -> List[List[Any]]:
@@ -3793,16 +3894,14 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             _out("revoke: %d pick(s) withdrawn after the cut" % len(revoke))     # counts only: the logs are public
         refresh_status(today_rows, sources, cal, lots["held"], today, k["earn_days"], stamp, live,
                        now=now, max_age_h=k["quote_max_h"], need_time=k["quote_time"],
-                       ticket=k["ticket"], future_min=k["quote_future_min"], revoke=revoke)    # 1.26.0
+                       ticket=k["ticket"], future_min=k["quote_future_min"], revoke=revoke,    # 1.26.0
+                       fill_wins=bool(k.get("fill_wins")))                                     # 1.34.0
         first = today_rows[0]
         info["headline"] = "Plan of %s · cut %s Riyadh from the main page's render of %s (%s) · status " \
                            "checked %s" % (day, text(first["Cut At (Riyadh)"]), text(first["Source Render"]),
                                            text(first["Cut Quality"]), stamp)
-        alloc = sum(num(d["Alloc SAR"]) or 0.0 for d in today_rows if text(d["Kind"]) == "PICK")
-        risk = sum(num(d["Risk SAR"]) or 0.0 for d in today_rows if text(d["Kind"]) == "PICK")
-        info["money"] = "Planned %s SAR over the picks · loss if every stop is hit %s SAR · %s" % (
-            fmt(alloc, 0), fmt(risk, 0), "each stop is the Exit Plan's first stop for the pick"
-            if k.get("stop_match") == "on" else "stop %s%% under the entry" % fmt(k["stop_pct"], 0))
+        info["money"] = money_line(today_rows, "each stop is the Exit Plan's first stop for the pick"
+                                   if k.get("stop_match") == "on" else "stop %s%% under the entry" % fmt(k["stop_pct"], 0))
     else:
         info["headline"] = "Plan of %s · not cut yet · checked %s Riyadh" % (day, stamp)
         _out(info.get("no_picks", "no plan"))

@@ -11,7 +11,7 @@
 --                      (the evidence rule passes a risk score UNDER its limit)
 --   analyst upside     30 or more | 15 to under 30 | under 15 | no target
 --                      (views 1.45.0, outside review of 8 Dec 2026, CG-8:
---                      the plan asks for 30 from 7 Dec 2026, 15 before; was
+--                      the plan asks for 30 from 8 Dec 2026, 15 before; was
 --                      15 or more | under 15 - the old limit's split is the
 --                      sum of the first two bands)
 --   investability      INVESTABLE | WATCHLIST | BLOCKED
