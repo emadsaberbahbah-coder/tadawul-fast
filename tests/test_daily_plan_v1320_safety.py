@@ -28,11 +28,13 @@ from tests.test_daily_plan_v1270_state import FALLING, QUAL3
 from tests.test_daily_plan_v1310_rebound import TODAY, add, on, page, setup, syms
 
 HEAD = ["Symbol", "Name", "Currency", "Sector", "Current Price", "Warnings", "Risk Score", "Target Price",
-        "Recommendation", "52W High"]
+        "Recommendation", "52W High", "Last Updated (UTC)"]
+NOWQ = dt.datetime(2026, 11, 10, 14, 0, tzinfo=dt.timezone.utc)
+FRESH = "2026-11-10 13:30:00"
 
 
 def src(*rows):
-    return dp.read_sources([[HEAD] + [list(r) for r in rows]])
+    return dp.read_sources([[HEAD] + [list(r) + ([FRESH] if len(r) == 10 else []) for r in rows]])
 
 
 # ----------------------------------------------------------------------------- S1
@@ -126,14 +128,22 @@ def test_s5_revocations():
                   ["BUY.US", "", "USD", "Tech", "25", "", "20", "40", "AVOID", "30"])
     rows = [day("ENG.US"), day("OKE.US"), day("REB.US", labels=SS), day("BND.US", labels=SS),
             day("GOOD.US", labels=SS), day("BUY.US", status="EXECUTED"), day("ENG.US", status="INVALIDATED")]
-    out = dp.revocations(rows, sources, k, TODAY)
+    out = dp.revocations(rows, sources, k, TODAY, NOWQ)
     assert out == {
         "ENG.US": "withdrawn after the cut: the engine's call is now STRONG_SELL",
         "REB.US": "withdrawn after the cut: the rebound list's check of today fails (risk score at or over 70)",
         "BND.US": "withdrawn after the cut: the rebound list's check of today fails (no longer 20-50% under its high)"}
-    assert dp.revocations(rows, sources, K(), TODAY) == {}                      # off: 1.31.0
+    assert dp.revocations(rows, sources, K(), TODAY, NOWQ) == {}                # off: 1.31.0
+    # Codex P2 on #1211: the band is read only on a current quote - a withdrawal is final
+    for when in ("2026-11-05 13:30:00", "", "2026-11-10 15:00:00"):        # 4.5 days old; no time; an hour ahead
+        stale = src(["BND.US", "", "USD", "Tech", "38", "", "40", "60", "HOLD", "40", when])
+        assert dp.revocations([day("BND.US", labels=SS)], stale, k, TODAY, NOWQ) == {}, when
+    assert dp.revocations([day("BND.US", labels=SS)], sources, k, TODAY, None) == {}     # no clock: no band read
+    # the call and the risk do not need a price: they withdraw on any quote
+    old = src(["REB.US", "", "USD", "Tech", "25", "", "91.3", "40", "HOLD", "40", "2026-11-01 13:30:00"])
+    assert list(dp.revocations([day("REB.US", labels=SS)], old, k, TODAY, NOWQ)) == ["REB.US"]
     pipe = [dict(day("ENG.US"), Kind="PIPELINE")]
-    assert dp.revocations(pipe, sources, k, TODAY) == {}
+    assert dp.revocations(pipe, sources, k, TODAY, NOWQ) == {}
 
 
 # ----------------------------------------------------------------------------- S6
@@ -168,6 +178,17 @@ def test_s7_nav_scope_leaves_a_holding_kept_elsewhere_out():
     assert full["nav"] - scoped["nav"] == pytest.approx(9900.0)
     both = plan(k=K(ccy=["USD", "SAR"], nav_scope="fundable"))                 # SAR funded: the sukuk stays in
     assert both["nav"] == pytest.approx(full["nav"])
+    assert lt["ccy_by"] == {"5023.SR": "SAR", "DDI.US": "USD", "GLPI.US": "USD"}
+    # Codex P2 on #1211: a lot counted at its cost (LOT-AT-COST on) keeps the same scope
+    from tests.test_daily_plan_v1200_lot_at_cost import lot, read
+    at = read(lot("SKK.SR", price=100, shares=100, ccy="SAR", fx=1), lot("NW1.US", price=20, shares=100))
+    assert at["unvalued"] == {"SKK.SR": pytest.approx(10000.0), "NW1.US": pytest.approx(7500.0)}
+    q = dp.read_qualified(__import__("tests.test_daily_plan", fromlist=["board"]).board())
+    wide = dp.decide(q, dp.read_sources([__import__("tests.test_daily_plan", fromlist=["SRC"]).SRC]), {}, at, 20000.0,
+                     2, K(ccy=["USD"], lot_at_cost="on"))
+    narrow = dp.decide(q, dp.read_sources([__import__("tests.test_daily_plan", fromlist=["SRC"]).SRC]), {}, at,
+                       20000.0, 2, K(ccy=["USD"], lot_at_cost="on", nav_scope="fundable"))
+    assert wide["nav"] - narrow["nav"] == pytest.approx(10000.0)
 
 
 # ----------------------------------------------------------------------------- S8

@@ -1927,6 +1927,7 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
     mv = 0.0
     mv_by: Dict[str, float] = {}                                    # 1.18.0 [GROUP-CAP]: SAR value per holding
     mv_ccy: Dict[str, float] = {}                                   # 1.32.0 [NAV-SCOPE]: SAR value per lot currency
+    ccy_by: Dict[str, str] = {}                                     # 1.32.0 [NAV-SCOPE]: each Active symbol's currency
     unvalued: Dict[str, float] = {}                                 # 1.20.0 [LOT-AT-COST]
     replaced: Dict[str, float] = {}
     unpriced = 0
@@ -1934,6 +1935,7 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
     trips: Dict[str, Dict[int, Dict[str, Any]]] = {}                # 1.22.0 [RE-ENTRY-TEST]: every sale, by days ago
     if h is None:
         return {"held": held, "recent": recent, "mv_sar": 0.0, "found": False, "mv_by": mv_by, "mv_ccy": mv_ccy,
+                "ccy_by": ccy_by,
                 "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold, "last_trip": {}}
     for r in list(values)[h + 1:]:
         sym = text(cell(r, col.get("Symbol"))).upper()
@@ -1947,6 +1949,7 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
             mv_by[sym] = mv_by.get(sym, 0.0) + (num(cell(r, col.get("Market Value SAR"))) or 0.0)
             lc = lot_ccy(sym, cell(r, col.get("Ccy")))                    # 1.32.0 [NAV-SCOPE]
             mv_ccy[lc] = mv_ccy.get(lc, 0.0) + (num(cell(r, col.get("Market Value SAR"))) or 0.0)
+            ccy_by[sym] = lc
             seen = num(cell(r, col.get("Market Value SAR")))
             if seen is None or seen <= 0:                           # 1.20.0: listed as held, not priced yet
                 shares, paid = num(cell(r, col.get("Shares"))), num(cell(r, col.get("Buy Price")))
@@ -1979,6 +1982,7 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
                 else:
                     trip["unread"] += 1
     return {"held": held, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by, "mv_ccy": mv_ccy,
+            "ccy_by": ccy_by,
             "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold,
             "last_trip": last_trips(trips)}
 
@@ -2263,6 +2267,9 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
     # carried: that figure leaves the total before the cost is added (Codex P2 on #1138)
     lmode = k.get("lot_at_cost", "off")
     at_cost = {s: v for s, v in (lots.get("unvalued") or {}).items() if v > 0} if lmode != "off" else {}
+    if k.get("nav_scope") == "fundable":                       # 1.32.0 [NAV-SCOPE] (Codex P2 on #1211): the same scope
+        at_cost = {s: v for s, v in at_cost.items()
+                   if ((lots.get("ccy_by") or {}).get(s) or lot_ccy(s, "")) in (k.get("ccy") or [])}
     gone = {s: v for s, v in (lots.get("replaced") or {}).items() if s in at_cost and v < 0}
     nav_seen = nav
     nav_cost = (max(0.0, lots.get("mv_sar", 0.0) - off_scope - sum(gone.values())) + max(0.0, cash_sar)
@@ -3263,10 +3270,12 @@ def live_overlay(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, An
 
 
 def revocations(day_rows: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], k: Dict[str, Any],
-                today: _dt.date) -> Dict[str, str]:
+                today: _dt.date, now: Optional[_dt.datetime] = None) -> Dict[str, str]:
     """PURE (1.32.0 [REVOKE]): {SYMBOL: why} for the frozen picks to withdraw on this refresh - the engine's call is now
     one of revoke_calls; a pick from the rebound list also when today's second-source checks fail it. Empty when the
-    rule is off. A bought or already invalidated pick is left to refresh_status (it never reopens one)."""
+    rule is off. A bought or already invalidated pick is left to refresh_status (it never reopens one). The 20-50 %
+    band is read only on a price pick_status would accept as current (a known quote time, not older than
+    quote_max_h, not ahead of `now`): a withdrawal is final (Codex P2 on #1211)."""
     out: Dict[str, str] = {}
     if k.get("revoke", "off") != "on":
         return out
@@ -3282,7 +3291,11 @@ def revocations(day_rows: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str,
         if "SECOND SOURCE" in text(d.get("Labels")).upper():
             why = rebound_unsafe({}, src, k)
             price, high = num(src.get("price")), num(src.get("high52"))
-            if not why and price and high and high > 0:
+            q_at, max_h = src.get("quote_at"), float(k.get("quote_max_h", 0) or 0)
+            fresh = bool(now is not None and q_at is not None and (q_at - now).total_seconds() <= max(
+                0.0, float(k.get("quote_future_min", 0) or 0)) * 60 and (
+                max_h <= 0 or (now - q_at).total_seconds() <= max_h * 3600.0))
+            if not why and fresh and price and high and high > 0:
                 under = (1.0 - price / high) * 100.0
                 if not k["rebound_fall_min"] <= under <= k["rebound_fall_max"]:
                     why = "no longer %g-%g%% under its high" % (k["rebound_fall_min"], k["rebound_fall_max"])
@@ -3754,7 +3767,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                                   for s in sorted(live)))
         elif live:
             _out("live prices for %d plan row(s)" % len(live))                       # 1.10.2 [LOG-PRIVACY]
-        revoke = revocations(today_rows, sources, k, today)                     # 1.32.0 [REVOKE]
+        revoke = revocations(today_rows, sources, k, today, now)                # 1.32.0 [REVOKE]
         if revoke:
             _out("revoke: %d pick(s) withdrawn after the cut" % len(revoke))     # counts only: the logs are public
         refresh_status(today_rows, sources, cal, lots["held"], today, k["earn_days"], stamp, live,
