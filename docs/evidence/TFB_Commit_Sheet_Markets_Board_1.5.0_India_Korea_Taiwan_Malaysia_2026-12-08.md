@@ -17,7 +17,7 @@ board read them, and Malaysia was not archived at all.
 | `sql/bigquery/99_v_market_condition.sql` | views 1.46.0 | Four markets under the same rules: `in` (Nifty 50 → INDA), `kr` (KOSPI → EWY), `tw` (Taiwan Weighted → EWT), `my` (EWM, reading and fund — as bonds, sukuk and US REITs are read from their funds). |
 | `sql/bigquery/100_v_market_rank.sql` | views 1.46.0 | The four join the ranking on **8 Dec 2026**, the day they were added. Earlier days keep the eleven markets they were ranked on, so the forward records of `v_market_trial` and `v_ready_trial` (from 23 Nov) are not re-read with markets chosen after those records began. Reads the four funds. |
 | `sql/bigquery/101_v_market_trial.sql` | views 1.46.0 | Reads the four funds as outcomes. |
-| `sql/bigquery/103_v_ready_list.sql` | views 1.46.0 | Maps INDA / EWY / EWT / EWM and the listings NS / KS / TW / KL to the four markets. |
+| `sql/bigquery/103_v_ready_list.sql` | views 1.46.0 | Maps INDA / EWY / EWT / EWM and the listings NS / KS / TW / KL to the four markets **from 8 Dec 2026** (Codex P2 on #1216). Earlier days map as they did (the four funds as US names, the four listings unread), so the ready list and `v_ready_trial`'s forward record are not rewritten. |
 | `scripts/markets_board.py` | 1.5.0 | `MARKETS` gains the four; `JOINED` / `markets_on(day)` make the run-log count and the NO READING rows follow the day. A market never read yet says it is new and loads with the next markets run — not that its series stopped. |
 | News and event views (105, 110) | unchanged | They keep the eleven markets: no news place of the four is archived, and the event trial's forward record began on 23 Nov. The tests pin this. |
 

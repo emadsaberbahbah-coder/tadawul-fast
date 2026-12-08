@@ -17,7 +17,8 @@ the forward records of v_market_trial and v_ready_trial (from 23 Nov) are
 not re-read with markets chosen after they began. v_market_trial (101)
 reads the four funds as outcomes; v_ready_list (103) maps INDA / EWY / EWT /
 EWM and the listings of India (NS), Korea (KS), Taiwan (TW) and Malaysia
-(KL) to them. The news and event views (105, 110) keep the eleven markets:
+(KL) to them from 8 Dec 2026 too (Codex P2 on #1216: a day before maps as
+it did, so v_ready_trial's record is not rewritten). The news and event views (105, 110) keep the eleven markets:
 no news place of the four is archived, and the event trial's forward
 record began on 23 Nov.
 Read on 8 Dec: India calm with the highest trend score of the page; Korea

@@ -285,7 +285,7 @@ INSTALLED = {
     # apply_bq_views 1.19.0 (21 Nov 2026): the ready list - every qualified name with the market it tracks, that
     # market's state, the day's ready order - and its scorecard on the names (observe only)
     # 1.46.0 (8 Dec 2026): India, South Korea, Taiwan and Malaysia (was 64f7822e7035)
-    "v_ready_list": "69cb95297d53336689c190e23619ba376769cc94d791c060a1bdeec80757dc31",
+    "v_ready_list": "3eec8f90af1dd26aab3d07a80b715bc9a7957b1eade0c438ef3905438ac80b7a",
     "v_ready_trial": "c1a6d83a31feae9a302dc814016ea6347e650566f398ee843aa355245b9dd468",
     # apply_bq_views 1.18.0 (21 Nov 2026): the condition of every market, their order, the forward test and its
     # scorecard (observe only)
@@ -3367,7 +3367,10 @@ def case_v46():
     ids = [m for _, m, _, _ in re.findall(r"STRUCT\((\d+)(?: AS market_order)?, '([a-z_]+)'(?: AS market_id)?, "
                                           r"'([^']+)'(?: AS market)?, '([^']+)'", cond)]
     for mid, fund in zip(ids, _mk_funds(cond)):
-        if fund not in ("", "SPY", "SA_REITS"):
+        if fund in NEW_FUNDS_1460:                                             # 1.46.0: from 8 Dec (case_v76)
+            assert ("AND IFNULL(u.market_code, 'US') = 'US' AND u.base = '%s'\n        THEN '%s'" % (fund, mid)
+                    in code), fund
+        elif fund not in ("", "SPY", "SA_REITS"):
             assert "WHEN IFNULL(u.market_code, 'US') = 'US' AND u.base = '%s' THEN '%s'" % (fund, mid) in code, fund
     mapped = set(re.findall(r"THEN '([a-z_]+)'", code.split("END AS market_id", 1)[0].split("CASE", 1)[1]))
     assert mapped | {"reits_us", "us"} <= set(ids) and "oil" in mapped                # only markets that are read
@@ -5325,12 +5328,32 @@ def case_v76():
     assert ranked("jp", dt.date(2026, 11, 23)) and not ranked("in", dt.date(2026, 12, 7))
     assert ranked("in", dt.date(2026, 12, 8)) and ranked("my", dt.date(2026, 12, 9))
     ready = bv._code(objs["v_ready_list"].template)
+    # the eight mappings apply from 8 Dec only (Codex P2 on #1216): a day before it maps as it did, so the ready list
+    # and v_ready_trial's forward record (from 23 Nov) are not rewritten
     for base, mid in zip(NEW_FUNDS_1460, NEW_MARKETS_1460):
-        assert "WHEN IFNULL(u.market_code, 'US') = 'US' AND u.base = '%s' THEN '%s'" % (base, mid) in ready, base
+        assert ("WHEN u.snapshot_date >= DATE '2026-12-08' AND IFNULL(u.market_code, 'US') = 'US' AND u.base = '%s'\n"
+                "        THEN '%s'" % (base, mid)) in ready, base
     for code, mid in (("NS", "in"), ("KS", "kr"), ("TW", "tw"), ("KL", "my")):
-        assert "WHEN u.market_code = '%s' THEN '%s'" % (code, mid) in ready, code
+        assert "WHEN u.snapshot_date >= DATE '2026-12-08' AND u.market_code = '%s' THEN '%s'" % (code, mid) in ready, code
+        assert "WHEN u.market_code = '%s' THEN" % code not in ready, code      # no ungated mapping is left
+    assert ready.count("u.snapshot_date >= DATE '2026-12-08'") == 8
     # a fund is mapped before the US-listing rule that would read it as a US name
-    assert ready.index("u.base = 'EWM' THEN 'my'") < ready.index("THEN IF(STARTS_WITH(UPPER(IFNULL(u.industry")
+    assert ready.index("u.base = 'EWM'\n        THEN 'my'") < ready.index("THEN IF(STARTS_WITH(UPPER(IFNULL(u.industry")
+
+    def market_of(day, base, code, equity=True):                           # the mapping, in Python (the four only)
+        new = day >= dt.date(2026, 12, 8)
+        funds = dict(zip(NEW_FUNDS_1460, NEW_MARKETS_1460))
+        if new and code in (None, "US") and base in funds:
+            return funds[base]
+        if not equity:
+            return None
+        if code in (None, "US"):
+            return "us"
+        return {"NS": "in", "KS": "kr", "TW": "tw", "KL": "my"}.get(code) if new else None
+
+    assert market_of(dt.date(2026, 12, 7), "INDA", "US") == "us" and market_of(dt.date(2026, 12, 8), "INDA", "US") == "in"
+    assert market_of(dt.date(2026, 12, 7), "X", "NS") is None and market_of(dt.date(2026, 12, 8), "X", "NS") == "in"
+    assert "JOINING (views 1.46.0; Codex P2 on #1216)" in objs["v_ready_list"].template
     import archive_market_series as ms
     import markets_board as mb
     archived = {s[1] for s in ms.SERIES}
