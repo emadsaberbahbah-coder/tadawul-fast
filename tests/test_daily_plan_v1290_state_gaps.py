@@ -119,6 +119,6 @@ def test_g4_a_whole_run_and_the_knobs(monkeypatch, capsys):
 def test_g5_pins():
     raw = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
     assert any("# VERSION 1.%d.0 (2026-12-07)" % v in raw for v in (26, 27, 28))             # 1.28.0: daily_plan 1.31.0
-    assert dp.__version__ in ("1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0", "1.34.0") and "1.29.0 (2026-12-07): A FIRST RISE FROM A DEEP FALL" in (dp.__doc__ or "")
+    assert dp.__version__ in ("1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0", "1.34.0", "1.35.0") and "1.29.0 (2026-12-07): A FIRST RISE FROM A DEEP FALL" in (dp.__doc__ or "")
     assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_daily_plan_v1290_state_gaps.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

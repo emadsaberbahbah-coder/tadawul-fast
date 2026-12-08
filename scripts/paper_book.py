@@ -4,6 +4,23 @@ scripts/paper_book.py
 ================================================================================
 TFB Paper Book - eight ways to use the same money, scored on the same prices
 --------------------------------------------------------------------------------
+v1.8.0 (2026-12-08) - [TRIAL] THE UPSIDE TRIAL: ARMS L (15 %) AND M (30 %), EVERY DAY COUNTED
+  WHY: the outside review's second round of 8 Dec (CG-31, CG-34 to CG-38) and the reading of views 1.45.0: the Daily
+       Plan's 30 % analyst-upside limit (daily_plan 1.30.0, 7 Dec) was chosen and scored on the same quarter, on 11
+       trades, with less of the money invested; v_state_rank_trial leaves out a day whose list holds one name or
+       none. Whether 30 % beats 15 % is not known. The trial was registered on 8 Dec 2026, before any trial day:
+       docs/evidence/TFB_Preregistration_Upside_Trial_15_vs_30_2026-12-08.md.
+  WHAT: the Daily Plan (1.35.0) labels, at each cut, the names it would buy with the limit at 15 % and at 30 % and
+       nothing else changed ("[observe] trial 15: N share(s), limit Z, stop S"). Arm L buys the 15 % labels, arm M
+       the 30 % labels: a DAY limit at the label's limit on the first US session after the cut, the label's stop, the
+       book's horizon, floor, fees, entry-day stop and dividend rule - as arm A. A label is bought whatever the
+       plan's later status of the row (both arms alike). A new section, THE UPSIDE TRIAL, from the first plan with a
+       trial label: L, M, A and SPY side by side; each arm's average share invested (the same return on less money
+       at risk is not the same result); the mean of M's daily change less L's over every session, a day of one name
+       or of none included; and the registered reading - "collecting" until 240 sessions and 30 closed trades in
+       each arm, with a first look at 120. The judgement is a paired block bootstrap of the daily difference
+       (trial_interval: blocks of 10 sessions, 10,000 resamples, the 5th and 95th percentiles, a fixed seed) and a
+       2-point limit on the worse largest fall. L and M are in no other section and change no other arm.
 v1.7.0 (2026-12-08) - [STATUS-TIME] A PICK WITHDRAWN AFTER ITS ORDER WAS WORKING IS STILL AN ORDER; [AFFORD]
   WHY: the outside review's second round of 8 Dec (CG-33, CG-29), checked that day on this file and the archive.
        (1) Arm A (and F, J, K, which place its orders) read each PICK's LAST status of the day: an INVALIDATED pick
@@ -182,7 +199,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.7.0"
+__version__ = "1.8.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -209,8 +226,22 @@ ARM_NAME = {"A": "A - the Daily Plan as cut", "B": "B - the upside arm", "C": "C
             "D": "D - SPY", "E": "E - the rebound list",
             "F": "F - the Daily Plan at its entry price",
             "J": "J - the Daily Plan, out under its %d-session average" % AVG_SESSIONS,
-            "K": "K - the Daily Plan, idle cash in the index"}
+            "K": "K - the Daily Plan, idle cash in the index",
+            "L": "L - the plan at an upside of 15 % (trial)", "M": "M - the plan at an upside of 30 % (trial)"}
 ORDER_STATUSES = ("OPEN", "WAIT", "EXECUTED")
+# 1.8.0 [TRIAL]: the registered upside trial (docs/evidence/TFB_Preregistration_Upside_Trial_15_vs_30_2026-12-08.md).
+# Every figure here was fixed on 8 Dec 2026, before the first trial day: none is a Variable.
+TRIAL_ARMS = ("L", "M")                           # L = 15 % (the control), M = 30 % (the challenger)
+TRIAL_ARM_OF = {"15": "L", "30": "M"}
+TRIAL_RE = re.compile(r"\[observe\] trial (15|30): (\d+) share\(s\), limit ([0-9][0-9,]*(?:\.[0-9]+)?), "
+                      r"stop ([0-9][0-9,]*(?:\.[0-9]+)?)")
+TRIAL_LOOK = 120                                  # sessions: a first look, no judgement
+TRIAL_FINAL = 240                                 # sessions: the judgement
+TRIAL_MIN_TRADES = 30                             # closed trades in each arm before the judgement
+TRIAL_BLOCK = 10                                  # sessions a block of the bootstrap
+TRIAL_RESAMPLES = 10000
+TRIAL_SEED = 20261208
+TRIAL_DD_PP = 2.0                                 # M may not fall more than this many points deeper than L
 UPSIDE_RE = re.compile(r"\[observe\] upside arm: (\d+) share\(s\) at ([0-9][0-9,]*(?:\.[0-9]+)?)")
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 _SYM_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,19}$")
@@ -403,6 +434,7 @@ def sql_plans(ds: str) -> str:
             "zone_low, zone_high, qty, stop, labels, status, status_reason, "
             "JSON_VALUE(TO_JSON_STRING(t), '$.status_at') AS status_at FROM `%s.%s` AS t "
             "WHERE kind = 'PICK' OR STRPOS(IFNULL(labels, ''), 'upside arm:') > 0 "
+            "OR STRPOS(IFNULL(labels, ''), '[observe] trial ') > 0 "
             "QUALIFY ROW_NUMBER() OVER (PARTITION BY plan_date, kind, symbol ORDER BY snapshot_date DESC, "
             "captured_at DESC) = 1" % (ds, TABLE))
 
@@ -595,7 +627,8 @@ def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float, status_time: bo
     f: List[Dict[str, Any]] = []
     j: List[Dict[str, Any]] = []
     k: List[Dict[str, Any]] = []
-    seen_b = set()
+    trial: Dict[str, List[Dict[str, Any]]] = {a: [] for a in TRIAL_ARMS}            # 1.8.0 [TRIAL]
+    seen_b, seen_t = set(), set()
     for p in plans:
         base = {"plan_date": p["plan_date"], "cut_at": p["cut_at"], "symbol": p["symbol"], "ccy": p["ccy"]}
         if p["kind"] == "PICK":
@@ -623,7 +656,16 @@ def arm_orders(plans: Sequence[Dict[str, Any]], stop_pct: float, status_time: bo
             b.append(dict(base, qty=int(m.group(1)), limit=round(price * 1.01, 4) if price else None,
                           stop=round(price * (1 - stop_pct / 100.0), 4) if price else None,
                           why="" if price and int(m.group(1)) > 0 else "not ordered: no shares or price in the label"))
-    return {"A": a, "B": b, "F": f, "J": j, "K": k}
+        for t in TRIAL_RE.finditer(p["labels"] or ""):                     # 1.8.0 [TRIAL]: one order an arm, day, name
+            arm = TRIAL_ARM_OF[t.group(1)]
+            if (arm, p["plan_date"], p["symbol"]) in seen_t:
+                continue
+            seen_t.add((arm, p["plan_date"], p["symbol"]))
+            qty, limit, stop = int(t.group(2)), num(t.group(3)), num(t.group(4))
+            trial[arm].append(dict(base, qty=qty, limit=limit, stop=stop,
+                                   why="" if qty > 0 and limit and stop and stop < limit
+                                   else "not ordered: the label has no shares, limit or stop"))
+    return dict({"A": a, "B": b, "F": f, "J": j, "K": k}, **trial)
 
 
 def sql_rebound(ds: str) -> str:
@@ -676,8 +718,10 @@ def kept(g: float, keep: float) -> float:
 def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence[Dict[str, Any]], start: _dt.date,
              capital: float, commission_sar: float, horizon: int, floor_pct: float,
              only_after: Optional[_dt.date] = None, entry_stop: bool = False, div_keep: float = 1.0,
-             fee: Optional[Callable[[float], float]] = None) -> Dict[str, Any]:
+             fee: Optional[Callable[[float], float]] = None, extra: Sequence[str] = ()) -> Dict[str, Any]:
     """Simulate the eight arms from the close of `start`. Returns per arm the daily values and the order results.
+    1.8.0 [TRIAL]: `extra` - more buying arms (the trial's L and M), simulated as A is; every buying arm also
+    returns "invested", the share of its value in positions at each close.
     1.5.0 [REAL]: entry_stop - a position bought at a session's open is stopped that session when its low reaches the
     stop; div_keep - the part of a dividend the account keeps (1.0 = all, 1.4.0).
     1.6.0 [FEE-SCHEDULE]: fee(n) - the commission in SAR of an order of n shares; None = commission_sar an order
@@ -688,8 +732,9 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
     if not sessions:
         return res
     # ---- A, B, E, F, J and K: cash plus the orders' positions (K: and its index shares)
-    for arm in BUYING:
+    for arm in tuple(BUYING) + tuple(a for a in extra if a not in BUYING):
         cash = capital
+        invested: Dict[_dt.date, float] = {}                              # 1.8.0: the share of the value in positions
         open_pos: List[Dict[str, Any]] = []
         done: List[Dict[str, Any]] = []
         pending = []
@@ -834,6 +879,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
             if idx["shares"]:
                 mv += idx["shares"] * bars.bar(SPY, s)[3] * FX["USD"]
             values[s] = cash + mv
+            invested[s] = (mv / values[s]) if values[s] > 0 else 0.0
         for p in open_pos:
             got = bars.close_on_or_before(p["symbol"], sessions[-1], p["basis"])
             close = got[1][3] if got else p["fill"]
@@ -847,7 +893,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
         for r in pending:
             r["result"] = "waiting for its first session" if r.get("session") is None else "not reached"
         res["arms"][arm] = {"values": values, "orders": done + open_pos + pending, "cash": cash,
-                            "open": len(open_pos)}
+                            "open": len(open_pos), "invested": invested}
         if arm == "K":
             res["arms"][arm]["index"] = {"shares": idx["shares"], "buys": idx["buys"], "sells": idx["sells"],
                                          "value": idx["shares"] * bars.bar(SPY, sessions[-1])[3] * FX["USD"]}
@@ -917,6 +963,94 @@ def stats(values: Dict[_dt.date, float], capital: float) -> Dict[str, Any]:
     return {"now": now, "ret": pct(now, capital), "months": months,
             "m5": sum(1 for r in rets if r >= 5.0), "m8": sum(1 for r in rets if r >= 8.0),
             "worst": min(rets) if rets else None, "dd": dd}
+
+
+def daily_changes(values: Dict[_dt.date, float]) -> Dict[_dt.date, float]:
+    """1.8.0 PURE: each session's change of an arm's value on the session before it, in percent (the first has none)."""
+    days = sorted(values)
+    return {d: (values[d] / values[p] - 1.0) * 100.0 for p, d in zip(days, days[1:]) if values[p]}
+
+
+def trial_interval(diffs: Sequence[float], block: int = TRIAL_BLOCK, resamples: int = TRIAL_RESAMPLES,
+                   seed: int = TRIAL_SEED) -> Optional[Tuple[float, float]]:
+    """1.8.0 [TRIAL] PURE, as registered: the 5th and 95th percentiles of the mean of `diffs` under a moving-block
+    bootstrap (blocks of `block` sessions drawn with replacement from every start, joined and cut to the series'
+    length; `resamples` draws; a fixed seed, so the same record gives the same interval). None under two blocks."""
+    import random  # noqa: PLC0415
+    n = len(diffs)
+    if n < 2 * block:
+        return None
+    rng = random.Random(seed)
+    starts = n - block + 1
+    need = -(-n // block)
+    means = []
+    for _ in range(resamples):
+        total, got = 0.0, 0
+        for _b in range(need):
+            i = rng.randrange(starts)
+            take = min(block, n - got)
+            total += sum(diffs[i:i + take])
+            got += take
+        means.append(total / n)
+    means.sort()
+    return means[int(0.05 * (resamples - 1))], means[int(0.95 * (resamples - 1))]
+
+
+def trial_stats(bk: Dict[str, Any], capital: float) -> Dict[str, Any]:
+    """1.8.0 [TRIAL] PURE: the registered figures of the upside trial from a book that holds arms L and M - the
+    sessions counted (every session after the start, a day with no order included), the mean of M's daily change
+    less L's, each arm's return, largest fall, closed trades and average share invested, the interval once the
+    first look is reached, and the reading in the registration's words. Once judged, "interval" is the judgement's
+    own (the record to "judged_at"); the returns and the mean beside it are the whole record's."""
+    l, m = bk["arms"].get("L") or {}, bk["arms"].get("M") or {}
+    dl, dm = daily_changes(l.get("values") or {}), daily_changes(m.get("values") or {})
+    days = sorted(set(dl) & set(dm))
+    diffs = [dm[d] - dl[d] for d in days]
+    sl, sm = stats(l.get("values") or {}, capital), stats(m.get("values") or {}, capital)
+    cl, cm = order_counts(l.get("orders") or []), order_counts(m.get("orders") or [])
+
+    def avg_inv(arm: Dict[str, Any]) -> Optional[float]:
+        inv = [v for d, v in (arm.get("invested") or {}).items() if d in dl or d in dm]
+        return statistics.fmean(inv) * 100.0 if inv else None
+    out: Dict[str, Any] = {"sessions": len(days), "mean_diff": statistics.fmean(diffs) if diffs else None,
+                           "ret": {"L": sl["ret"], "M": sm["ret"]}, "dd": {"L": sl["dd"], "M": sm["dd"]},
+                           "closed": {"L": cl["closed"], "M": cm["closed"]},
+                           "invested": {"L": avg_inv(l), "M": avg_inv(m)}, "interval": None}
+    # The judgement is made ONCE (Codex P2 on #1219): on the record up to the first session at which the trial holds
+    # TRIAL_FINAL sessions and TRIAL_MIN_TRADES closed trades in each arm. Later sessions never change it.
+    def closed_by(arm: Dict[str, Any], d: _dt.date) -> int:
+        return sum(1 for o in (arm.get("orders") or []) if o.get("fill") is not None and o.get("exit") is not None
+                   and (o.get("exit_date") is None or o["exit_date"] <= d))
+    end = next((i for i in range(TRIAL_FINAL - 1, len(days))
+                if min(closed_by(l, days[i]), closed_by(m, days[i])) >= TRIAL_MIN_TRADES), None)
+    out["judged_at"] = days[end] if end is not None else None
+    if end is None:
+        if len(days) >= TRIAL_LOOK:
+            out["interval"] = trial_interval(diffs)
+        if len(days) < TRIAL_LOOK:
+            out["reading"] = "collecting (%d of %d sessions for the first look)" % (len(days), TRIAL_LOOK)
+        else:
+            out["reading"] = ("first look only, no judgement (%d of %d sessions; closed trades L %d, M %d of %d)" % (
+                len(days), TRIAL_FINAL, cl["closed"], cm["closed"], TRIAL_MIN_TRADES))
+        return out
+    d_end = days[end]
+    out["interval"] = trial_interval(diffs[:end + 1])
+    lo, hi = out["interval"] or (None, None)
+    dd_l = stats({d: v for d, v in (l.get("values") or {}).items() if d <= d_end}, capital)["dd"]
+    dd_m = stats({d: v for d, v in (m.get("values") or {}).items() if d <= d_end}, capital)["dd"]
+    deeper = (dd_l or 0.0) - (dd_m or 0.0)                                # points M's largest fall is deeper than L's
+    if lo is not None and lo > 0 and deeper <= TRIAL_DD_PP:
+        verdict = "30 % ahead: the whole interval is above zero and its largest fall is within the limit"
+    elif lo is not None and lo > 0:
+        verdict = ("not decided: 30 %% is ahead by the interval, but its largest fall is %.1f points deeper than "
+                   "15 %%'s (limit %g)" % (deeper, TRIAL_DD_PP))
+    elif hi is not None and hi < 0:
+        verdict = "15 % ahead: the whole interval is under zero"
+    else:
+        verdict = "not decided: the interval holds zero - no limit is changed and none is fitted"
+    out["reading"] = "%s (judged once, on the %d sessions to %s; later sessions do not change it)" % (
+        verdict, end + 1, d_end.isoformat())
+    return out
 
 
 def order_counts(orders: Sequence[Dict[str, Any]]) -> Dict[str, int]:
@@ -1071,7 +1205,7 @@ def trade_stats(orders: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
 def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], capital: float, stamp: str,
               commission: Tuple[float, str], horizon: int, stop_pct: float, floor_pct: float,
               plans: int, notes: Sequence[str], book_e: Optional[Dict[str, Any]] = None,
-              book_bars: Optional[Bars] = None) -> List[List[Any]]:
+              book_bars: Optional[Bars] = None, book_t: Optional[Dict[str, Any]] = None) -> List[List[Any]]:
     pad = [""] * WIDTH
 
     def line(*cells: Any) -> List[Any]:
@@ -1117,6 +1251,8 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
                 reading = "no upside-arm label in these plans"
             elif a == "E" and not arm.get("orders"):
                 reading = "no rebound list frozen for these days yet"
+            elif a in TRIAL_ARMS and not arm.get("orders"):                # 1.8.0 [TRIAL]
+                reading = "no name passed at this limit in these plans"
             out.append(line(ARM_NAME[a], fmt(s["now"], 0), fmt(s["ret"], 2, True), c["orders"], c["filled"],
                             c["unfilled"], c["open"], c["closed"], c["won"], len(s["months"]), s["m5"], s["m8"],
                             fmt(s["worst"], 2, True), fmt(s["dd"], 2, True), reading))
@@ -1141,6 +1277,29 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
     if book_e is not None:                        # 1.1.0
         n += 1
         window("%d. ALL FIVE ARMS TOGETHER - from the first rebound list" % n, book_e, ("A", "B", "C", "D", "E"))
+    if book_t is not None:                        # 1.8.0 [TRIAL]: the registered upside trial
+        n += 1
+        window("%d. THE UPSIDE TRIAL - the plan at an analyst upside of 15 %% (L) and of 30 %% (M), with the plan as "
+               "cut (A) and SPY (D); registered 8 Dec 2026" % n, book_t, ("L", "M", "A", "D"))
+        t = trial_stats(book_t, capital)
+        out.append(line())
+        out.append(line("The trial", "Sessions counted", "M less L: mean daily change, pp", "5 % .. 95 % of it, pp",
+                        "L invested % (average)", "M invested % (average)", "L closed trades", "M closed trades",
+                        "L largest fall %", "M largest fall %", "Reading"))
+        out.append(line("M (30 %) less L (15 %)", t["sessions"], fmt(t["mean_diff"], 4, True),
+                        ("%s .. %s" % (fmt(t["interval"][0], 4, True), fmt(t["interval"][1], 4, True)))
+                        if t["interval"] else "from %d sessions" % TRIAL_LOOK,
+                        fmt(t["invested"]["L"], 1), fmt(t["invested"]["M"], 1), t["closed"]["L"], t["closed"]["M"],
+                        fmt(t["dd"]["L"], 2, True), fmt(t["dd"]["M"], 2, True), t["reading"]))
+        out.append(line("Registered before the first trial day: the two arms differ in the evidence rule's analyst "
+                        "upside alone (the plan's cash, holdings, state rule, sector limits and stops are the same; "
+                        "the second source is in neither). Every session counts, a day of one name or of none "
+                        "included. A first look after %d sessions; the judgement is made once, on the record up to "
+                        "the first session with %d sessions and %d closed trades in each arm (later sessions do not "
+                        "change it): 30 %% is ahead when the whole 5-95 %% interval of M less L is above "
+                        "zero and M's largest fall is at most %g points deeper than L's; 15 %% is ahead when the "
+                        "whole interval is under zero; otherwise not decided - no limit is changed and no other "
+                        "limit is fitted on this record." % (TRIAL_LOOK, TRIAL_FINAL, TRIAL_MIN_TRADES, TRIAL_DD_PP)))
     out.append(line())
     n += 1                                        # 1.2.0: the same picks under two limits
     out.append(line("%d. A AGAINST F - THE SAME PICKS UNDER TWO LIMITS (the whole book; observe only)" % n))
@@ -1401,7 +1560,7 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     since = first - _dt.timedelta(days=HISTORY_DAYS)
     held_since = first - _dt.timedelta(days=LOTS_DAYS)    # 1.3.1: the lots' own window, not the bars' (arm C's start
     #                                                       days are all later than this)
-    syms = sorted({o["symbol"] for a in BUYING for o in orders[a]} |
+    syms = sorted({o["symbol"] for a in BUYING + TRIAL_ARMS for o in orders.get(a, [])} |
                   {l["symbol"] for l in lots if l["sell"] is None or l["sell"] > held_since})
     try:
         rows: List[Dict[str, Any]] = list(query(session, project, location, sql_spy(ds, since)))
@@ -1452,6 +1611,14 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
                     only_after=first_b, **real) if first_b else None
     from_e = run_arms(orders, bars, lots, start_before(first_e), capital, comm_sar, horizon, floor_pct,
                       only_after=first_e, **real) if first_e else None
+    # 1.8.0 [TRIAL]: arms L and M, with A and SPY beside them, from the first plan that carries a trial label
+    first_t = min((day(o["plan_date"]) for a in TRIAL_ARMS for o in orders.get(a, [])), default=None)
+    book_t = run_arms(orders, bars, lots, start_before(first_t), capital, comm_sar, horizon, floor_pct,
+                      only_after=first_t, extra=TRIAL_ARMS, **real) if first_t else None
+    _out("upside trial: %s" % ("no plan carries a trial label yet" if book_t is None else "L %d order(s), M %d order(s), "
+                               "%d session(s) from the first labelled plan" % (
+                                   len(orders.get("L", [])), len(orders.get("M", [])),
+                                   max(0, len(book_t.get("sessions") or []) - 1))))
     for a in ARMS:
         s = stats(full["arms"].get(a, {}).get("values", {}), capital)
         c = order_counts(full["arms"].get(a, {}).get("orders", []))
@@ -1470,7 +1637,7 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         cap_a["up"]["days"], cap_a["down"]["days"],
         full["arms"]["K"]["index"]["buys"] + full["arms"]["K"]["index"]["sells"]))
     page = page_rows(full, both, capital, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"), commission, horizon,
-                     stop_pct, floor_pct, len(plans), notes, book_e=from_e, book_bars=bars)
+                     stop_pct, floor_pct, len(plans), notes, book_e=from_e, book_bars=bars, book_t=book_t)
     if dry_run:
         _out("dry run: %d page row(s) computed, nothing written" % len(page))
         return 0

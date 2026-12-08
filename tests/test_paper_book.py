@@ -402,7 +402,7 @@ def test_p8_an_archived_plan_is_scored_after_the_ledger_drops_it():
 # ----------------------------------------------------------------------------- P9
 def test_p9_source_and_workflow():
     src = Path(pb.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ in ("1.4.0", "1.5.0", "1.6.0", "1.7.0") and "v1.1.0 (2026-11-29) - ARM E" in src
+    assert src.isascii() and pb.__version__ in ("1.4.0", "1.5.0", "1.6.0", "1.7.0", "1.8.0") and "v1.1.0 (2026-11-29) - ARM E" in src
     assert "v1.4.0 (2026-12-03) - EACH ARM ON THE MARKET'S RISING AND FALLING DAYS; ARM K" in src
     assert "v1.2.0 (2026-11-30) - ARM F" in src and "v1.3.0 (2026-12-03) - ARM J" in src
     assert "v1.3.1 (2026-12-03) - A LOT SOLD BEFORE THE BOOK STARTS" in src
@@ -748,7 +748,7 @@ def test_p12_j_places_as_own_orders():
     assert j == a and all(x is not y for x, y in zip(a, j))              # the same orders, its own rows
     assert [x["limit"] for x in j] == [101.0, 20.2, 50.5]                # A's limit (the zone top), not F's entry
     assert j[1]["why"] == "not ordered: INVALIDATED" and j[2]["why"] == ""   # no entry price stops F, not J
-    assert set(o) == {"A", "B", "F", "J", "K"}
+    assert set(o) == {"A", "B", "F", "J", "K", "L", "M"}                       # 1.8.0: the trial's arms
     k = o["K"]                                                           # 1.4.0: K's too, and rows of its own
     assert k == a and all(x is not y for x, y in zip(a, k)) and all(x is not y for x, y in zip(j, k))
     assert pb.ARM_NAME["J"] == "J - the Daily Plan, out under its 21-session average"

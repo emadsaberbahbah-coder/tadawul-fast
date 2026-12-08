@@ -391,7 +391,7 @@ def test_w1_a_whole_run_says_counts_only(monkeypatch, capsys):
 
 # ----------------------------------------------------------------------------- K1
 def test_k1_knobs_workflow_pin_lane_version(monkeypatch):
-    assert dp.__version__ in ("1.25.0", "1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0", "1.34.0") and dp.FEE_CCY == "USD"
+    assert dp.__version__ in ("1.25.0", "1.26.0", "1.27.0", "1.28.0", "1.29.0", "1.30.0", "1.31.0", "1.32.0", "1.33.0", "1.34.0", "1.35.0") and dp.FEE_CCY == "USD"
     for word, want in (("observe", "observe"), ("on", "on"), ("off", "off"), ("", "off"), ("junk", "off")):
         monkeypatch.setenv("TFB_PLAN_COST", word)
         assert dp.knobs()["cost"] == want
