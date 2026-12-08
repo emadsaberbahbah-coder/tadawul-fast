@@ -1,6 +1,19 @@
 # =============================================================================
 # 🎯 Exit Plan - the stop and the target of every holding, reviewed every morning
 # -----------------------------------------------------------------------------
+# VERSION 1.13.0 (2026-12-08)
+# 1.13.0: ONE WORD SAYS WHETHER THE BROKER'S STOP MATCHES THE STOP OF RECORD
+# (exit_plan 1.13.0 [STOP-CHECK]; outside review round 2 of 8 Dec 2026,
+# findings CG-46 and CG-47). TFB_EXIT_STOP_CHECK on (here) | off (the code's
+# default: the 1.12.0 page). HOLDINGS gains a last column, "Stop check":
+# ALIGNED, BROKER TIGHTER, BROKER LOOSER, CONFLICT (the page holds under the
+# state rule while a stop works at IBKR above the rule's floor), PART COVERED,
+# OVER COVERED, PRICE NOT READ, NO STOP, BY DECISION, SHARES DIFFER, SOLD AT
+# BROKER, NOT AT IBKR, NOT KNOWN (no usable capture: nothing is confirmed).
+# The evidence is the hourly IBKR capture only; a price within
+# TFB_EXIT_STOP_CHECK_TOL_PCT (1) % is the same stop. The ledger records the
+# word in a new last column. No level and no action changes.
+# Rollback: TFB_EXIT_STOP_CHECK=off.
 # VERSION 1.12.0 (2026-12-06)
 # 1.12.0: THE EXITS FOLLOW THE US MARKET'S STATE (exit_plan 1.12.0 [STATE];
 # owner, 6 Dec 2026 16:17 Riyadh: build and apply every pending improvement
@@ -216,6 +229,9 @@ jobs:
           TFB_EXIT_WIDE_TRAIL_ATR: ${{ vars.TFB_EXIT_WIDE_TRAIL_ATR || '4' }}
           TFB_EXIT_STATE_FLOOR_PCT: ${{ vars.TFB_EXIT_STATE_FLOOR_PCT || '15' }}
           TFB_EXIT_CAPTURE_LOT_DAYS: ${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}
+          # 1.13.0 [STOP-CHECK]: one word per holding - the stop orders at IBKR against the stop of record
+          TFB_EXIT_STOP_CHECK: ${{ vars.TFB_EXIT_STOP_CHECK || 'on' }}
+          TFB_EXIT_STOP_CHECK_TOL_PCT: ${{ vars.TFB_EXIT_STOP_CHECK_TOL_PCT || '1' }}
           TFB_IBKR_CAPTURE: ${{ vars.TFB_IBKR_CAPTURE || 'on' }}
           TFB_IBKR_CAPTURE_FOLDER_ID: ${{ vars.TFB_IBKR_CAPTURE_FOLDER_ID || '1WbO2y3xMzPU0lKQ3gHJQ28L19IIAQdNH' }}
           EVENT_NAME: ${{ github.event_name }}

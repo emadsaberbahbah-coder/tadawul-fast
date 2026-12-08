@@ -339,7 +339,7 @@ def test_a6_the_run_shows_it(monkeypatch):
 
 # ----------------------------------------------------------------------------- A7 knobs, workflow, pin
 def test_a7_knobs_workflow_pin_version(monkeypatch):
-    assert ep.__version__ in ("1.10.0", "1.11.0", "1.12.0") and "1.10.0 (4 Dec 2026)" in (ep.__doc__ or "")
+    assert ep.__version__ in ("1.10.0", "1.11.0", "1.12.0", "1.13.0") and "1.10.0 (4 Dec 2026)" in (ep.__doc__ or "")
     k = ep.knobs()
     assert k["news_asof"] is True and k["lot_carry"] == "observe"
     monkeypatch.setenv("TFB_EXIT_NEWS_ASOF", "off")

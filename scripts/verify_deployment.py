@@ -597,7 +597,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-26: 1.7.1 the news rows are read from the bottom of the tab
     # 2026-12-01 (pin only): 1.8.0 -> 1.9.0 ([CAPTURE-LOTS] a share the IBKR capture holds and the ledger does not
     # list is a provisional row of HOLDINGS; TFB_EXIT_CAPTURE_LOTS).
-    ("exit_plan", "1.12.0", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
+    # 2026-12-08 (pin only): 1.12.0 -> 1.13.0 ([STOP-CHECK] one word per holding says how the stop orders working
+    # at IBKR stand against the stop of record; TFB_EXIT_STOP_CHECK, off in the code, on in the workflow).
+    ("exit_plan", "1.13.0", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
     # 2026-11-18 (new script, pinned on arrival): the Holding_Read page - what moved each holding last
     # session (company news, its group or the market) and the next-session read from its own history.
     ("holding_read", "1.0.3", "holding read"),   # 2026-11-23: 1.0.1 no holding in the run log; write quota; 1.0.2 open

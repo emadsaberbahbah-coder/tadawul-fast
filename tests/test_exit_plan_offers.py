@@ -423,7 +423,8 @@ def test_j2_the_live_run_reads_each_market_once(monkeypatch):
 
 # ----------------------------------------------------------------------------- J3
 def test_j3_the_ledger_shapes():
-    assert ep.LEDGER_HEADERS[-3:] == ["Market", "Judgment", "Stop Without News"] and len(ep.LEDGER_HEADERS) == 20
+    assert ep.LEDGER_HEADERS[17:20] == ["Market", "Judgment", "Stop Without News"]
+    assert len(ep.LEDGER_HEADERS) == 21 and ep.LEDGER_HEADERS[20] == "Stop Check"        # 1.13.0 [STOP-CHECK]
     assert ep.LEDGER_HEADERS_V16 == ep.LEDGER_HEADERS[:18] and ep.LEDGER_HEADERS_V15 == ep.LEDGER_HEADERS[:17]
     line = ["2026-11-10", "x", "AAA.US", "lot", 100, 10, 104, 104, 3, 9, 95.0, 109, "no", "HOLD", "", "2026-11-09", 1]
     v15 = ep.parse_ledger([ep.LEDGER_HEADERS_V15, line])

@@ -1069,8 +1069,8 @@ def test_x19_run_observe_on_off(monkeypatch):
     b = wbook()
     assert ep.run(False, True, book=b, now=NOW, opener=opener, mailer=lambda *a: sent.append(a), market=CRASH) == 0
     led = b.tabs["_Exit_Plan"].values
-    assert led[0] == ep.LEDGER_HEADERS and led[0][17:] == ["Market", "Judgment", "Stop Without News"]   # 1.7.0, 1.8.0
-    assert len(led[0]) == 20
+    assert led[0] == ep.LEDGER_HEADERS and led[0][17:20] == ["Market", "Judgment", "Stop Without News"]  # 1.7.0, 1.8.0
+    assert len(led[0]) == 21 and led[0][20] == "Stop Check"                # 1.13.0 [STOP-CHECK]: one more, the last
     assert led[1][2] == "DDI.US" and led[1][13] == "TAKE PROFIT" and led[1][17] == "us:crash_day:2026-11-10"
     page = _page(b)
     assert "market not calm (observe): the US market on a crash day as of 2026-11-10" in page
@@ -1313,7 +1313,8 @@ def test_x30_the_stop_without_the_news_is_recorded_and_read_nowhere():
 
 def test_x30b_prior_row_and_the_ledger_carry_the_shadow():
     h = ep.LEDGER_HEADERS
-    assert h[-1] == "Stop Without News" and len(h) == 20 and ep.LEDGER_HEADERS_V17 == h[:19]
+    assert h[19] == "Stop Without News" and ep.LEDGER_HEADERS_V17 == h[:19]
+    assert len(h) == 21 and h[20] == "Stop Check" and ep.LEDGER_HEADERS_V112 == h[:20]    # 1.13.0 [STOP-CHECK]
     line = ["2026-11-10", "x", "AAA.US", "L", 100, 10, 104, 104, 3, 9, 95.0, 109, "no", "HOLD", "", "2026-11-09", 1,
             "us:calm:2026-11-09", ""]
     led = ep.parse_ledger([h, line + [93.0], ["2026-11-11"] + line[1:10] + [97.0] + line[11:] + [""]])
@@ -1667,7 +1668,7 @@ def test_x31i_workflow_and_pins():
     assert step["env"]["TFB_EXIT_CAPTURE_LOT_DAYS"] == "${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}"
     assert any("# VERSION %s" % v in raw for v in ("1.9.0 (2026-12-01)", "1.10.0 (2026-12-04)", "1.11.0 (2026-12-06)",
                                                     "1.12.0 (2026-12-06)"))
-    assert ep.__version__ in ("1.9.0", "1.10.0", "1.11.0", "1.12.0") and "1.9.0 (1 Dec 2026)" in (ep.__doc__ or "")
+    assert ep.__version__ in ("1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0") and "1.9.0 (1 Dec 2026)" in (ep.__doc__ or "")
     gs = (ROOT / "apps_script/32_Risk_Watch.gs").read_text(encoding="utf-8")
     assert "/^HOLDINGS \\((\\d+)\\)/" in gs                       # the watch's own anchor: only the HOLDINGS band
     assert ep.PROVISIONAL == "PROVISIONAL"
