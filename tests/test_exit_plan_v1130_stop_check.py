@@ -224,8 +224,24 @@ def test_c6_a_floor_is_a_reading_and_a_working_stop_is_an_order():
         "while at IBKR a stop at 88.00 on 10 share(s): the broker sells there, during the session, where this page "
         "would not; the stop of record is 92.00 (capture of %s Riyadh)" % AT)
     assert check([(92.0, 10.0)], **paused)[0] == "CONFLICT"        # at the stop of record: still above the floor
-    assert check([(85.0, 10.0)], **paused)[0] == "BROKER LOOSER"   # at the floor or under it: no order sells first
     assert check([(84.0, 5.0), (86.0, 5.0)], **paused)[0] == "CONFLICT"      # one order above the floor is enough
+    # 1.13.1: on a held row the stops are set beside the floor - the close the page then sells on
+    word, said = check([(85.0, 10.0)], **paused)
+    assert word == "ALIGNED" and said == (
+        "at IBKR a stop at 85.00 on 10 share(s), at the state rule's floor 85.00, the close this page sells on while "
+        "the US market is in a shock and still falling; the stop of record 92.00 is held (capture of %s Riyadh)" % AT)
+    assert check([(85.85, 10.0)], **paused)[0] == "ALIGNED" and check([(85.86, 10.0)], **paused)[0] == "CONFLICT"
+    assert check([(84.15, 10.0)], **paused)[0] == "ALIGNED"                          # 85 x 0.99
+    word, said = check([(84.14, 10.0)], **paused)
+    assert word == "BROKER LOOSER" and said == (
+        "at IBKR a stop at 84.14 on 10 share(s), 1.0%% under the state rule's floor 85.00, the close this page sells "
+        "on while the US market is in a shock and still falling: between the two levels only this page's close rule "
+        "sells (capture of %s Riyadh)" % AT)
+    word, said = check([(85.0, 6.0)], held=6.0, **paused)
+    assert word == "SHARES DIFFER" and said.startswith("at IBKR a stop at 85.00 on 6 share(s), at the state rule's "
+                                                       "floor 85.00") and said.endswith("not carry yet")
+    # a row the rule does not hold is set beside its stop of record, as in 1.13.0
+    assert check([(85.0, 10.0)])[0] == "BROKER LOOSER" and check([(85.0, 10.0)], state_floor=85.0)[0] == "BROKER LOOSER"
     # the cover comes first: with no stop, or one on part of the shares, that is the word
     assert check([], **paused)[0] == "NO STOP" and check([(88.0, 6.0)], **paused)[0] == "PART COVERED"
     # the rule itself marks the row: a first stop reached on a falling shock day, above the floor
@@ -402,6 +418,14 @@ def test_c9c_the_state_rule_holds_and_a_stop_works_above_its_floor(monkeypatch):
     assert ("stop check CONFLICT: this page holds it under the state rule down to a close of 85.00 - a reading of "
             "this page, not an order - while at IBKR a stop at 88.00 on 10 share(s)") in r["Why"]
     assert ep.parse_ledger(b.tabs["_Exit_Plan"].values)[-1]["Stop Check"] == "CONFLICT"
+    # 1.13.1: the owner moves the broker's stop to the floor - the row reads ALIGNED and its Why has no new sentence
+    c2 = cap({"QQA.US": 10.0}, {"QQA.US": [(85.0, 10.0)]})
+    b2 = _book([("QQA.US", "10")])
+    assert ep.run(False, False, book=b2, now=NOW, opener=base.opener, capture=c2, states=states, market=mkt,
+                  market_closes={"us": [(d, 100.0) for d in days(45)]}) == 0
+    r2 = _rows(b2)["QQA.US"]
+    assert (r2["Action"], r2["Stop check"], r2["Broker stop"]) == ("HOLD", "ALIGNED", "85.00")
+    assert "stop check" not in r2["Why"]
 
 
 # ----------------------------------------------------------------------------- C10
@@ -462,11 +486,12 @@ def test_c12_workflow_pins_and_lane():
     assert env["TFB_EXIT_STOP_CHECK_TOL_PCT"] == "${{ vars.TFB_EXIT_STOP_CHECK_TOL_PCT || '1' }}"
     assert "# VERSION 1.13.0 (2026-12-08)" in raw and "# VERSION 1.12.0 (2026-12-06)" in raw
     doc = ep.__doc__ or ""
-    assert ep.__version__ == "1.13.0" and "VERSION 1.13.0 (2026-12-08)" in doc
+    assert ep.__version__ in ("1.13.0", "1.13.1") and "1.13.0 (8 Dec 2026)" in doc
     assert "1.13.0 (8 Dec 2026): ONE WORD SAYS WHETHER THE BROKER'S STOP MATCHES THE STOP OF RECORD [STOP-CHECK]" in doc
     for w in ep.STOP_CHECK_WORDS:
         assert "      %s " % w in doc or "      %s\n" % w in doc, w                  # every word is in the header
-    assert '("exit_plan", "1.13.0", "exit plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert '("exit_plan", "%s", "exit plan")' % ep.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
+        encoding="utf-8")
     assert "tests/test_exit_plan_v1130_stop_check.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     # the Today Action Plan's tolerance is the same number, so the two pages call the same stop the same
     tap = yaml.safe_load((ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8"))
