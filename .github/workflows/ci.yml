@@ -1754,6 +1754,7 @@ jobs:
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
             tests/test_daily_plan_v1320_safety.py \
+            tests/test_daily_plan_v1330_us_listing.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \

@@ -201,6 +201,6 @@ def test_s8_workflow_version_pin_lane():
     assert env["TFB_PLAN_REVOKE_CALLS"] == "${{ vars.TFB_PLAN_REVOKE_CALLS || 'STRONG_SELL,AVOID' }}"
     assert env["TFB_PLAN_NAV_SCOPE"] == "${{ vars.TFB_PLAN_NAV_SCOPE || 'fundable' }}"
     assert "# VERSION 1.29.0 (2026-12-08)" in raw
-    assert dp.__version__ == "1.32.0" and "1.32.0 (2026-12-08): ONE SAFETY RULE FOR EVERY SOURCE" in (dp.__doc__ or "")
-    assert '("daily_plan", "1.32.0", "daily plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert dp.__version__ in ("1.32.0", "1.33.0") and "1.32.0 (2026-12-08): ONE SAFETY RULE FOR EVERY SOURCE" in (dp.__doc__ or "")
+    assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_daily_plan_v1320_safety.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
