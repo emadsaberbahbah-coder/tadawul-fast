@@ -2,7 +2,13 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.151 (2026-12-08) -- ONE SAFETY RULE FOR EVERY SOURCE
+# VERSION 1.1.152 (2026-12-08) -- THE PAPER BOOK AS THE ACCOUNT WOULD BE
+#
+# v1.1.152: run tests/test_paper_book_v150.py (scripts/paper_book.py 1.5.0
+# [REAL]: a buy whose session low reaches its stop is sold at the stop that
+# day; dividends as the account keeps them) in the lean lane.
+#
+# (1.1.151, 2026-12-08: ONE SAFETY RULE FOR EVERY SOURCE)
 #
 # v1.1.151: run tests/test_daily_plan_v1320_safety.py (daily_plan 1.32.0
 # [REBOUND-SAFE] [REVOKE] [NAV-SCOPE]: no STRONG_SELL / AVOID or risk 70+
@@ -1735,6 +1741,7 @@ jobs:
             tests/test_rebound_watch.py \
             tests/test_ipo_watch.py \
             tests/test_rebound_watch_v120.py \
+            tests/test_paper_book_v150.py \
             tests/test_news_gate_sector_watch.py \
             tests/test_daily_plan_v1170_watch.py \
             tests/test_daily_plan_v1180_confirm_group.py \
