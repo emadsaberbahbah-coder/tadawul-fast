@@ -125,7 +125,7 @@ def test_a1_older_ledger_shapes_and_no_ledger():
     assert r["unvalued"] == {} and r["unpriced"] == 1 and r["mv_sar"] == 60000.0
     # no header at all: both keys are there and empty
     r = dp.read_ledger_lots([["nothing"]], DAY, 10)
-    assert r == {"held": {}, "recent": {}, "mv_sar": 0.0, "found": False, "mv_by": {}, "mv_ccy": {}, "unvalued": {}, "replaced": {},
+    assert r == {"held": {}, "recent": {}, "mv_sar": 0.0, "found": False, "mv_by": {}, "mv_ccy": {}, "ccy_by": {}, "unvalued": {}, "replaced": {},
                  "unpriced": 0, "sold": {}, "last_trip": {}}            # 1.21.0 added 'sold', 1.22.0 'last_trip'
     # the rate column is found by its own name, whatever its place
     moved = [HEAD[:15] + ["Market Value SAR", "FX→SAR"], ["FGN.L", "x", "GBX", "Active", "2026-11-09", 150, 200] + [""] * 8 + ["", 0.05]]
