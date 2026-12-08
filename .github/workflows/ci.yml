@@ -7,8 +7,15 @@
 # v1.1.150: run tests/test_rebound_watch_v120.py (scripts/rebound_watch.py
 # 1.2.0 [EARN-DROP]: a name that reported in the last 20 days and trades
 # 10 % or more under its last close before the report is left out) in the
-# lean lane, next to the 1.0.0 / 1.1.0 suite. (1.1.149 is the chain
-# dispatch change, PR #1209.)
+# lean lane, next to the 1.0.0 / 1.1.0 suite.
+#
+# (1.1.149, 2026-12-08: THE STEPS AFTER A RUN A WORKFLOW STARTED)
+#
+# v1.1.149: run tests/test_chain_dispatch.py (scripts/chain_dispatch.py
+# 1.0.0 [BOT-CHAIN]: a collector run started by the workflow token - GitHub
+# raises no workflow_run event for it - dispatches the steps that follow it;
+# the chain jobs of bq_archive, bq_symbol_deep, bq_markets and
+# decision_ledger) in the lean lane.
 #
 # (1.1.148, 2026-12-08: OTHER MARKETS IN DOLLARS, AND WEAK NAMES OUT)
 #
@@ -1783,6 +1790,7 @@ jobs:
             tests/test_sync_watchdog.py \
             tests/test_sync_watchdog_v110.py \
             tests/test_collector_catchup.py \
+            tests/test_chain_dispatch.py \
             tests/test_daily_plan.py \
             tests/test_market_regime.py \
             tests/test_today_action_plan.py \

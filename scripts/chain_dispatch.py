@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""
+scripts/chain_dispatch.py
+================================================================================
+TFB CHAIN DISPATCH -- start the next steps after a collector run that a
+workflow (not a person, not a cron) started
+================================================================================
+v1.0.0 (2026-12-08) [BOT-CHAIN]
+
+WHY (owner, 8 Dec 2026 09:51 Riyadh: "morning sessions review health check
+  analysis deep review check errors in system"). The morning check found the
+  day's Decision Ledger, Adaptive Book, Selection Audit and BigQuery Snapshots
+  skipped, and Regime Shadow, Paper Book, Forecast Record, Call Outcomes and
+  Selection Scenarios not started:
+  - the archive's 23:05 UTC cron had not been delivered by 06:55 UTC. Collector
+    Catch-up started a write run at 04:32 UTC (run 47987359946, success), but
+    GitHub raises no workflow_run event for a run started with the workflow
+    token (GITHUB_TOKEN), so nothing chained after it. The only after-archive
+    runs of the day were the skipped ones that follow the sync (04:48 UTC);
+  - the same on 3 and 4 Dec (the ledger waited for the cron run delivered at
+    11:29 UTC), and every day for the Symbol Deep Data and Market Series runs
+    the catch-up starts: the chained steps wait for the late cron run, or miss
+    the day when GitHub drops it.
+WHAT: called by the last job of an upstream workflow, and only when that run
+  was started through workflow_dispatch by the workflow token
+  (github.triggering_actor == github-actions[bot]), was a full write run, and
+  succeeded. It dispatches, on main, each step that follows the upstream by
+  workflow_run (CHAIN), with the inputs of a writing run. A dispatch made with
+  the workflow token does start a run (GitHub's one exception), and that run's
+  own chain job carries the chain one step further (Decision Ledger ->
+  Adaptive Book). Runs started by a person or by a cron are untouched: GitHub
+  chains them itself. Every chained step rewrites or freezes its own day, so a
+  late cron run arriving afterwards only repeats the day, as it does now.
+  One failed dispatch does not stop the others; the run ends red after all.
+GATE: TFB_CHAIN_DISPATCH = off | observe (say what it would start) | on (the
+  workflows default on). Rollback: the repository variable
+  TFB_CHAIN_DISPATCH=off.
+LOGS: workflow file names and HTTP codes only - no amount, quantity, account
+  or holding.
+Not a licensed financial adviser; the owner decides and executes every trade.
+--------------------------------------------------------------------------------
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import urllib.request
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+__version__ = "1.0.0"
+SCRIPT_VERSION = __version__
+
+BOT = "github-actions[bot]"
+WRITE: Dict[str, str] = {"write": "true"}      # a BigQuery writer's dispatch is a dry run unless write=true
+NONE: Dict[str, str] = {}                      # dry_run defaults to false: an empty request writes
+
+# upstream workflow file -> the steps that follow it by workflow_run, each with the inputs of a writing run.
+# Mirrors the workflow_run triggers of those files (tests/test_chain_dispatch.py checks both directions).
+CHAIN: Dict[str, Tuple[Tuple[str, Dict[str, str]], ...]] = {
+    "bq_archive.yml": (
+        ("decision_ledger.yml", NONE),
+        ("selection_audit.yml", NONE),
+        ("bq_snapshots.yml", WRITE),
+    ),
+    "bq_symbol_deep.yml": (
+        ("bq_snapshots.yml", WRITE),
+        ("call_outcomes.yml", NONE),
+        ("challenger_books.yml", WRITE),
+        ("forecast_record.yml", NONE),
+        ("markets_board.yml", NONE),
+        ("paper_book.yml", NONE),
+        ("regime_shadow.yml", WRITE),
+        ("selection_scenarios.yml", NONE),
+    ),
+    "bq_markets.yml": (
+        ("bq_snapshots.yml", WRITE),
+        ("call_outcomes.yml", NONE),
+        ("forecast_record.yml", NONE),
+        ("markets_board.yml", NONE),
+        ("paper_book.yml", NONE),
+        ("regime_shadow.yml", WRITE),
+        ("selection_audit.yml", NONE),
+    ),
+    "decision_ledger.yml": (
+        ("adaptive_book.yml", NONE),
+    ),
+}
+
+
+def _out(msg: str) -> None:
+    print(f"[chain_dispatch v{__version__}] {msg}", flush=True)
+
+
+def mode() -> str:
+    v = (os.getenv("TFB_CHAIN_DISPATCH") or "off").strip().lower()
+    return v if v in ("off", "observe", "on") else "off"
+
+
+def plan(upstream: str) -> List[Tuple[str, Dict[str, str]]]:
+    """PURE: the (workflow file, inputs) dispatches that follow `upstream`; [] for a file not in CHAIN."""
+    return [(f, dict(inp)) for f, inp in CHAIN.get(os.path.basename(str(upstream or "").strip()), ())]
+
+
+def started_by_bot(actor: str, event: str) -> bool:
+    """PURE: the only runs this script acts for - a workflow_dispatch by the workflow token. GitHub raises
+    workflow_run for every other production run itself."""
+    return str(event or "").strip() == "workflow_dispatch" and str(actor or "").strip() == BOT
+
+
+def _api(method: str, path: str, token: str, body: Optional[Dict[str, Any]] = None,
+         opener=urllib.request.urlopen) -> Tuple[int, Any]:  # pragma: no cover - network
+    base = (os.getenv("GITHUB_API_URL") or "https://api.github.com").rstrip("/")
+    data = json.dumps(body).encode("utf-8") if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method, headers={
+        "Authorization": "Bearer " + token, "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "tfb-chain-dispatch"})
+    with opener(req, timeout=30) as resp:
+        raw = resp.read().decode("utf-8") or "null"
+        return int(resp.status), json.loads(raw)
+
+
+def selftest() -> int:
+    ok = True
+    for up, steps in CHAIN.items():
+        files = [f for f, _ in steps]
+        if not steps or len(set(files)) != len(files) or up in files:
+            ok = False
+            _out(f"selftest: {up} has an empty, repeated or self-referencing chain")
+        for f, inp in steps:
+            if not f.endswith(".yml") or not all(isinstance(k, str) and isinstance(v, str) for k, v in inp.items()):
+                ok = False
+                _out(f"selftest: {up} -> {f} is not a workflow file with string inputs")
+    if plan("unknown.yml") != [] or plan(".github/workflows/bq_archive.yml") != plan("bq_archive.yml"):
+        ok = False
+    if not started_by_bot(BOT, "workflow_dispatch") or started_by_bot(BOT, "schedule") or \
+            started_by_bot("someone", "workflow_dispatch"):
+        ok = False
+    _out("selftest: " + ("PASS" if ok else "FAIL"))
+    return 0 if ok else 1
+
+
+def main(argv: Optional[Sequence[str]] = None, *, api=_api) -> int:
+    ap = argparse.ArgumentParser(description="Start the steps that follow a collector run a workflow started.")
+    ap.add_argument("--upstream", default="", help="the upstream workflow file, e.g. bq_archive.yml")
+    ap.add_argument("--selftest", action="store_true")
+    a = ap.parse_args(list(argv) if argv is not None else None)
+    if a.selftest:
+        return selftest()
+    m = mode()
+    up = os.path.basename(a.upstream.strip())
+    if m == "off":
+        _out(f"off (TFB_CHAIN_DISPATCH) - nothing started after {up or 'the run'}")
+        return 0
+    steps = plan(up)
+    if not steps:
+        _out(f"ERROR: {up or '(none)'} has no chain - nothing started")
+        return 1
+    actor = (os.getenv("GITHUB_TRIGGERING_ACTOR") or "").strip()
+    event = (os.getenv("GITHUB_EVENT_NAME") or "").strip()
+    if not started_by_bot(actor, event):
+        _out(f"{up}: run started by {event or '?'} ({'a person or a cron' if actor != BOT else actor}) - "
+             "GitHub chains it itself; nothing started")
+        return 0
+    names = ", ".join(f for f, _ in steps)
+    if m == "observe":
+        _out(f"observe: {up} would start {len(steps)} step(s): {names}")
+        return 0
+    repo = (os.getenv("GITHUB_REPOSITORY") or "").strip()
+    token = (os.getenv("GITHUB_TOKEN") or "").strip()
+    ref = (os.getenv("TFB_CHAIN_DISPATCH_REF") or "main").strip() or "main"
+    if not repo or not token:
+        _out("ERROR: GITHUB_REPOSITORY or GITHUB_TOKEN missing - nothing started")
+        return 1
+    failed: List[str] = []
+    for f, inp in steps:
+        body: Dict[str, Any] = {"ref": ref}
+        if inp:
+            body["inputs"] = dict(inp)
+        try:
+            code, _ = api("POST", f"/repos/{repo}/actions/workflows/{f}/dispatches", token, body)
+        except Exception as e:  # noqa: BLE001
+            failed.append(f)
+            _out(f"ERROR: {f} not started ({type(e).__name__})")
+            continue
+        if 200 <= int(code) < 300:
+            _out(f"started {f} on {ref} (HTTP {code})")
+        else:
+            failed.append(f)
+            _out(f"ERROR: {f} not started (HTTP {code})")
+    _out(f"{up}: {len(steps) - len(failed)} of {len(steps)} step(s) started" +
+         (f"; not started: {', '.join(failed)}" if failed else ""))
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
