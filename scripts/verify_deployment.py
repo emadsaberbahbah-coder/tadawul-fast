@@ -534,7 +534,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-03 (pin only): 1.3.0 -> 1.3.1 (a lot sold before the book starts is not read for prices; the note).
     # 2026-12-03: 1.3.1 -> 1.4.0 (each arm on the market's rising and falling days; arm K: A's orders with the idle
     # cash in the index; observe only).
-    ("paper_book", "1.4.0", "paper book"),
+    ("paper_book", "1.5.0", "paper book"),   # 2026-12-08: 1.5.0 [REAL] a stop on the day of the buy; dividends as the account keeps them (CG-3, CG-7)
     # 2026-11-29 (new script, pinned on arrival): the Rebound_Watch tab - the fallen US names analysts still see well
     # above the price, frozen once a US weekday in BigQuery rebound_watch_log for the paper book's arm E (observe).
     ("rebound_watch", "1.2.1", "rebound watch"),   # 2026-12-08: 1.2.1 an unread last-report calendar leaves the names out (CG-10);   # 2026-12-08: 1.2.0 [EARN-DROP] a name 10 % or more under its close before a report of the last 20 days is left out;   # 2026-12-07: 1.1.0 [EARN-LAST] a name that reported in the last 60 days reads "reported <date>"; the page says how the Daily Plan uses the list (daily_plan 1.31.0)

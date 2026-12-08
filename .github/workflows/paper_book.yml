@@ -1,6 +1,14 @@
 # =============================================================================
 # 📒 Paper Book - eight ways to use the same money, scored on the same prices
 # -----------------------------------------------------------------------------
+# VERSION 1.5.0 (2026-12-08) -- A STOP ON THE DAY OF THE BUY; DIVIDENDS AS KEPT
+#
+# scripts/paper_book.py 1.5.0 [REAL] (the outside review of 8 Dec, CG-3 and
+# CG-7): TFB_PAPER_ENTRY_STOP on - a buy whose session low reaches its stop
+# is sold at the stop that day; TFB_PAPER_DIV_KEEP_PCT 70 - every arm, SPY
+# and the index included, keeps 70 % of a dividend, as a Saudi resident's
+# account does. The code's defaults (off, 100) are 1.4.0.
+#
 # VERSION 1.4.0 (2026-12-03) -- RISING AND FALLING DAYS; ARM K, CASH IN THE INDEX
 #
 # scripts/paper_book.py 1.4.0 adds one page section - each arm on the market's
@@ -135,6 +143,8 @@ jobs:
           TFB_PAPER_HORIZON: ${{ vars.TFB_PAPER_HORIZON || '21' }}
           TFB_PAPER_STOP_PCT: ${{ vars.TFB_PAPER_STOP_PCT || '8' }}
           TFB_PAPER_FLOOR_PCT: ${{ vars.TFB_PAPER_FLOOR_PCT || '10' }}
+          TFB_PAPER_ENTRY_STOP: ${{ vars.TFB_PAPER_ENTRY_STOP || 'on' }}          # 1.5.0 [REAL]
+          TFB_PAPER_DIV_KEEP_PCT: ${{ vars.TFB_PAPER_DIV_KEEP_PCT || '70' }}      # 1.5.0 [REAL]
           EVENT_NAME: ${{ github.event_name }}
           IN_DRY_RUN: ${{ inputs.dry_run }}
         run: |
