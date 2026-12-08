@@ -2,7 +2,52 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.12.0 (2026-12-06) - first written 2026-11-11 (1.0.0)
+VERSION 1.13.0 (2026-12-08) - first written 2026-11-11 (1.0.0)
+1.13.0 (8 Dec 2026): ONE WORD SAYS WHETHER THE BROKER'S STOP MATCHES THE STOP OF RECORD [STOP-CHECK] (outside review
+    round 2, uploaded by the owner on 8 Dec 2026 15:20 Riyadh, findings CG-46 and CG-47; built under the owner's
+    standing instruction to go ahead with the recommended step). A holding has up to four levels that mean four
+    different things: the stop of record (this page's rule, acting on a close), the state rule's floor (a reading:
+    above it a first stop is not sold while the market is in a shock and still falling), the stop order working
+    at the broker (the only one that sells by itself, intraday) and the fill. The page showed the first and the
+    third as two numbers and left the comparison to the reader; a floor could be read as an order, and a broker
+    stop last read a day ago looked like a working one.
+    TFB_EXIT_STOP_CHECK = off (default; the 1.12.0 page, value for value - its 17th column is written blank, so
+    switching the rule off clears it) | on. With on, HOLDINGS gains a last column, "Stop check", and each row
+    that has a stop gets one of:
+      ALIGNED         stop orders at IBKR cover every share, each within TFB_EXIT_STOP_CHECK_TOL_PCT (1) % of the
+                      stop of record;
+      BROKER TIGHTER  every share covered; the highest working stop is above the stop of record by more than
+                      that: the broker sells first;
+      BROKER LOOSER   every share covered; the lowest working stop is under the stop of record by more than that:
+                      between the two only this page's close rule sells;
+      CONFLICT        the row reads HOLD under the state rule and a sell stop works at IBKR above the rule's
+                      floor: the broker would sell where the page would not. The floor is named as a reading,
+                      never as an order;
+      PART COVERED    stop orders cover fewer shares than IBKR holds;
+      OVER COVERED    stop orders cover more shares than IBKR holds - after a part sale, or with no shares left
+                      and no closing record of today (Codex P2 on #1220: the capture names a position closed
+                      today only when it carries a profit or loss for the day): the extra could open a short;
+      PRICE NOT READ  a stop works on every share and the price of one could not be read;
+      NO STOP         IBKR holds the shares and no sell stop works on them;
+      BY DECISION     the holding is under a cash offer whose sale is the owner's own: no stop is asked for;
+      SHARES DIFFER   the stop matches, and IBKR's share count is not this page's (a buy or a part sale that the
+                      ledger does not carry yet). Every other word is judged on IBKR's own count and names both;
+      SOLD AT BROKER  IBKR shows the position closed today: the sale is a fact, whatever the row's action reads;
+      NOT AT IBKR     a usable capture holds none of it and shows no stop on it (a share kept at another
+                      broker is not read here);
+      NOT KNOWN       no usable capture (missing, unreadable, or older than TFB_EXIT_IBKR_MAX_AGE_H): protection
+                      is not confirmed. A fill record, or the workbook's older broker tab, is no evidence of a
+                      working order - the tab's price is still shown in "Broker stop" and named an older record.
+    The evidence is the hourly IBKR capture alone (the orders as IBKR returned them, with the shares each stop
+    covers). When it is usable it already is the page's broker source (1.3.2), so a newer capture wins over the
+    older tab, and the tab is never written. Every word but ALIGNED adds one sentence to the row's Why ("stop
+    check <WORD>: ...") with the levels, the shares and the capture's time, in place of the 1.0.0 note "broker
+    stop x is under the plan's y" (which stays on an ALIGNED row). The summary counts the words, and the
+    _Exit_Plan ledger records each booked lot's word in a new last column, "Stop Check" (blank with off and on
+    rows written before 1.13.0), so the days a holding stood without a matching stop can be counted. A ledger of
+    20 columns is read as before.
+    No level, action, stop of record or broker floor changes: the word reads what the row already carries. Nothing
+    here places, changes or cancels an order. The run log gives the counts only.
 1.12.0 (6 Dec 2026): THE EXITS FOLLOW THE US MARKET'S STATE [STATE] (owner, 6 Dec 2026 16:17 Riyadh: build and apply
     every improvement of the study of that day now). The study replayed 45,209 entries on 523 US shares over two
     years: the rule below kept +1.78 % a trade, and the same rule with a wider trail and no half sale while the
@@ -396,19 +441,21 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.12.0"
+__version__ = "1.13.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
 LEDGER_TAB = "_Exit_Plan"
 PAGE_TAB = "Exit_Plan"
-PAGE_WIDTH = 16
+PAGE_WIDTH = 17                                      # 1.13.0: + "Stop check" (a blank column with the rule off)
 MAX_LEDGER_ROWS = 3000
 LEDGER_HEADERS = [
     "Date", "Run At (Riyadh)", "Symbol", "Lot", "Entry", "Shares", "Last", "Highest Close", "ATR", "R",
     "Stop", "Target", "TP1 Reached", "Action", "Tighten", "Bars To", "Basis", "Market", "Judgment",
     "Stop Without News",                              # 1.8.0 [NEWS-SHADOW]: recorded, read nowhere
+    "Stop Check",                                     # 1.13.0 [STOP-CHECK]: the word of the day, read nowhere
 ]
+LEDGER_HEADERS_V112 = LEDGER_HEADERS[:20]            # 1.13.0: a 1.8.0 - 1.12.0 ledger has no Stop Check column
 LEDGER_HEADERS_V17 = LEDGER_HEADERS[:19]             # 1.8.0: a 1.7.x ledger has no Stop Without News column
 LEDGER_HEADERS_V16 = LEDGER_HEADERS[:18]             # 1.7.0: a 1.6.x ledger has no Judgment column
 LEDGER_HEADERS_V15 = LEDGER_HEADERS[:17]             # 1.6.0: a 1.5.0 ledger has no Market column
@@ -512,6 +559,11 @@ def state_mode() -> str:
     return v if v in ("observe", "enforce") else "off"
 
 
+def stop_check_mode() -> str:
+    """1.13.0 [STOP-CHECK]: TFB_EXIT_STOP_CHECK = off (default; also an unknown word: the 1.12.0 page) | on."""
+    return "on" if _env("TFB_EXIT_STOP_CHECK", "off").lower() in ("on", "1", "true", "yes") else "off"
+
+
 def state_from() -> _dt.date:
     """1.12.0 [STATE]: the first purchase date whose first stop the state rule sets (TFB_EXIT_STATE_FROM, ISO date;
     2026-12-07 by default and for a word that is not a date). An earlier lot keeps the first stop it was given."""
@@ -586,6 +638,8 @@ def knobs() -> Dict[str, Any]:
         "wide_trail": _env_num("TFB_EXIT_WIDE_TRAIL_ATR", 4.0, 1.0, 8.0),
         "state_floor_pct": _env_num("TFB_EXIT_STATE_FLOOR_PCT", 15.0, 5.0, 50.0),
         "state_from": state_from(),
+        "stop_check": stop_check_mode(),                                                                # 1.13.0
+        "stop_check_tol": _env_num("TFB_EXIT_STOP_CHECK_TOL_PCT", 1.0, 0.0, 20.0),
     }
     k["sj_alone"] = min(k["sj_alone"], k["sj_market"])
     k["min_pct"] = min(k["min_pct"], k["max_pct"])
@@ -871,6 +925,7 @@ def exit_levels(symbol: str, entry: float, entry_date: _dt.date, bars: Sequence[
         if pause and st_live:
             res["action"] = "HOLD"
             res["state_pause"] = True
+            res["state_floor"] = floor                 # 1.13.0 [STOP-CHECK]: a reading of this page, never an order
             res["why"].append("last close %s is at or below the first stop %s on a day the US market is in a shock "
                               "and still falling: the state rule does not sell it while the close stays above %s "
                               "(%g%% under the entry); the stop of record is unchanged, and a stop order working at "
@@ -1448,6 +1503,139 @@ def capture_stops(cap: Optional[Dict[str, Any]], now: _dt.datetime,
         "%Y-%m-%d %H:%M")
 
 
+# 1.13.0 [STOP-CHECK] -------------------------------------------------------------
+STOP_CHECK_WORDS = ("ALIGNED", "BROKER TIGHTER", "BROKER LOOSER", "CONFLICT", "PART COVERED", "OVER COVERED",
+                    "PRICE NOT READ", "NO STOP", "BY DECISION", "SHARES DIFFER", "SOLD AT BROKER", "NOT AT IBKR",
+                    "NOT KNOWN")
+STOP_CHECK_COLUMN = "Stop check"
+
+
+def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h: float = 30.0) -> Dict[str, Any]:
+    """1.13.0 [STOP-CHECK] (pure): what a usable IBKR capture says of each share, keyed by _plain_key():
+    {"ok": True, "at" (Riyadh), "positions": {key: shares}, "stops": {key: [(price or None, shares)]},
+    "closed": {keys closed today}}. Without a usable capture - none, unreadable, or older than `max_age_h`, the
+    conditions under which capture_stops() gives None - it is {"ok": False, "why": ...}: a working order is
+    evidenced by a current capture only, never by a fill record or an older tab (outside review, CG-47)."""
+    if not cap:
+        return {"ok": False, "why": "no IBKR capture was read"}
+    if not cap.get("ok") or cap.get("as_of") is None:
+        return {"ok": False, "why": "the IBKR capture could not be used (%s)" % (text(cap.get("reason")) or "unreadable")}
+    age = (now - cap["as_of"]).total_seconds() / 3600.0
+    if age > max_age_h:
+        return {"ok": False, "why": "the newest IBKR capture is %.0f h old (limit %.0f h)" % (age, max_age_h)}
+    pos: Dict[str, float] = {}
+    for sym, q in (cap.get("positions") or {}).items():
+        pos[_plain_key(sym)] = pos.get(_plain_key(sym), 0.0) + (num(q) or 0.0)
+    stops: Dict[str, List[Tuple[Optional[float], float]]] = {}
+    for sym, rows in (cap.get("stops") or {}).items():
+        for px, q in rows:
+            if num(q) and num(q) > 0:
+                stops.setdefault(_plain_key(sym), []).append((num(px) if px else None, num(q)))
+    return {"ok": True, "why": "", "at": cap["as_of"].astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
+            "positions": pos, "stops": stops,
+            "closed": set(_plain_key(sym) for sym in (cap.get("closed_today") or {}))}
+
+
+def _working_words(rows: Sequence[Tuple[Optional[float], float]]) -> str:
+    """The stop orders of one share in words: 'no stop', 'a stop at 50.00 on 10 share(s)', 'stops from 48.00 to
+    50.00 on 10 share(s)'; a stop whose price was not read is said so."""
+    cover = sum(q for _px, q in rows)
+    if cover <= 1e-9:
+        return "no stop"
+    prices = sorted(px for px, _q in rows if px)
+    unread = sum(q for px, q in rows if not px)
+    if not prices:
+        return "a stop on %s share(s), its price not read" % fmt(cover, 0)
+    span = ("a stop at %s" % fmt(prices[0]) if prices[-1] - prices[0] < 0.005
+            else "stops from %s to %s" % (fmt(prices[0]), fmt(prices[-1])))
+    return "%s on %s share(s)%s" % (span, fmt(cover, 0),
+                                    ", the price not read on %s of them" % fmt(unread, 0) if unread > 1e-9 else "")
+
+
+def stop_check(symbol: str, res: Dict[str, Any], ev: Optional[Dict[str, Any]], k: Dict[str, Any],
+               older_stop: Optional[float] = None) -> Tuple[str, str]:
+    """1.13.0 [STOP-CHECK] (pure): (word, sentence) - how the stop orders working at IBKR stand against the row's
+    stop of record. ("", "") for a row with no stop (no rule, no price history, no entry). `ev` is
+    broker_evidence(); `older_stop` is a price the workbook's older broker tab gave when no capture could be used:
+    it is named, and proves nothing. The words and their order are those of the module's header: the share count
+    of IBKR is the fact the cover is judged on, and a position IBKR closed is a sale whatever the row reads."""
+    if not res.get("ok") or res.get("stop") is None:
+        return "", ""
+    stop, listed = float(res["stop"]), float(res.get("shares") or 0.0)
+    if not ev or not ev.get("ok"):
+        return "NOT KNOWN", "%s: no working order at the broker is confirmed%s" % (
+            (ev or {}).get("why") or "no IBKR capture was read",
+            "; the workbook's older broker tab shows %s, a record and not a reading of today" % fmt(older_stop)
+            if older_stop is not None else "")
+    key, at = _plain_key(symbol), ev["at"]
+    rows = list((ev.get("stops") or {}).get(key) or [])
+    held = (ev.get("positions") or {}).get(key) or 0.0
+    cover = sum(q for _px, q in rows)
+    working = _working_words(rows)
+    if held <= 1e-9:
+        if key in (ev.get("closed") or ()):
+            return "SOLD AT BROKER", (
+                "IBKR shows the position closed today (0 shares, capture of %s Riyadh): the sale is a fact, whatever "
+                "this row's action reads - record it in the ledger%s" % (at, (
+                    "; %s is still working on it, and with no shares left it could open a short" % working)
+                    if cover > 1e-9 else ""))
+        if cover > 1e-9:                                   # Codex P2 on #1220: a stop with no shares under it
+            return "OVER COVERED", (
+                "at IBKR %s, and IBKR holds none of it (capture of %s Riyadh): with no shares under it the stop "
+                "could open a short when it fills - if the position was sold, record the sale in the ledger" % (
+                    working, at))
+        return "NOT AT IBKR", ("the IBKR capture of %s Riyadh holds none of it and shows no stop on it: a stop on "
+                               "it, if there is one, is at another broker and is not read here" % at)
+    counts = ("" if abs(held - listed) <= 1e-6 else
+              "; IBKR holds %s share(s) and this page lists %s" % (fmt(held, 0), fmt(listed, 0)))
+    seen = "capture of %s Riyadh" % at
+    if res.get("offer_held"):
+        return "BY DECISION", ("the holding is under a cash offer and its sale is the owner's own: no stop is asked "
+                               "for; working at IBKR: %s (%s)%s" % (working, seen, counts))
+    if cover <= 1e-9:
+        return "NO STOP", "no sell stop is working at IBKR on its %s share(s) (%s); the stop of record is %s%s" % (
+            fmt(held, 0), seen, fmt(stop), counts)
+    if cover < held - 1e-6:
+        return "PART COVERED", ("at IBKR %s, of %s held: %s share(s) have no stop (%s); the stop of record is %s%s" % (
+            working, fmt(held, 0), fmt(held - cover, 0), seen, fmt(stop), counts))
+    if cover > held + 1e-6:
+        return "OVER COVERED", ("at IBKR %s, and %s held: a stop that fills on the other %s could open a short "
+                                "(%s)%s" % (working, fmt(held, 0), fmt(cover - held, 0), seen, counts))
+    prices = sorted(px for px, _q in rows if px)
+    if len(prices) < len(rows):
+        return "PRICE NOT READ", "at IBKR %s (%s): it cannot be set beside the stop of record %s%s" % (
+            working, seen, fmt(stop), counts)
+    low, high, tol = prices[0], prices[-1], float(k.get("stop_check_tol", 1.0)) / 100.0
+    floor = res.get("state_floor")
+    if res.get("state_pause") and floor is not None and high > floor:
+        return "CONFLICT", (
+            "this page holds it under the state rule down to a close of %s - a reading of this page, not an order - "
+            "while at IBKR %s: the broker sells there, during the session, where this page would not; the stop of "
+            "record is %s (%s)%s" % (fmt(floor), working, fmt(stop), seen, counts))
+    if low < stop * (1.0 - tol):
+        return "BROKER LOOSER", (
+            "at IBKR %s, %.1f%% under the stop of record %s: between the two levels only this page's close rule "
+            "sells (%s)%s" % (working, (1.0 - low / stop) * 100.0, fmt(stop), seen, counts))
+    if high > stop * (1.0 + tol):
+        return "BROKER TIGHTER", (
+            "at IBKR %s, %.1f%% above the stop of record %s: the broker sells first, during the session (%s)%s" % (
+                working, (high / stop - 1.0) * 100.0, fmt(stop), seen, counts))
+    if counts:
+        return "SHARES DIFFER", ("at IBKR %s, at the stop of record %s (%s)%s: a buy or a part sale the ledger does "
+                                 "not carry yet" % (working, fmt(stop), seen, counts))
+    return "ALIGNED", "at IBKR %s, at the stop of record %s (%s)" % (working, fmt(stop), seen)
+
+
+def stop_check_counts(results: Sequence[Dict[str, Any]]) -> str:
+    """'5 aligned, 1 broker looser, 1 no stop' - the words of the rows, in the order of STOP_CHECK_WORDS; ''
+    when no row has one. Counts only: no symbol, no price."""
+    seen: Dict[str, int] = {}
+    for r in results:
+        if r.get("stop_check"):
+            seen[r["stop_check"]] = seen.get(r["stop_check"], 0) + 1
+    return ", ".join("%d %s" % (seen[w], w.lower()) for w in STOP_CHECK_WORDS if w in seen)
+
+
 # 1.9.0 [CAPTURE-LOTS] ------------------------------------------------------------
 _SHARE_RE = re.compile(r"^[A-Z0-9]{1,6}(\.[A-Z]{1,2})?\.US$|^[A-Z0-9]{1,6}\.[A-Z]$")
 PROVISIONAL = "PROVISIONAL"
@@ -1592,14 +1780,17 @@ def tp1_flag(r: Dict[str, Any]) -> str:
 
 
 def parse_ledger(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
-    """1.8.0: the 20-column ledger, a 1.7.x one (19 columns, no Stop Without News), a 1.6.x one (18, no Judgment)
-    or a 1.5.0 one (17, no Market): a column the ledger does not have reads as ''."""
+    """1.13.0: the 21-column ledger, a 1.8.0 - 1.12.0 one (20 columns, no Stop Check), a 1.7.x one (19, no Stop
+    Without News), a 1.6.x one (18, no Judgment) or a 1.5.0 one (17, no Market): a column the ledger does not have
+    reads as ''."""
     rows = list(values)
     if not rows:
         return []
     head = [text(c) for c in rows[0]]
     if head[:len(LEDGER_HEADERS)] == LEDGER_HEADERS:
         names = LEDGER_HEADERS
+    elif head[:len(LEDGER_HEADERS_V112)] == LEDGER_HEADERS_V112:      # 1.13.0: no Stop Check column yet
+        names = LEDGER_HEADERS_V112
     elif head[:len(LEDGER_HEADERS_V17)] == LEDGER_HEADERS_V17:
         names = LEDGER_HEADERS_V17
     elif head[:len(LEDGER_HEADERS_V16)] == LEDGER_HEADERS_V16:
@@ -1764,6 +1955,15 @@ def state_rule_words(k: Dict[str, Any]) -> str:
                           "" if k["state_mode"] == "enforce" else " It is a note and changes no level or action."))
 
 
+def stop_check_rule(k: Dict[str, Any]) -> str:
+    """1.13.0 [STOP-CHECK]: the rule line's sentence on the last column, '' with the rule off."""
+    if k.get("stop_check") != "on":
+        return ""
+    return (" Stop check: the stop orders working at IBKR (the hourly capture) against the stop of record - ALIGNED "
+            "within %g%% on every share; otherwise the word says what differs and the Why gives the levels. A state-"
+            "rule floor is a reading of this page, never an order." % k.get("stop_check_tol", 1.0))
+
+
 def state_before(st_by: Dict[_dt.date, Dict[str, Any]], day: Optional[_dt.date]) -> Dict[str, Any]:
     """1.12.0 [STATE] PURE: the state of the last session strictly BEFORE `day` - what was known when a lot was bought
     on `day`. The buy day's own close was not known at the purchase, and reading it would change the lot's first stop
@@ -1787,6 +1987,7 @@ def page_rows(results: List[Dict[str, Any]], picks: List[Dict[str, Any]], info: 
     """`shadow` (1.9.0, observe): the provisional lots, in their own table under the plan picks. Its header shares
     no stop, quantity, action or reason column name with HOLDINGS, so no reader of HOLDINGS can take it for one."""
     w = PAGE_WIDTH
+    check = k.get("stop_check") == "on"                                               # 1.13.0 [STOP-CHECK]
     rows: List[List[Any]] = [
         ["EXIT PLAN - stop and target per holding, reviewed after every close"],
         [info["headline"]],
@@ -1795,23 +1996,26 @@ def page_rows(results: List[Dict[str, Any]], picks: List[Dict[str, Any]], info: 
          "news, a falling forecast or a lost 20-day average after +2R); the stop never moves down; target = the "
          "next +1R step (sell half at the first)." % (k["atr_init"], k["min_pct"], k["max_pct"], k["sr_max_pct"],
                                                       k["trail"], k["trail_tight"])
-         + market_turn_rule(k) + offer_rule(k, results) + stop_judgment_rule(k) + state_rule_words(k)],
+         + market_turn_rule(k) + offer_rule(k, results) + stop_judgment_rule(k) + state_rule_words(k)
+         + stop_check_rule(k)],
         [info["summary"]],
         [],
         ["HOLDINGS (%d)" % len(results)],
         ["Symbol", "Name", "Qty", "Entry", "Last close", "Live", "P/L %", "Highest close", "ATR %",
-         "Gain at high (R)", "Stop", "Was", "Target", "Action", "Why", "Broker stop"],
+         "Gain at high (R)", "Stop", "Was", "Target", "Action", "Why", "Broker stop"]
+        + ([STOP_CHECK_COLUMN] if check else []),
     ]
     for r in sorted(results, key=lambda x: (ORDER.get(x["action"], 9), x["symbol"])):
+        tail = [r.get("stop_check", "")] if check else []
         if not r.get("ok"):
             rows.append([r["symbol"], r.get("name", ""), fmt(r.get("shares"), 0), fmt(r.get("entry")), "", "", "", "",
-                         "", "", "", "", "", r["action"], "; ".join(r["why"]), ""])
+                         "", "", "", "", "", r["action"], "; ".join(r["why"]), ""] + tail)
             continue
         rows.append([r["symbol"], r.get("name", ""), fmt(r.get("shares"), 0), fmt(r["entry"]), fmt(r["last"]),
                      fmt(r.get("live")) if r.get("live") is not None else "—", "%+.1f" % r["pl_pct"] if r.get("pl_pct") is not None else "—", fmt(r["hc"]), "%.1f" % r["atr_pct"], "%+.1f" % r["r_high"],
                      fmt(r["stop"]), fmt(r["prev_stop"]) if r["prev_stop"] is not None else "—",
                      fmt(r["target"]), r["action"], "; ".join(r["why"]),
-                     fmt(r.get("broker_stop")) if r.get("broker_stop") is not None else "unknown"])
+                     fmt(r.get("broker_stop")) if r.get("broker_stop") is not None else "unknown"] + tail)
     rows += [[], ["TODAY'S PLAN PICKS - per-stock levels (%d)" % len(picks)],
              ["Symbol", "Entry", "Plan stop", "Per-stock stop", "Stop %", "First target", "Target %", "ATR %",
               "Plan qty", "Risk at plan qty", "Note"]]
@@ -2060,6 +2264,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     elif capture:
         _out("IBKR capture not used for stops (%s); the workbook's broker tabs decide" % (
             capture.get("reason") or "older than %.0f h" % k["ibkr_max_h"]))
+    # 1.13.0 [STOP-CHECK]: the working orders as the capture gave them - the same capture, under the same age limit
+    evidence = broker_evidence(capture, now, k["ibkr_max_h"]) if k["stop_check"] == "on" else None
     info_map = read_info(grids)
     prov: Dict[str, Dict[str, Any]] = {}                                           # 1.9.0 [CAPTURE-LOTS]
     cl_stats = {"found": 0, "no_entry": 0, "not_share": 0}
@@ -2201,6 +2407,14 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         note = dividend_note(sym, lot["shares"], res.get("last"), cal.get(sym) or {}, k)   # 1.2.0 [DIV-TAX]
         if note:
             res["why"].append(note)
+        if k["stop_check"] == "on":                                                    # 1.13.0 [STOP-CHECK]
+            word, said = stop_check(lot.get("broker_symbol") or sym, res, evidence, k,
+                                    bstop if from_capture is None else None)
+            res["stop_check"] = word
+            if word and word != "ALIGNED":             # the sentence carries both levels: the 1.0.0 note gives way
+                res["why"] = [w for w in res["why"] if not (w.startswith("broker stop ")
+                                                              and " is under the plan's " in w)]
+                res["why"].append("stop check %s: %s" % (word, said))
         if is_prov:                                        # last, so the row's Why always opens with PROVISIONAL
             provisional_reading(res, lot)
         sink.append(res)
@@ -2236,6 +2450,12 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             len(shadow))
     elif k["capture_lots"] != "off" and from_capture is None:
         info["summary"] += " · the broker's positions were not read: a buy the ledger lacks cannot be listed"
+    if k["stop_check"] == "on":                                                        # 1.13.0 [STOP-CHECK]
+        tally = stop_check_counts(results)
+        if tally:
+            info["summary"] += " · stop check: %s" % tally
+        _out("stop check (1.13.0, on): %s%s" % (tally or "no holding with a stop", (
+            "" if (evidence or {}).get("ok") else " - %s" % ((evidence or {}).get("why") or "no capture"))))
     detail = log_detail()                                                              # 1.6.1 [LOG-PRIVACY]
     for i, r in enumerate(results, 1):
         if detail:
@@ -2277,7 +2497,7 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             _round(r.get("hc")), _round(r.get("atr")), _round(r.get("r")), _round(r.get("stop")),
             _round(r.get("target")), tp1_flag(r), r["action"], "; ".join(r.get("tighten") or []),
             r["bars_to"].isoformat() if r.get("bars_to") else "", _round(r.get("basis")), r.get("market", ""),
-            r.get("judgment", ""), _round(r.get("stop_no_news"))]
+            r.get("judgment", ""), _round(r.get("stop_no_news")), r.get("stop_check", "")]     # 1.13.0: the word
            for r in results if r.get("ok") and not r.get("provisional")]     # 1.9.0: booked lots only
     tight = [r for r in results if r.get("ok") and not r.get("provisional") and r.get("news_tightened")]
     _out("news shadow (1.8.0): %d of %d lot(s) tightened by negative news; %d of them with a stop above the stop "

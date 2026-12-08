@@ -322,6 +322,7 @@ def test_t9_workflow_and_pins():
     assert env["TFB_EXIT_MARKET_TURN"] == "${{ vars.TFB_EXIT_MARKET_TURN || 'observe' }}"   # the sell rule stays a note
     raw = (ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8")
     assert "# VERSION 1.12.0 (2026-12-06)" in raw
-    assert ep.__version__ == "1.12.0" and "VERSION 1.12.0 (2026-12-06)" in (ep.__doc__ or "")
-    assert '("exit_plan", "1.12.0", "exit plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert ep.__version__ in ("1.12.0", "1.13.0") and "1.12.0 (6 Dec 2026): THE EXITS FOLLOW" in (ep.__doc__ or "")
+    assert '("exit_plan", "%s", "exit plan")' % ep.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
+        encoding="utf-8")
     assert "tests/test_exit_plan_v1120_state.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
