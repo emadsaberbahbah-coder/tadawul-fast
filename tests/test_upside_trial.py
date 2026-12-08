@@ -203,7 +203,7 @@ def _book(n, step_l, step_m, closed=(0, 0), dip_m=0.0):
 
 def test_u8_the_reading_in_the_registrations_words():
     r1, r2 = random.Random(11), random.Random(13)
-    noise = [r1.uniform(-0.03, 0.03) for _ in range(300)]
+    noise = [r1.uniform(-0.03, 0.03) for _ in range(600)]
     half = [abs(r2.gauss(0.0, 0.5)) for _ in range(150)]
     wide = half + [-x for x in half]                                         # as many days up as down, in no order
     r2.shuffle(wide)
@@ -217,15 +217,34 @@ def test_u8_the_reading_in_the_registrations_words():
     assert t["interval"] is not None                                         # shown from the first look
     t = pb.trial_stats(_book(240, lambda i: 0.0, lambda i: 0.1 + wob(i), closed=(40, 12)), 100000.0)
     assert t["reading"].startswith("first look only, no judgement (240 of 240 sessions; closed trades L 40, M 12")
+    once = " (judged once, on the 240 sessions to 2027-08-29; later sessions do not change it)"
     ahead = pb.trial_stats(_book(240, lambda i: 0.0, lambda i: 0.1 + wob(i), closed=(30, 30)), 100000.0)
-    assert ahead["reading"] == "30 % ahead: the whole interval is above zero and its largest fall is within the limit"
+    assert ahead["reading"] == ("30 % ahead: the whole interval is above zero and its largest fall is within the "
+                                "limit" + once)
+    assert ahead["judged_at"] == D(2027, 1, 1) + dt.timedelta(days=240)
     behind = pb.trial_stats(_book(240, lambda i: 0.1 + wob(i), lambda i: 0.0, closed=(30, 30)), 100000.0)
-    assert behind["reading"] == "15 % ahead: the whole interval is under zero"
+    assert behind["reading"] == "15 % ahead: the whole interval is under zero" + once
     flat = pb.trial_stats(_book(240, lambda i: 0.0, lambda i: wide[i], closed=(30, 30)), 100000.0)
-    assert flat["reading"] == "not decided: the interval holds zero - no limit is changed and none is fitted"
+    assert flat["reading"] == "not decided: the interval holds zero - no limit is changed and none is fitted" + once
     deep = pb.trial_stats(_book(240, lambda i: 0.0, lambda i: 0.1 + wob(i), closed=(30, 30), dip_m=5.0), 100000.0)
     assert deep["reading"].startswith("not decided: 30 % is ahead by the interval, but its largest fall is ")
-    assert "points deeper than 15 %'s (limit 2)" in deep["reading"]
+    assert "points deeper than 15 %'s (limit 2)" in deep["reading"] and deep["reading"].endswith(once)
+    # Codex P2 on #1219: the judgement is made once. M leads for 240 sessions, then trails badly to session 500 -
+    # the whole record would read "15 % ahead"; the registered judgement stays the one of session 240
+    turn = _book(500, lambda i: 0.0, lambda i: (0.1 + wob(i)) if i <= 240 else (-0.4 + wob(i % 250)), closed=(30, 30))
+    t = pb.trial_stats(turn, 100000.0)
+    assert t["sessions"] == 500 and t["mean_diff"] < 0                       # the whole record, shown as it is
+    assert t["reading"].startswith("30 % ahead:") and t["reading"].endswith(once)
+    assert t["interval"] == ahead["interval"] and t["interval"][0] > 0       # the judgement's own interval
+    # the endpoint is the first session with BOTH conditions: the trades of M close only by session 300
+    late = _book(320, lambda i: 0.0, lambda i: 0.1 + wob(i), closed=(30, 0))
+    days = late["sessions"]
+    late["arms"]["M"]["orders"] = [{"fill": 1.0, "exit": 1.0, "exit_date": days[10 * (j + 1)], "pl_sar": 1.0,
+                                    "result": "x"} for j in range(30)]       # the 30th closes on session 300
+    t = pb.trial_stats(late, 100000.0)
+    assert t["judged_at"] == days[300] and "judged once, on the 300 sessions to %s" % days[300].isoformat() in t["reading"]
+    late["arms"]["M"]["orders"] = late["arms"]["M"]["orders"][:29]           # 29 closed: still no judgement
+    assert pb.trial_stats(late, 100000.0)["reading"].startswith("first look only, no judgement (320 of 240 sessions")
     empty = pb.trial_stats({"arms": {}}, 100000.0)
     assert empty["sessions"] == 0 and empty["reading"].startswith("collecting (0 of 120")
     assert pb.daily_changes({D(2027, 1, 1): 100.0, D(2027, 1, 2): 101.0}) == {D(2027, 1, 2): pytest.approx(1.0)}
@@ -247,7 +266,8 @@ def test_u9_page_archive_constants_workflows_pins_lane():
     assert row[10] == "collecting (30 of 120 sessions for the first look)"
     said = [x for x in first if x.startswith("Registered before the first trial day")][0]
     for words in ("Every session counts, a day of one name or of none included", "A first look after 120 sessions",
-                  "240 sessions and 30 closed trades in each arm", "at most 2 points deeper",
+                  "the judgement is made once", "240 sessions and 30 closed trades in each arm",
+                  "later sessions do not change it", "at most 2 points deeper",
                   "no limit is changed and no other limit is fitted on this record"):
         assert words in said, words
     none = pb.page_rows(full, None, 100000.0, "2027-02-01 10:00", (1.99, "default"), 21, 8.0, 10.0, 0, [])
@@ -258,7 +278,7 @@ def test_u9_page_archive_constants_workflows_pins_lane():
     # the registration document states the same figures
     reg = (ROOT / "docs/evidence/TFB_Preregistration_Upside_Trial_15_vs_30_2026-12-08.md").read_text(encoding="utf-8")
     for words in ("120 sessions", "240 sessions", "30 closed trades", "10,000", "20261208", "blocks of 10 sessions",
-                  "2 percentage points"):
+                  "2 percentage points", "The judgement is made once", "later sessions do not change the judgement"):
         assert words in reg, words
     plan_wf = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
     env = {}

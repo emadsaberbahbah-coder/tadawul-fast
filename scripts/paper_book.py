@@ -1000,7 +1000,8 @@ def trial_stats(bk: Dict[str, Any], capital: float) -> Dict[str, Any]:
     """1.8.0 [TRIAL] PURE: the registered figures of the upside trial from a book that holds arms L and M - the
     sessions counted (every session after the start, a day with no order included), the mean of M's daily change
     less L's, each arm's return, largest fall, closed trades and average share invested, the interval once the
-    first look is reached, and the reading in the registration's words."""
+    first look is reached, and the reading in the registration's words. Once judged, "interval" is the judgement's
+    own (the record to "judged_at"); the returns and the mean beside it are the whole record's."""
     l, m = bk["arms"].get("L") or {}, bk["arms"].get("M") or {}
     dl, dm = daily_changes(l.get("values") or {}), daily_changes(m.get("values") or {})
     days = sorted(set(dl) & set(dm))
@@ -1015,26 +1016,40 @@ def trial_stats(bk: Dict[str, Any], capital: float) -> Dict[str, Any]:
                            "ret": {"L": sl["ret"], "M": sm["ret"]}, "dd": {"L": sl["dd"], "M": sm["dd"]},
                            "closed": {"L": cl["closed"], "M": cm["closed"]},
                            "invested": {"L": avg_inv(l), "M": avg_inv(m)}, "interval": None}
-    enough_trades = min(cl["closed"], cm["closed"]) >= TRIAL_MIN_TRADES
-    if len(days) >= TRIAL_LOOK:
-        out["interval"] = trial_interval(diffs)
-    if len(days) < TRIAL_LOOK:
-        out["reading"] = "collecting (%d of %d sessions for the first look)" % (len(days), TRIAL_LOOK)
-    elif len(days) < TRIAL_FINAL or not enough_trades:
-        out["reading"] = ("first look only, no judgement (%d of %d sessions; closed trades L %d, M %d of %d)" % (
-            len(days), TRIAL_FINAL, cl["closed"], cm["closed"], TRIAL_MIN_TRADES))
-    else:
-        lo, hi = out["interval"] or (None, None)
-        deeper = (sl["dd"] or 0.0) - (sm["dd"] or 0.0)                    # points M's largest fall is deeper than L's
-        if lo is not None and lo > 0 and deeper <= TRIAL_DD_PP:
-            out["reading"] = "30 % ahead: the whole interval is above zero and its largest fall is within the limit"
-        elif lo is not None and lo > 0:
-            out["reading"] = ("not decided: 30 %% is ahead by the interval, but its largest fall is %.1f points "
-                              "deeper than 15 %%'s (limit %g)" % (deeper, TRIAL_DD_PP))
-        elif hi is not None and hi < 0:
-            out["reading"] = "15 % ahead: the whole interval is under zero"
+    # The judgement is made ONCE (Codex P2 on #1219): on the record up to the first session at which the trial holds
+    # TRIAL_FINAL sessions and TRIAL_MIN_TRADES closed trades in each arm. Later sessions never change it.
+    def closed_by(arm: Dict[str, Any], d: _dt.date) -> int:
+        return sum(1 for o in (arm.get("orders") or []) if o.get("fill") is not None and o.get("exit") is not None
+                   and (o.get("exit_date") is None or o["exit_date"] <= d))
+    end = next((i for i in range(TRIAL_FINAL - 1, len(days))
+                if min(closed_by(l, days[i]), closed_by(m, days[i])) >= TRIAL_MIN_TRADES), None)
+    out["judged_at"] = days[end] if end is not None else None
+    if end is None:
+        if len(days) >= TRIAL_LOOK:
+            out["interval"] = trial_interval(diffs)
+        if len(days) < TRIAL_LOOK:
+            out["reading"] = "collecting (%d of %d sessions for the first look)" % (len(days), TRIAL_LOOK)
         else:
-            out["reading"] = "not decided: the interval holds zero - no limit is changed and none is fitted"
+            out["reading"] = ("first look only, no judgement (%d of %d sessions; closed trades L %d, M %d of %d)" % (
+                len(days), TRIAL_FINAL, cl["closed"], cm["closed"], TRIAL_MIN_TRADES))
+        return out
+    d_end = days[end]
+    out["interval"] = trial_interval(diffs[:end + 1])
+    lo, hi = out["interval"] or (None, None)
+    dd_l = stats({d: v for d, v in (l.get("values") or {}).items() if d <= d_end}, capital)["dd"]
+    dd_m = stats({d: v for d, v in (m.get("values") or {}).items() if d <= d_end}, capital)["dd"]
+    deeper = (dd_l or 0.0) - (dd_m or 0.0)                                # points M's largest fall is deeper than L's
+    if lo is not None and lo > 0 and deeper <= TRIAL_DD_PP:
+        verdict = "30 % ahead: the whole interval is above zero and its largest fall is within the limit"
+    elif lo is not None and lo > 0:
+        verdict = ("not decided: 30 %% is ahead by the interval, but its largest fall is %.1f points deeper than "
+                   "15 %%'s (limit %g)" % (deeper, TRIAL_DD_PP))
+    elif hi is not None and hi < 0:
+        verdict = "15 % ahead: the whole interval is under zero"
+    else:
+        verdict = "not decided: the interval holds zero - no limit is changed and none is fitted"
+    out["reading"] = "%s (judged once, on the %d sessions to %s; later sessions do not change it)" % (
+        verdict, end + 1, d_end.isoformat())
     return out
 
 
@@ -1279,8 +1294,9 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
         out.append(line("Registered before the first trial day: the two arms differ in the evidence rule's analyst "
                         "upside alone (the plan's cash, holdings, state rule, sector limits and stops are the same; "
                         "the second source is in neither). Every session counts, a day of one name or of none "
-                        "included. A first look after %d sessions; the judgement after %d sessions and %d closed "
-                        "trades in each arm: 30 %% is ahead when the whole 5-95 %% interval of M less L is above "
+                        "included. A first look after %d sessions; the judgement is made once, on the record up to "
+                        "the first session with %d sessions and %d closed trades in each arm (later sessions do not "
+                        "change it): 30 %% is ahead when the whole 5-95 %% interval of M less L is above "
                         "zero and M's largest fall is at most %g points deeper than L's; 15 %% is ahead when the "
                         "whole interval is under zero; otherwise not decided - no limit is changed and no other "
                         "limit is fitted on this record." % (TRIAL_LOOK, TRIAL_FINAL, TRIAL_MIN_TRADES, TRIAL_DD_PP)))

@@ -91,6 +91,9 @@ page shows it beside the return rather than adjusting for it.
 If an arm has fewer than 30 closed trades at 240 sessions, the trial runs on until both have 30. No judgement is
 made before that.
 
+The judgement is made once, on the record up to the first session at which both conditions hold. The arms keep
+running and the page keeps showing them, but later sessions do not change the judgement.
+
 ## How it is judged
 
 The interval is a paired moving-block bootstrap of the daily difference series (M less L):
