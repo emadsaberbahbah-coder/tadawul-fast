@@ -223,6 +223,30 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.32.0 (2026-12-08): ONE SAFETY RULE FOR EVERY SOURCE, A PICK WITHDRAWN AFTER THE CUT, AND THE BROKER ACCOUNT'S OWN
+VALUE (owner, Tue 8 Dec 11:30 Riyadh: the outside review of that morning, to be checked and built where it holds).
+The day's pick came from the rebound list (1.31.0) although the engine called it STRONG_SELL and its risk score was
+91.3: the second source lifted the evidence rule's risk limit (101) and nothing re-read the frozen pick when the list's
+code was corrected (rebound_watch 1.2.0). The Selection Audit's own month (3 Dec) read the names rated STRONG SELL or
+AVOID 10.8 points under SPY - the largest gap it measured - and the high-risk names the gate kept out 3.0 points
+under the investable ones, while the large REDUCE / SELL names of low or moderate risk were 5.2 points over SPY.
+  [REBOUND-SAFE] TFB_PLAN_REBOUND_BAD_CALLS (the code's default: none) - a list name the engine calls one of these is
+  not bought ("the engine's call is STRONG_SELL"); TFB_PLAN_REBOUND_RISK_MAX (the code's default 101 = 1.31.0) - a
+  list name whose risk score is at or over it, or has none while the limit is under 101, is not bought, and the
+  second pass's evidence rule reads the same limit in place of 101. The workflow sets STRONG_SELL,AVOID and 70 (the
+  engine's own HIGH band starts at 70: core/data_engine_v2.py, risk bucket). The 20-50 % band is unchanged: the
+  read of 7 Dec (59 weeks, weak or shocked markets) favoured it, the read of 3 Dec (all markets) did not.
+  [REVOKE] TFB_PLAN_REVOKE off (the code's default) | on. On each status refresh of a frozen plan, a PICK not yet
+  bought is withdrawn - status INVALIDATED, with the reason; the row and its numbers stay as cut - when the engine's
+  call on it is now one of TFB_PLAN_REVOKE_CALLS (STRONG_SELL,AVOID), and a pick from the rebound list also when it
+  fails the second source's checks of today (risk limit, bad call, the 20-50 % band). A bought pick is never touched.
+  [NAV-SCOPE] TFB_PLAN_NAV_SCOPE all (the code's default = 1.31.0) | fundable. With fundable the account's value for
+  the size, the weight cap and the risk per name counts the cash and the holdings in the fundable currencies only
+  (TFB_PLAN_FUNDABLE_CCY): a holding kept elsewhere - the Saudi sukuk in the ledger - no longer swells the US
+  account's sizes.
+  Rollback: TFB_PLAN_REVOKE=off, TFB_PLAN_REBOUND_RISK_MAX=101, TFB_PLAN_REBOUND_BAD_CALLS=none,
+  TFB_PLAN_NAV_SCOPE=all.
+
 1.31.0 (2026-12-07): A SECOND SOURCE OF NAMES IN A WEAK OR SHOCKED MARKET - THE REBOUND LIST (owner, Mon 7 Dec 15:06
 Riyadh, the same message as 1.30.0: apply every proposed update to the live system now and measure it; no purchase or
 sale without a review first). At an analyst upside of 30 % and a risk score under 30 the engine's own list gives the
@@ -687,7 +711,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.31.0"
+__version__ = "1.32.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1136,6 +1160,14 @@ def label_mode(name: str) -> str:
     return "observe" if _env(name, "off").strip().lower() in ("observe", "on") else "off"
 
 
+def call_list(name: str, default: str) -> List[str]:
+    """1.32.0: an upper-case list of engine calls from a comma list; 'none' or empty = no call."""
+    v = _env(name, default).strip()
+    if v.lower() in ("", "none", "off"):
+        return []
+    return [x.strip().upper().replace(" ", "_") for x in v.split(",") if x.strip()]
+
+
 def gate_mode(name: str) -> str:
     """1.18.0: off (the code's default) | observe | on."""
     v = _env(name, "off").strip().lower()
@@ -1346,6 +1378,11 @@ def knobs() -> Dict[str, Any]:
         "rebound_fall_max": _env_num("TFB_PLAN_REBOUND_FALL_MAX", 50, 0, 95),
         "rebound_need_earn": _env("TFB_PLAN_REBOUND_NEED_EARN", "on").strip().lower() not in ("off", "0", "false", "no"),
         "rebound_earn_clear_d": int(_env_num("TFB_PLAN_REBOUND_EARN_CLEAR_D", 60, 0, 90)),
+        "rebound_risk_max": _env_num("TFB_PLAN_REBOUND_RISK_MAX", 101, 1, 101),   # 1.32.0 [REBOUND-SAFE]
+        "rebound_bad_calls": call_list("TFB_PLAN_REBOUND_BAD_CALLS", ""),         # 1.32.0 [REBOUND-SAFE]
+        "revoke": "on" if _env("TFB_PLAN_REVOKE", "off").strip().lower() == "on" else "off",   # 1.32.0 [REVOKE]
+        "revoke_calls": call_list("TFB_PLAN_REVOKE_CALLS", "STRONG_SELL,AVOID"),
+        "nav_scope": "fundable" if _env("TFB_PLAN_NAV_SCOPE", "all").strip().lower() == "fundable" else "all",
         "roi_cap_pct": _env_num("TFB_PLAN_ROI_CAP_PCT", 34, 20, 100),
         "exdiv_shift": _env("TFB_PLAN_EXDIV_SHIFT", "on").lower() not in ("off", "0", "false", "no"),  # 1.15.0
         "keep_size": (_env("TFB_PLAN_KEEP_SIZE", "observe").lower()                # 1.16.0 [KEEP-SIZE]
@@ -1637,6 +1674,8 @@ def read_sources(grids: Sequence[Sequence[Sequence[Any]]]) -> Dict[str, Dict[str
                         "industry": text(cell(r, col.get("Industry"))),
                         "warnings": text(cell(r, col.get("Warnings"))),
                         "risk": num(cell(r, col.get("Risk Score"))),
+                        "reco": text(cell(r, col.get("Recommendation"))).upper().replace(" ", "_"),   # 1.32.0
+                        "high52": num(cell(r, col.get("52W High"))),                    # 1.32.0 [REVOKE]
                         "target": num(cell(r, col.get("Target Price"))),
                         "fp1m": num(cell(r, col.get("Forecast Price 1M"))),             # 1.12.0 [HONEST]
                         "fp3m": num(cell(r, col.get("Forecast Price 3M"))),
@@ -1867,6 +1906,15 @@ def lot_rate(symbol: str, ccy: str, fx_cell: Any) -> Optional[float]:
     return FX_TO_SAR["USD"] if s.endswith(".US") else FX_TO_SAR["SAR"] if s.endswith(".SR") else None
 
 
+def lot_ccy(symbol: str, ccy: Any) -> str:
+    """1.32.0 [NAV-SCOPE]: a lot's currency - its Ccy cell, else read from the symbol (.SR SAR, .US USD), else ''."""
+    c = text(ccy).upper()
+    if c:
+        return c
+    s = text(symbol).upper()
+    return "SAR" if s.endswith(".SR") else "USD" if s.endswith(".US") else ""
+
+
 def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown: int) -> Dict[str, Any]:
     """Active lots (symbol -> buy date, sector unknown), their SAR value, and names sold inside the cool-down.
     1.20.0 [LOT-AT-COST]: 'unvalued' is the cost in SAR of each Active lot with no market value yet (by symbol),
@@ -1878,13 +1926,16 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
     recent: Dict[str, int] = {}
     mv = 0.0
     mv_by: Dict[str, float] = {}                                    # 1.18.0 [GROUP-CAP]: SAR value per holding
+    mv_ccy: Dict[str, float] = {}                                   # 1.32.0 [NAV-SCOPE]: SAR value per lot currency
+    ccy_by: Dict[str, str] = {}                                     # 1.32.0 [NAV-SCOPE]: each Active symbol's currency
     unvalued: Dict[str, float] = {}                                 # 1.20.0 [LOT-AT-COST]
     replaced: Dict[str, float] = {}
     unpriced = 0
     sold: Dict[str, Dict[str, Any]] = {}                            # 1.21.0 [RE-ENTRY]: each closed name's latest sale
     trips: Dict[str, Dict[int, Dict[str, Any]]] = {}                # 1.22.0 [RE-ENTRY-TEST]: every sale, by days ago
     if h is None:
-        return {"held": held, "recent": recent, "mv_sar": 0.0, "found": False, "mv_by": mv_by,
+        return {"held": held, "recent": recent, "mv_sar": 0.0, "found": False, "mv_by": mv_by, "mv_ccy": mv_ccy,
+                "ccy_by": ccy_by,
                 "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold, "last_trip": {}}
     for r in list(values)[h + 1:]:
         sym = text(cell(r, col.get("Symbol"))).upper()
@@ -1896,6 +1947,9 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
             held[sym] = max(bd, held.get(sym, bd))
             mv += num(cell(r, col.get("Market Value SAR"))) or 0.0
             mv_by[sym] = mv_by.get(sym, 0.0) + (num(cell(r, col.get("Market Value SAR"))) or 0.0)
+            lc = lot_ccy(sym, cell(r, col.get("Ccy")))                    # 1.32.0 [NAV-SCOPE]
+            mv_ccy[lc] = mv_ccy.get(lc, 0.0) + (num(cell(r, col.get("Market Value SAR"))) or 0.0)
+            ccy_by[sym] = lc
             seen = num(cell(r, col.get("Market Value SAR")))
             if seen is None or seen <= 0:                           # 1.20.0: listed as held, not priced yet
                 shares, paid = num(cell(r, col.get("Shares"))), num(cell(r, col.get("Buy Price")))
@@ -1927,7 +1981,8 @@ def read_ledger_lots(values: Sequence[Sequence[Any]], today: _dt.date, cooldown:
                     trip["shares"] += shares
                 else:
                     trip["unread"] += 1
-    return {"held": held, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by,
+    return {"held": held, "recent": recent, "mv_sar": mv, "found": True, "mv_by": mv_by, "mv_ccy": mv_ccy,
+            "ccy_by": ccy_by,
             "unvalued": unvalued, "replaced": replaced, "unpriced": unpriced, "sold": sold,
             "last_trip": last_trips(trips)}
 
@@ -2202,15 +2257,22 @@ def decide(qualified: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], 
            lots: Dict[str, Any], cash_sar: float, max_per_sector: int, k: Dict[str, Any],
            prior_picks: Sequence[str] = ()) -> Dict[str, Any]:
     """Picks and pipeline from the engine's merit list. Never raises on a malformed row: it goes to the pipeline."""
-    nav = max(0.0, lots.get("mv_sar", 0.0)) + max(0.0, cash_sar)
+    # 1.32.0 [NAV-SCOPE]: with fundable, a holding in a currency the plan does not fund is kept elsewhere - it is not
+    # in the account the picks are sized from
+    off_scope = (sum(v for c, v in (lots.get("mv_ccy") or {}).items() if c not in (k.get("ccy") or []))
+                 if k.get("nav_scope") == "fundable" else 0.0)
+    nav = max(0.0, lots.get("mv_sar", 0.0) - off_scope) + max(0.0, cash_sar)
     # 1.20.0 [LOT-AT-COST]: a holding the ledger lists and has not priced yet counts at its cost (on), or is only
     # said (observe); off reads none of the three keys. The cost takes the place of a below-zero figure the lot
     # carried: that figure leaves the total before the cost is added (Codex P2 on #1138)
     lmode = k.get("lot_at_cost", "off")
     at_cost = {s: v for s, v in (lots.get("unvalued") or {}).items() if v > 0} if lmode != "off" else {}
+    if k.get("nav_scope") == "fundable":                       # 1.32.0 [NAV-SCOPE] (Codex P2 on #1211): the same scope
+        at_cost = {s: v for s, v in at_cost.items()
+                   if ((lots.get("ccy_by") or {}).get(s) or lot_ccy(s, "")) in (k.get("ccy") or [])}
     gone = {s: v for s, v in (lots.get("replaced") or {}).items() if s in at_cost and v < 0}
     nav_seen = nav
-    nav_cost = (max(0.0, lots.get("mv_sar", 0.0) - sum(gone.values())) + max(0.0, cash_sar)
+    nav_cost = (max(0.0, lots.get("mv_sar", 0.0) - off_scope - sum(gone.values())) + max(0.0, cash_sar)
                 + sum(at_cost.values()))
     if lmode == "on":
         nav = nav_cost
@@ -2927,6 +2989,22 @@ def read_rebound(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     return {"cut": cut, "rows": out}
 
 
+def rebound_unsafe(r: Dict[str, Any], src: Dict[str, Any], k: Dict[str, Any]) -> str:
+    """PURE (1.32.0 [REBOUND-SAFE]): why a rebound-list name fails the second source's safety rule, or ''. The engine's
+    call is today's source page's when it has one, else the list's; the risk score is the source page's."""
+    call = text(src.get("reco") or r.get("engine")).upper().replace(" ", "_")
+    if call and call in (k.get("rebound_bad_calls") or []):
+        return "the engine's call is %s" % call
+    lim = float(k.get("rebound_risk_max", 101) or 101)
+    if lim < 101:
+        risk = num(src.get("risk"))
+        if risk is None:
+            return "no risk score to read"
+        if risk >= lim:
+            return "risk score at or over %g" % lim
+    return ""
+
+
 def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today: _dt.date, k: Dict[str, Any],
                  seen: Sequence[str], per: Dict[str, int], max_per_sector: int
                  ) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
@@ -2958,6 +3036,8 @@ def rebound_rows(reb: Dict[str, Any], sources: Dict[str, Dict[str, Any]], today:
                 or (r.get("earn_last") is not None
                     and 0 <= (today - r["earn_last"]).days <= int(k.get("rebound_earn_clear_d", 60)))):
             leave("no earnings date ahead on the list")              # the window cannot be checked: not bought
+        elif rebound_unsafe(r, src, k):                              # 1.32.0 [REBOUND-SAFE]
+            leave(rebound_unsafe(r, src, k))
         elif per.get(sector_key(sec) or "?", 0) >= max(1, max_per_sector):
             leave("sector cap")
         else:
@@ -3026,9 +3106,11 @@ def second_source(plan: Dict[str, Any], reb: Dict[str, Any], sources: Dict[str, 
     if not qual2:
         return done("no name of the list passed the re-check" if out["read"] else "the list is empty")
     size = max(0.01, min(1.0, float(k.get("rebound_size_pct", 50)) / 100.0, float(st.get("size_mult", 1.0) or 1.0)))
-    st2 = dict(st, risk_max=101.0, size_mult=size, picks=seats, hold=False,
-               words="the second source (the rebound list) buys %g%% of the usual size, %d name(s) a cut; the list's "
-                     "own screen stands in for the risk limit" % (size * 100.0, seats))
+    lim = float(k.get("rebound_risk_max", 101) or 101)                        # 1.32.0 [REBOUND-SAFE]
+    st2 = dict(st, risk_max=lim, size_mult=size, picks=seats, hold=False,
+               words="the second source (the rebound list) buys %g%% of the usual size, %d name(s) a cut; %s" % (
+                   size * 100.0, seats, "the list's own screen stands in for the risk limit" if lim >= 101 else
+                   "its risk limit is %g" % lim))
     stops: Dict[str, Dict[str, Any]] = {}
     if stops_of is not None:
         try:
@@ -3187,11 +3269,47 @@ def live_overlay(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, An
     return out
 
 
+def revocations(day_rows: Sequence[Dict[str, Any]], sources: Dict[str, Dict[str, Any]], k: Dict[str, Any],
+                today: _dt.date, now: Optional[_dt.datetime] = None) -> Dict[str, str]:
+    """PURE (1.32.0 [REVOKE]): {SYMBOL: why} for the frozen picks to withdraw on this refresh - the engine's call is now
+    one of revoke_calls; a pick from the rebound list also when today's second-source checks fail it. Empty when the
+    rule is off. A bought or already invalidated pick is left to refresh_status (it never reopens one). The 20-50 %
+    band is read only on a price pick_status would accept as current (a known quote time, not older than
+    quote_max_h, not ahead of `now`): a withdrawal is final (Codex P2 on #1211)."""
+    out: Dict[str, str] = {}
+    if k.get("revoke", "off") != "on":
+        return out
+    for d in day_rows:
+        if text(d["Kind"]) != "PICK" or text(d["Status"]) in ("EXECUTED", "INVALIDATED"):
+            continue
+        sym = text(d["Symbol"]).upper()
+        src = sources.get(sym) or {}
+        call = text(src.get("reco")).upper()
+        if call and call in (k.get("revoke_calls") or []):
+            out[sym] = "withdrawn after the cut: the engine's call is now %s" % call
+            continue
+        if "SECOND SOURCE" in text(d.get("Labels")).upper():
+            why = rebound_unsafe({}, src, k)
+            price, high = num(src.get("price")), num(src.get("high52"))
+            q_at, max_h = src.get("quote_at"), float(k.get("quote_max_h", 0) or 0)
+            fresh = bool(now is not None and q_at is not None and (q_at - now).total_seconds() <= max(
+                0.0, float(k.get("quote_future_min", 0) or 0)) * 60 and (
+                max_h <= 0 or (now - q_at).total_seconds() <= max_h * 3600.0))
+            if not why and fresh and price and high and high > 0:
+                under = (1.0 - price / high) * 100.0
+                if not k["rebound_fall_min"] <= under <= k["rebound_fall_max"]:
+                    why = "no longer %g-%g%% under its high" % (k["rebound_fall_min"], k["rebound_fall_max"])
+            if why:
+                out[sym] = "withdrawn after the cut: the rebound list's check of today fails (%s)" % why
+    return out
+
+
 def refresh_status(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]],
                    cal: Dict[str, Dict[str, Any]], held: Dict[str, _dt.date], plan_date: _dt.date,
                    earn_guard: int, stamp: str, live: Optional[Dict[str, str]] = None,
                    now: Optional[_dt.datetime] = None, max_age_h: float = 0.0, need_time: bool = False,
-                   ticket: bool = False, future_min: float = 0.0) -> None:
+                   ticket: bool = False, future_min: float = 0.0,
+                   revoke: Optional[Dict[str, str]] = None) -> None:
     for d in day_rows:
         if text(d["Kind"]) != "PICK":
             continue
@@ -3208,6 +3326,8 @@ def refresh_status(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, 
         fault = ticket_fault(d.get("Qty"), d["Zone Low"], d["Zone High"], d["Stop"]) if ticket else ""   # 1.26.0
         st, why = pick_status(row, seen, held, plan_date, (cal.get(sym) or {}).get("earn_days"), earn_guard,
                               text(d["Cut Quality"]), q_at, now, max_age_h, need_time, fault, future_min)
+        if st != "EXECUTED" and revoke and sym in revoke:            # 1.32.0 [REVOKE]: a bought pick is never touched
+            st, why = "INVALIDATED", revoke[sym]
         if shifted:
             why += " (%s before the %s dividend)" % (fmt(price), fmt(amt))
         if live and sym in live and price is not None:
@@ -3647,9 +3767,12 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                                   for s in sorted(live)))
         elif live:
             _out("live prices for %d plan row(s)" % len(live))                       # 1.10.2 [LOG-PRIVACY]
+        revoke = revocations(today_rows, sources, k, today, now)                # 1.32.0 [REVOKE]
+        if revoke:
+            _out("revoke: %d pick(s) withdrawn after the cut" % len(revoke))     # counts only: the logs are public
         refresh_status(today_rows, sources, cal, lots["held"], today, k["earn_days"], stamp, live,
                        now=now, max_age_h=k["quote_max_h"], need_time=k["quote_time"],
-                       ticket=k["ticket"], future_min=k["quote_future_min"])                    # 1.26.0
+                       ticket=k["ticket"], future_min=k["quote_future_min"], revoke=revoke)    # 1.26.0
         first = today_rows[0]
         info["headline"] = "Plan of %s · cut %s Riyadh from the main page's render of %s (%s) · status " \
                            "checked %s" % (day, text(first["Cut At (Riyadh)"]), text(first["Source Render"]),

@@ -329,6 +329,6 @@ def test_r7_knobs_workflow_and_pins(monkeypatch):
     assert env["TFB_PLAN_REBOUND"] == "${{ vars.TFB_PLAN_REBOUND || 'on' }}"
     assert env["TFB_PLAN_REBOUND_NEED_EARN"] == "${{ vars.TFB_PLAN_REBOUND_NEED_EARN || 'on' }}"
     assert "# VERSION 1.28.0 (2026-12-07)" in raw
-    assert dp.__version__ == "1.31.0" and "1.31.0 (2026-12-07): A SECOND SOURCE OF NAMES" in (dp.__doc__ or "")
-    assert '("daily_plan", "1.31.0", "daily plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert dp.__version__ in ("1.31.0", "1.32.0") and "1.31.0 (2026-12-07): A SECOND SOURCE OF NAMES" in (dp.__doc__ or "")
+    assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_daily_plan_v1310_rebound.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

@@ -11,6 +11,7 @@ from 3 to 8 Dec. Invented names only (AAA.US ... ZZZ.US): no holding of the acco
      carry the reason
   E6 knobs, version, workflow mapping, pin and CI lane
   E7 a name whose next date is known is asked for its last report too (Codex P2 on #1210)
+  E8 1.2.1 (CG-10): a last-report read that fails, or dates under a quarter of the names, leaves every name out
 """
 from __future__ import annotations
 
@@ -153,12 +154,12 @@ def test_e6_knobs_version_workflow_pin_lane(monkeypatch):
     monkeypatch.setenv("TFB_REBOUND_EARN_DROP_PCT", "15")
     assert (rw.knobs()["earn_drop_d"], rw.knobs()["earn_drop_pct"]) == (0, 15.0)
     src = (ROOT / "scripts/rebound_watch.py").read_text(encoding="utf-8")
-    assert rw.__version__ == "1.2.0" and "v1.2.0 (2026-12-08) [EARN-DROP]" in src and src.isascii()
+    assert rw.__version__ in ("1.2.0", "1.2.1") and "v1.2.0 (2026-12-08) [EARN-DROP]" in src and src.isascii()
     wf = yaml.safe_load((ROOT / ".github/workflows/rebound_watch.yml").read_text(encoding="utf-8"))
     env = [s for s in wf["jobs"]["watch"]["steps"] if s.get("name", "").startswith("\U0001F501")][0]["env"]
     assert env["TFB_REBOUND_EARN_DROP_D"] == "${{ vars.TFB_REBOUND_EARN_DROP_D || '20' }}"
     assert env["TFB_REBOUND_EARN_DROP_PCT"] == "${{ vars.TFB_REBOUND_EARN_DROP_PCT || '10' }}"
-    assert '("rebound_watch", "1.2.0", "rebound watch")' in (ROOT / "scripts/verify_deployment.py").read_text(
+    assert '("rebound_watch", "%s", "rebound watch")' % rw.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
     assert "tests/test_rebound_watch_v120.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
@@ -169,7 +170,8 @@ def test_e7_a_name_whose_next_date_is_known_is_checked_too():
 
     def fetch_last(syms):
         asked.append(sorted(syms))
-        return {"AAA.US": (DAY - dt.timedelta(days=6)).isoformat()}
+        return {"AAA.US": (DAY - dt.timedelta(days=6)).isoformat(),
+                "BBB.US": (DAY - dt.timedelta(days=40)).isoformat()}           # 2 of 5 dated: the read counts (1.2.1)
 
     def fetch_close(asks):
         calls.append([s for s, _ in asks])
@@ -183,10 +185,43 @@ def test_e7_a_name_whose_next_date_is_known_is_checked_too():
     rows = {r["symbol"]: r for r in bq.loads[0][2]}
     assert rows["AAA.US"]["left_out"].startswith("fresh report drop (fell 30.0 %")
     assert rows["AAA.US"]["earn_date"] == "2027-03-04"                    # its next date is kept on the row
-    assert rows["AAA.US"]["earn_answered"] == 2                           # the 1.1.0 count: AAA and EEE (next dates)
+    assert rows["AAA.US"]["earn_answered"] == 3              # the 1.1.0 count: AAA, EEE (next dates), BBB (last, 40 d)
     # with the check off, only the names with no next date are asked, as in 1.1.0
     cands, _ = rw.screen(base.ROWS, rw.knobs(), NOW)
     asked.clear()
     rw.earnings(cands, DAY, lambda s: {"AAA.US": "2027-03-04"}, {}, fetch_last, 60, 0)
     assert asked == [["BBB.US", "CCC.US", "DDD.US", "EEE.US"]]
     assert {c["symbol"]: c["earn_last"] for c in cands}["AAA.US"] is None
+
+
+def test_e8_an_unread_last_report_calendar_leaves_the_names_out(capsys):
+    """1.2.1 (CG-10): an outage must not read as 'no recent report'."""
+    def run_with(fetch_last):
+        query, bq = base.Query(), base.BQ()
+        book = base.Book({"Global_Markets": base.GridSheet(base.grid(base.ROWS)),
+                          "Calendar_Events": base.Sheet(base.CAL)})
+        rc = rw.run_once(False, book=book, session=object(), now=NOW, query=query, ensure=bq.ensure, load=bq.load,
+                         fetch_earnings=lambda syms: {"EEE.US": "2027-02-01"}, fetch_last_earnings=fetch_last,
+                         fetch_close=lambda asks: {})
+        return rc, {r["symbol"]: r for r in bq.loads[0][2]}
+
+    def boom(syms):
+        raise OSError("network")
+    for reader in (boom, lambda syms: {}, lambda syms: {"AAA.US": (DAY - dt.timedelta(days=70)).isoformat()}):
+        rc, rows = run_with(reader)                                     # raised; nothing dated; 1 of 5 dated
+        assert rc == 0
+        assert all(r["left_out"] == "fresh report (the last reports were not read)" for s, r in rows.items()
+                   if s != "DDD.US"), rows                               # DDD.US: earnings in 2 days comes first
+        assert not any(r["list_rank"] for r in rows.values()) and not any(r["arm_e"] for r in rows.values())
+    out = capsys.readouterr().out
+    assert "the last-report read dated 0 of 5 name(s): read as not read" in out
+    assert "the last-report read dated 1 of 5 name(s): read as not read" in out
+    # two of five dated, none recent: the read counts and no name is left out for it
+    rc, rows = run_with(lambda syms: {"AAA.US": (DAY - dt.timedelta(days=70)).isoformat(),
+                                      "BBB.US": (DAY - dt.timedelta(days=80)).isoformat()})
+    assert rows["AAA.US"]["list_rank"] == 1 and not any(
+        text.startswith("fresh report") for text in (r["left_out"] or "" for r in rows.values()))
+    # the check off (0 days): the 1.1.0 read, nothing left out for it
+    cands, _ = rw.screen(base.ROWS, rw.knobs(), NOW)
+    rw.earnings(cands, DAY, lambda s: {}, {}, boom, 60, 0)
+    assert rw.earn_drop(cands, DAY, dict(rw.knobs(), earn_drop_d=0), lambda a: {}) == 0
