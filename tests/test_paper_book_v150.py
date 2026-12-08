@@ -6,6 +6,7 @@ Invented names only.
   R3 entry_stop leaves a buy whose low stays above the stop, and a position held from before, as 1.4.0
   R4 div_keep: a held position, SPY (arm D) and doing nothing (arm C) grow by 70 % of the dividend step
   R5 the knobs and the page note; the workflow, the version, the pin and the CI lane
+  R6 each dividend step is kept, then compounded; SPY in arm D and in arm K agree (Codex P2 on #1212)
 """
 from __future__ import annotations
 
@@ -112,3 +113,21 @@ def test_r5_knobs_page_workflow_version_pin_lane(monkeypatch):
     assert '_env_num("TFB_PAPER_DIV_KEEP_PCT", 100.0, 0.0, 100.0)' in src
     assert '("paper_book", "1.5.0", "paper book")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_paper_book_v150.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+
+def test_r6_each_dividend_step_is_kept_then_compounded():
+    """Codex P2 on #1212: two 10 % steps at a 70 % keep give 1.07 x 1.07, not 1 + 0.21 x 0.7 - and SPY held by arm D
+    and by arm K's index agree."""
+    t = {"SPY": {}}
+    for i, d in enumerate(SESSIONS):
+        a = 500.0 if i < 3 else (550.0 if i < 6 else 605.0)                 # factor 1.0 -> 1.1 -> 1.21, close flat
+        t["SPY"][d] = bar(500, 500, 500, 500, a)
+    bars = pb.Bars(bars_rows(t))
+    assert bars.growth("SPY", SESSIONS[0], SESSIONS[-1], None, 0.7) == pytest.approx(1.07 * 1.07)
+    assert bars.growth("SPY", SESSIONS[0], SESSIONS[-1], None, 1.0) == pytest.approx(1.21)
+    assert bars.growth("SPY", SESSIONS[0], SESSIONS[2], None, 0.7) == pytest.approx(1.0)
+    assert bars.growth("SPY", SESSIONS[3], SESSIONS[-1], None, 0.7) == pytest.approx(1.07)   # from after the first step
+    res = pb.run_arms({"A": [], "B": []}, bars, [], SESSIONS[0], 37500.0, 0.0, 21, 0.0, div_keep=0.7)
+    sh = int(37500.0 // (500 * 3.75))
+    assert res["arms"]["D"]["values"][SESSIONS[-1]] == pytest.approx(sh * 500 * 3.75 * 1.07 * 1.07)
+    assert res["arms"]["D"]["values"][SESSIONS[-1]] == pytest.approx(res["arms"]["K"]["values"][SESSIONS[-1]], rel=1e-3)

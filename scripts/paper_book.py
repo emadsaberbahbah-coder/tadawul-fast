@@ -466,6 +466,23 @@ class Bars:
         b = got[1]
         return b[4] / b[3] if b[3] else 1.0
 
+    def growth(self, sym: str, d0: _dt.date, d: _dt.date, basis: Optional[int], keep: float) -> float:
+        """1.5.0 [REAL]: the dividend growth from the close of d0 to d as the account keeps it - each step of the
+        factor (bar to bar, on one price basis) counted at `keep` and compounded (Codex P2 on #1212: one haircut on the
+        whole factor would keep part of the withheld money's own growth). keep 1.0 is factor(d) / factor(d0)."""
+        f0 = self.factor(sym, d0, basis)
+        if keep >= 1.0:
+            return self.factor(sym, d, basis) / f0 if f0 else 1.0
+        days = sorted(x for x, b in self.by.get(sym, {}).items() if d0 < x <= d and (basis is None or b[5] == basis))
+        out, prev = 1.0, f0
+        for x in days:
+            b = self.by[sym][x]
+            f = b[4] / b[3] if b[3] else prev
+            if prev:
+                out *= kept(f / prev, keep)
+            prev = f
+        return out
+
 
 def sql_bars(ds: str, symbols: Sequence[str], since: _dt.date) -> str:
     return ("SELECT symbol, CAST(date AS STRING) AS date, open, high, low, close, adj_close, basis "
@@ -608,7 +625,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
 
         def close_out(p: Dict[str, Any], px: float, on: _dt.date, why: str) -> float:
             fx = FX.get(p["ccy"], 3.75)
-            grow = kept(bars.factor(p["symbol"], on, p["basis"]) / p["f0"], div_keep)
+            grow = bars.growth(p["symbol"], p["fill_date"], on, p["basis"], div_keep)
             proceeds = p["shares"] * px * grow * fx - commission_sar
             p.update(exit=px, exit_date=on, result=p["result"] + "; " + why, pl_sar=proceeds - p["cost_sar"])
             open_pos.remove(p)
@@ -715,7 +732,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
             for p in open_pos:
                 got = bars.close_on_or_before(p["symbol"], s, p["basis"])
                 close = got[1][3] if got else p["fill"]
-                mv += p["shares"] * close * kept(bars.factor(p["symbol"], s, p["basis"]) / p["f0"], div_keep) * \
+                mv += p["shares"] * close * bars.growth(p["symbol"], p["fill_date"], s, p["basis"], div_keep) * \
                     FX.get(p["ccy"], 3.75)
             if idx["shares"]:
                 mv += idx["shares"] * bars.bar(SPY, s)[3] * FX["USD"]
@@ -724,8 +741,8 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
             got = bars.close_on_or_before(p["symbol"], sessions[-1], p["basis"])
             close = got[1][3] if got else p["fill"]
             p["mark"] = close
-            p["pl_sar"] = p["shares"] * close * kept(bars.factor(p["symbol"], sessions[-1], p["basis"]) / p["f0"],
-                                                     div_keep) * FX.get(p["ccy"], 3.75) - p["cost_sar"]
+            p["pl_sar"] = p["shares"] * close * bars.growth(p["symbol"], p["fill_date"], sessions[-1], p["basis"],
+                                                            div_keep) * FX.get(p["ccy"], 3.75) - p["cost_sar"]
             p["result"] += "; open" + (" (closed under its average: to be sold at the next open)"
                                        if p.get("sell_next") else "")
         for p in done + open_pos:
@@ -760,7 +777,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 got = bars.close_on_or_before(sym, s, b0)        # held on its start basis (a later basis: the last close)
                 lot_price = next((l.get("buy_price") for l in held if l["symbol"] == sym), None)
                 price = got[1][3] if got else lot_price
-                v += sh * (price or 0.0) * kept(bars.factor(sym, s, b0) / f0, div_keep) * FX.get(ccy, 3.75)
+                v += sh * (price or 0.0) * bars.growth(sym, start, s, b0, div_keep) * FX.get(ccy, 3.75)
             values_c[s] = v * scale
     res["arms"]["C"] = {"values": values_c, "orders": [], "cash": 0.0, "open": len(units), "names": len(units)}
     # ---- D: SPY in whole shares at the start close, one commission
@@ -772,7 +789,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
         f0 = bars.factor(SPY, sessions[0])
         for s in sessions:
             b = bars.bar(SPY, s)
-            values_d[s] = cash_d + sh * b[3] * kept(bars.factor(SPY, s) / f0, div_keep) * 3.75
+            values_d[s] = cash_d + sh * b[3] * bars.growth(SPY, sessions[0], s, None, div_keep) * 3.75
     res["arms"]["D"] = {"values": values_d, "orders": [], "cash": 0.0, "open": 1 if spy0 else 0}
     return res
 
