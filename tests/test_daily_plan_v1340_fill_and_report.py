@@ -128,6 +128,30 @@ def test_f4_report_drop_is_positive_evidence_only():
     assert dp.report_drop("REB.US", 85.0, TODAY, k, last, boom) == ""
 
 
+def test_f4b_a_blind_rule_says_so(monkeypatch):
+    """Codex P2 on #1218: the reader off, without a key or not loadable is a fault that is said, not a silent pass."""
+    import sys
+    import types
+    fake = types.ModuleType("core.providers.calendar_provider")
+    fake.is_enabled = lambda: False
+    monkeypatch.setitem(sys.modules, "core.providers.calendar_provider", fake)
+    import core.providers as providers
+    monkeypatch.setattr(providers, "calendar_provider", fake, raising=False)
+    assert dp.report_reader_fault() == "the calendar reader is switched off or has no key"
+    fake.is_enabled = lambda: True
+    assert dp.report_reader_fault() == ""
+
+    def boom():
+        raise OSError("x")
+    fake.is_enabled = boom
+    assert dp.report_reader_fault() == "the calendar reader could not be asked (OSError)"
+    monkeypatch.setitem(sys.modules, "core.providers.calendar_provider", None)            # the import fails
+    monkeypatch.delattr(providers, "calendar_provider", raising=False)
+    assert dp.report_reader_fault().startswith("the calendar reader could not be loaded (")
+    src_text = (ROOT / "scripts/daily_plan.py").read_text(encoding="utf-8")
+    assert "the fresh-report rule reads nothing in this run - %s; no pick is withdrawn by it" in src_text
+
+
 # ----------------------------------------------------------------------------- F5
 def test_f5_a_rebound_pick_is_withdrawn_on_a_fresh_report_drop():
     k = K(revoke="on", revoke_report=True, rebound_bad_calls=["STRONG_SELL", "AVOID"], rebound_risk_max=70)
@@ -216,6 +240,15 @@ def test_f8_workflow_version_pin_lane():
     for name in ("TFB_REBOUND_EARN_DROP_D", "TFB_REBOUND_EARN_DROP_PCT"):                  # the list's own Variables
         assert "%s: %s" % (name, env[name]) in reb, name
     assert env["EODHD_API_KEY"] == "${{ secrets.EODHD_API_KEY }}"                          # the calendar's key, as the list's
+    # Codex P2 on #1218: the reader needs its master switch and httpx, or the rule reads nothing and says nothing
+    assert env["TFB_CALENDAR_ENABLED"] == "1" and env["TFB_CALENDAR_SPLIT_404"] == "on"
+    for name in ("TFB_CALENDAR_ENABLED", "TFB_CALENDAR_SPLIT_404"):
+        assert '%s: "%s"' % (name, env[name]) in reb, name                                 # as the Rebound Watch's step
+    install = [st["run"] for job in yaml.safe_load(raw)["jobs"].values() for st in job.get("steps", [])
+               if "pip install" in str(st.get("run", ""))]
+    assert install and all("httpx" in cmd for cmd in install)
+    provider = (ROOT / "core/providers/calendar_provider.py").read_text(encoding="utf-8")
+    assert "\nimport httpx\n" in provider and '_env_str("TFB_CALENDAR_ENABLED", "0") != "1"' in provider
     assert "# VERSION 1.31.0 (2026-12-08)" in raw and "# VERSION 1.30.0 (2026-12-08)" in raw
     assert dp.__version__ in ("1.34.0", "1.35.0") and "1.34.0 (2026-12-08): A FILL IS A FACT" in (dp.__doc__ or "")
     pins = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")

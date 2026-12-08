@@ -3132,6 +3132,20 @@ def report_drop(symbol: str, price: Optional[float], today: _dt.date, k: Dict[st
     return ""
 
 
+def report_reader_fault() -> str:
+    """1.34.0 [REVOKE-REPORT] (Codex P2 on #1218): '' when the calendar reader the fresh-report rule uses can answer,
+    else why it cannot - said in the run log, so a rule that reads nothing is never taken for a rule that found
+    nothing."""
+    try:
+        from core.providers import calendar_provider as cp  # noqa: PLC0415 - needs httpx: not every job installs it
+    except Exception as e:  # noqa: BLE001
+        return "the calendar reader could not be loaded (%s)" % type(e).__name__
+    try:
+        return "" if cp.is_enabled() else "the calendar reader is switched off or has no key"
+    except Exception as e:  # noqa: BLE001
+        return "the calendar reader could not be asked (%s)" % type(e).__name__
+
+
 def rebound_unsafe(r: Dict[str, Any], src: Dict[str, Any], k: Dict[str, Any]) -> str:
     """PURE (1.32.0 [REBOUND-SAFE]): why a rebound-list name fails the second source's safety rule, or ''. The engine's
     call is today's source page's when it has one, else the list's; the risk score is the source page's."""
@@ -3953,6 +3967,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                                                   for s in sorted(live)))
         elif live:
             _out("live prices for %d plan row(s)" % len(live))                       # 1.10.2 [LOG-PRIVACY]
+        if k.get("revoke") == "on" and k.get("revoke_report"):                  # 1.34.0: a blind rule says so
+            fault = report_reader_fault()
+            if fault:
+                _out("WARNING: the fresh-report rule reads nothing in this run - %s; no pick is withdrawn by it" % fault)
         revoke = revocations(today_rows, sources, k, today, now)                # 1.32.0 [REVOKE]
         if revoke:
             _out("revoke: %d pick(s) withdrawn after the cut" % len(revoke))     # counts only: the logs are public
