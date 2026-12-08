@@ -4,6 +4,14 @@ scripts/rebound_watch.py
 ================================================================================
 TFB Rebound Watch - the US names that fell hard and that analysts still see well above the price (observe only)
 --------------------------------------------------------------------------------
+v1.3.0 (2026-12-08) [EARN-UNKNOWN] a name whose own last report was not read is left out
+  WHY: the outside review's second round of 8 Dec (CG-21): 1.2.1 reads the last-report calendar as not read only when
+       it dated under a quarter of the names. Above that, a single name the calendar gave no date for carried no
+       report date and passed the fresh-report check as if it had not reported - "not known" read as "no report".
+  WHAT: TFB_REBOUND_EARN_UNKNOWN keep (the code's default = 1.2.1) | out (the workflow). With out and the check on, a
+       name the last-report read gave no date for (any age in its 100 days; nearly every US name reports once a
+       quarter) reads "fresh report (its last report was not read)" and is left out. The log counts them; the page
+       names the rule. A list whose calendar is not read at all is 1.2.1's case, unchanged.
 v1.2.1 (2026-12-08) [EARN-DROP] an unread last-report calendar leaves the names out
   WHY: the outside review of 8 Dec (CG-10): when the last-report read fails, no name has a report date, so the
        fresh-report check has nothing to test and every name passes - an outage reads as "no recent report".
@@ -97,7 +105,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -229,6 +237,7 @@ def knobs() -> Dict[str, Any]:
         "earn_clear_d": int(_env_num("TFB_REBOUND_EARN_CLEAR_D", 60, 0, 90)),      # 1.1.0 [EARN-LAST]: 0 = off
         "earn_drop_d": int(_env_num("TFB_REBOUND_EARN_DROP_D", 20, 0, 60)),        # 1.2.0 [EARN-DROP]: 0 = off
         "earn_drop_pct": _env_num("TFB_REBOUND_EARN_DROP_PCT", 10.0, 1.0, 60.0),   # 1.2.0 [EARN-DROP]
+        "earn_unknown": "out" if _env("TFB_REBOUND_EARN_UNKNOWN", "keep").strip().lower() == "out" else "keep",   # 1.3.0
         "per_sector": int(_env_num("TFB_REBOUND_PER_SECTOR", 2, 1, 50)),
         "list_n": int(_env_num("TFB_REBOUND_LIST", 20, 1, 100)),
         "buy_n": int(_env_num("TFB_REBOUND_BUY", 3, 0, 20)),
@@ -367,6 +376,7 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
     got = {text(s).upper(): v for s, v in (got or {}).items()}
     last: Dict[str, _dt.date] = {}
     seen: Dict[str, _dt.date] = {}                                  # 1.2.0 [EARN-DROP]: every name's last report
+    known: set = set()                                              # 1.3.0 [EARN-UNKNOWN]: the names it dated
     dated = 0                                                       # 1.2.1: names the read gave any date for
     failed = False
     ask: List[str] = []
@@ -382,6 +392,7 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
                 if d0 is None:
                     continue
                 dated += 1
+                known.add(sym)
                 age = (plan_day - d0).days
                 if 0 <= age <= keep_d:
                     seen[sym] = d0
@@ -390,6 +401,7 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
         except Exception as e:  # noqa: BLE001 - the names keep an empty cell, as in 1.0.0
             _out("WARNING: the last-report read failed (%s)" % type(e).__name__)
             last, seen, failed = {}, {}, True
+            known = set()
     # 1.2.1 (CG-10): with the fresh-report check on, a read that raised or dated under a quarter of the names is unread
     unread = bool(keep_d > 0 and ask and (failed or dated < EARN_COVERAGE * len(ask)))
     if unread and not failed:
@@ -413,6 +425,8 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
         c["earn_status"] = status
         c["earn_last"] = seen.get(c["symbol"]) if keep_d > 0 else last.get(c["symbol"])   # 1.2.0 [EARN-DROP]
         c["earn_unread"] = unread                                                        # 1.2.1 (CG-10)
+        # 1.3.0 [EARN-UNKNOWN] (CG-21): the read answered, but not for this name
+        c["earn_undated"] = bool(keep_d > 0 and ask and not unread and c["symbol"] not in known)
         if d is None and c["symbol"] in last:                       # 1.1.0 [EARN-LAST]: the next one is weeks away
             c["earn_date"] = "reported %s" % last[c["symbol"]].isoformat()
     return status, answered
@@ -457,10 +471,16 @@ def earn_drop(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, k: Dict[str, 
         for c in cands:
             c["earn_drop"] = "fresh report (the last reports were not read)"
         return len(cands)
+    unknown = 0
+    if k.get("earn_unknown") == "out":                               # 1.3.0 [EARN-UNKNOWN] (CG-21)
+        for c in cands:
+            if c.get("earn_undated"):
+                c["earn_drop"] = "fresh report (its last report was not read)"
+                unknown += 1
     due = [c for c in cands if isinstance(c.get("earn_last"), _dt.date)
            and 0 <= (plan_day - c["earn_last"]).days <= k["earn_drop_d"]]
     if not due:
-        return 0
+        return unknown
     try:
         closes = {text(s).upper(): v for s, v in (fetch_close([(c["symbol"], c["earn_last"]) for c in due]) or {}).items()}
     except Exception as e:  # noqa: BLE001 - every name in the window reads "not read" and is left out
@@ -475,7 +495,7 @@ def earn_drop(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, k: Dict[str, 
         chg = round((c["price"] / base - 1.0) * 100.0, 6)          # 90 / 100 is 10 % under, not 9.99...
         if chg <= -k["earn_drop_pct"]:
             c["earn_drop"] = "fresh report drop (fell %.1f %% since the report of %s)" % (-chg, day)
-    return len(due)
+    return len(due) + unknown
 
 
 # ----------------------------------------------------------------------------- #
@@ -617,6 +637,8 @@ def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]]
            line(("Fresh-report check (1.2.0): a name that reported in the last %d days and trades %g %% or more under "
                  "its last close before the report is left out - analyst targets are revised days after a report, so "
                  "the upside reads high exactly then" % (k["earn_drop_d"], k["earn_drop_pct"]))
+                + (" A name whose own last report the calendar did not date is left out too (1.3.0)."
+                   if k.get("earn_unknown") == "out" else "")
                 if k.get("earn_drop_d") else "Fresh-report check: off")]
     if left:
         out.append(line("Left out after the upside screen: " + ", ".join("%s %d" % (w, n) for w, n in sorted(left.items()))))
@@ -782,6 +804,10 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         status, answered, len(cands), listed, sectors, sum(1 for c in cands if c["arm_e"])))
     _out("fresh-report check: %d name(s) reported in the last %d day(s); %d left out" % (
         drop_checked, k["earn_drop_d"], sum(1 for c in cands if text(c.get("left_out")).startswith("fresh report"))))
+    if keep_d > 0:                                                    # 1.3.0 [EARN-UNKNOWN]: counts only
+        _out("last reports: %d of %d name(s) not dated by the calendar - %s" % (
+            sum(1 for c in cands if c.get("earn_undated")), len(cands),
+            "left out" if k.get("earn_unknown") == "out" else "kept (TFB_REBOUND_EARN_UNKNOWN=keep)"))
     cut = local.strftime("%Y-%m-%d %H:%M")
     session_note = session_note_of(plan_day, now)
     notes: List[str] = []

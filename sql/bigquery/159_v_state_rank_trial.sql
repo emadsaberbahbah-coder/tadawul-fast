@@ -17,11 +17,13 @@
 --   gap = the unscreened upside list - the other list, in percent points, for
 --   the 1W and the 2W result, against the screened list (the plan's screen
 --   and ranker in force on the signal day: an analyst upside of 15 % or more
---   to 6 Dec 2026, 30 % or more from 7 Dec - views 1.45.0, outside review of
---   8 Dec 2026, CG-8; so the whole forward sample is read against the 30 %
---   screen the plan buys on) and against the score list (the order before it).
---   The 30 % screen holds few names (read 8 Dec 2026: 2 on 7 Dec, 1 on 8 Dec),
---   so a forward day counts against it only when 2 of its names carry a result.
+--   to 7 Dec 2026, 30 % or more from 8 Dec - views 1.45.0, outside review of
+--   8 Dec 2026, CG-8; the day corrected in 1.47.0, CG-30: the plan of 7 Dec
+--   was cut under 15 %) and against the score list (the order before it).
+--   The 30 % screen holds few names (read 8 Dec 2026: 1 on 8 Dec; 5 passed
+--   the 15 % screen on 7 Dec), so a forward day counts against it only when
+--   2 of its names carry a result - a day of one name, or of none, is not
+--   scored here (CG-31): the paper book's trial arms count every day.
 -- Then per sample (in-sample / forward), state group (calm / weak / 'shock,
 -- rising' / 'shock, falling'), horizon and rival list:
 --   days            signal days with both lists
@@ -45,7 +47,7 @@
 -- Research view: the live system never reads BigQuery; no decision, gate,
 -- count or broker action depends on it. Observe only: never an order.
 CREATE OR REPLACE VIEW `{{DS}}.v_state_rank_trial`
-OPTIONS (description = "TFB market state v1 (6 Dec 2026): the analyst upside without the screen of the Daily Plan against the ranking of the plan - per sample (in-sample up to 6 Dec 2026 / forward from 7 Dec), state group of the US market, horizon (1W / 2W) and rival list (screened = the screen and ranker of the Daily Plan in force that day - upside 15 % to 6 Dec 2026, 30 % from 7 Dec / score = the INVESTABLE names by overall score), the mean realized change of the top 5 by analyst upside among every name with a target against the top 5 of the rival, the daily gap, its overlap-adjusted t, both halves and a fixed verdict (thin / ahead / behind / no edge / unstable). Research only.")
+OPTIONS (description = "TFB market state v1 (6 Dec 2026): the analyst upside without the screen of the Daily Plan against the ranking of the plan - per sample (in-sample up to 6 Dec 2026 / forward from 7 Dec), state group of the US market, horizon (1W / 2W) and rival list (screened = the screen and ranker of the Daily Plan in force that day - upside 15 % to 7 Dec 2026, 30 % from 8 Dec / score = the INVESTABLE names by overall score), the mean realized change of the top 5 by analyst upside among every name with a target against the top 5 of the rival, the daily gap, its overlap-adjusted t, both halves and a fixed verdict (thin / ahead / behind / no edge / unstable). Research only.")
 AS
 WITH day AS (
   SELECT

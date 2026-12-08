@@ -1,6 +1,15 @@
 # =============================================================================
 # 📒 Paper Book - eight ways to use the same money, scored on the same prices
 # -----------------------------------------------------------------------------
+# VERSION 1.7.0 (2026-12-08) -- A PICK WITHDRAWN AFTER ITS OPEN IS STILL AN ORDER
+#
+# scripts/paper_book.py 1.7.0 [STATUS-TIME] (the outside review's second
+# round of 8 Dec, CG-33): TFB_PAPER_STATUS_TIME on - an INVALIDATED pick
+# whose status time is at or after the open of its order's session was a
+# working order and is scored; before that open it is not ordered. The plan
+# archive gains the column status_at. [AFFORD] (CG-29): a buy is the most
+# whole shares the arm's cash pays for, each count with its own fee.
+#
 # VERSION 1.6.0 (2026-12-08) -- EACH ORDER PAYS THE BROKER'S OWN SCHEDULE
 #
 # scripts/paper_book.py 1.6.0 [FEE-SCHEDULE] (owner, 8 Dec 14:37 Riyadh: the
@@ -154,6 +163,7 @@ jobs:
           TFB_PAPER_ENTRY_STOP: ${{ vars.TFB_PAPER_ENTRY_STOP || 'on' }}          # 1.5.0 [REAL]
           TFB_PAPER_DIV_KEEP_PCT: ${{ vars.TFB_PAPER_DIV_KEEP_PCT || '70' }}      # 1.5.0 [REAL]
           TFB_PAPER_FEE: ${{ vars.TFB_PAPER_FEE || 'schedule' }}                  # 1.6.0 [FEE-SCHEDULE]
+          TFB_PAPER_STATUS_TIME: ${{ vars.TFB_PAPER_STATUS_TIME || 'on' }}        # 1.7.0 [STATUS-TIME]
           TFB_PLAN_FEE_PER_SHARE_USD: ${{ vars.TFB_PLAN_FEE_PER_SHARE_USD || '0.0199' }}   # the Daily Plan's own
           TFB_PLAN_FEE_MIN_USD: ${{ vars.TFB_PLAN_FEE_MIN_USD || '1.99' }}
           TFB_PLAN_FEE_VAT_PCT: ${{ vars.TFB_PLAN_FEE_VAT_PCT || '15' }}

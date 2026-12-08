@@ -34,9 +34,15 @@
 -- research cohort is read with the rules in force on its own day, not
 -- today's). screen_upside_min, the Daily Plan's evidence-rule upside
 -- (TFB_PLAN_EV_UPSIDE_MIN in .github/workflows/daily_plan.yml):
---   15  signal days up to 6 Dec 2026 (daily_plan 1.27.0 to 1.29.0)
---   30  from 7 Dec 2026 (daily_plan 1.30.0, merged 7 Dec 15:38 Riyadh,
---       before that day's US session)
+--   15  signal days up to 7 Dec 2026 (daily_plan 1.27.0 to 1.29.0)
+--   30  from 8 Dec 2026 (daily_plan 1.30.0)
+--   (views 1.47.0, the outside review's second round, CG-30: 1.45.0 put the
+--   change on 7 Dec, the day 1.30.0 was merged at 15:38 Riyadh. The plan of
+--   7 Dec had been cut at 07:29 that morning under the 15 % rule - its frozen
+--   rows pass a name at an upside of +29 % - and a plan is cut once a day:
+--   the first plan cut under 30 % is 8 Dec's, at 07:58. A date is still a
+--   stand-in for the configuration a cut really ran with; the plan's own
+--   frozen rows are the record it was checked against.)
 -- The risk limits (40 / 30) and the INVESTABLE test did not change. Not
 -- replayed here: the day's sector caps (1.30.0), the limits with holdings,
 -- the second source and the rebound pipeline. A change of the repository
@@ -54,7 +60,7 @@
 -- Research view: the live system never reads BigQuery; no decision, gate,
 -- count or broker action depends on it. Observe only: never an order.
 CREATE OR REPLACE VIEW `{{DS}}.v_state_names`
-OPTIONS (description = "TFB market state v1 (6 Dec 2026): per signal day and US name - the state of the US market (v_market_state, the newest close before the day), the scores of the forecast's own observation, three ranks (upside = analyst upside among every name with a target, no risk or investability test / screened = analyst upside among the names the screen of the Daily Plan in force that day passes - upside 15 % to 6 Dec 2026, 30 % from 7 Dec / score = overall score among the INVESTABLE names) and the realized 1W / 2W return and excess over the S&P 500 fund. It controls no buy. Research only.")
+OPTIONS (description = "TFB market state v1 (6 Dec 2026): per signal day and US name - the state of the US market (v_market_state, the newest close before the day), the scores of the forecast's own observation, three ranks (upside = analyst upside among every name with a target, no risk or investability test / screened = analyst upside among the names the screen of the Daily Plan in force that day passes - upside 15 % to 7 Dec 2026, 30 % from 8 Dec / score = overall score among the INVESTABLE names) and the realized 1W / 2W return and excess over the S&P 500 fund. It controls no buy. Research only.")
 AS
 WITH rec AS (
   SELECT
@@ -111,7 +117,7 @@ c AS (
   SELECT
     j.*,
     CASE
-      WHEN j.d >= DATE '2026-12-07' THEN 30
+      WHEN j.d >= DATE '2026-12-08' THEN 30
       ELSE 15
     END AS screen_upside_min
   FROM j

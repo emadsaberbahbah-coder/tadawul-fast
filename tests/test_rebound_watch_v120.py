@@ -154,7 +154,7 @@ def test_e6_knobs_version_workflow_pin_lane(monkeypatch):
     monkeypatch.setenv("TFB_REBOUND_EARN_DROP_PCT", "15")
     assert (rw.knobs()["earn_drop_d"], rw.knobs()["earn_drop_pct"]) == (0, 15.0)
     src = (ROOT / "scripts/rebound_watch.py").read_text(encoding="utf-8")
-    assert rw.__version__ in ("1.2.0", "1.2.1") and "v1.2.0 (2026-12-08) [EARN-DROP]" in src and src.isascii()
+    assert rw.__version__ in ("1.2.0", "1.2.1", "1.3.0") and "v1.2.0 (2026-12-08) [EARN-DROP]" in src and src.isascii()
     wf = yaml.safe_load((ROOT / ".github/workflows/rebound_watch.yml").read_text(encoding="utf-8"))
     env = [s for s in wf["jobs"]["watch"]["steps"] if s.get("name", "").startswith("\U0001F501")][0]["env"]
     assert env["TFB_REBOUND_EARN_DROP_D"] == "${{ vars.TFB_REBOUND_EARN_DROP_D || '20' }}"
@@ -225,3 +225,55 @@ def test_e8_an_unread_last_report_calendar_leaves_the_names_out(capsys):
     cands, _ = rw.screen(base.ROWS, rw.knobs(), NOW)
     rw.earnings(cands, DAY, lambda s: {}, {}, boom, 60, 0)
     assert rw.earn_drop(cands, DAY, dict(rw.knobs(), earn_drop_d=0), lambda a: {}) == 0
+
+
+def test_e9_a_name_whose_own_last_report_was_not_read(monkeypatch, capsys):
+    """1.3.0 [EARN-UNKNOWN] (CG-21): the calendar answered, but not for this name - 'not known' is not 'no report'."""
+    last = {"AAA.US": (DAY - dt.timedelta(days=70)).isoformat(), "BBB.US": (DAY - dt.timedelta(days=80)).isoformat()}
+
+    def run_with():
+        query, bq = base.Query(), base.BQ()
+        book = base.Book({"Global_Markets": base.GridSheet(base.grid(base.ROWS)),
+                          "Calendar_Events": base.Sheet(base.CAL)})
+        rc = rw.run_once(False, book=book, session=object(), now=NOW, query=query, ensure=bq.ensure, load=bq.load,
+                         fetch_earnings=lambda syms: {"EEE.US": "2027-02-01"},
+                         fetch_last_earnings=lambda syms: dict(last), fetch_close=lambda asks: {})
+        return rc, {r["symbol"]: r for r in bq.loads[0][2]}
+
+    # keep (the code's default): two of five dated, the read counts, no name is left out for it - 1.2.1
+    monkeypatch.delenv("TFB_REBOUND_EARN_UNKNOWN", raising=False)
+    assert rw.knobs()["earn_unknown"] == "keep"
+    rc, rows = run_with()
+    assert rc == 0 and not any((r["left_out"] or "").startswith("fresh report") for r in rows.values())
+    assert "last reports: 3 of 5 name(s) not dated by the calendar - kept" in capsys.readouterr().out
+    # out (the workflow): the three names the calendar did not date are left out; the two it dated stay
+    monkeypatch.setenv("TFB_REBOUND_EARN_UNKNOWN", "out")
+    assert rw.knobs()["earn_unknown"] == "out"
+    rc, rows = run_with()
+    undated = {s for s, r in rows.items() if r["left_out"] == "fresh report (its last report was not read)"}
+    assert undated == {"CCC.US", "EEE.US"}, rows                          # DDD.US: earnings in 2 days comes first
+    assert rows["AAA.US"]["list_rank"] == 1 and rows["BBB.US"]["list_rank"]
+    assert not rows["CCC.US"]["list_rank"] and not rows["CCC.US"]["arm_e"]
+    assert "last reports: 3 of 5 name(s) not dated by the calendar - left out" in capsys.readouterr().out
+    # pure: the flag is set by earnings() and read by earn_drop(); an unread calendar stays 1.2.1's case
+    cands, _ = rw.screen(base.ROWS, rw.knobs(), NOW)
+    rw.earnings(cands, DAY, lambda s: {}, {}, lambda syms: dict(last), 60, 20)
+    assert {c["symbol"] for c in cands if c["earn_undated"]} == {"CCC.US", "DDD.US", "EEE.US"}
+    assert rw.earn_drop(cands, DAY, rw.knobs(), lambda a: {}) == 3
+    cands, _ = rw.screen(base.ROWS, rw.knobs(), NOW)
+    rw.earnings(cands, DAY, lambda s: {}, {}, lambda syms: {}, 60, 20)       # nothing dated: not read at all
+    assert not any(c["earn_undated"] for c in cands) and all(c["earn_unread"] for c in cands)
+    rw.earn_drop(cands, DAY, rw.knobs(), lambda a: {})
+    assert {c["earn_drop"] for c in cands} == {"fresh report (the last reports were not read)"}
+    # the check off: no name is flagged
+    cands, _ = rw.screen(base.ROWS, rw.knobs(), NOW)
+    rw.earnings(cands, DAY, lambda s: {}, {}, lambda syms: dict(last), 60, 0)
+    assert not any(c["earn_undated"] for c in cands)
+    # the page says the rule; the workflow sets it; the version
+    page = rw.page_rows.__doc__ or ""
+    src = (ROOT / "scripts/rebound_watch.py").read_text(encoding="utf-8")
+    assert "A name whose own last report the calendar did not date is left out too (1.3.0)." in src and page is not None
+    raw = (ROOT / ".github/workflows/rebound_watch.yml").read_text(encoding="utf-8")
+    assert "TFB_REBOUND_EARN_UNKNOWN: ${{ vars.TFB_REBOUND_EARN_UNKNOWN || 'out' }}" in raw
+    assert "# VERSION 1.3.0 (2026-12-08)" in raw and "# VERSION 1.2.0 (2026-12-08)" in raw
+    assert rw.__version__ == "1.3.0" and "v1.3.0 (2026-12-08) [EARN-UNKNOWN]" in src

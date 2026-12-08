@@ -52,6 +52,7 @@ def test_u3_knob_workflow_version_pin(monkeypatch):
     env = [s for s in yaml.safe_load(raw)["jobs"]["daily_plan"]["steps"] if "daily_plan.py" in str(s.get("run", ""))][0]["env"]
     assert env["TFB_PLAN_US_LISTING"] == "${{ vars.TFB_PLAN_US_LISTING || 'on' }}"
     assert "# VERSION 1.30.0 (2026-12-08)" in raw
-    assert dp.__version__ == "1.33.0" and "1.33.0 (2026-12-08): A NAME PRICED IN DOLLARS" in (dp.__doc__ or "")
-    assert '("daily_plan", "1.33.0", "daily plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert dp.__version__ in ("1.33.0", "1.34.0") and "1.33.0 (2026-12-08): A NAME PRICED IN DOLLARS" in (dp.__doc__ or "")
+    assert ('("daily_plan", "%s", "daily plan")' % dp.__version__
+            in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8"))
     assert "tests/test_daily_plan_v1330_us_listing.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

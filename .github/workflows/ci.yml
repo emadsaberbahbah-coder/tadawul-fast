@@ -1743,6 +1743,7 @@ jobs:
             tests/test_rebound_watch_v120.py \
             tests/test_paper_book_v150.py \
             tests/test_paper_book_v160.py \
+            tests/test_paper_book_v170.py \
             tests/test_news_gate_sector_watch.py \
             tests/test_daily_plan_v1170_watch.py \
             tests/test_daily_plan_v1180_confirm_group.py \
@@ -1763,6 +1764,7 @@ jobs:
             tests/test_daily_plan_v1310_rebound.py \
             tests/test_daily_plan_v1320_safety.py \
             tests/test_daily_plan_v1330_us_listing.py \
+            tests/test_daily_plan_v1340_fill_and_report.py \
             tests/test_trial_labels.py \
             tests/test_page_chains.py \
             tests/test_markets_board.py \

@@ -402,7 +402,7 @@ def test_p8_an_archived_plan_is_scored_after_the_ledger_drops_it():
 # ----------------------------------------------------------------------------- P9
 def test_p9_source_and_workflow():
     src = Path(pb.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and pb.__version__ in ("1.4.0", "1.5.0", "1.6.0") and "v1.1.0 (2026-11-29) - ARM E" in src
+    assert src.isascii() and pb.__version__ in ("1.4.0", "1.5.0", "1.6.0", "1.7.0") and "v1.1.0 (2026-11-29) - ARM E" in src
     assert "v1.4.0 (2026-12-03) - EACH ARM ON THE MARKET'S RISING AND FALLING DAYS; ARM K" in src
     assert "v1.2.0 (2026-11-30) - ARM F" in src and "v1.3.0 (2026-12-03) - ARM J" in src
     assert "v1.3.1 (2026-12-03) - A LOT SOLD BEFORE THE BOOK STARTS" in src
