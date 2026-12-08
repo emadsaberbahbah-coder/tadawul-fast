@@ -343,11 +343,14 @@ def _iso_day(v: Any) -> Optional[_dt.date]:
 
 def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callable[..., Dict[str, str]],
              calendar: Dict[str, Dict[str, Any]], fetch_last: Optional[Callable[..., Dict[str, str]]] = None,
-             clear_d: int = 0) -> Tuple[str, int]:
+             clear_d: int = 0, keep_d: int = 0) -> Tuple[str, int]:
     """Set earn_date / earn_days on each candidate; (checked | unchecked, the names the calendar answered for).
     The EODHD calendar first; under a quarter answered, the check is 'unchecked' and the workbook's own
     Calendar_Events fills the names it carries. 1.1.0 [EARN-LAST]: with `fetch_last` and `clear_d` above 0, a name
-    with no next date whose last report is `clear_d` days old or less reads 'reported YYYY-MM-DD' and is answered."""
+    with no next date whose last report is `clear_d` days old or less reads 'reported YYYY-MM-DD' and is answered.
+    1.2.0 [EARN-DROP]: with `keep_d` above 0 every name's last report is asked (a name whose next date is known
+    may have reported last week too - Codex P2 on #1210) and kept as `earn_last` when `keep_d` days old or less;
+    the labels and the answered count stay as in 1.1.0."""
     syms = [c["symbol"] for c in cands]
     try:
         got = fetch(syms) if syms else {}
@@ -356,16 +359,27 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
         got = {}
     got = {text(s).upper(): v for s, v in (got or {}).items()}
     last: Dict[str, _dt.date] = {}
-    ask = [s for s in syms if s not in got] if fetch_last is not None and clear_d > 0 else []
+    seen: Dict[str, _dt.date] = {}                                  # 1.2.0 [EARN-DROP]: every name's last report
+    ask: List[str] = []
+    if fetch_last is not None:
+        if keep_d > 0:
+            ask = list(syms)
+        elif clear_d > 0:
+            ask = [s for s in syms if s not in got]
     if ask:
         try:
             for s, v in (fetch_last(ask) or {}).items():
-                d0 = _iso_day(v)
-                if d0 is not None and 0 <= (plan_day - d0).days <= clear_d:
-                    last[text(s).upper()] = d0
+                d0, sym = _iso_day(v), text(s).upper()
+                if d0 is None:
+                    continue
+                age = (plan_day - d0).days
+                if 0 <= age <= keep_d:
+                    seen[sym] = d0
+                if clear_d > 0 and sym not in got and 0 <= age <= clear_d:
+                    last[sym] = d0
         except Exception as e:  # noqa: BLE001 - the names keep an empty cell, as in 1.0.0
             _out("WARNING: the last-report read failed (%s)" % type(e).__name__)
-            last = {}
+            last, seen = {}, {}
     answered = sum(1 for s in syms if s in got or s in last)
     status = "checked" if syms and answered >= EARN_COVERAGE * len(syms) else "unchecked"
     for c in cands:
@@ -383,7 +397,7 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
         c["earn_date"] = d.isoformat() if d else ""
         c["earn_days"] = days
         c["earn_status"] = status
-        c["earn_last"] = last.get(c["symbol"])                     # 1.2.0 [EARN-DROP]: the last report, when read
+        c["earn_last"] = seen.get(c["symbol"]) if keep_d > 0 else last.get(c["symbol"])   # 1.2.0 [EARN-DROP]
         if d is None and c["symbol"] in last:                       # 1.1.0 [EARN-LAST]: the next one is weeks away
             c["earn_date"] = "reported %s" % last[c["symbol"]].isoformat()
     return status, answered
@@ -735,9 +749,11 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     # 1.1.0 [EARN-LAST]: the live run reads the last reports too; a run given its own calendar reads only what it gives
     fetch_last = fetch_last_earnings if fetch_last_earnings is not None else (
         eodhd_last_earnings if fetch_earnings is None else None)
-    status, answered = earnings(cands, plan_day, fetch_earnings or eodhd_earnings, cal, fetch_last, k["earn_clear_d"])
     # 1.2.0 [EARN-DROP]: as with the last reports, a run given its own calendar reads only the closes it is given
     closer = fetch_close if fetch_close is not None else (eodhd_close_before if fetch_earnings is None else None)
+    keep_d = k["earn_drop_d"] if closer is not None else 0
+    status, answered = earnings(cands, plan_day, fetch_earnings or eodhd_earnings, cal, fetch_last, k["earn_clear_d"],
+                                keep_d)
     drop_checked = earn_drop(cands, plan_day, k, closer)
     left = build_list(cands, k)
     listed = sum(1 for c in cands if c["list_rank"])

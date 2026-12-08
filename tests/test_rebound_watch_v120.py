@@ -10,6 +10,7 @@ from 3 to 8 Dec. Invented names only (AAA.US ... ZZZ.US): no holding of the acco
   E5 a whole run: the closes are asked only for the window's names, the log shows counts only, the frozen rows
      carry the reason
   E6 knobs, version, workflow mapping, pin and CI lane
+  E7 a name whose next date is known is asked for its last report too (Codex P2 on #1210)
 """
 from __future__ import annotations
 
@@ -160,3 +161,32 @@ def test_e6_knobs_version_workflow_pin_lane(monkeypatch):
     assert '("rebound_watch", "1.2.0", "rebound watch")' in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
     assert "tests/test_rebound_watch_v120.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+
+
+def test_e7_a_name_whose_next_date_is_known_is_checked_too():
+    """Codex P2 on #1210: a name that reported last week and has already announced its next date is asked too."""
+    asked, calls = [], []
+
+    def fetch_last(syms):
+        asked.append(sorted(syms))
+        return {"AAA.US": (DAY - dt.timedelta(days=6)).isoformat()}
+
+    def fetch_close(asks):
+        calls.append([s for s, _ in asks])
+        return {"AAA.US": 100.0}                                          # 70 against 100: 30 % under
+    query, bq = base.Query(), base.BQ()
+    book = base.Book({"Global_Markets": base.GridSheet(base.grid(base.ROWS)), "Calendar_Events": base.Sheet(base.CAL)})
+    rc = rw.run_once(False, book=book, session=object(), now=NOW, query=query, ensure=bq.ensure, load=bq.load,
+                     fetch_earnings=lambda syms: {"AAA.US": "2027-03-04", "EEE.US": "2027-02-01"},
+                     fetch_last_earnings=fetch_last, fetch_close=fetch_close)
+    assert rc == 0 and asked == [["AAA.US", "BBB.US", "CCC.US", "DDD.US", "EEE.US"]] and calls == [["AAA.US"]]
+    rows = {r["symbol"]: r for r in bq.loads[0][2]}
+    assert rows["AAA.US"]["left_out"].startswith("fresh report drop (fell 30.0 %")
+    assert rows["AAA.US"]["earn_date"] == "2027-03-04"                    # its next date is kept on the row
+    assert rows["AAA.US"]["earn_answered"] == 2                           # the 1.1.0 count: AAA and EEE (next dates)
+    # with the check off, only the names with no next date are asked, as in 1.1.0
+    cands, _ = rw.screen(base.ROWS, rw.knobs(), NOW)
+    asked.clear()
+    rw.earnings(cands, DAY, lambda s: {"AAA.US": "2027-03-04"}, {}, fetch_last, 60, 0)
+    assert asked == [["BBB.US", "CCC.US", "DDD.US", "EEE.US"]]
+    assert {c["symbol"]: c["earn_last"] for c in cands}["AAA.US"] is None
