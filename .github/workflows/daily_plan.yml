@@ -1,6 +1,19 @@
 # =============================================================================
 # 🗓️ Daily Plan - one decision a day, frozen
 # -----------------------------------------------------------------------------
+# VERSION 1.29.0 (2026-12-08)
+# 1.29.0: ONE SAFETY RULE FOR EVERY SOURCE, A PICK WITHDRAWN AFTER THE CUT,
+# AND THE BROKER ACCOUNT'S OWN VALUE (daily_plan 1.32.0; owner, 8 Dec 11:30
+# Riyadh: the outside review, checked and built where it holds). The
+# rebound list's names are not bought when the engine calls them
+# STRONG_SELL or AVOID or their risk score is 70 or more (the engine's HIGH
+# band) - TFB_PLAN_REBOUND_BAD_CALLS, TFB_PLAN_REBOUND_RISK_MAX; a frozen
+# pick not yet bought is withdrawn on a refresh when the engine's call is
+# now STRONG_SELL or AVOID, or a rebound pick fails today's checks -
+# TFB_PLAN_REVOKE on; the sizes read the cash and the holdings in the
+# fundable currencies only - TFB_PLAN_NAV_SCOPE fundable. Rollback: the
+# Variables to 101 / none / off / all.
+#
 # VERSION 1.28.0 (2026-12-07)
 # 1.28.0: A SECOND SOURCE OF NAMES IN A WEAK OR SHOCKED MARKET - THE REBOUND
 # LIST (daily_plan 1.31.0 [REBOUND]; owner, 7 Dec 15:06 Riyadh, the same
@@ -436,6 +449,12 @@ jobs:
           TFB_PLAN_REBOUND_MAX_AGE_D: ${{ vars.TFB_PLAN_REBOUND_MAX_AGE_D || '4' }}
           TFB_PLAN_REBOUND_NEED_EARN: ${{ vars.TFB_PLAN_REBOUND_NEED_EARN || 'on' }}
           TFB_PLAN_REBOUND_EARN_CLEAR_D: ${{ vars.TFB_PLAN_REBOUND_EARN_CLEAR_D || '60' }}
+          # 1.29.0: daily_plan 1.32.0 [REBOUND-SAFE][REVOKE][NAV-SCOPE]
+          TFB_PLAN_REBOUND_RISK_MAX: ${{ vars.TFB_PLAN_REBOUND_RISK_MAX || '70' }}
+          TFB_PLAN_REBOUND_BAD_CALLS: ${{ vars.TFB_PLAN_REBOUND_BAD_CALLS || 'STRONG_SELL,AVOID' }}
+          TFB_PLAN_REVOKE: ${{ vars.TFB_PLAN_REVOKE || 'on' }}
+          TFB_PLAN_REVOKE_CALLS: ${{ vars.TFB_PLAN_REVOKE_CALLS || 'STRONG_SELL,AVOID' }}
+          TFB_PLAN_NAV_SCOPE: ${{ vars.TFB_PLAN_NAV_SCOPE || 'fundable' }}
           # 1.24.0 [STATE]: daily_plan 1.27.0 - the buy rule and the risk limit by the US market's state
           TFB_PLAN_STATE: ${{ vars.TFB_PLAN_STATE || 'enforce' }}
           TFB_PLAN_STATE_HALF_PCT: ${{ vars.TFB_PLAN_STATE_HALF_PCT || '50' }}

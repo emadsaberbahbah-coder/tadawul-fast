@@ -4,6 +4,13 @@ scripts/rebound_watch.py
 ================================================================================
 TFB Rebound Watch - the US names that fell hard and that analysts still see well above the price (observe only)
 --------------------------------------------------------------------------------
+v1.2.1 (2026-12-08) [EARN-DROP] an unread last-report calendar leaves the names out
+  WHY: the outside review of 8 Dec (CG-10): when the last-report read fails, no name has a report date, so the
+       fresh-report check has nothing to test and every name passes - an outage reads as "no recent report".
+  WHAT: with the check on, the last-report read counts as not read when it raises, or when it gives a date (any age
+       in its 100 days) for under a quarter of the names (EARN_COVERAGE, as for the next dates: nearly every US name
+       reports once a quarter). Every name then reads "fresh report (the last reports were not read)" and is left
+       out: the list feeds a buy, so an unread case is not passed. The log says so, with counts only.
 v1.2.0 (2026-12-08) [EARN-DROP]
   WHY: owner, 8 Dec 2026 09:51 Riyadh: "morning sessions review ... check errors in system wrong analysis". The day's
        Daily Plan took its one pick from this list's first place: a name that had reported on 1 Dec and fallen 19 % the
@@ -90,7 +97,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -360,6 +367,8 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
     got = {text(s).upper(): v for s, v in (got or {}).items()}
     last: Dict[str, _dt.date] = {}
     seen: Dict[str, _dt.date] = {}                                  # 1.2.0 [EARN-DROP]: every name's last report
+    dated = 0                                                       # 1.2.1: names the read gave any date for
+    failed = False
     ask: List[str] = []
     if fetch_last is not None:
         if keep_d > 0:
@@ -372,6 +381,7 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
                 d0, sym = _iso_day(v), text(s).upper()
                 if d0 is None:
                     continue
+                dated += 1
                 age = (plan_day - d0).days
                 if 0 <= age <= keep_d:
                     seen[sym] = d0
@@ -379,7 +389,11 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
                     last[sym] = d0
         except Exception as e:  # noqa: BLE001 - the names keep an empty cell, as in 1.0.0
             _out("WARNING: the last-report read failed (%s)" % type(e).__name__)
-            last, seen = {}, {}
+            last, seen, failed = {}, {}, True
+    # 1.2.1 (CG-10): with the fresh-report check on, a read that raised or dated under a quarter of the names is unread
+    unread = bool(keep_d > 0 and ask and (failed or dated < EARN_COVERAGE * len(ask)))
+    if unread and not failed:
+        _out("WARNING: the last-report read dated %d of %d name(s): read as not read" % (dated, len(ask)))
     answered = sum(1 for s in syms if s in got or s in last)
     status = "checked" if syms and answered >= EARN_COVERAGE * len(syms) else "unchecked"
     for c in cands:
@@ -398,6 +412,7 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
         c["earn_days"] = days
         c["earn_status"] = status
         c["earn_last"] = seen.get(c["symbol"]) if keep_d > 0 else last.get(c["symbol"])   # 1.2.0 [EARN-DROP]
+        c["earn_unread"] = unread                                                        # 1.2.1 (CG-10)
         if d is None and c["symbol"] in last:                       # 1.1.0 [EARN-LAST]: the next one is weeks away
             c["earn_date"] = "reported %s" % last[c["symbol"]].isoformat()
     return status, answered
@@ -438,6 +453,10 @@ def earn_drop(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, k: Dict[str, 
         c["earn_drop"] = ""
     if fetch_close is None or k.get("earn_drop_d", 0) <= 0:
         return 0
+    if any(c.get("earn_unread") for c in cands):                     # 1.2.1 (CG-10): no report date can be trusted
+        for c in cands:
+            c["earn_drop"] = "fresh report (the last reports were not read)"
+        return len(cands)
     due = [c for c in cands if isinstance(c.get("earn_last"), _dt.date)
            and 0 <= (plan_day - c["earn_last"]).days <= k["earn_drop_d"]]
     if not due:
