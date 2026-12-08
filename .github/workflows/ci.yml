@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.148 (2026-12-08) -- OTHER MARKETS IN DOLLARS, AND WEAK NAMES OUT
+# VERSION 1.1.150 (2026-12-08) -- A FRESH REPORT'S DROP LEAVES A NAME OFF THE REBOUND LIST
+#
+# v1.1.150: run tests/test_rebound_watch_v120.py (scripts/rebound_watch.py
+# 1.2.0 [EARN-DROP]: a name that reported in the last 20 days and trades
+# 10 % or more under its last close before the report is left out) in the
+# lean lane, next to the 1.0.0 / 1.1.0 suite. (1.1.149 is the chain
+# dispatch change, PR #1209.)
+#
+# (1.1.148, 2026-12-08: OTHER MARKETS IN DOLLARS, AND WEAK NAMES OUT)
 #
 # v1.1.148: run tests/test_universe_maintenance_v120.py
 # (scripts/universe_maintenance.py 1.2.0: the US dollar line of a company the
@@ -1710,6 +1718,7 @@ jobs:
             tests/test_forecast_record.py \
             tests/test_paper_book.py \
             tests/test_rebound_watch.py \
+            tests/test_rebound_watch_v120.py \
             tests/test_ipo_watch.py \
             tests/test_news_gate_sector_watch.py \
             tests/test_daily_plan_v1170_watch.py \

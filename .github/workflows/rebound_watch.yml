@@ -1,6 +1,12 @@
 # =============================================================================
 # 🔁 Rebound Watch - the fallen US names analysts still see well above the price
 # -----------------------------------------------------------------------------
+# VERSION 1.2.0 (2026-12-08)
+# 1.2.0 (scripts/rebound_watch.py 1.2.0 [EARN-DROP]): a name that reported in the last
+# TFB_REBOUND_EARN_DROP_D (20) days and trades TFB_REBOUND_EARN_DROP_PCT (10) % or
+# more under its last close before the report is left out of the list (EODHD
+# daily bars): analyst targets are revised days after a report. 0 days = off.
+#
 # VERSION 1.1.0 (2026-12-07)
 # 1.1.0: A NAME THAT REPORTED IN THE LAST 60 DAYS IS CHECKED, AND THE DAILY
 # PLAN READS THE LIST (scripts/rebound_watch.py 1.1.0 [EARN-LAST];
@@ -118,6 +124,8 @@ jobs:
           TFB_REBOUND_MIN_UPSIDE: ${{ vars.TFB_REBOUND_MIN_UPSIDE || '25' }}
           TFB_REBOUND_EARN_DAYS: ${{ vars.TFB_REBOUND_EARN_DAYS || '7' }}
           TFB_REBOUND_EARN_CLEAR_D: ${{ vars.TFB_REBOUND_EARN_CLEAR_D || '60' }}   # 1.1.0 [EARN-LAST]
+          TFB_REBOUND_EARN_DROP_D: ${{ vars.TFB_REBOUND_EARN_DROP_D || '20' }}     # 1.2.0 [EARN-DROP]: 0 = off
+          TFB_REBOUND_EARN_DROP_PCT: ${{ vars.TFB_REBOUND_EARN_DROP_PCT || '10' }}
           TFB_REBOUND_PER_SECTOR: ${{ vars.TFB_REBOUND_PER_SECTOR || '2' }}
           TFB_REBOUND_LIST: ${{ vars.TFB_REBOUND_LIST || '20' }}
           TFB_REBOUND_BUY: ${{ vars.TFB_REBOUND_BUY || '3' }}

@@ -4,6 +4,21 @@ scripts/rebound_watch.py
 ================================================================================
 TFB Rebound Watch - the US names that fell hard and that analysts still see well above the price (observe only)
 --------------------------------------------------------------------------------
+v1.2.0 (2026-12-08) [EARN-DROP]
+  WHY: owner, 8 Dec 2026 09:51 Riyadh: "morning sessions review ... check errors in system wrong analysis". The day's
+       Daily Plan took its one pick from this list's first place: a name that had reported on 1 Dec and fallen 19 % the
+       next session on the report (net new customers the fewest in two years, the next quarter's growth guided lower),
+       then 5 % more. Its analyst target on the page was 443 on every day from 3 to 8 Dec, while the consensus read
+       elsewhere had moved to about 416 - targets are revised days after a report - so the list's ranking signal, the
+       analysts' upside, was at its least reliable exactly there. The plan's own measurement (v_target_revision, 7 Dec)
+       found no edge for a target that was cut or left unchanged; the edge sat with targets raised in the last 14 days.
+  WHAT: a name whose last report (the EODHD calendar, read as in 1.1.0) is TFB_REBOUND_EARN_DROP_D (20) days old or
+       less is checked against the last daily close before that report (EODHD daily bars). A price TFB_REBOUND_EARN_
+       DROP_PCT (10) % or more under that close leaves the name out: "fresh report drop (fell N % since the report of
+       YYYY-MM-DD)". A name in that window whose close could not be read is left out too ("fresh report (...not
+       read)"): the list feeds a buy, so an unread case is not passed. A run given its own calendar reads only what it
+       is given (the rule is off there unless a close reader is given), as in 1.1.0. 0 days turns the check off.
+  The page names the rule and lists the names it left out. The screen, the ranking, the freeze and arm E are unchanged.
 v1.1.0 (2026-12-07)
   WHY: owner, 7 Dec 15:06 Riyadh (in Arabic): apply the proposed updates to the live system now; no purchase or sale
        without a review first. From daily_plan 1.31.0 [REBOUND] the Daily Plan reads this list while the US market is
@@ -51,6 +66,7 @@ ENV
     TFB_BQ_LOCATION (US), EODHD_API_KEY with TFB_CALENDAR_ENABLED=1 (the earnings check), TFB_REBOUND_WATCH (on | off),
     TFB_REBOUND_MIN_MCAP_B (2), TFB_REBOUND_FALL_MIN (20), TFB_REBOUND_FALL_MAX (50), TFB_REBOUND_MIN_UPSIDE (25),
     TFB_REBOUND_EARN_DAYS (7), TFB_REBOUND_EARN_CLEAR_D (60; 0 = no last-report read), TFB_REBOUND_PER_SECTOR (2),
+    TFB_REBOUND_EARN_DROP_D (20; 0 = off), TFB_REBOUND_EARN_DROP_PCT (10),
     TFB_REBOUND_LIST (20), TFB_REBOUND_BUY (3),
     TFB_REBOUND_TICKET_SAR (8000), TFB_REBOUND_STOP_PCT (8), TFB_REBOUND_MAX_AGE_H (36).
 Exit: 0 frozen and written (or already frozen today, a weekend day, a dry run, switched off), 1 the page was written
@@ -74,7 +90,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -204,6 +220,8 @@ def knobs() -> Dict[str, Any]:
         "min_upside": _env_num("TFB_REBOUND_MIN_UPSIDE", 25.0, 0.0, 500.0),
         "earn_days": int(_env_num("TFB_REBOUND_EARN_DAYS", 7, 0, 30)),
         "earn_clear_d": int(_env_num("TFB_REBOUND_EARN_CLEAR_D", 60, 0, 90)),      # 1.1.0 [EARN-LAST]: 0 = off
+        "earn_drop_d": int(_env_num("TFB_REBOUND_EARN_DROP_D", 20, 0, 60)),        # 1.2.0 [EARN-DROP]: 0 = off
+        "earn_drop_pct": _env_num("TFB_REBOUND_EARN_DROP_PCT", 10.0, 1.0, 60.0),   # 1.2.0 [EARN-DROP]
         "per_sector": int(_env_num("TFB_REBOUND_PER_SECTOR", 2, 1, 50)),
         "list_n": int(_env_num("TFB_REBOUND_LIST", 20, 1, 100)),
         "buy_n": int(_env_num("TFB_REBOUND_BUY", 3, 0, 20)),
@@ -365,9 +383,66 @@ def earnings(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, fetch: Callabl
         c["earn_date"] = d.isoformat() if d else ""
         c["earn_days"] = days
         c["earn_status"] = status
+        c["earn_last"] = last.get(c["symbol"])                     # 1.2.0 [EARN-DROP]: the last report, when read
         if d is None and c["symbol"] in last:                       # 1.1.0 [EARN-LAST]: the next one is weeks away
             c["earn_date"] = "reported %s" % last[c["symbol"]].isoformat()
     return status, answered
+
+
+def eodhd_close_before(asks: Sequence[Tuple[str, _dt.date]]) -> Dict[str, float]:  # pragma: no cover - network
+    """1.2.0 [EARN-DROP]: {SYMBOL: the last daily close before its report day} from EODHD's daily bars (the ten days
+    before the report). A symbol whose bars could not be read is absent."""
+    import asyncio  # noqa: PLC0415
+    from core.providers import calendar_provider as cp  # noqa: PLC0415
+
+    async def go() -> Dict[str, float]:
+        out: Dict[str, float] = {}
+        async with cp._client() as client:
+            for sym, day in asks:
+                try:
+                    bars = await cp._get_json(client, "/eod/%s" % sym, {
+                        "from": (day - _dt.timedelta(days=10)).isoformat(),
+                        "to": (day - _dt.timedelta(days=1)).isoformat(), "period": "d"})
+                except Exception:  # noqa: BLE001 - absent: the rule reads it as not read
+                    continue
+                got = sorted((text(b.get("date"))[:10], num(b.get("close"))) for b in (bars or [])
+                             if isinstance(b, dict))
+                got = [(d, c) for d, c in got if d and d < day.isoformat() and c and c > 0]
+                if got:
+                    out[sym] = got[-1][1]
+                await asyncio.sleep(0)
+        return out
+    return cp._run_sync(go()) or {}
+
+
+def earn_drop(cands: Sequence[Dict[str, Any]], plan_day: _dt.date, k: Dict[str, Any],
+              fetch_close: Optional[Callable[..., Dict[str, float]]]) -> int:
+    """1.2.0 [EARN-DROP]: set `earn_drop` (a left-out reason, or "") on each candidate; returns the names checked.
+    A name whose last report is k['earn_drop_d'] days old or less is compared with the last close before the report:
+    k['earn_drop_pct'] % or more under it, or a close that could not be read, leaves it out."""
+    for c in cands:
+        c["earn_drop"] = ""
+    if fetch_close is None or k.get("earn_drop_d", 0) <= 0:
+        return 0
+    due = [c for c in cands if isinstance(c.get("earn_last"), _dt.date)
+           and 0 <= (plan_day - c["earn_last"]).days <= k["earn_drop_d"]]
+    if not due:
+        return 0
+    try:
+        closes = {text(s).upper(): v for s, v in (fetch_close([(c["symbol"], c["earn_last"]) for c in due]) or {}).items()}
+    except Exception as e:  # noqa: BLE001 - every name in the window reads "not read" and is left out
+        _out("WARNING: the closes before the reports were not read (%s)" % type(e).__name__)
+        closes = {}
+    for c in due:
+        day = c["earn_last"].isoformat()
+        base = num(closes.get(c["symbol"]))
+        if base is None or base <= 0:
+            c["earn_drop"] = "fresh report (the move since the report of %s was not read)" % day
+            continue
+        chg = round((c["price"] / base - 1.0) * 100.0, 6)          # 90 / 100 is 10 % under, not 9.99...
+        if chg <= -k["earn_drop_pct"]:
+            c["earn_drop"] = "fresh report drop (fell %.1f %% since the report of %s)" % (-chg, day)
+    return len(due)
 
 
 # ----------------------------------------------------------------------------- #
@@ -392,6 +467,8 @@ def build_list(cands: Sequence[Dict[str, Any]], k: Dict[str, Any]) -> Dict[str, 
         d = c.get("earn_days")
         if d is not None and 0 <= d <= k["earn_days"]:
             c["left_out"] = "earnings in %d day(s)" % d
+        elif c.get("earn_drop"):                                   # 1.2.0 [EARN-DROP]
+            c["left_out"] = c["earn_drop"]
         elif per.get(sec, 0) >= k["per_sector"]:
             c["left_out"] = "sector limit (%d a sector)" % k["per_sector"]
         elif placed >= k["list_n"]:
@@ -503,7 +580,11 @@ def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]]
                status, answered, len(cands),
                "" if status == "checked" else "; Calendar_Events used for the names it carries",
                (" | 'reported <date>' = its last report, %d days ago or less: the next one is weeks away"
-                % k["earn_clear_d"]) if k.get("earn_clear_d") else ""))]
+                % k["earn_clear_d"]) if k.get("earn_clear_d") else "")),
+           line(("Fresh-report check (1.2.0): a name that reported in the last %d days and trades %g %% or more under "
+                 "its last close before the report is left out - analyst targets are revised days after a report, so "
+                 "the upside reads high exactly then" % (k["earn_drop_d"], k["earn_drop_pct"]))
+                if k.get("earn_drop_d") else "Fresh-report check: off")]
     if left:
         out.append(line("Left out after the upside screen: " + ", ".join("%s %d" % (w, n) for w, n in sorted(left.items()))))
     out += [line("Note: " + n) for n in notes]
@@ -519,6 +600,11 @@ def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]]
                         fmt(c["stop"]) if c["arm_e"] else ""))
     if not listed:
         out.append(line("No name passed every check today."))
+    fresh = [c for c in cands if text(c.get("left_out")).startswith("fresh report")][:15]
+    if fresh:
+        out.append(line())
+        out.append(line("Left out after a fresh report (the best by upside): " +
+                        "; ".join("%s - %s" % (c["symbol"], c["left_out"]) for c in fresh)))
     soon = [c for c in cands if text(c.get("left_out")).startswith("earnings")][:15]
     if soon:
         out.append(line())
@@ -547,7 +633,7 @@ def page_rows(cands: Sequence[Dict[str, Any]], funnel: Sequence[Tuple[str, int]]
 # The run
 # ----------------------------------------------------------------------------- #
 def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime] = None, query=None,
-             ensure=None, load=None, fetch_earnings=None, fetch_last_earnings=None) -> int:
+             ensure=None, load=None, fetch_earnings=None, fetch_last_earnings=None, fetch_close=None) -> int:
     now = now or _dt.datetime.now(UTC)
     if not enabled():
         _out("TFB_REBOUND_WATCH is off: nothing read, nothing written")
@@ -650,12 +736,17 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     fetch_last = fetch_last_earnings if fetch_last_earnings is not None else (
         eodhd_last_earnings if fetch_earnings is None else None)
     status, answered = earnings(cands, plan_day, fetch_earnings or eodhd_earnings, cal, fetch_last, k["earn_clear_d"])
+    # 1.2.0 [EARN-DROP]: as with the last reports, a run given its own calendar reads only the closes it is given
+    closer = fetch_close if fetch_close is not None else (eodhd_close_before if fetch_earnings is None else None)
+    drop_checked = earn_drop(cands, plan_day, k, closer)
     left = build_list(cands, k)
     listed = sum(1 for c in cands if c["list_rank"])
     sectors = len({c["sector"] or "?" for c in cands if c["list_rank"]})
     _out("funnel: " + funnel_text(funnel))
     _out("earnings check %s (%d of %d answered); listed %d name(s) in %d sector(s); arm E buys %d" % (
         status, answered, len(cands), listed, sectors, sum(1 for c in cands if c["arm_e"])))
+    _out("fresh-report check: %d name(s) reported in the last %d day(s); %d left out" % (
+        drop_checked, k["earn_drop_d"], sum(1 for c in cands if text(c.get("left_out")).startswith("fresh report"))))
     cut = local.strftime("%Y-%m-%d %H:%M")
     session_note = session_note_of(plan_day, now)
     notes: List[str] = []
