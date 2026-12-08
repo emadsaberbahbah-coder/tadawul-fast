@@ -436,7 +436,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-07 (pin only): 1.42.0 -> 1.43.0 (the state views read as the plans do: a deep rise is 'half',
     # a state at most 5 days old, the rank trial needs 4 in 5 of a list's results)
     # 2026-12-07 (pin only): 1.43.0 -> 1.44.0 (v_target_revision: the analyst target's age and direction)
-    ("apply_bq_views", "1.44.0", "bigquery looker views"),
+    # 2026-12-08 (pin only): 1.44.0 -> 1.45.0 (the state views read each day with the plan's screen of that day)
+    ("apply_bq_views", "1.45.0", "bigquery looker views"),
     # 2026-10-29 (same rule): 1.0.0 -> 1.1.0 (a series Yahoo serves with one
     # daily bar - ^TASI.SR, 000300.SS - is rebuilt from hourly bars; a history
     # still shorter than MIN_BARS fails and keeps its rows).

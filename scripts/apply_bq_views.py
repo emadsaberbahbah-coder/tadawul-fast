@@ -2,8 +2,31 @@
 # scripts/apply_bq_views.py
 """
 ================================================================================
-TFB BigQuery Looker views - v1.44.0 (program register C8, Phase 2)
+TFB BigQuery Looker views - v1.45.0 (program register C8, Phase 2)
 ================================================================================
+v1.45.0 (8 Dec 2026, a research cohort is read with its own day's rules).
+WHY (outside review of 8 Dec 2026, finding CG-8: the state-ranking SQL
+screened the analyst upside at 15 % although the live Daily Plan asks 30 %
+since daily_plan 1.30.0, merged 7 Dec 15:38 Riyadh; owner, 8 Dec 2026: "if
+there is still any improvement that is required let's move to do that").
+v_state_names (157): the screened list uses the screen in force on the
+signal day - an analyst upside of 15 % or more up to 6 Dec 2026, 30 % or
+more from 7 Dec - and shows it in a new column, screen_upside_min. The risk
+limits and the INVESTABLE test did not change; the sector caps, the limits
+with holdings, the second source and the rebound pipeline are not replayed.
+A change of the Variable TFB_PLAN_EV_UPSIDE_MIN needs a new WHEN line.
+v_state_rank_trial (159): no SQL change; it reads the new screened list, so
+the whole forward sample (from 7 Dec) is read against the 30 % screen the
+plan buys on (read 8 Dec: 2 names on 7 Dec, 1 on 8 Dec - a forward day
+counts only when 2 carry a result). v_state_limits (158): the upside band is
+split at both limits - 30 or more | 15 to under 30 | under 15 | no target
+(was 15 or more | under 15). Read on 8 Dec over every tracked US name: the
+30 % band did not beat the 15-to-30 band over a week in a calm or a weak
+market and was ahead in a shock - a description of overlapping results;
+the plan's 30 % rule was read on the lots the full rules fill, and the
+forward trial is its test. Nothing live reads BigQuery; no rule changes.
+Rollback: git revert, then bq_views write.
+
 v1.44.0 (7 Dec 2026, the analyst target's revision). WHY (owner, 7 Dec
 2026 11:53 Riyadh: "we can move to the next step ... make your check and if
 required update"; defect 7 of the morning's review: the upside ranker of
@@ -899,7 +922,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.44.0"
+__version__ = "1.45.0"
 
 PLACEHOLDER = "{{DS}}"
 DEFAULT_PROJECT = "project-2e3530e6-2311-4aa3-b36"

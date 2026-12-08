@@ -426,10 +426,12 @@ PENDING = {
     # the limits split by it, and the tracked names with their rank trial (research only)
     # 1.43.0 (7 Dec 2026): a deep rise is 'half' (was 0d4a3c3cfd12), a state at most 5 days old (scorecard was
     # c273e9ed94ae, names 176baf6c38b1), the trial needs 4 in 5 of a list's results (was 7d741781579e)
+    # 1.45.0 (8 Dec 2026): the screened list uses the plan's screen of its own day - 15 % to 6 Dec, 30 % from 7 Dec
+    # (names was 27623d9f1711), and the upside band is split at both limits (limits was e1ab3d5e359b)
     "v_market_state": "a3b4e63338db9160b6bddcd4ed5f2ef26507959842bd4b11e7f801c5835a0b3d",
     "v_state_scorecard": "5d6051bebab46828582e77576e825da7732c2ecd8f9d2f3105d0614d4e4f126b",
-    "v_state_names": "27623d9f1711db0110c44e4febeb4cbddfb43e9980ab4f457a7fc4bb7f4b6a3a",
-    "v_state_limits": "e1ab3d5e359be89a3e371b8e70800e0d71b0cb6b3117d9032a72f83bfe59bc6f",
+    "v_state_names": "146661611bd16e613bbf76aa581e80338770904b53382a6c6dd6aceda9f01bea",
+    "v_state_limits": "ff597fb0c3ff79f8241b922139b6e8ac9f318afd674eb52ceccac08ea34259d7",
     "v_state_rank_trial": "8c3613048b7a8ef4693627b2f87a0de2be8f9e14a3829fdf3c064c74b44ae250",
     # apply_bq_views 1.44.0 (7 Dec 2026): the analyst target's age and direction against the upside list (research only)
     "v_target_revision": "6ef3f8c0c77c1fe0b76d07b6c1efce9f8bfa478e37e75076d74a22fc290d39f1",
@@ -3273,7 +3275,7 @@ def case_v44():
 def case_v45():
     """apply_bq_views 1.18.0 (kept in 1.32.0): a file number may have three digits, and the files are applied in number
     order (99 before 100); every two-digit file keeps its place."""
-    assert bv.__version__ in ("1.42.0", "1.43.0", "1.44.0")             # 1.43.0: no new file; 1.44.0: 160
+    assert bv.__version__ in ("1.42.0", "1.43.0", "1.44.0", "1.45.0")   # 1.43.0, 1.45.0: no new file; 1.44.0: 160
     objs = bv.load_objects()
     files = [o.path.name for o in objs]
     assert files[-60:] == ["99_v_market_condition.sql", "100_v_market_rank.sql", "101_v_market_trial.sql",
@@ -5134,10 +5136,10 @@ def case_v73():
                  "IF(ABS(g.r_1w) <= 100, g.r_1w, NULL) AS roi_1w_pp", "IF(ABS(g.r_2w) <= 100, g.r_2w, NULL) AS roi_2w_pp",
                  "IF(ABS(g.r_1w) <= 100, g.x_1w, NULL) AS excess_1w_pp",
                  "IF(ABS(g.r_2w) <= 100, g.x_2w, NULL) AS excess_2w_pp",
-                 "j.target_upside_pp IS NOT NULL AS on_upside",
-                 "IFNULL(j.investability = 'INVESTABLE' AND j.target_upside_pp >= 15\n"
-                 "           AND j.risk_score < IF(j.rule_set = 'usual', 40, 30), FALSE) AS on_screened",
-                 "IFNULL(j.investability = 'INVESTABLE' AND j.overall_score IS NOT NULL, FALSE) AS on_score",
+                 "c.target_upside_pp IS NOT NULL AS on_upside",
+                 "IFNULL(c.investability = 'INVESTABLE' AND c.target_upside_pp >= c.screen_upside_min\n"
+                 "           AND c.risk_score < IF(c.rule_set = 'usual', 40, 30), FALSE) AS on_screened",
+                 "IFNULL(c.investability = 'INVESTABLE' AND c.overall_score IS NOT NULL, FALSE) AS on_score",
                  "ROW_NUMBER() OVER (PARTITION BY d, on_upside ORDER BY target_upside_pp DESC, symbol), NULL) AS upside_rank",
                  "ROW_NUMBER() OVER (PARTITION BY d, on_screened ORDER BY target_upside_pp DESC, symbol), NULL) AS screened_rank",
                  "ROW_NUMBER() OVER (PARTITION BY d, on_score ORDER BY overall_score DESC, symbol), NULL) AS score_rank",
@@ -5148,7 +5150,8 @@ def case_v73():
     lm = code["v_state_limits"]
     for frag in ("WHEN risk_score < 30 THEN 'under 30'", "WHEN risk_score < 40 THEN '30 to under 40'",
                  "ELSE '40 or more'", "WHEN target_upside_pp IS NULL THEN 'no target'",
-                 "WHEN target_upside_pp >= 15 THEN '15 or more'", "ELSE 'under 15'",
+                 "WHEN target_upside_pp >= 30 THEN '30 or more'", "WHEN target_upside_pp >= 15 THEN '15 to under 30'",
+                 "ELSE 'under 15'",
                  "STRUCT('investability', 3, investability,", "WHERE l.band IS NOT NULL",
                  "COUNT(DISTINCT IF(roi_1w_pp IS NOT NULL, d, NULL)) AS days",
                  "IF(days < 10 OR names_1w < 100, 'thin', 'read') AS reading"):
@@ -5235,6 +5238,55 @@ def case_v74():
     assert trial_cov in trial
 
 
+def case_v75():
+    """apply_bq_views 1.45.0 (outside review of 8 Dec 2026, CG-8): the state views read each signal day with the Daily
+    Plan's screen of that day - an analyst upside of 15 % or more to 6 Dec 2026, 30 % or more from 7 Dec (daily_plan
+    1.30.0) - and the limits view splits the upside at both limits; research only."""
+    assert bv.__version__ == "1.45.0"
+    objs = {o.name: o for o in bv.load_objects()}
+    names, limits, trial = objs["v_state_names"], objs["v_state_limits"], objs["v_state_rank_trial"]
+    rl, lm, tr = bv._code(names.template), bv._code(limits.template), bv._code(trial.template)
+    # ---- the screen by date: one CASE, the newest rule first, the old rule as the ELSE
+    assert "CASE\n      WHEN j.d >= DATE '2026-12-07' THEN 30\n      ELSE 15\n    END AS screen_upside_min" in rl
+    assert "c.target_upside_pp >= c.screen_upside_min" in rl
+    assert "target_upside_pp >= 15" not in rl and "target_upside_pp >= 30" not in rl   # no fixed limit is left
+    assert "investability, screen_upside_min," in rl                       # the limit of the day is a column
+
+    def screened(d, inv, up, risk, rule_set):                              # the view's test, in Python
+        lim = 30 if d >= dt.date(2026, 12, 7) else 15
+        return inv == "INVESTABLE" and up is not None and risk is not None and up >= lim \
+            and risk < (40 if rule_set == "usual" else 30)
+
+    d6, d7 = dt.date(2026, 12, 6), dt.date(2026, 12, 7)
+    assert screened(d6, "INVESTABLE", 20, 25, "usual") and not screened(d7, "INVESTABLE", 20, 25, "usual")
+    assert screened(d6, "INVESTABLE", 15, 25, "usual") and screened(d7, "INVESTABLE", 30, 25, "usual")
+    assert not screened(d7, "INVESTABLE", 29.99, 10, "usual")
+    assert not screened(d7, "INVESTABLE", 45, 30, "half") and screened(d7, "INVESTABLE", 45, 39, "usual")
+    assert not screened(d7, "WATCHLIST", 45, 10, "usual") and not screened(d7, "INVESTABLE", None, 10, "usual")
+    # the rule the view copies is the workflow's: 30 from daily_plan 1.30.0, the code's default 15 before it
+    wf = (ROOT / ".github" / "workflows" / "daily_plan.yml").read_text()
+    assert "TFB_PLAN_EV_UPSIDE_MIN: ${{ vars.TFB_PLAN_EV_UPSIDE_MIN || '30' }}" in wf
+    assert "TFB_PLAN_EV_RISK_MAX: ${{ vars.TFB_PLAN_EV_RISK_MAX || '30' }}" in wf
+    assert "TFB_PLAN_EV_RISK_MAX_CALM: ${{ vars.TFB_PLAN_EV_RISK_MAX_CALM || '40' }}" in wf
+    tpl = names.template
+    assert "THE SCREEN BY DATE (views 1.45.0" in tpl and "needs a new WHEN line" in tpl
+    assert "Not\n-- replayed here: the day's sector caps" in tpl
+    # ---- the limits: both limits' bands; the old split is the sum of the first two
+    for frag in ("WHEN target_upside_pp IS NULL THEN 'no target'", "WHEN target_upside_pp >= 30 THEN '30 or more'",
+                 "WHEN target_upside_pp >= 15 THEN '15 to under 30'", "ELSE 'under 15'",
+                 "WHEN target_upside_pp IS NULL THEN 4", "WHEN target_upside_pp >= 30 THEN 1",
+                 "WHEN target_upside_pp >= 15 THEN 2"):
+        assert frag in lm, frag
+    assert "'15 or more'" not in lm
+    assert "READ ON 8 DEC 2026" in limits.template and "a description" in limits.template
+    # ---- the trial: its SQL is that of 1.43.0; it reads the dated list, and says so
+    assert "WHERE ups_n >= 2 AND riv_n >= 2 AND ups_n * 5 >= ups_k * 4 AND riv_n * 5 >= riv_k * 4" in tr
+    assert "IF(d >= DATE '2026-12-07', 'forward', 'in-sample') AS sample" in tr
+    assert "the whole forward sample is read against the 30 %" in trial.template.replace("\n-- ", " ")
+    for o in (names, limits, trial):
+        assert "the live system never reads BigQuery" in o.template, o.name
+
+
 def test_v1(): case_v1()
 def test_v2(): case_v2()
 def test_v3(): case_v3()
@@ -5309,6 +5361,7 @@ def test_v71(): case_v71()
 def test_v72(): case_v72()
 def test_v73(): case_v73()
 def test_v74(): case_v74()
+def test_v75(): case_v75()
 
 
 if __name__ == "__main__":

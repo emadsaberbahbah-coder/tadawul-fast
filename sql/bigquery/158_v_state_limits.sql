@@ -9,7 +9,11 @@
 -- state at the newest close before the day), in the bands of three limits:
 --   risk score         under 30 | 30 to under 40 | 40 or more
 --                      (the evidence rule passes a risk score UNDER its limit)
---   analyst upside     15 or more | under 15 | no target
+--   analyst upside     30 or more | 15 to under 30 | under 15 | no target
+--                      (views 1.45.0, outside review of 8 Dec 2026, CG-8:
+--                      the plan asks for 30 from 7 Dec 2026, 15 before; was
+--                      15 or more | under 15 - the old limit's split is the
+--                      sum of the first two bands)
 --   investability      INVESTABLE | WATCHLIST | BLOCKED
 -- and for each state (calm / weak / shock), limit and band:
 --   names         symbol-days in the band (names_1w / names_2w: with a result)
@@ -27,6 +31,14 @@
 -- worse (-1.44 %); an analyst upside under 15 % was followed by -2.45 % in a
 -- week; INVESTABLE names beat the fund by 1.04 pp a week, WATCHLIST by 0.
 -- In a weak market a risk score of 40 or more lost 2.56 % in a week.
+-- READ ON 8 DEC 2026 (the split at 30, every tracked US name - not only the
+-- lots the full rules would fill, on which the 30 % limit of 7 Dec was read):
+-- the 30 % band did not beat the 15-to-30 band over a week in a calm market
+-- (excess -0.06 against +0.55 pp, 44 days) or a weak one (-1.27 against
+-- +0.08); over two weeks they were level in a calm market (+0.34 / +0.35);
+-- in a shock the 30 % band was ahead (1W +0.12 against -0.50, 2W +0.95
+-- against -1.26, 17 days). Overlapping results, a description: the forward
+-- rows of v_state_rank_trial are the test of the plan's 30 % screen.
 -- Research view: the live system never reads BigQuery; no decision, gate,
 -- count or broker action depends on it. Observe only: a limit changes on the
 -- owner's word.
@@ -48,10 +60,16 @@ WITH b AS (
       STRUCT('analyst upside', 2,
              CASE
                WHEN target_upside_pp IS NULL THEN 'no target'
-               WHEN target_upside_pp >= 15 THEN '15 or more'
+               WHEN target_upside_pp >= 30 THEN '30 or more'
+               WHEN target_upside_pp >= 15 THEN '15 to under 30'
                ELSE 'under 15'
              END,
-             CASE WHEN target_upside_pp IS NULL THEN 3 WHEN target_upside_pp >= 15 THEN 1 ELSE 2 END),
+             CASE
+               WHEN target_upside_pp IS NULL THEN 4
+               WHEN target_upside_pp >= 30 THEN 1
+               WHEN target_upside_pp >= 15 THEN 2
+               ELSE 3
+             END),
       STRUCT('investability', 3, investability,
              CASE investability WHEN 'INVESTABLE' THEN 1 WHEN 'WATCHLIST' THEN 2 ELSE 3 END)
     ] AS limits
