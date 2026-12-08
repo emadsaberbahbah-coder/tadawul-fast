@@ -173,8 +173,17 @@ def test_c4_a_sale_is_a_fact_and_a_share_held_elsewhere_is_not_read():
         "; a stop at 92.00 on 4 share(s) is still working on it, and with no shares left it could open a short")
     # a usable capture that holds none of it, and did not close it today
     word, said = ep.stop_check("1234.SR", row(), ev({"QQA.US": 10.0}), K())
-    assert word == "NOT AT IBKR" and said == ("the IBKR capture of %s Riyadh holds none of it: a stop on it, if "
-                                              "there is one, is at another broker and is not read here" % AT)
+    assert word == "NOT AT IBKR" and said == (
+        "the IBKR capture of %s Riyadh holds none of it and shows no stop on it: a stop on it, if there is one, is "
+        "at another broker and is not read here" % AT)
+    # Codex P2 on #1220: no shares, no closing record of today (a sale at the entry price carries no profit or
+    # loss for the day) - and a sell stop still working. It is at IBKR, and it is said with its shares
+    word, said = ep.stop_check("QQA.US", row(), ev({}, {"QQA.US": [(92.0, 10.0)]}), K())
+    assert word == "OVER COVERED" and said == (
+        "at IBKR a stop at 92.00 on 10 share(s), and IBKR holds none of it (capture of %s Riyadh): with no shares "
+        "under it the stop could open a short when it fills - if the position was sold, record the sale in the "
+        "ledger" % AT)
+    assert ep.stop_check("QQA.US", row(offer_held=True), ev({}, {"QQA.US": [(None, 4.0)]}), K())[0] == "OVER COVERED"
 
 
 # ----------------------------------------------------------------------------- C5
@@ -315,7 +324,8 @@ def test_c9_the_run_the_page_the_ledger_and_the_public_log(monkeypatch, capsys):
     assert ("stop check BROKER LOOSER: at IBKR a stop at 87.00 on 10 share(s), 4.4% under the stop of record 91.00"
             in rows["QQC.US"]["Why"])
     assert "is under the plan's" not in rows["QQC.US"]["Why"]                      # one sentence, not two
-    assert "stop check NOT AT IBKR: the IBKR capture of %s Riyadh holds none of it" % AT in rows["QQD.US"]["Why"]
+    assert ("stop check NOT AT IBKR: the IBKR capture of %s Riyadh holds none of it and shows no stop on it" % AT
+            in rows["QQD.US"]["Why"])
     assert rows["QQC.US"]["Stop"] == "91.00" and rows["QQC.US"]["Broker stop"] == "87.00"   # no level has moved
     assert rows["QQC.US"]["Action"] == "HOLD"
     text = _text(b)
@@ -429,8 +439,9 @@ def test_c11_no_sentence_can_be_taken_for_another_pages_cue():
         ([(88.0, 10.0)], dict(offer_held=True)), ([(92.0, 6.0)], dict(held=6.0)), ([(92.0, 10.0)], dict(held=6.0)))]
     said += [ep.stop_check("QQA.US", row(), ev({}, {}, {"QQA.US": {}}), K())[1],
              ep.stop_check("QQA.US", row(), ev({}), K())[1],
+             ep.stop_check("QQA.US", row(), ev({}, {"QQA.US": [(92.0, 10.0)]}), K())[1],
              ep.stop_check("QQA.US", row(), None, K(), 80.0)[1]]
-    assert len(said) == 14 and all(said)
+    assert len(said) == 15 and all(said)
     for s in said:
         assert "->" not in s and chr(0x2192) not in s, s
         assert "the state rule does not sell it while the close stays above" not in s, s

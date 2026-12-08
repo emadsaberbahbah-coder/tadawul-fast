@@ -24,15 +24,17 @@ VERSION 1.13.0 (2026-12-08) - first written 2026-11-11 (1.0.0)
                       floor: the broker would sell where the page would not. The floor is named as a reading,
                       never as an order;
       PART COVERED    stop orders cover fewer shares than IBKR holds;
-      OVER COVERED    stop orders cover more shares than IBKR holds (after a part sale: the extra could open a
-                      short);
+      OVER COVERED    stop orders cover more shares than IBKR holds - after a part sale, or with no shares left
+                      and no closing record of today (Codex P2 on #1220: the capture names a position closed
+                      today only when it carries a profit or loss for the day): the extra could open a short;
       PRICE NOT READ  a stop works on every share and the price of one could not be read;
       NO STOP         IBKR holds the shares and no sell stop works on them;
       BY DECISION     the holding is under a cash offer whose sale is the owner's own: no stop is asked for;
       SHARES DIFFER   the stop matches, and IBKR's share count is not this page's (a buy or a part sale that the
                       ledger does not carry yet). Every other word is judged on IBKR's own count and names both;
       SOLD AT BROKER  IBKR shows the position closed today: the sale is a fact, whatever the row's action reads;
-      NOT AT IBKR     a usable capture holds none of it (a share kept at another broker is not read here);
+      NOT AT IBKR     a usable capture holds none of it and shows no stop on it (a share kept at another
+                      broker is not read here);
       NOT KNOWN       no usable capture (missing, unreadable, or older than TFB_EXIT_IBKR_MAX_AGE_H): protection
                       is not confirmed. A fill record, or the workbook's older broker tab, is no evidence of a
                       working order - the tab's price is still shown in "Broker stop" and named an older record.
@@ -1577,8 +1579,13 @@ def stop_check(symbol: str, res: Dict[str, Any], ev: Optional[Dict[str, Any]], k
                 "this row's action reads - record it in the ledger%s" % (at, (
                     "; %s is still working on it, and with no shares left it could open a short" % working)
                     if cover > 1e-9 else ""))
-        return "NOT AT IBKR", ("the IBKR capture of %s Riyadh holds none of it: a stop on it, if there is one, is "
-                               "at another broker and is not read here" % at)
+        if cover > 1e-9:                                   # Codex P2 on #1220: a stop with no shares under it
+            return "OVER COVERED", (
+                "at IBKR %s, and IBKR holds none of it (capture of %s Riyadh): with no shares under it the stop "
+                "could open a short when it fills - if the position was sold, record the sale in the ledger" % (
+                    working, at))
+        return "NOT AT IBKR", ("the IBKR capture of %s Riyadh holds none of it and shows no stop on it: a stop on "
+                               "it, if there is one, is at another broker and is not read here" % at)
     counts = ("" if abs(held - listed) <= 1e-6 else
               "; IBKR holds %s share(s) and this page lists %s" % (fmt(held, 0), fmt(listed, 0)))
     seen = "capture of %s Riyadh" % at

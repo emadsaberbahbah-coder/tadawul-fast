@@ -39,13 +39,13 @@ With `on`, HOLDINGS gains a last column, **Stop check**. Each row that has a sto
 | BROKER LOOSER | every share covered; the lowest working stop is more than 1 % under it: between the two only the page's close rule sells |
 | CONFLICT | the row reads HOLD under the state rule and a sell stop works at IBKR above the rule's floor: the broker would sell where the page would not |
 | PART COVERED | stop orders cover fewer shares than IBKR holds |
-| OVER COVERED | stop orders cover more shares than IBKR holds (after a part sale; the extra could open a short) |
+| OVER COVERED | stop orders cover more shares than IBKR holds — after a part sale, or with no shares left and no closing record of today; the extra could open a short |
 | PRICE NOT READ | a stop works on every share and one price could not be read |
 | NO STOP | IBKR holds the shares and no sell stop works on them |
 | BY DECISION | the holding is under a cash offer whose sale is the owner's own: no stop is asked for |
 | SHARES DIFFER | the stop matches, and IBKR's share count is not the page's |
 | SOLD AT BROKER | IBKR shows the position closed today: the sale is a fact, whatever the row's action reads |
-| NOT AT IBKR | a usable capture holds none of it (a share kept at another broker is not read here) |
+| NOT AT IBKR | a usable capture holds none of it and shows no stop on it (a share kept at another broker is not read here) |
 | NOT KNOWN | no usable capture: nothing is confirmed |
 
 How the word is reached:
@@ -125,10 +125,18 @@ other key, change no word.
   - C11: no sentence carries a cue another page reads (the action plan's arrow and state-rule sentence, the risk
     watch's offer sentence).
   - C12: the workflow, the pins, the lean lane, this sheet.
-- Mutation run: 23 changes to the rule (each boundary, each word's condition, the evidence's age and usability,
-  the column, the ledger, the sentence, the symbol match), 23 failed the suite. Two survived the first run — an
+- Mutation run: 24 changes to the rule (each boundary, each word's condition, the evidence's age and usability,
+  the column, the ledger, the sentence, the symbol match, a stop with no shares under it), 24 failed the suite. Two survived the first run — an
   unusable capture that carries a time, and an order with no shares left — and each now has a case.
 - Older suites: five version pins widened to 1.13.0; three ledger-shape checks now expect 21 columns.
+
+## Review
+
+Codex P2 on #1220: with no shares at IBKR, no closing record of today and a sell stop still working, the word read
+NOT AT IBKR and its sentence placed the stop at another broker. The capture names a position closed today only when
+it carries a profit or loss for the day, so a sale at the entry price leaves no record. Such a stop now reads OVER
+COVERED, with its shares and the warning that it could open a short. NOT AT IBKR is kept for a share with no
+position and no stop in the capture. Test C4 holds both.
 
 ## After the merge
 
