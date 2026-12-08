@@ -1,6 +1,14 @@
 # =============================================================================
 # 📒 Paper Book - eight ways to use the same money, scored on the same prices
 # -----------------------------------------------------------------------------
+# VERSION 1.6.0 (2026-12-08) -- EACH ORDER PAYS THE BROKER'S OWN SCHEDULE
+#
+# scripts/paper_book.py 1.6.0 [FEE-SCHEDULE] (owner, 8 Dec 14:37 Riyadh: the
+# broker's commission table): TFB_PAPER_FEE schedule - an order of n shares
+# pays max(1.99, 0.0199 x n) USD + 15 % VAT, the Daily Plan's own fee
+# Variables (TFB_PLAN_FEE_*), on every buy and sale of every arm. The code's
+# default (flat: the account's median an order) is 1.5.0.
+#
 # VERSION 1.5.0 (2026-12-08) -- A STOP ON THE DAY OF THE BUY; DIVIDENDS AS KEPT
 #
 # scripts/paper_book.py 1.5.0 [REAL] (the outside review of 8 Dec, CG-3 and
@@ -145,6 +153,10 @@ jobs:
           TFB_PAPER_FLOOR_PCT: ${{ vars.TFB_PAPER_FLOOR_PCT || '10' }}
           TFB_PAPER_ENTRY_STOP: ${{ vars.TFB_PAPER_ENTRY_STOP || 'on' }}          # 1.5.0 [REAL]
           TFB_PAPER_DIV_KEEP_PCT: ${{ vars.TFB_PAPER_DIV_KEEP_PCT || '70' }}      # 1.5.0 [REAL]
+          TFB_PAPER_FEE: ${{ vars.TFB_PAPER_FEE || 'schedule' }}                  # 1.6.0 [FEE-SCHEDULE]
+          TFB_PLAN_FEE_PER_SHARE_USD: ${{ vars.TFB_PLAN_FEE_PER_SHARE_USD || '0.0199' }}   # the Daily Plan's own
+          TFB_PLAN_FEE_MIN_USD: ${{ vars.TFB_PLAN_FEE_MIN_USD || '1.99' }}
+          TFB_PLAN_FEE_VAT_PCT: ${{ vars.TFB_PLAN_FEE_VAT_PCT || '15' }}
           EVENT_NAME: ${{ github.event_name }}
           IN_DRY_RUN: ${{ inputs.dry_run }}
         run: |
