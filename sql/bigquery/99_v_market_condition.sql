@@ -14,6 +14,15 @@
 --   eu        STOXX Europe 600 ^STOXX                                  -> VGK
 --   jp        Nikkei 225 ^N225                                         -> EWJ
 --   cn        Hang Seng ^HSI                                           -> MCHI
+--   in        Nifty 50 ^NSEI                                           -> INDA
+--   kr        KOSPI ^KS11                                              -> EWY
+--   tw        Taiwan Weighted ^TWII                                    -> EWT
+--   my        EWM (the Malaysia fund: no index of Malaysia is archived) -> EWM
+--   (in / kr / tw / my: views 1.46.0, 8 Dec 2026 - owner, 8 Dec 01:12
+--   Riyadh: add the other markets in USD; the archive holds the three
+--   indices and their funds since market_series 1.5.0, EWM since 1.6.0.
+--   Their rows before 8 Dec are the same rules read back, not a forward
+--   record.)
 --   gold      the gold price, GC=F (front-month future)                -> GLD
 --   oil       Brent, BZ=F (front-month future)              -> none: reading only
 --   bonds     IEF (US Treasuries 7-10 years)                           -> IEF
@@ -56,7 +65,7 @@
 -- count or broker action depends on it. Observe only: the Daily Plan keeps
 -- its US rule until the owner approves a change after the 10-session review.
 CREATE OR REPLACE VIEW `{{DS}}.v_market_condition`
-OPTIONS (description = "TFB markets v1: one row per market and close - the five v_market_regime labels (crash_day / drawdown / stress / weak / calm) for the US, Saudi Arabia, Europe, Japan, China / Hong Kong, gold, oil, bonds, sukuk, US REITs and Saudi REITs, with the limits scaled to each market's normal volatility (the US unchanged), what each is waiting for, and a trend score. Observe only.")
+OPTIONS (description = "TFB markets v1: one row per market and close - the five v_market_regime labels (crash_day / drawdown / stress / weak / calm) for the US, Saudi Arabia, Europe, Japan, China / Hong Kong, gold, oil, bonds, sukuk, US REITs, Saudi REITs, India, South Korea, Taiwan and Malaysia (views 1.46.0), with the limits scaled to each market's normal volatility (the US unchanged), what each is waiting for, and a trend score. Observe only.")
 AS
 WITH mk AS (
   SELECT *
@@ -72,7 +81,11 @@ WITH mk AS (
     STRUCT(8, 'bonds', 'Bonds', 'IEF', 'US Treasuries 7-10 years (IEF)', 'IEF', TRUE),
     STRUCT(9, 'sukuk', 'Sukuk', 'SPSK', 'Global sukuk (SPSK)', 'SPSK', TRUE),
     STRUCT(10, 'reits_us', 'US REITs', 'VNQ', 'US real estate (VNQ)', 'VNQ', TRUE),
-    STRUCT(11, 'reits_sa', 'Saudi REITs', 'SA_REITS', 'REITs on Tadawul (equal-weight index)', 'SA_REITS', TRUE)
+    STRUCT(11, 'reits_sa', 'Saudi REITs', 'SA_REITS', 'REITs on Tadawul (equal-weight index)', 'SA_REITS', TRUE),
+    STRUCT(12, 'in', 'India', '^NSEI', 'Nifty 50', 'INDA', TRUE),
+    STRUCT(13, 'kr', 'South Korea', '^KS11', 'KOSPI', 'EWY', TRUE),
+    STRUCT(14, 'tw', 'Taiwan', '^TWII', 'Taiwan Weighted (TAIEX)', 'EWT', TRUE),
+    STRUCT(15, 'my', 'Malaysia', 'EWM', 'Malaysia fund (EWM)', 'EWM', TRUE)
   ])
 ),
 reit AS (

@@ -21,6 +21,12 @@
 -- open_markets the buyable markets that are open that day, of buyable_markets
 -- verdict      'ALL ON HOLD - cash stays cash' when none is open, else
 --              '<n> of <m> open'
+-- JOINING (views 1.46.0): India, South Korea, Taiwan and Malaysia join the
+--              ranking on 8 Dec 2026, the day they were added. Before it the
+--              days keep the eleven markets they were ranked and scored on,
+--              so the forward record of v_market_trial and v_ready_trial
+--              (from 23 Nov) is not re-read with markets chosen after it
+--              began; their condition before 8 Dec is in v_market_condition.
 -- fund_r5_pct / fund_r20_pct  the fund's own change (dividend-adjusted) over
 --              its last 5 / 20 closes on or before the day (6 days at most):
 --              the fund can differ from the market it follows (currency, make-up)
@@ -67,7 +73,8 @@ fund AS (
                        LAG(COALESCE(s.adj_close, s.close), 20) OVER (PARTITION BY s.symbol ORDER BY s.date)) - 1)
           * 100, 4) AS f20
   FROM `{{DS}}.market_series_daily` AS s
-  WHERE s.close > 0 AND s.symbol IN ('SPY', 'KSA', 'VGK', 'EWJ', 'MCHI', 'GLD', 'IEF', 'SPSK', 'VNQ')
+  WHERE s.close > 0 AND s.symbol IN ('SPY', 'KSA', 'VGK', 'EWJ', 'MCHI', 'GLD', 'IEF', 'SPSK', 'VNQ',
+                                         'INDA', 'EWY', 'EWT', 'EWM')
   UNION ALL
   SELECT 'SA_REITS', date, r5_pct, r20_pct
   FROM c
@@ -101,6 +108,7 @@ r AS (
     ON ff.symbol = c.fund_symbol AND ff.as_of = fl.as_of AND DATE_DIFF(fl.as_of, ff.fdate, DAY) <= 6
   LEFT JOIN fund AS fd ON fd.symbol = ff.symbol AND fd.date = ff.fdate
   WHERE DATE_DIFF(fl.as_of, fl.session, DAY) <= 6
+    AND (c.market_id NOT IN ('in', 'kr', 'tw', 'my') OR fl.as_of >= DATE '2026-12-08')
 ),
 ranked AS (
   SELECT

@@ -2,8 +2,29 @@
 # scripts/apply_bq_views.py
 """
 ================================================================================
-TFB BigQuery Looker views - v1.45.0 (program register C8, Phase 2)
+TFB BigQuery Looker views - v1.46.0 (program register C8, Phase 2)
 ================================================================================
+v1.46.0 (8 Dec 2026, India, South Korea, Taiwan and Malaysia). WHY (owner,
+8 Dec 2026 01:05 and 01:12 Riyadh, in Arabic: why not Europe, Asia, India
+and Malaysia - approve adding the other markets in dollars). Four markets in
+v_market_condition (99), read with its rules unchanged: in (Nifty 50 ^NSEI,
+fund INDA), kr (KOSPI ^KS11, EWY), tw (Taiwan Weighted ^TWII, EWT), my
+(the fund EWM is the reading and the fund: no index of Malaysia is
+archived; market_series 1.6.0 adds EWM, so Malaysia has no row until that
+job has run). v_market_rank (100) ranks them from 8 Dec 2026, the day they
+were added: the days before keep the eleven markets they were ranked on, so
+the forward records of v_market_trial and v_ready_trial (from 23 Nov) are
+not re-read with markets chosen after they began. v_market_trial (101)
+reads the four funds as outcomes; v_ready_list (103) maps INDA / EWY / EWT /
+EWM and the listings of India (NS), Korea (KS), Taiwan (TW) and Malaysia
+(KL) to them. The news and event views (105, 110) keep the eleven markets:
+no news place of the four is archived, and the event trial's forward
+record began on 23 Nov.
+Read on 8 Dec: India calm with the highest trend score of the page; Korea
+42 % and Taiwan 22 % under their 250-close highs (drawdown). The live
+system never reads BigQuery; the Daily Plan's market gate and its US rule do
+not change. Rollback: git revert, then bq_views write.
+
 v1.45.0 (8 Dec 2026, a research cohort is read with its own day's rules).
 WHY (outside review of 8 Dec 2026, finding CG-8: the state-ranking SQL
 screened the analyst upside at 15 % although the live Daily Plan asks 30 %
@@ -922,7 +943,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.45.0"
+__version__ = "1.46.0"
 
 PLACEHOLDER = "{{DS}}"
 DEFAULT_PROJECT = "project-2e3530e6-2311-4aa3-b36"

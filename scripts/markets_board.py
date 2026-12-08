@@ -4,6 +4,19 @@ scripts/markets_board.py
 ================================================================================
 TFB Markets Board - the condition of every market, their order, and the score
 --------------------------------------------------------------------------------
+v1.5.0 (2026-12-08) - INDIA, SOUTH KOREA, TAIWAN AND MALAYSIA. Owner, 8 Dec
+    2026 01:05 and 01:12 Riyadh, in Arabic: why not Europe, Asia, India and
+    Malaysia - approve adding the other markets in dollars. Four markets join
+    the page, each read like the others (views 1.46.0, v_market_condition):
+    India on the Nifty 50 (fund INDA), South Korea on the KOSPI (EWY), Taiwan
+    on the Taiwan Weighted index (EWT) and Malaysia on its fund (EWM: no
+    index of Malaysia is archived; market_series 1.6.0 adds the fund). They
+    join the ranking on 8 Dec, the day they were added: the days before keep
+    the eleven markets the forward test (from 23 Nov) was scored on. The
+    events section keeps its markets. The Daily Plan's live
+    market gate keeps its five stock markets (LIVE_MARKETS) and its US rule;
+    the Daily Plan buys only US listings in dollars, so a market here is a
+    reading and a fund, not a list of local shares to buy. No other change.
 v1.4.0 (2026-12-05) - CASH AS THE FLOOR, AND HOW MUCH SITS ON AI. Owner, 5 Dec
     2026 16:28 Riyadh: two videos to review "and if can take any benfit from
     that". The review's two additions, both observe only, under section 5:
@@ -160,7 +173,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from scripts import news_board as nb
 
-__version__ = "1.4.0"
+__version__ = "1.5.0"
 _SLEEP = time.sleep                                     # the wait after a Sheets quota answer
 
 UTC = _dt.timezone.utc
@@ -171,7 +184,17 @@ HEAD = ["Rank", "Market", "State", "Condition", "Waiting for", "Trend score", "1
         "Fund", "Fund 5 closes %", "Fund 20 closes %", "Read on", "Last close"]
 WIDTH = len(HEAD)
 # the markets of v_market_condition, in its market_order (test M7 checks the view lists the same ids)
-MARKETS = ("us", "sa", "eu", "jp", "cn", "gold", "oil", "bonds", "sukuk", "reits_us", "reits_sa")
+MARKETS = ("us", "sa", "eu", "jp", "cn", "gold", "oil", "bonds", "sukuk", "reits_us", "reits_sa",
+           "in", "kr", "tw", "my")                    # 1.5.0: India, South Korea, Taiwan, Malaysia
+# 1.5.0: the day a market joined the order (v_market_rank ranks it from then; views 1.46.0). A day before it is
+# not short of that market: it was not on the page yet.
+JOINED = {m: _dt.date(2026, 12, 8) for m in ("in", "kr", "tw", "my")}
+JOINED_NAMES = {"in": "India", "kr": "South Korea", "tw": "Taiwan", "my": "Malaysia"}
+
+
+def markets_on(day: Optional[_dt.date]) -> Tuple[str, ...]:
+    """1.5.0 PURE: the markets the order holds on `day` - every market, less those that joined after it."""
+    return tuple(m for m in MARKETS if m not in JOINED or (day is not None and day >= JOINED[m]))
 FORWARD_FROM = _dt.date(2026, 11, 23)                   # v_market_trial: period 'forward' from this US session
 REVIEW_SESSIONS = 10
 HISTORY_DAYS = 60                                       # read back to count the days in a row on hold
@@ -431,15 +454,22 @@ def market_row(r: Dict[str, Any]) -> List[Any]:
 
 
 def missing_markets(rows: Sequence[Dict[str, Any]], history: Sequence[Dict[str, Any]]) -> List[List[Any]]:
-    """A row for each market of v_market_condition with no close in the last 6 days on the board's day."""
+    """A row for each market of v_market_condition with no close in the last 6 days on the board's day. 1.5.0: a
+    market that joined after the day is not missing; one never read at all says it is new (its series loads with
+    the next markets run), not that its series stopped."""
     seen = {text(r.get("market_id")) for r in rows}
     names = {text(r.get("market_id")): text(r.get("market")) for r in history}
+    d0 = next((d for d in (day(r.get("as_of")) for r in rows) if d is not None), None)
     out = []
-    for m in MARKETS:
-        if m not in seen:
-            out.append(["", names.get(m) or m, "NO READING", "",
-                        "no close in the last 6 days (a holiday, or the series stopped): left out of the order"]
-                       + [""] * (WIDTH - 5))
+    for m in markets_on(d0):
+        if m in seen:
+            continue
+        if m in JOINED and m not in names:
+            why = ("no reading yet: new on the page from %s; its series is read from the next markets run"
+                   % short_day(JOINED[m]))
+        else:
+            why = "no close in the last 6 days (a holiday, or the series stopped): left out of the order"
+        out.append(["", names.get(m) or JOINED_NAMES.get(m) or m, "NO READING", "", why] + [""] * (WIDTH - 5))
     return out
 
 
@@ -1081,8 +1111,9 @@ HOW_TO = (
     "its hold labels and the markets it holds today. Trend score = the mean of the 20- and 60-close change, each in "
     "units of the market's normal move over that span; it orders the open markets first, then the held ones.",
     "Read on = the index or price the market is read on; Fund = what a buy would use (Saudi Arabia KSA, Europe VGK, "
-    "Japan EWJ, China / Hong Kong MCHI, gold GLD, bonds IEF, sukuk SPSK, US REITs VNQ; the Saudi REITs are bought on "
-    "Tadawul). A fund can move apart from its market (currency, make-up). Oil is a reading only.",
+    "Japan EWJ, China / Hong Kong MCHI, gold GLD, bonds IEF, sukuk SPSK, US REITs VNQ, India INDA, South Korea EWY, "
+    "Taiwan EWT, Malaysia EWM - Malaysia is read on its fund; the Saudi REITs are bought on Tadawul). A fund can move "
+    "apart from its market (currency, make-up). Oil is a reading only.",
     "The forward test starts on %s. After %d sessions the owner reviews the scorecard; only what proved itself is "
     "switched on, and only with his approval. Until then this page controls no buy. Not investment advice."
     % (short_day(FORWARD_FROM), REVIEW_SESSIONS),
@@ -1249,7 +1280,7 @@ def counts(days: Sequence[Tuple[_dt.date, List[Dict[str, Any]]]], summary: Seque
     idx = score_index(summary)
     return ("as of %s: %d of %d market(s) read, %d of %d open by the market test (%s); labels %s; scorecard rows: "
             "backtest %d, forward %d"
-            % (d.isoformat(), len(rows), len(MARKETS), f["open"], f["buyable"],
+            % (d.isoformat(), len(rows), len(markets_on(d)), f["open"], f["buyable"],
                f["verdict"].replace(" (%s)" % TEST_WORDS, "") or "none",
                ", ".join("%s %d" % kv for kv in sorted(by_label.items())),
                sum(1 for k in idx if k[0] == "backtest"), sum(1 for k in idx if k[0] == "forward")))

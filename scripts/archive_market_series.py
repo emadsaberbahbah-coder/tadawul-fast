@@ -2,8 +2,19 @@
 # scripts/archive_market_series.py
 """
 ================================================================================
-TFB Market Series - v1.5.0 (program register C8, Phase 2b: global markets page)
+TFB Market Series - v1.6.0 (program register C8, Phase 2b: global markets page)
 ================================================================================
+v1.6.0 (8 Dec 2026, Malaysia beside India, Korea and Taiwan): one series,
+37 EWM (Malaysia ETF, region "Asia-Pacific", the next free id after 36).
+WHY (owner, 8 Dec 2026 01:12 Riyadh, in Arabic: approve adding the other
+markets in USD - Europe, Asia, India, Malaysia; and 8 Dec 12:15: "if there
+is still any improvement that is required let's move to do that"): the
+Markets_Board reads India, South Korea and Taiwan from 1.5.0 (views 1.46.0)
+and Malaysia from this fund. Malaysia's index is not added: the Yahoo chart
+API could not be read from the build session to check its symbol, and a
+series that fails turns the job red each day; the fund is a US listing
+(read from EODHD on 8 Dec: daily bars to 7 Dec 2026) and is the reading
+too, as bonds, sukuk and US REITs are read from their funds.
 v1.5.0 (3 Dec 2026, the markets the archive could not see): six series in a
 new region "Asia-Pacific" (the name v_universe already gives these markets).
 Indices: 16 ^NSEI (Nifty 50, INR), 17 ^KS11 (KOSPI, KRW), 18 ^TWII (Taiwan
@@ -133,7 +144,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.5.0"
+__version__ = "1.6.0"
 
 TABLE = "market_series_daily"
 DEFAULT_DAYS = 1100
@@ -196,6 +207,8 @@ SERIES: Tuple[Tuple[int, str, str, str, str, str, str, str], ...] = (
     (34, "INDA", "India ETF (INDA)", "Asia-Pacific", "India", "Market ETF (USD)", "USD", ""),
     (35, "EWY", "South Korea ETF (EWY)", "Asia-Pacific", "South Korea", "Market ETF (USD)", "USD", ""),
     (36, "EWT", "Taiwan ETF (EWT)", "Asia-Pacific", "Taiwan", "Market ETF (USD)", "USD", ""),
+    # v1.6.0: Malaysia's dollar fund (the reading and the fund of the Markets_Board's Malaysia)
+    (37, "EWM", "Malaysia ETF (EWM)", "Asia-Pacific", "Malaysia", "Market ETF (USD)", "USD", ""),
     (40, "XLK", "US Technology (XLK)", "US", "United States", "US sector ETF (USD)", "USD", "Technology"),
     (41, "XLF", "US Financials (XLF)", "US", "United States", "US sector ETF (USD)", "USD", "Financials"),
     (42, "XLE", "US Energy (XLE)", "US", "United States", "US sector ETF (USD)", "USD", "Energy"),

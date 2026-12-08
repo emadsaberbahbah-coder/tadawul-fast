@@ -18,7 +18,8 @@
 --   compares each holding.
 -- THE MARKET IT TRACKS (a market_id of v_market_condition, first match wins):
 --   the market funds by name, listed in New York or without a suffix: KSA sa,
---   VGK eu, EWJ jp, MCHI cn, GLD gold, IEF bonds, SPSK sukuk, VNQ reits_us;
+--   VGK eu, EWJ jp, MCHI cn, GLD gold, IEF bonds, SPSK sukuk, VNQ reits_us,
+--   INDA in, EWY kr, EWT tw, EWM my (views 1.46.0);
 --   gold futures (GC=F, MGC=F) gold, crude futures (BZ=F, CL=F, QM=F) oil;
 --   any other fund or contract (asset_class not EQUITY): NULL;
 --   a US listing - or a dollar name with no suffix, broad foreign funds
@@ -27,8 +28,11 @@
 --   name: the archive does not know the company's home market);
 --   the Tadawul REITs (4330-4350) reits_sa, any other Tadawul name sa;
 --   Hong Kong, Shanghai and Shenzhen cn; Tokyo jp; a European listing eu
---   (Turkey excepted); anything else NULL - its market is not read yet
---   (Canada, Mexico, Korea, Thailand, Australia, India, Qatar ...).
+--   (Turkey excepted); National Stock Exchange of India (NS) in, Korea (KS)
+--   kr, Taiwan (TW) tw, Bursa Malaysia (KL) my (views 1.46.0: their names
+--   are read, the Daily Plan buys only US listings in dollars); anything
+--   else NULL - its market is not read yet (Canada, Mexico, Thailand,
+--   Australia, Qatar ...).
 -- THE MARKET'S STATE: v_market_rank on the day - or on its last day, when the
 --   day is after it (a weekend, the morning before the archive): market_state
 --   open / hold, or 'not read'. The 6-day limit runs from the market's own
@@ -97,6 +101,10 @@ mapped AS (
       WHEN IFNULL(u.market_code, 'US') = 'US' AND u.base = 'IEF' THEN 'bonds'
       WHEN IFNULL(u.market_code, 'US') = 'US' AND u.base = 'SPSK' THEN 'sukuk'
       WHEN IFNULL(u.market_code, 'US') = 'US' AND u.base = 'VNQ' THEN 'reits_us'
+      WHEN IFNULL(u.market_code, 'US') = 'US' AND u.base = 'INDA' THEN 'in'
+      WHEN IFNULL(u.market_code, 'US') = 'US' AND u.base = 'EWY' THEN 'kr'
+      WHEN IFNULL(u.market_code, 'US') = 'US' AND u.base = 'EWT' THEN 'tw'
+      WHEN IFNULL(u.market_code, 'US') = 'US' AND u.base = 'EWM' THEN 'my'
       WHEN UPPER(u.symbol) IN ('GC=F', 'MGC=F') THEN 'gold'
       WHEN UPPER(u.symbol) IN ('BZ=F', 'CL=F', 'QM=F') THEN 'oil'
       WHEN UPPER(IFNULL(u.asset_class, '')) != 'EQUITY' THEN NULL
@@ -108,6 +116,10 @@ mapped AS (
       WHEN u.market_code = 'SR' THEN 'sa'
       WHEN u.market_code IN ('HK', 'SS', 'SZ') THEN 'cn'
       WHEN u.market_code = 'T' THEN 'jp'
+      WHEN u.market_code = 'NS' THEN 'in'
+      WHEN u.market_code = 'KS' THEN 'kr'
+      WHEN u.market_code = 'TW' THEN 'tw'
+      WHEN u.market_code = 'KL' THEN 'my'
       WHEN IFNULL(u.region, '') = 'Europe' AND IFNULL(u.market_code, '') != 'IS' THEN 'eu'
       ELSE NULL
     END AS market_id

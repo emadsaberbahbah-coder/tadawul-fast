@@ -28,9 +28,9 @@ TODAY = dt.date(2026, 11, 21)
 DS = "proj-1.tfb_archive"
 NAMES = {"us": "United States", "sa": "Saudi Arabia", "eu": "Europe", "jp": "Japan", "cn": "China / Hong Kong",
          "gold": "Gold", "oil": "Oil", "bonds": "Bonds", "sukuk": "Sukuk", "reits_us": "US REITs",
-         "reits_sa": "Saudi REITs"}
+         "reits_sa": "Saudi REITs", "in": "India", "kr": "South Korea", "tw": "Taiwan", "my": "Malaysia"}
 FUNDS = {"us": "SPY", "sa": "KSA", "eu": "VGK", "jp": "EWJ", "cn": "MCHI", "gold": "GLD", "oil": None, "bonds": "IEF",
-         "sukuk": "SPSK", "reits_us": "VNQ", "reits_sa": "SA_REITS"}
+         "sukuk": "SPSK", "reits_us": "VNQ", "reits_sa": "SA_REITS", "in": "INDA", "kr": "EWY", "tw": "EWT", "my": "EWM"}
 
 
 def mrow(as_of, mid, rank, label, trend, opened=0, buyable_n=10, session=None, old=0, waiting="x under its high"):
@@ -472,7 +472,7 @@ def test_m5_a_full_run_writes_one_tab(monkeypatch, capsys):
     cells = cells_of(page)
     assert not any("None" in c or c.lower() in ("nan", "inf") for c in cells)
     assert page[0][0].startswith("MARKETS BOARD - ") and "OBSERVE ONLY" in page[0][0]
-    assert page[1][0] == ("Built 2026-11-21 11:40 Riyadh | markets_board 1.4.0 | as of Fri 20 Nov 2026 (each market's "
+    assert page[1][0] == ("Built 2026-11-21 11:40 Riyadh | markets_board 1.5.0 | as of Fri 20 Nov 2026 (each market's "
                           "latest close, 6 days at most) | BigQuery v_market_rank | only the Today Action Plan gives orders")
     assert page[2][:3] == ["VERDICT", "ALL ON HOLD (market test: calm only)",
                            "none of the 10 markets with a fund is calm (oil is a reading only); every market on hold for "
@@ -762,7 +762,8 @@ def test_m7_workflow_manifest_and_read_only_scope():
     shared = (ROOT / "scripts/sheets_backoff.py").read_text(encoding="utf-8")       # the workbook client every job opens with
     for name in re.findall(r"(TFB_[A-Z_]+): \$\{\{", raw):
         assert name in src or name.startswith("TFB_BQ_") or name in shared, name
-    assert src.isascii() and mb.__version__ == "1.4.0" and "v1.4.0 (2026-12-05)" in src and "v1.3.0 (2026-11-28)" in src
+    assert src.isascii() and mb.__version__ == "1.5.0" and "v1.5.0 (2026-12-08)" in src
+    assert "v1.4.0 (2026-12-05)" in src and "v1.3.0 (2026-11-28)" in src
     assert "v1.2.0 (2026-11-21)" in src
     assert "v1.1.0 (2026-11-21)" in src
     assert "v1.0.0 (2026-11-21)" in src
@@ -1088,3 +1089,29 @@ def test_m10_the_ai_line_names_what_sits_in_the_themes(tmp_path):
     assert any(c.startswith("the theme map could not be read: JSONDecodeError: ") for c in cells)
     assert any(c == "the theme map could not be read: not given" for c in cells_of(mb.page_rows([], [], "x")))
     assert te.load().as_of == dt.date(2026, 12, 5)
+
+
+# ----------------------------------------------------------------------------- 1.5.0 the four markets that joined
+def test_m9_the_four_markets_join_on_8_dec():
+    """1.5.0: India, South Korea, Taiwan and Malaysia join the order on 8 Dec 2026 (views 1.46.0). A day before it is
+    not short of them; a market never read says it is new, not that its series stopped; the count says so."""
+    assert mb.MARKETS[:11] == ("us", "sa", "eu", "jp", "cn", "gold", "oil", "bonds", "sukuk", "reits_us", "reits_sa")
+    assert mb.MARKETS[11:] == ("in", "kr", "tw", "my") and set(mb.JOINED) == set(mb.MARKETS[11:])
+    assert set(mb.JOINED.values()) == {dt.date(2026, 12, 8)}
+    assert len(mb.markets_on(dt.date(2026, 12, 7))) == 11 and len(mb.markets_on(dt.date(2026, 12, 8))) == 15
+    assert len(mb.markets_on(None)) == 11
+    # 9 Dec: India, Korea and Taiwan read; Malaysia never read yet (its fund loads with the next markets run)
+    day9 = [mrow("2026-12-09", m, i + 1, "weak", -0.1 * i) for i, m in enumerate(mb.MARKETS) if m != "my"]
+    miss = mb.missing_markets(day9, day9)
+    assert [r[1:3] for r in miss] == [["Malaysia", "NO READING"]]
+    assert miss[0][4] == "no reading yet: new on the page from Tue 8 Dec 2026; its series is read from the next markets run"
+    # once it has been read, a gap is the usual one
+    day10 = [mrow("2026-12-10", m, i + 1, "weak", -0.1 * i) for i, m in enumerate(mb.MARKETS) if m != "in"]
+    miss = mb.missing_markets(day10, day10 + day9)
+    assert [r[1] for r in miss] == ["India"] and miss[0][4].startswith("no close in the last 6 days")
+    # a day before 8 Dec lists none of the four
+    assert mb.missing_markets(DAY20, RANK)[0][1] == "Saudi REITs" and len(mb.missing_markets(DAY20, RANK)) == 1
+    # the fund a buy would use, as the view lists it
+    view = (ROOT / "sql/bigquery/99_v_market_condition.sql").read_text(encoding="utf-8")
+    for mid, fund in (("in", "INDA"), ("kr", "EWY"), ("tw", "EWT"), ("my", "EWM")):
+        assert re.search(r"STRUCT\(\d+, '%s', '[^']+', '[^']+', '[^']+', '%s', TRUE\)" % (mid, fund), view), mid
