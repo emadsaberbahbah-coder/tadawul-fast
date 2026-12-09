@@ -3,9 +3,37 @@
 """
 scripts/run_dashboard_sync.py
 ================================================================================
-TADAWUL FAST BRIDGE — DASHBOARD SYNC RUNNER (v6.73.0)
+TADAWUL FAST BRIDGE — DASHBOARD SYNC RUNNER (v6.74.0)
 ================================================================================
 PRODUCTION-HARDENED | ASYNC | NON-BLOCKING | COMPILEALL-SAFE | SCHEMA-FIRST
+
+v6.74.0 - the readiness keys survive a busy workbook (2026-12-09)
+================================================================================
+Three syncs in a row (runs 48047782012, 48141297972 and 48220463249; 8 Dec
+14:14 and 22:22, 9 Dec 06:23 Riyadh) wrote Global_Markets, stamped it, and
+then annotated "[UPSTREAM-VERDICT v6.73.0] could not read _Status L:M -
+TimeoutError: The read operation timed out": the readiness write made ONE read
+and returned. 'TFB Feed Global_Markets' and 'TFB Upstream Feed Diagnostic'
+kept the run before, so the cockpit was never asked to render the new run
+(the early Top_10 render needs UPSTREAM_READY for it), the 30-minute handshake
+ended without a receipt, the final job published decision_failed, Release
+After Sync stopped on gm_feed_not_this_run and each scheduled release refused
+newer_run: no released plan from 8 Dec 14:18 to the next clean sync. On 9 Dec
+the workbook answered no read from 07:14 to 07:21 Riyadh after the page write
+(a validator read met three time-outs and then HTTP 404 "Requested entity was
+not found" on the workbook the run had just written).
+The read of the key block and the writes that follow are now one unit that is
+tried again on a TRANSIENT failure (_is_transient_write_error, plus that 404):
+TFB_SYNC_VERDICT_RETRIES attempts in all (default 6, 1..8; 1 = the v6.73.0
+single attempt), waiting 5/15/30/60/90 s between them, and no new attempt once
+the time since the first failure plus the next wait passes
+TFB_SYNC_VERDICT_DEADLINE_S (default 720, 0..900; on 9 Nov the workbook read
+again after about ten minutes). Every attempt reads the block again, so a
+write whose answer was lost is found and written in place; the page keys keep
+the time of the first attempt that read the block. A non-transient error
+stops at once, as before. When the unit still fails, the v6.73.0 ::warning:: is
+followed by one ::error:: line that names the run and the consequence. The
+sync's exit code is unchanged.
 
 v6.73.0 - My_Portfolio is served by the enrichment route only; the grid
 capacity status counts against 20 million cells (2026-11-18)
@@ -2198,7 +2226,20 @@ except ModuleNotFoundError:  # direct ``python scripts/run_dashboard_sync.py``
 # Zero functions removed; additive only; every new behavior ENV-gated with
 # defaults preserving v6.44.1 byte-identically.
 # =============================================================================
-SCRIPT_VERSION = "6.73.0"
+SCRIPT_VERSION = "6.74.0"
+# v6.74.0 (2026-12-09) - VERDICT-RETRY [readiness keys, busy workbook]:
+#   WHY: runs 48047782012, 48141297972 and 48220463249 wrote and stamped
+#   Global_Markets, then lost the ONE read of _Status L:M that
+#   _write_upstream_verdict makes to a time-out. The page-feed keys and
+#   'TFB Upstream Feed Diagnostic' kept the run before; the cockpit's early
+#   Top_10 render was never planned, the final audit vetoed each run and no
+#   release could name it. FIX: the read and the writes after it are one unit
+#   (_write_upstream_verdict_once) that _write_upstream_verdict tries again on
+#   a transient failure: TFB_SYNC_VERDICT_RETRIES attempts (default 6, 1..8),
+#   waits 5/15/30/60/90 s, inside TFB_SYNC_VERDICT_DEADLINE_S (default 720 s,
+#   0..900). Result: ::notice:: "written on attempt N" or the v6.73.0
+#   ::warning:: followed by one ::error:: line; fail-open, the exit code is
+#   unchanged. Rollback: TFB_SYNC_VERDICT_RETRIES=1.
 # v6.72.0 (2026-11-10) - STAMP-REPAIR [_Status stamp, sustained Sheets timeouts]:
 #   WHY: run 42621566901 (9 Nov, 15:59 Riyadh) wrote all 6,601 Global_Markets
 #   rows, but its _Status stamp read timed out on all 4 v6.70.2 attempts
@@ -10635,6 +10676,51 @@ def _capacity_value(alloc: Optional[int], run_id: str, ts: str) -> str:
             f"free={max(0, _capacity_limit() - int(alloc)):,} | run={run_id} | {ts}")
 
 
+# v6.74.0 [VERDICT-RETRY]: seconds to wait before attempts 2, 3, 4 ... of the
+# readiness write (the last value repeats); paid only by a write that is
+# failing, and always inside _verdict_retry_deadline_s().
+_VERDICT_RETRY_BACKOFF_SEC = (5.0, 15.0, 30.0, 60.0, 90.0)
+# The Sheets answer for an unknown spreadsheet. On 9 Dec 2026 the workbook the
+# run had written five minutes earlier answered it while it was busy.
+_VERDICT_BUSY_NOT_FOUND = "requested entity was not found"
+
+
+def _verdict_retry_attempts() -> int:
+    """v6.74.0 [VERDICT-RETRY]: total attempts for the readiness write (read
+    the _Status key block + write its keys), default 6, clamped 1..8.
+    TFB_SYNC_VERDICT_RETRIES=1 makes a single attempt, as v6.73.0 did."""
+    try:
+        n = int((os.getenv("TFB_SYNC_VERDICT_RETRIES") or "6").strip())
+    except Exception:
+        n = 6
+    return max(1, min(8, n))
+
+
+def _verdict_retry_deadline_s() -> float:
+    """v6.74.0 [VERDICT-RETRY]: RETRY budget of the readiness write, default
+    720 s (TFB_SYNC_VERDICT_DEADLINE_S, clamped 0..900), counted from the
+    first failed attempt. No further attempt starts once that time plus the
+    next wait would pass it; a call in flight keeps the client's own socket
+    timeout, so the unit can overrun the budget by the attempt in flight
+    (six attempts that each time out after 120 s end about 15 minutes after
+    the first began; the leg timeout is 115 min against a measured 65)."""
+    try:
+        v = float((os.getenv("TFB_SYNC_VERDICT_DEADLINE_S") or "720").strip())
+    except Exception:
+        v = 720.0
+    if v != v:  # NaN
+        v = 720.0
+    return max(0.0, min(900.0, v))
+
+
+def _verdict_is_transient(err: Exception) -> bool:
+    """v6.74.0 [VERDICT-RETRY]: a failure of the readiness write worth another
+    attempt - the transient transport and quota answers of
+    _is_transient_write_error, or the busy workbook's "Requested entity was
+    not found". Everything else (a layout fault included) stops at once."""
+    return _is_transient_write_error(err) or (_VERDICT_BUSY_NOT_FOUND in str(err or "").lower())
+
+
 def _write_upstream_verdict(sheets: "SheetsWriter", spreadsheet_id: str,
                             results: list) -> None:
     """v6.40.0 W1A-4a producer. Upsert this job's per-page keys, then the
@@ -10642,24 +10728,108 @@ def _write_upstream_verdict(sheets: "SheetsWriter", spreadsheet_id: str,
     only, and cannot replace a final_publication veto from any run. Per-page
     tokens are not an accepted final-publication receipt. Bounded RAW updates —
     NEVER values.append (row insertion would shear the A:J page grid).
-    Fail-open at every step; loud ::warning:: on final write failure."""
+    Fail-open at every step; loud ::warning:: on final write failure.
+
+    v6.74.0 [VERDICT-RETRY]: the read of the key block and the writes after it
+    are one unit, tried again on a transient failure (_verdict_is_transient)
+    up to _verdict_retry_attempts() times with _VERDICT_RETRY_BACKOFF_SEC
+    waits, inside _verdict_retry_deadline_s(). Every attempt reads the block
+    again and upserts in place, so a write whose answer was lost is not
+    written twice. A non-transient error stops at once with the v6.73.0
+    annotation; a unit that still fails adds one ::error:: line naming the
+    run and the consequence. The exit code is unchanged."""
     if not _upstream_verdict_enabled() or sheets is None:
         return
+    _vr_run = (os.getenv("GITHUB_RUN_ID") or "").strip() or "local"
+    _vr_attempts = 0
+
+    def _vr_not_written(_stage: str) -> None:
+        print("::error::%s the readiness keys for run %s were NOT written (%s, %d "
+              "attempt(s)). %s keeps the previous run in 'TFB Feed <page>' and "
+              "'TFB Upstream Feed Diagnostic': the cockpit is not asked to render "
+              "this run and the decision feed cannot be released from it until a "
+              "later sync writes them."
+              % (_UPSTREAM_VERDICT_TAG, _vr_run, _stage, _vr_attempts, _STATUS_SHEET_NAME))
+
     try:
         svc = sheets._get_service()
         if not svc:
             return
-        grid = []
-        try:
-            grid = (svc.spreadsheets().values().get(
-                spreadsheetId=spreadsheet_id,
-                range=f"'{_STATUS_SHEET_NAME}'!{_UV_BLOCK_RANGE}",
-            ).execute().get("values", []) or [])
-        except Exception as _re:
-            print("::warning::%s could not read %s L:M — %s: %s"
-                  % (_UPSTREAM_VERDICT_TAG, _STATUS_SHEET_NAME,
-                     type(_re).__name__, _re))
+        _vr_max = _verdict_retry_attempts()
+        _vr_t0 = None
+        _vr_ts = None
+        while True:
+            _vr_attempts += 1
+            try:
+                _vr_done = _write_upstream_verdict_once(
+                    svc, spreadsheet_id, results, _vr_ts)
+            except _UpstreamVerdictFault as _vf:
+                _ve = _vf.cause
+                _vr_ts = _vf.ts or _vr_ts
+                _delay = _VERDICT_RETRY_BACKOFF_SEC[
+                    min(_vr_attempts - 1, len(_VERDICT_RETRY_BACKOFF_SEC) - 1)]
+                _transient = _verdict_is_transient(_ve)
+                _over = False
+                if _transient and _vr_attempts < _vr_max:
+                    if _vr_t0 is None:
+                        _vr_t0 = time.monotonic()
+                    _over = (time.monotonic() - _vr_t0) + _delay > _verdict_retry_deadline_s()
+                if _vr_attempts >= _vr_max or not _transient or _over:
+                    if _vf.stage == "read":
+                        print("::warning::%s could not read %s L:M — %s: %s"
+                              % (_UPSTREAM_VERDICT_TAG, _STATUS_SHEET_NAME,
+                                 type(_ve).__name__, _ve))
+                        _vr_not_written("the key block was not read")
+                        return
+                    raise _ve
+                print("::warning::%s %s (attempt %d/%d) — %s: %s; retrying in %.0fs"
+                      % (_UPSTREAM_VERDICT_TAG,
+                         ("could not read %s L:M" % _STATUS_SHEET_NAME) if _vf.stage == "read"
+                         else "could not write the readiness keys",
+                         _vr_attempts, _vr_max, type(_ve).__name__, _ve, _delay))
+                time.sleep(_delay)
+                continue
+            if _vr_done and _vr_attempts > 1:
+                print("::notice::%s readiness keys for run %s written on attempt %d of %d."
+                      % (_UPSTREAM_VERDICT_TAG, _vr_run, _vr_attempts, _vr_max))
             return
+    except Exception as _e:
+        print("::warning::%s write FAILED — %s: %s"
+              % (_UPSTREAM_VERDICT_TAG, type(_e).__name__, _e))
+        logger.warning("%s skipped: %s", _UPSTREAM_VERDICT_TAG, _e)
+        _vr_not_written("a write failed")
+
+
+class _UpstreamVerdictFault(Exception):
+    """v6.74.0 [VERDICT-RETRY]: one failed attempt of the readiness write.
+    stage = 'read' (the key block) | 'write' (anything after it); cause = the
+    original error, re-raised or annotated exactly as v6.73.0 did; ts = the
+    page-key time of this attempt, kept for the next one."""
+
+    def __init__(self, stage: str, cause: Exception, ts: Optional[str] = None):
+        super().__init__(str(cause))
+        self.stage = stage
+        self.cause = cause
+        self.ts = ts
+
+
+def _write_upstream_verdict_once(svc: Any, spreadsheet_id: str, results: list,
+                                 ts_keep: Optional[str] = None) -> bool:
+    """v6.74.0 [VERDICT-RETRY]: ONE attempt of the readiness write - the body
+    of the v6.73.0 _write_upstream_verdict, unchanged in what it reads, checks
+    and writes. Returns True when the keys were written, False when the
+    layout self-check refused the write (annotated here, never retried).
+    Raises _UpstreamVerdictFault carrying the stage and the original error.
+    ts_keep = the page-key time of an earlier attempt (the publication time
+    does not move with the retries)."""
+    _vr_stage = "read"
+    ts = ts_keep
+    try:
+        grid = (svc.spreadsheets().values().get(
+            spreadsheetId=spreadsheet_id,
+            range=f"'{_STATUS_SHEET_NAME}'!{_UV_BLOCK_RANGE}",
+        ).execute().get("values", []) or [])
+        _vr_stage = "write"
         if not isinstance(grid, list) or len(grid) > 60:
             raise ValueError("upstream verdict layout is unavailable or oversized")
         keys = {}
@@ -10686,7 +10856,7 @@ def _write_upstream_verdict(sheets: "SheetsWriter", spreadsheet_id: str,
                   "%s!%s; refusing blind write (layout moved?)."
                   % (_UPSTREAM_VERDICT_TAG, _STATUS_SHEET_NAME,
                      _UV_BLOCK_RANGE))
-            return
+            return False
 
         def _upsert(key: str, value: str) -> bool:
             slot = keys.get(key.casefold(), (None, ""))[0]
@@ -10732,7 +10902,8 @@ def _write_upstream_verdict(sheets: "SheetsWriter", spreadsheet_id: str,
             keys[key.casefold()] = (slot, value)
             return True
 
-        ts = _status_ts_str()  # v6.46.0: explicit offset
+        if ts is None:
+            ts = _status_ts_str()  # v6.46.0: explicit offset; v6.74.0: kept across attempts
         run_id = (os.getenv("GITHUB_RUN_ID") or "").strip() or "local"
         required = set(_upstream_verdict_pages())
         for r in (results or []):
@@ -10782,10 +10953,11 @@ def _write_upstream_verdict(sheets: "SheetsWriter", spreadsheet_id: str,
             except Exception as _ce:
                 print("::warning::%s skipped — %s: %s"
                       % (_CAP_TAG, type(_ce).__name__, _ce))
-    except Exception as _e:
-        print("::warning::%s write FAILED — %s: %s"
-              % (_UPSTREAM_VERDICT_TAG, type(_e).__name__, _e))
-        logger.warning("%s skipped: %s", _UPSTREAM_VERDICT_TAG, _e)
+        return True
+    except _UpstreamVerdictFault:
+        raise
+    except Exception as _one:
+        raise _UpstreamVerdictFault(_vr_stage, _one, ts) from _one
 
 
 # Data-provider column aliases (normalized via _guard_norm).
