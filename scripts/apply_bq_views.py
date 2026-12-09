@@ -2,8 +2,38 @@
 # scripts/apply_bq_views.py
 """
 ================================================================================
-TFB BigQuery Looker views - v1.48.0 (program register C8, Phase 2)
+TFB BigQuery Looker views - v1.49.0 (program register C8, Phase 2)
 ================================================================================
+v1.49.0 (9 Dec 2026, a lead that leans on one name is not proof). WHY
+(owner, 9 Dec 2026 14:30 Riyadh, after the replay of today's rules on the
+longest record and the outside review's own replay: "please look to improve
+the program as per the recommendations" - keep deal names out of the
+performance figures, let the forward days decide, find out why losing names
+pass the screen): two new views, research only. v_deal_names (162): the
+names whose price a deal has pinned, found from v_bars_clean alone - a close
+10 % or more above the close before, after 20 sessions that moved 0.8 % a
+day or more, followed by 5 traded sessions that moved 1.2 % a day or less
+and 0.4 times the range before or less, every close within 3 % - with the
+day of the deal, the day it is confirmed (the fifth session after) and the
+first close more than 10 % away. No symbol is written anywhere. Read on 9
+Dec: two deals in the bar archive. v_screen_robust (163): the first 3 names
+by analyst upside that today's screen passes each US signal day, on any day
+and after a calm close, read four ways - all names, no deal names (with
+hindsight on purpose: the list without the windfall), no earnings week (the
+plan's own gate, from the calendar of the day before) and no top name (the
+one name that added most) - per sample (in-sample to 9 Dec, forward from 10
+Dec) and horizon (1W / 2W) with the fixed verdict of v_state_rank_trial;
+the 'all names' row reads 'works' only when the three other arms are ahead
+too (a gap above zero and a t_adj of 1 or more). Read on 9 Dec, 2W, any
+day: +2.29 pp with every name (t_adj 0.96), +1.38 without deal names,
++1.40 without the best name, which carries 72 % of the list's sum - nothing
+is proven with it or without it. The same record answers why losers pass:
+a third of the screened calls that ended 10 pp behind sat in an earnings
+week the plan's gate already holds; the rest share no mark, so no rule is
+added. Learning Watch 1.4.0 reads the view. No existing view changes; no
+gate, rank or order changes. Rollback: git revert, then bq_views write (the
+two views can be dropped by hand; nothing in the live system reads them).
+
 v1.48.0 (9 Dec 2026, the hit rate of the Decision page, split and put on
 trial). WHY (owner, 9 Dec 2026 11:02 Riyadh, on the MODEL EVIDENCE tile:
 "46.40% INVESTABLE hit rate ... since 2026-11-10: 28.9% (n 253) ... I need
@@ -978,7 +1008,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.48.0"
+__version__ = "1.49.0"
 
 PLACEHOLDER = "{{DS}}"
 DEFAULT_PROJECT = "project-2e3530e6-2311-4aa3-b36"
