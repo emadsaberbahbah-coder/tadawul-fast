@@ -1,5 +1,16 @@
 name: 🏦 Tadawul Dashboard Advanced Sync
 
+# VERSION 1.0.18 (2026-12-09) -- READINESS-KEY RETRY MAPPING (run_dashboard_sync 6.74.0)
+# WHY (runs 48047782012, 48141297972, 48220463249; 8-9 Dec 2026): Global_Markets
+# was written and stamped, then the one read of _Status L:M the readiness
+# write makes timed out while the workbook was busy. The page-feed keys kept
+# the run before, the cockpit was never asked to render the new run, the final
+# check ended decision_failed three times and no release could name the run.
+# WHAT: both page-writing jobs map TFB_SYNC_VERDICT_RETRIES (default '6'
+# attempts; '1' = the single attempt of 6.73.0) and TFB_SYNC_VERDICT_DEADLINE_S
+# (default '720' seconds of retry budget, clamped 0..900). No step changes.
+# Rollback: set the repository variable TFB_SYNC_VERDICT_RETRIES=1.
+#
 # VERSION 1.0.17 (2026-12-08) -- A SYNC THE WATCHDOG STARTS CHAINS ITS NEXT STEPS
 # WHY: the sync watchdog starts a full sync with the workflow token, and GitHub
 # raises no workflow_run event for such a run: the Daily Plan refresh, the
@@ -601,6 +612,12 @@ jobs:
       TFB_SYNC_UPSTREAM_VERDICT: ${{ vars.TFB_SYNC_UPSTREAM_VERDICT || '0' }}
       TFB_SYNC_VERDICT_PAGES: ${{ vars.TFB_SYNC_VERDICT_PAGES || '' }}
       TFB_SYNC_VERDICT_MAX_AGE_MIN: ${{ vars.TFB_SYNC_VERDICT_MAX_AGE_MIN || '240' }}
+      # v1.0.18 (2026-12-09): run_dashboard_sync 6.74.0 VERDICT-RETRY. The read of
+      # the _Status key block and the readiness keys written after it are tried
+      # again on a time-out or a passing server fault: attempts in all, and the
+      # retry budget in seconds (clamped 0..900). Rollback: RETRIES 1.
+      TFB_SYNC_VERDICT_RETRIES: ${{ vars.TFB_SYNC_VERDICT_RETRIES || '6' }}
+      TFB_SYNC_VERDICT_DEADLINE_S: ${{ vars.TFB_SYNC_VERDICT_DEADLINE_S || '720' }}
       # -- v6.45.0 R1/R3/R6 hold+repair chain: ARMING PLUMBING (added 2026-08-28).
       # FORENSIC WHY: the four Script-#1 gates read os.getenv, but repo
       # Variables never reach the process unless mapped here. On run
@@ -1956,6 +1973,12 @@ jobs:
       TFB_SYNC_UPSTREAM_VERDICT: ${{ vars.TFB_SYNC_UPSTREAM_VERDICT || '0' }}
       TFB_SYNC_VERDICT_PAGES: ${{ vars.TFB_SYNC_VERDICT_PAGES || '' }}
       TFB_SYNC_VERDICT_MAX_AGE_MIN: ${{ vars.TFB_SYNC_VERDICT_MAX_AGE_MIN || '240' }}
+      # v1.0.18 (2026-12-09): run_dashboard_sync 6.74.0 VERDICT-RETRY. The read of
+      # the _Status key block and the readiness keys written after it are tried
+      # again on a time-out or a passing server fault: attempts in all, and the
+      # retry budget in seconds (clamped 0..900). Rollback: RETRIES 1.
+      TFB_SYNC_VERDICT_RETRIES: ${{ vars.TFB_SYNC_VERDICT_RETRIES || '6' }}
+      TFB_SYNC_VERDICT_DEADLINE_S: ${{ vars.TFB_SYNC_VERDICT_DEADLINE_S || '720' }}
       # -- v6.45.0 R1/R3/R6 hold+repair chain: ARMING PLUMBING (added 2026-08-28).
       # FORENSIC WHY: the four Script-#1 gates read os.getenv, but repo
       # Variables never reach the process unless mapped here. On run
