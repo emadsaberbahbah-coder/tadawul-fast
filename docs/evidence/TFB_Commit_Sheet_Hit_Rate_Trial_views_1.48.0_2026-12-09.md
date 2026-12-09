@@ -30,12 +30,12 @@ The benchmark rose in only 32.8 % of the record windows. The absolute hit rate c
 
 | Trial | horizon | days | gap pp | hit gap pp | t_adj | reading |
 |---|---|---|---|---|---|---|
-| E against D | 1W | 33 | +0.92 | +12.4 | 1.66 | in-sample: unstable |
-| E against D | 2W | 33 | +1.96 | +13.7 | 1.58 | in-sample: unstable |
-| E against D | 1M | 43 | +3.60 | +15.2 | 0.99 | in-sample: no edge |
-| F against G | 1W | 21 | -0.62 | +4.5 | -0.49 | in-sample: no edge |
-| F against G | 2W | 19 | -1.67 | -4.5 | -0.75 | in-sample: thin |
-| F against G | 1M | 10 | -4.59 | -33.5 | -0.87 | in-sample: thin |
+| E against D | 1W | 33 | +0.92 | +12.4 | 1.40 | in-sample: unstable |
+| E against D | 2W | 33 | +1.96 | +13.7 | 1.33 | in-sample: unstable |
+| E against D | 1M | 43 | +3.60 | +15.2 | 0.83 | in-sample: thin |
+| F against G | 1W | 21 | -0.62 | +4.5 | -0.41 | in-sample: no edge |
+| F against G | 2W | 19 | -1.67 | -4.5 | -0.63 | in-sample: thin |
+| F against G | 1M | 10 | -4.59 | -33.5 | -0.73 | in-sample: thin |
 
 E looks strong as a level, but against its own list on the same days it is not proven. A check by period also had it at 50.2 % in Jul–Sep against 80.4 % in Oct–Dec. It stays a candidate.
 
@@ -48,7 +48,7 @@ The F rows point against the selection at every horizon, but the proof is not th
 - **No look-ahead.** The state of the US market is `v_market_regime`'s label of the last session BEFORE the record's date, at most 5 days old. An older or missing state counts as not calm.
 - **Samples.** Records up to 9 Dec 2026 are in-sample. Records from 10 Dec are forward.
 - **Trials.** E is tested against D and F against G, on the same days. A day counts when each side holds 2 or more records with an excess for the horizon.
-- **Measure.** t_adj = mean / sd × √(days / horizon days), with horizon days 5, 10, 21 and 63.
+- **Measure.** t_adj = mean / sd × √(days / horizon days), with horizon days 7, 14, 30 and 91. These are calendar days, because the records fall on calendar days (weekends included) and their targets are calendar steps, as in `v_signal_edge_daily` (Codex P2 on #1225).
 - **Readings:**
   - thin: under 10 days, or under two horizons of days.
   - ahead: t_adj of 2 or more, both halves above zero, and the hit gap at or above zero.

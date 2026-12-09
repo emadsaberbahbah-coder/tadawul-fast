@@ -441,7 +441,7 @@ PENDING = {
     # apply_bq_views 1.44.0 (7 Dec 2026): the analyst target's age and direction against the upside list (research only)
     "v_target_revision": "6ef3f8c0c77c1fe0b76d07b6c1efce9f8bfa478e37e75076d74a22fc290d39f1",
     # apply_bq_views 1.48.0 (9 Dec 2026): the Decision page hit rate split, and two trials on the same days (research only)
-    "v_hit_rate_trial": "21dbfe22732db6cc13542c0d5b2b762e0eb7b74ec53c9566950cbaf18a6b70e6",
+    "v_hit_rate_trial": "81bae81043f6cf951f33fbb88f0f48ddf312a21d6f5f1d5c4595b94406273cab",
 }
 EXPECTED_ORDER = [
     "f_cell", "f_num", "f_ts", "f_col", "f_at", "f_ts_utc",
@@ -5408,7 +5408,8 @@ def case_v77():
     for frag in ("STRUCT('E US calm BUY LOW' AS trial, 'D US calm' AS rival, 'arm' AS side, 'E US calm BUY LOW' AS src)",
                  "('F US selected', 'G US not selected', 'rival', 'G US not selected')",
                  "WHERE ka >= 2 AND kr >= 2",
-                 "CASE horizon WHEN '1W' THEN 5 WHEN '2W' THEN 10 WHEN '1M' THEN 21 ELSE 63 END AS horizon_days",
+                 # Codex P2 on #1225: calendar days - the records fall on calendar days and mature on calendar steps
+                 "CASE horizon WHEN '1W' THEN 7 WHEN '2W' THEN 14 WHEN '1M' THEN 30 ELSE 91 END AS horizon_days",
                  "SAFE_DIVIDE(m, sd) * SQRT(t_days / horizon_days) AS t_adj",
                  "NTILE(2) OVER (PARTITION BY period, horizon, trial ORDER BY d) AS half"):
         assert frag in code, frag
@@ -5438,7 +5439,8 @@ def case_v77():
         return {None: "collecting", "thin": "collecting", "ahead": "works: ahead of its rival",
                 "behind": "fails: behind its rival"}.get(w, w)
 
-    assert word(9, 5, 3.0, 1, 1, 1) == "thin" and word(15, 10, 3.0, 1, 1, 1) == "thin"      # 2 horizons of days
+    assert word(9, 7, 3.0, 1, 1, 1) == "thin" and word(27, 14, 3.0, 1, 1, 1) == "thin"      # 2 horizons of days
+    assert word(43, 30, 3.0, 1, 1, 1) == "thin" and word(60, 30, 3.0, 1, 1, 1) == "ahead"   # 1M: 60 calendar days
     assert word(20, 10, 2.1, 0.5, 0.2, 0.0) == "ahead" and word(20, 10, 2.1, 0.5, 0.2, -0.1) == "unstable"
     assert word(20, 5, -2.0, -0.5, -0.1, 3.0) == "behind" and word(20, 5, -2.0, -0.5, 0.1, 3.0) == "unstable"
     assert word(20, 5, 0.9, -0.5, 0.1, 0) == "no edge" and word(20, 5, None, 1, 1, 1) == "unstable"

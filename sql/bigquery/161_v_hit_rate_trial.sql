@@ -37,8 +37,10 @@
 -- A day counts when each side holds 2 or more records with an excess for the
 -- horizon. Per sample, horizon and trial: days, the mean daily gap of the
 -- excess (gap_pp) and of the hit share (hit_gap_pp), the share of days above
--- zero, t_adj (mean / sd x SQRT(days / horizon_days), horizon_days 5 / 10 /
--- 21 / 63, as v_signal_edge), both halves and the fixed reading:
+-- zero, t_adj (mean / sd x SQRT(days / horizon_days), horizon_days 7 / 14 /
+-- 30 / 91 calendar days - the records fall on calendar days, weekends
+-- included, and their targets are calendar steps, as v_signal_edge_daily;
+-- Codex P2 on #1225), both halves and the fixed reading:
 --   thin      under 10 days or under two horizons of days
 --   ahead     t_adj >= 2, both halves above zero and hit_gap_pp >= 0
 --   behind    t_adj <= -2 and both halves under zero
@@ -54,12 +56,12 @@
 -- above the market (the check of the same day's state read 53.2 %, and 51.4
 -- % Jul-Sep against 54.8 % Oct-Dec); E 64.0 % on 458 records and 52 names,
 -- but against D on the same days only 'unstable' at 1W (+0.92 pp, t_adj
--- 1.66) and 2W (+1.96 pp, t_adj 1.58) and 'no edge' at 1M (+3.60 pp, t_adj
--- 0.99, halves -0.51 / +7.91) - the check by period had it at 50.2 % Jul-Sep
+-- 1.40) and 2W (+1.96 pp, t_adj 1.33) and 'thin' at 1M (+3.60 pp over 43
+-- days, t_adj 0.83, halves -0.51 / +7.91) - the check by period had it at 50.2 % Jul-Sep
 -- against 80.4 % Oct-Dec: a candidate, not a rule. F selected 27.0 % on 248
 -- records (25 Oct to 29 Nov) against G not selected 47.5 %; on the same days
 -- the excess gap is below zero at every horizon - 1W -0.62 pp ('no edge',
--- t_adj -0.49, hit +4.5 pp), 2W -1.67 pp and 1M -4.59 pp (both 'thin') -
+-- t_adj -0.41, hit +4.5 pp), 2W -1.67 pp and 1M -4.59 pp (both 'thin') -
 -- the direction is against the selection, the proof is not there. The
 -- ranker changed on 7 Dec 2026 (the analyst upside, daily_plan 1.30.0); the
 -- forward rows of F are its first test on this measure.
@@ -181,7 +183,7 @@ tsum AS (
     horizon,
     trial,
     rival,
-    CASE horizon WHEN '1W' THEN 5 WHEN '2W' THEN 10 WHEN '1M' THEN 21 ELSE 63 END AS horizon_days,
+    CASE horizon WHEN '1W' THEN 7 WHEN '2W' THEN 14 WHEN '1M' THEN 30 ELSE 91 END AS horizon_days,
     COUNT(*) AS t_days,
     AVG(gap) AS m,
     STDDEV(gap) AS sd,

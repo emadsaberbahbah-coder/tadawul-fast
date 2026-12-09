@@ -17,9 +17,11 @@ forward from 10 Dec) and horizon, with two trials on the same days (E
 against D, F against G) read by the fixed verdict of v_state_rank_trial
 (thin / ahead / behind / no edge / unstable; ahead also needs the hit gap at
 or above zero). Read on 9 Dec: the tile is 46.4 %, 50.3 % without Tadawul,
-51.7 % for US after a calm close; E reads 64.0 % but only 'unstable' or 'no
-edge' against D on the same days; F is below G at every horizon without
-proof. Learning Watch 1.3.0 reads the trial rows. No existing view changes;
+51.7 % for US after a calm close; E reads 64.0 % but only 'unstable' or
+'thin' against D on the same days; F is below G at every horizon without
+proof. The overlap adjustment counts calendar days (7 / 14 / 30 / 91, as
+v_signal_edge_daily: the records fall on calendar days; Codex P2 on
+#1225). Learning Watch 1.3.0 reads the trial rows. No existing view changes;
 no gate, rank or order changes. Rollback: git revert, then bq_views write
 (the view can be dropped by hand; nothing in the live system reads it).
 
