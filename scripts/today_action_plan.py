@@ -4,6 +4,42 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.15.0 (2026-12-09)
+  1.15.0: [STOP-WORD] THE HOLDINGS TABLE SHOWS THE EXIT PLAN'S OWN STOP-CHECK WORD (outside review of 9 Dec 2026;
+         built under the owner's standing instruction to go ahead with the recommended step). exit_plan 1.13.0 writes one word per holding - "Stop check", the 17th column of its HOLDINGS table -
+         that says how the stop orders working at IBKR stand against the stop of record, and since 1.13.1 it sets
+         them beside the state rule's floor on a row that rule holds. This page read columns A to P only and made
+         its own note from the broker stop and the stop of record. Read on the live page of 9 Dec 16:42 Riyadh: a
+         holding the state rule held, with its stop moved to the rule's floor, read ALIGNED on the Exit Plan and
+         "broker stop below the plan" here - two pages, two readings of one working order.
+         Now the page reads A1:Q80 and carries the word. In section B the Note is the Exit Plan's word with what it
+         means in this page's words ("ALIGNED: stop in place", "NO STOP: no stop at IBKR"), and on a row the state
+         rule holds it names the floor ("ALIGNED: stop at the state rule's floor 85.00"). One line under the tiles
+         counts the words with the time of the capture the Exit Plan judged them on, so the working protection is
+         on the page also when the decision feed is not released.
+         The word stands while it is what the Exit Plan's own rule still says. When this page reads the very
+         capture the Exit Plan judged (the two pages name one capture time), the word is shown as it is. When it
+         reads a later capture, it puts the Exit Plan's rule itself - exit_plan.stop_check(), the one
+         implementation - on that capture: the same word stands; another word is shown in its place with the one
+         the Exit Plan read ("NO STOP: no stop at IBKR (this page's own capture; the Exit Plan read ALIGNED)"),
+         and the line counts that holding apart. So a newer capture is never hidden behind an older word, whatever
+         changed - a stop cancelled, placed twice, moved, or its price no longer read (Codex P2 on #1227: the first
+         draft set only the cover class and the lowest price beside the word, and an extra stop passed). The rule
+         is given this page's tolerance (TFB_TAP_STOP_TOL_PCT, 1 = the Exit Plan's TFB_EXIT_STOP_CHECK_TOL_PCT).
+         With no usable capture of its own the page shows the Exit Plan's words and says at the end of the line
+         that it has not read them again. A holding to verify, or one sold at the broker, keeps the Note it had.
+         A column that is absent or empty (TFB_EXIT_STOP_CHECK off, or an older page) leaves every Note as 1.14.1
+         wrote it - the one place the page's own derivation is kept.
+         Steps: unchanged, but for the one that contradicted the word. On a row the state rule holds, the page
+         no longer asks to raise the broker stop to the stop of record: on ALIGNED (the stop is at
+         the floor) and on CONFLICT (a stop already above the floor) it asks nothing, and on BROKER LOOSER it asks
+         to raise it to the floor - the close the Exit Plan sells on while it holds the row - where 1.14.1 asked
+         for the stop of record, a level the Exit Plan's next run would call CONFLICT. An ALIGNED row the rule does
+         not hold is not asked to raise either. The Final_Decisions order text of an ALIGNED held row reads "at the
+         state rule's floor" in place of "below the plan's". Nothing places, changes or cancels an order; the
+         decision is the Exit Plan's, as before. The run log gives the counts only.
+         TFB_TAP_STOP_WORD = on (default) | off (= 1.14.1: columns A to P, the page's own Note). Rollback: that, or
+         git revert.
 v1.14.1 (2026-12-06)
   1.14.1: [STATE-PAUSE] THE AT-THE-STOP STEP SAYS WHAT THE EXIT PLAN'S STATE RULE DOES (owner, Sun 6 Dec 2026 19:10
          Riyadh: a full health check after the state rules went live). exit_plan 1.12.0 does not sell a first stop
@@ -462,7 +498,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.14.1"
+__version__ = "1.15.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -601,8 +637,56 @@ def read_holdings(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
                     "pl_pct": text(cell(r, col.get("P/L %"))), "stop": num(cell(r, col.get("Stop"))),
                     "was": num(cell(r, col.get("Was"))), "target": num(cell(r, col.get("Target"))),
                     "action": text(cell(r, col.get("Action"))).upper(), "why": text(cell(r, col.get("Why"))),
-                    "broker_stop": num(cell(r, col.get("Broker stop")))})
+                    "broker_stop": num(cell(r, col.get("Broker stop"))),
+                    # 1.15.0 [STOP-WORD]: the Exit Plan's own word
+                    "stop_check": stop_check_word(cell(r, col.get(STOP_WORD_COLUMN)))})
     return out
+
+
+# 1.15.0 [STOP-WORD] ---------------------------------------------------------------
+STOP_WORD_COLUMN = "Stop check"                       # exit_plan 1.13.0: the 17th column (Q) of its HOLDINGS table
+_STOP_WORD_RE = re.compile(r"^[A-Z][A-Z ]{1,24}[A-Z]$")
+_EXIT_CAPTURE_RE = re.compile(r"IBKR capture of (\d{4}-\d{2}-\d{2} \d{2}:\d{2}) Riyadh")
+# The Exit Plan's words, in its own order (exit_plan.STOP_CHECK_WORDS): what each says in this page's words, and the
+# tone of the Note cell.
+STOP_WORDS: Dict[str, Tuple[str, str]] = {
+    "ALIGNED": ("stop in place", "ok"),
+    "BROKER TIGHTER": ("broker stop above the plan - the broker sells first", "warn"),
+    "BROKER LOOSER": ("broker stop below the plan", "warn"),
+    "CONFLICT": ("a broker stop works above the state rule's floor - the broker sells where the plan holds", "bad"),
+    "PART COVERED": ("the stop covers part of the shares", "bad"),
+    "OVER COVERED": ("stops cover more shares than IBKR holds", "bad"),
+    "PRICE NOT READ": ("stop price not read", "warn"),
+    "NO STOP": ("no stop at IBKR", "bad"),
+    "BY DECISION": ("cash offer, manual sale - no stop asked for", "warn"),
+    "SHARES DIFFER": ("stop in place, IBKR's share count is not the plan's", "warn"),
+    "SOLD AT BROKER": ("sold at IBKR today - record it in the ledger", "warn"),
+    "NOT AT IBKR": ("not at IBKR", "warn"),
+    "NOT KNOWN": ("no usable IBKR capture - protection not confirmed", "warn"),
+}
+
+
+def stop_word_on() -> bool:
+    """1.15.0 [STOP-WORD]: the Exit Plan's stop-check word is read and shown (off = 1.14.1)."""
+    return _env("TFB_TAP_STOP_WORD", "on").lower() not in ("off", "0", "false", "no")
+
+
+def stop_check_word(value: Any) -> str:
+    """1.15.0 [STOP-WORD] (pure): the cell of the Exit Plan's "Stop check" column as a word - capital letters and
+    spaces only, so a number, a formula error or a sentence is never taken for one; "" otherwise."""
+    word = " ".join(text(value).upper().split())
+    return word if _STOP_WORD_RE.match(word) else ""
+
+
+def exit_capture_at(values: Sequence[Sequence[Any]]) -> str:
+    """1.15.0 [STOP-WORD] (pure): the time of the IBKR capture the Exit Plan page read, from its own headline
+    ("... broker orders from the IBKR capture of 2026-12-09 14:05 Riyadh"); "" when the page names none."""
+    for r in list(values)[:4]:
+        for c in r:
+            m = _EXIT_CAPTURE_RE.search(text(c))
+            if m:
+                return m.group(1)
+    return ""
 
 
 def broker_unknown(values: Sequence[Sequence[Any]]) -> str:
@@ -1385,6 +1469,8 @@ def _holding_order(h: Dict[str, Any], tol_pct: float) -> str:
         out += ", price not read on %s" % fmt(h["broker_unread"], 0)
     if state == "partial":
         out += " of %s" % fmt(qty, 0)
+    elif state == "low" and h.get("stop_word") == "ALIGNED" and state_pause_floor(h):   # 1.15.0 [STOP-WORD]
+        out += ", at the state rule's floor %s (Exit Plan stop check: ALIGNED)" % state_pause_floor(h)
     elif state == "low":
         out += ", below the plan's %s" % fmt(h.get("stop"))
     return out
@@ -1796,6 +1882,142 @@ def stop_state(h: Dict[str, Any], tol_pct: float) -> str:
     return "unpriced" if (h.get("broker_unread") or 0) > 1e-6 else "ok"     # 1.11.0 [STOP-UNREAD]
 
 
+def own_stop_word(h: Dict[str, Any], ev: Optional[Dict[str, Any]], tol_pct: float) -> str:
+    """1.15.0 [STOP-WORD] (pure): the word the Exit Plan's own rule gives this holding on the capture THIS page read -
+    exit_plan.stop_check(), the one rule, on exit_plan.broker_evidence() of that capture. What the rule takes from
+    the Exit Plan's decision is read from its page: the stop of record, the share count, the state rule's floor
+    (from the Why) and the owner's manual sale under a cash offer (the word BY DECISION itself). "" when there is
+    no usable evidence or no stop of record."""
+    if not ev or not ev.get("ok") or not h.get("stop"):
+        return ""
+    from scripts import exit_plan  # noqa: PLC0415 - the one rule
+    floor = num(state_pause_floor(h))
+    res = {"ok": True, "stop": h["stop"], "shares": h.get("qty") or 0.0,
+           "offer_held": text(h.get("stop_check")) == "BY DECISION",
+           "state_pause": floor is not None, "state_floor": floor}
+    return exit_plan.stop_check(h["symbol"], res, ev, {"stop_check_tol": tol_pct})[0]
+
+
+def settle_stop_word(h: Dict[str, Any], ev: Optional[Dict[str, Any]], same: bool, tol_pct: float) -> Tuple[str, str]:
+    """1.15.0 [STOP-WORD] (pure): (the Exit Plan's word when it stands, else ""; the word this page's own capture
+    gives when the Exit Plan's does not stand, else "").
+    The word stands when this page read no usable capture of its own (the word is then the only reading), when it
+    read the very capture the Exit Plan judged (`same`: the two pages name one capture time), or when the Exit
+    Plan's own rule gives the same word on the capture read here. A capture on which that rule gives another word
+    is newer than the Exit Plan's run: the page then shows that word, and says which one the Exit Plan read. A word
+    this version does not know is shown as it is."""
+    word = text(h.get("stop_check"))
+    if not word:
+        return "", ""
+    if same or word not in STOP_WORDS:
+        return word, ""
+    own = own_stop_word(h, ev, tol_pct)
+    return (word, "") if not own or own == word else ("", own)
+
+
+def stop_word_note(h: Dict[str, Any], word: str) -> Tuple[str, str]:
+    """1.15.0 [STOP-WORD] (pure): (the Note of section B for a word that stands, its cell style ok | warn | bad).
+    On a row the state rule holds, the words about the price name the rule's floor, as the Exit Plan judges them."""
+    say, tone = STOP_WORDS.get(word, ("", "warn"))
+    floor = state_pause_floor(h)
+    if floor:
+        say = {"ALIGNED": "stop at the state rule's floor %s" % floor,
+               "BROKER LOOSER": "broker stop below the state rule's floor %s" % floor,
+               "CONFLICT": "a broker stop works above the state rule's floor %s - the broker sells where the plan "
+                           "holds" % floor,
+               "SHARES DIFFER": "stop at the state rule's floor %s, IBKR's share count is not the plan's" % floor,
+               }.get(word, say)
+    return ("%s: %s" % (word, say) if say else word), tone
+
+
+def own_stop_note(h: Dict[str, Any], d: Dict[str, Any], tol_pct: float) -> str:
+    """The Note this page makes from its own reading of the broker stop (1.14.1's, word for word)."""
+    bs, state = h.get("broker_stop"), stop_state(h, tol_pct)
+    if offer_manual(h) and (state == "none" or (not state and bs is None)):
+        return "cash offer: manual sale, no stop asked for"
+    if state:
+        return {"none": "no stop at IBKR",
+                "partial": "stop covers %s of %s shares" % (fmt(h.get("broker_cover"), 0), fmt(h.get("qty"), 0)),
+                "unpriced": "stop price not read", "low": "broker stop below the plan", "ok": "stop in place"}[state]
+    if h.get("at_broker") is False and h.get("stop"):
+        return "not at IBKR"
+    if bs is None:
+        return "broker orders not read" if d.get("broker_note") else "no broker stop read"
+    return "broker stop below the plan" if h.get("stop") and bs < h["stop"] * (1 - tol_pct / 100.0) else "stop in place"
+
+
+def holding_note(h: Dict[str, Any], d: Dict[str, Any], tol_pct: float) -> Tuple[str, str]:
+    """(the Note of a holding in section B, its cell style). 1.15.0 [STOP-WORD]: the Exit Plan's word when it stands;
+    when this page's own capture gives another word by the Exit Plan's rule, that word, and the one the Exit Plan
+    read (h["stop_word"] and h["stop_own"], set by build()). The page's own derivation is kept for a page with no
+    word. A holding with no rule, one sold at the broker and one to verify keep the Note they had."""
+    state = stop_state(h, tol_pct)
+
+    def style(note: str) -> str:
+        return "ok" if note == "stop in place" else ("bad" if state in ("none", "partial") else ("warn" if note else "cell"))
+    if h["action"] == "NO RULE":
+        return "", style("")
+    if h.get("sold_at_broker"):
+        return "sold at IBKR today - record it in the ledger", style("sold at IBKR today - record it in the ledger")
+    if h.get("review_reason"):
+        return h["review_reason"], style(h["review_reason"])
+    if h.get("stop_word"):
+        note, tone = stop_word_note(h, h["stop_word"])
+        if h.get("stop_own"):                       # the Exit Plan's word does not stand on the capture read here
+            note = "%s (this page's own capture; the Exit Plan read %s)" % (note, h.get("stop_check"))
+            tone = "warn" if tone == "ok" else tone
+        return note, tone
+    note = own_stop_note(h, d, tol_pct)
+    return note, style(note)
+
+
+def stop_word_line(d: Dict[str, Any]) -> Tuple[str, bool]:
+    """1.15.0 [STOP-WORD] (pure): (the line under the tiles, whether it is an alert) - the Exit Plan's words, counted
+    in its own order (h["stop_seen"], set by build()), with the time of the capture it judged them on; "" when no
+    holding carries a word. A holding this page's own capture reads otherwise (h["stop_own"]) is counted apart,
+    and a page with no capture of its own says so. Counts only: no symbol, no price."""
+    rows = [h for h in d.get("holdings") or [] if h.get("stop_check") and h.get("action") != "NO RULE"]
+    if not rows or not d.get("stop_word_on", True):
+        return "", False
+    seen: Dict[str, int] = {}
+    for h in rows:
+        if h.get("stop_seen"):
+            seen[h["stop_seen"]] = seen.get(h["stop_seen"], 0) + 1
+    order = [w for w in STOP_WORDS if w in seen] + sorted(w for w in seen if w not in STOP_WORDS)
+    own = [h.get("stop_own") or "" for h in rows if not h.get("stop_seen")]
+    at = text(d.get("exit_cap_at"))
+    parts = ["%d %s" % (seen[w], w.lower()) for w in order]
+    if own:
+        parts.append("%d read otherwise by this page's own capture (see the Note)" % len(own))
+    line = "STOP CHECK - the Exit Plan's word per holding%s: %s" % (
+        " · IBKR capture of %s Riyadh" % at if at else "", " · ".join(parts))
+    if not (d.get("broker") or {}).get("used"):
+        line += " - not read again here: this page has no usable IBKR capture of its own"
+    return line, any(STOP_WORDS.get(w, ("", "warn"))[1] == "bad" for w in list(seen) + own)
+
+
+def word_holds_raise(h: Dict[str, Any]) -> bool:
+    """1.15.0 [STOP-WORD] (pure): the Exit Plan's word stands and a step that asks to raise the broker stop to the
+    stop of record would contradict it - an ALIGNED row (the Exit Plan calls the working stop right), and, on a row
+    the state rule holds, CONFLICT and BROKER LOOSER (the Exit Plan sets the stop beside the rule's floor there)."""
+    word = h.get("stop_word")
+    return word == "ALIGNED" or (word in ("CONFLICT", "BROKER LOOSER") and state_pause_floor(h) is not None)
+
+
+def floor_step(h: Dict[str, Any], step: Callable[[float, str, str], None], shares: str) -> None:
+    """1.15.0 [STOP-WORD]: in place of "raise it to the plan's stop" on a row word_holds_raise() names - nothing on
+    ALIGNED and on CONFLICT; on BROKER LOOSER beside the state rule's floor, the raise to the floor."""
+    floor = state_pause_floor(h)
+    if h.get("stop_word") != "BROKER LOOSER" or not floor:
+        return
+    sym, bs = h["symbol"], h.get("broker_stop")
+    step(2.5, "The broker stop on %s (%s) is below the state rule's floor (%s), the close the Exit Plan sells on while "
+              "it holds %s: raise it to %s for all %s. Not to the stop of record %s - the Exit Plan holds %s above the "
+              "floor, and a stop there would sell where the plan does not." % (
+                  sym, fmt(bs), floor, sym, floor, shares, fmt(h.get("stop")), sym),
+         "state rule's floor %s · broker stop %s · stop of record %s" % (floor, fmt(bs), fmt(h.get("stop"))))
+
+
 # ----------------------------------------------------------------------------- #
 # The plan (pure)
 # ----------------------------------------------------------------------------- #
@@ -1921,6 +2143,8 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
                  "plan stop %s" % fmt(stop))
         elif state == "low" and under:
             under_step("The broker stop at %s stays working on %s until then." % (fmt(bs), shares), fmt(bs))
+        elif state == "low" and word_holds_raise(h):
+            floor_step(h, step, shares)             # 1.15.0 [STOP-WORD]: not to the stop of record on such a row
         elif state == "low":
             step(2.5, "The broker stop on %s (%s) is below the plan's stop (%s): raise it for all %s." % (
                 sym, fmt(bs), fmt(stop), shares), "plan stop %s · broker stop %s" % (fmt(stop), fmt(bs)))
@@ -1935,6 +2159,8 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
                  "plan stop %s · broker stop not read" % fmt(stop))
         elif bs < stop * (1 - tol_pct / 100.0) and under:
             under_step("The broker stop at %s stays working on %s until then." % (fmt(bs), shares), fmt(bs))
+        elif bs < stop * (1 - tol_pct / 100.0) and word_holds_raise(h):
+            floor_step(h, step, shares)             # 1.15.0 [STOP-WORD]
         elif bs < stop * (1 - tol_pct / 100.0):
             step(2.5, "The broker stop on %s (%s) is below the plan's stop (%s): raise it for all %s." % (
                 sym, fmt(bs), fmt(stop), shares), "plan stop %s · broker stop %s" % (fmt(stop), fmt(bs)))
@@ -2095,6 +2321,9 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
     steps: List[Dict[str, Any]] = []
     offers = set(x.get("offers") or ())                             # 1.8.0
     book = x.get("offer_book") or {}                                # 1.9.0
+    # 1.15.0 [STOP-WORD]: the evidence of the capture this page read, and whether it is the Exit Plan's own capture
+    stop_ev = x.get("stop_ev") if broker.get("used") else None
+    same_cap = bool(stop_ev and stop_ev.get("ok") and stop_ev.get("at") and stop_ev["at"] == x.get("exit_cap_at"))
     for h in holdings:
         h.pop("review_reason", None)
         h.pop("review_kind", None)
@@ -2117,6 +2346,12 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         if oh:
             oh["max_loss"] = k.get("owner_loss", 15)
             h["owner"] = oh
+        # 1.15.0 [STOP-WORD]: the Exit Plan's word, or - when the capture read here gives another by the Exit Plan's
+        # rule - that one; for the Note and the steps only on a holding this page does not ask to verify
+        h["stop_seen"], h["stop_own"] = (settle_stop_word(h, stop_ev, same_cap, k["stop_tol"])
+                                         if k.get("stop_word", True) else ("", ""))
+        h["stop_word"] = ("" if h.get("review_reason") or h.get("sold_at_broker")
+                          else (h["stop_seen"] or h["stop_own"]))
         h_steps = holding_steps(h, k["stop_tol"], not broker_note)
         if oh and not owner_holding(h):                             # 1.14.0: the sale says the hold has ended
             for st in h_steps:
@@ -2234,7 +2469,8 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             "align_hold": hold_rows, "hold_align": bool(x.get("hold_align")),
             "pf": x.get("pf") or {}, "pf2": x.get("pf2") or {},
             "cash_src": x.get("cash_src", ""), "funding_reason": funding_reason,
-            "late_copy": bool(k.get("late_copy", True))}                                # 1.12.1 [LATE-COPY]
+            "late_copy": bool(k.get("late_copy", True)),                               # 1.12.1 [LATE-COPY]
+            "stop_word_on": bool(k.get("stop_word", True)), "exit_cap_at": x.get("exit_cap_at", "")}   # 1.15.0
 
 
 # ----------------------------------------------------------------------------- #
@@ -2514,6 +2750,10 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
         pg.add([c for t in tiles for c in (t[1], "")], [st for t in tiles for st in ("tile_" + t[3], "")],
                [(i, i + 2) for i in range(0, WIDTH, 2)], 34)
         pg.add([c for t in tiles for c in (t[2], "")], "tile_note", [(i, i + 2) for i in range(0, WIDTH, 2)])
+    word_line, word_alert = stop_word_line(d)                       # 1.15.0 [STOP-WORD]
+    if word_line:
+        pg.add(height=6)
+        pg.full(word_line, "msg_alert" if word_alert else "msg")
     pg.add(height=10)
 
     # ---- A. the day's steps: two rows each - the instruction, then its levels and reason
@@ -2600,17 +2840,7 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
            ["head", "head", "head_num", "head_num", "head_num", "head", "head_num", "head_num", "head_num", "head"])
     for h in d["holdings"]:
         bs = h.get("broker_stop")
-        state = stop_state(h, k["stop_tol"])
-        note = "" if h["action"] == "NO RULE" else ("sold at IBKR today - record it in the ledger" if h.get("sold_at_broker")
-                                                    else None) or (h.get("review_reason") or (
-            "cash offer: manual sale, no stop asked for"
-            if offer_manual(h) and (state == "none" or (not state and bs is None)) else None) or (
-            {"none": "no stop at IBKR", "partial": "stop covers %s of %s shares" % (fmt(h.get("broker_cover"), 0), fmt(h.get("qty"), 0)),
-             "unpriced": "stop price not read", "low": "broker stop below the plan", "ok": "stop in place"}[state] if state else (
-                "not at IBKR" if h.get("at_broker") is False and h.get("stop") else (
-                    ("broker orders not read" if d.get("broker_note") else "no broker stop read") if bs is None else (
-                        "broker stop below the plan" if h.get("stop") and bs < h["stop"] * (1 - k["stop_tol"] / 100.0)
-                        else "stop in place")))))
+        note, note_style = holding_note(h, d, k["stop_tol"])        # 1.15.0 [STOP-WORD]: the Exit Plan's word first
         pl = text(h.get("pl_pct", ""))
         shown_action = "VERIFY" if h.get("review_reason") and h["action"] != "NO RULE" else h["action"]
         if h.get("sold_at_broker"):                                 # 1.8.0
@@ -2620,7 +2850,7 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
                ["cell_b", "cell", "num", "num", "neg" if pl.startswith("-") else ("pos" if pl else "num"),
                 "act_review" if shown_action == "VERIFY" else ("act_sell" if shown_action == "SOLD" else
                                                                ACTION_STYLE.get(h["action"], "act_hold")), "num", "num", "num",
-                "ok" if note == "stop in place" else ("bad" if state in ("none", "partial") else ("warn" if note else "cell"))])
+                note_style])
     if not d["holdings"]:
         pg.add(["", "The Exit_Plan page lists no holding (or could not be read)."], ["", "msg"], [(1, WIDTH)])
 
@@ -2912,7 +3142,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
          "ticket": ticket_on(),                                     # 1.11.0
          "late_copy": late_copy_on(),                               # 1.12.1
          "owner_days": _env_num("TFB_TAP_OWNER_HOLD_MAX_DAYS", 14, 1, 60),          # 1.14.0 [OWNER-HOLD]
-         "owner_loss": _env_num("TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT", 15, 1, 80)}
+         "owner_loss": _env_num("TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT", 15, 1, 80),
+         "stop_word": stop_word_on()}                               # 1.15.0 [STOP-WORD]
     aligned = _env("TFB_TAP_ALIGN", "on").lower() not in ("off", "0", "false", "no")
     hold_align = aligned and hold_align_on()                        # 1.5.0
     retries, sleep = int(_env_num("TFB_TAP_RETRIES", 3, 0, 5)), sleep or time.sleep
@@ -2924,7 +3155,9 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             held["book"] = _open_book()
         from scripts.daily_plan import _read  # noqa: PLC0415
         b = held["book"]
-        got = {"Exit_Plan": _read(b, "Exit_Plan", "A1:P80"), "Daily_Plan": _read(b, "Daily_Plan", "A1:N6"),
+        # 1.15.0 [STOP-WORD]: column Q is the Exit Plan's "Stop check" (exit_plan 1.13.0)
+        got = {"Exit_Plan": _read(b, "Exit_Plan", "A1:Q80" if k["stop_word"] else "A1:P80"),
+               "Daily_Plan": _read(b, "Daily_Plan", "A1:N6"),
                "Evidence_Board": _read(b, "Evidence_Board", "A1:L120"),
                "Consistency_Check": _read(b, "Consistency_Check", "A1:G60")}
         more: Dict[str, List[List[Any]]] = {}
@@ -2981,6 +3214,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         extra["exit_quiet"] = bool(exit_age is not None and not us_close_between(
             now - _dt.timedelta(hours=exit_age), now))
     holdings, broker_note = read_holdings(pages["Exit_Plan"]), broker_unknown(pages["Exit_Plan"])
+    if k["stop_word"] and extra is not None:                        # 1.15.0 [STOP-WORD]: the capture it was judged on
+        extra["exit_cap_at"] = exit_capture_at(pages["Exit_Plan"])
     if extra is not None and offers_on():                           # 1.9.0: the offers registry
         if offers is None and own_book:
             from core import corporate_offers as _co  # noqa: PLC0415 - stdlib only
@@ -2992,6 +3227,9 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             capture = ibkr_capture.latest(now, out=_out)
         broker = apply_capture(holdings, plan, capture, k["ibkr_max_h"], now)
         extra["broker"] = broker
+        if broker["used"] and k["stop_word"]:                       # 1.15.0 [STOP-WORD]: the Exit Plan's own reading
+            from scripts import exit_plan as _ep  # noqa: PLC0415
+            extra["stop_ev"] = _ep.broker_evidence(capture, now, k["ibkr_max_h"])
         if broker["used"]:
             broker_note = ""                                        # the orders are known: each holding is checked
             if broker["cash"] is not None:                          # None: a reservation could not be priced
@@ -3003,6 +3241,9 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             _out("IBKR capture not used: %s" % broker["why"])
     d = build(holdings, plan, read_evidence(pages["Evidence_Board"]),
               read_consistency(pages["Consistency_Check"]), ages, k, missing, broker_note, extra)
+    if k["stop_word"]:                                              # 1.15.0 [STOP-WORD]: counts only, no symbol
+        _out("stop word (1.15.0, on): %s" % (stop_word_line(d)[0] or "the Exit Plan page carries no stop-check word: "
+                                                                    "the Notes are this page's own reading"))
     if extra is not None and extra.get("owner_mode"):               # 1.14.0 [OWNER-HOLD]: counts only, no symbol
         st = [h["owner"]["state"] for h in d["holdings"] if h.get("owner")]
         _out("owner decisions (%s): %s · %d row(s), %d ignored, %d symbol(s) whose newest row is not a hold · %d hold(s) "

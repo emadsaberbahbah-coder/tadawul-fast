@@ -347,6 +347,8 @@ def test_c9_the_run_the_page_the_ledger_and_the_public_log(monkeypatch, capsys):
     text = _text(b)
     assert "stop check: 1 aligned, 1 broker looser, 1 no stop, 1 not at ibkr" in text
     assert "Stop check: the stop orders working at IBKR (the hourly capture) against the stop of record" in text
+    assert ("never an order; on a row that rule holds, the stops are set beside the floor, the close this page then "
+            "sells on.") in text                                                       # 1.13.2
     # the public log: the counts, and no symbol, price or share count
     assert "stop check (1.13.0, on): 1 aligned, 1 broker looser, 1 no stop, 1 not at ibkr" in out
     assert not re.search(r"QQ[A-D]|91\.00|87\.00", out)
@@ -426,6 +428,29 @@ def test_c9c_the_state_rule_holds_and_a_stop_works_above_its_floor(monkeypatch):
     r2 = _rows(b2)["QQA.US"]
     assert (r2["Action"], r2["Stop check"], r2["Broker stop"]) == ("HOLD", "ALIGNED", "85.00")
     assert "stop check" not in r2["Why"]
+    # 1.13.2: the row's own note sets the stop where its word does - at the floor, not "under the plan's"
+    assert "broker stop 85.00 is at the state rule's floor 85.00 (the stop of record 91.00 is held)" in r2["Why"]
+    assert "is under the plan's" not in r2["Why"] and "is under the plan's" not in r["Why"]
+    assert r2["Why"].count("broker stop ") == 1                 # one note, in the place the 1.0.0 note had
+    assert ep.held_stop_note({"broker_stop": 1234.5, "state_floor": 1230.0, "stop": 1400.0}) == (
+        "broker stop 1,234.50 is at the state rule's floor 1,230.00 (the stop of record 1,400.00 is held)")
+    # the page this run wrote is the one today_action_plan 1.15.0 reads: its floor sentence is unchanged
+    assert "the state rule does not sell it while the close stays above 85.00" in r2["Why"]
+    # a stop within the tolerance of the floor is the same stop: the note still names the floor
+    c3 = cap({"QQA.US": 10.0}, {"QQA.US": [(84.50, 10.0)]})
+    b3 = _book([("QQA.US", "10")])
+    assert ep.run(False, False, book=b3, now=NOW, opener=base.opener, capture=c3, states=states, market=mkt,
+                  market_closes={"us": [(d, 100.0) for d in days(45)]}) == 0
+    r3 = _rows(b3)["QQA.US"]
+    assert r3["Stop check"] == "ALIGNED" and (
+        "broker stop 84.50 is at the state rule's floor 85.00 (the stop of record 91.00 is held)") in r3["Why"]
+    # with the rule off the 1.12.0 page stands: no word, and the 1.0.0 note as it was
+    monkeypatch.setenv("TFB_EXIT_STOP_CHECK", "off")
+    b4 = _book([("QQA.US", "10")])
+    assert ep.run(False, False, book=b4, now=NOW, opener=base.opener, capture=c2, states=states, market=mkt,
+                  market_closes={"us": [(d, 100.0) for d in days(45)]}) == 0
+    r4 = _rows(b4)["QQA.US"]
+    assert "broker stop 85.00 is under the plan's 91.00" in r4["Why"] and "at the state rule's floor" not in r4["Why"]
 
 
 # ----------------------------------------------------------------------------- C10
@@ -486,7 +511,7 @@ def test_c12_workflow_pins_and_lane():
     assert env["TFB_EXIT_STOP_CHECK_TOL_PCT"] == "${{ vars.TFB_EXIT_STOP_CHECK_TOL_PCT || '1' }}"
     assert "# VERSION 1.13.0 (2026-12-08)" in raw and "# VERSION 1.12.0 (2026-12-06)" in raw
     doc = ep.__doc__ or ""
-    assert ep.__version__ in ("1.13.0", "1.13.1") and "1.13.0 (8 Dec 2026)" in doc
+    assert ep.__version__ in ("1.13.0", "1.13.1", "1.13.2") and "1.13.0 (8 Dec 2026)" in doc
     assert "1.13.0 (8 Dec 2026): ONE WORD SAYS WHETHER THE BROKER'S STOP MATCHES THE STOP OF RECORD [STOP-CHECK]" in doc
     for w in ep.STOP_CHECK_WORDS:
         assert "      %s " % w in doc or "      %s\n" % w in doc, w                  # every word is in the header

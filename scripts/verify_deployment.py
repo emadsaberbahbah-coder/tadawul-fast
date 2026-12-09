@@ -604,7 +604,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-08 (pin only): 1.12.0 -> 1.13.0 ([STOP-CHECK] one word per holding says how the stop orders working
     # at IBKR stand against the stop of record; TFB_EXIT_STOP_CHECK, off in the code, on in the workflow).
     # 2026-12-08 (pin only): 1.13.0 -> 1.13.1 (a stop at the state rule's floor reads ALIGNED on a row the rule holds).
-    ("exit_plan", "1.13.1", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
+    # 2026-12-09 (pin only): 1.13.1 -> 1.13.2 (an ALIGNED row the state rule holds says its stop is at the floor).
+    ("exit_plan", "1.13.2", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
     # 2026-11-18 (new script, pinned on arrival): the Holding_Read page - what moved each holding last
     # session (company news, its group or the market) and the next-session read from its own history.
     ("holding_read", "1.0.3", "holding read"),   # 2026-11-23: 1.0.1 no holding in the run log; write quota; 1.0.2 open
@@ -615,7 +616,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-26 (pin only): 1.8.2 -> 1.9.0 (a holding under a standing cash offer whose sale is manual is not asked
     # for a stop: config/corporate_offers.json; TFB_TAP_OFFERS on).
     # 2026-12-06 (pin only): 1.14.0 -> 1.14.1 (the at-the-stop step says what the Exit Plan's state rule does).
-    ("today_action_plan", "1.14.1", "today action plan"),
+    # 2026-12-09 (pin only): 1.14.1 -> 1.15.0 [STOP-WORD] (section B shows the Exit Plan's own stop-check word).
+    ("today_action_plan", "1.15.0", "today action plan"),
     ("plan_archive", "1.1.1", "plan archive"),
     ("ibkr_capture", "1.4.1", "ibkr capture"),   # 2026-12-05: 1.4.1 a buy without a usable price leaves the cash
     # unknown (1.4.0 "unread" orders hold cash; 1.3.0 "lots")

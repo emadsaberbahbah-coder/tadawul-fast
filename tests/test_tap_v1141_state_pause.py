@@ -49,7 +49,7 @@ def test_p3_the_step_keeps_its_kind_urgency_and_levels(monkeypatch):
 
 
 def test_p4_version_and_pins():
-    assert tap.__version__ == "1.14.1" and "1.14.1: [STATE-PAUSE]" in (tap.__doc__ or "")
-    assert '("today_action_plan", "1.14.1", "today action plan")' in (ROOT / "scripts/verify_deployment.py").read_text(
+    assert tap.__version__ in ("1.14.1", "1.15.0") and "1.14.1: [STATE-PAUSE]" in (tap.__doc__ or "")
+    assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
     assert "tests/test_tap_v1141_state_pause.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
