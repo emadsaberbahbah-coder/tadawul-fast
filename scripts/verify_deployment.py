@@ -439,7 +439,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-08 (pin only): 1.44.0 -> 1.45.0 (the state views read each day with the plan's screen of that day)
     # 2026-12-08 (pin only): 1.45.0 -> 1.46.0 (India, South Korea, Taiwan and Malaysia in the market views)
     # 2026-12-08 (pin only): 1.46.0 -> 1.47.0 (the 30 % screen begins with the plan of 8 Dec, CG-30)
-    ("apply_bq_views", "1.47.0", "bigquery looker views"),
+    # 2026-12-09 (pin only): 1.47.0 -> 1.48.0 (v_hit_rate_trial: the Decision page hit rate split, two trials)
+    ("apply_bq_views", "1.48.0", "bigquery looker views"),
     # 2026-10-29 (same rule): 1.0.0 -> 1.1.0 (a series Yahoo serves with one
     # daily bar - ^TASI.SR, 000300.SS - is rebuilt from hourly bars; a history
     # still shorter than MIN_BARS fails and keeps its rows).
@@ -513,7 +514,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # and the cash entry; 21 are read).
     # 2026-11-26 (pin only): 1.1.0 -> 1.2.0 (the gate record joins the registry: v_forward_signal_gates; 22 are read).
     # 2026-11-27 (pin only): 1.2.0 -> 1.2.1 (the sector record is read with its t_adj, views 1.35.0).
-    ("learning_watch", "1.2.1", "learning watch"),
+    # 2026-12-09 (pin only): 1.2.1 -> 1.3.0 (reads v_hit_rate_trial, the trial rows)
+    ("learning_watch", "1.3.0", "learning watch"),
     # 2026-11-27 (new script, pinned on arrival): the workbook grid trim - every tab's allocated grid against its
     # used extent, and (four gates, by hand) the trailing empty rows and columns deleted. Report by default.
     ("trim_workbook_grid", "1.0.0", "workbook grid trim"),

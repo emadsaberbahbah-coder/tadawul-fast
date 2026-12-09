@@ -4,6 +4,13 @@ scripts/learning_watch.py
 ================================================================================
 TFB Learning Watch - every learning record in BigQuery, read every day, in one place
 --------------------------------------------------------------------------------
+v1.3.0 (2026-12-09)
+  1.3.0: one record joins the registry (owner, 9 Dec 2026 11:02 Riyadh, on the MODEL EVIDENCE tile of the Decision
+         page: "46.40% INVESTABLE hit rate ... I need improve this rate to be more better"): v_hit_rate_trial (views
+         1.48.0) - the tile split into its parts, and two trials on the same days: the US names after a calm close
+         cut to BUY and risk LOW against the calm list, and the names the selection chose against the ones it left.
+         Read: the trial rows only (rival IS NOT NULL); records made before 10 Dec 2026 are in-sample. 23 records are
+         read; nothing else changes. The view must be applied first (bq_views --write).
 v1.2.1 (2026-11-27)
   1.2.1: the sector record is read with its test (full project review of 27 Nov 2026, approved by the owner at 14:06
          Riyadh). The page of 27 Nov listed 15 PROVEN rows, all 'beats its market' cells of v_outcome_sector, which
@@ -69,7 +76,7 @@ if _HERE not in sys.path:
 import archive_symbol_deep as asd  # noqa: E402 - same folder: the tested BigQuery loader
 import news_board as nb  # noqa: E402 - same folder: text helpers and the optional-view reader
 
-__version__ = "1.2.1"
+__version__ = "1.3.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -140,6 +147,9 @@ REGISTRY: List[Tuple[str, str, Tuple[str, ...], str, str, str, Optional[str], st
     ("v_forward_signal_gates", "Gates: the names kept out and the names let in",
      ("period", "market_group", "horizon", "gate", "block_reason_class"), "reading", "with_outcome",
      "mean_active_net_pp", "t_adj", "block_reason_class IN ('(admitted)', '(all reasons)') OR with_outcome >= 30"),
+    # v1.3.0 (views 1.48.0): the Decision page hit rate - the narrow US list and the selection, each against its rival
+    ("v_hit_rate_trial", "Hit rate: the narrow US list and the selection, against their rivals",
+     ("period", "horizon", "arm"), "reading", "trial_days", "gap_pp", "t_adj", "rival IS NOT NULL"),
 ]
 GROUPS = ("PROVEN", "AGAINST", "COLLECTING", "NEUTRAL", "IN-SAMPLE")
 # records whose every row is in-sample by their own definition and that carry no period column (Codex P1 on #1074):
