@@ -2,7 +2,14 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.154 (2026-12-09) -- THE DECISION AUDIT WAITS OUT A PASSING FAULT
+# VERSION 1.1.155 (2026-12-09) -- THE SYNC RESULT NAMES ITS READINESS WRITE
+#
+# v1.1.155: run tests/test_sync_readiness_committed.py in the lean lane
+# (run_dashboard_sync 6.75.0 READINESS-RESULT: the readiness write returns
+# whether its keys were committed, the report's summary carries
+# "readiness_committed" and one log line says it; observability only).
+#
+# (1.1.154, 2026-12-09: THE DECISION AUDIT WAITS OUT A PASSING FAULT)
 #
 # v1.1.154: run tests/test_decision_audit_read_retry.py in the lean lane
 # (audit_decision_surface_freshness 1.3.3: every live read waits out a quota
@@ -1827,6 +1834,7 @@ jobs:
             tests/test_sync_status_stamp_retry.py \
             tests/test_sync_stamp_repair.py \
             tests/test_sync_verdict_retry.py \
+            tests/test_sync_readiness_committed.py \
             tests/test_sync_portfolio_route_capacity.py \
             tests/test_sync_watchdog.py \
             tests/test_sync_watchdog_v110.py \
