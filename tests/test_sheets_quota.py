@@ -197,7 +197,7 @@ def test_q7_provider_coverage_waits_out_the_quota_on_a_page_read(capsys):
 
 def test_q9_server_transient_v110():
     """1.1.0 (20 Nov 2026, Today Action Plan run 44810684039: APIError [503])."""
-    assert sq.__version__ == "1.1.0"
+    assert sq.__version__ == "1.2.0"                                             # 1.2.0 adds wait_for_read only
     assert sq.is_server_transient(APIError("APIError: [503]: The service is currently unavailable."))
     assert sq.is_server_transient(RuntimeError("<HttpError 502 when requesting x>"))
     e = RuntimeError("busy")
