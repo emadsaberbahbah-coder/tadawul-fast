@@ -1807,6 +1807,7 @@ jobs:
             tests/test_sync_klg_read_retry.py \
             tests/test_sync_status_stamp_retry.py \
             tests/test_sync_stamp_repair.py \
+            tests/test_sync_verdict_retry.py \
             tests/test_sync_portfolio_route_capacity.py \
             tests/test_sync_watchdog.py \
             tests/test_sync_watchdog_v110.py \
