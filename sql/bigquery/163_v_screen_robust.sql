@@ -20,9 +20,13 @@
 -- next name takes the place):
 --   all names          the list as it is
 --   no deal names      without a name whose result window touches a deal of
---                      v_deal_names: the day of the deal falls on or before
---                      the last day of the window, and the signal day is
---                      before the deal broke. This reads the deal with
+--                      v_deal_names: the window ends after the session
+--                      BEFORE the day of the deal (the result is priced on
+--                      the first bar on or after its nominal end, so a
+--                      window that ends on a weekend or a holiday just
+--                      before the deal is priced on the day of the deal -
+--                      Codex P2 on #1226), and the signal day is before the
+--                      deal broke. This reads the deal with
 --                      hindsight ON PURPOSE - it measures the list without
 --                      the windfall; nobody could have left the name out
 --                      before the offer.
@@ -37,6 +41,12 @@
 --                      list's count that day). top_name and top_share_pct
 --                      (its share of the list's whole sum, when that is
 --                      above zero) stand on this row.
+-- A DAY COUNTS for an arm when at least 4 in 5 of the names on its list
+-- carry a result for the horizon - with a list of 3 or fewer, every one of
+-- them (the coverage rule of v_state_rank_trial; Codex P2 on #1226): a list
+-- is never read from the one name whose result happens to be in. A list of
+-- 1 or 2 names is a list (the screen passed no more that day). The best
+-- name is found on the counted days only.
 -- Per sample (in-sample to 9 Dec 2026 / forward from 10 Dec 2026), horizon
 -- (1W / 2W), set of days and arm: days, name_days, names, left_out (the
 -- name-days the arm took out of the screen's names), the mean daily excess
@@ -58,7 +68,7 @@
 -- otherwise 'ahead, but not proven without what was left out'.
 -- READ ON 9 DEC 2026 (this view's rule, in-sample; mean daily excess of the
 -- list, 2W). Any day, 61 days and 22 names: all names +2.29 pp (t_adj
--- 0.96); no deal names +1.38 (0.53, 15 name-days out); no earnings week
+-- 0.96); no deal names +1.35 (0.53, 17 name-days out); no earnings week
 -- +2.23 (0.80, 23 out); no top name +1.40 (0.35) - the best name is the
 -- deal name, 72 % of the list's whole sum at 2W and 95 % at 1W. After a calm
 -- close, 29 days: +2.29 (0.69); +2.05; +3.11 (0.90); +1.73 on 18 days
@@ -95,11 +105,11 @@ se AS (
 sd AS (
   SELECT
     e.d, e.symbol, e.state, e.u, e.excess_1w_pp, e.excess_2w_pp, e.ned,
-    LOGICAL_OR(g.jump_date IS NOT NULL AND DATE_ADD(e.d, INTERVAL 7 DAY) >= g.jump_date) AS deal_1w,
+    LOGICAL_OR(g.jump_date IS NOT NULL AND DATE_ADD(e.d, INTERVAL 7 DAY) > g.before_date) AS deal_1w,
     LOGICAL_OR(g.jump_date IS NOT NULL) AS deal_2w
   FROM se e
   LEFT JOIN `{{DS}}.v_deal_names` g
-    ON g.symbol = e.symbol AND DATE_ADD(e.d, INTERVAL 14 DAY) >= g.jump_date
+    ON g.symbol = e.symbol AND DATE_ADD(e.d, INTERVAL 14 DAY) > g.before_date
       AND e.d < IFNULL(g.break_date, DATE '9999-12-31')
   GROUP BY e.d, e.symbol, e.state, e.u, e.excess_1w_pp, e.excess_2w_pp, e.ned
 ),
@@ -130,17 +140,22 @@ r0 AS (
 ),
 r1 AS (
   SELECT r0.*,
-    IF(rk0 <= 3 AND xs IS NOT NULL,
-       SAFE_DIVIDE(xs, COUNTIF(rk0 <= 3 AND xs IS NOT NULL) OVER (PARTITION BY period, horizon, days_set, d)),
-       0) AS part
+    COUNTIF(rk0 <= 3) OVER dw AS sel0,
+    COUNTIF(rk0 <= 3 AND xs IS NOT NULL) OVER dw AS res0
   FROM r0
+  WINDOW dw AS (PARTITION BY period, horizon, days_set, d)
+),
+r1p AS (
+  SELECT r1.*,
+    IF(rk0 <= 3 AND xs IS NOT NULL AND res0 * 5 >= sel0 * 4, SAFE_DIVIDE(xs, res0), NULL) AS part
+  FROM r1
 ),
 r2 AS (
-  SELECT r1.*,
+  SELECT r1p.*,
     SUM(part) OVER (PARTITION BY period, horizon, days_set, symbol) AS name_sum,
     SUM(part) OVER (PARTITION BY period, horizon, days_set) AS list_sum,
-    COUNTIF(rk0 <= 3 AND xs IS NOT NULL) OVER (PARTITION BY period, horizon, days_set, symbol) AS name_n
-  FROM r1
+    COUNT(part) OVER (PARTITION BY period, horizon, days_set, symbol) AS name_n
+  FROM r1p
 ),
 r3 AS (
   SELECT r2.*,
@@ -167,19 +182,27 @@ ranked AS (
        NULL) AS rk
   FROM armed
 ),
-seen AS (
+cov AS (
   SELECT ranked.*,
-    IF(rk <= 3 AND xs IS NOT NULL,
-       ROW_NUMBER() OVER (PARTITION BY period, horizon, days_set, arm, symbol, (rk <= 3 AND xs IS NOT NULL)
-                          ORDER BY d),
-       NULL) AS nth
+    COUNTIF(rk <= 3) OVER aw AS sel,
+    COUNTIF(rk <= 3 AND xs IS NOT NULL) OVER aw AS res
   FROM ranked
+  WINDOW aw AS (PARTITION BY period, horizon, days_set, arm, d)
+),
+seen AS (
+  SELECT cov.*,
+    IF(rk <= 3 AND xs IS NOT NULL AND res * 5 >= sel * 4,
+       ROW_NUMBER() OVER (PARTITION BY period, horizon, days_set, arm, symbol,
+                          (rk <= 3 AND xs IS NOT NULL AND res * 5 >= sel * 4) ORDER BY d),
+       NULL) AS nth
+  FROM cov
 ),
 day AS (
   SELECT
     period, horizon, horizon_days, days_set, arm, arm_order, d,
     AVG(IF(rk <= 3, xs, NULL)) AS m,
-    COUNT(IF(rk <= 3, xs, NULL)) AS k,
+    ANY_VALUE(res) AS k,
+    ANY_VALUE(sel) AS sel,
     COUNTIF(NOT take) AS left_out,
     COUNTIF(nth = 1) AS new_names,
     ANY_VALUE(top_name) AS top_name,
@@ -192,7 +215,7 @@ dh AS (
   SELECT day.*,
     NTILE(2) OVER (PARTITION BY period, horizon, days_set, arm ORDER BY d) AS half
   FROM day
-  WHERE k >= 1
+  WHERE k >= 1 AND k * 5 >= sel * 4
 ),
 agg AS (
   SELECT

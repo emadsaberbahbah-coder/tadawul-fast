@@ -22,8 +22,12 @@
 --   the 5 sessions after it all traded (a range above zero), moved 1.2 % a
 --     day or less on average and 0.4 times the range before or less;
 --   every close of those 5 sessions stayed within 3 % of the day's close.
--- The deal is CONFIRMED on the fifth session after (confirmed_date): no
--- reader could know it from the bars before that day. It stands until the
+-- before_date is the session before the day of the deal: a result whose
+-- window ends after it was priced on the deal (the outcome engine takes the
+-- first bar on or after its nominal end, so a window that ends on a weekend
+-- or a holiday just before the deal is priced on the day of the deal - Codex
+-- P2 on #1226). The deal is CONFIRMED on the fifth session after
+-- (confirmed_date): no reader could know it from the bars before that day. It stands until the
 -- first close more than 10 % from the day's close (break_date: the deal
 -- failed, was re-priced or the bars went elsewhere); pinned_now marks a deal
 -- with no such close. A name bought out leaves the archive with its last
@@ -42,7 +46,7 @@
 -- Research view: the live system never reads BigQuery; no decision, gate,
 -- count or broker action depends on it. Observe only: never an order.
 CREATE OR REPLACE VIEW `{{DS}}.v_deal_names`
-OPTIONS (description = "TFB deal names v1 (9 Dec 2026): the names whose price a cash deal has pinned, found from v_bars_clean alone - a close 10 % or more above the close before, after 20 sessions that moved 0.8 % a day or more, followed by 5 traded sessions that moved 1.2 % a day or less and 0.4 times the range before or less, every close within 3 % of the day's close - with the day of the deal, the day it is confirmed (the fifth session after), the first close more than 10 % away (break_date) and pinned_now. Marks a windfall for the performance measures, never a signal. Research only.")
+OPTIONS (description = "TFB deal names v1 (9 Dec 2026): the names whose price a cash deal has pinned, found from v_bars_clean alone - a close 10 % or more above the close before, after 20 sessions that moved 0.8 % a day or more, followed by 5 traded sessions that moved 1.2 % a day or less and 0.4 times the range before or less, every close within 3 % of the day's close - with the day of the deal, the session before it (before_date), the day it is confirmed (the fifth session after), the first close more than 10 % away (break_date) and pinned_now. Marks a windfall for the performance measures, never a signal. Research only.")
 AS
 WITH b AS (
   SELECT symbol, basis, date, close AS c, SAFE_DIVIDE(high - low, close) AS rng
@@ -54,6 +58,7 @@ f AS (
     date,
     c,
     SAFE_DIVIDE(c, LAG(c) OVER w) - 1 AS jump,
+    LAG(date) OVER w AS before_date,
     AVG(rng) OVER (w ROWS BETWEEN 20 PRECEDING AND 1 PRECEDING) AS rng_before,
     COUNT(rng) OVER (w ROWS BETWEEN 20 PRECEDING AND 1 PRECEDING) AS n_before,
     AVG(rng) OVER (w ROWS BETWEEN 1 FOLLOWING AND 5 FOLLOWING) AS rng_after,
@@ -67,7 +72,8 @@ f AS (
   WINDOW w AS (PARTITION BY symbol, basis ORDER BY date)
 ),
 hit AS (
-  SELECT symbol, date AS jump_date, confirmed_date, c AS deal_close, jump, rng_before, rng_after, last_bar_date
+  SELECT symbol, date AS jump_date, before_date, confirmed_date, c AS deal_close, jump, rng_before, rng_after,
+    last_bar_date
   FROM f
   WHERE jump >= 0.10
     AND n_before >= 15 AND rng_before >= 0.008
@@ -85,6 +91,7 @@ brk AS (
 SELECT
   h.symbol,
   h.jump_date,
+  h.before_date,
   h.confirmed_date,
   ROUND(100 * h.jump, 1) AS jump_pct,
   h.deal_close,

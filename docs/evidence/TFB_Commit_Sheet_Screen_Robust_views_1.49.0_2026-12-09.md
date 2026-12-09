@@ -21,7 +21,7 @@ A session is the day of a deal when all of these hold, per symbol and price basi
 - the 5 sessions after it all traded, moved 1.2 % a day or less on average, and 0.4 times the range before or less;
 - every close of those 5 sessions stayed within 3 % of the day's close.
 
-The deal is confirmed on the fifth session after. It stands until the first close more than 10 % from the day's close (`break_date`).
+The deal is confirmed on the fifth session after. It stands until the first close more than 10 % from the day's close (`break_date`). The view also gives the session before the day of the deal (`before_date`).
 
 Read on 9 Dec: two deals in the whole bar archive, both offers for US names. One is of Nov 2025 (+27 %, broken in Aug 2026) and one of Nov 2026 (+16 %, pinned now). Loosening the rule to 8 %, 2 % and no ratio brings in illiquid lines and price-limit days, not deals.
 
@@ -36,9 +36,14 @@ Four arms, each ranked again after its names are taken out:
 | Arm | What is left out | Look-ahead |
 |---|---|---|
 | all names | nothing | none |
-| no deal names | a name whose result window touches a deal of `v_deal_names` | hindsight, on purpose: it measures the list without the windfall |
+| no deal names | a name whose result window ends after the session before a deal of `v_deal_names` | hindsight, on purpose: it measures the list without the windfall |
 | no earnings week | a name whose next earnings date is 0 to 7 days ahead on the newest calendar snapshot before the day | none: this is the plan's own earnings gate |
 | no top name | the one name that added most to the list in that sample, horizon and set of days | none needed: it reads the record |
+
+Two rules come from the review of this PR (Codex P2 on #1226):
+
+- **Coverage.** A day counts for an arm only when at least 4 in 5 of the names on its list carry a result for the horizon. With a list of 3 or fewer that means every one of them. A list is never read from the one name whose result happens to be in. This is the coverage rule of `v_state_rank_trial`.
+- **The deal window.** A result is priced on the first bar on or after its nominal end. So a window that ends on a weekend or a holiday just before the deal is priced on the day of the deal. The arm therefore leaves out a name when its window ends after the session before the deal. On 9 Dec this moved 2 more name-days out of the 2W list (17, was 15).
 
 The verdict is the fixed one of `v_state_rank_trial` (thin / ahead / behind / no edge / unstable), with t_adj = mean / sd × √(days / horizon days) on 7 and 14 calendar days.
 
@@ -49,7 +54,7 @@ The verdict is the fixed one of `v_state_rank_trial` (thin / ahead / behind / no
 | Days | Arm | days | gap pp | t_adj | reading |
 |---|---|---|---|---|---|
 | any day | all names | 61 | +2.29 | 0.96 | in-sample: no edge |
-| any day | no deal names | 61 | +1.38 | 0.53 | in-sample: no edge |
+| any day | no deal names | 61 | +1.35 | 0.53 | in-sample: no edge |
 | any day | no earnings week | 59 | +2.23 | 0.80 | in-sample: no edge |
 | any day | no top name | 50 | +1.40 | 0.35 | in-sample: no edge |
 | after a calm close | all names | 29 | +2.29 | 0.69 | in-sample: no edge |
@@ -83,7 +88,7 @@ No recommendation, gate, rank, count or order changes. The live system never rea
 - `tests/test_bq_views.py`:
   - the hashes of the two views;
   - the order of files and objects, where each tail index moves by two;
-  - case v78: the deal rule modelled in Python on made-up bars (pinned, broken, still moving, illiquid, under 10 %, drifting, untraded); the screen, the no-look-ahead calendar join, the hindsight of the deal arm, the four arms and the verdict; the reading modelled in Python and classified by Learning Watch; no symbol in either file.
+  - case v78: the deal rule modelled in Python on made-up bars (pinned, broken, still moving, illiquid, under 10 %, drifting, untraded); the deal window checked against the engine's "first bar on or after" rule on a made-up calendar with a weekend and a holiday; the coverage rule; the screen, the no-look-ahead calendar join, the four arms and the verdict; the reading modelled in Python and classified by Learning Watch; no symbol in either file.
 - `tests/test_forecast_record.py`: the order after `v_forecast_record`.
 - `tests/test_learning_watch.py`: 24 records, the words of the new record, and that it reads no symbol.
 

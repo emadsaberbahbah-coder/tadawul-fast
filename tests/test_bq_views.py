@@ -444,8 +444,8 @@ PENDING = {
     "v_hit_rate_trial": "81bae81043f6cf951f33fbb88f0f48ddf312a21d6f5f1d5c4595b94406273cab",
     # apply_bq_views 1.49.0 (9 Dec 2026): the names a deal has pinned, and the plan's screen without them, without an
     # earnings week and without its best name (research only)
-    "v_deal_names": "a4d956f6a5bd0c5ed828406eb9244d00d0a8c468558473d1fe1ba56b7de02d0f",
-    "v_screen_robust": "d7efdf0541a3654a17995d582995b3ae2f3914cb402a5556ebf7596fa8983b39",
+    "v_deal_names": "58538aba439f744e4461f1e28c39993ef51f754d46ded3d13f2e3b28ac4ee05a",
+    "v_screen_robust": "673e30f374094247c3c2211dd1452cd06ed6503bc8d5aae31ec9099690b70968",
 }
 EXPECTED_ORDER = [
     "f_cell", "f_num", "f_ts", "f_col", "f_at", "f_ts_utc",
@@ -5523,6 +5523,7 @@ def case_v78():
                  "AVG(rng) OVER (w ROWS BETWEEN 20 PRECEDING AND 1 PRECEDING) AS rng_before",
                  "AVG(rng) OVER (w ROWS BETWEEN 1 FOLLOWING AND 5 FOLLOWING) AS rng_after",
                  "LEAD(date, 5) OVER w AS confirmed_date",
+                 "LAG(date) OVER w AS before_date",                         # the session before the day of the deal
                  "WHERE jump >= 0.10\n    AND n_before >= 15 AND rng_before >= 0.008\n"
                  "    AND n_after = 5 AND rng_after_min > 0\n"
                  "    AND rng_after <= 0.012 AND rng_after <= 0.4 * rng_before\n"
@@ -5563,13 +5564,31 @@ def case_v78():
     assert "IFNULL(DATE_DIFF(s.ned, s.d, DAY) BETWEEN 0 AND 7, FALSE) AS earn_week" in rc
     import daily_plan as dp
     assert 'int(_env_num("TFB_PLAN_EARN_DAYS", 7, 0, 30))' in Path(dp.__file__).read_text(encoding="utf-8")
-    # ---- the deal arm reads the deal with hindsight, on purpose: the window touches the day of the deal
-    for frag in ("ON g.symbol = e.symbol AND DATE_ADD(e.d, INTERVAL 14 DAY) >= g.jump_date\n"
+    # ---- the deal arm reads the deal with hindsight, on purpose. Codex P2 on #1226: the result is priced on the first
+    # bar on or after its nominal end, so the window touches the deal when it ends after the session BEFORE the deal
+    for frag in ("ON g.symbol = e.symbol AND DATE_ADD(e.d, INTERVAL 14 DAY) > g.before_date\n"
                  "      AND e.d < IFNULL(g.break_date, DATE '9999-12-31')",
-                 "LOGICAL_OR(g.jump_date IS NOT NULL AND DATE_ADD(e.d, INTERVAL 7 DAY) >= g.jump_date) AS deal_1w",
+                 "LOGICAL_OR(g.jump_date IS NOT NULL AND DATE_ADD(e.d, INTERVAL 7 DAY) > g.before_date) AS deal_1w",
                  "LOGICAL_OR(g.jump_date IS NOT NULL) AS deal_2w"):
         assert frag in rc, frag
+    assert "g.jump_date)" not in rc.replace("g.jump_date IS NOT NULL)", "")     # no window is cut at the day of the deal
     assert "This reads the deal with" in rob.template and "hindsight ON PURPOSE" in rob.template
+    engine = bv._code({o.name: o for o in all_objs}["v_outcome_engine"].template)
+    assert "IF(b.date >= DATE_ADD(r.recorded_day, INTERVAL 7 DAY)" in engine and "ORDER BY b.date LIMIT 1" in engine
+    # the same in Python on a made-up calendar: weekdays, less a holiday on the Friday before a Monday deal
+    day0 = dt.date(2026, 3, 2)                                             # a Monday
+    holiday, jump = dt.date(2026, 3, 27), dt.date(2026, 3, 30)
+    sessions = [day0 + dt.timedelta(days=i) for i in range(60)
+                if (day0 + dt.timedelta(days=i)).weekday() < 5 and day0 + dt.timedelta(days=i) != holiday]
+    before = max(x for x in sessions if x < jump)                          # Thursday 26 March
+    assert before == dt.date(2026, 3, 26)
+    for back in range(1, 25):
+        for hd in (7, 14):
+            sig = jump - dt.timedelta(days=back)
+            end_bar = min(x for x in sessions if x >= sig + dt.timedelta(days=hd))      # the engine's bar
+            assert (sig + dt.timedelta(days=hd) > before) == (end_bar >= jump), (sig, hd)
+    thu = dt.date(2026, 3, 20)                                             # 1W ends on the holiday: priced on the deal
+    assert thu + dt.timedelta(days=7) == holiday < jump and thu + dt.timedelta(days=7) > before
     # ---- the four arms, each ranked again after its names are taken out
     for frag in ("STRUCT('all names' AS arm, 1 AS arm_order, TRUE AS take)",
                  "('no deal names', 2, NOT IFNULL(r.deal, FALSE))",
@@ -5579,6 +5598,12 @@ def case_v78():
                  "symbol),\n       NULL) AS rk",
                  "AVG(IF(rk <= 3, xs, NULL)) AS m",
                  "SUM(part) OVER (PARTITION BY period, horizon, days_set, symbol) AS name_sum",
+                 # Codex P2 on #1226: a day counts when at least 4 in 5 of the list's names carry a result
+                 "COUNTIF(rk <= 3) OVER aw AS sel", "COUNTIF(rk <= 3 AND xs IS NOT NULL) OVER aw AS res",
+                 "WINDOW aw AS (PARTITION BY period, horizon, days_set, arm, d)",
+                 "WHERE k >= 1 AND k * 5 >= sel * 4",
+                 "IF(rk0 <= 3 AND xs IS NOT NULL AND res0 * 5 >= sel0 * 4, SAFE_DIVIDE(xs, res0), NULL) AS part",
+                 "COUNT(part) OVER (PARTITION BY period, horizon, days_set, symbol) AS name_n",
                  "SAFE_DIVIDE(m, sd) * SQRT(days / horizon_days) AS t_adj",
                  "NTILE(2) OVER (PARTITION BY period, horizon, days_set, arm ORDER BY d) AS half"):
         assert frag in rc, frag
@@ -5626,6 +5651,11 @@ def case_v78():
                  "      THEN 'works: ahead of the market, also without deal names, earnings week and its best name'",
                  "WHEN w.word = 'ahead' THEN 'ahead, but not proven without what was left out'"):
         assert frag in rc, frag
+    for sel, res, counts in ((3, 3, True), (3, 2, False), (3, 1, False), (2, 2, True), (2, 1, False), (1, 1, True),
+                             (1, 0, False), (5, 4, True), (5, 3, False)):
+        assert (res >= 1 and res * 5 >= sel * 4) == counts, (sel, res)    # with 3 names or fewer: every one of them
+    trial = bv._code(objs["v_state_rank_trial"].template)
+    assert "ups_n * 5 >= ups_k * 4" in trial                               # the same coverage rule
     # ---- every row is there from the first day: 2 samples x 2 horizons x 2 sets of days x 4 arms
     for frag in ("UNNEST(['in-sample to 9 Dec 2026', 'forward from 10 Dec 2026']) AS period",
                  "UNNEST(['1W', '2W']) AS horizon", "UNNEST(['any day', 'after a calm close']) AS days_set",

@@ -14,8 +14,8 @@ names whose price a deal has pinned, found from v_bars_clean alone - a close
 10 % or more above the close before, after 20 sessions that moved 0.8 % a
 day or more, followed by 5 traded sessions that moved 1.2 % a day or less
 and 0.4 times the range before or less, every close within 3 % - with the
-day of the deal, the day it is confirmed (the fifth session after) and the
-first close more than 10 % away. No symbol is written anywhere. Read on 9
+day of the deal, the session before it, the day it is confirmed (the fifth
+session after) and the first close more than 10 % away. No symbol is written anywhere. Read on 9
 Dec: two deals in the bar archive. v_screen_robust (163): the first 3 names
 by analyst upside that today's screen passes each US signal day, on any day
 and after a calm close, read four ways - all names, no deal names (with
@@ -24,8 +24,13 @@ plan's own gate, from the calendar of the day before) and no top name (the
 one name that added most) - per sample (in-sample to 9 Dec, forward from 10
 Dec) and horizon (1W / 2W) with the fixed verdict of v_state_rank_trial;
 the 'all names' row reads 'works' only when the three other arms are ahead
-too (a gap above zero and a t_adj of 1 or more). Read on 9 Dec, 2W, any
-day: +2.29 pp with every name (t_adj 0.96), +1.38 without deal names,
+too (a gap above zero and a t_adj of 1 or more). Two rules from the review
+of #1226 (Codex P2): a day counts for an arm only when at least 4 in 5 of
+its list's names carry a result (with 3 names or fewer, all of them), and a
+window touches a deal when it ends after the session BEFORE the day of the
+deal, because a result is priced on the first bar on or after its nominal
+end. Read on 9 Dec, 2W, any
+day: +2.29 pp with every name (t_adj 0.96), +1.35 without deal names,
 +1.40 without the best name, which carries 72 % of the list's sum - nothing
 is proven with it or without it. The same record answers why losers pass:
 a third of the screened calls that ended 10 pp behind sat in an earnings
