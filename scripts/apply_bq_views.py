@@ -2,8 +2,29 @@
 # scripts/apply_bq_views.py
 """
 ================================================================================
-TFB BigQuery Looker views - v1.47.0 (program register C8, Phase 2)
+TFB BigQuery Looker views - v1.48.0 (program register C8, Phase 2)
 ================================================================================
+v1.48.0 (9 Dec 2026, the hit rate of the Decision page, split and put on
+trial). WHY (owner, 9 Dec 2026 11:02 Riyadh, on the MODEL EVIDENCE tile:
+"46.40% INVESTABLE hit rate ... since 2026-11-10: 28.9% (n 253) ... I need
+improve this rate to be more better"): one new view, research only.
+v_hit_rate_trial (161): every INVESTABLE record the sheet scored (the
+tile's own count), split into arms - A the tile, B without Tadawul, C US, D
+US after a calm close (the state of the last US session before the record,
+at most 5 days old), E D with BUY and risk LOW, F the US names the
+selection chose, G the ones it left - per sample (in-sample to 9 Dec,
+forward from 10 Dec) and horizon, with two trials on the same days (E
+against D, F against G) read by the fixed verdict of v_state_rank_trial
+(thin / ahead / behind / no edge / unstable; ahead also needs the hit gap at
+or above zero). Read on 9 Dec: the tile is 46.4 %, 50.3 % without Tadawul,
+51.7 % for US after a calm close; E reads 64.0 % but only 'unstable' or
+'thin' against D on the same days; F is below G at every horizon without
+proof. The overlap adjustment counts calendar days (7 / 14 / 30 / 91, as
+v_signal_edge_daily: the records fall on calendar days; Codex P2 on
+#1225). Learning Watch 1.3.0 reads the trial rows. No existing view changes;
+no gate, rank or order changes. Rollback: git revert, then bq_views write
+(the view can be dropped by hand; nothing in the live system reads it).
+
 v1.47.0 (8 Dec 2026, the 30 % screen begins with the plan of 8 Dec). WHY
 (the outside review's second round of 8 Dec 2026, CG-30, checked on the
 plan's own frozen rows): views 1.45.0 put the change of the Daily Plan's
@@ -957,7 +978,7 @@ import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.47.0"
+__version__ = "1.48.0"
 
 PLACEHOLDER = "{{DS}}"
 DEFAULT_PROJECT = "project-2e3530e6-2311-4aa3-b36"
