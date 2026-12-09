@@ -2,7 +2,17 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.153 (2026-12-09) -- ONE WORD FOR ONE WORKING STOP
+# VERSION 1.1.154 (2026-12-09) -- THE DECISION AUDIT WAITS OUT A PASSING FAULT
+#
+# v1.1.154: run tests/test_decision_audit_read_retry.py in the lean lane
+# (audit_decision_surface_freshness 1.3.3: every live read waits out a quota
+# answer, a passing 5xx, a time-out or the busy workbook's 404, through the
+# coverage audit's own waited read; audit_full_refresh_coverage 1.3.5: the
+# same four faults; finalize_decision_publication 1.2.1 and
+# release_decision_feed 1.4.4: an audit that ended on a fatal is named in
+# the log, in a public form).
+#
+# (1.1.153, 2026-12-09: ONE WORD FOR ONE WORKING STOP)
 #
 # v1.1.153: run tests/test_tap_v1150_stop_word.py (today_action_plan 1.15.0
 # [STOP-WORD]: the holdings table shows the Exit Plan's own stop-check word,
@@ -1889,6 +1899,7 @@ jobs:
             tests/test_decision_surface_freshness.py \
             tests/test_final_decision_publication.py \
             tests/test_final_finding_codes.py \
+            tests/test_decision_audit_read_retry.py \
             tests/test_final_publication_workflow.py \
             tests/test_matrix_validation_scope.py \
             tests/test_release_decision_feed.py \

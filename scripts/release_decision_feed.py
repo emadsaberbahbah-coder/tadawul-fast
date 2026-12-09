@@ -1,6 +1,22 @@
 #!/usr/bin/env python3
 """Release one audited decision-feed cell from the final veto to EXECUTABLE.
 
+VERSION 1.4.4 (2026-12-09) -- AN AUDIT THAT ENDED ON A FATAL SAYS SO IN THE LOG.
+Run 48302226056 (9 Dec 15:30 Riyadh), the first release after a clean sync, was
+not accepted: audit exit codes [0, 3], blocker "decision_failed", and in the log
+"fatal": null. That key is this script's own fault. The decision audit's own
+reason was nested in the release artifact, and the log gave no word of it (by
+the code it was "live read failed": the coverage audit beside it met the
+per-minute read quota in that second and waited it out). When an audit of the verdict ended on a fatal, main() now prints one
+line - "[RELEASE-DIAG] audit fatal: decision: live read failed: HttpError (quota
+answer)" - and the result carries the same under "audit_fatals"
+(finalize_decision_publication 1.2.1 audit_fatals: the audit's label, the
+fault's type and its kind; never the fault's own message). A result with no such
+fatal prints and carries exactly what 1.4.3 did. The fault itself is closed at
+its source: audit_decision_surface_freshness 1.3.3 waits out a passing Sheets
+fault on every read, as the coverage audit does. No gate, rule, value, slot or
+exit code changes.
+
 VERSION 1.4.3 (2026-11-23) -- A QUOTA ANSWER IS TRIED A SECOND TIME. The
 writer-start supersede step of the dashboard sync run 45105656708 (23 Nov 04:23
 UTC) ended exit 3 "layout_fault" on HTTP 429 "Read requests per minute per
@@ -336,7 +352,7 @@ from core.secret_redaction import safe_error_text  # noqa: E402
 from scripts import audit_decision_surface_freshness as freshness  # noqa: E402
 from scripts import finalize_decision_publication as final  # noqa: E402
 
-SCRIPT_VERSION = "1.4.3"
+SCRIPT_VERSION = "1.4.4"
 # v1.4.1: one retry of the first key-block read on a transient fault.
 READ_RETRY_ENV = "TFB_RELEASE_READ_RETRY_S"
 READ_RETRY_DEFAULT_S = 5.0
@@ -1430,6 +1446,10 @@ def main(argv=None) -> int:
     except Exception as exc:  # noqa: BLE001
         result = {"script_version": SCRIPT_VERSION, "exit_code": 3, "outcome": "fatal",
                   "fatal": safe_error_text(exc), "feed_promoted": False, "released": False}
+    fatals = final.audit_fatals(result)                             # v1.4.4: an audit's own fatal, in a public form
+    if fatals:
+        result["audit_fatals"] = fatals
+        print("[RELEASE-DIAG] audit fatal: " + "; ".join(fatals), flush=True)
     text = json.dumps(result, ensure_ascii=True, default=str, indent=2)
     Path(args.json_out).write_text(text + "\n", encoding="utf-8")
     print(json.dumps({key: result.get(key) for key in (

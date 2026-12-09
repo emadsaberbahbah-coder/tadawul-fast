@@ -100,7 +100,7 @@ def _report():
 
 
 def test_coverage_version():
-    assert coverage.VERSION == "1.3.4"
+    assert coverage.VERSION == "1.3.5"                # 1.3.5 (9 Dec): the read rule; public_payload() is 1.3.4's
 
 
 def test_coverage_public_payload_has_no_holding_symbol():

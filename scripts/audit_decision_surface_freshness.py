@@ -8,6 +8,20 @@ because its own status text says ``ok``.
 
 No provider call and no Google Sheet write is performed.
 
+VERSION 1.3.3 (2026-12-09) — a passing Sheets fault is waited out here too. The
+release run of 9 Dec 15:30 Riyadh (48302226056) was the first after a clean sync.
+Its two audits read the workbook in the same second. The coverage audit met the
+per-minute read quota, waited 65 s, read again and passed (exit 0). This audit
+had no wait: it ended exit 3 with no finding and no run stamp, the mark of a live
+read that raised ("live read failed"; its own words were in an artifact the review
+could not open). The release was refused on the bare blocker "decision_failed" and
+the feed stayed NOT ACTIONABLE. Every live read now goes through the coverage audit's own waited read
+(audit_full_refresh_coverage._read_with_retry, 1.3.5): a quota answer, a passing
+5xx, a time-out or the busy workbook's HTTP 404 is waited out and read again, at
+most twice; any other error, and a third fault, ends the audit exactly as before
+(fatal, exit 3, not executable). Reads only; no rule, floor, finding or exit code
+changes.
+
 VERSION 1.3.2 — an opportunity-pool shortfall is accepted only when a native
 per-symbol exclusion receipt agrees with independently crossbound complete
 source grids, source cohort and first-page ownership. Physical membership
@@ -63,7 +77,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
-import inspect
 import json
 import math
 import os
@@ -78,13 +91,15 @@ for _path in (Path(__file__).resolve().parent, Path(__file__).resolve().parent.p
     if str(_path) not in sys.path:
         sys.path.insert(0, str(_path))
 
-from scripts.audit_full_refresh_coverage import parse_dt, parse_dt_precision, resolve_reader, s  # noqa: E402
+from scripts.audit_full_refresh_coverage import (  # noqa: E402
+    _read_with_retry, parse_dt, parse_dt_precision, resolve_reader, s,
+)
 from core.data_validity import coverage_validity  # noqa: E402
 
 if TYPE_CHECKING:
     from scripts.approved_universe_scope import ScopePolicy
 
-VERSION = "1.3.2"
+VERSION = "1.3.3"
 SOURCE_SCOPE_BOUND = 20050
 SOURCE_SCOPE_RANGE = f"A1:EZ{SOURCE_SCOPE_BOUND}"
 POOL_PAGES = ("Market_Leaders", "Global_Markets", "Commodities_FX", "Mutual_Funds")
@@ -799,10 +814,8 @@ def audit_surfaces(
 
 
 async def _read_range(reader: Callable[..., Any], spreadsheet_id: str, a1: str) -> list[list[Any]]:
-    loop = asyncio.get_running_loop()
-    value = await loop.run_in_executor(None, lambda: reader(spreadsheet_id, a1))
-    if inspect.isawaitable(value):
-        value = await value
+    # 1.3.3: the coverage audit's waited read - a passing Sheets fault is read again, at most twice
+    value = await _read_with_retry(reader, spreadsheet_id, a1)
     if not isinstance(value, list):
         raise TypeError(f"read_range for {a1} did not return a list")
     return [list(row) if isinstance(row, (list, tuple)) else [row] for row in value]
