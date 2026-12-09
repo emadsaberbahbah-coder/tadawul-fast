@@ -3,9 +3,24 @@
 """
 scripts/run_dashboard_sync.py
 ================================================================================
-TADAWUL FAST BRIDGE — DASHBOARD SYNC RUNNER (v6.74.0)
+TADAWUL FAST BRIDGE — DASHBOARD SYNC RUNNER (v6.75.0)
 ================================================================================
 PRODUCTION-HARDENED | ASYNC | NON-BLOCKING | COMPILEALL-SAFE | SCHEMA-FIRST
+
+v6.75.0 - the result says whether the readiness keys were committed (2026-12-09)
+================================================================================
+The readiness write is fail-open: on 8-9 Dec three syncs ended with their keys
+not written, and nothing in the run's own result said so - the one sign was an
+annotation in the log. _write_upstream_verdict now returns what happened: True
+when every readiness key of this run was written (a 'TFB Feed <page>' key per
+required page among its results, and 'TFB Upstream Feed Diagnostic'), False
+when the write was tried and a key is not known to be written (the key block
+was not read, a write failed, the layout self-check refused, or no free slot),
+None when the writer did not run. The report's summary carries it as
+"readiness_committed" and one log line says it: "[UPSTREAM-VERDICT v6.75.0]
+readiness_committed=true | run=N". A run in which the writer did not run
+prints no line and its report has no such key. Observability only: nothing is
+read or written that v6.74.0 did not, and no gate, wait or exit code changes.
 
 v6.74.0 - the readiness keys survive a busy workbook (2026-12-09)
 ================================================================================
@@ -2226,7 +2241,17 @@ except ModuleNotFoundError:  # direct ``python scripts/run_dashboard_sync.py``
 # Zero functions removed; additive only; every new behavior ENV-gated with
 # defaults preserving v6.44.1 byte-identically.
 # =============================================================================
-SCRIPT_VERSION = "6.74.0"
+SCRIPT_VERSION = "6.75.0"
+# v6.75.0 (2026-12-09) - READINESS-RESULT [the result names the readiness write]:
+#   WHY: the readiness write is fail-open and returned nothing, so a run whose
+#   keys were not written (three in a row on 8-9 Dec) had the same report as
+#   one whose keys were. FIX: _write_upstream_verdict returns True / False /
+#   None (written / tried and not known written / did not run);
+#   _write_upstream_verdict_once lists the readiness keys it could not place
+#   in the optional `missed`; RunSummary.readiness_committed goes into the
+#   report's summary when the writer ran, and _readiness_line() is logged.
+#   Nothing else changes: the same reads, writes, annotations and exit code.
+#   Rollback: git revert.
 # v6.74.0 (2026-12-09) - VERDICT-RETRY [readiness keys, busy workbook]:
 #   WHY: runs 48047782012, 48141297972 and 48220463249 wrote and stamped
 #   Global_Markets, then lost the ONE read of _Status L:M that
@@ -3327,9 +3352,13 @@ class RunSummary:
     skipped: int = 0
     total_rows_written: int = 0
     total_rows_failed: int = 0
+    # v6.75.0 [READINESS-RESULT]: what _write_upstream_verdict returned - True
+    # (every readiness key of this run written), False (tried, not known
+    # written), None (the writer did not run).
+    readiness_committed: Optional[bool] = None
 
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out = {
             "version": self.version,
             "start_utc": self.start_utc,
             "end_utc": self.end_utc,
@@ -3342,6 +3371,9 @@ class RunSummary:
             "total_rows_written": self.total_rows_written,
             "total_rows_failed": self.total_rows_failed,
         }
+        if self.readiness_committed is not None:   # v6.75.0: only when the writer ran
+            out["readiness_committed"] = bool(self.readiness_committed)
+        return out
 
 
 # -----------------------------------------------------------------------------
@@ -10721,8 +10753,17 @@ def _verdict_is_transient(err: Exception) -> bool:
     return _is_transient_write_error(err) or (_VERDICT_BUSY_NOT_FOUND in str(err or "").lower())
 
 
+def _readiness_line(committed: Optional[bool], run_id: str) -> str:
+    """v6.75.0 [READINESS-RESULT] PURE: the one log line that says whether the
+    readiness keys of this run were committed; "" when the writer did not run."""
+    if committed is None:
+        return ""
+    return "%s readiness_committed=%s | run=%s" % (
+        _UPSTREAM_VERDICT_TAG, "true" if committed else "false", run_id)
+
+
 def _write_upstream_verdict(sheets: "SheetsWriter", spreadsheet_id: str,
-                            results: list) -> None:
+                            results: list) -> Optional[bool]:
     """v6.40.0 W1A-4a producer. Upsert this job's per-page keys, then the
     freshness diagnostic, into `_Status` L:M. Final feed writes can downgrade
     only, and cannot replace a final_publication veto from any run. Per-page
@@ -10737,9 +10778,14 @@ def _write_upstream_verdict(sheets: "SheetsWriter", spreadsheet_id: str,
     again and upserts in place, so a write whose answer was lost is not
     written twice. A non-transient error stops at once with the v6.73.0
     annotation; a unit that still fails adds one ::error:: line naming the
-    run and the consequence. The exit code is unchanged."""
+    run and the consequence. The exit code is unchanged.
+
+    v6.75.0 [READINESS-RESULT]: returns True when every readiness key of this
+    run was written, False when the write was tried and a key is not known to
+    be written, None when the writer did not run (the gate is off, or there
+    is no Sheets service). Nothing it reads, writes or prints changes."""
     if not _upstream_verdict_enabled() or sheets is None:
-        return
+        return None
     _vr_run = (os.getenv("GITHUB_RUN_ID") or "").strip() or "local"
     _vr_attempts = 0
 
@@ -10754,15 +10800,16 @@ def _write_upstream_verdict(sheets: "SheetsWriter", spreadsheet_id: str,
     try:
         svc = sheets._get_service()
         if not svc:
-            return
+            return None
         _vr_max = _verdict_retry_attempts()
         _vr_t0 = None
         _vr_ts = None
         while True:
             _vr_attempts += 1
+            _vr_missed: list = []     # v6.75.0: readiness keys this attempt could not place
             try:
                 _vr_done = _write_upstream_verdict_once(
-                    svc, spreadsheet_id, results, _vr_ts)
+                    svc, spreadsheet_id, results, _vr_ts, _vr_missed)
             except _UpstreamVerdictFault as _vf:
                 _ve = _vf.cause
                 _vr_ts = _vf.ts or _vr_ts
@@ -10780,7 +10827,7 @@ def _write_upstream_verdict(sheets: "SheetsWriter", spreadsheet_id: str,
                               % (_UPSTREAM_VERDICT_TAG, _STATUS_SHEET_NAME,
                                  type(_ve).__name__, _ve))
                         _vr_not_written("the key block was not read")
-                        return
+                        return False
                     raise _ve
                 print("::warning::%s %s (attempt %d/%d) — %s: %s; retrying in %.0fs"
                       % (_UPSTREAM_VERDICT_TAG,
@@ -10792,12 +10839,13 @@ def _write_upstream_verdict(sheets: "SheetsWriter", spreadsheet_id: str,
             if _vr_done and _vr_attempts > 1:
                 print("::notice::%s readiness keys for run %s written on attempt %d of %d."
                       % (_UPSTREAM_VERDICT_TAG, _vr_run, _vr_attempts, _vr_max))
-            return
+            return bool(_vr_done) and not _vr_missed
     except Exception as _e:
         print("::warning::%s write FAILED — %s: %s"
               % (_UPSTREAM_VERDICT_TAG, type(_e).__name__, _e))
         logger.warning("%s skipped: %s", _UPSTREAM_VERDICT_TAG, _e)
         _vr_not_written("a write failed")
+        return False
 
 
 class _UpstreamVerdictFault(Exception):
@@ -10814,14 +10862,17 @@ class _UpstreamVerdictFault(Exception):
 
 
 def _write_upstream_verdict_once(svc: Any, spreadsheet_id: str, results: list,
-                                 ts_keep: Optional[str] = None) -> bool:
+                                 ts_keep: Optional[str] = None,
+                                 missed: Optional[list] = None) -> bool:
     """v6.74.0 [VERDICT-RETRY]: ONE attempt of the readiness write - the body
     of the v6.73.0 _write_upstream_verdict, unchanged in what it reads, checks
     and writes. Returns True when the keys were written, False when the
     layout self-check refused the write (annotated here, never retried).
     Raises _UpstreamVerdictFault carrying the stage and the original error.
     ts_keep = the page-key time of an earlier attempt (the publication time
-    does not move with the retries)."""
+    does not move with the retries). v6.75.0: `missed`, when given, receives
+    the readiness keys this attempt could not place (a page key or the
+    diagnostic with no free slot); what is written is unchanged."""
     _vr_stage = "read"
     ts = ts_keep
     try:
@@ -10911,9 +10962,10 @@ def _write_upstream_verdict_once(svc: Any, spreadsheet_id: str, results: list,
             if page not in required:
                 continue
             state, cov = _uv_page_state(r)
-            _upsert(_UV_PAGE_KEY_PREFIX + page,
-                    f"{state} | cov={cov if cov is not None else 'n/a'} | "
-                    f"run={run_id} | {ts}")
+            if not _upsert(_UV_PAGE_KEY_PREFIX + page,
+                           f"{state} | cov={cov if cov is not None else 'n/a'} | "
+                           f"run={run_id} | {ts}") and missed is not None:
+                missed.append(_UV_PAGE_KEY_PREFIX + page)      # v6.75.0
         page_states = {}
         now_e = time.time()
         for page in required:
@@ -10924,7 +10976,8 @@ def _write_upstream_verdict_once(svc: Any, spreadsheet_id: str, results: list,
         value = f"{verdict} | run={run_id} | {ts} | {summary}"
         diagnostic = (f"UPSTREAM_READY | run={run_id} | {ts} | {summary} | final_acceptance=not_issued"
                       if verdict == "EXECUTABLE" else value)
-        _upsert(_UPSTREAM_DIAGNOSTIC_KEY, diagnostic)
+        if not _upsert(_UPSTREAM_DIAGNOSTIC_KEY, diagnostic) and missed is not None:
+            missed.append(_UPSTREAM_DIAGNOSTIC_KEY)             # v6.75.0
         final_feed = keys.get(_UPSTREAM_VERDICT_KEY.casefold())
         preserved = False
         if final_feed and verdict != "EXECUTABLE":
@@ -15927,10 +15980,17 @@ async def main_async(argv: Optional[Sequence[str]] = None) -> int:
         # AFTER escalation so a stale-skip->FAILED page correctly poisons the
         # composite. DEFAULT OFF; a crash here must never sink the run.
         try:
-            _write_upstream_verdict(sheets, spreadsheet_id, results)
+            summary.readiness_committed = _write_upstream_verdict(sheets, spreadsheet_id, results)
         except Exception as _uve:
+            summary.readiness_committed = False     # v6.75.0: tried, not known written
             logger.warning("%s pass skipped (error: %s)",
                            _UPSTREAM_VERDICT_TAG, _uve)
+        # v6.75.0 [READINESS-RESULT]: one line when the writer ran; the same
+        # value goes into the report's summary below.
+        _rl = _readiness_line(summary.readiness_committed,
+                              (os.getenv("GITHUB_RUN_ID") or "").strip() or "local")
+        if _rl:
+            (logger.info if summary.readiness_committed else logger.warning)(_rl)
 
         for r in results:
             if r.status == "success":
