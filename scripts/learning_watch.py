@@ -4,6 +4,15 @@ scripts/learning_watch.py
 ================================================================================
 TFB Learning Watch - every learning record in BigQuery, read every day, in one place
 --------------------------------------------------------------------------------
+v1.4.0 (2026-12-09)
+  1.4.0: one record joins the registry (owner, 9 Dec 2026 14:30 Riyadh: "please look to improve the program as per the
+         recommendations" - a lead that leans on one name is not proof): v_screen_robust (views 1.49.0) - the first 3
+         names of today's screen each US signal day, on any day and after a calm close, read with every name, without
+         deal names, without an earnings week and without its best name. Its 'all names' row reads 'works' only when
+         the three other arms are ahead too; otherwise 'ahead, but not proven without what was left out' (NEUTRAL).
+         Read: every row; records made before 10 Dec 2026 are in-sample. The best name's symbol stays in the view and
+         is never read here (no holding is named on the page or in the log). 24 records are read; nothing else
+         changes. The view must be applied first (bq_views --write).
 v1.3.0 (2026-12-09)
   1.3.0: one record joins the registry (owner, 9 Dec 2026 11:02 Riyadh, on the MODEL EVIDENCE tile of the Decision
          page: "46.40% INVESTABLE hit rate ... I need improve this rate to be more better"): v_hit_rate_trial (views
@@ -76,7 +85,7 @@ if _HERE not in sys.path:
 import archive_symbol_deep as asd  # noqa: E402 - same folder: the tested BigQuery loader
 import news_board as nb  # noqa: E402 - same folder: text helpers and the optional-view reader
 
-__version__ = "1.3.0"
+__version__ = "1.4.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -150,6 +159,9 @@ REGISTRY: List[Tuple[str, str, Tuple[str, ...], str, str, str, Optional[str], st
     # v1.3.0 (views 1.48.0): the Decision page hit rate - the narrow US list and the selection, each against its rival
     ("v_hit_rate_trial", "Hit rate: the narrow US list and the selection, against their rivals",
      ("period", "horizon", "arm"), "reading", "trial_days", "gap_pp", "t_adj", "rival IS NOT NULL"),
+    # v1.4.0 (views 1.49.0): the plan's screen with every name and without what a lead can lean on
+    ("v_screen_robust", "Plan screen: every name, and without deal names, earnings week and its best name",
+     ("period", "horizon", "days_set", "arm"), "reading", "days", "gap_pp", "t_adj", ""),
 ]
 GROUPS = ("PROVEN", "AGAINST", "COLLECTING", "NEUTRAL", "IN-SAMPLE")
 # records whose every row is in-sample by their own definition and that carry no period column (Codex P1 on #1074):

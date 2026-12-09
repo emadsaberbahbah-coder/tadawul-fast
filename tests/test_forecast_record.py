@@ -110,7 +110,8 @@ def test_v1_the_view_installs_last_and_reads_two_sources():
         "v_cash_hurdle_eval", "v_hold_vs_cash",
         "v_market_state", "v_state_scorecard", "v_state_names", "v_state_limits", "v_state_rank_trial",   # views 1.42.0
         "v_target_revision",                                                                                # views 1.44.0
-        "v_hit_rate_trial"]                                                                                 # views 1.48.0
+        "v_hit_rate_trial",                                                                                 # views 1.48.0
+        "v_deal_names", "v_screen_robust"]                                                                  # views 1.49.0
     assert tuple(int(x) for x in bv.__version__.split(".")) >= (1, 40, 0)
     v = _view()
     assert v.path.name == "152_v_forecast_record.sql" and v.kind == "VIEW" and bv.check_objects(objs) == []
