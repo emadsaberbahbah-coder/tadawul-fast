@@ -1,6 +1,16 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
+# VERSION 1.13.0 (2026-12-09)
+#
+# 1.13.0: THE HOLDINGS TABLE SHOWS THE EXIT PLAN'S OWN STOP-CHECK WORD
+#        (today_action_plan 1.15.0). The page reads Exit_Plan!A1:Q80 and, in
+#        section B, shows the word the Exit Plan gave each holding (ALIGNED,
+#        NO STOP, ...) with the state rule's floor on a row that rule holds,
+#        in place of a note of its own; one line under the tiles counts the
+#        words. The page's own note stays where the column is empty or where
+#        the capture it reads shows another order than the Exit Plan judged.
+#        TFB_TAP_STOP_WORD on (default) | off. Rollback: the variable = off.
 # VERSION 1.12.0 (2026-12-06)
 #
 # 1.12.0: A HOLD BY THE OWNER'S OWN DECISION (today_action_plan 1.14.0). A
@@ -173,6 +183,7 @@ jobs:
           TFB_TAP_LATE_COPY: ${{ vars.TFB_TAP_LATE_COPY || 'on' }}
           TFB_TAP_KEEP_DECISION: ${{ vars.TFB_TAP_KEEP_DECISION || 'on' }}
           TFB_TAP_OWNER_HOLD: ${{ vars.TFB_TAP_OWNER_HOLD || 'on' }}
+          TFB_TAP_STOP_WORD: ${{ vars.TFB_TAP_STOP_WORD || 'on' }}
           TFB_TAP_OWNER_HOLD_MAX_DAYS: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_DAYS || '14' }}
           TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT || '15' }}
           TFB_TAP_NEWS_MAX_H: ${{ vars.TFB_TAP_NEWS_MAX_H || '24' }}

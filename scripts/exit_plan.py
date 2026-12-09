@@ -2,7 +2,14 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.13.1 (2026-12-08) - first written 2026-11-11 (1.0.0)
+VERSION 1.13.2 (2026-12-09) - first written 2026-11-11 (1.0.0)
+1.13.2 (9 Dec 2026): AN ALIGNED ROW THE STATE RULE HOLDS SAYS WHERE ITS STOP IS [STOP-CHECK] (outside review of 9 Dec
+    2026; built with today_action_plan 1.15.0). Since 1.13.1 a stop at the state rule's floor reads ALIGNED on a row that rule
+    holds, and the row's Why still carried the 1.0.0 note "broker stop x is under the plan's y" - true, and beside
+    the word a second reading: read on the live page of 9 Dec, an ALIGNED row said in its own Why that its stop was
+    under the plan's. On such a row the note now reads "broker stop x is at the state rule's floor f (the stop of
+    record y is held)". The rule line says that a held row is set beside the floor. Every other row keeps its
+    note; no word, level, action, column or knob changes. today_action_plan 1.15.0 reads the word.
 1.13.1 (8 Dec 2026): ON A ROW THE STATE RULE HOLDS, THE STOP IS SET BESIDE THE FLOOR [STOP-CHECK]. The first live
     run of 1.13.0 named a holding CONFLICT: the state rule held it down to a close of its floor while a stop worked
     at IBKR above the floor. The owner moved the broker's stop to the floor, the level the page then sells on,
@@ -451,7 +458,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.13.1"
+__version__ = "1.13.2"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1650,6 +1657,13 @@ def stop_check(symbol: str, res: Dict[str, Any], ev: Optional[Dict[str, Any]], k
     return "ALIGNED", "at IBKR %s, at the stop of record %s (%s)" % (working, fmt(stop), seen)
 
 
+def held_stop_note(res: Dict[str, Any]) -> str:
+    """1.13.2 [STOP-CHECK] (pure): the note of an ALIGNED row the state rule holds, in place of the 1.0.0 "broker stop
+    x is under the plan's y" - the working stop is at the rule's floor, the level the word is judged beside."""
+    return "broker stop %s is at the state rule's floor %s (the stop of record %s is held)" % (
+        fmt(res.get("broker_stop")), fmt(res.get("state_floor")), fmt(res.get("stop")))
+
+
 def stop_check_counts(results: Sequence[Dict[str, Any]]) -> str:
     """'5 aligned, 1 broker looser, 1 no stop' - the words of the rows, in the order of STOP_CHECK_WORDS; ''
     when no row has one. Counts only: no symbol, no price."""
@@ -1985,7 +1999,8 @@ def stop_check_rule(k: Dict[str, Any]) -> str:
         return ""
     return (" Stop check: the stop orders working at IBKR (the hourly capture) against the stop of record - ALIGNED "
             "within %g%% on every share; otherwise the word says what differs and the Why gives the levels. A state-"
-            "rule floor is a reading of this page, never an order." % k.get("stop_check_tol", 1.0))
+            "rule floor is a reading of this page, never an order; on a row that rule holds, the stops are set "
+            "beside the floor, the close this page then sells on." % k.get("stop_check_tol", 1.0))
 
 
 def state_before(st_by: Dict[_dt.date, Dict[str, Any]], day: Optional[_dt.date]) -> Dict[str, Any]:
@@ -2439,6 +2454,10 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                 res["why"] = [w for w in res["why"] if not (w.startswith("broker stop ")
                                                               and " is under the plan's " in w)]
                 res["why"].append("stop check %s: %s" % (word, said))
+            elif word == "ALIGNED" and res.get("state_pause") and res.get("state_floor") is not None:
+                # 1.13.2: the word sets the stop beside the floor on this row, so the note does too
+                res["why"] = [held_stop_note(res) if (w.startswith("broker stop ") and " is under the plan's " in w)
+                              else w for w in res["why"]]
         if is_prov:                                        # last, so the row's Why always opens with PROVISIONAL
             provisional_reading(res, lot)
         sink.append(res)
