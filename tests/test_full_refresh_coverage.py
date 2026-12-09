@@ -281,7 +281,7 @@ if __name__ == "__main__":
 
 def test_v133_transient_sheets_fault_is_waited_out_then_read(monkeypatch):
     """1.3.3 (run 44812767456, 20 Nov 2026): a quota answer or a passing 5xx is retried, at most twice."""
-    assert coverage.VERSION == "1.3.4"   # 1.3.4 (5 Dec) changed only the public form of the printed report
+    assert coverage.VERSION == "1.3.5"   # 1.3.4 (5 Dec): the public form of the report; 1.3.5 (9 Dec): the read rule
     slept = []
 
     async def fake_sleep(s):

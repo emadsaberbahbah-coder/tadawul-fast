@@ -31,7 +31,7 @@ from scripts.approved_universe_scope import (
 )
 from scripts.workflow_validation_scope import SOURCE_PAGES, strict_json
 
-SCRIPT_VERSION = "1.2.0"   # 1.2.0 (2026-11-25): a red verdict names its findings (failing_codes). # 1.1.3 (2026-11-05): Mutual_Funds baseline 2422 = the approved fund scope v2
+SCRIPT_VERSION = "1.2.1"   # 1.2.1 (2026-12-09): an audit that ended on a fatal says so in the log (audit_fatals). # 1.2.0 (2026-11-25): a red verdict names its findings (failing_codes). # 1.1.3 (2026-11-05): Mutual_Funds baseline 2422 = the approved fund scope v2
 KEY = "TFB Decision Feed"
 KEY_RANGE = "'_Status'!L1:M60"
 SELF_CHECK_KEYS = {"backend url", "last global update", "token loaded"}
@@ -368,6 +368,65 @@ def failing_codes(result: dict) -> list:
     return out
 
 
+# 1.2.1 (2026-12-09) [AUDIT-FATAL] (release run 48302226056, 9 Dec 15:30 Riyadh): the decision audit ended on a fatal
+# of its own (exit 3, no finding), and the log said "decision_failed" and "fatal": null - the top-level key is this
+# script's own fault; the audit's reason was nested in an artifact the review could not open. A fatal has no finding, so 1.2.0 printed nothing either. Each audit that ended on a fatal is now
+# named in the log with its reason in a public form. Nothing else changes: the same audits, verdict, exit code and
+# publication as 1.2.0.
+_FATAL_SEGMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_ ./'(),-]{0,119}")
+_FAULT_CLASSES = (("is_quota", "quota answer"), ("is_server_transient", "passing server fault"),
+                  ("is_busy_not_found", "busy workbook, entity not found"), ("is_read_timeout", "no answer in time"))
+_TIMEOUT_WORDS = ("ReadTimeout", "ConnectTimeout", "TimeoutError")
+
+
+def _fault_class(text: str) -> str:
+    """The kind of passing fault a fatal text names, by the tests a read is waited out on (scripts/sheets_quota.py);
+    "" for anything else. PURE."""
+    try:
+        from scripts import sheets_quota
+    except Exception:  # noqa: BLE001 - without the helper the label carries no class
+        return ""
+    probe = Exception(text)
+    for test, word in _FAULT_CLASSES:
+        if getattr(sheets_quota, test)(probe) or (test == "is_read_timeout" and any(w in text for w in _TIMEOUT_WORDS)):
+            return word
+    return ""
+
+
+def fatal_label(text: Any) -> str:
+    """The public form of an audit's fatal text: its leading plain-word parts (the audit's own label and the fault's
+    type, at most two) and the kind of fault - never the fault's own message, which can carry a URL, an identifier
+    or a workbook value. A part with a bare number in it is not a plain-word part. PURE."""
+    raw = str(text or "").strip()
+    if not raw:
+        return ""
+    keep = []
+    for part in raw.split(": ")[:2]:
+        part = part.strip()
+        if not _FATAL_SEGMENT_RE.fullmatch(part) or any(
+                re.search(r"\d", tok) and not re.search(r"[A-Za-z]", tok) for tok in part.split()):
+            break
+        keep.append(part)
+    kind = _fault_class(raw)
+    return (": ".join(keep) or "fatal") + (" (%s)" % kind if kind else "")
+
+
+def audit_fatals(result: Any) -> list:
+    """'audit: reason' for each audit of the verdict that ended on a fatal - its own (summary.fatal) or one raised
+    around it (fatal) - coverage first. [] for a verdict with none, and for anything that is not a verdict. PURE."""
+    out = []
+    audits = result.get("audits") if isinstance(result, dict) else None
+    for name in ("coverage", "decision"):
+        payload = audits.get(name) if isinstance(audits, dict) else None
+        if not isinstance(payload, dict):
+            continue
+        summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+        text = payload.get("fatal") or summary.get("fatal")
+        if text:
+            out.append("%s: %s" % (name, fatal_label(text)))
+    return out
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--sheet-id", default=os.getenv("DEFAULT_SPREADSHEET_ID", ""))
@@ -388,6 +447,8 @@ def main(argv=None) -> int:
                   "fatal": safe_error_text(exc), "feed_promoted": False}
     if failing_codes(result):
         print("[FINAL-DIAG] failing decision findings: " + ", ".join(failing_codes(result)), flush=True)
+    if audit_fatals(result):                                        # 1.2.1 [AUDIT-FATAL]
+        print("[FINAL-DIAG] audit fatal: " + "; ".join(audit_fatals(result)), flush=True)
     text = json.dumps(result, ensure_ascii=False, default=str, indent=2)
     Path(args.json_out).write_text(text + "\n", encoding="utf-8")
     print(json.dumps({key: result.get(key) for key in (

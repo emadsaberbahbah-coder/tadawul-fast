@@ -300,12 +300,14 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("approved_universe_scope", "1.0.1", "approved exact physical roster membership"),
     # 2026-12-05 (pin only): 1.3.3 -> 1.3.4 (the printed and uploaded report is public_payload(): no holding symbol;
     # payload(), rules, verdicts and exit codes unchanged).
-    ("audit_full_refresh_coverage", "1.3.4", "read-only full row coverage audit"),
+    # 2026-12-09 (pin only): 1.3.4 -> 1.3.5 (a read that timed out, or met the busy workbook's 404, is waited out too).
+    ("audit_full_refresh_coverage", "1.3.5", "read-only full row coverage audit"),
     # 2026-10-28 (audit; pin only, SCRIPT_VERSION unchanged): 1.3.3 -> 1.3.4
     # (the FEED banner detail keeps up to 1,000 characters).
     ("validate_dashboard", "1.3.6", "scoped literal contract and native cockpit validation"),   # 2026-12-09: v1.3.6 a read the busy workbook did not answer is waited out
     ("name_identity_evidence", "1.0.0", "read-only current listing evidence"),
-    ("audit_decision_surface_freshness", "1.3.2", "read-only decision surface audit"),
+    # 2026-12-09 (pin only): 1.3.2 -> 1.3.3 (every live read waits out a passing Sheets fault, as the coverage audit).
+    ("audit_decision_surface_freshness", "1.3.3", "read-only decision surface audit"),
     ("tfb_workbook_dq_audit", "1.0.4", "nightly offline workbook DQ audit"),
     ("compare_broker_observation", "1.0.0", "offline research observation comparison; no funding certificate"),
     ('tfb_capture_evidence', '1.0.0', 'private offline custodian capture'),
@@ -319,14 +321,16 @@ SCRIPTS: List[Tuple[str, str, str]] = [
 
     ("tfb_import_executions", "1.0.0", "offline execution replay"),
     ("tfb_reconcile_portfolio", "1.0.0", "read-only portfolio reconciliation"),
-    ("finalize_decision_publication", "1.2.0", "final decision-publication acceptance"),
+    # 2026-12-09 (pin only): 1.2.0 -> 1.2.1 (an audit that ended on a fatal is named in the log).
+    ("finalize_decision_publication", "1.2.1", "final decision-publication acceptance"),
     # 2026-10-29 (pin only, SCRIPT_VERSION unchanged): 1.2.0 -> 1.3.0 (render settle,
     # TFB_RELEASE_RENDER_SETTLE default off; 1.2.1 is claimed by open PR #831).
     # 2026-11-03 (pin only, SCRIPT_VERSION unchanged): 1.3.0 -> 1.4.0 (render hold,
     # vars.TFB_RELEASE_RENDER_HOLD default off; workflow-scoped, never on Render;
     # 1.3.1 is claimed by open PR #831).
     # 2026-11-23 (pin only): 1.4.2 -> 1.4.3 (a quota answer on the key-block read is tried a second time).
-    ("release_decision_feed", "1.4.3", "gated audited decision-feed release (P0-1)"),
+    # 2026-12-09 (pin only): 1.4.3 -> 1.4.4 (the [RELEASE-DIAG] line for an audit that ended on a fatal).
+    ("release_decision_feed", "1.4.4", "gated audited decision-feed release (P0-1)"),
     ("intraday_quote_refresh", "1.0.5", "witnessed partial quote refresh"),
     ("run_shadow_board", "1.6.0", "shadow board"),
     # 2026-10-29 (pin only, SCRIPT_VERSION unchanged): NEW scripts/await_cockpit_receipts.py

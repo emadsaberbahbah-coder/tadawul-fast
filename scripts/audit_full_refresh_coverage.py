@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """Read-only, full-row audit for the GitHub automatic refresh pipeline.
 
+VERSION 1.3.5 (2026-12-09) — a read the busy workbook did not answer is waited out too.
+The page reads asked scripts/sheets_quota.py wait_for_transient: a quota answer and a
+passing 5xx were waited out, a read that timed out and the busy workbook's HTTP 404
+"Requested entity was not found" (sheets_quota 1.2.0, the sync of 9 Dec 07:14 Riyadh)
+were raised at once. _transient_wait now asks wait_for_read, the rule for a READ: the
+same waits for a quota answer (65 s, 65 s) and a passing 5xx (15 s, 30 s), and 30 s
+then 60 s for a time-out or that 404. Still at most twice, still reads only, and every
+other error is raised at once. The decision-surface audit 1.3.3 reads through the same
+function (_read_with_retry), so the two audits of one final verdict wait on the same
+faults. Rules, floors, coverage math, exit codes: UNTOUCHED.
+
 VERSION 1.3.4 (2026-12-05) — no holding symbol in the public run log or artifact.
 This repository is public, so its Actions logs and artifacts are public. The audit
 printed its whole report (and uploaded it as full_refresh_coverage.json) with the
@@ -72,7 +83,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-VERSION = "1.3.4"
+VERSION = "1.3.5"
 END_COL, DEFAULT_MAX_ROWS = "EZ", 20000
 SYMBOL = ("Symbol", "Ticker")
 NAME = ("Name", "Company Name", "Instrument Name")
@@ -246,12 +257,13 @@ def resolve_registry():
 READ_RETRIES = 2
 
 def _transient_wait(exc, attempt):
-    """1.3.3: seconds to wait before another try after a quota answer or a passing 5xx, else None."""
+    """1.3.3: seconds to wait before another try of a READ, else None. 1.3.5: the read rule of sheets_quota 1.2.0 -
+    a quota answer, a passing 5xx, a time-out or the busy workbook's 404; only ever used around a read."""
     try:
-        from scripts.sheets_quota import wait_for_transient
+        from scripts.sheets_quota import wait_for_read
     except Exception:  # noqa: BLE001 - without the helper nothing is retried (1.3.2 behaviour)
         return None
-    return wait_for_transient(exc, attempt)
+    return wait_for_read(exc, attempt)
 
 async def _read_with_retry(reader, sid, rng, sleep=None):
     """1.3.3: one range read; a transient Sheets fault is waited out at most READ_RETRIES times."""
