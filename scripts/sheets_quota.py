@@ -2,6 +2,25 @@
 """
 scripts/sheets_quota.py - wait out the Google Sheets per-minute read quota
 ==========================================================================
+VERSION 1.2.0 (2026-12-09) - A READ THAT GOT NO ANSWER IS A BUSY WORKBOOK
+On 9 Dec 2026 (sync run 48220463249) the workbook answered no read for about
+seven minutes after the Global_Markets write (07:14 to 07:21 Riyadh). The
+leg's validator read the page the run had just written: three time-outs, then
+HTTP 404 "Requested entity was not found" on that same workbook. Neither is a
+quota answer or a 5xx, so 1.1.0 named no wait: the read fell back to the
+logical rows, scope.coverage read "UNKNOWN literal-sheet extent", the leg went
+red and the tracker step after it was skipped.
+New pure helpers, for a READ only (a read changes nothing, so reading again
+cannot write twice):
+  is_read_timeout(e)    a call that ended without an answer (a socket or
+                        client time-out);
+  is_busy_not_found(e)  the Sheets answer "Requested entity was not found";
+  wait_for_read(e, n)   the wait of wait_for_transient for a quota answer or
+                        a passing server fault, READ_WAITS (30, 60) for those
+                        two, anything else None.
+wait_for_transient(), wait_for() and call() are unchanged, so no existing
+caller changes.
+
 VERSION 1.1.0 (2026-11-20) - A PASSING SERVER FAULT IS NOT A LAYOUT FAULT
 On 20 Nov 2026 three scheduled runs ended red within 15 minutes of each other
 on Sheets answers that were gone a minute later: Today Action Plan (20:29 UTC,
@@ -44,12 +63,15 @@ from __future__ import annotations
 
 from typing import Any, Callable, Optional
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 WAITS = (65.0, 65.0)                       # seconds; the quota is counted per minute
 RETRIES = 2
 SERVER_WAITS = (15.0, 30.0)                # seconds; 1.1.0, a passing 5xx from the Sheets API
 _SERVER_CODES = ("500", "502", "503", "504")
+READ_WAITS = (30.0, 60.0)                  # seconds; 1.2.0, a READ that timed out or met the busy workbook's 404
+_TIMEOUT_NAMES = ("ReadTimeout", "ConnectTimeout", "ReadTimeoutError", "Timeout")
+_BUSY_NOT_FOUND = "requested entity was not found"
 
 
 def is_quota(e: BaseException) -> bool:
@@ -79,6 +101,31 @@ def wait_for_transient(e: BaseException, attempt: int) -> Optional[float]:
         return q
     if is_server_transient(e):
         return SERVER_WAITS[min(max(attempt, 1), len(SERVER_WAITS)) - 1]
+    return None
+
+
+def is_read_timeout(e: BaseException) -> bool:
+    """1.2.0: True when a call ended without an answer: a socket or client time-out, by type, name or text."""
+    if isinstance(e, TimeoutError) or type(e).__name__ in _TIMEOUT_NAMES:
+        return True
+    return "timed out" in ("%s" % (e,)).lower()
+
+
+def is_busy_not_found(e: BaseException) -> bool:
+    """1.2.0: True for the Sheets answer "Requested entity was not found" (HTTP 404). On 9 Dec 2026 the workbook a
+    run had just written answered it while it was busy. Any other 404 text is not this answer."""
+    return _BUSY_NOT_FOUND in ("%s" % (e,)).lower()
+
+
+def wait_for_read(e: BaseException, attempt: int) -> Optional[float]:
+    """1.2.0, for a READ only: seconds to wait after the `attempt`-th failed try - the wait of wait_for_transient
+    for a quota answer or a passing server fault, READ_WAITS for a time-out or the busy workbook's 404, else None.
+    Never use it around a write: a write that timed out may have landed."""
+    w = wait_for_transient(e, attempt)
+    if w is not None:
+        return w
+    if is_read_timeout(e) or is_busy_not_found(e):
+        return READ_WAITS[min(max(attempt, 1), len(READ_WAITS)) - 1]
     return None
 
 

@@ -104,7 +104,7 @@ def test_every_registry_column_exists_in_its_view_file():
         src = f[0].read_text(encoding="utf-8")
         for col in list(keys) + [reading, n, effect] + ([t] if t else []) + re.findall(r"^(\w+) =", where):
             assert re.search(r"\b%s\b" % col, src), (view, col)
-    assert len(lw.REGISTRY) == 22 and len({e[0] for e in lw.REGISTRY}) == 22          # v1.2.0: the gate record
+    assert len(lw.REGISTRY) == 24 and len({e[0] for e in lw.REGISTRY}) == 24          # v1.4.0: the screen record
     # v1.2.1: a record whose words can read PROVEN or AGAINST is read with a t, or is a pair reading, or is in-sample
     by = {e[0]: e for e in lw.REGISTRY}
     assert by["v_outcome_sector"][6] == "t_adj"
@@ -116,8 +116,8 @@ def test_every_registry_column_exists_in_its_view_file():
         src = list(SQL_DIR.glob("*_%s.sql" % view))[0].read_text(encoding="utf-8")
         words = re.findall(r"(?:THEN|ELSE) '([^']+)'", src)
         assert view in lw.IN_SAMPLE_VIEWS or not [w for w in words if lw.classify(w) == "PROVEN"], (view, words)
-    assert [e[0] for e in lw.REGISTRY[-4:]] == ["v_stop_cause_learning", "v_trial_value_screen", "v_cash_entry_trial",
-                                                "v_forward_signal_gates"]
+    assert [e[0] for e in lw.REGISTRY[-6:]] == ["v_stop_cause_learning", "v_trial_value_screen", "v_cash_entry_trial",
+                                                "v_forward_signal_gates", "v_hit_rate_trial", "v_screen_robust"]
     # Codex P1 on #1074: a record that defines every row as in-sample is never read as evidence
     declared = {view for view, *_ in lw.REGISTRY
                 if "every row is in-sample" in list(SQL_DIR.glob("*_%s.sql" % view))[0].read_text(encoding="utf-8").lower()}
@@ -195,7 +195,7 @@ def test_the_words_of_the_gate_record(reading, grp):
 
 
 def test_the_gate_record_is_read_by_its_main_rows():
-    entry = lw.REGISTRY[-1]
+    entry = lw.REGISTRY[-3]                                                     # v1.4.0: two records follow it
     assert entry[0] == "v_forward_signal_gates" and entry[2] == ("period", "market_group", "horizon", "gate",
                                                                  "block_reason_class")
     sql = lw.sql_view("p.d", entry)
@@ -207,6 +207,68 @@ def test_the_gate_record_is_read_by_its_main_rows():
     gates = list(SQL_DIR.glob("*_v_forward_signal_gates.sql"))[0].read_text(encoding="utf-8")
     led = list(SQL_DIR.glob("*_v_forward_signals.sql"))[0].read_text(encoding="utf-8")
     assert "'(all reasons)'" in gates and "THEN '(admitted)'" in led
+
+
+@pytest.mark.parametrize("reading,grp", [
+    ("works: ahead of its rival", "PROVEN"), ("fails: behind its rival", "AGAINST"), ("collecting", "COLLECTING"),
+    ("no edge", "NEUTRAL"), ("unstable", "NEUTRAL")])
+def test_the_words_of_the_hit_rate_record(reading, grp):
+    """v1.3.0: every forward reading v_hit_rate_trial can give lands in the group it means; its in-sample rows (and
+    the level rows, which are not read) never count as evidence."""
+    view = "v_hit_rate_trial"
+    sql = list(SQL_DIR.glob("*_%s.sql" % view))[0].read_text(encoding="utf-8")
+    assert "'%s'" % reading in sql
+    assert lw.group_of(view, "x", reading, "forward from 10 Dec 2026") == grp
+    assert lw.group_of(view, "x", "in-sample: ahead", "in-sample to 9 Dec 2026") == "IN-SAMPLE"
+    assert lw.group_of(view, "x", reading, "in-sample to 9 Dec 2026") == "IN-SAMPLE"
+    assert "'in-sample to 9 Dec 2026'" in sql and "'forward from 10 Dec 2026'" in sql
+    assert "THEN CONCAT('in-sample: ', IFNULL(w.word, 'thin'))" in sql
+
+
+def test_the_hit_rate_record_is_read_by_its_trial_rows():
+    entry = lw.REGISTRY[-2]                                                     # v1.4.0: the screen record is last
+    assert entry[:2] == ("v_hit_rate_trial", "Hit rate: the narrow US list and the selection, against their rivals")
+    sql = lw.sql_view("p.d", entry)
+    assert sql.endswith("FROM `p.d.v_hit_rate_trial` WHERE rival IS NOT NULL")
+    assert "SAFE_CAST(trial_days AS FLOAT64) AS n" in sql and "SAFE_CAST(gap_pp AS FLOAT64) AS effect" in sql
+    assert "SAFE_CAST(t_adj AS FLOAT64) AS t" in sql and "CAST(period AS STRING) AS period" in sql
+    src = list(SQL_DIR.glob("*_v_hit_rate_trial.sql"))[0].read_text(encoding="utf-8")
+    assert "WHEN g.rival IS NULL THEN 'level only'" in src          # the level rows carry no rival: never read here
+
+
+@pytest.mark.parametrize("reading,grp", [
+    ("works: ahead of the market", "PROVEN"),
+    ("works: ahead of the market, also without deal names, earnings week and its best name", "PROVEN"),
+    ("ahead, but not proven without what was left out", "NEUTRAL"),
+    ("fails: behind the market", "AGAINST"), ("collecting", "COLLECTING"), ("no edge", "NEUTRAL"),
+    ("unstable", "NEUTRAL")])
+def test_the_words_of_the_screen_record(reading, grp):
+    """v1.4.0: every forward reading v_screen_robust can give lands in the group it means - a list that is ahead only
+    with its best name, its deal names or its earnings-week names is NEUTRAL, never PROVEN; in-sample rows never
+    count as evidence."""
+    view = "v_screen_robust"
+    sql = list(SQL_DIR.glob("*_%s.sql" % view))[0].read_text(encoding="utf-8")
+    assert "'%s'" % reading in sql
+    assert lw.group_of(view, "x", reading, "forward from 10 Dec 2026") == grp
+    assert lw.group_of(view, "x", "in-sample: ahead", "in-sample to 9 Dec 2026") == "IN-SAMPLE"
+    assert lw.group_of(view, "x", reading, "in-sample to 9 Dec 2026") == "IN-SAMPLE"
+    assert "'in-sample to 9 Dec 2026'" in sql and "'forward from 10 Dec 2026'" in sql
+    assert "THEN CONCAT('in-sample: ', IFNULL(w.word, 'thin'))" in sql
+
+
+def test_the_screen_record_is_read_whole_and_names_no_holding():
+    entry = lw.REGISTRY[-1]
+    assert entry[:2] == ("v_screen_robust",
+                         "Plan screen: every name, and without deal names, earnings week and its best name")
+    sql = lw.sql_view("p.d", entry)
+    assert sql.endswith("FROM `p.d.v_screen_robust`")                           # every row: the arms are the point
+    assert "SAFE_CAST(days AS FLOAT64) AS n" in sql and "SAFE_CAST(gap_pp AS FLOAT64) AS effect" in sql
+    assert "SAFE_CAST(t_adj AS FLOAT64) AS t" in sql and "CAST(period AS STRING) AS period" in sql
+    for key in ("period", "horizon", "days_set", "arm"):
+        assert "IFNULL(CAST(%s AS STRING), '-')" % key in sql
+    assert "top_name" not in sql and "symbol" not in sql                        # the best name is never read here
+    src = list(SQL_DIR.glob("*_v_screen_robust.sql"))[0].read_text(encoding="utf-8")
+    assert "IF(g.arm = 'no top name', w.top_name, NULL) AS top_name" in src
 
 
 def test_history_rows_are_never_evidence():
@@ -279,7 +341,7 @@ def test_dry_run_and_switch(monkeypatch):
 
 def test_source_and_workflow():
     src = Path(lw.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and lw.__version__ == "1.2.1" and "v1.2.1 (2026-11-27)" in src and "v1.2.0 (2026-11-26)" in src
+    assert src.isascii() and lw.__version__ == "1.4.0" and "v1.4.0 (2026-12-09)" in src and "v1.3.0 (2026-12-09)" in src
     wf = yaml.safe_load(Path(".github/workflows/learning_watch.yml").read_text(encoding="utf-8"))
     on = wf[True] if True in wf else wf["on"]
     assert on["workflow_run"]["workflows"] == ["🎯 Exit Plan"] and "schedule" not in on

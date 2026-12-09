@@ -34,6 +34,9 @@ SYNC_DEFAULTS = {
     # daily_sync.yml 1.0.15 (2026-11-18): run_dashboard_sync 6.73.0 portfolio route + 20M capacity.
     "TFB_SYNC_PORTFOLIO_ROUTES": "safe",
     "TFB_SYNC_CAPACITY_LIMIT": "20000000",
+    # daily_sync.yml 1.0.18 (2026-12-09): run_dashboard_sync 6.74.0 VERDICT-RETRY.
+    "TFB_SYNC_VERDICT_RETRIES": "6",
+    "TFB_SYNC_VERDICT_DEADLINE_S": "720",
 }
 SYNC_JOBS = ("sync-dashboard", "recover-missing-market-pages")
 

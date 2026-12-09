@@ -2,12 +2,29 @@
 # scripts/validate_dashboard.py
 """
 ================================================================================
-TADAWUL FAST BRIDGE — DASHBOARD CONTRACT & GATE-INTEGRITY VALIDATOR (v1.3.5)
+TADAWUL FAST BRIDGE — DASHBOARD CONTRACT & GATE-INTEGRITY VALIDATOR (v1.3.6)
 ================================================================================
 
 ================================================================================
 CHANGELOG
 ================================================================================
+v1.3.6 (2026-12-09) — A READ THE BUSY WORKBOOK DID NOT ANSWER IS WAITED OUT TOO
+--------------------------------------------------------------------------------
+WHY: sync run 48220463249 (9 Dec 2026, 06:23 Riyadh) wrote all 6,567
+Global_Markets rows. From 07:17:49 this validator read the page back: three
+60-second time-outs, then "HttpError 404 ... Requested entity was not found" on
+the workbook the run had just written (it read again a minute later). Neither is
+a quota answer or a 5xx, so v1.3.5 did not wait: the read fell back to 8 logical
+engine rows, scope.coverage read "UNKNOWN literal-sheet extent" (FAIL, exit 2),
+the global-markets leg went red and the tracker step after it was skipped.
+WHAT: _transient_wait asks scripts/sheets_quota.py 1.2.0 wait_for_read: a read
+that timed out, or the busy workbook's "Requested entity was not found", waits
+30 s and then 60 s, inside the same READ_RETRIES (2). A quota answer and a
+passing server fault keep their v1.3.5 waits. Any other error (another 404
+included), or the last try, goes on exactly as before. With a sheets_quota
+older than 1.2.0 the waits are those of v1.3.5. Checks, statuses, thresholds
+and exit codes are unchanged; a workbook that stays busy still fails.
+
 v1.3.5 (2026-11-21) — A PASSING SHEETS FAULT IS WAITED OUT, NOT A FAILED AUDIT
 --------------------------------------------------------------------------------
 WHY (owner, 21 Nov 2026 02:20 Riyadh, in Arabic: review the updates for 6 hours
@@ -331,7 +348,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 # ---------------------------------------------------------------------------
 # Version
 # ---------------------------------------------------------------------------
-SCRIPT_VERSION = "1.3.5"
+SCRIPT_VERSION = "1.3.6"
 SERVICE_VERSION = SCRIPT_VERSION
 SCRIPT_NAME = "DashboardValidator"
 
@@ -644,12 +661,18 @@ _SLEEP: Optional[Callable] = None         # the wait between tries; None = async
 
 def _transient_wait(exc: BaseException, attempt: int) -> Optional[float]:
     """v1.3.5: seconds to wait before another literal read after a Sheets quota answer (429) or a passing
-    server fault (500/502/503/504), else None. Without scripts/sheets_quota.py nothing is retried (v1.3.4)."""
+    server fault (500/502/503/504), else None. Without scripts/sheets_quota.py nothing is retried (v1.3.4).
+    v1.3.6: with sheets_quota 1.2.0 a read that timed out, or the busy workbook's "Requested entity was not
+    found", waits too (wait_for_read: 30 s, then 60 s)."""
     try:
         from scripts.sheets_quota import wait_for_transient  # noqa: PLC0415
     except Exception:  # noqa: BLE001 - the helper missing is the v1.3.4 behaviour, never a new failure
         return None
-    return wait_for_transient(exc, attempt)
+    try:
+        from scripts.sheets_quota import wait_for_read  # noqa: PLC0415 - v1.3.6: sheets_quota 1.2.0
+    except Exception:  # noqa: BLE001 - an older helper keeps the v1.3.5 waits
+        return wait_for_transient(exc, attempt)
+    return wait_for_read(exc, attempt)
 
 
 async def _read_literal(read_range: Callable, sid: str, rng: str, page: str) -> Any:

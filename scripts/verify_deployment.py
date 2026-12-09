@@ -303,7 +303,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("audit_full_refresh_coverage", "1.3.4", "read-only full row coverage audit"),
     # 2026-10-28 (audit; pin only, SCRIPT_VERSION unchanged): 1.3.3 -> 1.3.4
     # (the FEED banner detail keeps up to 1,000 characters).
-    ("validate_dashboard", "1.3.5", "scoped literal contract and native cockpit validation"),   # 2026-11-21: v1.3.5 transient Sheets reads waited out
+    ("validate_dashboard", "1.3.6", "scoped literal contract and native cockpit validation"),   # 2026-12-09: v1.3.6 a read the busy workbook did not answer is waited out
     ("name_identity_evidence", "1.0.0", "read-only current listing evidence"),
     ("audit_decision_surface_freshness", "1.3.2", "read-only decision surface audit"),
     ("tfb_workbook_dq_audit", "1.0.4", "nightly offline workbook DQ audit"),
@@ -355,7 +355,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # v1.0.15: the production workbook writer — every market page and the
     # My_Portfolio rebuild pass through this script. Verified import-safe
     # (stdlib+asyncio at module level) before being added here.
-    ("run_dashboard_sync", "6.73.0", "dashboard sync"),
+    ("run_dashboard_sync", "6.74.0", "dashboard sync"),
     ("refresh_shariah_authority", "1.2.0", "shariah refresh"),
     ("backup_workbook", "1.5.1", "workbook backup"),
     ("pit_snapshot", "1.1.1", "pit snapshot"),
@@ -439,7 +439,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-08 (pin only): 1.44.0 -> 1.45.0 (the state views read each day with the plan's screen of that day)
     # 2026-12-08 (pin only): 1.45.0 -> 1.46.0 (India, South Korea, Taiwan and Malaysia in the market views)
     # 2026-12-08 (pin only): 1.46.0 -> 1.47.0 (the 30 % screen begins with the plan of 8 Dec, CG-30)
-    ("apply_bq_views", "1.47.0", "bigquery looker views"),
+    # 2026-12-09 (pin only): 1.47.0 -> 1.48.0 (v_hit_rate_trial: the Decision page hit rate split, two trials)
+    # 2026-12-09 (pin only): 1.48.0 -> 1.49.0 (v_deal_names, v_screen_robust: the screen without what a lead leans on)
+    ("apply_bq_views", "1.49.0", "bigquery looker views"),
     # 2026-10-29 (same rule): 1.0.0 -> 1.1.0 (a series Yahoo serves with one
     # daily bar - ^TASI.SR, 000300.SS - is rebuilt from hourly bars; a history
     # still shorter than MIN_BARS fails and keeps its rows).
@@ -513,7 +515,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # and the cash entry; 21 are read).
     # 2026-11-26 (pin only): 1.1.0 -> 1.2.0 (the gate record joins the registry: v_forward_signal_gates; 22 are read).
     # 2026-11-27 (pin only): 1.2.0 -> 1.2.1 (the sector record is read with its t_adj, views 1.35.0).
-    ("learning_watch", "1.2.1", "learning watch"),
+    # 2026-12-09 (pin only): 1.2.1 -> 1.3.0 (reads v_hit_rate_trial, the trial rows)
+    # 2026-12-09 (pin only): 1.3.0 -> 1.4.0 (reads v_screen_robust, every row)
+    ("learning_watch", "1.4.0", "learning watch"),
     # 2026-11-27 (new script, pinned on arrival): the workbook grid trim - every tab's allocated grid against its
     # used extent, and (four gates, by hand) the trailing empty rows and columns deleted. Report by default.
     ("trim_workbook_grid", "1.0.0", "workbook grid trim"),
@@ -600,7 +604,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-08 (pin only): 1.12.0 -> 1.13.0 ([STOP-CHECK] one word per holding says how the stop orders working
     # at IBKR stand against the stop of record; TFB_EXIT_STOP_CHECK, off in the code, on in the workflow).
     # 2026-12-08 (pin only): 1.13.0 -> 1.13.1 (a stop at the state rule's floor reads ALIGNED on a row the rule holds).
-    ("exit_plan", "1.13.1", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
+    # 2026-12-09 (pin only): 1.13.1 -> 1.13.2 (an ALIGNED row the state rule holds says its stop is at the floor).
+    ("exit_plan", "1.13.2", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
     # 2026-11-18 (new script, pinned on arrival): the Holding_Read page - what moved each holding last
     # session (company news, its group or the market) and the next-session read from its own history.
     ("holding_read", "1.0.3", "holding read"),   # 2026-11-23: 1.0.1 no holding in the run log; write quota; 1.0.2 open
@@ -611,7 +616,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-26 (pin only): 1.8.2 -> 1.9.0 (a holding under a standing cash offer whose sale is manual is not asked
     # for a stop: config/corporate_offers.json; TFB_TAP_OFFERS on).
     # 2026-12-06 (pin only): 1.14.0 -> 1.14.1 (the at-the-stop step says what the Exit Plan's state rule does).
-    ("today_action_plan", "1.14.1", "today action plan"),
+    # 2026-12-09 (pin only): 1.14.1 -> 1.15.0 [STOP-WORD] (section B shows the Exit Plan's own stop-check word).
+    ("today_action_plan", "1.15.0", "today action plan"),
     ("plan_archive", "1.1.1", "plan archive"),
     ("ibkr_capture", "1.4.1", "ibkr capture"),   # 2026-12-05: 1.4.1 a buy without a usable price leaves the cash
     # unknown (1.4.0 "unread" orders hold cash; 1.3.0 "lots")
@@ -619,7 +625,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # read-only IBKR history file, for Portfolio_Decision_v2's return and trade record.
     ("ibkr_history", "1.0.0", "ibkr history"),
     ("cash_cells", "1.0.0", "cash cells"),
-    ("sheets_quota", "1.1.0", "sheets quota"),
+    ("sheets_quota", "1.2.0", "sheets quota"),
     ("sheets_backoff", "1.1.0", "sheets backoff"),
     # 2026-10-28 (WP-05 read-back, P1-5; pin only): the read-only provider probe.
     ("provider_identity_probe", "1.0.0", "provider identity probe"),

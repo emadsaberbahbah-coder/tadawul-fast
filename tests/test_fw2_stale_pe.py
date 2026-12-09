@@ -597,7 +597,7 @@ def fresh(tmp_path_factory):
     src = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")
     mod = _load_copy("rds_fresh_v6_71_0", src, tmp_path_factory)
     # 6.72.0 (2026-11-10): STAMP-REPAIR (default off); FW2-STALE-PE unchanged.
-    assert mod.SCRIPT_VERSION == "6.73.0"
+    assert mod.SCRIPT_VERSION == "6.74.0"                    # 6.74.0 (2026-12-09): VERDICT-RETRY
     return mod
 
 
@@ -800,7 +800,10 @@ def test_a1_guards_untouched_and_nothing_removed(base):
                     "_repair_failed_stamps"}
     # 6.73.0 (2026-11-18): the portfolio route and the 20M capacity limit add three helpers.
     portfolio_routes = {"_capacity_limit", "_portfolio_routes_mode", "_task_endpoint_candidates"}
-    assert new_defs - base_defs - stamp_repair - portfolio_routes == NEW_HELPERS
+    # 6.74.0 (2026-12-09): VERDICT-RETRY adds three helpers, the one-attempt body and its fault class.
+    verdict_retry = {"_verdict_retry_attempts", "_verdict_retry_deadline_s", "_verdict_is_transient",
+                     "_write_upstream_verdict_once", "_UpstreamVerdictFault"}
+    assert new_defs - base_defs - stamp_repair - portfolio_routes - verdict_retry == NEW_HELPERS
 
 
 def test_a1b_added_lines_are_ascii():
@@ -883,10 +886,11 @@ def test_w1c_ci_runs_this_file_in_the_lean_lane():
 # ---------------------------------------------------------------- V1 -------
 def test_v1_version_pins():
     # 6.72.0 (2026-11-10): STAMP-REPAIR moved the pins; the 6.71.0 section stays in the head.
-    assert sync.SCRIPT_VERSION == "6.73.0"
+    assert sync.SCRIPT_VERSION == "6.74.0"
     src = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("run_dashboard_sync", "6.73.0", "dashboard sync")' in src
-    head = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")[:4000]
+    assert '("run_dashboard_sync", "6.74.0", "dashboard sync")' in src
+    # 6.74.0 (2026-12-09): one more section stands above it in the head.
+    head = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")[:6500]
     assert "v6.71.0 - FW-2 keeps a witnessed row whose P/E is only stale (2026-10-29)" in head
 
 

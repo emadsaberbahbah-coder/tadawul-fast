@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.152 (2026-12-08) -- THE PAPER BOOK AS THE ACCOUNT WOULD BE
+# VERSION 1.1.153 (2026-12-09) -- ONE WORD FOR ONE WORKING STOP
+#
+# v1.1.153: run tests/test_tap_v1150_stop_word.py (today_action_plan 1.15.0
+# [STOP-WORD]: the holdings table shows the Exit Plan's own stop-check word,
+# one line counts the words with the time of their capture, and a row the
+# state rule holds is no longer asked to raise its stop past the rule's
+# floor) in the lean lane; the exit_plan 1.13.2 note rides with the 1.13.0
+# suite already there.
+#
+# (1.1.152, 2026-12-08: THE PAPER BOOK AS THE ACCOUNT WOULD BE)
 #
 # v1.1.152: run tests/test_paper_book_v150.py (scripts/paper_book.py 1.5.0
 # [REAL]: a buy whose session low reaches its stop is sold at the stop that
@@ -1807,6 +1816,7 @@ jobs:
             tests/test_sync_klg_read_retry.py \
             tests/test_sync_status_stamp_retry.py \
             tests/test_sync_stamp_repair.py \
+            tests/test_sync_verdict_retry.py \
             tests/test_sync_portfolio_route_capacity.py \
             tests/test_sync_watchdog.py \
             tests/test_sync_watchdog_v110.py \
@@ -1821,6 +1831,7 @@ jobs:
             tests/test_tap_v1130_keep_decision.py \
             tests/test_tap_v1140_owner_hold.py \
             tests/test_tap_v1141_state_pause.py \
+            tests/test_tap_v1150_stop_word.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
@@ -1854,6 +1865,7 @@ jobs:
             tests/test_selection_scenarios.py \
             tests/test_validate_dashboard_decision_surface.py \
             tests/test_validator_transient_read.py \
+            tests/test_validator_read_busy_workbook.py \
             tests/test_symbols_reader_thread_local.py \
             tests/test_sync_warnings_compact_wp6.py \
             tests/test_intraday_quote_refresh_contract.py \
