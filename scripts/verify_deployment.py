@@ -303,7 +303,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("audit_full_refresh_coverage", "1.3.4", "read-only full row coverage audit"),
     # 2026-10-28 (audit; pin only, SCRIPT_VERSION unchanged): 1.3.3 -> 1.3.4
     # (the FEED banner detail keeps up to 1,000 characters).
-    ("validate_dashboard", "1.3.5", "scoped literal contract and native cockpit validation"),   # 2026-11-21: v1.3.5 transient Sheets reads waited out
+    ("validate_dashboard", "1.3.6", "scoped literal contract and native cockpit validation"),   # 2026-12-09: v1.3.6 a read the busy workbook did not answer is waited out
     ("name_identity_evidence", "1.0.0", "read-only current listing evidence"),
     ("audit_decision_surface_freshness", "1.3.2", "read-only decision surface audit"),
     ("tfb_workbook_dq_audit", "1.0.4", "nightly offline workbook DQ audit"),
@@ -619,7 +619,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # read-only IBKR history file, for Portfolio_Decision_v2's return and trade record.
     ("ibkr_history", "1.0.0", "ibkr history"),
     ("cash_cells", "1.0.0", "cash cells"),
-    ("sheets_quota", "1.1.0", "sheets quota"),
+    ("sheets_quota", "1.2.0", "sheets quota"),
     ("sheets_backoff", "1.1.0", "sheets backoff"),
     # 2026-10-28 (WP-05 read-back, P1-5; pin only): the read-only provider probe.
     ("provider_identity_probe", "1.0.0", "provider identity probe"),

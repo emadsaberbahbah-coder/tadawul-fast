@@ -1855,6 +1855,7 @@ jobs:
             tests/test_selection_scenarios.py \
             tests/test_validate_dashboard_decision_surface.py \
             tests/test_validator_transient_read.py \
+            tests/test_validator_read_busy_workbook.py \
             tests/test_symbols_reader_thread_local.py \
             tests/test_sync_warnings_compact_wp6.py \
             tests/test_intraday_quote_refresh_contract.py \

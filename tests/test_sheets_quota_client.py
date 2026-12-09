@@ -120,7 +120,7 @@ def test_q6_the_shared_opener_passes_the_client(monkeypatch):
 
 def test_q7_versions_manifest_and_the_unchanged_pure_helper():
     from scripts import sheets_quota as pure
-    assert sq.__version__ == "1.1.0" and cal.__version__ == "1.3.2" and pure.__version__ == "1.1.0"   # 1.1.0 [READ-RETRY]
+    assert sq.__version__ == "1.1.0" and cal.__version__ == "1.3.2" and pure.__version__ == "1.2.0"   # 1.1.0 [READ-RETRY]; pure 1.2.0 adds wait_for_read
     assert pure.WAITS == (65.0, 65.0) and pure.RETRIES == 2       # call() is unchanged
     assert sq.CLIENT_WAITS == (65.0, 65.0, 65.0) and sq.CLIENT_JITTER == 20.0
     man = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
