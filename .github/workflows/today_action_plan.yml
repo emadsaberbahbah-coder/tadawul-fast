@@ -8,8 +8,9 @@
 #        section B, shows the word the Exit Plan gave each holding (ALIGNED,
 #        NO STOP, ...) with the state rule's floor on a row that rule holds,
 #        in place of a note of its own; one line under the tiles counts the
-#        words. The page's own note stays where the column is empty or where
-#        the capture it reads shows another order than the Exit Plan judged.
+#        words. On a later capture than the Exit Plan's, the page puts the
+#        Exit Plan's own rule on it and shows that word with the one the Exit
+#        Plan read. The page's own note stays where the column is empty.
 #        TFB_TAP_STOP_WORD on (default) | off. Rollback: the variable = off.
 # VERSION 1.12.0 (2026-12-06)
 #

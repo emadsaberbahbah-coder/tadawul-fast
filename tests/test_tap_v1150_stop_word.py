@@ -48,16 +48,25 @@ def page(table, width=17, capture=True):
             + [[], ["PICKS"], ["Symbol", "Entry", "Plan stop"]])
 
 
+def stop(sym, px, n):
+    return ib_order("Sell %d %s" % (n, sym), "STOP", "SELL", "STP %s, GTC" % px if px != "?" else "STP, GTC", n)
+
+
 def stops(a="85.00", b="50.00", c=None, d="29.00"):
-    out = []
-    for sym, px, n in (("QQA", a, 10), ("QQB", b, 20), ("QQC", c, 20), ("QQD", d, 30)):
-        if px:
-            out.append(ib_order("Sell %d %s" % (n, sym), "STOP", "SELL", "STP %s, GTC" % px, n))
-    return out
+    return [stop(sym, px, n) for sym, px, n in (("QQA", a, 10), ("QQB", b, 20), ("QQC", c, 20), ("QQD", d, 30)) if px]
+
+
+LATER = "2026-11-12T08:55:00+03:00"                # a capture after the one the Exit Plan judged (08:41)
+OWN = " (this page's own capture; the Exit Plan read %s)"
+APART = " · 1 read otherwise by this page's own capture (see the Note)"
+
+
+def later(orders=None, positions=None):
+    return ib_capture(stops() if orders is None else orders, POS if positions is None else positions, at=LATER)
 
 
 class Run:
-    def __init__(self, table, capture="same", width=17, sheet=None, positions=None, head_capture=True):
+    def __init__(self, table, capture="same", width=17, sheet=None, head_capture=True):
         if capture == "same":
             capture = ib_capture(stops(), POS)
         self.book = full_book(Exit_Plan=sheet or Sheet(page(table, width, head_capture)))
@@ -96,11 +105,10 @@ def test_s1_the_capture_time_is_read_from_the_exit_plans_headline():
     assert tap.exit_capture_at([["IBKR capture of yesterday Riyadh"]]) == ""
 
 
-def test_s1_read_holdings_carries_the_word_and_the_stop_it_was_judged_on():
+def test_s1_read_holdings_carries_the_word():
     hold = tap.read_holdings(page(rows()))
-    assert [(h["symbol"], h["stop_check"], h["exit_broker_stop"]) for h in hold] == [
-        ("QQA.US", "ALIGNED", 85.0), ("QQB.US", "ALIGNED", 50.0), ("QQC.US", "NO STOP", None),
-        ("QQD.US", "BROKER LOOSER", 29.0), ("QQF.SR", "", None)]
+    assert [(h["symbol"], h["stop_check"]) for h in hold] == [
+        ("QQA.US", "ALIGNED"), ("QQB.US", "ALIGNED"), ("QQC.US", "NO STOP"), ("QQD.US", "BROKER LOOSER"), ("QQF.SR", "")]
     old = tap.read_holdings(page(rows(), width=16))                             # the page before exit_plan 1.13.0
     assert [h["stop_check"] for h in old] == [""] * 5 and old[0]["broker_stop"] == 85.0
     odd = tap.read_holdings(page(rows(a_word="#REF!", b_word="50.00")))
@@ -108,66 +116,71 @@ def test_s1_read_holdings_carries_the_word_and_the_stop_it_was_judged_on():
 
 
 # ----------------------------------------------------------------------------- the word stands, or it does not
-def _h(word, stop=50.0, bs=50.0, cover=20.0, qty=20.0, seen="same", **more):
-    h = {"symbol": "QQB.US", "qty": qty, "stop": stop, "last": 55.0, "action": "HOLD", "why": "+1.2R at the high",
-         "broker_stop": bs, "broker_cover": cover, "stop_check": word, "exit_broker_stop": bs if seen == "same" else seen}
+def _h(word, stop=50.0, qty=20.0, why="+1.2R at the high", **more):
+    h = {"symbol": "QQB.US", "qty": qty, "stop": stop, "last": 55.0, "action": "HOLD", "why": why, "stop_check": word,
+         "broker_stop": 50.0, "broker_cover": 20.0}
     h.update(more)
     return h
 
 
-def test_s2_the_word_stands_on_the_capture_it_was_judged_on():
-    assert tap.stop_word(_h("ALIGNED"), 1.0) == "ALIGNED"
-    assert tap.stop_word(_h("ALIGNED", bs=49.0, seen=49.0), 1.0) == "ALIGNED"           # low here, aligned there
-    assert tap.stop_word(_h("BROKER TIGHTER", bs=52.0), 1.0) == "BROKER TIGHTER"
-    assert tap.stop_word(_h("BROKER LOOSER", bs=45.0), 1.0) == "BROKER LOOSER"
-    assert tap.stop_word(_h("CONFLICT", bs=45.0), 1.0) == "CONFLICT"
-    assert tap.stop_word(_h("NO STOP", bs=None, cover=0.0), 1.0) == "NO STOP"
-    assert tap.stop_word(_h("PART COVERED", cover=12.0), 1.0) == "PART COVERED"
-    assert tap.stop_word(_h("PRICE NOT READ", bs=None), 1.0) == "PRICE NOT READ"
-    assert tap.stop_word(_h("OVER COVERED", cover=30.0), 1.0) == "OVER COVERED"
-    assert tap.stop_word(_h("BY DECISION", bs=None, cover=0.0), 1.0) == "BY DECISION"   # a decision, not a cover
-    assert tap.stop_word(_h("BY DECISION"), 1.0) == "BY DECISION"
-    assert tap.stop_word(_h(""), 1.0) == "" and tap.stop_word({"symbol": "QQB.US"}, 1.0) == ""
+def _ev(rows_=((50.0, 20.0),), held=20.0, closed=False, ok=True):
+    """exit_plan.broker_evidence() of an invented capture: the stop orders and the shares of QQB."""
+    if not ok:
+        return {"ok": False, "why": "no IBKR capture was read"}
+    return {"ok": True, "why": "", "at": "2026-11-12 08:55", "positions": {"QQB": held} if held else {},
+            "stops": {"QQB": list(rows_)} if rows_ else {}, "closed": {"QQB"} if closed else set()}
 
 
-def test_s2_a_capture_that_shows_another_order_is_this_pages_own_reading():
-    assert tap.stop_word(_h("ALIGNED", bs=None, cover=0.0, seen=50.0), 1.0) == ""       # the stop is gone
-    assert tap.stop_word(_h("ALIGNED", cover=12.0), 1.0) == ""                          # part of the shares
-    assert tap.stop_word(_h("ALIGNED", bs=None, seen=50.0), 1.0) == ""                  # its price is not read
-    assert tap.stop_word(_h("ALIGNED", bs=49.0, seen=50.0), 1.0) == ""                  # another price
-    assert tap.stop_word(_h("ALIGNED", bs=50.0, seen=None), 1.0) == ""                  # the Exit Plan read no price
-    assert tap.stop_word(_h("BROKER LOOSER", bs=46.0, seen=45.0), 1.0) == ""
-    assert tap.stop_word(_h("NO STOP"), 1.0) == ""                                      # a stop is working now
-    assert tap.stop_word(_h("PART COVERED"), 1.0) == ""                                 # every share is covered now
-    assert tap.stop_word(_h("PRICE NOT READ"), 1.0) == ""
-    assert tap.stop_word(_h("NOT KNOWN"), 1.0) == ""                                    # the Exit Plan had no capture
-    assert tap.stop_word(_h("NOT KNOWN", bs=None, cover=0.0), 1.0) == ""
-    assert tap.stop_word(_h("SOLD AT BROKER", at_broker=True), 1.0) == ""               # the capture holds the shares
-    assert tap.stop_word(_h("NOT AT IBKR", at_broker=True), 1.0) == ""
-    assert tap.stop_word(_h("SHARES DIFFER", broker_qty=20.0), 1.0) == ""               # the plan's count
-    assert tap.stop_word(_h("SHARES DIFFER", broker_qty=25.0), 1.0) == "SHARES DIFFER"
+def test_s2_this_page_judges_its_capture_with_the_exit_plans_own_rule():
+    own = tap.own_stop_word
+    assert own(_h("ALIGNED"), _ev(), 1.0) == "ALIGNED"
+    assert own(_h("ALIGNED"), _ev(((50.3, 20.0),)), 1.0) == "ALIGNED"                    # inside the tolerance
+    assert own(_h("ALIGNED"), _ev(((49.0, 20.0),)), 1.0) == "BROKER LOOSER"
+    assert own(_h("ALIGNED"), _ev(((52.0, 20.0),)), 1.0) == "BROKER TIGHTER"
+    assert own(_h("ALIGNED"), _ev(()), 1.0) == "NO STOP"
+    assert own(_h("ALIGNED"), _ev(((50.0, 12.0),)), 1.0) == "PART COVERED"
+    assert own(_h("ALIGNED"), _ev(((None, 20.0),)), 1.0) == "PRICE NOT READ"
+    assert own(_h("ALIGNED"), _ev(held=25.0, rows_=((50.0, 25.0),)), 1.0) == "SHARES DIFFER"
+    assert own(_h("ALIGNED"), _ev(held=0.0, rows_=(), closed=True), 1.0) == "SOLD AT BROKER"
+    assert own(_h("ALIGNED"), _ev(held=0.0, rows_=()), 1.0) == "NOT AT IBKR"
+    # Codex P2 on #1227: more stops than shares, the lowest price unchanged - and the other way round
+    assert own(_h("ALIGNED"), _ev(((50.0, 20.0), (50.0, 20.0))), 1.0) == "OVER COVERED"
+    assert own(_h("OVER COVERED"), _ev(), 1.0) == "ALIGNED"
+    assert own(_h("ALIGNED"), _ev(((50.0, 10.0), (53.0, 10.0))), 1.0) == "BROKER TIGHTER"   # the highest stop moved
+    # what the rule takes from the Exit Plan's decision is read from its page
+    assert own(_h("BY DECISION"), _ev(()), 1.0) == "BY DECISION" and own(_h("BY DECISION"), _ev(), 1.0) == "BY DECISION"
+    assert own(_h("BY DECISION"), _ev(held=0.0, rows_=(), closed=True), 1.0) == "SOLD AT BROKER"
+    held = _h("ALIGNED", stop=92.0, qty=10.0, why=PAUSE)                                 # floor 85.00
+    assert own(held, _ev(((85.0, 10.0),), held=10.0), 1.0) == "ALIGNED"
+    assert own(held, _ev(((92.0, 10.0),), held=10.0), 1.0) == "CONFLICT"                 # at the stop of record
+    assert own(held, _ev(((85.0, 5.0), (90.0, 5.0)), held=10.0), 1.0) == "CONFLICT"      # one of two stops
+    assert own(held, _ev(((80.0, 10.0),), held=10.0), 1.0) == "BROKER LOOSER"
+    assert own(dict(held, why="+0.1R at the high"), _ev(((85.0, 10.0),), held=10.0), 1.0) == "BROKER LOOSER"
+    # the tolerance is this page's
+    assert own(_h("ALIGNED"), _ev(((49.0, 20.0),)), 3.0) == "ALIGNED"
+    # nothing to judge
+    assert own(_h("ALIGNED"), None, 1.0) == "" and own(_h("ALIGNED"), _ev(ok=False), 1.0) == ""
+    assert own(_h("ALIGNED", stop=None), _ev(), 1.0) == ""
 
 
-def test_s2_with_no_capture_of_its_own_the_word_is_the_only_reading():
+def test_s2_the_word_stands_or_this_pages_capture_gives_another():
+    settle = tap.settle_stop_word
+    assert settle(_h("ALIGNED"), _ev(), False, 1.0) == ("ALIGNED", "")                   # a later capture, same word
+    assert settle(_h("ALIGNED"), _ev(()), False, 1.0) == ("", "NO STOP")                 # a later capture, another
+    assert settle(_h("ALIGNED"), _ev(((50.0, 20.0), (50.0, 20.0))), False, 1.0) == ("", "OVER COVERED")
+    assert settle(_h("OVER COVERED"), _ev(), False, 1.0) == ("", "ALIGNED")
+    assert settle(_h("NOT KNOWN"), _ev(), False, 1.0) == ("", "ALIGNED")                 # the Exit Plan had no capture
+    assert settle(_h("NO STOP"), _ev(), False, 1.0) == ("", "ALIGNED")                   # a stop placed since
+    assert settle(_h("SOLD AT BROKER"), _ev(), False, 1.0) == ("", "ALIGNED")            # the shares are there
+    # the very capture the Exit Plan judged: its word, as it is
+    assert settle(_h("ALIGNED"), _ev(()), True, 1.0) == ("ALIGNED", "")
+    # no usable capture read here: the word is the only reading
     for word in tap.STOP_WORDS:
-        assert tap.stop_word(_h(word, cover=None), 1.0) == word, word
-    assert tap.stop_word(_h("NOT AT IBKR", cover=None, at_broker=False), 1.0) == "NOT AT IBKR"
-    assert tap.stop_word(_h("LATER WORD"), 1.0) == "LATER WORD"                          # a later Exit Plan's word
-    assert tap.stop_word(_h("LATER WORD", bs=None, cover=0.0), 1.0) == "LATER WORD"
-
-
-def test_s2_the_word_the_line_counts_follows_the_custody_this_page_read():
-    seen = tap.stop_word_seen
-    assert seen(_h("ALIGNED", at_broker=True, broker_qty=20.0), 1.0, True) == "ALIGNED"
-    assert seen(_h("ALIGNED", cover=None), 1.0, False) == "ALIGNED"                      # no capture: the Exit Plan's
-    assert seen(_h("ALIGNED", cover=None, at_broker=False), 1.0, True) == ""             # none of the shares
-    assert seen(_h("SOLD AT BROKER", cover=None, at_broker=False), 1.0, True) == "SOLD AT BROKER"
-    assert seen(_h("NOT AT IBKR", cover=None, at_broker=False), 1.0, True) == "NOT AT IBKR"
-    assert seen(_h("ALIGNED", at_broker=True, broker_qty=25.0), 1.0, True) == ""         # another share count
-    assert seen(_h("SHARES DIFFER", at_broker=True, broker_qty=25.0), 1.0, True) == "SHARES DIFFER"
-    assert seen(_h("BY DECISION", at_broker=True, broker_qty=25.0), 1.0, True) == "BY DECISION"
-    assert seen(_h("LATER WORD", cover=None, at_broker=False), 1.0, True) == "LATER WORD"
-    assert seen(_h("", at_broker=True, broker_qty=20.0), 1.0, True) == ""
+        assert settle(_h(word), None, False, 1.0) == (word, ""), word
+        assert settle(_h(word), _ev(ok=False), False, 1.0) == (word, ""), word
+    # a word of a later Exit Plan is shown as it is; no word, no reading
+    assert settle(_h("LATER WORD"), _ev(()), False, 1.0) == ("LATER WORD", "")
+    assert settle(_h(""), _ev(()), False, 1.0) == ("", "") and settle({"symbol": "QQB.US"}, _ev(), False, 1.0) == ("", "")
 
 
 # ----------------------------------------------------------------------------- the Note
@@ -191,21 +204,24 @@ def test_s3_the_note_is_the_word_with_what_it_means_here():
     assert note(held, "NO STOP") == ("NO STOP: no stop at IBKR", "bad")                 # not a word about the price
 
 
-def test_s3_the_note_falls_back_to_this_pages_own_and_says_which_word_was_read():
+def test_s3_another_word_on_this_pages_capture_is_shown_with_the_one_the_exit_plan_read():
     d = {"stop_word_on": True}
-    stands = _h("ALIGNED", stop_word="ALIGNED")
+    stands = _h("ALIGNED", stop_word="ALIGNED", stop_own="")
     assert tap.holding_note(stands, d, 1.0) == ("ALIGNED: stop in place", "ok")
-    gone = _h("ALIGNED", bs=None, cover=0.0, seen=50.0, stop_word="")
-    assert tap.holding_note(gone, d, 1.0) == ("no stop at IBKR (the Exit Plan's stop check read ALIGNED)", "bad")
-    low = _h("ALIGNED", bs=49.0, seen=50.0, stop_word="")
-    assert tap.holding_note(low, d, 1.0) == ("broker stop below the plan (the Exit Plan's stop check read ALIGNED)",
-                                             "warn")
-    fine = _h("NOT KNOWN", stop_word="")                                                # a good stop, an old word
-    assert tap.holding_note(fine, d, 1.0) == ("stop in place (the Exit Plan's stop check read NOT KNOWN)", "warn")
-    none = _h("", stop_word="")                                                         # no word: the 1.14.1 Note
-    assert tap.holding_note(none, d, 1.0) == ("stop in place", "ok")
-    assert tap.holding_note(_h("", bs=49.0, stop_word=""), d, 1.0) == ("broker stop below the plan", "warn")
-    assert tap.holding_note(_h("", bs=None, cover=0.0, stop_word=""), d, 1.0) == ("no stop at IBKR", "bad")
+    gone = _h("ALIGNED", stop_word="NO STOP", stop_own="NO STOP", broker_stop=None, broker_cover=0.0)
+    assert tap.holding_note(gone, d, 1.0) == ("NO STOP: no stop at IBKR" + OWN % "ALIGNED", "bad")
+    low = _h("ALIGNED", stop_word="BROKER LOOSER", stop_own="BROKER LOOSER", broker_stop=49.0)
+    assert tap.holding_note(low, d, 1.0) == ("BROKER LOOSER: broker stop below the plan" + OWN % "ALIGNED", "warn")
+    over = _h("ALIGNED", stop_word="OVER COVERED", stop_own="OVER COVERED", broker_cover=40.0)
+    assert tap.holding_note(over, d, 1.0) == ("OVER COVERED: stops cover more shares than IBKR holds" + OWN % "ALIGNED",
+                                              "bad")
+    fine = _h("OVER COVERED", stop_word="ALIGNED", stop_own="ALIGNED")                   # good news is not green yet:
+    assert tap.holding_note(fine, d, 1.0) == ("ALIGNED: stop in place" + OWN % "OVER COVERED", "warn")   # two readings
+    # a page with no word keeps the Note of 1.14.1, word for word
+    assert tap.holding_note(_h("", stop_word="", stop_own=""), d, 1.0) == ("stop in place", "ok")
+    assert tap.holding_note(_h("", stop_word="", broker_stop=49.0), d, 1.0) == ("broker stop below the plan", "warn")
+    assert tap.holding_note(_h("", stop_word="", broker_stop=None, broker_cover=0.0), d, 1.0) == ("no stop at IBKR", "bad")
+    assert tap.holding_note(_h("", stop_word="", broker_cover=12.0), d, 1.0) == ("stop covers 12 of 20 shares", "bad")
     # a holding with no rule, one to verify and one sold at the broker keep the Note they had
     assert tap.holding_note(dict(stands, action="NO RULE"), d, 1.0)[0] == ""
     assert tap.holding_note(dict(stands, review_reason="plan quantity 20 differs from broker quantity 25"), d, 1.0)[0] == (
@@ -223,20 +239,24 @@ def test_s4_the_line_counts_the_words_in_the_exit_plans_order():
     assert tap.stop_word_line(_d(hs)) == (LINE + "2 aligned · 1 broker tighter · 1 by decision", False)
     hs.append(dict(_h("NO STOP"), stop_seen="NO STOP"))
     assert tap.stop_word_line(_d(hs)) == (LINE + "2 aligned · 1 broker tighter · 1 no stop · 1 by decision", True)
-    hs.append(dict(_h("ALIGNED"), stop_seen=""))                                        # read otherwise here
+    hs.append(dict(_h("ALIGNED"), stop_seen="", stop_own="BROKER LOOSER"))              # read otherwise here
     hs.append(dict(_h("ALIGNED", action="NO RULE"), stop_seen="ALIGNED"))               # no rule: not counted
     hs.append(dict(_h(""), stop_seen=""))                                               # no word: not counted
-    assert tap.stop_word_line(_d(hs))[0] == LINE + ("2 aligned · 1 broker tighter · 1 no stop · 1 by decision · "
-                                                    "1 read otherwise by this page's own capture (see the Note)")
+    assert tap.stop_word_line(_d(hs))[0] == LINE + "2 aligned · 1 broker tighter · 1 no stop · 1 by decision" + APART
     assert tap.stop_word_line(_d(hs, at=""))[0].startswith("STOP CHECK - the Exit Plan's word per holding: 2 aligned")
     assert tap.stop_word_line(_d(hs, on=False)) == ("", False)
     assert tap.stop_word_line(_d([dict(_h(""), stop_seen="")])) == ("", False) and tap.stop_word_line({}) == ("", False)
-    later = [dict(_h("LATER WORD"), stop_seen="LATER WORD"), dict(_h("ALIGNED"), stop_seen="ALIGNED")]
-    assert tap.stop_word_line(_d(later)) == (LINE + "1 aligned · 1 later word", False)
+    later_word = [dict(_h("LATER WORD"), stop_seen="LATER WORD"), dict(_h("ALIGNED"), stop_seen="ALIGNED")]
+    assert tap.stop_word_line(_d(later_word)) == (LINE + "1 aligned · 1 later word", False)
     alone = tap.stop_word_line(_d([dict(_h("ALIGNED"), stop_seen="ALIGNED")], used=False))
     assert alone == (LINE + "1 aligned - not read again here: this page has no usable IBKR capture of its own", False)
     for bad in ("CONFLICT", "PART COVERED", "OVER COVERED"):
         assert tap.stop_word_line(_d([dict(_h(bad), stop_seen=bad)]))[1] is True
+    # the alert is also this page's own: a word the newer capture gives
+    calm = [dict(_h("ALIGNED"), stop_seen="ALIGNED"), dict(_h("ALIGNED"), stop_seen="", stop_own="BROKER LOOSER")]
+    assert tap.stop_word_line(_d(calm)) == (LINE + "1 aligned" + APART, False)
+    worse = [dict(_h("ALIGNED"), stop_seen="ALIGNED"), dict(_h("ALIGNED"), stop_seen="", stop_own="NO STOP")]
+    assert tap.stop_word_line(_d(worse)) == (LINE + "1 aligned" + APART, True)
 
 
 # ----------------------------------------------------------------------------- the page
@@ -273,39 +293,84 @@ def test_s5_the_line_is_an_alert_when_a_word_asks_for_one():
 
 
 def test_s5_a_newer_capture_is_never_hidden_behind_an_older_word():
-    gone = Run(rows(), capture=ib_capture(stops(b=None), POS))                  # the stop on QQB is no longer working
-    assert gone.notes["QQB.US"] == "no stop at IBKR (the Exit Plan's stop check read ALIGNED)"
+    same = Run(rows(), capture=later())                                         # later, and nothing has changed
+    assert same.notes["QQB.US"] == "ALIGNED: stop in place" and same.line == LINE + "2 aligned · 1 broker looser · 1 no stop"
+    near = Run(rows(), capture=later(stops(b="50.30")))                         # moved inside the tolerance
+    assert near.notes["QQB.US"] == "ALIGNED: stop in place" and APART not in near.line
+    gone = Run(rows(), capture=later(stops(b=None)))                            # the stop on QQB is no longer working
+    assert gone.notes["QQB.US"] == "NO STOP: no stop at IBKR" + OWN % "ALIGNED"
     assert gone.steps["QQB.US"] == "No stop order is working at IBKR for QQB.US: place one at 50.00 for all 20 shares."
-    assert gone.line == LINE + ("1 aligned · 1 broker looser · 1 no stop · 1 read otherwise by this page's own capture "
-                                "(see the Note)")
+    assert gone.line == LINE + "1 aligned · 1 broker looser · 1 no stop" + APART
     assert gone.order["QQB.US"] == "NO STOP WORKING at IBKR"
-    moved = Run(rows(), capture=ib_capture(stops(b="49.00"), POS))              # ... or works at another price
-    assert moved.notes["QQB.US"] == "broker stop below the plan (the Exit Plan's stop check read ALIGNED)"
+    moved = Run(rows(), capture=later(stops(b="49.00")))                        # ... or works at another price
+    assert moved.notes["QQB.US"] == "BROKER LOOSER: broker stop below the plan" + OWN % "ALIGNED"
     assert moved.steps["QQB.US"] == "The broker stop on QQB.US (49.00) is below the plan's stop (50.00): raise it for all 20 shares."
-    placed = Run(rows(), capture=ib_capture(stops(c="40.00"), POS))             # a stop placed since the Exit Plan's run
-    assert placed.notes["QQC.US"] == "stop in place (the Exit Plan's stop check read NO STOP)"
-    assert "QQC.US" not in placed.steps and placed.line.endswith("1 read otherwise by this page's own capture (see the Note)")
-    # the held row: its stop moved off the floor since - this page's own reading, and its own step
-    off = Run(rows(a_live="93.00"), capture=ib_capture(stops(a="80.00"), POS))
-    assert off.notes["QQA.US"] == "broker stop below the plan (the Exit Plan's stop check read ALIGNED)"
-    assert off.steps["QQA.US"] == "The broker stop on QQA.US (80.00) is below the plan's stop (92.00): raise it for all 10 shares."
+    placed = Run(rows(), capture=later(stops(c="40.00")))                       # a stop placed since the Exit Plan's run
+    assert placed.notes["QQC.US"] == "ALIGNED: stop in place" + OWN % "NO STOP"
+    assert "QQC.US" not in placed.steps and placed.line == LINE + "2 aligned · 1 broker looser" + APART
+    part = Run(rows(), capture=later(stops(b=None) + [stop("QQB", "50.00", 12)]))
+    assert part.notes["QQB.US"] == "PART COVERED: the stop covers part of the shares" + OWN % "ALIGNED"
+    assert part.steps["QQB.US"] == "The stop on QQB.US covers 12 of 20 shares: add a stop at 50.00 for the other 8."
+    unread = Run(rows(), capture=later(stops(b="?")))
+    assert unread.notes["QQB.US"] == "PRICE NOT READ: stop price not read" + OWN % "ALIGNED"
+    assert unread.steps["QQB.US"].startswith("Check the stop on QQB.US at IBKR: its price could not be read.")
+
+
+def test_s5_more_stops_than_shares_and_back(capsys):
+    """Codex P2 on #1227: the lowest stop price is unchanged in both, and the reading is not."""
+    twice = Run(rows(), capture=later(stops() + [stop("QQB", "50.00", 20)]))    # a second stop on the same shares
+    assert twice.notes["QQB.US"] == "OVER COVERED: stops cover more shares than IBKR holds" + OWN % "ALIGNED"
+    assert twice.line == LINE + "1 aligned · 1 broker looser · 1 no stop" + APART
+    once = Run(rows(b_word="OVER COVERED"), capture=later())                    # the duplicate was cancelled
+    assert once.notes["QQB.US"] == "ALIGNED: stop in place" + OWN % "OVER COVERED"
+    assert once.line == LINE + "1 aligned · 1 broker looser · 1 no stop" + APART
+    # on the capture the Exit Plan judged, its word stands as it is
+    at_run = Run(rows(b_word="OVER COVERED"), capture=ib_capture(stops() + [stop("QQB", "50.00", 20)], POS))
+    assert at_run.notes["QQB.US"] == "OVER COVERED: stops cover more shares than IBKR holds"
+    assert at_run.line == LINE + "1 aligned · 1 broker looser · 1 over covered · 1 no stop"
+    out = capsys.readouterr().out
+    assert "stop word (1.15.0, on)" in out and "QQB" not in "".join(ln for ln in out.splitlines() if "stop word" in ln)
+
+
+def test_s5_on_the_capture_the_exit_plan_judged_its_word_stands_whatever_this_pages_tolerance(monkeypatch):
+    monkeypatch.setenv("TFB_TAP_STOP_TOL_PCT", "0.1")                           # tighter than the Exit Plan's 1 %
+    table = rows()
+    table[1][15] = "50.30"                                                      # the stop the Exit Plan called aligned
+    at_run = Run(table, capture=ib_capture(stops(b="50.30"), POS))
+    assert at_run.notes["QQB.US"] == "ALIGNED: stop in place" and APART not in at_run.line
+    after = Run(table, capture=later(stops(b="50.30")))                         # a later capture is judged here
+    assert after.notes["QQB.US"] == ("BROKER TIGHTER: broker stop above the plan - the broker sells first"
+                                     + OWN % "ALIGNED")
+
+
+def test_s5_the_held_row_on_a_newer_capture():
+    off = Run(rows(a_live="93.00"), capture=later(stops(a="80.00")))            # its stop moved under the floor
+    assert off.notes["QQA.US"] == "BROKER LOOSER: broker stop below the state rule's floor 85.00" + OWN % "ALIGNED"
+    assert "raise it to 85.00 for all 10 shares" in off.steps["QQA.US"]         # to the floor, by the same rule
     assert off.order["QQA.US"] == "stop 80.00 working on 10 share(s), below the plan's 92.00"
+    up = Run(rows(a_live="93.00"), capture=later(stops(a="92.00")))             # ... or up to the stop of record
+    assert up.notes["QQA.US"] == ("CONFLICT: a broker stop works above the state rule's floor 85.00 - the broker sells "
+                                  "where the plan holds" + OWN % "ALIGNED")
+    assert "QQA.US" not in up.steps
+    two = Run(rows(a_live="93.00"), capture=later(stops(a=None) + [stop("QQA", "85.00", 5), stop("QQA", "90.00", 5)]))
+    assert two.notes["QQA.US"].startswith("CONFLICT: ") and two.notes["QQA.US"].endswith(OWN % "ALIGNED")
+    assert "QQA.US" not in two.steps                                            # the lowest stop is still at the floor
+    assert two.line == LINE + "1 aligned · 1 broker looser · 1 no stop" + APART
 
 
 def test_s5_a_capture_with_other_shares_is_this_pages_own_reading():
-    fewer = Run(rows(), capture=ib_capture(stops(), [("QQA", 10), ("QQB", 15), ("QQC", 20), ("QQD", 30)]))
-    assert fewer.notes["QQB.US"] == "plan quantity 20 differs from broker quantity 15"
+    fewer = Run(rows(), capture=later(positions=[("QQA", 10), ("QQB", 15), ("QQC", 20), ("QQD", 30)]))
+    assert fewer.notes["QQB.US"] == "plan quantity 20 differs from broker quantity 15"      # the Note it had
     assert fewer.steps["QQB.US"].startswith("Verify QQB.US at IBKR before acting")
-    assert fewer.line == LINE + ("1 aligned · 1 broker looser · 1 no stop · 1 read otherwise by this page's own capture "
-                                 "(see the Note)")
-    absent = Run(rows(), capture=ib_capture(stops(b=None), POS[:1] + POS[2:]))
+    assert fewer.line == LINE + "1 aligned · 1 broker looser · 1 no stop" + APART
+    absent = Run(rows(), capture=later(stops(b=None), POS[:1] + POS[2:]))
     assert absent.notes["QQB.US"] == "the holding is absent from the broker capture"
     assert absent.line == fewer.line
-    said = Run(rows(b_word="NOT AT IBKR"), capture=ib_capture(stops(b=None), POS[:1] + POS[2:]))
-    assert said.notes["QQB.US"] == "the holding is absent from the broker capture"         # the Note it had
+    said = Run(rows(b_word="NOT AT IBKR"), capture=later(stops(b=None), POS[:1] + POS[2:]))
+    assert said.notes["QQB.US"] == "the holding is absent from the broker capture"
     assert said.line == LINE + "1 aligned · 1 broker looser · 1 no stop · 1 not at ibkr"   # the two pages agree
-    back = Run(rows(b_word="NOT AT IBKR"))                                      # the capture holds the shares, stopped
-    assert back.notes["QQB.US"] == "stop in place (the Exit Plan's stop check read NOT AT IBKR)"
+    back = Run(rows(b_word="NOT AT IBKR"), capture=later())                     # the capture holds the shares, stopped
+    assert back.notes["QQB.US"] == "ALIGNED: stop in place" + OWN % "NOT AT IBKR"
 
 
 def test_s5_with_no_capture_of_its_own_the_page_still_shows_the_exit_plans_words():
@@ -317,13 +382,17 @@ def test_s5_with_no_capture_of_its_own_the_page_still_shows_the_exit_plans_words
 
 
 def test_s5_not_known_gives_way_to_a_capture_read_here():
-    run = Run(rows(a_word="NOT KNOWN", b_word="NOT KNOWN", c_word="NOT KNOWN", d_word="NOT KNOWN"))
-    assert run.notes["QQB.US"] == "stop in place (the Exit Plan's stop check read NOT KNOWN)"
-    assert run.notes["QQC.US"] == "no stop at IBKR (the Exit Plan's stop check read NOT KNOWN)"
-    assert run.line == LINE + "4 read otherwise by this page's own capture (see the Note)"
+    words = dict(a_word="NOT KNOWN", b_word="NOT KNOWN", c_word="NOT KNOWN", d_word="NOT KNOWN")
+    run = Run(rows(**words), head_capture=False)                                # the Exit Plan had no usable capture
+    assert run.notes["QQA.US"] == "ALIGNED: stop at the state rule's floor 85.00" + OWN % "NOT KNOWN"
+    assert run.notes["QQB.US"] == "ALIGNED: stop in place" + OWN % "NOT KNOWN"
+    assert run.notes["QQC.US"] == "NO STOP: no stop at IBKR" + OWN % "NOT KNOWN"
+    assert run.line == ("STOP CHECK - the Exit Plan's word per holding: 4 read otherwise by this page's own capture "
+                        "(see the Note)")
     assert run.steps["QQD.US"] == RAISE_D and "QQC.US" in run.steps
-    blind = Run(rows(a_word="NOT KNOWN", b_word="NOT KNOWN", c_word="NOT KNOWN", d_word="NOT KNOWN"), capture=None)
-    assert blind.line.startswith(LINE + "4 not known - not read again here")
+    blind = Run(rows(**words), capture=None, head_capture=False)
+    assert blind.line == ("STOP CHECK - the Exit Plan's word per holding: 4 not known - not read again here: this page "
+                          "has no usable IBKR capture of its own")
 
 
 def test_s5_a_word_of_a_later_exit_plan_is_shown_as_it_is():
@@ -370,7 +439,7 @@ def test_s6_the_steps_as_pure_functions():
     assert len(floor) == 1 and floor[0]["urgency"] == 2.5 and "raise it to 85.00 for all 10 shares" in floor[0]["do"]
     assert floor[0]["why"] == PAUSE and floor[0]["source"] == "Exit_Plan"
     # a word that says nothing against the raise leaves it
-    for word in ("BROKER TIGHTER", "SHARES DIFFER", "BY DECISION", "LATER WORD", ""):
+    for word in ("BROKER TIGHTER", "SHARES DIFFER", "BY DECISION", "OVER COVERED", "LATER WORD", ""):
         assert [s["do"] for s in tap.holding_steps(dict(held, stop_word=word), 1.0)] == [RAISE_A], word
     plain = dict(held, why="+0.1R at the high")                                         # a row the rule does not hold
     assert tap.holding_steps(dict(plain, stop_word="ALIGNED"), 1.0) == []               # the Exit Plan calls it right
@@ -468,6 +537,7 @@ def test_s8_version_pins_workflow_and_lane():
     assert "tests/test_tap_v1150_stop_word.py" in read(".github/workflows/ci.yml")
     src = read("scripts/today_action_plan.py")
     assert '"A1:Q80" if k["stop_word"] else "A1:P80"' in src
+    assert "exit_plan.stop_check(" in src and "_ep.broker_evidence(" in src     # the one rule, not a copy of it
     ci = read(".github/workflows/ci.yml")
     assert "VERSION 1.1.153 (2026-12-09) -- ONE WORD FOR ONE WORKING STOP" in ci or (
         "(1.1.153, 2026-12-09: ONE WORD FOR ONE WORKING STOP)" in ci)
@@ -479,6 +549,6 @@ def test_s8_version_pins_workflow_and_lane():
                                   "OVER COVERED", "PRICE NOT READ", "NO STOP", "BY DECISION", "SHARES DIFFER",
                                   "SOLD AT BROKER", "NOT AT IBKR", "NOT KNOWN"])
 def test_s8_every_word_of_the_exit_plan_has_its_words_here(word):
-    say, tone, rests = tap.STOP_WORDS[word]
-    assert say and tone in ("ok", "warn", "bad") and (rests is None or set(rests) <= {"ok", "low", "none", "partial", "unpriced"})
+    say, tone = tap.STOP_WORDS[word]
+    assert say and tone in ("ok", "warn", "bad")
     assert tap.stop_word_note(_h(word), word) == ("%s: %s" % (word, say), tone)
