@@ -26,6 +26,12 @@
  *   W17 a book longer than a screen is read whole; a page read in part says so (Codex P2 on #1088)
  *   W18 a cash offer is read from the page itself: a missing ledger never makes it a stop-watched holding (Codex P2
  *       on #1088)
+ * 1.1.0 (11 Dec 2026; every symbol in these five is invented):
+ *   W19 [STOP-CHECK] before the open: a holding whose Exit Plan word is NO STOP or PART COVERED is named, once
+ *   W20 [STOP-CHECK] in the session; the other two words; a cell that is not the word; a page without the column
+ *   W21 the skip list and observe
+ *   W22 [STALE] a fund price that reads and is not fresh is named after three runs, inside the hours one is due
+ *   W23 mutants of the 1.1.0 guards
  * The last line is 'PASS k/k' (exit 1 on any failure).
  */
 'use strict';
@@ -168,7 +174,7 @@ const state = (w) => JSON.parse(w.props.TFB_RISK_WATCH_STATE);
 test('W0 static: compile, version, ES5, ASCII, Yahoo only, no broker or order call', () => {
   new vm.Script(SRC, { filename: '32_Risk_Watch.gs' });
   const code = SRC.split('\n').filter(l => !/^\s*(\/\/|\/?\*)/.test(l)).join('\n');
-  ok(/^ \* Version: 1\.0\.0 \(2026-11-26\)$/m.test(SRC) && /^var RW_VERSION = '1\.0\.0';/m.test(SRC), 'version lockstep');
+  ok(/^ \* Version: 1\.1\.0 \(2026-12-11\)$/m.test(SRC) && /^var RW_VERSION = '1\.1\.0';/m.test(SRC), 'version lockstep');   // moved by 1.1.0
   ok(!/\b(let|const)\s|=>|`/.test(code), 'ES5 only');
   ok(/^[\x00-\x7F]*$/.test(SRC) && SRC.indexOf('\r') < 0, 'ASCII and LF');
   eq((code.match(/https?:\/\//g) || []).length, 1, 'one URL literal');
@@ -223,7 +229,7 @@ test('W3 the IBOC morning of 25 Nov: one e-mail before the open, once', () => {
   ok(m.body.indexOf('- IBOC.US: the stop working at the broker, 62.67, is 1.7% under the last close 63.77 - inside one ordinary day\'s range (ATR 1.9%). ' +
     'A plain stop order can be reached in the first seconds of the open (17:30 Riyadh). No pre-market trade yet.') === 0, m.body);
   ok(/Levels: the Exit Plan of 2026-11-25 08:35 Riyadh\. Prices: Yahoo, read 2026-11-25 16:20 Riyadh\./.test(m.body), 'provenance');
-  ok(/places, changes and cancels no order/.test(m.body) && /Not investment advice\. Risk watch 1\.0\.0\.$/.test(m.body), 'footer');
+  ok(/places, changes and cancels no order/.test(m.body) && /Not investment advice\. Risk watch 1\.1\.0\.$/.test(m.body), 'footer');
   ok(m.body.indexOf('GLPI') < 0 && m.body.indexOf('DDI') < 0, 'a stop 8% away and an offer holding are not in it');
   // one chart per US holding and one for the fund, GET, muted
   eq(t.fetches.map(f => f.sym).join(','), 'SPY,IBOC,GLPI,DDI'); ok(t.fetches.every(f => f.host === 'query1.finance.yahoo.com' && f.mute === true && f.method === 'get'));
@@ -498,7 +504,7 @@ test('W14 owner functions; summer time', () => {
   const w10 = world({ TFB_RISK_WATCH_EVERY_MIN: '10' }, {}); ok(/every 10 min/.test(env(SRC, w10, Z(26, 7, 0)).tfbInstallRiskWatchTrigger())); eq(w10.triggers[0].every, 10);
   const w7 = world({ TFB_RISK_WATCH_EVERY_MIN: '7' }, {}); env(SRC, w7, Z(26, 7, 0)).tfbInstallRiskWatchTrigger(); eq(w7.triggers[0].every, 5);   // not a value Apps Script accepts
   const w2 = world({ TFB_RISK_WATCH: 'observe' }, {}); env(SRC, w2, Z(26, 7, 0)).tfbInstallRiskWatchTrigger(); eq(w2.props.TFB_RISK_WATCH, 'observe');
-  ok(/^RISK WATCH v1\.0\.0 \| mode=on \| triggers=1 \| to=owner@example\.com \| phase now=idle \| e-mails today=0 \| alerts today=none \| runs without a price=0 \| mail quota=90$/.test(e.tfbRiskWatchStatus()), e.tfbRiskWatchStatus());
+  ok(/^RISK WATCH v1\.1\.0 \| mode=on \| triggers=1 \| to=owner@example\.com \| phase now=idle \| e-mails today=0 \| alerts today=none \| runs without a price=0 \| runs with a stale price=0 \| mail quota=90$/.test(e.tfbRiskWatchStatus()), e.tfbRiskWatchStatus());
   ok(/^Removed 1 risk-watch trigger/.test(e.tfbRemoveRiskWatchTrigger())); eq(w.triggers.length, 0); ok(/^No risk-watch trigger/.test(e.tfbRemoveRiskWatchTrigger()));
   // a manual run on the holiday morning: the tab is filled, nothing is sent
   w.charts = { SPY: chart({ price: 590, at: Z(25, 21, 0), prev: 588 }), IBOC: chart({ price: 63.56, at: Z(25, 21, 0), prev: 63.77 }), GLPI: chart({ price: 39.01, at: Z(25, 21, 0), prev: 39.0 }) };
@@ -600,7 +606,7 @@ test('W16 a holding whose price does not read while the market reads is named, o
   eq(JSON.stringify(e.rwMissCore_({ 'A.US': 2, 'B.US': 1, 'GONE.US': 9 }, ['A.US', 'B.US', 'C.US'], { 'A.US': { ok: false }, 'B.US': { ok: true } }, true, true)), '{"A.US":3,"C.US":1}');
   eq(JSON.stringify(e.rwMissCore_({ 'A.US': 2 }, ['A.US', 'C.US'], {}, false, true)), '{"A.US":2}');
   eq(JSON.stringify(e.rwMissCore_({ 'A.US': 2 }, ['A.US'], {}, true, false)), '{"A.US":2}');
-  eq(JSON.stringify(e.rwStateCore_(JSON.stringify({ day: '2026-11-24', sent: { x: 1 }, fail: 2, miss: { 'A.US': 3 } }), '2026-11-25')), '{"day":"2026-11-25","sent":{},"tried":{},"mails":0,"fail":2,"miss":{"A.US":3}}');
+  eq(JSON.stringify(e.rwStateCore_(JSON.stringify({ day: '2026-11-24', sent: { x: 1 }, fail: 2, miss: { 'A.US': 3 } }), '2026-11-25')), '{"day":"2026-11-25","sent":{},"tried":{},"mails":0,"fail":2,"stale":0,"miss":{"A.US":3}}');   // 1.1.0: stale
 });
 
 // ------------------------------------------------------------------ W17 a long book; a page read in part
@@ -648,6 +654,195 @@ test('W18 a cash offer is read from the page itself: a missing ledger never make
   // a page without its Why column cannot say what is under an offer: nothing is guessed, LEVELS says so
   const r4 = run({ Exit_Plan: page([DDI], { hdr: PAGE_HDR.filter(c => c !== 'Why') }), _Exit_Plan: ledger([DDI]) });
   eq(r4.t.mails.length, 1); ok(/Exit_Plan HOLDINGS header not recognised/.test(r4.t.mails[0].body));
+});
+
+// ================================================================== 1.1.0
+const HDR_Q = PAGE_HDR.concat(['Stop check']);                           // exit_plan 1.13.0: the 17th column
+function pageQ(holdings, opts) {
+  const rows = page(holdings, Object.assign({}, opts || {}, { hdr: HDR_Q }));
+  holdings.forEach((h, i) => { rows[7 + i][16] = h.word === undefined ? '' : h.word; });
+  return rows;
+}
+function bookQ(holdings, opts) { return { Exit_Plan: pageQ(holdings, opts), _Exit_Plan: ledger(holdings, opts && opts.ledgerDay) }; }
+const QQA = { symbol: 'QQA.US', close: 100.0, atrPct: 2.0, stop: 92.0, target: 108.0, broker: 92.0, word: 'ALIGNED' };
+const QQB = { symbol: 'QQB.US', close: 50.0, atrPct: 2.0, stop: 46.0, target: 54.0, word: 'NO STOP' };               // bought, no stop placed
+const QQC = { symbol: 'QQC.US', close: 15.5, atrPct: 0.6, stop: 15.22, target: 16.25, judgment: 'offer:manual', word: 'NO STOP' };
+const QQD = { symbol: 'QQD.US', close: 30.0, atrPct: 2.0, stop: 27.6, target: 32.4, broker: 27.6, word: 'PART COVERED' };
+const QQE = { symbol: 'QQE.SR', close: 20.0, atrPct: 2.0, stop: 18.0, target: 22.0, word: 'NO STOP' };                // not a US listing
+const NONE_LINE = "- QQB.US: no stop order is working at the broker for it (the Exit Plan's stop check reads NO STOP, on its page of 2026-11-25 08:35 Riyadh). " +
+  "Its stop of record is 46.00, 8.0% under the last close 50.00. An order placed or changed since that page is seen at the Exit Plan's next run.";
+const preCharts = (now) => ({ SPY: spyPre(now), QQA: closed(100.0), QQB: closed(50.0), QQC: closed(15.5), QQD: closed(30.0) });
+
+test('W19 [STOP-CHECK] before the open: no stop at the broker is named, once', () => {
+  const now = Z(25, 13, 20);                                             // 08:20 New York
+  const w = world(ON, bookQ([QQA, QQB, QQC, QQD, QQE])); w.charts = preCharts(now);
+  const t = tick(w, now);
+  eq(t.ret, 'pre: 2 alert(s) sent'); eq(t.mails.length, 1);
+  eq(t.mails[0].subject, 'TFB risk watch: QQB: no stop at the broker; QQD: stop covers part of the shares');
+  const lines = t.mails[0].body.split('\n');
+  eq(lines[0], NONE_LINE);
+  eq(lines[1], "- QQD.US: the stop orders working at the broker cover only part of its shares (the Exit Plan's stop check reads PART COVERED, on its page of 2026-11-25 08:35 Riyadh). " +
+    "Its stop of record is 27.60, 8.0% under the last close 30.00. An order placed or changed since that page is seen at the Exit Plan's next run.");
+  ok(t.mails[0].body.indexOf('QQA') < 0 && t.mails[0].body.indexOf('QQC') < 0 && t.mails[0].body.indexOf('QQE') < 0, 'aligned, an offer and a non-US listing are not in it');
+  eq(statusOf(w, 'QQB.US')[9], 'STOP_NONE'); eq(statusOf(w, 'QQB.US')[5], 'Exit Plan (no working stop at the broker)'); eq(statusOf(w, 'QQD.US')[10], 'STOP_PART');
+  eq(statusOf(w, 'QQA.US')[9], 'before the open: last close'); eq(statusOf(w, 'QQE.SR')[9], 'not watched: listed outside the US');
+  eq(logRows(w).map(r => r.slice(1, 5).join('|')).join(','), 'on|pre|STOP_NONE|QQB.US,on|pre|STOP_PART|QQD.US');
+  ok(state(w).sent['QQB.US|STOP_NONE'] > 0 && state(w).sent['QQD.US|STOP_PART'] > 0);
+  // five minutes later, and in the session of the same day: nothing new
+  w.charts = preCharts(now + 300000);
+  eq(tick(w, now + 300000).mails.length, 0);
+  const ses = OPEN25 + 600000;
+  w.charts = { SPY: spyLive(ses), QQA: live(ses, 100.5, 100.0), QQB: live(ses, 50.2, 50.0), QQC: live(ses, 15.5, 15.5), QQD: live(ses, 30.1, 30.0) };
+  eq(tick(w, ses).mails.length, 0); eq(logRows(w).length, 2);
+  // the next day it is said again while the word stands
+  const next = Z(27, 13, 20), w2 = world(Object.assign({}, w.props), bookQ([QQB], { asOf: '2026-11-27 08:35' })); w2.charts = { SPY: spyPre(next), QQB: closed(50.0) };
+  eq(tick(w2, next).mails[0].subject, 'TFB risk watch: QQB: no stop at the broker');
+  // a listed holiday: nothing is said before the open
+  const hol = world(ON, bookQ([QQB])); hol.charts = { SPY: closed(590), QQB: closed(50.0) };
+  eq(tick(hol, Z(26, 13, 20)).mails.length, 0);
+});
+
+test('W20 [STOP-CHECK] in the session; the other words; a cell that is not the word; no column', () => {
+  const ms = OPEN25 + 600000;
+  const fresh = (list) => { const c = { SPY: spyLive(ms) }; list.forEach(h => { c[h.symbol.replace('.US', '')] = live(ms, h.close * 1.004, h.close); }); return c; };
+  // a share bought in the session with no stop placed: the Exit Plan's next page says NO STOP, the watch e-mails
+  const w = world(ON, bookQ([QQA, QQB])); w.charts = fresh([QQA, QQB]);
+  const t = tick(w, ms);
+  eq(t.mails.length, 1); eq(t.mails[0].subject, 'TFB risk watch: QQB: no stop at the broker'); eq(t.mails[0].body.split('\n')[0], NONE_LINE);
+  eq(logRows(w)[0].slice(1, 5).join('|'), 'on|session|STOP_NONE|QQB.US');
+  // with no broker stop the price is still measured against the Exit Plan's stop: both are said
+  const w1 = world(ON, bookQ([QQB])); w1.charts = { SPY: spyLive(ms), QQB: live(ms, 46.3, 50.0) };
+  const t1 = tick(w1, ms);
+  ok(/QQB: no stop at the broker/.test(t1.mails[0].subject) && /QQB 0\.7% above its stop/.test(t1.mails[0].subject) && /QQB -7\.4% today/.test(t1.mails[0].subject), t1.mails[0].subject);
+  ok(/the Exit Plan stop 46\.00; no working stop is known at the broker\./.test(t1.mails[0].body), t1.mails[0].body);
+  // the other two words
+  const OVER = Object.assign({}, QQA, { word: 'OVER COVERED' }), CONF = Object.assign({}, QQD, { word: 'CONFLICT' });
+  const w2 = world(ON, bookQ([OVER, CONF])); w2.charts = fresh([OVER, CONF]);
+  const t2 = tick(w2, ms);
+  eq(t2.mails[0].subject, 'TFB risk watch: QQA: stops cover more shares than held; QQD: a stop works where the plan holds');
+  ok(/^- QQA\.US: the stop orders working at the broker cover more shares than the broker holds \(the Exit Plan's stop check reads OVER COVERED, /.test(t2.mails[0].body), t2.mails[0].body);
+  ok(/\n- QQD\.US: a stop order works at the broker above the level the Exit Plan's state rule holds to, so the broker sells where the plan holds \(the Exit Plan's stop check reads CONFLICT, /.test(t2.mails[0].body), t2.mails[0].body);
+  eq(logRows(w2).map(r => r[3]).join(','), 'STOP_OVER,STOP_CONFLICT');
+  // every other word, and a cell that is not the word, is no e-mail
+  ['ALIGNED', 'BROKER TIGHTER', 'BROKER LOOSER', 'PRICE NOT READ', 'BY DECISION', 'SHARES DIFFER', 'SOLD AT BROKER', 'NOT AT IBKR', 'NOT KNOWN',
+   '', 'no stop', 'NO STOP today', 'NO  STOP', '#N/A', 0, 'toString', 'constructor'].forEach(word => {
+    const x = world(ON, bookQ([Object.assign({}, QQA, { word })])); x.charts = fresh([QQA]);
+    eq(tick(x, ms).mails.length, 0, 'word ' + JSON.stringify(word));
+  });
+  // a page without the column (TFB_EXIT_STOP_CHECK off, or an older page): the watch of 1.0.0
+  const old = world(ON, book([Object.assign({}, QQB)])); old.charts = fresh([QQB]);
+  eq(tick(old, ms).mails.length, 0); eq(statusOf(old, 'QQB.US')[9], 'watched');
+  // a stale market: nothing is said of a stop while no day is proven
+  const st = world(ON, bookQ([QQB])); st.charts = { SPY: chart({ price: 590, at: ms - 30 * 60000, prev: 590 }), QQB: live(ms, 50.2, 50.0) };
+  eq(tick(st, ms).mails.length, 0);
+});
+
+test('W21 the skip list and observe', () => {
+  const now = Z(25, 13, 20);
+  const skip = world({ TFB_RISK_WATCH: 'on', TFB_RISK_WATCH_SKIP: ' stop_check ' }, bookQ([QQB, QQD])); skip.charts = preCharts(now);
+  const t = tick(skip, now);
+  eq(t.mails.length, 0); eq(t.ret, 'pre: nothing new'); eq(statusOf(skip, 'QQB.US')[9], 'before the open: last close');
+  ok(t.propReads.indexOf('TFB_RISK_WATCH_SKIP') >= 0, 'the list is read');
+  const other = world({ TFB_RISK_WATCH: 'on', TFB_RISK_WATCH_SKIP: 'STALE, junk' }, bookQ([QQB])); other.charts = preCharts(now);
+  eq(tick(other, now).mails.length, 1);                                  // only the named rule is left out
+  const obs = world({ TFB_RISK_WATCH: 'observe' }, bookQ([QQB])); obs.charts = preCharts(now);
+  const to = tick(obs, now);
+  eq(to.mails.length, 0); eq(to.ret, 'pre: 1 alert(s) recorded (observe)'); eq(logRows(obs)[0].slice(3, 7).join('|'), 'STOP_NONE|QQB.US|' + NONE_LINE.slice(2) + '|observe: not sent');
+  // the gate off reads one property, as before
+  const off = world({}, bookQ([QQB])); eq(tick(off, now).propReads.join(','), 'TFB_RISK_WATCH');
+});
+
+test('W22 [STALE] a fund price that reads and is not fresh is named after three runs', () => {
+  const T = OPEN25 + 60 * 60000, last = OPEN25 + 30 * 60000;              // 18:30 Riyadh; the fund's last trade 18:00
+  const stuck = () => chart({ price: 590.0, at: last, prev: 602.0 });   // the fund 2% down, on an answer that does not move
+  const w = world(ON, bookQ([QQA])); w.charts = { SPY: stuck(), QQA: live(T, 91.0, 100.0) };   // the holding under its stop, 9% down
+  eq(tick(w, T).mails.length, 0); eq(state(w).stale, 1); eq(state(w).fail, 0);
+  ok(/market: not trading \(no regular trade in the last 10 min\)/.test(w.sheets.Risk_Watch[1][0]), w.sheets.Risk_Watch[1][0]);
+  w.charts.QQA = live(T + 300000, 91.0, 100.0); eq(tick(w, T + 300000).mails.length, 0); eq(state(w).stale, 2);
+  w.charts.QQA = live(T + 600000, 91.0, 100.0);
+  const t3 = tick(w, T + 600000);
+  eq(t3.mails.length, 1); eq(t3.mails[0].subject, 'TFB risk watch: prices are not fresh');
+  eq(t3.mails[0].body.split('\n')[0], '- Risk watch reads a price for the S&P 500 fund, but its last regular trade is of 18:00 Riyadh (40 min ago), 3 runs in a row, ' +
+    'on a weekday that is not a listed holiday. No price alert can be raised until a fresh price reads: check the holdings at the broker.');
+  eq(logRows(w)[0].slice(1, 5).join('|'), 'on|session|STALE|HEALTH');
+  eq(tick(w, T + 900000).mails.length, 0); eq(state(w).stale, 4);        // once a day
+  ok(/ \| runs without a price=0 \| runs with a stale price=4 \| /.test(env(SRC, w, T + 900000).tfbRiskWatchStatus()), 'the status line carries the count');
+  // a fresh answer ends the count, and the rules it held back run
+  w.charts = { SPY: spyLive(T + 1200000, 590.0), QQA: live(T + 1200000, 91.0, 100.0) };
+  const back = tick(w, T + 1200000);
+  eq(state(w).stale, 0); ok(/QQA at or below its stop/.test(back.mails[0].subject), back.mails[0].subject);
+  // yesterday's last trade in today's session is the same state
+  const y = world(ON, bookQ([QQA])); y.charts = { SPY: closed(590.0), QQA: closed(100.0) };
+  tick(y, T); tick(y, T + 300000); eq(tick(y, T + 600000).mails[0].subject, 'TFB risk watch: prices are not fresh');
+  // not counted: the first 15 minutes, a listed holiday, the afternoon of a listed early close, before the open
+  const early = world(ON, bookQ([QQA])); early.charts = { SPY: closed(590.0), QQA: closed(100.0) };
+  tick(early, OPEN25 + 5 * 60000); tick(early, OPEN25 + 10 * 60000); eq(state(early).stale, 0);
+  tick(early, OPEN25 + 15 * 60000); eq(state(early).stale, 1);
+  const hol = world(ON, bookQ([QQA])); hol.charts = { SPY: chart({ price: 590, at: Z(25, 21, 0), prev: 590, regStart: Z(26, 14, 30) }), QQA: closed(100.0) };
+  [0, 5, 10, 15].forEach(m => tick(hol, Z(26, 16, m))); eq(state(hol).stale, 0); eq(hol.mails.length, 0);
+  const half = world(ON, bookQ([QQA], { asOf: '2026-11-27 08:35' })), halfSpy = chart({ price: 590, at: Z(27, 18, 0), prev: 590, regStart: Z(27, 14, 30) });
+  half.charts = { SPY: halfSpy, QQA: closed(100.0) };
+  [20, 25, 30, 35].forEach(m => tick(half, Z(27, 18, m))); eq(state(half).stale, 0); eq(half.mails.length, 0);   // after 13:00 New York
+  const am = world(ON, bookQ([QQA], { asOf: '2026-11-27 08:35' })); am.charts = { SPY: chart({ price: 590, at: Z(27, 15, 0), prev: 590, regStart: Z(27, 14, 30) }), QQA: closed(100.0) };
+  [0, 5, 10].forEach(m => tick(am, Z(27, 16, m))); eq(state(am).stale, 3); eq(am.mails.length, 1);              // the morning of that day is watched
+  const pre = world(ON, bookQ([QQA])); pre.charts = { SPY: closed(590.0), QQA: closed(100.0) };
+  tick(pre, Z(25, 13, 20)); tick(pre, Z(25, 13, 25)); tick(pre, Z(25, 13, 30)); eq(state(pre).stale, 0);
+  // an answer that does not read is PRICES, not STALE
+  const dead = world(ON, bookQ([QQA])); dead.http = { 'query1.finance.yahoo.com': 429, 'query2.finance.yahoo.com': 429 };
+  tick(dead, T); tick(dead, T + 300000);
+  const d3 = tick(dead, T + 600000);
+  eq(d3.mails[0].subject, 'TFB risk watch: prices are not readable'); eq(state(dead).stale, 0); eq(state(dead).fail, 3);
+  // the skip list; the limit; a new day
+  const skip = world({ TFB_RISK_WATCH: 'on', TFB_RISK_WATCH_SKIP: 'STALE' }, bookQ([QQA])); skip.charts = { SPY: stuck(), QQA: live(T, 91.0, 100.0) };
+  [0, 5, 10, 15].forEach(m => tick(skip, T + m * 60000)); eq(skip.mails.length, 0); eq(state(skip).stale, 0);
+  const two = world({ TFB_RISK_WATCH: 'on', TFB_RISK_WATCH_CFG: '{"stale_runs":2,"stale_open_min":45}' }, bookQ([QQA])); two.charts = { SPY: stuck(), QQA: closed(100.0) };
+  tick(two, OPEN25 + 40 * 60000); eq(state(two).stale, 0);
+  tick(two, OPEN25 + 45 * 60000); eq(two.mails.length, 0); eq(tick(two, OPEN25 + 50 * 60000).mails.length, 1);
+  const e = env(SRC, world(), T);
+  eq(e.rwStateCore_(JSON.stringify({ day: '2026-11-24', sent: {}, stale: 5, fail: 2 }), '2026-11-25').stale, 0);
+  eq(e.rwStateCore_(JSON.stringify({ day: '2026-11-25', sent: {}, stale: 5 }), '2026-11-25').stale, 5);
+});
+
+test('W23 mutants of the 1.1.0 guards', () => {
+  const mutate = (from, to) => { ok(SRC.split(from).length === 2, 'mutation site not unique: ' + from.slice(0, 50)); return SRC.replace(from, to); };
+  const now = Z(25, 13, 20), T = OPEN25 + 60 * 60000;
+  const sent = (src, props, holdings, at, charts) => { const w = world(props, bookQ(holdings)); w.charts = charts; return tick(w, at, { src }).mails; };
+  // (a) an offer holding is never asked for a stop
+  const a = mutate("(phase !== 'pre' && phase !== 'session') || h.offer) return null;", "(phase !== 'pre' && phase !== 'session')) return null;");
+  eq(sent(SRC, ON, [QQC], now, preCharts(now)).length, 0); eq(sent(a, ON, [QQC], now, preCharts(now)).length, 1, 'mutant a not caught');
+  // (b) the column is read: 16 columns do not reach it
+  const b = mutate('PAGE_COLS: 17,', 'PAGE_COLS: 16,');
+  eq(sent(SRC, ON, [QQB], now, preCharts(now)).length, 1); eq(sent(b, ON, [QQB], now, preCharts(now)).length, 0, 'mutant b not caught');
+  // (c) a holiday before the open says nothing
+  const c = mutate("if (!h || !mkt || !mkt.tradingDay || (phase !== 'pre' && phase !== 'session') || h.offer) return null;", "if (!h || !mkt || (phase !== 'pre' && phase !== 'session') || h.offer) return null;");
+  const holCharts = { SPY: closed(590), QQB: closed(50.0) };
+  eq(sent(SRC, ON, [QQB], Z(26, 13, 20), holCharts).length, 0); eq(sent(c, ON, [QQB], Z(26, 13, 20), holCharts).length, 1, 'mutant c not caught');
+  // (d) the skip list is obeyed
+  const d = mutate('var sc = skip.STOP_CHECK ? null : rwStopCheckCore_(h, mkt, phase, lv.asOf);', 'var sc = rwStopCheckCore_(h, mkt, phase, lv.asOf);');
+  const SKIP = { TFB_RISK_WATCH: 'on', TFB_RISK_WATCH_SKIP: 'STOP_CHECK' };
+  eq(sent(SRC, SKIP, [QQB], now, preCharts(now)).length, 0); eq(sent(d, SKIP, [QQB], now, preCharts(now)).length, 1, 'mutant d not caught');
+  // (e) STALE: a listed holiday is not a stale feed
+  const run3 = (src, props, at0, charts) => { const w = world(props, bookQ([QQA])); w.charts = charts; [0, 5, 10].forEach(m => tick(w, at0 + m * 60000, { src })); return w; };
+  const e = mutate("holiday !== true && clock.minutes >= RW_.OPEN_MIN + lim.stale_open_min", "clock.minutes >= RW_.OPEN_MIN + lim.stale_open_min");
+  const holSes = { SPY: chart({ price: 590, at: Z(25, 21, 0), prev: 590, regStart: Z(26, 14, 30) }), QQA: closed(100.0) };
+  eq(run3(SRC, ON, Z(26, 16, 0), holSes).mails.length, 0); eq(run3(e, ON, Z(26, 16, 0), holSes).mails.length, 1, 'mutant e not caught');
+  // (f) STALE: an answer that does not read is not counted as stale
+  const f = mutate('if (!due || !marketOk || tradingDay) return 0;', 'if (!due || tradingDay) return 0;');
+  const deadW = (src) => { const w = world(ON, bookQ([QQA])); w.http = { 'query1.finance.yahoo.com': 429, 'query2.finance.yahoo.com': 429 }; [0, 5, 10].forEach(m => tick(w, T + m * 60000, { src })); return w; };
+  eq(state(deadW(SRC)).stale, 0); eq(state(deadW(f)).stale, 3, 'mutant f not caught');
+  // (g) STALE: a fresh price ends the count
+  const g = mutate('if (!due || !marketOk || tradingDay) return 0;', 'if (!due || !marketOk) return 0;');
+  const liveW = (src) => { const w = world(ON, bookQ([QQA])); [0, 5, 10].forEach(m => { const ms = T + m * 60000; w.charts = { SPY: spyLive(ms), QQA: live(ms, 100.5, 100.0) }; tick(w, ms, { src }); }); return w; };
+  eq(liveW(SRC).mails.length, 0); eq(liveW(g).mails.length, 1, 'mutant g not caught');
+  // (h) STALE: the afternoon of an early close is not watched
+  const h = mutate("var end = clock && rwEarlyCore_(clock.day) ? RW_.EARLY_CLOSE_MIN : RW_.CLOSE_MIN;", "var end = RW_.CLOSE_MIN;");
+  const halfCharts = { SPY: chart({ price: 590, at: Z(27, 18, 0), prev: 590, regStart: Z(27, 14, 30) }), QQA: closed(100.0) };
+  const halfW = (src) => { const w = world(ON, bookQ([QQA], { asOf: '2026-11-27 08:35' })); w.charts = halfCharts; [20, 25, 30].forEach(m => tick(w, Z(27, 18, m), { src })); return w; };
+  eq(halfW(SRC).mails.length, 0); eq(halfW(h).mails.length, 1, 'mutant h not caught');
+  // (i) the word must be the word itself
+  const i = mutate("var w = RW_STOP_WORDS_.hasOwnProperty(h.stopCheck) ? RW_STOP_WORDS_[h.stopCheck] : null;", "var w = RW_STOP_WORDS_[h.stopCheck] || RW_STOP_WORDS_['NO STOP'];");
+  const fine = Object.assign({}, QQA, { word: 'ALIGNED' });
+  eq(sent(SRC, ON, [fine], now, preCharts(now)).length, 0); eq(sent(i, ON, [fine], now, preCharts(now)).length, 1, 'mutant i not caught');
 });
 
 console.log((failed === 0 ? 'PASS ' : 'FAIL ') + passed + '/' + (passed + failed));
