@@ -4,6 +4,29 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.16.0 (2026-12-11)
+  1.16.0: [EXIT-SET] A BUY ROW SHOWS THE EXIT PLAN'S FIRST TARGET, AND CALLS THE FORECAST A FORECAST (full review of
+         11 Dec 2026, item D3; built under the owner's "start the next"). The page showed a pick's "first target" in
+         two places - the levels of its buy step and the First target column of section C - and both carried the
+         Daily Plan's TP1: half-way to the 12-month forecast. The Exit Plan, which is the exit rule of record from
+         the moment the buy is recorded, has another first target: one risk unit above the entry (as far above it
+         as the first stop is below). On 10 Dec the TP1 of the day's pick was 16.5% above its entry - the level
+         this page's buy step calls "first target" - and the Exit Plan's first target after the buy was 8.0% above
+         the price paid: one stock, two first targets, and the larger one was passed on as the level to act on.
+         The stop had the same seam: the step names the stop at the plan's entry, and the Exit Plan sets it again
+         from the price actually paid.
+         Now, for a pick with an entry and a stop under it:
+           - the levels of the buy step read "stop S · first target T (one risk unit each side of the entry E: the
+             Exit Plan's first levels, set again from the fill price) · 12-month forecast half-way F";
+           - the First target column of section C carries T, and one line under the table says what the two
+             columns are and where the forecast's levels are (the Daily_Plan page).
+         T = E + (E - S). With daily_plan [STOP-MATCH] on (the workflow's setting) S is the first stop the Exit
+         Plan gives the pick, so T is its first target for the same entry. The "do" sentence, every decision,
+         size, status and order text are unchanged; the Daily Plan's ledger and its TP1 / TP2 columns are not
+         touched (the paper books read them). A pick with no entry or no stop under it has no first target to
+         show: its levels read "12-month forecast half-way F" and its First target cell is left empty - the
+         forecast is never shown under that name.
+         TFB_TAP_EXIT_SET = on (default) | off (= 1.15.0, text for text). Rollback: that, or git revert.
 v1.15.0 (2026-12-09)
   1.15.0: [STOP-WORD] THE HOLDINGS TABLE SHOWS THE EXIT PLAN'S OWN STOP-CHECK WORD (outside review of 9 Dec 2026;
          built under the owner's standing instruction to go ahead with the recommended step). exit_plan 1.13.0 writes one word per holding - "Stop check", the 17th column of its HOLDINGS table -
@@ -498,7 +521,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.15.0"
+__version__ = "1.16.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -641,6 +664,42 @@ def read_holdings(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
                     # 1.15.0 [STOP-WORD]: the Exit Plan's own word
                     "stop_check": stop_check_word(cell(r, col.get(STOP_WORD_COLUMN)))})
     return out
+
+
+# 1.16.0 [EXIT-SET] ----------------------------------------------------------------
+def exit_set_on() -> bool:
+    """1.16.0 [EXIT-SET]: a pick's first target is the Exit Plan's, the TP1 is called a forecast (off = 1.15.0)."""
+    return _env("TFB_TAP_EXIT_SET", "on").lower() not in ("off", "0", "false", "no")
+
+
+def pick_exit_set(p: Dict[str, Any]) -> Optional[Dict[str, float]]:
+    """1.16.0 [EXIT-SET] (pure): the Exit Plan's first levels for a pick at the plan's entry - {"entry", "stop",
+    "target", "pct"} with target = entry + (entry - stop), its first-target rule (exit_plan.pick_levels: one risk
+    unit each side of the entry). None when the plan carries no entry or no stop under it."""
+    entry, stop = p.get("entry"), p.get("stop")
+    if not entry or not stop or not 0 < stop < entry:
+        return None
+    return {"entry": entry, "stop": stop, "target": 2 * entry - stop, "pct": (entry - stop) / entry * 100.0}
+
+
+def exit_set_levels(p: Dict[str, Any]) -> str:
+    """1.16.0 [EXIT-SET] (pure): the levels of a pick's buy step - one stop, one first target, and the forecast
+    under its own name. "" when the setting is off: build() then leaves the pick without the key and the caller
+    writes its 1.15.0 levels. A pick with the key and no exit set (no entry, or no stop under it) gets the forecast
+    alone, under its own name."""
+    if "exit_set" not in p:
+        return ""
+    es, forecast = p["exit_set"], ("12-month forecast half-way %s" % fmt(p["tp1"]) if p.get("tp1") else "")
+    if not es:
+        return forecast or "no stop or target on the plan's row"
+    out = ("stop %s · first target %s (one risk unit each side of the entry %s: the Exit Plan's first levels, set "
+           "again from the fill price)" % (fmt(es["stop"]), fmt(es["target"]), fmt(es["entry"])))
+    return out + (" · " + forecast if forecast else "")
+
+
+EXIT_SET_NOTE = ("Stop and First target are the Exit Plan's first levels at the plan's entry: one risk unit each side "
+                 "of it. Both are set again from the fill price once the buy is recorded. The 12-month forecast's "
+                 "levels (half-way and full) are on the Daily_Plan page.")
 
 
 # 1.15.0 [STOP-WORD] ---------------------------------------------------------------
@@ -2279,14 +2338,16 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
                     p["symbol"], fmt(o_qty, 0), o_px, placed_stop_text(p, o_qty),
                     " Cash does not cover it: it needs %s SAR and %s SAR is left." % (
                         fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else ""),
-                "levels": "plan: %s shares · limit %s - %s · first target %s" % (
-                    fmt(p["qty"], 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(p.get("tp1")) or "-"),
+                "levels": "plan: %s shares · limit %s - %s · %s" % (
+                    fmt(p["qty"], 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")),
+                    exit_set_levels(p) or "first target %s" % (fmt(p.get("tp1")) or "-")),      # 1.16.0 [EXIT-SET]
                 "why": why.strip("; ")}
     if not verified:
         do = "Before buying, check the main page: its source pages were not verified at the cut. Then: " + do
     return {"urgency": 5 + (p.get("rank") or 0) / 1000.0, "symbol": p["symbol"], "do": do,
-            "levels": "price %s · first target %s" % (fmt(p.get("price")), fmt(p.get("tp1")) or "-"), "why": why.strip("; "),
-            "source": "Daily_Plan"}
+            "levels": "price %s · %s" % (fmt(p.get("price")),                                    # 1.16.0 [EXIT-SET]
+                                         exit_set_levels(p) or "first target %s" % (fmt(p.get("tp1")) or "-")),
+            "why": why.strip("; "), "source": "Daily_Plan"}
 
 
 def stale_limit(name: str, k: Dict[str, float]) -> float:
@@ -2389,6 +2450,9 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
     plan_reason = action_source_reason("Daily_Plan", ages, k) or ("source pages were unverified at the cut" if plan.get("quality", "").upper() != "VERIFIED" else "")
     for p in picks:
         p.pop("review_reason", None)
+        p.pop("exit_set", None)
+        if k.get("exit_set"):                                       # 1.16.0 [EXIT-SET]: the Exit Plan's first levels;
+            p["exit_set"] = pick_exit_set(p)                        # the key is absent when the setting is off
         p.pop("placed", None)
         p.pop("unfunded", None)
         p.pop("placed_stop", None)
@@ -2462,6 +2526,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
     steps.sort(key=lambda s: (s["urgency"], s["symbol"]))
     stale = sorted(n for n, a in ages.items() if a is not None and a > stale_limit(n, k))
     return {"steps": steps, "holdings": holdings, "picks": picks, "pipeline": (plan["pipeline"] if plan.get("is_today") else []),
+            "exit_set": bool(k.get("exit_set")),                    # 1.16.0 [EXIT-SET]
             "plan": plan, "evidence": evidence, "issues": issues, "ages": ages, "stale": stale,
             "missing": sorted(missing), "broker_note": broker_note, "align": rows, "news": news,
             "news_live": news_live, "cash": x.get("cash"), "cash_at": x.get("cash_at", ""), "cash_left": cash_left,
@@ -2867,12 +2932,16 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
         shown = "REDUCE ORDER" if p.get("placed") and p.get("order_excess") else "PLACED" if p.get("placed") and not p.get("placed_stale") else ("VERIFY" if p.get("review_reason") and p["status"] == "OPEN" and p.get("qty") else ("NOT FUNDED" if p.get("unfunded") else p["status"]))
         pg.add([p["symbol"], shown, fmt(p.get("qty"), 0),
                 "%s - %s" % (fmt(p.get("zone_low")), fmt(p.get("zone_high"))), fmt(p.get("price")), fmt(p.get("stop")),
-                fmt(p.get("tp1")), e.get("chance", ""), e.get("shadow", ""), p.get("review_reason") or p.get("reason", "")],
+                # 1.16.0 [EXIT-SET]: the Exit Plan's first target; never the forecast under this heading
+                (fmt(p["exit_set"]["target"]) if p.get("exit_set") else "") if d.get("exit_set") else fmt(p.get("tp1")),
+                e.get("chance", ""), e.get("shadow", ""), p.get("review_reason") or p.get("reason", "")],
                ["cell_b", {"PLACED": "st_good", "VERIFY": "st_warn", "NOT FUNDED": "st_bad", "REDUCE ORDER": "st_warn"}.get(shown) or STATUS_STYLE.get(p["status"], "st_info"),
                 "num", "num", "num", "num", "num", "num", "num", "cell"])
     if not d["picks"]:
         pg.add(["", "No plan has been cut today yet." if not plan.get("is_today") else
                 "Today's plan has no pick: no name passed the execution gates."], ["", "msg"], [(1, WIDTH)])
+    elif d.get("exit_set"):                                         # 1.16.0 [EXIT-SET]: what the two columns are
+        pg.full(EXIT_SET_NOTE, "msg")
 
     # ---- D. pipeline
     pg.add(height=10)
@@ -3143,7 +3212,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
          "late_copy": late_copy_on(),                               # 1.12.1
          "owner_days": _env_num("TFB_TAP_OWNER_HOLD_MAX_DAYS", 14, 1, 60),          # 1.14.0 [OWNER-HOLD]
          "owner_loss": _env_num("TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT", 15, 1, 80),
-         "stop_word": stop_word_on()}                               # 1.15.0 [STOP-WORD]
+         "stop_word": stop_word_on(),                               # 1.15.0 [STOP-WORD]
+         "exit_set": exit_set_on()}                                 # 1.16.0 [EXIT-SET]
     aligned = _env("TFB_TAP_ALIGN", "on").lower() not in ("off", "0", "false", "no")
     hold_align = aligned and hold_align_on()                        # 1.5.0
     retries, sleep = int(_env_num("TFB_TAP_RETRIES", 3, 0, 5)), sleep or time.sleep

@@ -1858,6 +1858,7 @@ jobs:
             tests/test_tap_v1140_owner_hold.py \
             tests/test_tap_v1141_state_pause.py \
             tests/test_tap_v1150_stop_word.py \
+            tests/test_tap_v1160_exit_set.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
