@@ -56,6 +56,6 @@ def test_r3_surface_and_words(monkeypatch):
         assert de._selection_risk_required() is want, word
     monkeypatch.delenv("TFB_SELECTION_RISK_REQUIRED", raising=False)
     assert de.surface_gate_states()["selection_risk_required"] is True
-    assert de.__version__ == "5.168.0"
+    assert de.__version__ == "5.169.0"
     src = open(de.__file__, encoding="utf-8").read()
     assert "WHY v5.168.0 - A SHARE WITH NO RISK SCORE DOES NOT PASS THE RISK LIMIT" in src

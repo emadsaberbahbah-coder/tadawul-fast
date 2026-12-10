@@ -121,6 +121,8 @@ ENV names are derived statically from each entry's expression and the functions 
 | `w52_ceiling_scrub` | `TFB_ENGINE_52W_CEILING_SCRUB` | '1' | 'on' | not recorded |
 | `eodhd_fund_cache` | `TFB_EODHD_FUND_CACHE` | '' | 'off' | not recorded |
 | `fund_cache_stats` | none found statically (see source) | - | - | - |
+| `fund_cache_ttl_h` | `TFB_ENGINE_FUND_LKG_TTL_H`, `TFB_EODHD_FUND_CACHE_TTL_H` | TFB_ENGINE_FUND_LKG_TTL_H='72'; TFB_EODHD_FUND_CACHE_TTL_H='24' | 24.0 | not recorded |
+| `fund_cache_spread_pct` | `TFB_EODHD_FUND_CACHE_SPREAD_PCT` | '0' | 0.0 | not recorded |
 | `margin_publish` | `TFB_MARGIN_PUBLISH` | '' | 'off' | not recorded |
 | `roi12_softcap` | `TFB_ROI12_SOFTCAP_GATE` | '' | 'off' | not recorded |
 | `tuple_noise_release` | `TFB_TUPLE_NOISE_RELEASE` | '' | 'off' | not recorded |
