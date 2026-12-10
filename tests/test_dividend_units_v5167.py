@@ -511,15 +511,15 @@ def test_e9_tags_are_gate_safe():
 
 
 def test_e10_versions_and_pins():
-    assert de.__version__ == "5.168.0"
+    assert de.__version__ == "5.169.0"
     assert ep.PROVIDER_VERSION == "4.21.0"
     assert yp.PROVIDER_VERSION == "6.10.0"
     assert yc.PROVIDER_VERSION == "8.16.0"
     vd = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("core.data_engine_v2", "__version__", "5.168.0",' in vd
+    assert '("core.data_engine_v2", "__version__", "5.169.0",' in vd
     assert "(\"core.providers.eodhd_provider\", \"PROVIDER_VERSION\", '4.21.0'," in vd
     assert '("core.providers.yahoo_fundamentals_provider", "PROVIDER_VERSION", "6.10.0",' in vd
     assert '("core.providers.yahoo_chart_provider", "PROVIDER_VERSION", "8.16.0",' in vd
     src = (ROOT / "core" / "data_engine_v2.py").read_text(encoding="utf-8")
-    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.168.0" in src
+    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.0" in src
     assert "WHY v5.167.0 - DIVIDEND YIELD AND PAYOUT RATIO IN ONE UNIT [DIV-UNITS]" in src

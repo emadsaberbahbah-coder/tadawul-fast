@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.155 (2026-12-09) -- THE SYNC RESULT NAMES ITS READINESS WRITE
+# VERSION 1.1.156 (2026-12-10) -- THE FUNDAMENTALS CACHE IS SPREAD OVER THE SYMBOLS
+#
+# v1.1.156: run tests/test_de_fund_cache_spread_v5169.py with the engine
+# regressions of the full-dependency job (data_engine_v2 5.169.0 FUND-SPREAD:
+# a snapshot's cache window is the TTL less a share fixed by the symbol and
+# its capture hour, so the symbols a sync captured do not all come due in one
+# later sync; TFB_EODHD_FUND_CACHE_SPREAD_PCT, default 0 = off).
+#
+# (1.1.155, 2026-12-09: THE SYNC RESULT NAMES ITS READINESS WRITE)
 #
 # v1.1.155: run tests/test_sync_readiness_committed.py in the lean lane
 # (run_dashboard_sync 6.75.0 READINESS-RESULT: the readiness write returns
@@ -2271,6 +2279,8 @@ jobs:
             tests/test_de_hold_prose_post_gate.py \
             tests/test_de_fund_of_record_v5166.py \
             tests/test_de_risk_required_v5168.py \
+            tests/test_de_fund_cache_first_p154c.py \
+            tests/test_de_fund_cache_spread_v5169.py \
             tests/test_export_audit_v120.py \
             tests/test_export_audit_v123.py \
             tests/test_trim_workbook_grid.py \

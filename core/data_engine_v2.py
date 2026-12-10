@@ -2,8 +2,43 @@
 # core/data_engine_v2.py
 """
 ================================================================================
-Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.168.0
+Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.0
 ================================================================================
+
+WHY v5.169.0 - THE FUNDAMENTALS CACHE DOES NOT COME DUE ALL AT ONCE
+[FUND-SPREAD] (TFB_EODHD_FUND_CACHE_SPREAD_PCT = 0 (default, off) to 90; read
+only on the cache-first path of v5.150.0, i.e. while TFB_EODHD_FUND_CACHE is
+observe or enforce; 0 -> byte-identical to v5.168.0)
+- EVIDENCE (owner, 10 Dec 2026: cut the paid-data requests; the sync logs'
+  [EODHD-QUOTA] samples of 2-10 Dec): the provider was asked for 98.6k to
+  112.7k request units a day on the six days of 3-9 Dec that ran three syncs,
+  against a base plan of 100k. Most syncs cost 19k-32k. One sync every 24 to
+  32 hours cost 39k-59k: on 2, 3 and 8 Dec the 03:23Z one, on 4 and 9 Dec the
+  11:14Z one, on 5 and 6 Dec the 19:22Z one. The boot line reads
+  fund_cache=enforce. In the archive's daily page rows (5-10 Dec) no cache
+  hit is ever 24 hours old or more, so the window in force is the 24-hour
+  default. On the heavy sync of 8 Dec 3,617 of about 6,570 Global_Markets
+  rows carry the fallback's request tag (10 units each); on the plain syncs
+  of 9 and 10 Dec 272 and 665 do, and about 4,500 to 5,000 rows are cache
+  hits. The snapshots a sync captures carry almost the same time, so one
+  window later they expire together and every such row spends its request
+  again. Mutual_Funds and Commodities_FX rows skip the request (skip_page).
+  The provider's per-endpoint usage page was not read.
+- CHANGE: a snapshot's window is the TTL less a share between 0 and
+  TFB_EODHD_FUND_CACHE_SPREAD_PCT percent. The share is fixed by the symbol
+  and by the hour its snapshot was captured (crc32), so both workers read the
+  same window, and symbols captured together come due in different later
+  syncs and are mixed again at every refresh. _fund_cache_lookup compares the
+  snapshot's age with that window instead of the bare TTL. A window is never
+  under one hour (the TTL's own floor) and never over the TTL, so the spread
+  only makes a snapshot expire earlier; it never serves an older one than
+  the TTL allows. Simulated on the 8-hour sync grid, a 120-hour TTL with a
+  50 percent spread asks for about a quarter of the symbols a day and about a
+  third on the heaviest day; today every symbol is asked for in one sync in
+  each 24 to 32 hours.
+- surface_gate_states() reports fund_cache_ttl_h and fund_cache_spread_pct,
+  so /health shows the window in force.
+- ROLLBACK: unset TFB_EODHD_FUND_CACHE_SPREAD_PCT (Render), or set it to 0.
 
 WHY v5.168.0 - A SHARE WITH NO RISK SCORE DOES NOT PASS THE RISK LIMIT
 [RISK-REQUIRED] (TFB_SELECTION_RISK_REQUIRED = on (default) | off; read only
@@ -3747,6 +3782,7 @@ import os
 import re
 import sys
 import time
+import zlib
 from collections import OrderedDict
 from dataclasses import asdict, dataclass, is_dataclass
 from datetime import date, datetime, time as dt_time, timezone
@@ -4778,7 +4814,7 @@ from core.financial_units import (
 #   TFB_MARKET_GATE / TFB_SELECTION_GATE default off = byte-identical.
 #   Tests: tests/test_de_market_and_selection_gate.py,
 #   tests/test_market_condition.py.
-__version__ = "5.168.0"
+__version__ = "5.169.0"
 
 from core.sheet_presentation import present_instrument_row
 from core.eps_basis import FIELDS as _EPS_FIELDS, KEY as _EPS_BASIS_KEY, copy_basis as _copy_eps_basis
@@ -6777,6 +6813,8 @@ def surface_gate_states() -> Dict[str, Any]:
             "w52_ceiling_scrub": _w52_ceiling_scrub_mode(),            # v5.149.0 (P-164)
             "eodhd_fund_cache": _fund_cache_mode(),                    # v5.150.0 (P-154c)
             "fund_cache_stats": _fund_cache_stats(),                   # v5.150.0 (P-154c)
+            "fund_cache_ttl_h": _fund_cache_ttl_h(),                   # v5.169.0 [FUND-SPREAD]
+            "fund_cache_spread_pct": _fund_cache_spread_pct(),         # v5.169.0 [FUND-SPREAD]
             "margin_publish": _margin_publish_mode(),                  # v5.151.0 (P-152)
             "roi12_softcap": _roi12_softcap_mode(),                    # v5.152.0 (WP-3b)
             "tuple_noise_release": _tuple_noise_mode(),                # v5.152.0 (WP-3a)
@@ -15521,6 +15559,7 @@ _FUND_CACHE_ENV: str = "TFB_EODHD_FUND_CACHE"                    # off|observe|e
 _FUND_CACHE_TTL_ENV: str = "TFB_EODHD_FUND_CACHE_TTL_H"          # default 24h
 _FUND_NEG_TTL_ENV: str = "TFB_EODHD_FUND_NEG_TTL_H"              # default 168h
 _FUND_FB_SKIP_PAGES_ENV: str = "TFB_EODHD_FUND_FALLBACK_SKIP_PAGES"  # csv of page names
+_FUND_CACHE_SPREAD_ENV: str = "TFB_EODHD_FUND_CACHE_SPREAD_PCT"  # v5.169.0 [FUND-SPREAD]: 0 (off) to 90
 _FUND_CACHE_TAG: str = "fund_cache"                              # substring-safe namespace
 _FUND_NEG_REDIS_KEY_PREFIX: str = "tfb:fund_neg:v1:"
 _FUND_CACHE_SHORT_CIRCUIT_KINDS: Tuple[str, ...] = ("hit", "neg", "skip_page")
@@ -15554,6 +15593,39 @@ def _fund_cache_ttl_h() -> float:
     except Exception:
         pass
     return v
+
+
+def _fund_cache_spread_pct() -> float:
+    """v5.169.0 [FUND-SPREAD]: TFB_EODHD_FUND_CACHE_SPREAD_PCT, the share of
+    the cache window that is spread over the symbols: 0 (default, off) to 90.
+    A value that is not a number, or is not above 0, reads as 0."""
+    try:
+        v = float((os.getenv(_FUND_CACHE_SPREAD_ENV) or "0").strip())
+    except Exception:
+        return 0.0
+    if not (v > 0.0):                       # also not-a-number
+        return 0.0
+    return 90.0 if v > 90.0 else v
+
+
+def _fund_cache_window_s(sym: str, ts: float) -> float:
+    """v5.169.0 [FUND-SPREAD]: the cache window of one snapshot, in seconds.
+    Spread 0: the TTL for every symbol (v5.168.0). Spread p: the TTL less a
+    share between 0 and p percent, fixed by the symbol and by the hour the
+    snapshot was captured. Symbols a sync captured together then come due in
+    different later syncs, and a refreshed symbol draws a new share. Never
+    over the TTL and never under one hour; any failure yields the TTL."""
+    ttl_s = _fund_cache_ttl_h() * 3600.0
+    try:
+        p = _fund_cache_spread_pct()
+        if p <= 0.0:
+            return ttl_s
+        key = "%s|%d" % (_safe_str(sym).strip().upper(), int(float(ts) // 3600.0))
+        u = (zlib.crc32(key.encode("utf-8")) & 0xFFFFFFFF) / 4294967296.0
+        w = ttl_s * (1.0 - (p / 100.0) * u)
+        return w if w >= 3600.0 else 3600.0
+    except Exception:
+        return ttl_s
 
 
 def _fund_neg_ttl_h() -> float:
@@ -15620,10 +15692,11 @@ def _fund_cache_lookup(sym: str) -> Optional[Tuple[Dict[str, Any], float]]:
                 _FUND_LKG_STORE[s] = entry
         if not entry:
             return None
-        age_s = time.time() - float(entry.get("ts") or 0.0)
+        ts = float(entry.get("ts") or 0.0)
+        age_s = time.time() - ts
         if age_s < 0:
             age_s = 0.0
-        if age_s > _fund_cache_ttl_h() * 3600.0:
+        if age_s > _fund_cache_window_s(s, ts):     # v5.169.0 [FUND-SPREAD]: the TTL while the spread is 0
             return None
         fields = entry.get("fields")
         if not isinstance(fields, dict) or not fields:

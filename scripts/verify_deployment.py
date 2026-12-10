@@ -281,7 +281,9 @@ MODULES: List[Tuple[str, str, str, str]] = [
     # field, observe only; TFB_FUND_OF_RECORD default off).
     # 2026-12-06 (manifest pin only): 5.166.0 -> 5.167.0 ([DIV-UNITS] dividend yield and payout ratio in one
     # unit: provider unit tags carried for landed fields, fund-LKG stamp; TFB_DIVIDEND_UNITS default off).
-    ("core.data_engine_v2", "__version__", "5.168.0", "data engine"),
+    # 2026-12-10 (manifest pin only): 5.168.0 -> 5.169.0 ([FUND-SPREAD] the fundamentals cache window is spread
+    # over the symbols so they do not all come due in one sync; TFB_EODHD_FUND_CACHE_SPREAD_PCT default 0 = off).
+    ("core.data_engine_v2", "__version__", "5.169.0", "data engine"),
     # 2026-11-21 (manifest pin only): NEW 1.0.0 - the live condition of the
     # US / Saudi / European / Japanese / Hong Kong markets, read only by the
     # engine's [MARKET-HOLD] tier (stdlib only; reads nothing at import).
