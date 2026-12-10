@@ -26,11 +26,15 @@ When one of these is found:
             core-pages leg runs first in every sync,
               run_dashboard_sync.py --keys MY_PORTFOLIO --start-cell A1 --no-clear
             then one more read; the report says whether the page is in step.
-A row the page still carries for a holding the ledger no longer lists as active
-is only counted: the audit warns on it and does not fail, and a --no-clear
-write does not remove a row below the new block. The report then names the one
-action that does: the workbook menu Portfolio Ledger > Sync Portfolio from
-Ledger.
+ROWS THE REPLAY CANNOT REMOVE: the leg writes in place (--no-clear) and does not
+clear below its block, so a rebuild with fewer holdings leaves the old last
+rows. Such a row is counted, never called in step:
+  - a holding the ledger no longer lists as active: the audit warns on it;
+  - a second row of an active holding (the block moved up over it): the audit
+    FAILS on a duplicate symbol. The state is then stale_rows before a replay
+    and replayed_stale_rows_remain after one, never in_step.
+The report names the one action that removes them: the workbook menu Portfolio
+Ledger > Sync Portfolio from Ledger.
 
 NEVER THE CAUSE OF A RED RUN: every outcome exits 0 - an unreadable ledger, a
 failed or timed-out replay, an unexpected error. The final audit stays the only
@@ -179,7 +183,9 @@ async def compare(reader: Any, sheet_id: str, registry: Any, *, now: Optional[da
     """One read of the ledger and of the page, judged by the audit's own code.
 
     Returns (read, symbols). `read` carries counts only and is the public form. state:
-    in_step | out_of_step | ledger_unreadable | ledger_empty | page_unreadable.
+    in_step | out_of_step | stale_rows | ledger_unreadable | ledger_empty | page_unreadable.
+    out_of_step = a replay can cure it; stale_rows = nothing to cure, but a symbol is on
+    the page more than once (the audit fails on it and a replay cannot remove a row).
     `symbols` (the ledger's active symbols and the page's) is for the redactor alone
     and is never printed, returned to a caller outside this module or written."""
     now = now or datetime.now(timezone.utc)
@@ -187,7 +193,7 @@ async def compare(reader: Any, sheet_id: str, registry: Any, *, now: Optional[da
     fingerprint = cov.public_payload({"active_holdings": active})["active_holdings"]
     out = {"state": "", "ledger_active": fingerprint["count"], "ledger_sha256": fingerprint["sha256"],
            "page_rows": None, "holdings_to_cure": 0, "missing_from_page": 0, "no_quantity": 0,
-           "no_cost": 0, "not_in_ledger": 0}
+           "no_cost": 0, "not_in_ledger": 0, "on_page_twice": 0}
     if ledger_warnings:
         return out | {"state": "ledger_unreadable"}, frozenset(active)
     if not active:
@@ -197,10 +203,11 @@ async def compare(reader: Any, sheet_id: str, registry: Any, *, now: Optional[da
     if not result.header_row:
         return out | {"state": "page_unreadable"}, frozenset(active)
     cure = set(result.missing_portfolio) | set(result.missing_qty) | set(result.missing_cost)
-    return (out | {"state": "out_of_step" if cure else "in_step", "page_rows": result.rows,
+    state = "out_of_step" if cure else ("stale_rows" if result.duplicates else "in_step")
+    return (out | {"state": state, "page_rows": result.rows,
                    "holdings_to_cure": len(cure), "missing_from_page": len(result.missing_portfolio),
                    "no_quantity": len(result.missing_qty), "no_cost": len(result.missing_cost),
-                   "not_in_ledger": len(result.extra_portfolio)},
+                   "not_in_ledger": len(result.extra_portfolio), "on_page_twice": len(result.duplicates)},
             frozenset(active) | frozenset(result.extra_portfolio))
 
 
@@ -208,10 +215,22 @@ def describe(read: dict) -> str:
     """One public line for one read: counts and the fingerprint's first 12 characters."""
     rows = "n/a" if read["page_rows"] is None else read["page_rows"]
     return ("state=%s | ledger active=%s (sha256 %s) | page rows=%s | to cure=%s "
-            "(missing from page=%s, no quantity=%s, no cost=%s) | on page, not active in ledger=%s"
+            "(missing from page=%s, no quantity=%s, no cost=%s) | on page, not active in ledger=%s "
+            "| on page more than once=%s"
             % (read["state"], read["ledger_active"], read["ledger_sha256"][:12], rows,
                read["holdings_to_cure"], read["missing_from_page"], read["no_quantity"],
-               read["no_cost"], read["not_in_ledger"]))
+               read["no_cost"], read["not_in_ledger"], read["on_page_twice"]))
+
+
+def stale_action(read: dict) -> str:
+    """The sentence for rows a replay cannot remove, or '' when the page has none."""
+    if read["on_page_twice"]:
+        return ("%s holding(s) are on %s more than once: the final audit fails on a duplicate symbol and a replay "
+                "cannot remove a row. To remove the old rows: %s." % (read["on_page_twice"], PAGE, MENU_ACTION))
+    if read["not_in_ledger"]:
+        return ("%s row(s) on %s are not active in the ledger (a warning in the final audit). To remove them: %s."
+                % (read["not_in_ledger"], PAGE, MENU_ACTION))
+    return ""
 
 
 def run_catchup(*, sheet_id: str, backend: str, mode: str, reader: Any = None, registry: Any = None,
@@ -242,9 +261,8 @@ def run_catchup(*, sheet_id: str, backend: str, mode: str, reader: Any = None, r
     report["before"] = before
     if before["state"] != "out_of_step":
         report["outcome"] = before["state"]
-        if before["state"] == "in_step" and before["not_in_ledger"]:
-            report["action"] = ("%s row(s) on %s are not active in the ledger (a warning in the final "
-                                "audit). To remove them: %s." % (before["not_in_ledger"], PAGE, MENU_ACTION))
+        if before["state"] in ("in_step", "stale_rows"):
+            report["action"] = stale_action(before)
         return report
     wait = "The next sync rebuilds %s from the ledger; to bring it in step now: %s." % (PAGE, MENU_ACTION)
     if mode == "observe":
@@ -279,9 +297,10 @@ def run_catchup(*, sheet_id: str, backend: str, mode: str, reader: Any = None, r
     report["after"] = after
     if after["state"] == "in_step":
         report["outcome"] = "in_step_after_replay"
-        if after["not_in_ledger"]:
-            report["action"] = ("%s row(s) on %s are not active in the ledger (a warning in the final "
-                                "audit). To remove them: %s." % (after["not_in_ledger"], PAGE, MENU_ACTION))
+        report["action"] = stale_action(after)
+    elif after["state"] == "stale_rows":       # cured, and the shorter block left an old row of an active holding
+        report["outcome"] = "replayed_stale_rows_remain"
+        report["action"] = stale_action(after)
     else:
         report["outcome"] = "still_out_of_step"
         report["action"] = wait

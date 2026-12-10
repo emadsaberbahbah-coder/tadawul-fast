@@ -18,8 +18,10 @@ Pinned here:
       and a holding bought after the page was built; observe reports and
       launches nothing; enforce launches the leg once, the page is in step
       and the real audit rule passes on it
-  C4  enforce does not replay without the rebuild switch or a backend, and a
-      row the ledger no longer lists is counted, not replayed for
+  C4  enforce does not replay without the rebuild switch or a backend; a row
+      the ledger no longer lists is counted, not replayed for; a second row
+      of an active holding (a shorter block written in place) is never called
+      in step, before a replay or after one (Codex P2 on #1231)
   C5  a failed, timed-out or crashing replay is an outcome, never an error;
       an unreadable or empty ledger and an unreadable page launch nothing;
       a passing read fault is waited out by the audit's own read
@@ -60,6 +62,7 @@ from tests.test_portfolio_active_targets import (  # noqa: E402
 
 SOLD = "SYNB.US"
 BOUGHT = "SYNQ.US"
+EXPECTED_ACTIVE_AFTER = [SOLD, BOUGHT]      # sorted: the block the leg writes when the two other holdings are sold
 BOUGHT_COST, BOUGHT_QTY = 40.625, 4.375
 BACKEND = "https://backend.example.invalid"
 SHEET = "synthetic-spreadsheet-id"
@@ -69,12 +72,12 @@ LEDGER_LINES = ("active ledger symbols missing: ", "missing/non-positive quantit
                 "missing/non-positive cost: ")
 
 
-def ledger_after_trades(*, buy=True, sell=True):
+def ledger_after_trades(*, buy=True, sell=True, sold=(SOLD,)):
     """The harness ledger after its owner recorded a sale and a purchase."""
     grid = ledger()
     if sell:
         for row in grid[4:]:
-            if str(row[0]).upper() == SOLD:
+            if str(row[0]).upper() in sold:
                 row[3] = "Sold"
     if buy:
         grid.append([BOUGHT.lower(), "Synthetic holding", "usd", "Active", "2026-01-02", BOUGHT_COST, BOUGHT_QTY])
@@ -109,6 +112,11 @@ class Workbook:
 
     def set_page(self, rows):
         self.grids[pfc.PAGE] = [HEADERS] + copy.deepcopy(rows)
+
+
+def in_place(old_rows, new_rows):
+    """What a --no-clear write leaves: the new block, then the old rows under it."""
+    return copy.deepcopy(new_rows) + copy.deepcopy(old_rows[len(new_rows):])
 
 
 def final_audit(book):
@@ -214,20 +222,23 @@ def scenarios(built):
         "cost negative on the page": (ledger(), edited("Avg Cost", -1)),
         "two rows short": (ledger(), built[:1]),
         "page has no row": (ledger(), []),
+        "first holding sold, the block moved up": (ledger_after_trades(buy=False, sold=(SYMBOLS[0],)),
+                                                   in_place(built, built[1:])),
     }
 
 
-EXPECTED = {   # state, to cure, missing, no quantity, no cost, not in ledger
-    "in step": ("in_step", 0, 0, 0, 0, 0),
-    "bought and sold after the build": ("out_of_step", 1, 1, 1, 1, 1),      # run 48627356032
-    "bought after the build": ("out_of_step", 1, 1, 1, 1, 0),
-    "sold after the build": ("in_step", 0, 0, 0, 0, 1),
-    "quantity blank on the page": ("out_of_step", 1, 0, 1, 0, 0),
-    "quantity zero on the page": ("out_of_step", 1, 0, 1, 0, 0),
-    "cost blank on the page": ("out_of_step", 1, 0, 0, 1, 0),
-    "cost negative on the page": ("out_of_step", 1, 0, 0, 1, 0),
-    "two rows short": ("out_of_step", 2, 2, 2, 2, 0),
-    "page has no row": ("out_of_step", 3, 3, 3, 3, 0),
+EXPECTED = {   # state, to cure, missing, no quantity, no cost, not in ledger, on the page twice
+    "in step": ("in_step", 0, 0, 0, 0, 0, 0),
+    "bought and sold after the build": ("out_of_step", 1, 1, 1, 1, 1, 0),   # run 48627356032
+    "bought after the build": ("out_of_step", 1, 1, 1, 1, 0, 0),
+    "sold after the build": ("in_step", 0, 0, 0, 0, 1, 0),
+    "quantity blank on the page": ("out_of_step", 1, 0, 1, 0, 0, 0),
+    "quantity zero on the page": ("out_of_step", 1, 0, 1, 0, 0, 0),
+    "cost blank on the page": ("out_of_step", 1, 0, 0, 1, 0, 0),
+    "cost negative on the page": ("out_of_step", 1, 0, 0, 1, 0, 0),
+    "two rows short": ("out_of_step", 2, 2, 2, 2, 0, 0),
+    "page has no row": ("out_of_step", 3, 3, 3, 3, 0, 0),
+    "first holding sold, the block moved up": ("stale_rows", 0, 0, 0, 0, 0, 1),
 }
 
 
@@ -237,11 +248,15 @@ def test_c2_the_comparison_is_the_final_audits(built, name):
     report, launches = run(book, "observe")
     read = report["before"]
     assert (read["state"], read["holdings_to_cure"], read["missing_from_page"], read["no_quantity"],
-            read["no_cost"], read["not_in_ledger"]) == EXPECTED[name]
+            read["no_cost"], read["not_in_ledger"], read["on_page_twice"]) == EXPECTED[name]
     audit = final_audit(book)
+    twice = [line for line in audit.failures if line.startswith("duplicate symbols: ")]
     assert (read["state"] == "out_of_step") is bool(ledger_failures(audit))
-    assert (read["missing_from_page"], read["no_quantity"], read["no_cost"], read["not_in_ledger"]) == (
-        len(audit.missing_portfolio), len(audit.missing_qty), len(audit.missing_cost), len(audit.extra_portfolio))
+    assert (read["state"] == "stale_rows") is (bool(twice) and not ledger_failures(audit))
+    assert (read["state"] == "in_step") is not (ledger_failures(audit) or twice)       # in step: neither line
+    assert (read["missing_from_page"], read["no_quantity"], read["no_cost"], read["not_in_ledger"],
+            read["on_page_twice"]) == (len(audit.missing_portfolio), len(audit.missing_qty), len(audit.missing_cost),
+                                       len(audit.extra_portfolio), len(audit.duplicates))
     assert read["page_rows"] == audit.rows and not launches
     assert book.reads == [pfc.LEDGER + "!A1:EZ20050", pfc.PAGE + "!A1:EZ20050"]     # the audit's own two ranges
 
@@ -295,7 +310,7 @@ def test_c3_enforce_replays_the_real_leg_once_and_the_audit_passes(built, monkey
         assert timeout_s == 600.0 and redact("attr(1): %s" % BOUGHT) == "attr(1): [holding]"
         rows, payloads = real_leg(monkeypatch, book.grids[pfc.LEDGER], prior=built)   # the production runner
         asked.extend(payloads[0]["symbols"])
-        book.set_page(rows)
+        book.set_page(in_place(built, rows))
         return 0, False
 
     report, launches = run(book, "enforce", launcher=launcher, tmp_path=tmp_path)
@@ -363,6 +378,38 @@ def test_c4_a_row_left_below_the_new_block_is_named_after_the_replay(built):
     assert len(launches) == 1 and report["outcome"] == "in_step_after_replay"
     assert report["after"]["not_in_ledger"] == 1 and pfc.MENU_ACTION in report["action"]
     assert report["after"]["ledger_sha256"] != report["before"]["ledger_sha256"]
+
+
+def test_c4_a_shorter_block_that_leaves_a_duplicate_is_not_called_in_step(built, monkeypatch):
+    # Codex P2 on #1231: two holdings sold and one bought while the run was under way. The new block is one row
+    # shorter, the in-place write leaves the old last row, and that row is a second row of an active holding.
+    book = Workbook(ledger_after_trades(sold=tuple(SYMBOLS[:2])), built)
+    assert EXPECTED_ACTIVE_AFTER == [SOLD, BOUGHT] and SOLD == SYMBOLS[2]
+
+    def launcher(*_args):
+        rows, payloads = real_leg(monkeypatch, book.grids[pfc.LEDGER], prior=built)   # the production runner
+        assert payloads[0]["symbols"] == EXPECTED_ACTIVE_AFTER and len(rows) == 2
+        book.set_page(in_place(built, rows))
+        return 0, False
+
+    report, launches = run(book, "enforce", launcher=launcher)
+    assert len(launches) == 1 and report["before"]["state"] == "out_of_step"
+    assert report["outcome"] == "replayed_stale_rows_remain" and report["after"]["state"] == "stale_rows"
+    assert (report["after"]["holdings_to_cure"], report["after"]["on_page_twice"], report["after"]["page_rows"]) == (0, 1, 3)
+    assert report["action"].startswith("1 holding(s) are on My_Portfolio more than once: the final audit fails")
+    assert pfc.MENU_ACTION in report["action"]
+    assert pfc.annotation(report).startswith("::warning::[PF-CATCHUP v1.0.0 enforce] replayed_stale_rows_remain.")
+    audit = final_audit(book)                                          # and the final audit does fail, on that line
+    assert audit.status == "FAIL" and audit.duplicates == [SOLD] and not ledger_failures(audit)
+
+
+def test_c4_a_duplicate_already_on_the_page_is_named_and_not_replayed_for(built):
+    book = Workbook(ledger_after_trades(buy=False, sold=(SYMBOLS[0],)), in_place(built, built[1:]))
+    for mode in ("observe", "enforce"):
+        report, launches = run(book, mode)
+        assert report["outcome"] == "stale_rows" and not launches and report["replay"] is None
+        assert report["action"].startswith("1 holding(s) are on My_Portfolio more than once")
+        assert pfc.annotation(report).startswith("::warning::[PF-CATCHUP v1.0.0 %s] stale_rows." % mode)
 
 
 # --- C5 ----------------------------------------------------------------------------------------
@@ -465,7 +512,7 @@ def test_c6_nothing_public_names_a_holding(built, name, mode):
     for read in (report["before"], report["after"]):
         if read:
             assert set(read) == {"state", "ledger_active", "ledger_sha256", "page_rows", "holdings_to_cure",
-                                 "missing_from_page", "no_quantity", "no_cost", "not_in_ledger"}
+                                 "missing_from_page", "no_quantity", "no_cost", "not_in_ledger", "on_page_twice"}
             assert all(isinstance(read[key], (int, type(None))) for key in read if key not in ("state", "ledger_sha256"))
 
 
@@ -538,7 +585,7 @@ def test_c8_main_reports_and_exits_zero_in_observe(monkeypatch, tmp_path, capsys
     lines = printed.splitlines()
     assert lines[0].startswith("[PF-CATCHUP v1.0.0 observe] before: state=out_of_step | ledger active=3 (sha256 ")
     assert lines[0].endswith("| page rows=3 | to cure=1 (missing from page=1, no quantity=1, no cost=1) "
-                             "| on page, not active in ledger=1")
+                             "| on page, not active in ledger=1 | on page more than once=0")
     assert "(sha256 %s)" % report["before"]["ledger_sha256"][:12] in lines[0]      # the log shows the first 12
     assert report["before"]["ledger_sha256"] not in printed and len(report["before"]["ledger_sha256"]) == 64
     assert lines[1] == "[PF-CATCHUP v1.0.0 observe] outcome: would_replay"

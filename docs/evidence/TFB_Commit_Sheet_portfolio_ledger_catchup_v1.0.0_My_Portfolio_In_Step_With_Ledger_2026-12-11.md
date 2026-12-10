@@ -40,9 +40,13 @@ New script `scripts/portfolio_ledger_catchup.py` 1.0.0, run as one step at the e
   - `off`, or any other value: nothing is read.
 - The replay needs `TFB_PORTFOLIO_REBUILD` on, which the recovery job already sets; without it the step reports and
   does not replay. It is bounded by `TFB_PORTFOLIO_CATCHUP_TIMEOUT_S` (default 600 seconds, clamped 60 to 1800).
-- A row the page still carries for a holding the ledger no longer lists as active is counted, not replayed for: the
-  audit warns on it and does not fail, and a `--no-clear` write does not remove a row below the new block. The
-  report names the action that does: workbook menu Portfolio Ledger > Sync Portfolio from Ledger.
+- Rows the replay cannot remove. The leg writes in place (`--no-clear`) and does not clear below its block, so a
+  rebuild with fewer holdings leaves the old last rows. Such a row is counted and never called in step:
+  - a holding the ledger no longer lists as active: the audit warns on it and does not fail;
+  - a second row of an active holding, when the shorter block moved up over it: the audit fails on a duplicate
+    symbol. The state is `stale_rows` before a replay and `replayed_stale_rows_remain` after one (review finding P2
+    on #1231: the first version called that page in step).
+  The report names the action that removes them: workbook menu Portfolio Ledger > Sync Portfolio from Ledger.
 - Every outcome exits 0. An unreadable ledger, an unreadable page, a failed or timed-out replay and an unexpected
   error are outcomes in the report and a `::warning::` line. The final audit is unchanged and stays the only judge.
 
@@ -60,7 +64,7 @@ deploy is needed.
 ## What the log shows
 
 ```
-[PF-CATCHUP v1.0.0 observe] before: state=out_of_step | ledger active=N (sha256 <12 characters>) | page rows=N | to cure=1 (missing from page=1, no quantity=1, no cost=1) | on page, not active in ledger=1
+[PF-CATCHUP v1.0.0 observe] before: state=out_of_step | ledger active=N (sha256 <12 characters>) | page rows=N | to cure=1 (missing from page=1, no quantity=1, no cost=1) | on page, not active in ledger=1 | on page more than once=0
 [PF-CATCHUP v1.0.0 observe] outcome: would_replay
 [PF-CATCHUP v1.0.0 observe] The next sync rebuilds My_Portfolio from the ledger; to bring it in step now: workbook menu Portfolio Ledger > Sync Portfolio from Ledger.
 ```
@@ -80,19 +84,23 @@ can name a symbol of the page it wrote. The leg's own JSON report stays on the r
 
 ## Tests
 
-`tests/test_portfolio_ledger_catchup.py`, 102 cases, in the lean lane. Every symbol, quantity and price is synthetic.
+`tests/test_portfolio_ledger_catchup.py`, 107 cases, in the lean lane. Every symbol, quantity and price is synthetic.
 
-- The comparison against the real final-audit rule on ten page and ledger states: the state is `out_of_step` exactly
-  when the rule fails on one of its three ledger lines, and the four counts are the audit's.
+- The comparison against the real final-audit rule on eleven page and ledger states: the state is `out_of_step`
+  exactly when the rule fails on one of its three ledger lines, `stale_rows` exactly when it fails on a duplicate
+  symbol alone, `in_step` only when it fails on neither, and the five counts are the audit's.
 - The 10 Dec case end to end with the production portfolio runner (`run_dashboard_sync._run_one_task`, the harness
   of `tests/test_portfolio_active_targets.py`): a page built from the ledger, then one holding sold and one bought in
   the ledger. The final audit fails with the three lines of the run. `observe` launches nothing and changes nothing.
   `enforce` launches the leg once with the sync's command, the leg asks the backend for the new active set, and the
   final audit then passes on the page with no warning.
+- Two holdings sold and one bought, with the production runner and an in-place write: the shorter block leaves a
+  second row of an active holding, the outcome is `replayed_stale_rows_remain` and the final audit fails on the
+  duplicate, as the report says it will.
 - No replay without the rebuild switch or a backend; none for an unreadable or empty ledger or an unreadable page; a
   failed, timed-out or crashing replay and a read that fails after it are outcomes, never errors; a passing read fault
   is waited out by the audit's own read (30 and 60 seconds, the production rule).
-- Privacy on all ten states in both modes: report, log lines, annotation and step summary carry no symbol, bare
+- Privacy on all eleven states in both modes: report, log lines, annotation and step summary carry no symbol, bare
   code, quantity or cost of the synthetic workbook.
 - The redactor; a real child process printed through it (exit code and output); a child that hangs stopped at the
   bound.
@@ -103,9 +111,9 @@ can name a symbol of the page it wrote. The leg's own JSON report stays on the r
 
 Also run, unchanged and green: the 30 other suites that read `daily_sync.yml`, `tests/test_full_refresh_coverage.py`,
 `tests/test_inline_page_recovery.py`, `tests/test_portfolio_active_targets.py` and
-`tests/test_portfolio_blank_fee_witness.py` (1,171 passed and 15 skipped, the new suite included).
+`tests/test_portfolio_blank_fee_witness.py` (1,069 passed and 15 skipped, beside the 107 of the new suite).
 
-Mutation run: 38 changes to the new script, 38 fail the suite. The run starts from a green suite.
+Mutation run: 45 changes to the new script, 45 fail the suite. The run starts from a green suite.
 
 ## Arming (the owner's steps)
 
@@ -128,6 +136,8 @@ Repository variable `TFB_PORTFOLIO_CATCHUP=off`, or `git revert` of this change.
   The final audit judges the cockpit as it finds it, as it does after a recovery replay.
 - In `enforce`, the replay is a sync process like any other: it stamps My_Portfolio and writes the run's readiness
   diagnostic again from the page keys already on `_Status`, with the same run id.
-- A sold holding's row left below the block by a `--no-clear` write is still removed only by the workbook's own
-  ledger sync. This change counts it and names that action.
+- An old row left below the block by a `--no-clear` write is still removed only by the workbook's own ledger sync.
+  This change counts it, names that action and does not call the page in step while a holding is on it twice. The
+  cure belongs in the portfolio leg itself (a clear below the block after a ledger-sourced write), which would serve
+  every sync and not only a replay; it is not part of this change.
 - The digest and the run verdict message are unchanged. A run that still ends red says so as before.
