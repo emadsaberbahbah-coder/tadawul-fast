@@ -981,7 +981,10 @@ def test_t9_review_fixes_actual_commitments_partial_fills_and_unpriced_reservati
             ib_order("Sell 95 SUPN", "STOP", "SELL", "STP 24.25, GTC", 95, status="PENDING_CANCEL")]
     part[0]["remaining_shares_qty"], part[1]["remaining_shares_qty"] = "140", "9"
     cap = ib_capture(part)
-    assert cap["stops"] == {"DDI.US": [(14.8, 140.0)], "SUPN.US": [(24.25, 95.0)]}          # filled and cancelled: gone
+    # ibkr_capture 1.5.0 [COVER-CONFIRMED]: the stop being cancelled is still a listed order, and it is not cover
+    assert list(cap["stops"].values()) == [[(14.8, 140.0)]]                                 # filled and cancelled: gone
+    assert list(cap["stops_unsure"].values()) == [[(24.25, 95.0, "its status reads PENDING_CANCEL")]]
+    assert not set(cap["stops_unsure"]) & set(cap["stops"])
     assert cap["buys"] == {"NMM.US": [(87.9, 9.0)]} and cap["n_orders"] == 3
     # (3) a working buy on another name without a limit: the broker's cash is not used for the funding check
     odd = ib_capture([ib_order("Buy 10 OTHER", "MARKET", "BUY", "Market, Day", 10),

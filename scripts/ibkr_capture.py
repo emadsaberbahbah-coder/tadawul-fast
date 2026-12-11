@@ -2,7 +2,33 @@
 """
 scripts/ibkr_capture.py - the latest read-only IBKR capture, for the plan pages
 ================================================================================
-VERSION 1.4.1 (2026-12-05) - first written 2026-11-13 (1.0.0)
+VERSION 1.5.0 (2026-12-11) - first written 2026-11-13 (1.0.0)
+
+1.5.0 [COVER-CONFIRMED]: A STOP ORDER PROTECTS SHARES ONLY WHEN ITS OWN ROW SAYS
+SO (outside review by ChatGPT, R4 of 11 Dec 2026, question B1: the reader "keeps
+unknown statuses" and "can put the original size in place of a missing
+remaining size, which can overstate cover"). Both were read here and are true:
+every order whose status was not one of six finished words was a working
+order, and a sell stop with no remaining size counted its whole size. A stop
+the broker was cancelling, one it had not accepted, one whose status was a word
+this file does not know, and a stop of 100 shares of which 60 had filled all
+read as full protection - on the Exit Plan's stop check, on the Today Action
+Plan and, through the Exit Plan's page, in the risk watch's e-mails.
+Now a SELL stop is counted under "stops" only when its row states
+  - a status that names a working order: NEW, SUBMITTED, PRESUBMITTED,
+    PENDING_SUBMIT, WORKING, PARTIALLY (filled) or REPLACED - the words the
+    workbook's own reader has asked for since 27_Decision_Pages_v2 1.2.2, with
+    REPLACED, IBKR's word for an order edited and still working (1.2.29); and
+  - the shares it can still sell: its remaining size, or its size less what
+    has filled when the remaining size is absent.
+A stop that fails either test is kept under the new key "stops_unsure":
+{SYM: [(price or None, shares, why)]} - it is not cover, and it is still an
+order that may sell (a reader that looks for a stop left on a closed position
+reads both keys). "why" is a fixed sentence with the broker's status word in
+capitals; it names no share, amount or account. A stop with nothing left to
+sell is dropped, as before. BUY orders and sell limits are read exactly as in
+1.4.1 - an order that may hold cash still holds it whatever its status - and
+every other key is unchanged. unsure_stops(cap, symbol) gives a symbol's rows.
 
 1.4.1 [UNPRICED-BUY]: A BUY ORDER WITHOUT A USABLE PRICE LEAVES THE CASH UNKNOWN
 (outside review by ChatGPT, 5 Dec 2026, finding 1, critical). reserved_usd()
@@ -106,7 +132,7 @@ import os
 import re
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
-__version__ = "1.4.1"
+__version__ = "1.5.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -119,6 +145,10 @@ _FOLDER_RE = re.compile(r"^[A-Za-z0-9_-]{10,200}$")
 # An order that can no longer trade. Matched on the WHOLE status: "PARTIALLY_FILLED" is still working for its
 # remaining shares (Codex P1, #972), and an unknown status is kept as working.
 _DONE_RE = re.compile(r"^(FILLED|(API_?)?CANCELL?ED|EXPIRED|INACTIVE|REJECTED)$", re.I)
+# 1.5.0 [COVER-CONFIRMED]: the statuses under which a sell stop is cover - searched in the whole status, as the
+# workbook's reader does (dp2OrderActive_), after the words that end an order or put it in doubt.
+_WORKING_RE = re.compile(r"NEW|SUBMITTED|PRESUBMITTED|PENDING_SUBMIT|WORKING|PARTIALLY|REPLACED")
+_NOT_WORKING_RE = re.compile(r"CANCEL|INACTIVE|REJECT|EXPIRED")
 _DESC_RE = re.compile(r"^(buy|sell)\s+[\d,\.]+\s+(\S+)", re.I)
 _STP_RE = re.compile(r"STP\s+(?:LMT\s+)?([\d,]*\.?\d+)", re.I)
 _DAY_RE = re.compile(r"(?:^|[,;\s])day\s*$", re.I)        # 1.1.0: "Limit 28.20, Day" - the time in force comes last
@@ -172,11 +202,13 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
      "closed_today": {SYM: {"day_pnl_usd", "price"}} (1.2.0: a position at 0 shares that carries a day's P&L - the
      broker closed it during the session), "realized_usd" (1.2.0: the balance's realized P&L), "n_orders",
      "lots": {SYM: {"qty", "avg", "ccy"}} (1.3.0: per held symbol, the broker's average price - None unless every
-     row carries one - and its currency; "MIXED" when the rows disagree)}"""
+     row carries one - and its currency; "MIXED" when the rows disagree),
+     "stops_unsure": {SYM: [(price, qty, why)]} (1.5.0: the sell stops whose row does not confirm a working order
+     with shares left to sell - not cover, and still orders that may sell; "stops" holds the confirmed ones only)}"""
     out: Dict[str, Any] = {"ok": False, "reason": "", "name": name, "as_of": None, "age_h": None, "cash_usd": None,
                            "settled_usd": None, "nav_usd": None, "stock_usd": None, "positions": {}, "stops": {},
                            "limits": {}, "buys": {}, "day_buys": {}, "closed_today": {}, "realized_usd": None,
-                           "n_orders": 0, "lots": {}, "unread": [], "n_unread": 0}
+                           "n_orders": 0, "lots": {}, "unread": [], "n_unread": 0, "stops_unsure": {}}
     if not isinstance(capture, dict) or str(capture.get("schema")) != SCHEMA:
         out["reason"] = "capture schema not recognised"
         return out
@@ -270,7 +302,13 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
                 out["day_buys"][sym] = out["day_buys"].get(sym, 0.0) + qty
         elif "STOP" in typ or "STP" in typ:
             ms = _STP_RE.search(str(o.get("secondary_description") or ""))
-            out["stops"].setdefault(sym, []).append((_num(ms.group(1)) if ms else None, qty))
+            px = _num(ms.group(1)) if ms else None
+            left, why = _stop_left(o)                               # 1.5.0 [COVER-CONFIRMED]
+            if left > 0:                                            # nothing left to sell: neither cover nor risk
+                if why:
+                    out["stops_unsure"].setdefault(sym, []).append((px, left, why))
+                else:
+                    out["stops"].setdefault(sym, []).append((px, left))
         elif "LIMIT" in typ or "LMT" in typ:
             out["limits"].setdefault(sym, []).append((_num(o.get("limit_price")), qty))
     out["n_unread"] = len(out["unread"])                                            # 1.4.0
@@ -278,6 +316,35 @@ def parse(capture: Any, created: Optional[_dt.datetime], now: _dt.datetime, name
     out["age_h"] = max(0.0, (now - at).total_seconds() / 3600.0)
     out["ok"] = True
     return out
+
+
+def _stop_left(o: Dict[str, Any]) -> Tuple[float, str]:
+    """1.5.0 [COVER-CONFIRMED] (pure): (the shares a sell stop can still sell, why its row does not confirm them).
+    "" as the reason = a working stop with a stated remainder: cover. The caller has already dropped the finished
+    statuses (_DONE_RE) and an order with no size at all. Without a remaining size the size less what has filled
+    stands; without that too the whole size is returned with the reason, as what the order may still sell."""
+    rem, tot, cum = (_num(o.get("remaining_shares_qty")), _num(o.get("total_shares_qty")),
+                     _num(o.get("cum_shares_qty")))
+    why: List[str] = []
+    if rem is not None:
+        left = rem
+    elif tot is not None and cum is not None:
+        left = max(0.0, tot - cum)
+    else:
+        left = tot or 0.0
+        why.append("its remaining shares are not stated")
+    status = re.sub(r"[\s-]+", "_", str(o.get("order_status") or "").strip()).upper()
+    if not status:
+        why.append("its status is not stated")
+    elif _NOT_WORKING_RE.search(status) or not _WORKING_RE.search(status):
+        why.append("its status reads %s" % (re.sub(r"[^A-Z_]", "", status)[:24] or "a word that is not a status"))
+    return left, " and ".join(why)
+
+
+def unsure_stops(cap: Dict[str, Any], symbol: str) -> List[Tuple[Optional[float], float, str]]:
+    """1.5.0 [COVER-CONFIRMED]: the sell stops listed on the symbol that are not confirmed as working cover:
+    [(price or None, shares, why)]. Never part of stop_cover(); a reader that asks what may still sell reads both."""
+    return list((cap.get("stops_unsure") or {}).get(symbol) or [])
 
 
 def stop_cover(cap: Dict[str, Any], symbol: str) -> Tuple[Optional[float], float]:
@@ -394,6 +461,8 @@ def latest(now: Optional[_dt.datetime] = None, session: Any = None, folder: Opti
         res["reason"] = "capture read failed (%s)" % type(e).__name__
         return res
     if res["ok"]:
-        say("IBKR capture %s read: %.1f h old, %d position(s), %d working order(s)" % (
-            res["name"], res["age_h"], len(res["positions"]), res["n_orders"]))
+        unsure = sum(len(rows) for rows in (res.get("stops_unsure") or {}).values())      # 1.5.0: a count, no name
+        say("IBKR capture %s read: %.1f h old, %d position(s), %d working order(s)%s" % (
+            res["name"], res["age_h"], len(res["positions"]), res["n_orders"],
+            ", %d stop order(s) not confirmed as working" % unsure if unsure else ""))
     return res

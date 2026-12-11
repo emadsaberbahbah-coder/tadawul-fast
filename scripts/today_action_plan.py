@@ -4,7 +4,31 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
-v1.16.0 (2026-12-11)
+v1.16.1 (2026-12-11)
+  1.16.1: [COVER-CONFIRMED] A SELL STOP THE BROKER DOES NOT CONFIRM STILL COUNTS AS AN ORDER LEFT ON A CLOSED POSITION
+          (built with ibkr_capture 1.5.0 and exit_plan 1.14.0; outside review R4 of 11 Dec 2026, question B1).
+          ibkr_capture 1.5.0 keeps under "stops" only the sell stops whose row confirms a working order with shares
+          left, and the others under "stops_unsure". This page's protection figures (the broker's stop, the shares
+          it covers, the stop attached to a working buy) read "stops", so an unconfirmed order no longer reads as
+          protection. The one place that asks the opposite question - what may still sell on a position the broker
+          closed today (Codex P1, #1039: such an order can open a short) - now reads both keys, as it did before
+          1.5.0 split them. Two more, from the review of that change (Codex P2 x2, #1242):
+          (a) a holding IBKR still holds, with a stop order the capture does not confirm, was told "No stop order
+          is working ... place one ... for all N shares" - and the unconfirmed order may still sell, so following
+          the step could leave two stops on the same shares. The order is now carried on the holding
+          ("broker_unsure") and the step says to check it first: "No stop order is confirmed working at IBKR for
+          <SYM>, and IBKR lists a stop order at <p> on <n> share(s) that the capture does not confirm as working
+          (<why>). Check that order at IBKR first: if it is working, it is the stop on those shares - place another
+          only on shares no order covers; if it is gone, place a stop at <stop> for all <N> shares." (the same for
+          a part cover). Every other step that places, raises or keeps a stop on such a holding is preceded by
+          one VERIFY step naming the order.
+          (b) this page judged its own capture with exit_plan.broker_evidence() under the 30-hour limit alone, so
+          in a US session it could show a word from a capture the Exit Plan (1.14.0) no longer accepts. It now
+          passes the same session limit (TFB_EXIT_IBKR_SESSION_MAX_AGE_H, the Exit Plan's own variable, mapped
+          in this page's workflow). A capture refused for that is too old to confirm any order, and the Exit
+          Plan's word rests on the same capture or an older one, so the page then shows NOT KNOWN as its own
+          reading and names the word the Exit Plan read.
+          No level, action, size, row or sentence changes when every stop is confirmed and the capture is fresh.
   1.16.0: [EXIT-SET] A BUY ROW SHOWS THE EXIT PLAN'S FIRST TARGET, AND CALLS THE FORECAST A FORECAST (full review of
          11 Dec 2026, item D3; built under the owner's "start the next"). The page showed a pick's "first target" in
          two places - the levels of its buy step and the First target column of section C - and both carried the
@@ -521,7 +545,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.16.0"
+__version__ = "1.16.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1904,16 +1928,32 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
         h["at_broker"] = h["symbol"] in cap["positions"]
         h.pop("closed_at_broker", None)
         h.pop("broker_unread", None)
+        h.pop("broker_unsure", None)
         if h["at_broker"]:
             h["broker_stop"], h["broker_cover"] = stop_cover(cap, h["symbol"])
+            if (cap.get("stops_unsure") or {}).get(h["symbol"]):    # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242)
+                h["broker_unsure"] = list(cap["stops_unsure"][h["symbol"]])
             h["broker_qty"] = cap["positions"][h["symbol"]]
             h["broker_unread"] = stop_summary(cap, h["symbol"])[2]                 # 1.11.0 [STOP-UNREAD]
         elif h["symbol"] in closed:
             h["closed_at_broker"] = True                            # 0 shares, with a P&L for the day
             # a sell order still working on a closed position can open a short (Codex P1, #1039)
             h["open_sells"] = ([("stop", px, q) for px, q in (cap.get("stops") or {}).get(h["symbol"], [])] +
+                               # 1.16.1 [COVER-CONFIRMED]: a stop that is not confirmed may still sell
+                               [("stop", px, q) for px, q, _why in (cap.get("stops_unsure") or {}).get(h["symbol"], [])] +
                                [("limit", px, q) for px, q in (cap.get("limits") or {}).get(h["symbol"], [])])
     return out
+
+
+def unsure_text(h: Dict[str, Any]) -> str:
+    """1.16.1 [COVER-CONFIRMED] (pure): the stop orders IBKR lists on a holding without confirming them as working
+    cover, in the Exit Plan's own words ("a stop order at 50.00 on 10 share(s) that the capture does not confirm
+    as working (its status reads X)"); "" when there is none."""
+    rows = [r for r in (h.get("broker_unsure") or []) if len(r) == 3 and (num(r[1]) or 0) > 0]
+    if not rows:
+        return ""
+    from scripts import exit_plan  # noqa: PLC0415 - one wording for one fact
+    return exit_plan._unsure_words(rows)
 
 
 def open_sells_text(h: Dict[str, Any]) -> str:
@@ -1970,6 +2010,10 @@ def settle_stop_word(h: Dict[str, Any], ev: Optional[Dict[str, Any]], same: bool
         return "", ""
     if same or word not in STOP_WORDS:
         return word, ""
+    if ev and not ev.get("ok") and ev.get("late"):
+        # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242): this page's newest capture is too old for an open US session,
+        # and the Exit Plan's word rests on that capture or an older one - neither confirms an order now
+        return (word, "") if word == "NOT KNOWN" else ("", "NOT KNOWN")
     own = own_stop_word(h, ev, tol_pct)
     return (word, "") if not own or own == word else ("", own)
 
@@ -2161,6 +2205,7 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
              "last %s · stop %s" % (fmt(h.get("last")), fmt(stop)))
     state = stop_state(h, tol_pct)                  # 1.3.0: "" unless the IBKR capture gave the orders
     om = offer_manual(h)                            # 1.9.0: no stop is asked for while the offer stands
+    doubt = unsure_text(h)                          # 1.16.1 [COVER-CONFIRMED]: a listed stop that is not confirmed
     if om and act != "SELL":
         if state in ("partial", "unpriced", "low", "ok") and act in ("HOLD", "REVIEW", "CHECK", "RAISE STOP"):
             step(2.6, "A stop order is working at IBKR on %s (%s on %s of %s shares), and its sale is set to manual "
@@ -2171,7 +2216,19 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
                  "broker stop %s · cash offer %s" % (fmt(bs) or "price not read", offer_until(om)))
         steps[:] = [st for st in steps if not st["do"].startswith("Raise the stop")]
     elif act in ("HOLD", "REVIEW", "CHECK") and stop and state:
-        if state == "none" and h.get("offer"):                     # 1.8.0: a tendered share is not sold twice
+        if doubt and state in ("none", "partial") and not under and not h.get("offer"):
+            # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242): never a second stop on shares an unconfirmed one may sell
+            none = state == "none"
+            step(2.4, "%s, and IBKR lists %s. Check that order at IBKR first: if it is working, it is the stop on "
+                      "those shares - %s another only on shares no order covers; if it is gone, %s a stop at %s for %s." % (
+                          "No stop order is confirmed working at IBKR for %s" % sym if none else
+                          "The confirmed stop on %s covers %s of %s shares" % (sym, fmt(h["broker_cover"], 0), fmt(qty, 0)),
+                          doubt, "place" if none else "add", "place" if none else "add", fmt(stop),
+                          "all %s" % shares if none else "the other %s" % fmt(qty - h["broker_cover"], 0)),
+                 "plan stop %s · broker stop %s · an order not confirmed" % (fmt(stop), fmt(bs) or "none confirmed"))
+            steps[-1]["kind"] = "verify"
+            doubt = ""                                              # said: no second step for it
+        elif state == "none" and h.get("offer"):                   # 1.8.0: a tendered share is not sold twice
             step(2.4, "No stop order is working at IBKR for %s, which is under a cash tender offer: if its shares were "
                       "tendered, place no sell order on them (selling tendered shares can open a short position); if "
                       "not, place a stop at %s for all %s." % (sym, fmt(stop), shares),
@@ -2223,6 +2280,13 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
         elif bs < stop * (1 - tol_pct / 100.0):
             step(2.5, "The broker stop on %s (%s) is below the plan's stop (%s): raise it for all %s." % (
                 sym, fmt(bs), fmt(stop), shares), "plan stop %s · broker stop %s" % (fmt(stop), fmt(bs)))
+    if doubt:                                       # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242): before any stop step
+        steps.append({"urgency": 1.9, "symbol": sym, "kind": "verify", "source": "Exit_Plan", "why": h.get("why", ""),
+                      "do": "Check a stop order on %s at IBKR before placing or changing any stop on it: IBKR lists "
+                            "%s. If it is working, it already sells those shares, and a second stop on them can open "
+                            "a short position." % (sym, doubt),
+                      "levels": "plan stop %s · broker stop %s · an order not confirmed" % (
+                          fmt(stop), fmt(bs) or "none confirmed")})
     if h.get("offer"):                                              # 1.8.0: every sell-side step of a tendered name
         for st in steps:
             if "tender offer" not in st["do"] and "cash offer" not in st["levels"]:   # 1.9.0: the offer steps say it
@@ -3205,6 +3269,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
          "stale_ev": _env_num("TFB_TAP_STALE_EVIDENCE_H", 18, 0.25, 96),
          "news_max_h": _env_num("TFB_TAP_NEWS_MAX_H", 24, 1, 168),
          "ibkr_max_h": _env_num("TFB_TAP_IBKR_MAX_AGE_H", 30, 0.5, 96),
+         # 1.16.1 [COVER-CONFIRMED] (Codex P2, #1242): the Exit Plan's own variable - one limit for one rule
+         "ibkr_session_max_h": _env_num("TFB_EXIT_IBKR_SESSION_MAX_AGE_H", 2.5, 0.25, 240),
          "buy_market_h": _env_num("TFB_TAP_BUY_CAPTURE_MARKET_H", 2, 0.25, 48),
          "day_order": day_order_on(),                               # 1.7.0
          "order_size": order_size_on(), "precut": precut_on(),      # 1.10.0
@@ -3299,7 +3365,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         extra["broker"] = broker
         if broker["used"] and k["stop_word"]:                       # 1.15.0 [STOP-WORD]: the Exit Plan's own reading
             from scripts import exit_plan as _ep  # noqa: PLC0415
-            extra["stop_ev"] = _ep.broker_evidence(capture, now, k["ibkr_max_h"])
+            extra["stop_ev"] = _ep.broker_evidence(capture, now, k["ibkr_max_h"], k["ibkr_session_max_h"])   # 1.16.1
         if broker["used"]:
             broker_note = ""                                        # the orders are known: each holding is checked
             if broker["cash"] is not None:                          # None: a reservation could not be priced

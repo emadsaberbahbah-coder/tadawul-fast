@@ -2,7 +2,27 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.13.2 (2026-12-09) - first written 2026-11-11 (1.0.0)
+VERSION 1.14.0 (2026-12-11) - first written 2026-11-11 (1.0.0)
+1.14.0 (11 Dec 2026): THE STOP CHECK COUNTS ONLY WHAT THE BROKER CONFIRMS, FROM A CAPTURE OF THIS SESSION
+    [COVER-CONFIRMED] (outside review by ChatGPT, R4 of 11 Dec 2026, question B1; built with ibkr_capture 1.5.0 and
+    today_action_plan 1.16.1 under the owner's standing instruction to go ahead with the recommended step). Two
+    ways the word could read ALIGNED with no proof behind it:
+    (a) a stop order the capture lists without confirming it works - one being cancelled, one not yet accepted,
+        one whose status is a word the reader does not know, one whose remaining shares are not stated - counted
+        as cover. ibkr_capture 1.5.0 keeps those apart ("stops_unsure"), so the cover, the word and the
+        "Broker stop" column are judged on confirmed stops alone. The row's sentence names the unconfirmed order
+        and why ("..., and IBKR also lists a stop order at 50.00 on 10 share(s) that the capture does not confirm
+        as working (its status reads PENDING_CANCEL): it is not counted as cover - check it at the broker"). With
+        no shares held and no closing record, such an order reads OVER COVERED, as a working one does: if it works
+        it could open a short.
+    (b) a capture up to TFB_EXIT_IBKR_MAX_AGE_H (30) hours old was evidence at any hour, so in the middle of a US
+        session yesterday's orders could stand for today's. While a regular US session is open (weekdays 09:30 to
+        16:00 New York, the table of consistency_check.SESSIONS, so a holiday counts as one) the capture must be at
+        most TFB_EXIT_IBKR_SESSION_MAX_AGE_H (2.5) hours old - the hourly capture with one of them missed. An
+        older one makes every word NOT KNOWN with the reason, as any unusable capture does. Outside a session the
+        30 hours stand, so the last capture of a session is evidence until the next one opens.
+    No level, action, column or price of a row changes; "Broker stop" keeps its own rule (capture_stops). The risk
+    watch (1.1.0) reads the word as before. Rollback of (b): TFB_EXIT_IBKR_SESSION_MAX_AGE_H=30.
 1.13.2 (9 Dec 2026): AN ALIGNED ROW THE STATE RULE HOLDS SAYS WHERE ITS STOP IS [STOP-CHECK] (outside review of 9 Dec
     2026; built with today_action_plan 1.15.0). Since 1.13.1 a stop at the state rule's floor reads ALIGNED on a row that rule
     holds, and the row's Why still carried the 1.0.0 note "broker stop x is under the plan's y" - true, and beside
@@ -458,7 +478,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.13.2"
+__version__ = "1.14.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -626,6 +646,7 @@ def knobs() -> Dict[str, Any]:
         "wht": _env_num("TFB_EXIT_WHT_PCT", 30.0, 0.0, 100.0),
         "mail": _env("TFB_EXIT_MAIL", "0") in ("1", "true", "on", "yes"),
         "ibkr_max_h": _env_num("TFB_EXIT_IBKR_MAX_AGE_H", 30.0, 1.0, 240.0),      # 1.3.2
+        "ibkr_session_max_h": _env_num("TFB_EXIT_IBKR_SESSION_MAX_AGE_H", 2.5, 0.25, 240.0),   # 1.14.0
         "div_net": _env("TFB_EXIT_DIV_NET", "on").lower() not in ("off", "0", "false", "no"),   # 1.4.0
         "broker_floor": _env("TFB_EXIT_BROKER_FLOOR", "on").lower() not in ("off", "0", "false", "no"),   # 1.5.0
         "market_turn": market_turn_mode(),                                                              # 1.6.0
@@ -1527,12 +1548,33 @@ STOP_CHECK_WORDS = ("ALIGNED", "BROKER TIGHTER", "BROKER LOOSER", "CONFLICT", "P
 STOP_CHECK_COLUMN = "Stop check"
 
 
-def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h: float = 30.0) -> Dict[str, Any]:
+def us_session_open(now: _dt.datetime) -> bool:
+    """1.14.0 [COVER-CONFIRMED] (pure): `now` lies inside a regular US session - the table of
+    consistency_check.SESSIONS (weekdays, 09:30 to 16:00 New York), the one the Today Action Plan reads its closes
+    from: a holiday counts as a session and a half day runs to 16:00, so the answer errs toward True."""
+    from scripts.consistency_check import SESSIONS, _NEW_YORK  # noqa: PLC0415
+    for tz, days, opens, closes in SESSIONS:
+        if tz is not _NEW_YORK:
+            continue
+        t = now.astimezone(tz)
+        if t.weekday() in days:
+            start = _dt.datetime(t.year, t.month, t.day, opens[0], opens[1], tzinfo=tz)
+            end = _dt.datetime(t.year, t.month, t.day, closes[0], closes[1], tzinfo=tz)
+            return start <= t < end
+    return False
+
+
+def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h: float = 30.0,
+                    session_max_h: Optional[float] = None) -> Dict[str, Any]:
     """1.13.0 [STOP-CHECK] (pure): what a usable IBKR capture says of each share, keyed by _plain_key():
     {"ok": True, "at" (Riyadh), "positions": {key: shares}, "stops": {key: [(price or None, shares)]},
-    "closed": {keys closed today}}. Without a usable capture - none, unreadable, or older than `max_age_h`, the
-    conditions under which capture_stops() gives None - it is {"ok": False, "why": ...}: a working order is
-    evidenced by a current capture only, never by a fill record or an older tab (outside review, CG-47)."""
+    "closed": {keys closed today}, "unsure": {key: [(price or None, shares, why)]} (1.14.0: the stop orders the
+    capture lists without confirming them as working cover - ibkr_capture 1.5.0's "stops_unsure")}. Without a
+    usable capture - none, unreadable, or older than `max_age_h`, the conditions under which capture_stops() gives
+    None - it is {"ok": False, "why": ...}: a working order is evidenced by a current capture only, never by a
+    fill record or an older tab (outside review, CG-47). 1.14.0: while a regular US session is open
+    (us_session_open) the capture must also be at most `session_max_h` hours old (None = no such limit); a capture
+    refused for that alone is marked "late": True - it was read, and it is too old to confirm anything now."""
     if not cap:
         return {"ok": False, "why": "no IBKR capture was read"}
     if not cap.get("ok") or cap.get("as_of") is None:
@@ -1540,6 +1582,10 @@ def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h:
     age = (now - cap["as_of"]).total_seconds() / 3600.0
     if age > max_age_h:
         return {"ok": False, "why": "the newest IBKR capture is %.0f h old (limit %.0f h)" % (age, max_age_h)}
+    if session_max_h is not None and age > session_max_h and us_session_open(now):      # 1.14.0 [COVER-CONFIRMED]
+        return {"ok": False, "late": True,           # "late": readable, and too old for an open session (a reader's cue)
+                "why": "the newest IBKR capture is %.1f h old while the US session is open (limit %.1f h in a "
+                       "session)" % (age, session_max_h)}
     pos: Dict[str, float] = {}
     for sym, q in (cap.get("positions") or {}).items():
         pos[_plain_key(sym)] = pos.get(_plain_key(sym), 0.0) + (num(q) or 0.0)
@@ -1548,9 +1594,21 @@ def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h:
         for px, q in rows:
             if num(q) and num(q) > 0:
                 stops.setdefault(_plain_key(sym), []).append((num(px) if px else None, num(q)))
+    unsure: Dict[str, List[Tuple[Optional[float], float, str]]] = {}                    # 1.14.0 [COVER-CONFIRMED]
+    for sym, rows in (cap.get("stops_unsure") or {}).items():
+        for px, q, why in rows:
+            if num(q) and num(q) > 0:
+                unsure.setdefault(_plain_key(sym), []).append((num(px) if px else None, num(q), text(why)))
     return {"ok": True, "why": "", "at": cap["as_of"].astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"),
-            "positions": pos, "stops": stops,
+            "positions": pos, "stops": stops, "unsure": unsure,
             "closed": set(_plain_key(sym) for sym in (cap.get("closed_today") or {}))}
+
+
+def _unsure_words(rows: Sequence[Tuple[Optional[float], float, str]]) -> str:
+    """1.14.0 [COVER-CONFIRMED]: the unconfirmed stop orders of one share in words, each with its own reason:
+    'a stop order at 50.00 on 10 share(s) that the capture does not confirm as working (its status reads X)'."""
+    return " and ".join("a stop order %son %s share(s) that the capture does not confirm as working (%s)" % (
+        "at %s " % fmt(px) if px else "", fmt(q, 0), why or "no reason given") for px, q, why in rows)
 
 
 def _working_words(rows: Sequence[Tuple[Optional[float], float]]) -> str:
@@ -1571,6 +1629,31 @@ def _working_words(rows: Sequence[Tuple[Optional[float], float]]) -> str:
 
 def stop_check(symbol: str, res: Dict[str, Any], ev: Optional[Dict[str, Any]], k: Dict[str, Any],
                older_stop: Optional[float] = None) -> Tuple[str, str]:
+    """1.14.0 [COVER-CONFIRMED] (pure): (word, sentence) of the row. The word is judged on the confirmed stops
+    (_stop_check_confirmed, the 1.13.x rule, unchanged); a stop order the capture lists without confirming it is
+    then named in the sentence and never counted as cover. One word changes: with no shares at IBKR and no
+    closing record, NOT AT IBKR becomes OVER COVERED - an order that may work on shares that are not there."""
+    word, said = _stop_check_confirmed(symbol, res, ev, k, older_stop)
+    if not word or not ev or not ev.get("ok"):
+        return word, said
+    key = _plain_key(symbol)
+    rows = list((ev.get("unsure") or {}).get(key) or [])
+    if sum(q for _px, q, _why in rows) <= 1e-9:
+        return word, said
+    listed = _unsure_words(rows)                    # no ";" in what is added: a row's Why is read sentence by sentence
+    if word == "NOT AT IBKR":
+        return "OVER COVERED", (
+            "the IBKR capture of %s Riyadh holds none of it and lists %s: if that order works, with no shares under "
+            "it, it could open a short when it fills - check it at the broker, and if the position was sold record "
+            "the sale in the ledger" % (ev["at"], listed))
+    if ((ev.get("positions") or {}).get(key) or 0.0) <= 1e-9:
+        return word, ("%s, and IBKR also lists %s: if it works, with no shares under it, it could open a short - "
+                      "check it at the broker" % (said, listed))
+    return word, "%s, and IBKR also lists %s: it is not counted as cover - check it at the broker" % (said, listed)
+
+
+def _stop_check_confirmed(symbol: str, res: Dict[str, Any], ev: Optional[Dict[str, Any]], k: Dict[str, Any],
+                          older_stop: Optional[float] = None) -> Tuple[str, str]:
     """1.13.0 [STOP-CHECK] (pure): (word, sentence) - how the stop orders working at IBKR stand against the row's
     stop of record. ("", "") for a row with no stop (no rule, no price history, no entry). `ev` is
     broker_evidence(); `older_stop` is a price the workbook's older broker tab gave when no capture could be used:
@@ -2304,7 +2387,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         _out("IBKR capture not used for stops (%s); the workbook's broker tabs decide" % (
             capture.get("reason") or "older than %.0f h" % k["ibkr_max_h"]))
     # 1.13.0 [STOP-CHECK]: the working orders as the capture gave them - the same capture, under the same age limit
-    evidence = broker_evidence(capture, now, k["ibkr_max_h"]) if k["stop_check"] == "on" else None
+    evidence = (broker_evidence(capture, now, k["ibkr_max_h"], k.get("ibkr_session_max_h"))    # 1.14.0: in session
+                if k["stop_check"] == "on" else None)
     info_map = read_info(grids)
     prov: Dict[str, Dict[str, Any]] = {}                                           # 1.9.0 [CAPTURE-LOTS]
     cl_stats = {"found": 0, "no_entry": 0, "not_share": 0}

@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.160 (2026-12-11) -- THE TRACKER'S LOG NAMES NO LOT OF THE LEDGER
+# VERSION 1.1.161 (2026-12-11) -- A STOP ORDER IS COVER ONLY WHEN THE BROKER CONFIRMS IT
+#
+# v1.1.161: run tests/test_stop_cover_confirmed.py right after the stop-check
+# suite (ibkr_capture 1.5.0 [COVER-CONFIRMED] counts a sell stop as cover only
+# when its row states a working status and the shares it can still sell;
+# exit_plan 1.14.0 judges the stop check on those and, while a US session is
+# open, on a capture of that session; today_action_plan 1.16.1 still names an
+# unconfirmed stop left on a closed position).
+#
+# (1.1.160, 2026-12-11: THE TRACKER'S LOG NAMES NO LOT OF THE LEDGER)
 #
 # v1.1.160: run tests/test_tracker_ledger_mask.py beside the public-log privacy
 # suites (track_performance 6.56.0 [LEDGER-MASK] replaces every symbol of the
@@ -1906,6 +1915,7 @@ jobs:
             tests/test_exit_plan_v1110_sj_sector.py \
             tests/test_exit_plan_v1120_state.py \
             tests/test_exit_plan_v1130_stop_check.py \
+            tests/test_stop_cover_confirmed.py \
             tests/test_holding_read.py \
             tests/test_consistency_check.py \
             tests/test_cash_cells.py \

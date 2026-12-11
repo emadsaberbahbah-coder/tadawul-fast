@@ -1,6 +1,14 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
+# VERSION 1.14.1 (2026-12-11)
+#
+# 1.14.1: THIS PAGE JUDGES A STOP WITH THE EXIT PLAN'S OWN SESSION LIMIT
+# (today_action_plan 1.16.1 [COVER-CONFIRMED]; Codex P2 on #1242). The page's
+# own reading of a stop comes from exit_plan.broker_evidence(); it now passes
+# TFB_EXIT_IBKR_SESSION_MAX_AGE_H (2.5), the Exit Plan's variable, so in a US
+# session neither page judges a capture the other would refuse.
+#
 # VERSION 1.14.0 (2026-12-11)
 #
 # 1.14.0: A BUY ROW SHOWS THE EXIT PLAN'S FIRST TARGET (today_action_plan
@@ -201,6 +209,8 @@ jobs:
           TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT || '15' }}
           TFB_TAP_NEWS_MAX_H: ${{ vars.TFB_TAP_NEWS_MAX_H || '24' }}
           TFB_TAP_IBKR_MAX_AGE_H: ${{ vars.TFB_TAP_IBKR_MAX_AGE_H || '30' }}
+          # 1.14.1: the Exit Plan's session limit for the evidence of a working stop (exit_plan 1.14.0)
+          TFB_EXIT_IBKR_SESSION_MAX_AGE_H: ${{ vars.TFB_EXIT_IBKR_SESSION_MAX_AGE_H || '2.5' }}
           TFB_TAP_BUY_CAPTURE_MARKET_H: ${{ vars.TFB_TAP_BUY_CAPTURE_MARKET_H || '2' }}
           TFB_TAP_BQ: ${{ vars.TFB_TAP_BQ || 'on' }}
           TFB_TAP_BQ_TABLE: ${{ vars.TFB_TAP_BQ_TABLE || 'today_action_plan' }}
