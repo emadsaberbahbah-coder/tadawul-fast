@@ -28,6 +28,7 @@ import io
 import json
 import logging
 import re
+import subprocess
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -238,13 +239,20 @@ def tail_lines(result):
     return [w for w in result.warnings if w.startswith("[PF-TAIL")]
 
 
+def _uninstall():
+    """A test that put the filter on the process's own handlers takes it off again."""
+    for handler in logging.getLogger().handlers + sync.logger.handlers:
+        handler.removeFilter(sync._HOLDINGS_LOG_FILTER)
+
+
 @pytest.fixture(autouse=True)
 def clean_registry():
     """What one test registered is not on the next test's page."""
-    saved = (set(sync._HOLDINGS_STATE["forms"]), sync._HOLDINGS_STATE["patterns"], sync._HOLDINGS_STATE["whole_run"])
-    sync._HOLDINGS_STATE.update(forms=set(), patterns=(), whole_run=False)
+    saved = dict(sync._HOLDINGS_STATE, forms=set(sync._HOLDINGS_STATE["forms"]))
+    sync._HOLDINGS_STATE.update(forms=set(), patterns=(), whole_run=False, overflow=False)
     yield
-    sync._HOLDINGS_STATE.update(forms=saved[0], patterns=saved[1], whole_run=saved[2])
+    sync._HOLDINGS_STATE.update(saved)
+    _uninstall()
 
 
 @pytest.fixture
@@ -271,7 +279,7 @@ def three(monkeypatch):
     book = Book([ledger(THREE)])
     result, _ = run_leg(monkeypatch, book)
     assert result.status == "success" and book.symbols() == THREE, result.error
-    sync._HOLDINGS_STATE.update(forms=set(), patterns=(), whole_run=False)
+    sync._HOLDINGS_STATE.update(forms=set(), patterns=(), whole_run=False, overflow=False)
     return [list(r) for r in book.grid[1:]]
 
 
@@ -317,12 +325,37 @@ def test_m1d_a_page_form_without_a_suffix_is_matched_alone_and_in_capitals():
     assert mask("qqee QQEEX 8888.5 18888") == "qqee QQEEX 8888.5 18888"
 
 
-def test_m2_the_registry_takes_symbols_only_and_is_bounded():
+def test_m2_the_registry_takes_symbols_only():
     junk = ["a sentence in the symbol cell", "x" * 40, "#N/A", "-", "\u0633\u0647\u0645", 12.5, ["QQAA.US"]]
     assert sync._holdings_register(junk) == 1 and sync._HOLDINGS_STATE["forms"] == {"12.5"}
-    sync._HOLDINGS_STATE.update(forms=set(), patterns=())
-    assert sync._holdings_register("QQ%03d.US" % i for i in range(600)) == sync._HOLDINGS_MAX_FORMS == 500
-    assert sync._holdings_register(None) == 500 and sync._holdings_register(object()) == 0   # never throws
+    assert sync._holdings_register(None) == 1 and sync._holdings_register(object()) == 0   # never throws
+
+
+def test_m2a_a_large_cohort_is_masked_whole_and_a_full_registry_fails_closed(monkeypatch):
+    # Codex P2 on #1234: the first version kept 500 symbols and printed the 501st. The ledger rebuild
+    # accepts far more, so every one of them is kept...
+    assert sync._HOLDINGS_MAX_FORMS >= 2 * sync._request_limit_ceiling() and sync._HOLDINGS_CHUNK == 400
+    cohort = ["QQ%04d.US" % i for i in range(1300)] + ["%04d.SR" % i for i in range(7000, 7100)]
+    assert sync._holdings_register(cohort) == 1400 and sync._HOLDINGS_STATE["overflow"] is False
+    assert len(sync._HOLDINGS_STATE["patterns"]) == 8               # 1,400 forms and 1,400 codes, 400 to a pattern
+    line = "My_Portfolio | attr(4): QQ0000.US, qq0500.us, QQ1299.US, 7099.SR | codes QQ0501 7000 | rows=1400"
+    assert sync._holdings_mask_text(line) == ("My_Portfolio | attr(4): [holding], [holding], [holding], [holding] "
+                                              "| codes [holding] [holding] | rows=1400")
+    assert sync._holdings_mask_text("My_Portfolio | ex: QQ1300.US") == "My_Portfolio | ex: QQ1300.US"   # not on the page
+    for symbol in cohort:                                            # every one of them, and every code: none falls between two patterns
+        assert sync._holdings_mask_text("My_Portfolio " + symbol + " " + symbol.split(".")[0]) == "My_Portfolio [holding] [holding]"
+    # ...and if the registry ever fills, what it could not keep is still not printed: every capital
+    # token with an exchange suffix is replaced in the lines in scope, and only there.
+    sync._HOLDINGS_STATE.update(forms=set(), patterns=(), overflow=False)
+    monkeypatch.setattr(sync, "_HOLDINGS_MAX_FORMS", 3)
+    assert sync._holdings_register([AA, BB, SR, AA, "qqbb.us"]) == 3 and sync._HOLDINGS_STATE["overflow"] is False
+    assert sync._holdings_register([CC, DD]) == 3 and sync._HOLDINGS_STATE["overflow"] is True
+    assert sync._HOLDINGS_STATE["forms"] == {AA, BB, SR}
+    line = "My_Portfolio v6.76.0 | attr(3): QQAA.US, QQCC.US, BRK-B.US | file a.b.py QQDD.US.json 12.5 QQEE.us"
+    assert sync._holdings_mask_text(line) == ("My_Portfolio v6.76.0 | attr(3): [holding], [holding], [holding] "
+                                              "| file a.b.py QQDD.US.json 12.5 QQEE.us")
+    other = "Global_Markets | ex: QQCC.US"
+    assert sync._holdings_mask_text(other) == other and sync._holdings_mask_text(other, True) == "Global_Markets | ex: [holding]"
 
 
 def test_m2b_the_rows_of_a_table_register_their_symbol_column():
@@ -427,6 +460,7 @@ def test_l1_the_handler_filter_rewrites_message_exception_and_stack():
 def test_l1b_the_filter_sits_on_the_handlers_once_and_serves_any_logger(public_log):
     assert sync._holdings_mask_install(sync.logger) == 0            # idempotent
     sync._holdings_mask_install()                                    # the default targets: root and this script's
+    sync._holdings_mask_install()
     assert all(h.filters.count(sync._HOLDINGS_LOG_FILTER) == 1
                for h in logging.getLogger().handlers + sync.logger.handlers)
     sync._holdings_register([AA])
@@ -441,20 +475,31 @@ def test_l1b_the_filter_sits_on_the_handlers_once_and_serves_any_logger(public_l
 
 def test_l1c_the_filter_works_under_the_secret_redaction_formatter():
     from core.secret_redaction import RedactingFormatter
+    secret = "synthetic-holdings-probe-78621"
     stream = io.StringIO()
     handler = logging.StreamHandler(stream)
-    handler.setFormatter(RedactingFormatter(logging.Formatter("%(message)s"), secret_values=("s3cr3t-value-123",)))
+    handler.setFormatter(RedactingFormatter(logging.Formatter("%(message)s"), secret_values=(secret,)))
     handler.addFilter(sync._HOLDINGS_LOG_FILTER)
     sync._holdings_register([AA])
     probe = logging.getLogger("tfb.holdings.probe")
     probe.addHandler(handler)
     probe.propagate = False
     try:
-        probe.warning("My_Portfolio token=s3cr3t-value-123 ex: %s", AA)
+        probe.warning("My_Portfolio sent %s ex: %s", secret, AA)
     finally:
         probe.removeHandler(handler)
     out = stream.getvalue()
-    assert "[holding]" in out and AA not in out and "s3cr3t-value-123" not in out
+    assert "[holding]" in out and AA not in out and secret not in out
+
+
+def test_l1d_importing_the_module_puts_nothing_on_a_handler():
+    # tests/test_no_import_side_effects.py holds the whole tree to this; here it is said for the filter.
+    code = ("import logging, sys; sys.path.insert(0, '.'); logging.basicConfig(); h = logging.getLogger().handlers[0]; "
+            "before = tuple(h.filters); from scripts import run_dashboard_sync as s; "
+            "assert tuple(h.filters) == before == (), h.filters; assert s._holdings_mask_install() == 1; "
+            "assert tuple(h.filters) == (s._HOLDINGS_LOG_FILTER,); print('IMPORT-CLEAN')")
+    done = subprocess.run([sys.executable, "-c", code], cwd=_REPO, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0 and "IMPORT-CLEAN" in done.stdout, done.stderr[-2000:]
 
 
 def test_l2_this_modules_annotations_pass_the_mask(capsys):
@@ -480,12 +525,12 @@ def test_l3_the_report_masks_the_portfolio_results_own_warnings_and_error():
     sync._holdings_register([AA, SR])
     mine = sync.TaskResult("MY_PORTFOLIO", PAGE, "failed", "2026-12-11T00:00:00+00:00",
                            warnings=["would blank Qty/Avg Cost for 2 holding(s) [QQAA.US, 7777.SR]", 7,
-                                     "retry for QQAA.US with token=abc"],
-                           error="Write failed: KeyError: 'QQAA.US' token=abc")
+                                     "retry for QQAA.US with password=abc"],
+                           error="Write failed: KeyError: 'QQAA.US' password=abc")
     out = mine.to_dict()
     assert out["warnings"] == ["would blank Qty/Avg Cost for 2 holding(s) [[holding], [holding]]", 7,
-                               "retry for [holding] with token=[REDACTED]"]
-    assert out["error"] == "Write failed: KeyError: '[holding]' token=[REDACTED]"   # the secret redaction still runs
+                               "retry for [holding] with password=[REDACTED]"]
+    assert out["error"] == "Write failed: KeyError: '[holding]' password=[REDACTED]"   # the secret redaction still runs
     assert mine.warnings[0].endswith("[QQAA.US, 7777.SR]")          # the result in memory is not rewritten
     other = sync.TaskResult("GLOBAL_MARKETS", "Global_Markets", "success", "2026-12-11T00:00:00+00:00",
                             warnings=["ex: QQAA.US", "xpage: differs from My_Portfolio for QQAA.US"], error=None)
@@ -576,6 +621,7 @@ def run_main(tmp_path, book, keys, env):
             item.stop()
         root.removeHandler(handler)
         root.setLevel(level)
+        _uninstall()                                   # the run put the filter on every root handler
     return code, stream.getvalue(), report.read_text(encoding="utf-8")
 
 

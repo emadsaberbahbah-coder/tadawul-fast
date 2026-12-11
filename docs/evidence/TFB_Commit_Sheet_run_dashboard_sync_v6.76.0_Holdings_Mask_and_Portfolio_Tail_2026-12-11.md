@@ -36,6 +36,8 @@ Those symbols are replaced by `[holding]` in the three public channels:
 | annotations (`::warning::...`) | the module's `print` passes the same mask; with nothing registered it is the built-in `print` |
 | the uploaded report | `TaskResult.to_dict()` masks the warnings and the error of the portfolio page's result |
 
+The filter is put on the handlers by the run, once its tasks are known and before any of them starts. Importing the module changes no handler.
+
 Where it applies:
 
 - **A run of the portfolio page alone**: every line. This is the leg the workflows run, and the catch-up's replay.
@@ -47,6 +49,8 @@ What is matched:
 - its code before the exchange suffix, standing alone, when it is a number, or capitals that are not an ordinary word of a log line.
 
 The last limit is deliberate. A code such as `ALL`, `ON`, `KEY` or `A` is also a word the log prints. Replacing the word where it stands would point at the holding instead of hiding it. Such a holding is masked in the page's form only. The list of ordinary words is in the code (`_HOLDINGS_PLAIN_WORDS`).
+
+The registry holds 50,000 forms, above the largest cohort the ledger rebuild accepts (20,000) and the rows a read under the block can return. Should it ever fill, the mask fails closed: every capital token with an exchange suffix is then replaced in the lines in scope, whether it is known or not.
 
 The count stays: `attr(1): [holding]`. The names stay where they are private: the workbook's `_Run_Log` row of the same read-back is unchanged.
 
@@ -120,11 +124,23 @@ The log tags carry the script version, so `[UPSTREAM-VERDICT v6.75.0]`, `[STATUS
 - The number of holdings stays in the log, as before (`rows=N`, `sourced N active holding(s)`).
 - `portfolio_ledger_catchup` keeps its own filter over the replay's output. It is not changed here.
 
+## The first push and its review
+
+The first push of this change was not right in three places. All three are corrected in the second commit.
+
+| Found by | What | Correction |
+|---|---|---|
+| CI, `tests/test_no_import_side_effects.py` | the filter was put on the root logger's handlers when the module was imported; the tree's rule is that an import changes no logging | the run installs it; a test of its own now says so |
+| the automated review (P2) | the registry kept 500 symbols and would have printed the 501st | 50,000, one pattern per 400 forms, and a fail-closed rule if it ever fills |
+| the secret scanner | a made-up value in the new test file was read as a credential | it was no credential; the test now uses the wording the redaction suites use |
+
+That CI test was the one failure of the whole suite on the first push (9,852 passed, 48 skipped). It was not in the files run before the push, because it names no file: it imports every test module. The scanner's mark sits on the first commit; a squash merge does not carry that commit.
+
 ## Tests
 
-- `tests/test_sync_portfolio_mask_and_tail.py`: 41 test functions, 63 cases. Every symbol is invented. The task runner, its guards, its read-back, the ledger reader, the coverage audit and `clear_ranges` are the production code; only the backend and the Sheets service are in memory. The page is a real grid: a write lands in place, a read answers the rectangle asked for, a clear empties cells.
-  - the mask: page forms in any case, bare codes, ordinary words left alone, longer tokens, decimals and dates left alone; what the registry accepts; the scope in a mixed run, inside the page's own task and in a portfolio-only run; the switch;
-  - the three channels: the handler filter (message, exception text, stack text, a message that is an object, a record that cannot be formatted), under the secret-redaction formatter too; the annotations; the report, with the secret redaction still applied;
+- `tests/test_sync_portfolio_mask_and_tail.py`: 43 test functions, 65 cases. Every symbol is invented. The task runner, its guards, its read-back, the ledger reader, the coverage audit and `clear_ranges` are the production code; only the backend and the Sheets service are in memory. The page is a real grid: a write lands in place, a read answers the rectangle asked for, a clear empties cells.
+  - the mask: page forms in any case, bare codes, ordinary words left alone, longer tokens, decimals and dates left alone; what the registry accepts; a cohort of 1,400 masked whole, symbol by symbol; a full registry failing closed; the scope in a mixed run, inside the page's own task and in a portfolio-only run; the switch;
+  - the three channels: the handler filter (message, exception text, stack text, a message that is an object, a record that cannot be formatted), under the secret-redaction formatter too, and an import that puts nothing on a handler (a fresh process); the annotations; the report, with the secret redaction still applied;
   - the production leg with the read-back on: the 10 December line reads `attr(3): [holding], [holding], [holding]`, nothing public carries a symbol or a bare code, and the `_Run_Log` row still names them; with the switch off the line is 6.75.0's;
   - a leg stopped by the manual-cell guard, in a run that is not portfolio-only: the guard's note names no holding in the log or the report;
   - the production run (`main_async`, `--keys MY_PORTFOLIO --no-clear`) after a sale: the log, the report file and the terminal carry no symbol; the row is cleared;
@@ -134,23 +150,23 @@ The log tags carry the script version, so `[UPSTREAM-VERDICT v6.75.0]`, `[STATUS
   - the three jobs pass the three settings, and the ledger rebuild is armed nowhere else.
 - The portfolio suites pass unchanged: `tests/test_portfolio_active_targets.py` and `tests/test_portfolio_ledger_catchup.py` (173 cases).
 - `scripts/harness_w1a6.py --deterministic`: 94 of 94.
-- Every test file that touches the sync script, the two workflows, `ci.yml` or the deployment verifier, 180 files: 4,762 passed, 29 skipped, none failed.
+- Every test file that touches the sync script, the two workflows, `ci.yml` or the deployment verifier, 180 files: 4,764 passed, 29 skipped, none failed.
 - Version pins moved to 6.76.0 in seven older sync suites and in `scripts/verify_deployment.py`; the windows five of them read of the script's head were widened for the new section.
 - Function inventory against main: none removed.
 
 ### Mutation run
 
-113 changes were made to the new code, one at a time, from a green base.
+123 changes were made to the new code, one at a time, from a green base.
 
 | Area | Mutants |
 |---|---|
-| what the mask matches and what the registry accepts | 18 |
-| scope, switch, report, filter, install, print, the seams in the task and the run | 35 |
+| what the mask matches and what the registry accepts and holds | 25 |
+| scope, switch, report, filter, install, print, the seams in the task and the run | 38 |
 | the tail's gate, bound, plan and ranges | 21 |
 | the tail after the write (place, reads, order of decisions, clear, re-read, lines) | 28 |
 | the call site, `clear_ranges`, the `_Run_Log` line, the version | 11 |
 
-The first full run killed 98 of 106. The eight survivors showed one condition that could not matter (removed from the code), and seven missing cases: the secret redaction on warnings, a message that is an object, a handler added after import that is first in line, the block's own letter case, each half of "the write was complete" on its own, and the `_Run_Log` line called with nothing found. After the read was moved to start on the block's last row, its mutants were added, 113 in all; one survived (a last row without a symbol) and got its case. All 113 now fail at least one test.
+The first full run killed 98 of 106. The eight survivors showed one condition that could not matter (removed from the code), and seven missing cases: the secret redaction on warnings, a message that is an object, a handler added after import that is first in line, the block's own letter case, each half of "the write was complete" on its own, and the `_Run_Log` line called with nothing found. After the read was moved to start on the block's last row, its mutants were added, 113 in all; one survived (a last row without a symbol) and got its case. After the review the patterns, the capacity and the install were rewritten and their mutants with them, 123 in all; one survived (a form lost at the edge of a pattern) and the cohort test now checks every symbol. All 123 now fail at least one test.
 
 ## For the owner
 

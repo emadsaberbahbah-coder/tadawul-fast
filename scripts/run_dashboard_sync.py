@@ -5205,8 +5205,14 @@ _HOLDINGS_MASKED = "[holding]"
 _HOLDINGS_PAGE = "My_Portfolio"
 _HOLDINGS_PAGE_RE = re.compile(r"my_portfolio", re.I)
 _HOLDINGS_FORM_RE = re.compile(r"[A-Z0-9][A-Z0-9.=^:-]{0,23}")
-_HOLDINGS_MAX_FORMS = 500
-_HOLDINGS_STATE: Dict[str, Any] = {"forms": set(), "patterns": (), "whole_run": False}
+# Above the largest cohort the ledger rebuild accepts (_request_limit_ceiling, 20,000) plus the
+# rows a read under the block can return. Should it ever fill, the mask fails CLOSED: every
+# capital token with an exchange suffix is then replaced in the lines in scope, known or not.
+_HOLDINGS_MAX_FORMS = 50000
+_HOLDINGS_CHUNK = 400
+_HOLDINGS_ANY_RE = re.compile(
+    r"(?<![A-Za-z0-9._-])[A-Z0-9][A-Z0-9-]{0,11}\.[A-Z]{1,4}(?![A-Za-z0-9_-]|\.[A-Za-z0-9])")
+_HOLDINGS_STATE: Dict[str, Any] = {"forms": set(), "patterns": (), "whole_run": False, "overflow": False}
 # True inside the portfolio page's own task (set at its seam; an asyncio task has its own context).
 _HOLDINGS_TASK = _hm_contextvars.ContextVar("tfb_holdings_task", default=False)
 # Capitals that stand in log lines as ordinary words. A holding whose bare code
@@ -5228,20 +5234,24 @@ def _holdings_mask_enabled() -> bool:
 
 def _holdings_patterns(forms: Any) -> tuple:
     """PURE: the compiled patterns for a set of page forms. The forms themselves first and the
-    longest first, so that "ZZAA.US" is replaced whole before the code "ZZAA" is looked for."""
+    longest first, so that "ZZAA.US" is replaced whole before the code "ZZAA" is looked for. One
+    pattern holds up to _HOLDINGS_CHUNK alternatives, so a cohort of thousands stays a few passes
+    over a line."""
     full = sorted({str(f) for f in (forms or ()) if f}, key=lambda f: (-len(f), f))
     alone_l, alone_r = r"(?<![A-Za-z0-9._-])", r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"
-    out = []
-    for form in full:
-        if form.isalnum():      # the page gives it without a suffix: capitals (or digits) standing alone
-            out.append(re.compile(alone_l + re.escape(form) + alone_r))
-        else:
-            out.append(re.compile(r"(?<![A-Za-z0-9])" + re.escape(form) + r"(?![A-Za-z0-9])", re.I))
+    # a form the page gives without a suffix stands alone, in capitals (or digits), like a bare code
+    alone = [form for form in full if form.isalnum()]
+    suffixed = [form for form in full if not form.isalnum()]
     stems = {f.rsplit(".", 1)[0] for f in full if "." in f} - set(full) - {""}
-    for stem in sorted(stems, key=lambda s: (-len(s), s)):
-        if stem.isalpha() and (len(stem) < 2 or stem in _HOLDINGS_PLAIN_WORDS):
-            continue
-        out.append(re.compile(alone_l + re.escape(stem) + alone_r))
+    alone += [stem for stem in stems
+              if not (stem.isalpha() and (len(stem) < 2 or stem in _HOLDINGS_PLAIN_WORDS))]
+    alone.sort(key=lambda f: (-len(f), f))
+    out = []
+    for group, left, right, flags in ((suffixed, r"(?<![A-Za-z0-9])", r"(?![A-Za-z0-9])", re.I),
+                                      (alone, alone_l, alone_r, 0)):
+        for start in range(0, len(group), _HOLDINGS_CHUNK):
+            body = "|".join(re.escape(form) for form in group[start:start + _HOLDINGS_CHUNK])
+            out.append(re.compile(left + "(?:" + body + ")" + right, flags))
     return tuple(out)
 
 
@@ -5253,8 +5263,12 @@ def _holdings_register(symbols: Any) -> int:
         before = len(forms)
         for value in symbols or ():
             text = str(value if value is not None else "").strip().upper()
-            if len(forms) < _HOLDINGS_MAX_FORMS and _HOLDINGS_FORM_RE.fullmatch(text):
+            if not _HOLDINGS_FORM_RE.fullmatch(text) or text in forms:
+                continue
+            if len(forms) < _HOLDINGS_MAX_FORMS:
                 forms.add(text)
+            else:
+                _HOLDINGS_STATE["overflow"] = True       # not kept: the mask now fails closed
         if len(forms) != before:
             _HOLDINGS_STATE["patterns"] = _holdings_patterns(forms)
         return len(forms)
@@ -5292,6 +5306,8 @@ def _holdings_mask_text(text: Any, force: bool = False) -> Any:
         return text
     for pattern in patterns:
         text = pattern.sub(_HOLDINGS_MASKED, text)
+    if _HOLDINGS_STATE.get("overflow"):
+        text = _HOLDINGS_ANY_RE.sub(_HOLDINGS_MASKED, text)
     return text
 
 
@@ -5329,7 +5345,8 @@ _HOLDINGS_LOG_FILTER = _HoldingsLogFilter()
 
 def _holdings_mask_install(*loggers: Any) -> int:
     """Idempotent: the one filter on every handler of the given loggers (default: the root logger
-    and this script's). Returns how many handlers received it now."""
+    and this script's). Returns how many handlers received it now. The run calls it once its
+    tasks are known; importing this module changes no handler."""
     added = 0
     for item in (loggers or ("", logger)):
         target = logging.getLogger(item) if isinstance(item, str) else item
@@ -5366,9 +5383,6 @@ def print(*args: Any, **kwargs: Any) -> None:      # noqa: A001 - deliberate, th
     except Exception:
         pass
     _hm_builtins.print(*args, **kwargs)
-
-
-_holdings_mask_install()
 
 
 # -----------------------------------------------------------------------------
@@ -16381,8 +16395,9 @@ async def main_async(argv: Optional[Sequence[str]] = None) -> int:
     if not tasks:
         logger.warning("No tasks selected.")
         return 0
-    # v6.76.0 [HOLDINGS-MASK]: a run of the portfolio page alone is about the
-    # holdings in every line; handlers added since import get the filter too.
+    # v6.76.0 [HOLDINGS-MASK]: the filter goes on the log handlers here, before
+    # any task starts (importing the module installs nothing); a run of the
+    # portfolio page alone is about the holdings in every line.
     _holdings_mask_install()
     _holdings_scope(tasks)
 
