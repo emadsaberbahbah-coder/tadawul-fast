@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.158 (2026-12-11) -- THE PORTFOLIO LEG NAMES NO HOLDING AND LEAVES NO OLD ROW
+# VERSION 1.1.159 (2026-12-11) -- NO UPLOADED VERDICT NAMES A HOLDING
+#
+# v1.1.159: run tests/test_public_verdict_privacy.py beside the public-log
+# privacy suite (finalize_decision_publication 1.2.2 stores the coverage
+# audit in its public form, so the uploaded final verdict, the run summary
+# rendered from it and the release result that copies it carry counts where
+# they carried every holding's symbol; audit_full_refresh_coverage 1.3.6
+# counts a holding that stands twice on the portfolio page).
+#
+# (1.1.158, 2026-12-11: THE PORTFOLIO LEG NAMES NO HOLDING AND LEAVES NO OLD ROW)
 #
 # v1.1.158: run tests/test_sync_portfolio_mask_and_tail.py in the lean lane
 # (run_dashboard_sync 6.76.0 HOLDINGS-MASK + PF-TAIL, daily_sync.yml 1.0.20:
@@ -1828,6 +1837,7 @@ jobs:
             tests/test_ci_full_history.py \
             tests/test_secret_redaction.py \
             tests/test_public_log_privacy.py \
+            tests/test_public_verdict_privacy.py \
             tests/test_task_error_redaction.py \
             tests/test_de_forecast_score_basis.py \
             tests/test_portfolio_fee_basis.py \

@@ -1029,7 +1029,8 @@ def test_w1_every_job_that_writes_the_portfolio_page_passes_the_settings(monkeyp
 
 def test_w2_ci_runs_this_file_in_the_lean_lane():
     ci = (WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
-    assert "VERSION 1.1.158 (2026-12-11) -- THE PORTFOLIO LEG NAMES NO HOLDING AND LEAVES NO OLD ROW" in ci
+    assert ("VERSION 1.1.158 (2026-12-11) -- THE PORTFOLIO LEG NAMES NO HOLDING AND LEAVES NO OLD ROW" in ci
+            or "(1.1.158, 2026-12-11: THE PORTFOLIO LEG NAMES NO HOLDING AND LEAVES NO OLD ROW)" in ci)
     assert "(1.1.157, 2026-12-11: THE PORTFOLIO PAGE CATCHES UP WITH THE LEDGER)" in ci
     runs = [step.get("run", "") for job in yaml.safe_load(ci)["jobs"].values() for step in job.get("steps", [])]
     assert any("tests/test_sync_portfolio_mask_and_tail.py" in run and "tests/test_portfolio_ledger_catchup.py" in run

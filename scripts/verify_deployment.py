@@ -303,7 +303,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-05 (pin only): 1.3.3 -> 1.3.4 (the printed and uploaded report is public_payload(): no holding symbol;
     # payload(), rules, verdicts and exit codes unchanged).
     # 2026-12-09 (pin only): 1.3.4 -> 1.3.5 (a read that timed out, or met the busy workbook's 404, is waited out too).
-    ("audit_full_refresh_coverage", "1.3.5", "read-only full row coverage audit"),
+    # 2026-12-11 (pin only): 1.3.5 -> 1.3.6 (the public form counts a holding that stands twice on the page).
+    ("audit_full_refresh_coverage", "1.3.6", "read-only full row coverage audit"),
     # 2026-10-28 (audit; pin only, SCRIPT_VERSION unchanged): 1.3.3 -> 1.3.4
     # (the FEED banner detail keeps up to 1,000 characters).
     ("validate_dashboard", "1.3.6", "scoped literal contract and native cockpit validation"),   # 2026-12-09: v1.3.6 a read the busy workbook did not answer is waited out
@@ -324,7 +325,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("tfb_import_executions", "1.0.0", "offline execution replay"),
     ("tfb_reconcile_portfolio", "1.0.0", "read-only portfolio reconciliation"),
     # 2026-12-09 (pin only): 1.2.0 -> 1.2.1 (an audit that ended on a fatal is named in the log).
-    ("finalize_decision_publication", "1.2.1", "final decision-publication acceptance"),
+    # 2026-12-11 (pin only): 1.2.1 -> 1.2.2 (the verdict stores the coverage audit in its public form).
+    ("finalize_decision_publication", "1.2.2", "final decision-publication acceptance"),
     # 2026-10-29 (pin only, SCRIPT_VERSION unchanged): 1.2.0 -> 1.3.0 (render settle,
     # TFB_RELEASE_RENDER_SETTLE default off; 1.2.1 is claimed by open PR #831).
     # 2026-11-03 (pin only, SCRIPT_VERSION unchanged): 1.3.0 -> 1.4.0 (render hold,
