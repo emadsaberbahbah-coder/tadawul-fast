@@ -30,8 +30,11 @@ The Exit Plan
   E12  the run: an unconfirmed stop is named on its row, and the public log names nothing
 The Today Action Plan
   T1   protection counts confirmed stops; a closed position's leftover orders include the unconfirmed
+  T2   a held share with an unconfirmed stop: check it first, never "place one for all shares" (Codex P2, #1242)
+  T3   every other stop step on such a share is preceded by one VERIFY step; a fully covered one gets it too
+  T4   in a US session this page judges its capture under the Exit Plan's own limit (Codex P2, #1242)
 The lane
-  L1   versions, headers, pins, the workflow's knob and the CI lane
+  L1   versions, headers, pins, the workflows' knob and the CI lane
 
 Every symbol, price and share count here is invented.
 """
@@ -50,6 +53,7 @@ from scripts import ibkr_capture as ic
 from scripts import today_action_plan as tap
 from tests import test_exit_plan as base
 from tests import test_exit_plan_v1130_stop_check as sc
+from tests import test_tap_v1150_stop_word as sw
 
 ROOT = Path(__file__).resolve().parents[1]
 UTC = dt.timezone.utc
@@ -60,9 +64,11 @@ WHY = "its status reads PENDING_CANCEL"
 @pytest.fixture(autouse=True)
 def _env(monkeypatch):
     for name in list(__import__("os").environ):
-        if name.startswith("TFB_EXIT_") or name in ("TFB_CORPORATE_OFFERS_FILE", "TFB_IBKR_CAPTURE"):
+        if name.startswith(("TFB_EXIT_", "TFB_TAP_")) or name in ("TFB_CORPORATE_OFFERS_FILE", "TFB_IBKR_CAPTURE",
+                                                                  "TFB_TODAY_PLAN"):
             monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TFB_EXIT_PLAN", "on")
+    monkeypatch.setenv("TFB_TAP_LOG_DETAIL", "on")           # the Today Action Plan suites read the detailed lines
     monkeypatch.setattr(ep, "_SLEEP", lambda s: None)
 
 
@@ -419,8 +425,9 @@ def test_e10_in_a_session_the_capture_must_be_of_this_session():
 
     assert e(inside, 2.4)["ok"] and e(inside, 2.5)["ok"] and e(inside, 0.1)["ok"]
     late = e(inside, 2.6)
-    assert late == {"ok": False, "why": "the newest IBKR capture is 2.6 h old while the US session is open (limit 2.5 h "
-                                       "in a session)"}
+    assert late == {"ok": False, "late": True, "why": "the newest IBKR capture is 2.6 h old while the US session is "
+                                                     "open (limit 2.5 h in a session)"}
+    assert "late" not in e(inside, 31.0) and "late" not in ep.broker_evidence(None, inside, 30.0, 2.5)   # only this reason
     assert e(inside, 26.0)["why"].startswith("the newest IBKR capture is 26.0 h old while the US session is open")
     assert e(inside, 31.0)["why"] == "the newest IBKR capture is 31 h old (limit 30 h)"     # the older limit speaks first
     # outside a session the last capture stands, up to the 30 hours
@@ -524,6 +531,140 @@ def test_t1_the_action_plan_protection_and_leftover_orders():
     assert h2[0]["open_sells"] == [("stop", 30.0, 5.0)]
 
 
+# ----------------------------------------------------------------------------- T2
+CHECK_B = ("No stop order is confirmed working at IBKR for QQB.US, and IBKR lists a stop order at 50.00 on 20 share(s) "
+           "that the capture does not confirm as working (its status reads PENDING_CANCEL). Check that order at IBKR "
+           "first: if it is working, it is the stop on those shares - place another only on shares no order covers; if "
+           "it is gone, place a stop at 50.00 for all 20 shares.")
+VERIFY = ("Check a stop order on %s at IBKR before placing or changing any stop on it: IBKR lists a stop order at %s on "
+          "%s share(s) that the capture does not confirm as working (its status reads PENDING_CANCEL). If it is working, "
+          "it already sells those shares, and a second stop on them can open a short position.")
+
+
+def doubted(sym, px, n, status="PENDING_CANCEL"):
+    o = sw.stop(sym, px, n)
+    o["order_status"] = status
+    return o
+
+
+def test_t2_a_held_share_with_an_unconfirmed_stop_is_checked_before_a_second_stop():
+    """Codex P2 on #1242: the unconfirmed order may still sell, so "place one for all 20 shares" could leave two."""
+    plain = sw.Run(sw.rows(), capture=sw.later(sw.stops(b=None)))
+    assert plain.steps["QQB.US"] == "No stop order is working at IBKR for QQB.US: place one at 50.00 for all 20 shares."
+    r = sw.Run(sw.rows(), capture=sw.later(sw.stops(b=None) + [doubted("QQB", "50.00", 20)]))
+    assert r.steps["QQB.US"] == CHECK_B and r.do["QQB.US"] == CHECK_B
+    said = [c[2] for c in sw.cards(r.page) if c[1].startswith("QQB.US")]
+    assert said == [CHECK_B]                                       # one step: no second one asks for a stop
+    assert r.notes["QQB.US"] == "NO STOP: no stop at IBKR" + sw.OWN % "ALIGNED"      # the word: not cover
+    assert r.steps["QQC.US"] == plain.steps["QQC.US"] and r.steps["QQD.US"] == plain.steps["QQD.US"]   # others untouched
+    # a part cover: the confirmed 12, and 8 in doubt
+    part = sw.Run(sw.rows(), capture=sw.later(sw.stops(b=None) + [sw.stop("QQB", "50.00", 12), doubted("QQB", "50.00", 8)]))
+    assert part.steps["QQB.US"] == (
+        "The confirmed stop on QQB.US covers 12 of 20 shares, and IBKR lists a stop order at 50.00 on 8 share(s) that "
+        "the capture does not confirm as working (its status reads PENDING_CANCEL). Check that order at IBKR first: if "
+        "it is working, it is the stop on those shares - add another only on shares no order covers; if it is gone, "
+        "add a stop at 50.00 for the other 8.")
+    assert part.notes["QQB.US"].startswith("PART COVERED: the stop covers part of the shares")
+    # the unit: the order is carried on the holding, and dropped when the next capture no longer lists it
+    h = [{"symbol": "QQB.US", "qty": 20.0, "stop": 50.0, "last": 55.0, "action": "HOLD", "why": ""}]
+    plan = {"picks": [], "is_today": False}
+    p = read([stop("QQB", "50.00", 20, "PENDING_CANCEL")], (("QQB", 20.0),))
+    tap.apply_capture(h, plan, p, 30.0, NOW)
+    assert h[0]["broker_unsure"] == [(50.0, 20.0, WHY)] and (h[0]["broker_stop"], h[0]["broker_cover"]) == (None, 0)
+    assert tap.unsure_text(h[0]) == ("a stop order at 50.00 on 20 share(s) that the capture does not confirm as working "
+                                     "(its status reads PENDING_CANCEL)")
+    steps = tap.holding_steps(h[0], 1.0)
+    assert [s["do"] for s in steps] == [CHECK_B] and steps[0]["kind"] == "verify" and steps[0]["urgency"] == 2.4
+    assert steps[0]["levels"] == "plan stop 50.00 · broker stop none confirmed · an order not confirmed"
+    tap.apply_capture(h, plan, read([stop("QQB", "50.00", 20)], (("QQB", 20.0),)), 30.0, NOW)
+    assert "broker_unsure" not in h[0] and tap.unsure_text(h[0]) == "" and tap.holding_steps(h[0], 1.0) == []
+    assert tap.unsure_text({"broker_unsure": [(50.0, 0.0, "x")]}) == "" and tap.unsure_text({}) == ""
+
+
+# ----------------------------------------------------------------------------- T3
+def test_t3_every_other_stop_step_is_preceded_by_one_verify_step():
+    def held(action="HOLD", **more):
+        h = {"symbol": "QQB.US", "qty": 20.0, "stop": 50.0, "last": 55.0, "action": action, "why": "", "was": 48.0,
+             "target": 60.0, "at_broker": True, "broker_qty": 20.0, "broker_stop": None, "broker_cover": 0.0,
+             "broker_unsure": [(50.0, 20.0, WHY)]}
+        h.update(more)
+        return h
+
+    want = VERIFY % ("QQB.US", "50.00", "20")
+    # a raise: the check comes first (urgency 1.9 before 2), and it is a VERIFY step
+    steps = sorted(tap.holding_steps(held("RAISE STOP"), 1.0), key=lambda s: s["urgency"])
+    assert [s["do"] for s in steps] == [want, "Raise the stop on QQB.US to 50.00 for all 20 shares."]
+    assert steps[0]["kind"] == "verify" and steps[0]["urgency"] == 1.9 and tap.step_kind(steps[0]) == "verify"
+    assert steps[0]["levels"] == "plan stop 50.00 · broker stop none confirmed · an order not confirmed"
+    # a sale: the order may be left on shares that are gone - it is still named, after the sale
+    steps = sorted(tap.holding_steps(held("SELL"), 1.0), key=lambda s: s["urgency"])
+    assert [s["do"] for s in steps] == ["Sell all 20 shares of QQB.US.", want]
+    # fully covered by a confirmed stop, and one more order in doubt: nothing to place, one thing to check
+    full = held(broker_stop=50.0, broker_cover=20.0, broker_unsure=[(49.0, 20.0, WHY)])
+    steps = tap.holding_steps(full, 1.0)
+    assert [s["do"] for s in steps] == [VERIFY % ("QQB.US", "49.00", "20")]
+    assert steps[0]["levels"] == "plan stop 50.00 · broker stop 50.00 · an order not confirmed"
+    # a tendered share: its own step stays, the check is added, and both carry the tender warning
+    steps = sorted(tap.holding_steps(held(offer=True), 1.0), key=lambda s: s["urgency"])
+    assert len(steps) == 2 and steps[0]["do"].startswith(want) and "under a cash tender offer" in steps[0]["do"]
+    assert steps[1]["do"].startswith("No stop order is working at IBKR for QQB.US, which is under a cash tender offer")
+    # a share with no order in doubt gets no such step, whatever its action
+    for action in ("HOLD", "RAISE STOP", "SELL", "TAKE PROFIT", "REVIEW"):
+        assert not any("does not confirm" in s["do"] for s in tap.holding_steps(held(action, broker_unsure=[]), 1.0)), action
+    # the full page: the extra order on a covered share is one more step, and no word changes
+    r = sw.Run(sw.rows(), capture=sw.later(sw.stops() + [doubted("QQB", "49.00", 20)]))
+    assert r.steps["QQB.US"] == VERIFY % ("QQB.US", "49.00", "20") and r.notes["QQB.US"] == "ALIGNED: stop in place"
+
+
+# ----------------------------------------------------------------------------- T4
+def test_t4_in_a_session_this_page_judges_its_capture_under_the_exit_plans_limit(monkeypatch):
+    """Codex P2 on #1242: with the 30-hour limit alone this page could show ALIGNED from a capture the Exit Plan
+    refuses, beside the Exit Plan's NOT KNOWN."""
+    late = {"ok": False, "late": True, "why": "the newest IBKR capture is 3.0 h old while the US session is open"}
+    h = sw._h("NOT KNOWN")
+    assert tap.settle_stop_word(h, late, False, 1.0) == ("NOT KNOWN", "")              # the Exit Plan's word stands
+    for word in ("ALIGNED", "BROKER LOOSER", "NO STOP", "PART COVERED", "BY DECISION", "NOT AT IBKR"):
+        assert tap.settle_stop_word(sw._h(word), late, False, 1.0) == ("", "NOT KNOWN"), word   # no older word is proof
+    assert tap.settle_stop_word(sw._h(""), late, False, 1.0) == ("", "")
+    # any other unusable capture is as before: the Exit Plan's word is the only reading
+    for ev_ in (None, {"ok": False, "why": "no IBKR capture was read"},
+                {"ok": False, "why": "the newest IBKR capture is 31 h old (limit 30 h)"}):
+        assert tap.settle_stop_word(sw._h("ALIGNED"), ev_, False, 1.0) == ("ALIGNED", "")
+    # the page: a capture of 08:42, after the Exit Plan's (08:41) and 18 minutes old at this run (09:00)
+    def at_0842(orders=None):
+        return sw.ib_capture(sw.stops() if orders is None else orders, sw.POS, at="2026-11-12T08:42:00+03:00")
+
+    monkeypatch.setattr(ep, "us_session_open", lambda now: True)
+    fresh = sw.Run(sw.rows(), capture=at_0842(sw.stops(b=None)))
+    assert fresh.notes["QQB.US"] == "NO STOP: no stop at IBKR" + sw.OWN % "ALIGNED"     # inside the default 2.5 hours
+    monkeypatch.setenv("TFB_EXIT_IBKR_SESSION_MAX_AGE_H", "0.25")                       # a limit of 15 minutes
+    for orders in (sw.stops(), sw.stops(b=None)):
+        r = sw.Run(sw.rows(), capture=at_0842(orders))
+        assert r.notes["QQB.US"] == ("NOT KNOWN: no usable IBKR capture - protection not confirmed"
+                                     + sw.OWN % "ALIGNED"), orders
+        assert "ALIGNED: stop in place" not in r.notes.values()
+    # the Exit Plan already says NOT KNOWN: the two pages agree, and nothing is "read otherwise"
+    r = sw.Run(sw.rows(a_word="NOT KNOWN", b_word="NOT KNOWN", c_word="NOT KNOWN", d_word="NOT KNOWN"), capture=at_0842())
+    assert r.notes["QQB.US"] == "NOT KNOWN: no usable IBKR capture - protection not confirmed" and sw.APART not in r.line
+    # outside a session the same capture is evidence, as before
+    monkeypatch.setattr(ep, "us_session_open", lambda now: False)
+    assert sw.Run(sw.rows(), capture=at_0842()).notes["QQB.US"] == "ALIGNED: stop in place"
+    # one variable for the two pages, mapped in both workflows with one default
+    src = (ROOT / "scripts/today_action_plan.py").read_text(encoding="utf-8")
+    assert '"ibkr_session_max_h": _env_num("TFB_EXIT_IBKR_SESSION_MAX_AGE_H", 2.5, 0.25, 240),' in src
+    assert 'extra["stop_ev"] = _ep.broker_evidence(capture, now, k["ibkr_max_h"], k["ibkr_session_max_h"])' in src
+    envs = []
+    for name in ("exit_plan.yml", "today_action_plan.yml"):
+        env = {}
+        for job in yaml.safe_load((ROOT / ".github/workflows" / name).read_text(encoding="utf-8"))["jobs"].values():
+            for st in job.get("steps", []):
+                env.update(st.get("env") or {})
+        envs.append(env["TFB_EXIT_IBKR_SESSION_MAX_AGE_H"])
+    assert envs == ["${{ vars.TFB_EXIT_IBKR_SESSION_MAX_AGE_H || '2.5' }}"] * 2
+    wf = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
+    assert "# VERSION 1.14.1 (2026-12-11)" in wf and "# VERSION 1.14.0 (2026-12-11)" in wf
+
+
 # ----------------------------------------------------------------------------- L1
 def test_l1_versions_headers_pins_workflow_and_lane():
     assert ic.__version__ == "1.5.0" and "VERSION 1.5.0 (2026-12-11)" in (ic.__doc__ or "")
@@ -558,4 +699,4 @@ def test_l1_versions_headers_pins_workflow_and_lane():
     assert set(re.findall(r'"([A-Z]{2,5})(?:\.US)?"', me)) - {"QQA", "QQB", "QQC", "QQD", "QQE", "QQF", "QQG", "QQH",
                                                                "NEW", "HELD", "STOP", "LIMIT", "SELL", "BUY", "USD",
                                                                "UNKNOWN", "FILLED", "EXPIRED", "REJECTED", "CANCELLED",
-                                                               "REPLACED", "ALIGNED", "GTC"} == set()
+                                                               "REPLACED", "ALIGNED", "GTC", "HOLD"} == set()

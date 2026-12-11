@@ -37,9 +37,14 @@ What was not changed, and why: the review asked for cover to be verified within 
 - The "Broker stop" column keeps its own rule and now reads confirmed stops only.
 - No level, action, size, column or price of a row changes.
 
-**`scripts/today_action_plan.py` 1.16.0 -> 1.16.1.** Its protection figures read `"stops"`, so an unconfirmed order no longer reads as protection. The one place that asks the opposite question, what may still sell on a position the broker closed today, reads both keys, as it did before the two were split.
+**`scripts/today_action_plan.py` 1.16.0 -> 1.16.1.**
 
-**`.github/workflows/exit_plan.yml` 1.14.0.** Maps `TFB_EXIT_IBKR_SESSION_MAX_AGE_H` (default 2.5).
+- Its protection figures read `"stops"`, so an unconfirmed order no longer reads as protection.
+- The one place that asks the opposite question, what may still sell on a position the broker closed today, reads both keys, as it did before the two were split.
+- Review of this change (Codex P2): a share still held, whose only stop is unconfirmed, was told "No stop order is working ... place one ... for all N shares", and the unconfirmed order may still sell. The order is now carried on the holding and the step says to check it first: "No stop order is confirmed working at IBKR for <symbol>, and IBKR lists a stop order at <price> on <n> share(s) that the capture does not confirm as working (<why>). Check that order at IBKR first: if it is working, it is the stop on those shares - place another only on shares no order covers; if it is gone, place a stop at <stop> for all <N> shares." The same for a part cover. Every other step that places, raises or keeps a stop on such a share is preceded by one VERIFY step naming the order; a fully covered share with one more order in doubt gets that step too.
+- Review of this change (Codex P2): the page judged its own capture under the 30-hour limit alone, so in a US session it could show ALIGNED from a capture the Exit Plan refuses. It now passes the same limit, read from the Exit Plan's own variable. A capture refused for that is too old to confirm any order, and the Exit Plan's word rests on the same capture or an older one, so the page shows NOT KNOWN as its own reading and names the word the Exit Plan read.
+
+**`.github/workflows/exit_plan.yml` 1.14.0, `.github/workflows/today_action_plan.yml` 1.14.1.** Both map `TFB_EXIT_IBKR_SESSION_MAX_AGE_H` (default 2.5).
 
 **`.github/workflows/ci.yml` 1.1.161.** Runs the new test file after the stop-check suite.
 
@@ -49,9 +54,9 @@ What was not changed, and why: the review asked for cover to be verified within 
 
 ## Checks
 
-- `tests/test_stop_cover_confirmed.py`: 25 functions, 68 cases. Reader (statuses, remaining size, price, buys and limits unchanged, an order list in the broker's real shape, every symbol, price and count invented, the reason's contents, the read line), Exit Plan (evidence, each word with an unconfirmed order, no shares at the broker, the session clock in winter and summer time, the session limit and its rollback, two full runs of the page with the public log read back), Today Action Plan (protection and leftover orders), pins and lane.
+- `tests/test_stop_cover_confirmed.py`: 28 functions, 71 cases. Reader (statuses, remaining size, price, buys and limits unchanged, an order list in the broker's real shape, every symbol, price and count invented, the reason's contents, the read line), Exit Plan (evidence, each word with an unconfirmed order, no shares at the broker, the session clock in winter and summer time, the session limit and its rollback, two full runs of the page with the public log read back), Today Action Plan (protection, leftover orders, the check-first steps on full page runs, the session limit on full page runs), pins and lane.
 - Related suites (capture, Exit Plan, Today Action Plan, Daily Plan, consistency check, cash cells): all pass.
-- 40 undo checks, each removing or reversing one part of the change: 40 fail a test.
+- 58 undo checks, each removing or reversing one part of the change: 58 fail a test.
 - Whole suite: see the pull request.
 
 ## Read-back after merge
@@ -62,7 +67,7 @@ What was not changed, and why: the review asked for cover to be verified within 
 
 ## Rollback
 
-`TFB_EXIT_IBKR_SESSION_MAX_AGE_H=30` restores the single 30-hour limit. The status rule has no switch: revert the commit.
+`TFB_EXIT_IBKR_SESSION_MAX_AGE_H=30` restores the single 30-hour limit on both pages. The status rule has no switch: revert the commit.
 
 ## Not in this change
 

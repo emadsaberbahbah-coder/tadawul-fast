@@ -1573,7 +1573,8 @@ def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h:
     usable capture - none, unreadable, or older than `max_age_h`, the conditions under which capture_stops() gives
     None - it is {"ok": False, "why": ...}: a working order is evidenced by a current capture only, never by a
     fill record or an older tab (outside review, CG-47). 1.14.0: while a regular US session is open
-    (us_session_open) the capture must also be at most `session_max_h` hours old (None = no such limit)."""
+    (us_session_open) the capture must also be at most `session_max_h` hours old (None = no such limit); a capture
+    refused for that alone is marked "late": True - it was read, and it is too old to confirm anything now."""
     if not cap:
         return {"ok": False, "why": "no IBKR capture was read"}
     if not cap.get("ok") or cap.get("as_of") is None:
@@ -1582,8 +1583,9 @@ def broker_evidence(cap: Optional[Dict[str, Any]], now: _dt.datetime, max_age_h:
     if age > max_age_h:
         return {"ok": False, "why": "the newest IBKR capture is %.0f h old (limit %.0f h)" % (age, max_age_h)}
     if session_max_h is not None and age > session_max_h and us_session_open(now):      # 1.14.0 [COVER-CONFIRMED]
-        return {"ok": False, "why": "the newest IBKR capture is %.1f h old while the US session is open (limit %.1f h "
-                                    "in a session)" % (age, session_max_h)}
+        return {"ok": False, "late": True,           # "late": readable, and too old for an open session (a reader's cue)
+                "why": "the newest IBKR capture is %.1f h old while the US session is open (limit %.1f h in a "
+                       "session)" % (age, session_max_h)}
     pos: Dict[str, float] = {}
     for sym, q in (cap.get("positions") or {}).items():
         pos[_plain_key(sym)] = pos.get(_plain_key(sym), 0.0) + (num(q) or 0.0)
