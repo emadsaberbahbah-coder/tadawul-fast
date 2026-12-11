@@ -26,6 +26,15 @@
 #       TFB_MAIL_FROM / TFB_MAIL_PASSWORD / TFB_MAIL_TO.
 # NOTE: this workflow only READS the sheet. It never writes, so it cannot affect
 #       the sync, the cockpits, or any page.
+# PRIVACY (2026-12-11): THE BRIEF IS NEVER UPLOADED. The step "Upload rendered
+#       brief (for the record)" uploaded daily_brief.html and daily_brief.pdf as
+#       the artifact daily-brief-<run> on every run, kept 14 days. This
+#       repository is public, so its artifacts are public, and the brief lists
+#       every holding with its quantity, average cost, value and return. The
+#       step is removed. The e-mail is the record. A manual preview renders and
+#       says how many bytes it wrote; it e-mails nothing and uploads nothing
+#       (to read a preview, run with send=true: the e-mail is private).
+#       tests/test_public_log_privacy.py holds every workflow to this.
 # =============================================================================
 name: 📨 Daily Investment Brief
 
@@ -45,10 +54,11 @@ on:
       # "Run workflow" click SENT a real email — each test/verification
       # dispatch produced a duplicate brief in the inbox. Scheduled runs are
       # untouched (they never read inputs and always send); a manual click now
-      # renders + uploads the HTML artifact only, unless send is explicitly
-      # ticked. Mirrors digest.yml's dry_run-by-default manual behavior.
+      # renders only, unless send is explicitly ticked. Mirrors digest.yml's
+      # dry_run-by-default manual behavior. 2026-12-11: nothing is uploaded
+      # either (the repository is public; see PRIVACY in the header).
       send:
-        description: "Actually email the brief? (default: preview only — renders the HTML artifact, sends nothing)"
+        description: "Actually email the brief? (default: preview only — renders, sends nothing, uploads nothing)"
         required: false
         default: false
         type: boolean
@@ -128,17 +138,8 @@ jobs:
           SEND_FLAG="--send"
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && "${{ github.event.inputs.send }}" != "true" ]]; then
             SEND_FLAG=""
-            echo "Preview mode — rendering only, no email will be sent (set send=true to send)."
+            echo "Preview mode — rendering only: no email is sent and nothing is uploaded (set send=true to read it)."
           fi
-          python scripts/run_daily_brief.py --out daily_brief.html $SEND_FLAG
-
-      - name: 📎 Upload rendered brief (for the record)
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: daily-brief-${{ github.run_id }}
-          path: |
-            daily_brief.html
-            daily_brief.pdf
-          if-no-files-found: ignore
-          retention-days: 14
+          # 2026-12-11 PRIVACY: the brief is written under RUNNER_TEMP, outside the
+          # workspace, and no step uploads it. See PRIVACY in the header.
+          python scripts/run_daily_brief.py --out "$RUNNER_TEMP/daily_brief.html" $SEND_FLAG

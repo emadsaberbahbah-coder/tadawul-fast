@@ -286,3 +286,46 @@ def test_calendar_sync_command_line_quiets_first():
     assert block.lstrip().startswith("_quiet_public_log()")
     calls = [line for line in src.splitlines() if "_quiet_public_log()" in line and "def _quiet_public_log" not in line]
     assert len(calls) == 1                                 # main() stays a library call for the tests
+
+
+# --------------------------------------------------------------------------- 11 Dec 2026: the brief is never uploaded
+# daily_brief.yml uploaded daily_brief.html and daily_brief.pdf as the artifact daily-brief-<run> on every run, kept
+# 14 days. The artifacts of a public repository are public, and the brief lists every holding with its quantity,
+# average cost, value and return. The step is removed; the e-mail is the record.
+def _workflow_steps():
+    import yaml
+    for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
+        doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        for job_name, job in (doc.get("jobs") or {}).items():
+            for step in (job or {}).get("steps") or []:
+                yield path.name, job_name, step
+
+
+def _upload_paths(step):
+    return [line.strip() for line in str((step.get("with") or {}).get("path", "")).splitlines() if line.strip()]
+
+
+def test_the_owner_s_brief_and_digest_are_never_uploaded():
+    uploads = [(name, job, step) for name, job, step in _workflow_steps()
+               if "upload-artifact" in str(step.get("uses", ""))]
+    assert len(uploads) >= 30                       # the scan sees the tree's upload steps
+    for name, job, step in uploads:
+        for path in _upload_paths(step):
+            assert "brief" not in path.lower() and "digest" not in path.lower(), (name, job, path)
+    # the three workflows that compose a message to the owner upload nothing at all
+    mailers = {"daily_brief.yml", "weekly_brief.yml", "digest.yml"}
+    assert mailers <= {p.name for p in (ROOT / ".github" / "workflows").glob("*.yml")}
+    assert not [(name, job) for name, job, _step in uploads if name in mailers]
+
+
+def test_the_daily_brief_is_rendered_outside_the_workspace():
+    text = (ROOT / ".github" / "workflows" / "daily_brief.yml").read_text(encoding="utf-8")
+    runs = [str(step.get("run", "")) for name, _job, step in _workflow_steps() if name == "daily_brief.yml"]
+    render = [run for run in runs if "run_daily_brief.py" in run]
+    assert len(render) == 1
+    assert 'python scripts/run_daily_brief.py --out "$RUNNER_TEMP/daily_brief.html" $SEND_FLAG' in render[0]
+    assert "--out daily_brief.html" not in text            # not into the workspace, where a later step could pick it up
+    assert "PRIVACY (2026-12-11): THE BRIEF IS NEVER UPLOADED." in text
+    # the script writes its PDF beside --out, so the PDF leaves the workspace with it
+    src = (ROOT / "scripts" / "run_daily_brief.py").read_text(encoding="utf-8")
+    assert 'pdf_path = (os.path.splitext(args.out)[0] or "daily_brief") + ".pdf"' in src
