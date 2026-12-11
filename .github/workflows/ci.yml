@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.157 (2026-12-11) -- THE PORTFOLIO PAGE CATCHES UP WITH THE LEDGER
+# VERSION 1.1.158 (2026-12-11) -- THE PORTFOLIO LEG NAMES NO HOLDING AND LEAVES NO OLD ROW
+#
+# v1.1.158: run tests/test_sync_portfolio_mask_and_tail.py in the lean lane
+# (run_dashboard_sync 6.76.0 HOLDINGS-MASK + PF-TAIL, daily_sync.yml 1.0.20:
+# the public log of the portfolio leg prints "[holding]" for what the page
+# holds, and the rows an in-place write leaves under a shorter block are read
+# and, when armed, cleared; TFB_SYNC_PF_TAIL, observe by default).
+#
+# (1.1.157, 2026-12-11: THE PORTFOLIO PAGE CATCHES UP WITH THE LEDGER)
 #
 # v1.1.157: run tests/test_portfolio_ledger_catchup.py in the lean lane
 # (portfolio_ledger_catchup 1.0.0 and daily_sync.yml 1.0.19: after the last
@@ -1912,6 +1920,7 @@ jobs:
             tests/test_margin_unit_cache_contract.py \
             tests/test_full_refresh_coverage.py \
             tests/test_portfolio_ledger_catchup.py \
+            tests/test_sync_portfolio_mask_and_tail.py \
             tests/test_github_workflow_run_window.py \
             tests/test_monitor_recovery_guidance.py \
             tests/test_render_audit_summary.py \

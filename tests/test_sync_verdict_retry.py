@@ -194,7 +194,7 @@ def test_v1_a_read_that_times_out_twice_heals_on_the_third_attempt(monkeypatch, 
     out = capsys.readouterr().out
     assert out.count("could not read _Status L:M (attempt ") == 2
     assert "(attempt 1/6) — TimeoutError: The read operation timed out; retrying in 5s" in out
-    assert "::notice::[UPSTREAM-VERDICT v6.75.0] readiness keys for run %s written on attempt 3 of 6." % RUN in out
+    assert "::notice::[UPSTREAM-VERDICT v6.76.0] readiness keys for run %s written on attempt 3 of 6." % RUN in out
     assert "::error::" not in out
 
 
@@ -217,7 +217,7 @@ def test_v2_a_read_that_always_times_out_gives_up_loudly_and_writes_nothing(monk
     assert fake.grid == before and fake.count("update") == 0
     assert fake.count("get", BLOCK) == 6 and clock.sleeps == [5.0, 15.0, 30.0, 60.0, 90.0]
     out = capsys.readouterr().out
-    assert ("::warning::[UPSTREAM-VERDICT v6.75.0] could not read _Status L:M — TimeoutError: "
+    assert ("::warning::[UPSTREAM-VERDICT v6.76.0] could not read _Status L:M — TimeoutError: "
             "The read operation timed out\n") in out
     error = [ln for ln in out.splitlines() if ln.startswith("::error::")]
     assert len(error) == 1
@@ -294,7 +294,7 @@ def test_v6b_a_write_that_never_lands_reports_the_failed_write(monkeypatch, caps
                       update_errors={"TFB Upstream Feed Diagnostic": [_timeout() for _ in range(4)]})
     publish(monkeypatch, fake, clock)
     out = capsys.readouterr().out
-    assert "::warning::[UPSTREAM-VERDICT v6.75.0] write FAILED — TimeoutError: The read operation timed out" in out
+    assert "::warning::[UPSTREAM-VERDICT v6.76.0] write FAILED — TimeoutError: The read operation timed out" in out
     assert "were NOT written (a write failed, 2 attempt(s))" in out
     assert clock.sleeps == [1.0, 1.0, 5.0, 1.0, 1.0]
 
@@ -397,11 +397,11 @@ def test_v11b_a_refusal_after_a_retry_is_not_reported_as_written(monkeypatch, ca
 
 # ---------------------------------------------------------------- V12 ------
 def test_v12_version_pins_and_header():
-    assert sync.SCRIPT_VERSION == "6.75.0"          # 6.75.0 (2026-12-09): READINESS-RESULT; the retry is unchanged
+    assert sync.SCRIPT_VERSION == "6.76.0"          # 6.76.0 (2026-12-11): HOLDINGS-MASK + PF-TAIL; the retry is unchanged
     src = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("run_dashboard_sync", "6.75.0", "dashboard sync")' in src
-    head = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")[:4000]     # 6.75.0: one more section above
-    assert "DASHBOARD SYNC RUNNER (v6.75.0)" in head
+    assert '("run_dashboard_sync", "6.76.0", "dashboard sync")' in src
+    head = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")[:5700]     # 6.76.0: one more section above
+    assert "DASHBOARD SYNC RUNNER (v6.76.0)" in head
     assert "v6.74.0 - the readiness keys survive a busy workbook (2026-12-09)" in head
     assert "v6.73.0 - My_Portfolio is served by the enrichment route only" in head
 
