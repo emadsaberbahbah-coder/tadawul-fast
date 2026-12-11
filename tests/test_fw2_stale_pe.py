@@ -597,7 +597,7 @@ def fresh(tmp_path_factory):
     src = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")
     mod = _load_copy("rds_fresh_v6_71_0", src, tmp_path_factory)
     # 6.72.0 (2026-11-10): STAMP-REPAIR (default off); FW2-STALE-PE unchanged.
-    assert mod.SCRIPT_VERSION == "6.75.0"                    # 6.74.0 VERDICT-RETRY; 6.75.0 READINESS-RESULT (9 Dec)
+    assert mod.SCRIPT_VERSION == "6.76.0"                    # 6.75.0 READINESS-RESULT (9 Dec); 6.76.0 HOLDINGS-MASK + PF-TAIL (11 Dec)
     return mod
 
 
@@ -805,7 +805,16 @@ def test_a1_guards_untouched_and_nothing_removed(base):
                      "_write_upstream_verdict_once", "_UpstreamVerdictFault"}
     # 6.75.0 (2026-12-09): READINESS-RESULT adds the one log line's helper.
     readiness_result = {"_readiness_line"}
-    assert new_defs - base_defs - stamp_repair - portfolio_routes - verdict_retry - readiness_result == NEW_HELPERS
+    # 6.76.0 (2026-12-11): HOLDINGS-MASK (the public log names no holding; `print` is this module's own,
+    # so its annotations pass the same mask) and PF-TAIL (the rows left under the portfolio block).
+    holdings_mask = {"_holdings_mask_enabled", "_holdings_patterns", "_holdings_register",
+                     "_holdings_register_rows", "_holdings_in_scope", "_holdings_mask_text",
+                     "_holdings_report_text", "_HoldingsLogFilter", "_holdings_mask_install",
+                     "_holdings_scope", "print"}
+    pf_tail = {"_pf_tail_mode", "_pf_tail_max", "_pf_tail_plan", "_pf_tail_ranges",
+               "_append_runlog_pf_tail", "_pf_tail_after_write"}
+    assert (new_defs - base_defs - stamp_repair - portfolio_routes - verdict_retry - readiness_result
+            - holdings_mask - pf_tail) == NEW_HELPERS
 
 
 def test_a1b_added_lines_are_ascii():
@@ -888,11 +897,11 @@ def test_w1c_ci_runs_this_file_in_the_lean_lane():
 # ---------------------------------------------------------------- V1 -------
 def test_v1_version_pins():
     # 6.72.0 (2026-11-10): STAMP-REPAIR moved the pins; the 6.71.0 section stays in the head.
-    assert sync.SCRIPT_VERSION == "6.75.0"
+    assert sync.SCRIPT_VERSION == "6.76.0"
     src = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("run_dashboard_sync", "6.75.0", "dashboard sync")' in src
-    # 6.74.0 and 6.75.0 (2026-12-09): two more sections stand above it in the head.
-    head = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")[:6500]
+    assert '("run_dashboard_sync", "6.76.0", "dashboard sync")' in src
+    # 6.74.0 and 6.75.0 (2026-12-09), 6.76.0 (2026-12-11): three more sections stand above it in the head.
+    head = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")[:8200]
     assert "v6.71.0 - FW-2 keeps a witnessed row whose P/E is only stale (2026-10-29)" in head
 
 

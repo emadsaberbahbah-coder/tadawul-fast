@@ -1,5 +1,21 @@
 name: 🏦 Tadawul Dashboard Advanced Sync
 
+# VERSION 1.0.20 (2026-12-11) -- THE PORTFOLIO LEG NAMES NO HOLDING AND LEAVES NO OLD ROW
+# WHY: (1) six of the last 29 syncs printed a holding's symbol in this public
+# log: the read-back line of the portfolio leg ends in "attr(N): <symbols>".
+# (2) The portfolio leg writes in place (--no-clear), so a block that got
+# shorter left its old rows under it, and the final audit then finds a
+# holding twice (read in the review of 1.0.19).
+# WHAT: the jobs that write My_Portfolio map three settings of
+# run_dashboard_sync 6.76.0. TFB_SYNC_HOLDINGS_MASK (default '1'): what the
+# page holds is printed as "[holding]". TFB_SYNC_PF_TAIL (default 'observe'):
+# the rows under the portfolio block are read and reported; 'enforce' clears
+# the ones the block already holds or the ledger no longer lists; 'off' does
+# nothing. TFB_SYNC_PF_TAIL_MAX (default '3'): the most rows one write may
+# clear. No step changes; the catch-up step's replay inherits the same env.
+# Rollback: TFB_SYNC_PF_TAIL=off and TFB_SYNC_HOLDINGS_MASK=0 (repository
+# variables).
+#
 # VERSION 1.0.19 (2026-12-11) -- THE PORTFOLIO PAGE CATCHES UP WITH THE LEDGER
 # WHY (run 48627356032, the 22:22 Riyadh sync of 10 Dec 2026): the portfolio leg
 # rebuilt My_Portfolio from _Portfolio_CostBasis in the first two minutes. The
@@ -744,6 +760,17 @@ jobs:
       # Default ON: reject explicit minor-unit quotes instead of publishing
       # major-currency cost/value math. An explicit Variable value 0 opts out.
       TFB_PF_MINOR_UNIT_CCY_GUARD: ${{ vars.TFB_PF_MINOR_UNIT_CCY_GUARD || '1' }}
+      # run_dashboard_sync 6.76.0 (2026-12-11), the portfolio leg. HOLDINGS-MASK
+      # (default on): this public log, its annotations and the uploaded report
+      # print "[holding]" for what My_Portfolio holds; an explicit Variable
+      # value 0 prints as 6.75.0 did. PF-TAIL: the rows an in-place write leaves
+      # under a portfolio block that got shorter. observe (the default here)
+      # reads and reports them; enforce clears the ones the block already holds
+      # or the ledger no longer lists, at most TFB_SYNC_PF_TAIL_MAX in one write;
+      # off does nothing.
+      TFB_SYNC_HOLDINGS_MASK: ${{ vars.TFB_SYNC_HOLDINGS_MASK || '1' }}
+      TFB_SYNC_PF_TAIL: ${{ vars.TFB_SYNC_PF_TAIL || 'observe' }}
+      TFB_SYNC_PF_TAIL_MAX: ${{ vars.TFB_SYNC_PF_TAIL_MAX || '3' }}
       # Top_10_Investments — decision guard ENABLED ("1"). [2026-06-29 corrected]
       # SUPERSEDES the earlier "0" setting. That setting let the 2-hourly daily sync
       # clear-and-rewrite Top_10_Investments as a flat engine page, on the premise
@@ -1917,6 +1944,17 @@ jobs:
       # Default ON: reject explicit minor-unit quotes instead of publishing
       # major-currency cost/value math. An explicit Variable value 0 opts out.
       TFB_PF_MINOR_UNIT_CCY_GUARD: ${{ vars.TFB_PF_MINOR_UNIT_CCY_GUARD || '1' }}
+      # run_dashboard_sync 6.76.0 (2026-12-11), the portfolio leg. HOLDINGS-MASK
+      # (default on): this public log, its annotations and the uploaded report
+      # print "[holding]" for what My_Portfolio holds; an explicit Variable
+      # value 0 prints as 6.75.0 did. PF-TAIL: the rows an in-place write leaves
+      # under a portfolio block that got shorter. observe (the default here)
+      # reads and reports them; enforce clears the ones the block already holds
+      # or the ledger no longer lists, at most TFB_SYNC_PF_TAIL_MAX in one write;
+      # off does nothing.
+      TFB_SYNC_HOLDINGS_MASK: ${{ vars.TFB_SYNC_HOLDINGS_MASK || '1' }}
+      TFB_SYNC_PF_TAIL: ${{ vars.TFB_SYNC_PF_TAIL || 'observe' }}
+      TFB_SYNC_PF_TAIL_MAX: ${{ vars.TFB_SYNC_PF_TAIL_MAX || '3' }}
       TFB_SYNC_DECISION_GUARD: "1"
 
       # ── W1A-6a (2026-08-18) OPERATOR-ARMABLE GATES ───────────────────────

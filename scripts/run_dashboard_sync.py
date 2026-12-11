@@ -3,9 +3,32 @@
 """
 scripts/run_dashboard_sync.py
 ================================================================================
-TADAWUL FAST BRIDGE — DASHBOARD SYNC RUNNER (v6.75.0)
+TADAWUL FAST BRIDGE — DASHBOARD SYNC RUNNER (v6.76.0)
 ================================================================================
 PRODUCTION-HARDENED | ASYNC | NON-BLOCKING | COMPILEALL-SAFE | SCHEMA-FIRST
+
+v6.76.0 - the portfolio leg names no holding and leaves no old row (2026-12-11)
+================================================================================
+Two faults of the My_Portfolio leg, both read on 10-11 Dec. (1) Six of the
+last 29 syncs printed a holding's symbol in the public run log: the read-back
+line ends in "attr(N): <symbols>", and other lines of the leg carry the same
+lists (guard examples, the manual-cell guard's note, error texts).
+[HOLDINGS-MASK]: what is known to be on the portfolio page (the ledger's
+active cohort, the rows written, the rows read under the block) is replaced
+by "[holding]" in every log line, annotation and report warning of a run of
+the portfolio page alone; in a mixed run, in the lines of the page's own task
+and the lines that name My_Portfolio. The count stays ("attr(1): [holding]");
+the names stay where they are private, in the workbook's _Run_Log.
+TFB_SYNC_HOLDINGS_MASK=0 prints as v6.75.0 did.
+(2) The leg writes in place (--no-clear), so a block that got
+shorter left its old rows under it: a sold holding stayed on the page, or an
+active one stood twice. [PF-TAIL]: after a complete ledger-sourced write the
+rows under the block are read; a row is cleared only when the block already
+holds its symbol or the ledger, read again at that moment, no longer lists
+it as active, and never more than TFB_SYNC_PF_TAIL_MAX rows (default 3) in
+one write. TFB_SYNC_PF_TAIL = off (default) | observe | enforce; the
+workflows pass observe. Nothing else changes: the same fetch, guards, write,
+stamp and exit code.
 
 v6.75.0 - the result says whether the readiness keys were committed (2026-12-09)
 ================================================================================
@@ -2241,7 +2264,25 @@ except ModuleNotFoundError:  # direct ``python scripts/run_dashboard_sync.py``
 # Zero functions removed; additive only; every new behavior ENV-gated with
 # defaults preserving v6.44.1 byte-identically.
 # =============================================================================
-SCRIPT_VERSION = "6.75.0"
+SCRIPT_VERSION = "6.76.0"
+# v6.76.0 (2026-12-11) - HOLDINGS-MASK + PF-TAIL [the portfolio leg]:
+#   WHY: (1) the public run log named a holding in 6 of the last 29 syncs
+#   ("[OHLC-READBACK v6.41.0] My_Portfolio | ... | attr(1): <symbol>"), and
+#   the leg's other lists would do the same when they fire. (2) --no-clear
+#   never trims, so a shorter portfolio block left its old rows under it.
+#   FIX: (1) _holdings_register keeps what is on the portfolio page;
+#   _holdings_mask_text replaces it by "[holding]" in the log (a handler
+#   filter), in this module's annotations (print) and in the report
+#   (TaskResult.to_dict) - every line of a portfolio-only run; otherwise the
+#   lines of the page's own task and the lines that name My_Portfolio.
+#   Default on; TFB_SYNC_HOLDINGS_MASK=0 = 6.75.0.
+#   (2) _pf_tail_after_write reads the rows under the block after a complete
+#   ledger-sourced in-place write and, under enforce, clears the rows the
+#   block already holds or the ledger no longer lists (ledger read again
+#   then; at most TFB_SYNC_PF_TAIL_MAX rows; SheetsWriter.clear_ranges takes
+#   closed rectangles only). TFB_SYNC_PF_TAIL off (default) | observe |
+#   enforce. No fetch, guard, write, stamp or exit code changes.
+#   Rollback: the two settings, or git revert.
 # v6.75.0 (2026-12-09) - READINESS-RESULT [the result names the readiness write]:
 #   WHY: the readiness write is fail-open and returned nothing, so a run whose
 #   keys were not written (three in a row on 8-9 Dec) had the same report as
@@ -3329,9 +3370,13 @@ class TaskResult:
             "rows_written": self.rows_written,
             "rows_failed": self.rows_failed,
             "gateway_used": self.gateway_used,
-            "warnings": [redact_text(warning) if isinstance(warning, str) else warning
+            # v6.76.0 [HOLDINGS-MASK]: the report is uploaded; the portfolio page's own
+            # warnings and error name no holding there.
+            "warnings": [_holdings_report_text(self.sheet_name, redact_text(warning))
+                         if isinstance(warning, str) else warning
                          for warning in self.warnings],
-            "error": redact_text(self.error) if isinstance(self.error, str) else self.error,
+            "error": (_holdings_report_text(self.sheet_name, redact_text(self.error))
+                      if isinstance(self.error, str) else self.error),
             "request_id": self.request_id,
             "version": SCRIPT_VERSION,
             **({"write_receipt": dict(self._stamp_meta["write_receipt"])}
@@ -4326,6 +4371,23 @@ class SheetsWriter:
         rng = f"{self._safe_sheet_a1(sheet_name)}!{col}{row}:ZZ"
         svc.spreadsheets().values().clear(spreadsheetId=spreadsheet_id, range=rng, body={}).execute()
 
+    def clear_ranges(self, spreadsheet_id: str, sheet_name: str, ranges: List[str]) -> int:
+        """v6.76.0 [PF-TAIL]: clear the VALUES of closed A1 rectangles of one sheet in one call
+        ("A12:DR13"). An open-ended range is refused, so this can never become clear_from()'s
+        clear-to-the-end. Returns the number of ranges sent (0 without a service)."""
+        clean = []
+        for rng in ranges or []:
+            text = str(rng or "")
+            if not re.fullmatch(r"[A-Z]{1,3}[1-9][0-9]{0,6}:[A-Z]{1,3}[1-9][0-9]{0,6}", text):
+                raise ValueError("clear_ranges takes closed A1 rectangles only")
+            clean.append(f"{self._safe_sheet_a1(sheet_name)}!{text}")
+        svc = self._get_service()
+        if not svc or not clean:
+            return 0
+        svc.spreadsheets().values().batchClear(
+            spreadsheetId=spreadsheet_id, body={"ranges": clean}).execute()
+        return len(clean)
+
     def write_table(
         self,
         spreadsheet_id: str,
@@ -5111,6 +5173,461 @@ def _portfolio_rebuild_enabled() -> bool:
     """My_Portfolio rebuild master switch. DEFAULT OFF; set
     TFB_PORTFOLIO_REBUILD=1/true/on/yes to enable cost-basis-sourced refresh."""
     return (os.getenv("TFB_PORTFOLIO_REBUILD") or "0").strip().lower() in {"1", "true", "on", "yes"}
+
+
+# -----------------------------------------------------------------------------
+# v6.76.0 [HOLDINGS-MASK] - the public log names no holding
+#
+# The run log of this script, its annotations and its uploaded report are
+# public. What the portfolio page holds is not. Lines of the portfolio leg
+# carried it: the read-back line ("attr(N): <symbols>"), the guards' example
+# lists, the manual-cell guard's note, error texts.
+# What is known to be on the page - the ledger's active cohort, the rows
+# written, the rows read under the block - is kept for the life of the process
+# and replaced by "[holding]":
+#   * in every line, when the run is the portfolio page alone (the leg the
+#     workflows run, and the replay of portfolio_ledger_catchup);
+#   * otherwise in every line the portfolio page's own task logs (a context
+#     variable: tasks of one run do not see each other's), and in the lines
+#     that name My_Portfolio.
+# A symbol is matched as it stands on the page, in any letter case. Its code
+# before the exchange suffix is matched too when it stands alone and is a
+# number, or capitals that are not an ordinary word of a log line ("ALL",
+# "ON", "KEY": replacing such a word where it stands would point at the
+# holding instead of hiding it). The workbook's _Run_Log is not public and
+# keeps the names. TFB_SYNC_HOLDINGS_MASK=0 prints as v6.75.0 did.
+# -----------------------------------------------------------------------------
+import builtins as _hm_builtins
+import contextvars as _hm_contextvars
+
+_HOLDINGS_MASK_TAG = "[HOLDINGS-MASK v6.76.0]"
+_HOLDINGS_MASKED = "[holding]"
+_HOLDINGS_PAGE = "My_Portfolio"
+_HOLDINGS_PAGE_RE = re.compile(r"my_portfolio", re.I)
+_HOLDINGS_FORM_RE = re.compile(r"[A-Z0-9][A-Z0-9.=^:-]{0,23}")
+_HOLDINGS_MAX_FORMS = 500
+_HOLDINGS_STATE: Dict[str, Any] = {"forms": set(), "patterns": (), "whole_run": False}
+# True inside the portfolio page's own task (set at its seam; an asyncio task has its own context).
+_HOLDINGS_TASK = _hm_contextvars.ContextVar("tfb_holdings_task", default=False)
+# Capitals that stand in log lines as ordinary words. A holding whose bare code
+# is one of them is masked in the form the page gives it, not as the bare word.
+_HOLDINGS_PLAIN_WORDS = frozenset("""
+    A ABOUT AFTER ALL AM AN AND ANY API ARE AS AT AVG BAD BE BUT BUY BY CAN CSV DAY DID DO DONE EOD
+    ERROR FAIL FAST FOR FROM GET GO GOOD HAS HIGH HOLD HTTP ID IF IN INFO INTO IS IT ITS JSON KEY LAST
+    LIVE LOG LOW MAX MAY MIN NA NAN NET NEW NEXT NO NONE NOT NOW NULL OF OFF OK OLD ON ONE ONLY OPEN OR
+    OUT PAGE PASS PCT PM POST PUT REAL ROW ROWS RUN SAFE SAR SEE SELL SET SKIP SO STOP SUM SYNC TEST
+    THE TO TOP TRUE TWO UP URL US USD USE UTC WARN WAS WATCH WE WITH YES
+""".split())
+
+
+def _holdings_mask_enabled() -> bool:
+    """v6.76.0 [HOLDINGS-MASK] switch. DEFAULT ON; TFB_SYNC_HOLDINGS_MASK=0/false/off/no prints
+    every line as v6.75.0 did."""
+    return (os.getenv("TFB_SYNC_HOLDINGS_MASK") or "1").strip().lower() not in {"0", "false", "off", "no"}
+
+
+def _holdings_patterns(forms: Any) -> tuple:
+    """PURE: the compiled patterns for a set of page forms. The forms themselves first and the
+    longest first, so that "ZZAA.US" is replaced whole before the code "ZZAA" is looked for."""
+    full = sorted({str(f) for f in (forms or ()) if f}, key=lambda f: (-len(f), f))
+    alone_l, alone_r = r"(?<![A-Za-z0-9._-])", r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])"
+    out = []
+    for form in full:
+        if form.isalnum():      # the page gives it without a suffix: capitals (or digits) standing alone
+            out.append(re.compile(alone_l + re.escape(form) + alone_r))
+        else:
+            out.append(re.compile(r"(?<![A-Za-z0-9])" + re.escape(form) + r"(?![A-Za-z0-9])", re.I))
+    stems = {f.rsplit(".", 1)[0] for f in full if "." in f} - set(full) - {""}
+    for stem in sorted(stems, key=lambda s: (-len(s), s)):
+        if stem.isalpha() and (len(stem) < 2 or stem in _HOLDINGS_PLAIN_WORDS):
+            continue
+        out.append(re.compile(alone_l + re.escape(stem) + alone_r))
+    return tuple(out)
+
+
+def _holdings_register(symbols: Any) -> int:
+    """Keep the given symbols as being on the portfolio page (this process only; nothing is
+    written anywhere). Returns how many forms are known. Never throws."""
+    try:
+        forms = _HOLDINGS_STATE["forms"]
+        before = len(forms)
+        for value in symbols or ():
+            text = str(value if value is not None else "").strip().upper()
+            if len(forms) < _HOLDINGS_MAX_FORMS and _HOLDINGS_FORM_RE.fullmatch(text):
+                forms.add(text)
+        if len(forms) != before:
+            _HOLDINGS_STATE["patterns"] = _holdings_patterns(forms)
+        return len(forms)
+    except Exception:
+        return 0
+
+
+def _holdings_register_rows(headers: Any, rows: Any) -> int:
+    """The symbol column of a portfolio table (the rows written, or rows read from the page)."""
+    try:
+        sym_i = _guard_find_col(list(headers or []), _GUARD_SYMBOL_ALIASES)
+        if sym_i < 0:
+            return len(_HOLDINGS_STATE["forms"])
+        return _holdings_register(
+            row[sym_i] for row in (rows or []) if isinstance(row, list) and sym_i < len(row))
+    except Exception:
+        return 0
+
+
+def _holdings_in_scope(text: str) -> bool:
+    """A run of the portfolio page alone is about the holdings in every line. In a mixed run the
+    lines the page's own task logs are, and the lines that name the page."""
+    return (bool(_HOLDINGS_STATE.get("whole_run")) or bool(_HOLDINGS_TASK.get())
+            or bool(_HOLDINGS_PAGE_RE.search(text)))
+
+
+def _holdings_mask_text(text: Any, force: bool = False) -> Any:
+    """One public text with what is on the portfolio page replaced by "[holding]". `force` is for
+    a text that belongs to the page whatever it says (its own result's warnings). Anything that is
+    not text, and every text while nothing is registered, is returned as it came."""
+    patterns = _HOLDINGS_STATE.get("patterns") or ()
+    if not patterns or not isinstance(text, str) or not text or not _holdings_mask_enabled():
+        return text
+    if not (force or _holdings_in_scope(text)):
+        return text
+    for pattern in patterns:
+        text = pattern.sub(_HOLDINGS_MASKED, text)
+    return text
+
+
+def _holdings_report_text(page: Any, text: Any) -> Any:
+    """A result's warning or error on its way into the uploaded report: the portfolio page's own
+    are masked whatever they say; another page's only when it names the portfolio page."""
+    return _holdings_mask_text(text, _guard_norm(page) == _guard_norm(_HOLDINGS_PAGE))
+
+
+class _HoldingsLogFilter(logging.Filter):
+    """On the handlers, so it sees every record whatever logger made it. Rewrites the message, the
+    exception text and the stack text of a record in scope; never drops a record."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            if _HOLDINGS_STATE.get("patterns") and _holdings_mask_enabled():
+                message = record.getMessage()
+                if _holdings_in_scope(message):
+                    masked = _holdings_mask_text(message, True)
+                    if masked != message:
+                        record.msg, record.args = masked, None
+                    if record.exc_info and not record.exc_text:
+                        record.exc_text = logging.Formatter().formatException(record.exc_info)
+                    if record.exc_text:
+                        record.exc_text = _holdings_mask_text(record.exc_text, True)
+                    if record.stack_info:
+                        record.stack_info = _holdings_mask_text(record.stack_info, True)
+        except Exception:
+            pass
+        return True
+
+
+_HOLDINGS_LOG_FILTER = _HoldingsLogFilter()
+
+
+def _holdings_mask_install(*loggers: Any) -> int:
+    """Idempotent: the one filter on every handler of the given loggers (default: the root logger
+    and this script's). Returns how many handlers received it now."""
+    added = 0
+    for item in (loggers or ("", logger)):
+        target = logging.getLogger(item) if isinstance(item, str) else item
+        for handler in list(getattr(target, "handlers", None) or []):
+            if _HOLDINGS_LOG_FILTER not in handler.filters:
+                handler.addFilter(_HOLDINGS_LOG_FILTER)
+                added += 1
+    return added
+
+
+def _holdings_scope(tasks: Any) -> bool:
+    """Called once the run's tasks are known: True when every one of them is the portfolio page.
+    A run that writes the page says once which lines it masks."""
+    try:
+        pages = [_guard_norm(getattr(task, "sheet_name", "")) for task in (tasks or [])]
+        mine = _guard_norm(_HOLDINGS_PAGE)
+        whole = bool(pages) and all(page == mine for page in pages)
+        if mine in pages:            # one line, only in a run that writes the portfolio page
+            logger.info("%s %s | scope=%s", _HOLDINGS_MASK_TAG,
+                        "on" if _holdings_mask_enabled() else "OFF (TFB_SYNC_HOLDINGS_MASK)",
+                        "every line of this run" if whole else "the lines of My_Portfolio")
+    except Exception:
+        whole = False
+    _HOLDINGS_STATE["whole_run"] = whole
+    return whole
+
+
+def print(*args: Any, **kwargs: Any) -> None:      # noqa: A001 - deliberate, this module only
+    """v6.76.0 [HOLDINGS-MASK]: this module's annotations ("::warning::...") are public like its
+    log, so they pass the same mask. While nothing is registered this is the built-in print."""
+    try:
+        if _HOLDINGS_STATE.get("patterns"):
+            args = tuple(_holdings_mask_text(a) if isinstance(a, str) else a for a in args)
+    except Exception:
+        pass
+    _hm_builtins.print(*args, **kwargs)
+
+
+_holdings_mask_install()
+
+
+# -----------------------------------------------------------------------------
+# v6.76.0 [PF-TAIL] - no old row is left under the portfolio block
+#
+# The portfolio leg writes in place (--no-clear: a clear before a failed fetch
+# would lose the page). A block that got shorter therefore left its old rows
+# under it: a sold holding stayed on the page, or - the rows being sorted - an
+# active one stood twice. After a complete ledger-sourced write the rows under
+# the block are read (one read, the block's own columns, starting on the
+# block's last row, which must be found where it was written). A row is cleared
+# only when (a) the block already holds its symbol, or (b) the ledger, read
+# AGAIN at that moment, no longer lists the symbol as active. A row whose
+# symbol the ledger lists now and the block does not hold was added after
+# this leg read the ledger: it is kept for the next write. A row without a
+# symbol is never touched. More than TFB_SYNC_PF_TAIL_MAX rows (default 3)
+# are not cleared: that many at once is not a day's trading, it is a fault to
+# look at. The rows are then read once more and what is left is counted.
+# TFB_SYNC_PF_TAIL: off (default, and any other value) | observe | enforce.
+# off makes no read; observe reads and reports; enforce clears. The public
+# line gives counts and sheet rows; the workbook's _Run_Log gets the names.
+# -----------------------------------------------------------------------------
+_PF_TAIL_TAG = "[PF-TAIL v6.76.0]"
+
+
+def _pf_tail_mode() -> str:
+    """v6.76.0 gate TFB_SYNC_PF_TAIL: off (default, and any value other than the two below) |
+    observe | enforce. off = the v6.75.0 write: nothing is read or cleared after it."""
+    raw = (os.getenv("TFB_SYNC_PF_TAIL") or "off").strip().lower()
+    return raw if raw in {"observe", "enforce"} else "off"
+
+
+def _pf_tail_max() -> int:
+    """TFB_SYNC_PF_TAIL_MAX: the most rows one write may clear. Default 3, clamped 1..50."""
+    try:
+        value = int((os.getenv("TFB_SYNC_PF_TAIL_MAX") or "3").strip())
+    except Exception:
+        value = 3
+    return max(1, min(50, value))
+
+
+def _pf_tail_plan(headers: Any, block_rows: Any, below: Any, first_row: int,
+                  active_now: Any) -> Dict[str, Any]:
+    """PURE. `below` is what was read under the block (the block's columns), `first_row` the sheet
+    row of below[0], `active_now` the ledger's active symbols read at this moment (None = the
+    ledger was not read, so no row but a duplicate can be judged).
+      duplicate  the block already holds the symbol            -> clear
+      stale      the ledger does not list it as active now     -> clear
+      kept_new   the ledger lists it and the block does not    -> keep (added after this leg read)
+      unknown    not a duplicate and the ledger was not read   -> keep
+    A row with content and no symbol is counted in other_rows and never cleared."""
+    sym_i = _guard_find_col(list(headers or []), _GUARD_SYMBOL_ALIASES)
+    plan: Dict[str, Any] = {"rows_below": 0, "other_rows": 0, "duplicate": [], "stale": [],
+                            "kept_new": [], "unknown": [], "clear_rows": [], "symbols": []}
+    if sym_i < 0:
+        return plan
+    block = {str(row[sym_i]).strip().upper() for row in (block_rows or [])
+             if isinstance(row, list) and sym_i < len(row) and not _guard_is_blank(row[sym_i])}
+    active = None if active_now is None else {str(s).strip().upper() for s in active_now}
+    for offset, row in enumerate(below or []):
+        if not isinstance(row, list) or all(_guard_is_blank(cell) for cell in row):
+            continue
+        symbol = (str(row[sym_i]).strip().upper()
+                  if sym_i < len(row) and not _guard_is_blank(row[sym_i]) else "")
+        if not symbol:
+            plan["other_rows"] += 1
+            continue
+        plan["rows_below"] += 1
+        plan["symbols"].append(symbol)
+        if symbol in block:
+            kind = "duplicate"
+        elif active is None:
+            kind = "unknown"
+        elif symbol in active:
+            kind = "kept_new"
+        else:
+            kind = "stale"
+        plan[kind].append(symbol)
+        if kind in ("duplicate", "stale"):
+            plan["clear_rows"].append(int(first_row) + offset)
+    return plan
+
+
+def _pf_tail_ranges(rows: Any, first_col: str, last_col: str) -> List[str]:
+    """PURE: closed rectangles over the block's columns, one per run of consecutive sheet rows."""
+    out: List[str] = []
+    run: List[int] = []
+    for row in sorted({int(r) for r in (rows or [])}):
+        if run and row == run[-1] + 1:
+            run.append(row)
+            continue
+        if run:
+            out.append(f"{first_col}{run[0]}:{last_col}{run[-1]}")
+        run = [row]
+    if run:
+        out.append(f"{first_col}{run[0]}:{last_col}{run[-1]}")
+    return out
+
+
+def _append_runlog_pf_tail(sheets: Any, spreadsheet_id: str, page: str, out: Dict[str, Any],
+                           plan: Dict[str, Any]) -> None:
+    """One best-effort, fail-open [PF-TAIL] _Run_Log line (the FW-3 channel shape) when rows with
+    a symbol stood under the block. The workbook is private: this line names them, which the
+    public log does not. Its own failure is annotated, never counted into _RUNLOG_APPEND_FAILS."""
+    if sheets is None or not plan.get("rows_below"):
+        return
+    try:
+        svc = sheets._get_service()
+        if not svc:
+            return
+        state = str(out.get("state") or "")
+        names = "; ".join("%s: %s" % (kind, ", ".join(plan.get(kind) or []))
+                          for kind in ("duplicate", "stale", "kept_new", "unknown") if plan.get(kind))
+        msg = ("%s %s | mode=%s state=%s block_rows=%s rows_below=%s other_rows=%s | %s | sheet rows %s"
+               % (_PF_TAIL_TAG, page, out.get("mode"), state, out.get("block_rows"),
+                  plan.get("rows_below"), plan.get("other_rows"), names,
+                  ", ".join(str(r) for r in plan.get("clear_rows") or []) or "-"))
+        details = _runlog_meta_json(json.dumps({
+            "mode": out.get("mode"), "state": state, "page": page,
+            "block_rows": out.get("block_rows"), "rows_below": plan.get("rows_below"),
+            "other_rows": plan.get("other_rows"), "duplicate": list(plan.get("duplicate") or []),
+            "stale": list(plan.get("stale") or []), "kept_new": list(plan.get("kept_new") or []),
+            "unknown": list(plan.get("unknown") or []), "clear_rows": list(plan.get("clear_rows") or []),
+            "cleared": out.get("cleared"), "remaining": out.get("remaining"),
+            "max_rows": out.get("max_rows"), "version": SCRIPT_VERSION}))
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        level = "INFO" if state in ("cleared", "kept") else "WARNING"
+        body = {"values": [[ts, level, "run_dashboard_sync", str(page or ""),
+                            state.upper(), msg, "", "", "", details]]}
+        _last_err = None
+        for _attempt in (1, 2):
+            try:
+                svc.spreadsheets().values().append(
+                    spreadsheetId=spreadsheet_id,
+                    range="'_Run_Log'!A1",
+                    valueInputOption="USER_ENTERED",
+                    insertDataOption="INSERT_ROWS",
+                    body=body,
+                ).execute()
+                _last_err = None
+                break
+            except Exception as _ae:
+                _last_err = _ae
+                time.sleep(1.0)
+        if _last_err is not None:
+            raise _last_err
+    except Exception as _e:
+        print("::warning::%s _Run_Log append FAILED for %s - %s"
+              % (_PF_TAIL_TAG, str(page or "?"), type(_e).__name__))
+
+
+def _pf_tail_after_write(sheets: Any, spreadsheet_id: str, page: str, start_cell: str,
+                         headers: Any, rows_matrix: Any, res: Any) -> Optional[Dict[str, Any]]:
+    """v6.76.0 [PF-TAIL]: after a complete in-place write of the ledger's cohort, read the rows
+    under the block and (enforce) clear the ones the block already holds or the ledger no longer
+    lists. Fail-open: it never changes res.status, the rows written or the exit code; what it
+    found is one log line, one warning of the result and one _Run_Log line. Returns its outcome
+    (None when off or not the portfolio page)."""
+    mode = _pf_tail_mode()
+    if mode == "off" or sheets is None or _guard_norm(page) != _guard_norm(_HOLDINGS_PAGE):
+        return None
+    n_rows = len(rows_matrix or [])
+    out: Dict[str, Any] = {"mode": mode, "state": "error", "block_rows": n_rows}
+    head = "%s %s | mode=%s block_rows=%d" % (_PF_TAIL_TAG, page, mode, n_rows)
+
+    def _say(text: str, warn: bool) -> None:
+        line = head + " | " + text
+        if warn:
+            res.warnings.append(line)
+            logger.warning(line)
+        else:
+            logger.info(line)
+
+    try:
+        if (str(getattr(res, "status", "") or "") != "success" or not n_rows
+                or int(getattr(res, "rows_written", 0) or 0) != n_rows):
+            out["state"] = "write_incomplete"
+            _say("not run: the write was not complete", False)
+            return out
+        m = re.match(r"^\$?([A-Za-z]+)\$?(\d+)$", str(start_cell or "").strip())
+        if not m or not headers:
+            out["state"] = "no_geometry"
+            _say("not run: the block's place on the sheet is not known", True)
+            return out
+        col0 = _a1_col_to_idx(m.group(1))
+        first_col, last_col = _idx_to_a1_col(col0), _idx_to_a1_col(col0 + len(headers) - 1)
+        first_row = int(m.group(2)) + 1 + n_rows
+        # The read starts ON the block's last row. That row exists (it was just written), so the
+        # range never starts beyond the sheet's grid, and what stands in it proves the place: no
+        # row is judged, let alone cleared, under a block that is not where this leg wrote it.
+        rng = f"{first_col}{first_row - 1}:{last_col}{max(_page_read_row_bound(), first_row)}"
+        grid = sheets.read_values(spreadsheet_id, page, rng)
+        if grid is None:
+            out["state"] = "unread"
+            _say("the rows under the block were not read; nothing cleared", True)
+            return out
+        sym_i = _guard_find_col(list(headers), _GUARD_SYMBOL_ALIASES)
+        wrote = [str(row[sym_i]).strip().upper() if isinstance(row, list) and 0 <= sym_i < len(row) else ""
+                 for row in (list(rows_matrix)[-1], grid[0] if grid else None)]
+        if not wrote[0] or wrote[0] != wrote[1]:
+            out["state"] = "unaligned"
+            _say("the block's last row is not where it was written; nothing cleared", True)
+            return out
+        below = grid[1:]
+        plan = _pf_tail_plan(headers, rows_matrix, below, first_row, None)
+        _holdings_register(plan["symbols"])          # a row left on the page is a holding too
+        out.update(rows_below=plan["rows_below"], other_rows=plan["other_rows"])
+        if not plan["rows_below"]:
+            out["state"] = "clean"
+            _say("rows_below=0 other_rows=%d | nothing under the block" % plan["other_rows"], False)
+            return out
+        # Something stands under the block. Read the ledger again, now: a row for a holding
+        # bought since this leg read the ledger must not be taken for an old one.
+        fresh = _read_cost_basis(sheets, spreadsheet_id)
+        plan = _pf_tail_plan(headers, rows_matrix, below, first_row, set(fresh) if fresh else None)
+        clear_rows = list(plan["clear_rows"])
+        out.update(duplicate=len(plan["duplicate"]), stale=len(plan["stale"]),
+                   kept_new=len(plan["kept_new"]), unknown=len(plan["unknown"]),
+                   to_clear=len(clear_rows), max_rows=_pf_tail_max())
+        counts = ("rows_below=%d (duplicate=%d stale=%d kept_new=%d unknown=%d) other_rows=%d"
+                  % (plan["rows_below"], out["duplicate"], out["stale"], out["kept_new"],
+                     out["unknown"], plan["other_rows"]))
+        where = "sheet rows " + ", ".join(str(r) for r in clear_rows)
+        if not fresh:
+            out["state"] = "ledger_unread"
+            _say(counts + " | the ledger was not readable at this moment; nothing cleared", True)
+        elif not clear_rows:
+            out["state"] = "kept"
+            _say(counts + " | nothing to clear", False)
+        elif mode != "enforce":
+            out["state"] = "would_clear"
+            _say(counts + " | would clear %s (observe: nothing cleared)" % where, True)
+        elif len(clear_rows) > out["max_rows"]:
+            out["state"] = "refused"
+            _say(counts + " | %d rows to clear exceed the bound %d; nothing cleared "
+                 "(TFB_SYNC_PF_TAIL_MAX)" % (len(clear_rows), out["max_rows"]), True)
+        else:
+            sheets.clear_ranges(spreadsheet_id, page, _pf_tail_ranges(clear_rows, first_col, last_col))
+            out["cleared"] = len(clear_rows)
+            again = sheets.read_values(spreadsheet_id, page, rng)
+            if again is None:
+                out["state"] = "cleared_unverified"
+                _say(counts + " | cleared %s; the rows were not read again" % where, True)
+            else:
+                left = _pf_tail_plan(headers, rows_matrix, again[1:], first_row, set(fresh))
+                out["remaining"] = len(left["clear_rows"])
+                out["state"] = "cleared" if not out["remaining"] else "cleared_partly"
+                _say(counts + " | cleared %s; remaining=%d" % (where, out["remaining"]),
+                     bool(out["remaining"]))
+        try:
+            _append_runlog_pf_tail(sheets, spreadsheet_id, page, out, plan)
+        except Exception:
+            pass
+        return out
+    except Exception as _te:
+        out["state"] = "error"
+        _say(("failed after the clear (%s)" if out.get("cleared") else "skipped (%s); nothing cleared")
+             % type(_te).__name__, True)
+        return out
 
 
 def _fixed_income_symbols() -> set:
@@ -14063,6 +14580,9 @@ async def _run_one_task(
             res.status = "failed"
             res.error = "Portfolio has no explicit requested holdings and rebuild is disabled; preserving prior portfolio."
             return res
+        if _is_portfolio:                    # v6.76.0 [HOLDINGS-MASK]: before any line can name them
+            _HOLDINGS_TASK.set(True)
+            _holdings_register(symbols)
 
         # v6.16.0: Market-page symbol read-back — refresh the symbols the user
         # has on the page instead of overwriting them with placeholder defaults.
@@ -15619,6 +16139,8 @@ async def _run_one_task(
             except Exception as e:
                 res.warnings.append(f"Clear failed: {e}")
 
+        if _is_portfolio:                # v6.76.0 [HOLDINGS-MASK]: what is written is on the page
+            _holdings_register_rows(headers, rows_matrix)
         # v6.45.0 R1: hold the write window (no-op unless armed; fail-open).
         _sync_hold_publish(sheets, spreadsheet_id, task.sheet_name)
         try:
@@ -15664,6 +16186,16 @@ async def _run_one_task(
                 res.status = "partial"
             if _critical_identity_failures:
                 fail_result_on_identity(res, _critical_identity_failures)
+
+            # --- v6.76.0 [PF-TAIL] rows left under the portfolio block --------
+            # Only the in-place path (--no-clear) of a ledger-sourced write:
+            # the clearing paths leave nothing under the block. Fail-open; it
+            # cannot change res.status. It runs before the read-back so that
+            # the read-back reads the page as this leg leaves it.
+            if _pf_cost_basis and not clear_before_write:
+                _pf_tail_after_write(sheets, spreadsheet_id, task.sheet_name,
+                                     start_cell, headers, rows_matrix, res)
+            # ---------------------------------------------------------------
 
             # --- v6.41.0 (W1A-6c) POST-WRITE READBACK ---------------------
             # The ONLY code in this program that reads a page after writing
@@ -15849,6 +16381,10 @@ async def main_async(argv: Optional[Sequence[str]] = None) -> int:
     if not tasks:
         logger.warning("No tasks selected.")
         return 0
+    # v6.76.0 [HOLDINGS-MASK]: a run of the portfolio page alone is about the
+    # holdings in every line; handlers added since import get the filter too.
+    _holdings_mask_install()
+    _holdings_scope(tasks)
 
     # clamp workers to tasks count
     workers = max(1, min(workers, len(tasks)))

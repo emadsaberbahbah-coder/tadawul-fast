@@ -265,11 +265,11 @@ def test_r8_the_summary_carries_the_field_only_when_the_writer_ran():
         d = s.to_dict()
         assert d["readiness_committed"] is value and list(d)[-1] == "readiness_committed"
         assert {k: v for k, v in d.items() if k != "readiness_committed"}.keys() == base.keys()
-    assert sync.RunSummary().readiness_committed is None and base["version"] == "6.75.0"
+    assert sync.RunSummary().readiness_committed is None and base["version"] == "6.76.0"
 
 
 def test_r8b_the_log_line():
-    tag = "[UPSTREAM-VERDICT v6.75.0]"
+    tag = "[UPSTREAM-VERDICT v6.76.0]"
     assert sync._readiness_line(True, RUN) == "%s readiness_committed=true | run=%s" % (tag, RUN)
     assert sync._readiness_line(False, RUN) == "%s readiness_committed=false | run=%s" % (tag, RUN)
     assert sync._readiness_line(None, RUN) == "" and sync._readiness_line(True, "local").endswith("| run=local")
@@ -342,7 +342,7 @@ def run_main(tmp_path, caplog, *, writer_returns=_UNPATCHED, writer_raises=None,
 
 
 def test_r9_the_run_reports_and_logs_what_the_writer_returned(tmp_path, caplog):
-    tag = "[UPSTREAM-VERDICT v6.75.0]"
+    tag = "[UPSTREAM-VERDICT v6.76.0]"
     code, report, lines, calls = run_main(tmp_path, caplog, writer_returns=True, env={"GITHUB_RUN_ID": RUN})
     assert code == 0 and report["summary"]["readiness_committed"] is True
     assert lines == [("INFO", "%s readiness_committed=true | run=%s" % (tag, RUN))]
@@ -366,7 +366,7 @@ def test_r9b_a_writer_that_did_not_run_leaves_the_v6740_report(tmp_path, caplog)
 def test_r9c_a_crash_in_the_writer_reads_false_and_cannot_sink_the_run(tmp_path, caplog):
     code, report, lines, calls = run_main(tmp_path, caplog, writer_raises=RuntimeError("synthetic crash"))
     assert code == 0 and report["summary"]["readiness_committed"] is False and len(calls) == 1
-    assert lines == [("WARNING", "[UPSTREAM-VERDICT v6.75.0] readiness_committed=false | run=local")]
+    assert lines == [("WARNING", "[UPSTREAM-VERDICT v6.76.0] readiness_committed=false | run=local")]
     assert any("pass skipped (error: synthetic crash)" in r.getMessage() for r in caplog.records)
 
 
@@ -384,14 +384,14 @@ def test_r9d_the_line_stands_before_sync_done_and_the_exit_code_reads_the_pages_
 
 # ---------------------------------------------------------------- R10 ------
 def test_r10_version_pins_header_and_lane():
-    assert sync.SCRIPT_VERSION == "6.75.0"
+    assert sync.SCRIPT_VERSION == "6.76.0"          # 6.76.0 (2026-12-11): HOLDINGS-MASK + PF-TAIL; this result is unchanged
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("run_dashboard_sync", "6.75.0", "dashboard sync")' in vd
+    assert '("run_dashboard_sync", "6.76.0", "dashboard sync")' in vd
     src = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")
-    head = src[:1500]
-    assert "DASHBOARD SYNC RUNNER (v6.75.0)" in head
+    head = src[:3200]                                # 6.76.0: one more section stands above
+    assert "DASHBOARD SYNC RUNNER (v6.76.0)" in head
     assert "v6.75.0 - the result says whether the readiness keys were committed (2026-12-09)" in head
-    assert "v6.74.0 - the readiness keys survive a busy workbook (2026-12-09)" in src[:2600]
+    assert "v6.74.0 - the readiness keys survive a busy workbook (2026-12-09)" in src[:4300]
     assert "# v6.75.0 (2026-12-09) - READINESS-RESULT" in src
     ci = (_REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_sync_readiness_committed.py" in ci
