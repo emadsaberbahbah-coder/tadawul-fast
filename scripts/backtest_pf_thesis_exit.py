@@ -1,7 +1,14 @@
 #!/usr/bin/env python3
 """scripts/backtest_pf_thesis_exit.py — P-169 EVIDENCE: the thesis-failure exit rule replayed on the program's own data
 ================================================================================
-VERSION 1.0.0 (2026-09-24) — READ-ONLY. Never writes a cell, never places an order.
+VERSION 1.0.1 (2026-12-11) — READ-ONLY. Never writes a cell, never places an order.
+
+v1.0.1 (2026-12-11) — NOT ON A PUBLIC RUNNER. The report lists every lot of the
+ledger with its symbol, its dates and its result, and prints it. On GitHub
+Actions the log, the run summary and the uploaded files of this repository are
+public, so --live and --export-dir refuse there (exit 2) and print why. The
+study itself is unchanged; --selftest runs anywhere. Run the replay on a
+private machine.
 
 WHY. The entry gate requires overall >= 68 and reliability >= 70; the HOLD side
 requires nothing, so a holding that no longer meets its own entry thesis stays
@@ -50,7 +57,7 @@ from dataclasses import dataclass, asdict
 from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Tuple
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 GRID_S = (60.0, 65.0, 68.0)
 GRID_N = (3, 5, 7)
 DEFAULT_S, DEFAULT_N = 60.0, 5
@@ -593,6 +600,17 @@ def _selftest() -> int:
 
 
 # ------------------------------------------------------------------ main
+def public_runner(env: Optional[Dict[str, str]] = None) -> bool:
+    """v1.0.1: True on a GitHub Actions runner, whose log, run summary and uploaded files are public."""
+    env = os.environ if env is None else env
+    return _s(env.get("GITHUB_ACTIONS")).lower() == "true"
+
+
+PUBLIC_RUNNER_REFUSAL = ("[THESIS-EXIT v%s] refused: this report lists every lot with its symbol, its dates and its "
+                         "result. A GitHub Actions run is public (log, run summary, uploaded files). "
+                         "Run it on a private machine." % VERSION)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--export-dir")
@@ -606,6 +624,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     a = ap.parse_args(argv)
     if a.selftest:
         return _selftest()
+    if (a.live or a.export_dir) and public_runner():
+        print(PUBLIC_RUNNER_REFUSAL)
+        return 2
     if a.live:
         sid = a.sheet_id or _s(os.getenv("DEFAULT_SPREADSHEET_ID")) or _s(os.getenv("SPREADSHEET_ID")) or _s(os.getenv("TARGET_SHEET_ID"))
         if not sid:

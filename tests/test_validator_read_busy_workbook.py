@@ -192,12 +192,12 @@ def test_b10_an_older_helper_keeps_the_v135_waits(monkeypatch):
 
 
 def test_b11_versions_manifest_ci_and_purity():
-    assert vd.SCRIPT_VERSION == "1.3.6" and sq.__version__ == "1.2.0"
-    head = (ROOT / "scripts/validate_dashboard.py").read_text(encoding="utf-8")[:2500]
-    assert "VALIDATOR (v1.3.6)" in head and "v1.3.6 (2026-12-09)" in head and "v1.3.5 (2026-11-21)" in head
+    assert vd.SCRIPT_VERSION == "1.3.7" and sq.__version__ == "1.2.0"   # 2026-12-11: 1.3.6 -> 1.3.7 (pin and head window only)
+    head = (ROOT / "scripts/validate_dashboard.py").read_text(encoding="utf-8")[:3800]
+    assert "VALIDATOR (v1.3.7)" in head and "v1.3.7 (2026-12-11)" in head and "v1.3.6 (2026-12-09)" in head and "v1.3.5 (2026-11-21)" in head
     assert "VERSION 1.2.0 (2026-12-09)" in (sq.__doc__ or "") and "VERSION 1.1.0 (2026-11-20)" in (sq.__doc__ or "")
     man = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("validate_dashboard", "1.3.6", ' in man and '("sheets_quota", "1.2.0", "sheets quota")' in man
+    assert '("validate_dashboard", "1.3.7", ' in man and '("sheets_quota", "1.2.0", "sheets quota")' in man
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_validator_read_busy_workbook.py" in ci
     code = (ROOT / "scripts/sheets_quota.py").read_text(encoding="utf-8").split('"""')[2]
