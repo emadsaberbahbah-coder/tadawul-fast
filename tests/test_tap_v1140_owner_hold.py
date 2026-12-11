@@ -279,7 +279,7 @@ def test_o9_workflow_pin_and_version():
     assert env["TFB_TAP_OWNER_HOLD"] == "${{ vars.TFB_TAP_OWNER_HOLD || 'on' }}"
     assert env["TFB_TAP_OWNER_HOLD_MAX_DAYS"] == "${{ vars.TFB_TAP_OWNER_HOLD_MAX_DAYS || '14' }}"
     assert env["TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT"] == "${{ vars.TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT || '15' }}"
-    assert tap.__version__ in ("1.14.0", "1.14.1", "1.15.0") and "1.14.0: [OWNER-HOLD]" in (tap.__doc__ or "")   # 1.14.1
+    assert tap.__version__ in ("1.14.0", "1.14.1", "1.15.0", "1.16.0") and "1.14.0: [OWNER-HOLD]" in (tap.__doc__ or "")   # 1.14.1
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (
         ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert "tests/test_tap_v1140_owner_hold.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

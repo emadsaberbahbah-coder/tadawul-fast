@@ -529,9 +529,9 @@ def test_s7_a_holding_to_verify_keeps_its_note_and_stands_on_no_word():
 
 # ----------------------------------------------------------------------------- version, pins, lanes
 def test_s8_version_pins_workflow_and_lane():
-    assert tap.__version__ == "1.15.0" and "1.15.0: [STOP-WORD]" in (tap.__doc__ or "")
+    assert tap.__version__ in ("1.15.0", "1.16.0") and "1.15.0: [STOP-WORD]" in (tap.__doc__ or "")   # 1.16.0 [EXIT-SET]
     read = lambda p: (ROOT / p).read_text(encoding="utf-8")  # noqa: E731
-    assert '("today_action_plan", "1.15.0", "today action plan")' in read("scripts/verify_deployment.py")
+    assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in read("scripts/verify_deployment.py")
     wf = read(".github/workflows/today_action_plan.yml")
     assert "TFB_TAP_STOP_WORD: ${{ vars.TFB_TAP_STOP_WORD || 'on' }}" in wf
     assert "tests/test_tap_v1150_stop_word.py" in read(".github/workflows/ci.yml")

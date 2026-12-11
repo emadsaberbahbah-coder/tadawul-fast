@@ -624,7 +624,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # for a stop: config/corporate_offers.json; TFB_TAP_OFFERS on).
     # 2026-12-06 (pin only): 1.14.0 -> 1.14.1 (the at-the-stop step says what the Exit Plan's state rule does).
     # 2026-12-09 (pin only): 1.14.1 -> 1.15.0 [STOP-WORD] (section B shows the Exit Plan's own stop-check word).
-    ("today_action_plan", "1.15.0", "today action plan"),
+    ("today_action_plan", "1.16.0", "today action plan"),
     ("plan_archive", "1.1.1", "plan archive"),
     ("ibkr_capture", "1.4.1", "ibkr capture"),   # 2026-12-05: 1.4.1 a buy without a usable price leaves the cash
     # unknown (1.4.0 "unread" orders hold cash; 1.3.0 "lots")
