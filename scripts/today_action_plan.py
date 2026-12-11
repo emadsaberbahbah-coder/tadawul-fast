@@ -4,6 +4,30 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.17.0 (2026-12-12)
+  1.17.0: [PLAN-CAUTION] THE BUY LINE SAYS WHAT THE PLAN'S CHECKS UNDER TEST SAY (owner, 12 Dec 2026 00:23
+          Riyadh: learn from the buy of 10 Dec and adopt what is needed). On 10 Dec the Daily Plan's row for its one
+          pick carried three notes of its checks under test - "confirmation: qualified on 0 of the last 2 market
+          session(s) - would wait", "cost: would wait - the round-trip commission would be <x>% of a <n>-share
+          ticket (limit 0.35%)" and "readiness: NOT READY". Those checks are in observe by earlier decisions, so the
+          plan listed the buy, and this page wrote "Buy <n> <SYM> with a limit between ... ; place the stop at ..."
+          with the three notes at the end of the Why cell, after some twenty others. The buy was made; nobody was
+          shown the notes where the order is read.
+          Now plan_cautions() reads, from the pick's plan row, every note of a check under test that says "would
+          wait" and the readiness line when it says NOT READY, and a buy whose row carries one says so first, in
+          the line that gives the order: "Before buying <SYM>: the plan's checks under test say wait or not ready -
+          not confirmed (qualified on 0 of the last 2 market session(s)); round-trip commission <x>% of the ticket
+          (limit 0.35%); readiness NOT READY. They do not bind, so the buy stays listed and the decision is yours.
+          Then: Buy ...". The Levels cell ends "checks under test: wait or not ready". The Final Decision cell (the
+          one other pages show) carries the step word for word, as it does for every step, so the main page's
+          orders line, the v2 pages and the plan of record show the notes with the order; a pick's own decision
+          sentence, used where it has no step, opens with "Checks under test say wait or not ready (...).". An
+          order already at IBKR - working, or larger than the plan - is told the same, and the run log counts such
+          buys (a count, no name).
+          A display of what the plan already wrote: no pick, size, level, order of steps, chip or status changes,
+          and a pick whose row carries no such note reads exactly as in 1.16.1. The notes are the Daily Plan's
+          (1.18.0 [CONFIRM], [GROUP-CAP] and [READY], 1.23.0 [SEAT-WAIT], 1.25.0 [COST]); with a check switched on
+          the plan itself holds the name and there is no note to show.
 v1.16.1 (2026-12-11)
   1.16.1: [COVER-CONFIRMED] A SELL STOP THE BROKER DOES NOT CONFIRM STILL COUNTS AS AN ORDER LEFT ON A CLOSED POSITION
           (built with ibkr_capture 1.5.0 and exit_plan 1.14.0; outside review R4 of 11 Dec 2026, question B1).
@@ -545,7 +569,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.16.1"
+__version__ = "1.17.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1493,6 +1517,57 @@ def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
     return "HOLD", "Hold; stop %s." % fmt(stop) if stop else "Hold."
 
 
+_CAUTION_CONFIRM = re.compile(r"^confirmation: qualified on (\d+) of the last (\d+) market session\(s\).* - would wait$")
+_CAUTION_COST = re.compile(r"(\d+(?:\.\d+)?)% of a (?:\d+-share ticket|ticket of any size)[^(]*\(limit (\d+(?:\.\d+)?)%\)")
+_CAUTION_OTHER = re.compile(r"^([a-z][a-z -]{1,24}): would wait\b\s*(.*)$")
+_WAIT_TAIL = " - would wait"
+
+
+def plan_cautions(labels: Any) -> List[str]:
+    """1.17.0 [PLAN-CAUTION] (pure): what the Daily Plan's checks under test say against a pick, read from its
+    plan row's notes (the plan joins them with " · "): one short clause per note that says "would wait" or
+    "NOT READY", in the plan's order, with or without the "[observe]" mark. The confirmation and commission notes
+    are put in a few words with their own figures; any other check's wait note is given in the plan's words; the
+    readiness line says NOT READY and, when it is about the target, which way. A note that says neither (READY,
+    a size the cost rule would give, the market's state, the rank) is not a caution. [] when there is none."""
+    out: List[str] = []
+    for note in text(labels).split(" · "):
+        plain = re.sub(r"^\[observe\]\s*", "", note.strip())
+        m = _CAUTION_CONFIRM.match(plain)
+        if m:
+            out.append("not confirmed (qualified on %s of the last %s market session(s))" % (m.group(1), m.group(2)))
+        elif plain.startswith("cost:") and "would wait" in plain:
+            c = _CAUTION_COST.search(plain)
+            out.append("round-trip commission %s%% of the ticket (limit %s%%)" % (c.group(1), c.group(2)) if c
+                       else "the plan's cost check would wait")
+        elif plain.startswith("readiness: NOT READY"):
+            tail = [w for w, mark in (("no target above the price", "no target:"),
+                                      ("its analyst target is a copy from an earlier sync",
+                                       "the target is a copy from an earlier sync")) if mark in plain]
+            out.append("readiness NOT READY" + (" (%s)" % " and ".join(tail) if tail else ""))
+        elif plain.endswith(_WAIT_TAIL):
+            out.append(plain[:-len(_WAIT_TAIL)])
+        else:
+            o = _CAUTION_OTHER.match(plain)
+            if o:
+                out.append(("%s would wait %s" % (o.group(1), o.group(2))).strip())
+    return out
+
+
+_CAUTION_LEVEL = " · checks under test: wait or not ready"
+
+
+def _placed_caution(said: str) -> str:
+    """1.17.0 [PLAN-CAUTION]: the sentence an order already at IBKR ends with when its pick carries a caution."""
+    return (" The plan's checks under test say wait or not ready: %s. They do not bind - the decision to keep the "
+            "order is yours." % said) if said else ""
+
+
+def caution_text(p: Dict[str, Any]) -> str:
+    """1.17.0 [PLAN-CAUTION]: the clauses of plan_cautions() for a pick as one phrase, "" when there is none."""
+    return "; ".join(plan_cautions(p.get("labels")))
+
+
 def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
     """(decision, what it means today) for a pick of today's plan - the buy rule of record."""
     st = p.get("status") or ""
@@ -1502,14 +1577,17 @@ def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
                 sum(q for _, q in p["placed"]), 0)) if p.get("placed") else "")
     if st == "OPEN" and p.get("qty"):
         if p.get("placed") and not p.get("placed_stale"):
-            return "BUY", "The buy order is working at IBKR (%s shares); nothing new to place." % fmt(
-                sum(q for _, q in p["placed"]), 0)
+            return "BUY", "The buy order is working at IBKR (%s shares); nothing new to place.%s" % (
+                fmt(sum(q for _, q in p["placed"]), 0),
+                " The plan's checks under test say wait or not ready (%s)." % caution_text(p) if caution_text(p) else "")
         if p.get("review_reason"):
             return "WATCH", "Do not buy yet: verify first - %s." % p["review_reason"]
         if p.get("unfunded"):
             return "WATCH", "Do not buy today: not funded (needs %s SAR, %s SAR left)." % (
                 fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0))
-        return "BUY", "Buy %s shares with a limit between %s and %s; place the stop at %s." % (
+        said = caution_text(p)                                      # 1.17.0 [PLAN-CAUTION]: the cell other pages show
+        return "BUY", "%sBuy %s shares with a limit between %s and %s; place the stop at %s." % (
+            "Checks under test say wait or not ready (%s). " % said if said else "",
             fmt(p["qty"], 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(p.get("stop")))
     if st == "OPEN":
         return "WATCH", "Do not buy yet: the plan gave it no share count."
@@ -2376,20 +2454,23 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
         why += "; " + p["labels"]
     do = "Buy %s %s with a limit between %s and %s; place the stop at %s." % (
         fmt(p["qty"], 0), p["symbol"], fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(p.get("stop")))
+    said = caution_text(p)                                          # 1.17.0 [PLAN-CAUTION]
     if p.get("placed") and p.get("order_excess"):                   # 1.10.0 [ORDER-SIZE]: cut it to the plan's size
         o_qty, plan_qty = p["order_excess"]
         o_px = ", ".join(sorted(set(fmt(px) if px is not None else "no limit" for px, _ in p["placed"])))
         return {"urgency": 4.85 + (p.get("rank") or 0) / 1000.0, "symbol": p["symbol"], "kind": "reduce",
                 "source": "Daily_Plan",
-                "do": "%s %s%s" % (
+                "do": "%s %s%s%s" % (
                     duplicate_text(p["symbol"], p["placed"], plan_qty) if order_duplicate(p["placed"], plan_qty) else
                     "Reduce the buy order for %s at IBKR from %s to %s shares - today's plan size (the limit %s "
                     "stays)." % (p["symbol"], fmt(o_qty, 0), fmt(plan_qty, 0), o_px),
                                         placed_stop_text(p, plan_qty),
                                         " Cash does not cover it: it needs %s SAR and %s SAR is left." % (
-                                            fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else ""),
-                "levels": "plan: %s shares · limit %s - %s · the order at IBKR: %s shares at %s" % (
-                    fmt(plan_qty, 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(o_qty, 0), o_px),
+                                            fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else "",
+                                        _placed_caution(said)),     # 1.17.0 [PLAN-CAUTION]
+                "levels": "plan: %s shares · limit %s - %s · the order at IBKR: %s shares at %s%s" % (
+                    fmt(plan_qty, 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(o_qty, 0), o_px,
+                    _CAUTION_LEVEL if said else ""),
                 "why": (("The same buy is working more than once; filled together they would buy more than the plan "
                          "sizes. " if order_duplicate(p["placed"], plan_qty) else
                          "The order was queued for an earlier plan; today's plan splits the same budget over its "
@@ -2398,19 +2479,25 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
         o_qty = sum(q for _, q in p["placed"])
         o_px = ", ".join(sorted(set(fmt(px) if px is not None else "no limit" for px, _ in p["placed"])))
         return {"urgency": 5 + (p.get("rank") or 0) / 1000.0, "symbol": p["symbol"], "kind": "placed", "source": "Daily_Plan",
-                "do": "The buy order for %s is working at IBKR: %s shares at %s. %s%s" % (
+                "do": "The buy order for %s is working at IBKR: %s shares at %s. %s%s%s" % (
                     p["symbol"], fmt(o_qty, 0), o_px, placed_stop_text(p, o_qty),
                     " Cash does not cover it: it needs %s SAR and %s SAR is left." % (
-                        fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else ""),
-                "levels": "plan: %s shares · limit %s - %s · %s" % (
+                        fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else "",
+                    _placed_caution(said)),     # 1.17.0 [PLAN-CAUTION]: an order already working is told too
+                "levels": "plan: %s shares · limit %s - %s · %s%s" % (
                     fmt(p["qty"], 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")),
-                    exit_set_levels(p) or "first target %s" % (fmt(p.get("tp1")) or "-")),      # 1.16.0 [EXIT-SET]
+                    exit_set_levels(p) or "first target %s" % (fmt(p.get("tp1")) or "-"),      # 1.16.0 [EXIT-SET]
+                    _CAUTION_LEVEL if said else ""),
                 "why": why.strip("; ")}
+    if said:                                    # 1.17.0 [PLAN-CAUTION]: said where the order is read, before the order
+        do = ("Before buying %s: the plan's checks under test say wait or not ready - %s. They do not bind, so the "
+              "buy stays listed and the decision is yours. Then: " % (p["symbol"], said)) + do
     if not verified:
         do = "Before buying, check the main page: its source pages were not verified at the cut. Then: " + do
     return {"urgency": 5 + (p.get("rank") or 0) / 1000.0, "symbol": p["symbol"], "do": do,
-            "levels": "price %s · %s" % (fmt(p.get("price")),                                    # 1.16.0 [EXIT-SET]
-                                         exit_set_levels(p) or "first target %s" % (fmt(p.get("tp1")) or "-")),
+            "levels": "price %s · %s%s" % (fmt(p.get("price")),                                  # 1.16.0 [EXIT-SET]
+                                           exit_set_levels(p) or "first target %s" % (fmt(p.get("tp1")) or "-"),
+                                           _CAUTION_LEVEL if said else ""),
             "why": why.strip("; "), "source": "Daily_Plan"}
 
 
@@ -3380,6 +3467,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     if k["stop_word"]:                                              # 1.15.0 [STOP-WORD]: counts only, no symbol
         _out("stop word (1.15.0, on): %s" % (stop_word_line(d)[0] or "the Exit Plan page carries no stop-check word: "
                                                                     "the Notes are this page's own reading"))
+    cautioned = [p for p in plan.get("picks") or [] if p.get("status") == "OPEN" and p.get("qty") and caution_text(p)]
+    if cautioned:                                                   # 1.17.0 [PLAN-CAUTION]: a count, no symbol
+        _out("plan cautions (1.17.0): %d open pick(s) carry a wait or not-ready note of the plan's checks under test - "
+             "said in the buy line" % len(cautioned))
     if extra is not None and extra.get("owner_mode"):               # 1.14.0 [OWNER-HOLD]: counts only, no symbol
         st = [h["owner"]["state"] for h in d["holdings"] if h.get("owner")]
         _out("owner decisions (%s): %s · %d row(s), %d ignored, %d symbol(s) whose newest row is not a hold · %d hold(s) "

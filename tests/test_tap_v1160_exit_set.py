@@ -232,7 +232,7 @@ def test_x7_a_pick_with_no_stop_gets_no_first_target(monkeypatch):
 
 # ----------------------------------------------------------------------------- X8
 def test_x8_version_pins_workflow_and_lane():
-    assert tap.__version__ in ("1.16.0", "1.16.1") and "1.16.0: [EXIT-SET]" in (tap.__doc__ or "")
+    assert tap.__version__ in ("1.16.0", "1.16.1", "1.17.0") and "1.16.0: [EXIT-SET]" in (tap.__doc__ or "")
     read = lambda p: (ROOT / p).read_text(encoding="utf-8")  # noqa: E731
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in read("scripts/verify_deployment.py")
     wf = read(".github/workflows/today_action_plan.yml")

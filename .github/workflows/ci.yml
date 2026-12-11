@@ -2,6 +2,14 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.162 (2026-12-12) -- THE BUY LINE SAYS WHAT THE PLAN'S CHECKS UNDER TEST SAY
+#
+# v1.1.162: run tests/test_tap_v1170_plan_caution.py with the action plan's
+# suites (today_action_plan 1.17.0 [PLAN-CAUTION]: a pick whose plan row
+# carries a "would wait" or NOT READY note of a check under test says so in
+# the line that gives the order, in its levels and in the Final Decision cell;
+# a pick without such a note reads as before).
+#
 # VERSION 1.1.161 (2026-12-11) -- A STOP ORDER IS COVER ONLY WHEN THE BROKER CONFIRMS IT
 #
 # v1.1.161: run tests/test_stop_cover_confirmed.py right after the stop-check
@@ -1903,6 +1911,7 @@ jobs:
             tests/test_tap_v1141_state_pause.py \
             tests/test_tap_v1150_stop_word.py \
             tests/test_tap_v1160_exit_set.py \
+            tests/test_tap_v1170_plan_caution.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
