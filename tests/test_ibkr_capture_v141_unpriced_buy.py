@@ -99,9 +99,9 @@ def test_b3_the_action_plan_falls_back_and_says_why():
 
 # ----------------------------------------------------------------------------- B4 version, pin, lane
 def test_b4_version_pin_lane():
-    assert ic.__version__ == "1.4.1" and "VERSION 1.4.1 (2026-12-05)" in (ic.__doc__ or "")
+    assert ic.__version__ in ("1.4.1", "1.5.0")                              # moved: 1.5.0 [COVER-CONFIRMED]
     assert "1.4.1 [UNPRICED-BUY]" in (ic.__doc__ or "")
-    assert '("ibkr_capture", "1.4.1", "ibkr capture")' in (ROOT / "scripts/verify_deployment.py").read_text(
+    assert '("ibkr_capture", "%s", "ibkr capture")' % ic.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
         encoding="utf-8")
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert "tests/test_ibkr_capture_v140_unread.py \\\n            tests/test_ibkr_capture_v141_unpriced_buy.py \\\n" in ci

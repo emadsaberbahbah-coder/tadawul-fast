@@ -4,7 +4,15 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
-v1.16.0 (2026-12-11)
+v1.16.1 (2026-12-11)
+  1.16.1: [COVER-CONFIRMED] A SELL STOP THE BROKER DOES NOT CONFIRM STILL COUNTS AS AN ORDER LEFT ON A CLOSED POSITION
+          (built with ibkr_capture 1.5.0 and exit_plan 1.14.0; outside review R4 of 11 Dec 2026, question B1).
+          ibkr_capture 1.5.0 keeps under "stops" only the sell stops whose row confirms a working order with shares
+          left, and the others under "stops_unsure". This page's protection figures (the broker's stop, the shares
+          it covers, the stop attached to a working buy) read "stops", so an unconfirmed order no longer reads as
+          protection. The one place that asks the opposite question - what may still sell on a position the broker
+          closed today (Codex P1, #1039: such an order can open a short) - now reads both keys, as it did before
+          1.5.0 split them. No level, action, size, row or sentence changes when every stop is confirmed.
   1.16.0: [EXIT-SET] A BUY ROW SHOWS THE EXIT PLAN'S FIRST TARGET, AND CALLS THE FORECAST A FORECAST (full review of
          11 Dec 2026, item D3; built under the owner's "start the next"). The page showed a pick's "first target" in
          two places - the levels of its buy step and the First target column of section C - and both carried the
@@ -521,7 +529,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.16.0"
+__version__ = "1.16.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1912,6 +1920,8 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
             h["closed_at_broker"] = True                            # 0 shares, with a P&L for the day
             # a sell order still working on a closed position can open a short (Codex P1, #1039)
             h["open_sells"] = ([("stop", px, q) for px, q in (cap.get("stops") or {}).get(h["symbol"], [])] +
+                               # 1.16.1 [COVER-CONFIRMED]: a stop that is not confirmed may still sell
+                               [("stop", px, q) for px, q, _why in (cap.get("stops_unsure") or {}).get(h["symbol"], [])] +
                                [("limit", px, q) for px, q in (cap.get("limits") or {}).get(h["symbol"], [])])
     return out
 
