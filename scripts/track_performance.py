@@ -2,7 +2,7 @@
 """
 scripts/track_performance.py
 ===========================================================
-TADAWUL FAST BRIDGE – ADVANCED PERFORMANCE ANALYTICS ENGINE (v6.55.1)
+TADAWUL FAST BRIDGE – ADVANCED PERFORMANCE ANALYTICS ENGINE (v6.56.0)
 ===========================================================
 
 Why this revision (v6.18.0 vs v6.17.0) — COHORT RESCUE
@@ -2001,8 +2001,22 @@ from urllib.error import HTTPError, URLError
 #   TFB_TP_CAPACITY_LIMIT is now 20000000 (the override and its 1,000,000
 #   floor are unchanged). ZERO functions removed, none added.
 #   ROLLBACK: set TFB_TP_CAPACITY_LIMIT=10000000.
+# v6.56.0 (2026-12-11) [LEDGER-MASK]: THE PUBLIC LOG NAMES NO LOT OF THE LEDGER.
+#   WHY: this repository is public, so this script's output (the log of
+#   track_performance.yml and of the sync job) is public. The run of 11 Dec
+#   printed the trend line of each recorded holding, and
+#   "[v6.40.0 COVERAGE] ... cut=<closed-lot symbols>".
+#   WHAT: every symbol of _Portfolio_CostBasis (active and closed lots) is
+#   replaced by "[holding]" in everything this process prints or logs
+#   (scripts/public_symbol_mask.py 1.0.0). The ledger is read once at the entry
+#   point for that; when it cannot be read, every symbol with an exchange suffix
+#   is hidden for the run. Only text is changed: no record, score, snapshot,
+#   export or tab. The workbook is private and keeps the names.
+#   SWITCH: TFB_TRACK_LEDGER_MASK, default on. 0 prints as v6.55.1 did.
+#   Functions removed: none. Added: _ledger_mask_enabled, _ledger_mask_register,
+#   _ledger_mask_text, _ledger_mask_prepare.
 _CA_REBASED_TAG = "ca_adjusted"     # core.corporate_actions.APPLIED_TAG
-SCRIPT_VERSION = "6.55.1"
+SCRIPT_VERSION = "6.56.0"
 # -----------------------------------------------------------------------------
 # v6.39.0 (2026-09-21) - P-158 TARGET-UNIT SENTRY (S-1 criterion 4 measures
 # the forecast again)
@@ -2741,6 +2755,7 @@ def _load_costbasis_symbols(spreadsheet_id: str) -> List[str]:
                     "%s costbasis: kept %d symbol(s), rejected %d non-symbol cell(s)",
                     _SG_TAG, len(out), rejected,
                 )
+            _ledger_mask_register(out)                         # v6.56.0
             return out
         out: List[str] = []
         seen: set = set()
@@ -2752,6 +2767,7 @@ def _load_costbasis_symbols(spreadsheet_id: str) -> List[str]:
                 seen.add(sym)
                 out.append(sym)
         _LAST_COSTBASIS_REJECTED = 0
+        _ledger_mask_register(out)                             # v6.56.0
         return out
     except Exception as e:
         logger.debug("cost-basis symbol read skipped: %s", e)
@@ -2825,6 +2841,7 @@ def _load_costbasis_symbols_by_status(spreadsheet_id: str) -> Optional[Tuple[Lis
         active, closed = _extract_costbasis_by_status(ws.get_all_values() or [])
         if not active and not closed:
             return None
+        _ledger_mask_register(list(active) + list(closed))     # v6.56.0: before any line can name them
         return active, closed
     except Exception as e:
         logger.debug("cost-basis by-status read skipped: %s", e)
@@ -2985,6 +3002,7 @@ else:
 # Utilities
 # =============================================================================
 def _out(s: str) -> None:
+    s = _ledger_mask_text(s)                # v6.56.0 [LEDGER-MASK]
     sys.stdout.write(s + "\n")
 
 
@@ -3101,6 +3119,92 @@ def _a1_range(start_col: int, start_row: int, end_col: int, end_row: int) -> str
 # v6.8.0: calibration math (pure, unit-tested)
 # ---------------------------------------------------------------------------
 from scripts.performance_math import _Z95, shrink_factor, wilson_interval  # noqa: E402,F401
+
+# -----------------------------------------------------------------------------
+# v6.56.0 (2026-12-11) [LEDGER-MASK] - THE PUBLIC LOG NAMES NO LOT OF THE LEDGER
+# The symbols of _Portfolio_CostBasis are private. They are kept here for the
+# life of the process and replaced by "[holding]" in what the process prints
+# and logs. Nothing is installed at import: _ledger_mask_prepare() runs from
+# async_main(), puts the filter on the root handlers, wraps the two standard
+# streams and reads the ledger once so that the first line is already covered.
+# -----------------------------------------------------------------------------
+try:
+    from scripts import public_symbol_mask as _psm  # noqa: E402
+except Exception:  # pragma: no cover - the helper ships beside this file
+    _psm = None  # type: ignore[assignment]
+
+_LEDGER_MASK_TAG = "[LEDGER-MASK v6.56.0]"
+_LEDGER_MASK = _psm.SymbolMask() if _psm is not None else None
+_LEDGER_MASK_STATE: Dict[str, Any] = {"state": "idle"}
+
+
+def _ledger_mask_enabled() -> bool:
+    """v6.56.0 switch. DEFAULT ON; TFB_TRACK_LEDGER_MASK=0/false/off/no prints as v6.55.1 did."""
+    return (os.getenv("TFB_TRACK_LEDGER_MASK") or "1").strip().lower() not in {"0", "false", "off", "no"}
+
+
+def _ledger_mask_register(symbols: Any) -> int:
+    """Keep the given ledger symbols as private (this process only). Returns how many are known.
+    Never throws: a ledger read must never fail because of the mask."""
+    try:
+        if _LEDGER_MASK is None:
+            return 0
+        return int(_LEDGER_MASK.register(symbols))
+    except Exception:
+        return 0
+
+
+def _ledger_mask_text(text: Any) -> Any:
+    """One public text with the ledger's symbols replaced by "[holding]"."""
+    try:
+        if _LEDGER_MASK is None or not _ledger_mask_enabled():
+            return text
+        return _LEDGER_MASK.mask(text)
+    except Exception:
+        return text
+
+
+def _ledger_mask_prepare(spreadsheet_id: Any) -> str:
+    """Entry point only. Installs the mask and reads the ledger once. Returns the state:
+    off | ledger_read | ledger_unread | unavailable. Never throws."""
+    state = "unavailable"
+    try:
+        if not _ledger_mask_enabled():
+            state = "off"
+        elif _LEDGER_MASK is not None and _psm is not None:
+            _psm.install(_LEDGER_MASK)
+            try:
+                if _load_costbasis_symbols_by_status(_safe_str(spreadsheet_id)) is None:
+                    _load_costbasis_symbols(_safe_str(spreadsheet_id))
+            except Exception:
+                pass
+            if len(_LEDGER_MASK) > 0:
+                state = "ledger_read"
+            else:
+                _LEDGER_MASK.fail_closed()
+                state = "ledger_unread"
+    except Exception:
+        try:
+            if _LEDGER_MASK is not None:
+                _LEDGER_MASK.fail_closed()
+                state = "ledger_unread"
+        except Exception:
+            state = "unavailable"
+    _LEDGER_MASK_STATE["state"] = state
+    try:
+        if state == "ledger_read":
+            logger.info("%s on | ledger symbols known=%d | every line of this run",
+                        _LEDGER_MASK_TAG, len(_LEDGER_MASK))
+        elif state == "ledger_unread":
+            logger.warning("%s on | the ledger could not be read: every symbol with an exchange suffix "
+                           "is hidden in this run", _LEDGER_MASK_TAG)
+        elif state == "off":
+            logger.info("%s off (TFB_TRACK_LEDGER_MASK)", _LEDGER_MASK_TAG)
+        else:
+            _out("::warning::%s helper not available: the log of this run is NOT masked" % _LEDGER_MASK_TAG)
+    except Exception:
+        pass
+    return state
 
 
 class FullJitterBackoff:
@@ -12467,6 +12571,8 @@ async def async_main() -> int:
             "TRACK_SHEET_ID / DEFAULT_SPREADSHEET_ID."
         )
         return 1
+
+    _ledger_mask_prepare(app.spreadsheet_id)        # v6.56.0 [LEDGER-MASK]: before the first line about a symbol
 
     def _sig_handler(_signum, _frame):
         app.stop()

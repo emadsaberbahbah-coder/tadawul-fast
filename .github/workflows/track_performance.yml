@@ -1,5 +1,20 @@
 name: 📈 TFB Performance Clock (record + audit + calibrate)
 
+# VERSION 1.0.8 (2026-12-11) -- THE LOG NAMES NO LOT OF THE LEDGER; PER-SYMBOL FILES STAY HOME
+# WHY: this repository is public, so the log and the uploaded files of this
+# workflow are public. The log of 11 Dec printed the trend line of each
+# recorded holding and the symbols of closed lots; the upload carried the
+# per-symbol exports (every tracked symbol with its origin, the ledger's lots
+# included), kept 14 days.
+# WHAT: track_performance.py v6.56.0 [LEDGER-MASK] replaces the ledger's symbols
+# by "[holding]" in everything it prints (TFB_TRACK_LEDGER_MASK, default on,
+# mapped below and in daily_sync.yml). The upload keeps the masked log, the
+# activation receipt and the CLI help witness; the per-symbol exports are no
+# longer uploaded. The workbook keeps all of the data. Nothing the tracker
+# records, scores or writes changes.
+# Rollback: TFB_TRACK_LEDGER_MASK=0 (the log prints as before); git revert
+# for the upload list.
+#
 # VERSION 1.0.7 (2026-11-02) -- ARCHIVE BARS, DUE-ONLY PRICING, A POST-US-CLOSE SLOT
 # WHY (owner, 2 Nov 2026 00:13 Riyadh: "learning is slow ... improve today,
 # results tomorrow"): Performance_Log holds 13,856 active forecast records
@@ -482,6 +497,13 @@ jobs:
           # '[v6.49.0 BOARD-COVERAGE] board=n new=k ghosts=g' job-log line and
           # Origin Tab 'Decision_Board' in Signal_History. ROLLBACK: unset / 0.
           TFB_TRACK_BOARD_SYMBOLS: ${{ vars.TFB_TRACK_BOARD_SYMBOLS || 'off' }}
+          # (2026-12-11) v6.56.0 [LEDGER-MASK]: every symbol of _Portfolio_CostBasis (active
+          # and closed lots) is replaced by "[holding]" in what the tracker prints and logs.
+          # This repository is public, so is this log. Default on. Mirrored VERBATIM
+          # in daily_sync.yml (ENV PARITY). Read-back: the job-log line
+          # '[LEDGER-MASK v6.56.0] on | ledger symbols known=n'. ROLLBACK: set the
+          # repository variable TFB_TRACK_LEDGER_MASK to 0 (prints as v6.55.1 did).
+          TFB_TRACK_LEDGER_MASK: ${{ vars.TFB_TRACK_LEDGER_MASK || '1' }}
           # GOOGLE_SHEETS_CREDENTIALS accepts JSON *or* base64(JSON); prefer the
           # plain secret, fall back to the _B64 variant if that is the one set.
           GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
@@ -565,15 +587,15 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: tfb-performance-clock-${{ github.run_id }}
+          # 2026-12-11 (privacy): the per-symbol exports (performance, signal trends, signal
+          # publications, calibration, dropped duplicates) are no longer uploaded. This repository
+          # is public, so are its uploads, and those files list every tracked symbol with its
+          # origin, the ledger's lots included. The workbook keeps the data. The log below is
+          # masked by track_performance.py v6.56.0 [LEDGER-MASK].
           path: |
             perf_clock_*.log
             tracker_activation_receipt.json
             tracker_cli_help.txt
-            *_performance*.json
-            *_signal_trends.json
-            *_signal_publications.json
-            *_calibration.json
-            dropped_duplicates_*.csv
           retention-days: 14
           if-no-files-found: warn
 
