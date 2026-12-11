@@ -142,6 +142,38 @@ def test_fail_closed_hides_every_suffixed_symbol():
         assert mask.mask(text) == text, text
 
 
+def test_every_shape_the_tracker_accepts_is_registered_and_masked():
+    """Review of #1239: the tracker's shape accepts a caret-prefixed symbol; the mask must keep it too."""
+    import random
+    shapes = ["^ZZ225", "^Z", "ZZ=F", "ZZZYYY=X", "ZZ-YYY", "ZZ.B", "0005.HK", "ZZ-A.US", "Z", "9", "ZZ.YY.XX", "^ZZ.Q-1"]
+    rng = random.Random(20261211)
+    first, rest = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789^", "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789.-=^"
+    shapes += [rng.choice(first) + "".join(rng.choice(rest) for _ in range(rng.randint(0, 14))) for _ in range(600)]
+    for shape in shapes:
+        assert tp._valid_symbol_shape(shape), shape
+        mask = psm.SymbolMask()
+        assert mask.register([shape]) == 1, shape
+        assert mask.mask("x %s y" % shape) == "x [holding] y", shape
+        assert mask.mask("cut=%s,MK01.US" % shape) == "cut=[holding],MK01.US", shape
+    assert psm.FORM_RE.pattern.startswith("[A-Z0-9^]")
+
+
+def test_a_caret_symbol_in_a_mixed_ledger_is_masked_in_the_table():
+    mask = psm.SymbolMask()
+    mask.register(["PF01.SR", "^PF225", "PF=F"])
+    assert mask.mask("^PF225       HOLD - stable 3d") == "[holding]       HOLD - stable 3d"
+    assert mask.mask("PF=F BUY; ^pf225; x^PF225; ^PF2250") == "[holding] BUY; [holding]; x^PF225; ^PF2250"
+
+
+def test_fail_closed_hides_caret_and_equals_forms_too():
+    mask = psm.SymbolMask()
+    mask.fail_closed()
+    assert mask.mask("^MK225 up, MK=F down, MKAAA=X flat") == "[holding] up, [holding] down, [holding] flat"
+    for text in ("a^b and x^2", "key=value", "TFB_TRACK_LEDGER_MASK=ON", "ratio=0.5 n=3", "2^10",
+                 "ABC.DEf DATA.CSVx MK01.US_1 MK01.US-1 MK01.US.x", "^MK225x ^MK225_1 MK=Fx MK=F_1"):
+        assert mask.mask(text) == text, text                             # a longer token is not a symbol
+
+
 def test_register_never_throws():
     mask = psm.SymbolMask()
 

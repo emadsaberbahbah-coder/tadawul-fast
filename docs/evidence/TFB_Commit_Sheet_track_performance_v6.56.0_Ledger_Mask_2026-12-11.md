@@ -53,11 +53,15 @@ and its artifact holds three files.
 
 ## Tests
 
-`tests/test_tracker_ledger_mask.py`: 33 functions, 44 cases. They cover the helper's rules one by one, a ledger of 1,600 symbols checked symbol by symbol, the three ledger reads, an unreadable ledger, the switch, a missing helper, the entry point's order, both workflows and a fresh process (importing installs nothing).
+`tests/test_tracker_ledger_mask.py`: 36 functions, 47 cases. They cover the helper's rules one by one, a ledger of 1,600 symbols checked symbol by symbol, the three ledger reads, an unreadable ledger, the switch, a missing helper, the entry point's order, both workflows and a fresh process (importing installs nothing).
 
 The tracker's real entry point was run in a process with an invented ledger: the log line, the printed table, a plain `print` and a traceback all came out masked; with the switch off they printed as before.
 
-Undoing the change in 53 ways: 52 fail a test. The one that does not is the sort order inside one pattern group, which the token boundaries make irrelevant.
+Undoing the change in 58 ways: 57 fail a test. The one that does not is the sort order inside one pattern group, which the token boundaries make irrelevant.
+
+## Review finding, fixed in this change
+
+The automated review of the first push found that the tracker accepts a symbol written with a leading caret, while the mask would not have kept one. That was right. The mask now keeps every shape the tracker's own rule accepts: 600 shapes drawn from that rule are registered and masked one by one. The fail-closed rule also covers caret-prefixed and `CODE=X` tokens.
 
 ## For the owner
 

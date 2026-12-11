@@ -19,7 +19,8 @@ WHAT.
                     ordinary word of a log line ("ALL", "ON", "KEY": replacing
                     such a word where it stands would point at the holding).
   fail_closed()     for a run that could not read the ledger: every capital
-                    token with an exchange suffix is replaced, known or not.
+                    token with an exchange suffix, every caret-prefixed token
+                    and every "CODE=X" token is replaced, known or not.
   MaskFilter        a logging filter for handlers: rewrites a record's message,
                     exception text and stack text; never drops a record.
   MaskedStream      a text stream whose writes are masked (print, sys.stdout).
@@ -42,10 +43,14 @@ VERSION = "1.0.0"
 MASKED = "[holding]"
 MAX_FORMS = 50000
 CHUNK = 400
-FORM_RE = re.compile(r"[A-Z0-9][A-Z0-9.=^:-]{0,23}")
-# every capital token that carries an exchange suffix (the fail-closed rule)
+# Every shape a ledger reader accepts as a symbol must be accepted here too: an index or a rate
+# may be written with a leading caret ("^ZZ225"), a future or a pair with "=" ("ZZ=F").
+FORM_RE = re.compile(r"[A-Z0-9^][A-Z0-9.=^:-]{0,23}")
+# The fail-closed rule: every capital token that carries an exchange suffix, every caret-prefixed
+# token and every "CODE=X" token.
 ANY_SUFFIXED_RE = re.compile(
-    r"(?<![A-Za-z0-9._-])[A-Z0-9][A-Z0-9-]{0,11}\.[A-Z]{1,4}(?![A-Za-z0-9_-]|\.[A-Za-z0-9])")
+    r"(?<![A-Za-z0-9._-])(?:[A-Z0-9][A-Z0-9-]{0,11}\.[A-Z]{1,4}|\^[A-Z0-9][A-Z0-9.-]{0,13}|[A-Z0-9]{1,10}=[A-Z]{1,2})"
+    r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])")
 # Capitals that stand in log lines as ordinary words. A symbol whose bare code is
 # one of them is masked in the form it was given, not as the bare word.
 PLAIN_WORDS = frozenset("""
