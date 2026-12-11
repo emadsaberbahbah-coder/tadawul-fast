@@ -49,7 +49,7 @@ def test_rw_v100_risk_watch_native_harness():
         pytest.skip("node is not installed")
     result = subprocess.run([node, str(HARNESS)], cwd=ROOT, capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.rstrip().endswith("PASS 19/19"), result.stdout[-2000:]
+    assert result.stdout.rstrip().endswith("PASS 24/24"), result.stdout[-2000:]      # 19 of 1.0.0 and W19 to W23 of 1.1.0
 
 
 def _result(symbol, shares, entry, last, stop, target, atr_pct, broker, action="HOLD"):
@@ -184,7 +184,7 @@ def test_the_holiday_list_holds_the_repositorys_own():
 
 def test_source_says_what_it_does():
     src = SOURCE.read_text(encoding="utf-8")
-    assert " * Version: 1.0.0 (2026-11-26)" in src and "var RW_VERSION = '1.0.0';" in src
+    assert " * Version: 1.1.0 (2026-12-11)" in src and "var RW_VERSION = '1.1.0';" in src      # moved by 1.1.0
     assert "everyMinutes(every)" in src and "EVERY_MIN: 5," in src
     # it sends e-mail and reads Yahoo; it calls nothing else
     assert src.count("UrlFetchApp.") == 1 and "UrlFetchApp.fetchAll(reqs)" in src
@@ -211,3 +211,43 @@ def test_no_new_google_service_so_no_new_authorization():
     # the calls that carry a scope of their own are already made elsewhere
     for call in ("MailApp.sendEmail(", "UrlFetchApp.fetch", "Session.getEffectiveUser().getEmail()", "ScriptApp.newTrigger("):
         assert call in others, call
+
+
+def test_v110_the_watch_reads_the_stop_check_word_the_exit_plan_writes():
+    """1.1.0 [STOP-CHECK]: the word is read from the page the Exit Plan's own page_rows builds, in its 17th column; the
+    four words that are an e-mail are words the Exit Plan can write; every symbol here is invented."""
+    src = SOURCE.read_text(encoding="utf-8")
+    words = re.findall(r"^  '([A-Z ]+)': \{ code: 'STOP_[A-Z]+',", src, re.M)
+    assert words == ["NO STOP", "PART COVERED", "OVER COVERED", "CONFLICT"] and set(words) <= set(xp.STOP_CHECK_WORDS)
+    assert "get(row, '%s')" % xp.STOP_CHECK_COLUMN in src and xp.STOP_CHECK_COLUMN == "Stop check"
+    results = [dict(_result("QQA.US", 10, 100.0, 100.0, 92.0, 108.0, 2.0, 92.0), stop_check="ALIGNED"),
+               dict(_result("QQB.US", 20, 50.0, 50.0, 46.0, 54.0, 2.0, None), stop_check="NO STOP"),
+               dict(_result("QQD.US", 30, 30.0, 30.0, 27.6, 32.4, 2.0, 27.6), stop_check="PART COVERED")]
+    info = {"headline": "As of 2026-11-25 08:35 Riyadh · daily bars to 2026-11-24 · broker orders from the IBKR capture of "
+                        "2026-11-25 08:05 Riyadh", "summary": "Today: HOLD 3"}
+    on = xp.page_rows(results, [], info, dict(xp.knobs(), stop_check="on"))
+    head = next(r for r in on if r and r[0] == "Symbol" and "Stop" in r)
+    assert head[-1] == xp.STOP_CHECK_COLUMN and len(head) == 17
+    assert "PAGE_COLS: %d," % len(head) in src                                     # the watch reads that many columns
+    got = _node(LOAD + "console.log(JSON.stringify(ctx.rwHoldingsCore_(inp.page, [], null)));", {"page": on})
+    assert {h["symbol"]: h["stopCheck"] for h in got["list"]} == {"QQA.US": "ALIGNED", "QQB.US": "NO STOP", "QQD.US": "PART COVERED"}
+    alerts = _node(LOAD + "const lv=ctx.rwHoldingsCore_(inp.page, [], null), mkt={tradingDay:true};"
+                          "console.log(JSON.stringify(lv.list.map(h=>ctx.rwStopCheckCore_(h, mkt, 'pre', lv.asOf)).filter(a=>a)"
+                          ".map(a=>[a.code, a.symbol])));", {"page": on})
+    assert alerts == [["STOP_NONE", "QQB.US"], ["STOP_PART", "QQD.US"]]
+    off = xp.page_rows(results, [], info, dict(xp.knobs(), stop_check="off"))      # the column is not written: no word, no alert
+    got = _node(LOAD + "const lv=ctx.rwHoldingsCore_(inp.page, [], null), mkt={tradingDay:true};"
+                       "console.log(JSON.stringify({words: lv.list.map(h=>h.stopCheck), "
+                       "alerts: lv.list.map(h=>ctx.rwStopCheckCore_(h, mkt, 'pre', lv.asOf)).filter(a=>a).length}));", {"page": off})
+    assert got == {"words": ["", "", ""], "alerts": 0}
+
+
+def test_v110_version_and_the_names_other_tests_hold():
+    src = SOURCE.read_text(encoding="utf-8")
+    assert " * Version: 1.1.0 (2026-12-11)\n" in src and "var RW_VERSION = '1.1.0';" in src
+    assert "var RW_OFFER_RE_ = /the sale is the owner's manual decision/i;" in src      # tests/test_exit_plan_v1130_stop_check.py
+    assert "/^HOLDINGS \\((\\d+)\\)/" in src                                          # tests/test_exit_plan.py
+    assert "PROP_SKIP: 'TFB_RISK_WATCH_SKIP'" in src and "stale_runs: 3," in src and "stale_open_min: 15," in src
+    early = re.search(r"var RW_EARLY_ = \[([^\]]+)\];", src).group(1)
+    assert [d.strip(" '") for d in early.split(",")] == ["2026-11-27", "2026-12-24", "2027-11-26"]
+

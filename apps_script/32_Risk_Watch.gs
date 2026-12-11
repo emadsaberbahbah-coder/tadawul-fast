@@ -2,7 +2,32 @@
  * 32_Risk_Watch.gs
  * Emad Bahbah Financial Advisor - risk watch: an e-mail within minutes when a holding nears its stop or its target,
  * falls sharply, or sits exposed at the open
- * Version: 1.0.0 (2026-11-26)
+ * Version: 1.1.0 (2026-12-11)
+ *   1.1.0: TWO THINGS THE WATCH DID NOT SAY (full review of 11 Dec 2026, item D4).
+ *          [STOP-CHECK] A HOLDING WITH NO STOP AT THE BROKER. On 10 Dec a share bought in the session stood overnight
+ *          with no stop order at the broker; the pages said so and no e-mail did. Before the open the watch skipped
+ *          every holding without a broker stop, and in the session it measured the price against the Exit Plan's stop
+ *          without saying that nothing would sell there. The Exit Plan (1.13.0) writes one word per holding in the
+ *          17th column of its HOLDINGS table, "Stop check", from the broker's own orders. The watch now reads that
+ *          column and e-mails, once a day per holding, when the word is one of four: NO STOP (no stop order works for
+ *          it), PART COVERED (the stops cover part of the shares), OVER COVERED (the stops cover more shares than are
+ *          held) or CONFLICT (a stop works above the level the Exit Plan's state rule holds to). Before the open and
+ *          in the session; never for a holding kept under a cash offer; never when the column is absent or empty. The
+ *          word is the Exit Plan's, as of its page: a stop placed after it is seen at the Exit Plan's next run, and
+ *          the e-mail says so.
+ *          [STALE] A PRICE THAT READS AND IS NOT FRESH. In the session a trading day is proven by the S&P 500 fund's
+ *          own trade of the last 10 minutes. When the fund's chart reads but its last trade is older (a feed that
+ *          lags or repeats an old answer), the day read "not trading": no rule ran and no health alert was raised,
+ *          because PRICES counts only an answer that does not read. On 10 Dec the fund fell 2.9% and one holding more
+ *          than 4%, and no e-mail was sent; the cause is not established (the watch's own tab and log say which run
+ *          read what). This state is now named: on a weekday that is not a listed holiday, from 15 minutes after
+ *          the open to the close (13:00 New York on a listed early close), three runs in a row with a fund price that
+ *          reads and is not fresh raise STALE once a day, with the time of the last trade.
+ *          WHAT IT STILL CANNOT SAY: a watch that does not run cannot report it. The first line of the Risk_Watch tab
+ *          carries the time of the last run; tfbRiskWatchStatus shows the trigger, the mode and the mail quota.
+ *          TFB_RISK_WATCH_SKIP = comma list of the new rules to leave out (STOP_CHECK, STALE); empty = both run.
+ *          New limits in TFB_RISK_WATCH_CFG: stale_runs (3), stale_open_min (15).
+ *          Rollback: TFB_RISK_WATCH_SKIP = STOP_CHECK,STALE (the rules of 1.0.0), or the 1.0.0 file.
  *   1.0.0: WHY (owner, Thu 26 Nov 2026 09:36 Riyadh, in Arabic: does the system study and adjust take-profit and
  *          stop-loss more precisely, faster and directly, so that what happened yesterday is not repeated - and can an
  *          e-mail or alerts be sent at once when that risk exists?).
@@ -63,7 +88,7 @@
  *          Rollback: TFB_RISK_WATCH = off, or tfbRemoveRiskWatchTrigger.
  * ES5 only; ASCII only.
  */
-var RW_VERSION = '1.0.0';   // lockstep with the header
+var RW_VERSION = '1.1.0';   // lockstep with the header
 
 var RW_ = {
   HANDLER: 'rwTick',
@@ -75,6 +100,7 @@ var RW_ = {
   PROP_STATE: 'TFB_RISK_WATCH_STATE',
   PROP_HOLIDAYS: 'TFB_RISK_WATCH_HOLIDAYS',
   PROP_EVERY: 'TFB_RISK_WATCH_EVERY_MIN',
+  PROP_SKIP: 'TFB_RISK_WATCH_SKIP',
   TAB_PAGE: 'Exit_Plan',
   TAB_LEDGER: '_Exit_Plan',
   TAB_STATUS: 'Risk_Watch',
@@ -86,6 +112,8 @@ var RW_ = {
   HOSTS: ['query1.finance.yahoo.com', 'query2.finance.yahoo.com'],
   OPEN_MIN: 570,          // 09:30 New York
   CLOSE_MIN: 960,         // 16:00 New York
+  EARLY_CLOSE_MIN: 780,   // 13:00 New York on a listed early close
+  PAGE_COLS: 17,          // the Exit Plan's HOLDINGS table: 16 columns and "Stop check" (exit_plan 1.13.0)
   PRE_MIN: 75,            // the watch starts this long before the open
   GRACE_MIN: 10,          // and ends this long after the close
   LEDGER_TAIL: 400,       // ledger rows read from the bottom
@@ -99,6 +127,20 @@ var RW_ = {
 var RW_HOLIDAYS_ = ['2026-01-01', '2026-01-19', '2026-02-16', '2026-04-03', '2026-05-25', '2026-06-19', '2026-07-03', '2026-09-07',
   '2026-11-26', '2026-12-25', '2027-01-01', '2027-01-18', '2027-02-15', '2027-03-26', '2027-05-31', '2027-06-18', '2027-07-05',
   '2027-09-06', '2027-11-25', '2027-12-24'];
+
+/* New York early closes (13:00): the day after Thanksgiving and 24 December when it is a trading day. Only STALE reads
+ * it; a date missing here costs one e-mail on a closed afternoon, never a missed alert. */
+var RW_EARLY_ = ['2026-11-27', '2026-12-24', '2027-11-26'];
+
+/* The Exit Plan's stop-check words that are an alert (scripts/exit_plan.py STOP_CHECK_WORDS; a test holds them).
+ * Every other word - ALIGNED, BROKER TIGHTER, BROKER LOOSER, PRICE NOT READ, BY DECISION, SHARES DIFFER, SOLD AT BROKER,
+ * NOT AT IBKR, NOT KNOWN - is shown on the Exit Plan and the Today Action Plan and is not an e-mail. */
+var RW_STOP_WORDS_ = {
+  'NO STOP': { code: 'STOP_NONE', title: 'no stop at the broker', line: 'no stop order is working at the broker for it' },
+  'PART COVERED': { code: 'STOP_PART', title: 'stop covers part of the shares', line: 'the stop orders working at the broker cover only part of its shares' },
+  'OVER COVERED': { code: 'STOP_OVER', title: 'stops cover more shares than held', line: 'the stop orders working at the broker cover more shares than the broker holds' },
+  'CONFLICT': { code: 'STOP_CONFLICT', title: 'a stop works where the plan holds', line: 'a stop order works at the broker above the level the Exit Plan\'s state rule holds to, so the broker sells where the plan holds' }
+};
 
 /* The limits of the rules. TFB_RISK_WATCH_CFG may replace any of them with a positive number. */
 /* The Exit Plan's own words for a holding kept under a cash offer (scripts/exit_plan.py offer_action; a test holds them). */
@@ -118,6 +160,8 @@ var RW_LIMITS_ = {
   market_fresh_min: 10,     // the fund's price is at most this old in the session
   page_max_days: 5,         // LEVELS: the Exit Plan page is at most this old
   fail_runs: 3,             // PRICES / NO_PRICE: this many runs in a row without a price
+  stale_runs: 3,            // STALE: this many runs in a row with a fund price that reads and is not fresh
+  stale_open_min: 15,       // STALE: counted from this long after the open
   mail_cap: 12              // e-mails a day
 };
 
@@ -189,6 +233,19 @@ function rwHolidayCore_(day, extra) {
   for (i = 0; i < RW_HOLIDAYS_.length; i++) if (RW_HOLIDAYS_[i] === day) return true;
   for (i = 0; i < more.length; i++) if (more[i] && more[i] === day) return true;
   return false;
+}
+
+/* A listed early close (13:00 New York). */
+function rwEarlyCore_(day) {
+  for (var i = 0; i < RW_EARLY_.length; i++) if (RW_EARLY_[i] === day) return true;
+  return false;
+}
+
+/* The rules left out by TFB_RISK_WATCH_SKIP: { STOP_CHECK: true, STALE: true }. Only these two names are read. */
+function rwSkipCore_(raw) {
+  var out = {}, parts = rwTrim_(raw).toUpperCase().split(/[\s,;]+/);
+  for (var i = 0; i < parts.length; i++) if (parts[i] === 'STOP_CHECK' || parts[i] === 'STALE') out[parts[i]] = true;
+  return out;
 }
 
 function rwWatched_(symbol) { return /\.US$/.test(rwTrim_(symbol).toUpperCase()); }
@@ -274,6 +331,7 @@ function rwHoldingsCore_(page, ledger, dayOf) {
     out.list.push({ symbol: sym, shares: rwNum_(get(row, 'Qty')), entry: rwNum_(get(row, 'Entry')), lastClose: last,
                     atrPct: atrPct, stop: rwNum_(get(row, 'Stop')), target: rwNum_(get(row, 'Target')),
                     action: rwTrim_(get(row, 'Action')), brokerStop: out.brokerKnown ? rwNum_(get(row, 'Broker stop')) : null,
+                    stopCheck: rwTrim_(get(row, 'Stop check')),             // 1.1.0: the Exit Plan's own word, as written
                     tp1: f.tp1 === true, tp1Known: known, offer: f.offer === true || RW_OFFER_RE_.test(rwTrim_(get(row, 'Why'))) });
   }
   out.ok = true; out.count = n === null ? out.list.length : n;
@@ -418,6 +476,22 @@ function rwEvaluateCore_(h, q, mkt, phase, lim, nowMs, hm) {
   return out;
 }
 
+/* 1.1.0 [STOP-CHECK]: the Exit Plan's own word for the stop orders of one holding, when it is one of RW_STOP_WORDS_.
+ * The cell must be the word itself: any other text, a number or an empty cell is no alert. Before the open and in the
+ * session, on a trading day; never for a holding kept under a cash offer. asOf: the Exit Plan page's own time. Returns
+ * one alert or null. */
+function rwStopCheckCore_(h, mkt, phase, asOf) {
+  if (!h || !mkt || !mkt.tradingDay || (phase !== 'pre' && phase !== 'session') || h.offer) return null;
+  var w = RW_STOP_WORDS_.hasOwnProperty(h.stopCheck) ? RW_STOP_WORDS_[h.stopCheck] : null;
+  if (!w) return null;
+  var under = h.stop !== null && h.stop > 0 && h.lastClose !== null && h.lastClose > 0
+    ? ', ' + rwF_((1 - h.stop / h.lastClose) * 100, 1) + '% under the last close ' + rwF_(h.lastClose) : '';
+  return rwAlert_(w.code, h.symbol, 1, rwShort_(h.symbol) + ': ' + w.title,
+    h.symbol + ': ' + w.line + ' (the Exit Plan\'s stop check reads ' + h.stopCheck + (asOf ? ', on its page of ' + asOf + ' Riyadh' : '') + ').' +
+    (h.stop !== null && h.stop > 0 ? ' Its stop of record is ' + rwF_(h.stop) + under + '.' : '') +
+    ' An order placed or changed since that page is seen at the Exit Plan\'s next run.');
+}
+
 /* The market's own alert: the fund down market_pct or more, once per further step. near: [{ symbol, distPct }]. */
 function rwMarketAlertCore_(mkt, lim, near) {
   if (!mkt || !mkt.tradingDay || mkt.chgPct === null || mkt.chgPct > -lim.market_pct) return null;
@@ -429,17 +503,29 @@ function rwMarketAlertCore_(mkt, lim, near) {
     (list.length ? ' Holdings nearest to their stops: ' + list.join(', ') + '.' : ''));
 }
 
-/* The state of one New York day: { day, sent: { key: ms }, tried: { key: 1 }, mails, fail, miss: { SYMBOL: runs } }.
+/* The state of one New York day: { day, sent: { key: ms }, tried: { key: 1 }, mails, fail, stale, miss: { SYMBOL: runs } }.
  * A new day starts clean; fail (runs in a row without the market's price) and miss (the same, per holding) carry over.
+ * stale (1.1.0: runs in a row with a fund price that reads and is not fresh) belongs to its day.
  * tried = alerts whose e-mail failed: logged once, sent when it works. */
 function rwStateCore_(raw, day) {
   var st = null;
   try { st = JSON.parse(rwTrim_(raw) || 'null'); } catch (e) { st = null; }
   var fail = st && typeof st.fail === 'number' && st.fail > 0 ? st.fail : 0;
   var miss = st && typeof st.miss === 'object' && st.miss !== null ? st.miss : {};
-  if (!st || st.day !== day || typeof st.sent !== 'object' || st.sent === null) return { day: day, sent: {}, tried: {}, mails: 0, fail: fail, miss: miss };
+  if (!st || st.day !== day || typeof st.sent !== 'object' || st.sent === null) return { day: day, sent: {}, tried: {}, mails: 0, fail: fail, stale: 0, miss: miss };
   return { day: day, sent: st.sent, tried: typeof st.tried === 'object' && st.tried !== null ? st.tried : {},
-           mails: typeof st.mails === 'number' && st.mails > 0 ? st.mails : 0, fail: fail, miss: miss };
+           mails: typeof st.mails === 'number' && st.mails > 0 ? st.mails : 0, fail: fail,
+           stale: typeof st.stale === 'number' && st.stale > 0 ? st.stale : 0, miss: miss };
+}
+
+/* 1.1.0 [STALE]: the runs in a row with a fund price that reads and is not fresh, inside the hours a fresh one is due:
+ * a session run on a weekday that is not a listed holiday, from stale_open_min after the open to the close (13:00 on a
+ * listed early close). Any other run ends the count. Returns the new count. */
+function rwStaleCore_(count, phase, clock, holiday, marketOk, tradingDay, lim) {
+  var end = clock && rwEarlyCore_(clock.day) ? RW_.EARLY_CLOSE_MIN : RW_.CLOSE_MIN;
+  var due = phase === 'session' && !!clock && holiday !== true && clock.minutes >= RW_.OPEN_MIN + lim.stale_open_min && clock.minutes <= end;
+  if (!due || !marketOk || tradingDay) return 0;
+  return (typeof count === 'number' && count > 0 ? count : 0) + 1;
 }
 
 /* Runs in a row without ONE holding's price. Counted only while the market's own price reads and the day is a trading
@@ -504,7 +590,7 @@ function rwReadLevels_() {
   var ss = SpreadsheetApp.getActive(), page = [], ledger = [];
   var sp = ss.getSheetByName(RW_.TAB_PAGE);
   if (!sp || sp.getLastRow() < 2) return { ok: false, asOf: '', brokerKnown: false, count: 0, partial: false, ledgerRead: false, list: [], why: RW_.TAB_PAGE + ' tab missing or empty' };
-  page = sp.getRange(1, 1, Math.min(sp.getLastRow(), RW_.PAGE_MAX_ROWS), Math.min(Math.max(sp.getLastColumn(), 1), 16)).getValues();
+  page = sp.getRange(1, 1, Math.min(sp.getLastRow(), RW_.PAGE_MAX_ROWS), Math.min(Math.max(sp.getLastColumn(), 1), RW_.PAGE_COLS)).getValues();
   var sl = ss.getSheetByName(RW_.TAB_LEDGER);
   if (sl && sl.getLastRow() >= 2) {
     var lastRow = sl.getLastRow(), width = Math.min(Math.max(sl.getLastColumn(), 1), 19);
@@ -589,6 +675,7 @@ function rwRun_(force) {
 
 function rwRunLocked_(p, mode, phase, clock, nowMs, force) {
   var lim = rwLimitsCore_(p.getProperty(RW_.PROP_CFG));
+  var skip = rwSkipCore_(p.getProperty(RW_.PROP_SKIP));                                             // 1.1.0
   var st = rwStateCore_(p.getProperty(RW_.PROP_STATE), clock.day);
   var stamp = Utilities.formatDate(new Date(nowMs), RW_.TZ_RIYADH, 'yyyy-MM-dd HH:mm');
   var lv;
@@ -623,6 +710,13 @@ function rwRunLocked_(p, mode, phase, clock, nowMs, force) {
   var holiday = rwHolidayCore_(clock.day, p.getProperty(RW_.PROP_HOLIDAYS));
   var openMs = Math.floor(nowMs / 60000) * 60000 + (RW_.OPEN_MIN - clock.minutes) * 60000;      // today's open, by this clock
   var mkt = rwMarketCore_(mq.ok ? mq : null, phase, nowMs, lim, holiday, openMs), rows = [], near = [];
+  // 1.1.0 STALE: the fund's price reads and is not fresh, inside the hours a fresh one is due
+  st.stale = skip.STALE ? 0 : rwStaleCore_(st.stale, phase, clock, holiday, mq.ok, mkt.tradingDay, lim);
+  if (st.stale >= lim.stale_runs) {
+    health.push(rwAlert_('STALE', 'HEALTH', 1, 'prices are not fresh', 'Risk watch reads a price for the ' + RW_.MARKET_NAME +
+      ', but its last regular trade is of ' + rwHm_(mq.priceMs) + ' Riyadh (' + Math.round((nowMs - mq.priceMs) / 60000) + ' min ago), ' + st.stale +
+      ' runs in a row, on a weekday that is not a listed holiday. No price alert can be raised until a fresh price reads: check the holdings at the broker.'));
+  }
   // NO_PRICE: runs in a row without ONE holding's price while the market's reads - that holding is not watched
   st.miss = rwMissCore_(st.miss, watched.map(function (h) { return h.symbol; }), quotes, mq.ok, mkt.tradingDay);
   for (i = 0; i < watched.length; i++) {
@@ -640,6 +734,8 @@ function rwRunLocked_(p, mode, phase, clock, nowMs, force) {
       continue;
     }
     mine = rwEvaluateCore_(h, q, mkt, phase, lim, nowMs, rwHm_);
+    var sc = skip.STOP_CHECK ? null : rwStopCheckCore_(h, mkt, phase, lv.asOf);                       // 1.1.0
+    if (sc) mine.push(sc);
     alerts = alerts.concat(mine);
     var atBroker = h.brokerStop !== null && h.brokerStop > 0, ref = h.offer ? null : (atBroker ? h.brokerStop : h.stop);
     var px = q && q.ok ? q.price : (phase === 'pre' ? h.lastClose : null);
@@ -739,7 +835,8 @@ function tfbRiskWatchStatus() {
   for (var k in st.sent) if (st.sent.hasOwnProperty(k)) keys.push(k);
   return rwNotify_('RISK WATCH v' + RW_VERSION + ' | mode=' + rwModeCore_(p.getProperty(RW_.PROP_MODE)) + ' | triggers=' + n +
     ' | to=' + (rwRecipient_(p) || '(nobody)') + ' | phase now=' + rwPhaseCore_(clock) + ' | e-mails today=' + st.mails +
-    ' | alerts today=' + (keys.length ? keys.join(', ') : 'none') + ' | runs without a price=' + st.fail + ' | mail quota=' + (quota >= 0 ? quota : 'n/a'));
+    ' | alerts today=' + (keys.length ? keys.join(', ') : 'none') + ' | runs without a price=' + st.fail + ' | runs with a stale price=' + st.stale +
+    ' | mail quota=' + (quota >= 0 ? quota : 'n/a'));
 }
 
 /* One test e-mail to the recipient: proves the address and the permission. */
@@ -802,6 +899,25 @@ function tfbRiskWatchSelfTest() {
   st.sent['A.US|CROSSED'] = 1;
   ok(rwDueCore_(st, [rwAlert_('NEAR', 'A.US', 2, 't', 'l'), rwAlert_('CROSSED', 'A.US', 1, 't', 'l')]).length === 0, 'sent once a day; no NEAR after CROSSED');
   ok(rwStateCore_(JSON.stringify(st), '2026-11-26').sent['A.US|CROSSED'] === undefined, 'a new day starts clean');
+  // 1.1.0
+  var skipAll = rwSkipCore_(' stale; stop_check, other'), skipNone = rwSkipCore_('');
+  ok(skipAll.STALE === true && skipAll.STOP_CHECK === true && skipAll.OTHER === undefined && skipNone.STALE === undefined, 'the skip list reads its two names');
+  var bare = { symbol: 'A.US', lastClose: 50, stop: 46, stopCheck: 'NO STOP', offer: false };
+  var none = rwStopCheckCore_(bare, mkt, 'pre', '2026-11-25 08:35');
+  ok(none && none.code === 'STOP_NONE' && /no stop order is working at the broker/.test(none.line) && /8\.0% under the last close 50\.00/.test(none.line), 'no stop at the broker');
+  ok(rwStopCheckCore_({ symbol: 'A.US', stopCheck: 'ALIGNED', offer: false }, mkt, 'pre', '') === null &&
+     rwStopCheckCore_({ symbol: 'A.US', stopCheck: 'no stop', offer: false }, mkt, 'pre', '') === null &&
+     rwStopCheckCore_({ symbol: 'A.US', stopCheck: 'toString', offer: false }, mkt, 'pre', '') === null &&
+     rwStopCheckCore_({ symbol: 'A.US', stopCheck: 'NO STOP', offer: true }, mkt, 'pre', '') === null &&
+     rwStopCheckCore_(bare, { tradingDay: false }, 'session', '') === null && rwStopCheckCore_(bare, mkt, 'idle', '') === null, 'only the four words, on a trading day, not under an offer');
+  var mid = rwClockCore_('2026-11-25 11:00'), early = rwClockCore_('2026-11-27 13:30');
+  ok(rwStaleCore_(2, 'session', mid, false, true, false, lim) === 3 && rwStaleCore_(2, 'session', mid, false, true, true, lim) === 0 &&
+     rwStaleCore_(2, 'session', mid, false, false, false, lim) === 0 && rwStaleCore_(2, 'session', mid, true, true, false, lim) === 0 &&
+     rwStaleCore_(2, 'pre', mid, false, true, false, lim) === 0 && rwStaleCore_(0, 'session', rwClockCore_('2026-11-25 09:40'), false, true, false, lim) === 0 &&
+     rwStaleCore_(2, 'session', early, false, true, false, lim) === 0 && rwStaleCore_(2, 'session', rwClockCore_('2026-11-27 12:30'), false, true, false, lim) === 3,
+     'a stale price is counted only inside the hours a fresh one is due');
+  ok(rwStateCore_(JSON.stringify({ day: '2026-11-25', sent: {}, stale: 2 }), '2026-11-25').stale === 2 &&
+     rwStateCore_(JSON.stringify({ day: '2026-11-24', sent: {}, stale: 2 }), '2026-11-25').stale === 0, 'the stale count belongs to its day');
   var verdict = fails.length === 0 ? 'risk watch core: ok' : 'risk watch core: FAIL ' + fails.length + ' [' + fails.join('; ') + ']';
   try { Logger.log('[RISK-WATCH v' + RW_VERSION + '] selftest -> ' + verdict); } catch (e) { /* noop */ }
   return verdict;
