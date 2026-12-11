@@ -439,7 +439,7 @@ def case_h10_gate_vocabulary_and_constants(mp, tmp_path):
     assert R._RENDER_HOLD_REASONS <= vocabulary
     assert vocabulary - R._RENDER_HOLD_REASONS == {
         "run_id_not_source", "not_strict", "coverage_summary_not_zero", "cockpit_run_stamps_missing"}
-    assert R.SCRIPT_VERSION == "1.5.0"   # 2026-12-11: 1.4.4 -> 1.5.0 (pin only)
+    assert R.SCRIPT_VERSION == "1.5.1"   # 2026-12-11: 1.5.0 -> 1.5.1 (pin only)
 
 
 def _base_module(tmp_path):

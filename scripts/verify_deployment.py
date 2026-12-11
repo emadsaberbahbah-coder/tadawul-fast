@@ -336,7 +336,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-23 (pin only): 1.4.2 -> 1.4.3 (a quota answer on the key-block read is tried a second time).
     # 2026-12-09 (pin only): 1.4.3 -> 1.4.4 (the [RELEASE-DIAG] line for an audit that ended on a fatal).
     # 2026-12-11 (pin only): 1.4.4 -> 1.5.0 (a scheduled slot with nothing to release ends green; the log names what failed).
-    ("release_decision_feed", "1.5.0", "gated audited decision-feed release (P0-1)"),
+    ("release_decision_feed", "1.5.1", "gated audited decision-feed release (P0-1)"),
     ("intraday_quote_refresh", "1.0.5", "witnessed partial quote refresh"),
     ("run_shadow_board", "1.6.0", "shadow board"),
     # 2026-10-29 (pin only, SCRIPT_VERSION unchanged): NEW scripts/await_cockpit_receipts.py

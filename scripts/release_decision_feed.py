@@ -1,6 +1,21 @@
 #!/usr/bin/env python3
 """Release one audited decision-feed cell from the final veto to EXECUTABLE.
 
+VERSION 1.5.1 (2026-12-11) -- A KEY-BLOCK READ THAT GOT NO ANSWER WAITS AS THE AUDITS DO.
+Run 48868573911 (11 Dec 23:25 Riyadh, dispatched one minute after a clean
+release) ended exit 3 "layout_fault" / layout_or_read_failed with
+"TimeoutError: The read operation timed out": the one 1.4.1 retry of a
+timed-out read came 5 s after the first, while the workbook was still busy
+after the sync's writes, and timed out again. The two audits beside it already
+wait out the same fault through sheets_quota.wait_for_read (30 s, then 60 s,
+at most twice; audit_full_refresh_coverage 1.3.5). A read that got no answer
+(sheets_quota.is_read_timeout) is now tried again up to twice here too, after
+max(TFB_RELEASE_READ_RETRY_S, 30 s) and then max(..., 60 s). A quota answer
+keeps 65 s twice; any other transient fault keeps one retry after
+TFB_RELEASE_READ_RETRY_S; a layout or auth fault none. Reads only: a write is
+never retried. Switch: TFB_RELEASE_READ_TIMEOUT_WAIT, default on; 0 restores
+1.5.0 exactly. No gate, rule, audit, value, slot or exit code changes.
+
 VERSION 1.5.0 (2026-12-11) -- A SLOT WITH NOTHING TO RELEASE ENDS GREEN, AND THE LOG SAYS WHY A RELEASE FAILED.
 Of the 61 release runs of 1 to 10 Dec, 11 ended red. Six of them were scheduled
 slots that had nothing to do: three found the key already owned by a newer run
@@ -378,7 +393,7 @@ from core.secret_redaction import safe_error_text  # noqa: E402
 from scripts import audit_decision_surface_freshness as freshness  # noqa: E402
 from scripts import finalize_decision_publication as final  # noqa: E402
 
-SCRIPT_VERSION = "1.5.0"
+SCRIPT_VERSION = "1.5.1"
 # v1.4.1: one retry of the first key-block read on a transient fault.
 READ_RETRY_ENV = "TFB_RELEASE_READ_RETRY_S"
 READ_RETRY_DEFAULT_S = 5.0
@@ -1051,18 +1066,46 @@ def _is_quota_fault(exc: BaseException) -> bool:
             or "Quota exceeded" in text or "RESOURCE_EXHAUSTED" in text)
 
 
+TIMEOUT_WAIT_ENV = "TFB_RELEASE_READ_TIMEOUT_WAIT"   # v1.5.1: "0"/"off"/"false"/"no" restores 1.5.0
+TIMEOUT_RETRIES = 2        # v1.5.1: a read that got no answer is tried again twice, as the audits do
+
+
+def timeout_wait_enabled() -> bool:
+    """v1.5.1: the waited retry of a timed-out read (default on)."""
+    return str(os.getenv(TIMEOUT_WAIT_ENV) or "1").strip().lower() not in ("0", "off", "false", "no")
+
+
+def _is_waited_timeout(exc: BaseException) -> bool:
+    """PURE (v1.5.1). A read that ended without an answer, when the waited retry is on. Never a quota answer."""
+    from scripts import sheets_quota
+    return timeout_wait_enabled() and not _is_quota_fault(exc) and sheets_quota.is_read_timeout(exc)
+
+
 def may_retry_read(exc: BaseException, tries: int) -> bool:
-    """PURE (v1.4.3). May a failed key-block read be tried again after `tries` retries? A quota answer up to
-    QUOTA_RETRIES times, any other transient fault once, a layout or auth fault never."""
+    """PURE (v1.5.1). May a failed key-block read be tried again after `tries` retries? A quota answer up to
+    QUOTA_RETRIES times, a read that got no answer up to TIMEOUT_RETRIES times (v1.5.1), any other transient
+    fault once, a layout or auth fault never."""
     if not is_transient_read_fault(exc):
         return False
-    return tries < (QUOTA_RETRIES if _is_quota_fault(exc) else 1)
+    if _is_quota_fault(exc):
+        return tries < QUOTA_RETRIES
+    if _is_waited_timeout(exc):
+        return tries < TIMEOUT_RETRIES
+    return tries < 1
 
 
-def read_retry_wait(exc: BaseException) -> float:
-    """PURE (v1.4.2). Seconds before the one retry: a quota answer waits into the next minute."""
+def read_retry_wait(exc: BaseException, attempt: int = 1) -> float:
+    """PURE (v1.5.1). Seconds before retry number `attempt` (1-based): a quota answer waits into the next
+    minute; a read that got no answer waits sheets_quota.READ_WAITS (30 s, 60 s) as the audits do; any other
+    transient fault TFB_RELEASE_READ_RETRY_S."""
     base = read_retry_seconds()
-    return max(base, QUOTA_RETRY_MIN_S) if _is_quota_fault(exc) else base
+    if _is_quota_fault(exc):
+        return max(base, QUOTA_RETRY_MIN_S)
+    if _is_waited_timeout(exc):
+        from scripts import sheets_quota
+        waits = sheets_quota.READ_WAITS
+        return max(base, waits[min(max(int(attempt), 1), len(waits)) - 1])
+    return base
 
 
 def is_transient_read_fault(exc: BaseException) -> bool:
@@ -1156,7 +1199,7 @@ async def run(sheet_id: str, source_run_id: Any, *, mode: str = "release", reade
                 tries += 1
                 out["read_retried"] = safe_error_text(fault)
                 out["read_retries"] = tries
-                await (settle_sleep or asyncio.sleep)(read_retry_wait(fault))
+                await (settle_sleep or asyncio.sleep)(read_retry_wait(fault, tries))
         slot = fin.publication_slot(grid)
     except Exception as exc:  # noqa: BLE001 - layout or transport fault
         out["fatal"] = safe_error_text(exc)
@@ -1443,7 +1486,7 @@ def supersede(sheet_id: str, current_run_id: Any, *, attempt: Any = None, servic
                 tries += 1
                 out["read_retried"] = safe_error_text(fault)
                 out["read_retries"] = tries
-                (read_sleep or time.sleep)(read_retry_wait(fault))
+                (read_sleep or time.sleep)(read_retry_wait(fault, tries))
     except Exception as exc:  # noqa: BLE001 - layout or transport fault: fail closed
         out["fatal"] = safe_error_text(exc)
         return _finish(out, 3, "layout_fault", "layout_or_read_failed")
