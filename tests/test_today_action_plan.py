@@ -882,7 +882,9 @@ def test_t9_the_page_follows_the_brokers_cash_and_orders(capsys):
     assert cs[1][2] == "Raise the stop on DDI.US to 14.80 for all 240 shares." and cs[1][4] == "was 14.73 · broker stop 14.24 on 120 of 240 shares"
     assert cs[2][2] == "No stop order is working at IBKR for IBOC.US: place one at 63.20 for all 52 shares."
     assert cs[6][2] == "The buy order for NMM.US is working at IBKR: 24 shares at 87.90. After it fills, place the stop at 80.17."
-    assert cs[6][4] == "plan: 24 shares · limit 84.50 - 88.01 · first target 95.00"
+    assert cs[6][4] == ("plan: 24 shares · limit 84.50 - 88.01 · stop 80.17 · first target 94.11 (one risk unit each side "
+                        "of the entry 87.14: the Exit Plan's first levels, set again from the fill price) · 12-month "
+                        "forecast half-way 95.00")                  # 1.16.0 [EXIT-SET]; 95.00 is the plan's TP1
     a = [i for i, r in enumerate(page) if r[0] == "A. DO TODAY - in this order"][0]
     assert page[a + 3 + 2 * 6][0] == "PLACED" and "for the 48 shares that remain (broker stop now: 23.00)" in cs[0][2]
     assert any(r[:2] == ["NMM.US", "PLACED"] for r in page)                               # section C says what A says

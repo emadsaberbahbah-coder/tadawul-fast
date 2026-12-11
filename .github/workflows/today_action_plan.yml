@@ -1,6 +1,17 @@
 # =============================================================================
 # ✅ Today Action Plan - one page that says what to do today, and why
 # -----------------------------------------------------------------------------
+# VERSION 1.14.0 (2026-12-11)
+#
+# 1.14.0: A BUY ROW SHOWS THE EXIT PLAN'S FIRST TARGET (today_action_plan
+#        1.16.0). A pick's buy step and the First target column of section C
+#        showed the Daily Plan's TP1, half-way to the 12-month forecast. They
+#        now show the Exit Plan's first target for the pick (one risk unit
+#        above the entry, as its first stop is one below) and name the
+#        forecast as a forecast. Text on the page only: no decision, size,
+#        status or order text changes, and the Daily Plan's ledger is not
+#        touched. TFB_TAP_EXIT_SET on (default) | off. Rollback: the
+#        variable = off.
 # VERSION 1.13.0 (2026-12-09)
 #
 # 1.13.0: THE HOLDINGS TABLE SHOWS THE EXIT PLAN'S OWN STOP-CHECK WORD
@@ -185,6 +196,7 @@ jobs:
           TFB_TAP_KEEP_DECISION: ${{ vars.TFB_TAP_KEEP_DECISION || 'on' }}
           TFB_TAP_OWNER_HOLD: ${{ vars.TFB_TAP_OWNER_HOLD || 'on' }}
           TFB_TAP_STOP_WORD: ${{ vars.TFB_TAP_STOP_WORD || 'on' }}
+          TFB_TAP_EXIT_SET: ${{ vars.TFB_TAP_EXIT_SET || 'on' }}
           TFB_TAP_OWNER_HOLD_MAX_DAYS: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_DAYS || '14' }}
           TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT || '15' }}
           TFB_TAP_NEWS_MAX_H: ${{ vars.TFB_TAP_NEWS_MAX_H || '24' }}
