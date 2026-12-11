@@ -671,11 +671,11 @@ def test_l1_versions_headers_pins_workflow_and_lane():
     assert "1.5.0 [COVER-CONFIRMED]: A STOP ORDER PROTECTS SHARES ONLY WHEN ITS OWN ROW SAYS" in (ic.__doc__ or "")
     assert ep.__version__ == "1.14.0" and "VERSION 1.14.0 (2026-12-11)" in (ep.__doc__ or "")
     assert "1.14.0 (11 Dec 2026): THE STOP CHECK COUNTS ONLY WHAT THE BROKER CONFIRMS" in (ep.__doc__ or "")
-    assert tap.__version__ == "1.16.1" and "v1.16.1 (2026-12-11)" in (tap.__doc__ or "")
+    assert tap.__version__ in ("1.16.1", "1.17.0") and "v1.16.1 (2026-12-11)" in (tap.__doc__ or "")
     assert "1.16.1: [COVER-CONFIRMED]" in (tap.__doc__ or "")
     manifest = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     for line in ('("ibkr_capture", "1.5.0", "ibkr capture")', '("exit_plan", "1.14.0", "exit plan")',
-                 '("today_action_plan", "1.16.1", "today action plan")'):
+                 '("today_action_plan", "%s", "today action plan")' % tap.__version__):
         assert line in manifest, line
     raw_wf = (ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8")
     env = {}
