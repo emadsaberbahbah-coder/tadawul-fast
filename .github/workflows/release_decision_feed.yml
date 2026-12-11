@@ -1,6 +1,20 @@
 # =============================================================================
 # Release Decision Feed (P0-1) - .github/workflows/release_decision_feed.yml
 # =============================================================================
+# VERSION 1.5.0 (2026-12-11) -- A SLOT WITH NOTHING TO RELEASE ENDS GREEN
+#
+# WHY (review of 11 Dec 2026): 11 of the 61 release runs of 1 to 10 Dec ended
+# red. Six were scheduled slots with nothing to do (a newer run owned the feed,
+# or the run's release window was already used). A red run that is no fault
+# hides the one that is.
+# WHAT: release_decision_feed.py 1.5.0 ends those two refusals exit 0 on a
+# scheduled slot (outcome stepped_aside / nothing_to_release, one ::notice::
+# line) and prints which decision findings and coverage pages failed when a
+# release is not accepted. The release STEP env maps
+# TFB_RELEASE_STEP_ASIDE: ${{ vars.TFB_RELEASE_STEP_ASIDE || '1' }}
+# A dispatched run and every other refusal stay red. No gate, slot or audit
+# changes. Rollback: repository variable TFB_RELEASE_STEP_ASIDE = 0.
+#
 # VERSION 1.4.0 (2026-11-03) -- RENDER HOLD MAPPING (release_decision_feed 1.4.0)
 #
 # WHY (3 Nov 2026): a re-verification of the live release of run
@@ -394,6 +408,8 @@ jobs:
           TFB_RELEASE_RENDER_SETTLE: ${{ vars.TFB_RELEASE_RENDER_SETTLE || '0' }}
           # v1.4.0: release_decision_feed 1.4.0 render hold (default OFF).
           TFB_RELEASE_RENDER_HOLD: ${{ vars.TFB_RELEASE_RENDER_HOLD || '0' }}
+          # v1.5.0: release_decision_feed 1.5.0 step-aside (default ON; 0 = a refusal stays red).
+          TFB_RELEASE_STEP_ASIDE: ${{ vars.TFB_RELEASE_STEP_ASIDE || '1' }}
         run: |
           set -euo pipefail
           code=0

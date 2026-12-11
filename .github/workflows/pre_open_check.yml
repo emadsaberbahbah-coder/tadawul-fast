@@ -40,6 +40,19 @@
 # minutes before the 14:30 UTC open), in summer the 12:4x run (before the
 # 13:30 UTC open); the other one prints "nothing to do". A chained run writes,
 # like a scheduled one. The cron entries stay.
+# 2026-12-11 (v1.3.0 NY-CLOCK): the chained hours are read on the New York
+# clock. WHY: with UTC hours "12 13" the winter checks ran at about 15:42 and
+# 16:42 Riyadh, and only the second fell inside the window (75 minutes before
+# the open to 15 minutes after); the look just after the open never ran until
+# the owner moved the Variable to "13 14", a change due again every March and
+# November. WHAT: a chained run is due when the New York hour is one of
+# TFB_PREOPEN_CHAIN_NY_HOURS (repository Variable; default "8 9"), Monday to
+# Friday in New York: about 08:42 (48 minutes before the 09:30 open) and 09:42
+# (12 minutes after it), in winter and in summer alike. The numbers of
+# TFB_PREOPEN_CHAIN_HOURS are no longer read as UTC hours: any number, or
+# "ny" (the default), means the New York hours; "off" (or no number) still
+# means cron only. The script's own window still decides what a run does.
+# Rollback: git revert (the Variable needs no change either way).
 name: ⏰ Pre-Open Check
 
 on:
@@ -85,20 +98,30 @@ jobs:
         id: due
         env:
           EVENT_NAME: ${{ github.event_name }}
-          CHAIN_HOURS: ${{ vars.TFB_PREOPEN_CHAIN_HOURS || '12 13' }}
+          CHAIN_HOURS: ${{ vars.TFB_PREOPEN_CHAIN_HOURS || 'ny' }}
+          NY_HOURS: ${{ vars.TFB_PREOPEN_CHAIN_NY_HOURS || '8 9' }}
         run: |
-          # CHAIN (2026-11-21): a run chained to the hourly Exit Plan works only in the listed UTC hours,
-          # on weekdays (Mon-Fri UTC); schedule and dispatch always. "off" (or no number) = no chained run.
+          # CHAIN (2026-11-21): a run chained to the hourly Exit Plan works only in its hours, on weekdays;
+          # schedule and dispatch always. "off" (or no number) = no chained run.
+          # NY-CLOCK (2026-12-11): the hours are New York hours (NY_HOURS), Monday to Friday in New York.
+          # CHAIN_HOURS only arms the chain: any number, or "ny"; its numbers are no longer UTC hours.
           RUN=true
           if [[ "$EVENT_NAME" == "workflow_run" ]]; then
-            HOUR=$((10#$(date -u +%H)))
-            RUN=false
+            NOW=$(date -u +%s)
+            NY_HOUR=$((10#$(TZ=America/New_York date -d "@$NOW" +%H)))
+            NY_DOW=$((10#$(TZ=America/New_York date -d "@$NOW" +%u)))
+            ARMED=false
             for h in $CHAIN_HOURS; do
-              if [[ "$h" =~ ^[0-9]+$ ]] && (( 10#$h == HOUR )); then RUN=true; fi
+              if [[ "$h" =~ ^[0-9]+$ || "${h,,}" == "ny" ]]; then ARMED=true; fi
             done
-            DOW=$((10#$(date -u +%u)))
-            if (( DOW > 5 )); then RUN=false; fi
-            echo "Chained run at UTC hour $HOUR (hours: $CHAIN_HOURS): run=$RUN"
+            RUN=false
+            if [[ "$ARMED" == "true" ]]; then
+              for h in $NY_HOURS; do
+                if [[ "$h" =~ ^[0-9]+$ ]] && (( 10#$h == NY_HOUR )); then RUN=true; fi
+              done
+            fi
+            if (( NY_DOW > 5 )); then RUN=false; fi
+            echo "Chained run at New York hour $NY_HOUR, weekday $NY_DOW (New York hours: $NY_HOURS; chain: $CHAIN_HOURS): run=$RUN"
           fi
           echo "run=$RUN" >> "$GITHUB_OUTPUT"
 

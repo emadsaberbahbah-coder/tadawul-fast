@@ -372,12 +372,12 @@ def test_r2_a_result_with_no_audit_fatal_is_printed_and_written_as_before(monkey
 
 # ----------------------------------------------------------------------------- versions, pins, lanes
 def test_v1_versions_pins_and_lane():
-    assert freshness.VERSION == "1.3.3" and coverage.VERSION == "1.3.5"
-    assert fin.SCRIPT_VERSION == "1.2.1" and release.SCRIPT_VERSION == "1.4.4" and sheets_quota.__version__ == "1.2.0"
+    assert freshness.VERSION == "1.3.3" and coverage.VERSION == "1.3.6"          # 1.3.6, 1.2.2 (11 Dec): the public verdict; the reads are unchanged
+    assert fin.SCRIPT_VERSION == "1.2.2" and release.SCRIPT_VERSION == "1.5.0" and sheets_quota.__version__ == "1.2.0"
     read = lambda p: (ROOT / p).read_text(encoding="utf-8")  # noqa: E731
     pins = read("scripts/verify_deployment.py")
-    for pin in ('("audit_decision_surface_freshness", "1.3.3", ', '("audit_full_refresh_coverage", "1.3.5", ',
-                '("finalize_decision_publication", "1.2.1", ', '("release_decision_feed", "1.4.4", '):
+    for pin in ('("audit_decision_surface_freshness", "1.3.3", ', '("audit_full_refresh_coverage", "1.3.6", ',
+                '("finalize_decision_publication", "1.2.2", ', '("release_decision_feed", "1.5.0", '):
         assert pin in pins, pin
     assert "VERSION 1.3.3 (2026-12-09)" in (freshness.__doc__ or "") and "VERSION 1.3.5 (2026-12-09)" in (coverage.__doc__ or "")
     assert "VERSION 1.4.4 (2026-12-09)" in (release.__doc__ or "")
