@@ -329,3 +329,102 @@ def test_the_daily_brief_is_rendered_outside_the_workspace():
     # the script writes its PDF beside --out, so the PDF leaves the workspace with it
     src = (ROOT / "scripts" / "run_daily_brief.py").read_text(encoding="utf-8")
     assert 'pdf_path = (os.path.splitext(args.out)[0] or "daily_brief") + ".pdf"' in src
+
+
+# --------------------------------------------------------------------------- 11 Dec 2026: the sweep of the uploaded files
+# Three more places could name a holding in a public log or an uploaded file; none had done so in the runs read.
+def _validator():
+    import scripts.validate_dashboard as vd
+    return vd
+
+
+def test_validator_version_and_private_pages():
+    vd = _validator()
+    assert vd.SCRIPT_VERSION == "1.3.7"
+    assert vd.PRIVATE_EXAMPLE_PAGES == frozenset({"My_Portfolio"})
+
+
+def test_validator_json_carries_no_example_from_the_portfolio_page():
+    vd = _validator()
+    private = vd.CheckResult("My_Portfolio", "sanity.no_duplicate_symbols", "WARN", count=2,
+                             examples=["PF01.SRx2", "PF02.USx2"], detail="duplicate symbols on page")
+    market = vd.CheckResult("Market_Leaders", "sanity.open_present", "WARN", count=1, examples=["MK01.US"])
+    clean = vd.CheckResult("My_Portfolio", "sanity.open_present", "PASS")
+    out = private.to_dict()
+    assert out["examples"] == [] and out["examples_withheld"] == 2 and out["count"] == 2
+    assert out["status"] == "WARN" and out["detail"] == "duplicate symbols on page"
+    assert _no_private(json.dumps(out))
+    assert market.to_dict()["examples"] == ["MK01.US"] and "examples_withheld" not in market.to_dict()
+    assert clean.to_dict()["examples"] == [] and "examples_withheld" not in clean.to_dict()
+    assert private.examples == ["PF01.SRx2", "PF02.USx2"]          # the private audit tab still has them
+    assert private.public_examples() == [] and market.public_examples(8) == ["MK01.US"]
+    assert vd.CheckResult(" My_Portfolio ", "x", "FAIL", examples=["PF03.US"]).to_dict()["examples"] == []
+
+
+def test_validator_printed_report_counts_the_portfolio_examples(capsys):
+    vd = _validator()
+    results = [
+        vd.CheckResult("Market_Leaders", "sanity.open_present", "WARN", count=1, examples=["MK01.US"]),
+        vd.CheckResult("My_Portfolio", "sanity.price_in_day_range", "WARN", count=7,      # 7 rows, 3 examples kept
+                       examples=["PF01.SR", "PF02.US", "PF09.US"], detail="current price outside [day_low, day_high]"),
+        vd.CheckResult("My_Portfolio", "gate.conflict_has_type", "FAIL", count=1, examples=["PF10.US"]),
+    ]
+    vd._print_report(results, {"registry_version": "r", "engine_version": "e", "reader": "read_range"})
+    printed = capsys.readouterr().out
+    assert _no_private(printed)
+    assert "         e.g. MK01.US" in printed
+    assert "         e.g. 3 example(s), not printed (public log)" in printed
+    assert "         e.g. 1 example(s), not printed (public log)" in printed
+    assert "WARN | sanity.price_in_day_range  (n=7)" in printed and "RESULT: 1 FAIL, 2 WARN, 0 PASS, 0 SKIP" in printed
+
+
+def test_validator_audit_tab_keeps_the_examples():
+    src = (ROOT / "scripts" / "validate_dashboard.py").read_text(encoding="utf-8")
+    assert 'block.append([r.page, r.name, r.status, r.count, ", ".join(r.examples[:6])])' in src   # private workbook tab
+    assert 'payload = {"meta": meta, "results": [r.to_dict() for r in results]}' in src            # the uploaded JSON
+
+
+def test_acceptance_portfolio_checks_give_counts_only():
+    import scripts.tfb_acceptance as acc
+    assert acc.VERSION == "1.0.12"
+    hdr = ["Action", "Symbol", "Name", "Sector", "Ccy", "Qty", "Avg Cost", "Price", "Price SAR", "Δ SAR", "Δ Shares"]
+    bad = [["x"], hdr,
+           ["TRIM", "PF01.US", "One", "Fin", "USD", "1", "1", "100.00", "390.00", "", ""],
+           ["EXIT", "PF02.US", "Two", "Ind", "USD", "1", "1", "50.00", "195.00", "", ""]]
+    good = [["x"], hdr, ["TRIM", "PF03.US", "Three", "Fin", "USD", "1", "1", "100.00", "375.00", "", "-1"]]
+    for rows, verdict in ((bad, "FAIL"), (good, "PASS")):
+        got = {c.cid: c for c in acc.check_decision_integrity(acc._MemSource({"Portfolio_Decision": rows}))}
+        assert got["A2b"].verdict == verdict and got["A4"].verdict == verdict
+        assert _no_private(got["A2b"].evidence) and _no_private(got["A4"].evidence)
+    got = {c.cid: c for c in acc.check_decision_integrity(acc._MemSource({"Portfolio_Decision": bad}))}
+    assert got["A2b"].evidence == "usd_rows=2 outside=2 (symbols not printed: public log)" and got["A2b"].measured == 2
+    assert got["A4"].evidence == "sell_rows=2 blank_delta_shares=2 (symbols not printed: public log)" and got["A4"].measured == 2
+    assert _no_private(acc.render(list(got.values()), "t"))
+
+
+def test_thesis_exit_replay_refuses_on_a_public_runner(monkeypatch, capsys, tmp_path):
+    import scripts.backtest_pf_thesis_exit as bt
+    assert bt.VERSION == "1.0.1"
+    assert bt.public_runner({"GITHUB_ACTIONS": "true"}) and bt.public_runner({"GITHUB_ACTIONS": " TRUE "})
+    assert not bt.public_runner({}) and not bt.public_runner({"GITHUB_ACTIONS": "false"})
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    monkeypatch.setattr(bt, "LiveSource", lambda *a, **k: pytest.fail("the workbook was opened"))
+    monkeypatch.setattr(bt, "ExportSource", lambda *a, **k: pytest.fail("the export was opened"))
+    out_md, out_json = tmp_path / "r.md", tmp_path / "r.json"
+    for argv in (["--live", "--sheet-id", "x"], ["--export-dir", str(tmp_path)]):
+        assert bt.main(argv + ["--out-md", str(out_md), "--out-json", str(out_json)]) == 2
+        assert capsys.readouterr().out.strip() == bt.PUBLIC_RUNNER_REFUSAL
+        assert not out_md.exists() and not out_json.exists()
+    assert bt.main(["--selftest"]) == 0                      # invented data: allowed anywhere
+    assert "selftest: PASS" in capsys.readouterr().out
+
+
+def test_thesis_exit_workflow_keeps_the_self_test_only():
+    steps = [step for name, _job, step in _workflow_steps() if name == "thesis_exit_backtest.yml"]
+    runs = " ".join(str(step.get("run", "")) for step in steps)
+    assert "backtest_pf_thesis_exit.py --selftest" in runs
+    assert "--live" not in runs and "GITHUB_STEP_SUMMARY" not in runs and "tee " not in runs
+    assert not [step for step in steps if "upload-artifact" in str(step.get("uses", ""))]
+    assert not [step for step in steps if step.get("env")]            # no credential reaches the job
+    text = (ROOT / ".github" / "workflows" / "thesis_exit_backtest.yml").read_text(encoding="utf-8")
+    assert "secrets." not in text and "PRIVACY (2026-12-11): THE REPLAY DOES NOT RUN HERE." in text

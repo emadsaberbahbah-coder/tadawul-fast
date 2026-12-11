@@ -307,7 +307,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("audit_full_refresh_coverage", "1.3.6", "read-only full row coverage audit"),
     # 2026-10-28 (audit; pin only, SCRIPT_VERSION unchanged): 1.3.3 -> 1.3.4
     # (the FEED banner detail keeps up to 1,000 characters).
-    ("validate_dashboard", "1.3.6", "scoped literal contract and native cockpit validation"),   # 2026-12-09: v1.3.6 a read the busy workbook did not answer is waited out
+    # 2026-12-11 (pin only): 1.3.6 -> 1.3.7 (no example from the portfolio page in the public report).
+    ("validate_dashboard", "1.3.7", "scoped literal contract and native cockpit validation"),   # 2026-12-09: v1.3.6 a read the busy workbook did not answer is waited out
     ("name_identity_evidence", "1.0.0", "read-only current listing evidence"),
     # 2026-12-09 (pin only): 1.3.2 -> 1.3.3 (every live read waits out a passing Sheets fault, as the coverage audit).
     ("audit_decision_surface_freshness", "1.3.3", "read-only decision surface audit"),
