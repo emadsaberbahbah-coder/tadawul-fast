@@ -4,22 +4,21 @@
 # WHY (2026-09-24): before the thesis-failure exit rule goes live in
 # portfolio_actions (TFB_PF_THESIS_EXIT), the rule is replayed READ-ONLY on the
 # program's own Signal_History + _Portfolio_CostBasis (scripts/
-# backtest_pf_thesis_exit.py v1.0.0). Dispatch-only: no schedule, no writes,
-# never a cell touched. The markdown + JSON evidence lands in the run artifact
-# and the job summary. Non-blocking by design (always exit 0).
+# backtest_pf_thesis_exit.py). Dispatch-only: no schedule, no writes.
+#
+# PRIVACY (2026-12-11): THE REPLAY DOES NOT RUN HERE.
+# This repository is public, so a run's log, its summary and its uploaded files
+# are public. The replay's report lists every lot of the ledger with its
+# symbol, its dates and its result. Until 2026-12-11 this workflow printed that
+# report, appended it to the run summary and uploaded it for 90 days. It was
+# never dispatched. The live step and the upload are removed; the script
+# (v1.0.1) also refuses --live on a GitHub Actions runner. This workflow keeps
+# the offline self-test, which uses invented data and no credentials. Run the
+# replay on a private machine.
 # =============================================================================
-name: 🧪 TFB P-169 Thesis-Exit Backtest (read-only)
+name: 🧪 TFB P-169 Thesis-Exit Backtest (offline self-test)
 on:
   workflow_dispatch:
-    inputs:
-      score:
-        description: "Score threshold S (exit when overall < S)"
-        type: string
-        default: "60"
-      days:
-        description: "N consecutive snapshots below S"
-        type: string
-        default: "5"
 permissions:
   contents: read
 concurrency:
@@ -27,7 +26,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   backtest:
-    name: 🧪 Replay the exit rule on the ledger
+    name: 🧪 Self-test of the exit-rule replay
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -37,31 +36,5 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: "3.11"
-      - name: Install deps
-        run: |
-          python -m pip install --upgrade pip
-          pip install --quiet gspread google-auth
       - name: Offline selftest (no credentials)
         run: python scripts/backtest_pf_thesis_exit.py --selftest
-      - name: Replay on the live workbook (read-only)
-        env:
-          DEFAULT_SPREADSHEET_ID: ${{ vars.DEFAULT_SPREADSHEET_ID }}
-          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS }}
-          GOOGLE_SHEETS_CREDENTIALS_B64: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
-        run: |
-          set -o pipefail
-          python scripts/backtest_pf_thesis_exit.py --live \
-            --score "${{ inputs.score || '60' }}" --days "${{ inputs.days || '5' }}" \
-            --out-md artifacts/thesis_exit_backtest.md \
-            --out-json artifacts/thesis_exit_backtest.json | tee artifacts_console.txt
-          cat artifacts/thesis_exit_backtest.md >> "$GITHUB_STEP_SUMMARY" || true
-      - name: Upload evidence artifact
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: tfb-thesis-exit-backtest-${{ github.run_id }}
-          path: |
-            artifacts/
-            artifacts_console.txt
-          if-no-files-found: warn
-          retention-days: 90

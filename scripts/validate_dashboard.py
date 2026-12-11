@@ -2,12 +2,26 @@
 # scripts/validate_dashboard.py
 """
 ================================================================================
-TADAWUL FAST BRIDGE — DASHBOARD CONTRACT & GATE-INTEGRITY VALIDATOR (v1.3.6)
+TADAWUL FAST BRIDGE — DASHBOARD CONTRACT & GATE-INTEGRITY VALIDATOR (v1.3.7)
 ================================================================================
 
 ================================================================================
 CHANGELOG
 ================================================================================
+v1.3.7 (2026-12-11) — NO EXAMPLE FROM THE PORTFOLIO PAGE IN THE PUBLIC REPORT
+--------------------------------------------------------------------------------
+WHY: the repository is public, so this script's printed report and its JSON
+(validate_dashboard.json and final_dashboard_validation.json, both uploaded)
+are public. A check that warns or fails lists up to ten example symbols. On
+My_Portfolio those examples are the owner's holdings. The page's checks passed
+in every run read on 11 Dec, so nothing was shown; one duplicate row or one
+price outside its day range would have named the holding.
+WHAT: for a page in PRIVATE_EXAMPLE_PAGES (My_Portfolio) the printed report and
+the JSON give the count ("N example(s), not printed (public log)") and no
+example. The JSON gains "examples_withheld" on those results. The private
+Dashboard_Audit tab keeps the examples, and every other page prints as before.
+Checks, statuses, counts, thresholds and exit codes are unchanged.
+
 v1.3.6 (2026-12-09) — A READ THE BUSY WORKBOOK DID NOT ANSWER IS WAITED OUT TOO
 --------------------------------------------------------------------------------
 WHY: sync run 48220463249 (9 Dec 2026, 06:23 Riyadh) wrote all 6,567
@@ -348,7 +362,7 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 # ---------------------------------------------------------------------------
 # Version
 # ---------------------------------------------------------------------------
-SCRIPT_VERSION = "1.3.6"
+SCRIPT_VERSION = "1.3.7"
 SERVICE_VERSION = SCRIPT_VERSION
 SCRIPT_NAME = "DashboardValidator"
 
@@ -478,6 +492,12 @@ _K_OPEN = "open_price"          # v1.3.0: registry Price/"Open"
 # ---------------------------------------------------------------------------
 # Result model
 # ---------------------------------------------------------------------------
+# v1.3.7: pages whose example symbols are the owner's holdings. The printed report and the JSON are public
+# (repository logs and uploaded files); the Dashboard_Audit tab is private and keeps the examples.
+PRIVATE_EXAMPLE_PAGES = frozenset({"My_Portfolio"})
+PRIVATE_EXAMPLE_NOTE = "%d example(s), not printed (public log)"
+
+
 @dataclass
 class CheckResult:
     page: str
@@ -487,15 +507,26 @@ class CheckResult:
     examples: List[str] = field(default_factory=list)
     detail: str = ""
 
+    def examples_private(self) -> bool:
+        """v1.3.7: the examples of this page are the owner's holdings."""
+        return str(self.page or "").strip() in PRIVATE_EXAMPLE_PAGES
+
+    def public_examples(self, limit: int = 10) -> List[str]:
+        """v1.3.7: the examples a public report may carry (none for a private page)."""
+        return [] if self.examples_private() else list(self.examples[:limit])
+
     def to_dict(self) -> Dict[str, Any]:
-        return {
+        out = {
             "page": self.page,
             "name": self.name,
             "status": self.status,
             "count": self.count,
-            "examples": list(self.examples[:10]),
+            "examples": self.public_examples(10),
             "detail": self.detail,
         }
+        if self.examples_private() and self.examples:
+            out["examples_withheld"] = len(self.examples)
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -1510,7 +1541,10 @@ def _print_report(results: List[CheckResult], meta: Dict[str, Any]) -> None:
                 line += f"  — {c.detail}"
             _out(line)
             if c.examples and c.status in {"FAIL", "WARN"}:
-                _out(f"         e.g. {', '.join(c.examples[:8])}")
+                if c.examples_private():
+                    _out("         e.g. " + PRIVATE_EXAMPLE_NOTE % len(c.examples))
+                else:
+                    _out(f"         e.g. {', '.join(c.examples[:8])}")
     fails = [r for r in results if r.status == "FAIL"]
     warns = [r for r in results if r.status == "WARN"]
     _out("\n" + "-" * 72)
