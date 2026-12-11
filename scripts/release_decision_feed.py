@@ -1,6 +1,32 @@
 #!/usr/bin/env python3
 """Release one audited decision-feed cell from the final veto to EXECUTABLE.
 
+VERSION 1.5.0 (2026-12-11) -- A SLOT WITH NOTHING TO RELEASE ENDS GREEN, AND THE LOG SAYS WHY A RELEASE FAILED.
+Of the 61 release runs of 1 to 10 Dec, 11 ended red. Six of them were scheduled
+slots that had nothing to do: three found the key already owned by a newer run
+(newer_run), three found the run's one release window already used
+(release_window_consumed). Neither is a fault, and a red run that is no fault
+hides the red run that is one. The other five were dispatched runs the audits did
+not accept; the log gave the exit codes and a blocker word, and the finding that
+failed was nested in an artifact.
+(1) On a scheduled slot (GITHUB_EVENT_NAME=schedule) those two refusals end
+exit 0: outcome "stepped_aside" (a newer run owns the key) or
+"nothing_to_release" (the window was used). The result keeps prior_class
+"refused" and the reason, carries "stepped_aside": true, and main() prints one
+::notice:: line. Nothing is read further, audited or written, exactly as before.
+A dispatched run keeps exit 3: the owner asked for a release and did not get it.
+Every other refusal keeps exit 3 on every event.
+Switch: TFB_RELEASE_STEP_ASIDE, default on; 0 restores exit 3 on the slot.
+(2) When the verdict has failing decision findings, main() prints
+"[RELEASE-DIAG] failing decision findings: CODE@surface, ..." and the result
+carries them under "failing_findings" (finalize_decision_publication
+failing_codes, the words of the final job's [FINAL-DIAG] line). When the
+coverage audit failed pages, it prints "[RELEASE-DIAG] coverage failures:
+Page: first failure line (+N more); ..." from the audit's public form, which
+names no holding, and the result carries them under "coverage_failures".
+A verdict with neither prints and carries exactly what 1.4.4 did.
+No gate, rule, audit, value or slot changes.
+
 VERSION 1.4.4 (2026-12-09) -- AN AUDIT THAT ENDED ON A FATAL SAYS SO IN THE LOG.
 Run 48302226056 (9 Dec 15:30 Riyadh), the first release after a clean sync, was
 not accepted: audit exit codes [0, 3], blocker "decision_failed", and in the log
@@ -352,7 +378,7 @@ from core.secret_redaction import safe_error_text  # noqa: E402
 from scripts import audit_decision_surface_freshness as freshness  # noqa: E402
 from scripts import finalize_decision_publication as final  # noqa: E402
 
-SCRIPT_VERSION = "1.4.4"
+SCRIPT_VERSION = "1.5.0"
 # v1.4.1: one retry of the first key-block read on a transient fault.
 READ_RETRY_ENV = "TFB_RELEASE_READ_RETRY_S"
 READ_RETRY_DEFAULT_S = 5.0
@@ -674,6 +700,47 @@ def classify_prior(prior: Optional[str], source: str) -> tuple[str, str]:
             return "refused", "release_window_consumed"
         return "eligible", "same_run_veto"
     return "eligible", "older_run_veto"
+
+
+# v1.5.0: refusals that are no fault on a scheduled slot, and the outcome each ends with.
+STEP_ASIDE_ENV = "TFB_RELEASE_STEP_ASIDE"
+STEP_ASIDE_OUTCOMES = {"newer_run": "stepped_aside", "release_window_consumed": "nothing_to_release"}
+STEP_ASIDE_WORDS = {"newer_run": "a newer run owns the decision feed",
+                    "release_window_consumed": "this run's release window was already used"}
+
+
+def step_aside_outcome(why: str, env: Optional[Any] = None) -> Optional[str]:
+    """v1.5.0: the neutral outcome of a refusal on a scheduled slot, or None when it stays a refusal
+    (another reason, another event, or TFB_RELEASE_STEP_ASIDE=0/false/off/no). PURE."""
+    env = os.environ if env is None else env
+    if str(env.get(STEP_ASIDE_ENV) or "1").strip().lower() in {"0", "false", "off", "no"}:
+        return None
+    if str(env.get("GITHUB_EVENT_NAME") or "").strip() != "schedule":
+        return None
+    return STEP_ASIDE_OUTCOMES.get(str(why or ""))
+
+
+def coverage_failures(result: Any, limit: int = 6) -> list:
+    """v1.5.0: 'Page: first failure line (+N more)' for each page the coverage audit of the verdict
+    failed, from the audit's public form (no holding symbol), at most `limit` pages and one closing
+    count. [] for a verdict without a failed page and for anything that is not a verdict. PURE."""
+    audits = result.get("audits") if isinstance(result, dict) else None
+    payload = audits.get("coverage") if isinstance(audits, dict) else None
+    if not isinstance(payload, dict):
+        return []
+    try:
+        payload = final.coverage.public_payload(payload)
+    except Exception:  # noqa: BLE001 - a report that cannot be made public is not printed
+        return ["coverage report unreadable"]
+    out = []
+    for page in payload.get("pages") or []:
+        lines = [str(x) for x in (page.get("failures") or [])] if isinstance(page, dict) else []
+        if lines:
+            more = " (+%d more)" % (len(lines) - 1) if len(lines) > 1 else ""
+            out.append("%s: %s%s" % (str(page.get("page") or "?")[:40], lines[0][:160], more))
+    if len(out) > limit:
+        out = out[:limit] + ["and %d more page(s)" % (len(out) - limit)]
+    return out
 
 
 # --------------------------------------------------------------------------- acceptance
@@ -1148,6 +1215,10 @@ async def run(sheet_id: str, source_run_id: Any, *, mode: str = "release", reade
     prior_class, why = classify_prior(effective_prior, source)
     out["prior_class"] = prior_class
     if prior_class == "refused":
+        neutral = step_aside_outcome(why)                  # v1.5.0: no fault on a scheduled slot
+        if neutral is not None:
+            out["stepped_aside"] = True
+            return _finish(out, 0, neutral, why)
         return _finish(out, 3, "refused", why)
 
     # 5. provenance of SOURCE and the in-flight probe (fail closed)
@@ -1450,6 +1521,18 @@ def main(argv=None) -> int:
     if fatals:
         result["audit_fatals"] = fatals
         print("[RELEASE-DIAG] audit fatal: " + "; ".join(fatals), flush=True)
+    findings = final.failing_codes(result)                          # v1.5.0: what failed, in the log
+    if findings:
+        result["failing_findings"] = findings
+        print("[RELEASE-DIAG] failing decision findings: " + ", ".join(findings), flush=True)
+    pages = coverage_failures(result)
+    if pages:
+        result["coverage_failures"] = pages
+        print("[RELEASE-DIAG] coverage failures: " + "; ".join(pages), flush=True)
+    if result.get("stepped_aside") is True:                          # v1.5.0: a slot with nothing to release
+        why = next((r for r in result.get("reasons") or [] if r in STEP_ASIDE_WORDS), "")
+        print("::notice::[RELEASE v%s] no release this slot: %s (%s). Nothing was audited or written."
+              % (SCRIPT_VERSION, STEP_ASIDE_WORDS.get(why, "nothing to release"), why or "-"), flush=True)
     text = json.dumps(result, ensure_ascii=True, default=str, indent=2)
     Path(args.json_out).write_text(text + "\n", encoding="utf-8")
     print(json.dumps({key: result.get(key) for key in (

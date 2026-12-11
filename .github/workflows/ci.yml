@@ -1957,6 +1957,7 @@ jobs:
             tests/test_final_publication_workflow.py \
             tests/test_matrix_validation_scope.py \
             tests/test_release_decision_feed.py \
+            tests/test_release_step_aside.py \
             tests/test_release_render_settle.py \
             tests/test_sync_fetchfail_truth_p162.py \
             tests/test_sync_insights_publication.py \
