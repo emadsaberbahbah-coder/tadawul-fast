@@ -27,7 +27,7 @@ def _board(label, value):
 
 
 def test_version_bumped():
-    assert acc.VERSION == "1.0.11"
+    assert acc.VERSION == "1.0.12"   # 2026-12-11: 1.0.11 -> 1.0.12 (A2b / A4 details give counts, no symbol)
 
 
 def test_12m_label_reads_as_before():

@@ -133,7 +133,16 @@ from typing import Any, Dict, List, Optional, Tuple
 # ('gain_kpi=11,078 SAR (TP1 plan payoff)'). Evidence text only: no verdict,
 # measured value, threshold or read changes; with the cockpit gate off (the
 # default) every row is the v1.0.10 row. Functions added / removed: 0.
-VERSION = "1.0.11"
+#
+# v1.0.12 (2026-12-11) -- A2b AND A4 GIVE COUNTS, NO SYMBOL.
+# WHY: this script's output is printed to a public log and uploaded for 90
+# days (acceptance_check.yml). A2b and A4 read Portfolio_Decision, the page
+# of the owner's holdings; when either failed, its evidence text named the
+# rows ('e.g. SYM=3.8090', 'blank_delta_shares=SYM SYM'). CHANGE: the two
+# evidence texts give the counts and '(symbols not printed: public log)'.
+# Evidence text only: no verdict, measured value, threshold or read changes.
+# A1, A2a and A3 read the public pick and market pages and print as before.
+VERSION = "1.0.12"
 PAGES = ("Market_Leaders", "Global_Markets", "Commodities_FX", "Mutual_Funds")
 _TICKER_RE = re.compile(r"^[A-Z0-9^][A-Z0-9.\-=^&/]{0,23}$")
 _NUM_RE = re.compile(r"^[+-]?\d*\.?\d+(?:[eE][+-]?\d+)?$")
@@ -1015,7 +1024,7 @@ def check_decision_integrity(src: Source) -> List[Check]:
             out.append(Check("A2b", f"USD FX peg — Portfolio_Decision Price SAR/Price within [{lo}, {hi}]",
                              "PASS" if not outside else "FAIL", len(outside),
                              f"usd_rows={len(vals)} outside={len(outside)} "
-                             f"e.g. {' '.join(f'{s}={x:.4f}' for s, x in outside[:3]) or '-'}"))
+                             f"(symbols not printed: public log)"))   # v1.0.12: the page lists the holdings
         else:
             out.append(Check("A2b", f"USD FX peg — Portfolio_Decision Price SAR/Price within [{lo}, {hi}]", "NA", None,
                              "no USD rows with both prices"))
@@ -1030,7 +1039,8 @@ def check_decision_integrity(src: Source) -> List[Check]:
                      if len(r) <= ix[dcol] or _to_float(r[ix[dcol]]) is None]
             out.append(Check("A4", "Portfolio_Decision sell-side rows (TRIM/EXIT) carry Δ Shares",
                              "FAIL" if blank else "PASS", len(blank),
-                             f"sell_rows={len(sells)} blank_delta_shares={' '.join(blank) or 'none'}"))
+                             f"sell_rows={len(sells)} blank_delta_shares={len(blank)} "
+                             f"(symbols not printed: public log)"))   # v1.0.12
     # A3 — equity identity collisions on the equity pages
     for p in ("Global_Markets", "Market_Leaders"):
         rows = src.integrity_tab(p)   # v1.0.10: Symbol + Name on the live window
@@ -1258,7 +1268,11 @@ def _selftest() -> int:
     assert ch["A1"].verdict == "FAIL" and ch["A1"].measured == 2 and "HDFCBANK.NS(.NS)" in ch["A1"].evidence, ch["A1"].evidence
     assert ch["A2a"].verdict == "FAIL" and abs(ch["A2a"].measured - 3.809) < 0.001, ch["A2a"].evidence
     assert ch["A2b"].verdict == "FAIL" and ch["A2b"].measured == 2, ch["A2b"].evidence
-    assert ch["A4"].verdict == "FAIL" and ch["A4"].measured == 2 and "HCI.US" in ch["A4"].evidence, ch["A4"].evidence
+    assert ch["A4"].verdict == "FAIL" and ch["A4"].measured == 2, ch["A4"].evidence
+    # v1.0.12: Portfolio_Decision lists the holdings, so A2b and A4 give counts and no symbol
+    assert "blank_delta_shares=2 (symbols not printed: public log)" in ch["A4"].evidence, ch["A4"].evidence
+    assert "outside=2 (symbols not printed: public log)" in ch["A2b"].evidence, ch["A2b"].evidence
+    assert not any(s in ch[k].evidence for k in ("A2b", "A4") for s in ("HCI", "OTIS")), (ch["A2b"].evidence, ch["A4"].evidence)
     assert ch["A3-Global_Markets"].verdict == "FAIL" and ch["A3-Global_Markets"].measured == 3, ch["A3-Global_Markets"].evidence
     assert "CC.US" not in ch["A3-Global_Markets"].evidence and "NG=F" not in ch["A3-Global_Markets"].evidence
     assert "FTFT.US" not in ch["A3-Global_Markets"].evidence, ch["A3-Global_Markets"].evidence   # "Future" ≠ futures
