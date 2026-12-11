@@ -202,7 +202,8 @@ def test_p1_versions_pins_and_lane():
     assert 'if name == "coverage":' in seam and "payload = coverage.public_payload(payload)" in seam
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_public_verdict_privacy.py" in ci
-    assert "VERSION 1.1.159 (2026-12-11) -- NO UPLOADED VERDICT NAMES A HOLDING" in ci
+    assert ("VERSION 1.1.159 (2026-12-11) -- NO UPLOADED VERDICT NAMES A HOLDING" in ci
+            or "(1.1.159, 2026-12-11: NO UPLOADED VERDICT NAMES A HOLDING)" in ci)      # a later header keeps the line
     # the three public outlets of the verdict are the ones this file tests
     sync = (ROOT / ".github" / "workflows" / "daily_sync.yml").read_text(encoding="utf-8")
     assert "--json-out final_decision_publication.json" in sync

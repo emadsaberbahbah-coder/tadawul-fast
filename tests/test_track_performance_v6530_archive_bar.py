@@ -1129,7 +1129,9 @@ def test_n2_added_lines_are_ascii_and_nothing_removed():
         "_hist_close_source", "_bq_project", "_bq_dataset", "_bq_location", "_audit_due_only_enabled",
         "_audit_due_symbols", "_archive_bar_module", "_archive_bar_session", "_archive_bar_scrub",
         "_archive_bar_query", "_archive_bar_rows", "_hist_archive_prefetch", "_hist_close_bars_for",
-        "_hist_close_candidate_session"}
+        "_hist_close_candidate_session",
+        # 2026-12-11: v6.56.0 [LEDGER-MASK] added four (tests/test_tracker_ledger_mask.py); none removed.
+        "_ledger_mask_enabled", "_ledger_mask_register", "_ledger_mask_text", "_ledger_mask_prepare"}
 
 
 if __name__ == "__main__":

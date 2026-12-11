@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.159 (2026-12-11) -- NO UPLOADED VERDICT NAMES A HOLDING
+# VERSION 1.1.160 (2026-12-11) -- THE TRACKER'S LOG NAMES NO LOT OF THE LEDGER
+#
+# v1.1.160: run tests/test_tracker_ledger_mask.py beside the public-log privacy
+# suites (track_performance 6.56.0 [LEDGER-MASK] replaces every symbol of the
+# cost-basis ledger by "[holding]" in what the tracker prints and logs, through
+# the new scripts/public_symbol_mask.py 1.0.0; track_performance.yml 1.0.8 no
+# longer uploads the per-symbol exports).
+#
+# (1.1.159, 2026-12-11: NO UPLOADED VERDICT NAMES A HOLDING)
 #
 # v1.1.159: run tests/test_public_verdict_privacy.py beside the public-log
 # privacy suite (finalize_decision_publication 1.2.2 stores the coverage
@@ -1838,6 +1846,7 @@ jobs:
             tests/test_secret_redaction.py \
             tests/test_public_log_privacy.py \
             tests/test_public_verdict_privacy.py \
+            tests/test_tracker_ledger_mask.py \
             tests/test_task_error_redaction.py \
             tests/test_de_forecast_score_basis.py \
             tests/test_portfolio_fee_basis.py \

@@ -1568,6 +1568,13 @@ jobs:
           # '[v6.49.0 BOARD-COVERAGE] board=n new=k ghosts=g' job-log line and
           # Origin Tab 'Decision_Board' in Signal_History. ROLLBACK: unset / 0.
           TFB_TRACK_BOARD_SYMBOLS: ${{ vars.TFB_TRACK_BOARD_SYMBOLS || 'off' }}
+          # (2026-12-11) v6.56.0 [LEDGER-MASK]: every symbol of _Portfolio_CostBasis (active
+          # and closed lots) is replaced by "[holding]" in what the tracker prints and logs.
+          # This repository is public, so is this log. Default on. Mirrored VERBATIM
+          # from track_performance.yml (ENV PARITY). Read-back: the job-log line
+          # '[LEDGER-MASK v6.56.0] on | ledger symbols known=n'. ROLLBACK: set the
+          # repository variable TFB_TRACK_LEDGER_MASK to 0 (prints as v6.55.1 did).
+          TFB_TRACK_LEDGER_MASK: ${{ vars.TFB_TRACK_LEDGER_MASK || '1' }}
           # (2026-10-11) P-189b / P-188 / P-191 flag mapping - mirrored VERBATIM from
           # .github/workflows/track_performance.yml's run step (ENV PARITY: the two
           # blocks MUST stay identical; tests/test_track_flags_mapped.py pins it).
