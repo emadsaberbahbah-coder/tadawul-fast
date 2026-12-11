@@ -31,7 +31,7 @@ from scripts.approved_universe_scope import (
 )
 from scripts.workflow_validation_scope import SOURCE_PAGES, strict_json
 
-SCRIPT_VERSION = "1.2.1"   # 1.2.1 (2026-12-09): an audit that ended on a fatal says so in the log (audit_fatals). # 1.2.0 (2026-11-25): a red verdict names its findings (failing_codes). # 1.1.3 (2026-11-05): Mutual_Funds baseline 2422 = the approved fund scope v2
+SCRIPT_VERSION = "1.2.2"   # 1.2.2 (2026-12-11): the verdict carries the coverage audit in its public form (no holding in the uploaded file or the run summary). # 1.2.1 (2026-12-09): an audit that ended on a fatal says so in the log (audit_fatals). # 1.2.0 (2026-11-25): a red verdict names its findings (failing_codes). # 1.1.3 (2026-11-05): Mutual_Funds baseline 2422 = the approved fund scope v2
 KEY = "TFB Decision Feed"
 KEY_RANGE = "'_Status'!L1:M60"
 SELF_CHECK_KEYS = {"backend url", "last global update", "token loaded"}
@@ -304,6 +304,13 @@ async def run(spreadsheet_id: str, *, reader=None, registry=None,
                             or not complete_membership_proven(receipt, page, scope)):
                         raise ValueError(name + " audit has no verified approved membership for " + page)
             payload = json.loads(redact_text(json.dumps(payload, default=str, allow_nan=False)))
+            if name == "coverage":
+                # 1.2.2 [PUBLIC-VERDICT]: this result is written to a file the workflow uploads, copied into the
+                # release result (uploaded too) and rendered into the run summary - all public. The coverage
+                # audit's raw payload names every holding (active_holdings, the portfolio lists and their
+                # lines); its public form says the same with counts. Every check above read the report itself,
+                # and nothing after this reads more of the coverage payload than its summary and page receipts.
+                payload = coverage.public_payload(payload)
         except Exception as exc:
             code, payload = 3, {"fatal": safe_error_text(exc), "exit_code": 3}
         codes.append(code)

@@ -44,6 +44,6 @@ def test_c2_a_clean_verdict_prints_nothing_new(monkeypatch, tmp_path, capsys):
 
 def test_c3_pure_helper_and_versions():
     from scripts import await_cockpit_receipts as w
-    assert fin.SCRIPT_VERSION == "1.2.1" and w.SCRIPT_VERSION == "1.4.0" and w.WAIT_ONLY_MAX_FAULTS == 30   # 1.2.1 (9 Dec): + audit_fatals
+    assert fin.SCRIPT_VERSION == "1.2.2" and w.SCRIPT_VERSION == "1.4.0" and w.WAIT_ONLY_MAX_FAULTS == 30   # 1.2.1 (9 Dec): + audit_fatals
     assert fin.failing_codes({}) == [] and fin.failing_codes({"audits": {"decision": {"findings": "x"}}}) == []
     assert fin.failing_codes(verdict(["A" * 80])) == ["A" * 60 + "@Top_10_Investments"]
