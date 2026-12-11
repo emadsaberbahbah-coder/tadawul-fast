@@ -1,6 +1,17 @@
 #!/usr/bin/env python3
 """Read-only, full-row audit for the GitHub automatic refresh pipeline.
 
+VERSION 1.3.6 (2026-12-11) - the public form covers a holding that stands twice, and is safe to apply twice.
+public_payload() left one portfolio list as it was: "duplicates" and its failure line
+"duplicate symbols: <symbols>". On My_Portfolio a symbol that stands twice is a holding
+(the case of 10-11 Dec: an in-place write of a shorter block left an old row under it).
+For that page the list is now a count and the line reads like the four others; a market
+page's duplicates are printed as before. public_payload() and public_line() applied to
+a report that is already public change nothing (a second pass used to count the words
+of the public sentence). Report.payload(), every rule, floor, verdict and exit code are
+UNTOUCHED. finalize_decision_publication 1.2.2 now stores this public form in the
+verdict it writes and uploads.
+
 VERSION 1.3.5 (2026-12-09) — a read the busy workbook did not answer is waited out too.
 The page reads asked scripts/sheets_quota.py wait_for_transient: a quota answer and a
 passing 5xx were waited out, a read that timed out and the busy workbook's HTTP 404
@@ -83,7 +94,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Optional
 
-VERSION = "1.3.5"
+VERSION = "1.3.6"
 END_COL, DEFAULT_MAX_ROWS = "EZ", 20000
 SYMBOL = ("Symbol", "Ticker")
 NAME = ("Name", "Company Name", "Instrument Name")
@@ -153,27 +164,39 @@ PRIVATE_SYMBOL_LISTS = ("missing_portfolio", "extra_portfolio", "missing_qty", "
 PRIVATE_LINE_PREFIXES = ("active ledger symbols missing: ", "portfolio symbols not active in ledger: ",
                          "missing/non-positive quantity: ", "missing/non-positive cost: ")
 
-def public_line(line):
-    """A failure/warning line with any portfolio symbol list replaced by its count."""
-    if isinstance(line, str):
-        for prefix in PRIVATE_LINE_PREFIXES:
+# 1.3.6: on the portfolio page a symbol that stands twice is a holding too.
+PORTFOLIO_PAGE = "My_Portfolio"
+PORTFOLIO_SYMBOL_LISTS = ("duplicates",)
+PORTFOLIO_LINE_PREFIXES = ("duplicate symbols: ",)
+PUBLIC_LINE_END = " symbol(s), not printed (public log)"
+
+def public_line(line, portfolio=False):
+    """A failure/warning line with any portfolio symbol list replaced by its count. `portfolio`: the line belongs
+    to the portfolio page, where a duplicate is a holding. A line that is already public is returned as it is."""
+    if isinstance(line, str) and not line.endswith(PUBLIC_LINE_END):
+        for prefix in PRIVATE_LINE_PREFIXES + (PORTFOLIO_LINE_PREFIXES if portfolio else ()):
             if line.startswith(prefix):
                 count = len([x for x in line[len(prefix):].split(",") if x.strip()])
-                return f"{prefix}{count} symbol(s), not printed (public log)"
+                return f"{prefix}{count}{PUBLIC_LINE_END}"
     return line
 
 def public_payload(payload):
     """payload() without a holding symbol: active_holdings -> {count, sha256}; portfolio lists -> counts."""
     out = copy.deepcopy(payload)
-    held = [str(x) for x in (out.get("active_holdings") or [])]
-    out["active_holdings"] = {"count": len(held), "sha256": hashlib.sha256("\n".join(sorted(held)).encode("utf-8")).hexdigest()}
+    already = out.get("active_holdings")
+    if not (isinstance(already, dict) and set(already) == {"count", "sha256"}):     # 1.3.6: a second pass changes nothing
+        held = [str(x) for x in (already or [])] if isinstance(already, (list, tuple)) else []
+        out["active_holdings"] = {"count": len(held), "sha256": hashlib.sha256("\n".join(sorted(held)).encode("utf-8")).hexdigest()}
     for page in out.get("pages") or []:
-        for key in PRIVATE_SYMBOL_LISTS:
+        if not isinstance(page, dict):
+            continue
+        portfolio = page.get("page") == PORTFOLIO_PAGE
+        for key in PRIVATE_SYMBOL_LISTS + (PORTFOLIO_SYMBOL_LISTS if portfolio else ()):
             if isinstance(page.get(key), list):
                 page[key] = len(page[key])
         for key in ("failures", "warnings"):
             if isinstance(page.get(key), list):
-                page[key] = [public_line(x) for x in page[key]]
+                page[key] = [public_line(x, portfolio) for x in page[key]]
     return out
 
 def s(v):
