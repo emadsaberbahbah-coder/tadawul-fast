@@ -19,7 +19,7 @@ The page is shadow: nothing on it changes a recommendation or an order. It is st
 - `newer_sessions(page, archive)`: the markets whose date in the archive is later than the page's.
 - `fresh_reason(head, age_h, ask)`: the decision. It rebuilds when a newer session is in and the board is at least `TFB_EVIDENCE_FRESH_MIN_H` old (1 hour).
 
-200 names is stricter than the 150 the board's own state query needs for a date, and both read the same rows, so a rebuild the question asks for moves the page's date and the question is not answered "newer" again for that session.
+**One session rebuilds the board once.** The board's own state query asks more of a name than the question can at that price: 250 bars of history, and 150 such names on the date. So a session the archive shows may not move the page's "Bars to", and the same question would then ask for a rebuild on every run (the outside review's finding on the first commit, and a fair one). A rebuild made for a session therefore writes it in the page's third row, which was blank: `Archive sessions seen: Tadawul 2026-12-10 · US 2026-12-11`. `page_seen()` reads the row back, later builds on follow-runs carry it forward, and a date counts as newer only when it is later than both that row and "Bars to" (`later_of`). The readers of this page find its tables by their headers, so the row moves nothing for them.
 
 The run returns as the gap did, and says which, when: the board is younger than the floor (no question asked); the page shows no bars date; the archive holds no newer session; the archive does not answer. A fault in the question never ends the run.
 
@@ -38,9 +38,9 @@ One 23 MB question on each run held by the gap, about fourteen a day: roughly 0.
 
 ## Checks
 
-- `tests/test_evidence_board_v130_fresh.py`: 12 functions, 22 cases. The page reader (a market without a date, a look-alike table above and below the real one, the table's end); what is newer and what is not; the question's SQL and that it passes the SELECT-only check; the decision in each case; a run inside the gap on the 12 December case (the question, then the five queries, the page and the ledger written); an up-to-date board (one question, nothing written); the floor and its setting; by hand and past the gap (no question); a page without the table; three kinds of fault in the question (the run ends 0, nothing written, no ERROR line); version, header, workflow line and pins.
+- `tests/test_evidence_board_v130_fresh.py`: 15 functions, 25 cases. The page reader (a market without a date, an unknown market, a look-alike table above and below the real one, the table's end); what is newer and what is not; the question's SQL and that it passes the SELECT-only check; the decision in each case; the row the page keeps (written, read back, only in the top rows, the later date kept, the 1.2.2 page when there is none); a run inside the gap on the 12 December case (the question, then the five queries, the page and the ledger written); an up-to-date board (one question, nothing written); the outside review's case (a session that does not move "Bars to" rebuilds once and never again, and a later session rebuilds once more); a build past the gap carries the row forward; the floor and its setting; by hand and past the gap (no question); a page without the table; three kinds of fault in the question (the run ends 0, nothing written, no ERROR line); version, header, workflow line and pins.
 - The existing gap test (`test_e5`) passes unchanged.
-- 28 undo checks, each removing or reversing one part of the change and run from source with no cached bytecode: 28 fail a test.
+- 41 undo checks, each removing or reversing one part of the change and run from source with no cached bytecode: 41 fail a test.
 - Whole suite: see the pull request.
 
 ## Read-back after the merge

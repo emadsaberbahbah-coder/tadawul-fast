@@ -8,8 +8,10 @@ Pinned here:
   F1 page_bars reads the board's own "Bars to" per market; a page without the table gives {}
   F2 newer_sessions: later is newer; equal, earlier, unreadable or a market the page does not show is not
   F3 sql_last_session: one SELECT on the date-partitioned source table, 14 days, 200 names
-  F4 fresh_reason: the floor, the page without a date, no newer session, a newer one, an archive that does not answer
-  F5 a run inside the gap: the 12 Dec case rebuilds; an up-to-date board asks one question and writes nothing
+  F4 fresh_reason: the floor, the page without a date, no newer session, a newer one, an archive that does not answer;
+     the row the page keeps (seen_line, page_seen, later_of)
+  F5 a run inside the gap: the 12 Dec case rebuilds; an up-to-date board asks one question and writes nothing;
+     one session rebuilds the board once, by the row the page keeps; a build past the gap carries the row forward
   F6 a board younger than the floor is left alone without a question; the floor is a setting
   F7 by hand (gap 0) and past the gap nothing changes: no question is asked
   F8 the question never ends a run: a fault leaves the board as the gap would
@@ -38,8 +40,8 @@ def _clean_env(monkeypatch):
 BUILT_2H = "Built 2026-11-12 05:40 Riyadh · evidence_board 1.2.2 · SHADOW"            # 2 h before NOW
 
 
-def page(us="2026-11-10", sr="2026-11-10", built=BUILT_2H):
-    return [["EVIDENCE BOARD - what the archive says works, measured again on every run"], [built], [],
+def page(us="2026-11-10", sr="2026-11-10", built=BUILT_2H, seen=""):
+    return [["EVIDENCE BOARD - what the archive says works, measured again on every run"], [built], [seen] if seen else [],
             ["1. MARKET STATE"],
             ["Market", "Bars to", "Above 50-day avg", "Above 200-day avg", "State"],
             ["US", us, "20.4%", "24.7%", "WASHED OUT"], ["Tadawul", sr, "36.6%", "18.7%", "WASHED OUT"], [],
@@ -158,18 +160,43 @@ def test_f4_fresh_reason(monkeypatch):
             return rows or []
         return f
     newer = [{"m": "US", "d": "2026-11-11"}]
-    assert eb.fresh_reason(page(), 0.5, ask(newer)) == {"rebuild": False, "asked": False, "words": ""} and calls == []
+    assert eb.fresh_reason(page(), 0.5, ask(newer)) == {"rebuild": False, "asked": False, "words": "", "seen": {}} and calls == []
     assert eb.fresh_reason([["x"]], 2.0, ask(newer)) == {
-        "rebuild": False, "asked": False, "words": "; its page shows no bars date to compare"} and calls == []
+        "rebuild": False, "asked": False, "words": "; its page shows no bars date to compare", "seen": {}} and calls == []
     assert eb.fresh_reason(page(), 2.0, ask([{"m": "US", "d": "2026-11-10"}])) == {
-        "rebuild": False, "asked": True, "words": "; no newer session in the archive"}
+        "rebuild": False, "asked": True, "words": "; no newer session in the archive", "seen": {}}
     assert eb.fresh_reason(page(), 2.0, ask(newer)) == {
-        "rebuild": True, "asked": True, "words": "US 2026-11-11 (the board: 2026-11-10)"}
+        "rebuild": True, "asked": True, "words": "US 2026-11-11 (the board: 2026-11-10)", "seen": {"US": "2026-11-11"}}
     assert eb.fresh_reason(page(), 1.0, ask(newer))["rebuild"] is True            # exactly the floor
     lost = type("ReadTimeout", (Exception,), {})("no answer")
     assert eb.fresh_reason(page(), 2.0, ask(fault=lost)) == {
-        "rebuild": False, "asked": True, "words": "; the archive did not say whether a newer session is in (ReadTimeout)"}
+        "rebuild": False, "asked": True, "seen": {},
+        "words": "; the archive did not say whether a newer session is in (ReadTimeout)"}
     assert len(calls) == 4
+
+
+def test_f4_the_row_the_page_keeps():
+    """The sessions a rebuild was made for: written in the third row, read back, and the later date kept."""
+    assert eb.seen_line({}) == "" == eb.seen_line({"US": "soon"})
+    assert eb.seen_line({"SR": "2026-11-10", "US": "2026-11-11"}) == "Archive sessions seen: Tadawul 2026-11-10 · US 2026-11-11"
+    line = eb.seen_line({"US": "2026-11-11"})
+    assert line == "Archive sessions seen: US 2026-11-11"
+    assert eb.page_seen(page(seen=line)) == {"US": "2026-11-11"}
+    assert eb.page_seen(page(seen="Archive sessions seen: Tadawul 2026-11-10 · US 2026-11-11")) == {
+        "SR": "2026-11-10", "US": "2026-11-11"}
+    assert eb.page_seen(page()) == {} == eb.page_seen([]) == eb.page_seen([[], ["x"]])
+    assert eb.page_seen(page(seen="Archive sessions seen: Qatar 2026-11-11 · US someday")) == {}
+    far = page() + [["x"], ["y"], [line]]                                         # row 14: only the top 12 rows are read
+    assert eb.page_seen(far) == {} and eb.page_seen(page() + [[line]]) == {"US": "2026-11-11"}   # row 12 is
+    assert eb.later_of({"US": "2026-11-10"}, {"US": "2026-11-11", "SR": "2026-11-09"}) == {"US": "2026-11-11", "SR": "2026-11-09"}
+    assert eb.later_of({"US": "2026-11-11"}, {"US": "2026-11-10"}) == {"US": "2026-11-11"}
+    assert eb.later_of({}, {}) == {}
+    rows = eb.page_rows({"states": [], "names": [], "factors": [], "stability": [], "sr_shadow": [], "gate": [],
+                         "archive_line": line}, "2026-11-12 07:40")
+    assert rows[2][0] == line and rows[3][0] == "1. MARKET STATE" and eb.page_seen(rows) == {"US": "2026-11-11"}
+    blank = eb.page_rows({"states": [], "names": [], "factors": [], "stability": [], "sr_shadow": [], "gate": []},
+                         "2026-11-12 07:40")
+    assert blank[2] == [""] * eb.WIDTH and blank[3][0] == "1. MARKET STATE"       # no row to keep: the 1.2.2 page
 
 
 # ----------------------------------------------------------------------------- F5
@@ -190,6 +217,38 @@ def test_f5_an_up_to_date_board_asks_once_and_writes_nothing(monkeypatch, capsys
     assert book.tabs["Evidence_Board"].updates == 0 and "_Evidence_Log" not in book.tabs
     assert "the board was built 2.0 h ago (under the 6 h gap); no newer session in the archive: nothing written" in out
     assert "queried" not in out                                                   # one question was asked, and the line says so
+
+
+def test_f5_one_session_rebuilds_the_board_once(monkeypatch, capsys):
+    """The outside review's case: the archive shows a session the board's stricter state query cannot date yet, so
+    a rebuild leaves "Bars to" where it was. The rebuild wrote the session in the page's third row; the next runs
+    read it there and do not rebuild again."""
+    newer = [{"m": "US", "d": "2026-11-11"}, {"m": "SR", "d": "2026-11-10"}]
+    code, book, sqls = run(monkeypatch, page(), rows=newer)                       # the first run: one rebuild
+    written = book.tabs["Evidence_Board"].values
+    assert code == 0 and len(sqls) == 6
+    assert written[2][0] == "Archive sessions seen: Tadawul 2026-11-10 · US 2026-11-11"
+    capsys.readouterr()
+    # the fake state query still dates the board 2026-11-10 or earlier; make the page say so, two hours on
+    stuck = page(seen=written[2][0])
+    code, book, sqls = run(monkeypatch, stuck, rows=newer)
+    assert code == 0 and len(sqls) == 1 and book.tabs["Evidence_Board"].updates == 0
+    assert "no newer session in the archive: nothing written" in capsys.readouterr().out
+    code, book, sqls = run(monkeypatch, stuck, rows=[{"m": "US", "d": "2026-11-12"}])   # a later session: again once
+    assert code == 0 and len(sqls) == 6
+    assert book.tabs["Evidence_Board"].values[2][0] == "Archive sessions seen: Tadawul 2026-11-10 · US 2026-11-12"
+    assert "US 2026-11-12 (the board: 2026-11-11)" in capsys.readouterr().out     # against the session it was rebuilt for
+
+
+def test_f5_a_build_past_the_gap_carries_the_row_forward(monkeypatch):
+    old = page(built="Built 2026-11-12 01:39 Riyadh · evidence_board 1.3.0", seen="Archive sessions seen: US 2026-11-11")
+    code, book, sqls = run(monkeypatch, old)                                      # just over 6 h: built, no question
+    assert code == 0 and len(sqls) == 5 and not any("symbol_bars_daily" in q for q in sqls)
+    assert book.tabs["Evidence_Board"].values[2][0] == "Archive sessions seen: US 2026-11-11"
+    code, book, sqls = run(monkeypatch, old, gap="0")                             # by hand: the page is not read first
+    assert code == 0 and len(sqls) == 5 and book.tabs["Evidence_Board"].values[2][0] == ""
+    code, book, sqls = run(monkeypatch, page(built="Built 2026-11-12 01:39 Riyadh · evidence_board 1.2.2"))
+    assert code == 0 and book.tabs["Evidence_Board"].values[2][0] == ""           # nothing to carry: the row stays blank
 
 
 # ----------------------------------------------------------------------------- F6
