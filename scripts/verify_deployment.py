@@ -630,7 +630,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # hold and the Exit Plan's sell note read the same market states).
     ("consistency_check", "1.6.0", "consistency check"),   # 2026-11-21: v1.5.0 C15 reads the tabs the page uses
     # 2026-12-12: 1.2.1 -> 1.2.2 (bq_query asks again after a lost answer; shared by sixteen other scripts).
-    ("evidence_board", "1.2.2", "evidence board"),
+    # 2026-12-12: 1.2.2 -> 1.3.0 (a newer session in the archive rebuilds the board inside its gap).
+    ("evidence_board", "1.3.0", "evidence board"),
     # 2026-11-26 (pin only): 1.8.2 -> 1.9.0 (a holding under a standing cash offer whose sale is manual is not asked
     # for a stop: config/corporate_offers.json; TFB_TAP_OFFERS on).
     # 2026-12-06 (pin only): 1.14.0 -> 1.14.1 (the at-the-stop step says what the Exit Plan's state rule does).
