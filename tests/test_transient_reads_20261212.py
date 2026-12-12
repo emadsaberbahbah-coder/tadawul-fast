@@ -341,7 +341,7 @@ def test_b4_only_a_select_runs(sql):
 def test_c1_versions_headers_pins_and_the_lane():
     assert arc.__version__ == "1.3.0" and "TFB BigQuery Archive - v1.3.0" in (arc.__doc__ or "")
     assert "v1.2.0 (26 Nov 2026" in (arc.__doc__ or "")                       # the history stays
-    assert eb.__version__ in ("1.2.2", "1.3.0") and "1.2.2: A QUERY BIGQUERY DID NOT ANSWER IS ASKED AGAIN" in (eb.__doc__ or "")
+    assert eb.__version__ in ("1.2.2", "1.3.0", "1.3.1") and "1.2.2: A QUERY BIGQUERY DID NOT ANSWER IS ASKED AGAIN" in (eb.__doc__ or "")
     assert "1.2.1: THE SHEETS QUOTA IS WAITED OUT" in (eb.__doc__ or "")
     assert sq.__version__ == "1.2.0"                                          # the shared rule is unchanged
     man = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")

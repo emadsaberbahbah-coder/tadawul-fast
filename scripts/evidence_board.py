@@ -4,7 +4,18 @@ scripts/evidence_board.py
 ================================================================================
 TFB Evidence Board - what the archive says works, measured again every day
 --------------------------------------------------------------------------------
-v1.3.0 (2026-12-12)
+v1.3.1 (2026-12-12)
+  1.3.1: THE PUBLIC RUN LOG COUNTS THE BOARD'S NAMES AND DOES NOT LIST THEM. Each build printed one "NAME <symbol>
+         ..." line for every name on the board and one "SR-SHADOW <symbol> ..." line for the Saudi shadow list. The
+         repository is public, so its run logs are; the board's names are the day's picks and the engine's
+         INVESTABLE names, and some of those are names the account holds. The read-back of 1.3.0 (run 48962721936,
+         12 Dec 10:21 UTC) found two such lines among the eight. The log said nothing about holding them, but the
+         owner's rule is that a public log does not name them at all.
+         log_detail(): TFB_EVIDENCE_LOG_DETAIL = on | off | auto (default auto: the names are listed only when the
+         run is not on GitHub Actions), the rule the Today Action Plan has used since its 1.8.2. Without detail the
+         two blocks are two lines: "NAMES 8 on the board: 0 of today's plan, 8 by shadow score" and "SR-SHADOW 10
+         name(s)". The page, the ledger and every figure are unchanged; the STATE, EDGE and STABILITY lines name no
+         stock and stay as they were.
   1.3.0: A NEWER SESSION IN THE ARCHIVE REBUILDS THE BOARD INSIDE ITS GAP. On Saturday 12 Dec the board was built at
          07:29 Riyadh, after the morning sync, on bars to 10 Dec: Friday's bars had not reached the archive yet.
          They arrived later in the morning, and the three runs that followed the day's Daily Plan cuts each found
@@ -98,7 +109,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.3.0"
+__version__ = "1.3.1"
 _SLEEP = time.sleep                                     # 1.2.1: the wait after a Sheets quota answer
 
 UTC = _dt.timezone.utc
@@ -125,6 +136,17 @@ _SYM_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,14}$")
 
 def _out(msg: str) -> None:
     print("[evidence %s] %s" % (__version__, msg), flush=True)
+
+
+def log_detail() -> bool:
+    """1.3.1: may the run log list the board's names? TFB_EVIDENCE_LOG_DETAIL = on | off | auto (default auto: not
+    on GitHub Actions, whose logs are public for this repository)."""
+    v = (os.environ.get("TFB_EVIDENCE_LOG_DETAIL") or "auto").strip().lower()
+    if v in ("on", "1", "true", "yes"):
+        return True
+    if v in ("off", "0", "false", "no"):
+        return False
+    return (os.environ.get("GITHUB_ACTIONS") or "").strip().lower() != "true"
 
 
 def _env(name: str, default: str = "") -> str:
@@ -802,7 +824,12 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         _out("STATE %-7s %s above-50d %s -> %s | after this state: all up %s, strong-trend up %s (%s weeks)" % (
             MARKET_TEXT.get(s["m"], s["m"]), s["date"], pct(s["above50"]), STATE_TEXT.get(s["state"], "?"),
             pct(s["all_up"]), pct(s["strong_up"]), fmt(s["weeks"], 0)))
-    for d in data["names"][:25]:
+    detail = log_detail()                                           # 1.3.1: a public log counts, it does not list
+    if not detail:
+        picks_n = sum(1 for d in data["names"] if d.get("pick"))
+        _out("NAMES %d on the board: %d of today's plan, %d by shadow score" % (
+            len(data["names"]), picks_n, len(data["names"]) - picks_n))
+    for d in data["names"][:25] if detail else []:
         _out("NAME %-9s %s engine %s shadow %s chance-up %s range %s-%s | %s" % (
             d["symbol"], "PICK" if d["pick"] else "    ", fmt(d["score"], 1) or "-", fmt(d["shadow"], 1) or "-",
             pct(d["chance"]) or "-", fmt(d["lo"]) or "-", fmt(d["hi"]) or "-", d["shadow_why"]))
@@ -812,7 +839,9 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
                                                    fmt(f["ic"], 3), fmt(f["t"], 2)))
     for s in data["stability"]:
         _out("STABILITY %-40s kept %s drops %s names/day %s" % (s["rule"], pct(s["kept"]), fmt(s["drops"], 0), fmt(s["per_day"], 1)))
-    for d in data["sr_shadow"]:
+    if not detail:
+        _out("SR-SHADOW %d name(s)" % len(data["sr_shadow"]))
+    for d in data["sr_shadow"] if detail else []:
         _out("SR-SHADOW %-8s trend %s chance-up %s close %s" % (d["symbol"], pct(d["trend"], 0), pct(d["chance"]) or "-",
                                                              fmt(d["close"]) or "-"))
     rows = page_rows(data, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"))

@@ -298,7 +298,7 @@ def test_f8_the_question_never_ends_a_run(fault, monkeypatch, capsys):
 # ----------------------------------------------------------------------------- F9
 def test_f9_version_header_workflow_and_pins():
     doc = eb.__doc__ or ""
-    assert eb.__version__ == "1.3.0" and "v1.3.0 (2026-12-12)" in doc
+    assert eb.__version__ in ("1.3.0", "1.3.1") and "v%s (2026-12-12)" % eb.__version__ in doc
     assert "1.3.0: A NEWER SESSION IN THE ARCHIVE REBUILDS THE BOARD INSIDE ITS GAP" in doc
     assert "1.2.2: A QUERY BIGQUERY DID NOT ANSWER IS ASKED AGAIN" in doc         # the history stays
     raw = (ROOT / ".github/workflows/evidence_board.yml").read_text(encoding="utf-8")
@@ -309,4 +309,4 @@ def test_f9_version_header_workflow_and_pins():
         "${{ github.event_name == 'workflow_run' && (vars.TFB_EVIDENCE_MIN_GAP_H || '6') || '0' }}")
     assert "# VERSION 1.3.0 (2026-12-12)" in raw and "# (1.2.0, 2026-11-12)" in raw
     assert "Rollback: repository variable TFB_EVIDENCE_FRESH_MIN_H=48." in raw
-    assert '("evidence_board", "1.3.0", "evidence board")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert '("evidence_board", "%s", "evidence board")' % eb.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
