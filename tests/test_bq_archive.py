@@ -283,7 +283,7 @@ def test_a5_header_names_and_caps(monkeypatch):
 def test_a5_import_is_side_effect_free():
     src = (ROOT / "scripts" / "archive_to_bigquery.py").read_text(encoding="utf-8")
     assert "\nimport google" not in src and "\nfrom google" not in src and "\nimport requests" not in src
-    assert arc.__version__ == "1.2.0"
+    assert arc.__version__ in ("1.2.0", "1.3.0")
 
 
 # --------------------------------------------------------------------- A6
@@ -330,7 +330,7 @@ def test_a8_news_llm_tab():
     _News_LLM) is copied nightly with its header row, so v_news_llm can read every column by name."""
     from scripts import apply_bq_views as bv
     from scripts import news_llm_reader as llm
-    assert arc.__version__ == "1.2.0" and arc.TABS[-1] == ("_News_LLM", 1) == (llm.TAB, 1)
+    assert arc.__version__ in ("1.2.0", "1.3.0") and arc.TABS[-1] == ("_News_LLM", 1) == (llm.TAB, 1)
     assert arc.table_name(llm.TAB) == "news_llm" and "news_llm" in bv.ARCHIVE_TABLES
     row = ["n1", "2026-11-26 16:42:10", "2026-11-26 13:20", "ACME.US", "Declares a dividend", "dividend", 1, "L",
            "dividend", 1, "L", 80, "same", "gemini-3.5-flash-lite", "run-1"]

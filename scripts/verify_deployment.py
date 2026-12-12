@@ -336,7 +336,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-23 (pin only): 1.4.2 -> 1.4.3 (a quota answer on the key-block read is tried a second time).
     # 2026-12-09 (pin only): 1.4.3 -> 1.4.4 (the [RELEASE-DIAG] line for an audit that ended on a fatal).
     # 2026-12-11 (pin only): 1.4.4 -> 1.5.0 (a scheduled slot with nothing to release ends green; the log names what failed).
-    ("release_decision_feed", "1.5.0", "gated audited decision-feed release (P0-1)"),
+    # 2026-12-12: 1.5.0 -> 1.5.1 (a read that gets no answer is tried twice more, after 30 s and 60 s).
+    ("release_decision_feed", "1.5.1", "gated audited decision-feed release (P0-1)"),
     ("intraday_quote_refresh", "1.0.5", "witnessed partial quote refresh"),
     ("run_shadow_board", "1.6.0", "shadow board"),
     # 2026-10-29 (pin only, SCRIPT_VERSION unchanged): NEW scripts/await_cockpit_receipts.py
@@ -390,7 +391,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-10-27 (C8 Phase 1; pin only): the read-only BigQuery archive.
     # 2026-11-26 (pin only): 1.1.0 -> 1.2.0 (the _News_LLM tab, the language
     # model's reading of the news gate's headlines).
-    ("archive_to_bigquery", "1.2.0", "bigquery archive"),
+    # 2026-12-12: 1.2.0 -> 1.3.0 (a tab the workbook did not answer is read again; bounded waiting budget).
+    ("archive_to_bigquery", "1.3.0", "bigquery archive"),
     # 2026-10-29 (C8 Phase 2; pin only, SCRIPT_VERSION unchanged): NEW
     # scripts/apply_bq_views.py, the typed Looker views over the archive.
     # 2026-10-29 (C8 Phase 2b, same rule): 1.0.0 -> 1.1.0 (table functions and
@@ -627,7 +629,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-28 (pin only): 1.5.0 -> 1.6.0 (C16 gate rules: the main page's market gate on Render, the Daily Plan's
     # hold and the Exit Plan's sell note read the same market states).
     ("consistency_check", "1.6.0", "consistency check"),   # 2026-11-21: v1.5.0 C15 reads the tabs the page uses
-    ("evidence_board", "1.2.1", "evidence board"),
+    # 2026-12-12: 1.2.1 -> 1.2.2 (bq_query asks again after a lost answer; shared by sixteen other scripts).
+    ("evidence_board", "1.2.2", "evidence board"),
     # 2026-11-26 (pin only): 1.8.2 -> 1.9.0 (a holding under a standing cash offer whose sale is manual is not asked
     # for a stop: config/corporate_offers.json; TFB_TAP_OFFERS on).
     # 2026-12-06 (pin only): 1.14.0 -> 1.14.1 (the at-the-stop step says what the Exit Plan's state rule does).
