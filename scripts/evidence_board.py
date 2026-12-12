@@ -4,7 +4,20 @@ scripts/evidence_board.py
 ================================================================================
 TFB Evidence Board - what the archive says works, measured again every day
 --------------------------------------------------------------------------------
-v1.2.2 (2026-12-12)
+v1.3.0 (2026-12-12)
+  1.3.0: A NEWER SESSION IN THE ARCHIVE REBUILDS THE BOARD INSIDE ITS GAP. On Saturday 12 Dec the board was built at
+         07:29 Riyadh, after the morning sync, on bars to 10 Dec: Friday's bars had not reached the archive yet.
+         They arrived later in the morning, and the three runs that followed the day's Daily Plan cuts each found
+         "the board was built N h ago (under the 6 h gap)" and returned. The market-state row, and the chance
+         figures the action page copies, stayed one session behind until the afternoon schedule.
+         A run that finds the board younger than the gap now asks the archive one small question first - the last
+         date on which 200 or more names of a market have a bar (sql_last_session: the date-partitioned source
+         table of the last 14 days, about 25 MB) - and rebuilds when that date is later than the page's own
+         "Bars to" for the market, provided the board is at least TFB_EVIDENCE_FRESH_MIN_H old (1 hour; set it to
+         the gap or more to switch the rule off). 200 names is stricter than the 150 the board's own state query
+         needs, so a rebuild the question asks for moves the page's date and is not asked for again. No newer
+         session, a page without the table, or a question the archive does not answer: the run returns as before
+         and says which. By hand (gap 0) nothing changes.
   1.2.2: A QUERY BIGQUERY DID NOT ANSWER IS ASKED AGAIN. On 12 Dec 2026 (run 48937853068, 05:44 UTC) the Selection
          Audit ended red on "ReadTimeout: HTTPSConnectionPool(host='bigquery.googleapis.com', port=443): Read timed
          out. (read timeout=120)" and wrote nothing; the same audit had run clean an hour before. bq_query() asked
@@ -82,7 +95,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.2.2"
+__version__ = "1.3.0"
 _SLEEP = time.sleep                                     # 1.2.1: the wait after a Sheets quota answer
 
 UTC = _dt.timezone.utc
@@ -574,6 +587,52 @@ def plan_picks(values: Sequence[Sequence[Any]], today: _dt.date) -> List[str]:
     return clean_symbols(r[si] for r in rows[1:] if len(r) > max(di, ki, si) and text(r[di]) == last and text(r[ki]) == "PICK")
 
 
+FRESH_MIN_NAMES = 200     # 1.3.0: names with a bar that make a date "a session in the archive" (the board needs 150)
+FRESH_DAYS = 14           # 1.3.0: how far back the question looks; the source table is partitioned by date
+
+
+def sql_last_session(ds: str) -> str:
+    """1.3.0: one row a market - the last date on which FRESH_MIN_NAMES or more of its names have a bar. It reads
+    the date-partitioned source table of v_symbol_candles for the last FRESH_DAYS days only."""
+    return (
+        "SELECT m, CAST(MAX(date) AS STRING) d FROM (SELECT CASE WHEN symbol LIKE '%.SR' THEN 'SR' ELSE 'US' END m, "
+        "date, COUNT(DISTINCT symbol) n FROM `{DS}.symbol_bars_daily` WHERE close>0 "
+        "AND date >= DATE_SUB(CURRENT_DATE(), INTERVAL {DAYS} DAY) AND (symbol LIKE '%.SR' OR symbol LIKE '%.US') "
+        "GROUP BY 1, 2 HAVING n >= {N}) GROUP BY m"
+    ).replace("{DS}", ds).replace("{DAYS}", str(FRESH_DAYS)).replace("{N}", str(FRESH_MIN_NAMES))
+
+
+_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def page_bars(values: Sequence[Sequence[Any]]) -> Dict[str, str]:
+    """1.3.0 PURE: the board's own "Bars to" date per market code, read from its MARKET STATE table (the rows under
+    the header "Market | Bars to"). {} when the page has no such table."""
+    code = dict((v, k) for k, v in MARKET_TEXT.items())
+    rows, out = [list(r) for r in values], {}
+    for i, r in enumerate(rows):
+        if len(r) >= 2 and text(r[0]) == "Market" and text(r[1]) == "Bars to":
+            for q in rows[i + 1:]:
+                if not q or not text(q[0]):
+                    break
+                day = text(q[1]) if len(q) > 1 else ""
+                if text(q[0]) in code and _DAY_RE.match(day):
+                    out[code[text(q[0])]] = day
+            break
+    return out
+
+
+def newer_sessions(page: Dict[str, str], archive: Sequence[Dict[str, Any]]) -> List[str]:
+    """1.3.0 PURE: the markets whose last session in the archive is later than the page's "Bars to", in words. A
+    market the page does not show, or a date that does not read, is never newer."""
+    out = []
+    for r in archive or []:
+        m, day = text(r.get("m")), text(r.get("d"))
+        if m in page and _DAY_RE.match(day) and day > page[m]:
+            out.append("%s %s (the board: %s)" % (MARKET_TEXT.get(m, m), day, page[m]))
+    return sorted(out)
+
+
 def board_age_h(values: Sequence[Sequence[Any]], now: _dt.datetime) -> Optional[float]:
     """Hours since the 'Built YYYY-MM-DD HH:MM Riyadh' stamp in the board's top rows; None when there is none."""
     for r in list(values)[:3]:
@@ -586,6 +645,27 @@ def board_age_h(values: Sequence[Sequence[Any]], now: _dt.datetime) -> Optional[
                     return None
                 return (now - built).total_seconds() / 3600.0
     return None
+
+
+def fresh_reason(head: Sequence[Sequence[Any]], age_h: float, ask) -> Dict[str, Any]:
+    """1.3.0: inside the gap, is there a newer session to rebuild for? `ask()` runs sql_last_session and returns its
+    rows; it is called only when the board is TFB_EVIDENCE_FRESH_MIN_H old or more and its page shows a "Bars to"
+    date. Returns rebuild (bool), asked (the archive was queried) and words for the log. Never raises: a question
+    the archive does not answer leaves the board as the gap would."""
+    floor = _env_num("TFB_EVIDENCE_FRESH_MIN_H", 1, 0, 48)
+    page = page_bars(head)
+    if age_h < floor:
+        return {"rebuild": False, "asked": False, "words": ""}
+    if not page:
+        return {"rebuild": False, "asked": False, "words": "; its page shows no bars date to compare"}
+    try:
+        newer = newer_sessions(page, ask())
+    except Exception as e:  # noqa: BLE001 - the gap's own answer stands
+        return {"rebuild": False, "asked": True,
+                "words": "; the archive did not say whether a newer session is in (%s)" % type(e).__name__}
+    if not newer:
+        return {"rebuild": False, "asked": True, "words": "; no newer session in the archive"}
+    return {"rebuild": True, "asked": True, "words": "; ".join(newer)}
 
 
 def gate_rows(values: Sequence[Sequence[Any]], limit: int = 8, width: int = 8) -> List[List[str]]:
@@ -654,10 +734,17 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         def _read(b, tab, rng):                                     # 1.2.1: a quota answer is waited out
             return _quota_call(lambda: _raw_read(b, tab, rng), _SLEEP, _out, "reading %s" % tab)
         gap = _env_num("TFB_EVIDENCE_MIN_GAP_H", 0, 0, 48)
-        age = board_age_h(_read(book, TAB, "A1:A3"), now) if gap > 0 else None
+        head = _read(book, TAB, "A1:B12") if gap > 0 else []        # 1.3.0: the stamp and the MARKET STATE rows
+        age = board_age_h(head, now) if gap > 0 else None
         if gap > 0 and age is not None and 0 <= age < gap:
-            _out("the board was built %.1f h ago (under the %g h gap): nothing queried, nothing written" % (age, gap))
-            return 0
+            why = fresh_reason(head, age, lambda: query(session, project, _env("TFB_BQ_LOCATION", "US"),
+                                                        sql_last_session("%s.%s" % (project, dataset))))
+            if not why["rebuild"]:
+                _out("the board was built %.1f h ago (under the %g h gap)%s: nothing %swritten" % (
+                    age, gap, why["words"], "" if why["asked"] else "queried, nothing "))
+                return 0
+            _out("the board was built %.1f h ago (under the %g h gap) and the archive holds a newer session - %s: "
+                 "rebuilding" % (age, gap, why["words"]))
         picks = plan_picks(_read(book, PLAN_LEDGER_TAB, "A1:Z2100"), now.astimezone(RIYADH).date())
         data = collect(session, project, dataset, _env("TFB_BQ_LOCATION", "US"), picks, k, query=query)
         data["gate"] = gate_rows(_read(book, GATE_TAB, "A1:H40"))

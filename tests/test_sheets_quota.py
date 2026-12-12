@@ -135,7 +135,7 @@ def test_q5_manifest_and_ci():
     man = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     assert '("sheets_quota", "%s", "sheets quota")' % sq.__version__ in man
     assert '("exit_plan", "%s", "exit plan")' % ep.__version__ in man and tuple(int(x) for x in ep.__version__.split(".")) >= (1, 3, 1)
-    assert '("evidence_board", "%s", "evidence board")' % eb.__version__ in man and eb.__version__ in ("1.2.1", "1.2.2")
+    assert '("evidence_board", "%s", "evidence board")' % eb.__version__ in man and eb.__version__ in ("1.2.1", "1.2.2", "1.3.0")
     assert "tests/test_sheets_quota.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     src = (ROOT / "scripts/sheets_quota.py").read_text(encoding="utf-8")
     assert "gspread" not in src and "requests" not in src.split('"""')[2]         # pure: no client, no network

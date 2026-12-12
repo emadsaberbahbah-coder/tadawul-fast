@@ -1,7 +1,16 @@
 # =============================================================================
 # 🔬 Evidence Board - what the archive says works, measured again every day
 # -----------------------------------------------------------------------------
-# VERSION 1.2.0 (2026-11-12)
+# VERSION 1.3.0 (2026-12-12)
+#
+# 1.3.0: evidence_board.py 1.3.0 - a run that finds the board younger than the
+# gap asks the archive whether a newer session is in, and rebuilds when it is
+# (12 Dec: the morning's board was built on bars to 10 Dec and three later
+# runs were held back by the gap while Friday's bars were already there).
+# TFB_EVIDENCE_FRESH_MIN_H (1) is the youngest board that rule rebuilds.
+# Rollback: repository variable TFB_EVIDENCE_FRESH_MIN_H=48.
+#
+# (1.2.0, 2026-11-12)
 #
 # 1.2.0: also runs after every successful Daily Plan (GitHub did not start the
 # 07:40 schedule on 12 Nov). On those runs TFB_EVIDENCE_MIN_GAP_H=6 makes a run
@@ -104,6 +113,7 @@ jobs:
           TFB_EVIDENCE_EXIT: ${{ vars.TFB_EVIDENCE_EXIT || '67' }}
           TFB_EVIDENCE_MIN_WEEKS: ${{ vars.TFB_EVIDENCE_MIN_WEEKS || '4' }}
           TFB_EVIDENCE_MIN_GAP_H: ${{ github.event_name == 'workflow_run' && (vars.TFB_EVIDENCE_MIN_GAP_H || '6') || '0' }}
+          TFB_EVIDENCE_FRESH_MIN_H: ${{ vars.TFB_EVIDENCE_FRESH_MIN_H || '1' }}   # 1.3.0
           EVENT_NAME: ${{ github.event_name }}
           IN_DRY_RUN: ${{ inputs.dry_run }}
         run: |
