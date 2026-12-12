@@ -51,7 +51,7 @@ def untouched(ctx):
 
 # --------------------------------------------------------------------------- the rule
 def test_version_and_words():
-    assert R.SCRIPT_VERSION == "1.5.0" and R.STEP_ASIDE_ENV == "TFB_RELEASE_STEP_ASIDE"
+    assert R.SCRIPT_VERSION in ("1.5.0", "1.5.1") and R.STEP_ASIDE_ENV == "TFB_RELEASE_STEP_ASIDE"
     assert R.STEP_ASIDE_OUTCOMES == {"newer_run": "stepped_aside", "release_window_consumed": "nothing_to_release"}
     assert set(R.STEP_ASIDE_WORDS) == set(R.STEP_ASIDE_OUTCOMES)
     assert "VERSION 1.5.0 (2026-12-11)" in (R.__doc__ or "") and "VERSION 1.4.4 (2026-12-09)" in (R.__doc__ or "")
@@ -178,8 +178,8 @@ def test_the_slot_notice_names_the_reason_in_words(monkeypatch, tmp_path, capsys
         code, saved = run_main(monkeypatch, tmp_path, result)
         printed = capsys.readouterr().out
         assert code == 0 and saved["stepped_aside"] is True and saved["outcome"] == R.STEP_ASIDE_OUTCOMES[why]
-        assert ("::notice::[RELEASE v1.5.0] no release this slot: %s (%s). Nothing was audited or written."
-                % (words, why)) in printed
+        assert ("::notice::[RELEASE v%s] no release this slot: %s (%s). Nothing was audited or written."
+                % (R.SCRIPT_VERSION, words, why)) in printed
         assert "[RELEASE-DIAG]" not in printed
 
 
@@ -237,7 +237,7 @@ def test_a_verdict_with_nothing_to_say_prints_what_1_4_4_printed(monkeypatch, tm
 # --------------------------------------------------------------------------- pins and the workflow
 def test_manifest_workflow_and_ci():
     manifest = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("release_decision_feed", "1.5.0", "gated audited decision-feed release (P0-1)")' in manifest
+    assert '("release_decision_feed", "%s", "gated audited decision-feed release (P0-1)")' % R.SCRIPT_VERSION in manifest
     text = (ROOT / ".github" / "workflows" / "release_decision_feed.yml").read_text(encoding="utf-8")
     line = "          TFB_RELEASE_STEP_ASIDE: ${{ vars.TFB_RELEASE_STEP_ASIDE || '1' }}\n"
     assert text.count(line) == 1

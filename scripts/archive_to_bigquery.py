@@ -2,8 +2,24 @@
 # scripts/archive_to_bigquery.py
 """
 ================================================================================
-TFB BigQuery Archive - v1.2.0 (program register C8, Phase 1)
+TFB BigQuery Archive - v1.3.0 (program register C8, Phase 1)
 ================================================================================
+v1.3.0 (12 Dec 2026): A TAB THE WORKBOOK DID NOT ANSWER IS READ AGAIN. Run
+48931287178 (12 Dec 04:32 UTC) started with about twenty other jobs in the three
+minutes after the morning sync. Sixteen of its eighteen tabs met HTTP 429 "Read
+requests per minute per user" and each was given up at once: the run ended red
+with 2/18 tabs, and the day's archive was whole only when a second run came 70
+minutes later. read_tab() asked once and never again.
+read_tab() now reads a tab again after a quota answer (65 s, then 65 s), a
+passing server fault (15 s, 30 s) or a read that got no answer (30 s, 60 s) -
+the waits of scripts/sheets_quota.wait_for_read, the same every other reader of
+this workbook uses - at most READ_RETRIES = 2 more times a tab. The run as a
+whole waits at most READ_WAIT_BUDGET_S = 600 seconds this way, so a workbook
+that stays shut ends the run in bounded time, as before with the tabs it could
+not read listed. A tab the workbook refuses for another reason (a range it
+cannot parse, no permission) is not read again. Reads only: a read changes
+nothing, so reading again cannot write twice; no BigQuery load is repeated.
+The log gives each wait: "<tab>: HTTP 429 - waiting 65 s, then try 2 of 3".
 v1.2.0 (26 Nov 2026, the news read twice): one more tab, header row 1 -
 _News_LLM, the language model's label of each headline the news gate read,
 beside the word lists' (scripts/news_llm_reader.py 1.0.0, observe only).
@@ -80,7 +96,7 @@ import uuid
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import quote
 
-__version__ = "1.2.0"
+__version__ = "1.3.0"
 
 # (tab, header_row): header_row is the 1-based row holding column names, 0 when
 # the tab is a multi-zone layout (title rows, several tables) - cells only.
@@ -256,14 +272,56 @@ def _err(resp: Any) -> str:
     return f"HTTP {getattr(resp, 'status_code', '?')}" + (f": {msg[:300]}" if msg else "")
 
 
-def read_tab(session: Any, sid: str, tab: str) -> List[List[Any]]:
+READ_RETRIES = 2              # v1.3.0: a tab the workbook did not answer is read again, twice at most
+READ_WAIT_BUDGET_S = 600.0    # v1.3.0: seconds one run may spend waiting to read again, over all its tabs
+
+
+class SheetReadError(RuntimeError):
+    """v1.3.0: a tab read the Sheets API refused. `response` is its answer, so the shared rule
+    (scripts/sheets_quota) can tell a quota answer or a passing server fault from a refusal that will not pass."""
+
+    def __init__(self, message: str, response: Any = None) -> None:
+        super().__init__(message)
+        self.response = response
+
+
+def _read_tab_once(session: Any, sid: str, tab: str) -> List[List[Any]]:
     rng = quote("'" + tab.replace("'", "''") + "'", safe="")
     url = (f"{SHEETS_API}/{sid}/values/{rng}?majorDimension=ROWS"
            "&valueRenderOption=UNFORMATTED_VALUE&dateTimeRenderOption=FORMATTED_STRING")
     resp = session.get(url, timeout=300)   # v1.1.0: 120 -> 300 s (Global_Markets ~800k cells)
     if resp.status_code != 200:
-        raise RuntimeError(f"read {tab}: {_err(resp)}")
+        raise SheetReadError(f"read {tab}: {_err(resp)}", resp)
     return list((resp.json() or {}).get("values") or [])
+
+
+def read_tab(session: Any, sid: str, tab: str, *, sleep: Any = None, say: Any = None,
+             budget: Optional[Dict[str, float]] = None) -> List[List[Any]]:
+    """Read one tab's values. v1.3.0: after a quota answer, a passing server fault or a read that got no answer,
+    wait as scripts/sheets_quota.wait_for_read says and read again, at most READ_RETRIES more times and never past
+    the run's waiting budget (`budget["left"]`, seconds; None = no budget). Any other refusal is raised at once."""
+    from scripts.sheets_quota import wait_for_read  # noqa: PLC0415 - one small pure helper
+    tries = 0
+    while True:
+        try:
+            return _read_tab_once(session, sid, tab)
+        except Exception as exc:  # noqa: BLE001 - raised again unless it is a passing fault and tries remain
+            wait = wait_for_read(exc, tries + 1)
+            left = None if budget is None else float(budget.get("left", 0.0))
+            if wait is None or tries >= READ_RETRIES or (left is not None and wait > left):
+                raise
+            tries += 1
+            if budget is not None:
+                budget["left"] = left - wait
+            (say or _out)("%s: %s - waiting %d s, then try %d of %d" % (
+                tab, _fault_word(exc), wait, tries + 1, READ_RETRIES + 1))
+            (sleep or time.sleep)(wait)
+
+
+def _fault_word(exc: BaseException) -> str:
+    """v1.3.0: a few words for the log - the HTTP status when the API answered, else the fault's type."""
+    code = getattr(getattr(exc, "response", None), "status_code", None)
+    return ("HTTP %s" % code) if code is not None else type(exc).__name__
 
 
 def dataset_exists(session: Any, project: str, dataset: str) -> bool:
@@ -355,7 +413,7 @@ def load_partition(session: Any, project: str, dataset: str, table: str, day: st
 # ----------------------------------------------------------------------------- #
 def run(session: Any, *, sid: str, project: str, dataset: str, location: str,
         tabs: Sequence[Tuple[str, int]], snapshot_date: str, captured_at: str,
-        run_id: str, write: bool) -> int:
+        run_id: str, write: bool, sleep: Any = None) -> int:
     try:
         if not dataset_exists(session, project, dataset):
             _out(f"ERROR: dataset {project}.{dataset} not found")
@@ -365,10 +423,11 @@ def run(session: Any, *, sid: str, project: str, dataset: str, location: str,
         return 2
     failed: List[str] = []
     total_rows = 0
+    budget = {"left": READ_WAIT_BUDGET_S}        # v1.3.0: the run's whole allowance for waiting to read again
     for tab, header_row in tabs:
         table = table_name(tab)
         try:
-            values = read_tab(session, sid, tab)
+            values = read_tab(session, sid, tab, sleep=sleep, budget=budget)
             rows, n = build_rows(tab, values, header_row, snapshot_date, captured_at, run_id)
             total_rows += n["rows"]
             target = f"{dataset}.{table}${snapshot_date.replace('-', '')}"
@@ -406,7 +465,7 @@ def _select_tabs(spec: str) -> List[Tuple[str, int]]:
 
 
 def main(argv: Optional[Sequence[str]] = None, session: Any = None,
-         now: Optional[_dt.datetime] = None) -> int:
+         now: Optional[_dt.datetime] = None, sleep: Any = None) -> int:
     ap = argparse.ArgumentParser(description="TFB BigQuery archive (read-only daily copy)")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true", help="load into BigQuery")
@@ -433,7 +492,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
     session = session or make_session()
     return run(session, sid=sid, project=project, dataset=dataset, location=location,
                tabs=_select_tabs(args.tabs), snapshot_date=snapshot_date,
-               captured_at=captured_at, run_id=_env("GITHUB_RUN_ID"), write=bool(args.write))
+               captured_at=captured_at, run_id=_env("GITHUB_RUN_ID"), write=bool(args.write), sleep=sleep)
 
 
 if __name__ == "__main__":

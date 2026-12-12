@@ -224,8 +224,10 @@ def test_e2_bq_query_reads_rows_polls_and_refuses_writes():
             eb.bq_query(Session([]), "p", "US", bad)
     with pytest.raises(RuntimeError, match="HTTP 403"):
         eb.bq_query(Session([Resp(403, {"error": "denied"})]), "p", "US", "SELECT 1")
-    with pytest.raises(RuntimeError, match="result read"):
-        eb.bq_query(Session([Resp(200, pending)], [Resp(500, {})]), "p", "US", "SELECT 1", sleep=lambda _: None)
+    with pytest.raises(RuntimeError, match="result read"):   # 1.2.2: a passing 500 is asked again, twice at most
+        eb.bq_query(Session([Resp(200, pending)] * 3, [Resp(500, {})] * 3), "p", "US", "SELECT 1", sleep=lambda _: None)
+    with pytest.raises(RuntimeError, match="result read"):   # a refusal that will not pass: one try, as before
+        eb.bq_query(Session([Resp(200, pending)], [Resp(401, {})]), "p", "US", "SELECT 1", sleep=lambda _: None)
     with pytest.raises(RuntimeError, match="did not finish"):
         eb.bq_query(Session([Resp(200, pending)]), "p", "US", "SELECT 1", wait_s=-1, sleep=lambda _: None)
     assert eb.parse_result({}) == []

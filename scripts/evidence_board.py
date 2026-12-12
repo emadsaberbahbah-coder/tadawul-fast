@@ -4,7 +4,15 @@ scripts/evidence_board.py
 ================================================================================
 TFB Evidence Board - what the archive says works, measured again every day
 --------------------------------------------------------------------------------
-v1.2.1 (2026-11-13)
+v1.2.2 (2026-12-12)
+  1.2.2: A QUERY BIGQUERY DID NOT ANSWER IS ASKED AGAIN. On 12 Dec 2026 (run 48937853068, 05:44 UTC) the Selection
+         Audit ended red on "ReadTimeout: HTTPSConnectionPool(host='bigquery.googleapis.com', port=443): Read timed
+         out. (read timeout=120)" and wrote nothing; the same audit had run clean an hour before. bq_query() asked
+         once. Sixteen other scripts read the archive through it, so each ended on the first lost connection.
+         bq_query() now asks again after a call that got no answer, a dropped connection or an HTTP 429/500/502/
+         503/504 from BigQuery: BQ_RETRY_WAITS = (15, 45) seconds, two more tries at most. It runs SELECT only, so
+         asking again changes nothing. A query BigQuery refuses (bad SQL, no permission, HTTP 4xx) and one that did
+         not finish inside its own wait are not asked again. No page, query or figure changes.
   1.2.1: THE SHEETS QUOTA IS WAITED OUT. The 17:42 Riyadh run of 13 Nov ended red on Sheets HTTP 429 with no retry.
          Each workbook read now waits 65 s after a quota answer and tries again, twice at most
          (scripts/sheets_quota.py); the BigQuery queries are not repeated. Every other error ends the run as before.
@@ -74,7 +82,7 @@ import sys
 import time
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.2.1"
+__version__ = "1.2.2"
 _SLEEP = time.sleep                                     # 1.2.1: the wait after a Sheets quota answer
 
 UTC = _dt.timezone.utc
@@ -449,10 +457,45 @@ def parse_result(payload: Dict[str, Any]) -> List[Dict[str, Any]]:
     return out
 
 
+BQ_RETRY_WAITS = (15.0, 45.0)   # 1.2.2: seconds before each new try of a SELECT that got no answer
+_BQ_PASSING_HTTP = ("429", "500", "502", "503", "504")
+_BQ_LOST_NAMES = ("ReadTimeout", "ConnectTimeout", "Timeout", "ReadTimeoutError", "ConnectionError",
+                  "ChunkedEncodingError", "ProtocolError", "RemoteDisconnected")
+
+
+def bq_passing_fault(e: BaseException) -> bool:
+    """1.2.2 PURE: True for a fault that can pass by itself - a call that got no answer, a dropped connection, or
+    BigQuery's HTTP 429/500/502/503/504 (this module's own "(HTTP nnn)" wording). Never a refused query, another
+    4xx, or a query that did not finish inside its own wait."""
+    if isinstance(e, (TimeoutError, ConnectionError)) or type(e).__name__ in _BQ_LOST_NAMES:
+        return True
+    m = re.search(r"\(HTTP (\d{3})\)", "%s" % (e,))
+    return bool(m and m.group(1) in _BQ_PASSING_HTTP)
+
+
 def bq_query(session: Any, project: str, location: str, sql: str, wait_s: float = 300.0, sleep=time.sleep) -> List[Dict[str, Any]]:
-    """Run one SELECT and return its rows as dicts. Raises RuntimeError on any refusal or timeout."""
+    """Run one SELECT and return its rows as dicts. Raises RuntimeError on any refusal or timeout. 1.2.2: a
+    passing fault (bq_passing_fault) is asked again after BQ_RETRY_WAITS, two more tries at most; a SELECT reads
+    only, so asking again changes nothing."""
     if not re.match(r"^\s*(WITH|SELECT)\b", sql, re.I) or re.search(r"\b(INSERT|UPDATE|DELETE|MERGE|CREATE|DROP|ALTER|TRUNCATE)\b", sql, re.I):
         raise RuntimeError("only a SELECT may run here")
+    tries = 0
+    while True:
+        try:
+            return _bq_query_once(session, project, location, sql, wait_s, sleep)
+        except Exception as e:  # noqa: BLE001 - raised again unless it is a passing fault and tries remain
+            if tries >= len(BQ_RETRY_WAITS) or not bq_passing_fault(e):
+                raise
+            wait = BQ_RETRY_WAITS[tries]
+            tries += 1
+            http = re.search(r"\(HTTP (\d{3})\)", "%s" % (e,))
+            _out("BigQuery: %s - waiting %d s, then try %d of %d" % (
+                ("HTTP %s" % http.group(1)) if http else type(e).__name__, wait, tries + 1, len(BQ_RETRY_WAITS) + 1))
+            sleep(wait)
+
+
+def _bq_query_once(session: Any, project: str, location: str, sql: str, wait_s: float, sleep) -> List[Dict[str, Any]]:
+    """One try of bq_query (the 1.2.1 body, unchanged)."""
     resp = session.post("%s/projects/%s/queries" % (BQ_API, project), timeout=120,
                         json={"query": sql, "useLegacySql": False, "location": location, "timeoutMs": 50000,
                               "maxResults": 5000})

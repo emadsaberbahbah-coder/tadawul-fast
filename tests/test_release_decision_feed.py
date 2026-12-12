@@ -1380,8 +1380,9 @@ def case_n30_one_transient_read_fault_is_retried(mp, tmp_path):
     result = R.supersede("synthetic-sheet", CURRENT_RUN, attempt="1", service=service,
                          now_utc=ctx.clock["now"], read_sleep=slept.append)
     assert result["exit_code"] == 0 and result["read_retried"] and slept == [0.0]
-    # two faults in a row still fail closed, zero writes
-    service = Flaky(times=2)
+    # two faults in a row still fail closed, zero writes (v1.5.1: a read time-out gets a second retry, so this is
+    # the dropped connection; three time-outs in a row are in tests/test_release_read_timeout_v151.py)
+    service = Flaky(fault=ConnectionError("connection reset by peer"), times=2)
     service.rows[3][11:13] = [final.KEY, W2_VALUE]
     result = supersede(ctx, service=service)
     assert result["exit_code"] == 3 and result["reasons"] == ["layout_or_read_failed"]
@@ -1399,7 +1400,7 @@ def case_n30_one_transient_read_fault_is_retried(mp, tmp_path):
     for raw, want in (("", 5.0), ("abc", 5.0), ("-3", 0.0), ("99", 30.0), ("nan", 5.0), ("2", 2.0)):
         mp.setenv(R.READ_RETRY_ENV, raw)
         assert R.read_retry_seconds() == want, raw
-    assert R.SCRIPT_VERSION == "1.5.0"   # 2026-12-11: 1.4.4 -> 1.5.0 (pin only; tests/test_release_step_aside.py)
+    assert R.SCRIPT_VERSION == "1.5.1"   # 2026-12-12: 1.5.0 -> 1.5.1 (tests/test_release_read_timeout_v151.py)
 
 
 def case_n31_quota_answer_is_retried_in_the_next_quota_minute(mp, tmp_path):
@@ -1408,7 +1409,8 @@ def case_n31_quota_answer_is_retried_in_the_next_quota_minute(mp, tmp_path):
     quota.resp = SimpleNamespace(status=429)
     mp.delenv(R.READ_RETRY_ENV, raising=False)
     assert R.read_retry_wait(quota) == 65.0
-    assert R.read_retry_wait(TimeoutError("The read operation timed out")) == 5.0
+    assert R.read_retry_wait(ConnectionError("connection reset by peer")) == 5.0
+    assert R.read_retry_wait(TimeoutError("The read operation timed out")) == 30.0   # v1.5.1 (was the 5 s base)
     mp.setenv(R.READ_RETRY_ENV, "0")
     assert R.read_retry_wait(quota) == 65.0 and R.read_retry_wait(ConnectionError("x")) == 0.0
     five = Exception("HttpError 503")
@@ -1452,7 +1454,8 @@ def case_n34_a_quota_answer_is_tried_a_second_time(mp, tmp_path):
     mp.delenv(R.READ_RETRY_ENV, raising=False)
     assert R.QUOTA_RETRIES == 2
     assert [R.may_retry_read(quota, n) for n in (0, 1, 2)] == [True, True, False]
-    assert [R.may_retry_read(TimeoutError("timed out"), n) for n in (0, 1)] == [True, False]
+    assert [R.may_retry_read(TimeoutError("timed out"), n) for n in (0, 1, 2)] == [True, True, False]   # v1.5.1
+    assert [R.may_retry_read(ConnectionError("reset"), n) for n in (0, 1)] == [True, False]
     assert not R.may_retry_read(ValueError("key block layout"), 0)
     ctx, _ = released(mp, tmp_path)
     service = Flaky()                                     # two quota answers, then a clean read
@@ -1468,7 +1471,7 @@ def case_n34_a_quota_answer_is_tried_a_second_time(mp, tmp_path):
                          now_utc=ctx.clock["now"], read_sleep=slept.append)
     assert result["exit_code"] == 3 and result["reasons"] == ["layout_or_read_failed"] and slept == [65.0, 65.0]
     assert ctx.updates(service) == []
-    service = Flaky(fault=TimeoutError("The read operation timed out"), times=2)   # other faults: still one retry
+    service = Flaky(fault=ConnectionError("connection reset by peer"), times=2)    # other faults: still one retry
     service.rows[3][11:13] = [final.KEY, W2_VALUE]
     result = R.supersede("synthetic-sheet", CURRENT_RUN, attempt="1", service=service,
                          now_utc=ctx.clock["now"], read_sleep=lambda s: None)
