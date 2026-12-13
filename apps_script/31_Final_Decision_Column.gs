@@ -1,7 +1,27 @@
 /**
  * 31_Final_Decision_Column.gs
  * Emad Bahbah Financial Advisor - the FINAL DECISION column on the engine pages
- * Version: 1.5.0 (2026-11-29)
+ * Version: 1.6.0 (2026-12-13)
+ *   1.6.0: [PICK-PLACE] THE MAIN PAGE SAYS WHERE THE PLAN'S BUY STANDS WHEN IT HOLDS NO SEAT (owner, Sun 13 Dec 2026
+ *          16:15 Riyadh, pasting row 3 with its one BUY: "this why the recommended why not showing in other
+ *          investment pages"). The plan's buy of that day was the engine's 7th name of 19 in ALL QUALIFIED, on its
+ *          first qualified day: the engine seats a new name after three ('awaiting confirmation (1/3 days) - seat
+ *          withheld until confirmed'), while the Daily Plan cuts its picks from the qualified list and does not wait
+ *          for the seat. Row 3 named the order, and no seat row - so no FINAL DECISION cell - carried it: the reader
+ *          looked for the name among the ten seats and did not find it. Now, on every tick, on Top_10_Investments:
+ *            (a) row 3 says, for each BUY of the plan without a seat, where it stands: 'AAA.US holds no seat on this
+ *                page yet: it is rank 7 in ALL QUALIFIED below (awaiting confirmation (1/3 days)), marked green
+ *                there', or that it is on none of the page's lists, and that the plan's order stands ('marked
+ *                green' is left out while the decisions are OLD, when nothing is coloured);
+ *            (b) in ALL QUALIFIED the Rank and Symbol of a name read green when its final decision is BUY (red for
+ *                SELL): rules that look the decision up in Final_Decisions (INDIRECT), as the seats' rules of 1.5.0.
+ *          Formats and one sentence of this file's own cell only: no value, formula, row or column of the engine's
+ *          tables changes, so every reader of the page reads exactly what the engine wrote. With every buy seated,
+ *          or no buy, row 3 is the 1.5.0 line. The rules carry the 1.5.0 marker and go with them (FDC_ONE_WORD off,
+ *          fdcRemoveColumn). Script Property FDC_PICK_PLACE = 0 / off / false / no: the 1.5.0 page exactly. PURE
+ *          fdcPlaceOn_, fdcQualTable_, fdcPickPlaces_, fdcPlaceText_; the self-test covers them. Which names are
+ *          seated, picked, sized or sold is not changed: the seats follow the engine's stability rule and the order
+ *          follows the Daily Plan, as before.
  *   1.5.0: [ONE-WORD] THE MAIN PAGE CANNOT SAY "NO ORDER" WHILE THE PLAN HAS ONE (owner, Sun 29 Nov 2026 14:50 Riyadh,
  *          pasting the Top_10_Investments line 'FEED ACTIONABLE - HELD (verdict age 468m) - SELECTED - 0 EXECUTABLE
  *          TICKETS + 5 FAST-TRACK (SIZING SUSPENDED) + 4 GRACE-HELD (NO PLAN TODAY)': "but there is recommendations of
@@ -122,7 +142,7 @@
  * CONVENTIONS: ES5 only; no onOpen here.
  */
 'use strict';
-var FDC_VERSION = '1.5.0';   // lockstep with the header
+var FDC_VERSION = '1.6.0';   // lockstep with the header
 
 var FDC = {
   SOURCE: 'Final_Decisions',
@@ -192,6 +212,12 @@ var FDC = {
     BUY: ['#e6f4ea', '#2e7d32'],
     SELL: ['#fdecea', '#b3261e'],
     NONE: ['#eef1f5', '#0f5c63']
+  },
+  PLACE: {   // 1.6.0 [PICK-PLACE]
+    PROP: 'FDC_PICK_PLACE',
+    NEED: ['Rank', 'Symbol', 'Selected', 'Why Not Selected'],   // the ALL QUALIFIED header (the seats table has no 'Selected')
+    WHY_MAX: 90,
+    MAX_COLS: 40
   },
   COLORS: [['SELL', '#fdecea', '#b3261e'], ['BUY', '#e6f4ea', '#2e7d32'], ['HOLD', '#eef1f5', '#1b2a41'],
            ['WATCH', '#fff3e0', '#b45309'], ['DO NOT INVEST', '#f3dede', '#7b1f1f'], ['n/a', '#f7f7f7', '#6b7785']]
@@ -390,14 +416,14 @@ function fdcStaleH_() {
 
 /* PURE (1.1.0 [TODAY-LINE]): Final_Decisions values -> the line for Top_10_Investments!A3, or '' when not read.
  * 1.5.0 [ONE-WORD] ('one' true): each order with its shares, limit and stop, and what the rest of the page is. */
-function fdcTodayLine_(vals, src, staleH, one) {
+function fdcTodayLine_(vals, src, staleH, one, place) {
   if (!src || !src.ok) return '';
   var old = src.ageH !== null && src.ageH > staleH;
   if (one) {
     var f = fdcFinalRows_(vals), b = [], x = [];
     for (var i = 0; i < f.length; i++) { if (f[i].dec === 'BUY') b.push(fdcOrderText_(f[i])); else if (f[i].dec === 'SELL') x.push(fdcOrderText_(f[i])); }
     return 'TODAY (Today Action Plan ' + src.at + (old ? ', OLD' : '') + '): BUY ' + (b.length ? b.join(' | ') : 'none') +
-      ' \u00b7 SELL ' + (x.length ? x.join(' | ') : 'none') + '. ' + (b.length || x.length ? 'These are today\'s orders (Today_Action_Plan). The feed line, the KPIs and Ticket SAR / Shares below are the ' +
+      ' \u00b7 SELL ' + (x.length ? x.join(' | ') : 'none') + '. ' + (b.length || x.length ? 'These are today\'s orders (Today_Action_Plan).' + (b.length && place ? place : '') + ' The feed line, the KPIs and Ticket SAR / Shares below are the ' +
       'engine\'s research sizing and do not change them; each seat\'s decision is in the FINAL DECISION column at the right.' :
       'No new order today; the board below is the engine\'s research.');
   }
@@ -413,6 +439,54 @@ function fdcTodayLine_(vals, src, staleH, one) {
 }
 /* PURE (1.5.0): FDC_ONE_WORD -> on unless 0 / off / false / no. */
 function fdcOneOn_(raw) { return !/^(0|off|false|no)$/i.test(fdcTrim_(raw)); }
+/* PURE (1.6.0 [PICK-PLACE]): FDC_PICK_PLACE -> on unless 0 / off / false / no. */
+function fdcPlaceOn_(raw) { return !/^(0|off|false|no)$/i.test(fdcTrim_(raw)); }
+/* PURE (1.6.0): the main page's ALL QUALIFIED table -> null | { hdr, first, last, symCol, rankCol (1-based),
+ * rows: [{ row, sym, rank, why }] }. Its header is the first row holding every name in FDC.PLACE.NEED; the rows run to
+ * the first blank symbol, as the seats' do. */
+function fdcQualTable_(vals) {
+  vals = vals || [];
+  var t = fdcFindTable_(vals, FDC.PLACE.NEED, 'blank');
+  if (!t || !t.rows.length) return null;
+  var h = vals[t.hdr - 1], idx = {}, out = [], c;
+  for (c = 0; c < h.length; c++) { var n = fdcTrim_(h[c]); if (n && !idx.hasOwnProperty(n)) idx[n] = c; }
+  for (var i = 0; i < t.rows.length; i++) {
+    var r = vals[t.rows[i] - 1] || [], rk = r[idx.Rank];
+    out.push({ row: t.rows[i], sym: fdcTrim_(r[t.symCol - 1]).toUpperCase(),
+               rank: typeof rk === 'number' && isFinite(rk) ? String(Math.round(rk * 100) / 100) : fdcTrim_(rk), why: fdcTrim_(r[idx['Why Not Selected']]) });
+  }
+  return { hdr: t.hdr, first: t.rows[0], last: t.rows[t.rows.length - 1], symCol: t.symCol, rankCol: idx.Rank + 1, rows: out };
+}
+/* PURE (1.6.0): where each BUY of the plan stands on the main page -> [{ sym, seat, listed, rank, why }]: seat = it
+ * holds one of the seats; listed = it is a row of ALL QUALIFIED (rank and why from that row, '' otherwise). */
+function fdcPickPlaces_(vals, finals) {
+  vals = vals || [];
+  var t = fdcFindTable_(vals, FDC.PAGES[0].need, 'blank'), q = fdcQualTable_(vals), seated = {}, at = {}, out = [], i;
+  if (t) for (i = 0; i < t.rows.length; i++) seated[fdcTrim_((vals[t.rows[i] - 1] || [])[t.symCol - 1]).toUpperCase()] = true;
+  if (q) for (i = 0; i < q.rows.length; i++) if (!at.hasOwnProperty(q.rows[i].sym)) at[q.rows[i].sym] = q.rows[i];
+  for (i = 0; i < (finals || []).length; i++) {
+    if (finals[i].dec !== 'BUY') continue;
+    var s = finals[i].sym, row = at.hasOwnProperty(s) ? at[s] : null;
+    out.push({ sym: s, seat: seated.hasOwnProperty(s), listed: !!row, rank: row ? row.rank : '', why: row ? row.why : '' });
+  }
+  return out;
+}
+/* PURE (1.6.0): row 3's sentence for the buys that hold no seat; '' when every buy is seated or there is none. The
+ * engine's reason is quoted up to its dash, without the word 'stability:'. marked = the qualified rows carry this
+ * file's colours now (they do not while the decisions are OLD), so the sentence may point at them. */
+function fdcPlaceText_(places, marked) {
+  var out = [];
+  for (var i = 0; i < (places || []).length; i++) {
+    var p = places[i];
+    if (p.seat) continue;
+    if (p.listed) {
+      var why = p.why.split(/\s+[\u2014\u2013-]\s+/)[0].replace(/^stability:\s*/i, '');
+      if (why.length > FDC.PLACE.WHY_MAX) why = why.slice(0, FDC.PLACE.WHY_MAX - 3) + '...';
+      out.push(p.sym + ' holds no seat on this page yet: it is ' + (p.rank ? 'rank ' + p.rank + ' ' : '') + 'in ALL QUALIFIED below' + (why ? ' (' + why + ')' : '') + (marked ? ', marked green there' : ''));
+    } else out.push(p.sym + ' is on none of this page\'s lists');
+  }
+  return out.length ? ' ' + out.join('; ') + '. The plan\'s order stands: the seats follow the engine\'s stability rule, the order follows the Daily Plan.' : '';
+}
 /* PURE (1.5.0): a number from a cell ('5,117', 29, '' -> null). */
 function fdcNum_(v) {
   if (typeof v === 'number') return isFinite(v) ? v : null;
@@ -674,8 +748,10 @@ function fdcTick() {
     }
     var oneOn = true;
     try { oneOn = fdcOneOn_(PropertiesService.getScriptProperties().getProperty(FDC.ONE.PROP)); } catch (eO) { oneOn = true; }   // 1.5.0
-    try { out.push(fdcStampToday_(ss, src, staleH, oneOn)); } catch (eT) { out.push('A3: ' + String(eT && eT.message || eT).slice(0, 80)); }   // 1.1.0
-    try { out.push(fdcStampOneWord_(ss, src, staleH, oneOn)); } catch (eW) { out.push('one word: ' + String(eW && eW.message || eW).slice(0, 80)); }   // 1.5.0
+    var placeOn = true;
+    try { placeOn = fdcPlaceOn_(PropertiesService.getScriptProperties().getProperty(FDC.PLACE.PROP)); } catch (eP0) { placeOn = true; }   // 1.6.0
+    try { out.push(fdcStampToday_(ss, src, staleH, oneOn, placeOn)); } catch (eT) { out.push('A3: ' + String(eT && eT.message || eT).slice(0, 80)); }   // 1.1.0
+    try { out.push(fdcStampOneWord_(ss, src, staleH, oneOn, placeOn)); } catch (eW) { out.push('one word: ' + String(eW && eW.message || eW).slice(0, 80)); }   // 1.5.0
     rerun = fdcRerunCheck_(ss);   // 1.1.0: decided under the lock, run after it is released
     if (rerun) out.push('re-run of the ' + fdcRunLabel_(rerun) + ' render started');
     line = new Date().toISOString().slice(0, 16) + 'Z \u00b7 ' + (src.ok ? FDC.SOURCE + ' ' + src.at : FDC.SOURCE + ' not read') + ' \u00b7 ' + out.join(' \u00b7 ');
@@ -708,21 +784,28 @@ function fdcRerunTop10() {
   return 'ran';
 }
 /* 1.1.0 [TODAY-LINE]: Top_10_Investments!A3, only while it is empty or already this line. */
-function fdcStampToday_(ss, src, staleH, one) {
+function fdcStampToday_(ss, src, staleH, one, placeOn) {
   var sh = ss.getSheetByName(FDC.T10), fd = ss.getSheetByName(FDC.SOURCE);
   if (!sh) return 'A3: skipped';
   var cell = sh.getRange(3, 1), cur = fdcTrim_(cell.getValues()[0][0]);
   if (cur && cur.indexOf('TODAY (') !== 0) return 'A3: not empty, left';
   if (!fd) { if (cur) cell.setValue(''); return 'A3: cleared (' + FDC.SOURCE + ' missing)'; }   // Codex P2, #1003: never an old line
   var vals = fd.getLastRow() > 1 ? fd.getRange(1, 1, Math.min(fd.getLastRow(), 400), one ? Math.min(Math.max(fd.getLastColumn(), 2), 13) : 2).getValues() : [];
-  var line = fdcTodayLine_(vals, src, staleH, one);
+  var f = one ? fdcFinalRows_(vals) : [], nb = 0, ns = 0, i;   // 1.5.0 [ONE-WORD]: the colour says whether there is an order
+  for (i = 0; i < f.length; i++) { if (f[i].dec === 'BUY') nb++; else if (f[i].dec === 'SELL') ns++; }
+  var place = '', unseated = 0;   // 1.6.0 [PICK-PLACE]: the page is read only when the plan has a buy
+  if (one && placeOn && nb && src && src.ok) {
+    var lr = Math.min(sh.getLastRow(), FDC.MAX_ROWS), lc = Math.min(sh.getLastColumn(), FDC.PLACE.MAX_COLS);
+    var ps = lr > 0 && lc > 0 ? fdcPickPlaces_(sh.getRange(1, 1, lr, lc).getValues(), f) : [];
+    for (i = 0; i < ps.length; i++) if (!ps[i].seat) unseated++;
+    place = fdcPlaceText_(ps, !(src.ageH !== null && src.ageH > staleH));
+  }
+  var line = fdcTodayLine_(vals, src, staleH, one, place);
   if (!line) { if (cur) cell.setValue(''); return 'A3: cleared (no current decisions)'; }
   if (!one) { cell.setValue(line).setFontWeight('bold').setFontColor('#0f5c63').setWrap(false); return 'A3: today line'; }
-  var f = fdcFinalRows_(vals), nb = 0, ns = 0;   // 1.5.0 [ONE-WORD]: the colour says whether there is an order
-  for (var i = 0; i < f.length; i++) { if (f[i].dec === 'BUY') nb++; else if (f[i].dec === 'SELL') ns++; }
   var c = ns ? FDC.ONE.SELL : (nb ? FDC.ONE.BUY : FDC.ONE.NONE);
   cell.setValue(line).setFontWeight('bold').setFontColor(c[1]).setBackground(c[0]).setWrap(false);
-  return 'A3: today line (' + nb + ' buy, ' + ns + ' sell)';
+  return 'A3: today line (' + nb + ' buy, ' + ns + ' sell' + (unseated ? ', ' + unseated + ' buy without a seat' : '') + ')';
 }
 /* 1.5.0 [ONE-WORD]: whether a conditional rule is one of this file's (its custom formula carries the marker). */
 function fdcIsOneRule_(rule) {
@@ -735,7 +818,7 @@ function fdcIsOneRule_(rule) {
 }
 /* 1.5.0 [ONE-WORD]: the feed line, the KPI cell and the seats of Top_10_Investments against the plan (formats and
  * notes only). on = false takes this file's rules and notes off (FDC_ONE_WORD = off, fdcRemoveColumn). */
-function fdcStampOneWord_(ss, src, staleH, on) {
+function fdcStampOneWord_(ss, src, staleH, on, placeOn) {
   var sh = ss.getSheetByName(FDC.T10), O = FDC.ONE;
   if (!sh) return 'one word: skipped';
   var lastRow = Math.min(sh.getLastRow(), FDC.MAX_ROWS), lastCol = Math.min(sh.getLastColumn(), FDC.MAX_COLS);
@@ -777,6 +860,13 @@ function fdcStampOneWord_(ss, src, staleH, on) {
       rule(f.sell, [id], O.SELL[1], O.SELL[0], false, true);
       rule(f.buy, [id], O.BUY[1], O.BUY[0], false, true);
       rule(f.unsized, [sh.getRange(s.first, Math.min(s.ticketCol, s.sharesCol), n, Math.abs(s.sharesCol - s.ticketCol) + 1)], O.GREY, '', true, false);
+    }
+    var q = placeOn ? fdcQualTable_(vals) : null;   // 1.6.0 [PICK-PLACE]: the same word beside a qualified name
+    if (q && q.rankCol > 0) {
+      var fq = fdcOneFormulas_('$' + fdcColLetter_(q.symCol) + q.first, '$A1', '$A1');
+      var idq = sh.getRange(q.first, Math.min(q.rankCol, q.symCol), q.last - q.first + 1, Math.abs(q.symCol - q.rankCol) + 1);
+      rule(fq.sell, [idq], O.SELL[1], O.SELL[0], false, true);
+      rule(fq.buy, [idq], O.BUY[1], O.BUY[0], false, true);
     }
   }
   if (added || mine) sh.setConditionalFormatRules(keep);
@@ -873,6 +963,26 @@ function fdcOneCoreOk_() {
     fdcOneNote_(st, 'x').indexOf(FDC.ONE.NOTE) === 0 && f.buy.indexOf('INDIRECT("Final_Decisions!$A:$B")') > 0 && f.buy.indexOf(FDC.ONE.MARK) > 0 &&
     f.unsized.indexOf('N($D10)*N($E10)=0') > 0 && fdcOneOn_('') && !fdcOneOn_(' off ') && fdcNum_('5,117') === 5117 && fdcNum_('') === null;
 }
+/* The self-test core of 1.6.0 [PICK-PLACE] (pure). */
+function fdcPlaceCoreOk_() {
+  var page = [['TOP 10'], ['Status:', 'x'], [''], ['Rank', 'Symbol', 'Name', 'Ticket SAR', 'Shares'], [1, 'AAA.US', 'Aaa', 0, 0], [''],
+    ['ALL QUALIFIED - INVEST opportunity set (3)'], ['Rank', 'Symbol', 'Name', 'Selected', 'Why Not Selected'],
+    [1, 'AAA.US', 'Aaa', 'No', 'Held research seat - RESEARCH (NO ALLOCATION)'],
+    [2, 'PPP.US', 'Ppp', 'No', 'stability: awaiting confirmation (1/3 days) \u2014 qualified on merit, seat withheld until confirmed'], [3, 'QQQ.US', 'Qqq', 'No', ''], [''], ['NEAR MISS']];
+  var q = fdcQualTable_(page), fin = [{ sym: 'AAA.US', dec: 'BUY' }, { sym: 'PPP.US', dec: 'BUY' }, { sym: 'ZZZ.US', dec: 'BUY' }, { sym: 'QQQ.US', dec: 'WATCH' }];
+  var ps = fdcPickPlaces_(page, fin), txt = fdcPlaceText_(ps, true);
+  var line = fdcTodayLine_([['Symbol', 'Decision', 'Do today'], ['PPP.US', 'BUY', 'Buy 1.']], { ok: true, at: 'x', ageH: 0 }, 6, true, fdcPlaceText_([ps[1]], true));
+  return !!q && q.hdr === 8 && q.first === 9 && q.last === 11 && q.symCol === 2 && q.rankCol === 1 && q.rows.length === 3 && q.rows[1].rank === '2' &&
+    ps.length === 3 && ps[0].seat && ps[0].listed && !ps[1].seat && ps[1].listed && ps[1].rank === '2' && !ps[2].seat && !ps[2].listed &&
+    txt === ' PPP.US holds no seat on this page yet: it is rank 2 in ALL QUALIFIED below (awaiting confirmation (1/3 days)), marked green there; ZZZ.US is on none of this page\'s lists. ' +
+            'The plan\'s order stands: the seats follow the engine\'s stability rule, the order follows the Daily Plan.' &&
+    fdcPlaceText_([ps[0]], true) === '' && fdcPlaceText_([], true) === '' &&
+    fdcPlaceText_([ps[1]], false).indexOf('(awaiting confirmation (1/3 days)). The plan\'s order stands') > 0 && fdcQualTable_([['Rank', 'Symbol', 'Ticket SAR', 'Shares'], [1, 'AAA.US', 0, 0]]) === null &&
+    line.indexOf('These are today\'s orders (Today_Action_Plan). PPP.US holds no seat on this page yet: it is rank 2 in ALL QUALIFIED below') > 0 &&
+    line.indexOf('the order follows the Daily Plan. The feed line, the KPIs and Ticket SAR / Shares below') > 0 &&
+    fdcTodayLine_([['Symbol', 'Decision', 'Do today'], ['PPP.US', 'BUY', 'Buy 1.']], { ok: true, at: 'x', ageH: 0 }, 6, true, '').indexOf('(Today_Action_Plan). The feed line') > 0 &&
+    fdcPlaceOn_('') && fdcPlaceOn_(null) && !fdcPlaceOn_(' OFF ') && !fdcPlaceOn_('0');
+}
 /* The self-test core (pure). */
 function fdcCoreOk_() {
   try {
@@ -908,6 +1018,6 @@ function fdcCoreOk_() {
       fdcRerunDue_({ run: 's', minutes: 1, skipped: true }, '', 9, true) && fdcRerunCount_('2026-11-16|3', '2026-11-16') === 3 &&
       fdcRerunCount_('2026-11-15|3', '2026-11-16') === 0 && fdcRiyadhDay_(Date.UTC(2026, 10, 15, 21, 30)) === '2026-11-16' &&
       fdcTodayLine_([['Symbol', 'Decision'], ['AX.US', 'BUY'], ['DDI.US', 'HOLD']], { ok: true, at: 'x', ageH: 0 }, 6).indexOf('BUY AX.US \u00b7 SELL none') > 0 &&
-      fdcOneCoreOk_();
+      fdcOneCoreOk_() && fdcPlaceCoreOk_();
   } catch (e) { return false; }
 }

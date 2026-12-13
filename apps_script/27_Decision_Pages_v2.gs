@@ -1,7 +1,23 @@
 /**
  * 27_Decision_Pages_v2.gs
  * Emad Bahbah Financial Advisor — Decision Pages v2 renderer
- * Version: 1.4.14 (2026-12-13)
+ * Version: 1.4.15 (2026-12-13)
+ *   1.4.15: [PICK-PLACE] A BUY OF THE PLAN IS SHOWN WHERE ITS NAME STANDS ON THE PAGE (owner, Sun 13 Dec 2026: 'this
+ *          why the recommended is not showing in other investment pages'). The Today Action Plan's buy was the
+ *          engine's 7th qualified name: the engine withholds a seat until a name has qualified on three days, the
+ *          Daily Plan cuts its picks from ALL QUALIFIED without waiting for the seat. So the header read 'BUY' for a
+ *          name that was not among the seats, and its row in ALL QUALIFIED read 'awaiting 1/3' with no word of the
+ *          order. Script Property DP2_PICK_PLACE (default ON; 0 / off / false / no = the 1.4.14 page exactly). With
+ *          the final decisions on and current: (a) the header's BUY line of a name without a seat ends 'no seat
+ *          below yet: rank 7 in ALL QUALIFIED (awaiting confirmation (1/3 days)), marked FINAL: BUY there', or 'on
+ *          none of this page's lists'; (b) the last column of ALL QUALIFIED is headed 'Final decision / why not
+ *          selected / tags' and every row starts with its decision on Final_Decisions ('FINAL: BUY', 'FINAL:
+ *          WATCH', 'FINAL: n/a' for a name without a row); (c) the '#', name and last cells of a BUY row are green
+ *          and bold, of a SELL row red and bold. Display only: no seat, size, alert, e-mail, decision or other cell
+ *          changes, Portfolio_Decision_v2 is untouched, and with the final decisions off or not current the page
+ *          is the 1.4.14 page. PURE dp2PickPlaces_, dp2PickPlaceCoreOk_; dp2PickPlaceOn_; dp2FinalToday_ takes the
+ *          places as a second argument. dp2SelfTest adds one line. Rollback: DP2_PICK_PLACE = off, or Project
+ *          History -> 1.4.14.
  *   1.4.14: [STOP-CONTROL] THE BROKER-STOP LINE OF LIMITS AND GATES IS COUNTED FROM THE LEVELS (outside review R6 and
  *          the workbook review of Sun 13 Dec 2026: Portfolio_Decision_v2 read 'Broker stop >= dynamic stop on every
  *          lot, full quantity: pass' while lots had a working stop under this page's own stop). The line counted
@@ -647,7 +663,7 @@
  * CONVENTIONS: ES5 only; no onOpen here (01_Menu owns the menu).
  */
 'use strict';
-var DP2_VERSION = '1.4.14';   // lockstep with the header
+var DP2_VERSION = '1.4.15';   // lockstep with the header
 var DP2 = {
   SHEET_PD: 'Portfolio_Decision_v2',
   SHEET_T10: 'Top_10_Investments_v2',
@@ -2960,18 +2976,65 @@ function dp2FinalAction_(sym, r) {
 }
 /* PURE (v1.4.1 [TODAY]): the day's decisions for the Top_10_Investments_v2 header -> null (final off or not current) |
  * { chip, kind, lines: [{ t, color, bold }] }. Every BUY and SELL with its instruction; the other decisions by name. */
-function dp2FinalToday_(fin) {
+function dp2FinalToday_(fin, places) {   // v1.4.15 [PICK-PLACE]: places = { SYM: where a buy without a seat stands }
   if (!fin || !fin.on || !fin.ok) return null;
   var by = { 'SELL': [], 'BUY': [], 'HOLD': [], 'WATCH': [], 'DO NOT INVEST': [] };
   for (var k in fin.rows) if (fin.rows.hasOwnProperty(k) && by[fin.rows[k].decision]) by[fin.rows[k].decision].push(k);
   var nb = by.BUY.length, ns = by.SELL.length, lines = [];
   lines.push({ t: 'TODAY\'S DECISIONS \u2014 Today Action Plan ' + fin.at + ' Riyadh: ' + nb + ' BUY \u00b7 ' + ns + ' SELL \u00b7 ' + by.HOLD.length + ' HOLD \u00b7 ' + by.WATCH.length + ' WATCH \u00b7 ' + by['DO NOT INVEST'].length + ' DO NOT INVEST. Orders come from the Today_Action_Plan page; the seats below are the engine\'s research.', color: DP2C.navyText, bold: true });
-  var each = function (d, color) { for (var i = 0; i < by[d].length; i++) { var r = fin.rows[by[d][i]]; lines.push({ t: d + '  ' + by[d][i] + ' \u2014 ' + r.todo + (r.cost ? ' (\u2248 ' + dp2Fmt_(r.cost) + ' SAR)' : ''), color: color, bold: true }); } };
+  var each = function (d, color) { for (var i = 0; i < by[d].length; i++) { var r = fin.rows[by[d][i]]; lines.push({ t: d + '  ' + by[d][i] + ' \u2014 ' + r.todo + (r.cost ? ' (\u2248 ' + dp2Fmt_(r.cost) + ' SAR)' : '') + (d === 'BUY' && places && places.hasOwnProperty(by[d][i]) ? ' \u00b7 ' + places[by[d][i]] : ''), color: color, bold: true }); } };   // v1.4.15 [PICK-PLACE]
   each('SELL', DP2C.red); each('BUY', DP2C.green);
   var names = function (d) { var n = by[d]; return n.length ? d + ' (' + n.length + '): ' + n.slice(0, 14).join(', ') + (n.length > 14 ? ' +' + (n.length - 14) : '') : ''; };
   var rest = [names('HOLD'), names('WATCH'), names('DO NOT INVEST')].filter(function (x) { return !!x; }).join('  \u00b7  ');
   if (rest) lines.push({ t: rest, color: DP2C.ink2, bold: false });
   return { chip: nb ? 'BUY ' + nb + ' TODAY' : 'NO NEW BUY TODAY', kind: nb ? 'green' : 'navy', lines: lines };
+}
+/* v1.4.15 [PICK-PLACE]: Script Property DP2_PICK_PLACE (0 / off / false / no = the 1.4.14 page; default on). */
+function dp2PickPlaceOn_() { return !/^(0|off|false|no)$/i.test(dp2Str_(dp2Prop_('DP2_PICK_PLACE')).trim()); }
+/* PURE (v1.4.15 [PICK-PLACE]): where the names of the Today Action Plan stand on the Top 10 page. The plan cuts its
+ * picks from ALL QUALIFIED and does not wait for the engine's stability rule, so a buy can be a name without a seat:
+ * the header said BUY and the name's row in ALL QUALIFIED said 'awaiting 1/3', with nothing joining the two.
+ * fin: dp2ReadFinal_'s result; seats, qualified: the main page's rows by header name.
+ * Returns { on, by: { SYM: text for the header's BUY line of a buy without a seat },
+ *           rows: { SYM: the decision of a qualified name, 'n/a' without a row on Final_Decisions } };
+ * on = false (final decisions off or not current) leaves the page as it was. */
+function dp2PickPlaces_(fin, seats, qualified) {
+  var out = { on: false, by: {}, rows: {} }, seated = {}, q = {}, i, s, k;
+  if (!fin || !fin.on || !fin.ok) return out;
+  out.on = true; seats = seats || []; qualified = qualified || [];
+  for (i = 0; i < seats.length; i++) { s = dp2Str_(seats[i]['Symbol']).trim().toUpperCase(); if (s) seated[s] = true; }
+  for (i = 0; i < qualified.length; i++) {
+    s = dp2Str_(qualified[i]['Symbol']).trim().toUpperCase();
+    if (!s || q.hasOwnProperty(s)) continue;
+    q[s] = qualified[i]; out.rows[s] = fin.rows.hasOwnProperty(s) ? fin.rows[s].decision : 'n/a';
+  }
+  for (k in fin.rows) {
+    if (!fin.rows.hasOwnProperty(k) || fin.rows[k].decision !== 'BUY' || seated.hasOwnProperty(k)) continue;
+    if (!q.hasOwnProperty(k)) { out.by[k] = 'on none of this page\'s lists'; continue; }
+    var rk = dp2Num_(q[k]['Rank']), why = dp2Str_(q[k]['Why Not Selected']).split(/\s+[\u2014\u2013-]\s+/)[0].replace(/^stability:\s*/i, '').trim();
+    if (why.length > 90) why = why.slice(0, 87) + '...';
+    out.by[k] = 'no seat below yet: ' + (rk !== null ? 'rank ' + rk + ' ' : '') + 'in ALL QUALIFIED' + (why ? ' (' + why + ')' : '') + ', marked FINAL: BUY there';
+  }
+  return out;
+}
+/* v1.4.15: the places on fixed inputs (dp2SelfTest). */
+function dp2PickPlaceCoreOk_() {
+  try {
+    var fin = { on: true, ok: true, at: 'x', rows: { 'AAA.US': { decision: 'BUY', todo: 'Buy 1.' }, 'PPP.US': { decision: 'BUY', todo: 'Buy 2.' },
+      'ZZZ.US': { decision: 'BUY', todo: 'Buy 3.' }, 'QQQ.US': { decision: 'WATCH', todo: '' }, 'RRR.US': { decision: 'SELL', todo: 'Sell all.' } } };
+    var seats = [{ 'Symbol': 'AAA.US' }], qual = [{ 'Rank': 1, 'Symbol': 'AAA.US', 'Why Not Selected': 'selected' },
+      { 'Rank': 2, 'Symbol': ' ppp.us', 'Why Not Selected': 'stability: awaiting confirmation (1/3 days) \u2014 qualified on merit' },
+      { 'Rank': 3, 'Symbol': 'QQQ.US', 'Why Not Selected': '' }, { 'Rank': 4, 'Symbol': 'NNN.US', 'Why Not Selected': '' }, { 'Rank': 5, 'Symbol': 'RRR.US', 'Why Not Selected': '' }];
+    var p = dp2PickPlaces_(fin, seats, qual), old = dp2PickPlaces_({ on: true, ok: false, rows: fin.rows }, seats, qual), off = dp2PickPlaces_({ on: false, ok: false, rows: {} }, seats, qual);
+    var line = function (x, sym) { for (var i = 0; i < x.lines.length; i++) if (x.lines[i].t.indexOf('BUY  ' + sym + ' ') === 0 || x.lines[i].t.indexOf('SELL  ' + sym + ' ') === 0) return x.lines[i].t; return ''; };
+    var t = dp2FinalToday_(fin, p.by), t0 = dp2FinalToday_(fin), place = 'no seat below yet: rank 2 in ALL QUALIFIED (awaiting confirmation (1/3 days)), marked FINAL: BUY there';
+    return p.on === true && !p.by.hasOwnProperty('AAA.US') && p.by['PPP.US'] === place && p.by['ZZZ.US'] === 'on none of this page\'s lists' && !p.by.hasOwnProperty('RRR.US') &&
+      p.rows['AAA.US'] === 'BUY' && p.rows['PPP.US'] === 'BUY' && p.rows['QQQ.US'] === 'WATCH' && p.rows['NNN.US'] === 'n/a' && p.rows['RRR.US'] === 'SELL' && !p.rows.hasOwnProperty('ZZZ.US') &&
+      old.on === false && !old.by.hasOwnProperty('PPP.US') && !old.rows.hasOwnProperty('PPP.US') && off.on === false &&
+      line(t, 'PPP.US') === 'BUY  PPP.US \u2014 Buy 2. \u00b7 ' + place && line(t, 'ZZZ.US') === 'BUY  ZZZ.US \u2014 Buy 3. \u00b7 on none of this page\'s lists' &&
+      line(t, 'AAA.US') === 'BUY  AAA.US \u2014 Buy 1.' && line(t, 'RRR.US') === 'SELL  RRR.US \u2014 Sell all.' && line(t0, 'PPP.US') === 'BUY  PPP.US \u2014 Buy 2.' &&
+      JSON.stringify(dp2FinalToday_(fin, {})) === JSON.stringify(t0);
+  } catch (e) { return false; }
 }
 /* v1.4.14 [STOP-CONTROL]: Script Property DP2_STOP_CONTROL (0 / off / false / no = the 1.4.13 line; default on). */
 function dp2StopControlOn_() { return !/^(0|off|false|no)$/i.test(dp2Str_(dp2Prop_('DP2_STOP_CONTROL')).trim()); }
@@ -4968,7 +5031,8 @@ function buildTop10V2() {
   dp2ResetSheet_(sh);
   dp2ChartsBegin_(DP2.SHEET_CHARTS_T10);
   var row = 1;
-  var today = dp2FinalToday_(fin);   // v1.4.1 [TODAY]
+  var pickPl = dp2PickPlaceOn_() ? dp2PickPlaces_(fin, seats, qualified) : { on: false, by: {}, rows: {} };   // v1.4.15 [PICK-PLACE]
+  var today = dp2FinalToday_(fin, pickPl.by);   // v1.4.1 [TODAY]
   if (today) dp2Header_(sh, row, 'TOP 10 INVESTMENTS — DECISION v2', today.chip, today.kind, 'feed ' + state + ' \u00b7 run ' + (feed.run || 'n/a') + ' \u00b7 cockpit ' + (t.lastRun || 'n/a'));
   else
   dp2Header_(sh, row, 'TOP 10 INVESTMENTS — DECISION v2', state, chipKind, 'run ' + (feed.run || 'n/a') + ' · epoch ' + (t.epoch || 'n/a') + ' · cockpit ' + (t.lastRun || 'n/a'));
@@ -5263,8 +5327,17 @@ function buildTop10V2() {
     var stabM = /awaiting confirmation \((\d\/\d) days\)/.exec(why); var stab = stabM ? 'awaiting ' + stabM[1] : (/FAST-TRACK/.test(why) ? 'FAST-TRACK' : (/GRACE/.test(why) ? 'GRACE' : ''));
     var r3 = dp2Num_(qq['ROI % (TP1)']), r12 = dp2Num_(qq['Engine ROI % (12M)']), ann = dp2Num_(qq['Ann ROI %']);
     qRows.push([dp2Num_(qq['Rank']), dp2Str_(qq['Symbol']) + ' · ' + dp2Str_(qq['Name']), dp2Str_(qq['Sector']), dp2Num_(qq['Score']), r3 !== null ? r3 / 100 : null, r12 !== null ? r12 / 100 : null, ann !== null ? ann / 100 : null, dp2Num_(qq['R/R (TP2)']), dp2Num_(qq['Rel']), dp2Num_(qq['DQ']), dp2Str_(qq['Risk']), stab, tags.join(' · ') || why.replace(/stability: /, '').slice(0, 90)]);
+    if (pickPl.on) qRows[qRows.length - 1][12] = 'FINAL: ' + (pickPl.rows[dp2Str_(qq['Symbol']).trim().toUpperCase()] || 'n/a') + ' \u00b7 ' + qRows[qRows.length - 1][12];   // v1.4.15 [PICK-PLACE]
   }
+  if (pickPl.on) qHdr[12] = 'Final decision / why not selected / tags';   // v1.4.15 [PICK-PLACE]
+  var qTop = row;   // v1.4.15: the table's header row
   row = dp2Table_(sh, row, qHdr, qRows, { spans: qSp, align: ['r', 'l', 'l', 'r', 'r', 'r', 'r', 'r', 'r', 'r', 'l', 'l', 'l'], fmt: ['0', '', '', '0.0', '0.0%', '0.0%', '0.0%', '0.00', '0.0', '0', '', '', ''], wrap: [false, true, false, false, false, false, false, false, false, false, false, false, true], rowHeight: 22 });
+  for (i = 0; pickPl.on && i < qualified.length; i++) {   // v1.4.15 [PICK-PLACE]: a BUY row green, a SELL row red - the '#', name and last cells
+    var qDec = pickPl.rows[dp2Str_(qualified[i]['Symbol']).trim().toUpperCase()];
+    if (qDec !== 'BUY' && qDec !== 'SELL') continue;
+    dp2Range_(sh, qTop + 1 + i, 1, 3).setFontColor(qDec === 'BUY' ? DP2C.green : DP2C.red).setFontWeight('bold');
+    dp2Range_(sh, qTop + 1 + i, 15, 16).setFontColor(qDec === 'BUY' ? DP2C.green : DP2C.red).setFontWeight('bold');
+  }
   row++;
 
   // control panel
@@ -5366,6 +5439,7 @@ function dp2SelfTest() {
   checks.push({ name: 'v1.4.6 core: the return cell counts dividends received (DP2_RETURN_WITH_DIV: ' + (dp2ReturnColOn_() ? 'on' : 'off') + ')', ok: dp2V146CoreOk_() });
   checks.push({ name: 'v1.4.7 core: the exit engine reads the dividend log (DP2_DIV_LOG: ' + (dp2DivLogOn_() ? 'on' : 'off') + ')', ok: dp2V147CoreOk_() });
   checks.push({ name: 'v1.4.8 core: a finished empty Top 10 render is the live board (DP2_T10_EMPTY_LIVE: ' + (dp2T10EmptyLiveOn_() ? 'on' : 'off') + ')', ok: dp2V148CoreOk_() });
+  checks.push({ name: 'v1.4.15 core: a buy of the plan is shown where its name stands on the Top 10 page (DP2_PICK_PLACE: ' + (dp2PickPlaceOn_() ? 'on' : 'off') + ')', ok: dp2PickPlaceCoreOk_() });
   checks.push({ name: 'v1.4.14 core: the broker-stop control is counted from the levels (DP2_STOP_CONTROL: ' + (dp2StopControlOn_() ? 'on' : 'off') + ')', ok: dp2StopControlCoreOk_() });
   if (dp2RpOn_()) { var rpOk = dp2RpCoreOk_(); checks.push({ name: 'render priority (TFB_RENDER_PRIORITY): on \u00b7 core ' + (rpOk ? 'ok' : 'FAIL') + ' (yields to a running decision render; the page built longest ago goes first; a stopped cockpit render is named)', ok: rpOk }); }   // v1.2.34
   var slotN = 0; try { ScriptApp.getProjectTriggers().forEach(function (tr) { if (tr.getHandlerFunction() === DP2_SLOT_HANDLER_) slotN++; }); } catch (eSl) { slotN = 0; }
