@@ -22,8 +22,8 @@ const path = require('path');
 const crypto = require('crypto');
 const vm = require('vm');
 const ROOT = path.join(__dirname, '..');
-const NEW = fs.readFileSync(process.argv[2] || path.join(ROOT, 'apps_script', '27_Decision_Pages_v2.gs'), 'utf8');
 const HISTORY = require(path.join(ROOT, 'tests', 'js', 'dp2_history.js'));
+const NEW = HISTORY.v14130Source(fs.readFileSync(process.argv[2] || path.join(ROOT, 'apps_script', '27_Decision_Pages_v2.gs'), 'utf8'));   // v1.4.14 delivered: the v1.4.13 file rebuilt
 const OLD = HISTORY.v14120Source(NEW);   // the v1.4.12 file rebuilt from the delivered one (SHA-256 pinned)
 const sha256 = s => crypto.createHash('sha256').update(s).digest('hex');
 let passed = 0, failed = 0;

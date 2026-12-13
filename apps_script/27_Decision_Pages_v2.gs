@@ -1,7 +1,22 @@
 /**
  * 27_Decision_Pages_v2.gs
  * Emad Bahbah Financial Advisor — Decision Pages v2 renderer
- * Version: 1.4.13 (2026-12-06)
+ * Version: 1.4.14 (2026-12-13)
+ *   1.4.14: [STOP-CONTROL] THE BROKER-STOP LINE OF LIMITS AND GATES IS COUNTED FROM THE LEVELS (outside review R6 and
+ *          the workbook review of Sun 13 Dec 2026: Portfolio_Decision_v2 read 'Broker stop >= dynamic stop on every
+ *          lot, full quantity: pass' while lots had a working stop under this page's own stop). The line counted
+ *          lots by their signal code, and a lot carries ONE code: STOP HIT, SELL NOW, STOP NEAR and a latched rule
+ *          exit outrank RAISE STOP, and unread broker orders read HOLD, so such a lot was never counted. Script
+ *          Property DP2_STOP_CONTROL (default ON; 0 / off / false / no = the 1.4.13 line exactly). For every lot
+ *          with a dynamic stop the line now compares the stop that the lot's signal was given: under the page's
+ *          stop by the RAISE STOP margin (DP2X.RAISE_MIN_PCT), no working stop, a stop on part of the lot and
+ *          orders not read are each counted and named, as is a lot without a dynamic stop ('3 of 7 lot(s): 3 below
+ *          it'). It reads 'pass' only when every lot was compared and none is open, and 'n/a' without an equity
+ *          lot. With ONE DECISION PER STOCK on, the label reads 'v2 rule stop (analysis)' and an open line ends
+ *          'analysis, no order': the stop of record is the Today Action Plan's and the line asks for nothing. A
+ *          value over 34 characters wraps as every value of the panel does. No decision, action line, alert, e-mail
+ *          or other cell changes. PURE dp2StopControlCore_, dp2StopControlCoreOk_; dp2StopControlOn_. dp2SelfTest
+ *          adds one line. Rollback: DP2_STOP_CONTROL = off, or Project History -> 1.4.13.
  *   1.4.13: [PD-FOLLOW] PORTFOLIO_DECISION_V2 IS BUILT AGAIN WHEN PORTFOLIO_DECISION FINISHES AFTER IT (full review of
  *          Sun 6 Dec 2026: in a slot hour the v2 page can be built before that hour's Portfolio_Decision run has
  *          finished - the slot waits for the main page (Top_10_Investments) only - and it then shows the run before
@@ -632,7 +647,7 @@
  * CONVENTIONS: ES5 only; no onOpen here (01_Menu owns the menu).
  */
 'use strict';
-var DP2_VERSION = '1.4.13';   // lockstep with the header
+var DP2_VERSION = '1.4.14';   // lockstep with the header
 var DP2 = {
   SHEET_PD: 'Portfolio_Decision_v2',
   SHEET_T10: 'Top_10_Investments_v2',
@@ -2958,6 +2973,53 @@ function dp2FinalToday_(fin) {
   if (rest) lines.push({ t: rest, color: DP2C.ink2, bold: false });
   return { chip: nb ? 'BUY ' + nb + ' TODAY' : 'NO NEW BUY TODAY', kind: nb ? 'green' : 'navy', lines: lines };
 }
+/* v1.4.14 [STOP-CONTROL]: Script Property DP2_STOP_CONTROL (0 / off / false / no = the 1.4.13 line; default on). */
+function dp2StopControlOn_() { return !/^(0|off|false|no)$/i.test(dp2Str_(dp2Prop_('DP2_STOP_CONTROL')).trim()); }
+/* PURE (v1.4.14 [STOP-CONTROL]): the LIMITS AND GATES line on the broker stops, counted from the levels of every lot
+ * and not from its signal code. A lot carries ONE code: STOP HIT, SELL NOW, STOP NEAR and a latched rule exit outrank
+ * RAISE STOP, and unread broker orders read HOLD, so such a lot was never counted and the line read 'pass' with
+ * working stops under this page's own stop, or with no order read at all.
+ * items: [{ x: { stop }, ctl: { stop, known, covered, shares } }], ctl being what the lot's signal was given;
+ * raiseMinPct: the margin of the lot's own RAISE STOP; finOn: the final decision is the Today Action Plan's, so this
+ * page's stop is analysis and the line says so. Returns { label, text, kind: 'green' | 'amber' | 'grey' }. */
+function dp2StopControlCore_(items, raiseMinPct, finOn) {
+  var n = 0, low = 0, none = 0, part = 0, unread = 0, na = 0, k, bits = [], text, kind;
+  items = items || [];
+  for (k = 0; k < items.length; k++) {
+    var it = items[k] || {}, x = it.x, c = it.ctl || {};
+    if (!x || !(x.stop > 0)) { na++; continue; }   // no dynamic stop to compare with
+    n++;
+    if (c.known === false) unread++;
+    else if (!c.stop) none++;
+    else if (typeof c.covered === 'number' && typeof c.shares === 'number' && c.covered > 0 && c.covered < c.shares - 1e-9) part++;
+    else if (x.stop >= c.stop * (1 + (raiseMinPct || 0) / 100)) low++;
+  }
+  var open = low + none + part + unread;
+  if (low) bits.push(low + ' below it');
+  if (none) bits.push(none + ' no working stop');
+  if (part) bits.push(part + ' covered in part');
+  if (unread) bits.push(unread + ' orders not read');
+  if (na) bits.push(na + ' no dynamic stop');
+  if (!n && !na) { text = 'n/a \u2014 no equity lot'; kind = 'grey'; }
+  else if (!open && !na) { text = 'pass'; kind = 'green'; }
+  else { text = (open + na) + ' of ' + (n + na) + ' lot(s): ' + bits.join(', '); kind = 'amber'; }
+  if (finOn && kind === 'amber') text += ' \u00b7 analysis, no order';
+  return { label: 'Broker stop \u2265 ' + (finOn ? 'v2 rule stop (analysis)' : 'dynamic stop') + ' on every lot, full quantity', text: text, kind: kind };
+}
+/* v1.4.14: the stop control on fixed inputs (dp2SelfTest). */
+function dp2StopControlCoreOk_() {
+  try {
+    var x = { stop: 10 }, lot = function (stop, known, covered) { return { x: x, ctl: { stop: stop, known: known, covered: covered, shares: 5 } }; };
+    var a = dp2StopControlCore_([lot(9.95, true, 5), lot(10.4, true, 5)], 1, false);
+    var b = dp2StopControlCore_([lot(9.95, true, 5), lot(9, true, 5), lot(null, true, 0), lot(9.95, true, 2), lot(null, false, null), { x: null, ctl: {} }], 1, true);
+    var c = dp2StopControlCore_([], 1, false), d = dp2StopControlCore_([lot(9.9, true, 5)], 1, false), e = dp2StopControlCore_([lot(10.4, true, 5), { x: null }], 1, false);
+    return a.text === 'pass' && a.kind === 'green' && a.label === 'Broker stop \u2265 dynamic stop on every lot, full quantity' &&
+      b.text === '5 of 6 lot(s): 1 below it, 1 no working stop, 1 covered in part, 1 orders not read, 1 no dynamic stop \u00b7 analysis, no order' &&
+      b.kind === 'amber' && b.label === 'Broker stop \u2265 v2 rule stop (analysis) on every lot, full quantity' &&
+      c.kind === 'grey' && c.text === 'n/a \u2014 no equity lot' && d.text === '1 of 1 lot(s): 1 below it' && d.kind === 'amber' &&
+      e.text === '1 of 2 lot(s): 1 no dynamic stop' && e.kind === 'amber';
+  } catch (e) { return false; }
+}
 /* v1.4.9 [ONE-WORD]: Script Property DP2_ONE_WORD (0 / off / false / no = the 1.4.8 tiles; default on). */
 function dp2OneWordOn_() { return !/^(0|off|false|no)$/i.test(dp2Str_(dp2Prop_('DP2_ONE_WORD')).trim()); }
 /* PURE (v1.4.9): the plan's BUY count in the final decisions read. */
@@ -4671,6 +4733,7 @@ function buildPortfolioDecisionV2() {
     var actLen0 = actions.length;   // v1.4.0 [ONE-DECISION]: the page's own exit lines below are analysis when the final decision is on
     // actions from the exit signal
     var item = { symbol: l.symbol, lotKey: lotKey, name: l.name, qty: l.shares, entry: cost, entryDate: entryDate, x: x, sig: sig, brokerStop: brokerStop, brokerTp: brokerTp, fx: lfx, mvSar: l.mvSar, source: xb ? xb.source : '', barsAsOf: x ? x.lastDate : '' };
+    item.ctl = { stop: stopForLot, known: ib.ordersKnown, covered: lotCov, shares: l.shares };   // v1.4.14 [STOP-CONTROL]: what this lot's signal was given
     exitItems.push(item);
     if (sig.staleBars && (sig.code === 'STOP_HIT' || sig.code === 'SELL_NOW' || sig.code === 'EXIT_LATCHED')) {
       // v1.2.12 (review finding): on stale bars the PAGE carries the same verify-only wording as the mail — never a SELL
@@ -4813,6 +4876,7 @@ function buildPortfolioDecisionV2() {
     ['Cash basis (shared with Top_10_v2)', dp2CashBasisText_(cb), cb.sar === null ? DP2C.red : (cb.warn ? DP2C.amber : DP2C.green)],
     ['Brackets working on every equity lot', workingBrackets + ' of ' + eq.length + (workingBrackets < eq.length ? ' · verify' : ' · pass'), workingBrackets === eq.length ? DP2C.green : DP2C.amber],
     ['Dynamic exit engine on fresh bars', xFresh + ' of ' + xTotal + ' lots · ' + srcList, (xTotal > 0 && xFresh === xTotal) ? DP2C.green : DP2C.amber],
+    dp2StopControlOn_() ? (function (c) { return [c.label, c.text, c.kind === 'green' ? DP2C.green : (c.kind === 'grey' ? DP2C.grey : DP2C.amber)]; })(dp2StopControlCore_(exitItems, DP2X.RAISE_MIN_PCT, fin.on)) :   // v1.4.14 [STOP-CONTROL]
     ['Broker stop ≥ dynamic stop on every lot, full quantity', (function () { var n = 0; for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.code === 'RAISE_STOP' || exitItems[k].sig.code === 'NO_BROKER_STOP' || exitItems[k].sig.code === 'STOP_PARTIAL') n++; return n ? n + ' lot(s) to raise / place / complete' : 'pass'; })(), (function () { for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.code === 'RAISE_STOP' || exitItems[k].sig.code === 'NO_BROKER_STOP' || exitItems[k].sig.code === 'STOP_PARTIAL') return DP2C.amber; return DP2C.green; })()],
     ['SELL NOW signals open', (function () { var n = []; for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.alert) n.push(exitItems[k].symbol); return n.length ? n.join(', ') : 'none'; })(), (function () { for (var k = 0; k < exitItems.length; k++) if (exitItems[k].sig.alert) return DP2C.red; return DP2C.green; })()],
     ['Rotation candidate (research, ' + (alloc ? dp2RotationBasisLabel_(alloc.basis) : 'engine 12M') + ' = production basis)', alloc && alloc.fundingWithheld ? 'withheld — ' + (alloc.cfg && alloc.cfg.issues.length ? alloc.cfg.issues[0] : 'production configuration not mirrored') : alloc && alloc.rotationProd ? alloc.rotationProd.rotation.action + ' ' + alloc.rotationProd.rotation.symbol + ' → ' + alloc.rotationProd.sym + ' (+' + dp2Fmt_(alloc.rotationProd.rotation.edge, 1) + ' pp)' + (alloc.rotationOther ? '' : ' · other basis: none') : (alloc && alloc.rotationOther ? 'none on the production basis · ' + (alloc.basis === 'plan3m' ? 'engine 12M' : 'plan 3M') + ' would rotate ' + alloc.rotationOther.rotation.symbol + ' → ' + alloc.rotationOther.sym + ' (research only)' : (alloc && (alloc.needsProd || alloc.needs).length ? 'none — capital call' : 'none needed')), alloc && alloc.rotationProd ? DP2C.amber : DP2C.ink],
@@ -5302,6 +5366,7 @@ function dp2SelfTest() {
   checks.push({ name: 'v1.4.6 core: the return cell counts dividends received (DP2_RETURN_WITH_DIV: ' + (dp2ReturnColOn_() ? 'on' : 'off') + ')', ok: dp2V146CoreOk_() });
   checks.push({ name: 'v1.4.7 core: the exit engine reads the dividend log (DP2_DIV_LOG: ' + (dp2DivLogOn_() ? 'on' : 'off') + ')', ok: dp2V147CoreOk_() });
   checks.push({ name: 'v1.4.8 core: a finished empty Top 10 render is the live board (DP2_T10_EMPTY_LIVE: ' + (dp2T10EmptyLiveOn_() ? 'on' : 'off') + ')', ok: dp2V148CoreOk_() });
+  checks.push({ name: 'v1.4.14 core: the broker-stop control is counted from the levels (DP2_STOP_CONTROL: ' + (dp2StopControlOn_() ? 'on' : 'off') + ')', ok: dp2StopControlCoreOk_() });
   if (dp2RpOn_()) { var rpOk = dp2RpCoreOk_(); checks.push({ name: 'render priority (TFB_RENDER_PRIORITY): on \u00b7 core ' + (rpOk ? 'ok' : 'FAIL') + ' (yields to a running decision render; the page built longest ago goes first; a stopped cockpit render is named)', ok: rpOk }); }   // v1.2.34
   var slotN = 0; try { ScriptApp.getProjectTriggers().forEach(function (tr) { if (tr.getHandlerFunction() === DP2_SLOT_HANDLER_) slotN++; }); } catch (eSl) { slotN = 0; }
   if (slotN) { var slOk = dp2SlotCoreOk_() && dp2PdFollowCoreOk_(); checks.push({ name: 'refresh slots (' + DP2_SLOT_HANDLER_ + ' every ' + DP2_SLOT_EVERY_MIN_ + ' min): ' + dp2SlotHoursCore_(dp2Prop_(DP2_SLOT_HOURS_PROP_)).join(',') + ' \u00b7 core ' + (slOk ? 'ok' : 'FAIL') + ' (one page per execution, after the main-page render of the hour)', ok: slOk }); }   // v1.3.0
