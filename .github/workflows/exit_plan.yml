@@ -1,6 +1,14 @@
 # =============================================================================
 # 🎯 Exit Plan - the stop and the target of every holding, reviewed every morning
 # -----------------------------------------------------------------------------
+# VERSION 1.14.1 (2026-12-13)
+# 1.14.1: A STOP OF RECORD NO LONGER RISES BY A ROUNDING OF ITS DIVIDEND BASIS
+# (exit_plan 1.14.1 [BASIS-EXACT]). The ledger stores a row's dividend Basis to
+# four decimals; read back and multiplied by the exact factor, the stop of a
+# lot that has been paid a dividend came out a rounding higher on every run and
+# was kept. The record is now read on the exact factor: the same stop on every
+# run. Nothing is lowered. TFB_EXIT_BASIS_SNAP on (here and in the code) | off
+# (1.14.0's arithmetic). Rollback: TFB_EXIT_BASIS_SNAP=off.
 # VERSION 1.14.0 (2026-12-11)
 # 1.14.0: THE STOP CHECK COUNTS ONLY WHAT THE BROKER CONFIRMS, FROM A CAPTURE OF
 # THIS SESSION (exit_plan 1.14.0 [COVER-CONFIRMED] with ibkr_capture 1.5.0;
@@ -232,6 +240,8 @@ jobs:
           TFB_EXIT_CAPTURE_LOTS: ${{ vars.TFB_EXIT_CAPTURE_LOTS || 'on' }}
           TFB_EXIT_NEWS_ASOF: ${{ vars.TFB_EXIT_NEWS_ASOF || 'on' }}
           TFB_EXIT_LOT_CARRY: ${{ vars.TFB_EXIT_LOT_CARRY || 'on' }}
+          # 1.14.1: the stop record is read on the exact dividend factor (off = 1.14.0's arithmetic)
+          TFB_EXIT_BASIS_SNAP: ${{ vars.TFB_EXIT_BASIS_SNAP || 'on' }}
           # 1.12.0 [STATE]: the exits follow the US market's state
           TFB_EXIT_STATE: ${{ vars.TFB_EXIT_STATE || 'enforce' }}
           TFB_EXIT_STATE_FROM: ${{ vars.TFB_EXIT_STATE_FROM || '2026-12-07' }}
