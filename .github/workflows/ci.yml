@@ -8,7 +8,11 @@
 # suites (exit_plan 1.14.1 [BASIS-EXACT]: the ledger stores a row's dividend
 # basis to four decimals; read back and multiplied by the exact factor, the
 # stop of a lot that has been paid a dividend came out a rounding higher on
-# every run and was kept. The record is now read on the exact factor).
+# every run and was kept. The record is now read on the exact factor), and
+# tests/test_tap_v1171_loss_limit_caution.py with the action plan's suites
+# (today_action_plan 1.17.1 [PLAN-CAUTION]: the loss limit's note under test
+# ends "would hold", and the line that gives a buy now says it as it says the
+# notes that end "would wait").
 #
 # VERSION 1.1.163 (2026-12-12) -- THREE READERS THAT GAVE UP AT THE FIRST PASSING FAULT
 #
@@ -1929,6 +1933,7 @@ jobs:
             tests/test_tap_v1150_stop_word.py \
             tests/test_tap_v1160_exit_set.py \
             tests/test_tap_v1170_plan_caution.py \
+            tests/test_tap_v1171_loss_limit_caution.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \

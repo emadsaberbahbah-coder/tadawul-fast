@@ -640,7 +640,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-09 (pin only): 1.14.1 -> 1.15.0 [STOP-WORD] (section B shows the Exit Plan's own stop-check word).
     # 2026-12-11 (pin only): 1.16.0 -> 1.16.1 [COVER-CONFIRMED] (an unconfirmed stop still counts as an order left on a closed position).
     # 2026-12-12 (pin only): 1.16.1 -> 1.17.0 [PLAN-CAUTION] (a buy line says what the plan's checks under test say).
-    ("today_action_plan", "1.17.0", "today action plan"),
+    # 2026-12-13 (pin only): 1.17.0 -> 1.17.1 [PLAN-CAUTION] (the loss limit's note is a caution too).
+    ("today_action_plan", "1.17.1", "today action plan"),
     ("plan_archive", "1.1.1", "plan archive"),
     # 2026-12-11 (pin only): 1.4.1 -> 1.5.0 [COVER-CONFIRMED] (a stop order is cover only when its row confirms a working order with shares left).
     ("ibkr_capture", "1.5.0", "ibkr capture"),   # 2026-12-05: 1.4.1 a buy without a usable price leaves the cash
