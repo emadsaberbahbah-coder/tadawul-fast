@@ -33,6 +33,14 @@
  *   S20 (1.5.0) the seats: green Rank / Symbol for a BUY, red for a SELL, grey Ticket SAR / Shares for a BUY the
  *       engine sized 0 - rules that look up their own row in Final_Decisions; replaced, never duplicated, per tick
  *   S21 (1.5.0) an OLD Final_Decisions marks nothing; FDC_ONE_WORD = off and fdcRemoveColumn take rules and notes off
+ *   S22 (1.6.0 [PICK-PLACE]) a buy of the plan without a seat: row 3 says where it stands on the page (its rank in
+ *       ALL QUALIFIED and the engine's reason up to its dash, or that it is on none of the lists); every buy seated,
+ *       or no buy: the 1.5.0 line byte for byte
+ *   S23 (1.6.0) ALL QUALIFIED: green Rank / Symbol for a BUY, red for a SELL - rules that look up their own row,
+ *       one set per tick, with the 1.5.0 marker; no value or formula of the page changes
+ *   S24 (1.6.0) FDC_PICK_PLACE = off is the 1.5.0 page; FDC_ONE_WORD = off, OLD decisions and the rollback leave no
+ *       rule of this file
+ *   S25 (1.6.0) the pure rules: the table by header name, the places, the sentence, the property's spellings
  * The last line is 'PASS k/k' (exit 1 on any failure).
  */
 'use strict';
@@ -257,7 +265,8 @@ test('S7 the self-test core, ES5 / ASCII, version lockstep', () => {
   ok(env.ctx.fdcCoreOk_() === true, 'core');
   ok(!/[^\x00-\x7F]/.test(SRC), 'ASCII');
   ok(!/\b(let|const)\s|=>|`/.test(SRC), 'ES5');
-  ok(/ \* Version: 1\.5\.0 \(2026-11-29\)/.test(SRC) && /var FDC_VERSION = '1\.5\.0';/.test(SRC), 'version lockstep');
+  ok(/ \* Version: 1\.6\.0 \(2026-12-13\)/.test(SRC) && /var FDC_VERSION = '1\.6\.0';/.test(SRC), 'version lockstep');
+  ok(SRC.indexOf(' *   1.6.0: [PICK-PLACE]') > 0 && SRC.indexOf(' *   1.5.0: [ONE-WORD]') > SRC.indexOf(' *   1.6.0: [PICK-PLACE]'), 'the new WHY block is first');
 });
 
 test('S8 (1.1.0) the today line in Top_10_Investments!A3: written when empty, kept current, never over other text', () => {
@@ -779,6 +788,180 @@ test('S21 (1.5.0) OLD decisions mark nothing; off and the rollback take this fil
   ok(out.indexOf('one word: 4 rule(s) taken off') >= 0, out.join(' | '));
   ok(!sh._cells.get('18:1').note && sh._rules().every(r => !/fdc-one-word/.test(r.spec.formula || '')), 'rollback: gone');
   ok(env.ctx.fdcOneCoreOk_() === true && env.ctx.fdcCoreOk_() === true, 'self-test');
+});
+
+// ----------------------------------------------------------------------------- 1.6.0 [PICK-PLACE]
+const Q_HEAD = ['Rank', 'Symbol', 'Name', 'Market', 'Sector', 'ROI % (TP1)', 'Engine ROI % (12M)', 'Ann ROI %', 'R/R (TP2)', 'Rel', 'DQ', 'Risk', 'Score', 'Selected', 'Why Not Selected'];
+const WHY_AWAIT = 'stability: awaiting confirmation (1/3 days) \u2014 qualified on merit, seat withheld until confirmed';
+const Q_ROWS = [[1, 'QAA.US', 'Held target (analyst_lkg:8h) \u2014 no new money until the provider leg returns'],
+  [2, 'BBB.US', 'Held research seat \u2014 RESEARCH (NO ALLOCATION); stability: ACTIVE (day 5); no executable allocation today'],
+  [3, 'QCC.US', WHY_AWAIT], [4, 'PPP.US', WHY_AWAIT], [5, 'QEE.US', '']];
+function mainPageQ(seats, qrows) {   // the live layout: the seats, a blank row, the ALL QUALIFIED title, its header and its rows
+  const g = mainPage(seats).map(r => r.slice());
+  g.push(pad(Q_HEAD, 30));
+  (qrows || Q_ROWS).forEach(q => g.push(pad([q[0], q[1], 'Name of ' + q[1], 'NYSE', 'Fin', '\u2014', 31.4, 79.1, 3.93, 71.5, 100, 'Low', 78.4, 'No', q[2]], 30)));
+  g.push(pad([''], 30)); g.push(pad(['NEAR MISS \u2014 just under the bar (2)'], 30)); g.push(pad(['Rank', 'Symbol', 'Name'], 30)); g.push(pad([1, 'NMA.US', 'Near'], 30));
+  return g;
+}
+const PICK = ['PPP.US', 'BUY', 40, '12.00 - 12.50', 11.2];   // the plan's buy: the engine's 4th qualified name, without a seat
+const LINE_150 = 'TODAY (Today Action Plan 2026-11-29 14:42): BUY PPP.US - Buy 40 shares with a limit between 12.00 and 12.50; place the stop at 11.20 \u00b7 SELL none. ' +
+  'These are today\'s orders (Today_Action_Plan). The feed line, the KPIs and Ticket SAR / Shares below are the engine\'s research sizing and do not change them; ' +
+  'each seat\'s decision is in the FINAL DECISION column at the right.';
+const PLACE_PPP = ' PPP.US holds no seat on this page yet: it is rank 4 in ALL QUALIFIED below (awaiting confirmation (1/3 days)), marked green there. ' +
+  'The plan\'s order stands: the seats follow the engine\'s stability rule, the order follows the Daily Plan.';
+const withPlace = (line, place) => line.replace('(Today_Action_Plan).', '(Today_Action_Plan).' + place);
+const a3of = env => env.book.getSheetByName('Top_10_Investments')._cells.get('3:1').v;
+const span = r => [r.getRow(), r.getColumn(), r.getNumRows(), r.getNumColumns()].join(':');
+
+test('S22 (1.6.0) a buy without a seat: row 3 says where it stands; every buy seated, or none: the 1.5.0 line', () => {
+  let env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([PICK, ['DDD.US', 'WATCH']]) });
+  let line = env.ctx.fdcTick();
+  eq(a3of(env), withPlace(LINE_150, PLACE_PPP), 'the order, then where its name stands, then what the rest of the page is');
+  ok(/A3: today line \(1 buy, 0 sell, 1 buy without a seat\)/.test(line), line);
+  ok(!/FEED|SELECTED|EXECUTABLE TICKET/.test(a3of(env)), 'never the words the readers look for in the feed line');
+  // the buy is on neither list of the page
+  env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([['XXX.US', 'BUY', 40, '12.00 - 12.50', 11.2]]) });
+  env.ctx.fdcTick();
+  ok(a3of(env).indexOf('(Today_Action_Plan). XXX.US is on none of this page\'s lists. The plan\'s order stands: the seats follow the engine\'s stability rule, the order follows the Daily Plan. The feed line') > 0, a3of(env));
+  // two buys: one seated (nothing said of it), one in ALL QUALIFIED with another reason; a third on no list
+  env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([['CCC.US', 'BUY', 7, '1 - 2', 0.9], ['QAA.US', 'BUY', 7, '1 - 2', 0.9], ['XXX.US', 'BUY', 7, '1 - 2', 0.9]]) });
+  line = env.ctx.fdcTick();
+  ok(a3of(env).indexOf('(Today_Action_Plan). QAA.US holds no seat on this page yet: it is rank 1 in ALL QUALIFIED below (Held target (analyst_lkg:8h)), marked green there; ' +
+    'XXX.US is on none of this page\'s lists. The plan\'s order stands') > 0, a3of(env));
+  ok(a3of(env).indexOf('CCC.US holds no seat') < 0 && /3 buy, 0 sell, 2 buy without a seat/.test(line), 'a seated buy is not named: ' + line);
+  // a seat that is also a qualified row is seated
+  env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([['BBB.US', 'BUY', 40, '12.00 - 12.50', 11.2]]) });
+  line = env.ctx.fdcTick();
+  eq(a3of(env), LINE_150.split('PPP.US').join('BBB.US'), 'every buy seated: the 1.5.0 line byte for byte');
+  ok(/A3: today line \(1 buy, 0 sell\)/.test(line), line);
+  // no buy: nothing is read and nothing said; a sale is never looked for among the seats
+  env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([['PPP.US', 'SELL', 5]]) });
+  env.ctx.fdcTick();
+  ok(/: BUY none \u00b7 SELL PPP\.US - Sell all 5\. These are today's orders \(Today_Action_Plan\)\. The feed line/.test(a3of(env)), a3of(env));
+  env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([['DDD.US', 'WATCH']]) });
+  env.ctx.fdcTick();
+  ok(/: BUY none \u00b7 SELL none\. No new order today; the board below is the engine's research\.$/.test(a3of(env)), a3of(env));
+  // a page without the ALL QUALIFIED table (a render stopped before it): the buy is on none of its lists
+  env = envOW({ Final_Decisions: finalsOW([PICK]) });
+  env.ctx.fdcTick();
+  ok(a3of(env).indexOf('PPP.US is on none of this page\'s lists.') > 0, a3of(env));
+  // the engine's reason is cut at its dash and at 90 characters; a qualified row without a reason has none
+  const long = 'x'.repeat(120);
+  env = envOW({ Top_10_Investments: mainPageQ(null, [[9, 'PPP.US', long], [10, 'QEE.US', '']]), Final_Decisions: finalsOW([PICK, ['QEE.US', 'BUY', 1, '1 - 2', 0.9]]) });
+  env.ctx.fdcTick();
+  ok(a3of(env).indexOf('it is rank 9 in ALL QUALIFIED below (' + 'x'.repeat(87) + '...), marked green there; QEE.US holds no seat on this page yet: it is rank 10 in ALL QUALIFIED below, marked green there.') > 0, a3of(env));
+});
+
+test('S23 (1.6.0) ALL QUALIFIED: decision colours on Rank and Symbol, one set of rules per tick, nothing else changes', () => {
+  const env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([PICK, ['DDD.US', 'WATCH']]) });
+  const sh = env.book.getSheetByName('Top_10_Investments');
+  const theirs = { spec: { text: 'theirs' }, getRanges: () => [sh.getRange(26, 1, 5, 15)] };   // a rule of the page over the qualified rows
+  sh.setConditionalFormatRules([theirs]);
+  const before = snapshot(sh, 30);
+  env.ctx.fdcTick(); env.ctx.fdcTick(); env.ctx.fdcTick();
+  const mine = sh._rules().filter(r => /fdc-one-word/.test(r.spec.formula || ''));
+  eq(mine.length, 6, 'grey + the seats\' sell, buy and unsized + the qualified rows\' sell and buy, once');
+  ok(sh._rules()[0] === theirs, 'the page\'s own rule over the same rows is kept');
+  const q = mine.filter(r => r.spec.ranges.map(span).join('|') === '26:1:5:2');
+  eq(q.length, 2, 'two rules on Rank and Symbol of the five qualified rows');
+  const buy = q.filter(r => /="BUY"\)$/.test(r.spec.formula))[0], sell = q.filter(r => /="SELL"\)$/.test(r.spec.formula))[0];
+  eq(buy.spec.formula, '=AND(LEN("fdc-one-word")>0,IFERROR(VLOOKUP(TRIM($B26),INDIRECT("Final_Decisions!$A:$B"),2,FALSE),"")="BUY")', 'anchored on the first qualified row: each row looks up its own symbol');
+  eq(sell.spec.formula, '=AND(LEN("fdc-one-word")>0,IFERROR(VLOOKUP(TRIM($B26),INDIRECT("Final_Decisions!$A:$B"),2,FALSE),"")="SELL")');
+  eq(buy.spec.bg, '#e6f4ea'); eq(buy.spec.fg, '#2e7d32'); eq(buy.spec.bold, true); eq(sell.spec.bg, '#fdecea'); eq(sell.spec.fg, '#b3261e');
+  // the seats keep their own three, on their own rows
+  eq(mine.filter(r => r.spec.ranges.map(span).join('|') === '20:1:3:2').length, 2, 'the seats\' sell and buy');
+  eq(mine.filter(r => r.spec.ranges.map(span).join('|') === '20:11:3:2').length, 1, 'the seats\' unsized');
+  // formats only: no value or formula of the engine's tables changes (row 3 is this file's own cell; the feed line and KPI carry a note)
+  const after = snapshot(sh, 30); delete after['3:1']; delete before['3:1'];
+  for (const k of ['16:3', '18:1']) after[k] = JSON.stringify({ v: sh._cells.get(k).v });
+  eq(JSON.stringify(after), JSON.stringify(before), 'no value or formula of the page changes');
+  eq(formulaRows(sh, 17).length + formulaRows(sh, 16).length, 0, 'nothing is written beside the qualified rows');
+  // the NEAR MISS table under it is never taken for the qualified list
+  ok(mine.every(r => r.spec.ranges.every(g => g.getRow() + g.getNumRows() - 1 <= 30)), 'no rule reaches the next table');
+});
+
+test('S24 (1.6.0) FDC_PICK_PLACE off is the 1.5.0 page; one word off, OLD decisions and the rollback leave no rule', () => {
+  for (const word of ['off', '0', 'false', 'no', ' OFF ']) {
+    const env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([PICK]) }, { props: { FDC_PICK_PLACE: word } });
+    const line = env.ctx.fdcTick(), sh = env.book.getSheetByName('Top_10_Investments');
+    eq(a3of(env), LINE_150, 'off (' + word + '): the 1.5.0 line byte for byte');
+    eq(sh._rules().filter(r => /fdc-one-word/.test(r.spec.formula || '')).length, 4, 'off: the four rules of 1.5.0');
+    ok(/A3: today line \(1 buy, 0 sell\)/.test(line) && !/without a seat/.test(line), line);
+  }
+  let env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([PICK]) }, { props: { FDC_PICK_PLACE: 'yes' } });
+  env.ctx.fdcTick();
+  eq(a3of(env), withPlace(LINE_150, PLACE_PPP), 'any other word = on');
+  // FDC_ONE_WORD off: the 1.4.0 line and no rule of either kind
+  env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([PICK]) }, { props: { FDC_ONE_WORD: 'off' } });
+  env.ctx.fdcTick();
+  let sh = env.book.getSheetByName('Top_10_Investments');
+  ok(/: BUY PPP\.US \u00b7 SELL none\. The FINAL DECISION of every seat/.test(a3of(env)) && a3of(env).indexOf('holds no seat') < 0, a3of(env));
+  eq(sh._rules().filter(r => /fdc-one-word/.test(r.spec.formula || '')).length, 0, 'one word off: no rule');
+  // OLD decisions: the line says OLD and names the place still (it is a fact of the page); nothing is coloured
+  env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([PICK], '2026-11-29 05:00') });
+  let line = env.ctx.fdcTick();
+  sh = env.book.getSheetByName('Top_10_Investments');
+  ok(/one word: Final_Decisions OLD, nothing marked/.test(line), line);
+  eq(sh._rules().filter(r => /fdc-one-word/.test(r.spec.formula || '')).length, 0, 'OLD: no rule');
+  ok(/^TODAY \(Today Action Plan 2026-11-29 05:00, OLD\): BUY PPP\.US/.test(a3of(env)), a3of(env));
+  ok(a3of(env).indexOf('it is rank 4 in ALL QUALIFIED below (awaiting confirmation (1/3 days)). The plan\'s order stands') > 0 && a3of(env).indexOf('marked green') < 0, 'OLD: the place, and no word of a colour that is not there');
+  // switched off after a tick, and the rollback: the six rules go
+  env = envOW({ Top_10_Investments: mainPageQ(), Final_Decisions: finalsOW([PICK]) });
+  env.ctx.fdcTick();
+  sh = env.book.getSheetByName('Top_10_Investments');
+  eq(sh._rules().filter(r => /fdc-one-word/.test(r.spec.formula || '')).length, 6);
+  env.props.FDC_PICK_PLACE = 'off';
+  env.ctx.fdcTick();
+  eq(sh._rules().filter(r => /fdc-one-word/.test(r.spec.formula || '')).length, 4, 'off on the next tick: the qualified rows\' two rules go');
+  eq(a3of(env), LINE_150, 'and the sentence');
+  delete env.props.FDC_PICK_PLACE;
+  env.ctx.fdcTick();
+  const out = env.ctx.fdcRemoveColumn();
+  ok(out.indexOf('one word: 6 rule(s) taken off') >= 0, out.join(' | '));
+  ok(sh._rules().every(r => !/fdc-one-word/.test(r.spec.formula || '')), 'rollback: gone');
+});
+
+test('S25 (1.6.0) the pure rules: the table by header name, the places, the sentence', () => {
+  const c = makeEnv(world()).ctx, page = mainPageQ();
+  const q = JSON.parse(JSON.stringify(c.fdcQualTable_(page)));
+  eq([q.hdr, q.first, q.last, q.symCol, q.rankCol].join(','), '25,26,30,2,1'); eq(q.rows.length, 5);
+  eq(JSON.stringify(q.rows[3]), JSON.stringify({ row: 29, sym: 'PPP.US', rank: '4', why: WHY_AWAIT }));
+  // the columns are found by name, wherever the engine puts them; a rank written as text is kept; a symbol in lower case is matched
+  const moved = [['x'], ['Why Not Selected', 'Selected', 'Symbol', 'Rank'], ['because', 'No', 'ppp.us', '#7'], ['', '', '', '']];
+  const m = JSON.parse(JSON.stringify(c.fdcQualTable_(moved)));
+  eq([m.hdr, m.first, m.last, m.symCol, m.rankCol].join(','), '2,3,3,3,4'); eq(JSON.stringify(m.rows[0]), JSON.stringify({ row: 3, sym: 'PPP.US', rank: '#7', why: 'because' }));
+  eq(c.fdcQualTable_([['Rank', 'Symbol', 'Ticket SAR', 'Shares'], [1, 'AAA.US', 0, 0]]), null, 'the seats table is not the qualified list');
+  eq(c.fdcQualTable_([Q_HEAD, ['']]), null, 'a header without a row'); eq(c.fdcQualTable_([]), null); eq(c.fdcQualTable_(null), null);
+  eq(JSON.parse(JSON.stringify(c.fdcQualTable_([Q_HEAD, [7.0, 'AAA.US'], [7.5, 'BBB.US']]))).rows.map(r => r.rank).join(','), '7,7.5', 'a whole rank reads without a decimal');
+  const fin = [{ sym: 'BBB.US', dec: 'BUY' }, { sym: 'PPP.US', dec: 'BUY' }, { sym: 'XXX.US', dec: 'BUY' }, { sym: 'QAA.US', dec: 'WATCH' }, { sym: 'QCC.US', dec: 'SELL' }];
+  const ps = JSON.parse(JSON.stringify(c.fdcPickPlaces_(page, fin)));
+  eq(JSON.stringify(ps), JSON.stringify([{ sym: 'BBB.US', seat: true, listed: true, rank: '2', why: Q_ROWS[1][2] }, { sym: 'PPP.US', seat: false, listed: true, rank: '4', why: WHY_AWAIT },
+    { sym: 'XXX.US', seat: false, listed: false, rank: '', why: '' }]), 'buys only, in the plan\'s order');
+  eq(JSON.stringify(c.fdcPickPlaces_([], fin).map(p => [p.seat, p.listed])), '[[false,false],[false,false],[false,false]]', 'an empty page');
+  eq(c.fdcPickPlaces_(page, []).length, 0); eq(c.fdcPickPlaces_(page, null).length, 0);
+  eq(c.fdcPlaceText_(ps, true), PLACE_PPP.replace('. The plan', '; XXX.US is on none of this page\'s lists. The plan'));
+  eq(c.fdcPlaceText_(ps, false), PLACE_PPP.replace(', marked green there. The plan', '; XXX.US is on none of this page\'s lists. The plan'), 'not marked: no word of the colour');
+  eq(c.fdcPlaceText_([ps[0]], true), ''); eq(c.fdcPlaceText_([], true), ''); eq(c.fdcPlaceText_(null, true), '');
+  eq(c.fdcPlaceText_([{ sym: 'A.US', seat: false, listed: true, rank: '', why: 'reason - more' }], true),
+    ' A.US holds no seat on this page yet: it is in ALL QUALIFIED below (reason), marked green there. The plan\'s order stands: the seats follow the engine\'s stability rule, the order follows the Daily Plan.', 'no rank; a plain dash ends the reason too');
+  for (const on of ['', null, undefined, 'on', '1', 'yes']) eq(c.fdcPlaceOn_(on), true, 'on: ' + on);
+  for (const off of ['0', 'off', 'OFF', 'false', 'no', ' no ']) eq(c.fdcPlaceOn_(off), false, 'off: ' + off);
+  ok(c.fdcPlaceCoreOk_() === true && c.fdcCoreOk_() === true, 'self-test');
+  // the self-test notices a broken rule
+  for (const [from, to] of [["    if (p.seat) continue;\n", ""], ["      out.push(p.sym + ' holds no seat on this page yet: it is '", "      out.push(p.sym + ' has a seat: it is '"],
+                            ["    if (finals[i].dec !== 'BUY') continue;\n", ""], ["  var t = fdcFindTable_(vals, FDC.PLACE.NEED, 'blank');", "  var t = fdcFindTable_(vals, FDC.PAGES[0].need, 'blank');"]]) {
+    eq(SRC.split(from).length, 2, 'site: ' + from.slice(0, 40));
+    const ctx2 = {}; vm.createContext(ctx2); vm.runInContext(SRC.replace(from, () => to), ctx2);
+    eq(ctx2.fdcPlaceCoreOk_(), false, 'the self-test fails on: ' + to.trim().slice(0, 50));
+    eq(ctx2.fdcCoreOk_(), false, 'and the status line\'s self-test with it');
+  }
+  // the sentence belongs to a buy: a line with a sale only never carries one, whatever it is handed
+  const src0 = { ok: true, at: '2026-11-29 14:42', ageH: 0 };
+  const sellOnly = c.fdcTodayLine_(finalsOW([['EEE.US', 'SELL', 5]]), src0, 6, true, PLACE_PPP);
+  ok(sellOnly.indexOf('holds no seat') < 0 && sellOnly.indexOf('(Today_Action_Plan). The feed line') > 0, sellOnly);
+  eq(c.fdcTodayLine_(finalsOW([PICK]), src0, 6, true, PLACE_PPP), withPlace(LINE_150, PLACE_PPP));
+  eq(c.fdcTodayLine_(finalsOW([PICK]), src0, 6, true), LINE_150, 'without a place: the 1.5.0 line');
+  eq(c.fdcTodayLine_(finalsOW([PICK]), src0, 6, false, PLACE_PPP).indexOf('holds no seat'), -1, 'the 1.4.0 line never carries it');
 });
 
 console.log((failed ? 'FAIL ' : 'PASS ') + passed + '/' + (passed + failed));
