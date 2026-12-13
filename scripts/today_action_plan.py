@@ -4,6 +4,16 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.17.1 (2026-12-13)
+  1.17.1: [PLAN-CAUTION] THE LOSS LIMIT'S NOTE IS A CAUTION TOO (owner's review of the workbook, 13 Dec 2026).
+    The first pick to carry cautions on the live page showed four of its five. The plan's loss limit under test
+    writes "[observe] loss limit: the account is down ... - no new buy until it is back inside the limit - would
+    hold": it ends "would hold", not "would wait", so plan_cautions() of 1.17.0 passed it by and the line that
+    gives the order said nothing of a check that would hold every buy. A note that ends " - would hold" is now a
+    caution: the loss limit in a few words with its own figures (the date its record was read to and the rule's
+    own sentence are left to the reason cell, which carries the whole note), any other in the plan's words. The
+    buy stays listed and the checks still do not bind. A pick without such a note reads as 1.17.0.
+    Tests: tests/test_tap_v1171_loss_limit_caution.py.
 v1.17.0 (2026-12-12)
   1.17.0: [PLAN-CAUTION] THE BUY LINE SAYS WHAT THE PLAN'S CHECKS UNDER TEST SAY (owner, 12 Dec 2026 00:23
           Riyadh: learn from the buy of 10 Dec and adopt what is needed). On 10 Dec the Daily Plan's row for its one
@@ -569,7 +579,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.17.0"
+__version__ = "1.17.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -1521,12 +1531,16 @@ _CAUTION_CONFIRM = re.compile(r"^confirmation: qualified on (\d+) of the last (\
 _CAUTION_COST = re.compile(r"(\d+(?:\.\d+)?)% of a (?:\d+-share ticket|ticket of any size)[^(]*\(limit (\d+(?:\.\d+)?)%\)")
 _CAUTION_OTHER = re.compile(r"^([a-z][a-z -]{1,24}): would wait\b\s*(.*)$")
 _WAIT_TAIL = " - would wait"
+_HOLD_TAIL = " - would hold"                                   # 1.17.1: the loss limit under test ends this way
+_CAUTION_LOSS = re.compile(r"^(loss limit: the account is .+?)(?:, read to \d{4}-\d\d-\d\d)?"
+                           r"(?: - no new buy until it is back inside the limit)?$")
 
 
 def plan_cautions(labels: Any) -> List[str]:
     """1.17.0 [PLAN-CAUTION] (pure): what the Daily Plan's checks under test say against a pick, read from its
-    plan row's notes (the plan joins them with " · "): one short clause per note that says "would wait" or
-    "NOT READY", in the plan's order, with or without the "[observe]" mark. The confirmation and commission notes
+    plan row's notes (the plan joins them with " · "): one short clause per note that says "would wait",
+    "would hold" (1.17.1: the loss limit) or "NOT READY", in the plan's order, with or without the "[observe]"
+    mark. The confirmation and commission notes
     are put in a few words with their own figures; any other check's wait note is given in the plan's words; the
     readiness line says NOT READY and, when it is about the target, which way. A note that says neither (READY,
     a size the cost rule would give, the market's state, the rank) is not a caution. [] when there is none."""
@@ -1547,6 +1561,10 @@ def plan_cautions(labels: Any) -> List[str]:
             out.append("readiness NOT READY" + (" (%s)" % " and ".join(tail) if tail else ""))
         elif plain.endswith(_WAIT_TAIL):
             out.append(plain[:-len(_WAIT_TAIL)])
+        elif plain.endswith(_HOLD_TAIL):                           # 1.17.1: a check that would hold the buy
+            held = plain[:-len(_HOLD_TAIL)]
+            lm = _CAUTION_LOSS.match(held)
+            out.append(lm.group(1) if lm else held)
         else:
             o = _CAUTION_OTHER.match(plain)
             if o:

@@ -2,6 +2,18 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.164 (2026-12-13) -- A STOP OF RECORD NO LONGER RISES BY A ROUNDING OF ITS BASIS
+#
+# v1.1.164: run tests/test_exit_plan_v1141_basis_exact.py with the exit plan's
+# suites (exit_plan 1.14.1 [BASIS-EXACT]: the ledger stores a row's dividend
+# basis to four decimals; read back and multiplied by the exact factor, the
+# stop of a lot that has been paid a dividend came out a rounding higher on
+# every run and was kept. The record is now read on the exact factor), and
+# tests/test_tap_v1171_loss_limit_caution.py with the action plan's suites
+# (today_action_plan 1.17.1 [PLAN-CAUTION]: the loss limit's note under test
+# ends "would hold", and the line that gives a buy now says it as it says the
+# notes that end "would wait").
+#
 # VERSION 1.1.163 (2026-12-12) -- THREE READERS THAT GAVE UP AT THE FIRST PASSING FAULT
 #
 # v1.1.163: run tests/test_release_read_timeout_v151.py with the release
@@ -1921,6 +1933,7 @@ jobs:
             tests/test_tap_v1150_stop_word.py \
             tests/test_tap_v1160_exit_set.py \
             tests/test_tap_v1170_plan_caution.py \
+            tests/test_tap_v1171_loss_limit_caution.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
@@ -1934,6 +1947,7 @@ jobs:
             tests/test_exit_plan_v1120_state.py \
             tests/test_exit_plan_v1130_stop_check.py \
             tests/test_stop_cover_confirmed.py \
+            tests/test_exit_plan_v1141_basis_exact.py \
             tests/test_holding_read.py \
             tests/test_consistency_check.py \
             tests/test_cash_cells.py \

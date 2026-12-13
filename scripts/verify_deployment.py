@@ -622,7 +622,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-08 (pin only): 1.13.0 -> 1.13.1 (a stop at the state rule's floor reads ALIGNED on a row the rule holds).
     # 2026-12-09 (pin only): 1.13.1 -> 1.13.2 (an ALIGNED row the state rule holds says its stop is at the floor).
     # 2026-12-11 (pin only): 1.13.2 -> 1.14.0 [COVER-CONFIRMED] (the stop check counts confirmed stops only, from a capture of this session).
-    ("exit_plan", "1.14.0", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
+    # 2026-12-13 (pin only): 1.14.0 -> 1.14.1 [BASIS-EXACT] (a stop of record no longer rises by a rounding of its basis).
+    ("exit_plan", "1.14.1", "exit plan"),   # 2026-12-06: 1.12.0 [STATE] the exits follow the US market's state; 2026-11-27: 1.8.0 the stop without the news, recorded (audit C1)
     # 2026-11-18 (new script, pinned on arrival): the Holding_Read page - what moved each holding last
     # session (company news, its group or the market) and the next-session read from its own history.
     ("holding_read", "1.0.3", "holding read"),   # 2026-11-23: 1.0.1 no holding in the run log; write quota; 1.0.2 open
@@ -639,7 +640,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-09 (pin only): 1.14.1 -> 1.15.0 [STOP-WORD] (section B shows the Exit Plan's own stop-check word).
     # 2026-12-11 (pin only): 1.16.0 -> 1.16.1 [COVER-CONFIRMED] (an unconfirmed stop still counts as an order left on a closed position).
     # 2026-12-12 (pin only): 1.16.1 -> 1.17.0 [PLAN-CAUTION] (a buy line says what the plan's checks under test say).
-    ("today_action_plan", "1.17.0", "today action plan"),
+    # 2026-12-13 (pin only): 1.17.0 -> 1.17.1 [PLAN-CAUTION] (the loss limit's note is a caution too).
+    ("today_action_plan", "1.17.1", "today action plan"),
     ("plan_archive", "1.1.1", "plan archive"),
     # 2026-12-11 (pin only): 1.4.1 -> 1.5.0 [COVER-CONFIRMED] (a stop order is cover only when its row confirms a working order with shares left).
     ("ibkr_capture", "1.5.0", "ibkr capture"),   # 2026-12-05: 1.4.1 a buy without a usable price leaves the cash

@@ -2,7 +2,25 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.14.0 (2026-12-11) - first written 2026-11-11 (1.0.0)
+VERSION 1.14.1 (2026-12-13) - first written 2026-11-11 (1.0.0)
+1.14.1 (13 Dec 2026): A STOP OF RECORD NO LONGER RISES BY A ROUNDING OF ITS DIVIDEND BASIS
+    [BASIS-EXACT] (found in the owner's review of the workbook, 13 Dec 2026). The ledger (_Exit_Plan) stores each
+    row's Stop and its dividend Basis to four decimals. prior_row() turned the record back into a normalised stop by
+    dividing the stored Stop by the stored - rounded - Basis, and exit_levels() multiplied it by the exact factor of
+    today's bars. For a lot whose factor rounds DOWN (say 0.978134 stored as 0.9781) the product is the stored stop
+    times 1.000035, "the stop never moves down" kept it, and the next run did the same to the new figure: the stop
+    of record of every such lot rose a little on every run - about twenty runs a day, weekends included, with no
+    new close, no new high and no rule asking for it. A lot whose factor is 1 (no dividend since the buy) never
+    moved, which is how the two kinds sat side by side in the ledger. The drift also issued RAISE STOP on closes
+    whose only change was the drift, and in time took the broker's working stop past the stop check's tolerance.
+    Now prior_row() takes the lot's exact factor (run() passes factor_at(bars, the lot's buy date), carried_row()
+    the earlier lot's): a row whose stored Basis is the four-decimal rounding of that factor (BASIS_SNAP) is read
+    on the exact factor, so its stop comes back as the figure that was stored - the same on every run. A row
+    stored on another basis (a dividend was paid since) is rebased as before, once. Stop, Was and the stop without
+    the news take the same path. The stops already in the ledger stay where they are: nothing is lowered, the
+    rise stops. The run log says how many lots read their record on the exact factor.
+    TFB_EXIT_BASIS_SNAP = on (default) | off (1.14.0's arithmetic). Pure helpers: _row_basis, basis_snap_mode.
+    Tests: tests/test_exit_plan_v1141_basis_exact.py.
 1.14.0 (11 Dec 2026): THE STOP CHECK COUNTS ONLY WHAT THE BROKER CONFIRMS, FROM A CAPTURE OF THIS SESSION
     [COVER-CONFIRMED] (outside review by ChatGPT, R4 of 11 Dec 2026, question B1; built with ibkr_capture 1.5.0 and
     today_action_plan 1.16.1 under the owner's standing instruction to go ahead with the recommended step). Two
@@ -478,7 +496,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.14.0"
+__version__ = "1.14.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -590,6 +608,11 @@ def lot_carry_mode() -> str:
     return "observe"
 
 
+def basis_snap_mode() -> str:
+    """1.14.1 [BASIS-EXACT]: TFB_EXIT_BASIS_SNAP = on (default; also an unknown word) | off (1.14.0's arithmetic)."""
+    return "off" if _env("TFB_EXIT_BASIS_SNAP", "on").lower() in ("off", "0", "false", "no") else "on"
+
+
 def state_mode() -> str:
     """1.12.0 [STATE]: TFB_EXIT_STATE = off (default; also an unknown word) | observe | enforce."""
     v = _env("TFB_EXIT_STATE", "off").lower()
@@ -669,6 +692,7 @@ def knobs() -> Dict[str, Any]:
         "capture_lot_days": int(_env_num("TFB_EXIT_CAPTURE_LOT_DAYS", 7, 1, 30)),
         "news_asof": _env("TFB_EXIT_NEWS_ASOF", "on").lower() not in ("off", "0", "false", "no"),       # 1.10.0
         "lot_carry": lot_carry_mode(),                                                                  # 1.10.0
+        "basis_snap": basis_snap_mode(),                                                                # 1.14.1
         "state_mode": state_mode(),                                                                     # 1.12.0
         "wide_atr_init": _env_num("TFB_EXIT_WIDE_ATR_INIT", 4.0, 1.0, 8.0),
         "wide_min_pct": _env_num("TFB_EXIT_WIDE_MIN_PCT", 10.0, 2.0, 30.0),
@@ -1935,15 +1959,32 @@ def lot_key(symbol: str, lot: Dict[str, Any]) -> str:
     return "%s|%s|%.4f" % (symbol, lot["date"].isoformat(), lot["buy"])
 
 
+BASIS_SNAP = 0.00005          # 1.14.1: half a unit of the ledger's fourth decimal - the rounding of a stored Basis
+
+
+def _row_basis(d: Dict[str, Any], factor: Optional[float] = None) -> float:
+    """1.14.1 [BASIS-EXACT] (pure): the dividend basis a ledger row's stop stands on. The ledger stores it to four
+    decimals; when the lot's exact `factor` on today's bars rounds to the stored figure, the exact one is returned,
+    so that stop / basis x factor gives the stored stop back and not a figure a rounding higher or lower. A row
+    stored on another basis (a dividend was paid since it was written) keeps its own."""
+    b = num(d.get("Basis")) or 1.0
+    if factor is not None and factor > 0 and abs(b - factor) <= BASIS_SNAP + 1e-9:
+        return factor
+    return b
+
+
 def prior_row(ledger: Sequence[Dict[str, Any]], key: str, today: _dt.date,
-              bars_to: Optional[_dt.date] = None) -> Dict[str, Any]:
+              bars_to: Optional[_dt.date] = None, factor: Optional[float] = None) -> Dict[str, Any]:
     """The lot's last ledger row up to today (a same-day re-run keeps what was already published), carrying the
     highest stop ever recommended for it. StopNorm = that stop divided by the dividend basis it was computed on,
     so a later dividend adjustment can rebase it.
     1.1.0: `bars_to` = the last completed close of this run. 'Was'/'WasNorm' = the highest stop recorded on an
     earlier close (the RAISE STOP of this close compares with it, on every run of the close); 'TP1 Today' = TAKE
     PROFIT was issued on this close; 'TP1 Before' = it was issued on an earlier one. Without `bars_to` the
-    calendar day of the run stands in for the close."""
+    calendar day of the run stands in for the close.
+    1.14.1 [BASIS-EXACT]: `factor` = the lot's exact dividend factor on today's bars; each row is normalised on
+    _row_basis(row, factor), and 'BasisExact' says whether any row was read on the exact factor. Without `factor`
+    the stored Basis is used as it is (1.14.0)."""
     rows = [d for d in ledger if text(d["Lot"]) == key and (parse_date(d["Date"]) or today) <= today]
     if not rows:
         return {}
@@ -1955,7 +1996,7 @@ def prior_row(ledger: Sequence[Dict[str, Any]], key: str, today: _dt.date,
     older = [d for d in rows if (close_of(d) or _dt.date.min) < mark]
 
     def high(rs: Sequence[Dict[str, Any]]) -> Tuple[Optional[float], Optional[float]]:
-        st = [(num(d["Stop"]), num(d.get("Basis")) or 1.0) for d in rs if num(d["Stop"]) is not None]
+        st = [(num(d["Stop"]), _row_basis(d, factor)) for d in rs if num(d["Stop"]) is not None]
         return (max(a for a, _ in st), max(a / b for a, b in st)) if st else (None, None)
     last = dict(rows[-1])
     stop, norm = high(rows)
@@ -1963,11 +2004,13 @@ def prior_row(ledger: Sequence[Dict[str, Any]], key: str, today: _dt.date,
         last["Stop"], last["StopNorm"] = stop, norm
     # 1.8.0 [NEWS-SHADOW]: the highest stop without the news; a row written before 1.8.0 lends its own Stop
     nn = [(num(d.get("Stop Without News")) if num(d.get("Stop Without News")) is not None else num(d["Stop"]),
-           num(d.get("Basis")) or 1.0) for d in rows]
+           _row_basis(d, factor)) for d in rows]
     nn = [(a, b) for a, b in nn if a is not None]
     if nn:
         last["StopNN"], last["StopNNNorm"] = max(a for a, _ in nn), max(a / b for a, b in nn)
     last["Was"], last["WasNorm"] = high(older)
+    last["BasisExact"] = bool(factor is not None and any(                              # 1.14.1: for the run log
+        _row_basis(d, factor) != (num(d.get("Basis")) or 1.0) for d in rows if num(d["Stop"]) is not None))
     if any(text(d["TP1 Reached"]).lower() == "yes" for d in rows):
         last["TP1 Reached"] = "yes"
     issued = [d for d in same if text(d.get("Action")).upper() == "TAKE PROFIT"]
@@ -1984,8 +2027,8 @@ def _key_day(key: str) -> Optional[_dt.date]:
 
 
 def carried_row(ledger: Sequence[Dict[str, Any]], symbol: str, key: str, today: _dt.date,
-                bars_to: Optional[_dt.date] = None, held: Optional[Sequence[_dt.date]] = None
-                ) -> Tuple[str, Dict[str, Any]]:
+                bars_to: Optional[_dt.date] = None, held: Optional[Sequence[_dt.date]] = None,
+                factor_of: Optional[Any] = None) -> Tuple[str, Dict[str, Any]]:
     """1.10.0 [LOT-CARRY] (pure): (the other key, its prior_row) when `key` has no ledger row up to today and the
     position's earlier record is known; ('', {}) otherwise - the position starts afresh.
     `held` = the buy dates of the lots held now: the earlier key's latest buy date must be one of them, so the lots
@@ -2005,7 +2048,9 @@ def carried_row(ledger: Sequence[Dict[str, Any]], symbol: str, key: str, today: 
     if not mine:
         return "", {}
     other = text(max(mine, key=lambda d: parse_date(d["Date"]))["Lot"])
-    return other, prior_row(ledger, other, today, bars_to)
+    # 1.14.1 [BASIS-EXACT]: the earlier lot's rows stand on ITS factor - `factor_of`(its buy date), when given
+    return other, prior_row(ledger, other, today, bars_to,
+                            factor_of(_key_day(other)) if factor_of is not None else None)
 
 
 def factor_at(bars: Sequence[Bar], day: Optional[_dt.date]) -> float:
@@ -2472,10 +2517,13 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
         if taxes.get(sym):                                                             # 1.4.0 [DIV-NET]
             sym_bars, inf["div_tax_pct"] = net_of_tax(sym_bars, taxes[sym], lot["date"])
         # 1.9.0: a provisional lot has no history - it is never in the ledger
-        prev = {} if is_prov else prior_row(ledger, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None)
+        snap = k.get("basis_snap", "on") == "on" and bool(sym_bars)                    # 1.14.1 [BASIS-EXACT]
+        prev = {} if is_prov else prior_row(ledger, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None,
+                                            factor_at(sym_bars, lot["date"]) if snap else None)
         c_key, c_prev = ("", {}) if is_prov or prev or k["lot_carry"] == "off" else carried_row(
             ledger, sym, lot_key(sym, lot), today, sym_bars[-1][0] if sym_bars else None,
-            lot.get("dates"))                                                          # 1.10.0 [LOT-CARRY]
+            lot.get("dates"),                                                          # 1.10.0 [LOT-CARRY]
+            (lambda day, _b=sym_bars: factor_at(_b, day)) if snap else None)
         if c_prev:
             c_prev = rebase_carried(c_prev, sym_bars, _key_day(c_key), lot["date"])
         if c_prev and k["lot_carry"] == "on":
@@ -2494,7 +2542,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
                                   "key starts at %s - carrying it would keep %s" % (
                                       fmt(carried), c_key, fmt(res["stop"]), fmt(carried)))
         res.update({"name": inf.get("name") or lot["name"], "shares": lot["shares"], "lot": lot_key(sym, lot),
-                    "broker_stop": bstop, "prev": prev})
+                    "broker_stop": bstop, "prev": prev,
+                    "basis_exact": bool(prev.get("BasisExact"))})                      # 1.14.1 [BASIS-EXACT]
         if labels:                                                                     # 1.6.0 [MARKET-TURN]
             apply_market_turn(res, market_turn(sym, inf.get("asset", ""), labels, k), k)
         if res.get("offer_held"):                                                      # 1.7.0 [OFFER]
@@ -2630,6 +2679,10 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
     _out("news shadow (1.8.0): %d of %d lot(s) tightened by negative news; %d of them with a stop above the stop "
          "without the news" % (len(tight), len(new),
                                sum(1 for r in tight if (r.get("stop") or 0) > (r.get("stop_no_news") or 0) * 1.0005)))
+    _out("dividend basis (1.14.1): %d of %d lot(s) read their stop record on the exact factor of today's bars "
+         "(TFB_EXIT_BASIS_SNAP=%s): a stored Basis is that factor to four decimals, and the stop is no longer "
+         "moved by the rounding" % (sum(1 for r in results if r.get("ok") and not r.get("provisional")
+                                        and r.get("basis_exact")), len(new), k.get("basis_snap", "on")))
     grid = [list(LEDGER_HEADERS)] + ([[d.get(h, "") for h in LEDGER_HEADERS] for d in keep] + new)[-MAX_LEDGER_ROWS:]
     from scripts import sheets_quota  # noqa: PLC0415
 
