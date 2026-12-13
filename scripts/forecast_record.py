@@ -4,6 +4,14 @@ scripts/forecast_record.py
 ================================================================================
 TFB Forecast Record - what TFB's buy calls delivered against what they promised, copied into the workbook
 --------------------------------------------------------------------------------
+v1.0.1 (2026-12-13)
+  1.0.1: SHARE OF PROMISE IS LEFT BLANK WHERE THE PROMISE IS UNDER 0.10 POINTS (the review of the workbook and
+    the outside review R6, 13 Dec 2026). The view divides Delivered % by Promised % whenever the promise is above
+    zero. A band whose mean promise is a hundredth of a point - the weekly bands of several markets - then showed
+    ratios such as -309.5 or +234.6: arithmetic on almost nothing, on a page that is read for a verdict. The page
+    now leaves the cell blank where Promised % is missing or under MIN_PROMISE_PP (0.10); Promised %, Delivered %,
+    Excess % and the Reading stand as they were and carry the row. The view is not changed and no other script
+    reads the column. Pure helper: shown_share. Tests: tests/test_forecast_record_v101_share.py.
 v1.0.0 (2026-11-28)
 
 WHY
@@ -59,7 +67,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from scripts import news_board as nb
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 _SLEEP = time.sleep                                     # the wait after a Sheets quota answer
 
 UTC = _dt.timezone.utc
@@ -67,6 +75,7 @@ RIYADH = _dt.timezone(_dt.timedelta(hours=3))
 TAB = "Forecast_Record"
 VIEW = "v_forecast_record"
 MAX_ROWS = 390                                          # the Daily Plan reads A1:Z400 of the tab
+MIN_PROMISE_PP = 0.10                                   # 1.0.1: under this mean promise the ratio says nothing
 # (header, view column, kind): kind n = number, i = whole number, t = text
 COLUMNS = [
     ("Market", "market", "t"), ("Horizon", "horizon", "t"), ("Band", "band", "t"), ("Period", "period", "t"),
@@ -129,6 +138,18 @@ def summary(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             "through": max((text(r.get("scored_through")) for r in rows), default="")}
 
 
+def shown_share(row: Dict[str, Any]) -> Any:
+    """1.0.1 (pure): the view's share_of_promise, or None where the row's mean promise is missing or under
+    MIN_PROMISE_PP - delivered / promised on a promise of a hundredth of a point is not a reading."""
+    try:
+        promised = float(row.get("promised_pp"))
+    except (TypeError, ValueError):
+        return None
+    if promised != promised or promised < MIN_PROMISE_PP:
+        return None
+    return row.get("share_of_promise")
+
+
 def page_rows(rows: Sequence[Dict[str, Any]], stamp: str) -> List[List[Any]]:
     s = summary(rows)
     page: List[List[Any]] = [
@@ -138,7 +159,8 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str) -> List[List[Any]]:
          "table for each name's honest forecast (TFB_PLAN_HONEST)" % (stamp, __version__, VIEW, s["markets"],
                                                                       s["through"] or "-")],
         ["How to read: Promised % is the page's forecast at the call; Delivered % what the call made to its horizon "
-         "(total return); Rose % how often it rose; Beat % how often it beat its market's own index over the same "
+         "(total return); Share Of Promise their ratio, left blank where the promise is under 0.10 points; "
+         "Rose % how often it rose; Beat % how often it beat its market's own index over the same "
          "dates (Index %). Band: the market's calls cut once into thirds by their promise, on the calls scored by "
          "27 Nov 2026 (low up to Low To %, mid up to Mid To %, high above), or all. Period forward: the calls recorded "
          "from 29 Nov 2026, which did not shape the thirds."],
@@ -149,7 +171,8 @@ def page_rows(rows: Sequence[Dict[str, Any]], stamp: str) -> List[List[Any]]:
         list(HEAD),
     ]
     for r in order_rows(rows)[:MAX_ROWS]:
-        page.append([cell_value(r.get(col), kind) for _, col, kind in COLUMNS])
+        page.append([cell_value(shown_share(r) if col == "share_of_promise" else r.get(col), kind)
+                     for _, col, kind in COLUMNS])
     page.append([""])
     page.append(["Source: BigQuery %s (views 1.39.0) over v_outcome_engine - the INVESTABLE buy calls scored from the "
                  "archived daily bars. Not investment advice." % VIEW])

@@ -223,6 +223,20 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.35.1 (2026-12-13): A PICK BOUGHT AFTER ITS PLAN DAY'S LAST RUN IS NOTED, IN ITS OWN COLUMN [FILL-NOTE] (the
+    outside review R6 and its confirmation of 13 Dec 2026). A pick reads EXECUTED when the portfolio ledger shows
+    its lot while the plan of its day is still being refreshed. The ledger learns of a buy when the owner records
+    it; a buy recorded after the day's last run left the pick OPEN for good, and the plan's own record undercounted
+    what was bought - three picks of one day in the record that was read. The status of an earlier day is NOT
+    corrected: it is read by the next cut (the picks carried over, their sizes, the list of names the plan has
+    bought), so changing it afterwards could change a later plan. Instead the ledger gains a last column, Filled:
+    for a PICK of an earlier day that is neither EXECUTED nor INVALIDATED, a lot of the portfolio ledger with the
+    same symbol and the pick's plan date as its buy date writes "bought <date>: <n> share(s), lot <key> - recorded
+    after the plan day's last run; the status is left as cut". Nothing reads the column but a person and the
+    reports: no gate, no size and no status. A ledger written by 1.35.0 (28 columns) is read as it is and gains
+    the column at the next write; without this, the changed header would have read as an empty ledger.
+    TFB_PLAN_FILL_NOTE = on (default) | off. Pure helpers: bought_lots, fill_notes, fill_note_mode.
+    Tests: tests/test_daily_plan_v1351_fill_note.py.
 1.35.0 (2026-12-08): THE UPSIDE TRIAL - THE SAME PLAN AT 15 % AND AT 30 %, WRITTEN DOWN AT EACH CUT (the outside
 review's second round of 8 Dec, CG-31 and CG-34 to CG-38, and the reading of views 1.45.0: the 30 % limit of 1.30.0 was
 chosen and scored on the same quarter, on 11 trades; whether it beats 15 % is not known. Registered on 8 Dec 2026 in
@@ -758,7 +772,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.35.0"
+__version__ = "1.35.1"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -789,6 +803,9 @@ LEDGER_HEADERS = [
     "Risk SAR", "Score", "ROI 12M %", "Labels", "Waiting For", "Status", "Status Reason", "Last Price",
     "Status At (Riyadh)",
 ]
+LEDGER_HEADERS_1350 = list(LEDGER_HEADERS)     # 1.35.1: the 28 columns 1.35.0 and earlier wrote - still read as valid
+FILLED_COL = "Filled"                          # 1.35.1 [FILL-NOTE]: a record for people; no gate, size or status reads it
+LEDGER_HEADERS = LEDGER_HEADERS_1350 + [FILLED_COL]
 LEDGER_KEEP_DAYS = 30
 MAX_LEDGER_ROWS = 2000
 PAGE_WIDTH = 14
@@ -1450,6 +1467,7 @@ def knobs() -> Dict[str, Any]:
         "keep_size": (_env("TFB_PLAN_KEEP_SIZE", "observe").lower()                # 1.16.0 [KEEP-SIZE]
                       if _env("TFB_PLAN_KEEP_SIZE", "observe").lower() in ("off", "observe", "on") else "observe"),
         "confirm": gate_mode("TFB_PLAN_CONFIRM"),                                 # 1.18.0 [CONFIRM]
+        "fill_note": fill_note_mode(),                                            # 1.35.1 [FILL-NOTE]
         "confirm_n": int(_env_num("TFB_PLAN_CONFIRM_SESSIONS", 2, 1, 5)),
         "group_cap": gate_mode("TFB_PLAN_GROUP_CAP"),                             # 1.18.0 [GROUP-CAP]
         "group_max": _env_num("TFB_PLAN_GROUP_MAX_PCT", 30, 5, 100),
@@ -3389,21 +3407,79 @@ def ledger_rows(plan: Dict[str, Any], plan_date: str, cut_at: str, render: str, 
                 c["risk_sar"] if pick else "", c.get("score") if c.get("score") is not None else "",
                 c.get("roi12") if c.get("roi12") is not None else "", " · ".join(c.get("labels") or []),
                 "" if pick else c.get("waiting", ""), "", "", "", "",
+                "",                                                            # 1.35.1: Filled - blank at the cut
             ])
     return rows
 
 
 def parse_ledger(values: Sequence[Sequence[Any]]) -> List[Dict[str, Any]]:
+    """1.35.1 [FILL-NOTE]: a ledger written by 1.35.0 or earlier (LEDGER_HEADERS_1350, no Filled column) is read as
+    it is, with Filled blank - a header one column short must not read as an empty ledger, which would cut the
+    day's plan a second time and drop the history the next cut reads."""
     rows = list(values)
-    if not rows or [text(c) for c in rows[0]][:len(LEDGER_HEADERS)] != LEDGER_HEADERS:
+    head = [text(c) for c in rows[0]] if rows else []
+    if head[:len(LEDGER_HEADERS)] == LEDGER_HEADERS:
+        width = len(LEDGER_HEADERS)
+    elif head[:len(LEDGER_HEADERS_1350)] == LEDGER_HEADERS_1350:
+        width = len(LEDGER_HEADERS_1350)
+    else:
         return []
     out = []
     for r in rows[1:]:
         if not text(cell(r, 0)):
             continue
-        d = {LEDGER_HEADERS[i]: cell(r, i) for i in range(len(LEDGER_HEADERS))}
+        d = {LEDGER_HEADERS[i]: (cell(r, i) if i < width else "") for i in range(len(LEDGER_HEADERS))}
         out.append(d)
     return out
+
+
+def fill_note_mode() -> str:
+    """1.35.1 [FILL-NOTE]: TFB_PLAN_FILL_NOTE = on (default; also an unknown word) | off."""
+    return "off" if _env("TFB_PLAN_FILL_NOTE", "on").lower() in ("off", "0", "false", "no") else "on"
+
+
+def bought_lots(values: Sequence[Sequence[Any]]) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """1.35.1 [FILL-NOTE] (pure): every lot of the portfolio ledger, held or closed, by (symbol, buy date):
+    {'shares': the shares bought that day (0 when the ledger does not say), 'lots': the lot keys
+    'SYMBOL|date|price'}. A row without a symbol or a buy date is not a lot."""
+    out: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    h, col = table_index(values, ("Symbol", "Status", "Buy Date"))
+    if h is None:
+        return out
+    for r in list(values)[h + 1:]:
+        sym = text(cell(r, col.get("Symbol"))).upper()
+        bd = parse_date(cell(r, col.get("Buy Date")))
+        if not sym or bd is None:
+            continue
+        shares = num(cell(r, col.get("Shares")))
+        got = out.setdefault((sym, bd.isoformat()), {"shares": 0.0, "lots": []})
+        got["shares"] += shares if shares and shares > 0 else 0.0
+        price = num(cell(r, col.get("Buy Price")))
+        got["lots"].append("%s|%s|%s" % (sym, bd.isoformat(), ("%.4f" % price) if price is not None else "?"))
+    return out
+
+
+def fill_notes(older: List[Dict[str, Any]], bought: Dict[Tuple[str, str], Dict[str, Any]]) -> int:
+    """1.35.1 [FILL-NOTE]: write the Filled column of the earlier days' picks that were bought on their plan day
+    after its last run, and return how many were written now. Only the Filled cell is touched: Status, Status
+    Reason and every other cell stay as they were cut, because the next cut reads them. A pick that reads EXECUTED
+    or INVALIDATED, a pipeline row and a row whose Filled cell is already written are left alone."""
+    n = 0
+    for d in older:
+        if text(d.get("Kind")) != "PICK" or text(d.get("Status")) in ("EXECUTED", "INVALIDATED"):
+            continue
+        if text(d.get(FILLED_COL)):
+            continue
+        day = parse_date(d.get("Plan Date"))
+        sym = text(d.get("Symbol")).upper()
+        got = bought.get((sym, day.isoformat())) if (day is not None and sym) else None
+        if not got:
+            continue
+        size = ("%g share(s), " % got["shares"]) if got["shares"] > 0 else ""
+        d[FILLED_COL] = ("bought %s: %slot %s - recorded after the plan day's last run; the status is left as cut"
+                         % (day.isoformat(), size, " + ".join(got["lots"])))
+        n += 1
+    return n
 
 
 def live_overlay(day_rows: List[Dict[str, Any]], sources: Dict[str, Dict[str, Any]],
@@ -3698,7 +3774,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
             grids = [read_source_page(book, t) for t in SOURCE_PAGES]
             cal = read_calendar(_read(book, "Calendar_Events", "A1:J4000"),
                                 _read(book, "Dividend_Events", "A1:J4000"), today)
-            lots = read_ledger_lots(_read(book, "_Portfolio_CostBasis", "A1:Z400"), today, k["cooldown"])
+            lot_grid = _read(book, "_Portfolio_CostBasis", "A1:Z400")
+            lots = read_ledger_lots(lot_grid, today, k["cooldown"])
             ledger = parse_ledger(_read(book, LEDGER_TAB,
                                         "A1:%s%d" % (_col(len(LEDGER_HEADERS)), MAX_LEDGER_ROWS + 1)))
             break
@@ -4000,6 +4077,10 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     if not write:
         _out("%s - nothing written" % ("dry run" if dry_run else "observe"))
         return 0, bool(today_rows)
+    # 1.35.1 [FILL-NOTE]: after every decision of this run is made - the note changes no status and nothing reads it
+    noted = fill_notes(older, bought_lots(lot_grid)) if k.get("fill_note", "on") == "on" else 0
+    _out("fill notes (1.35.1): %d earlier pick(s) newly noted as bought on their plan day after its last run "
+         "(TFB_PLAN_FILL_NOTE=%s); the status of an earlier day is left as cut" % (noted, k.get("fill_note", "on")))
     all_rows = older + today_rows
     grid = [list(LEDGER_HEADERS)] + [[d[h] for h in LEDGER_HEADERS] for d in all_rows][-MAX_LEDGER_ROWS:]
     from scripts import sheets_quota  # noqa: PLC0415
