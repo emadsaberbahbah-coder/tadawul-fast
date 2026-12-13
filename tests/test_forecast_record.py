@@ -241,7 +241,7 @@ def test_f5_a_dry_run_writes_nothing_and_a_run_writes_the_tab(capsys):
     got = b.tabs["Forecast_Record"].values                       # (the fake sheet keeps no blank row)
     h = got.index(fr.HEAD)
     assert h <= 5 and got[h + 1][:4] == ["US", "1M", "all", "all"] and dp.read_record(got)["through"] == "2026-11-27"
-    assert "Built 2026-11-10 10:00 Riyadh | forecast_record 1.0.0" in got[1][0]
+    assert "Built 2026-11-10 10:00 Riyadh | forecast_record %s" % fr.__version__ in got[1][0]
     out = capsys.readouterr().out
     assert "RECORD 13 row(s), 3 market(s), 1 forward row(s), calls scored through 2026-11-27" in out
     assert "wrote the Forecast_Record tab (13 row(s))" in out
