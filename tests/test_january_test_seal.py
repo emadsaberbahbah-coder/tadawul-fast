@@ -254,6 +254,22 @@ def test_s4_momentum_is_t_minus_21_over_t_minus_126():
     assert not late["has_price_date"] and late["close"] is None
 
 
+def test_s5_a_session_of_the_history_window_with_no_bar_is_a_price_error():
+    """The reader drops a bar whose close is missing, zero or negative, so the
+    name's last 252 BARS would hide it: 299 bars still pass the history count."""
+    t = len(SESS) - 1
+    whole = jt.bar_facts(mk_bars(), [], SESS, PRICE_DATE, proto())
+    assert whole["bar_error"] is None and whole["history"] == 300
+    hole = jt.bar_facts(mk_bars(skip=(SESS[t - 60],)), [], SESS, PRICE_DATE, proto())
+    assert hole["history"] == 299 and hole["bar_error"] == "price"
+    edge = jt.bar_facts(mk_bars(skip=(SESS[t - 251],)), [], SESS, PRICE_DATE, proto())
+    assert edge["bar_error"] == "price"                                # the first session of the window
+    before = jt.bar_facts(mk_bars(skip=(SESS[t - 252],)), [], SESS, PRICE_DATE, proto())
+    assert before["bar_error"] is None and before["history"] == 299    # one session earlier: outside it
+    r = dict(BASE, **{k: hole[k] for k in ("history", "bar_error")})
+    assert jt.eligibility_fail(r, proto()) == "bar_error_price"
+
+
 # --------------------------------------------------------------------------- S5
 def test_s5_bar_rules():
     ok = mk_bars(far=40.0, near=40.0)

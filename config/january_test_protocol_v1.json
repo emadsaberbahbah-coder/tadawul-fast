@@ -24,6 +24,7 @@
     "cap_max_usd": 20000000000,
     "price_min_usd": 10.0,
     "history_sessions": 252,
+    "history_window": "the calendar's last history_sessions sessions ending at the price date",
     "liquidity": {"sessions": 30, "min_bars": 25, "min_usd": 5000000, "formula": "mean of close x volume over the 30 most recent completed sessions; a session with no bar counts as zero"},
     "excluded_industries": ["Asset Management", "Shell Companies"],
     "excluded_industries_reason": "The Asset Management industry is excluded because the available classification cannot reliably separate operating companies from investment vehicles.",
@@ -33,7 +34,7 @@
   },
   "bars": {
     "errors": {
-      "price": "a missing, zero or negative close inside the history window",
+      "price": "a session of the calendar inside the history window with no bar for the name, or with a missing, zero or negative close (the reader drops such a bar, so it shows as a session with no bar)",
       "spike": "the adjusted close moves more than spike_pct in one session and more than half of the move reverses in the next",
       "split": "a split in the provider's history shows as a one-session move of the adjusted close"
     },

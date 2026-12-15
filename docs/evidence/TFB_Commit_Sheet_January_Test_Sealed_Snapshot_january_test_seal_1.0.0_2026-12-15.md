@@ -9,7 +9,7 @@ Date: 2026-12-15. Request: the owner's go-ahead of 15 Dec 2026 09:25 Riyadh for 
 | `config/january_test_protocol_v1.json` | Every rule of the paper experiment, version 0.9.0, status draft. A draft can be dry-run and never seals. |
 | `scripts/january_test_seal.py` 1.0.0 | Takes one capture of the inputs, decides complete or not, then ranks. |
 | `.github/workflows/january_test_seal.yml` 1.0.0 | Schedules that cover the dry-run dates and both seal windows; the script decides what a run does. |
-| `tests/test_january_test_seal.py` | 77 tests, invented symbols only. |
+| `tests/test_january_test_seal.py` | 78 tests, invented symbols only. |
 | `scripts/verify_deployment.py` | Pin `("january_test_seal", "1.0.0")`. |
 | `.github/workflows/ci.yml` 1.1.167 | Runs the new test file. |
 
@@ -52,10 +52,14 @@ It writes nothing to the workbook. The live system never reads these tables. No 
 
 ## Checks
 
-- `tests/test_january_test_seal.py`: 77 passed.
-- Thirteen undo checks, each caught: a second seal allowed; ranked though incomplete; dollar volume averaged over bars present; a zero estimate treated as missing; the race check removed; fixed sectors ignored; a draft may seal; "no data" counted as failed; a 404 retried; the deadline ignored; ties by ticker only; a spike kept; a symbol in the log.
+- `tests/test_january_test_seal.py`: 78 passed.
+- Fourteen undo checks, each caught: the history window taken from the name's last 252 bars; a second seal allowed; ranked though incomplete; dollar volume averaged over bars present; a zero estimate treated as missing; the race check removed; fixed sectors ignored; a draft may seal; "no data" counted as failed; a 404 retried; the deadline ignored; ties by ticker only; a spike kept; a symbol in the log.
 - 205 test files that read workflows, the deployment pins or the scripts folder: 4,926 passed, 31 skipped.
 - Not run here: the live providers. This session cannot reach them, so the first real read is the first dry run.
+
+## Review finding, fixed before merge
+
+The automated review of the first commit found that the bad-price bar rule could not fire: the bar reader drops a bar whose close is missing, zero or negative, and the rule looked at the name's last 252 bars, so older bars filled the gap. The history window is now the calendar's last 252 sessions ending at the price date, and a session of that window with no bar for the name is a price error. A test pins the case the review described (299 bars, one gap 60 sessions back) and the window's two edges.
 
 ## Open until the dry run
 

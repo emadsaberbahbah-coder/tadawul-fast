@@ -402,8 +402,9 @@ def parse_fundamentals(obj: Any, period: str) -> Dict[str, Any]:
 
 
 def bar_error(bars: Sequence[Dict[str, Any]], splits: Sequence[Tuple[str, float]], spike_pct: float) -> Optional[str]:
-    """The first bar rule raised inside `bars` (the history window), else None.
-    A large move that persists is a real move and is kept."""
+    """The first bar rule raised inside `bars` (the bars of the history window),
+    else None. A large move that persists is a real move and is kept. A session
+    of the window with no bar at all is caught by bar_facts, which sees the calendar."""
     adj = [num(b.get("adj_close")) for b in bars]
     if any(a is None or not a > 0 for a in adj):
         return "price"
@@ -450,7 +451,13 @@ def bar_facts(bars: Sequence[Dict[str, Any]], splits: Sequence[Tuple[str, float]
         a_far = num((by_day.get(sessions[idx - far]) or {}).get("adj_close"))
         if a_near is not None and a_far is not None and a_far > 0:
             mom = a_near / a_far - 1.0
+    # The history window is the calendar's last `need` sessions, not the name's
+    # last `need` bars: the reader drops a bar whose close is missing, zero or
+    # negative, so such a bar shows only as a session of the window with no bar.
     need = int(uni["history_sessions"])
+    days = sessions[max(0, idx - need + 1): idx + 1]
+    inside = [by_day[d] for d in days if d in by_day]
+    error = "price" if len(inside) < len(days) else bar_error(inside, splits, float(proto["bars"]["spike_pct"]))
     return {
         "has_price_date": last is not None,
         "close": num(last.get("close")) if last else None,
@@ -458,7 +465,7 @@ def bar_facts(bars: Sequence[Dict[str, Any]], splits: Sequence[Tuple[str, float]
         "dollar_volume": total / float(liq["sessions"]),
         "bars_30": n30,
         "momentum": mom,
-        "bar_error": bar_error(hist[-need:], splits, float(proto["bars"]["spike_pct"])),
+        "bar_error": error,
     }
 
 
