@@ -1,4 +1,4 @@
-"""january_test_seal 1.0.1 - the sealed snapshot of the January test.
+"""january_test_seal 1.0.2 - the sealed snapshot of the January test.
 
 Every symbol here is invented (ZQ...). No real share, book or ranking appears.
 
@@ -28,6 +28,7 @@ S23  main(): the switch, --limit, a seal without --write
 S24  the pin, the workflow and the append-only source
 S25  v1.0.1: a section answered with a text is absent; the latest record of the period, never a stale one
 S26  v1.0.1: an answer that cannot be read fails its own name only; a stop says where, and names no symbol
+S27  v1.0.2: the issuer's country is the headquarters address; a foreign primary listing; a zero filler
 """
 import datetime as dt
 import io
@@ -79,7 +80,8 @@ def mk_bars(far=40.0, near=50.0, vol=400000.0, sess=SESS, skip=()):
 
 def mk_fund(sector="Technology", industry="Software", cap=5e9, target=60.0, now=2.1, ago=2.0, analysts=5,
             issuer="0000000001", split=None, **general):
-    g = {"Type": "Common Stock", "CountryISO": "US", "CurrencyCode": "USD", "Exchange": "NASDAQ",
+    g = {"Type": "Common Stock", "CountryISO": "US", "AddressData": {"Country": "United States"},
+         "HomeCategory": "Domestic", "CurrencyCode": "USD", "Exchange": "NASDAQ",
          "PrimaryTicker": None, "CIK": issuer, "IsDelisted": False, "Sector": sector, "Industry": industry,
          "UpdatedAt": "2026-12-30"}
     g.update(general)
@@ -161,7 +163,7 @@ def row(res, sym):
 # --------------------------------------------------------------------------- S1
 def test_s1_protocol_is_a_draft_with_two_cohorts_of_twenty_sessions():
     p, digest = jt.load_protocol()
-    assert p["status"] == "draft" and p["version"] == "0.9.1"
+    assert p["status"] == "draft" and p["version"] == "0.9.2"
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
     assert digest == jt.sha(jt.PROTOCOL_PATH.read_bytes())
     assert [c["id"] for c in p["cohorts"]] == [1, 2]
@@ -295,7 +297,7 @@ def test_s5_bar_rules():
 
 # --------------------------------------------------------------------------- S6
 BASE = {"symbol": "ZQ900.US", "list_market_cap": 5e9, "list_price": 50.0, "bars_status": "ok",
-        "fundamentals_status": "ok", "sec_type": "Common Stock", "country": "US", "currency": "USD",
+        "fundamentals_status": "ok", "sec_type": "Common Stock", "country": "United States", "currency": "USD",
         "exchange": "NYSE", "delisted": False, "primary_ticker": "ZQ900.US", "sector": "Technology",
         "industry": "Software", "has_price_date": True, "history": 252, "bar_error": None, "close": 10.0,
         "market_cap": 1e9, "bars_30": 25, "dollar_volume": 5e6}
@@ -308,9 +310,11 @@ BASE = {"symbol": "ZQ900.US", "list_market_cap": 5e9, "list_price": 50.0, "bars_
     ({"bars_status": "failed"}, "request_failed_bars"), ({"fundamentals_status": "failed"}, "request_failed_fundamentals"),
     ({"fundamentals_status": "no_data"}, "no_fundamentals"), ({"bars_status": "no_data"}, "no_bars"),
     ({"sec_type": "ETF"}, "security_type"), ({"sec_type": "Preferred Stock"}, "security_type"),
-    ({"country": "CA"}, "country"), ({"currency": "CAD"}, "currency"), ({"exchange": "PINK"}, "exchange"),
+    ({"country": "Canada"}, "country"), ({"country": "US"}, "country"), ({"country": None}, "country"),
+    ({"currency": "CAD"}, "currency"), ({"exchange": "PINK"}, "exchange"),
     ({"exchange": "nasdaq"}, None), ({"delisted": True}, "delisted"),
-    ({"primary_ticker": "ZQ901.US"}, "not_primary_ticker"), ({"primary_ticker": None}, None),
+    ({"primary_ticker": "ZQ901.US"}, None), ({"primary_ticker": None}, None),
+    ({"primary_ticker": "6855.HK"}, "not_primary_ticker"), ({"primary_ticker": "zqn.as"}, "not_primary_ticker"),
     ({"sector": None}, "sector_missing"),
     ({"industry": "Asset Management"}, "industry_excluded"), ({"industry": "Shell Companies"}, "industry_excluded"),
     ({"has_price_date": False}, "no_bar_at_price_date"), ({"history": 251}, "history"),
@@ -331,7 +335,8 @@ COVER = dict(BASE, eps_now=2.1, eps_90=2.0, fiscal_end="2027-12-31", eps_analyst
     ({}, None),
     ({"sector": "Real Estate"}, "sector_excluded"),
     ({"eps_now": None}, "eps_missing"), ({"eps_90": None}, "eps_missing"), ({"fiscal_end": None}, "eps_missing"),
-    ({"eps_now": 0.0}, None), ({"eps_90": 0.0}, None), ({"eps_now": -0.4, "eps_90": -0.9}, None),
+    ({"eps_now": 0.0}, None), ({"eps_90": 0.0}, "eps_zero_placeholder"), ({"eps_now": -0.4, "eps_90": -0.9}, None),
+    ({"eps_now": 0.0, "eps_90": 0.0}, None), ({"eps_now": -1.2, "eps_90": 0.0}, "eps_zero_placeholder"),
     ({"fiscal_end": "2026-12-31"}, "eps_stale"), ({"fiscal_end": "2026-06-30"}, "eps_stale"),
     ({"fiscal_end": "2027-01-01"}, None),
     ({"eps_analysts": 2.0}, "eps_analysts"), ({"eps_analysts": None}, "eps_analysts"),
@@ -773,9 +778,9 @@ def test_s23_main_keeps_the_key_out_of_the_log(monkeypatch, capsys):
 
 # --------------------------------------------------------------------------- S24
 def test_s24_pin_workflow_and_append_only_source():
-    assert jt.__version__ == "1.0.1"
+    assert jt.__version__ == "1.0.2"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("january_test_seal", "1.0.1",' in pins
+    assert '("january_test_seal", "1.0.2",' in pins
     src = (ROOT / "scripts" / "january_test_seal.py").read_text(encoding="utf-8")
     for word in ("WRITE_TRUNCATE", "DELETE FROM", "DROP TABLE", "TRUNCATE TABLE", "CREATE OR REPLACE"):
         assert word not in src
@@ -911,3 +916,41 @@ def test_s26_a_stop_says_where_and_names_no_symbol(monkeypatch, capsys):
     at = next(line for line in err.splitlines() if "] at " in line)
     assert re.search(r"at test_january_test_seal\.py:\d+ broken < january_test_seal\.py:\d+ seals < "
                      r"january_test_seal\.py:\d+ run < january_test_seal\.py:\d+ main", at)
+
+
+# --------------------------------------------------------------------------- S27
+def test_s27_the_issuers_country_is_the_headquarters_address():
+    """The provider's country code is the country of the listing: it reads US
+    for an issuer of any country that lists in the US."""
+    a = jt.parse_fundamentals(mk_fund(), "+1y")
+    assert a["country"] == "United States" and a["listing_country"] == "US" and a["home_category"] == "Domestic"
+    abroad = mk_fund(AddressData={"Country": "Ireland"}, HomeCategory="ADR")
+    b = jt.parse_fundamentals(abroad, "+1y")
+    assert b["country"] == "Ireland" and b["listing_country"] == "US"
+    for missing in ({"AddressData": "NA"}, {"AddressData": None}, {"AddressData": {}}):
+        assert jt.parse_fundamentals(mk_fund(**missing), "+1y")["country"] is None
+    names, bars, funds = world()
+    first, second = names[0]["symbol"], names[1]["symbol"]
+    funds[first]["General"]["AddressData"] = {"Country": "Canada"}
+    funds[second]["General"]["PrimaryTicker"] = "6855.HK"
+    res, _src = run_capture(names, bars, funds)
+    assert row(res, first)["fail"] == "country" and row(res, second)["fail"] == "not_primary_ticker"
+    extra = json.loads(jt.name_row(row(res, first), "id", "2026-12-31")["extra"])
+    assert extra["listing_country"] == "US" and extra["home_category"] == "Domestic"
+    assert jt.name_row(row(res, first), "id", "2026-12-31")["country"] == "Canada"
+
+
+def test_s27_a_zero_filler_is_not_an_estimate_and_never_leads_a_book():
+    """Seen live: 0.0000 ninety days ago, 1.4500 sixty days ago, 1.6825 now."""
+    names, bars, funds = world()
+    leader = names[4]["symbol"]                                         # the last name of its sector: it leads both books
+    res, _src = run_capture(names, bars, funds)
+    assert row(res, leader)["sel_challenger"]
+    trend = funds[leader]["Earnings"]["Trend"]["2027-12-31"]
+    trend["epsTrend90daysAgo"], trend["epsTrendCurrent"] = "0.0000", "1.6825"
+    res, _src = run_capture(names, bars, funds)
+    r = row(res, leader)
+    assert r["fail"] == "eps_zero_placeholder" and not r["covered"] and not r["sel_challenger"] and not r["sel_comparator"]
+    trend["epsTrendCurrent"] = "0.0000"                                 # zero at both ends is an estimate of zero
+    res, _src = run_capture(names, bars, funds)
+    assert row(res, leader)["covered"] and row(res, leader)["revision"] == 0.0

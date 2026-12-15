@@ -481,7 +481,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # it reads no live decision and changes none.
     # 2026-12-15 (same day): 1.0.0 -> 1.0.1 (a section the provider answers with a text is read as absent, an
     # answer that cannot be read fails its own name only, the EPS record must be of a fiscal period still open).
-    ("january_test_seal", "1.0.1", "january test sealed snapshot"),
+    # 2026-12-15 (same day): 1.0.1 -> 1.0.2 (the issuer's country is the headquarters address, a primary ticker
+    # refuses a name only when it is listed outside the US, a zero 90 days ago beside a non-zero now is a filler).
+    ("january_test_seal", "1.0.2", "january test sealed snapshot"),
     # 2026-10-31 (C8 Phase 3; pin only): NEW scripts/archive_symbol_deep.py -
     # two-year candles (Yahoo), analyst consensus and per-symbol news (EODHD,
     # behind a daily-budget guard) for the portfolio / Top-10 / symbol pages.
