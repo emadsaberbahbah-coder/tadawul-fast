@@ -59,6 +59,22 @@ ENVIRONMENT
   GITHUB_SHA, GITHUB_RUN_ID   recorded with the capture when present
 
 EXIT  0 idle or a complete capture, 1 an incomplete capture, 2 a usage error.
+
+v1.0.1 (2026-12-15) - the first live dry run stopped at one of its first names.
+  * The provider answers a filtered section it does not hold with a text
+    ("NA"), not with an empty object. parse_fundamentals now reads any section
+    that is not an object as absent.
+  * An answer that cannot be read no longer stops the capture: that name's
+    request counts as failed (and so toward max_failed_share), the rest go on.
+    The count is logged and kept in the manifest as `unreadable`.
+  * The EPS record: among the records carrying the protocol's period code the
+    one with the latest fiscal-period end is taken, and a record whose fiscal
+    period has already ended is not an estimate for the next year (rule
+    eps_stale). The provider keeps old records under their old codes.
+  * The first unreadable answer of each request group is logged by the kind
+    of its error and where it was raised, never by a value.
+  * A stop prints where it happened (file, line and function names) and its
+    message with anything shaped like a symbol masked.
 """
 from __future__ import annotations
 
@@ -68,8 +84,10 @@ import hashlib
 import json
 import math
 import os
+import re
 import sys
 import time
+import traceback
 import urllib.parse
 import urllib.request
 import uuid
@@ -79,7 +97,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 import archive_symbol_deep as asd    # same folder: table, load and provider helpers
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "config" / "january_test_protocol_v1.json"
 TABLE_ATTEMPTS = "jt_capture_attempts"
@@ -375,17 +393,27 @@ def yahoo_splits(payload: Any) -> List[Tuple[str, float]]:
 
 
 # --------------------------------------------------------------------- one name
+def _section(obj: Dict[str, Any], key: str) -> Dict[str, Any]:
+    """A section of a fundamentals answer; {} when the provider holds none.
+    It answers a filtered section it does not hold with a text such as "NA"."""
+    v = obj.get(key)
+    return v if isinstance(v, dict) else {}
+
+
 def parse_fundamentals(obj: Any, period: str) -> Dict[str, Any]:
     """The fields the protocol maps, from one fundamentals answer. The EPS
-    trend is read under either key the provider uses for a filtered answer."""
+    trend is read under either key the provider uses for a filtered answer;
+    among its records with the protocol's period code, the one with the
+    latest fiscal-period end is the record."""
     obj = obj if isinstance(obj, dict) else {}
-    g, h = obj.get("General") or {}, obj.get("Highlights") or {}
-    a, s = obj.get("AnalystRatings") or {}, obj.get("SplitsDividends") or {}
+    g, h = _section(obj, "General"), _section(obj, "Highlights")
+    a, s = _section(obj, "AnalystRatings"), _section(obj, "SplitsDividends")
     trend = obj.get("Earnings::Trend")
-    if trend is None:
-        trend = (obj.get("Earnings") or {}).get("Trend") if isinstance(obj.get("Earnings"), dict) else None
+    if not isinstance(trend, (dict, list)):
+        trend = _section(obj, "Earnings").get("Trend")
     recs = list(trend.values()) if isinstance(trend, dict) else (trend if isinstance(trend, list) else [])
-    rec = next((r for r in recs if isinstance(r, dict) and str(r.get("period")) == period), None) or {}
+    dated = [r for r in recs if isinstance(r, dict) and str(r.get("period")) == period and day_of(r.get("date"))]
+    rec = max(dated, key=lambda r: day_of(r.get("date")) or "") if dated else {}
     return {
         "sec_type": text_of(g.get("Type")), "country": text_of(g.get("CountryISO")),
         "currency": text_of(g.get("CurrencyCode")), "exchange": text_of(g.get("Exchange")),
@@ -536,6 +564,8 @@ def coverage_fail(r: Dict[str, Any], proto: Dict[str, Any], capture_day: str) ->
         return "sector_excluded"
     if r.get("eps_now") is None or r.get("eps_90") is None or not r.get("fiscal_end"):
         return "eps_missing"
+    if r["fiscal_end"] <= capture_day:
+        return "eps_stale"
     if r.get("eps_analysts") is None or r["eps_analysts"] < float(rev["min_analysts"]):
         return "eps_analysts"
     split = r.get("last_split_date")
@@ -706,12 +736,18 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
     if len(names) < int(proto["universe"].get("min_list_names") or 0):
         result.update(reason="the universe list is short", finished_at=now_fn())
         return result
+    first_unreadable: Dict[str, str] = {}      # per request group: the kind of error and where, never a value
+    result["unreadable_first"] = first_unreadable
     cal_symbol = str(proto["calendar"]["symbol"])
     ans = source.bars(cal_symbol)
     keep(cal_symbol, "calendar", ans)
     sessions: List[str] = []
     if ans["status"] == "ok":
-        sessions = [b["date"] for b in source.parse_bars(ans["text"], int(now_fn().timestamp()))[0]]
+        try:
+            sessions = [b["date"] for b in source.parse_bars(ans["text"], int(now_fn().timestamp()))[0]]
+        except Exception as exc:  # noqa: BLE001 - a calendar that cannot be read did not answer
+            sessions = []
+            first_unreadable.setdefault("calendar", f"{type(exc).__name__} at {where(exc)}")
     need = int(proto["factors"]["momentum"]["far"]) + 1
     if len(sessions) < need:
         result.update(reason="the calendar did not answer", finished_at=now_fn())
@@ -726,7 +762,8 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
     if limit and limit > 0:
         candidates = candidates[:limit]
     wanted = {r["symbol"] for r in candidates}
-    failed = 0
+    failed = unreadable = 0
+    period = str(proto["factors"]["revision"]["period"])
     for r in candidates:
         bars_ans = source.bars(r["symbol"])
         keep(r["symbol"], "bars", bars_ans)
@@ -734,10 +771,13 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
         if bars_ans["status"] == "ok":
             try:
                 bars, splits = source.parse_bars(bars_ans["text"], int(now_fn().timestamp()))
-            except Exception:  # noqa: BLE001 - an answer that cannot be read is a failed request
-                bars, splits, r["bars_status"] = [], [], "failed"
-            if bars:
-                r.update(bar_facts(bars, splits, sessions, price_date, proto))
+                facts = bar_facts(bars, splits, sessions, price_date, proto) if bars else None
+            except Exception as exc:  # noqa: BLE001 - an answer that cannot be read is a failed request, for this name only
+                facts, r["bars_status"] = None, "failed"
+                unreadable += 1
+                first_unreadable.setdefault("bars", f"{type(exc).__name__} at {where(exc)}")
+            if facts is not None:
+                r.update(facts)
             elif r["bars_status"] == "ok":
                 r["bars_status"] = "no_data"
         fund_ans = source.fundamentals(r["symbol"])
@@ -746,10 +786,13 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
         if fund_ans["status"] == "ok":
             try:
                 obj = json.loads(fund_ans["text"])
-            except ValueError:
-                obj, r["fundamentals_status"] = None, "failed"
-            if isinstance(obj, dict) and obj:
-                r.update(parse_fundamentals(obj, str(proto["factors"]["revision"]["period"])))
+                fields = parse_fundamentals(obj, period) if isinstance(obj, dict) and obj else None
+            except Exception as exc:  # noqa: BLE001 - the same rule for the fundamentals answer
+                fields, r["fundamentals_status"] = None, "failed"
+                unreadable += 1
+                first_unreadable.setdefault("fundamentals", f"{type(exc).__name__} at {where(exc)}")
+            if fields is not None:
+                r.update(fields)
             elif r["fundamentals_status"] == "ok":
                 r["fundamentals_status"] = "no_data"
         if "failed" in (r["bars_status"], r["fundamentals_status"]):
@@ -758,7 +801,7 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
 
     finished = now_fn()
     result["finished_at"] = finished
-    result["counts"].update(candidates=len(candidates), failed=failed)
+    result["counts"].update(candidates=len(candidates), failed=failed, unreadable=unreadable)
     hours = (finished - started).total_seconds() / 3600.0
     reason = None
     if not candidates:
@@ -889,7 +932,9 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
     digest = sha(canonical(manifest))
     c = res["counts"]
     _out(f"price date {res.get('price_date')}; screened {c.get('screened')}, inside the band {c.get('candidates')}, "
-         f"failed {c.get('failed')}, eligible {c.get('eligible')}, covered {c.get('covered')}, ranked {c.get('ranked')}")
+         f"failed {c.get('failed')} (unreadable {c.get('unreadable')}), eligible {c.get('eligible')}, covered {c.get('covered')}, ranked {c.get('ranked')}")
+    for grp, note in sorted((res.get("unreadable_first") or {}).items()):
+        _out(f"first unreadable {grp} answer: {note}")
     _out("funnel: " + ", ".join(f"{k} {v}" for k, v in sorted(res["funnel"].items(), key=lambda kv: (-kv[1], kv[0]))))
     _out("sectors: " + ", ".join(f"{s} {res['sector_counts'].get(s, 0)}" for s in res["sectors"]))
     sel = manifest["selected"]
@@ -927,6 +972,15 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
     return 0 if res["complete"] else 1
 
 
+_SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.\-]*\.US\b")
+
+
+def where(exc: BaseException) -> str:
+    """Where a stop happened: file, line and function of its last frames. No value is printed."""
+    frames = traceback.extract_tb(exc.__traceback__)[-4:]
+    return " < ".join(f"{Path(f.filename).name}:{f.lineno} {f.name}" for f in reversed(frames))
+
+
 def main(argv: Optional[Sequence[str]] = None, session: Any = None,
          source_for: Optional[Callable[[Dict[str, Any]], Any]] = None,
          now_fn: Callable[[], _dt.datetime] = _utcnow) -> int:
@@ -960,7 +1014,8 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
                    forced=args.mode, write=args.write, limit=max(0, args.limit), now_fn=now_fn,
                    budget=budget, run_id=_env("GITHUB_RUN_ID"), commit=_env("GITHUB_SHA"))
     except Exception as exc:  # noqa: BLE001 - a public log never carries a provider URL or key
-        _out("stopped: " + asd._scrub(f"{type(exc).__name__}: {exc}", token)[:300])
+        _out("stopped: " + _SYMBOL.sub("<symbol>", asd._scrub(f"{type(exc).__name__}: {exc}", token))[:300])
+        _out("at " + where(exc))
         return 1
 
 

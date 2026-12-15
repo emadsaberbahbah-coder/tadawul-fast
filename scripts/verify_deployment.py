@@ -479,7 +479,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-15 (new script, pinned on arrival): the sealed snapshot of the January test - one capture of the
     # inputs of a paper experiment (config/january_test_protocol_v1.json), appended to three research tables;
     # it reads no live decision and changes none.
-    ("january_test_seal", "1.0.0", "january test sealed snapshot"),
+    # 2026-12-15 (same day): 1.0.0 -> 1.0.1 (a section the provider answers with a text is read as absent, an
+    # answer that cannot be read fails its own name only, the EPS record must be of a fiscal period still open).
+    ("january_test_seal", "1.0.1", "january test sealed snapshot"),
     # 2026-10-31 (C8 Phase 3; pin only): NEW scripts/archive_symbol_deep.py -
     # two-year candles (Yahoo), analyst consensus and per-symbol news (EODHD,
     # behind a daily-budget guard) for the portfolio / Top-10 / symbol pages.

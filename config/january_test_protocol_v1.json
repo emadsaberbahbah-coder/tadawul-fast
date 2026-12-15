@@ -1,6 +1,6 @@
 {
   "protocol": "tfb-january-test",
-  "version": "0.9.0",
+  "version": "0.9.1",
   "status": "draft",
   "notes": [
     "The rules of a paper experiment: two rankings of the same covered set of US shares, each held as a 12-name paper book for 20 NYSE sessions, twice.",
@@ -41,7 +41,8 @@
     "spike_pct": 50.0
   },
   "factors": {
-    "revision": {"formula": "(EPS now - EPS 90 days ago) / close at the price date", "period": "+1y", "min_analysts": 3, "split_lookback_days": 100},
+    "revision": {"formula": "(EPS now - EPS 90 days ago) / close at the price date", "period": "+1y", "min_analysts": 3, "split_lookback_days": 100,
+                 "record": "among the records carrying the period code, the one with the latest fiscal-period end; a record whose fiscal period ended on or before the capture day is stale and is not used"},
     "momentum": {"formula": "adjusted close[t-21] / adjusted close[t-126] - 1", "near": 21, "far": 126},
     "upside": {"formula": "consensus target / close at the price date - 1", "target_field": "AnalystRatings.TargetPrice", "target_date": "target publication date unavailable"}
   },
