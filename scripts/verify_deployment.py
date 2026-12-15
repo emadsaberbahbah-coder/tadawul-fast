@@ -476,6 +476,10 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-22: 1.0.0 -> 1.0.1 (the browser request Cboe's pages make; a failed run counts its misses by reason).
     # 2026-11-23: 1.0.1 -> 1.0.2 (three readers, and a name refused with 429 waits 5 / 10 / 20 s and tries again).
     ("archive_options_reading", "1.0.2", "bigquery options reading"),
+    # 2026-12-15 (new script, pinned on arrival): the sealed snapshot of the January test - one capture of the
+    # inputs of a paper experiment (config/january_test_protocol_v1.json), appended to three research tables;
+    # it reads no live decision and changes none.
+    ("january_test_seal", "1.0.0", "january test sealed snapshot"),
     # 2026-10-31 (C8 Phase 3; pin only): NEW scripts/archive_symbol_deep.py -
     # two-year candles (Yahoo), analyst consensus and per-symbol news (EODHD,
     # behind a daily-budget guard) for the portfolio / Top-10 / symbol pages.

@@ -1,0 +1,968 @@
+#!/usr/bin/env python3
+"""scripts/january_test_seal.py - the sealed snapshot of the January test.
+
+WHAT IT IS
+A paper experiment compares two rankings of the same covered set of US shares
+(config/january_test_protocol_v1.json holds every rule). Its selection must be
+made from one capture of the inputs, taken after the close of the price date
+and before the next open, and never replaced. This script takes that capture:
+
+  1. the universe list     the archive's latest US equity snapshot (BigQuery)
+  2. the calendar          the daily bars of the protocol's calendar symbol
+  3. bars                  daily bars of every name inside the prescreen band
+  4. fundamentals          one request a name: type, country, currency,
+                           exchange, issuer number, market cap, consensus
+                           target, last split and the next-fiscal-year EPS
+                           trend (now and 90 days ago, with its analyst count)
+
+then, only once the capture is known to be complete, it applies the funnel
+(the first failing rule of every name is kept), ranks the covered names inside
+the chosen sectors and marks the two books.
+
+MODES (--mode auto, the default)
+  seal     inside a cohort's window (window_start <= now < deadline), while
+           no seal exists for that cohort and the protocol is frozen. The
+           first complete capture is the seal; a later run finds it and stops.
+  dry run  on a protocol dry-run date, once a day; the same work, never a seal
+  idle     any other time: nothing is read, exit 0
+--mode dry-run forces a dry run on any date (--limit N reads N names only).
+
+WHAT IT WRITES (only with --write; every load is an append)
+  jt_capture_raw       every answer as downloaded, with its request, its
+                       times, its status and its SHA-256
+  jt_capture_names     one row a screened name: fields, first failing rule,
+                       factor values, percentiles, ranks and the two marks
+  jt_capture_attempts  one row a capture, written last: complete or not and
+                       why, the counts, the canonical manifest and its SHA-256
+No code path truncates, replaces or deletes these tables.
+
+COMPLETE (fixed before any ranking is computed)
+The universe list (at least min_list_names long) and the calendar answered;
+the names whose requests still failed after the protocol's attempts are at
+most max_failed_share of the names read; the capture took at most max_hours;
+and for a seal the price date found equals the cohort's price date and the
+capture ended before the deadline. "No coverage" is a valid answer and never
+a failed request.
+
+THE TABLES' COLUMNS ARE FIXED. The loader refuses a table whose columns differ
+from the schema here, so a column is never renamed, removed or inserted once
+the tables exist: a new fact goes into `extra` (names) or the manifest.
+
+PRIVACY (the repository and its logs are public)
+The log carries counts, sector labels, times and digests. It never carries a
+symbol, a ranking or a selected name; those stay in the private archive.
+
+ENVIRONMENT
+  TFB_JT_SEAL            off = do nothing (default on)
+  EODHD_API_KEY          the fundamentals provider's key
+  GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_DATASET, TFB_BQ_LOCATION
+  GITHUB_SHA, GITHUB_RUN_ID   recorded with the capture when present
+
+EXIT  0 idle or a complete capture, 1 an incomplete capture, 2 a usage error.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as _dt
+import hashlib
+import json
+import math
+import os
+import sys
+import time
+import urllib.parse
+import urllib.request
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
+
+import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
+import archive_symbol_deep as asd    # same folder: table, load and provider helpers
+
+__version__ = "1.0.0"
+
+PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "config" / "january_test_protocol_v1.json"
+TABLE_ATTEMPTS = "jt_capture_attempts"
+TABLE_RAW = "jt_capture_raw"
+TABLE_NAMES = "jt_capture_names"
+UNIVERSE_TABLE = "snap_universe_latest"
+COST_FUNDAMENTALS = 10            # provider calls charged per fundamentals request
+SEAL_BUDGET_SHARE = 0.95          # a seal may use this share of the provider's day
+RAW_CHUNK_BYTES = 24 * 1024 * 1024
+UTC = _dt.timezone.utc
+
+_S, _F, _I, _B = "STRING", "FLOAT", "INTEGER", "BOOLEAN"
+
+
+def _f(name: str, typ: str, mode: str, desc: str) -> Dict[str, str]:
+    return {"name": name, "type": typ, "mode": mode, "description": desc}
+
+
+SCHEMA_ATTEMPTS = [
+    _f("capture_id", _S, "REQUIRED", "identity of the capture"),
+    _f("mode", _S, "REQUIRED", "seal or dry_run"),
+    _f("cohort", _I, "NULLABLE", "the cohort of a seal"),
+    _f("started_at", "TIMESTAMP", "REQUIRED", "when the capture began (UTC)"),
+    _f("finished_at", "TIMESTAMP", "REQUIRED", "when its last answer arrived (UTC)"),
+    _f("price_date", "DATE", "NULLABLE", "the last completed session found"),
+    _f("complete", _B, "REQUIRED", "the capture met the protocol's definition of complete"),
+    _f("sealed", _B, "REQUIRED", "this capture is the cohort's seal"),
+    _f("reason", _S, "NULLABLE", "why it is not complete, or a note"),
+    _f("screened", _I, "NULLABLE", "names on the universe list"),
+    _f("candidates", _I, "NULLABLE", "names inside the prescreen band"),
+    _f("failed", _I, "NULLABLE", "names whose requests failed"),
+    _f("eligible", _I, "NULLABLE", "names that pass the security contract"),
+    _f("covered", _I, "NULLABLE", "eligible names with all three inputs"),
+    _f("ranked", _I, "NULLABLE", "covered names inside the chosen sectors"),
+    _f("protocol_version", _S, "REQUIRED", "version of the protocol file"),
+    _f("protocol_sha256", _S, "REQUIRED", "SHA-256 of the protocol file"),
+    _f("script_version", _S, "REQUIRED", "version of this script"),
+    _f("code_commit", _S, "NULLABLE", "the commit the run checked out"),
+    _f("manifest_sha256", _S, "NULLABLE", "SHA-256 of the canonical manifest"),
+    _f("manifest", _S, "NULLABLE", "the canonical manifest (JSON)"),
+    _f("run_id", _S, "NULLABLE", "the workflow run"),
+]
+SCHEMA_RAW = [
+    _f("capture_id", _S, "REQUIRED", "identity of the capture"),
+    _f("capture_date", "DATE", "REQUIRED", "UTC day the capture began"),
+    _f("symbol", _S, "REQUIRED", "the name asked for"),
+    _f("grp", _S, "REQUIRED", "calendar, bars or fundamentals"),
+    _f("status", _S, "REQUIRED", "ok, no_data or failed"),
+    _f("attempts", _I, "REQUIRED", "requests made"),
+    _f("http_status", _I, "NULLABLE", "last HTTP status seen"),
+    _f("endpoint", _S, "REQUIRED", "the provider endpoint"),
+    _f("params", _S, "NULLABLE", "its non-secret parameters (JSON)"),
+    _f("started_at", "TIMESTAMP", "REQUIRED", "request start (UTC)"),
+    _f("finished_at", "TIMESTAMP", "REQUIRED", "request end (UTC)"),
+    _f("payload_sha256", _S, "NULLABLE", "SHA-256 of the payload"),
+    _f("payload", _S, "NULLABLE", "the answer as downloaded"),
+]
+SCHEMA_NAMES = [
+    _f("capture_id", _S, "REQUIRED", "identity of the capture"),
+    _f("capture_date", "DATE", "REQUIRED", "UTC day the capture began"),
+    _f("symbol", _S, "REQUIRED", "the screened name"),
+    _f("list_market_cap", _F, "NULLABLE", "market cap on the universe list"),
+    _f("list_price", _F, "NULLABLE", "price on the universe list"),
+    _f("first_failing_rule", _S, "NULLABLE", "the first rule the name fails; empty when it is ranked"),
+    _f("eligible", _B, "REQUIRED", "passes the security contract"),
+    _f("covered", _B, "REQUIRED", "eligible with all three inputs"),
+    _f("ranked", _B, "REQUIRED", "covered and inside the chosen sectors"),
+    _f("sec_type", _S, "NULLABLE", "security type"),
+    _f("country", _S, "NULLABLE", "issuer country"),
+    _f("currency", _S, "NULLABLE", "trading currency"),
+    _f("exchange", _S, "NULLABLE", "listing exchange"),
+    _f("primary_ticker", _S, "NULLABLE", "the provider's primary ticker"),
+    _f("issuer_number", _S, "NULLABLE", "issuer number"),
+    _f("sector", _S, "NULLABLE", "sector label"),
+    _f("industry", _S, "NULLABLE", "industry label"),
+    _f("market_cap", _F, "NULLABLE", "market cap as captured"),
+    _f("close", _F, "NULLABLE", "close at the price date"),
+    _f("dollar_volume", _F, "NULLABLE", "30-session mean of close x volume"),
+    _f("bars_30", _I, "NULLABLE", "bars inside the 30 sessions"),
+    _f("history", _I, "NULLABLE", "bars up to the price date"),
+    _f("bar_error", _S, "NULLABLE", "the bar rule raised, if any"),
+    _f("eps_period", _S, "NULLABLE", "period code of the EPS record"),
+    _f("fiscal_end", "DATE", "NULLABLE", "fiscal-period end of the EPS record"),
+    _f("eps_now", _F, "NULLABLE", "consensus EPS now"),
+    _f("eps_90", _F, "NULLABLE", "consensus EPS 90 days ago"),
+    _f("eps_analysts", _F, "NULLABLE", "analysts behind the EPS record"),
+    _f("last_split_date", "DATE", "NULLABLE", "last split"),
+    _f("target", _F, "NULLABLE", "consensus target; its publication date is unavailable"),
+    _f("revision", _F, "NULLABLE", "revision factor"),
+    _f("momentum", _F, "NULLABLE", "momentum factor"),
+    _f("upside", _F, "NULLABLE", "analyst upside"),
+    _f("pct_revision", _F, "NULLABLE", "sector percentile of the revision"),
+    _f("pct_momentum", _F, "NULLABLE", "sector percentile of the momentum"),
+    _f("pct_upside", _F, "NULLABLE", "sector percentile of the upside"),
+    _f("score_challenger", _F, "NULLABLE", "mean of the two factor percentiles"),
+    _f("score_comparator", _F, "NULLABLE", "percentile of the upside"),
+    _f("rank_challenger", _I, "NULLABLE", "rank inside the sector, 1 first"),
+    _f("rank_comparator", _I, "NULLABLE", "rank inside the sector, 1 first"),
+    _f("sel_challenger", _B, "REQUIRED", "marked for the challenger book"),
+    _f("sel_comparator", _B, "REQUIRED", "marked for the comparator book"),
+    _f("extra", _S, "NULLABLE", "further fields (JSON)"),
+]
+TABLES = {
+    TABLE_ATTEMPTS: (SCHEMA_ATTEMPTS, None, ["mode"],
+                     "January test: one row a capture (january_test_seal.py); append-only"),
+    TABLE_RAW: (SCHEMA_RAW, "capture_date", ["capture_id", "grp"],
+                "January test: every provider answer as downloaded; append-only"),
+    TABLE_NAMES: (SCHEMA_NAMES, "capture_date", ["capture_id"],
+                  "January test: the funnel, factors and ranks of every screened name; append-only"),
+}
+
+
+# --------------------------------------------------------------------- small things
+def _out(msg: str) -> None:
+    sys.stderr.write(f"[january_test_seal v{__version__}] {msg}\n")
+
+
+def _env(name: str, default: str = "") -> str:
+    return (os.getenv(name) or default).strip()
+
+
+def enabled() -> bool:
+    return _env("TFB_JT_SEAL", "on").lower() not in ("off", "0", "false", "no")
+
+
+def _utcnow() -> _dt.datetime:
+    return _dt.datetime.now(UTC)
+
+
+def stamp(t: _dt.datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_ts(text: str) -> _dt.datetime:
+    return _dt.datetime.strptime(str(text), "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+
+def canonical(obj: Any) -> bytes:
+    """One byte form for hashing: sorted keys, no spaces, UTF-8."""
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def num(v: Any) -> Optional[float]:
+    """A number, or None for an absent or malformed value. Zero and negative
+    numbers are values and are kept."""
+    if v is None or isinstance(v, bool):
+        return None
+    try:
+        f = float(str(v).strip())
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
+def text_of(v: Any) -> Optional[str]:
+    s = str(v).strip() if v is not None else ""
+    return s or None
+
+
+def day_of(v: Any) -> Optional[str]:
+    s = str(v or "").strip()[:10]
+    try:
+        return _dt.date.fromisoformat(s).isoformat()
+    except ValueError:
+        return None
+
+
+def load_protocol(path: Path = PROTOCOL_PATH) -> Tuple[Dict[str, Any], str]:
+    raw = Path(path).read_bytes()
+    return json.loads(raw.decode("utf-8")), sha(raw)
+
+
+# --------------------------------------------------------------------- the plan
+def cohort_in_window(proto: Dict[str, Any], now: _dt.datetime) -> Optional[Dict[str, Any]]:
+    for c in proto.get("cohorts") or []:
+        if parse_ts(c["window_start"]) <= now < parse_ts(c["deadline"]):
+            return c
+    return None
+
+
+def decide(proto: Dict[str, Any], now: _dt.datetime, sealed: Iterable[int], dry_done: bool,
+           forced: str = "auto") -> Tuple[str, Optional[Dict[str, Any]], str]:
+    """(mode, cohort, why). mode is seal, dry_run, idle or refused."""
+    done = set(int(x) for x in sealed)
+    cohort = cohort_in_window(proto, now)
+    if forced == "dry-run":
+        return "dry_run", None, "a dry run was asked for"
+    if cohort is not None:
+        cid = int(cohort["id"])
+        if cid in done:
+            return "idle", cohort, f"cohort {cid} is sealed already; a seal is never replaced"
+        if str(proto.get("status")) != "frozen":
+            return "refused", cohort, f"cohort {cid} is in its window and the protocol is not frozen"
+        if cid > 1 and (cid - 1) not in done:
+            return "refused", cohort, f"cohort {cid} needs the seal of cohort {cid - 1}, which does not exist"
+        return "seal", cohort, f"inside the window of cohort {cid}"
+    if now.strftime("%Y-%m-%d") in (proto.get("dry_run_dates") or []):
+        if dry_done:
+            return "idle", None, "today's dry run is complete already"
+        return "dry_run", None, "a protocol dry-run date"
+    return "idle", None, "outside every window and not a dry-run date"
+
+
+# --------------------------------------------------------------------- the sources
+class LiveSource:
+    """The two providers. Every answer comes back as
+    {status, text, http, tries, endpoint, params, started_at, finished_at}."""
+
+    def __init__(self, token: str, proto: Dict[str, Any],
+                 opener: Callable[..., Any] = ams._default_opener,
+                 sleep: Callable[[float], None] = time.sleep,
+                 now_fn: Callable[[], _dt.datetime] = _utcnow) -> None:
+        self.token, self.proto, self.opener, self.sleep, self.now_fn = token, proto, opener, sleep, now_fn
+        self.attempts = int((proto.get("capture") or {}).get("attempts") or 3)
+        self.days = int((proto.get("calendar") or {}).get("bars_calendar_days") or 420)
+        self.filter = str((proto.get("fields") or {}).get("fundamentals_filter") or "")
+
+    def _read(self, urls: Sequence[str], endpoint: str, params: Dict[str, Any],
+              valid: Callable[[str], bool]) -> Dict[str, Any]:
+        started = self.now_fn()
+        status, text, http, tries = "failed", "", None, 0
+        for attempt in range(self.attempts):
+            for url in urls:
+                tries += 1
+                req = urllib.request.Request(url, headers={"User-Agent": ams.YAHOO_UA, "Accept": "application/json"})
+                try:
+                    with self.opener(req, 30) as resp:
+                        body = resp.read().decode("utf-8", "replace")
+                    http = 200
+                    if valid(body):
+                        status, text = "ok", body
+                        break
+                except Exception as exc:  # noqa: BLE001 - the error text can carry the request; only its code is kept
+                    http = getattr(exc, "code", None)
+                    if http == 404:
+                        status = "no_data"
+                        break
+            if status != "failed":
+                break
+            self.sleep(1.5 * (attempt + 1))
+        return {"status": status, "text": text, "http": http, "tries": tries, "endpoint": endpoint,
+                "params": json.dumps(params, sort_keys=True), "started_at": stamp(started),
+                "finished_at": stamp(self.now_fn())}
+
+    @staticmethod
+    def _is_json(body: str) -> bool:
+        try:
+            json.loads(body)
+        except ValueError:
+            return False
+        return True
+
+    def bars(self, symbol: str) -> Dict[str, Any]:
+        now_ts = int(self.now_fn().timestamp())
+        p1, p2 = now_ts - self.days * 86400, now_ts + 86400
+        ysym = urllib.parse.quote(asd.yahoo_symbol(symbol), safe="")
+        path = ams.YAHOO_PATH.format(sym=ysym, p1=p1, p2=p2)
+        return self._read(["https://" + h + path for h in ams.YAHOO_HOSTS], "yahoo chart v8",
+                          {"interval": "1d", "period1": p1, "period2": p2, "events": "div,splits"}, self._is_json)
+
+    def fundamentals(self, symbol: str) -> Dict[str, Any]:
+        esym = urllib.parse.quote(asd.eodhd_symbol(symbol))
+        q = urllib.parse.urlencode({"filter": self.filter, "api_token": self.token, "fmt": "json"})
+        return self._read([f"{asd.EODHD_API}/fundamentals/{esym}?{q}"], "eodhd fundamentals",
+                          {"filter": self.filter}, self._is_json)
+
+    def parse_bars(self, text: str, now_ts: int) -> Tuple[List[Dict[str, Any]], List[Tuple[str, float]]]:
+        payload = json.loads(text)
+        return ams.parse_chart(payload, now_ts), yahoo_splits(payload)
+
+
+def yahoo_splits(payload: Any) -> List[Tuple[str, float]]:
+    """[(day, new shares per old share)] from a chart answer's split events."""
+    out: List[Tuple[str, float]] = []
+    try:
+        r0 = (payload["chart"]["result"] or [None])[0] or {}
+        events = ((r0.get("events") or {}).get("splits") or {}).values()
+    except (KeyError, TypeError, IndexError, AttributeError):
+        return out
+    for ev in events:
+        try:
+            day = _dt.datetime.fromtimestamp(int(ev["date"]), tz=UTC).strftime("%Y-%m-%d")
+            n, d = float(ev["numerator"]), float(ev["denominator"])
+        except (KeyError, TypeError, ValueError, OverflowError, OSError):
+            continue
+        if n > 0 and d > 0 and n != d:
+            out.append((day, n / d))
+    return sorted(out)
+
+
+# --------------------------------------------------------------------- one name
+def parse_fundamentals(obj: Any, period: str) -> Dict[str, Any]:
+    """The fields the protocol maps, from one fundamentals answer. The EPS
+    trend is read under either key the provider uses for a filtered answer."""
+    obj = obj if isinstance(obj, dict) else {}
+    g, h = obj.get("General") or {}, obj.get("Highlights") or {}
+    a, s = obj.get("AnalystRatings") or {}, obj.get("SplitsDividends") or {}
+    trend = obj.get("Earnings::Trend")
+    if trend is None:
+        trend = (obj.get("Earnings") or {}).get("Trend") if isinstance(obj.get("Earnings"), dict) else None
+    recs = list(trend.values()) if isinstance(trend, dict) else (trend if isinstance(trend, list) else [])
+    rec = next((r for r in recs if isinstance(r, dict) and str(r.get("period")) == period), None) or {}
+    return {
+        "sec_type": text_of(g.get("Type")), "country": text_of(g.get("CountryISO")),
+        "currency": text_of(g.get("CurrencyCode")), "exchange": text_of(g.get("Exchange")),
+        "primary_ticker": text_of(g.get("PrimaryTicker")), "issuer_number": text_of(g.get("CIK")),
+        "delisted": str(g.get("IsDelisted")).strip().lower() in ("true", "1"),
+        "sector": text_of(g.get("Sector")), "industry": text_of(g.get("Industry")),
+        "vendor_updated_at": text_of(g.get("UpdatedAt")),
+        "market_cap": num(h.get("MarketCapitalization")), "target": num(a.get("TargetPrice")),
+        "last_split_date": day_of(s.get("LastSplitDate")),
+        "eps_period": period if rec else None, "fiscal_end": day_of(rec.get("date")),
+        "eps_now": num(rec.get("epsTrendCurrent")), "eps_90": num(rec.get("epsTrend90daysAgo")),
+        "eps_analysts": num(rec.get("earningsEstimateNumberOfAnalysts")),
+    }
+
+
+def bar_error(bars: Sequence[Dict[str, Any]], splits: Sequence[Tuple[str, float]], spike_pct: float) -> Optional[str]:
+    """The first bar rule raised inside `bars` (the bars of the history window),
+    else None. A large move that persists is a real move and is kept. A session
+    of the window with no bar at all is caught by bar_facts, which sees the calendar."""
+    adj = [num(b.get("adj_close")) for b in bars]
+    if any(a is None or not a > 0 for a in adj):
+        return "price"
+    lim = spike_pct / 100.0
+    for i in range(1, len(adj) - 1):
+        step = adj[i] - adj[i - 1]
+        back = adj[i + 1] - adj[i]
+        if abs(step) / adj[i - 1] > lim and step * back < 0 and abs(back) > 0.5 * abs(step):
+            return "spike"
+    first = bars[0]["date"] if bars else ""
+    for day, ratio in splits:
+        if day <= first:
+            continue
+        i = next((k for k, b in enumerate(bars) if b["date"] >= day), None)
+        if i is None or i == 0:
+            continue
+        chg = adj[i] / adj[i - 1]
+        if abs(chg - 1.0) > 0.2 and abs(chg * ratio - 1.0) < 0.10:
+            return "split"
+    return None
+
+
+def bar_facts(bars: Sequence[Dict[str, Any]], splits: Sequence[Tuple[str, float]], sessions: Sequence[str],
+              price_date: str, proto: Dict[str, Any]) -> Dict[str, Any]:
+    """What the funnel needs from one name's bars, on the calendar's sessions."""
+    uni, fac = proto["universe"], proto["factors"]
+    liq = uni["liquidity"]
+    hist = [b for b in bars if b["date"] <= price_date]
+    by_day = {b["date"]: b for b in hist}
+    idx = sessions.index(price_date)
+    last = by_day.get(price_date)
+    window = sessions[max(0, idx - int(liq["sessions"]) + 1): idx + 1]
+    total, n30 = 0.0, 0
+    for d in window:
+        b = by_day.get(d)
+        c, v = (num(b.get("close")), num(b.get("volume"))) if b else (None, None)
+        if c is not None and v is not None:
+            total += c * v
+            n30 += 1
+    near, far = int(fac["momentum"]["near"]), int(fac["momentum"]["far"])
+    mom = None
+    if idx - far >= 0:
+        a_near = num((by_day.get(sessions[idx - near]) or {}).get("adj_close"))
+        a_far = num((by_day.get(sessions[idx - far]) or {}).get("adj_close"))
+        if a_near is not None and a_far is not None and a_far > 0:
+            mom = a_near / a_far - 1.0
+    # The history window is the calendar's last `need` sessions, not the name's
+    # last `need` bars: the reader drops a bar whose close is missing, zero or
+    # negative, so such a bar shows only as a session of the window with no bar.
+    need = int(uni["history_sessions"])
+    days = sessions[max(0, idx - need + 1): idx + 1]
+    inside = [by_day[d] for d in days if d in by_day]
+    error = "price" if len(inside) < len(days) else bar_error(inside, splits, float(proto["bars"]["spike_pct"]))
+    return {
+        "has_price_date": last is not None,
+        "close": num(last.get("close")) if last else None,
+        "history": len(hist),
+        "dollar_volume": total / float(liq["sessions"]),
+        "bars_30": n30,
+        "momentum": mom,
+        "bar_error": error,
+    }
+
+
+def prescreen_fail(r: Dict[str, Any], proto: Dict[str, Any]) -> Optional[str]:
+    """Outside the band of the universe list: such a name is counted, not read."""
+    pre = proto["universe"]["prescreen"]
+    cap0, px0 = r.get("list_market_cap"), r.get("list_price")
+    if cap0 is None or not float(pre["cap_min_usd"]) <= cap0 <= float(pre["cap_max_usd"]):
+        return "prescreen_cap"
+    if px0 is None or px0 < float(pre["price_min_usd"]):
+        return "prescreen_price"
+    return None
+
+
+def eligibility_fail(r: Dict[str, Any], proto: Dict[str, Any]) -> Optional[str]:
+    """The first rule of the security contract the name fails, else None."""
+    uni = proto["universe"]
+    pre = prescreen_fail(r, proto)
+    if pre:
+        return pre
+    for grp in ("bars", "fundamentals"):
+        if r.get(grp + "_status") == "failed":
+            return "request_failed_" + grp
+    if r.get("fundamentals_status") != "ok":
+        return "no_fundamentals"
+    if r.get("bars_status") != "ok":
+        return "no_bars"
+    if r.get("sec_type") != uni["security_type"]:
+        return "security_type"
+    if r.get("country") != uni["country_iso"]:
+        return "country"
+    if r.get("currency") != uni["currency"]:
+        return "currency"
+    if (r.get("exchange") or "").upper() not in [str(x).upper() for x in uni["exchanges"]]:
+        return "exchange"
+    if r.get("delisted"):
+        return "delisted"
+    pt = (r.get("primary_ticker") or "").upper()
+    if pt and pt != str(r["symbol"]).upper():
+        return "not_primary_ticker"
+    if not r.get("sector"):
+        return "sector_missing"
+    if (r.get("industry") or "") in uni["excluded_industries"]:
+        return "industry_excluded"
+    if not r.get("has_price_date"):
+        return "no_bar_at_price_date"
+    if (r.get("history") or 0) < int(uni["history_sessions"]):
+        return "history"
+    if r.get("bar_error"):
+        return "bar_error_" + str(r["bar_error"])
+    if r.get("close") is None or r["close"] < float(uni["price_min_usd"]):
+        return "price_floor"
+    cap = r.get("market_cap")
+    if cap is None or not float(uni["cap_min_usd"]) <= cap <= float(uni["cap_max_usd"]):
+        return "cap_band"
+    liq = uni["liquidity"]
+    if (r.get("bars_30") or 0) < int(liq["min_bars"]):
+        return "liquidity_bars"
+    if (r.get("dollar_volume") or 0.0) < float(liq["min_usd"]):
+        return "liquidity"
+    return None
+
+
+def coverage_fail(r: Dict[str, Any], proto: Dict[str, Any], capture_day: str) -> Optional[str]:
+    """The first input rule an eligible name fails, else None; sets the factors."""
+    uni, rev = proto["universe"], proto["factors"]["revision"]
+    if r.get("sector") in uni["excluded_sectors"]:
+        return "sector_excluded"
+    if r.get("eps_now") is None or r.get("eps_90") is None or not r.get("fiscal_end"):
+        return "eps_missing"
+    if r.get("eps_analysts") is None or r["eps_analysts"] < float(rev["min_analysts"]):
+        return "eps_analysts"
+    split = r.get("last_split_date")
+    if split:
+        age = (_dt.date.fromisoformat(capture_day) - _dt.date.fromisoformat(split)).days
+        if age <= int(rev["split_lookback_days"]):
+            return "split_recent"
+    if r.get("momentum") is None:
+        return "momentum_bars"
+    if r.get("target") is None or not r["target"] > 0:
+        return "target_missing"
+    r["revision"] = (r["eps_now"] - r["eps_90"]) / r["close"]
+    r["upside"] = r["target"] / r["close"] - 1.0
+    return None
+
+
+def share_classes(rows: Sequence[Dict[str, Any]]) -> None:
+    """One class per issuer number among the names still passing: the class
+    with the higher dollar volume stays (ticker order breaks a tie)."""
+    by_issuer: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        if r["fail"] is None and r.get("issuer_number"):
+            by_issuer.setdefault(r["issuer_number"], []).append(r)
+    for group in by_issuer.values():
+        group.sort(key=lambda r: (-(r.get("dollar_volume") or 0.0), r["symbol"]))
+        for r in group[1:]:
+            r["fail"] = "share_class"
+
+
+# --------------------------------------------------------------------- ranking
+def percentiles(values: Dict[str, float]) -> Dict[str, float]:
+    """(average rank - 0.5) / n, ranks ascending, ties share the average rank."""
+    items = sorted(values.items(), key=lambda kv: (kv[1], kv[0]))
+    n, out, i = len(items), {}, 0
+    while i < n:
+        j = i
+        while j + 1 < n and items[j + 1][1] == items[i][1]:
+            j += 1
+        avg = (i + 1 + j + 1) / 2.0
+        for k in range(i, j + 1):
+            out[items[k][0]] = (avg - 0.5) / n
+        i = j + 1
+    return out
+
+
+def choose_sectors(covered: Sequence[Dict[str, Any]], proto: Dict[str, Any],
+                   fixed: Optional[Sequence[str]] = None) -> Tuple[List[str], Dict[str, int]]:
+    counts: Dict[str, int] = {}
+    for r in covered:
+        counts[r["sector"]] = counts.get(r["sector"], 0) + 1
+    if fixed:
+        return list(fixed), counts
+    order = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [s for s, _n in order[: int(proto["ranking"]["sectors"])]], counts
+
+
+def rank_and_select(covered: Sequence[Dict[str, Any]], sectors: Sequence[str], proto: Dict[str, Any]) -> None:
+    per = int(proto["ranking"]["per_sector"])
+    for sector in sectors:
+        group = [r for r in covered if r["sector"] == sector]
+        if not group:
+            continue
+        p_rev = percentiles({r["symbol"]: r["revision"] for r in group})
+        p_mom = percentiles({r["symbol"]: r["momentum"] for r in group})
+        p_up = percentiles({r["symbol"]: r["upside"] for r in group})
+        for r in group:
+            s = r["symbol"]
+            r["ranked"] = True
+            r["pct_revision"], r["pct_momentum"], r["pct_upside"] = p_rev[s], p_mom[s], p_up[s]
+            r["score_challenger"] = (p_rev[s] + p_mom[s]) / 2.0
+            r["score_comparator"] = p_up[s]
+        for score, rank, mark in (("score_challenger", "rank_challenger", "sel_challenger"),
+                                  ("score_comparator", "rank_comparator", "sel_comparator")):
+            order = sorted(group, key=lambda r: (-r[score], -(r.get("market_cap") or 0.0), r["symbol"]))
+            for pos, r in enumerate(order, start=1):
+                r[rank] = pos
+                r[mark] = pos <= per
+
+
+# --------------------------------------------------------------------- BigQuery
+def ensure_tables(session: Any, project: str, dataset: str) -> None:
+    for table, spec in TABLES.items():
+        asd.ensure_table(session, project, dataset, table, spec=spec)
+
+
+def seals(session: Any, project: str, dataset: str, location: str) -> Dict[int, Dict[str, Any]]:
+    """{cohort: manifest} of the seals that exist; {} before the first write."""
+    if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
+        return {}
+    rows = asd.run_query(session, project, location,
+                         f"SELECT cohort, manifest FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
+                         "WHERE sealed AND complete AND mode = 'seal' ORDER BY finished_at")
+    out: Dict[int, Dict[str, Any]] = {}
+    for r in rows:
+        try:
+            out.setdefault(int(r["cohort"]), json.loads(r.get("manifest") or "{}"))
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def dry_run_done(session: Any, project: str, dataset: str, location: str, day: str) -> bool:
+    if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
+        return False
+    rows = asd.run_query(session, project, location,
+                         f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
+                         f"WHERE mode = 'dry_run' AND complete AND DATE(started_at) = DATE '{day}' "
+                         "AND IFNULL(reason, '') NOT LIKE 'limited%'")
+    return bool(rows) and int(float(rows[0].get("n") or 0)) > 0
+
+
+def universe(session: Any, project: str, dataset: str, location: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """Every US equity on the archive's latest universe snapshot, by symbol."""
+    rows = asd.run_query(session, project, location,
+                         "SELECT symbol, MAX(market_cap) AS cap, MAX(current_price) AS px, "
+                         "CAST(MAX(snapshot_date) AS STRING) AS snap "
+                         f"FROM `{project}.{dataset}.{UNIVERSE_TABLE}` "
+                         "WHERE symbol LIKE '%.US' AND asset_class = 'EQUITY' GROUP BY symbol ORDER BY symbol")
+    out = [{"symbol": str(r["symbol"]), "list_market_cap": num(r.get("cap")), "list_price": num(r.get("px"))}
+           for r in rows if r.get("symbol")]
+    snap = max((str(r.get("snap") or "") for r in rows), default="") or None
+    return out, snap
+
+
+def load_chunks(session: Any, project: str, dataset: str, location: str, table: str,
+                rows: List[Dict[str, Any]], run_id: str, limit: int = RAW_CHUNK_BYTES) -> int:
+    """Append `rows` in loads of at most `limit` bytes of payload each."""
+    done, chunk, size = 0, [], 0
+    for r in rows:
+        weight = len(r.get("payload") or "") + 600
+        if chunk and size + weight > limit:
+            done += asd.load(session, project, dataset, location, table, None, chunk, run_id,
+                             schema=TABLES[table][0], disposition="WRITE_APPEND")
+            chunk, size = [], 0
+        chunk.append(r)
+        size += weight
+    if chunk:
+        done += asd.load(session, project, dataset, location, table, None, chunk, run_id,
+                         schema=TABLES[table][0], disposition="WRITE_APPEND")
+    return done
+
+
+# --------------------------------------------------------------------- the capture
+NAME_FIELDS = [f["name"] for f in SCHEMA_NAMES]
+DIGEST_SKIP = ("capture_id", "capture_date")
+
+
+def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, Any], mode: str,
+            cohort: Optional[Dict[str, Any]], fixed_sectors: Optional[Sequence[str]],
+            now_fn: Callable[[], _dt.datetime], sleep: Callable[[float], None] = time.sleep,
+            pause: float = 0.1, limit: int = 0) -> Dict[str, Any]:
+    """Read everything, decide complete or not, then (and only then) rank.
+    Returns {complete, reason, price_date, rows, raw, counts, funnel, sectors, sector_counts}."""
+    started = now_fn()
+    cap = proto["capture"]
+    raw: List[Dict[str, Any]] = []
+
+    def keep(symbol: str, grp: str, ans: Dict[str, Any]) -> None:
+        text = ans.get("text") or ""
+        raw.append({"symbol": symbol, "grp": grp, "status": ans["status"], "attempts": int(ans.get("tries") or 0),
+                    "http_status": ans.get("http"), "endpoint": ans["endpoint"], "params": ans.get("params"),
+                    "started_at": ans["started_at"], "finished_at": ans["finished_at"],
+                    "payload_sha256": sha(text.encode("utf-8")) if text else None, "payload": text or None})
+
+    result: Dict[str, Any] = {"complete": False, "reason": None, "price_date": None, "rows": [], "raw": raw,
+                              "counts": {"screened": len(names)}, "funnel": {}, "sectors": [], "sector_counts": {},
+                              "started_at": started}
+    if len(names) < int(proto["universe"].get("min_list_names") or 0):
+        result.update(reason="the universe list is short", finished_at=now_fn())
+        return result
+    cal_symbol = str(proto["calendar"]["symbol"])
+    ans = source.bars(cal_symbol)
+    keep(cal_symbol, "calendar", ans)
+    sessions: List[str] = []
+    if ans["status"] == "ok":
+        sessions = [b["date"] for b in source.parse_bars(ans["text"], int(now_fn().timestamp()))[0]]
+    need = int(proto["factors"]["momentum"]["far"]) + 1
+    if len(sessions) < need:
+        result.update(reason="the calendar did not answer", finished_at=now_fn())
+        return result
+    price_date = sessions[-1]
+    result["price_date"] = price_date
+    capture_day = started.strftime("%Y-%m-%d")
+
+    rows = [dict(n, fail=None, eligible=False, covered=False, ranked=False,
+                 sel_challenger=False, sel_comparator=False) for n in names]
+    candidates = [r for r in rows if prescreen_fail(r, proto) is None]
+    if limit and limit > 0:
+        candidates = candidates[:limit]
+    wanted = {r["symbol"] for r in candidates}
+    failed = 0
+    for r in candidates:
+        bars_ans = source.bars(r["symbol"])
+        keep(r["symbol"], "bars", bars_ans)
+        r["bars_status"] = bars_ans["status"]
+        if bars_ans["status"] == "ok":
+            try:
+                bars, splits = source.parse_bars(bars_ans["text"], int(now_fn().timestamp()))
+            except Exception:  # noqa: BLE001 - an answer that cannot be read is a failed request
+                bars, splits, r["bars_status"] = [], [], "failed"
+            if bars:
+                r.update(bar_facts(bars, splits, sessions, price_date, proto))
+            elif r["bars_status"] == "ok":
+                r["bars_status"] = "no_data"
+        fund_ans = source.fundamentals(r["symbol"])
+        keep(r["symbol"], "fundamentals", fund_ans)
+        r["fundamentals_status"] = fund_ans["status"]
+        if fund_ans["status"] == "ok":
+            try:
+                obj = json.loads(fund_ans["text"])
+            except ValueError:
+                obj, r["fundamentals_status"] = None, "failed"
+            if isinstance(obj, dict) and obj:
+                r.update(parse_fundamentals(obj, str(proto["factors"]["revision"]["period"])))
+            elif r["fundamentals_status"] == "ok":
+                r["fundamentals_status"] = "no_data"
+        if "failed" in (r["bars_status"], r["fundamentals_status"]):
+            failed += 1
+        sleep(pause)
+
+    finished = now_fn()
+    result["finished_at"] = finished
+    result["counts"].update(candidates=len(candidates), failed=failed)
+    hours = (finished - started).total_seconds() / 3600.0
+    reason = None
+    if not candidates:
+        reason = "no name inside the prescreen band"
+    elif failed > float(cap["max_failed_share"]) * len(candidates):
+        reason = f"{failed} of {len(candidates)} names failed; the limit is {float(cap['max_failed_share']):.1%}"
+    elif hours > float(cap["max_hours"]):
+        reason = f"the capture took {hours:.1f} hours; the limit is {float(cap['max_hours']):.0f}"
+    elif mode == "seal" and cohort is not None:
+        if price_date != cohort["price_date"]:
+            reason = f"the price date found is {price_date}; the cohort's is {cohort['price_date']}"
+        elif finished >= parse_ts(cohort["deadline"]):
+            reason = "the capture ended after the deadline"
+    result["complete"], result["reason"] = reason is None, reason
+
+    # the funnel is recorded for every capture; ranks only for a complete one
+    for r in rows:
+        r["fail"] = prescreen_fail(r, proto)
+        if r["fail"] is None:
+            r["fail"] = eligibility_fail(r, proto) if r["symbol"] in wanted else "outside_limit"
+    share_classes(rows)
+    for r in rows:
+        r["eligible"] = r["fail"] is None
+        if r["eligible"]:
+            r["fail"] = coverage_fail(r, proto, capture_day)
+            r["covered"] = r["fail"] is None
+    covered = [r for r in rows if r["covered"]]
+    sectors, sector_counts = choose_sectors(covered, proto, fixed_sectors)
+    if result["complete"]:
+        rank_and_select(covered, sectors, proto)
+    for r in rows:
+        if r["covered"] and not r["ranked"]:
+            r["fail"] = "sector_not_chosen" if result["complete"] else "capture_incomplete"
+    funnel: Dict[str, int] = {}
+    for r in rows:
+        key = r["fail"] or "ranked"
+        funnel[key] = funnel.get(key, 0) + 1
+    result["counts"].update(eligible=sum(1 for r in rows if r["eligible"]), covered=len(covered),
+                            ranked=sum(1 for r in rows if r["ranked"]))
+    result.update(rows=rows, funnel=funnel, sectors=sectors, sector_counts=sector_counts)
+    return result
+
+
+def name_row(r: Dict[str, Any], capture_id: str, capture_day: str) -> Dict[str, Any]:
+    row = {k: r.get(k) for k in NAME_FIELDS}
+    row.update(capture_id=capture_id, capture_date=capture_day, first_failing_rule=r.get("fail"),
+               eligible=bool(r.get("eligible")), covered=bool(r.get("covered")), ranked=bool(r.get("ranked")),
+               sel_challenger=bool(r.get("sel_challenger")), sel_comparator=bool(r.get("sel_comparator")))
+    row["extra"] = json.dumps({"bars_status": r.get("bars_status"), "fundamentals_status": r.get("fundamentals_status"),
+                               "delisted": r.get("delisted"), "vendor_updated_at": r.get("vendor_updated_at"),
+                               "target_date": "target publication date unavailable"}, sort_keys=True)
+    return row
+
+
+def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], proto_sha: str, capture_id: str, mode: str,
+                   cohort: Optional[Dict[str, Any]], names: Sequence[Dict[str, Any]],
+                   universe_snapshot: Optional[str], commit: str) -> Dict[str, Any]:
+    raw_lines = sorted(f"{x['grp']}|{x['symbol']}|{x['status']}|{x['payload_sha256'] or ''}" for x in res["raw"])
+    ordered = sorted(names, key=lambda r: r["symbol"])
+    plain = [{k: v for k, v in r.items() if k not in DIGEST_SKIP} for r in ordered]
+    ranks = [[r["symbol"], r.get("sector"), r.get("pct_revision"), r.get("pct_momentum"), r.get("pct_upside"),
+              r.get("score_challenger"), r.get("score_comparator"), r.get("rank_challenger"), r.get("rank_comparator")]
+             for r in ordered if r.get("ranked")]
+    chal = sorted(r["symbol"] for r in ordered if r.get("sel_challenger"))
+    comp = sorted(r["symbol"] for r in ordered if r.get("sel_comparator"))
+    return {
+        "protocol": proto.get("protocol"), "protocol_version": proto.get("version"),
+        "protocol_status": proto.get("status"), "protocol_sha256": proto_sha,
+        "script": "january_test_seal", "script_version": __version__, "code_commit": commit or None,
+        "capture_id": capture_id, "mode": mode, "cohort": int(cohort["id"]) if cohort else None,
+        "price_date": res.get("price_date"), "started_at": stamp(res["started_at"]),
+        "finished_at": stamp(res["finished_at"]), "universe_snapshot": universe_snapshot,
+        "complete": bool(res["complete"]), "reason": res.get("reason"),
+        "counts": res["counts"], "funnel": res["funnel"],
+        "sectors": list(res["sectors"]), "sector_counts": res["sector_counts"],
+        "selected": {"challenger": len(chal), "comparator": len(comp), "shared": len(set(chal) & set(comp))},
+        "digests": {"raw": sha("\n".join(raw_lines).encode("utf-8")), "names": sha(canonical(plain)),
+                    "rankings": sha(canonical(ranks)),
+                    "selections": sha(canonical({"challenger": chal, "comparator": comp}))},
+    }
+
+
+# --------------------------------------------------------------------- run
+def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dict[str, Any], proto_sha: str,
+        project: str, dataset: str, location: str, forced: str = "auto", write: bool = False, limit: int = 0,
+        now_fn: Callable[[], _dt.datetime] = _utcnow, sleep: Callable[[float], None] = time.sleep,
+        budget: Optional[Callable[[int, float, str], Tuple[bool, str]]] = None,
+        run_id: str = "", commit: str = "") -> int:
+    now = now_fn()
+    existing = seals(session, project, dataset, location)
+    done_today = forced == "auto" and dry_run_done(session, project, dataset, location, now.strftime("%Y-%m-%d"))
+    mode, cohort, why = decide(proto, now, existing.keys(), done_today, forced)
+    _out(f"protocol {proto.get('version')} ({proto.get('status')}), sha256 {proto_sha}")
+    _out(f"{mode}: {why}")
+    if mode == "idle":
+        return 0
+    if mode == "refused":
+        return 1
+    if mode == "seal" and not write:
+        _out("a seal needs --write; nothing was read")
+        return 2
+    fixed = None
+    if mode == "seal" and int(cohort["id"]) > 1:
+        fixed = list((existing.get(1) or {}).get("sectors") or [])
+        if not fixed:
+            _out("the first seal carries no sectors; nothing was read")
+            return 1
+    names, snapshot = universe(session, project, dataset, location)
+    _out(f"universe list: {len(names)} names (snapshot {snapshot})")
+    planned = sum(1 for n in names if prescreen_fail(n, proto) is None)
+    planned = min(planned, limit) if limit and limit > 0 else planned
+    if budget is not None:
+        share = SEAL_BUDGET_SHARE if mode == "seal" else asd.max_share()
+        ok, note = budget(planned * COST_FUNDAMENTALS, share, now.strftime("%Y-%m-%d"))
+        _out(note)
+        if not ok and mode != "seal":
+            _out("the provider's day cannot carry a dry run now; nothing was read")
+            return 1
+    res = capture(source_for(proto), names, proto=proto, mode=mode, cohort=cohort, fixed_sectors=fixed,
+                  now_fn=now_fn, sleep=sleep, limit=limit if mode == "dry_run" else 0)
+    capture_id = "jt-%s-%s" % (res["started_at"].strftime("%Y%m%dT%H%M%SZ"), uuid.uuid4().hex[:8])
+    capture_day = res["started_at"].strftime("%Y-%m-%d")
+    if limit and mode == "dry_run" and res["complete"]:
+        res["reason"] = f"limited to {limit} names"
+    name_rows = [name_row(r, capture_id, capture_day) for r in res["rows"]]
+    manifest = build_manifest(res, proto=proto, proto_sha=proto_sha, capture_id=capture_id, mode=mode,
+                              cohort=cohort, names=name_rows, universe_snapshot=snapshot, commit=commit)
+    digest = sha(canonical(manifest))
+    c = res["counts"]
+    _out(f"price date {res.get('price_date')}; screened {c.get('screened')}, inside the band {c.get('candidates')}, "
+         f"failed {c.get('failed')}, eligible {c.get('eligible')}, covered {c.get('covered')}, ranked {c.get('ranked')}")
+    _out("funnel: " + ", ".join(f"{k} {v}" for k, v in sorted(res["funnel"].items(), key=lambda kv: (-kv[1], kv[0]))))
+    _out("sectors: " + ", ".join(f"{s} {res['sector_counts'].get(s, 0)}" for s in res["sectors"]))
+    sel = manifest["selected"]
+    _out(f"books: challenger {sel['challenger']}, comparator {sel['comparator']}, shared {sel['shared']}")
+    _out(("complete" if res["complete"] else "NOT complete") + (f": {res['reason']}" if res.get("reason") else ""))
+    _out(f"manifest sha256 {digest}")
+    if not write:
+        _out("no --write: nothing was loaded")
+        return 0 if res["complete"] else 1
+    ensure_tables(session, project, dataset)
+    for x in res["raw"]:
+        x.update(capture_id=capture_id, capture_date=capture_day)
+    n_raw = load_chunks(session, project, dataset, location, TABLE_RAW, res["raw"], run_id)
+    n_names = load_chunks(session, project, dataset, location, TABLE_NAMES, name_rows, run_id)
+    sealed = False
+    note = res.get("reason")
+    if mode == "seal" and res["complete"]:
+        if int(cohort["id"]) in seals(session, project, dataset, location):
+            note = "a seal appeared while this capture ran; this one is not the seal"
+        else:
+            sealed = True
+    attempt = {
+        "capture_id": capture_id, "mode": mode, "cohort": int(cohort["id"]) if cohort else None,
+        "started_at": stamp(res["started_at"]), "finished_at": stamp(res["finished_at"]),
+        "price_date": res.get("price_date"), "complete": bool(res["complete"]), "sealed": sealed, "reason": note,
+        "screened": c.get("screened"), "candidates": c.get("candidates"), "failed": c.get("failed"),
+        "eligible": c.get("eligible"), "covered": c.get("covered"), "ranked": c.get("ranked"),
+        "protocol_version": str(proto.get("version")), "protocol_sha256": proto_sha,
+        "script_version": __version__, "code_commit": commit or None, "manifest_sha256": digest,
+        "manifest": canonical(manifest).decode("utf-8"), "run_id": run_id or None,
+    }
+    asd.load(session, project, dataset, location, TABLE_ATTEMPTS, None, [attempt], run_id,
+             schema=SCHEMA_ATTEMPTS, disposition="WRITE_APPEND")
+    _out(f"loaded {n_raw} answers, {n_names} names and the capture row" + ("; SEALED" if sealed else ""))
+    return 0 if res["complete"] else 1
+
+
+def main(argv: Optional[Sequence[str]] = None, session: Any = None,
+         source_for: Optional[Callable[[Dict[str, Any]], Any]] = None,
+         now_fn: Callable[[], _dt.datetime] = _utcnow) -> int:
+    ap = argparse.ArgumentParser(description="The sealed snapshot of the January test.")
+    ap.add_argument("--mode", choices=("auto", "dry-run"), default="auto")
+    ap.add_argument("--write", action="store_true", help="load the capture into BigQuery (append only)")
+    ap.add_argument("--limit", type=int, default=0, help="dry run only: read this many names")
+    ap.add_argument("--protocol", default=str(PROTOCOL_PATH))
+    args = ap.parse_args(argv)
+    if not enabled():
+        _out("TFB_JT_SEAL is off: nothing was read")
+        return 0
+    if args.limit and args.mode != "dry-run":
+        _out("--limit belongs to --mode dry-run")
+        return 2
+    proto, proto_sha = load_protocol(Path(args.protocol))
+    token = _env("EODHD_API_KEY")
+    budget = None
+    if source_for is None:
+        if not token:
+            _out("EODHD_API_KEY is missing")
+            return 2
+        source_for = lambda p: LiveSource(token, p, now_fn=now_fn)  # noqa: E731
+        budget = lambda planned, share, today: asd.budget_check(  # noqa: E731
+            token, planned, share, ams._default_opener, today=today)
+    session = session if session is not None else ams.make_session()
+    try:
+        return run(session, source_for, proto=proto, proto_sha=proto_sha,
+                   project=_env("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36"),
+                   dataset=_env("TFB_BQ_DATASET", "tfb_archive"), location=_env("TFB_BQ_LOCATION", "US"),
+                   forced=args.mode, write=args.write, limit=max(0, args.limit), now_fn=now_fn,
+                   budget=budget, run_id=_env("GITHUB_RUN_ID"), commit=_env("GITHUB_SHA"))
+    except Exception as exc:  # noqa: BLE001 - a public log never carries a provider URL or key
+        _out("stopped: " + asd._scrub(f"{type(exc).__name__}: {exc}", token)[:300])
+        return 1
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
