@@ -2,6 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.166 (2026-12-15) -- THE BAR LOADERS READ ON THE CLOCK OF THE READ
+#
+# v1.1.166: run tests/test_bars_live_clock.py with the symbol loader's suite
+# (archive_market_series 1.6.1 and archive_symbol_deep 1.5.1 [LIVE-CLOCK]: the
+# reader leaves out the bars of a session that is open at the clock it is
+# given, and each read is now given the run's start plus the time the run has
+# taken, so a run that starts before a venue opens and reads it after no
+# longer stores the in-progress price as the day's bar).
+#
 # VERSION 1.1.165 (2026-12-13) -- TWO FIXES FROM THE OUTSIDE REVIEW R6
 #
 # v1.1.165: run tests/test_daily_plan_v1351_fill_note.py with the daily plan's
@@ -1875,6 +1884,7 @@ jobs:
             tests/test_daily_plan_v1270_state.py \
             tests/test_daily_plan_v1280_stop_match.py \
             tests/test_archive_symbol_deep_v150.py \
+            tests/test_bars_live_clock.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \

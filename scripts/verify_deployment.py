@@ -470,7 +470,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-22 (manifest pin only): 1.3.0 -> 1.4.0 (the VIX curve, VVIX, SKEW, MOVE, index futures, Treasury
     # yields, the dollar, credit and breadth funds, for the market driver views).
     # 2026-12-08 (pin only): 1.5.0 -> 1.6.0 (EWM, the Malaysia fund)
-    ("archive_market_series", "1.6.0", "bigquery market series"),
+    ("archive_market_series", "1.6.1", "bigquery market series"),   # 2026-12-15: 1.6.1 live clock
     # 2026-11-22 (new script, pinned on arrival): the nightly options reading (Cboe's delayed chains) and FINRA's
     # daily short volume for the names TFB holds, rates and the largest US names; research table only.
     # 2026-11-22: 1.0.0 -> 1.0.1 (the browser request Cboe's pages make; a failed run counts its misses by reason).
@@ -489,7 +489,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-29 (pin only): 1.3.1 -> 1.4.0 (arm E's names of the rebound list join the deep set, bars only;
     # TFB_DEEP_REBOUND default on, nothing changes until rebound_watch_log exists).
     # 2026-12-06 (pin only): 1.4.0 -> 1.4.1 (the failed-call line counts stage and error, never the symbol).
-    ("archive_symbol_deep", "1.5.0", "bigquery symbol deep data"),   # 2026-12-07: 1.5.0 bars for every called symbol
+    ("archive_symbol_deep", "1.5.1", "bigquery symbol deep data"),   # 2026-12-07: 1.5.0 bars for every called symbol
     # 2026-11-19 (new script, pinned on arrival): the daily world-news themes
     # (GDELT) the news learning loop is taught from; research table only.
     # 2026-11-21: 1.0.0 -> 1.1.0 (three more sources: the fights, the share
