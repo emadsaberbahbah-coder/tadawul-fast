@@ -1,4 +1,4 @@
-"""january_test_seal 1.0.0 - the sealed snapshot of the January test.
+"""january_test_seal 1.0.1 - the sealed snapshot of the January test.
 
 Every symbol here is invented (ZQ...). No real share, book or ranking appears.
 
@@ -26,6 +26,8 @@ S21  the live source: 404 is "no data", a refused request is retried then "faile
 S22  split events of a chart answer
 S23  main(): the switch, --limit, a seal without --write
 S24  the pin, the workflow and the append-only source
+S25  v1.0.1: a section answered with a text is absent; the latest record of the period, never a stale one
+S26  v1.0.1: an answer that cannot be read fails its own name only; a stop says where, and names no symbol
 """
 import datetime as dt
 import io
@@ -159,7 +161,7 @@ def row(res, sym):
 # --------------------------------------------------------------------------- S1
 def test_s1_protocol_is_a_draft_with_two_cohorts_of_twenty_sessions():
     p, digest = jt.load_protocol()
-    assert p["status"] == "draft" and p["version"].startswith("0.")
+    assert p["status"] == "draft" and p["version"] == "0.9.1"
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
     assert digest == jt.sha(jt.PROTOCOL_PATH.read_bytes())
     assert [c["id"] for c in p["cohorts"]] == [1, 2]
@@ -330,6 +332,8 @@ COVER = dict(BASE, eps_now=2.1, eps_90=2.0, fiscal_end="2027-12-31", eps_analyst
     ({"sector": "Real Estate"}, "sector_excluded"),
     ({"eps_now": None}, "eps_missing"), ({"eps_90": None}, "eps_missing"), ({"fiscal_end": None}, "eps_missing"),
     ({"eps_now": 0.0}, None), ({"eps_90": 0.0}, None), ({"eps_now": -0.4, "eps_90": -0.9}, None),
+    ({"fiscal_end": "2026-12-31"}, "eps_stale"), ({"fiscal_end": "2026-06-30"}, "eps_stale"),
+    ({"fiscal_end": "2027-01-01"}, None),
     ({"eps_analysts": 2.0}, "eps_analysts"), ({"eps_analysts": None}, "eps_analysts"),
     ({"last_split_date": "2026-11-20"}, "split_recent"), ({"last_split_date": "2026-09-22"}, "split_recent"),
     ({"last_split_date": "2026-09-21"}, None),
@@ -369,7 +373,8 @@ def test_s12_a_complete_capture():
     names, bars, funds = world()
     res, src = run_capture(names, bars, funds)
     assert res["complete"] and res["reason"] is None and res["price_date"] == PRICE_DATE
-    assert res["counts"] == {"screened": 36, "candidates": 36, "failed": 0, "eligible": 36, "covered": 30, "ranked": 25}
+    assert res["counts"] == {"screened": 36, "candidates": 36, "failed": 0, "unreadable": 0, "eligible": 36, "covered": 30,
+                             "ranked": 25}
     assert res["sectors"] == SIX                                           # S10: counts, then the alphabet
     assert res["sector_counts"]["Energy"] == res["sector_counts"]["Basic Materials"] == 3
     assert "Real Estate" not in res["sector_counts"]
@@ -768,9 +773,9 @@ def test_s23_main_keeps_the_key_out_of_the_log(monkeypatch, capsys):
 
 # --------------------------------------------------------------------------- S24
 def test_s24_pin_workflow_and_append_only_source():
-    assert jt.__version__ == "1.0.0"
+    assert jt.__version__ == "1.0.1"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("january_test_seal", "1.0.0",' in pins
+    assert '("january_test_seal", "1.0.1",' in pins
     src = (ROOT / "scripts" / "january_test_seal.py").read_text(encoding="utf-8")
     for word in ("WRITE_TRUNCATE", "DELETE FROM", "DROP TABLE", "TRUNCATE TABLE", "CREATE OR REPLACE"):
         assert word not in src
@@ -790,3 +795,119 @@ def test_s24_pin_workflow_and_append_only_source():
     # the loader refuses a table whose columns differ, so the columns are pinned: change them only with new tables
     cols = {t: [f["name"] + ":" + f["type"] + ":" + f["mode"] for f in spec[0]] for t, spec in jt.TABLES.items()}
     assert jt.sha(jt.canonical(cols)) == "79abd35ce281e87b8f7cb103935a7c1a8815a35e872321f04759022a57b14fad"
+
+
+# --------------------------------------------------------------------------- S25
+def test_s25_a_section_answered_with_a_text_is_absent():
+    """What stopped the first live dry run: the provider answers a filtered
+    section it does not hold with the text "NA", not with an empty object."""
+    obj = mk_fund()
+    for key in ("AnalystRatings", "SplitsDividends", "Highlights"):
+        obj[key] = "NA"
+    a = jt.parse_fundamentals(obj, "+1y")
+    assert a["target"] is None and a["last_split_date"] is None and a["market_cap"] is None
+    assert a["sec_type"] == "Common Stock" and a["eps_now"] == 2.1
+    for trend in ("NA", None, 7, [], ["NA"], {"2027-12-31": "NA"}):
+        b = jt.parse_fundamentals({"General": "NA", "Earnings::Trend": trend}, "+1y")
+        assert b["eps_now"] is None and b["eps_period"] is None and b["sec_type"] is None
+    assert jt.parse_fundamentals({"Earnings": "NA"}, "+1y")["fiscal_end"] is None
+    assert jt.parse_fundamentals("NA", "+1y")["country"] is None
+
+
+def test_s25_the_latest_record_of_the_period_is_the_record():
+    """The provider keeps old records under their old period codes."""
+    rec = lambda end, now: {"date": end, "period": "+1y", "epsTrendCurrent": now,  # noqa: E731
+                            "epsTrend90daysAgo": "1.0", "earningsEstimateNumberOfAnalysts": "4"}
+    trend = {"2024-12-31": rec("2024-12-31", "9.0"), "2027-12-31": rec("2027-12-31", "3.0"),
+             "2025-12-31": rec("2025-12-31", "8.0"), "bad": rec(None, "7.0"),
+             "2028-03-31": dict(rec("2028-03-31", "6.0"), period="+1q")}
+    a = jt.parse_fundamentals({"Earnings::Trend": trend}, "+1y")
+    assert (a["fiscal_end"], a["eps_now"]) == ("2027-12-31", 3.0)
+    a = jt.parse_fundamentals({"Earnings": {"Trend": list(trend.values())}}, "+1y")
+    assert (a["fiscal_end"], a["eps_now"]) == ("2027-12-31", 3.0)
+    only_old = jt.parse_fundamentals({"Earnings::Trend": {"2024-12-31": rec("2024-12-31", "9.0")}}, "+1y")
+    r = dict(COVER, fiscal_end=only_old["fiscal_end"], eps_now=only_old["eps_now"], eps_90=only_old["eps_90"])
+    assert jt.coverage_fail(r, proto(), "2026-12-31") == "eps_stale"
+
+
+def test_s25_a_name_without_ratings_goes_through_the_funnel():
+    names, bars, funds = world()
+    first, second = names[0]["symbol"], names[1]["symbol"]
+    funds[first]["AnalystRatings"] = "NA"
+    funds[second]["Earnings"] = "NA"
+    res, _src = run_capture(names, bars, funds)
+    assert res["complete"] and res["counts"]["failed"] == 0 and res["counts"]["unreadable"] == 0
+    assert row(res, first)["fail"] == "target_missing" and row(res, second)["fail"] == "eps_missing"
+
+
+# --------------------------------------------------------------------------- S26
+def test_s26_an_answer_that_cannot_be_read_fails_its_own_name_only(monkeypatch):
+    names, bars, funds = world()
+    wide = names + [{"symbol": f"ZQ9{i:03d}.US", "list_market_cap": 5e9, "list_price": 50.0} for i in range(200)]
+    real_fund, real_bars = jt.parse_fundamentals, jt.bar_facts
+    bad_fund, bad_bars = names[0]["symbol"], names[1]["symbol"]
+
+    def fund(obj, period):
+        if obj["General"]["CIK"] == funds[bad_fund]["General"]["CIK"]:
+            raise AttributeError("'str' object has no attribute 'get'")
+        return real_fund(obj, period)
+
+    def facts(b, splits, sess, price_date, p):
+        if b is bars_seen.get(bad_bars):
+            raise ZeroDivisionError("float division by zero")
+        return real_bars(b, splits, sess, price_date, p)
+
+    bars_seen = {}
+
+    class Src(FakeSource):
+        def parse_bars(self, text, now_ts):
+            out = super().parse_bars(text, now_ts)
+            if json.loads(text)["bars"] == self.b[bad_bars]:
+                bars_seen[bad_bars] = out[0]
+            return out
+
+    monkeypatch.setattr(jt, "parse_fundamentals", fund)
+    monkeypatch.setattr(jt, "bar_facts", facts)
+    res = jt.capture(Src(bars, funds), wide, proto=proto(), mode="dry_run", cohort=None, fixed_sectors=None,
+                     now_fn=Clock(dt.datetime(2026, 12, 31, 22, 0, tzinfo=UTC)), sleep=lambda s: None)
+    assert res["counts"]["failed"] == 2 and res["counts"]["unreadable"] == 2 and res["counts"]["candidates"] == 236
+    assert res["complete"]                                              # 2 of 236 is under 1%
+    assert row(res, bad_fund)["fail"] == "request_failed_fundamentals"
+    assert row(res, bad_bars)["fail"] == "request_failed_bars"
+    assert sum(1 for r in res["rows"] if r["sel_challenger"]) > 0       # the others were ranked
+    notes = res["unreadable_first"]
+    assert set(notes) == {"bars", "fundamentals"}
+    assert re.fullmatch(r"AttributeError at test_january_test_seal\.py:\d+ fund < january_test_seal\.py:\d+ capture",
+                        notes["fundamentals"])
+    assert notes["bars"].startswith("ZeroDivisionError at test_january_test_seal.py:")
+    assert not any("ZQ" in n for n in notes.values())
+
+
+def test_s26_a_calendar_that_cannot_be_read_did_not_answer():
+    names, bars, funds = world()
+
+    class Src(FakeSource):
+        def parse_bars(self, text, now_ts):
+            raise ValueError("no JSON")
+
+    res = jt.capture(Src(bars, funds), names, proto=proto(), mode="dry_run", cohort=None, fixed_sectors=None,
+                     now_fn=Clock(dt.datetime(2026, 12, 31, 22, 0, tzinfo=UTC)), sleep=lambda s: None)
+    assert not res["complete"] and res["reason"] == "the calendar did not answer"
+    assert res["unreadable_first"]["calendar"].startswith("ValueError at test_january_test_seal.py:")
+
+
+def test_s26_a_stop_says_where_and_names_no_symbol(monkeypatch, capsys):
+    monkeypatch.setenv("TFB_JT_SEAL", "on")
+    monkeypatch.setenv("EODHD_API_KEY", "SECRETKEY")
+
+    def broken(*a, **k):
+        raise KeyError("ZQ001.US and BRK-B.US at ?api_token=SECRETKEY")
+
+    monkeypatch.setattr(asd, "table_exists", broken)
+    assert jt.main([], session=object(), source_for=lambda p: None) == 1
+    err = capsys.readouterr().err
+    assert "stopped: KeyError" in err and "<symbol> and <symbol>" in err
+    assert "ZQ001" not in err and "BRK-B" not in err and "SECRETKEY" not in err
+    at = next(line for line in err.splitlines() if "] at " in line)
+    assert re.search(r"at test_january_test_seal\.py:\d+ broken < january_test_seal\.py:\d+ seals < "
+                     r"january_test_seal\.py:\d+ run < january_test_seal\.py:\d+ main", at)
