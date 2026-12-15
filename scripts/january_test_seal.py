@@ -75,6 +75,25 @@ v1.0.1 (2026-12-15) - the first live dry run stopped at one of its first names.
     of its error and where it was raised, never by a value.
   * A stop prints where it happened (file, line and function names) and its
     message with anything shaped like a symbol masked.
+
+v1.0.2 (2026-12-15) - what the first complete dry run (50 names) showed.
+  * The issuer's country. The provider's country field is the country of the
+    LISTING: every US listing reads "US", so issuers of Canada, France and
+    Ireland were ranked. The contract now reads the country of the
+    headquarters address (protocol field issuer_country). The listing
+    country is kept in `extra`.
+  * The primary ticker. A name is refused only when its primary ticker is
+    listed outside the US (a foreign primary listing). Another US ticker
+    there is a stale provider value or a second class; classes are settled
+    by the issuer-number rule.
+  * A zero estimate. The provider fills a period that had no estimate yet
+    with 0.0000: one record read 0.0000 ninety days ago, 1.4500 sixty days
+    ago and 1.6825 now. Nothing the provider sends can tell such a filler
+    from a consensus of exactly zero, at either end. So a record whose
+    current or 90-day value is exactly zero has no revision and leaves both
+    rankings (rule eps_zero_unverified, the outside reviewer's rule). The
+    value is kept as downloaded; negative estimates stay valid; a 60- or
+    30-day value is never put in its place.
 """
 from __future__ import annotations
 
@@ -97,7 +116,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 import archive_symbol_deep as asd    # same folder: table, load and provider helpers
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "config" / "january_test_protocol_v1.json"
 TABLE_ATTEMPTS = "jt_capture_attempts"
@@ -415,7 +434,8 @@ def parse_fundamentals(obj: Any, period: str) -> Dict[str, Any]:
     dated = [r for r in recs if isinstance(r, dict) and str(r.get("period")) == period and day_of(r.get("date"))]
     rec = max(dated, key=lambda r: day_of(r.get("date")) or "") if dated else {}
     return {
-        "sec_type": text_of(g.get("Type")), "country": text_of(g.get("CountryISO")),
+        "sec_type": text_of(g.get("Type")), "country": text_of(_section(g, "AddressData").get("Country")),
+        "listing_country": text_of(g.get("CountryISO")), "home_category": text_of(g.get("HomeCategory")),
         "currency": text_of(g.get("CurrencyCode")), "exchange": text_of(g.get("Exchange")),
         "primary_ticker": text_of(g.get("PrimaryTicker")), "issuer_number": text_of(g.get("CIK")),
         "delisted": str(g.get("IsDelisted")).strip().lower() in ("true", "1"),
@@ -523,7 +543,7 @@ def eligibility_fail(r: Dict[str, Any], proto: Dict[str, Any]) -> Optional[str]:
         return "no_bars"
     if r.get("sec_type") != uni["security_type"]:
         return "security_type"
-    if r.get("country") != uni["country_iso"]:
+    if r.get("country") != uni["issuer_country"]:
         return "country"
     if r.get("currency") != uni["currency"]:
         return "currency"
@@ -532,7 +552,7 @@ def eligibility_fail(r: Dict[str, Any], proto: Dict[str, Any]) -> Optional[str]:
     if r.get("delisted"):
         return "delisted"
     pt = (r.get("primary_ticker") or "").upper()
-    if pt and pt != str(r["symbol"]).upper():
+    if pt and not pt.endswith(".US"):
         return "not_primary_ticker"
     if not r.get("sector"):
         return "sector_missing"
@@ -566,6 +586,8 @@ def coverage_fail(r: Dict[str, Any], proto: Dict[str, Any], capture_day: str) ->
         return "eps_missing"
     if r["fiscal_end"] <= capture_day:
         return "eps_stale"
+    if r["eps_90"] == 0 or r["eps_now"] == 0:
+        return "eps_zero_unverified"
     if r.get("eps_analysts") is None or r["eps_analysts"] < float(rev["min_analysts"]):
         return "eps_analysts"
     split = r.get("last_split_date")
@@ -852,6 +874,7 @@ def name_row(r: Dict[str, Any], capture_id: str, capture_day: str) -> Dict[str, 
                sel_challenger=bool(r.get("sel_challenger")), sel_comparator=bool(r.get("sel_comparator")))
     row["extra"] = json.dumps({"bars_status": r.get("bars_status"), "fundamentals_status": r.get("fundamentals_status"),
                                "delisted": r.get("delisted"), "vendor_updated_at": r.get("vendor_updated_at"),
+                               "listing_country": r.get("listing_country"), "home_category": r.get("home_category"),
                                "target_date": "target publication date unavailable"}, sort_keys=True)
     return row
 

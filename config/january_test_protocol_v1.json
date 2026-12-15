@@ -1,6 +1,6 @@
 {
   "protocol": "tfb-january-test",
-  "version": "0.9.1",
+  "version": "0.9.2",
   "status": "draft",
   "notes": [
     "The rules of a paper experiment: two rankings of the same covered set of US shares, each held as a 12-name paper book for 20 NYSE sessions, twice.",
@@ -17,7 +17,9 @@
     "min_list_names": 3000,
     "prescreen": {"cap_min_usd": 700000000, "cap_max_usd": 30000000000, "price_min_usd": 7.0},
     "security_type": "Common Stock",
-    "country_iso": "US",
+    "issuer_country": "United States",
+    "issuer_country_rule": "the country of the headquarters address; the provider's country code is the country of the listing and reads US for every US listing",
+    "primary_listing": "a name whose primary ticker is listed outside the US is refused",
     "currency": "USD",
     "exchanges": ["NYSE", "NASDAQ", "NYSE MKT", "NYSE AMERICAN", "AMEX"],
     "cap_min_usd": 1000000000,
@@ -42,14 +44,16 @@
   },
   "factors": {
     "revision": {"formula": "(EPS now - EPS 90 days ago) / close at the price date", "period": "+1y", "min_analysts": 3, "split_lookback_days": 100,
-                 "record": "among the records carrying the period code, the one with the latest fiscal-period end; a record whose fiscal period ended on or before the capture day is stale and is not used"},
+                 "record": "among the records carrying the period code, the one with the latest fiscal-period end; a record whose fiscal period ended on or before the capture day is stale and is not used",
+                 "zero": "a zero estimate is a value only where the source establishes it as an observed consensus for the period and date; the provider's fields cannot establish that for either endpoint, so a record whose current or 90-day value is exactly zero has no revision and is excluded from both rankings (rule eps_zero_unverified), whatever the direction or size of the apparent revision; the value is kept as downloaded; negative estimates are values; a 60- or 30-day value is never substituted; disclosed as a conservative coverage restriction"},
     "momentum": {"formula": "adjusted close[t-21] / adjusted close[t-126] - 1", "near": 21, "far": 126},
     "upside": {"formula": "consensus target / close at the price date - 1", "target_field": "AnalystRatings.TargetPrice", "target_date": "target publication date unavailable"}
   },
   "fields": {
     "fundamentals_filter": "General,Highlights,AnalystRatings,SplitsDividends,Earnings::Trend",
     "type": "General.Type",
-    "country": "General.CountryISO",
+    "country": "General.AddressData.Country",
+    "listing_country": "General.CountryISO",
     "currency": "General.CurrencyCode",
     "exchange": "General.Exchange",
     "primary_ticker": "General.PrimaryTicker",
