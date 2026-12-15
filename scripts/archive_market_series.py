@@ -2,8 +2,19 @@
 # scripts/archive_market_series.py
 """
 ================================================================================
-TFB Market Series - v1.6.0 (program register C8, Phase 2b: global markets page)
+TFB Market Series - v1.6.1 (program register C8, Phase 2b: global markets page)
 ================================================================================
+v1.6.1 (15 Dec 2026) [LIVE-CLOCK]: the open-session test uses the time of the
+read, not the time the run began. parse_chart leaves out the bars of a regular
+session that is open at now_ts, and every read of a run was given the run's
+starting clock: a run that began minutes before a venue opened and read it
+minutes after stored that session's in-progress price as the day's bar, which
+stayed in the table until the next load. The symbol loader's scheduled run
+(03:20 Riyadh) started 11 to 15 hours late on each of the six days 9 to 14 Dec
+2026, close to the US open (14:30 UTC). run() now measures the time it has taken (`wall`, default
+time.monotonic) and each read is given now + that time. A caller that passes
+no `wall` clock other than the default and injects `now` (the tests) reads
+with the same clock as before, to within the test's own running time.
 v1.6.0 (8 Dec 2026, Malaysia beside India, Korea and Taiwan): one series,
 37 EWM (Malaysia ETF, region "Asia-Pacific", the next free id after 36).
 WHY (owner, 8 Dec 2026 01:12 Riyadh, in Arabic: approve adding the other
@@ -144,7 +155,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.6.0"
+__version__ = "1.6.1"
 
 TABLE = "market_series_daily"
 DEFAULT_DAYS = 1100
@@ -641,12 +652,25 @@ def load_series(session: Any, project: str, dataset: str, location: str, series_
         job = resp.json() or {}
 
 
+def live_ts(now_ts: int, tick: Optional[Callable[[], float]] = None) -> int:
+    """1.6.1: the clock for the open-session test of one read: the run's start
+    plus the seconds the run has taken (`tick`); the start alone without a
+    tick, or when the tick fails or runs backwards."""
+    if tick is None:
+        return int(now_ts)
+    try:
+        return int(now_ts) + max(0, int(tick()))
+    except Exception:  # noqa: BLE001 - a clock never stops a read
+        return int(now_ts)
+
+
 def _one(session: Any, rec: Dict[str, Any], *, project: str, dataset: str, location: str,
          p1: int, p2: int, now_ts: int, captured_at: str, run_id: str, write: bool,
-         fetch: Callable[..., List[Dict[str, Any]]], sleep: Callable[[float], None]) -> int:
+         fetch: Callable[..., List[Dict[str, Any]]], sleep: Callable[[float], None],
+         tick: Optional[Callable[[], float]] = None) -> int:
     """Read and (with write) load one series; the number of bars. Raises on
     any failure so the caller can retry it and keep going."""
-    bars = fetch(rec["symbol"], p1, p2, now_ts)
+    bars = fetch(rec["symbol"], p1, p2, live_ts(now_ts, tick))   # 1.6.1: the clock of this read
     if not bars:
         raise RuntimeError("no bars from Yahoo (series left as it was)")
     need = min_bars(p1, p2)
@@ -670,7 +694,9 @@ def run(session: Any, *, project: str, dataset: str, location: str, records: Seq
         days: int, now: _dt.datetime, run_id: str, write: bool,
         fetch: Callable[..., List[Dict[str, Any]]] = fetch_series,
         pause: float = 0.3, retry_wait: float = 20.0,
-        sleep: Callable[[float], None] = time.sleep) -> int:
+        sleep: Callable[[float], None] = time.sleep,
+        wall: Callable[[], float] = time.monotonic) -> int:
+    t0 = wall()   # 1.6.1: the run's own stopwatch, started with `now`
     try:
         if not dataset_exists(session, project, dataset):
             _out(f"ERROR: dataset {project}.{dataset} not found")
@@ -684,7 +710,8 @@ def run(session: Any, *, project: str, dataset: str, location: str, records: Seq
     p1 = int((now - _dt.timedelta(days=days)).timestamp())
     captured_at = now.astimezone(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
     kw = dict(project=project, dataset=dataset, location=location, p1=p1, p2=p2, now_ts=now_ts,
-              captured_at=captured_at, run_id=run_id, write=write, fetch=fetch, sleep=sleep)
+              captured_at=captured_at, run_id=run_id, write=write, fetch=fetch, sleep=sleep,
+              tick=lambda: wall() - t0)
     total = 0
     failed: List[Dict[str, Any]] = []
     for rec in records:
@@ -714,7 +741,8 @@ def run(session: Any, *, project: str, dataset: str, location: str, records: Seq
 def main(argv: Optional[Sequence[str]] = None, session: Any = None,
          now: Optional[_dt.datetime] = None,
          fetch: Optional[Callable[..., List[Dict[str, Any]]]] = None,
-         sleep: Callable[[float], None] = time.sleep) -> int:
+         sleep: Callable[[float], None] = time.sleep,
+         wall: Callable[[], float] = time.monotonic) -> int:
     ap = argparse.ArgumentParser(description="TFB market series -> BigQuery")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true", help="load into BigQuery")
@@ -748,7 +776,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             return 2
     return run(session, project=project, dataset=dataset, location=location, records=records,
                days=int(args.days), now=now, run_id=_env("GITHUB_RUN_ID"), write=bool(args.write),
-               fetch=fetch or fetch_series, sleep=sleep)
+               fetch=fetch or fetch_series, sleep=sleep, wall=wall)
 
 
 if __name__ == "__main__":

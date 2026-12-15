@@ -2,8 +2,21 @@
 # scripts/archive_symbol_deep.py
 """
 ================================================================================
-TFB Symbol Deep Data - v1.5.0 (program register C8, Phase 3)
+TFB Symbol Deep Data - v1.5.1 (program register C8, Phase 3)
 ================================================================================
+v1.5.1 (2026-12-15) - [LIVE-CLOCK] THE OPEN-SESSION TEST USES THE TIME OF THE READ
+--------------------------------------------------------------------------------
+WHY (daily review of 15 Dec 2026): the bar of 14 Dec for the S&P 500 fund read
+709.16 in symbol_bars_daily; the session closed at 697.43. The reader leaves
+out the bars of a session that is open at the clock it is given, and every
+read carried the run's STARTING clock: the scheduled run of 14 Dec began at
+14:24 UTC, six minutes before the US open, and read the symbols after it. The
+scheduled run (03:20 Riyadh) started 11 to 15 hours late on each of the six
+days 9 to 14 Dec. From 1.5.1 run() measures the time it has taken (`wall`) and
+each read is given now + that time (archive_market_series.live_ts, 1.6.1). The
+budget clock of the outcome set (`clock`) is untouched. Research archive only.
+Rollback: revert this commit.
+
 v1.5.0 (2026-12-07) - BARS FOR EVERY CALLED SYMBOL, NOT ONLY TODAY'S
 --------------------------------------------------------------------------------
 WHY (owner, Mon 7 Dec 2026 09:29 Riyadh: fill the missing prices for the
@@ -221,7 +234,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 
-__version__ = "1.5.0"
+__version__ = "1.5.1"
 
 BQ_API = "https://bigquery.googleapis.com/bigquery/v2"
 BQ_UPLOAD = "https://bigquery.googleapis.com/upload/bigquery/v2"
@@ -812,7 +825,12 @@ def load(session: Any, project: str, dataset: str, location: str, table: str, da
 # ------------------------------------------------------------------------ run
 def collect_bars(deep: Dict[str, str], now: _dt.datetime, captured_at: str, run_id: str,
                  fetch: Callable[..., List[Dict[str, Any]]], sleep: Callable[[float], None],
-                 pause: float = 0.25) -> Tuple[List[Dict[str, Any]], List[str]]:
+                 pause: float = 0.25,
+                 tick: Optional[Callable[[], float]] = None) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """1.5.1 [LIVE-CLOCK]: each read is given the run's start plus the seconds the run has taken (`tick`), so the
+    reader's open-session test (archive_market_series.parse_chart) is made on the clock of the read. Before, every
+    read carried the run's starting clock, and a run that began before a venue opened and read it after stored the
+    session's in-progress price as the day's bar. Without a tick the clock is the start, as before."""
     now_ts = int(now.timestamp())
     p1, p2 = int((now - _dt.timedelta(days=BARS_DAYS)).timestamp()), now_ts + 86400
     rows: List[Dict[str, Any]] = []
@@ -820,7 +838,7 @@ def collect_bars(deep: Dict[str, str], now: _dt.datetime, captured_at: str, run_
     for sym, why in deep.items():
         ysym = yahoo_symbol(sym)
         try:
-            bars = fetch(ysym, p1, p2, now_ts)
+            bars = fetch(ysym, p1, p2, ams.live_ts(now_ts, tick))
         except Exception:  # noqa: BLE001 - one symbol never stops the others
             bars = []
         if not bars:
@@ -838,7 +856,8 @@ def collect_bars(deep: Dict[str, str], now: _dt.datetime, captured_at: str, run_
 def collect_outcome_bars(outcome: Dict[str, str], now: _dt.datetime, captured_at: str, run_id: str,
                          fetch: Callable[..., List[Dict[str, Any]]], sleep: Callable[[float], None],
                          budget_s: float = OUTCOME_TIME_S,
-                         clock: Callable[[], float] = time.monotonic
+                         clock: Callable[[], float] = time.monotonic,
+                         tick: Optional[Callable[[], float]] = None
                          ) -> Tuple[List[Dict[str, Any]], List[str], int]:
     """v1.1.0: the outcome set through the same collect_bars, one symbol at a
     time, until `budget_s` seconds have passed: (rows, symbols without bars,
@@ -851,7 +870,7 @@ def collect_outcome_bars(outcome: Dict[str, str], now: _dt.datetime, captured_at
     for sym, why in outcome.items():
         if clock() > deadline:
             break
-        got, gone = collect_bars({sym: why}, now, captured_at, run_id, fetch, sleep)
+        got, gone = collect_bars({sym: why}, now, captured_at, run_id, fetch, sleep, tick=tick)
         rows.extend(got)
         missing.extend(gone)
         asked += 1
@@ -893,7 +912,10 @@ def run(session: Any, *, project: str, dataset: str, location: str, extra: Seque
         fetch: Callable[..., List[Dict[str, Any]]] = ams.fetch_series,
         opener: Callable[..., Any] = ams._default_opener,
         sleep: Callable[[float], None] = time.sleep,
-        clock: Callable[[], float] = time.monotonic) -> int:
+        clock: Callable[[], float] = time.monotonic,
+        wall: Callable[[], float] = time.monotonic) -> int:
+    t0 = wall()   # 1.5.1: the run's own stopwatch, started with `now` (the budget clock `clock` is left alone)
+    tick = lambda: wall() - t0   # noqa: E731
     try:
         if not ams.dataset_exists(session, project, dataset):
             _out(f"ERROR: dataset {project}.{dataset} not found")
@@ -925,7 +947,7 @@ def run(session: Any, *, project: str, dataset: str, location: str, extra: Seque
              "(bars only)")
     rc = 0
     if "bars" in stages:
-        bars, missing = collect_bars(deep, now, captured_at, run_id, fetch, sleep)
+        bars, missing = collect_bars(deep, now, captured_at, run_id, fetch, sleep, tick=tick)
         answered = len(deep) - len(missing)
         share = answered / len(deep) if deep else 0.0
         msg = f"bars: {answered}/{len(deep)} symbols, {len(bars)} rows"
@@ -937,7 +959,7 @@ def run(session: Any, *, project: str, dataset: str, location: str, extra: Seque
                 _out(f"outcome bars: not read, the deep set is under {MIN_BARS_SHARE:.0%} (nothing loaded)")
             else:
                 obars, omissing, asked = collect_outcome_bars(outcome, now, captured_at, run_id, fetch, sleep,
-                                                              clock=clock)
+                                                              clock=clock, tick=tick)
                 omsg = f"outcome bars: {asked - len(omissing)}/{len(outcome)} symbols, {len(obars)} rows"
                 if asked < len(outcome):
                     omsg += f"; {len(outcome) - asked} not asked (time budget {int(OUTCOME_TIME_S)}s reached)"
@@ -1000,7 +1022,8 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, now: Optiona
          fetch: Optional[Callable[..., List[Dict[str, Any]]]] = None,
          opener: Optional[Callable[..., Any]] = None,
          sleep: Callable[[float], None] = time.sleep,
-         clock: Callable[[], float] = time.monotonic) -> int:
+         clock: Callable[[], float] = time.monotonic,
+         wall: Callable[[], float] = time.monotonic) -> int:
     ap = argparse.ArgumentParser(description="TFB symbol deep data -> BigQuery")
     mode = ap.add_mutually_exclusive_group()
     mode.add_argument("--write", action="store_true", help="load into BigQuery")
@@ -1032,7 +1055,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, now: Optiona
                stages=tuple(args.only or STAGES), now=now or _dt.datetime.now(_dt.timezone.utc),
                run_id=_env("GITHUB_RUN_ID"), write=bool(args.write), token=_env("EODHD_API_KEY"),
                fetch=fetch or ams.fetch_series, opener=opener or ams._default_opener, sleep=sleep,
-               clock=clock)
+               clock=clock, wall=wall)
 
 
 if __name__ == "__main__":

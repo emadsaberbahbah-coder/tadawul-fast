@@ -236,7 +236,7 @@ def test_m1_series_integrity():
     funds = {s[1]: (s[3], s[7]) for s in ms.SERIES if s[5] == "Asset class ETF (USD)"}
     assert funds == {"GLD": ("Commodities", "Precious metals"), "IEF": ("US", "Treasury bonds"),
                      "SPSK": ("World", "Sukuk"), "VNQ": ("US", "Real Estate")}, funds
-    assert local["^STOXX"] == "EUR" and ms.__version__ == "1.6.0"
+    assert local["^STOXX"] == "EUR" and ms.__version__ in ("1.6.0", "1.6.1")   # 1.6.1 [LIVE-CLOCK]: no series changed
     # v1.4.0: the volatility curve, index futures, and rates / dollar / credit / breadth, each in its own kind
     vol = {s[1] for s in ms.SERIES if s[5] == "Volatility index"}
     assert vol == {"^VIX", "^VIX9D", "^VIX3M", "^VIX6M", "^VVIX", "^SKEW", "^MOVE"}, vol
