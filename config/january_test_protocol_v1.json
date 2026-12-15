@@ -1,0 +1,117 @@
+{
+  "protocol": "tfb-january-test",
+  "version": "0.9.0",
+  "status": "draft",
+  "notes": [
+    "The rules of a paper experiment: two rankings of the same covered set of US shares, each held as a 12-name paper book for 20 NYSE sessions, twice.",
+    "A capture seals only while status is 'frozen'. A draft can be dry-run and never seals.",
+    "Nothing in this file names a share. The books, the rankings and the selected names live in the private archive, never in this repository or its logs."
+  ],
+  "calendar": {
+    "exchange": "NYSE",
+    "symbol": "SPY",
+    "bars_calendar_days": 420
+  },
+  "universe": {
+    "list": "the archive's latest US equity universe snapshot",
+    "min_list_names": 3000,
+    "prescreen": {"cap_min_usd": 700000000, "cap_max_usd": 30000000000, "price_min_usd": 7.0},
+    "security_type": "Common Stock",
+    "country_iso": "US",
+    "currency": "USD",
+    "exchanges": ["NYSE", "NASDAQ", "NYSE MKT", "NYSE AMERICAN", "AMEX"],
+    "cap_min_usd": 1000000000,
+    "cap_max_usd": 20000000000,
+    "price_min_usd": 10.0,
+    "history_sessions": 252,
+    "liquidity": {"sessions": 30, "min_bars": 25, "min_usd": 5000000, "formula": "mean of close x volume over the 30 most recent completed sessions; a session with no bar counts as zero"},
+    "excluded_industries": ["Asset Management", "Shell Companies"],
+    "excluded_industries_reason": "The Asset Management industry is excluded because the available classification cannot reliably separate operating companies from investment vehicles.",
+    "excluded_sectors": ["Real Estate"],
+    "excluded_sectors_reason": "A deliberate scope restriction: per-share earnings is not the measure used for real estate trusts, so the revision factor is not comparable there.",
+    "share_classes": "one class per issuer number: the class with the higher 30-session dollar volume"
+  },
+  "bars": {
+    "errors": {
+      "price": "a missing, zero or negative close inside the history window",
+      "spike": "the adjusted close moves more than spike_pct in one session and more than half of the move reverses in the next",
+      "split": "a split in the provider's history shows as a one-session move of the adjusted close"
+    },
+    "spike_pct": 50.0
+  },
+  "factors": {
+    "revision": {"formula": "(EPS now - EPS 90 days ago) / close at the price date", "period": "+1y", "min_analysts": 3, "split_lookback_days": 100},
+    "momentum": {"formula": "adjusted close[t-21] / adjusted close[t-126] - 1", "near": 21, "far": 126},
+    "upside": {"formula": "consensus target / close at the price date - 1", "target_field": "AnalystRatings.TargetPrice", "target_date": "target publication date unavailable"}
+  },
+  "fields": {
+    "fundamentals_filter": "General,Highlights,AnalystRatings,SplitsDividends,Earnings::Trend",
+    "type": "General.Type",
+    "country": "General.CountryISO",
+    "currency": "General.CurrencyCode",
+    "exchange": "General.Exchange",
+    "primary_ticker": "General.PrimaryTicker",
+    "issuer_number": "General.CIK",
+    "delisted": "General.IsDelisted",
+    "sector": "General.Sector",
+    "industry": "General.Industry",
+    "market_cap": "Highlights.MarketCapitalization",
+    "target": "AnalystRatings.TargetPrice",
+    "last_split": "SplitsDividends.LastSplitDate",
+    "eps_now": "Earnings.Trend[period].epsTrendCurrent",
+    "eps_90": "Earnings.Trend[period].epsTrend90daysAgo",
+    "eps_analysts": "Earnings.Trend[period].earningsEstimateNumberOfAnalysts",
+    "fiscal_end": "Earnings.Trend[period].date"
+  },
+  "ranking": {
+    "percentile": "(average rank - 0.5) / n within the sector, ranks ascending, ties share the average rank, scores unrounded",
+    "challenger": "mean of the revision and momentum percentiles",
+    "comparator": "percentile of analyst upside",
+    "sectors": 6,
+    "sector_rule": "the sectors with the most covered names after every filter; a tie goes to alphabetical order; fixed at the first seal and reused for the second",
+    "per_sector": 2,
+    "tie_breaks": ["larger market cap at the price date", "ticker order"]
+  },
+  "books": {
+    "names": 12,
+    "weight": 0.075,
+    "cash": 0.10,
+    "cash_return": 0.0,
+    "cost_per_side": 0.003,
+    "cost_scope": "a fixed all-in assumption: commission with VAT, half the spread and slippage",
+    "rebalancing": "none; quantities are fixed at entry and weights drift",
+    "dividends": "credited gross on the ex-date",
+    "elective_actions": "never taken",
+    "unfilled_slot": "stays in cash in both books"
+  },
+  "capture": {
+    "requests": ["universe list", "calendar bars", "bars", "fundamentals"],
+    "attempts": 3,
+    "max_failed_share": 0.01,
+    "max_hours": 6.0,
+    "complete": "the universe list holds at least min_list_names, every request group answered, failed names at most max_failed_share of the screened list, finished within max_hours and before the deadline, and the price date found equals the cohort's price date",
+    "no_coverage": "a valid answer; never the same as a failed request"
+  },
+  "cohorts": [
+    {"id": 1, "price_date": "2026-12-31", "window_start": "2026-12-31T21:00:00Z", "deadline": "2027-01-04T12:30:00Z",
+     "entry": "2027-01-04", "exit": "2027-02-01", "reconcile_by": "2027-02-16"},
+    {"id": 2, "price_date": "2027-02-01", "window_start": "2027-02-01T21:00:00Z", "deadline": "2027-02-02T12:30:00Z",
+     "entry": "2027-02-02", "exit": "2027-03-02", "reconcile_by": "2027-03-16"}
+  ],
+  "seal": {
+    "rule": "the first complete capture that starts after window_start and finishes before the deadline; its vintage is its own capture time; a later capture never replaces it; none in the window means the cohort is not run",
+    "entry": "regular-session open of the entry date",
+    "exit": "regular-session close of the exit date"
+  },
+  "dry_run_dates": ["2026-12-16", "2026-12-17", "2026-12-18", "2026-12-19"],
+  "result": {
+    "primary": "the arithmetic mean over the two cohorts of challenger net return minus comparator net return",
+    "pass_mean_excess_pp": 0.50,
+    "pass_label": "average per-cohort excess hurdle; a screening threshold",
+    "validity": "both cohorts valid: a qualifying capture, matching digests, no selection input dated after the capture, no change to parameters or selection code after the seal",
+    "unresolved": "after the reconciliation period an unresolved challenger residual is valued at zero; an unresolved comparator exposure needs a verified terminal value or a defensible upper bound, otherwise the cohort is not assessable and the test cannot pass; a pass reached with bounds is a lower-bound screening pass",
+    "diagnostics": ["rank correlation of each score with the 20-session return across the covered set", "top third minus bottom third for each score", "both books against the benchmarks", "names shared by the books", "compounded 40-session performance"],
+    "benchmarks": ["SPY total return, fully invested, no costs", "90% SPY total return and 10% cash, with the cost on the SPY leg", "the equal-weight covered set (research)", "the equal-weight covered names of the six sectors, one sixth each (research)"],
+    "report_by": "2027-03-16"
+  }
+}

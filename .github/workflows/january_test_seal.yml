@@ -1,0 +1,148 @@
+# =============================================================================
+# 🔏 January Test Sealed Snapshot — one capture of the inputs, never replaced
+# =============================================================================
+# VERSION 1.0.0 (2026-12-15) -- owner request 15 Dec 2026 09:25 Riyadh: go
+#       ahead with the preparation of the January test.
+# scripts/january_test_seal.py v1.0.0 takes the one capture a paper
+#       experiment selects from (config/january_test_protocol_v1.json holds
+#       every rule): the archive's US universe list, the daily bars of each
+#       name inside the prescreen band and one fundamentals answer a name
+#       (type, country, issuer, market cap, consensus target, last split and
+#       the next-fiscal-year EPS trend). It keeps every answer as downloaded,
+#       the first failing rule of every name, the factor values and ranks, and
+#       a canonical manifest with its SHA-256, in three BigQuery research
+#       tables it only ever appends to: jt_capture_raw, jt_capture_names and
+#       jt_capture_attempts. NOTHING is written to the workbook, the live
+#       system never reads these tables, and no decision, gate, order or
+#       count depends on them. The log prints counts, sector labels, times and
+#       digests only - never a symbol, a ranking or a selected name.
+# THE SCRIPT DECIDES, NOT THE CLOCK OF THIS FILE: a run inside a cohort's
+#       window seals (once, and only while the protocol is frozen); a run on a
+#       protocol dry-run date does one dry run a day; any other run reads
+#       nothing and exits 0. So a schedule that fires early, late or in
+#       another year is harmless.
+# SCHEDULE: GitHub has started a daily job of this repository 11 to 15 hours
+#       late, so each window is covered many times, starting well before it
+#       opens. Cohort 1: 31 Dec 21:00 UTC to 4 Jan 12:30 UTC. Cohort 2: 1 Feb
+#       21:00 UTC to 2 Feb 12:30 UTC. Dry runs: 16 to 19 Dec.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User, and the fundamentals provider's key
+#       (EODHD_API_KEY). One capture is about 20,000 provider calls.
+# GATE: armed here (TFB_JT_SEAL defaults to on); kill with the repository
+#       Variable TFB_JT_SEAL=off. A manual dispatch is a dry run that loads
+#       nothing unless write=true.
+# =============================================================================
+name: 🔏 January Test Sealed Snapshot
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, mode={1}, write={2})', github.workflow, inputs.mode, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    # dry runs on the protocol's dry-run dates (one a day is kept)
+    - cron: "17 2,14 16-19 12 *"
+    # cohort 1: from well before the window opens to its last morning
+    - cron: "17 9-23 31 12 *"
+    - cron: "17 */2 1-3 1 *"
+    - cron: "17 0-11 4 1 *"
+    # cohort 2: the window is one night, so every hour from the morning before
+    - cron: "17 8-23 1 2 *"
+    - cron: "17 0-11 2 2 *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "auto = what the clock calls for (seal, dry run or nothing); dry-run = a dry run now"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - dry-run
+      write:
+        description: "Load into BigQuery? (default: no — reads the sources and prints the counts)"
+        required: false
+        default: false
+        type: boolean
+      limit:
+        description: "dry-run only: read this many names (empty = all)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  seal:
+    name: 🔏 Capture the inputs of the January test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 🔏 Run the capture
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
+          TFB_JT_SEAL: ${{ vars.TFB_JT_SEAL || 'on' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+          INPUT_LIMIT: ${{ github.event.inputs.limit }}
+        run: |
+          ARGS=(--mode auto --write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            case "${INPUT_MODE:-auto}" in
+              auto|dry-run) ARGS=(--mode "${INPUT_MODE:-auto}") ;;
+              *) echo "::error::mode must be auto or dry-run"; exit 2 ;;
+            esac
+            if [[ "${INPUT_WRITE}" == "true" ]]; then
+              ARGS+=(--write)
+            else
+              echo "No write — reading the sources, loading nothing (tick write=true to load)."
+            fi
+            if [[ -n "${INPUT_LIMIT}" ]]; then
+              [[ "${INPUT_LIMIT}" =~ ^[0-9]{1,5}$ ]] || { echo "::error::limit must be a number"; exit 2; }
+              ARGS+=(--limit "${INPUT_LIMIT}")
+            fi
+          fi
+          set +e
+          python scripts/january_test_seal.py "${ARGS[@]}" 2>&1 | tee january_test_seal.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### 🔏 January Test Sealed Snapshot"
+            echo ""
+            echo '```'
+            tail -n 40 january_test_seal.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"

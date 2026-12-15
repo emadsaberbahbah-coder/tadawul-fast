@@ -1,0 +1,776 @@
+"""january_test_seal 1.0.0 - the sealed snapshot of the January test.
+
+Every symbol here is invented (ZQ...). No real share, book or ranking appears.
+
+S1   the protocol file: draft, two cohorts of 20 NYSE sessions, books add up
+S2   decide(): idle, dry run, seal, refused, never a second seal, cohort order
+S3   numbers: zero and negative are values; the EPS record is the "+1y" one, under either key
+S4   bar facts: 30-session dollar volume (a missing session is zero), momentum t-21 over t-126
+S5   bar rules: bad price, spike and revert, an unadjusted split; a move that persists is kept
+S6   the security contract: every rule, by its label
+S7   the inputs: every rule, by its label; a zero estimate is covered
+S8   one share class per issuer
+S9   percentiles: (average rank - 0.5) / n, ties share
+S10  sectors: the six with most covered names, alphabetical on a tie, fixed for the second cohort
+S11  two per sector; ties go to the larger cap, then to ticker order
+S12  a complete capture: counts, 12 and 12, the funnel adds up
+S13  more than 1% failed names: not complete, nothing ranked; "no data" is not a failure
+S14  a seal needs the cohort's price date and an end before the deadline
+S15  run(): the seal is written last, appends only, and is never replaced
+S16  run(): one dry run a day; a limited one does not count
+S17  run(): the second cohort ranks inside the first seal's sectors
+S18  the manifest: one byte form, one digest, no symbol in it
+S19  the log names no symbol
+S20  a seal that appears while a capture runs wins
+S21  the live source: 404 is "no data", a refused request is retried then "failed", the key never comes back
+S22  split events of a chart answer
+S23  main(): the switch, --limit, a seal without --write
+S24  the pin, the workflow and the append-only source
+"""
+import datetime as dt
+import io
+import json
+import re
+import sys
+import urllib.error
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import archive_symbol_deep as asd  # noqa: E402
+import january_test_seal as jt  # noqa: E402
+
+UTC = dt.timezone.utc
+PRICE_DATE = "2026-12-31"
+HOLIDAYS = {"2027-01-01", "2027-01-18", "2027-02-15"}
+
+
+def proto(**over):
+    p, _sha = jt.load_protocol()
+    p = json.loads(json.dumps(p))
+    p["universe"]["min_list_names"] = 0
+    p.update(over)
+    return p
+
+
+def sessions(n=300, last=PRICE_DATE):
+    out, d = [], dt.date.fromisoformat(last)
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d -= dt.timedelta(days=1)
+    return out[::-1]
+
+
+SESS = sessions()
+
+
+def mk_bars(far=40.0, near=50.0, vol=400000.0, sess=SESS, skip=()):
+    """Flat at `far` until 21 sessions before the end, then flat at `near`."""
+    cut = len(sess) - 1 - 21
+    return [{"date": d, "open": c, "close": c, "adj_close": c, "volume": vol}
+            for i, d in enumerate(sess) for c in [far if i < cut else near] if d not in skip]
+
+
+def mk_fund(sector="Technology", industry="Software", cap=5e9, target=60.0, now=2.1, ago=2.0, analysts=5,
+            issuer="0000000001", split=None, **general):
+    g = {"Type": "Common Stock", "CountryISO": "US", "CurrencyCode": "USD", "Exchange": "NASDAQ",
+         "PrimaryTicker": None, "CIK": issuer, "IsDelisted": False, "Sector": sector, "Industry": industry,
+         "UpdatedAt": "2026-12-30"}
+    g.update(general)
+    trend = {"2027-12-31": {"date": "2027-12-31", "period": "+1y", "epsTrendCurrent": None if now is None else str(now),
+                            "epsTrend90daysAgo": None if ago is None else str(ago),
+                            "earningsEstimateNumberOfAnalysts": None if analysts is None else f"{analysts:.4f}"},
+             "2027-03-31": {"date": "2027-03-31", "period": "+1q", "epsTrendCurrent": "9.9", "epsTrend90daysAgo": "9.9",
+                            "earningsEstimateNumberOfAnalysts": "9.0000"}}
+    return {"General": g, "Highlights": {"MarketCapitalization": cap}, "AnalystRatings": {"TargetPrice": target},
+            "SplitsDividends": {"LastSplitDate": split}, "Earnings": {"Trend": trend}}
+
+
+class Clock:
+    def __init__(self, start, step=1.0):
+        self.t, self.step = start, step
+
+    def __call__(self):
+        self.t += dt.timedelta(seconds=self.step)
+        return self.t
+
+
+class FakeSource:
+    def __init__(self, bars, funds, cal=None):
+        self.b, self.f, self.cal, self.calls = bars, funds, cal if cal is not None else mk_bars(), []
+
+    def _ans(self, status, obj):
+        return {"status": status, "text": json.dumps(obj) if status == "ok" else "", "http": 200, "tries": 1,
+                "endpoint": "fake", "params": "{}", "started_at": "2026-12-31T22:00:00Z",
+                "finished_at": "2026-12-31T22:00:01Z"}
+
+    def bars(self, symbol):
+        self.calls.append(("bars", symbol))
+        if symbol == "SPY":
+            return self._ans("ok", {"bars": self.cal, "splits": []})
+        v = self.b.get(symbol, "no_data")
+        return self._ans(v, None) if isinstance(v, str) else self._ans("ok", v if isinstance(v, dict) else {"bars": v, "splits": []})
+
+    def fundamentals(self, symbol):
+        self.calls.append(("fundamentals", symbol))
+        v = self.f.get(symbol, "no_data")
+        return self._ans(v, None) if isinstance(v, str) else self._ans("ok", v)
+
+    def parse_bars(self, text, now_ts):
+        d = json.loads(text)
+        return d["bars"], [tuple(x) for x in d.get("splits", [])]
+
+
+SECTORS = (("Technology", 5), ("Healthcare", 5), ("Industrials", 4), ("Financial Services", 4),
+           ("Consumer Cyclical", 4), ("Energy", 3), ("Basic Materials", 3), ("Real Estate", 6), ("Utilities", 2))
+SIX = ["Healthcare", "Technology", "Consumer Cyclical", "Financial Services", "Industrials", "Basic Materials"]
+
+
+def world():
+    """36 invented names in nine sectors, every one inside the contract."""
+    names, bars, funds, n = [], {}, {}, 0
+    for si, (sector, count) in enumerate(SECTORS):
+        for k in range(count):
+            n += 1
+            sym = f"ZQ{si}{k:02d}.US"
+            names.append({"symbol": sym, "list_market_cap": 5e9 + n * 1e7, "list_price": 50.0})
+            bars[sym] = mk_bars(far=40.0, near=40.0 + n * 0.25)
+            funds[sym] = mk_fund(sector=sector, cap=5e9 + n * 1e7, target=60.0 + n, now=2.0 + n * 0.01,
+                                 issuer=f"{n:010d}")
+    return names, bars, funds
+
+
+def run_capture(names, bars, funds, p=None, mode="dry_run", cohort=None, fixed=None, clock=None, limit=0, cal=None):
+    src = FakeSource(bars, funds, cal)
+    res = jt.capture(src, names, proto=p or proto(), mode=mode, cohort=cohort, fixed_sectors=fixed,
+                     now_fn=clock or Clock(dt.datetime(2026, 12, 31, 22, 0, tzinfo=UTC)),
+                     sleep=lambda s: None, limit=limit)
+    return res, src
+
+
+def row(res, sym):
+    return next(r for r in res["rows"] if r["symbol"] == sym)
+
+
+# --------------------------------------------------------------------------- S1
+def test_s1_protocol_is_a_draft_with_two_cohorts_of_twenty_sessions():
+    p, digest = jt.load_protocol()
+    assert p["status"] == "draft" and p["version"].startswith("0.")
+    assert re.fullmatch(r"[0-9a-f]{64}", digest)
+    assert digest == jt.sha(jt.PROTOCOL_PATH.read_bytes())
+    assert [c["id"] for c in p["cohorts"]] == [1, 2]
+    for c in p["cohorts"]:
+        assert c["window_start"] == c["price_date"] + "T21:00:00Z"
+        assert c["deadline"] == c["entry"] + "T12:30:00Z"
+        d, n = dt.date.fromisoformat(c["entry"]), 0
+        while d <= dt.date.fromisoformat(c["exit"]):
+            n += d.weekday() < 5 and d.isoformat() not in HOLIDAYS
+            d += dt.timedelta(days=1)
+        assert n == 20
+        assert c["price_date"] < c["entry"] < c["exit"] < c["reconcile_by"]
+    b = p["books"]
+    assert b["names"] == p["ranking"]["sectors"] * p["ranking"]["per_sector"] == 12
+    assert abs(b["names"] * b["weight"] + b["cash"] - 1.0) < 1e-12
+    assert p["result"]["pass_mean_excess_pp"] == 0.50 and b["cost_per_side"] == 0.003
+    assert p["universe"]["excluded_sectors"] == ["Real Estate"]
+    assert "Asset Management" in p["universe"]["excluded_industries"]
+
+
+def test_s1_the_protocol_names_no_share():
+    text = jt.PROTOCOL_PATH.read_text(encoding="utf-8")
+    assert not re.search(r"\b[A-Z]{1,5}\.US\b", text)
+
+
+# --------------------------------------------------------------------------- S2
+def test_s2_decide():
+    p = proto()
+    frozen = proto(status="frozen")
+    at = lambda s: jt.parse_ts(s)  # noqa: E731
+    assert jt.decide(p, at("2026-12-15T10:00:00Z"), [], False)[0] == "idle"
+    assert jt.decide(p, at("2026-12-17T03:00:00Z"), [], False)[0] == "dry_run"
+    assert jt.decide(p, at("2026-12-17T03:00:00Z"), [], True)[0] == "idle"
+    assert jt.decide(p, at("2026-12-15T10:00:00Z"), [], False, forced="dry-run")[0] == "dry_run"
+    # the window is [window_start, deadline)
+    assert jt.decide(frozen, at("2026-12-31T20:59:59Z"), [], False)[0] == "idle"
+    mode, cohort, _why = jt.decide(frozen, at("2026-12-31T21:00:00Z"), [], False)
+    assert mode == "seal" and cohort["id"] == 1
+    assert jt.decide(frozen, at("2027-01-04T12:29:59Z"), [], False)[0] == "seal"
+    assert jt.decide(frozen, at("2027-01-04T12:30:00Z"), [], False)[0] == "idle"
+    # a draft never seals; a seal is never replaced; the second cohort needs the first
+    assert jt.decide(p, at("2027-01-02T00:00:00Z"), [], False)[0] == "refused"
+    assert jt.decide(frozen, at("2027-01-02T00:00:00Z"), [1], False)[0] == "idle"
+    assert jt.decide(frozen, at("2027-02-01T22:00:00Z"), [], False)[0] == "refused"
+    mode, cohort, _why = jt.decide(frozen, at("2027-02-01T22:00:00Z"), [1], False)
+    assert mode == "seal" and cohort["id"] == 2
+    assert jt.decide(frozen, at("2027-02-01T22:00:00Z"), [1, 2], False)[0] == "idle"
+
+
+# --------------------------------------------------------------------------- S3
+def test_s3_zero_and_negative_are_values_absent_is_missing():
+    assert jt.num("0") == 0.0 and jt.num(0) == 0.0 and jt.num("-1.5") == -1.5 and jt.num("0.0000") == 0.0
+    for missing in (None, "", "NA", "nan", "inf", True, [], "1,2"):
+        assert jt.num(missing) is None
+
+
+def test_s3_the_eps_record_is_the_next_fiscal_year_under_either_key():
+    obj = mk_fund(now=0, ago=-0.25, analysts=3, split="2025-03-31")
+    a = jt.parse_fundamentals(obj, "+1y")
+    assert (a["eps_now"], a["eps_90"], a["eps_analysts"]) == (0.0, -0.25, 3.0)
+    assert a["eps_period"] == "+1y" and a["fiscal_end"] == "2027-12-31" and a["last_split_date"] == "2025-03-31"
+    flat = dict(obj)
+    flat["Earnings::Trend"] = flat.pop("Earnings")["Trend"]
+    assert jt.parse_fundamentals(flat, "+1y") == a
+    assert jt.parse_fundamentals({"General": {}}, "+1y")["eps_now"] is None
+    assert jt.parse_fundamentals(None, "+1y")["sec_type"] is None
+    gone = mk_fund()
+    del gone["Earnings"]["Trend"]["2027-12-31"]
+    b = jt.parse_fundamentals(gone, "+1y")
+    assert b["eps_period"] is None and b["eps_now"] is None and b["fiscal_end"] is None
+
+
+# --------------------------------------------------------------------------- S4
+def test_s4_dollar_volume_counts_a_missing_session_as_zero():
+    full = jt.bar_facts(mk_bars(far=50.0, near=50.0, vol=200000.0), [], SESS, PRICE_DATE, proto())
+    assert full["dollar_volume"] == pytest.approx(50.0 * 200000.0) and full["bars_30"] == 30
+    gap = jt.bar_facts(mk_bars(far=50.0, near=50.0, vol=200000.0, skip=(SESS[-5], SESS[-6], SESS[-7])), [], SESS,
+                       PRICE_DATE, proto())
+    assert gap["bars_30"] == 27 and gap["dollar_volume"] == pytest.approx(50.0 * 200000.0 * 27 / 30)
+
+
+def test_s4_momentum_is_t_minus_21_over_t_minus_126():
+    bars = mk_bars()
+    for i, b in enumerate(bars):
+        b["adj_close"] = 100.0 + i
+    f = jt.bar_facts(bars, [], SESS, PRICE_DATE, proto())
+    t = len(SESS) - 1
+    assert f["momentum"] == pytest.approx((100.0 + t - 21) / (100.0 + t - 126) - 1.0)
+    assert f["history"] == 300 and f["has_price_date"] and f["close"] == 50.0
+    assert jt.bar_facts(mk_bars(skip=(SESS[t - 126],)), [], SESS, PRICE_DATE, proto())["momentum"] is None
+    late = jt.bar_facts(mk_bars(skip=(PRICE_DATE,)), [], SESS, PRICE_DATE, proto())
+    assert not late["has_price_date"] and late["close"] is None
+
+
+# --------------------------------------------------------------------------- S5
+def test_s5_bar_rules():
+    ok = mk_bars(far=40.0, near=40.0)
+    assert jt.bar_error(ok, [], 50.0) is None
+    bad = mk_bars(far=40.0, near=40.0)
+    bad[100]["adj_close"] = None
+    assert jt.bar_error(bad, [], 50.0) == "price"
+    spike = mk_bars(far=40.0, near=40.0)
+    spike[100]["adj_close"] = 80.0                       # +100%, back the next session
+    assert jt.bar_error(spike, [], 50.0) == "spike"
+    gap = mk_bars(far=40.0, near=40.0)
+    for b in gap[100:]:
+        b["adj_close"] = 70.0                            # +75% that stays: a real move
+    assert jt.bar_error(gap, [], 50.0) is None
+    half = mk_bars(far=40.0, near=40.0)
+    for b in half[150:]:
+        b["adj_close"] = 20.0                            # a 2-for-1 the series did not absorb
+    assert jt.bar_error(half, [(half[150]["date"], 2.0)], 50.0) == "split"
+    assert jt.bar_error(ok, [(ok[150]["date"], 2.0)], 50.0) is None   # absorbed: no jump
+
+
+# --------------------------------------------------------------------------- S6
+BASE = {"symbol": "ZQ900.US", "list_market_cap": 5e9, "list_price": 50.0, "bars_status": "ok",
+        "fundamentals_status": "ok", "sec_type": "Common Stock", "country": "US", "currency": "USD",
+        "exchange": "NYSE", "delisted": False, "primary_ticker": "ZQ900.US", "sector": "Technology",
+        "industry": "Software", "has_price_date": True, "history": 252, "bar_error": None, "close": 10.0,
+        "market_cap": 1e9, "bars_30": 25, "dollar_volume": 5e6}
+
+
+@pytest.mark.parametrize("change,label", [
+    ({}, None),
+    ({"list_market_cap": 6.9e8}, "prescreen_cap"), ({"list_market_cap": 3.1e10}, "prescreen_cap"),
+    ({"list_market_cap": None}, "prescreen_cap"), ({"list_price": 6.99}, "prescreen_price"),
+    ({"bars_status": "failed"}, "request_failed_bars"), ({"fundamentals_status": "failed"}, "request_failed_fundamentals"),
+    ({"fundamentals_status": "no_data"}, "no_fundamentals"), ({"bars_status": "no_data"}, "no_bars"),
+    ({"sec_type": "ETF"}, "security_type"), ({"sec_type": "Preferred Stock"}, "security_type"),
+    ({"country": "CA"}, "country"), ({"currency": "CAD"}, "currency"), ({"exchange": "PINK"}, "exchange"),
+    ({"exchange": "nasdaq"}, None), ({"delisted": True}, "delisted"),
+    ({"primary_ticker": "ZQ901.US"}, "not_primary_ticker"), ({"primary_ticker": None}, None),
+    ({"sector": None}, "sector_missing"),
+    ({"industry": "Asset Management"}, "industry_excluded"), ({"industry": "Shell Companies"}, "industry_excluded"),
+    ({"has_price_date": False}, "no_bar_at_price_date"), ({"history": 251}, "history"),
+    ({"bar_error": "spike"}, "bar_error_spike"), ({"close": 9.99}, "price_floor"),
+    ({"market_cap": 9.9e8}, "cap_band"), ({"market_cap": 2.01e10}, "cap_band"), ({"market_cap": None}, "cap_band"),
+    ({"bars_30": 24}, "liquidity_bars"), ({"dollar_volume": 4999999.0}, "liquidity"),
+])
+def test_s6_the_security_contract(change, label):
+    assert jt.eligibility_fail(dict(BASE, **change), proto()) == label
+
+
+# --------------------------------------------------------------------------- S7
+COVER = dict(BASE, eps_now=2.1, eps_90=2.0, fiscal_end="2027-12-31", eps_analysts=3.0, last_split_date=None,
+             momentum=0.1, target=12.0)
+
+
+@pytest.mark.parametrize("change,label", [
+    ({}, None),
+    ({"sector": "Real Estate"}, "sector_excluded"),
+    ({"eps_now": None}, "eps_missing"), ({"eps_90": None}, "eps_missing"), ({"fiscal_end": None}, "eps_missing"),
+    ({"eps_now": 0.0}, None), ({"eps_90": 0.0}, None), ({"eps_now": -0.4, "eps_90": -0.9}, None),
+    ({"eps_analysts": 2.0}, "eps_analysts"), ({"eps_analysts": None}, "eps_analysts"),
+    ({"last_split_date": "2026-11-20"}, "split_recent"), ({"last_split_date": "2026-09-22"}, "split_recent"),
+    ({"last_split_date": "2026-09-21"}, None),
+    ({"momentum": None}, "momentum_bars"), ({"momentum": 0.0}, None),
+    ({"target": None}, "target_missing"), ({"target": 0.0}, "target_missing"),
+])
+def test_s7_the_inputs(change, label):
+    r = dict(COVER, **change)
+    assert jt.coverage_fail(r, proto(), "2026-12-31") == label
+    if label is None:
+        assert r["revision"] == pytest.approx((r["eps_now"] - r["eps_90"]) / r["close"])
+        assert r["upside"] == pytest.approx(r["target"] / r["close"] - 1.0)
+
+
+# --------------------------------------------------------------------------- S8
+def test_s8_one_share_class_per_issuer():
+    rows = [{"symbol": "ZQ1A.US", "fail": None, "issuer_number": "77", "dollar_volume": 6e6},
+            {"symbol": "ZQ1B.US", "fail": None, "issuer_number": "77", "dollar_volume": 9e6},
+            {"symbol": "ZQ2A.US", "fail": None, "issuer_number": "78", "dollar_volume": 1e6},
+            {"symbol": "ZQ3A.US", "fail": "history", "issuer_number": "77", "dollar_volume": 9e9},
+            {"symbol": "ZQ4A.US", "fail": None, "issuer_number": None, "dollar_volume": 1.0},
+            {"symbol": "ZQ4B.US", "fail": None, "issuer_number": None, "dollar_volume": 2.0}]
+    jt.share_classes(rows)
+    assert [r["fail"] for r in rows] == ["share_class", None, None, "history", None, None]
+
+
+# --------------------------------------------------------------------------- S9
+def test_s9_percentiles():
+    p = jt.percentiles({"a": 1.0, "b": 2.0, "c": 2.0, "d": 5.0})
+    assert p == {"a": pytest.approx(0.125), "b": pytest.approx(0.5), "c": pytest.approx(0.5), "d": pytest.approx(0.875)}
+    assert jt.percentiles({"x": 3.0}) == {"x": 0.5}
+    assert jt.percentiles({}) == {}
+
+
+# --------------------------------------------------------------------------- S10 / S11 / S12
+def test_s12_a_complete_capture():
+    names, bars, funds = world()
+    res, src = run_capture(names, bars, funds)
+    assert res["complete"] and res["reason"] is None and res["price_date"] == PRICE_DATE
+    assert res["counts"] == {"screened": 36, "candidates": 36, "failed": 0, "eligible": 36, "covered": 30, "ranked": 25}
+    assert res["sectors"] == SIX                                           # S10: counts, then the alphabet
+    assert res["sector_counts"]["Energy"] == res["sector_counts"]["Basic Materials"] == 3
+    assert "Real Estate" not in res["sector_counts"]
+    assert sum(res["funnel"].values()) == 36
+    assert res["funnel"] == {"ranked": 25, "sector_excluded": 6, "sector_not_chosen": 5}
+    chal = [r for r in res["rows"] if r["sel_challenger"]]
+    comp = [r for r in res["rows"] if r["sel_comparator"]]
+    assert len(chal) == len(comp) == 12
+    for book in (chal, comp):
+        assert sorted({r["sector"] for r in book}) == sorted(SIX)
+        assert all(sum(1 for r in book if r["sector"] == s) == 2 for s in SIX)
+    # inside a sector the later names carry the larger factors, so they lead both books
+    tech = sorted((r for r in res["rows"] if r["sector"] == "Technology"), key=lambda r: r["symbol"])
+    assert [r["rank_challenger"] for r in tech] == [5, 4, 3, 2, 1]
+    assert [r["sel_challenger"] for r in tech] == [False, False, False, True, True]
+    assert tech[-1]["score_challenger"] == pytest.approx(0.9) and tech[0]["pct_upside"] == pytest.approx(0.1)
+    assert ("bars", "SPY") == src.calls[0] and len(src.calls) == 1 + 2 * 36
+
+
+def test_s10_fixed_sectors_are_reused():
+    names, bars, funds = world()
+    fixed = ["Energy", "Utilities", "Technology", "Healthcare", "Industrials", "Basic Materials"]
+    res, _src = run_capture(names, bars, funds, fixed=fixed)
+    assert res["sectors"] == fixed
+    assert sum(1 for r in res["rows"] if r["sel_challenger"]) == 12
+    assert {r["sector"] for r in res["rows"] if r["sel_comparator"]} == set(fixed)
+
+
+def test_s11_ties_go_to_the_larger_cap_then_to_ticker_order():
+    p = proto()
+    group = [dict(symbol=s, sector="Technology", revision=0.01, momentum=0.1, upside=0.2, market_cap=c)
+             for s, c in (("ZQB.US", 5e9), ("ZQA.US", 5e9), ("ZQC.US", 7e9), ("ZQD.US", 3e9))]
+    jt.rank_and_select(group, ["Technology"], p)
+    by = {r["symbol"]: r for r in group}
+    assert [by[s]["rank_challenger"] for s in ("ZQC.US", "ZQA.US", "ZQB.US", "ZQD.US")] == [1, 2, 3, 4]
+    assert [s for s, r in by.items() if r["sel_comparator"]] == ["ZQA.US", "ZQC.US"] or \
+        sorted(s for s, r in by.items() if r["sel_comparator"]) == ["ZQA.US", "ZQC.US"]
+    assert all(r["score_challenger"] == 0.5 for r in group)
+    one = [dict(symbol="ZQE.US", sector="Energy", revision=0.0, momentum=0.0, upside=0.0, market_cap=1e9)]
+    jt.rank_and_select(one, ["Energy", "Utilities"], p)                    # a thin sector: one slot stays cash
+    assert one[0]["sel_challenger"] and one[0]["rank_comparator"] == 1
+
+
+# --------------------------------------------------------------------------- S13
+def test_s13_too_many_failed_names_is_not_a_capture_and_nothing_is_ranked():
+    names, bars, funds = world()
+    bars[names[0]["symbol"]] = "failed"
+    res, _src = run_capture(names, bars, funds)
+    assert not res["complete"] and "1 of 36 names failed" in res["reason"]
+    assert res["counts"]["failed"] == 1 and res["counts"]["ranked"] == 0
+    assert not any(r["sel_challenger"] or r["sel_comparator"] or r["ranked"] for r in res["rows"])
+    assert row(res, names[0]["symbol"])["fail"] == "request_failed_bars"
+    assert res["funnel"]["capture_incomplete"] == res["counts"]["covered"]
+
+
+def test_s13_no_data_is_an_answer_not_a_failure():
+    names, bars, funds = world()
+    bars[names[0]["symbol"]] = "no_data"
+    funds[names[1]["symbol"]] = "no_data"
+    bars[names[2]["symbol"]] = []                                      # an answer with no bar in it
+    funds[names[3]["symbol"]] = {}                                     # an empty answer
+    res, _src = run_capture(names, bars, funds)
+    assert res["complete"] and res["counts"]["failed"] == 0
+    assert [row(res, names[i]["symbol"])["fail"] for i in range(4)] == ["no_bars", "no_fundamentals", "no_bars", "no_fundamentals"]
+
+
+def test_s13_a_short_list_and_a_silent_calendar_stop_before_any_name():
+    names, bars, funds = world()
+    p = proto()
+    p["universe"]["min_list_names"] = 37
+    res, src = run_capture(names, bars, funds, p=p)
+    assert not res["complete"] and res["reason"] == "the universe list is short" and src.calls == []
+    res, src = run_capture(names, bars, funds, cal=mk_bars()[:100])
+    assert not res["complete"] and res["reason"] == "the calendar did not answer" and len(src.calls) == 1
+
+
+# --------------------------------------------------------------------------- S14
+def test_s14_a_seal_needs_the_cohorts_price_date_and_an_end_before_the_deadline():
+    names, bars, funds = world()
+    p = proto(status="frozen")
+    c1, c2 = p["cohorts"]
+    res, _ = run_capture(names, bars, funds, p=p, mode="seal", cohort=c1)
+    assert res["complete"]
+    res, _ = run_capture(names, bars, funds, p=p, mode="seal", cohort=c2)
+    assert not res["complete"] and res["reason"] == "the price date found is 2026-12-31; the cohort's is 2027-02-01"
+    slow = Clock(dt.datetime(2027, 1, 4, 12, 0, tzinfo=UTC), step=60.0)    # some 39 clock readings: past 12:30
+    res, _ = run_capture(names, bars, funds, p=p, mode="seal", cohort=c1, clock=slow)
+    assert not res["complete"] and res["reason"] == "the capture ended after the deadline"
+    crawl = Clock(dt.datetime(2026, 12, 31, 22, 0, tzinfo=UTC), step=900.0)    # more than nine hours
+    res, _ = run_capture(names, bars, funds, p=p, mode="dry_run", clock=crawl)
+    assert not res["complete"] and "hours; the limit is 6" in res["reason"]
+
+
+# --------------------------------------------------------------------------- the archive, in memory
+class Store:
+    def __init__(self, names):
+        self.names, self.tables, self.loads, self.hook = names, {}, [], None
+
+    def table_exists(self, session, project, dataset, table):
+        return table in self.tables
+
+    def ensure_table(self, session, project, dataset, table, spec=None):
+        assert spec is jt.TABLES[table]
+        self.tables.setdefault(table, [])
+        return True
+
+    def load(self, session, project, dataset, location, table, day, rows, run_id, schema=None,
+             disposition="WRITE_TRUNCATE", **_kw):
+        assert disposition == "WRITE_APPEND" and day is None and schema is jt.TABLES[table][0]
+        fields = {f["name"]: f for f in schema}
+        for r in rows:
+            assert set(r) <= set(fields), sorted(set(r) - set(fields))
+            assert all(r.get(n) is not None for n, f in fields.items() if f["mode"] == "REQUIRED"), table
+        self.tables[table].extend(json.loads(json.dumps(rows)))
+        self.loads.append(table)
+        if self.hook:
+            self.hook(table)
+        return len(rows)
+
+    def run_query(self, session, project, location, sql):
+        attempts = self.tables.get(jt.TABLE_ATTEMPTS, [])
+        if jt.UNIVERSE_TABLE in sql:
+            return [{"symbol": n["symbol"], "cap": str(n["list_market_cap"]), "px": str(n["list_price"]),
+                     "snap": "2026-12-30"} for n in self.names]
+        if "COUNT(*)" in sql:
+            day = re.search(r"DATE '(\d{4}-\d{2}-\d{2})'", sql).group(1)
+            n = sum(1 for a in attempts if a["mode"] == "dry_run" and a["complete"] and a["started_at"].startswith(day)
+                    and not str(a.get("reason") or "").startswith("limited"))
+            return [{"n": str(n)}]
+        return [{"cohort": str(a["cohort"]), "manifest": a["manifest"]} for a in attempts
+                if a["sealed"] and a["complete"] and a["mode"] == "seal"]
+
+
+@pytest.fixture()
+def store(monkeypatch):
+    names, bars, funds = world()
+    st = Store(names)
+    for name in ("table_exists", "ensure_table", "load", "run_query"):
+        monkeypatch.setattr(asd, name, getattr(st, name))
+    st.bars, st.funds, st.sources = bars, funds, []
+
+    def source_for(_proto):
+        st.sources.append(FakeSource(st.bars, st.funds))
+        return st.sources[-1]
+
+    def go(when, p=None, **kw):
+        p = p or proto(status="frozen")
+        return jt.run(None, source_for, proto=p, proto_sha="ab" * 32, project="p", dataset="d", location="US",
+                      now_fn=Clock(jt.parse_ts(when)), sleep=lambda s: None, run_id="77", commit="c0ffee", **kw)
+
+    st.go = go
+    return st
+
+
+# --------------------------------------------------------------------------- S15
+def test_s15_the_seal_is_written_last_appended_and_never_replaced(store, capsys):
+    assert store.go("2026-12-31T22:00:00Z") == 2                       # a seal needs --write
+    assert store.tables == {} and store.sources == []
+    assert store.go("2026-12-31T22:00:00Z", write=True) == 0
+    assert store.loads == [jt.TABLE_RAW, jt.TABLE_NAMES, jt.TABLE_ATTEMPTS]
+    (a,) = store.tables[jt.TABLE_ATTEMPTS]
+    assert a["sealed"] and a["complete"] and a["mode"] == "seal" and a["cohort"] == 1 and a["price_date"] == PRICE_DATE
+    assert (a["screened"], a["candidates"], a["failed"], a["eligible"], a["covered"], a["ranked"]) == (36, 36, 0, 36, 30, 25)
+    assert a["protocol_sha256"] == "ab" * 32 and a["script_version"] == jt.__version__ and a["code_commit"] == "c0ffee"
+    assert a["manifest_sha256"] == jt.sha(a["manifest"].encode("utf-8"))
+    assert f"manifest sha256 {a['manifest_sha256']}" in capsys.readouterr().err
+    assert len(store.tables[jt.TABLE_RAW]) == 1 + 2 * 36 and len(store.tables[jt.TABLE_NAMES]) == 36
+    assert {r["capture_id"] for t in (jt.TABLE_RAW, jt.TABLE_NAMES) for r in store.tables[t]} == {a["capture_id"]}
+    raw = store.tables[jt.TABLE_RAW][1]
+    assert raw["payload_sha256"] == jt.sha(raw["payload"].encode("utf-8")) and raw["grp"] == "bars"
+    assert sum(1 for r in store.tables[jt.TABLE_NAMES] if r["sel_challenger"]) == 12
+    # the next run of the window reads nothing and writes nothing
+    before = json.dumps(store.tables, sort_keys=True)
+    assert store.go("2027-01-02T09:00:00Z", write=True) == 0
+    assert len(store.sources) == 1 and json.dumps(store.tables, sort_keys=True) == before
+
+
+def test_s15_a_draft_protocol_never_seals(store):
+    assert store.go("2026-12-31T22:00:00Z", p=proto(), write=True) == 1
+    assert store.tables == {} and store.sources == []
+
+
+def test_s15_an_incomplete_capture_is_recorded_and_the_next_run_tries_again(store):
+    sym = store.names[0]["symbol"]
+    store.bars[sym] = "failed"
+    assert store.go("2026-12-31T22:00:00Z", write=True) == 1
+    (a,) = store.tables[jt.TABLE_ATTEMPTS]
+    assert not a["sealed"] and not a["complete"] and "names failed" in a["reason"]
+    assert not any(r["sel_challenger"] for r in store.tables[jt.TABLE_NAMES])
+    store.bars[sym] = mk_bars(far=40.0, near=40.25)
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0
+    first, second = store.tables[jt.TABLE_ATTEMPTS]
+    assert second["sealed"] and second["capture_id"] != first["capture_id"]
+
+
+# --------------------------------------------------------------------------- S16
+def test_s16_one_dry_run_a_day_and_a_limited_one_does_not_count(store, capsys):
+    p = proto()
+    assert store.go("2026-12-17T03:00:00Z", p=p) == 0                   # no --write: read, nothing loaded
+    assert store.tables == {} and "nothing was loaded" in capsys.readouterr().err
+    assert store.go("2026-12-17T04:00:00Z", p=p, forced="dry-run", write=True, limit=5) == 0
+    (lim,) = store.tables[jt.TABLE_ATTEMPTS]
+    assert lim["mode"] == "dry_run" and not lim["sealed"] and lim["reason"] == "limited to 5 names"
+    assert lim["candidates"] == 5 and lim["cohort"] is None
+    assert sum(1 for r in store.tables[jt.TABLE_NAMES] if r["first_failing_rule"] == "outside_limit") == 31
+    assert store.go("2026-12-17T05:00:00Z", p=p, write=True) == 0       # the limited one did not count
+    full = store.tables[jt.TABLE_ATTEMPTS][1]
+    assert full["complete"] and not full["sealed"] and full["reason"] is None and full["candidates"] == 36
+    n = len(store.sources)
+    assert store.go("2026-12-17T15:00:00Z", p=p, write=True) == 0       # today's is done: idle
+    assert len(store.sources) == n and len(store.tables[jt.TABLE_ATTEMPTS]) == 2
+    assert store.go("2026-12-20T03:00:00Z", p=p, write=True) == 0       # not a dry-run date: idle
+    assert len(store.sources) == n
+
+
+# --------------------------------------------------------------------------- S17
+def test_s17_the_second_cohort_ranks_inside_the_first_seals_sectors(store):
+    assert store.go("2027-02-01T22:00:00Z", write=True) == 1            # no first seal: refused
+    assert store.sources == []
+    assert store.go("2026-12-31T22:00:00Z", write=True) == 0
+    first = json.loads(store.tables[jt.TABLE_ATTEMPTS][0]["manifest"])
+    assert first["sectors"] == SIX
+    # by February the counts have moved: Energy now has more covered names than Basic Materials
+    for n in store.names:
+        if store.funds[n["symbol"]]["General"]["Sector"] == "Basic Materials":
+            store.funds[n["symbol"]]["AnalystRatings"]["TargetPrice"] = None
+    feb = sessions(last="2027-02-01")
+    for sym in list(store.bars):
+        store.bars[sym] = mk_bars(far=40.0, near=41.0, sess=feb)
+    store.sources.clear()
+
+    def source_for(_p):
+        store.sources.append(FakeSource(store.bars, store.funds, cal=mk_bars(sess=feb)))
+        return store.sources[-1]
+
+    rc = jt.run(None, source_for, proto=proto(status="frozen"), proto_sha="ab" * 32, project="p", dataset="d",
+                location="US", write=True, now_fn=Clock(jt.parse_ts("2027-02-01T22:00:00Z")), sleep=lambda s: None)
+    assert rc == 0
+    second = store.tables[jt.TABLE_ATTEMPTS][1]
+    m = json.loads(second["manifest"])
+    assert second["sealed"] and second["cohort"] == 2 and m["sectors"] == SIX and m["price_date"] == "2027-02-01"
+    assert m["sector_counts"].get("Basic Materials") is None and m["selected"]["challenger"] == 10
+
+
+# --------------------------------------------------------------------------- S18 / S19
+def test_s18_the_manifest_has_one_byte_form_and_no_symbol(store, capsys):
+    assert jt.canonical({"b": 1, "a": [1.5, "é"]}) == '{"a":[1.5,"é"],"b":1}'.encode("utf-8")
+    assert store.go("2026-12-31T22:00:00Z", write=True) == 0
+    a = store.tables[jt.TABLE_ATTEMPTS][0]
+    m = json.loads(a["manifest"])
+    assert jt.canonical(m).decode("utf-8") == a["manifest"]
+    assert set(m["digests"]) == {"raw", "names", "rankings", "selections"}
+    assert all(re.fullmatch(r"[0-9a-f]{64}", d) for d in m["digests"].values())
+    assert m["selected"] == {"challenger": 12, "comparator": 12, "shared": 12}
+    assert m["protocol_status"] == "frozen" and m["mode"] == "seal" and m["cohort"] == 1
+    assert m["universe_snapshot"] == "2026-12-30" and m["counts"]["covered"] == 30
+    log = capsys.readouterr().err
+    for n in store.names:                                               # S19
+        base = n["symbol"].split(".")[0]
+        assert base not in a["manifest"] and base not in log
+    assert "books: challenger 12, comparator 12, shared 12" in log and "sectors: Healthcare 5, Technology 5" in log
+
+
+def test_s18_the_digests_follow_the_content():
+    names, bars, funds = world()
+    p = proto()
+
+    def digests(b, f):
+        res, _ = run_capture(names, b, f, p=p)
+        rows = [jt.name_row(r, "id-1", "2026-12-31") for r in res["rows"]]
+        return jt.build_manifest(res, proto=p, proto_sha="00", capture_id="id-1", mode="dry_run", cohort=None,
+                                 names=rows, universe_snapshot=None, commit="")["digests"]
+
+    one, two = digests(bars, funds), digests(bars, funds)
+    assert one == two
+    moved = json.loads(json.dumps(funds))
+    last = names[4]["symbol"]                                           # the leader of its sector loses its target edge
+    moved[last]["AnalystRatings"]["TargetPrice"] = 1.0
+    three = digests(bars, moved)
+    assert three["selections"] != one["selections"] and three["rankings"] != one["rankings"]
+    assert three["raw"] != one["raw"] and three["names"] != one["names"]
+
+
+# --------------------------------------------------------------------------- S20
+def test_s20_a_seal_that_appears_while_a_capture_runs_wins(store):
+    def other_run_seals(table):
+        if table == jt.TABLE_NAMES and not store.tables.get(jt.TABLE_ATTEMPTS):
+            store.tables.setdefault(jt.TABLE_ATTEMPTS, []).append(
+                {"capture_id": "jt-other", "mode": "seal", "cohort": 1, "complete": True, "sealed": True,
+                 "manifest": "{}", "started_at": "2026-12-31T21:30:00Z", "reason": None})
+
+    store.hook = other_run_seals
+    assert store.go("2026-12-31T22:00:00Z", write=True) == 0
+    other, mine = store.tables[jt.TABLE_ATTEMPTS]
+    assert other["capture_id"] == "jt-other" and mine["complete"] and not mine["sealed"]
+    assert mine["reason"] == "a seal appeared while this capture ran; this one is not the seal"
+
+
+# --------------------------------------------------------------------------- S21 / S22
+class Resp:
+    def __init__(self, body):
+        self.body = body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def read(self):
+        return self.body.encode("utf-8")
+
+
+def live(script):
+    seen, naps = [], []
+
+    def opener(req, timeout):
+        seen.append(req.full_url)
+        step = script[min(len(seen) - 1, len(script) - 1)]
+        if isinstance(step, int):
+            raise urllib.error.HTTPError(req.full_url, step, "x", {}, io.BytesIO(b""))
+        if isinstance(step, Exception):
+            raise step
+        return Resp(step)
+
+    src = jt.LiveSource("SECRETKEY", proto(), opener=opener, sleep=naps.append,
+                        now_fn=lambda: dt.datetime(2026, 12, 31, 22, 0, tzinfo=UTC))
+    return src, seen, naps
+
+
+def test_s21_the_live_source():
+    src, seen, naps = live(['{"General": {}}'])
+    a = src.fundamentals("ZQ001.US")
+    assert a["status"] == "ok" and a["tries"] == 1 and a["text"] == '{"General": {}}' and naps == []
+    assert "fundamentals/ZQ001.US?" in seen[0] and "filter=General%2CHighlights" in seen[0]
+    assert "SECRETKEY" in seen[0] and "SECRETKEY" not in json.dumps(a)
+    assert json.loads(a["params"]) == {"filter": proto()["fields"]["fundamentals_filter"]}
+
+    src, seen, naps = live([404])
+    a = src.fundamentals("ZQ001.US")
+    assert (a["status"], a["tries"], a["http"], a["text"]) == ("no_data", 1, 404, "") and naps == []
+
+    src, seen, naps = live([500])
+    a = src.fundamentals("ZQ001.US")
+    assert (a["status"], a["tries"], a["http"]) == ("failed", 3, 500) and naps == [1.5, 3.0, 4.5]
+
+    src, seen, naps = live([TimeoutError("SECRETKEY in a url"), "not json", '{"ok": 1}'])
+    a = src.fundamentals("ZQ001.US")
+    assert (a["status"], a["tries"]) == ("ok", 3) and "SECRETKEY" not in json.dumps(a)
+
+    src, seen, naps = live([429, '{"chart": {"result": null}}'])
+    a = src.bars("ZQ001.US")                                            # the second host answers
+    assert a["status"] == "ok" and a["tries"] == 2 and naps == []
+    assert seen[0].startswith("https://query1.") and seen[1].startswith("https://query2.") and "/chart/ZQ001?" in seen[0]
+    assert src.parse_bars(a["text"], 0) == ([], [])
+    p = json.loads(a["params"])
+    assert p["interval"] == "1d" and p["period2"] - p["period1"] == 421 * 86400
+
+
+def test_s22_split_events():
+    ts = int(dt.datetime(2026, 6, 15, 13, 30, tzinfo=UTC).timestamp())
+    payload = {"chart": {"result": [{"events": {"splits": {
+        "a": {"date": ts, "numerator": 2, "denominator": 1}, "b": {"date": ts + 86400, "numerator": 1, "denominator": 10},
+        "c": {"date": ts, "numerator": 1, "denominator": 1}, "d": {"date": "x"}}}}]}}
+    assert jt.yahoo_splits(payload) == [("2026-06-15", 2.0), ("2026-06-16", 0.1)]
+    assert jt.yahoo_splits({}) == [] and jt.yahoo_splits({"chart": {"result": None}}) == []
+
+
+# --------------------------------------------------------------------------- S23
+def test_s23_main(monkeypatch, capsys):
+    def boom(*a, **k):
+        raise AssertionError("nothing may be read")
+
+    monkeypatch.setenv("TFB_JT_SEAL", "off")
+    assert jt.main([], session=object(), source_for=boom) == 0
+    assert "TFB_JT_SEAL is off" in capsys.readouterr().err
+    monkeypatch.setenv("TFB_JT_SEAL", "on")
+    assert jt.main(["--limit", "5"], session=object(), source_for=boom) == 2
+    monkeypatch.delenv("EODHD_API_KEY", raising=False)
+    assert jt.main([], session=object()) == 2
+    assert "EODHD_API_KEY is missing" in capsys.readouterr().err
+
+
+def test_s23_main_keeps_the_key_out_of_the_log(monkeypatch, capsys):
+    monkeypatch.setenv("TFB_JT_SEAL", "on")
+    monkeypatch.setenv("EODHD_API_KEY", "SECRETKEY")
+
+    def broken(*a, **k):
+        raise RuntimeError("GET https://x/?api_token=SECRETKEY failed")
+
+    monkeypatch.setattr(asd, "table_exists", broken)
+    assert jt.main([], session=object(), source_for=lambda p: None) == 1
+    err = capsys.readouterr().err
+    assert "stopped: RuntimeError" in err and "SECRETKEY" not in err
+
+
+# --------------------------------------------------------------------------- S24
+def test_s24_pin_workflow_and_append_only_source():
+    assert jt.__version__ == "1.0.0"
+    pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
+    assert '("january_test_seal", "1.0.0",' in pins
+    src = (ROOT / "scripts" / "january_test_seal.py").read_text(encoding="utf-8")
+    for word in ("WRITE_TRUNCATE", "DELETE FROM", "DROP TABLE", "TRUNCATE TABLE", "CREATE OR REPLACE"):
+        assert word not in src
+    assert src.count('disposition="WRITE_APPEND"') == 3
+    wf = (ROOT / ".github" / "workflows" / "january_test_seal.yml").read_text(encoding="utf-8")
+    crons = re.findall(r'cron: "([^"]+)"', wf)
+    assert len(crons) == len(set(crons)) >= 6
+    days = {(c.split()[2], c.split()[3]) for c in crons}
+    assert {("31", "12"), ("4", "1"), ("1", "2"), ("2", "2")} <= days   # both windows, to their last morning
+    assert any(d == "16-19" and m == "12" for d, m in days)             # the dry-run dates
+    assert "scripts/january_test_seal.py" in wf and "--write" in wf
+    assert "contents: read" in wf and "actions: write" not in wf and "contents: write" not in wf
+    assert "cancel-in-progress: false" in wf
+    for schema, part, cluster, _desc in jt.TABLES.values():
+        names = [f["name"] for f in schema]
+        assert len(names) == len(set(names)) and set(cluster) <= set(names) and (part is None or part in names)
+    # the loader refuses a table whose columns differ, so the columns are pinned: change them only with new tables
+    cols = {t: [f["name"] + ":" + f["type"] + ":" + f["mode"] for f in spec[0]] for t, spec in jt.TABLES.items()}
+    assert jt.sha(jt.canonical(cols)) == "79abd35ce281e87b8f7cb103935a7c1a8815a35e872321f04759022a57b14fad"

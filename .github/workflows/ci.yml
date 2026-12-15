@@ -2,6 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.167 (2026-12-15) -- THE SEALED SNAPSHOT OF THE JANUARY TEST
+#
+# v1.1.167: run tests/test_january_test_seal.py with the symbol loader's suite
+# (NEW scripts/january_test_seal.py 1.0.0 and its workflow
+# january_test_seal.yml: one capture of the inputs a paper experiment selects
+# from, kept as downloaded with the first failing rule of every name, its
+# ranks and a canonical manifest, in three BigQuery tables it only appends
+# to; a capture seals once, inside its window, and is never replaced. The
+# rules are config/january_test_protocol_v1.json. Nothing live reads it).
+#
 # VERSION 1.1.166 (2026-12-15) -- THE BAR LOADERS READ ON THE CLOCK OF THE READ
 #
 # v1.1.166: run tests/test_bars_live_clock.py with the symbol loader's suite
@@ -1885,6 +1895,7 @@ jobs:
             tests/test_daily_plan_v1280_stop_match.py \
             tests/test_archive_symbol_deep_v150.py \
             tests/test_bars_live_clock.py \
+            tests/test_january_test_seal.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
