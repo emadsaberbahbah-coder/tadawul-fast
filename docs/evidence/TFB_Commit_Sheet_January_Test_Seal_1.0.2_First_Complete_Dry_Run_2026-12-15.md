@@ -18,13 +18,15 @@ Date: 2026-12-15. The second manual dry run (50 names, write on, version 1.0.1) 
 |---|---|---|
 | Issuer country | The provider's country code is the country of the listing. All 50 read "US", among them issuers of Canada, France, Ireland, the Netherlands, China and Bermuda. Three foreign issuers were ranked. | The contract reads the country of the headquarters address. The listing country is kept in `extra`. |
 | Primary ticker | Of three names refused, two had a foreign primary listing and one carried another US ticker that is a stale provider value. | A name is refused only when its primary ticker is listed outside the US. Share classes stay with the issuer-number rule. |
-| A zero 90 days ago | One of 48 records read 0.0000 ninety days ago, 1.4500 sixty days ago and 1.6825 now, with four analysts. The zero is the provider's filler for a period that had no estimate yet. It gave the name the second-highest revision of its sector and a place in the challenger book. | A 90-day value of exactly zero beside a current value that is not zero is treated as absent (rule `eps_zero_placeholder`). Zero at both ends and every negative value stay valid. |
+| A zero estimate | One of 48 records read 0.0000 ninety days ago, 1.4500 sixty days ago and 1.6825 now, with four analysts: the provider's filler for a period that had no estimate yet. It gave the name the second-highest revision of its sector and a place in the challenger book. | A record whose current or 90-day value is exactly zero has no revision and leaves both rankings (rule `eps_zero_unverified`). The value is kept as downloaded. Negative estimates stay valid. A 60- or 30-day value is never substituted. |
 
-Protocol 0.9.2 (draft) states the three rules. The third narrows an agreed rule (a zero estimate is a value) and is put to the outside reviewer before the protocol is frozen. The tables' columns are unchanged.
+Protocol 0.9.2 (draft) states the three rules. The tables' columns are unchanged.
+
+The third rule is the outside reviewer's. Claude first proposed a narrower exception (zero at 90 days beside a non-zero current value). The reviewer pointed to its two gaps: zero at both ends can be two fillers, and a non-zero value followed by an unverified zero can be a false downward revision. Nothing the provider sends can establish a zero as an observed consensus at either end, so every exact zero is unverified and excluded. It is a conservative coverage restriction and is reported as one, with the count of names it removes.
 
 ## Checks
 
-- `tests/test_january_test_seal.py`: 95 passed (8 new cases).
+- `tests/test_january_test_seal.py`: 96 passed.
 - Five undo checks of the new rules, each caught; the eight of 1.0.1 and the thirteen of 1.0.0 still caught.
 - Not run here: the live providers. The scheduled dry runs of 16 to 19 December read the full list.
 

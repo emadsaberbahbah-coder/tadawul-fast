@@ -86,11 +86,14 @@ v1.0.2 (2026-12-15) - what the first complete dry run (50 names) showed.
     listed outside the US (a foreign primary listing). Another US ticker
     there is a stale provider value or a second class; classes are settled
     by the issuer-number rule.
-  * A zero 90 days ago. The provider fills a period that had no estimate yet
-    with 0.0000: one record read 0.0000, then 1.4500 sixty days ago and
-    1.6825 now. A 90-day value of exactly zero beside a current value that
-    is not zero is not an estimate (rule eps_zero_placeholder). Zero at both
-    ends, and every negative value, stay valid.
+  * A zero estimate. The provider fills a period that had no estimate yet
+    with 0.0000: one record read 0.0000 ninety days ago, 1.4500 sixty days
+    ago and 1.6825 now. Nothing the provider sends can tell such a filler
+    from a consensus of exactly zero, at either end. So a record whose
+    current or 90-day value is exactly zero has no revision and leaves both
+    rankings (rule eps_zero_unverified, the outside reviewer's rule). The
+    value is kept as downloaded; negative estimates stay valid; a 60- or
+    30-day value is never put in its place.
 """
 from __future__ import annotations
 
@@ -583,8 +586,8 @@ def coverage_fail(r: Dict[str, Any], proto: Dict[str, Any], capture_day: str) ->
         return "eps_missing"
     if r["fiscal_end"] <= capture_day:
         return "eps_stale"
-    if r["eps_90"] == 0 and r["eps_now"] != 0:
-        return "eps_zero_placeholder"
+    if r["eps_90"] == 0 or r["eps_now"] == 0:
+        return "eps_zero_unverified"
     if r.get("eps_analysts") is None or r["eps_analysts"] < float(rev["min_analysts"]):
         return "eps_analysts"
     split = r.get("last_split_date")

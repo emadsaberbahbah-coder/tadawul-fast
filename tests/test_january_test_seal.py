@@ -28,7 +28,7 @@ S23  main(): the switch, --limit, a seal without --write
 S24  the pin, the workflow and the append-only source
 S25  v1.0.1: a section answered with a text is absent; the latest record of the period, never a stale one
 S26  v1.0.1: an answer that cannot be read fails its own name only; a stop says where, and names no symbol
-S27  v1.0.2: the issuer's country is the headquarters address; a foreign primary listing; a zero filler
+S27  v1.0.2: the issuer's country is the headquarters address; a foreign primary listing; an unverified zero
 """
 import datetime as dt
 import io
@@ -335,8 +335,9 @@ COVER = dict(BASE, eps_now=2.1, eps_90=2.0, fiscal_end="2027-12-31", eps_analyst
     ({}, None),
     ({"sector": "Real Estate"}, "sector_excluded"),
     ({"eps_now": None}, "eps_missing"), ({"eps_90": None}, "eps_missing"), ({"fiscal_end": None}, "eps_missing"),
-    ({"eps_now": 0.0}, None), ({"eps_90": 0.0}, "eps_zero_placeholder"), ({"eps_now": -0.4, "eps_90": -0.9}, None),
-    ({"eps_now": 0.0, "eps_90": 0.0}, None), ({"eps_now": -1.2, "eps_90": 0.0}, "eps_zero_placeholder"),
+    ({"eps_now": 0.0}, "eps_zero_unverified"), ({"eps_90": 0.0}, "eps_zero_unverified"),
+    ({"eps_now": 0.0, "eps_90": 0.0}, "eps_zero_unverified"), ({"eps_now": -1.2, "eps_90": 0.0}, "eps_zero_unverified"),
+    ({"eps_now": -0.4, "eps_90": -0.9}, None), ({"eps_now": 2.0, "eps_90": 2.0}, None),
     ({"fiscal_end": "2026-12-31"}, "eps_stale"), ({"fiscal_end": "2026-06-30"}, "eps_stale"),
     ({"fiscal_end": "2027-01-01"}, None),
     ({"eps_analysts": 2.0}, "eps_analysts"), ({"eps_analysts": None}, "eps_analysts"),
@@ -940,17 +941,26 @@ def test_s27_the_issuers_country_is_the_headquarters_address():
     assert jt.name_row(row(res, first), "id", "2026-12-31")["country"] == "Canada"
 
 
-def test_s27_a_zero_filler_is_not_an_estimate_and_never_leads_a_book():
-    """Seen live: 0.0000 ninety days ago, 1.4500 sixty days ago, 1.6825 now."""
+def test_s27_an_unverified_zero_has_no_revision_and_never_enters_a_book():
+    """Seen live: 0.0000 ninety days ago, 1.4500 sixty days ago, 1.6825 now.
+    Nothing the provider sends tells a filler from a consensus of zero, at
+    either end, so any exact zero leaves both rankings; the value is kept."""
     names, bars, funds = world()
     leader = names[4]["symbol"]                                         # the last name of its sector: it leads both books
     res, _src = run_capture(names, bars, funds)
     assert row(res, leader)["sel_challenger"]
     trend = funds[leader]["Earnings"]["Trend"]["2027-12-31"]
-    trend["epsTrend90daysAgo"], trend["epsTrendCurrent"] = "0.0000", "1.6825"
-    res, _src = run_capture(names, bars, funds)
-    r = row(res, leader)
-    assert r["fail"] == "eps_zero_placeholder" and not r["covered"] and not r["sel_challenger"] and not r["sel_comparator"]
-    trend["epsTrendCurrent"] = "0.0000"                                 # zero at both ends is an estimate of zero
+    for ago, now in (("0.0000", "1.6825"), ("1.6825", "0.0000"), ("0.0000", "0.0000"), ("0", "-0.3")):
+        trend["epsTrend90daysAgo"], trend["epsTrendCurrent"] = ago, now
+        res, _src = run_capture(names, bars, funds)
+        r = row(res, leader)
+        assert r["fail"] == "eps_zero_unverified" and not r["covered"] and not r["ranked"]
+        assert not r["sel_challenger"] and not r["sel_comparator"] and r.get("revision") is None
+        kept = jt.name_row(r, "id", "2026-12-31")                       # the downloaded values are kept as they came
+        assert (kept["eps_90"], kept["eps_now"]) == (float(ago), float(now))
+    trend["epsTrend90daysAgo"], trend["epsTrendCurrent"] = "1.5", "1.5"  # equal estimates: a revision of zero is valid
     res, _src = run_capture(names, bars, funds)
     assert row(res, leader)["covered"] and row(res, leader)["revision"] == 0.0
+    trend["epsTrend90daysAgo"], trend["epsTrendCurrent"] = "-0.9", "-0.4"
+    res, _src = run_capture(names, bars, funds)
+    assert row(res, leader)["covered"] and row(res, leader)["revision"] > 0

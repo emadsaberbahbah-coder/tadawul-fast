@@ -45,7 +45,7 @@
   "factors": {
     "revision": {"formula": "(EPS now - EPS 90 days ago) / close at the price date", "period": "+1y", "min_analysts": 3, "split_lookback_days": 100,
                  "record": "among the records carrying the period code, the one with the latest fiscal-period end; a record whose fiscal period ended on or before the capture day is stale and is not used",
-                 "zero": "zero and negative estimates are values; one exception: a 90-day value of exactly zero beside a current value that is not zero is the provider's filler for a period with no estimate yet, and is treated as absent"},
+                 "zero": "a zero estimate is a value only where the source establishes it as an observed consensus for the period and date; the provider's fields cannot establish that for either endpoint, so a record whose current or 90-day value is exactly zero has no revision and is excluded from both rankings (rule eps_zero_unverified), whatever the direction or size of the apparent revision; the value is kept as downloaded; negative estimates are values; a 60- or 30-day value is never substituted; disclosed as a conservative coverage restriction"},
     "momentum": {"formula": "adjusted close[t-21] / adjusted close[t-126] - 1", "near": 21, "far": 126},
     "upside": {"formula": "consensus target / close at the price date - 1", "target_field": "AnalystRatings.TargetPrice", "target_date": "target publication date unavailable"}
   },
