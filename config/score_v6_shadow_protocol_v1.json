@@ -1,0 +1,439 @@
+{
+  "protocol": "TFB score v6 shadow protocol",
+  "version": "1.0.0",
+  "frozen_on": "2026-12-17",
+  "status": "Frozen on 17 Dec 2026, before the first formation and before any v6 score, book or return was computed. The commit that carries this file is its timestamp; the SHA-256 of this file goes into every result.",
+  "purpose": "One target-free score built from four families (v6) is compared on paper with the live score (v5) on the same names, the same book rules, the same execution and the same costs, over 240 sessions. Paper research only: no page, pick or order reads it. A pass buys nothing and cannot restart purchases: what follows a pass is the owner's decision.",
+  "authority": [
+    "Owner, 16 Dec 2026: no real-money purchases until the system has shown it can choose; research may be widened safely.",
+    "Owner, 17 Dec 2026: find the weakest area in the recommendation calculations, review it with ChatGPT as well, then build the improvements.",
+    "Claude, 17 Dec 2026: review of the calculations of core/scoring.py 5.12.0 and the proposal of a four-family score.",
+    "ChatGPT, 17 Dec 2026, independent review of commit 167307a7: one simplified v6 approved for shadow testing; its inputs, peer ranking, equal weights, caps and the 240-session evidence.",
+    "ChatGPT, 17 Dec 2026, adjudication of draft 0.9.0: the calendar and cost clauses corrected; the implementation and statistical definitions set for 1.0.0."
+  ],
+  "change_rule": "Before the first formation is sealed, a correction is a new version of this file with a new hash and a dated note of what changed and why. After the first seal this protocol cannot change: a changed rule is a new protocol with its own trial. Every result is published, the failures included.",
+  "leaves_unchanged": {
+    "research_registry": {
+      "version": "1.0.2",
+      "sha256": "a94b0c2cdfd5af6ad50f69d1228bd88e29087b2c11f0643eb5789d619858d5d2"
+    },
+    "january_test": "The January test keeps its own protocol, its entry at the open and its own books.",
+    "live_scorer": "This protocol changes nothing in core/scoring.py. A repair of its missing-data fault is prepared apart and is switched off by default; the baseline below stays the unrepaired 5.12.0 score."
+  },
+  "universe": {
+    "at": "Each formation close.",
+    "security_type": "Common Stock",
+    "issuer_country": "United States",
+    "issuer_country_rule": "The country of the headquarters address, as in the January protocol.",
+    "primary_listing": "A name whose primary ticker is listed outside the US is refused.",
+    "currency": "USD",
+    "exchanges": [
+      "NYSE",
+      "NASDAQ",
+      "NYSE MKT",
+      "NYSE AMERICAN",
+      "AMEX"
+    ],
+    "price_min_usd": 5.0,
+    "price_rule": "A traded close on the formation date of 5.00 USD or more: a bar with a close above zero and volume above zero.",
+    "market_value_min_usd": 2000000000,
+    "classification": "Sector and industry both known, in the provider's classification as captured.",
+    "one_issuer_once": "One share class an issuer: the class with the highest median dollar volume over the last 63 sessions, then the stable identifier.",
+    "excluded_industries": {
+      "reit_rule": "Every industry whose name begins with 'REIT - '.",
+      "reit_at_freeze": [
+        "REIT - Retail",
+        "REIT - Residential",
+        "REIT - Industrial",
+        "REIT - Specialty",
+        "REIT - Healthcare Facilities",
+        "REIT - Hotel & Motel",
+        "REIT - Office",
+        "REIT - Mortgage",
+        "REIT - Diversified"
+      ],
+      "reit_reason": "Per-share earnings, return on assets and operating margin are not the measures used for real estate trusts. They stay out until a documented approach exists.",
+      "other": [
+        "Asset Management",
+        "Shell Companies"
+      ],
+      "other_reason": "The classification cannot separate operating companies from investment vehicles there; the January protocol leaves them out for the same reason."
+    },
+    "never_used": [
+      "the v5 label or rating",
+      "any analyst target",
+      "the distance from the 52-week high",
+      "any forecast"
+    ]
+  },
+  "coverage": {
+    "min_issuers": 1000,
+    "rule": "At every formation at least 1,000 distinct issuers must carry a valid v6 score and a valid v5 score. One formation below that makes the whole trial inconclusive.",
+    "failed_capture": "A failed request is kept apart from an input that is genuinely absent. A missing required seal invalidates qualification. A window is never replaced or repeated.",
+    "report": "Every formation publishes the excluded names by reason and by sector against the full universe, and the later returns of the excluded names are reported apart."
+  },
+  "peers": {
+    "complete_first": "Peer groups are formed from the names that carry the input, before any ranking.",
+    "min_names": 20,
+    "accounting_inputs": "A quality or value input is ranked inside the industry when at least 20 names of it carry the input; otherwise inside the sector group when at least 20 do; otherwise the input is unavailable for the name.",
+    "sector_group": "All names of the sector that carry the input, banks left out.",
+    "banks": {
+      "industries": [
+        "Banks - Regional",
+        "Banks - Diversified"
+      ],
+      "rule": "Banks form one peer group of their own and are never pooled with other companies. Fewer than 20 banks carrying an input make it unavailable for banks."
+    },
+    "broad_inputs": "A trend or revisions input is ranked across all names of the universe that carry it. The within-sector versions go to the diagnostic page, and the better variant is not picked afterwards.",
+    "frozen_membership": "The peer map, the counts and the membership are stored with the seal before any score is computed.",
+    "no_peers": "A name left without a peer group for an input is a coverage exclusion and is listed as one."
+  },
+  "score": {
+    "percentile": "(average ascending rank - 0.5) / peer count. Ties share the average rank. The highest value of an input takes the highest percentile.",
+    "families": {
+      "trend": {
+        "weight": 0.25,
+        "ranked": "broad",
+        "inputs": {
+          "T1": "P(d-21) / P(d-252) - 1, the score of registry rule B1.",
+          "T2": "P(d) divided by the highest P of the 252 sessions ending at d, the score of registry rule B3."
+        },
+        "prices": "The registry's return prices; d is the formation date."
+      },
+      "quality": {
+        "weight": 0.25,
+        "ranked": "peer",
+        "ordinary_companies": {
+          "Q1": "Return on assets: net income of the trailing twelve months over total assets.",
+          "Q2": "Operating margin: operating income of the trailing twelve months over revenue."
+        },
+        "banks": {
+          "Q1": "Return on assets.",
+          "Q2": "Return on equity, where book equity is positive."
+        },
+        "never_used": [
+          "a data-quality label",
+          "field completeness",
+          "leverage for ordinary companies",
+          "return on equity for ordinary companies"
+        ]
+      },
+      "revisions": {
+        "weight": 0.25,
+        "ranked": "broad",
+        "inputs": {
+          "R1": "The consensus EPS for the next fiscal year at the capture, less the same consensus 90 days earlier, divided by the formation close."
+        },
+        "rules": "The fiscal period, the analyst count, the split check and the unverified-zero rule are those of the January protocol."
+      },
+      "value": {
+        "weight": 0.25,
+        "ranked": "peer",
+        "inputs": {
+          "V1": "EPS of the trailing twelve months over the formation close, with its sign: a loss stays a loss.",
+          "V2": "Book equity over market value, where book equity is positive."
+        }
+      }
+    },
+    "family_score": "The mean of the family's input percentiles.",
+    "score": "The mean of the four family scores, 25% each, at full precision.",
+    "missing": "A name must carry every declared input of all four families. A name that lacks one is not scored: it leaves the ranking set, is listed with the reason and its sector, and its later returns are reported apart. A genuine negative value is a value, not a gap. A holding whose data go missing later stays in the return record.",
+    "restatements": "Values are those the provider shows at the capture, with their availability times. A later restatement is never written back.",
+    "forbidden_inputs": [
+      "analyst target price",
+      "upside to a target",
+      "any expected or forecast return",
+      "the v5 overall score or any v5 component",
+      "the v5 recommendation or rating",
+      "forecast confidence, reliability or data quality",
+      "news sentiment"
+    ]
+  },
+  "books": {
+    "slots": 30,
+    "weight": "Equal: one thirtieth of the book's wealth a slot.",
+    "common_pool": "Both books are drawn from the issuers that carry both scores at the formation.",
+    "order": "The full-precision score, highest first; then the higher market value; then the permanent identifier.",
+    "caps": {
+      "names_per_sector": 6,
+      "names_per_industry": 3,
+      "sector_weight_max": 0.2,
+      "industry_weight_max": 0.1
+    },
+    "fill": "The list is scanned from the top. A name that would break a cap is passed over. Locked exposure counts toward the caps. Slots left empty stay in bills.",
+    "v6_book": "Ordered by the v6 score.",
+    "v5_book": "The same pool, the same caps, the same execution and costs, ordered by the baseline v5 score."
+  },
+  "baseline_v5": {
+    "score": "The live overall score of the same cut, at the monthly horizon.",
+    "pin": {
+      "scorer": "core/scoring.py 5.12.0",
+      "commit": "167307a7bf9a14ecbd9296a7e38221f14d6bde80",
+      "monthly_weights": {
+        "valuation": 0.3,
+        "momentum": 0.2,
+        "quality": 0.2,
+        "growth": 0.15,
+        "opportunity": 0.15
+      },
+      "settings": "Production's settings, switches and sources as they stand at the freeze."
+    },
+    "fallbacks": "The v5 score is taken as production computes it, its own fallbacks for absent fields included.",
+    "if_production_changes": "If the production scorer, its settings or its sources change during the trial, the pinned baseline is continued apart on the same captured rows and remains the comparator. The changed production score is reported beside it."
+  },
+  "incumbent": "The live Daily Plan with its own screens and its recorded overrides, run apart with simulated orders on the same paper capital, costs and calendar.",
+  "calendar": {
+    "basis": "NYSE scheduled sessions. The windows are counted in sessions: a formation is the session before a trade, and a trade follows the previous one by 20 sessions. The dates below follow the published 2027 holiday list; an unscheduled closure moves the later dates and leaves the counts.",
+    "holidays_2027": [
+      "2027-01-01",
+      "2027-01-18",
+      "2027-02-15",
+      "2027-03-26",
+      "2027-05-31",
+      "2027-06-18",
+      "2027-07-05",
+      "2027-09-06",
+      "2027-11-25",
+      "2027-12-24"
+    ],
+    "windows": [
+      {
+        "window": 1,
+        "formation_close": "2026-12-31",
+        "trade_close": "2027-01-04",
+        "end_close": "2027-02-02",
+        "daily_returns": [
+          1,
+          20
+        ]
+      },
+      {
+        "window": 2,
+        "formation_close": "2027-02-01",
+        "trade_close": "2027-02-02",
+        "end_close": "2027-03-03",
+        "daily_returns": [
+          21,
+          40
+        ]
+      },
+      {
+        "window": 3,
+        "formation_close": "2027-03-02",
+        "trade_close": "2027-03-03",
+        "end_close": "2027-04-01",
+        "daily_returns": [
+          41,
+          60
+        ]
+      },
+      {
+        "window": 4,
+        "formation_close": "2027-03-31",
+        "trade_close": "2027-04-01",
+        "end_close": "2027-04-29",
+        "daily_returns": [
+          61,
+          80
+        ]
+      },
+      {
+        "window": 5,
+        "formation_close": "2027-04-28",
+        "trade_close": "2027-04-29",
+        "end_close": "2027-05-27",
+        "daily_returns": [
+          81,
+          100
+        ]
+      },
+      {
+        "window": 6,
+        "formation_close": "2027-05-26",
+        "trade_close": "2027-05-27",
+        "end_close": "2027-06-28",
+        "daily_returns": [
+          101,
+          120
+        ]
+      },
+      {
+        "window": 7,
+        "formation_close": "2027-06-25",
+        "trade_close": "2027-06-28",
+        "end_close": "2027-07-27",
+        "daily_returns": [
+          121,
+          140
+        ]
+      },
+      {
+        "window": 8,
+        "formation_close": "2027-07-26",
+        "trade_close": "2027-07-27",
+        "end_close": "2027-08-24",
+        "daily_returns": [
+          141,
+          160
+        ]
+      },
+      {
+        "window": 9,
+        "formation_close": "2027-08-23",
+        "trade_close": "2027-08-24",
+        "end_close": "2027-09-22",
+        "daily_returns": [
+          161,
+          180
+        ]
+      },
+      {
+        "window": 10,
+        "formation_close": "2027-09-21",
+        "trade_close": "2027-09-22",
+        "end_close": "2027-10-20",
+        "daily_returns": [
+          181,
+          200
+        ]
+      },
+      {
+        "window": 11,
+        "formation_close": "2027-10-19",
+        "trade_close": "2027-10-20",
+        "end_close": "2027-11-17",
+        "daily_returns": [
+          201,
+          220
+        ]
+      },
+      {
+        "window": 12,
+        "formation_close": "2027-11-16",
+        "trade_close": "2027-11-17",
+        "end_close": "2027-12-16",
+        "daily_returns": [
+          221,
+          240
+        ]
+      }
+    ],
+    "daily_returns": 240,
+    "closing_observations": 241,
+    "returns": "Close to close, from the first trade close to the last end close. Adjacent windows share one closing price and no return is counted twice.",
+    "january_test": "The January test enters at the open under its own protocol. That is not changed here."
+  },
+  "information": {
+    "prices": "The formation close.",
+    "other_fields": "Frozen at the first complete common capture after the formation close and before 07:30 New York time on the trade day. The capture's actual time is recorded as its vintage. A value is called available at the close only with evidence that it was. A later snapshot is never dated back.",
+    "per_issuer": "One observation an issuer a completed session, kept with its source, capture time, splits, dividends and prices."
+  },
+  "execution": {
+    "trade": "The close of the next scheduled session after the formation.",
+    "sizing": "Whole shares, from formation prices, with a reserve for fees. The requested quantities are frozen before the trade.",
+    "shortfall": "If the proceeds of the sales fall short, purchases are cut from the lowest rank upward until the book is funded. A paper convention.",
+    "no_price": "No executable close: no trade, no fee, no replacement and no later fill.",
+    "netting": "Each security is netted once a rebalance.",
+    "locked": "A holding that cannot be sold stays in the book at its value, finances nothing and is respected by the caps.",
+    "first_and_last": "The entry charges are in the first return. The costs of liquidating every executable position are in the last. A claim that remains is valued under the exit policy.",
+    "conventions": "Executable price, missing bars, locked holdings and exits as research registry 1.0.2."
+  },
+  "cash": "The registry's bill series: the last quote on or before the prior month-end, its monthly proxy accrued evenly over that calendar month's sessions. A 20-session window does not earn a full month. The registry's exceptions for unpaid or provisional proceeds stand.",
+  "costs": {
+    "per_filled_net_order_usd": "1.15 * max(1.99, 0.0199 * shares) + 0.003 * traded_dollars",
+    "commission_usd_per_share": 0.0199,
+    "commission_min_usd": 1.99,
+    "vat": 0.15,
+    "friction_per_traded_dollar": 0.003,
+    "friction_is": "A new allowance for spread and slippage, set for this protocol. No other registry charge is applied on top of it.",
+    "stress": "The whole expression doubled once.",
+    "affordability": "The orders that can be afforded are worked out again at each cost level.",
+    "basis": "The broker's published commission for US shares, as coded in the Daily Plan's fee model."
+  },
+  "capital": {
+    "primary_usd": 25000,
+    "diagnostic_usd": 100000,
+    "rule": "The decision is taken at 25,000 USD. The 100,000 USD run is diagnostic and cannot rescue a failure."
+  },
+  "benchmarks": {
+    "matched_v5": "The v5 book above.",
+    "spy": "SPY with dividends reinvested and no trading fees.",
+    "pool_index": "A fractional equal-weight index of the common pool, formed again at each formation, charged 0.003 a traded side on its turnover at base costs and 0.006 at stress, with no minimum commission. Its gross result is reported too.",
+    "incumbent": "The simulated incumbent plan above."
+  },
+  "exits": {
+    "scenarios": [
+      "D0",
+      "D1",
+      "D2",
+      "ADVERSE"
+    ],
+    "base": "D1",
+    "definitions": "As research registry 1.0.2."
+  },
+  "test": {
+    "when": "Once, at session 240.",
+    "series": "The 240 daily net simple returns of the v6 book less those of the matched v5 book, at 25,000 USD, base costs and D1.",
+    "statistic": "m, the arithmetic mean of the 240 differences.",
+    "bootstrap": {
+      "kind": "A paired stationary bootstrap of the centred differences (each difference less m).",
+      "draws": 49999,
+      "generator": "PCG64",
+      "seed": 20261217,
+      "mean_block_lengths": [
+        20,
+        40
+      ],
+      "sampling": "For each block length L the generator is started afresh from the seed. A draw starts on a uniformly random date. At each later step it restarts on a uniformly random date with probability 1/L and otherwise advances one date, wrapping after the last. It stops at 240 observations. The two returns of a date stay together.",
+      "lower_bound": "m less the 47,500th smallest of the 49,999 resampled centred means.",
+      "pinned": "The software versions and the order of the random draws are pinned, and a checksum of the index arrays is saved."
+    },
+    "pass": "Both one-sided 95% lower bounds strictly above zero."
+  },
+  "vetoes": {
+    "economic": "At base costs and at doubled costs the v6 book must finish ahead, compounded, of the matched v5 book, of SPY, of the pool index and of the incumbent.",
+    "risk": "The deepest fall of the v6 book's daily net wealth, close to close, is no more than two percentage points deeper than SPY's.",
+    "alternatives": "The checks are repeated under D0, D2 and the adverse exits.",
+    "can_only_withhold": true
+  },
+  "verdicts": {
+    "precedence": "D1 at 25,000 USD and base costs decides first, and a failure there stands. D0, D2, the adverse exits, the doubled costs and the vetoes can only withhold a pass.",
+    "inconclusive": "A formation below the coverage floor, an invalid or missing seal, or a result that depends on an unresolved exit. An inconclusive result stays inconclusive.",
+    "after_a_pass": "Only a valid pass at session 240 goes to the owner for consideration. It cannot restart purchases by itself."
+  },
+  "checkpoints": {
+    "10": "Calculations and data integrity.",
+    "40": "Operational reliability; the January screening results are read.",
+    "60": "A serious failure stops the trial.",
+    "120": "An interim diagnostic reading.",
+    "240": "The one decision.",
+    "rule": "No early promotion. A stop for broken data or unacceptable risk is allowed at any checkpoint."
+  },
+  "before_any_outcome": [
+    "Removing any declared input from a name never raises its score, its rank or its selection: the name leaves the ranking set.",
+    "Changing only analyst targets leaves v6 eligibility, scores, order and position sizes unchanged. A dry run perturbs the targets and checks it.",
+    "v5 and v6 are compared on identical point-in-time data, and the complete decision processes are compared apart."
+  ],
+  "diagnostics": {
+    "never_decide": true,
+    "items": [
+      "six-month return",
+      "sales yield",
+      "target revisions",
+      "earnings surprise",
+      "within-sector trend and revisions",
+      "leverage and return on equity for ordinary companies",
+      "registry rules A1, A2, A5 and A6 as overlays",
+      "volatility sizing",
+      "results with sector effects taken out",
+      "the 100,000 USD run",
+      "the gross pool index"
+    ]
+  },
+  "limits": [
+    "Twelve windows can still leave wide uncertainty. A bootstrap describes dependence; it does not create power.",
+    "The quality, revisions and value families have no point-in-time history here. Their evidence is forward only.",
+    "Analyst coverage leans to widely followed companies. The excluded names are reported for that reason.",
+    "At 25,000 USD a slot is about 833 USD and a minimum-fee order costs about 0.575% one way. A small book loses much of an edge to fixed fees."
+  ]
+}
