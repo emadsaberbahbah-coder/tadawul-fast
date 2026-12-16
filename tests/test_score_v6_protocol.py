@@ -1,4 +1,4 @@
-"""The score v6 shadow protocol, frozen 17 Dec 2026 - the rules of a paper comparison, fixed before its first formation.
+"""The score v6 shadow protocol 1.0.1, frozen 17 Dec 2026 - the rules of a paper comparison, fixed before its first formation.
 
 S1  the file is pinned: a change to it is a change to this test, on purpose
 S2  four families at 25% each, the reviewed inputs, and nothing a target, a forecast or the v5 score can reach
@@ -11,6 +11,9 @@ S8  the test: 240 differences, 49,999 draws, PCG64 with the seed, blocks of 20 a
 S9  one decision at session 240: the base case decides first, everything else can only withhold; 1,000 issuers or inconclusive
 S10 the three checks that come before any outcome is read
 S11 the registry it leans on is the frozen one, and the baseline is the unrepaired 5.12.0 score
+S12 v1.0.1: the amendment names the file it replaces, and twenty sections are 1.0.0's to the byte
+S13 v1.0.1: the revision rules are written here; the January protocol is their source, not their keeper
+S14 v1.0.1: issuer identity, the undefined margin, the peer count, the capture day, the warning line, the fee reserve
 """
 import hashlib
 import json
@@ -25,8 +28,8 @@ TEXT = RAW.decode("utf-8")
 
 
 def test_s1_the_file_is_pinned():
-    assert P["version"] == "1.0.0" and P["frozen_on"] == "2026-12-17"
-    assert hashlib.sha256(RAW).hexdigest() == "661d1446ad92a0598785ca34df8ac7a1be8a2bec2228146848997ef9aed1c9db"
+    assert P["version"] == "1.0.1" and P["frozen_on"] == "2026-12-17"
+    assert hashlib.sha256(RAW).hexdigest() == "fa2c5d3eab7f0c82f2f69c6e78a6b75422e5860581dd6c384c43d7e46f906dbf"
     assert "before the first formation" in P["status"] and "SHA-256 of this file goes into every result" in P["status"]
     assert "new version of this file with a new hash" in P["change_rule"] and "the failures included" in P["change_rule"]
     assert "cannot restart purchases" in P["purpose"] and "no page, pick or order reads it" in P["purpose"]
@@ -45,6 +48,7 @@ def test_s2_four_families_equal_weights_and_no_target():
     assert "book equity is positive" in fam["quality"]["banks"]["Q2"]
     assert "field completeness" in fam["quality"]["never_used"] and "a data-quality label" in fam["quality"]["never_used"]
     assert list(fam["revisions"]["inputs"]) == ["R1"] and "90 days earlier" in fam["revisions"]["inputs"]["R1"]
+    assert fam["trend"]["sessions"].startswith("T1 needs 253 session dates through d, T2 needs 252 (d-251 through d).")
     assert sorted(fam["value"]["inputs"]) == ["V1", "V2"] and "a loss stays a loss" in fam["value"]["inputs"]["V1"]
     assert "(average ascending rank - 0.5) / peer count" in P["score"]["percentile"]
     bad = " ".join(P["score"]["forbidden_inputs"])
@@ -176,3 +180,87 @@ def test_s11_what_it_leans_on_and_what_it_leaves():
     assert abs(sum(pin["monthly_weights"].values()) - 1.0) < 1e-12
     assert "remains the comparator" in P["baseline_v5"]["if_production_changes"]
     assert "its own screens" in P["incumbent"] and "simulated orders" in P["incumbent"]
+
+
+UNCHANGED_SINCE_1_0_0 = {
+    "purpose": "758253d272871c0ac0a846431284d0940b63f0e8c7f79a8bc0846c1987da6892",
+    "authority": "d49d69bcb0334222727b358b2f1769bd3db30304a05ddff726ba064429a3b5eb",
+    "change_rule": "e88117e05698da30b25f3794d942a7c656011d5ab4938b92cbddbfbb81948604",
+    "leaves_unchanged": "182849715edb9201489d0feb884dc142b26718564cae749aa3eb5765b5533c90",
+    "books": "981bdf45bc00f73a167b4f057f83ed4e8482665a9babaa08ba94599d8d9e1ed7",
+    "baseline_v5": "4d883d100cfba9ca045a5eb6dbe94ef0977f026c72cd9a135cc52b4a822119a5",
+    "incumbent": "75a8201ea5a63d67058cb3b116fd5e38c15846c7c5630e908da41b94b9026a77",
+    "calendar": "af123cc6ecc125497577ddc1e06ac5f7765907bfded5d1c6f00267675c96122f",
+    "cash": "182f43b22059069ad2928f759ffe5feaa9adfa2653842e1c93bdf11670e3ebc0",
+    "costs": "528beb684c95a2257a820bd58e2a0b82425d497bb44890c92ab554e4e7e18258",
+    "capital": "fed5638059a40ca2a9dfa4eee9351c23ae72614eb49244da623239edeff2829c",
+    "benchmarks": "32ddae13cfc2a35d3aaaa51661267a6bed1d6e80b2a854d25dc9793650477551",
+    "exits": "e8ba72a5ffeef5b87a325588f6123f9d74c135319370c42d5cf217c444ba34ec",
+    "test": "bd3f183867a4ddccfae058b3b9a7be0e366d268ebd546e5704219053bc1448d1",
+    "vetoes": "ea2aa74fe57babf10ad488e398b408e4624eb9deb8ed7850632b861b3d85c055",
+    "verdicts": "baa8ea13ef6a0f90a58a1dd1a252238774a55e7abce8acf20006083ce6dc3b73",
+    "checkpoints": "9a7298a60b787510291cfcfad42b4122015f29877f8b8cfe50ca9cc36da5e356",
+    "before_any_outcome": "cc4dea5fb3bad991fe46d4f0f53c6bd429ac0ccff7f1db076aebf5f32b56924f",
+    "diagnostics": "51018c8cf3e246fee744e1078fd21e6b96a32dda0311d6e03cd7b52738643e88",
+    "limits": "1dc621e10bc615662dd4716ae9d7c28e8eb687097af105b17153c7cc2da68850"
+}
+
+
+def _canon(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True).encode("ascii")).hexdigest()
+
+
+def test_s12_the_amendment_and_what_it_left_alone():
+    (a,) = P["amendments"]
+    assert (a["version"], a["date"]) == ("1.0.1", "2026-12-17")
+    assert a["replaces_sha256"] == "661d1446ad92a0598785ca34df8ac7a1be8a2bec2228146848997ef9aed1c9db"
+    assert "No formation was sealed" in a["before"] and "no returns" in a["before"] and len(a["changes"]) == 12
+    assert "Amended to 1.0.1 the same day, still before the first formation" in P["status"]
+    assert len(UNCHANGED_SINCE_1_0_0) == 20
+    for section, pin in UNCHANGED_SINCE_1_0_0.items():
+        assert _canon(P[section]) == pin, section                                    # the same bytes as 1.0.0
+    for word in ("weights", "books and caps", "baseline", "calendar", "costs", "capital", "test", "vetoes", "verdicts", "checkpoints", "coverage floor"):
+        assert word in a["unchanged"], word
+    assert set(P) - set(UNCHANGED_SINCE_1_0_0) == {"protocol", "version", "frozen_on", "status", "amendments", "universe", "coverage",
+                                                    "peers", "score", "information", "execution", "result_binding"}
+    assert P["coverage"]["min_issuers"] == 1000 and P["universe"]["market_value_min_usd"] == 2_000_000_000
+    assert [P["score"]["families"][k]["weight"] for k in ("trend", "quality", "revisions", "value")] == [0.25] * 4
+
+
+def test_s13_the_revision_rules_are_written_here():
+    r = P["score"]["families"]["revisions"]["rules"]
+    assert (r["period"], r["min_analysts"], r["split_lookback_days"]) == ("+1y", 3, 100)
+    assert "latest fiscal-period end" in r["record"] and "ended on or before the capture day" in r["stale"]
+    assert "exactly zero is unverified" in r["zero"] and r["negative"] == "A negative estimate is a value."
+    assert "never used in place of the 90-day value" in r["no_substitution"]
+    assert r["source"] == {"file": "config/january_test_protocol_v1.json", "version": "0.9.2 (draft)",
+                           "sha256": "48b851420b6a7b58c0e2d078cec8c6efa0f701575aacdd2988313215f908e535",
+                           "commit": "8c43a2013ce12366df97e46868208d9e5d93dbcb"}
+    assert "A later change to the January protocol does not change them" in r["bound_here"]
+    january = json.loads((ROOT / "config" / "january_test_protocol_v1.json").read_text(encoding="utf-8"))["factors"]["revision"]
+    if january.get("min_analysts") != r["min_analysts"] or january.get("split_lookback_days") != r["split_lookback_days"]:
+        assert "bound_here" in r                                                      # the January file may move on; these stay
+    fields = P["score"]["fields"]
+    assert fields["eps_ttm"] == "Highlights.DilutedEpsTTM" and fields["book_value_ps"] == "Highlights.BookValue"
+    assert fields["roa"] == "Highlights.ReturnOnAssetsTTM" and fields["revenue_ttm"] == "Highlights.RevenueTTM"
+    assert fields["issuer_number"] == "General.CIK" and "share basis of the formation close" in fields["basis"]
+
+
+def test_s14_what_the_amendment_added():
+    assert "is not counted (issuer_unverified)" in P["universe"]["issuer_identity"]
+    assert "stays eligible" in P["universe"]["classification"] and "are reported" in P["universe"]["classification"]
+    q = P["score"]["families"]["quality"]
+    assert "undefined where trailing revenue is absent or not positive" in q["undefined"] and "operating_margin_undefined" in q["undefined"]
+    assert "a return on assets of zero included" in q["zero"] and "a new version of this file" in q["zero"]
+    pe = P["peers"]
+    assert "counted input by input, before both scores are required" in pe["counted"]
+    assert "by industry, by sector, among banks and left without peers" in pe["report"]
+    assert "ranked with every other name" in pe["banks"]["elsewhere"] and "the three-name cap applies to each" in pe["banks"]["elsewhere"]
+    assert "For the accounting inputs banks form one peer group" in pe["banks"]["rule"]
+    assert "actual day of the capture" in P["information"]["capture_day"] and "each of the three checks" in P["information"]["capture_day"]
+    cov = P["coverage"]
+    assert cov["warning_issuers"] == 1150 and "decides nothing" in cov["warning"] and "and not after it" in cov["below_floor_before_the_first_seal"]
+    fee = P["execution"]["fee_reserve"]
+    assert "n x formation close + cost(n) is no more than the slot's budget" in fee
+    assert "absolute net change of shares" in fee and "no change of shares costs nothing" in fee
+    assert "altered or exchanged fail the third check" in P["result_binding"] and "in another order pass" in P["result_binding"]
