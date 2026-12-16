@@ -24,6 +24,8 @@ R19  the log names no symbol; a stop says where and names no symbol or key
 R20  main(): the switch, a missing key, --limit
 R21  the pin, the workflow and the append-only source
 R22  tier 2: a name moved off the main exchanges is on the list, and read only when read_tiers says so
+R23  the budget counts requests, not names: a name that needs three requests uses three
+R24  "no data" is an empty answer; rows of which none can be kept are an answer that cannot be read
 """
 import datetime as dt
 import io
@@ -84,7 +86,7 @@ class FakeSource:
     def __init__(self, bars=None, listed=LISTED, delisted=DELISTED):
         self.bars_of = {c: mk_bars() for c in ALL}
         self.bars_of.update(bars or {})
-        self.lists, self.calls = {False: listed, True: delisted}, []
+        self.lists, self.calls, self.tries_of = {False: listed, True: delisted}, [], {}
 
     def listing(self, delisted):
         self.calls.append(("list", delisted))
@@ -97,7 +99,8 @@ class FakeSource:
         v = self.bars_of.get(code, "no_data")
         if v in ("no_data", "failed"):
             return {"status": v, "text": "", "http": 404 if v == "no_data" else 500, "tries": 1 if v == "no_data" else 3}
-        return {"status": "ok", "text": v if isinstance(v, str) else json.dumps(v), "http": 200, "tries": 1}
+        return {"status": "ok", "text": v if isinstance(v, str) else json.dumps(v), "http": 200,
+                "tries": self.tries_of.get(code, 1)}
 
     def read(self):
         return [c[1] for c in self.calls if c[0] == "bars"]
@@ -404,7 +407,7 @@ def test_r8_the_list_then_bars_then_the_rows_that_make_them_count(store, capsys)
                                                     "close": 10.0, "adj_close": 5.0, "volume": 1000.0,
                                                     "symbol": "ZQA.US", "fetch_id": log[2]["fetch_id"]}
     err = capsys.readouterr().err
-    assert "read 7 names: 7 ok, 0 no data, 0 failed, 0 unreadable; 35 bars (0 rows dropped)" in err
+    assert "read 7 names in 7 requests: 7 ok, 0 no data, 0 failed, 0 unreadable; 35 bars (0 rows dropped)" in err
     assert "35 bars loaded; 0 names left" in err and "tier 1: 3 listed and 2 delisted stocks; tier 2: 2; 1 codes on both lists" in err
 
 
@@ -677,3 +680,43 @@ def test_r22_tier_2_is_listed_and_read_only_when_the_config_says_so(store, capsy
 
 def test_r22_without_write_tier_2_is_still_not_read(store):
     assert store.go(c=cfg(look_limit=50)) == 0 and store.source.read() == ALL
+
+
+# --------------------------------------------------------------------------- R23
+def test_r23_the_budget_counts_requests_not_names(store, capsys):
+    """Codex P2 on #1257: a name can take three requests; the day's allowance is in requests."""
+    slow = FakeSource()
+    slow.tries_of = {"ZQF1": 3, "ZQF2": 2}                                      # answered on the third and second try
+    assert store.go(slow, c=cfg(budget_steps=[4]), write=True, budget=lambda p, s, t: (p <= 4, f"{p} planned")) == 0
+    assert slow.read() == ["ZQF1", "ZQF2"]                                     # 3 + 2 requests: the 4 allowed are used
+    err = capsys.readouterr().err
+    assert "read 2 names in 5 requests: 2 ok" in err
+    assert "stopped at the 4 requests the provider's day allowed; the next run carries on" in err and "5 names left" in err
+    bad = FakeSource({c: "failed" for c in STOCKS})                             # each failed name used three requests
+    assert store.go(bad, c=cfg(budget_steps=[4]), write=True, budget=lambda p, s, t: (p <= 4, f"{p} planned")) == 0
+    assert bad.read() == ["ZQA", "ZQB"] and "read 2 names in 6 requests" in capsys.readouterr().err
+    free = FakeSource()
+    assert store.go(free, write=True) == 0 and free.read() == STOCKS            # no budget to keep: nothing stops it
+
+
+# --------------------------------------------------------------------------- R24
+def test_r24_no_data_is_an_empty_answer(store, capsys):
+    """Codex P2 on #1257: an answer whose rows are all unusable must not mark the name as done."""
+    junk = [{"date": "2020-01-02", "close": 0}, {"date": "x", "close": 5}, {"date": "2020-01-03", "close": "n/a"}]
+    odd = FakeSource({"ZQA": junk, "ZQB": [], "ZQC": mk_bars(2) + junk})
+    assert store.go(odd, write=True) == 0
+    st = {f["symbol"]: f for f in fetches(store)}
+    assert (st["ZQA.US"]["status"], st["ZQA.US"]["bars"], st["ZQA.US"]["bad_rows"]) == ("unreadable", 0, 3)
+    assert (st["ZQB.US"]["status"], st["ZQB.US"]["bars"], st["ZQB.US"]["bad_rows"]) == ("no_data", 0, 0)
+    assert (st["ZQC.US"]["status"], st["ZQC.US"]["bars"], st["ZQC.US"]["bad_rows"]) == ("ok", 2, 3)
+    assert "5 ok, 1 no data, 0 failed, 1 unreadable" in capsys.readouterr().err
+    again = FakeSource()
+    assert store.go(again, write=True) == 0 and again.read() == ["ZQA"]         # read again; the empty one is done
+
+
+def test_r24_answers_with_no_usable_row_count_towards_the_failure_stop(store, capsys):
+    junk = [{"date": "2020-01-02", "close": 0}]
+    allbad = FakeSource({c: junk for c in ALL})
+    assert store.go(allbad, c=cfg(stop_after_failed=2, stop_failed_share=0.5), write=True) == 1
+    assert allbad.read() == ALL[:2] and [f["status"] for f in fetches(store)] == ["unreadable", "unreadable"]
+    assert "stopped: too many requests failed" in capsys.readouterr().err

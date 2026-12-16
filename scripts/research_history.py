@@ -50,6 +50,14 @@ when the provider's daily budget would be passed, or when requests keep
 failing. The next run carries on from there. Once every name is done a run
 reads nothing.
 
+THE BUDGET COUNTS REQUESTS, NOT NAMES. A name can take up to three requests.
+The number the provider's day allows is the number of requests a run may
+make; it stops when they are used.
+
+'no_data' MEANS AN EMPTY ANSWER (or the provider's 404). An answer that holds
+rows of which none can be kept is 'unreadable': the name is read again, and
+it counts towards the failure stop.
+
 THE TABLES' COLUMNS ARE FIXED. The loader refuses a table whose columns differ
 from the schema here, so a column is never renamed, removed or inserted once
 a table exists; a new fact needs a new table.
@@ -576,12 +584,13 @@ def run(session: Any, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, project
         todo = todo[:limit]
 
     # 3. the provider's day
+    allowed: Optional[int] = None                # requests this run may make; None = no provider budget to keep
     if budget is not None:
         today, share, why = now.strftime("%Y-%m-%d"), _share(cfg), ""
         for size in [len(todo)] + [int(s) for s in cap.get("budget_steps") or [] if 0 < int(s) < len(todo)]:
             ok, why = budget(size, share, today)
             if ok:
-                todo = todo[:size]
+                allowed = size
                 break
         else:
             _out(f"provider budget: nothing read today ({why})")
@@ -599,7 +608,7 @@ def run(session: Any, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, project
     buf: Dict[str, List[Dict[str, Any]]] = {"fund": [], "stock": []}
     log: List[Dict[str, Any]] = []
     tally = {"read": 0, "ok": 0, "no_data": 0, "failed": 0, "unreadable": 0, "bars": 0, "bad_rows": 0, "bytes": 0,
-             "loaded": 0}
+             "loaded": 0, "requests": 0}
 
     def flush() -> None:
         if write:
@@ -616,6 +625,9 @@ def run(session: Any, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, project
         if (clock() - began) / 60.0 >= max_minutes:
             stopped = "minutes"
             break
+        if allowed is not None and tally["requests"] >= allowed:
+            stopped = "budget"
+            break
         bad_fetches = tally["failed"] + tally["unreadable"]
         if bad_fetches >= stop_after and bad_fetches > stop_share * tally["read"]:
             stopped = "failures"
@@ -626,7 +638,8 @@ def run(session: Any, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, project
         if status == "ok":
             try:
                 bars, bad = parse_bars(ans["text"], start)
-                status = "ok" if bars else "no_data"
+                # an empty answer is "no data"; rows of which none can be kept are an answer that cannot be read
+                status = "ok" if bars else ("unreadable" if bad else "no_data")
             except Exception:  # noqa: BLE001 - one answer that cannot be read fails its own name only
                 status = "unreadable"
         if status not in ("ok", "no_data", "failed", "unreadable"):
@@ -643,6 +656,7 @@ def run(session: Any, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, project
                     "run_id": run_id or None})
         buf[n["track"]].extend(dict(b, symbol=n["symbol"], fetch_id=fetch_id) for b in bars)
         tally["read"] += 1
+        tally["requests"] += max(1, int(ans.get("tries") or 1))
         tally[status] += 1
         tally["bars"] += len(bars)
         tally["bad_rows"] += bad
@@ -652,13 +666,16 @@ def run(session: Any, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, project
     flush()
 
     left = left_before - (tally["ok"] + tally["no_data"] if write else 0)
-    _out(f"read {tally['read']} names: {tally['ok']} ok, {tally['no_data']} no data, {tally['failed']} failed, "
-         f"{tally['unreadable']} unreadable; {tally['bars']} bars ({tally['bad_rows']} rows dropped), "
+    _out(f"read {tally['read']} names in {tally['requests']} requests: {tally['ok']} ok, {tally['no_data']} no data, "
+         f"{tally['failed']} failed, {tally['unreadable']} unreadable; {tally['bars']} bars "
+         f"({tally['bad_rows']} rows dropped), "
          f"{tally['bytes'] / 1e6:.1f} MB, {(clock() - began) / 60.0:.1f} min; "
          + (f"{tally['loaded']} bars loaded" if write else "nothing loaded (no --write)")
          + f"; {left} names left")
     if stopped == "minutes":
         _out(f"stopped at {max_minutes:.0f} minutes; the next run carries on")
+    if stopped == "budget":
+        _out(f"stopped at the {allowed} requests the provider's day allowed; the next run carries on")
     if stopped == "failures":
         _out("stopped: too many requests failed; what was read is kept, the next run carries on")
         return 1
