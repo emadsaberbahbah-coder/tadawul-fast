@@ -13,7 +13,7 @@
     }
   },
   "stocks": {
-    "from": "2005-01-01",
+    "from": "2000-01-01",
     "types": ["Common Stock"],
     "exchanges": ["NYSE", "NASDAQ", "NYSE MKT", "NYSE AMERICAN", "AMEX"],
     "read_tiers": [1],

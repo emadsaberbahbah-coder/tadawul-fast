@@ -14,7 +14,7 @@ WHAT IT COLLECTS (config/research_history_v1.json holds the lists)
            sectors, regions and countries, bonds and bills, real assets,
            styles), daily bars from their first day
   stocks   every common stock on NYSE, NASDAQ and AMEX the provider lists,
-           listed or delisted, daily bars from 2005-01-01 (tier 1)
+           listed or delisted, daily bars from 2000-01-01 (tier 1)
 The names list also keeps the same type on every other US venue as tier 2.
 The provider labels a name by its last venue, so a company that was moved
 from a main exchange to an over-the-counter venue - the usual path of a

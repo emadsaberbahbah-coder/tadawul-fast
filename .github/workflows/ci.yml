@@ -7,7 +7,7 @@
 # v1.1.168: run tests/test_research_history.py with the symbol loader's suite
 # (NEW scripts/research_history.py 1.0.0 and its workflow
 # research_history.yml: daily bars of about sixty US-listed funds from their
-# first day and of every US common stock, listed or delisted, from 2005, in
+# first day and of every US common stock, listed or delisted, from 2000, in
 # four BigQuery research tables it only appends to; it resumes where the last
 # run stopped. Data only: nothing is ranked and no return is measured. The
 # lists are config/research_history_v1.json. Nothing live reads it).

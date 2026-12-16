@@ -22,7 +22,7 @@ Data only. Nothing here ranks a name, measures a return or tests a rule. Nothing
 ## What is collected
 
 - Funds: 58 liquid US-listed funds (the broad market, the eleven sectors, regions and countries, bonds and bills, real assets, styles), daily bars from 1993-01-01, so each from its first day.
-- Stocks: every common stock on NYSE, NASDAQ and AMEX on the provider's listed and delisted lists, daily bars from 2005-01-01. This is tier 1.
+- Stocks: every common stock on NYSE, NASDAQ and AMEX on the provider's listed and delisted lists, daily bars from 2000-01-01. This is tier 1. A test that starts in 2005 needs the years before it for its look-back.
 - Tier 2 is the same type on every other US venue. The provider labels a name by its last venue, so a company moved from a main exchange to an over-the-counter venue sits there. Tier 2 is written to the names list now and read only when `read_tiers` in the config says so.
 
 Each bar: date, open, high, low, close, adjusted close, volume. A bar needs a real date on or after the first date asked for and a close above zero. A date given twice keeps its last row.

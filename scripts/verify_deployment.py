@@ -485,7 +485,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # refuses a name only when it is listed outside the US, a zero 90 days ago beside a non-zero now is a filler).
     ("january_test_seal", "1.0.2", "january test sealed snapshot"),
     # 2026-12-16 (new script, pinned on arrival): the research history - daily bars of about sixty US-listed
-    # funds from their first day and of every US common stock, listed or delisted, from 2005, appended to four
+    # funds from their first day and of every US common stock, listed or delisted, from 2000, appended to four
     # research tables (config/research_history_v1.json). Data only: it ranks nothing, measures no return,
     # reads no live decision and changes none.
     ("research_history", "1.0.0", "research history collector"),

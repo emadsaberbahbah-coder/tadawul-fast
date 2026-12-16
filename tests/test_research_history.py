@@ -50,6 +50,7 @@ def cfg(**capture):
     c = json.loads(json.dumps(c))
     c["funds"]["symbols"] = {"one": ["ZQF1", "ZQF2"]}
     c["stocks"].update(min_listed=0, min_delisted=0)
+    c["stocks"]["from"] = "2005-01-01"
     c["capture"].update(capture)
     return c
 
@@ -197,7 +198,7 @@ def test_r1_the_config():
     codes = rh.fund_codes(c)
     assert 40 <= len(codes) <= 80 and len(set(codes)) == len(codes)
     assert {"SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY", "TLT", "GLD", "BIL"} <= set(codes)
-    assert c["funds"]["from"] < c["stocks"]["from"] == "2005-01-01"
+    assert c["funds"]["from"] == "1993-01-01" < c["stocks"]["from"] == "2000-01-01"
     assert rh.day_of(c["funds"]["from"]) and rh.day_of(c["stocks"]["from"])
     assert c["stocks"]["types"] == ["Common Stock"] and "NYSE" in c["stocks"]["exchanges"] and "NASDAQ" in c["stocks"]["exchanges"]
     assert not {"PINK", "OTC", "OTCQB", "OTCQX", "NYSE ARCA", "BATS"} & set(c["stocks"]["exchanges"])

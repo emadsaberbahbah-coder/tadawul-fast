@@ -8,7 +8,7 @@
 #       (config/research_history_v1.json holds the lists): about sixty liquid
 #       US-listed funds from their first day, and every common stock on NYSE,
 #       NASDAQ and AMEX the provider lists - listed or delisted - from
-#       2005-01-01. One request a symbol. It appends to four BigQuery research
+#       2000-01-01. One request a symbol. It appends to four BigQuery research
 #       tables: research_symbols, research_stock_bars, research_fund_bars and
 #       research_fetches. DATA ONLY: nothing is ranked, no return is measured,
 #       NOTHING is written to the workbook, the live system never reads these
