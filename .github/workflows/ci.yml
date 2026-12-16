@@ -2,7 +2,17 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.172 (2026-12-17) -- THE SCORE V6 SHADOW PROTOCOL
+# VERSION 1.1.173 (2026-12-17) -- THE MISSING-DATA REPAIR, SWITCHED OFF
+#
+# v1.1.173: run tests/test_scoring_missing_data_repair.py in the lean lane,
+# right after tests/test_scoring_score_only_hold.py (core/scoring.py 5.13.0:
+# SCORING_MISSING_DATA_REPAIR=on counts an absent financial ratio or revenue
+# growth at the floor of its range, so a row that knows less can no longer
+# score more. Default off = 5.12.0 to the digit: the test pins ten fixture
+# rows to the values 5.12.0 gave and sweeps 300 seeded rows for a removal
+# that raises a score. No workflow sets the switch).
+#
+# v1.1.172 (2026-12-17) -- THE SCORE V6 SHADOW PROTOCOL
 #
 # v1.1.172: run tests/test_score_v6_protocol.py with the symbol loader's suite
 # (NEW config/score_v6_shadow_protocol_v1.json: the rules of a paper
@@ -2101,6 +2111,7 @@ jobs:
             tests/test_pf_confirm_session_p168b.py \
             tests/test_scoring_engine_contract.py \
             tests/test_scoring_score_only_hold.py \
+            tests/test_scoring_missing_data_repair.py \
             tests/test_top10_selector.py \
             tests/test_top10_kpi_label_compat.py \
             tests/test_learning_guards.py \

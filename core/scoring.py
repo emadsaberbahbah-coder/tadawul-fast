@@ -2,11 +2,18 @@
 # core/scoring.py
 """
 ================================================================================
-Scoring Module — v5.12.0
+Scoring Module — v5.13.0
 FULL REVISED VERSION / CONFIDENCE-PENALTY-NEUTRAL-POINT
 ================================================================================
 Canonical scoring and recommendation source for Tadawul Fast Bridge.
 (Top changelog condensed for working copy; code + inline comments verbatim.)
+
+WHY v5.13.0 (owner, 17 Dec 2026: find the weakest area in the calculations and improve it; two reviews of
+5.12.0, Claude's and ChatGPT's): a fact that is absent can raise a score. Three places do it - a row with no
+financial ratio takes the data-quality proxy alone as its quality score, an absent ratio is skipped in the
+financial blend, and an absent growth score hands its weight to the other components. With
+SCORING_MISSING_DATA_REPAIR=on an absent input counts at the floor of its range instead; default off =
+byte-identical to v5.12.0. See the v5.13.0 note beside __version__.
 
 WHY v5.12.0 (owner, 4 Dec 2026: a flexible system that does not shut out opportunities): the score-only
 REDUCE / SELL fallbacks of compute_recommendation cut names that, on the decision ledger, went on to do better
@@ -340,7 +347,35 @@ logger.addHandler(logging.NullHandler())
 # rule are untouched; nothing is promoted to a buy rating, so no name becomes
 # investable through this switch. Read at call time; any unknown word reads
 # as reduce. Functions added: 1 (_score_only_fallback_mode). Removed: 0.
-__version__ = "5.12.0"
+# -----------------------------------------------------------------------------
+# v5.13.0 (2026-12-17) [NO-REWARD-FOR-ABSENCE]: on synthetic rows scored by
+# 5.12.0, removing every financial ratio from a complete row lifts its quality
+# score from 74.53 to 89.00 and its overall score from 70.73 to 73.57; removing
+# a return on assets of 2% lifts the overall score from 69.65 to 71.01; and
+# removing a revenue growth of -20% turns 63.38 (REDUCE) into 71.68 (BUY). In
+# each case the row knows less and scores more.
+# SCORING_MISSING_DATA_REPAIR = off (default: byte-identical to v5.12.0) | on:
+#   1. compute_quality_score: the financial blend always carries its full set
+#      of ratios - ROE 0.28, ROA 0.22, operating margin 0.22, net margin 0.18
+#      and, outside banks and REITs, debt to equity 0.10 - and an absent ratio
+#      counts as 0.0, the floor of its range. A row with no ratio at all keeps
+#      half of the data proxy instead of the whole of it. An absent revenue
+#      growth takes the revenue-collapse haircut at its floor (x0.55).
+#   2. compute_scores: an absent quality or growth score keeps its weight in
+#      the overall blend and counts as 0.0. The published quality_score and
+#      growth_score of such a row stay empty; only the blend changes.
+#   3. The row is tagged in scoring_errors: absent_inputs_floored:<names>.
+# So removing an input can never raise quality or the overall score. Whether a
+# row has enough inputs to be scored at all is decided on the observed
+# components exactly as before. The floor is the only value with that
+# property: a neutral 0.5 still rewards the removal of any ratio below it.
+# It is also severe, so this switch must not be turned on before the absence
+# of each ratio has been counted on live rows: a ratio the providers rarely
+# supply would pull every name's quality down together. Valuation, momentum,
+# opportunity, technical, risk and confidence are untouched in both modes.
+# Read at call time. Functions added: 2 (_missing_data_repair_enabled,
+# _absent_fundamental_inputs). Removed: 0.
+__version__ = "5.13.0"
 SCORING_VERSION = __version__
 SCORING_SCHEMA_VERSION = __version__
 RECOMMENDATION_SOURCE_TAG = f"scoring.py v{__version__}"
@@ -647,6 +682,11 @@ def _score_only_fallback_mode() -> str:
     """v5.12.0: SCORING_SCORE_ONLY_FALLBACK -> 'hold' or 'reduce' (default, and any other word). Read at call time."""
     raw = (os.getenv("SCORING_SCORE_ONLY_FALLBACK") or "").strip().lower()
     return "hold" if raw == "hold" else "reduce"
+
+
+def _missing_data_repair_enabled() -> bool:
+    """v5.13.0: SCORING_MISSING_DATA_REPAIR -> True for on/1/true/yes/enforce; default and any other word False. Read at call time."""
+    return (os.getenv("SCORING_MISSING_DATA_REPAIR") or "").strip().lower() in ("on", "1", "true", "yes", "enforce")
 
 _HORIZON_DAYS_CUTOFFS: Tuple[Tuple[int, Horizon], ...] = (
     (_CONFIG.day_threshold, Horizon.DAY),
@@ -1774,7 +1814,12 @@ def compute_quality_score(row: Mapping[str, Any]) -> Optional[float]:
     if de is not None and _de_applies:
         fin_parts.append((0.10, _clamp(1.0 - (de / 3.0), 0.0, 1.0)))
 
-    if fin_parts:
+    if _missing_data_repair_enabled():
+        # v5.13.0: the blend carries its full set of ratios; an absent one counts at the floor of its range.
+        full_weight = 0.28 + 0.22 + 0.22 + 0.18 + (0.10 if _de_applies else 0.0)
+        financial_quality = sum(w * v for w, v in fin_parts) / full_weight
+        combined = 0.50 * financial_quality + 0.50 * data_quality_proxy
+    elif fin_parts:
         wsum = sum(w for w, _ in fin_parts)
         financial_quality = sum(w * v for w, v in fin_parts) / max(1e-9, wsum)
         combined = 0.50 * financial_quality + 0.50 * data_quality_proxy
@@ -1782,8 +1827,34 @@ def compute_quality_score(row: Mapping[str, Any]) -> Optional[float]:
         combined = data_quality_proxy
 
     revenue_growth = _as_fraction(_get(row, "revenue_growth_yoy", "revenue_growth", "growth_yoy"))
-    combined *= _revenue_collapse_haircut(revenue_growth)
+    if revenue_growth is None and _missing_data_repair_enabled():
+        # v5.13.0: an absent revenue growth takes the collapse haircut at its floor, as the worst growth would.
+        combined *= _revenue_collapse_haircut(-1.0)
+    else:
+        combined *= _revenue_collapse_haircut(revenue_growth)
     return _round(100.0 * _clamp(combined, 0.0, 1.0), 2)
+
+
+def _absent_fundamental_inputs(row: Mapping[str, Any]) -> List[str]:
+    """v5.13.0: the inputs of the quality blend and of the growth score that the row does not carry, by name."""
+    asset_class = _asset_class_for_scoring(row) if _asset_class_aware_scoring_enabled() else "EQUITY"
+    found = {
+        "roe": _as_fraction(_get(row, "roe", "return_on_equity", "returnOnEquity")),
+        "roa": _as_fraction(_get(row, "roa", "return_on_assets", "returnOnAssets")),
+        "operating_margin": _margin_value(
+            row, "operating_margin", _get(row, "operating_margin", "operatingMarginTTM"),
+            output_unit="fraction", legacy_parser=_as_fraction,
+        ),
+        "profit_margin": _margin_value(
+            row, "profit_margin", _get(row, "profit_margin", "net_margin", "profitMargins"),
+            output_unit="fraction", legacy_parser=_as_fraction,
+        ),
+        "revenue_growth_yoy": _as_fraction(_get(row, "revenue_growth_yoy", "revenue_growth", "growth_yoy")),
+    }
+    if asset_class not in {"BANK", "REIT"}:
+        found["debt_to_equity"] = _normalize_debt_to_equity(_get(row, "debt_to_equity", "debt_equity", "debtToEquity"))
+    order = ("roe", "roa", "operating_margin", "profit_margin", "debt_to_equity", "revenue_growth_yoy")
+    return [name for name in order if name in found and found[name] is None]
 
 
 def compute_confidence_score(row: Mapping[str, Any]) -> Tuple[Optional[float], Optional[float]]:
@@ -2939,8 +3010,23 @@ def compute_scores(row: Dict[str, Any], settings: Any = None) -> Dict[str, Any]:
     penalty_factor: Optional[float]
     insufficient_inputs = False
     sig_weight_total = sum(w for w, _ in base_parts)
+    # v5.13.0: with the repair on, an absent quality or growth score keeps its weight and counts as 0.0. Whether
+    # the row can be scored at all is still decided on the observed components (the line below is unchanged).
+    floored_weight = 0.0
+    if _missing_data_repair_enabled():
+        if weights.w_quality > 0 and quality is None:
+            floored_weight += weights.w_quality
+        if weights.w_growth > 0 and growth is None:
+            floored_weight += weights.w_growth
     if base_parts and (len(base_parts) >= 2 or sig_weight_total >= 0.40):
-        base01 = sum(w * v for w, v in base_parts) / max(1e-9, sig_weight_total)
+        if floored_weight > 0.0:
+            base01 = sum(w * v for w, v in base_parts) / max(1e-9, sig_weight_total + floored_weight)
+        else:
+            base01 = sum(w * v for w, v in base_parts) / max(1e-9, sig_weight_total)
+        if _missing_data_repair_enabled():
+            absent_inputs = _absent_fundamental_inputs(working)
+            if absent_inputs:
+                scoring_errors.append("absent_inputs_floored:" + ",".join(absent_inputs))
         overall_raw = _round(100.0 * _clamp(base01, 0.0, 1.0), 2)
         risk01 = (risk / 100.0) if risk is not None else 0.50
         conf01_used = conf01 if conf01 is not None else 0.55
