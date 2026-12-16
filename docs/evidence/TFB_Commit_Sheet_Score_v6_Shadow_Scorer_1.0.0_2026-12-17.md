@@ -1,0 +1,75 @@
+# Commit sheet - scripts/score_v6_shadow.py 1.0.0: the frozen protocol as code
+
+Date: 2026-12-17. Paper research. No workflow runs this file yet and nothing live reads it.
+
+## Why
+
+The score v6 shadow protocol was frozen as version 1.0.0 earlier today (main 8c43a201). Its first formation is the close of 31 Dec 2026. Before a collector or a return engine can exist, the rules need one place where they are code and are tested: which names are in, what the seven inputs are, how a name is ranked among its peers, the score, and the two books. The protocol also names three checks that must pass before any outcome is read; they are functions here.
+
+## What the file does
+
+It is pure. One capture goes in and one result comes out: no network, no clock, no storage, no switch.
+
+| Step | Rule, as the protocol has it |
+|---|---|
+| Protocol | Loaded only if its bytes are the frozen ones (SHA-256 661d1446...c9db). The revision rules are read from the January protocol, whose hash is written into the result. |
+| Universe | Common stock, US headquarters, USD, the five exchanges, a US primary ticker, sector and industry known, no trust (industry beginning "REIT - "), no Asset Management or Shell Companies, a traded close of 5 USD or more, market value of 2 billion USD or more. A failed request is named first and is never a missing input. |
+| One class an issuer | The class with the higher median dollar volume of 63 sessions, then the identifier. |
+| Inputs | T1 = P(d-21)/P(d-252) - 1. T2 = P(d) over the 252-session high. Q1 = return on assets. Q2 = operating margin; for a bank, return on equity on positive book equity. R1 = (EPS estimate now - 90 days ago) / close, under the January rules. V1 = trailing EPS / close, with its sign. V2 = book value a share / close, on positive book equity. |
+| Peers | Formed from the names that carry the input. Trend and revisions across every name. Quality and value inside the industry when 20 carry the input, else the sector (banks left out), else nothing. Banks are one group of their own. |
+| Score | Percentile = (average ascending rank - 0.5) / count. Family = mean of its inputs. Score = mean of the four families. A name without all seven percentiles is not scored and keeps its reasons. |
+| Books | From the names that carry both scores: by score, then market value, then identifier; 30 slots, six a sector, three an industry; a locked holding keeps its slot and counts; a slot nobody can take stays in bills. The v5 book differs only in the score that orders it. |
+| Sizes | Whole shares of a first formation: the most a slot can buy at the formation close with the order's own cost kept back, worked again at the stress level. |
+| Seal | The result, both books, the sizes and one digest that does not depend on the order of the records. |
+
+## The three checks
+
+1. **Removal.** One declared input is taken from one scored name and the capture is scored again. The name must no longer be scored, pooled or held.
+2. **Targets.** Analyst targets are halved, doubled, reversed across names and removed. Everything v6 decides - who is in, the scores, the order, the book and its sizes at both capital levels - must be identical.
+3. **One capture.** Every record carries the same capture id, and no name is pooled with only one of the two scores.
+
+Each returns the list of what broke, so an empty list is the pass.
+
+## One definition the protocol leaves to the code
+
+The fee reserve of a slot is the order's own cost: the requested quantity is the largest whole number of shares n with n x close + cost(n) no more than one thirtieth of the wealth. The protocol says "whole shares, from formation prices, with a reserve for fees" and does not give the formula.
+
+## Not decided here
+
+An exact zero in return on assets, operating margin, trailing EPS or book value is read as a value, as the protocol's text has it. The provider may use zero for "not known". The dry run before 31 Dec will count exact zeros by input; if they cluster, the protocol needs a rule before the first seal.
+
+## Tests
+
+`tests/test_score_v6_shadow.py`, 20 tests on invented records (ZZ... symbols).
+
+- The score is worked by hand on forty names (C8).
+- Every universe rule and every revision rule is tested by its label (C3, C6).
+- The peer fallback, the 20-name floor counted per input, and the separation of banks (C9, C10).
+- The caps, the tie-breaks, locked holdings and empty slots (C11, C12).
+- The 1,000-issuer floor (C13) and the protocol's cost figures (C14).
+- Each check is shown to catch a scorer built wrong on purpose: one that fills a missing input with an average, one that lets the target into an input (C15, C16).
+- The functions that decide v6 read 25 named fields of a record and the four prices, and no other (C19).
+
+24 wrong versions of the scorer were each caught: the percentile formula, the price floor, the trust exclusion, the share-class rule, each input, the revision rules, the peer floor, banks in sector groups, the family weights, the pool, the order, the caps, locked holdings, the tax, the stress doubling, the cost reserve, the coverage floor and the hash check.
+
+## What did not change
+
+`core/scoring.py`, every page, the plan, the gates, the orders, the workbook, the protocol file, research registry 1.0.2 and the January test.
+
+## Next
+
+1. The collector: one capture for the v6 universe, with the baseline's v5 score of the same cut.
+2. The dry run of coverage before 31 Dec.
+3. The return engine against registry 1.0.2's conventions.
+
+## Files
+
+| File | Change |
+|---|---|
+| `scripts/score_v6_shadow.py` | New, 1.0.0, 22 functions. |
+| `tests/test_score_v6_shadow.py` | New, 20 tests. |
+| `.github/workflows/ci.yml` | 1.1.173: the new test joins the listed research tests. |
+
+## Rollback
+
+Revert the commit. Nothing reads the file. Research only; not a forecast and not advice to trade.
