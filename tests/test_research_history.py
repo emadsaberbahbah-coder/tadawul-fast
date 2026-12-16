@@ -639,7 +639,16 @@ def test_r21_pin_workflow_and_append_only_source():
         assert word not in src.lower().replace("ranks a name", "").replace("ranked", "")
     wf = (ROOT / ".github" / "workflows" / "research_history.yml").read_text(encoding="utf-8")
     crons = re.findall(r'cron: "([^"]+)"', wf)
-    assert crons == ["23 1,7,13,19 17-31 12 *"]                                # fixed dates: it does not run for ever
+    assert crons == ["23 1,7,13,19 17-31 12 *"]
+    # a cron line has no year, so these dates come round every December: the first step closes the schedule
+    # outside 2026, and every later step runs only while it is open
+    import yaml
+    steps = yaml.safe_load(wf)["jobs"]["collect"]["steps"]
+    assert steps[0]["id"] == "window" and "if" not in steps[0]
+    assert '"${EVENT_NAME}" == "schedule" && "$(date -u +%Y)" != "2026"' in steps[0]["run"]
+    assert 'echo "open=false" >> "$GITHUB_OUTPUT"' in steps[0]["run"] and 'echo "open=true" >> "$GITHUB_OUTPUT"' in steps[0]["run"]
+    assert len(steps) == 5 and all(s["if"] == "steps.window.outputs.open == 'true'" for s in steps[1:])
+    assert "scripts/research_history.py" in steps[-1]["run"]
     assert "scripts/research_history.py" in wf and "ARGS=(--track all --write)" in wf
     assert "contents: read" in wf and "actions: write" not in wf and "contents: write" not in wf
     assert "cancel-in-progress: false" in wf and "TFB_RESEARCH_HISTORY: ${{ vars.TFB_RESEARCH_HISTORY || 'on' }}" in wf

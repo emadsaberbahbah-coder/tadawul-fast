@@ -1,5 +1,5 @@
-"""The research registry, frozen 16 Dec 2026 and amended to 1.0.1 the same day - the rules and the gate, fixed
-before any return was computed.
+"""The research registry, frozen 16 Dec 2026 and amended to 1.0.1 and 1.0.2 the same day - the rules and the gate,
+fixed before any return was computed.
 
 G1  the file is pinned: a change to it is a change to this test, on purpose
 G2  thirteen rules; one route each; seven Return, five Protection, one control that cannot pass
@@ -12,6 +12,9 @@ G8  every fund a rule uses is collected by the research history
 G9  nothing can rescue a failed rule; the forward check has no return test
 G10 version 1.0.1 changed five definitions and nothing else: every rule, route, threshold and setting is as in 1.0.0
 G11 two universes for a stock rule, and the collector reads both tiers of the names list
+G12 version 1.0.2: the base case decides first, and an alternative can only withhold a pass
+G13 version 1.0.2: a provisional exit is a mark, not cash; a trade with no price is not filled
+G14 version 1.0.2 froze those conventions and nothing else: every other part is as in 1.0.1
 """
 import hashlib
 import json
@@ -26,11 +29,13 @@ TEXT = RAW.decode("utf-8")
 
 
 def test_g1_the_file_is_pinned():
-    assert REG["version"] == "1.0.1" and REG["frozen_on"] == "2026-12-16" and REG["amended_on"] == "2026-12-16"
-    assert hashlib.sha256(RAW).hexdigest() == "2929a70ce8ebcc5581c98e899ab5c8728dbf85f6ce0c3cc6e4d48945d1d218a6"
-    (amend,) = REG["amendments"]
+    assert REG["version"] == "1.0.2" and REG["frozen_on"] == "2026-12-16" and REG["amended_on"] == "2026-12-16"
+    assert hashlib.sha256(RAW).hexdigest() == "a94b0c2cdfd5af6ad50f69d1228bd88e29087b2c11f0643eb5789d619858d5d2"
+    amend, second = REG["amendments"]                                              # one record a version, in order
     assert amend["version"] == "1.0.1" and amend["before_the_first_return"] is True and len(amend["changed"]) == 6
     assert amend["replaces_sha256"] == "94eb2e94e0b8ea2d4f7905f01dad344143bf903a544f1a6578b78c214a041d4a"   # 1.0.0
+    assert second["version"] == "1.0.2" and second["before_the_first_return"] is True and len(second["changed"]) == 5
+    assert second["replaces_sha256"] == "2929a70ce8ebcc5581c98e899ab5c8728dbf85f6ce0c3cc6e4d48945d1d218a6"  # 1.0.1
     assert "new version of this file with a new hash" in REG["change_rule"]
     assert "No rule can change its route" in REG["change_rule"] and "the failures included" in REG["change_rule"]
 
@@ -45,7 +50,7 @@ def test_g2_thirteen_rules_one_route_each():
                         "return": ["A2", "A4", "B1", "B2", "B3", "B5", "B6"], "control": ["B7"]}
     assert REG["routes"] == by_route
     assert "cannot pass" in rules["B7"]["definition"]
-    assert set(REG["gate"]) == {"return", "protection", "vetoes", "verdicts"}      # no gate for a control
+    assert set(REG["gate"]) == {"return", "protection", "vetoes", "verdicts", "alternatives"}   # no gate for a control
 
 
 def test_g3_one_definition_a_comparator_and_two_neighbours():
@@ -118,12 +123,13 @@ def test_g6_exits():
     assert "actual exchange ratio times the value of the successor share" in res["share_exchange"]
     assert "does not establish" in res["bankruptcy"] and "Marked daily" in res["successor_shares"]
     assert "last valid close" not in json.dumps(res)                               # a share exchange is not the last close
-    assert "has not been paid cannot finance a purchase" in ex["proceeds"] and "earns nothing" in ex["proceeds"]
+    assert "has not been paid, and a provisional mark, cannot finance a purchase" in ex["proceeds"]
+    assert "earns nothing" in ex["proceeds"] and "only when it is received" in ex["proceeds"]
     assert "No exit is resolved at the freeze" in ex["at_freeze"] and "same outcome in every book" in ex["one_record"]
     v = REG["gate"]["verdicts"]
-    assert set(v) == {"base_case", "pass", "inconclusive", "fail"}
+    assert set(v) == {"base_case", "precedence", "pass", "inconclusive", "fail", "by_universe"}
     assert "D1" in v["base_case"] and "WIDE" in v["base_case"]
-    assert "same under every exit scenario and the adverse comparison" in v["pass"] and "in both universes" in v["pass"]
+    assert "no veto applies" in v["pass"] and "every alternative meets those conditions too" in v["pass"]
     assert "Qualification is withheld" in v["inconclusive"] and "on which universe is used" in v["inconclusive"]
     assert "A failed base case stays failed" in v["fail"]
     vetoes = REG["gate"]["vetoes"]
@@ -201,7 +207,7 @@ def test_g11_two_universes_and_the_collector_reads_both_tiers():
     uni = REG["track_b"]["universes"]
     assert set(uni) == {"MAIN", "WIDE", "why_two", "listing_dates", "rule", "holdings"}
     assert "Tier 1" in uni["MAIN"] and "Tiers 1 and 2" in uni["WIDE"]
-    assert "passes only if it passes in both" in uni["rule"] and "exploratory" in uni["rule"] and "The base case is WIDE" in uni["rule"]
+    assert "The base case is WIDE" in uni["rule"] and "it can only withhold a pass" in uni["rule"]
     assert "suffix is not evidence" in uni["why_two"] and "No such source is used at this version" in uni["listing_dates"]
     assert "stays in its book through a later change of venue" in uni["holdings"]
     assert "F or Y" not in json.dumps(REG["track_b"])                              # the suffix rule of 1.0.0 is gone
@@ -209,4 +215,89 @@ def test_g11_two_universes_and_the_collector_reads_both_tiers():
     # the registry needs both tiers; a collector that reads one of them cannot feed it
     history = json.loads((ROOT / "config" / "research_history_v1.json").read_text(encoding="utf-8"))
     assert history["stocks"]["read_tiers"] == [1, 2]
-    assert "tiers 1 and 2" in REG["before_the_run"][0] and "every name on the list has a finished fetch" in REG["before_the_run"][0]
+    # a finished fetch is not a usable history: the coverage is counted before any return is measured
+    first = REG["before_the_run"][0]
+    assert "tiers 1 and 2" in first and "before any return is measured" in first
+    assert "A finished fetch is not a usable history" in first and "by tier and by listed or delisted" in first
+    assert "duplicate identities" in first and "reused codes" in first and "published with the first report" in first
+    assert "cannot enter a book or a comparator" in REG["limits"][-1]
+
+
+def test_g12_the_base_case_decides_first_and_an_alternative_can_only_withhold():
+    v = REG["gate"]["verdicts"]
+    assert v["by_universe"] == {"WIDE pass, MAIN pass": "pass", "WIDE pass, MAIN fail": "inconclusive",
+                                "WIDE fail, MAIN pass": "fail", "WIDE fail, MAIN fail": "fail"}
+    assert "The base case decides first" in v["precedence"] and "fails, whatever an alternative shows" in v["precedence"]
+    assert "can only withhold a pass" in v["precedence"] and "A failed base case stays failed" in v["fail"]
+    # 1.0.1 had two sentences that disagreed: one made every difference between the universes inconclusive
+    assert "Where the two differ" not in TEXT and "passes only if it passes in both" not in TEXT
+    uni = REG["track_b"]["universes"]["rule"]
+    assert "One that fails in WIDE fails, whatever MAIN shows" in uni
+    assert "passes in WIDE and not in MAIN is inconclusive" in uni and "B4 is assessed against SPY in both universes" in uni
+    alt = REG["gate"]["alternatives"]
+    assert set(alt) == {"list", "return_rules", "b4", "vetoes", "effect"}
+    assert "WIDE under D0, under D2 and under the adverse comparison" in alt["list"]
+    assert "MAIN under D0, D1, D2 and the adverse comparison" in alt["list"] and "A fund rule" in alt["list"]
+    assert "All seven columns are recomputed" in alt["return_rules"]
+    assert "the same generator, the same seed and the same sequence of blocks" in alt["return_rules"]
+    assert "against SPY in both universes" in alt["b4"] and "in the base case" in alt["vetoes"]
+    assert "can only withhold qualification" in alt["effect"] and "never turns a fail into a pass" in alt["effect"]
+    assert REG["rules"]["B4"]["comparator"] == "SPY"
+
+
+def test_g13_a_provisional_exit_is_a_mark_and_a_trade_with_no_price_is_not_filled():
+    ex = REG["exits"]
+    life = ex["lifecycle"]
+    assert list(life) == ["sessions_1_to_9", "tenth_session", "trading_resumes", "corporate_action", "final", "why_63",
+                          "end_of_data"]
+    assert "it is provisional" in ex["what_is_an_exit"] and "the scenario's value is assigned" not in ex["what_is_an_exit"]
+    assert "No trading" in life["sessions_1_to_9"]
+    assert "not cash" in life["tenth_session"] and "cannot finance a purchase" in life["tenth_session"]
+    assert "Nothing earlier is restated and nothing is counted twice" in life["trading_resumes"]
+    assert "in place of the mark" in life["trading_resumes"]
+    assert "documented terms on their effective dates" in life["corporate_action"]
+    assert "63 consecutive sessions" in life["final"] and "a later bar restores nothing" in life["final"]
+    assert "reported as one" in life["why_63"] and "stays at its mark" in life["end_of_data"]
+    assert "restored, resolved by a document, became final" in ex["report"]
+    run = REG["execution"]
+    assert list(run) == ["executable_price", "no_fill", "unfilled_purchase", "no_replacement", "locked", "targets", "who",
+                         "report"]
+    assert "close above zero and volume above zero" in run["executable_price"]
+    assert "is not filled and pays no cost" in run["no_fill"] and "next scheduled trade" in run["no_fill"]
+    assert "stays in bills" in run["unfilled_purchase"]
+    assert "No name is replaced and nothing is ranked again" in run["no_replacement"]
+    assert "cannot finance a purchase" in run["locked"] and "a provisional exit" in run["locked"]
+    assert "total wealth at the trade close less locked holdings" in run["targets"]
+    assert "every comparator that trades" in run["who"]
+    # the eligibility rule and the fill use one test of a traded session
+    assert any("volume above zero" in line for line in REG["track_b"]["eligible_at_formation"])
+
+
+def test_g14_version_1_0_2_froze_those_conventions_and_nothing_else():
+    """Digests of these parts, taken from 1.0.1 as merged in f92ae11b. With G10 they hold every rule, threshold,
+    valuation, comparator and veto where the reviews left them."""
+    track_b = {k: v for k, v in REG["track_b"].items() if k != "universes"}
+    universes = {k: v for k, v in REG["track_b"]["universes"].items() if k != "rule"}
+    same = {
+        "exits.scenarios": (REG["exits"]["scenarios"], "3a270ca3f5c13842d22ace00960805f773d388334108e9eafd791f69b49c6ad8"),
+        "exits.resolved": (REG["exits"]["resolved"], "6ab112f29a4dd53fe2385e5ff70649a2bfec2ac0c86a69d06c56c782a1c1034b"),
+        "exits.not_an_exit": (REG["exits"]["not_an_exit"], "a9c4898217c54025ddc578d28fefed21c06fb0d3d456581bf1ef20470247f632"),
+        "exits.one_record": (REG["exits"]["one_record"], "7c8be5e4af640e752fab17dc220bf90f13ea468d7fa70fa499e5f28e663dc155"),
+        "exits.at_freeze": (REG["exits"]["at_freeze"], "21e556319ef15eaee93d65e920a2f973ddd62a72c072881372f3bc6a3e0ab168"),
+        "comparators": (REG["comparators"], "5ab7e5577b3481148d7227f681ada01d7a1d975b3ffdea7222f1d522987a2212"),
+        "gate.vetoes": (REG["gate"]["vetoes"], "de753549e3c921d7c0dcae7e6c9badadb5e396df4cdf4d7e7a6f3f2e9f8a9e96"),
+        "gate.verdicts.base_case": (REG["gate"]["verdicts"]["base_case"],
+                                    "e82ad25a495550fdf625eb9f34fe866b9acb877ef8d6091750304eca330a184a"),
+        "costs": (REG["costs"], "becf6b45c3f0f844c7e5cd0cd9eb2ebbeddd206ae174d26b77367a58eb85ee0e"),
+        "prices": (REG["prices"], "1008a2681422ac2587334787fe13a0eaaa9456034d2ddb1c6aee7ac6bdf09100"),
+        "track_b.less_universes": (track_b, "bf3a40345c3e8da2214d9b1439cd9b1d9acdd41b2ec83a3944c7231f89472b72"),
+        "universes.less_rule": (universes, "4a1ffaf7610e66f9ccb1f37ebaf997c7cef02f95b69c40ac1c46ace0d484c75a"),
+        "purpose": (REG["purpose"], "dfcfda8aafaa94a2acd9417ef04c4af26756da3ba8cee7fa6beff996a0fce524"),
+        "change_rule": (REG["change_rule"], "c74826ef0a4a15058dad916894fb55f0daa6b64ca5fec5e6238a63ed3eddf29e"),
+    }
+    moved = [name for name, (value, digest) in same.items() if _digest(value) != digest]
+    assert moved == []
+    assert "Every rule, route and threshold" in REG["amendments"][1]["unchanged"]
+    assert REG["amendments"][1]["replaces_sha256"] == "2929a70ce8ebcc5581c98e899ab5c8728dbf85f6ce0c3cc6e4d48945d1d218a6"
+    assert _digest(REG["amendments"][0]) == "b8c5caa6cd5e4b5f67d51714a94728ca722a8b9cc7577a233361f1b5687c5e77"   # the record of 1.0.1, word for word
+    assert len(REG["before_the_run"]) == 5

@@ -1,15 +1,16 @@
 {
   "registry": "TFB research registry",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "frozen_on": "2026-12-16",
   "amended_on": "2026-12-16",
-  "status": "Version 1.0.0 was frozen on 16 Dec 2026 (commit 2cbfd3d8), before any return was computed and before the stock history was collected. Version 1.0.1 amends it the same day, still before both. The commit that carries a version is its timestamp; the SHA-256 of this file goes into every result.",
+  "status": "Version 1.0.0 was frozen on 16 Dec 2026 (commit 2cbfd3d8), before any return was computed and before the stock history was collected. Version 1.0.1 amends it the same day, still before both. Version 1.0.2 freezes four implementation conventions the same day, still before any return is computed. The commit that carries a version is its timestamp; the SHA-256 of this file goes into every result.",
   "purpose": "Thirteen fixed rules are run once on history. The question is whether any of them would have chosen investments that beat their comparator after costs, or protected capital, by more than luck explains. Paper research only. A pass buys nothing: what follows a pass is the owner's decision.",
   "authority": [
     "Owner, 16 Dec 2026 08:51 Riyadh: no new purchase with real money until the system has shown that it can choose; research is to be widened.",
     "Independent review by ChatGPT, 16 Dec 2026 (programme): four material corrections, all accepted.",
     "Independent review by ChatGPT, 16 Dec 2026 (registry): routes, statistics and the eight weeks confirmed; the delisting treatment objected to and corrected here as required.",
-    "Independent confirmation by ChatGPT, 16 Dec 2026 (v1.0.0): four added definitions confirmed, five objected to and corrected in v1.0.1."
+    "Independent confirmation by ChatGPT, 16 Dec 2026 (v1.0.0): four added definitions confirmed, five objected to and corrected in v1.0.1.",
+    "Independent confirmation by ChatGPT, 16 Dec 2026 (v1.0.1): the five corrections and both implementation choices confirmed; one conflict on the verdict and four conventions to freeze, done in v1.0.2."
   ],
   "amendments": [
     {
@@ -27,6 +28,21 @@
         "Conditions on confirmed definitions: only available exit cash can be reinvested; the haircut uses the last verified primary exchange where known; the cost stress repeats no significance test; SPY is the dividend-reinvested total return from the common first trade close."
       ],
       "unchanged": "Every rule, route and threshold, the calendar, the statistics, the cash series, the costs, the exit scenarios D0, D2 and the adverse comparison, and the forward check."
+    },
+    {
+      "version": "1.0.2",
+      "date": "2026-12-16",
+      "before_the_first_return": true,
+      "replaces_sha256": "2929a70ce8ebcc5581c98e899ab5c8728dbf85f6ce0c3cc6e4d48945d1d218a6",
+      "why": "The independent confirmation of v1.0.1 accepted the five corrections and both implementation choices. It found two sentences on the verdict that disagreed, and it asked for four conventions to be frozen before the first return.",
+      "changed": [
+        "Verdict precedence: the base case decides first. A stock rule that fails in WIDE fails whatever MAIN shows; one that passes in WIDE and not in MAIN is inconclusive. The sentence that made every difference inconclusive is removed.",
+        "Alternatives: the seven-column joint test is run again under each alternative universe and exit valuation with the same bootstrap draws. An alternative can only withhold qualification. B4 is assessed against SPY in both universes.",
+        "Provisional exits: the mark of the tenth missing session is a valuation, not cash. A holding whose trading resumes is restored at its observable value, with nothing restated and nothing counted twice. A provisional exit becomes final after 63 sessions without a bar.",
+        "Execution: no executable price means no fill and no cost; an unfilled purchase stays in bills; nothing is replaced or ranked again; a holding that cannot be sold is locked and finances nothing.",
+        "Coverage: a finished fetch is not a usable history. Both tiers are reconciled by listed and delisted status before any return is measured."
+      ],
+      "unchanged": "Every rule, route and threshold, the calendar, the statistics, the cash series, the costs, the two universes, the four exit valuations, the comparators, the vetoes and the forward check."
     }
   ],
   "change_rule": "Before the first return is computed, a correction is a new version of this file with a new hash and a dated note of what changed and why. After the first return is computed this registry cannot change: a changed rule is a new rule in a new registry. No rule can change its route. All thirteen results are published, the failures included.",
@@ -63,6 +79,16 @@
     "use": "One series for every rule and every comparator. Uninvested weight earns it."
   },
 
+  "execution": {
+    "executable_price": "A bar on the trade session with a close above zero and volume above zero. It is the eligibility rule's own test of a traded session.",
+    "no_fill": "A purchase or a sale with no executable price at the trade close is not filled and pays no cost. It is not filled on a later day: the next chance is the next scheduled trade.",
+    "unfilled_purchase": "Its allocation stays in bills until the next scheduled trade.",
+    "no_replacement": "The selection made at the formation date stands. No name is replaced and nothing is ranked again.",
+    "locked": "A holding that cannot be sold stays in the book at its value and cannot finance a purchase. Locked holdings are a name with no executable price at the trade close, a name in missing sessions 1 to 9, and a provisional exit.",
+    "targets": "A rule's target weights apply to available wealth: total wealth at the trade close less locked holdings. In a stock book each selected name's target is an equal share of it. A selected name that is not filled leaves its share in bills; if it is already held and locked, it stays as it is.",
+    "who": "Every rule and every comparator that trades, on both tracks.",
+    "report": "For every rule and comparator: the number of unfilled purchases and of locked sales, and the weight they left in bills or locked."
+  },
   "track_a": {
     "sector_funds": ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"],
     "asset_funds": ["SPY", "EFA", "EEM", "IEF", "TLT", "LQD", "GLD", "DBC", "VNQ"],
@@ -76,7 +102,7 @@
       "WIDE": "Tiers 1 and 2 together.",
       "why_two": "The provider gives a name's last-known venue only, so listing on a main exchange at each formation date cannot be established from it. MAIN leaves out a company that was later moved to an over-the-counter venue. WIDE takes in names that were never exchange-listed. A code's suffix is not evidence of either.",
       "listing_dates": "Where a primary source establishes the dates a name was listed on a main exchange, those dates decide its eligibility in both universes. No such source is used at this version.",
-      "rule": "Every figure is reported for both universes, each with its own equal-weight comparator. The base case is WIDE. A stock rule passes only if it passes in both. Where the two differ the result is exploratory: it is recorded as inconclusive and qualification is withheld.",
+      "rule": "Every figure is reported for both universes, each with its own equal-weight comparator. The base case is WIDE. MAIN is an alternative: it can only withhold a pass. A stock rule that passes in WIDE and in MAIN passes. One that passes in WIDE and not in MAIN is inconclusive, and qualification is withheld. One that fails in WIDE fails, whatever MAIN shows. B4 is assessed against SPY in both universes.",
       "holdings": "A held name stays in its book through a later change of venue and is valued from its own bars, so that its recovery or loss is measured."
     },
     "eligible_at_formation": [
@@ -239,14 +265,36 @@
     },
     "verdicts": {
       "base_case": "Base costs, exit scenario D1 and, for a stock rule, the WIDE universe.",
-      "pass": "The base case meets its route's conditions, no veto applies, and the verdict is the same under every exit scenario and the adverse comparison and, for a stock rule, in both universes.",
-      "inconclusive": "The base case meets its route's conditions and no cost or neighbour veto applies, but the verdict depends on how an unresolved exit is valued or on which universe is used. Qualification is withheld.",
-      "fail": "Anything else. A failed base case stays failed."
+      "precedence": "The base case decides first. A rule that fails its base case fails, whatever an alternative shows. An alternative can only withhold a pass.",
+      "pass": "The base case meets its route's conditions, no veto applies, and every alternative meets those conditions too.",
+      "inconclusive": "The base case meets its route's conditions and no cost or neighbour veto applies, but at least one alternative does not meet them: the verdict depends on how an unresolved exit is valued or on which universe is used. Qualification is withheld.",
+      "fail": "Anything else. A failed base case stays failed.",
+      "by_universe": {
+        "WIDE pass, MAIN pass": "pass",
+        "WIDE pass, MAIN fail": "inconclusive",
+        "WIDE fail, MAIN pass": "fail",
+        "WIDE fail, MAIN fail": "fail"
+      }
+    },
+    "alternatives": {
+      "list": "For a stock rule: WIDE under D0, under D2 and under the adverse comparison; MAIN under D0, D1, D2 and the adverse comparison. A fund rule has no exits and one universe, so it has none.",
+      "return_rules": "The whole joint test is run again under each alternative. All seven columns are recomputed under it, and the bootstrap uses the same draws as the base case: the same generator, the same seed and the same sequence of blocks. The two fund columns are the same in every alternative. The rule's t, its adjusted p and its other Return conditions are then read under that alternative.",
+      "b4": "Its four Protection conditions are assessed under each alternative, against SPY in both universes.",
+      "vetoes": "The cost-stress and neighbour vetoes are assessed in the base case.",
+      "effect": "An alternative can only withhold qualification. It never turns a fail into a pass, and its figures never replace those of the base case."
     }
   },
-
   "exits": {
-    "what_is_an_exit": "Ten consecutive sessions without a bar trigger an exit review. Until an economic event is confirmed or the tenth missing session is reached, the holding stays valued at its last valid price and cannot be traded. The exit is recognised on the tenth missing session, never earlier, and the scenario's value is assigned on that date. Later data may establish that the security continued; they cannot create an earlier chance to trade. A gap still shorter than ten sessions when the data end remains unresolved: the name is carried at its last valid price.",
+    "what_is_an_exit": "Ten consecutive sessions without a bar trigger an exit review. Until an economic event is confirmed or the tenth missing session is reached, the holding stays valued at its last valid price and cannot be traded. The exit is recognised on the tenth missing session, never earlier, and it is provisional: the lifecycle below says how it is valued and how it ends. Later data may establish that the security continued; they cannot create an earlier chance to trade. A gap still shorter than ten sessions when the data end remains unresolved: the name is carried at its last valid price.",
+    "lifecycle": {
+      "sessions_1_to_9": "Carried at the last valid price. No trading.",
+      "tenth_session": "A provisional exit. The holding is marked at the scenario's value on that date. The mark is a valuation, not cash: it cannot be sold, it earns nothing and it cannot finance a purchase.",
+      "trading_resumes": "A bar that appears while the exit is provisional restores the holding: from that session it is valued from its own bars again, in place of the mark. Nothing earlier is restated and nothing is counted twice. It can be traded again at the next trade where it has an executable price.",
+      "corporate_action": "A primary document replaces the mark with the documented terms on their effective dates, as the resolved part says. Cash is available on its payment date.",
+      "final": "With no bar for 63 consecutive sessions and no primary document, a provisional exit becomes final at the next scheduled trade: the scenario's value is cash at that trade and is reinvested there. The book then no longer holds the name, and a later bar restores nothing.",
+      "why_63": "A quarter without a bar is the window the eligibility rule already uses. Without an end, the value of every unresolved exit, a cash acquisition included, would lie idle for the rest of the period. The number is an accounting convention chosen before the data and is reported as one.",
+      "end_of_data": "An exit that is still provisional when the data end stays at its mark."
+    },
     "not_an_exit": "Two codes are one security only on a verified ISIN match with a compatible share class, currency and effective dates, or on an official corporate-action notice. Closes that match on the last 60 common sessions are supporting evidence only: they never merge two histories without that confirmation. One security is counted once.",
     "one_record": "One event record a security and exit date, used by every rule and comparator that held it. The same security has the same outcome in every book within a scenario.",
     "resolved": {
@@ -259,14 +307,14 @@
       "successor_shares": "Marked daily until the next trade at which they may be sold."
     },
     "at_freeze": "No exit is resolved at the freeze. The provider gives the last price only: no delisting return, no later distribution, no reason code.",
-    "proceeds": "Available exit cash earns nothing until the next trade, where it is reinvested. Consideration that has not been paid cannot finance a purchase.",
+    "proceeds": "Exit cash is available only when it is received: a documented payment on its payment date, or a final exit at the trade where it becomes final. Available exit cash earns nothing until the next trade, where it is reinvested. Consideration that has not been paid, and a provisional mark, cannot finance a purchase.",
     "scenarios": {
       "D0": "Unresolved exits at the last valid close. A valuation sensitivity; it does not claim the close was an executable exit.",
       "D1": "Base case. Unresolved exits at the last valid close less 30% for a name whose venue is NYSE or AMEX (NYSE MKT, NYSE AMERICAN), less 55% for NASDAQ. The venue is the last verified primary exchange before the name left it, where that is known; otherwise the provider's last-known label. Any other or unknown venue: less 55%, and flagged. The haircut for an unknown reason is an assumption and is reported as one.",
       "D2": "Unresolved exits at zero, in every book, whatever the name's last price.",
       "ADVERSE": "Every unresolved holding of the rule at zero and every unresolved holding of its comparator at the last valid close. A deliberately one-sided stress. It can only withhold a pass. It is never reported as a return."
     },
-    "report": "For every rule and comparator: the number of exit events, the position-months and the weight exposed, and the change in net excess under each scenario, for both sides."
+    "report": "For every rule and comparator: the number of exit events, the position-months and the weight exposed, and the change in net excess under each scenario, for both sides. Also how many provisional exits were restored, resolved by a document, became final, or were still provisional at the end."
   },
 
   "statistics": {
@@ -302,7 +350,7 @@
   ],
 
   "before_the_run": [
-    "The stock history is collected for tiers 1 and 2, and its coverage is reconciled with the names list: every name on the list has a finished fetch.",
+    "The stock history is collected for tiers 1 and 2 and reconciled with the names list before any return is measured. A finished fetch is not a usable history: an empty answer and the provider's 'not found' both count as finished. The reconciliation counts, by tier and by listed or delisted, the names on the list, those with bars, those with no data, and the unreadable and failed ones. It lists duplicate identities (one ISIN under several codes) and reused codes (one code for more than one issuer, or on both lists). It is published with the first report.",
     "The bill series is archived with its source and date.",
     "The provider's volume convention is established from a documented split, and dollar volume is computed as price as traded times shares as traded.",
     "Codes that are one security are linked as the exits section says.",
@@ -314,6 +362,7 @@
     "Depositary receipts listed on the main exchanges are typed as common stock and stay in.",
     "The funds of track A exist today; the choice of one fund for an asset class is made with today's knowledge.",
     "2005 to 2026 is research history, not an untouched holdout.",
-    "Without resolved exits a stock rule that passes its base case is likely to be inconclusive."
+    "Without resolved exits a stock rule that passes its base case is likely to be inconclusive.",
+    "A name with no usable history cannot enter a book or a comparator. The reconciliation shows how many there are; it does not repair them."
   ]
 }
