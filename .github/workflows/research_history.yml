@@ -1,0 +1,137 @@
+# =============================================================================
+# 📚 Research History — the long price record that rules are tested on
+# =============================================================================
+# VERSION 1.0.0 (2026-12-16) -- owner, 16 Dec 2026 08:51 Riyadh: no new purchase
+#       with real money until the system has shown that it can choose, and
+#       research is to be widened.
+# scripts/research_history.py v1.0.0 collects daily bars for two sets
+#       (config/research_history_v1.json holds the lists): about sixty liquid
+#       US-listed funds from their first day, and every common stock on NYSE,
+#       NASDAQ and AMEX the provider lists - listed or delisted - from
+#       2005-01-01. One request a symbol. It appends to four BigQuery research
+#       tables: research_symbols, research_stock_bars, research_fund_bars and
+#       research_fetches. DATA ONLY: nothing is ranked, no return is measured,
+#       NOTHING is written to the workbook, the live system never reads these
+#       tables, and no decision, gate, order or count depends on them. The log
+#       prints counts, exchange labels and times only - never a symbol.
+# IT RESUMES: a run reads the names that are not done yet and stops when its
+#       minutes are used or the provider's daily budget would be passed; the
+#       next run carries on. Once every name is done a run reads nothing, so a
+#       schedule that fires late, twice or after the work is over is harmless.
+# SCHEDULE: four runs a day from 17 to 23 Dec 2026. The whole record is about
+#       20,000 provider calls and a few hours of reading.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User, and the provider's key (EODHD_API_KEY).
+# GATE: armed here (TFB_RESEARCH_HISTORY defaults to on); kill with the
+#       repository Variable TFB_RESEARCH_HISTORY=off. A manual dispatch reads a
+#       handful of names and loads nothing unless write=true.
+# =============================================================================
+name: 📚 Research History
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, track={1}, write={2})', github.workflow, inputs.track, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "23 1,7,13,19 17-23 12 *"
+  workflow_dispatch:
+    inputs:
+      track:
+        description: "all = funds then stocks; funds or stocks = that set only"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - funds
+          - stocks
+      write:
+        description: "Load into BigQuery? (default: no — reads a handful of names and prints the counts)"
+        required: false
+        default: false
+        type: boolean
+      limit:
+        description: "Read at most this many names (empty = all that are left)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  collect:
+    name: 📚 Collect the research history
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 📚 Run the collector
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
+          TFB_RESEARCH_HISTORY: ${{ vars.TFB_RESEARCH_HISTORY || 'on' }}
+          TFB_RESEARCH_EODHD_SHARE: ${{ vars.TFB_RESEARCH_EODHD_SHARE || '' }}
+          TFB_RESEARCH_MAX_MINUTES: ${{ vars.TFB_RESEARCH_MAX_MINUTES || '' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_TRACK: ${{ github.event.inputs.track }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+          INPUT_LIMIT: ${{ github.event.inputs.limit }}
+        run: |
+          ARGS=(--track all --write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            case "${INPUT_TRACK:-all}" in
+              all|funds|stocks) ARGS=(--track "${INPUT_TRACK:-all}") ;;
+              *) echo "::error::track must be all, funds or stocks"; exit 2 ;;
+            esac
+            if [[ "${INPUT_WRITE}" == "true" ]]; then
+              ARGS+=(--write)
+            else
+              echo "No write — reading a handful of names, loading nothing (tick write=true to load)."
+            fi
+            if [[ -n "${INPUT_LIMIT}" ]]; then
+              [[ "${INPUT_LIMIT}" =~ ^[0-9]{1,5}$ ]] || { echo "::error::limit must be a number"; exit 2; }
+              ARGS+=(--limit "${INPUT_LIMIT}")
+            fi
+          fi
+          set +e
+          python scripts/research_history.py "${ARGS[@]}" 2>&1 | tee research_history.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### 📚 Research History"
+            echo ""
+            echo '```'
+            tail -n 40 research_history.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
