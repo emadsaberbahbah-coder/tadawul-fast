@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.167 (2026-12-15) -- THE SEALED SNAPSHOT OF THE JANUARY TEST
+# VERSION 1.1.168 (2026-12-16) -- THE RESEARCH HISTORY
+#
+# v1.1.168: run tests/test_research_history.py with the symbol loader's suite
+# (NEW scripts/research_history.py 1.0.0 and its workflow
+# research_history.yml: daily bars of about sixty US-listed funds from their
+# first day and of every US common stock, listed or delisted, from 2000, in
+# four BigQuery research tables it only appends to; it resumes where the last
+# run stopped. Data only: nothing is ranked and no return is measured. The
+# lists are config/research_history_v1.json. Nothing live reads it).
 #
 # v1.1.167: run tests/test_january_test_seal.py with the symbol loader's suite
 # (NEW scripts/january_test_seal.py 1.0.0 and its workflow
@@ -1896,6 +1904,7 @@ jobs:
             tests/test_archive_symbol_deep_v150.py \
             tests/test_bars_live_clock.py \
             tests/test_january_test_seal.py \
+            tests/test_research_history.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
