@@ -6,11 +6,11 @@
 #
 # v1.1.173: run tests/test_scoring_missing_data_repair.py in the lean lane,
 # right after tests/test_scoring_score_only_hold.py (core/scoring.py 5.13.0:
-# SCORING_MISSING_DATA_REPAIR=on counts an absent financial ratio or revenue
-# growth at the floor of its range, so a row that knows less can no longer
-# score more. Default off = 5.12.0 to the digit: the test pins ten fixture
-# rows to the values 5.12.0 gave and sweeps 300 seeded rows for a removal
-# that raises a score. No workflow sets the switch).
+# SCORING_MISSING_DATA_REPAIR=restrict leaves every score alone and reads a
+# row that lacks a required input as HOLD unless a risk rule exits; =floor is
+# a worst-case calculation for study. Default off = 5.12.0 in every score and
+# label: the test pins ten fixture rows to the values 5.12.0 gave. No
+# workflow sets the switch, and it is not for activation yet).
 #
 # v1.1.172 (2026-12-17) -- THE SCORE V6 SHADOW PROTOCOL
 #

@@ -9,11 +9,12 @@ Canonical scoring and recommendation source for Tadawul Fast Bridge.
 (Top changelog condensed for working copy; code + inline comments verbatim.)
 
 WHY v5.13.0 (owner, 17 Dec 2026: find the weakest area in the calculations and improve it; two reviews of
-5.12.0, Claude's and ChatGPT's): a fact that is absent can raise a score. Three places do it - a row with no
+5.12.0, Claude's and ChatGPT's): a fact that is absent can raise a score, and a label with it. A row with no
 financial ratio takes the data-quality proxy alone as its quality score, an absent ratio is skipped in the
-financial blend, and an absent growth score hands its weight to the other components. With
-SCORING_MISSING_DATA_REPAIR=on an absent input counts at the floor of its range instead; default off =
-byte-identical to v5.12.0. See the v5.13.0 note beside __version__.
+financial blend, and an absent component hands its weight to the others. SCORING_MISSING_DATA_REPAIR=restrict
+leaves every score as it is and withholds the label of a row that lacks a required input: it reads HOLD unless a
+risk rule exits. =floor is a worst-case calculation for study, never for display. Default off = v5.12.0 in every
+score and label. See the v5.13.0 note beside __version__.
 
 WHY v5.12.0 (owner, 4 Dec 2026: a flexible system that does not shut out opportunities): the score-only
 REDUCE / SELL fallbacks of compute_recommendation cut names that, on the decision ledger, went on to do better
@@ -351,30 +352,41 @@ logger.addHandler(logging.NullHandler())
 # v5.13.0 (2026-12-17) [NO-REWARD-FOR-ABSENCE]: on synthetic rows scored by
 # 5.12.0, removing every financial ratio from a complete row lifts its quality
 # score from 74.53 to 89.00 and its overall score from 70.73 to 73.57; removing
-# a return on assets of 2% lifts the overall score from 69.65 to 71.01; and
-# removing a revenue growth of -20% turns 63.38 (REDUCE) into 71.68 (BUY). In
-# each case the row knows less and scores more.
-# SCORING_MISSING_DATA_REPAIR = off (default: byte-identical to v5.12.0) | on:
-#   1. compute_quality_score: the financial blend always carries its full set
-#      of ratios - ROE 0.28, ROA 0.22, operating margin 0.22, net margin 0.18
-#      and, outside banks and REITs, debt to equity 0.10 - and an absent ratio
-#      counts as 0.0, the floor of its range. A row with no ratio at all keeps
-#      half of the data proxy instead of the whole of it. An absent revenue
-#      growth takes the revenue-collapse haircut at its floor (x0.55).
-#   2. compute_scores: an absent quality or growth score keeps its weight in
-#      the overall blend and counts as 0.0. The published quality_score and
-#      growth_score of such a row stay empty; only the blend changes.
-#   3. The row is tagged in scoring_errors: absent_inputs_floored:<names>.
-# So removing an input can never raise quality or the overall score. Whether a
-# row has enough inputs to be scored at all is decided on the observed
-# components exactly as before. The floor is the only value with that
-# property: a neutral 0.5 still rewards the removal of any ratio below it.
-# It is also severe, so this switch must not be turned on before the absence
-# of each ratio has been counted on live rows: a ratio the providers rarely
-# supply would pull every name's quality down together. Valuation, momentum,
-# opportunity, technical, risk and confidence are untouched in both modes.
-# Read at call time. Functions added: 2 (_missing_data_repair_enabled,
-# _absent_fundamental_inputs). Removed: 0.
+# a revenue growth of -20% turns 63.38 (REDUCE) into 71.68 (BUY); removing an
+# RSI of 10 turns REDUCE into BUY. In each case the row knows less and is rated
+# higher. The reverse happens too: removing a strong return on equity can drop
+# a row from ACCUMULATE to a score-only REDUCE.
+# SCORING_MISSING_DATA_REPAIR = off (default, and every word but the two
+# below: every score and label as v5.12.0) | restrict | floor.
+#   restrict - the candidate for production, after the independent review of
+#     17 Dec. Every score is computed exactly as with the switch off. A row
+#     that lacks a required input is tagged in scoring_errors
+#     (incomplete_inputs:<names>) and its label is withheld: whatever the rules
+#     would have said, it reads HOLD, with the original words kept and the note
+#     "incomplete data: HOLD, no new capital and no score-based sale", and the
+#     label it would have carried is kept for audit (incomplete_original:
+#     <LABEL>). One kind of label passes: an exit decided by a risk rule (risk
+#     of 70 or more). So a gap can create neither a buy nor a sale by itself,
+#     and risk exits stand.
+#     Required, where it applies: ROE, ROA, operating margin, net margin,
+#     revenue growth, debt to equity (not for banks and REITs), and RSI. A fund
+#     is asked for RSI only. derive_canonical_recommendation honours the tag
+#     on a stored row; it does not look for the raw inputs, which a page does
+#     not carry.
+#   floor - a worst-case calculation for study, not for display: an absent
+#     financial ratio counts as 0.0 in the quality blend, an absent revenue
+#     growth takes the collapse haircut at its floor (x0.55), and an absent
+#     quality or growth score keeps its weight in the overall blend and counts
+#     as 0.0. Rows are tagged absent_inputs_floored:<names>. It treats an
+#     unknown growth exactly as a reported 75% contraction, which is why it is
+#     not the production rule.
+# Not done here, and required before any activation: the same restriction
+# after the data engine's final classification, in the Top 10 and in the
+# Daily Plan, and a replay of captured rows through the whole decision path.
+# Valuation, momentum, opportunity, technical, risk and confidence are computed
+# the same way in all three modes. Read at call time. Functions added: 4
+# (_missing_data_mode, _absent_fundamental_inputs, _missing_required_inputs,
+# _tagged_incomplete_inputs). Removed: 0.
 __version__ = "5.13.0"
 SCORING_VERSION = __version__
 SCORING_SCHEMA_VERSION = __version__
@@ -684,9 +696,10 @@ def _score_only_fallback_mode() -> str:
     return "hold" if raw == "hold" else "reduce"
 
 
-def _missing_data_repair_enabled() -> bool:
-    """v5.13.0: SCORING_MISSING_DATA_REPAIR -> True for on/1/true/yes/enforce; default and any other word False. Read at call time."""
-    return (os.getenv("SCORING_MISSING_DATA_REPAIR") or "").strip().lower() in ("on", "1", "true", "yes", "enforce")
+def _missing_data_mode() -> str:
+    """v5.13.0: SCORING_MISSING_DATA_REPAIR -> 'restrict', 'floor' or 'off' (default, and any other word). Read at call time."""
+    raw = (os.getenv("SCORING_MISSING_DATA_REPAIR") or "").strip().lower()
+    return raw if raw in ("restrict", "floor") else "off"
 
 _HORIZON_DAYS_CUTOFFS: Tuple[Tuple[int, Horizon], ...] = (
     (_CONFIG.day_threshold, Horizon.DAY),
@@ -1814,7 +1827,8 @@ def compute_quality_score(row: Mapping[str, Any]) -> Optional[float]:
     if de is not None and _de_applies:
         fin_parts.append((0.10, _clamp(1.0 - (de / 3.0), 0.0, 1.0)))
 
-    if _missing_data_repair_enabled():
+    _floor = _missing_data_mode() == "floor" and _ac != "FUND"      # a fund is not asked for a company's ratios
+    if _floor:
         # v5.13.0: the blend carries its full set of ratios; an absent one counts at the floor of its range.
         full_weight = 0.28 + 0.22 + 0.22 + 0.18 + (0.10 if _de_applies else 0.0)
         financial_quality = sum(w * v for w, v in fin_parts) / full_weight
@@ -1827,7 +1841,7 @@ def compute_quality_score(row: Mapping[str, Any]) -> Optional[float]:
         combined = data_quality_proxy
 
     revenue_growth = _as_fraction(_get(row, "revenue_growth_yoy", "revenue_growth", "growth_yoy"))
-    if revenue_growth is None and _missing_data_repair_enabled():
+    if revenue_growth is None and _floor:
         # v5.13.0: an absent revenue growth takes the collapse haircut at its floor, as the worst growth would.
         combined *= _revenue_collapse_haircut(-1.0)
     else:
@@ -1855,6 +1869,30 @@ def _absent_fundamental_inputs(row: Mapping[str, Any]) -> List[str]:
         found["debt_to_equity"] = _normalize_debt_to_equity(_get(row, "debt_to_equity", "debt_equity", "debtToEquity"))
     order = ("roe", "roa", "operating_margin", "profit_margin", "debt_to_equity", "revenue_growth_yoy")
     return [name for name in order if name in found and found[name] is None]
+
+
+_INCOMPLETE_TAG = "incomplete_inputs:"
+
+
+def _missing_required_inputs(row: Mapping[str, Any]) -> List[str]:
+    """v5.13.0: the required inputs the row lacks, by name. The financial inputs are asked of single companies
+    (not of funds); RSI of every row."""
+    asset_class = _asset_class_for_scoring(row) if _asset_class_aware_scoring_enabled() else "EQUITY"
+    missing = [] if asset_class == "FUND" else _absent_fundamental_inputs(row)
+    if _get_float(row, "rsi_14", "rsi", "rsi14") is None:
+        missing.append("rsi_14")
+    return missing
+
+
+def _tagged_incomplete_inputs(row: Mapping[str, Any]) -> List[str]:
+    """v5.13.0: the names in a stored row's incomplete_inputs tag (scoring_errors as a list or as joined text)."""
+    errors = row.get("scoring_errors")
+    items = errors if isinstance(errors, (list, tuple)) else re.split(r"[;|]\s*", str(errors or ""))
+    for item in items:
+        text = str(item).strip()
+        if text.startswith(_INCOMPLETE_TAG):
+            return [n for n in text[len(_INCOMPLETE_TAG):].split(",") if n]
+    return []
 
 
 def compute_confidence_score(row: Mapping[str, Any]) -> Tuple[Optional[float], Optional[float]]:
@@ -2599,7 +2637,12 @@ def compute_recommendation(
     rsi_label: Optional[str] = None,
     conviction: Optional[float] = None,
     sector_relative: Optional[float] = None,
+    missing_inputs: Optional[Sequence[str]] = None,
+    audit: Optional[List[str]] = None,
 ) -> Tuple[str, str]:
+    # v5.13.0: missing_inputs (the restrict mode's list for this row) withholds every label but HOLD and a risk
+    # rule's exit; audit, when a list is given, receives the label the rules would have carried. Both default to
+    # None and then nothing here differs from v5.12.0.
     if fundamental_view is None:
         fundamental_view = derive_fundamental_view(quality, growth)
     if technical_view is None:
@@ -2611,8 +2654,14 @@ def compute_recommendation(
 
     view_prefix = _build_view_prefix(fundamental_view, technical_view, risk_view, value_view)
 
-    def _reason(rec: str, prose: str) -> Tuple[str, str]:
+    def _reason(rec: str, prose: str, risk_exit: bool = False) -> Tuple[str, str]:
         code = normalize_recommendation_code(rec)
+        if missing_inputs and code != "HOLD" and not risk_exit:
+            if audit is not None:
+                audit.append(code)
+            prose = "%s (incomplete data: HOLD, no new capital and no score-based sale; missing %s; label without the gap: %s)" % (
+                prose, ", ".join(missing_inputs), code)
+            code = "HOLD"
         return code, _format_recommendation_reason(code, prose, overall, risk, confidence100, roi1, roi3, roi12, horizon)
 
     if overall is None:
@@ -2664,13 +2713,13 @@ def compute_recommendation(
     if r >= 90.0 and (c < 45.0 or o < 45.0):
         # v5.7.0: tightened text — "or avoidance" removed because AVOID is
         # now a distinct tier with its own checks above.
-        return _reason("STRONG_SELL", "Extreme risk and weak support require urgent exit.")
+        return _reason("STRONG_SELL", "Extreme risk and weak support require urgent exit.", risk_exit=True)
     if r >= 85.0 and o < 55.0:
-        return _reason("SELL", "Very high risk overrides the score profile.")
+        return _reason("SELL", "Very high risk overrides the score profile.", risk_exit=True)
     if r >= 75.0 and o < 70.0:
-        return _reason("REDUCE", "High risk overrides otherwise acceptable score.")
+        return _reason("REDUCE", "High risk overrides otherwise acceptable score.", risk_exit=True)
     if r >= 70.0 and active < 0.0 and o < 75.0:
-        return _reason("REDUCE", "High risk combined with negative expected return does not support exposure.")
+        return _reason("REDUCE", "High risk combined with negative expected return does not support exposure.", risk_exit=True)
 
     # Short-term technical routes.
     if horizon in {Horizon.DAY, Horizon.WEEK}:
@@ -2859,6 +2908,7 @@ def derive_canonical_recommendation(
         rsi_label=rsi_sig,
         conviction=conviction,
         sector_relative=sector_rel,
+        missing_inputs=(_tagged_incomplete_inputs(row) or None) if _missing_data_mode() == "restrict" else None,
     )
     canonical_rec = normalize_recommendation_code(rec)
     aligned = _align_reason_to_canonical_recommendation(reason, canonical_rec)
@@ -3013,7 +3063,9 @@ def compute_scores(row: Dict[str, Any], settings: Any = None) -> Dict[str, Any]:
     # v5.13.0: with the repair on, an absent quality or growth score keeps its weight and counts as 0.0. Whether
     # the row can be scored at all is still decided on the observed components (the line below is unchanged).
     floored_weight = 0.0
-    if _missing_data_repair_enabled():
+    _floor_row = _missing_data_mode() == "floor" and (
+        (_asset_class_for_scoring(working) if _asset_class_aware_scoring_enabled() else "EQUITY") != "FUND")
+    if _floor_row:
         if weights.w_quality > 0 and quality is None:
             floored_weight += weights.w_quality
         if weights.w_growth > 0 and growth is None:
@@ -3023,7 +3075,7 @@ def compute_scores(row: Dict[str, Any], settings: Any = None) -> Dict[str, Any]:
             base01 = sum(w * v for w, v in base_parts) / max(1e-9, sig_weight_total + floored_weight)
         else:
             base01 = sum(w * v for w, v in base_parts) / max(1e-9, sig_weight_total)
-        if _missing_data_repair_enabled():
+        if _floor_row:
             absent_inputs = _absent_fundamental_inputs(working)
             if absent_inputs:
                 scoring_errors.append("absent_inputs_floored:" + ",".join(absent_inputs))
@@ -3113,6 +3165,13 @@ def compute_scores(row: Dict[str, Any], settings: Any = None) -> Dict[str, Any]:
             logger.debug("compute_conviction_score failed: %s", exc)
             scoring_errors.append(f"conviction_failed:{type(exc).__name__}")
 
+    # v5.13.0: in restrict mode a scored row that lacks a required input is tagged, and its label is withheld.
+    incomplete_inputs: List[str] = []
+    withheld_label: List[str] = []
+    if _missing_data_mode() == "restrict" and not insufficient_inputs:
+        incomplete_inputs = _missing_required_inputs(working)
+        if incomplete_inputs:
+            scoring_errors.append(_INCOMPLETE_TAG + ",".join(incomplete_inputs))
     rec, reason = compute_recommendation(
         overall if not insufficient_inputs or not _nullable_overall_enabled() else None,
         risk,
@@ -3134,7 +3193,11 @@ def compute_scores(row: Dict[str, Any], settings: Any = None) -> Dict[str, Any]:
         rsi_label=rsi_sig,
         conviction=conviction,
         sector_relative=None,
+        missing_inputs=incomplete_inputs or None,
+        audit=withheld_label,
     )
+    if withheld_label:
+        scoring_errors.append("incomplete_original:" + withheld_label[-1])
     canonical_rec = normalize_recommendation_code(rec)
     reason = _align_reason_to_canonical_recommendation(reason, canonical_rec)
     priority = _compute_priority(canonical_rec, overall, risk, confidence100, roi3)

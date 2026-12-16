@@ -1,98 +1,95 @@
-# Commit sheet - core/scoring.py 5.13.0: a repair for missing inputs, switched off
+# Commit sheet - core/scoring.py 5.13.0: missing inputs, in three modes, switched off
 
-Date: 2026-12-17. Default off. With the switch off the scorer is 5.12.0 to the digit.
+Date: 2026-12-17. Default off. With the switch off every score and label is 5.12.0's. **Not for activation**: see "Before any activation".
 
 ## Why
 
-Two reviews of scorer 5.12.0 on 17 Dec, Claude's and ChatGPT's, found that a row which knows less can score more. ChatGPT asked for a repair to be prepared now, disabled by default, with regression tests for a missing whole family, a weak ratio removed from a partial family, and a missing growth figure. The owner's instruction of the same day was to find the weakest area in the calculations and improve it.
+Two reviews of scorer 5.12.0 on 17 Dec, Claude's and ChatGPT's, found that a row which knows less can be rated higher. The first draft of this change answered with a floor: an absent input counted as the worst value. ChatGPT reviewed that draft the same day and showed that a floor on the score cannot make the label safe. This is the reworked change.
 
 ## The fault, on invented rows scored by 5.12.0
 
-| Change to a complete row | Quality | Overall | Label |
+| Row | Overall | Label |
+|---|---|---|
+| Every input present | 70.73 | BUY |
+| Every financial ratio removed | 73.57 | BUY |
+| A -20% revenue growth present | 63.38 | REDUCE |
+| That revenue growth removed | 71.68 | BUY |
+| An RSI of 10 present | 61.68 | REDUCE |
+| That RSI removed | 69.24 | BUY |
+| A strong return on equity present | 65.15 | ACCUMULATE |
+| That return on equity removed | 64.27 | REDUCE |
+
+A gap can lift a row into a buy, and it can also drop one into a sale that rests on the score alone.
+
+## Why the floor is not the answer (the reviewer's cases, reproduced)
+
+With the floor on: a row with no ratio and a target 30% above the price still reads BUY at 68.06; removing an RSI of 10 still turns REDUCE into BUY; and an unknown revenue growth is scored exactly as a reported 75% contraction (quality 40.99, overall 54.36).
+
+## The three modes of SCORING_MISSING_DATA_REPAIR
+
+| Mode | Scores | Labels |
+|---|---|---|
+| off (default, and every word but the two below) | 5.12.0 | 5.12.0 |
+| restrict | As off, to the digit | A row that lacks a required input reads HOLD. The original words are kept, with the note "incomplete data: HOLD, no new capital and no score-based sale", and the label it would have carried is kept for audit. One kind of label passes: an exit decided by a risk rule. |
+| floor | Worst case, for study only | Follow the floored score. Never for display. |
+
+Required inputs, where they apply: return on equity, return on assets, operating margin, net margin, revenue growth, debt to equity (not for banks and REITs), and RSI. A fund is asked for RSI only. The wider set waits for counts of how often each input is absent.
+
+The same rows under restrict:
+
+| Row | Overall | Label | Kept for audit |
 |---|---|---|---|
-| Nothing (every input present) | 74.53 | 70.73 | BUY |
-| Every financial ratio removed | 89.00 | 73.57 | BUY |
-| Return on assets set to 2% | 69.03 | 69.65 | BUY |
-| That 2% return on assets removed | 75.95 | 71.01 | BUY |
-| Revenue growth set to -20% | 74.53 | 63.38 | REDUCE |
-| That -20% revenue growth removed | 74.53 | 71.68 | BUY |
+| Every financial ratio removed | 73.57 | HOLD | BUY |
+| No ratio, target 30% above the price | 76.78 | HOLD | BUY |
+| The -20% revenue growth removed | 71.68 | HOLD | BUY |
+| The RSI of 10 removed | 69.24 | HOLD | BUY |
+| The strong return on equity removed | 64.27 | HOLD | REDUCE |
+| High risk, return on assets removed | 55.50 | REDUCE (risk rule) | - |
 
-Three places cause it:
+A stored row is read by its tag (`incomplete_inputs:<names>` in `scoring_errors`). `derive_canonical_recommendation` does not look for raw inputs, because a page row never carried them.
 
-1. A row with no financial ratio takes the data-quality proxy alone as its quality score.
-2. An absent ratio is skipped in the financial blend, so the ratios that remain carry its weight.
-3. An absent growth score is dropped from the overall blend, and its 15% is shared among the other components.
+## Before any activation
 
-## The rule
+The reviewer's release criterion, none of which is in this change:
 
-`SCORING_MISSING_DATA_REPAIR=on`: an absent input counts at the floor of its range.
-
-- **Quality.** The financial blend always carries its full set: ROE 0.28, ROA 0.22, operating margin 0.22, net margin 0.18 and, outside banks and REITs, debt to equity 0.10. An absent ratio counts as 0.0. An absent revenue growth takes the revenue-collapse haircut at its floor (x0.55), as the worst growth would.
-- **Overall.** An absent quality or growth score keeps its weight and counts as 0.0. The published `quality_score` and `growth_score` of such a row stay empty.
-- **Tag.** The row carries `absent_inputs_floored:<names>` in `scoring_errors`.
-
-The same rows with the switch on:
-
-| Row | Quality | Overall | Label |
-|---|---|---|---|
-| Every input present | 74.53 | 70.73 | BUY |
-| Every financial ratio removed | 44.50 | 64.84 | REDUCE |
-| The 2% return on assets removed | 69.03 | 69.65 | BUY |
-| The -20% revenue growth removed | 40.99 | 54.36 | REDUCE |
-
-## Why the floor and not a neutral value
-
-The floor is the only value under which removing an input can never raise a score. A neutral 0.5 still rewards the removal of any ratio that scored below it: the 2% return on assets above scores 0.0, so replacing it with 0.5 would lift the row.
-
-## Why it must stay off for now
-
-The floor is severe. The archive does not hold return on equity or return on assets, so nobody has counted how often the providers leave them empty. If a ratio is rarely supplied, the rule would pull every name's quality down together and tell names apart no better than before. The switch is to be considered only after the absence of each ratio has been counted on live rows, by sector and by label. In the latest snapshot of 1,894 US names (market value of 2 billion USD or more, price of 5 USD or more), 4 lack both margins and debt to equity and 52 lack revenue growth; the two return ratios are unknown.
+1. The same restriction after the data engine's final classification, in the Top 10 and in the Daily Plan. The data engine can replace the scorer's label.
+2. A replay of captured rows through the whole decision path, covering eligibility and order size.
+3. Counts of how often each input is absent, by sector, label and selection stage. The archive does not hold return on equity or return on assets.
+4. The treatment of the other inputs. Test R8 records what removing each does today: on a sound row, removing volume, the target or the P/E lifts the score; on a weak row, removing the target lifts it by 8.32 points.
 
 ## What does not change
 
-- With the switch off: every score, label and reason. The ten fixture rows are pinned to the values 5.12.0 gave.
-- In both modes: valuation, momentum, opportunity, technical, risk, confidence and the forecast; whether a row has enough inputs to be scored at all; the debt-to-equity exemption of banks and REITs.
+- With the switch off: every score, label and reason. Ten fixture rows are pinned to the values 5.12.0 gave.
+- In restrict: every number of every row.
+- In all modes: valuation, momentum, opportunity, technical, risk, confidence and the forecast; whether a row can be scored at all.
 - No workflow sets the switch. Render is not deployed by this change.
-- The matched v5 baseline of the score v6 shadow protocol stays the unrepaired 5.12.0 score.
+- The matched v5 baseline of the score v6 shadow protocol stays the 5.12.0 scorer at commit 167307a7. The reviewer confirmed that 5.13.0 with the switch off matches it in every score and label on 310 rows but not in its version tags, so it is not "production unchanged" for that purpose.
 
 ## Tests
 
-`tests/test_scoring_missing_data_repair.py`, 13 tests:
+`tests/test_scoring_missing_data_repair.py`, 21 tests.
 
-| Test | What it holds |
+| Tests | What they hold |
 |---|---|
-| M2 | Off: the ten rows score as recorded on 5.12.0. Unknown words read as off. |
-| M3 | The fault as 5.12.0 has it. |
-| M4 | On: a row with every input is unchanged, field by field. |
-| M5 | On: a whole missing family scores as the worst ratio does. |
-| M6 | On: a weak ratio removed no longer lifts the row. |
-| M7 | On: a missing revenue growth no longer turns REDUCE into BUY. |
-| M8 | On: over 300 seeded rows, removing any one input never raises quality or the overall score. Off, the same sweep finds more than 100 raises. |
-| M9 | Debt to equity is not expected of a bank or a REIT. |
-| M10 | Both modes: a row with one thin component stays unscored. |
-| M11 | The tag appears only with the switch on, on a scored row. |
-| M12 | The other components are the same in both modes. |
-
-Eight wrong versions of the repair were each caught by these tests: the switch on by default, a neutral value in place of the floor, no haircut floor for growth, the growth weight not kept, debt to equity expected of banks, the sufficiency rule counting floored weight, the tag written with the switch off, and a changed off path.
+| M2, M3 | Off is 5.12.0 on ten pinned rows; only the words restrict and floor switch a mode on; the fault as 5.12.0 has it. |
+| M4-M11 | Floor: complete rows unchanged; over 300 seeded rows no removal of a financial input raises quality or the overall score; funds are left alone. |
+| R1 | Restrict changes no number. |
+| R2 | The reviewer's four cases. |
+| R3, R4 | A complete row keeps its label; a risk exit stands on an incomplete row. |
+| R5 | Over 300 seeded rows, no incomplete row carries a positive label or a score-based sale. |
+| R6, R7 | A fund is asked for RSI only; a stored row is read by its tag. |
+| R8 | The audit of the other inputs, recorded. |
 
 ## Files
 
 | File | Change |
 |---|---|
-| `core/scoring.py` | 5.13.0. Two functions added (`_missing_data_repair_enabled`, `_absent_fundamental_inputs`), none removed. |
+| `core/scoring.py` | 5.13.0. Four functions added, none removed. `compute_recommendation` takes two optional arguments that default to nothing. |
 | `scripts/verify_deployment.py` | Manifest pin 5.12.0 -> 5.13.0. |
 | `tests/test_scoring_missing_data_repair.py` | New. |
 | `tests/test_scoring_score_only_hold.py`, `tests/test_de_label_truth.py` | Version pins. |
 | `.github/workflows/ci.yml` | The new test joins the lean lane. |
 
-## Deploy
-
-Render still runs 5.12.0 until the owner deploys. Because the switch is off, a deploy of 5.13.0 changes one thing on the pages: the source tag reads `scoring.py v5.13.0`.
-
 ## Rollback
 
-Leave `SCORING_MISSING_DATA_REPAIR` unset: the scorer is 5.12.0 in behaviour. To remove the code, revert this commit.
-
-## Not in this change
-
-The same sharing-out of weight happens when valuation, momentum or opportunity is absent. It is left as it is here and belongs with the availability counts. Research only; this is not advice to trade.
+Leave `SCORING_MISSING_DATA_REPAIR` unset. To remove the code, revert the commit. Research and engineering only; this is not advice to trade.
