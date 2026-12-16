@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.168 (2026-12-16) -- THE RESEARCH HISTORY
+# VERSION 1.1.169 (2026-12-16) -- THE RESEARCH REGISTRY
+#
+# v1.1.169: run tests/test_research_registry.py with the symbol loader's suite
+# (NEW config/research_registry_v1.json: thirteen fixed research rules, their
+# comparators, the gate and the exit treatment, frozen before any return was
+# computed. The test pins the file's SHA-256, so the registry cannot change
+# without the test changing with it. A config file only: no script reads it
+# yet and nothing live depends on it).
+#
+# v1.1.168 (2026-12-16) -- THE RESEARCH HISTORY
 #
 # v1.1.168: run tests/test_research_history.py with the symbol loader's suite
 # (NEW scripts/research_history.py 1.0.0 and its workflow
@@ -1905,6 +1914,7 @@ jobs:
             tests/test_bars_live_clock.py \
             tests/test_january_test_seal.py \
             tests/test_research_history.py \
+            tests/test_research_registry.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \

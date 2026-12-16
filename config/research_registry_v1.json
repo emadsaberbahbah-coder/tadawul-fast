@@ -1,0 +1,282 @@
+{
+  "registry": "TFB research registry",
+  "version": "1.0.0",
+  "frozen_on": "2026-12-16",
+  "status": "Frozen before any return was computed and before the stock history was collected. The commit that adds this file is its timestamp; the SHA-256 of this file goes into every result.",
+  "purpose": "Thirteen fixed rules are run once on history. The question is whether any of them would have chosen investments that beat their comparator after costs, or protected capital, by more than luck explains. Paper research only. A pass buys nothing: what follows a pass is the owner's decision.",
+  "authority": [
+    "Owner, 16 Dec 2026 08:51 Riyadh: no new purchase with real money until the system has shown that it can choose; research is to be widened.",
+    "Independent review by ChatGPT, 16 Dec 2026 (programme): four material corrections, all accepted.",
+    "Independent review by ChatGPT, 16 Dec 2026 (registry): routes, statistics and the eight weeks confirmed; the delisting treatment objected to and corrected here as required."
+  ],
+  "change_rule": "Before the first return is computed, a correction is a new version of this file with a new hash and a dated note of what changed and why. After the first return is computed this registry cannot change: a changed rule is a new rule in a new registry. No rule can change its route. All thirteen results are published, the failures included.",
+
+  "calendar": {
+    "months": {"first": "2005-01", "last": "2026-11", "count": 263},
+    "sessions": "The dates on which SPY has a bar.",
+    "formation": "The last session of each calendar month, from December 2004. A signal uses data up to that close and nothing later.",
+    "trade": "The close of the first session after the formation date. The holdings of the month before are kept until that close.",
+    "wealth": "Daily, at closes, net of costs. Each series starts at 1 in bills at the close of the last session of December 2004. A month's return is wealth at the month's last session over wealth at the last session of the month before, less 1.",
+    "halves": {"first": ["2005-01", "2015-12", 132], "second": ["2016-01", "2026-11", 131]},
+    "full_years": {"first": 2005, "last": 2025, "count": 21, "note": "2026 is partial and is left out of the worst-years ranking only."}
+  },
+
+  "prices": {
+    "return_price": "The provider's close adjusted for splits and dividends.",
+    "traded_price": "The close as traded, for the 5 USD test and for dollar volume.",
+    "missing_bar": "A held name with no bar on a session is carried at its last price. A name needs a bar on the formation date to be eligible.",
+    "history": "Observed history only. No fund is used before its first bar; no index is spliced in front of a fund."
+  },
+
+  "costs": {
+    "base_per_side": 0.0030,
+    "stress_per_side": 0.0060,
+    "basis": "At every trade, the rate times the notional traded: the sum over securities of the absolute change from the drifted weight to the target weight, times wealth. Moves between a security and bills pay on the security side only.",
+    "who_pays": "Every rule, and every comparator that trades. SPY held throughout pays nothing."
+  },
+
+  "cash": {
+    "series": "US Treasury 4-week bill, investment (coupon-equivalent) yield in percent, the last quote on or before the formation date.",
+    "monthly_return": "yield / 1200 for the calendar month after the formation date, accrued evenly over that month's sessions.",
+    "compounded_proxy": "The product of (1 + monthly_return) over the months concerned.",
+    "missing": "No quote within 10 calendar days before a formation date stops the run. Nothing is substituted.",
+    "use": "One series for every rule and every comparator. Uninvested weight earns it."
+  },
+
+  "track_a": {
+    "sector_funds": ["XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY"],
+    "asset_funds": ["SPY", "EFA", "EEM", "IEF", "TLT", "LQD", "GLD", "DBC", "VNQ"],
+    "eligibility": "A fund is eligible for a rule at a formation date when it has, from its own bars, every price that rule needs at that date."
+  },
+
+  "track_b": {
+    "names": "Common stocks on the provider's listed and delisted US lists, tiers 1 and 2 of the names list. Tier 2 codes of exactly five characters that end in F or Y are left out (foreign shares and receipts traded over the counter).",
+    "eligible_at_formation": [
+      "a bar on the formation date",
+      "at least 253 bars up to and including the formation date (252 daily returns)",
+      "close as traded of 5.00 USD or more on the formation date",
+      "traded (volume above zero) on at least 50 of the 63 sessions ending at the formation date",
+      "among the 1500 highest by median daily dollar volume over those 63 sessions, a session without a bar counting as zero"
+    ],
+    "dollar_volume": "Price as traded times shares as traded on that day.",
+    "book": {"names": 30, "weights": "equal, set at the trade close", "rebuilt": "every month", "fewer_eligible": "all eligible names, equal weight"},
+    "lags": "Counted in sessions of the calendar, with a name's last price carried over a session it did not trade.",
+    "ties": "The higher median dollar volume, then the code in alphabetical order, unless the rule says otherwise."
+  },
+
+  "rules": {
+    "A1": {
+      "name": "Index trend",
+      "route": "protection",
+      "definition": "Hold SPY when its return price at the formation date is above the arithmetic mean of its return prices at the last 10 formation dates, this one included. Otherwise hold bills.",
+      "comparator": "SPY",
+      "neighbours": {"months": [8, 12]},
+      "source_year": 2007
+    },
+    "A2": {
+      "name": "Sector strength",
+      "route": "return",
+      "definition": "Sector funds with return prices at this formation date and at the formation dates 6 and 12 months earlier. Rank by 6-month return and by 12-month return, rank 1 the highest. Score: the mean of the two ranks. Hold the 3 lowest scores, one third each. Ties: the higher 12-month return, then the code.",
+      "comparator": "EW_SECTORS",
+      "neighbours": {"held": [2, 4]},
+      "source_year": 1999
+    },
+    "A3": {
+      "name": "Strength across asset classes with a bill filter",
+      "route": "protection",
+      "definition": "Asset funds with return prices at this formation date and at the one 12 months earlier. Rank by 12-month return. The top three each take a one-third slot. A slot whose fund's 12-month return is below the compounded bill proxy for the same 12 months holds bills instead; the other slots are unchanged. With fewer than three eligible funds the empty slots hold bills. Ties: the code.",
+      "comparator": "SPY",
+      "reported_against": "EW_ASSETS",
+      "neighbours": {"held": [2, 4]},
+      "source_year": 2007
+    },
+    "A4": {
+      "name": "Same calendar month, prior years only",
+      "route": "return",
+      "definition": "For the month after the formation date, sector funds with at least 5 earlier observations of that calendar month (complete calendar-month returns from their own return prices). Score: the mean of all those earlier observations. Hold the 3 highest, one third each. Ties: the code. No observation from the month being predicted or later is used.",
+      "comparator": "EW_SECTORS",
+      "neighbours": {"held": [2, 4]},
+      "source_year": 2008
+    },
+    "A5": {
+      "name": "Volatility-scaled index",
+      "route": "protection",
+      "definition": "Hold SPY at weight min(1, 0.12 / s), where s is the sample standard deviation of SPY's last 63 daily returns to the formation date times the square root of 252. The rest in bills. The weight is set at each trade and drifts until the next.",
+      "comparator": "SPY",
+      "neighbours": {"target": [0.10, 0.14]},
+      "source_year": 2017
+    },
+    "A6": {
+      "name": "Sector strength with the index trend",
+      "route": "protection",
+      "definition": "When A1 holds SPY, hold A2's three sectors. When A1 holds bills, hold bills.",
+      "comparator": "SPY",
+      "reported_against": "A2",
+      "neighbours": {"months": [8, 12]},
+      "source_year": 2007
+    },
+    "B1": {
+      "name": "12-month strength, last month left out",
+      "route": "return",
+      "definition": "Score: P(d-21) / P(d-252) - 1. The 30 highest.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {"names": [20, 40]},
+      "source_year": 1993
+    },
+    "B2": {
+      "name": "6-month strength",
+      "route": "return",
+      "definition": "Score: P(d) / P(d-126) - 1. The 30 highest.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {"names": [20, 40]},
+      "source_year": 1993
+    },
+    "B3": {
+      "name": "Nearness to the 52-week high",
+      "route": "return",
+      "definition": "Score: P(d) divided by the highest P of the 252 sessions ending at d. The 30 highest.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {"names": [20, 40]},
+      "source_year": 2004
+    },
+    "B4": {
+      "name": "Low volatility",
+      "route": "protection",
+      "definition": "Score: the sample standard deviation of the 252 daily returns ending at d. The 30 lowest.",
+      "comparator": "SPY",
+      "reported_against": "EW_UNIVERSE",
+      "neighbours": {"names": [20, 40]},
+      "source_year": 2006
+    },
+    "B5": {
+      "name": "One-month reversal",
+      "route": "return",
+      "definition": "Score: P(d) / P(d-21) - 1. The 30 lowest.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {"names": [20, 40]},
+      "source_year": 1990
+    },
+    "B6": {
+      "name": "Steady climbers",
+      "route": "return",
+      "definition": "Among the top fifth of eligible names by B1's score (rounded up), the 30 with the lowest value of sign(B1 score) x (down days - up days) / valid days, over the daily returns from d-252 to d-21. A day with no price change counts in the valid days. Ties: the higher B1 score, then the higher median dollar volume, then the code.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {"names": [20, 40]},
+      "source_year": 2014
+    },
+    "B7": {
+      "name": "Control: the quarter's laggards",
+      "route": "control",
+      "definition": "Score: P(d) / P(d-63) - 1. The 30 lowest. This is what the account bought in 2026. It is reported and cannot pass.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {"names": [20, 40]},
+      "source_year": null
+    }
+  },
+
+  "comparators": {
+    "SPY": "SPY bought at the first trade close and held; total return; no cost. It is the comparator of every Protection rule and the second test of every Return rule.",
+    "EW_SECTORS": "Equal weight of the sector funds eligible for the rule at that date, reset at every trade, paying costs.",
+    "EW_ASSETS": "Equal weight of the asset funds eligible for A3 at that date, reset at every trade, paying costs.",
+    "EW_UNIVERSE": "Equal weight of every name eligible at that formation date, rebuilt at every trade, paying costs, with the same exit treatment as the rule.",
+    "A2": "The rule A2 itself, for A6's report."
+  },
+
+  "routes": {
+    "return": ["A2", "A4", "B1", "B2", "B3", "B5", "B6"],
+    "protection": ["A1", "A3", "A5", "A6", "B4"],
+    "control": ["B7"]
+  },
+
+  "gate": {
+    "return": {
+      "statistic": "t of 2.7 or more and adjusted p of 0.05 or less, both from the statistics section, on monthly net return less the rule's comparator.",
+      "halves": "Mean monthly net excess over the comparator above zero in each half.",
+      "spy": "Mean monthly net excess over SPY above zero over the whole period.",
+      "bills": "Net compound annual growth above that of bills over the whole period.",
+      "note": "The 2.7 is a registered screening hurdle on top of the adjusted p. It is not a guarantee."
+    },
+    "protection": {
+      "growth": "Net compound annual growth at least SPY's total-return compound annual growth less 1.00 percentage point. Any outperformance meets this condition.",
+      "drawdown": "The largest peak-to-trough fall in daily closing wealth, net of costs and with distributions, is no more than 60% of SPY's.",
+      "worst_years": "Rank SPY's 21 full calendar years. In at least 4 of its 5 lowest, the rule's annual return is strictly higher than SPY's, even where the year is positive.",
+      "bills": "Net compound annual growth above that of bills over the whole period.",
+      "note": "These are registered policy thresholds, not statistical tests. A pass shows historical defensive performance. It does not show stock-picking skill."
+    },
+    "vetoes": {
+      "rule": "A veto can reject a rule or make it inconclusive. No veto, sensitivity or alternative setting can rescue a rule that failed its base case.",
+      "cost_stress": "At 0.0060 a side. Return: mean net excess over the comparator and over SPY both stay above zero. Protection: the growth, drawdown and worst-years conditions all still hold.",
+      "neighbours": "Each of the rule's two neighbouring settings, at base costs. A neighbour is the same rule with that one setting changed; 'held' and 'names' are the number held, at equal weights. Return: its mean net excess over the comparator is above zero. Protection: its largest daily fall is smaller than SPY's.",
+      "exits": "See the exits section."
+    },
+    "verdicts": {
+      "pass": "The base case meets its route's conditions, no veto applies, and the verdict is the same under every exit scenario and the adverse comparison.",
+      "inconclusive": "The base case meets its route's conditions and no cost or neighbour veto applies, but the verdict depends on how an unresolved exit is valued. Qualification is withheld.",
+      "fail": "Anything else. A failed base case stays failed."
+    }
+  },
+
+  "exits": {
+    "what_is_an_exit": "A held name has no bar for 10 consecutive sessions after its last bar and none later in the data. The exit's date is the date of that last bar. The end of the data is not an exit: a name whose last bar is within 10 sessions of the data's last session is carried at its last price.",
+    "not_an_exit": "A change of code or of venue where the bars continue under another code on the names list with the same ISIN, or with closes as traded that match on every common session of the last 60. The two codes are then one security, counted once.",
+    "one_record": "One event record a security and exit date, used by every rule and comparator that held it. The same security has the same outcome in every book within a scenario.",
+    "resolved": "An exit is resolved only by a primary document that states the event and its terms: an SEC filing or the exchange's notice. A resolved cash deal is valued at the cash paid on its payment date; a resolved exchange of shares at the last valid close; a resolved failure at zero unless a distribution is documented, then at that amount. The record keeps the document, its date and the date it was read. Resolved outcomes take precedence over every scenario.",
+    "at_freeze": "No exit is resolved at the freeze. The provider gives the last price only: no delisting return, no later distribution, no reason code.",
+    "proceeds": "The value assigned at the exit earns nothing until the next trade, where it is reinvested. Proceeds that were not available are never reinvested earlier.",
+    "scenarios": {
+      "D0": "Unresolved exits at the last valid close. A valuation sensitivity; it does not claim the close was an executable exit.",
+      "D1": "Base case. Unresolved exits at the last valid close less 30% for a name whose venue label is NYSE or AMEX (NYSE MKT, NYSE AMERICAN), less 55% for NASDAQ. Any other or unknown label: less 55%, and flagged. The haircut for an unknown reason is an assumption and is reported as one.",
+      "D2": "Unresolved exits at zero, in every book, whatever the name's last price.",
+      "ADVERSE": "Every unresolved holding of the rule at zero and every unresolved holding of its comparator at the last valid close. A deliberately one-sided stress. It can only withhold a pass. It is never reported as a return."
+    },
+    "report": "For every rule and comparator: the number of exit events, the position-months and the weight exposed, and the change in net excess under each scenario, for both sides."
+  },
+
+  "statistics": {
+    "columns": "For each of the seven Return rules, monthly net return less its comparator, on the same dates, cost basis and trading clock.",
+    "t": "The column's mean over its Newey-West standard error with Bartlett weights and 4 monthly lags. Signed. One-sided.",
+    "bootstrap": {
+      "method": "Stationary bootstrap. Each column is centred at its own mean. The same blocks of calendar months are drawn for all seven columns, wrapping at the end of the sample. In each draw all seven t statistics and their standard errors are recomputed and the largest signed t is kept.",
+      "block": "geometric lengths with mean 6 months",
+      "draws": 49999,
+      "generator": "PCG64",
+      "seed": 20261216,
+      "adjusted_p": "(1 + the number of draws whose largest t is at least the rule's observed t) / 50000"
+    },
+    "decision": "A Return rule needs its own t of 2.7 or more and its own adjusted p of 0.05 or less. A family-wide result cannot qualify a single rule.",
+    "scope": "The adjustment aims at family-wise error control across the seven Return comparisons under weak dependence and stationarity. It says nothing about superiority to SPY and it does not validate the Protection route."
+  },
+
+  "forward_check": {
+    "name": "Forward operational verification",
+    "length": "At least eight weeks and at least two completed signal-to-fill reconciliations on paper, one of them a rebuild.",
+    "checks": "Timestamps, charges, cash, corporate actions, and that the code picks the same names again from the sealed data.",
+    "not": "No return hurdle, no tuning, no choice of a winner, and no automatic restart of purchases. An unresolved discrepancy extends it.",
+    "january_test": "The January test runs under its own protocol. Its results are kept apart from this registry's."
+  },
+
+  "reporting": [
+    "All thirteen rules, the failures included.",
+    "For each rule: growth, volatility, largest daily fall, turnover, costs paid, and every figure the gate uses, with the verdict and its reason.",
+    "Each half, and the months after the year the rule's source was published.",
+    "The exit report of the exits section.",
+    "For B4: market beta, and sector weights where the provider gives a sector label.",
+    "The SHA-256 of this file and of the data read."
+  ],
+
+  "before_the_run": [
+    "The stock history is collected for tiers 1 and 2.",
+    "The bill series is archived with its source and date.",
+    "The provider's volume convention is established from a documented split, and dollar volume is computed as price as traded times shares as traded.",
+    "Codes that are one security are linked as the exits section says.",
+    "Each of these is recorded with its date. None changes a rule."
+  ],
+
+  "limits": [
+    "Type and venue are the provider's last-known labels, not the labels of each date.",
+    "Depositary receipts listed on the main exchanges are typed as common stock and stay in.",
+    "The funds of track A exist today; the choice of one fund for an asset class is made with today's knowledge.",
+    "2005 to 2026 is research history, not an untouched holdout.",
+    "Without resolved exits a stock rule that passes its base case is likely to be inconclusive."
+  ]
+}
