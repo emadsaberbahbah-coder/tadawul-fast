@@ -1,6 +1,9 @@
 # =============================================================================
 # 📚 Research History — the long price record that rules are tested on
 # =============================================================================
+# VERSION 1.0.1 (2026-12-16) -- the config now reads tier 2 as well (the same type
+#       on every other US venue), because the research registry needs both tiers;
+#       the schedule runs to 31 Dec to leave room for it. The script is unchanged.
 # VERSION 1.0.0 (2026-12-16) -- owner, 16 Dec 2026 08:51 Riyadh: no new purchase
 #       with real money until the system has shown that it can choose, and
 #       research is to be widened.
@@ -18,8 +21,8 @@
 #       minutes are used or the provider's daily budget would be passed; the
 #       next run carries on. Once every name is done a run reads nothing, so a
 #       schedule that fires late, twice or after the work is over is harmless.
-# SCHEDULE: four runs a day from 17 to 23 Dec 2026. The whole record is about
-#       20,000 provider calls and a few hours of reading.
+# SCHEDULE: four runs a day from 17 to 31 Dec 2026. Tier 1 is in the order of
+#       20,000 provider calls; tier 2 is counted by the first run.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User, and the provider's key (EODHD_API_KEY).
 # GATE: armed here (TFB_RESEARCH_HISTORY defaults to on); kill with the
@@ -31,7 +34,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch,
 
 on:
   schedule:
-    - cron: "23 1,7,13,19 17-23 12 *"
+    - cron: "23 1,7,13,19 17-31 12 *"
   workflow_dispatch:
     inputs:
       track:

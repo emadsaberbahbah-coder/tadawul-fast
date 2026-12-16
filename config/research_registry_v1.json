@@ -1,13 +1,33 @@
 {
   "registry": "TFB research registry",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "frozen_on": "2026-12-16",
-  "status": "Frozen before any return was computed and before the stock history was collected. The commit that adds this file is its timestamp; the SHA-256 of this file goes into every result.",
+  "amended_on": "2026-12-16",
+  "status": "Version 1.0.0 was frozen on 16 Dec 2026 (commit 2cbfd3d8), before any return was computed and before the stock history was collected. Version 1.0.1 amends it the same day, still before both. The commit that carries a version is its timestamp; the SHA-256 of this file goes into every result.",
   "purpose": "Thirteen fixed rules are run once on history. The question is whether any of them would have chosen investments that beat their comparator after costs, or protected capital, by more than luck explains. Paper research only. A pass buys nothing: what follows a pass is the owner's decision.",
   "authority": [
     "Owner, 16 Dec 2026 08:51 Riyadh: no new purchase with real money until the system has shown that it can choose; research is to be widened.",
     "Independent review by ChatGPT, 16 Dec 2026 (programme): four material corrections, all accepted.",
-    "Independent review by ChatGPT, 16 Dec 2026 (registry): routes, statistics and the eight weeks confirmed; the delisting treatment objected to and corrected here as required."
+    "Independent review by ChatGPT, 16 Dec 2026 (registry): routes, statistics and the eight weeks confirmed; the delisting treatment objected to and corrected here as required.",
+    "Independent confirmation by ChatGPT, 16 Dec 2026 (v1.0.0): four added definitions confirmed, five objected to and corrected in v1.0.1."
+  ],
+  "amendments": [
+    {
+      "version": "1.0.1",
+      "date": "2026-12-16",
+      "before_the_first_return": true,
+      "replaces_sha256": "94eb2e94e0b8ea2d4f7905f01dad344143bf903a544f1a6578b78c214a041d4a",
+      "why": "The independent confirmation of v1.0.0 objected to five definitions that had been added to make the registry exact, and set conditions on four it confirmed.",
+      "changed": [
+        "Exits: an exit is recognised at the tenth missing session, not at the last bar. Until then the holding is carried and cannot be traded.",
+        "One security under two codes: a verified ISIN match or an official notice. Matching prices alone never merge two histories.",
+        "Resolved exits: the actual cash, the actual exchange ratio times the successor share's value, or both. Bankruptcy alone is not a final recovery.",
+        "Universe: the rule that left out five-character codes ending in F or Y is removed. Every stock rule runs on two universes, and its verdict must hold in both.",
+        "Neighbour veto, Protection: the maximum peak-to-trough drawdown on daily net closing wealth, strictly smaller than SPY's.",
+        "Conditions on confirmed definitions: only available exit cash can be reinvested; the haircut uses the last verified primary exchange where known; the cost stress repeats no significance test; SPY is the dividend-reinvested total return from the common first trade close."
+      ],
+      "unchanged": "Every rule, route and threshold, the calendar, the statistics, the cash series, the costs, the exit scenarios D0, D2 and the adverse comparison, and the forward check."
+    }
   ],
   "change_rule": "Before the first return is computed, a correction is a new version of this file with a new hash and a dated note of what changed and why. After the first return is computed this registry cannot change: a changed rule is a new rule in a new registry. No rule can change its route. All thirteen results are published, the failures included.",
 
@@ -50,7 +70,15 @@
   },
 
   "track_b": {
-    "names": "Common stocks on the provider's listed and delisted US lists, tiers 1 and 2 of the names list. Tier 2 codes of exactly five characters that end in F or Y are left out (foreign shares and receipts traded over the counter).",
+    "names": "Common stocks on the provider's listed and delisted US lists, tiers 1 and 2 of the names list. Both tiers are collected in full.",
+    "universes": {
+      "MAIN": "Tier 1: names whose last-known venue is NYSE, NASDAQ or AMEX.",
+      "WIDE": "Tiers 1 and 2 together.",
+      "why_two": "The provider gives a name's last-known venue only, so listing on a main exchange at each formation date cannot be established from it. MAIN leaves out a company that was later moved to an over-the-counter venue. WIDE takes in names that were never exchange-listed. A code's suffix is not evidence of either.",
+      "listing_dates": "Where a primary source establishes the dates a name was listed on a main exchange, those dates decide its eligibility in both universes. No such source is used at this version.",
+      "rule": "Every figure is reported for both universes, each with its own equal-weight comparator. The base case is WIDE. A stock rule passes only if it passes in both. Where the two differ the result is exploratory: it is recorded as inconclusive and qualification is withheld.",
+      "holdings": "A held name stays in its book through a later change of venue and is valued from its own bars, so that its recovery or loss is measured."
+    },
     "eligible_at_formation": [
       "a bar on the formation date",
       "at least 253 bars up to and including the formation date (252 daily returns)",
@@ -175,10 +203,10 @@
   },
 
   "comparators": {
-    "SPY": "SPY bought at the first trade close and held; total return; no cost. It is the comparator of every Protection rule and the second test of every Return rule.",
+    "SPY": "SPY's total return with dividends reinvested, from the common first trade close, held throughout, with no trading cost. It is the comparator of every Protection rule and the second test of every Return rule.",
     "EW_SECTORS": "Equal weight of the sector funds eligible for the rule at that date, reset at every trade, paying costs.",
     "EW_ASSETS": "Equal weight of the asset funds eligible for A3 at that date, reset at every trade, paying costs.",
-    "EW_UNIVERSE": "Equal weight of every name eligible at that formation date, rebuilt at every trade, paying costs, with the same exit treatment as the rule.",
+    "EW_UNIVERSE": "Equal weight of every name eligible at that formation date in the same universe as the rule, rebuilt at every trade, paying costs, with the same exit treatment as the rule.",
     "A2": "The rule A2 itself, for A6's report."
   },
 
@@ -205,27 +233,36 @@
     },
     "vetoes": {
       "rule": "A veto can reject a rule or make it inconclusive. No veto, sensitivity or alternative setting can rescue a rule that failed its base case.",
-      "cost_stress": "At 0.0060 a side. Return: mean net excess over the comparator and over SPY both stay above zero. Protection: the growth, drawdown and worst-years conditions all still hold.",
-      "neighbours": "Each of the rule's two neighbouring settings, at base costs. A neighbour is the same rule with that one setting changed; 'held' and 'names' are the number held, at equal weights. Return: its mean net excess over the comparator is above zero. Protection: its largest daily fall is smaller than SPY's.",
+      "cost_stress": "At 0.0060 a side on the notional actually traded, for the rule and for a comparator that trades. Return: mean net excess over the comparator and over SPY both stay above zero. Protection: the growth, drawdown and worst-years conditions all still hold. No significance test is repeated.",
+      "neighbours": "Each of the rule's two neighbouring settings, at base costs. A neighbour is the same rule with that one setting changed; 'held' and 'names' are the number held, at equal weights. Return: its mean net excess over the comparator is above zero. Protection: its maximum peak-to-trough drawdown, measured on daily net closing wealth, is strictly smaller than SPY's over the same period. The 60% threshold applies to the rule itself; the neighbour test shows only that the direction holds.",
       "exits": "See the exits section."
     },
     "verdicts": {
-      "pass": "The base case meets its route's conditions, no veto applies, and the verdict is the same under every exit scenario and the adverse comparison.",
-      "inconclusive": "The base case meets its route's conditions and no cost or neighbour veto applies, but the verdict depends on how an unresolved exit is valued. Qualification is withheld.",
+      "base_case": "Base costs, exit scenario D1 and, for a stock rule, the WIDE universe.",
+      "pass": "The base case meets its route's conditions, no veto applies, and the verdict is the same under every exit scenario and the adverse comparison and, for a stock rule, in both universes.",
+      "inconclusive": "The base case meets its route's conditions and no cost or neighbour veto applies, but the verdict depends on how an unresolved exit is valued or on which universe is used. Qualification is withheld.",
       "fail": "Anything else. A failed base case stays failed."
     }
   },
 
   "exits": {
-    "what_is_an_exit": "A held name has no bar for 10 consecutive sessions after its last bar and none later in the data. The exit's date is the date of that last bar. The end of the data is not an exit: a name whose last bar is within 10 sessions of the data's last session is carried at its last price.",
-    "not_an_exit": "A change of code or of venue where the bars continue under another code on the names list with the same ISIN, or with closes as traded that match on every common session of the last 60. The two codes are then one security, counted once.",
+    "what_is_an_exit": "Ten consecutive sessions without a bar trigger an exit review. Until an economic event is confirmed or the tenth missing session is reached, the holding stays valued at its last valid price and cannot be traded. The exit is recognised on the tenth missing session, never earlier, and the scenario's value is assigned on that date. Later data may establish that the security continued; they cannot create an earlier chance to trade. A gap still shorter than ten sessions when the data end remains unresolved: the name is carried at its last valid price.",
+    "not_an_exit": "Two codes are one security only on a verified ISIN match with a compatible share class, currency and effective dates, or on an official corporate-action notice. Closes that match on the last 60 common sessions are supporting evidence only: they never merge two histories without that confirmation. One security is counted once.",
     "one_record": "One event record a security and exit date, used by every rule and comparator that held it. The same security has the same outcome in every book within a scenario.",
-    "resolved": "An exit is resolved only by a primary document that states the event and its terms: an SEC filing or the exchange's notice. A resolved cash deal is valued at the cash paid on its payment date; a resolved exchange of shares at the last valid close; a resolved failure at zero unless a distribution is documented, then at that amount. The record keeps the document, its date and the date it was read. Resolved outcomes take precedence over every scenario.",
+    "resolved": {
+      "requirement": "An exit is resolved only by a primary document that states the event and its terms: an SEC filing or the exchange's notice. The record keeps the document, its date and the date it was read. Resolved outcomes take precedence over every scenario.",
+      "cash_acquisition": "The actual contractual cash consideration, on its payment date.",
+      "share_exchange": "The actual exchange ratio times the value of the successor share.",
+      "mixed_acquisition": "The cash plus the successor-share consideration.",
+      "bankruptcy": "Zero on documented cancellation of the shares without recovery. Bankruptcy alone does not establish the shareholders' final recovery.",
+      "unconfirmed": "The scenarios below.",
+      "successor_shares": "Marked daily until the next trade at which they may be sold."
+    },
     "at_freeze": "No exit is resolved at the freeze. The provider gives the last price only: no delisting return, no later distribution, no reason code.",
-    "proceeds": "The value assigned at the exit earns nothing until the next trade, where it is reinvested. Proceeds that were not available are never reinvested earlier.",
+    "proceeds": "Available exit cash earns nothing until the next trade, where it is reinvested. Consideration that has not been paid cannot finance a purchase.",
     "scenarios": {
       "D0": "Unresolved exits at the last valid close. A valuation sensitivity; it does not claim the close was an executable exit.",
-      "D1": "Base case. Unresolved exits at the last valid close less 30% for a name whose venue label is NYSE or AMEX (NYSE MKT, NYSE AMERICAN), less 55% for NASDAQ. Any other or unknown label: less 55%, and flagged. The haircut for an unknown reason is an assumption and is reported as one.",
+      "D1": "Base case. Unresolved exits at the last valid close less 30% for a name whose venue is NYSE or AMEX (NYSE MKT, NYSE AMERICAN), less 55% for NASDAQ. The venue is the last verified primary exchange before the name left it, where that is known; otherwise the provider's last-known label. Any other or unknown venue: less 55%, and flagged. The haircut for an unknown reason is an assumption and is reported as one.",
       "D2": "Unresolved exits at zero, in every book, whatever the name's last price.",
       "ADVERSE": "Every unresolved holding of the rule at zero and every unresolved holding of its comparator at the last valid close. A deliberately one-sided stress. It can only withhold a pass. It is never reported as a return."
     },
@@ -265,7 +302,7 @@
   ],
 
   "before_the_run": [
-    "The stock history is collected for tiers 1 and 2.",
+    "The stock history is collected for tiers 1 and 2, and its coverage is reconciled with the names list: every name on the list has a finished fetch.",
     "The bill series is archived with its source and date.",
     "The provider's volume convention is established from a documented split, and dollar volume is computed as price as traded times shares as traded.",
     "Codes that are one security are linked as the exits section says.",
@@ -273,7 +310,7 @@
   ],
 
   "limits": [
-    "Type and venue are the provider's last-known labels, not the labels of each date.",
+    "Type and venue are the provider's last-known labels, not the labels of each date. That is why every stock rule runs on two universes.",
     "Depositary receipts listed on the main exchanges are typed as common stock and stay in.",
     "The funds of track A exist today; the choice of one fund for an asset class is made with today's knowledge.",
     "2005 to 2026 is research history, not an untouched holdout.",

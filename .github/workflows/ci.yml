@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.169 (2026-12-16) -- THE RESEARCH REGISTRY
+# VERSION 1.1.170 (2026-12-16) -- THE RESEARCH REGISTRY 1.0.1
+#
+# v1.1.170: no new test file. config/research_registry_v1.json is amended to
+# 1.0.1 before any return is computed (five definitions corrected after the
+# independent confirmation of 1.0.0), and config/research_history_v1.json now
+# reads both tiers of the names list, which the registry needs. The registry's
+# test now fails when the collector's config does not read both tiers.
+#
+# v1.1.169 (2026-12-16) -- THE RESEARCH REGISTRY
 #
 # v1.1.169: run tests/test_research_registry.py with the symbol loader's suite
 # (NEW config/research_registry_v1.json: thirteen fixed research rules, their
