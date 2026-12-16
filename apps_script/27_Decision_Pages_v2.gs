@@ -1,7 +1,27 @@
 /**
  * 27_Decision_Pages_v2.gs
  * Emad Bahbah Financial Advisor — Decision Pages v2 renderer
- * Version: 1.4.15 (2026-12-13)
+ * Version: 1.4.16 (2026-12-16)
+ *   1.4.16: [EVIDENCE-REST] THE EVIDENCE TILE IS READ AGAINST THE REST OF THE LIST (owner, Wed 16 Dec 2026 16:13 Riyadh,
+ *          on the tile '45.00% INVESTABLE hit rate ... since 2026-11-10: 26.3% (n 391) ... targets of the last 30 days:
+ *          30.9% (n 947)': 'is learning curve going down?', then 'go with the best recommended possible way'). The
+ *          tile counts the INVESTABLE calls whose price was higher at the target date, so it falls with the market:
+ *          read that afternoon, the weekly rate went from 53-63% to 28-38% in the week the US index fell 8.6%, and
+ *          the names without the label fell with it. The tile could not show whether the label still chose better.
+ *          Script Property DP2_EVIDENCE_REST (default ON; 0 / off / false / no = the 1.4.15 page exactly; it reads the
+ *          window of DP2_EVIDENCE_RECENT_DAYS and is off with it). Each of the tile's records of that window that
+ *          carries a Realized ROI % is set beside the matured records WITHOUT the label in the same market (the
+ *          symbol's suffix), horizon and target week (Monday to Sunday) - at least 5 of them, or the record is left
+ *          out. The tile adds ' . against the rest of the list, like for like: <gap> pts (<reading>; n <records>[ of
+ *          <the window's>], <names> names)': the share of the label's records that rose, less the mean share of
+ *          their groups. The reading is a yardstick, not a test: 'within noise' while the gap is inside twice
+ *          sqrt(p(1-p)/names), a name counted once because its records overlap; 'outside noise' beyond it; 'too few
+ *          names to read' under 10 names. The MODEL EVIDENCE chart gains two bars (the label's matched records and
+ *          the rest of the list) and its title says what like for like means. Display only: no rank, seat, size,
+ *          gate, alert, e-mail or other cell changes, and Portfolio_Decision_v2 is untouched. PURE dp2MarketKey_,
+ *          dp2WeekKey_, dp2EvidenceRestCore_, dp2EvidenceRestRead_, dp2EvidenceRestTxt_, dp2EvidenceRestCoreOk_;
+ *          dp2EvidenceRestOn_. dp2SelfTest adds one line. Rollback: DP2_EVIDENCE_REST = off, or Project History ->
+ *          1.4.15.
  *   1.4.15: [PICK-PLACE] A BUY OF THE PLAN IS SHOWN WHERE ITS NAME STANDS ON THE PAGE (owner, Sun 13 Dec 2026: 'this
  *          why the recommended is not showing in other investment pages'). The Today Action Plan's buy was the
  *          engine's 7th qualified name: the engine withholds a seat until a name has qualified on three days, the
@@ -663,7 +683,7 @@
  * CONVENTIONS: ES5 only; no onOpen here (01_Menu owns the menu).
  */
 'use strict';
-var DP2_VERSION = '1.4.15';   // lockstep with the header
+var DP2_VERSION = '1.4.16';   // lockstep with the header
 var DP2 = {
   SHEET_PD: 'Portfolio_Decision_v2',
   SHEET_T10: 'Top_10_Investments_v2',
@@ -2258,6 +2278,85 @@ function dp2EvidenceRecentTxt_(s) {
   if (!s.col) return head + 'n/a (no Target Date column)';
   return s.n ? head + dp2PctPlain_(s.wins / s.n * 100, 1) + ' (n ' + dp2Fmt_(s.n) + ')' : head + 'none matured';
 }
+/* v1.4.16 [EVIDENCE-REST]: Script Property DP2_EVIDENCE_REST (default ON; 0 / off / false / no = the 1.4.15 tile). The
+ * tile's records of the recent window are read against the rest of the list, like for like. */
+function dp2EvidenceRestOn_() { return !/^(0|off|false|no)$/i.test(dp2Str_(dp2Prop_('DP2_EVIDENCE_REST')).trim()); }
+/* PURE: the market of a symbol is its suffix ('ABC.US' -> 'US'); a symbol without one is read as US. */
+function dp2MarketKey_(sym) {
+  var s = dp2Str_(sym).trim().toUpperCase(), i = s.lastIndexOf('.');
+  if (!s) return '';
+  return i > 0 && i < s.length - 1 ? s.slice(i + 1) : 'US';
+}
+/* PURE: the week of a 'yyyy-MM-dd ...' key, Monday to Sunday, as a number; '' when the key is not a date. */
+function dp2WeekKey_(key) {
+  var m = /^(\d{4})-(\d{2})-(\d{2})/.exec(dp2Str_(key));
+  if (!m) return '';
+  return Math.floor((Date.UTC(parseInt(m[1], 10), parseInt(m[2], 10) - 1, parseInt(m[3], 10)) / 86400000 + 3) / 7);
+}
+/* PURE: rows = [symbol, horizon, target key, realized ROI, investability, outcome] of the matured records of the
+ * window. A record of the label (INVESTABLE with a WIN or a LOSS, as the tile counts) is set beside the records
+ * without the label in its own market, horizon and target week; a group of fewer than 5 leaves it out. */
+function dp2EvidenceRestCore_(rows, days, of) {
+  var rest = {}, inv = [], i, k, roi, mk, hz, wk, up, o;
+  for (i = 0; i < (rows ? rows.length : 0); i++) {
+    roi = dp2Num_(rows[i][3]); mk = dp2MarketKey_(rows[i][0]); hz = dp2Str_(rows[i][1]).trim().toUpperCase(); wk = dp2WeekKey_(rows[i][2]);
+    if (roi === null || !mk || !hz || wk === '') continue;
+    k = mk + '|' + hz + '|' + wk; up = roi > 0 ? 1 : 0;
+    if (dp2Str_(rows[i][4]).toUpperCase() === 'INVESTABLE') {
+      o = dp2Str_(rows[i][5]).toUpperCase();
+      if (o === 'WIN' || o === 'LOSS') inv.push([k, up, dp2Str_(rows[i][0]).trim().toUpperCase()]);
+      continue;
+    }
+    if (!rest.hasOwnProperty(k)) rest[k] = [0, 0];
+    rest[k][0] += up; rest[k][1]++;
+  }
+  var out = { days: days, col: true, n: 0, of: of, ups: 0, base: 0, names: 0 }, seen = {}, g;
+  for (i = 0; i < inv.length; i++) {
+    g = rest.hasOwnProperty(inv[i][0]) ? rest[inv[i][0]] : null;
+    if (!g || g[1] < 5) continue;
+    out.n++; out.ups += inv[i][1]; out.base += g[0] / g[1];
+    if (!seen.hasOwnProperty(inv[i][2])) { seen[inv[i][2]] = true; out.names++; }
+  }
+  return out;
+}
+/* PURE: the reading of the gap - a yardstick, not a test. A name is counted once: its records overlap. */
+function dp2EvidenceRestRead_(s) {
+  if (!s || !s.n || s.names < 10) return 'too few names to read';
+  var p = Math.min(1, Math.max(0, s.base / s.n)), gap = (s.ups - s.base) / s.n;
+  return Math.abs(gap) <= 2 * Math.sqrt(p * (1 - p) / s.names) + 1e-9 ? 'within noise' : 'outside noise';
+}
+/* PURE: '' (off) | ' . against the rest of the list, like for like: <gap> pts (<reading>; n <records>[ of <N>],
+ * <names> names)' | '... none to compare' | '... n/a (no <name> column)' */
+function dp2EvidenceRestTxt_(s) {
+  if (!s || !s.days) return '';
+  var head = ' \u00b7 against the rest of the list, like for like: ';
+  if (!s.col) return head + 'n/a (no ' + dp2Str_(s.miss) + ' column)';
+  if (!s.n) return head + 'none to compare';
+  var g = Math.round((s.ups - s.base) / s.n * 1000) / 10;
+  return head + (g > 0 ? '+' : (g < 0 ? '\u2212' : '')) + Math.abs(g).toFixed(1) + ' pts (' + dp2EvidenceRestRead_(s) + '; n ' + dp2Fmt_(s.n) + (s.n < s.of ? ' of ' + dp2Fmt_(s.of) : '') + ', ' + dp2Fmt_(s.names) + (s.names === 1 ? ' name)' : ' names)');
+}
+/* PURE (v1.4.16): the dp2SelfTest line of the rules above on fixed inputs. */
+function dp2EvidenceRestCoreOk_() {
+  try {
+    var rows = [], i, head = ' \u00b7 against the rest of the list, like for like: ';
+    for (i = 0; i < 6; i++) rows.push(['R' + i + '.US', '1M', '2026-11-03 10:00:00', i < 3 ? 1.5 : -2, 'WATCHLIST', i < 3 ? 'WIN' : 'LOSS']);   // the group: 3 of 6 rose
+    rows.push(['AAA.US', '1M', '2026-11-05 09:00:00', 4, 'INVESTABLE', 'WIN'], [' aaa.us', '1m', '2026-11-08', '-1.2', 'INVESTABLE', 'LOSS']);   // its week: Mon 2 to Sun 8 Nov; one name twice
+    rows.push(['CCC.US', '1M', '2026-11-09', 3, 'INVESTABLE', 'WIN'], ['DDD.SR', '1M', '2026-11-03', 3, 'INVESTABLE', 'WIN'], ['EEE.US', '2W', '2026-11-03', 3, 'INVESTABLE', 'WIN']);   // another week, market, horizon
+    rows.push(['FFF.US', '1M', '2026-11-03', '', 'INVESTABLE', 'WIN'], ['GGG.US', '1M', '2026-11-03', 2, 'INVESTABLE', 'OPEN'], ['HHH.US', '1M', '2026-11-03', 9, '', '']);   // no return; not the tile's; a 7th of the group
+    var s = dp2EvidenceRestCore_(rows, 30, 7);
+    var a = s.n === 2 && s.of === 7 && s.ups === 1 && Math.abs(s.base - 8 / 7) < 1e-12 && s.names === 1 && s.col === true && s.days === 30;
+    var b = dp2MarketKey_(' abc.us ') === 'US' && dp2MarketKey_('1120.SR') === 'SR' && dp2MarketKey_('ABC') === 'US' && dp2MarketKey_('ABC.') === 'US' && dp2MarketKey_('') === '';
+    var c = dp2WeekKey_('2026-11-02 00:00:00') === dp2WeekKey_('2026-11-08 23:59:59') && dp2WeekKey_('2026-11-09') === dp2WeekKey_('2026-11-02') + 1 && dp2WeekKey_('2026-11-01') === dp2WeekKey_('2026-11-02') - 1 && dp2WeekKey_('x') === '';
+    var d = dp2EvidenceRestTxt_(null) === '' && dp2EvidenceRestTxt_({ days: 0 }) === '' &&
+            dp2EvidenceRestTxt_(s) === head + '\u22127.1 pts (too few names to read; n 2 of 7, 1 name)' &&
+            dp2EvidenceRestTxt_({ days: 30, col: true, n: 200, of: 200, ups: 50, base: 70, names: 40 }) === head + '\u221210.0 pts (within noise; n 200, 40 names)' &&
+            dp2EvidenceRestTxt_({ days: 30, col: true, n: 200, of: 250, ups: 110, base: 70, names: 100 }) === head + '+20.0 pts (outside noise; n 200 of 250, 100 names)' &&
+            dp2EvidenceRestTxt_({ days: 30, col: true, n: 40, of: 40, ups: 10, base: 10, names: 12 }) === head + '0.0 pts (within noise; n 40, 12 names)' &&
+            dp2EvidenceRestTxt_({ days: 7, col: true, n: 0, of: 5, ups: 0, base: 0, names: 0 }) === head + 'none to compare' &&
+            dp2EvidenceRestTxt_({ days: 7, col: false, miss: 'Realized ROI %' }) === head + 'n/a (no Realized ROI % column)';
+    return a && b && c && d;
+  } catch (x) { return false; }
+}
 /* PURE (v1.4.4 [PLAN-ACCEPT]): the final row is a HOLD that asks for no change to the stop ('Hold; stop 9.50.', 'Hold;
  * the stop working at IBKR ... nothing to change.'). A row that says raise, place or verify is not. */
 function dp2FinalHoldsStop_(r) {
@@ -2327,8 +2426,10 @@ function dp2ReadHitRates_() {
   var es = dp2EvidenceSince_(), cRec = es ? (h['Date Recorded (Riyadh)'] !== undefined ? h['Date Recorded (Riyadh)'] : h['Date Recorded']) : undefined, esW = 0, esN = 0;   // v1.2.36
   var rd = dp2EvidenceRecentDays_(), cTgt = rd ? (h['Target Date (Riyadh)'] !== undefined ? h['Target Date (Riyadh)'] : h['Target Date']) : undefined, rW = 0, rN = 0;   // v1.4.4
   var rFrom = rd ? Utilities.formatDate(new Date(new Date().getTime() - rd * 86400000), DP2.TZ, 'yyyy-MM-dd HH:mm:ss') : '';
+  var er = !!rd && cTgt !== undefined && dp2EvidenceRestOn_(), cSym = h['Symbol'], cRoi = h['Realized ROI %'], erMiss = !er ? '' : (cSym === undefined ? 'Symbol' : (cHor === undefined ? 'Horizon' : (cRoi === undefined ? 'Realized ROI %' : ''))), erRows = [], erKey = '';   // v1.4.16 [EVIDENCE-REST]
   for (var r = hr + 1; r < vals.length; r++) {
     if (dp2Str_(vals[r][cStatus]).toLowerCase() !== 'matured') continue;
+    if (er && !erMiss) { erKey = dp2RecordedKey_(vals[r][cTgt]); if (erKey >= rFrom) erRows.push([vals[r][cSym], vals[r][cHor], erKey, vals[r][cRoi], vals[r][cInv], vals[r][cOut]]); }   // v1.4.16: the window's matured records, whatever their outcome
     var o = dp2Str_(vals[r][cOut]).toUpperCase();
     if (o !== 'WIN' && o !== 'LOSS') continue;
     var win = o === 'WIN' ? 1 : 0;
@@ -2344,6 +2445,7 @@ function dp2ReadHitRates_() {
   for (var i = 0; i < order.length; i++) { var a = agg[order[i]]; out.labels.push({ label: order[i], wins: a[0], n: a[1], rate: a[1] ? a[0] / a[1] : null }); }
   if (es) out.since = { label: es.label, key: es.key, col: cRec !== undefined, wins: esW, n: esN, rate: esN ? esW / esN : null };   // v1.2.36
   if (rd) out.recent = { days: rd, col: cTgt !== undefined, wins: rW, n: rN };   // v1.4.4
+  if (er && rN) out.rest = erMiss ? { days: rd, col: false, miss: erMiss } : dp2EvidenceRestCore_(erRows, rd, rN);   // v1.4.16
   return out;
 }
 function dp2ReadS1_() {
@@ -5058,7 +5160,7 @@ function buildTop10V2() {
     { label: 'Executable', value: dp2Fmt_(executable), sub: 'of ' + seats.length + ' · ' + (t.output || ''), color: executable > 0 ? DP2C.green : DP2C.red },
     { label: 'Entered cash', value: dp2Fmt_(cashSar) + ' SAR', sub: cashSource + ' · deployable after the engine\'s reserve ' + dp2Fmt_(alloc ? alloc.deployable : deploy) + (alloc && alloc.reserve ? ' (' + (alloc.floorSar > 0 ? 'reserve ' + dp2Fmt_(alloc.floorSar) : 'no reserve') + ')' : '') },
     { label: executable > 0 ? 'Allocated (research)' : 'Sizing preview only', value: alloc ? dp2Fmt_(alloc.allocated) + ' SAR' : 'n/a', sub: alloc ? ((executable > 0 ? '' : 'preview only - nothing executable today - ') + 'of deployable ' + dp2Fmt_(alloc.deployable) + ' - ' + alloc.rows.filter(function (r) { return r.state === 'FUNDED'; }).length + ' of ' + alloc.plans.length + ' plans ' + (executable > 0 ? 'funded' : 'sized') + ' - cap ' + dp2Fmt_(alloc.cap) + '/seat') : 'allocation unavailable', color: alloc && alloc.allocated > 0 && executable > 0 ? DP2C.green : DP2C.grey },
-    { label: 'Model evidence', value: (function () { for (var i = 0; i < hit.labels.length; i++) if (hit.labels[i].label === 'INVESTABLE' && hit.labels[i].rate !== null) return dp2PctPlain_(hit.labels[i].rate * 100, 1); return 'n/a'; })(), sub: 'INVESTABLE hit rate, matured records' + dp2EvidenceSinceTxt_(hit.since) + dp2EvidenceRecentTxt_(hit.recent), color: DP2C.amber }
+    { label: 'Model evidence', value: (function () { for (var i = 0; i < hit.labels.length; i++) if (hit.labels[i].label === 'INVESTABLE' && hit.labels[i].rate !== null) return dp2PctPlain_(hit.labels[i].rate * 100, 1); return 'n/a'; })(), sub: 'INVESTABLE hit rate, matured records' + dp2EvidenceSinceTxt_(hit.since) + dp2EvidenceRecentTxt_(hit.recent) + dp2EvidenceRestTxt_(hit.rest), color: DP2C.amber }
   ];
   // v1.2.31: the Held seats tile splits the seats by their Stability (active / fast-track / grace-held); an engine board's allocation tile is the
   // engine's, grey and prefixed with the feed state once the release is no longer live (expired, superseded or withdrawn)
@@ -5294,9 +5396,11 @@ function buildTop10V2() {
   var hRows = [];
   for (i = 0; i < hit.labels.length; i++) if (hit.labels[i].rate !== null) hRows.push([hit.labels[i].label + ' (n ' + dp2Fmt_(hit.labels[i].n) + ')', hit.labels[i].rate, 0.5]);
   if (hit.since && hit.since.n > 0) { var esAt = 0; for (var ej = 0; ej < hRows.length; ej++) if (/^INVESTABLE \(/.test(hRows[ej][0])) esAt = ej + 1; hRows.splice(esAt, 0, ['INVESTABLE since ' + hit.since.label + ' (n ' + dp2Fmt_(hit.since.n) + ')', hit.since.rate, 0.5]); }   // v1.2.36
+  var hTitle = 'Hit rate by engine label - 50% is a coin flip';   // v1.4.16 [EVIDENCE-REST]: two bars, and the title says what like for like means
+  if (hit.rest && hit.rest.col && hit.rest.n > 0) { var erAt = 0; for (var rj = 0; rj < hRows.length; rj++) if (/^INVESTABLE /.test(hRows[rj][0])) erAt = rj + 1; hRows.splice(erAt, 0, ['INVESTABLE, last ' + hit.rest.days + ' d (n ' + dp2Fmt_(hit.rest.n) + ')', hit.rest.ups / hit.rest.n, 0.5], ['Rest of list, like for like', hit.rest.base / hit.rest.n, 0.5]); hTitle += ' - like for like: same market, horizon and target week'; }
   if (hRows.length) {
     var rngH = dp2ChartData_('HitRate', ['Label', 'Hit rate', 'Coin flip'], hRows, '0%');
-    dp2Chart_(sh, 'BAR', rngH, chartRow, 1, { width: 680, height: 185, colors: [DP2C.blue, '#c3c2b7'], title: 'Hit rate by engine label - 50% is a coin flip', titleTextStyle: { color: DP2C.ink, fontSize: 11, bold: true }, series: { 0: { dataLabel: 'value' } }, legend: { position: 'top', textStyle: { color: DP2C.ink2, fontSize: 9 } }, hAxis: { format: '0%', minValue: 0, maxValue: 1, gridlines: { color: '#e1e0d9' }, textStyle: { color: DP2C.muted, fontSize: 9 } }, vAxis: { textStyle: { color: DP2C.ink2, fontSize: 9 } }, chartArea: { left: 170, top: 28, width: '68%', height: '66%' }, bar: { groupWidth: '60%' } });
+    dp2Chart_(sh, 'BAR', rngH, chartRow, 1, { width: 680, height: 185, colors: [DP2C.blue, '#c3c2b7'], title: hTitle, titleTextStyle: { color: DP2C.ink, fontSize: 11, bold: true }, series: { 0: { dataLabel: 'value' } }, legend: { position: 'top', textStyle: { color: DP2C.ink2, fontSize: 9 } }, hAxis: { format: '0%', minValue: 0, maxValue: 1, gridlines: { color: '#e1e0d9' }, textStyle: { color: DP2C.muted, fontSize: 9 } }, vAxis: { textStyle: { color: DP2C.ink2, fontSize: 9 } }, chartArea: { left: 170, top: 28, width: '68%', height: '66%' }, bar: { groupWidth: '60%' } });
   }
   var alerts = [];
   if (feed.state) alerts.push('feed ' + dp2FeedView_(feed, new Date().getTime()).label + (feed.blocker && !feed.supersededBy ? ' · ' + feed.blocker : ''));
@@ -5440,6 +5544,7 @@ function dp2SelfTest() {
   checks.push({ name: 'v1.4.7 core: the exit engine reads the dividend log (DP2_DIV_LOG: ' + (dp2DivLogOn_() ? 'on' : 'off') + ')', ok: dp2V147CoreOk_() });
   checks.push({ name: 'v1.4.8 core: a finished empty Top 10 render is the live board (DP2_T10_EMPTY_LIVE: ' + (dp2T10EmptyLiveOn_() ? 'on' : 'off') + ')', ok: dp2V148CoreOk_() });
   checks.push({ name: 'v1.4.15 core: a buy of the plan is shown where its name stands on the Top 10 page (DP2_PICK_PLACE: ' + (dp2PickPlaceOn_() ? 'on' : 'off') + ')', ok: dp2PickPlaceCoreOk_() });
+  checks.push({ name: 'v1.4.16 core: the evidence tile is read against the rest of the list, like for like (DP2_EVIDENCE_REST: ' + (dp2EvidenceRestOn_() ? 'on' : 'off') + ')', ok: dp2EvidenceRestCoreOk_() });
   checks.push({ name: 'v1.4.14 core: the broker-stop control is counted from the levels (DP2_STOP_CONTROL: ' + (dp2StopControlOn_() ? 'on' : 'off') + ')', ok: dp2StopControlCoreOk_() });
   if (dp2RpOn_()) { var rpOk = dp2RpCoreOk_(); checks.push({ name: 'render priority (TFB_RENDER_PRIORITY): on \u00b7 core ' + (rpOk ? 'ok' : 'FAIL') + ' (yields to a running decision render; the page built longest ago goes first; a stopped cockpit render is named)', ok: rpOk }); }   // v1.2.34
   var slotN = 0; try { ScriptApp.getProjectTriggers().forEach(function (tr) { if (tr.getHandlerFunction() === DP2_SLOT_HANDLER_) slotN++; }); } catch (eSl) { slotN = 0; }
