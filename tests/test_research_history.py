@@ -53,6 +53,7 @@ def cfg(**capture):
     c["funds"]["symbols"] = {"one": ["ZQF1", "ZQF2"]}
     c["stocks"].update(min_listed=0, min_delisted=0)
     c["stocks"]["from"] = "2005-01-01"
+    c["stocks"]["read_tiers"] = [1]
     c["capture"].update(capture)
     return c
 
@@ -197,7 +198,7 @@ def fetches(st, status=None):
 # --------------------------------------------------------------------------- R1
 def test_r1_the_config():
     c, digest = rh.load_config()
-    assert c["version"] == "1.0.0" and re.fullmatch(r"[0-9a-f]{64}", digest)
+    assert c["version"] == "1.1.0" and re.fullmatch(r"[0-9a-f]{64}", digest)
     codes = rh.fund_codes(c)
     assert 40 <= len(codes) <= 80 and len(set(codes)) == len(codes)
     assert {"SPY", "XLB", "XLC", "XLE", "XLF", "XLI", "XLK", "XLP", "XLRE", "XLU", "XLV", "XLY", "TLT", "GLD", "BIL"} <= set(codes)
@@ -638,7 +639,7 @@ def test_r21_pin_workflow_and_append_only_source():
         assert word not in src.lower().replace("ranks a name", "").replace("ranked", "")
     wf = (ROOT / ".github" / "workflows" / "research_history.yml").read_text(encoding="utf-8")
     crons = re.findall(r'cron: "([^"]+)"', wf)
-    assert crons == ["23 1,7,13,19 17-23 12 *"]                                # fixed dates: it does not run for ever
+    assert crons == ["23 1,7,13,19 17-31 12 *"]                                # fixed dates: it does not run for ever
     assert "scripts/research_history.py" in wf and "ARGS=(--track all --write)" in wf
     assert "contents: read" in wf and "actions: write" not in wf and "contents: write" not in wf
     assert "cancel-in-progress: false" in wf and "TFB_RESEARCH_HISTORY: ${{ vars.TFB_RESEARCH_HISTORY || 'on' }}" in wf
@@ -675,7 +676,7 @@ def test_r22_tier_2_is_listed_and_read_only_when_the_config_says_so(store, capsy
         b["stocks"]["read_tiers"] = bad
         with pytest.raises(ValueError):
             rh.read_tiers(b)
-    assert rh.load_config()[0]["stocks"]["read_tiers"] == [1]
+    assert rh.load_config()[0]["stocks"]["read_tiers"] == [1, 2]                # the registry needs both tiers
 
 
 def test_r22_without_write_tier_2_is_still_not_read(store):
