@@ -1,6 +1,6 @@
 """scripts/score_v6_capture.py - the capture of the score v6 shadow protocol.
 
-VERSION 1.0.5 (2026-12-17)
+VERSION 1.0.6 (2026-12-17)
 
 WHAT IT IS
 config/score_v6_shadow_protocol_v1.json (frozen, v1.0.2) compares on paper a
@@ -75,6 +75,14 @@ observations only, a bar with a close and a volume above zero (ChatGPT, 17 Dec:
 a zero-volume 999 at d-21 among valid 100s came back as px_d21 and
 px_high_252). A filler bar is never a price; a session without a valid one
 carries the last valid price; the windows and thresholds are unchanged.
+1.0.6: the raw answer is checked before it is converted (ChatGPT, 17 Dec,
+through the real chart parser): a timestamp that is not a whole number, a
+price or volume that is not a number (a boolean volume read as 1), an adjusted
+close list whose length differs from the timestamps (261 for 260 shifted a 999
+onto a session), or one trading date given twice makes the answer unreadable.
+Prices come only from verified NYSE sessions of the frozen table: a weekend or
+holiday bar (a Sunday 999 before a Monday without a trade) never becomes a
+price, and the observation that seeds a carried price must be a session too.
 
 SEALING IS NOT ARMED (ChatGPT, 17 Dec)
 SEALING_ARMED is False. Inside an open window the collector takes only its
@@ -157,7 +165,7 @@ from capture_safety import (          # 1.0.4: one copy, shared with january_tes
     ny_moment, nyse_sessions, table_present)
 from capture_safety import is_nyse_session  # noqa: F401 - kept under this name for its tests
 
-__version__ = "1.0.5"
+__version__ = "1.0.6"
 
 TABLE_ATTEMPTS = "v6_capture_attempts"
 TABLE_RAW = "v6_capture_raw"
@@ -315,6 +323,64 @@ def sessions_from(bars: Sequence[Dict[str, Any]], today: str) -> List[str]:
     return sorted({b["date"] for b in bars if (number(b.get("close")) or 0) > 0 and b["date"] <= today})
 
 
+def verified_session(day: Any) -> bool:
+    """1.0.6: a day of the frozen NYSE table that is a session. A bar on any other day is never a price."""
+    if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or not (NYSE_TABLE_FROM <= day <= NYSE_TABLE_TO):
+        return False
+    try:
+        return is_nyse_session(day)
+    except ValueError:
+        return False
+
+
+def _real(v: Any) -> bool:
+    """A JSON number that is a number: not a boolean, finite."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float("inf"), float("-inf"))
+
+
+def raw_chart_error(payload: Any) -> Optional[str]:
+    """1.0.6 (ChatGPT, 17 Dec): why a chart answer cannot be converted, else None. Checked before the parser
+    converts or de-duplicates anything: whole-number timestamps; every quote list and the adjusted-close list as
+    long as the timestamps; every value null or a real number; one bar a trading date."""
+    try:
+        r0 = payload["chart"]["result"][0]
+    except (KeyError, IndexError, TypeError):
+        return "the chart answer has no result"
+    if not isinstance(r0, dict):
+        return "the chart answer has no result"
+    ts = r0.get("timestamp")
+    if ts in (None, []):
+        return None                                           # no session in the range: the shape check decides
+    if not isinstance(ts, list) or any(not isinstance(t, int) or isinstance(t, bool) for t in ts):
+        return "the chart answer's timestamps are not whole numbers"
+    meta = r0.get("meta") if isinstance(r0.get("meta"), dict) else {}
+    off = meta.get("gmtoffset", 0)
+    if off is None:
+        off = 0
+    if not isinstance(off, int) or isinstance(off, bool):
+        return "the chart answer's offset is not a whole number"
+    ind = r0.get("indicators")
+    try:
+        quote = ind["quote"][0]
+        adj = ind["adjclose"][0]["adjclose"]
+    except (KeyError, IndexError, TypeError):
+        return "the chart answer lacks its quote or adjusted-close list"
+    if not isinstance(quote, dict):
+        return "the chart answer lacks its quote or adjusted-close list"
+    for k, seq in [(k, quote.get(k)) for k in ("open", "high", "low", "close", "volume")] + [("adjclose", adj)]:
+        if not isinstance(seq, list) or len(seq) != len(ts):
+            return f"the chart answer's {k} list does not match its timestamps"
+        if any(v is not None and not _real(v) for v in seq):
+            return f"the chart answer's {k} list holds a value that is not a number"
+    try:
+        days = [_dt.datetime.fromtimestamp(t + off, tz=UTC).strftime("%Y-%m-%d") for t in ts]
+    except (OverflowError, OSError, ValueError):
+        return "the chart answer holds a timestamp that is not a date"
+    if len(set(days)) != len(days):
+        return "the chart answer gives one trading date twice"
+    return None
+
+
 def valid_observation(b: Dict[str, Any]) -> bool:
     """Research registry 1.0.3 (protocol 1.0.2): a bar counts only with a close above zero and volume above zero.
     A zero-volume bar - flat or with a range - and a bar whose volume is missing are not observations."""
@@ -325,8 +391,9 @@ def price_facts(bars: Sequence[Dict[str, Any]], sessions: Sequence[str], d: str)
     """The price fields of a record, from valid observations only (registry 1.0.3, protocol 1.0.2). A session
     without one carries the last valid price (the registry's rule); T1 needs 253 session dates through d and T2
     needs 252, so the name's first valid observation must be on or before the first of them. The close is the
-    traded close of d. A filler bar the provider writes for a session without a trade never becomes a price."""
-    good = sorted((b for b in bars if valid_observation(b)), key=lambda b: b["date"])
+    traded close of d. A filler bar the provider writes for a session without a trade never becomes a price.
+    1.0.6: only bars on verified NYSE sessions count, the one that seeds a carried price included."""
+    good = sorted((b for b in bars if verified_session(b.get("date")) and valid_observation(b)), key=lambda b: b["date"])
     by_day = {b["date"]: b for b in good}
     out = {"close": None, "px_d": None, "px_d21": None, "px_d252": None, "px_high_252": None, "dollar_volume_63": None}
     if d not in sessions:
@@ -548,7 +615,11 @@ def parse_ts(text: Optional[str]) -> Optional[_dt.datetime]:
 
 
 def bars_shape(text: str, parse: Callable[[str, int], Any], now_ts: int) -> Optional[List[Dict[str, Any]]]:
-    """The bars of an answer, or None when the answer is not a list of dated bars."""
+    """The bars of an answer, or None when the answer is not a list of dated bars. 1.0.6: a chart answer is
+    checked raw first (raw_chart_error); one that fails is unreadable, never converted."""
+    payload = json.loads(text)
+    if isinstance(payload, dict) and "chart" in payload and raw_chart_error(payload):
+        return None
     bars, _splits = parse(text, now_ts)
     if not isinstance(bars, list) or not bars or any(not isinstance(b, dict) or not isinstance(b.get("date"), str) for b in bars):
         return None                                           # an error answer read as no bars is a failure, not a name without bars

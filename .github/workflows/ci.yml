@@ -7,8 +7,11 @@
 # v1.1.180: no new test file. config/score_v6_shadow_protocol_v1.json is
 # amended to 1.0.2 before the first formation: it leans on research registry
 # 1.0.3 and reads prices from valid observations only (a close and a volume
-# above zero). scripts/score_v6_capture.py 1.0.5 reads them that way;
-# scripts/score_v6_shadow.py 1.0.1 accepts the new bytes.
+# above zero). scripts/score_v6_capture.py 1.0.6 reads them that way, checks
+# each raw chart answer before converting it (whole-number timestamps, lists as
+# long as the timestamps, numbers that are numbers, one bar a trading date) and
+# takes prices from verified NYSE sessions only; scripts/score_v6_shadow.py
+# 1.0.1 accepts the new bytes.
 #
 # v1.1.178 (2026-12-17) -- THE RESEARCH REGISTRY 1.0.3
 #

@@ -34,6 +34,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import archive_symbol_deep as asd  # noqa: E402
 import score_v6_capture as cap  # noqa: E402
+import january_test_seal as jt  # noqa: E402
 import score_v6_shadow as v6  # noqa: E402
 
 UTC = dt.timezone.utc
@@ -223,6 +224,105 @@ def test_k3b_a_filler_bar_never_becomes_a_price():
     assert cap.valid_observation({"close": 1.0, "volume": 1.0})
     for b in ({"close": 0, "volume": 1}, {"close": 1, "volume": 0}, {"close": 1, "volume": None}, {"close": 1}):
         assert not cap.valid_observation(b)
+
+
+# --------------------------------------------------------------------------- K3c: raw answers (ChatGPT, 17 Dec)
+NY_OFF = -18000                                                     # New York in winter, as the chart's meta gives it
+
+
+def _ts(day):
+    """09:30 New York of a day, as the chart's timestamps give it."""
+    d = dt.datetime.fromisoformat(day + "T14:30:00+00:00")
+    return int(d.timestamp())
+
+
+def raw_chart(bars, *, ts=None, adj=None, off=NY_OFF):
+    """A Yahoo v8 chart answer holding these bars, the way the provider writes it."""
+    days = [b["date"] for b in bars]
+    q = {k: [b.get(k if k != "adjclose" else "adj_close") for b in bars] for k in ("open", "high", "low", "close", "volume")}
+    return json.dumps({"chart": {"error": None, "result": [{
+        "meta": {"gmtoffset": off, "currency": "USD"},
+        "timestamp": ts if ts is not None else [_ts(d) for d in days],
+        "indicators": {"quote": [q], "adjclose": [{"adjclose": adj if adj is not None else [b.get("adj_close") for b in bars]}]}}]}})
+
+
+def real_parse(text, now_ts):
+    return jt.LiveSource.parse_bars(None, text, now_ts)
+
+
+def through_parser(text):
+    bars = cap.bars_shape(text, real_parse, NOW_TS)
+    return None if bars is None else cap.price_facts(bars, SESS, FORMATION)
+
+
+NOW_TS = int(dt.datetime(2027, 1, 1, 9, 17, tzinfo=dt.timezone.utc).timestamp())
+
+
+def test_k3c_raw_answers_through_the_real_parser():
+    """ChatGPT reproduced each of these through the raw-chart path among valid prices of 100: a boolean volume,
+    a Sunday 999 before a Monday without a trade, and 261 adjusted closes for 260 timestamps all became a 999."""
+    idx = len(SESS) - 1
+    bars = mk_bars(base=100.0)
+    clean = through_parser(raw_chart(bars))
+    assert clean["px_d21"] == 100.0 and clean["px_high_252"] == 100.0 and clean["close"] == 100.0
+
+    # a boolean volume at d-21 with a price of 999
+    text = raw_chart([dict(b, close=999.0, adj_close=999.0, volume=True) if b["date"] == SESS[idx - 21] else b for b in bars])
+    assert through_parser(text) is None
+    assert "not a number" in cap.raw_chart_error(json.loads(text))
+    # a string or non-finite value anywhere is the same
+    for bad in ("100", float("inf"), False):
+        t = json.loads(raw_chart(bars))
+        t["chart"]["result"][0]["indicators"]["quote"][0]["close"][5] = bad
+        assert "close list holds a value that is not a number" in cap.raw_chart_error(json.loads(json.dumps(t)))
+    # a Sunday 999 followed by a Monday without a trade
+    monday = next(d for d in SESS[idx - 40: idx] if dt.date.fromisoformat(d).weekday() == 0)
+    sunday = (dt.date.fromisoformat(monday) - dt.timedelta(days=1)).isoformat()
+    week = []
+    for b in bars:
+        if b["date"] == monday:
+            week.append(dict(date=sunday, open=999.0, high=999.0, low=999.0, close=999.0, adj_close=999.0, volume=500.0))
+            week.append(dict(b, volume=0.0))
+        else:
+            week.append(b)
+    f = through_parser(raw_chart(week))
+    assert f is not None and f["px_high_252"] == 100.0 and f["px_d21"] == 100.0       # a weekend bar is never a price
+    # 261 adjusted closes for 260 timestamps: the shifted list put a 999 on a session
+    shifted = [b["adj_close"] for b in bars]
+    shifted.insert(idx - 21, 999.0)
+    text = raw_chart(bars, adj=shifted)
+    assert through_parser(text) is None and "adjclose list does not match" in cap.raw_chart_error(json.loads(text))
+    # one trading date given twice (two timestamps of one New York day)
+    ts = [_ts(b["date"]) for b in bars]
+    ts[idx - 21] = ts[idx - 22] + 3600
+    text = raw_chart(bars, ts=ts)
+    assert through_parser(text) is None and "one trading date twice" in cap.raw_chart_error(json.loads(text))
+    # a timestamp that is not a whole number, a missing adjusted-close list, a boolean offset
+    t = json.loads(raw_chart(bars))
+    t["chart"]["result"][0]["timestamp"][3] = 1.5
+    assert "not whole numbers" in cap.raw_chart_error(t)
+    t = json.loads(raw_chart(bars))
+    del t["chart"]["result"][0]["indicators"]["adjclose"]
+    assert "lacks its quote or adjusted-close" in cap.raw_chart_error(t)
+    t = json.loads(raw_chart(bars))
+    t["chart"]["result"][0]["meta"]["gmtoffset"] = True
+    assert "offset is not a whole number" in cap.raw_chart_error(t)
+    # the calendar's answer goes through the same check
+    assert cap.bars_shape(raw_chart(bars, adj=shifted), real_parse, NOW_TS) is None
+
+
+def test_k3c_the_seeding_observation_must_be_a_session():
+    """1.0.6: a carried price is seeded only by a verified session; a holiday or weekend bar never seeds one."""
+    idx = len(SESS) - 1
+    bars = mk_bars(base=100.0)
+    holiday = "2026-11-26"                                          # Thanksgiving: NYSE closed
+    assert not cap.verified_session(holiday) and cap.verified_session(SESS[idx])
+    assert not cap.verified_session("2025-06-30") and not cap.verified_session("2028-01-03")   # outside the frozen table
+    assert not cap.verified_session(None) and not cap.verified_session("2026-1-5")
+    seed = [dict(date=holiday, open=999.0, high=999.0, low=999.0, close=999.0, adj_close=999.0, volume=10.0)]
+    after = [dict(b, volume=0.0) if holiday < b["date"] <= SESS[idx - 21] else b for b in bars]
+    f = cap.price_facts(sorted(seed + after, key=lambda b: b["date"]), SESS, FORMATION)
+    assert f["px_d21"] == 100.0 and f["px_high_252"] == 100.0
 
 
 def statistics_median_valid(bars):
@@ -428,7 +528,7 @@ def test_k11_workflow_and_ci():
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_score_v6_capture.py \\") == 1
-    assert cap.__version__ == "1.0.5" and "VERSION 1.0.5 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    assert cap.__version__ == "1.0.6" and "VERSION 1.0.6 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
     import capture_safety as cs                                       # 1.0.4: one copy of the calendar, reader and table check
     assert cap.NYSE_CLOSURES is cs.NYSE_CLOSURES and cap.nyse_sessions is cs.nyse_sessions
     assert REAL_TABLE_PRESENT is cs.table_present and cap.last_completed_session is cs.last_completed_session
