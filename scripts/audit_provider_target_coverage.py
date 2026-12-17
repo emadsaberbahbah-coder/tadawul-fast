@@ -12,6 +12,24 @@ by 2-3 hours; Global_Markets provider-target share fell 27.5% -> 10.7%
 byte-identical prices, in the mirror direction of the 2026-08-16 event.
 Nothing in the system announced either event.
 
+v1.3.1 (2026-12-17): AN OPERATOR ACCEPTANCE DEFINES THE REFERENCE'S PAGES.
+WHY: on 17 Dec the owner narrowed the audit to Global_Markets with the
+repository Variable TFB_PTC_PAGES (Market_Leaders holds the 255 Saudi names,
+whose provider targets come only from the Yahoo enrichment, reached for 81 to
+201 of them from run to run; Saudi names are outside the investable scope).
+The stored reference still held four pages, and both the clock renewal and
+the stale re-verification require the reference's pages to equal the pages
+measured, as the 1.3.0 review intended (a page missing today stays red). So
+the reference could never renew again: a bootstrap run passed (exit 0) but
+wrote nothing, and the next scheduled run would be stale again.
+WHAT: an explicit operator acceptance (accept_baseline) now writes a reference
+holding exactly the pages audited by that run, at today's measurements; pages
+not audited are dropped from the reference and named in the persist detail.
+Nothing else changes: a scheduled run with a reference page not measured
+stays red, a dip still never lowers the reference, and acceptance is still
+one-shot and explicit. Recovery after narrowing the page list: one dispatch
+with bootstrap = true and accept_baseline = true.
+
 v1.3.0 (2026-11-22): THE REFERENCE CAN NO LONGER DEADLOCK ON ITS OWN AGE.
 WHY: the alert was red on every scheduled run from 28 Oct to 22 Nov with one
 finding, CH_BASELINE_STALE (651 h on 21 Nov), while every page judged OK or
@@ -120,7 +138,7 @@ for _path in (Path(__file__).resolve().parent, Path(__file__).resolve().parent.p
 
 from scripts.audit_full_refresh_coverage import resolve_reader, s  # noqa: E402
 
-VERSION = "1.3.0"
+VERSION = "1.3.1"
 STATE_SCHEMA = 2
 DEFAULT_PAGES = ("Market_Leaders", "Global_Markets", "Commodities_FX", "Mutual_Funds")
 DEFAULT_ZERO_PAGES = ("Commodities_FX", "Mutual_Funds")
@@ -613,10 +631,16 @@ def next_last_good(report: CoverageReport, prior_pages: dict, accept: bool) -> t
     FAIL; never ratchet DOWN automatically (WARN/DEGRADED and even sub-WARN
     dips keep the old reference); advance UP or equal automatically on a
     fully healthy run; ``accept`` overrides downward for every measurable
-    page (explicit operator decision, one-shot)."""
+    page (explicit operator decision, one-shot). 1.3.1: an acceptance also
+    defines the reference's pages: pages not audited by the run are dropped."""
     if report.exit_code == 2:
         return prior_pages, "kept: control-health failure"
-    new = dict(prior_pages)
+    if accept:
+        new = {p: prior_pages[p] for p in report.pages if p in prior_pages}
+        dropped = sorted(set(prior_pages) - set(report.pages))
+    else:
+        new = dict(prior_pages)
+        dropped = []
     changed = []
     for page, cov in report.pages.items():
         share = cov.get("share_pct")
@@ -638,7 +662,8 @@ def next_last_good(report: CoverageReport, prior_pages: dict, accept: bool) -> t
                 if prior_share is None or float(share) > float(prior_share):
                     changed.append(f"{page}({prior_share}->{share}%)")
     if accept:
-        return new, "operator acceptance: " + (", ".join(changed) or "no measurable pages")
+        return new, ("operator acceptance: " + (", ".join(changed) or "no measurable pages")
+                     + ("; dropped from the reference (not audited): " + ", ".join(dropped) if dropped else ""))
     if report.exit_code == 1:
         return prior_pages, "kept: coverage failure — reference is the last healthy run"
     return new, (("advanced: " + ", ".join(changed)) if changed else "unchanged")
@@ -898,6 +923,11 @@ def selftest() -> int:
     r = audit_pages({"GM": P(30)}, base, cfg, accept=True)
     checks.append(("operator acceptance writes lower baseline explicitly",
                    getattr(r, "_next_pages")["GM"]["share_pct"] == 30.0))
+    wide = {**base, "generated_at_utc": "2020-01-01T00:00:00+00:00",
+            "pages": {**base["pages"], "ML": {"share_pct": 44.7, "rows": 200}}}
+    r = audit_pages({"GM": P(48)}, wide, cfg, bootstrap=True, accept=True)
+    checks.append(("1.3.1 acceptance after narrowing the pages keeps only the audited pages",
+                   r.exit_code == 0 and getattr(r, "_next_pages") == {"GM": {"share_pct": 48.0, "rows": 200, "provider": 96}}))
 
     ok = True
     for name, passed in checks:
