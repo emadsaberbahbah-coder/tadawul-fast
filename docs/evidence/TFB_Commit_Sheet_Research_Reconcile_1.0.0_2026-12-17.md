@@ -25,6 +25,11 @@ Read only on the research tables. Nothing here ranks a name, measures a return o
 2. One snapshot: the first query takes the time; every table every later query reads is read `FOR SYSTEM_TIME AS OF` that time. The parts must agree before anything is published: bars counted by integrity = bars checked, accepted stock fetches = coverage `ok` + `ok_empty` + accepted names off the list, the same for funds, funds covered = funds in the config, names by identity = names by coverage, every coverage cell's states add up to its names, every split or dropped-row tier is on the list. A field missing from an answer stops the run.
 3. The audit trail: `research_reconcile_exceptions` holds the private list behind the public counts (every ISIN group with its codes, every renamed code, every unreadable or failed name), written before the report row and checked to hold exactly what the counts say; BigQuery only. Dropped rows are counted on the accepted fetch. The final reconciliation runs on 1 Jan 2027 after the collector's last December run.
 
+## Second review (ChatGPT, 17 Dec), two more corrections
+
+4. Totals: names carrying bars in the bar check must equal the accepted fetches with bars (integrity `ok_nonempty`), and those must equal coverage `ok` plus accepted names with bars off the list, for stocks and funds. A null, empty, negative or fractional count is refused rather than read as zero.
+5. The private list: one row a (kind, key); every detail must parse and have its kind's shape (an ISIN group: a valid ISIN and two or more distinct codes, each with tier and list; a renamed code: its renamed codes, all of the form base_..., and whether the base is held again; an unreadable or failed name: a provider code with its tier and list); and the members must add up - group codes to the ISIN-group code count, renamed codes to the renamed-code count, held-again flags to the held-again count.
+
 ## What the report holds (counts only)
 
 - Coverage: the stocks of the latest stored names list by tier and listed or delisted - names, with bars, an `ok` fetch with no bars, no data, unreadable, failed, other, not yet read. The funds of the config the same way. Names fetched that are not on the list. A name's state follows the collector's rule: `ok` when it has an `ok` fetch, else `no_data` when it has one, else its latest status. Its accepted fetch is its latest `ok` fetch.
@@ -46,7 +51,7 @@ Read only on the research tables. Nothing here ranks a name, measures a return o
 | Integrity | 26,837 accepted stock fetches and 58 fund fetches; 57,615,514 stock bars and 347,432 fund bars. No count, date or span mismatch, nothing recorded but not stored, no bars under another name, no repeated fetch id; no orphan, superseded or failed-fetch bars; nothing fetched off the list. |
 | Agreement | 26,837 accepted stock fetches = 5,821 + 15,611 + 5,405 by coverage; 57,615,514 bars by integrity = by the bar check. |
 | Bars | 8,041,683 stock bars with zero volume, 7,691,403 of them flat; 694 closes outside the day's range; 1 high below low; none on a weekend or after capture |
-| Identity | 911 ISINs under 1,877 codes (545 on both lists, 204 across tiers); 31,111 of 51,007 without ISIN; 1,800 renamed codes on 1,702 bases, 1,179 held again; none on both lists. The private list: 911 ISIN groups, 1,702 renamed codes, 24 unreadable names. |
+| Identity | 911 ISINs under 1,877 codes (545 on both lists, 204 across tiers); 31,111 of 51,007 without ISIN; 1,800 renamed codes across 1,702 bases, 1,179 of those bases held again by a current code; none on both lists. The private list: 911 ISIN groups, 1,702 renamed codes, 24 unreadable names. |
 | Split candidates | tier 1: 6,580 sessions on 3,297 names (4,075 reverse); tier 2 so far: 3,433 on 1,315 |
 | Rows dropped from accepted fetches | 172,594 on 1,313 names: tier 1 listed 337 on 7, tier 1 delisted 5,388 on 632, tier 2 listed 166,869 on 674 |
 

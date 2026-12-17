@@ -228,7 +228,9 @@ def sql_off_list(t: Tables, list_id: str, codes: Sequence[str]) -> str:
     return f"""WITH {_state_cte(t)}, {_lst(t, list_id, 'ls.symbol')}
 SELECT COUNTIF(s.track = 'stock' AND l.symbol IS NULL) AS stock_off,
   COUNTIF(s.track = 'stock' AND l.symbol IS NULL AND s.ok IS NOT NULL) AS stock_off_ok,
-  COUNTIF(s.track = 'fund' AND s.ok IS NOT NULL AND s.symbol NOT IN UNNEST({_fund_array(codes)})) AS fund_off_ok
+  COUNTIF(s.track = 'stock' AND l.symbol IS NULL AND s.ok.bars > 0) AS stock_off_nonempty,
+  COUNTIF(s.track = 'fund' AND s.ok IS NOT NULL AND s.symbol NOT IN UNNEST({_fund_array(codes)})) AS fund_off_ok,
+  COUNTIF(s.track = 'fund' AND s.ok.bars > 0 AND s.symbol NOT IN UNNEST({_fund_array(codes)})) AS fund_off_nonempty
 FROM state s LEFT JOIN lst l ON s.track = 'stock' AND l.symbol = s.symbol"""
 
 
@@ -246,7 +248,7 @@ f AS (SELECT fe.fetch_id, COUNT(*) AS fetch_rows, ANY_VALUE(fe.track) AS track, 
              ANY_VALUE(fe.status) AS status
       FROM {t.ref(rh.TABLE_FETCHES, 'fe')} GROUP BY fe.fetch_id),
 c1 AS (
-  SELECT c.track, COUNT(*) AS ok_fetches,
+  SELECT c.track, COUNT(*) AS ok_fetches, COUNTIF(c.bars > 0) AS ok_nonempty,
     COUNTIF(b.fetch_id IS NULL AND c.bars > 0) AS recorded_not_stored,
     COUNTIF(b.fetch_id IS NOT NULL AND b.n IS DISTINCT FROM c.bars) AS count_mismatch,
     COUNTIF(b.fetch_id IS NOT NULL AND b.nd IS DISTINCT FROM b.n) AS duplicate_dates,
@@ -267,7 +269,8 @@ c2 AS (
          LEFT JOIN counted c ON c.track = b.track AND c.symbol = b.symbol AND c.fetch_id = b.fetch_id
   GROUP BY b.track),
 c3 AS (SELECT track, COUNTIF(fetch_rows > 1) AS duplicate_fetch_ids FROM f GROUP BY track)
-SELECT x.track, IFNULL(c1.ok_fetches, 0) AS ok_fetches, IFNULL(c1.recorded_not_stored, 0) AS recorded_not_stored,
+SELECT x.track, IFNULL(c1.ok_fetches, 0) AS ok_fetches, IFNULL(c1.ok_nonempty, 0) AS ok_nonempty,
+  IFNULL(c1.recorded_not_stored, 0) AS recorded_not_stored,
   IFNULL(c1.count_mismatch, 0) AS count_mismatch, IFNULL(c1.duplicate_dates, 0) AS duplicate_dates,
   IFNULL(c1.span_mismatch, 0) AS span_mismatch, IFNULL(c1.bars_counted, 0) AS bars_counted,
   IFNULL(c2.orphan_bars, 0) AS orphan_bars, IFNULL(c2.foreign_bars, 0) AS foreign_bars,
@@ -383,10 +386,21 @@ def _int(v: Any) -> int:
 
 
 def _counts(row: Dict[str, Any], fields: Sequence[str]) -> Dict[str, int]:
-    missing = [f for f in fields if f not in row]
+    """The named counts of an answer row. A missing or null count is refused: every count the queries return is
+    a COUNT or wrapped in IFNULL, so a null means the answer is not what was asked (ChatGPT, 17 Dec 2026)."""
+    missing = [f for f in fields if row.get(f) is None or row.get(f) == ""]
     if missing:
         raise RuntimeError("the archive's answer lacks " + ", ".join(missing))
-    return {f: _int(row[f]) for f in fields}
+    out = {}
+    for f in fields:
+        try:
+            v = float(row[f])
+        except (TypeError, ValueError):
+            raise RuntimeError(f"the archive's answer holds a count that is not a number: {f}") from None
+        if v < 0 or v != int(v):
+            raise RuntimeError(f"the archive's answer holds a count that is not a whole number: {f}")
+        out[f] = int(v)
+    return out
 
 
 def _rows_to_cells(rows: List[Dict[str, Any]], keys: Sequence[str], fields: Sequence[str]) -> List[Dict[str, Any]]:
@@ -405,12 +419,12 @@ def _single(rows: List[Dict[str, Any]], what: str) -> Dict[str, Any]:
 
 
 COVERAGE_FIELDS = ("names",) + STATES
-INTEGRITY_FIELDS = ("ok_fetches", "recorded_not_stored", "count_mismatch", "duplicate_dates", "span_mismatch",
+INTEGRITY_FIELDS = ("ok_fetches", "ok_nonempty", "recorded_not_stored", "count_mismatch", "duplicate_dates", "span_mismatch",
                     "bars_counted", "orphan_bars", "foreign_bars", "bars_on_not_ok", "superseded_bars",
                     "duplicate_fetch_ids")
 INTEGRITY_BLOCKING = ("recorded_not_stored", "count_mismatch", "duplicate_dates", "span_mismatch", "foreign_bars",
                       "duplicate_fetch_ids")
-OFF_FIELDS = ("stock_off", "stock_off_ok", "fund_off_ok")
+OFF_FIELDS = ("stock_off", "stock_off_ok", "stock_off_nonempty", "fund_off_ok", "fund_off_nonempty")
 BARS_FIELDS = ("bars", "high_below_low", "close_outside", "open_outside", "no_adj_close", "no_volume",
                "zero_volume", "flat_zero_volume", "weekend", "after_capture", "names_with_bars")
 IDENTITY_FIELDS = ("names", "no_isin", "isin_groups", "isin_group_codes", "isin_groups_both_lists",
@@ -453,6 +467,16 @@ def check_totals(report: Dict[str, Any], n_funds: int) -> None:
     for tr in ("fund", "stock"):
         if integ[tr]["bars_counted"] != bars[tr]["bars"]:
             problems.append(f"{tr} bars: {integ[tr]['bars_counted']} counted, {bars[tr]['bars']} checked")
+        if integ[tr]["ok_nonempty"] != bars[tr]["names_with_bars"]:
+            problems.append(f"{tr} names with bars: {bars[tr]['names_with_bars']} checked, "
+                            f"{integ[tr]['ok_nonempty']} accepted fetches with bars")
+        if integ[tr]["ok_nonempty"] > integ[tr]["ok_fetches"]:
+            problems.append(f"{tr}: more accepted fetches with bars than accepted fetches")
+    nonempty = sum(c["ok"] for c in cov) + off["stock_off_nonempty"]
+    if integ["stock"]["ok_nonempty"] != nonempty:
+        problems.append(f"stock accepted fetches with bars: {integ['stock']['ok_nonempty']} against {nonempty} by coverage")
+    if integ["fund"]["ok_nonempty"] != funds["ok"] + off["fund_off_nonempty"]:
+        problems.append("fund accepted fetches with bars differ from the fund coverage")
     accepted = sum(c["ok"] + c["ok_empty"] for c in cov) + off["stock_off_ok"]
     if integ["stock"]["ok_fetches"] != accepted:
         problems.append(f"stock accepted fetches: {integ['stock']['ok_fetches']} against {accepted} by coverage")
@@ -469,17 +493,52 @@ def check_totals(report: Dict[str, Any], n_funds: int) -> None:
         raise RuntimeError("the parts of the report disagree: " + "; ".join(problems))
 
 
+_ISIN = re.compile(r"[A-Z]{2}[A-Z0-9]{9}[0-9]")
+
+
+def _member(m: Any) -> bool:
+    return (isinstance(m, dict) and isinstance(m.get("symbol"), str) and m["symbol"].endswith(".US")
+            and m.get("tier") in (1, 2) and isinstance(m.get("delisted"), bool))
+
+
 def check_exceptions(report: Dict[str, Any], rows: List[Dict[str, Any]]) -> None:
-    """The private list must hold exactly what the public counts say."""
+    """The private list must hold exactly what the public counts say: one row a (kind, key), every row's detail
+    of the shape its kind needs, and the members it lists adding up to the counts (ChatGPT, 17 Dec 2026)."""
     n = {k: 0 for k in EXCEPTION_KINDS}
+    seen = set()
+    members = renamed = held = 0
     for r in rows:
-        if r.get("kind") not in n or not r.get("key"):
-            raise RuntimeError("the exception list holds a row it should not")
-        n[r["kind"]] += 1
-    cov = report["coverage"]["stocks"]
-    want = {"isin_group": report["identity"]["isin_groups"], "renamed_code": report["identity"]["renamed_bases"],
+        kind, key = r.get("kind"), r.get("key")
+        if kind not in n or not key or (kind, key) in seen:
+            raise RuntimeError("the exception list holds a row it should not, or a key twice")
+        seen.add((kind, key))
+        n[kind] += 1
+        try:
+            detail = json.loads(r.get("detail") or "")
+        except ValueError:
+            raise RuntimeError("an exception row's detail is not JSON") from None
+        if kind == "isin_group":
+            if not _ISIN.fullmatch(key) or not isinstance(detail, list) or len(detail) < 2 \
+                    or not all(_member(m) for m in detail) or len({m["symbol"] for m in detail}) != len(detail):
+                raise RuntimeError("an ISIN group's row is not a group of two or more codes")
+            members += len(detail)
+        elif kind == "renamed_code":
+            codes = detail.get("renamed") if isinstance(detail, dict) else None
+            if not isinstance(codes, list) or not codes or not all(isinstance(c, str) and c.startswith(key + "_")
+                                                                    for c in codes) \
+                    or not isinstance(detail.get("held_again"), bool):
+                raise RuntimeError("a renamed code's row does not list its renamed codes")
+            renamed += len(codes)
+            held += int(detail["held_again"])
+        else:
+            if not key.endswith(".US") or not isinstance(detail, dict) or detail.get("tier") not in (1, 2) \
+                    or not isinstance(detail.get("delisted"), bool):
+                raise RuntimeError("an unreadable or failed name's row lacks its tier and list")
+    cov, ident = report["coverage"]["stocks"], report["identity"]
+    want = {"isin_group": ident["isin_groups"], "renamed_code": ident["renamed_bases"],
             "unreadable": sum(c["unreadable"] for c in cov), "failed": sum(c["failed"] for c in cov)}
-    if n != want:
+    if n != want or members != ident["isin_group_codes"] or renamed != ident["renamed_codes"] \
+            or held != ident["renamed_bases_held_again"]:
         raise RuntimeError("the exception list does not match the report's counts")
 
 

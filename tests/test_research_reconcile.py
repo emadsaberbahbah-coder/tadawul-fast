@@ -15,7 +15,9 @@ C9   an answer that is short or lacks a field stops the run with exit 1, never a
 C10  the pin, the workflow and the read-only source
 C11  one snapshot: every table every query reads is read at the instant the first query took
 C12  the parts must agree, or nothing is published
-C13  the private exception list holds exactly what the counts say, and never reaches the log or the report
+C13  the private exception list holds exactly what the counts say - one row a key, every detail of its shape,
+     the members adding up - and never reaches the log or the report
+C14  names with bars match the accepted fetches with bars; a null or broken count is refused
 """
 import datetime as dt
 import hashlib
@@ -55,12 +57,13 @@ def clean_answers():
         "head": [{"list_id": LIST_ID, "captured": "2026-12-17 07:25:51+00"}],
         "coverage": [cell("1", "false", 10, ok=10), cell("1", "true", 8, ok=6, no_data=2), cell("2", "false", 5, ok=5)],
         "funds": [funds],
-        "off": [{"stock_off": "0", "stock_off_ok": "0", "fund_off_ok": "0"}],
+        "off": [{"stock_off": "0", "stock_off_ok": "0", "stock_off_nonempty": "0", "fund_off_ok": "0",
+                 "fund_off_nonempty": "0"}],
         "integrity": [
-            {"track": "fund", "ok_fetches": str(N_FUNDS), "recorded_not_stored": "0", "count_mismatch": "0",
+            {"track": "fund", "ok_fetches": str(N_FUNDS), "ok_nonempty": str(N_FUNDS), "recorded_not_stored": "0", "count_mismatch": "0",
              "duplicate_dates": "0", "span_mismatch": "0", "bars_counted": "300", "orphan_bars": "0",
              "foreign_bars": "0", "bars_on_not_ok": "0", "superseded_bars": "0", "duplicate_fetch_ids": "0"},
-            {"track": "stock", "ok_fetches": "21", "recorded_not_stored": "0", "count_mismatch": "0",
+            {"track": "stock", "ok_fetches": "21", "ok_nonempty": "21", "recorded_not_stored": "0", "count_mismatch": "0",
              "duplicate_dates": "0", "span_mismatch": "0", "bars_counted": "4000", "orphan_bars": "0",
              "foreign_bars": "0", "bars_on_not_ok": "0", "superseded_bars": "0", "duplicate_fetch_ids": "0"},
         ],
@@ -79,6 +82,9 @@ def clean_answers():
         "splits": [{"tier": "1", "events": "4", "names": "3", "reverse_events": "2"}],
         "exceptions": [{"kind": "renamed_code", "key": "ZQOLD", "detail": '{"renamed":["ZQOLD_old"],"held_again":true}'}],
     }
+
+
+GROUP = ('[{"symbol":"ZQG1.US","tier":1,"delisted":true},{"symbol":"ZQG2.US","tier":1,"delisted":false}]')
 
 
 def kind_of(sql):
@@ -153,9 +159,11 @@ def move(arc, where, field, idx=0):
     c = arc.answers[where][idx]
     c["ok"] = str(int(c["ok"]) - 1)
     c[field] = str(int(c[field]) + 1)
-    if field != "ok_empty":
-        track = 1 if where == "coverage" else 0
-        integ = arc.answers["integrity"][track]
+    track = 1 if where == "coverage" else 0
+    integ, bars = arc.answers["integrity"][track], arc.answers["bars"][track]
+    integ["ok_nonempty"] = str(int(integ["ok_nonempty"]) - 1)        # one name fewer has bars
+    bars["names_with_bars"] = str(int(bars["names_with_bars"]) - 1)
+    if field != "ok_empty":                                          # and, unless still accepted, one fetch fewer
         integ["ok_fetches"] = str(int(integ["ok_fetches"]) - 1)
 
 
@@ -169,7 +177,8 @@ def test_c1_the_report_holds_every_part_in_counts(arc):
     assert rep["coverage"]["stocks"][1] == {"tier": "1", "delisted": "true", "names": 8, "ok": 6, "ok_empty": 0,
                                            "no_data": 2, "unreadable": 0, "failed": 0, "other": 0, "not_read": 0}
     assert rep["coverage"]["funds"]["names"] == N_FUNDS
-    assert rep["coverage"]["off_list"] == {"stock_off": 0, "stock_off_ok": 0, "fund_off_ok": 0}
+    assert rep["coverage"]["off_list"] == {"stock_off": 0, "stock_off_ok": 0, "stock_off_nonempty": 0, "fund_off_ok": 0,
+                                           "fund_off_nonempty": 0}
     assert [r["track"] for r in rep["integrity"]] == ["fund", "stock"] and rep["integrity"][1]["bars_counted"] == 4000
     assert rep["bars"][1]["flat_zero_volume"] == 30 and rep["identity"]["renamed_bases_held_again"] == 1
     assert rep["splits"] == [{"tier": "1", "events": 4, "names": 3, "reverse_events": 2}]
@@ -199,7 +208,7 @@ def test_c2_clean_has_no_open_item(arc):
 def test_c2_each_coverage_item_opens_its_block(arc, where, field, block):
     move(arc, where, field)
     if field in ("unreadable", "failed") and where == "coverage":
-        arc.answers["exceptions"].append({"kind": field, "key": "ZQX.US", "detail": "{}"})
+        arc.answers["exceptions"].append({"kind": field, "key": "ZQX.US", "detail": '{"tier":1,"delisted":false}'})
     assert arc.go() == 0
     assert arc.report()["blocks"] == [block]
 
@@ -324,14 +333,15 @@ def test_c7_write_appends_the_private_list_then_one_dated_row(arc):
 def test_c7_open_items_are_in_the_row(arc):
     move(arc, "coverage", "not_read")
     arc.answers["identity"][0]["isin_groups"] = "1"
-    arc.answers["exceptions"].append({"kind": "isin_group", "key": "US0000000001", "detail": "[]"})
+    arc.answers["identity"][0]["isin_group_codes"] = "2"
+    arc.answers["exceptions"].append({"kind": "isin_group", "key": "US0000000001", "detail": GROUP})
     assert arc.go("--write") == 0
     assert arc.loads[-1]["rows"][0]["blocks"] == "not_yet_read,isin_groups_unlinked"
 
 
 # --------------------------------------------------------------------------- C8
 def test_c8_no_symbol_anywhere_public(arc, capsys):
-    arc.answers["exceptions"].append({"kind": "unreadable", "key": "ZQBAD.US", "detail": "{}"})
+    arc.answers["exceptions"].append({"kind": "unreadable", "key": "ZQBAD.US", "detail": '{"tier":2,"delisted":true}'})
     move(arc, "coverage", "unreadable")
     assert arc.go("--write") == 0
     err = capsys.readouterr().err
@@ -443,11 +453,37 @@ def test_c12_a_track_missing_from_the_bar_check_publishes_nothing(arc):
 
 
 # --------------------------------------------------------------------------- C13
+def _isin(a, n=1):
+    a.answers["identity"][0]["isin_groups"] = str(n)
+    a.answers["identity"][0]["isin_group_codes"] = str(2 * n)
+    for i in range(n):
+        a.answers["exceptions"].append({"kind": "isin_group", "key": f"US000000000{i}", "detail": GROUP})
+
+
 @pytest.mark.parametrize("change", [
     lambda a: a.answers["exceptions"].clear(),
-    lambda a: a.answers["exceptions"].append({"kind": "isin_group", "key": "US1", "detail": "[]"}),
+    lambda a: a.answers["exceptions"].append({"kind": "isin_group", "key": "US0000000001", "detail": GROUP}),
     lambda a: a.answers["exceptions"].append({"kind": "secret", "key": "x", "detail": None}),
     lambda a: a.answers["exceptions"].append({"kind": "unreadable", "key": "", "detail": None}),
+    # ChatGPT, 17 Dec: duplicate keys and missing details pass when only the counts are compared
+    lambda a: (a.answers["exceptions"].append(dict(a.answers["exceptions"][0])),
+               a.answers["identity"][0].update(renamed_bases="2", renamed_codes="2", renamed_bases_held_again="2")),
+    lambda a: a.answers["exceptions"][0].update(detail=None),
+    lambda a: a.answers["exceptions"][0].update(detail="not json"),
+    lambda a: a.answers["exceptions"][0].update(detail='{"renamed":[],"held_again":true}'),
+    lambda a: a.answers["exceptions"][0].update(detail='{"renamed":["OTHER_old"],"held_again":true}'),
+    lambda a: a.answers["exceptions"][0].update(detail='{"renamed":["ZQOLD_old"],"held_again":"yes"}'),
+    lambda a: a.answers["exceptions"][0].update(detail='{"renamed":["ZQOLD_old"],"held_again":false}'),
+    lambda a: a.answers["exceptions"][0].update(detail='{"renamed":["ZQOLD_old","ZQOLD_old1"],"held_again":true}'),
+    lambda a: (_isin(a), a.answers["exceptions"][-1].update(detail="[]")),
+    lambda a: (_isin(a), a.answers["exceptions"][-1].update(key="not-an-isin")),
+    lambda a: (_isin(a), a.answers["exceptions"][-1].update(detail=GROUP.replace("ZQG2", "ZQG1"))),
+    lambda a: (_isin(a), a.answers["exceptions"][-1].update(detail=GROUP.replace('"tier":1', '"tier":3', 1))),
+    lambda a: (_isin(a), a.answers["identity"][0].update(isin_group_codes="3")),
+    lambda a: (move(a, "coverage", "unreadable"),
+               a.answers["exceptions"].append({"kind": "unreadable", "key": "ZQX.US", "detail": "{}"})),
+    lambda a: (move(a, "coverage", "failed"),
+               a.answers["exceptions"].append({"kind": "failed", "key": "ZQX", "detail": '{"tier":1,"delisted":false}'})),
 ])
 def test_c13_a_list_that_does_not_match_the_counts_writes_nothing(arc, change):
     change(arc)
@@ -455,8 +491,54 @@ def test_c13_a_list_that_does_not_match_the_counts_writes_nothing(arc, change):
     assert arc.loads == []
 
 
+def test_c13_a_whole_list_is_written(arc):
+    _isin(arc, 2)
+    move(arc, "coverage", "failed")
+    arc.answers["exceptions"].append({"kind": "failed", "key": "ZQF.US", "detail": '{"tier":1,"delisted":false}'})
+    assert arc.go("--write") == 0
+    assert sorted(r["kind"] for r in arc.loads[0]["rows"]) == ["failed", "isin_group", "isin_group", "renamed_code"]
+
+
 def test_c13_the_list_is_read_only_when_written(arc):
     assert arc.go() == 0
     assert all(kind_of(q) != "exceptions" for q in arc.sql)
     sql = rr.sql_exceptions(rr.Tables("p", "d", AT), LIST_ID)
     assert "'isin_group' AS kind" in sql and "'renamed_code'" in sql and "IN ('unreadable', 'failed')" in sql
+
+
+# --------------------------------------------------------------------------- C14
+@pytest.mark.parametrize("change,why", [
+    # ChatGPT, 17 Dec: 22 names carrying bars against 21 accepted fetches passed
+    (lambda a: _bump(a, "bars", 1, "names_with_bars"), "stock names with bars: 22 checked, 21 accepted"),
+    (lambda a: _bump(a, "bars", 0, "names_with_bars"), "fund names with bars"),
+    (lambda a: (_bump(a, "integrity", 1, "ok_nonempty"), _bump(a, "bars", 1, "names_with_bars")),
+     "stock accepted fetches with bars: 22 against 21"),
+    (lambda a: (_bump(a, "integrity", 1, "ok_nonempty"), _bump(a, "bars", 1, "names_with_bars"),
+                _bump(a, "off", 0, "stock_off_nonempty"), _bump(a, "off", 0, "stock_off_ok")),
+     "stock accepted fetches: 21 against 22"),
+    (lambda a: (_bump(a, "integrity", 0, "ok_nonempty"), _bump(a, "bars", 0, "names_with_bars")),
+     "fund accepted fetches with bars differ"),
+])
+def test_c14_names_with_bars_must_match_the_accepted_fetches_with_bars(arc, capsys, change, why):
+    change(arc)
+    assert arc.go("--write") == 1
+    assert why in capsys.readouterr().err
+    assert arc.loads == [] and not arc.out.exists()
+
+
+def test_c14_an_off_list_name_with_bars_is_counted(arc):
+    for k in ("ok_fetches", "ok_nonempty"):
+        _bump(arc, "integrity", 1, k)
+    _bump(arc, "bars", 1, "names_with_bars")
+    for k in ("stock_off", "stock_off_ok", "stock_off_nonempty"):
+        _bump(arc, "off", 0, k)
+    assert arc.go() == 0
+
+
+@pytest.mark.parametrize("kind,field", [("integrity", "foreign_bars"), ("off", "fund_off_nonempty"),
+                                        ("identity", "isin_group_codes"), ("bars", "names_with_bars"),
+                                        ("funds", "not_read")])
+@pytest.mark.parametrize("bad", [None, "", "x", "-1", "1.5"])
+def test_c14_a_null_or_broken_count_is_refused(arc, kind, field, bad):
+    arc.answers[kind][0][field] = bad
+    assert arc.go() == 1 and not arc.out.exists()
