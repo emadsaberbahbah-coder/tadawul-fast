@@ -146,10 +146,11 @@ v1.1.0 (2026-12-17) - the v6 collector's safeguards, before the freeze (joint
     this file's own SHA-256 (SCRIPT_SHA); a resume under another protocol or
     another version of the code is refused, and so is a lock row that does
     not match its own digest. Names a crashed finish already stored must equal
-    the ranking of the locked inputs (name_key: rule, flags, ranks, marks), or
+    the ranking of the locked inputs in every column (same_name_row), or
     nothing is sealed. A failure while reading is "positively incomplete" only
-    when a name was never answered (read_inputs reports its progress); a
-    failure after every name answered is a lost complete read: inconclusive.
+    when a request was never answered (read_inputs counts each answer the
+    moment it arrives, before it is processed); a failure after the last
+    answer arrived is a lost complete read: inconclusive.
     Answers are checked inside: a chart's price lists must match its
     timestamps; a fundamentals section must be an object without an error key
     or the text NA, and General must name the security; parsed bars must carry
@@ -975,7 +976,10 @@ def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str
     first_unreadable: Dict[str, str] = {}      # per request group: the kind of error and where, never a value
     result["unreadable_first"] = first_unreadable
     cal_symbol = str(proto["calendar"]["symbol"])
+    prog = progress if progress is not None else {}
+    prog.update(needed=None, answers=0)      # 1.1.0: an answer counts the moment it arrives, before it is processed
     ans = source.bars(cal_symbol)
+    prog["answers"] += 1
     keep(cal_symbol, "calendar", ans)
     sessions: List[str] = []
     if ans["status"] == "ok":
@@ -1015,13 +1019,13 @@ def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str
     period = str(proto["factors"]["revision"]["period"])
     budget_s = float(cap["max_hours"]) * 3600.0
     n_read = 0
-    prog = progress if progress is not None else {}
-    prog.update(total=len(candidates), answered=0)          # 1.1.0: what a failure can be proven to have missed
+    prog["needed"] = 1 + 2 * len(candidates)                # 1.1.0: every request of this capture, the calendar's too
     for r in candidates:
         if (now_fn() - started).total_seconds() > budget_s:     # 1.1.0: stop and say so, before the job is killed
             break
         n_read += 1
         bars_ans = source.bars(r["symbol"])
+        prog["answers"] += 1
         keep(r["symbol"], "bars", bars_ans)
         r["bars_status"] = bars_ans["status"]
         if bars_ans["status"] == "ok":
@@ -1040,6 +1044,7 @@ def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str
             elif r["bars_status"] == "ok":
                 r["bars_status"] = "no_data"
         fund_ans = source.fundamentals(r["symbol"])
+        prog["answers"] += 1
         keep(r["symbol"], "fundamentals", fund_ans)
         r["fundamentals_status"] = fund_ans["status"]
         if fund_ans["status"] == "ok":
@@ -1059,7 +1064,6 @@ def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str
                 r["fundamentals_status"] = "no_data"
         if "failed" in (r["bars_status"], r["fundamentals_status"]):
             failed += 1
-        prog["answered"] = n_read
         sleep(pause)
 
     finished = now_fn()
@@ -1143,22 +1147,41 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
     return res
 
 
-NAME_CHECK = ("symbol", "first_failing_rule", "eligible", "covered", "ranked", "rank_challenger", "rank_comparator",
-              "sel_challenger", "sel_comparator")
+_NAME_TYPES = {f["name"]: f["type"] for f in SCHEMA_NAMES}
 
 
-def name_key(r: Dict[str, Any]) -> Tuple[Any, ...]:
-    """1.1.0: the fields that decide a name's place, read alike from a row built here or one read back from BigQuery
-    (which returns every value as text)."""
-    def b(v: Any) -> bool:
+def _norm(kind: str, v: Any) -> Any:
+    if v is None or v == "":
+        return None
+    if kind == "BOOLEAN":
         return v is True or str(v).strip().lower() == "true"
+    if kind == "INTEGER":
+        return int(float(v))
+    if kind == "FLOAT":
+        return float(v)
+    if kind == "DATE":
+        return str(v)[:10]
+    return str(v)
 
-    def i(v: Any) -> Optional[int]:
-        return None if v in (None, "") else int(float(v))
-    return (str(r.get("symbol")), r.get("first_failing_rule") or None, b(r.get("eligible")), b(r.get("covered")),
-            b(r.get("ranked")), i(r.get("rank_challenger")), i(r.get("rank_comparator")),
-            b(r.get("sel_challenger")), b(r.get("sel_comparator")))
 
+def same_name_row(stored: Dict[str, Any], mine: Dict[str, Any]) -> bool:
+    """1.1.0 (ChatGPT): a name row already stored equals the one built here in EVERY column but the capture's own
+    two, read alike from BigQuery's text values (floats to 12 significant digits, the extra JSON parsed)."""
+    for name, kind in _NAME_TYPES.items():
+        if name in ("capture_id", "capture_date"):
+            continue
+        a, b = _norm(kind, stored.get(name)), _norm(kind, mine.get(name))
+        if name == "extra" and a is not None and b is not None:
+            try:
+                a, b = json.loads(a), json.loads(b)
+            except ValueError:
+                return False
+        if kind == "FLOAT" and a is not None and b is not None:
+            if not (math.isclose(a, b, rel_tol=1e-12, abs_tol=1e-12) or (math.isnan(a) and math.isnan(b))):
+                return False
+        elif a != b:
+            return False
+    return True
 
 def name_row(r: Dict[str, Any], capture_id: str, capture_day: str) -> Dict[str, Any]:
     row = {k: r.get(k) for k in NAME_FIELDS}
@@ -1314,13 +1337,13 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
                           limit=limit if mode == "dry_run" else 0, progress=progress)
     except Exception as exc:
         if write:
-            # ChatGPT: retried only where incompleteness is positively established - a name never answered
-            total, answered = progress.get("total"), int(progress.get("answered") or 0)
-            if total is None or answered < int(total):
-                why = (f"{ABORTED_READING} after {answered} of {total if total is not None else 'no'} names "
+            # ChatGPT: retried only where incompleteness is positively established - a request never answered
+            needed, answered = progress.get("needed"), int(progress.get("answers") or 0)
+            if needed is None or answered < int(needed):
+                why = (f"{ABORTED_READING} after {answered} of {needed if needed is not None else 'the'} answers "
                        f"({type(exc).__name__})")
             else:
-                why = f"{LOST_COMPLETE}: every name answered, then {type(exc).__name__}"
+                why = f"{LOST_COMPLETE}: every request answered, then {type(exc).__name__}"
             _record_end(session, project, dataset, location,
                         attempt_row(capture_id, mode, cohort, stamp(now), stamp(now_fn()), reason=why, **kw), run_id)
         raise
@@ -1402,13 +1425,13 @@ def finish(session: Any, capture_id: str, frozen: Optional[bytes], res: Dict[str
     ensure_tables(session, project, dataset)
     if resumed:          # names a crashed finish already loaded must be these rows exactly; they are not loaded twice
         stored = cs.query_all(session, project, location,
-                              f"SELECT {', '.join(NAME_CHECK)} FROM `{project}.{dataset}.{TABLE_NAMES}` "
+                              f"SELECT {', '.join(NAME_FIELDS)} FROM `{project}.{dataset}.{TABLE_NAMES}` "
                               f"WHERE capture_id = '{capture_id}'", label=QUERY_LABEL)
-        mine = {r["symbol"]: name_key(r) for r in name_rows}
+        mine = {r["symbol"]: r for r in name_rows}
         have = set()
         for r in stored:
             sym = str(r.get("symbol"))
-            if sym in have or mine.get(sym) != name_key(r):
+            if sym in have or sym not in mine or not same_name_row(r, mine[sym]):
                 raise RuntimeError("the names already stored for this capture differ from the ranking of its locked "
                                    "inputs; nothing is sealed")
             have.add(sym)

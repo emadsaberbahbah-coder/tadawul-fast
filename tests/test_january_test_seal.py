@@ -40,6 +40,7 @@ S32-S37 v1.1.0 (ChatGPT's Q-C2 rule and recheck): an interrupted attempt that ca
 S38-S41 v1.1.0 (ChatGPT's second recheck): a failure after every name answered is inconclusive, one name short is
      retried; a resume only under the lock's own protocol and code; stored names must be the locked ranking; inner
      answer shapes; a seal only as its digest and identity say (S36)
+S42-S43 v1.1.0 (third recheck): every column of a stored name is checked; an answer counts when it arrives
 """
 import datetime as dt
 import io
@@ -527,7 +528,9 @@ class Store:
                     for r in self.tables.get(jt.TABLE_RAW, []) if r["capture_id"] == want and r["grp"] == "inputs"]
         if jt.TABLE_NAMES in sql and "WHERE capture_id = '" in sql:     # 1.1.0: a capture's stored names
             want = re.search(r"capture_id = '([^']+)'", sql).group(1)
-            return [{k: r.get(k) for k in jt.NAME_CHECK} for r in self.tables.get(jt.TABLE_NAMES, [])
+            return [{k: (None if r.get(k) is None else str(r.get(k)).lower() if isinstance(r.get(k), bool)
+                         else str(r.get(k))) for k in jt.NAME_FIELDS}        # BigQuery answers in text
+                    for r in self.tables.get(jt.TABLE_NAMES, [])
                     if r["capture_id"] == want]
         if jt.UNIVERSE_TABLE in sql:
             return [{"symbol": n["symbol"], "cap": str(n["list_market_cap"]), "px": str(n["list_price"]),
@@ -1115,7 +1118,7 @@ def test_s30_an_attempt_that_failed_while_reading_is_proven_incomplete_and_retri
         store.go("2026-12-31T22:00:00Z", write=True)
     assert modes(store) == ["reserved", "seal"]                        # its end is on record: incomplete
     (end,) = ends(store)
-    assert not end["complete"] and end["reason"] == "aborted while reading after 0 of no names (RuntimeError)"
+    assert not end["complete"] and end["reason"] == "aborted while reading after 0 of the answers (RuntimeError)"
     assert store.tables.get(jt.TABLE_RAW) == [] and store.tables.get(jt.TABLE_NAMES) == []
     monkeypatch.setattr(jt, "read_inputs", real)
     assert store.go("2027-01-01T02:00:00Z", write=True) == 0                         # retried and disclosed
@@ -1288,7 +1291,7 @@ def test_s38_a_failure_after_every_name_answered_is_not_proven_incomplete(store,
     with pytest.raises(RuntimeError):
         store.go("2026-12-31T22:00:00Z", write=True)
     (end,) = ends(store)
-    assert end["reason"].startswith(jt.LOST_COMPLETE) and "every name answered" in end["reason"]
+    assert end["reason"].startswith(jt.LOST_COMPLETE) and "every request answered" in end["reason"]
     monkeypatch.setattr(jt, "read_inputs", real)
     n = len(store.sources)
     assert store.go("2027-01-01T02:00:00Z", write=True) == 1 and len(store.sources) == n   # inconclusive
@@ -1309,7 +1312,7 @@ def test_s38_a_failure_after_every_name_answered_is_not_proven_incomplete(store,
     monkeypatch.setattr(jt, "read_inputs", dies_one_short)
     with pytest.raises(RuntimeError):
         store.go("2026-12-31T22:00:00Z", write=True)
-    assert ends(store)[0]["reason"] == "aborted while reading after 35 of 36 names (RuntimeError)"
+    assert ends(store)[0]["reason"] == "aborted while reading after 71 of 73 answers (RuntimeError)"
     monkeypatch.setattr(jt, "read_inputs", real)
     assert store.go("2027-01-01T02:00:00Z", write=True) == 0 and ends(store)[-1]["sealed"]
 
@@ -1388,3 +1391,34 @@ def test_s41_inner_shapes():
     bars[names[4]["symbol"]] = [dict(b, close=-1.0) if i == 5 else b for i, b in enumerate(bars[names[4]["symbol"]])]
     res, _ = run_capture(names, bars, funds)
     assert res["counts"]["failed"] == 2 and not res["complete"]
+
+
+def test_s42_a_stored_name_changed_in_any_column_stops_the_resume(store, monkeypatch):
+    """ChatGPT: a changed stored score survived recovery when only the marks were compared."""
+    _crash_after_lock(store, monkeypatch, loaded=36)
+    row = next(r for r in store.tables[jt.TABLE_NAMES] if r["sel_challenger"])
+    row["score_challenger"] = row["score_challenger"] * 1.01
+    with pytest.raises(RuntimeError, match="differ from the ranking of its locked inputs"):
+        store.go("2027-01-01T02:00:00Z", write=True)
+    row["score_challenger"] = row["score_challenger"] / 1.01
+    assert jt.same_name_row({k: (str(v).lower() if isinstance(v, bool) else v) for k, v in row.items()}, row)
+    assert store.go("2027-01-01T03:00:00Z", write=True) == 0 and ends(store)[0]["sealed"]
+
+
+def test_s43_a_failure_after_the_last_answer_arrived_is_not_incomplete(store, monkeypatch):
+    """ChatGPT: an interruption while hashing the last answer allowed a replacement capture."""
+    last = store.names[-1]["symbol"]
+    real = FakeSource.fundamentals
+
+    def unreadable_last(self, symbol):
+        ans = real(self, symbol)
+        return dict(ans, text=12345) if symbol == last else ans      # processing it fails after it arrived
+
+    monkeypatch.setattr(FakeSource, "fundamentals", unreadable_last)
+    with pytest.raises(AttributeError):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    (end,) = ends(store)
+    assert end["reason"].startswith(jt.LOST_COMPLETE) and "every request answered" in end["reason"]
+    monkeypatch.setattr(FakeSource, "fundamentals", real)
+    n = len(store.sources)
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 1 and len(store.sources) == n   # inconclusive
