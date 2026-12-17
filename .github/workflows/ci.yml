@@ -2,7 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.174 (2026-12-17) -- THE SCORE V6 CALCULATION
+# VERSION 1.1.175 (2026-12-17) -- THE SCORE V6 CAPTURE
+#
+# v1.1.175: run tests/test_score_v6_capture.py with the symbol loader's suite
+# (NEW scripts/score_v6_capture.py 1.0.3 and its workflow score_v6_capture.yml:
+# the capture of each formation of the score v6 shadow protocol - production's
+# snapshot for v5 under the reviewer's option A, the calendar, bars and the
+# provider fields for v6 - scored by score_v6_shadow, append-only, a seal once
+# a window. Paper research; nothing live reads it).
+#
+# v1.1.174 (2026-12-17) -- THE SCORE V6 CALCULATION
 #
 # v1.1.174: run tests/test_score_v6_shadow.py with the symbol loader's suite
 # (NEW scripts/score_v6_shadow.py 1.0.0: protocol 1.0.1 as code - the
@@ -1964,6 +1973,7 @@ jobs:
             tests/test_research_registry.py \
             tests/test_score_v6_protocol.py \
             tests/test_score_v6_shadow.py \
+            tests/test_score_v6_capture.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
