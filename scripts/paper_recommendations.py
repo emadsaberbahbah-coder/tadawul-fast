@@ -535,15 +535,14 @@ u AS (
   SELECT DISTINCT f.formation, f.entry, f.exit_day, v.symbol FROM f JOIN v ON v.source_page = f.page AND v.captured_at = f.captured_at
   WHERE v.asset_class = 'EQUITY' AND v.current_price > 0 AND v.avg_volume_30d * v.current_price >= {LIQUIDITY_USD:.0f}),
 deep AS (
-  SELECT symbol, date, open, close, adj_close, volume FROM `{p}.{d}.symbol_bars_daily`
-  WHERE date IN ({days}) AND symbol IN (SELECT DISTINCT symbol FROM u)
+  SELECT symbol, date, open, close, adj_close, volume FROM `{p}.{d}.symbol_bars_daily` WHERE date IN ({days})
   QUALIFY ROW_NUMBER() OVER (PARTITION BY symbol, date ORDER BY captured_at DESC) = 1),
+hist0 AS (
+  SELECT symbol, fetch_id, date, open, close, adj_close, volume FROM `{p}.{d}.research_stock_bars` WHERE date IN ({days})),
 ok AS (
   SELECT symbol, ARRAY_AGG(fetch_id ORDER BY fetched_at DESC, fetch_id DESC LIMIT 1)[OFFSET(0)] AS fetch_id
-  FROM `{p}.{d}.research_fetches` WHERE status = 'ok' AND symbol IN (SELECT DISTINCT symbol FROM u) GROUP BY symbol),
-hist AS (
-  SELECT b.symbol, b.date, b.open, b.close, b.adj_close, b.volume
-  FROM `{p}.{d}.research_stock_bars` b JOIN ok USING (symbol, fetch_id) WHERE b.date IN ({days})),
+  FROM `{p}.{d}.research_fetches` WHERE status = 'ok' GROUP BY symbol),
+hist AS (SELECT h.symbol, h.date, h.open, h.close, h.adj_close, h.volume FROM hist0 h JOIN ok USING (symbol, fetch_id)),
 px AS (
   SELECT 'deep' AS src, symbol, date, volume = 0 AS halt,
     IF(open > 0 AND close > 0 AND adj_close > 0 AND volume > 0, open * adj_close / close, NULL) AS aopen FROM deep
@@ -556,8 +555,8 @@ r AS (
     MAX(IF(px.src = 'deep' AND px.date = u.exit_day, px.aopen, NULL)) AS d1,
     MAX(IF(px.src = 'hist' AND px.date = u.entry, px.aopen, NULL)) AS h0,
     MAX(IF(px.src = 'hist' AND px.date = u.exit_day, px.aopen, NULL)) AS h1,
-    LOGICAL_OR(IFNULL(px.halt, FALSE)) AS halted
-  FROM u LEFT JOIN px ON px.symbol = u.symbol AND px.date IN (u.entry, u.exit_day)
+    LOGICAL_OR(IFNULL(px.halt, FALSE) AND px.date IN (u.entry, u.exit_day)) AS halted
+  FROM u LEFT JOIN px ON px.symbol = u.symbol
   GROUP BY u.formation, u.symbol)
 SELECT CAST(formation AS STRING) AS formation, symbol,
   CASE WHEN halted THEN NULL WHEN d0 IS NOT NULL AND d1 IS NOT NULL THEN d1 / d0 - 1
