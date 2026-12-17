@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_track_a.py - track A of the research registry: the checks, then the four Protection rules.
 
-VERSION 1.0.0 (2026-12-18)
+VERSION 1.0.1 (2026-12-18)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: cut the time it takes the system to be live with a real, positive return.
@@ -41,7 +41,23 @@ CONVENTIONS (registry 1.0.4, staging.conventions)
   C3  A month's bill return yield / 1200 is accrued over that month's sessions geometrically:
       (1 + m) ** (1 / n) - 1 a session, so the month compounds to exactly 1 + m.
   C4  Compound annual growth is final wealth ** (12 / months) - 1, months = 263.
-  C5  Ranks are ordinal: equal values are ordered by the registry's tie rule, then by code.
+  C5  Ranks are ordinal. A2's 6-month ranking orders equal returns by the higher 12-month return, then the code;
+      its 12-month ranking by the code; the mean ranks by the registry's tie rule (the higher 12-month return, then
+      the code). A3 orders equal 12-month returns by the code.
+  C6  Every gate comparison is made on the difference rounded to 12 decimal places in decimal-return units: equality
+      never satisfies a strict inequality. Wealth keeps full precision; turnover and costs are summed with math.fsum.
+
+1.0.1 (18 Dec 2026): ChatGPT's review of #1286 at 1652fa6e (eleven synthetic regression cases, kept in
+tests/test_track_a_review_1286.py). C5's six-month tie and C6 (a false pass from rounding: four equal years counted
+as beaten). The check refuses unusable inputs: a fund with fewer than 253 valid observations, a stored date outside
+SPY's calendar, a SPY lookback without a valid observation, a non-finite yield, and fund rows that differ from their
+fetch receipt. The acceptance is bound to the report: exactly one stored report whose bytes hash to the accepted
+SHA-256, both registry hashes, the fund, Treasury and provider digests (of the rows the period reads only), and the
+digests of this script and its tests; the report file is those exact bytes. The run happens once: a run without
+--write measures nothing; a reservation is written before any measurement and refused if one exists; the seven rows
+are written in one load and read back before any figure is printed or saved; an uncertain write leaves no result.
+Reporting: the holdings after each trade beside the targets, months in bills from those holdings, executed trades
+apart from scheduled ones, the valid-observation impact counts, and no ratio formatted when SPY has no fall.
 """
 from __future__ import annotations
 
@@ -56,14 +72,14 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = ROOT / "config" / "research_registry_v1.json"            # 1.0.3, byte-for-byte
 REGISTRY_NEXT_PATH = ROOT / "config" / "research_registry_v1_0_4.json"   # 1.0.4, its dated successor
 ACCEPT_PATH = ROOT / "config" / "research_track_a_acceptance_v1.json"
 REGISTRY_SHA256 = "6060fecc3d52a12abe944374892151e8c1ff875cef88eeff2ce8fb9ebb74d2b5"
-REGISTRY_NEXT_SHA256 = "45e8050d3751eee2a49e2b7945f3a331c1a0cdaa61195d763e7a88e030e2bb2c"
+REGISTRY_NEXT_SHA256 = "8efbda8653bec1772d4f279adf218f6a0ba7203556c25c0e140f7b3d2e061f7e"
 TABLE_CHECKS = "research_track_a_checks"
 TABLE_RESULTS = "research_track_a_results"
 QUERY_LABEL = "research-track-a"
@@ -109,12 +125,14 @@ def parse_date(v: Any) -> Date:
 class Fund:
     """One fund's stored bars: every row as given, and the valid observations (close > 0 and volume > 0)."""
 
-    def __init__(self, code: str, rows: Iterable[Dict[str, Any]]):
+    def __init__(self, code: str, rows: Iterable[Dict[str, Any]], stored: bool = False):
+        """stored=True counts every stored bar with a positive close and return price, whatever its volume: only
+        for the registry's report of how many decisions the valid-observation definition changes."""
         self.code = code
         self.rows: List[Dict[str, Any]] = sorted(rows, key=lambda r: parse_date(r["date"]))
         self.px: Dict[Date, float] = {}
         for r in self.rows:
-            if valid(r):
+            if valid(r) or (stored and valid(dict(r, volume=1.0))):
                 self.px[parse_date(r["date"])] = float(r["adj_close"])
         self.valid_dates: List[Date] = sorted(self.px)
 
@@ -174,6 +192,9 @@ class Bills:
     """The Treasury's 4-week coupon-equivalent yield in percent, by quote date (one source's accepted rows)."""
 
     def __init__(self, quotes: Dict[Date, float]):
+        for d, v in quotes.items():
+            if not isinstance(v, (int, float)) or not math.isfinite(float(v)):
+                raise Stop(f"a non-finite bill yield on {d}")
         self.quotes = dict(sorted(quotes.items()))
         self.dates = list(self.quotes)
 
@@ -269,7 +290,7 @@ def a2_picks(sectors: Dict[str, Fund], per: Period, f: Date, held: int) -> List[
         if x6 is not None and x12 is not None:
             r6[code], r12[code] = x6, x12
     codes = sorted(r6)
-    rank6 = {c: i + 1 for i, c in enumerate(sorted(codes, key=lambda c: (-r6[c], c)))}
+    rank6 = {c: i + 1 for i, c in enumerate(sorted(codes, key=lambda c: (-r6[c], -r12[c], c)))}
     rank12 = {c: i + 1 for i, c in enumerate(sorted(codes, key=lambda c: (-r12[c], c)))}
     order = sorted(codes, key=lambda c: ((rank6[c] + rank12[c]) / 2.0, -r12[c], c))
     return order[:held]
@@ -328,14 +349,27 @@ class Result:
     def __init__(self, name: str):
         self.name = name
         self.wealth: List[Tuple[Date, float]] = []
-        self.costs = 0.0
-        self.notional = 0.0
-        self.trades = 0
+        self.cost_items: List[float] = []
+        self.notional_items: List[float] = []
+        self.trades = 0                                      # scheduled rebalances
+        self.executed = 0                                    # rebalances that traded
         self.unfilled = 0
         self.unfilled_weight = 0.0
         self.locked = 0
         self.locked_weight = 0.0
-        self.holdings: List[Tuple[Date, Dict[str, float]]] = []
+        self.holdings: List[Tuple[Date, Dict[str, float], Dict[str, float]]] = []   # (formation, targets, actual)
+
+    @property
+    def costs(self) -> float:
+        return math.fsum(self.cost_items)
+
+    @property
+    def notional(self) -> float:
+        return math.fsum(self.notional_items)
+
+
+def total(cash: float, vals: Dict[str, float]) -> float:
+    return math.fsum([cash] + [vals[c] for c in sorted(vals)])
 
 
 def simulate(name: str, funds: Dict[str, Fund], per: Period, targets: Dict[Date, Dict[str, float]],
@@ -351,7 +385,7 @@ def simulate(name: str, funds: Dict[str, Fund], per: Period, targets: Dict[Date,
     first_trade = min(per.trades)
     for d in per.days:
         cash *= 1.0 + per.bill_daily[d]
-        for c in list(vals):
+        for c in sorted(vals):
             p = funds[c].at(d)
             if p is not None:
                 vals[c] *= p / last[c]
@@ -365,25 +399,25 @@ def simulate(name: str, funds: Dict[str, Fund], per: Period, targets: Dict[Date,
         elif d in per.trades:
             f = per.trades[d]
             cash, vals, last = rebalance(res, funds, d, targets.get(f, {}), cash, vals, last, rate)
-            res.holdings.append((f, dict(targets.get(f, {}))))
-        res.wealth.append((d, cash + sum(vals.values())))
+            w = total(cash, vals)
+            res.holdings.append((f, dict(targets.get(f, {})), {c: v / w for c, v in sorted(vals.items())}))
+        res.wealth.append((d, total(cash, vals)))
     return res
 
 
 def rebalance(res: Result, funds: Dict[str, Fund], d: Date, tgt: Dict[str, float], cash: float,
               vals: Dict[str, float], last: Dict[str, float], rate: float):
     """Registry 'execution': targets apply to available wealth; a fund with no executable price is not traded."""
-    w = cash + sum(vals.values())
-    locked = {c: v for c, v in vals.items() if funds[c].at(d) is None}
-    avail = w - sum(locked.values())
+    w = total(cash, vals)
+    locked = {c: v for c, v in sorted(vals.items()) if funds[c].at(d) is None}
+    avail = w - math.fsum(locked.values())
     new: Dict[str, float] = {}
-    notional = 0.0
     for c, v in locked.items():                              # stays as it is, finances nothing
         if tgt.get(c, 0.0) <= 0:
             res.locked += 1
             res.locked_weight += v / w
         new[c] = v
-    for c, wt in tgt.items():
+    for c, wt in sorted(tgt.items()):
         if wt <= 0 or c in locked:
             continue
         if funds[c].at(d) is None:                           # an unfilled purchase stays in bills
@@ -391,18 +425,17 @@ def rebalance(res: Result, funds: Dict[str, Fund], d: Date, tgt: Dict[str, float
             res.unfilled_weight += wt * avail / w
             continue
         new[c] = wt * avail
-    for c in set(vals) | set(new):
-        if c in locked:
-            continue
-        notional += abs(new.get(c, 0.0) - vals.get(c, 0.0))
+    notional = math.fsum(abs(new.get(c, 0.0) - vals.get(c, 0.0)) for c in sorted(set(vals) | set(new)) if c not in locked)
     cost = rate * notional
-    scale = 1.0 - cost / avail if avail > 0 else 1.0         # C1
-    invested = sum(v for c, v in new.items() if c not in locked)
+    scale = 1.0 - cost / avail if avail > 0 else 1.0         # C1: available positions and bills only
+    invested = math.fsum(v for c, v in sorted(new.items()) if c not in locked)
     out = {c: (v if c in locked else v * scale) for c, v in new.items() if v > 0}
     cash = (avail - invested) * scale
-    res.costs += cost
-    res.notional += notional / w
+    res.cost_items.append(cost)
+    res.notional_items.append(notional / w)
     res.trades += 1
+    if notional > 0:
+        res.executed += 1
     newlast = {c: (last[c] if c in locked else funds[c].at(d)) for c in out}
     return cash, out, newlast
 
@@ -456,7 +489,9 @@ def figures(res: Result, per: Period, years: Sequence[int]) -> Dict[str, Any]:
     w_end = res.wealth[-1][1]
     return {"cagr": cagr(w_end, months), "final_wealth": w_end, "vol_monthly_ann": vol,
             "max_drawdown": max_drawdown(res.wealth), "largest_daily_fall": min(falls),
-            "turnover_per_year": res.notional / (months / 12.0), "costs_paid": res.costs, "trades": res.trades,
+            "turnover_per_year": res.notional / (months / 12.0), "costs_paid": res.costs,
+            "rebalances_scheduled": res.trades, "rebalances_executed": res.executed,
+            "months_in_bills": sum(1 for _f, _t, act in res.holdings if not any(v > 0 for v in act.values())),
             "annual": {str(y): v for y, v in annual_returns(res, per, years).items()},
             "unfilled_purchases": res.unfilled, "unfilled_weight": res.unfilled_weight,
             "locked_sales": res.locked, "locked_weight": res.locked_weight}
@@ -472,14 +507,22 @@ def window(res: Result, per: Period, first: Tuple[int, int], last: Tuple[int, in
 
 
 # --------------------------------------------------------------------- the gate
+DECIMALS = 12                                               # C6
+
+
+def diff(a: float, b: float) -> float:
+    """a - b rounded to 12 decimal places (C6): equality never satisfies a strict inequality."""
+    return round(a - b, DECIMALS)
+
+
 def protection_gate(rule: Dict[str, Any], spy: Dict[str, Any], bills: Dict[str, Any], years: Sequence[int]) -> Dict[str, Any]:
     worst = sorted(years, key=lambda y: (spy["annual"][str(y)], y))[:5]
-    beat = [y for y in worst if rule["annual"][str(y)] > spy["annual"][str(y)]]
+    beat = [y for y in worst if diff(rule["annual"][str(y)], spy["annual"][str(y)]) > 0]
     out = {
-        "growth": rule["cagr"] >= spy["cagr"] - 0.01,
-        "drawdown": rule["max_drawdown"] <= 0.60 * spy["max_drawdown"],
+        "growth": diff(rule["cagr"], spy["cagr"] - 0.01) >= 0,
+        "drawdown": diff(0.60 * spy["max_drawdown"], rule["max_drawdown"]) >= 0,
         "worst_years": len(beat) >= 4,
-        "bills": rule["cagr"] > bills["cagr"],
+        "bills": diff(rule["cagr"], bills["cagr"]) > 0,
         "worst_years_list": worst, "worst_years_beaten": beat,
         "growth_margin": rule["cagr"] - (spy["cagr"] - 0.01),
         "drawdown_ratio": (rule["max_drawdown"] / spy["max_drawdown"]) if spy["max_drawdown"] > 0 else None,
@@ -497,7 +540,7 @@ def verdict(base: Dict[str, Any], stress: Dict[str, Any], neighbours: Sequence[D
         failed = [k for k in ("growth", "drawdown", "worst_years") if not stress[k]]
         return "fail", "cost stress veto: " + ", ".join(failed)
     for nb in neighbours:
-        if not nb["max_drawdown"] < spy_mdd:
+        if not diff(spy_mdd, nb["max_drawdown"]) > 0:
             return "fail", f"neighbour veto: {nb['setting']}"
     return "pass", "base case meets the four conditions; no veto applies"
 
@@ -551,6 +594,10 @@ def run_rules(funds: Dict[str, Fund], reg: Dict[str, Any], per: Period) -> Dict[
                            "BILLS": {"cagr": bills["cagr"], "final_wealth": bills["final_wealth"]}, "rules": {}}
     ew = figures(simulate("EW_ASSETS", funds, per, tg["EW_ASSETS"], base_rate), per, years)
     out["EW_ASSETS"] = ew
+    stored = {c: Fund(c, f.rows, stored=True) for c, f in funds.items()}
+    tg_stored = build_targets(stored, reg, per)
+    out["valid_observation_impact"] = {
+        k: sum(1 for f in per.formations if tg[k][f] != tg_stored[k][f]) for k in ("A1", "A3", "A5", "A6", "EW_ASSETS")}
     for rid in PROTECTION:
         rule = reg["rules"][rid]
         base_res = simulate(rid, funds, per, tg[rid], base_rate)
@@ -575,7 +622,7 @@ def run_rules(funds: Dict[str, Fund], reg: Dict[str, Any], per: Period) -> Dict[
                "neighbours": nbs, "verdict": v, "reason": why,
                "halves": [window(base_res, per, *h1), window(base_res, per, *h2)],
                "after_source_year": {"rule": after, "SPY": spy_after, "from": f"{src + 1}-01"},
-               "months_in_bills": sum(1 for _f, h in base_res.holdings if not h)}
+               "holdings": [[iso(f), t, a] for f, t, a in base_res.holdings]}
         if rid == "A3":
             rep["reported_against"] = {"EW_ASSETS": {"cagr": ew["cagr"], "max_drawdown": ew["max_drawdown"]}}
         if rid == "A6":
@@ -585,19 +632,34 @@ def run_rules(funds: Dict[str, Fund], reg: Dict[str, Any], per: Period) -> Dict[
 
 
 # --------------------------------------------------------------------- the check (no return is computed)
-def fund_digest(funds: Dict[str, Fund]) -> str:
+def fund_digest(funds: Dict[str, Fund], upto: Optional[Date] = None) -> str:
+    """The rows the period reads (dates up to `upto`): a later bar does not change a reviewed vintage."""
     h = hashlib.sha256()
     for code in sorted(funds):
         for r in funds[code].rows:
-            h.update(f"{code},{parse_date(r['date'])},{r.get('close')!r},{r.get('adj_close')!r},{r.get('volume')!r}\n".encode())
+            d = parse_date(r["date"])
+            if upto is not None and d > upto:
+                continue
+            h.update(f"{code},{d},{r.get('close')!r},{r.get('adj_close')!r},{r.get('volume')!r}\n".encode())
     return h.hexdigest()
 
 
-def bill_digest(bills: Bills) -> str:
+def bill_digest(bills: Bills, upto: Optional[Date] = None) -> str:
     h = hashlib.sha256()
     for d, y in bills.quotes.items():
+        if upto is not None and d > upto:
+            continue
         h.update(f"{d},{y!r}\n".encode())
     return h.hexdigest()
+
+
+def code_digests() -> Dict[str, str]:
+    return {"script_sha256": sha_file(Path(__file__).resolve()),
+            "tests_sha256": sha_file(ROOT / "tests" / "test_research_track_a.py"),
+            "review_tests_sha256": sha_file(ROOT / "tests" / "test_track_a_review_1286.py")}
+
+
+MIN_VALID = 253                    # the registry's eligibility count of valid observations
 
 
 def check_fund(fund: Fund, cal: Calendar, end: Date) -> Dict[str, Any]:
@@ -644,12 +706,14 @@ def check_fund(fund: Fund, cal: Calendar, end: Date) -> Dict[str, Any]:
         prev = (d, r)
     rep["daily_moves_over_20pct"] = jumps
     rep["adjustment_steps_over_15pct"] = ratio
-    rep["ok"] = dup == 0 and rep["longest_missing_run"] < GAP_STOP and bool(fund.valid_dates)
+    rep["ok"] = (dup == 0 and outside == 0 and rep["longest_missing_run"] < GAP_STOP
+                 and len(fund.valid_dates) >= MIN_VALID)
     return rep
 
 
 def check_report(funds: Dict[str, Fund], bills: Bills, provider: Bills, reg: Dict[str, Any],
-                 tests_passed: bool, made_at: _dt.datetime) -> Dict[str, Any]:
+                 tests_passed: bool, made_at: _dt.datetime,
+                 receipts: Optional[Dict[str, Dict[str, Any]]] = None) -> Dict[str, Any]:
     cal = Calendar(funds["SPY"].rows)
     first, last = reg["calendar"]["months"]["first"], reg["calendar"]["months"]["last"]
     ly, lm = (int(x) for x in last.split("-"))
@@ -658,8 +722,30 @@ def check_report(funds: Dict[str, Fund], bills: Bills, provider: Bills, reg: Dic
                            "sessions": len(cal.sessions), "funds": {}, "blocks": []}
     for code in sorted(funds):
         rep["funds"][code] = check_fund(funds[code], cal, end)
+        if receipts is not None:
+            rc = receipts.get(code) or {}
+            got = {"rows": len(funds[code].rows),
+                   "first": iso(parse_date(funds[code].rows[0]["date"])) if funds[code].rows else None,
+                   "last": iso(parse_date(funds[code].rows[-1]["date"])) if funds[code].rows else None}
+            want = {"rows": rc.get("bars"), "first": rc.get("first_date"), "last": rc.get("last_date")}
+            rep["funds"][code]["receipt"] = want
+            if got != {k: (int(v) if k == "rows" and v is not None else (str(v)[:10] if v is not None else None))
+                       for k, v in want.items()}:
+                rep["funds"][code]["ok"] = False
+                rep["funds"][code]["receipt_mismatch"] = got
         if not rep["funds"][code]["ok"]:
             rep["blocks"].append(f"fund {code}")
+    # every SPY session a lookback reads: 63 returns before the first formation, the month ends 12 months before it
+    fy0, fm0 = (int(x) for x in first.split("-"))
+    first_f = cal.end_of(*add_months(fy0, fm0, -1))
+    i0 = cal.index[first_f]
+    lb_start = min(cal.sessions[max(i0 - 64, 0)], cal.end_of(*add_months(first_f.year, first_f.month, -12)))
+    spy_need = [d for d in cal.sessions if lb_start <= d <= end]
+    spy_missing = [iso(d) for d in spy_need if funds["SPY"].at(d) is None]
+    rep["spy_lookback"] = {"from": iso(lb_start), "to": iso(end), "sessions": len(spy_need), "missing": spy_missing[:20],
+                           "missing_count": len(spy_missing)}
+    if spy_missing or i0 < 64:
+        rep["blocks"].append("SPY lookback")
     fy, fm = (int(x) for x in first.split("-"))
     need: List[Date] = []                                    # every month end a bill quote is read for
     y, m = add_months(fy, fm, -13)
@@ -686,7 +772,10 @@ def check_report(funds: Dict[str, Fund], bills: Bills, provider: Bills, reg: Dic
     rep["implementation"] = {"tests": "tests/test_research_track_a.py", "passed": bool(tests_passed)}
     if not tests_passed:
         rep["blocks"].append("implementation")
-    rep["digests"] = {"funds": fund_digest(funds), "bills": bill_digest(bills)}
+    last_needed = need[-1]
+    rep["digests"] = {"funds": fund_digest(funds, end), "bills": bill_digest(bills, last_needed),
+                      "provider": bill_digest(provider, last_needed)}
+    rep["period_end"], rep["bills_last_needed"] = iso(end), iso(last_needed)
     rep["status"] = "pass" if not rep["blocks"] else "fail"
     return rep
 
@@ -746,8 +835,10 @@ def sql_fund_bars(project: str, dataset: str, codes: Sequence[str]) -> str:
   SELECT symbol, ARRAY_AGG(fetch_id ORDER BY fetched_at DESC, fetch_id DESC LIMIT 1)[OFFSET(0)] AS fetch_id
   FROM `{project}.{dataset}.research_fetches` WHERE track = 'fund' AND status = 'ok' AND symbol IN ({arr})
   GROUP BY symbol)
-SELECT b.symbol, CAST(b.date AS STRING) AS date, b.close, b.adj_close, b.volume
+SELECT b.symbol, CAST(b.date AS STRING) AS date, b.close, b.adj_close, b.volume,
+  fe.bars AS receipt_bars, CAST(fe.first_date AS STRING) AS receipt_first, CAST(fe.last_date AS STRING) AS receipt_last
 FROM `{project}.{dataset}.research_fund_bars` b JOIN ok USING (symbol, fetch_id)
+JOIN `{project}.{dataset}.research_fetches` fe ON fe.symbol = b.symbol AND fe.fetch_id = b.fetch_id
 ORDER BY b.symbol, b.date"""
 
 
@@ -771,6 +862,17 @@ def bills_from(rows: Iterable[Dict[str, Any]]) -> Bills:
             raise Stop(f"two bill yields for {d}")
         q[d] = v
     return Bills(q)
+
+
+def receipts_from(rows: Iterable[Dict[str, Any]]) -> Optional[Dict[str, Dict[str, Any]]]:
+    """The accepted fetch's receipt of each fund (rows, first and last date), when the query returned it."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for r in rows:
+        if r.get("receipt_bars") is None:
+            return None
+        out[str(r["symbol"]).split(".")[0]] = {"bars": r.get("receipt_bars"), "first_date": r.get("receipt_first"),
+                                               "last_date": r.get("receipt_last")}
+    return out or None
 
 
 def funds_from(rows: Iterable[Dict[str, Any]], codes: Sequence[str]) -> Dict[str, Fund]:
@@ -799,14 +901,26 @@ SCHEMA_CHECKS = [
     _f("report_sha256", _S, "REQUIRED", "SHA-256 of the report as stored"),
     _f("funds_sha256", _S, "REQUIRED", "digest of the fund bars read"),
     _f("bills_sha256", _S, "REQUIRED", "digest of the Treasury 4-week yields read"),
+    _f("provider_sha256", _S, "REQUIRED", "digest of the provider's 4-week yields read"),
     _f("registry_sha256", _S, "REQUIRED", "SHA-256 of config/research_registry_v1.json (1.0.3)"),
     _f("registry_1_0_4_sha256", _S, "REQUIRED", "SHA-256 of config/research_registry_v1_0_4.json"),
+    _f("script_sha256", _S, "REQUIRED", "SHA-256 of scripts/research_track_a.py"),
+    _f("tests_sha256", _S, "REQUIRED", "SHA-256 of tests/test_research_track_a.py"),
     _f("script_version", _S, "REQUIRED", "version of this script"),
+    _f("code_commit", _S, "NULLABLE", "the commit the run checked out"),
+    _f("run_id", _S, "NULLABLE", "the workflow run"),
+]
+SCHEMA_RESERVATIONS = [
+    _f("reserved_at", "TIMESTAMP", "REQUIRED", "when the one run was reserved (UTC), before any measurement"),
+    _f("reservation", _S, "REQUIRED", "identity of the reservation; the result rows carry it"),
+    _f("check_report_sha256", _S, "REQUIRED", "the accepted check report"),
+    _f("registry_1_0_4_sha256", _S, "REQUIRED", "SHA-256 of config/research_registry_v1_0_4.json"),
     _f("code_commit", _S, "NULLABLE", "the commit the run checked out"),
     _f("run_id", _S, "NULLABLE", "the workflow run"),
 ]
 SCHEMA_RESULTS = [
     _f("run_at", "TIMESTAMP", "REQUIRED", "when the one run was made (UTC)"),
+    _f("reservation", _S, "REQUIRED", "the reservation of the one run (research_track_a_reservations)"),
     _f("rule", _S, "REQUIRED", "A1, A3, A5, A6, or a comparator (SPY, BILLS, EW_ASSETS)"),
     _f("verdict", _S, "NULLABLE", "pass or fail, for a rule"),
     _f("reason", _S, "NULLABLE", "why"),
@@ -825,6 +939,10 @@ SPEC_CHECKS = (SCHEMA_CHECKS, None, ["status"],
                "(research_track_a.py); append-only")
 SPEC_RESULTS = (SCHEMA_RESULTS, None, ["rule"],
                 "Research track A: the one run of the four Protection rules (research_track_a.py); append-only")
+TABLE_RESERVATIONS = "research_track_a_reservations"
+SPEC_RESERVATIONS = (SCHEMA_RESERVATIONS, None, ["reservation"],
+                     "Research track A: the reservation of the one run, written before any measurement; append-only")
+RESULT_RULES = ("SPY", "BILLS", "EW_ASSETS") + PROTECTION
 
 
 def summary_check(rep: Dict[str, Any]) -> List[str]:
@@ -849,10 +967,37 @@ def summary_run(out: Dict[str, Any]) -> List[str]:
              f"bills {out['BILLS']['cagr']:.4%}"]
     for rid, r in out["rules"].items():
         b, g = r["base"], r["gate"]
+        ratio = g.get("drawdown_ratio")
+        rtxt = f"{ratio:.2f} of SPY's" if isinstance(ratio, (int, float)) else "SPY had no fall"
         lines.append(f"{rid} {r['name']}: {r['verdict'].upper()} ({r['reason']}); growth {b['cagr']:.4%}, "
-                     f"largest fall {b['max_drawdown']:.2%} ({g['drawdown_ratio']:.2f} of SPY's), worst years beaten "
+                     f"largest fall {b['max_drawdown']:.2%} ({rtxt}), worst years beaten "
                      f"{len(g['worst_years_beaten'])} of 5")
     return lines
+
+
+def verify_accepted(rows: Sequence[Dict[str, Any]], acc: str, current: Dict[str, str]) -> Dict[str, Any]:
+    """R4: exactly one stored report; its bytes hash to the accepted SHA-256; it is a pass; and its registry hashes,
+    data digests and code digests equal today's, in the report and in the row alike."""
+    if len(rows) != 1:
+        raise Stop(f"{len(rows)} stored reports carry the accepted SHA-256; exactly one is required")
+    row = rows[0]
+    text = str(row.get("report") or "")
+    if hashlib.sha256(text.encode("utf-8")).hexdigest() != acc or row.get("report_sha256") != acc:
+        raise Stop("the stored report's bytes do not hash to the accepted SHA-256")
+    rep = json.loads(text)
+    if rep.get("status") != "pass" or row.get("status") != "pass" or rep.get("blocks"):
+        raise Stop("the accepted report is not a pass")
+    seen = {"registry": rep.get("registry_sha256"), "registry_1_0_4": rep.get("registry_1_0_4_sha256"),
+            "funds": rep.get("digests", {}).get("funds"), "bills": rep.get("digests", {}).get("bills"),
+            "provider": rep.get("digests", {}).get("provider"), "script": rep.get("code", {}).get("script_sha256"),
+            "tests": rep.get("code", {}).get("tests_sha256")}
+    cols = {"registry": row.get("registry_sha256"), "registry_1_0_4": row.get("registry_1_0_4_sha256"),
+            "funds": row.get("funds_sha256"), "bills": row.get("bills_sha256"), "provider": row.get("provider_sha256"),
+            "script": row.get("script_sha256"), "tests": row.get("tests_sha256")}
+    for k, v in current.items():
+        if seen.get(k) != v or cols.get(k) != v:
+            raise Stop(f"the accepted report's {k} digest differs from today's")
+    return rep
 
 
 def main(argv: Optional[Sequence[str]] = None, session: Any = None,
@@ -865,6 +1010,9 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
     if os.environ.get("TFB_RESEARCH_TRACK_A", "on").strip().lower() in ("off", "0", "false", "no"):
         _out("TFB_RESEARCH_TRACK_A is off: nothing was read")
         return 0
+    if args.mode == "run" and not args.write:
+        _out("stopped: a run without --write measures nothing (track A runs once, recorded); use check")
+        return 1
     import archive_market_series as ams    # same folder: the BigQuery session
     import archive_symbol_deep as asd      # same folder: table and load helpers
     import capture_safety as cs            # same folder: a query read in full
@@ -878,15 +1026,22 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         session = session if session is not None else ams.make_session()
         query = lambda sql: cs.query_all(session, project, location, sql, label=QUERY_LABEL)  # noqa: E731
         codes = sorted(set(reg["track_a"]["sector_funds"]) | set(reg["track_a"]["asset_funds"]))
-        funds = funds_from(query(sql_fund_bars(project, dataset, codes)), codes)
+        fund_rows = query(sql_fund_bars(project, dataset, codes))
+        funds = funds_from(fund_rows, codes)
+        receipts = receipts_from(fund_rows)
         bills = bills_from(query(sql_bills(project, dataset, "bills_treasury", "treasury")))
         provider = bills_from(query(sql_bills(project, dataset, "bills_provider", "provider")))
         now = now_fn()
+        tests = os.environ.get("TFB_TRACK_A_TESTS", "").strip().lower() == "passed"
+        rep = check_report(funds, bills, provider, reg, tests, now, receipts)
+        rep["registry_sha256"], rep["registry_1_0_4_sha256"] = reg_sha, next_sha
+        rep["code"] = code_digests()
+        current = {"registry": reg_sha, "registry_1_0_4": next_sha, "funds": rep["digests"]["funds"],
+                   "bills": rep["digests"]["bills"], "provider": rep["digests"]["provider"],
+                   "script": rep["code"]["script_sha256"], "tests": rep["code"]["tests_sha256"]}
         if args.mode == "check":
-            tests = os.environ.get("TFB_TRACK_A_TESTS", "").strip().lower() == "passed"
-            rep = check_report(funds, bills, provider, reg, tests, now)
             text = json.dumps(rep, sort_keys=True, separators=(",", ":"))
-            Path(args.out).write_text(text + "\n", encoding="utf-8")
+            Path(args.out).write_bytes(text.encode("utf-8"))           # the file is the hashed bytes, exactly
             sha = hashlib.sha256(text.encode("utf-8")).hexdigest()
             for line in summary_check(rep):
                 _out(line)
@@ -895,47 +1050,68 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
                 asd.ensure_table(session, project, dataset, TABLE_CHECKS, spec=SPEC_CHECKS)
                 asd.load(session, project, dataset, location, TABLE_CHECKS, None, [{
                     "checked_at": rep["made_at"], "status": rep["status"], "blocks": ",".join(rep["blocks"]),
-                    "report": text, "report_sha256": sha, "funds_sha256": rep["digests"]["funds"],
-                    "bills_sha256": rep["digests"]["bills"], "registry_sha256": reg_sha, "registry_1_0_4_sha256": next_sha,
+                    "report": text, "report_sha256": sha, "funds_sha256": current["funds"],
+                    "bills_sha256": current["bills"], "provider_sha256": current["provider"],
+                    "registry_sha256": reg_sha, "registry_1_0_4_sha256": next_sha,
+                    "script_sha256": current["script"], "tests_sha256": current["tests"],
                     "script_version": __version__, "code_commit": commit, "run_id": run_id}], run_id,
                     schema=SCHEMA_CHECKS, disposition="WRITE_APPEND")
                 _out("recorded in " + TABLE_CHECKS)
             return 0 if rep["status"] == "pass" else 1
-        # run
+        # ---- run: once, bound to the accepted report, reserved before any measurement
         acc = accepted_check(load_json(ACCEPT_PATH)[0])
         if acc is None:
             raise Stop("no check report is accepted (config/research_track_a_acceptance_v1.json): nothing is measured")
-        rows = query(f"SELECT status, funds_sha256, bills_sha256, registry_1_0_4_sha256 FROM `{project}.{dataset}.{TABLE_CHECKS}` "
-                     f"WHERE report_sha256 = '{acc}'")
-        if not rows or rows[0]["status"] != "pass" or rows[0]["registry_1_0_4_sha256"] != next_sha:
-            raise Stop("the accepted check report is not a published pass under registry 1.0.4")
-        if rows[0]["funds_sha256"] != fund_digest(funds) or rows[0]["bills_sha256"] != bill_digest(bills):
-            raise Stop("the data read now differ from the accepted check report")
-        if asd_table_present(session, project, dataset, TABLE_RESULTS, cs):
-            done = query(f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{TABLE_RESULTS}` "
-                         f"WHERE registry_1_0_4_sha256 = '{next_sha}'")
-            if done and int(done[0]["n"]) > 0:
-                raise Stop("track A has already been run under registry 1.0.4: it runs once")
+        if rep["status"] != "pass":
+            raise Stop("today's check does not pass: nothing is measured")
+        verify_accepted(query(f"SELECT * FROM `{project}.{dataset}.{TABLE_CHECKS}` WHERE report_sha256 = '{acc}'"),
+                        acc, current)
+        for table in (TABLE_RESULTS, TABLE_RESERVATIONS):
+            if asd_table_present(session, project, dataset, table, cs):
+                n = query(f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{table}` "
+                          f"WHERE registry_1_0_4_sha256 = '{next_sha}'")
+                if n and int(n[0]["n"]) > 0:
+                    raise Stop(f"track A is already reserved or run under registry 1.0.4 ({table}): it runs once")
+        reservation = "ta-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + hashlib.sha256(os.urandom(16)).hexdigest()[:8]
+        stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        asd.ensure_table(session, project, dataset, TABLE_RESERVATIONS, spec=SPEC_RESERVATIONS)
+        asd.load(session, project, dataset, location, TABLE_RESERVATIONS, None, [{
+            "reserved_at": stamp, "reservation": reservation, "check_report_sha256": acc,
+            "registry_1_0_4_sha256": next_sha, "code_commit": commit, "run_id": run_id}], run_id,
+            schema=SCHEMA_RESERVATIONS, disposition="WRITE_APPEND")
+        held = query(f"SELECT reservation FROM `{project}.{dataset}.{TABLE_RESERVATIONS}` "
+                     f"WHERE registry_1_0_4_sha256 = '{next_sha}'")
+        if [r.get("reservation") for r in held] != [reservation]:
+            raise Stop("another reservation exists under registry 1.0.4: nothing is measured; reconcile")
         first, last = reg["calendar"]["months"]["first"], reg["calendar"]["months"]["last"]
         per = Period(Calendar(funds["SPY"].rows), bills, first, last)
         out = run_rules(funds, reg, per)
-        text = json.dumps(out, sort_keys=True, separators=(",", ":"), default=str)
-        Path(args.out).write_text(text + "\n", encoding="utf-8")
-        for line in summary_run(out):
-            _out(line)
-        if args.write:
-            stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
-            common = {"run_at": stamp, "check_report_sha256": acc, "funds_sha256": fund_digest(funds),
-                      "bills_sha256": bill_digest(bills), "registry_sha256": reg_sha, "registry_1_0_4_sha256": next_sha,
-                      "script_version": __version__, "code_commit": commit, "run_id": run_id}
-            rows_out = [dict(common, rule=k, verdict=None, reason=None,
-                             figures=json.dumps(out[k], sort_keys=True, default=str)) for k in ("SPY", "BILLS", "EW_ASSETS")]
-            rows_out += [dict(common, rule=rid, verdict=r["verdict"], reason=r["reason"],
-                              figures=json.dumps(r, sort_keys=True, default=str)) for rid, r in out["rules"].items()]
+        common = {"run_at": stamp, "reservation": reservation, "check_report_sha256": acc,
+                  "funds_sha256": current["funds"], "bills_sha256": current["bills"], "registry_sha256": reg_sha,
+                  "registry_1_0_4_sha256": next_sha, "script_version": __version__, "code_commit": commit,
+                  "run_id": run_id}
+        rows_out = [dict(common, rule=k, verdict=None, reason=None,
+                         figures=json.dumps(out[k], sort_keys=True, default=str)) for k in ("SPY", "BILLS", "EW_ASSETS")]
+        rows_out += [dict(common, rule=rid, verdict=r["verdict"], reason=r["reason"],
+                          figures=json.dumps(r, sort_keys=True, default=str)) for rid, r in out["rules"].items()]
+        try:
             asd.ensure_table(session, project, dataset, TABLE_RESULTS, spec=SPEC_RESULTS)
             asd.load(session, project, dataset, location, TABLE_RESULTS, None, rows_out, run_id,
                      schema=SCHEMA_RESULTS, disposition="WRITE_APPEND")
-            _out("recorded in " + TABLE_RESULTS)
+            back = query(f"SELECT rule, verdict FROM `{project}.{dataset}.{TABLE_RESULTS}` "
+                         f"WHERE reservation = '{reservation}'")
+        except Exception as exc:  # noqa: BLE001
+            _out(f"stopped: the write is uncertain ({type(exc).__name__}); no result is published; reconcile "
+                 f"reservation {reservation} - never run again automatically")
+            return 2
+        if sorted((r["rule"], r.get("verdict")) for r in back) != sorted((r["rule"], r["verdict"]) for r in rows_out):
+            _out(f"stopped: the stored rows do not match; no result is published; reconcile reservation {reservation}")
+            return 2
+        text = json.dumps(out, sort_keys=True, separators=(",", ":"), default=str)
+        Path(args.out).write_bytes(text.encode("utf-8"))
+        for line in summary_run(out):
+            _out(line)
+        _out(f"recorded in {TABLE_RESULTS} under reservation {reservation}")
         return 0
     except Stop as exc:
         _out(f"stopped: {exc}")

@@ -12,7 +12,7 @@
     "Independent confirmation by ChatGPT, 16 Dec 2026 (v1.0.0): four added definitions confirmed, five objected to and corrected in v1.0.1.",
     "Independent confirmation by ChatGPT, 16 Dec 2026 (v1.0.1): the five corrections and both implementation choices confirmed; one conflict on the verdict and four conventions to freeze, done in v1.0.2.",
     "Owner, 18 Dec 2026 00:58 Riyadh: reduce the time the system needs to be live with a real, positive return; keep auditing, fixing and re-testing.",
-    "Independent review by ChatGPT, 18 Dec 2026: the four Protection rules of track A may run before the joint run, once this order is frozen and hashed and the fund-bar, bill and shared implementation checks are published; A2's standalone performance stays withheld until the joint run. 1.0.3 stays byte-for-byte; 1.0.4 is its dated successor in its own file, and the research engine verifies both hashes and records them in every result."
+    "Independent review by ChatGPT, 18 Dec 2026: the four Protection rules of track A may run before the joint run, once this order is frozen and hashed and the fund-bar, bill and shared implementation checks are published; A2's standalone performance stays withheld until the joint run. 1.0.3 stays byte-for-byte; 1.0.4 is its dated successor in its own file, and the research engine verifies both hashes and records them in every result. Its review of the first candidate (18 Dec 2026) confirmed C1-C4, amended C5 and added C6, and required the checks and the single-run binding now in steps 1 and 3."
   ],
   "amendments": [
     {
@@ -70,7 +70,7 @@
       "why": "The four Protection rules of track A (A1, A3, A5, A6) are not in the bootstrap family of the seven Return rules and need only the fund bars and the bill series, both archived. Running them first shortens the time to a verdict and to the forward check without changing what is tested. 1.0.3's before_the_run required the stock reconciliation before any return, so the order needs this amendment. 1.0.3's bytes are pinned by config/research_identity_v1.json and by score v6 protocol 1.0.2, so 1.0.4 is a new file and 1.0.3 stays as it is.",
       "changed": [
         "before_the_run: the stock reconciliation precedes any return of a stock rule and of the joint run of the seven Return rules; the Protection rules of track A run after the published checks of the staging section.",
-        "staging: a new section that sets the order of the runs, seals A2's standalone performance and A4 until the joint run, and records five implementation conventions of the engine."
+        "staging: a new section that sets the order of the runs, seals A2's standalone performance and A4 until the joint run, binds the run to one accepted check report, and records six implementation conventions of the engine (C1-C6), as confirmed by ChatGPT on 18 Dec 2026."
       ],
       "unchanged": "Every rule, route, threshold, comparator, cost, the cash series, the calendar, the statistics, the two universes, the exits and their scenarios, the gate, the vetoes, the verdicts, the reporting and the forward check."
     }
@@ -554,17 +554,18 @@
       "A4": "Not run before the joint run."
     },
     "order": [
-      "Step 1. Publish the checks: the fund-bar check of the twenty track A funds; the bill check of every month end a rule reads a yield for (Treasury primary, the provider as a cross-check, a difference above one basis point listed); and the shared implementation checks (tests/test_research_track_a.py, known answers on synthetic series, run by the workflow before the check and recorded in the report). The report carries the digests of the data read. No return of any rule is computed in a check.",
+      "Step 1. Publish the checks: the fund-bar check of the twenty track A funds; the bill check of every month end a rule reads a yield for (Treasury primary, the provider as a cross-check, a difference above one basis point listed); and the shared implementation checks (tests/test_research_track_a.py, known answers on synthetic series, run by the workflow before the check and recorded in the report). The check refuses a fund with fewer than 253 valid observations, a stored date outside SPY's calendar, fund rows that differ from their fetch receipt, a SPY look-back without a valid observation and a non-finite yield. The report carries both registry hashes, the digests of the fund, Treasury and provider rows the period reads, and the digests of the script and its tests; the published file is the hashed bytes. No return of any rule is computed in a check.",
       "Step 2. The report is reviewed. Its SHA-256 is written into config/research_track_a_acceptance_v1.json by a dated commit; nothing else in that file decides anything.",
-      "Step 3. A1, A3, A5 and A6 are run once, with their neighbours and the cost stress, on data whose digests equal the accepted report's, and judged by the Protection gate. Every result records the SHA-256 of 1.0.3 and of 1.0.4. A result is never replaced and the rules are never run again.",
+      "Step 3. A1, A3, A5 and A6 are run once, with their neighbours and the cost stress, and judged by the Protection gate, only when exactly one stored report hashes to the accepted SHA-256 and its registry hashes, data digests and code digests equal today's. A run without a record measures nothing. The run is reserved before any measurement; the seven result rows are written in one load and read back before any figure is published; an uncertain write leaves no result and is reconciled, never recomputed automatically. Every result records the SHA-256 of 1.0.3 and of 1.0.4. A result is never replaced and the rules are never run again.",
       "Step 4. A2 and A4 run with track B in the joint run, after the stock reconciliation, because the seven Return rules share one bootstrap. Their results and A6's comparison with A2 are reported there."
     ],
     "conventions": {
-      "C1": "A trade's cost is the rate times the notional traded at pre-trade wealth; the post-trade book is then scaled by (1 - cost / available wealth), so every position and bills pay it pro rata.",
-      "C2": "A look-back to formation dates earlier than December 2004 uses the last session of those calendar months on the same calendar.",
+      "C1": "A trade's cost is the rate times the notional traded at pre-trade wealth; the post-trade book's available positions and bills are then scaled by (1 - cost / available wealth). Locked holdings are unchanged.",
+      "C2": "A look-back to formation dates earlier than December 2004 uses the last session of those calendar months on the same SPY calendar; the check verifies every SPY session a look-back reads before any return.",
       "C3": "A month's bill return, yield / 1200, is accrued geometrically over that month's sessions: (1 + m) ** (1 / n) - 1 a session.",
-      "C4": "Compound annual growth is final wealth ** (12 / months) - 1, with months = 263.",
-      "C5": "Ranks are ordinal: equal values are ordered by the registry's tie rule, then by code."
+      "C4": "Compound annual growth is final wealth ** (12 / months) - 1, with months = 263 for the whole period and the actual number of months for a sub-period.",
+      "C5": "Ranks are ordinal. A2's 6-month ranking orders equal returns by the higher 12-month return, then the code; its 12-month ranking orders equal returns by the code; equal mean ranks follow the registry's tie rule (the higher 12-month return, then the code). A3 orders equal 12-month returns by the code.",
+      "C6": "Every gate comparison is made on the difference rounded to 12 decimal places in decimal-return units: equality never satisfies a strict inequality. Wealth keeps full precision; turnover and costs are summed deterministically (math.fsum)."
     }
   }
 }

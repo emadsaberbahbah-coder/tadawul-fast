@@ -18,6 +18,9 @@ TA13 registry 1.0.4: 1.0.3 byte-for-byte, both pinned; only the amendment record
 TA14 a whole run on synthetic data: four rules, comparators, no figure of A2 or A4 anywhere
 TA15 main(): check writes nothing without --write and fails without the tests; run refuses without an accepted report
 TA16 the workflow (tests, then the check, then the run only after an acceptance), the deployment pin and the CI list
+TA17 1.0.1: fund rows reconciled with their fetch receipt; a non-finite yield stops
+TA18 1.0.1: the acceptance is bound to one stored report, its bytes, both registry hashes, the data and the code
+TA19 1.0.1: one run - reserved before measuring, written in one load, read back before anything is published
 """
 import datetime as dt
 import hashlib
@@ -234,8 +237,11 @@ def test_ta9_execution():
     seq = {per.formations[0]: {"SPY": 1.0}, per.formations[1]: {"EFA": 1.0}, per.formations[2]: {"EFA": 1.0}}
     r = ta.simulate("x", funds, per, seq, 0.0)
     assert r.unfilled == 1 and r.unfilled_weight == pytest.approx(1.0)  # bought only at the third trade
-    held = dict(r.holdings)
-    assert held[per.formations[1]] == {"EFA": 1.0}
+    held = {f: t for f, t, _a in r.holdings}
+    actual = {f: a for f, _t, a in r.holdings}
+    assert held[per.formations[1]] == {"EFA": 1.0} and actual[per.formations[1]] == {}   # the target, and bills held
+    assert actual[per.formations[2]] == pytest.approx({"EFA": 1.0})
+    assert r.trades == 3 and r.executed == 3                                             # SPY sold at the second trade
     seq2 = {per.formations[0]: {"EFA": 1.0}, per.formations[1]: {}, per.formations[2]: {}}
     r2 = ta.simulate("y", funds, per, seq2, 0.0)
     assert r2.locked == 1 and r2.locked_weight == pytest.approx(1.0)
@@ -315,7 +321,8 @@ def test_ta12_checks():
     assert rep2["status"] == "fail" and "bills" in rep2["blocks"] and rep2["bills"]["missing"] == ["2005-03-31", "2005-04-29"]
     rep3 = ta.check_report(funds, bills, prov, reg, False, dt.datetime(2026, 12, 18, tzinfo=dt.timezone.utc))
     assert rep3["status"] == "fail" and rep3["blocks"] == ["implementation"]
-    assert rep["digests"]["funds"] == ta.fund_digest(funds) and len(rep["digests"]["bills"]) == 64
+    assert rep["digests"]["funds"] == ta.fund_digest(funds, D(2006, 12, 29)) and len(rep["digests"]["bills"]) == 64
+    assert rep["digests"]["funds"] != ta.fund_digest(funds) and rep["period_end"] == "2006-12-29"   # later bars are not read
     assert "cagr" not in json.dumps(rep) and "wealth" not in json.dumps(rep)      # no return in a check
 
 
@@ -336,7 +343,7 @@ def test_ta13_registry_1_0_4():
     assert "Protection rules of track A" in new["before_the_run"][0]
     st = new["staging"]
     assert st["protection_first"] == ["A1", "A3", "A5", "A6"] and set(st["sealed"]) == {"A2", "A4"}
-    assert set(st["conventions"]) == {"C1", "C2", "C3", "C4", "C5"} and len(st["order"]) == 4
+    assert set(st["conventions"]) == {"C1", "C2", "C3", "C4", "C5", "C6"} and len(st["order"]) == 4
     # tampering stops
     with pytest.raises(ta.Stop):
         ta.check_amendment(old, old_sha, dict(new, gate={}))
@@ -353,7 +360,8 @@ def test_ta13_registry_1_0_4():
     with pytest.raises(ta.Stop):
         ta.load_registries(pins=("f" * 64, ta.REGISTRY_NEXT_SHA256))
     acc = json.loads((ROOT / "config" / "research_track_a_acceptance_v1.json").read_text())
-    assert acc["accepted"] is None and ta.accepted_check(acc) is None
+    assert acc["accepted"] is None or ta.accepted_check(acc) == acc["accepted"]   # unaccepted, or a well-formed SHA-256
+    assert ta.accepted_check({"accepted": None}) is None and ta.accepted_check({}) is None
     assert ta.accepted_check({"accepted": "a" * 64}) == "a" * 64 and ta.accepted_check({"accepted": "A" * 64}) is None
     for rid in ta.PROTECTION:                                                # what the script reads of the rules
         assert new["rules"][rid]["route"] == "protection" and new["rules"][rid]["comparator"] == "SPY"
@@ -384,6 +392,9 @@ def test_ta14_whole_run_on_synthetic_data():
     assert '"A2"' in text and text.count('"A2"') == 1 and '"A4"' not in text      # only the sealed note
     assert out["BILLS"]["cagr"] == pytest.approx(1.001 ** 12 - 1, rel=1e-9)
     assert out["SPY"]["costs_paid"] == 0.0
+    assert set(out["valid_observation_impact"]) == {"A1", "A3", "A5", "A6", "EW_ASSETS"}
+    assert all(isinstance(v, int) for v in out["valid_observation_impact"].values())
+    assert all(len(h) == 3 for h in out["rules"]["A1"]["holdings"])
 
 
 # TA15
@@ -413,6 +424,8 @@ def test_ta15_main(monkeypatch, tmp_path, capsys):
     monkeypatch.setattr(cs, "query_all", _FakeQuery(rows, bill_rows))
     monkeypatch.setattr(asd, "ensure_table", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no write")))
     monkeypatch.delenv("TFB_TRACK_A_TESTS", raising=False)
+    monkeypatch.setattr(ta, "ACCEPT_PATH", tmp_path / "accept.json")
+    (tmp_path / "accept.json").write_text(json.dumps({"accepted": None}))
     out = tmp_path / "c.json"
     assert ta.main(["check", "--out", str(out)], session=object()) == 1                # tests not recorded as passed
     rep = json.loads(out.read_text())
@@ -421,7 +434,9 @@ def test_ta15_main(monkeypatch, tmp_path, capsys):
     assert ta.main(["check", "--out", str(out)], session=object()) == 0
     assert json.loads(out.read_text())["status"] == "pass"
     assert ta.main(["run", "--out", str(tmp_path / "r.json")], session=object()) == 1
-    assert "no check report is accepted" in capsys.readouterr().out
+    assert "a run without --write measures nothing" in capsys.readouterr().out
+    assert ta.main(["run", "--write", "--out", str(tmp_path / "r.json")], session=object()) == 1
+    assert "no check report is accepted" in capsys.readouterr().out and not (tmp_path / "r.json").exists()
     monkeypatch.setenv("TFB_RESEARCH_TRACK_A", "off")
     assert ta.main(["check"], session=object()) == 0
 
@@ -436,6 +451,121 @@ def test_ta16_workflow_pin_and_ci():
     assert "research_track_a_acceptance_v1.json" in wf
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_track_a", "1.0.0", "research track A")' in pins and ta.__version__ == "1.0.0"
+    assert '("research_track_a", "1.0.1", "research track A")' in pins and ta.__version__ == "1.0.1"
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_research_track_a.py \\") == 1
+
+
+# TA17 (1.0.1)
+def test_ta17_receipts_and_finite_bills():
+    reg = json.loads(json.dumps(REG))
+    reg["calendar"]["months"] = {"first": "2005-01", "last": "2006-12", "count": 24}
+    codes = sorted(set(reg["track_a"]["sector_funds"]) | set(reg["track_a"]["asset_funds"]))
+    funds = {c: ta.Fund(c, bars(lambda i, d: 10.0)) for c in codes}
+    good = {c: {"bars": len(funds[c].rows), "first_date": DAYS[0].isoformat(), "last_date": DAYS[-1].isoformat()} for c in codes}
+    at = dt.datetime(2026, 12, 18, tzinfo=dt.timezone.utc)
+    assert ta.check_report(funds, flat_bills(), flat_bills(), reg, True, at, good)["status"] == "pass"
+    bad = dict(good, XLK=dict(good["XLK"], bars=good["XLK"]["bars"] + 1))           # a row lost against the receipt
+    rep = ta.check_report(funds, flat_bills(), flat_bills(), reg, True, at, bad)
+    assert rep["status"] == "fail" and "fund XLK" in rep["blocks"] and rep["funds"]["XLK"]["receipt_mismatch"]
+    with pytest.raises(ta.Stop):
+        ta.Bills({D(2005, 1, 3): float("inf")})
+    assert ta.receipts_from([{"symbol": "SPY.US", "receipt_bars": 3, "receipt_first": "2003-01-02", "receipt_last": "2003-01-06"}]) == \
+        {"SPY": {"bars": 3, "first_date": "2003-01-02", "last_date": "2003-01-06"}}
+    assert ta.receipts_from([{"symbol": "SPY.US"}]) is None
+
+
+# TA18 (1.0.1)
+def test_ta18_verify_accepted():
+    text = json.dumps({"status": "pass", "blocks": [], "registry_sha256": "r", "registry_1_0_4_sha256": "n",
+                       "digests": {"funds": "f", "bills": "b", "provider": "p"},
+                       "code": {"script_sha256": "s", "tests_sha256": "t"}}, sort_keys=True, separators=(",", ":"))
+    sha = hashlib.sha256(text.encode()).hexdigest()
+    row = {"report": text, "report_sha256": sha, "status": "pass", "registry_sha256": "r", "registry_1_0_4_sha256": "n",
+           "funds_sha256": "f", "bills_sha256": "b", "provider_sha256": "p", "script_sha256": "s", "tests_sha256": "t"}
+    cur = {"registry": "r", "registry_1_0_4": "n", "funds": "f", "bills": "b", "provider": "p", "script": "s", "tests": "t"}
+    assert ta.verify_accepted([row], sha, cur)["status"] == "pass"
+    for broken in ([row, row], [dict(row, report=text + " ")], [dict(row, status="fail")], [dict(row, provider_sha256="x")]):
+        with pytest.raises(ta.Stop):
+            ta.verify_accepted(broken, sha, cur)
+    for k in cur:
+        with pytest.raises(ta.Stop):
+            ta.verify_accepted([row], sha, dict(cur, **{k: "changed"}))          # code or data changed after acceptance
+
+
+# TA19 (1.0.1)
+def test_ta19_run_once_reserved_and_read_back(monkeypatch, tmp_path, capsys):
+    import capture_safety as cs
+    import archive_symbol_deep as asd
+    codes = sorted(set(REG["track_a"]["sector_funds"]) | set(REG["track_a"]["asset_funds"]))
+    long_days = weekdays(D(2003, 1, 1), D(2026, 11, 30))
+    rows = [dict(r, symbol=c + ".US") for c in codes for r in bars(lambda i, d: 10.0, days=long_days)]
+    bill_rows = [{"date": d.isoformat(), "coupon": 1.2} for d in long_days]
+    store = {"checks": [], "res": [], "results": [], "present": False, "fail_results": False, "bad_back": False}
+
+    def q(session, project, location, sql, label=None, **kw):
+        if "research_fund_bars" in sql:
+            return rows
+        if "research_bill_rates" in sql:
+            return bill_rows
+        if "research_track_a_checks" in sql:
+            return store["checks"]
+        if "COUNT(*)" in sql:
+            return [{"n": len(store["res"]) if ta.TABLE_RESERVATIONS in sql else len(store["results"])}]
+        if "SELECT reservation" in sql:
+            return [{"reservation": r["reservation"]} for r in store["res"]]
+        if "SELECT rule, verdict" in sql:
+            got = [{"rule": r["rule"], "verdict": r["verdict"]} for r in store["results"]]
+            return got[:-1] if store["bad_back"] else got
+        raise AssertionError(sql[:60])
+
+    def load(session, project, dataset, location, table, day, rows_, run_id, **kw):
+        if table == ta.TABLE_CHECKS:
+            store["checks"] += rows_
+        elif table == ta.TABLE_RESERVATIONS:
+            store["res"] += rows_
+        elif table == ta.TABLE_RESULTS:
+            if store["fail_results"]:
+                raise TimeoutError("uncertain")
+            store["results"] += rows_
+        return 1
+
+    entered = []
+
+    def fake_rules(funds, reg, per):
+        entered.append(1)
+        return {"SPY": {"cagr": 0.08, "max_drawdown": 0.5}, "BILLS": {"cagr": 0.01}, "EW_ASSETS": {},
+                "rules": {k: {"name": k, "verdict": "fail", "reason": "base case: drawdown", "base": {"cagr": 0.05, "max_drawdown": 0.4},
+                              "gate": {"drawdown_ratio": 0.8, "worst_years_beaten": []}} for k in ta.PROTECTION}}
+
+    monkeypatch.setattr(cs, "query_all", q)
+    monkeypatch.setattr(cs, "table_present", lambda *a, **k: store["present"])
+    monkeypatch.setattr(asd, "ensure_table", lambda *a, **k: None)
+    monkeypatch.setattr(asd, "load", load)
+    monkeypatch.setattr(ta, "run_rules", fake_rules)
+    monkeypatch.setattr(ta, "ACCEPT_PATH", tmp_path / "accept.json")
+    monkeypatch.setenv("TFB_TRACK_A_TESTS", "passed")
+    at = lambda: dt.datetime(2026, 12, 18, 5, tzinfo=dt.timezone.utc)  # noqa: E731
+    chk = tmp_path / "check.json"
+    assert ta.main(["check", "--write", "--out", str(chk)], session=object(), now_fn=at) == 0
+    sha = store["checks"][0]["report_sha256"]
+    assert hashlib.sha256(chk.read_bytes()).hexdigest() == sha                          # the file is the hashed bytes
+    (tmp_path / "accept.json").write_text(json.dumps({"accepted": sha}))
+    store["fail_results"] = True                                                       # an uncertain write
+    out = tmp_path / "run.json"
+    assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 2
+    assert not out.exists() and "no result is published" in capsys.readouterr().out and len(store["res"]) == 1
+    store["present"] = True                                                            # reserved: never again
+    assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 1
+    assert "it runs once" in capsys.readouterr().out and len(entered) == 1
+    store.update(res=[{"reservation": "ta-elsewhere"}], results=[], present=False, fail_results=False)
+    assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 1   # a concurrent reservation
+    assert "another reservation exists" in capsys.readouterr().out and len(entered) == 1 and not out.exists()
+    store.update(res=[], results=[], fail_results=False, bad_back=True)                # read-back does not match
+    assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 2 and not out.exists()
+    store.update(res=[], results=[], bad_back=False)
+    assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 0
+    printed = capsys.readouterr().out
+    assert out.exists() and "A1 A1: FAIL" in printed and len(store["results"]) == 7
+    assert {r["rule"] for r in store["results"]} == set(ta.RESULT_RULES)
+    assert all(r["reservation"] == store["res"][0]["reservation"] for r in store["results"])

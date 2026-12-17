@@ -102,3 +102,25 @@ Results:
 ## Rollback
 
 Set the repository Variable `TFB_RESEARCH_TRACK_A=off`. The script then reads nothing. Its tables are append-only research tables, and nothing live reads them.
+
+## 1.0.1: ChatGPT's review of the first candidate (head 1652fa6e)
+
+ChatGPT ran eleven synthetic regression cases, kept as `tests/test_track_a_review_1286.py`. All eleven failed on 1652fa6e and all pass now. No historical return was computed.
+
+| # | Finding | Correction |
+|---|---|---|
+| C1–C4 | C1, C2, C3 and C4 confirmed | C1 is clarified: only available positions and bills are scaled, locked holdings unchanged. C2: the check verifies every SPY look-back. C4: a sub-period uses its own month count |
+| C5 | A six-month tie at the third slot picked the wrong sector | The six-month ranking orders equal returns by the higher 12-month return, then the code |
+| R1 / C6 | A false pass: four mathematically equal worst years were counted as beaten, from differences of 2e-16 to 1e-15 | Every gate comparison uses the difference rounded to 12 decimal places, so equality never satisfies a strict inequality. Wealth keeps full precision; turnover and costs use `math.fsum` |
+| R2 | The acceptance commit would break the tests | The tests use isolated acceptance files. The real file may be null or a well-formed SHA-256 |
+| R3 | The check could pass unusable inputs: one bar, a missing last SPY session, a zero-volume SPY look-back, a NaN yield | It now blocks:<br>• fewer than 253 valid observations;<br>• any stored date outside SPY's calendar;<br>• a missing valid SPY observation anywhere a look-back reads (63 returns and 12 month ends before the first formation, to the end);<br>• fund rows that differ from their fetch receipt (rows, first and last date).<br>A non-finite yield stops the run |
+| R4 | A run was reachable with an altered report body and a wrong predecessor SHA | The acceptance is bound to the report. These must all hold:<br>• exactly one stored report;<br>• its bytes hash to the accepted SHA-256;<br>• it is a pass;<br>• in both the report and its row, the 1.0.3 and 1.0.4 hashes, the fund, Treasury and provider digests (rows the period reads only, so a later quote does not change a reviewed vintage), and the script and test digests equal today's.<br>The downloadable file is the hashed bytes, exactly |
+| R5 | A non-writing dispatch could measure repeatedly; a failed write left an artifact | A run without `--write` measures nothing, and the workflow's run step needs a record. The run proceeds in this order:<br>1. It is reserved before any measurement, and refused if any reservation or result exists.<br>2. A second reservation found after its own stops it.<br>3. The seven rows are written in one load and read back.<br>4. Only then are figures printed or saved.<br>An uncertain write exits 2, publishes nothing, and is reconciled, never recomputed |
+| R6 | Reporting gaps | The report now includes:<br>• the holdings after each trade, beside the targets;<br>• the months in bills, from those holdings;<br>• the executed rebalances, apart from the scheduled ones;<br>• the valid-observation impact counts, per rule and EW_ASSETS;<br>• "SPY had no fall" in place of a ratio that cannot be formed |
+
+The 1.0.4 candidate is updated to state C1–C6 and the binding in steps 1 and 3. Its new SHA-256 is `8efbda8653bec1772d4f279adf218f6a0ba7203556c25c0e140f7b3d2e061f7e`, and 1.0.3 is unchanged.
+
+Tests:
+- 19 of ours and ChatGPT's 11: 30 pass.
+- 118 pass with the registry, identity and v6 protocol suites.
+- 16 of 16 mutations of the new rules are caught.
