@@ -1,0 +1,362 @@
+"""score_v6_capture 1.0.0 - the capture of the score v6 shadow protocol.
+
+Every symbol here is invented (ZV...). No real share, score or book appears.
+
+K1  decide(): a dry run a day before the first window, a seal inside a window, never a second seal, idle after
+K2  the window: from 16:15 New York on the formation day to 07:30 New York on the trade day, in winter and summer
+K3  price fields: a carried last price, 253 sessions for T1 and 252 for T2, the traded close, the 63-session median
+K4  provider fields: the protocol's names, numbers sent as text, the +1y record
+K5  v5 for a name: the pinned version, a score, and production's price within 0.5% of the formation close
+K6  a complete capture: everything read, then scored; v5 valid inside the window; the three checks pass
+K7  a capture with too many failed names is not complete and nothing is scored; a short list stops at once
+K8  a seal needs the formation day; v5 is invalid for a snapshot before the close, after the deadline or of another version
+K9  run(): the capture row is written last, appended; a seal happens once; a second run is idle; the log names no symbol
+K10 the manifest carries counts and digests, never a symbol
+K11 the workflow and the CI list
+"""
+import datetime as dt
+import json
+import re
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import archive_symbol_deep as asd  # noqa: E402
+import score_v6_capture as cap  # noqa: E402
+import score_v6_shadow as v6  # noqa: E402
+
+UTC = dt.timezone.utc
+PROTO = v6.load_protocol()
+FORMATION = "2026-12-31"
+
+
+def sessions(n=320, last=FORMATION):
+    out, d = [], dt.date.fromisoformat(last)
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d -= dt.timedelta(days=1)
+    return out[::-1]
+
+
+SESS = sessions()
+
+
+def mk_bars(base=50.0, slope=0.0, vol=400000.0, sess=SESS, skip=(), last_volume=None):
+    out = []
+    for i, d in enumerate(sess):
+        if d in skip:
+            continue
+        c = base + slope * i
+        out.append({"date": d, "open": c, "close": c, "adj_close": c, "volume": vol})
+    if last_volume is not None and out:
+        out[-1]["volume"] = last_volume
+    return out
+
+
+def mk_fund(k, sector, industry, cap_=5e9, roa=0.05, opm=0.15, revenue=1e9, eps=2.0, book=20.0, now=2.2, ago=2.0, **general):
+    g = {"Type": "Common Stock", "CountryISO": "US", "AddressData": {"Country": "United States"}, "CurrencyCode": "USD",
+         "Exchange": "NYSE", "PrimaryTicker": None, "CIK": "%010d" % (k + 1), "IsDelisted": False,
+         "Sector": sector, "Industry": industry, "UpdatedAt": "2026-12-30"}
+    g.update(general)
+    trend = {"2027-12-31": {"date": "2027-12-31", "period": "+1y", "epsTrendCurrent": str(now), "epsTrend90daysAgo": str(ago),
+                            "earningsEstimateNumberOfAnalysts": "6.0000"}}
+    return {"General": g, "Highlights": {"MarketCapitalization": cap_, "ReturnOnAssetsTTM": str(roa), "ReturnOnEquityTTM": 0.12,
+                                         "OperatingMarginTTM": opm, "RevenueTTM": revenue, "DilutedEpsTTM": eps, "BookValue": book},
+            "AnalystRatings": {"TargetPrice": 70.0}, "SplitsDividends": {"LastSplitDate": None}, "Earnings": {"Trend": trend}}
+
+
+class Clock:
+    def __init__(self, start, step=0.5):
+        self.t, self.step = start, step
+
+    def __call__(self):
+        self.t += dt.timedelta(seconds=self.step)
+        return self.t
+
+
+class FakeSource:
+    def __init__(self, bars, funds, cal=None):
+        self.b, self.f, self.cal, self.calls = bars, funds, cal if cal is not None else mk_bars(), []
+
+    def _ans(self, status, obj):
+        return {"status": status, "text": json.dumps(obj) if status == "ok" else "", "http": 200, "tries": 1,
+                "endpoint": "fake", "params": "{}", "started_at": "2027-01-01T04:20:00Z", "finished_at": "2027-01-01T04:20:01Z"}
+
+    def bars(self, symbol):
+        self.calls.append(("bars", symbol))
+        if symbol == cap.CALENDAR_SYMBOL:
+            return self._ans("ok", {"bars": self.cal})
+        v = self.b.get(symbol, "no_data")
+        return self._ans(v, None) if isinstance(v, str) else self._ans("ok", {"bars": v})
+
+    def fundamentals(self, symbol):
+        self.calls.append(("fundamentals", symbol))
+        v = self.f.get(symbol, "no_data")
+        return self._ans(v, None) if isinstance(v, str) else self._ans("ok", v)
+
+    def parse_bars(self, text, now_ts):
+        return json.loads(text)["bars"], []
+
+
+def world(n_read=60, n_small=2940, version="5.12.0", price=None):
+    """n_read invented names inside the band in two sectors of one industry each, and n_small below it."""
+    listed, bars, funds = [], {}, {}
+    for k in range(n_read):
+        sym = "ZV%04d.US" % k
+        sector, industry = (("Technology", "Software - Application") if k % 2 else ("Industrials", "Railroads"))
+        close = 50.0 + 0.01 * k
+        row = {"symbol": sym, "market_cap": 5e9 + 1e7 * k, "current_price": close if price is None else price,
+               "overall_score": 50.0 + (k * 7) % 40, "scoring_schema_version": version}
+        listed.append({"symbol": sym, "row": row, "row_json": json.dumps(row)})
+        bars[sym] = mk_bars(base=40.0 + k * 0.1, slope=0.01 * (k % 5))
+        bars[sym][-1].update(close=close)
+        funds[sym] = mk_fund(k, sector, industry, roa=0.01 * (k % 9), opm=0.02 * (k % 11), eps=1.0 + 0.1 * (k % 7),
+                             book=10.0 + k % 13, now=2.0 + 0.01 * k)
+    for k in range(n_small):
+        sym = "ZW%04d.US" % k
+        row = {"symbol": sym, "market_cap": 5e8, "current_price": 20.0, "overall_score": 60.0, "scoring_schema_version": version}
+        listed.append({"symbol": sym, "row": row, "row_json": json.dumps(row)})
+    return listed, bars, funds
+
+
+SNAP_OK = "2027-01-01 03:12:56.044+00"          # after the close of 31 Dec, before 07:30 New York on 4 Jan
+START = dt.datetime(2027, 1, 1, 4, 17, tzinfo=UTC)
+W1 = PROTO["calendar"]["windows"][0]
+
+
+def run_capture(listed, bars, funds, mode="seal", window=W1, snap=SNAP_OK, start=START, cal=None, limit=0):
+    src = FakeSource(bars, funds, cal)
+    res = cap.capture(src, listed, proto=PROTO, mode=mode, window=window if mode == "seal" else None, snapshot_at=snap,
+                      now_fn=Clock(start), sleep=lambda s: None, limit=limit)
+    return res, src
+
+
+def test_k1_decide():
+    at = lambda s: dt.datetime.fromisoformat(s).replace(tzinfo=UTC)  # noqa: E731
+    assert cap.decide(PROTO, at("2026-12-20T04:17:00"), [], False)[0] == "dry_run"
+    assert cap.decide(PROTO, at("2026-12-20T04:17:00"), [], True)[0] == "idle"
+    mode, w, _ = cap.decide(PROTO, at("2027-01-01T04:17:00"), [], True)
+    assert mode == "seal" and w["window"] == 1
+    assert cap.decide(PROTO, at("2027-01-01T04:17:00"), [1], False)[0] == "idle"          # never a second seal
+    assert cap.decide(PROTO, at("2027-01-04T12:31:00"), [], False)[0] == "idle"           # after 07:30 New York
+    assert cap.decide(PROTO, at("2027-01-04T12:29:00"), [], False)[0] == "seal"
+    mode, w, _ = cap.decide(PROTO, at("2027-02-02T04:17:00"), [1], False)
+    assert mode == "seal" and w["window"] == 2
+    assert cap.decide(PROTO, at("2027-01-20T04:17:00"), [1], False)[0] == "idle"          # between windows
+    assert cap.decide(PROTO, at("2027-01-20T04:17:00"), [1], False, forced="dry-run")[0] == "dry_run"
+
+
+def test_k2_window_bounds_winter_and_summer():
+    o1, c1 = cap.window_bounds(W1)
+    assert (o1.isoformat(), c1.isoformat()) == ("2026-12-31T21:15:00+00:00", "2027-01-04T12:30:00+00:00")
+    w7 = PROTO["calendar"]["windows"][6]
+    o7, c7 = cap.window_bounds(w7)
+    assert (w7["formation_close"], w7["trade_close"]) == ("2027-06-25", "2027-06-28")
+    assert (o7.isoformat(), c7.isoformat()) == ("2027-06-25T20:15:00+00:00", "2027-06-28T11:30:00+00:00")
+
+
+def test_k3_price_fields():
+    bars = mk_bars(base=10.0, slope=0.1)
+    f = cap.price_facts(bars, SESS, FORMATION)
+    idx = len(SESS) - 1
+    assert f["close"] == f["px_d"] == pytest.approx(10.0 + 0.1 * idx)
+    assert f["px_d21"] == pytest.approx(10.0 + 0.1 * (idx - 21)) and f["px_d252"] == pytest.approx(10.0 + 0.1 * (idx - 252))
+    assert f["px_high_252"] == pytest.approx(f["px_d"]) and f["dollar_volume_63"] == pytest.approx(statistics_median(bars[-63:]))
+    gap = mk_bars(base=10.0, slope=0.1, skip={SESS[idx - 21]})                               # a session with no bar carries the last price
+    assert cap.price_facts(gap, SESS, FORMATION)["px_d21"] == pytest.approx(10.0 + 0.1 * (idx - 22))
+    young = mk_bars(base=10.0, sess=SESS[-252:])                                              # 252 dates: T2 yes, T1 no
+    f = cap.price_facts(young, SESS, FORMATION)
+    assert f["px_d252"] is None and f["px_high_252"] == pytest.approx(10.0)
+    younger = mk_bars(base=10.0, sess=SESS[-251:])
+    assert cap.price_facts(younger, SESS, FORMATION)["px_high_252"] is None
+    assert cap.price_facts(mk_bars(skip={FORMATION}), SESS, FORMATION)["close"] is None       # no bar on the formation day
+    assert cap.price_facts(mk_bars(last_volume=0), SESS, FORMATION)["close"] is None          # a bar without volume is not traded
+    thin = mk_bars(skip=set(SESS[-41:-1]))                                                    # 40 of 63 sessions without a bar count as zero
+    assert cap.price_facts(thin, SESS, FORMATION)["dollar_volume_63"] == 0.0
+    assert cap.price_facts(bars, SESS, "2026-12-26")["close"] is None                         # not a session
+
+
+def statistics_median(bars):
+    import statistics
+    return statistics.median(b["close"] * b["volume"] for b in bars)
+
+
+def test_k4_provider_fields():
+    f = cap.fundamental_facts(mk_fund(3, "Technology", "Semiconductors", roa=0.07, opm=-0.1, eps=-1.5, book=12.0), PROTO)
+    assert (f["roa"], f["roe"], f["operating_margin"], f["revenue_ttm"], f["eps_ttm"], f["book_value_ps"]) == (0.07, 0.12, -0.1, 1e9, -1.5, 12.0)
+    assert (f["eps_now"], f["eps_90"], f["eps_analysts"], f["fiscal_end"]) == (2.2, 2.0, 6.0, "2027-12-31")
+    assert (f["issuer_number"], f["country"], f["sec_type"], f["target"]) == ("0000000004", "United States", "Common Stock", 70.0)
+    assert cap.number("1.5") == 1.5 and cap.number("NA") is None and cap.number(True) is None and cap.number(float("nan")) is None
+    assert cap.fundamental_facts({"Highlights": "NA"}, PROTO)["roa"] is None
+
+
+def test_k5_v5_for_a_name():
+    row = {"scoring_schema_version": "5.12.0", "overall_score": 61.5, "current_price": 50.2}
+    assert cap.v5_check(row, 50.0) == (61.5, None)
+    assert cap.v5_check(dict(row, current_price=50.3), 50.0) == (None, "v5_price_vintage")             # 0.6% away
+    assert cap.v5_check(dict(row, scoring_schema_version="5.13.0"), 50.0) == (None, "v5_version")
+    assert cap.v5_check(dict(row, overall_score=None), 50.0) == (None, "v5_no_score")
+    assert cap.v5_check(None, 50.0) == (None, "v5_not_listed") and cap.v5_check(row, None) == (None, "v5_price_vintage")
+
+
+def test_k6_a_complete_capture_scores_after_reading():
+    listed, bars, funds = world()
+    res, src = run_capture(listed, bars, funds)
+    assert res["complete"] and res["v5_valid"] and res["price_date"] == FORMATION, res["reason"]
+    assert res["counts"]["candidates"] == 60 and res["counts"]["failed"] == 0
+    assert sum(1 for c in src.calls if c[0] == "fundamentals") == 60                          # the small names are not read
+    cap.score_formation(res, PROTO, "v6-test")
+    result = res["result"]
+    assert result["counts"]["scored"] == 60 and result["counts"]["pool"] == 60 and result["coverage_ok"] is False
+    assert res["checks"]["same_capture"] == [] and res["checks"]["target_independence"] == [] and res["checks"]["removal"] == []
+    assert res["checks"]["removal_sample"] == 12
+    assert len(result["books"]["v6"]["names"]) == len(result["books"]["v5"]["names"]) == 6   # three an industry, two industries
+    grp = {r["grp"] for r in res["raw"]}
+    assert grp == {"calendar", "bars", "fundamentals", "production_row"}
+    assert all(r["payload_sha256"] for r in res["raw"] if r["status"] == "ok")
+
+
+def test_k7_failed_names_and_a_short_list():
+    listed, bars, funds = world()
+    bars[listed[0]["symbol"]] = "failed"
+    res, _ = run_capture(listed, bars, funds)
+    assert not res["complete"] and "1 of 60 names failed" in res["reason"]
+    funds[listed[1]["symbol"]] = "no_data"                                                     # "no data" is an answer, not a failure
+    bars[listed[0]["symbol"]] = mk_bars()
+    res, _ = run_capture(listed, bars, funds)
+    assert res["complete"] and res["counts"]["failed"] == 0
+    short, b2, f2 = world(n_read=10, n_small=100)
+    res, src = run_capture(short, b2, f2)
+    assert not res["complete"] and "fewer than 3000" in res["reason"] and src.calls == []
+
+
+def test_k8_the_formation_day_and_the_vintage_of_v5():
+    listed, bars, funds = world()
+    res, _ = run_capture(listed, bars, funds, cal=mk_bars(sess=sessions(last="2026-12-30")))
+    assert not res["complete"] and "not the window's formation day" in res["reason"]
+    for snap, why in (("2026-12-31 20:00:00+00", "not taken after the formation close"),
+                      ("2027-01-04 13:00:00+00", "after 07:30 New York")):
+        res, _ = run_capture(listed, bars, funds, snap=snap)
+        assert res["complete"] and not res["v5_valid"] and why in res["v5_reason"]
+        assert {r["_v5_reason"] for r in res["records"]} == {"v5_formation_invalid"}
+    l2, b2, f2 = world(version="5.13.0")
+    res, _ = run_capture(l2, b2, f2)
+    assert not res["v5_valid"] and "not the pinned 5.12.0" in res["v5_reason"]
+    l3, b3, f3 = world(price=60.0)                                                              # production's price is another day's
+    res, _ = run_capture(l3, b3, f3)
+    assert res["v5_valid"] and {r["_v5_reason"] for r in res["records"]} == {"v5_price_vintage"}
+    cap.score_formation(res, PROTO, "v6-test")
+    assert res["result"]["counts"]["pool"] == 0                                                 # scored, but none matched
+
+
+class Store:
+    def __init__(self, listed, snap):
+        self.listed, self.snap, self.tables, self.loads = listed, snap, {}, []
+
+    def table_exists(self, session, project, dataset, table):
+        return table in self.tables
+
+    def ensure_table(self, session, project, dataset, table, spec=None):
+        assert spec is cap.TABLES[table]
+        self.tables.setdefault(table, [])
+        return True
+
+    def load(self, session, project, dataset, location, table, day, rows, run_id, schema=None, disposition="WRITE_TRUNCATE", **_kw):
+        assert disposition == "WRITE_APPEND" and day is None and schema is cap.TABLES[table][0]
+        fields = {f["name"]: f for f in schema}
+        for r in rows:
+            assert set(r) <= set(fields), sorted(set(r) - set(fields))
+            assert all(r.get(n) is not None for n, f in fields.items() if f["mode"] == "REQUIRED"), (table, [n for n, f in fields.items() if f["mode"] == "REQUIRED" and r.get(n) is None])
+        self.tables[table].extend(json.loads(json.dumps(rows)))
+        self.loads.append(table)
+        return len(rows)
+
+    def run_query(self, session, project, location, sql):
+        attempts = self.tables.get(cap.TABLE_ATTEMPTS, [])
+        if cap.UNIVERSE_TABLE in sql:
+            return [{"symbol": n["symbol"], "snap_at": self.snap, "row_json": n["row_json"]} for n in self.listed]
+        if "COUNT(*)" in sql:
+            day = re.search(r"DATE '(\d{4}-\d{2}-\d{2})'", sql).group(1)
+            return [{"n": str(sum(1 for a in attempts if a["mode"] == "dry_run" and a["complete"] and a["started_at"].startswith(day)
+                                  and not str(a.get("reason") or "").startswith("limited")))}]
+        return [{"window_no": str(a["window_no"]), "manifest": a["manifest"]} for a in attempts if a["sealed"] and a["complete"] and a["mode"] == "seal"]
+
+
+@pytest.fixture()
+def store(monkeypatch):
+    listed, bars, funds = world()
+    st = Store(listed, SNAP_OK)
+    for name in ("table_exists", "ensure_table", "load", "run_query"):
+        monkeypatch.setattr(asd, name, getattr(st, name))
+
+    def go(when, **kw):
+        return cap.run(None, lambda _s: FakeSource(bars, funds), proto=PROTO, project="p", dataset="d", location="US",
+                       now_fn=Clock(dt.datetime.fromisoformat(when).replace(tzinfo=UTC)), sleep=lambda s: None,
+                       run_id="77", commit="c0ffee", **kw)
+
+    st.go = go
+    return st
+
+
+def test_k9_run_writes_last_seals_once_and_logs_no_symbol(store, capsys):
+    assert store.go("2027-01-01T04:17:00") == 2                                                 # a seal needs --write
+    assert store.loads == []
+    assert store.go("2027-01-01T04:17:00", write=True) == 0
+    assert store.loads[-1] == cap.TABLE_ATTEMPTS and store.loads.count(cap.TABLE_ATTEMPTS) == 1
+    a = store.tables[cap.TABLE_ATTEMPTS][0]
+    assert a["sealed"] and a["complete"] and a["v5_valid"] and a["window_no"] == 1 and a["pooled"] == 60
+    assert len(store.tables[cap.TABLE_NAMES]) == 3000
+    n = next(r for r in store.tables[cap.TABLE_NAMES] if r["symbol"] == "ZV0000.US")
+    assert n["status"] == "scored" and n["pooled"] and n["record"] and n["detail"] and json.loads(n["record"])["id"] == "ZV0000.US"
+    assert next(r for r in store.tables[cap.TABLE_NAMES] if r["symbol"] == "ZW0000.US")["prescreen"] == "prescreen_cap"
+    assert store.go("2027-01-01T05:17:00", write=True) == 0 and store.loads.count(cap.TABLE_ATTEMPTS) == 1   # idle: sealed
+    out = capsys.readouterr().out
+    assert not re.search(r"Z[VW]\d{4}", out) and "SEALED" in out and "matched pool 60" in out
+
+
+def test_k9_a_dry_run_is_never_a_seal_and_runs_once_a_day(store):
+    assert store.go("2026-12-31T04:17:00", write=True) == 0                                     # before the first window opens
+    a = store.tables[cap.TABLE_ATTEMPTS]
+    assert len(a) == 1 and a[0]["mode"] == "dry_run" and not a[0]["sealed"] and a[0]["window_no"] is None
+    assert store.go("2026-12-31T09:17:00", write=True) == 0 and len(store.tables[cap.TABLE_ATTEMPTS]) == 1   # one a day
+    assert store.go("2027-01-01T04:17:00", write=True) == 0 and store.tables[cap.TABLE_ATTEMPTS][-1]["sealed"]
+
+
+def test_k10_the_manifest_names_no_symbol():
+    listed, bars, funds = world()
+    res, _ = run_capture(listed, bars, funds)
+    cap.score_formation(res, PROTO, "v6-test")
+    m = cap.build_manifest(res, proto=PROTO, capture_id="v6-test", mode="seal", window=W1, snapshot_at=SNAP_OK, commit="c0ffee")
+    text = json.dumps(m)
+    assert not re.search(r"Z[VW]\d{4}", text)
+    assert m["v5"]["valid"] and m["v5"]["pinned_version"] == "5.12.0" and m["v5"]["by_reason"] == {"valid": 60}
+    assert m["protocol"]["sha256"] == v6.PROTOCOL_SHA256 and m["scorer"]["counts"]["pool"] == 60
+    assert all(c["passed"] for k, c in m["checks"].items() if isinstance(c, dict))
+    assert set(m["books"]) == {"v6", "v5"} and len(m["books"]["v6"]["names_sha256"]) == 64
+
+
+def test_k11_workflow_and_ci():
+    wf = (ROOT / ".github" / "workflows" / "score_v6_capture.yml").read_text(encoding="utf-8")
+    assert "python scripts/score_v6_capture.py" in wf and "TFB_V6_CAPTURE" in wf and "EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}" in wf
+    assert re.search(r'cron: "17 4,10 \* \* \*"', wf) and "persist-credentials: false" in wf and "contents: read" in wf
+    assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
+    assert ci.count("tests/test_score_v6_capture.py \\") == 1
+    assert cap.__version__ == "1.0.0" and "VERSION 1.0.0 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+
+
+def test_k9_an_invalid_v5_is_not_a_seal(store, capsys):
+    store.snap = "2026-12-31 20:00:00+00"                                                      # taken before the formation close
+    assert store.go("2027-01-01T04:17:00", write=True) == 0
+    a = store.tables[cap.TABLE_ATTEMPTS][-1]
+    assert a["complete"] and not a["v5_valid"] and not a["sealed"] and a["reason"].startswith("v5 is not valid")
+    assert a["pooled"] == 0
+    store.snap = SNAP_OK                                                                       # a later capture inside the window can seal
+    assert store.go("2027-01-01T10:17:00", write=True) == 0
+    assert store.tables[cap.TABLE_ATTEMPTS][-1]["sealed"] and sum(x["sealed"] for x in store.tables[cap.TABLE_ATTEMPTS]) == 1
+    assert "v5 NOT valid" in capsys.readouterr().out

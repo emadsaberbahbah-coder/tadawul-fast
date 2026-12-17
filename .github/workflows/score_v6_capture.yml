@@ -1,0 +1,127 @@
+# .github/workflows/score_v6_capture.yml
+# =============================================================================
+# THE SCORE V6 SHADOW PROTOCOL - THE CAPTURE OF EACH FORMATION
+# =============================================================================
+# VERSION 1.0.0 (2026-12-17)
+#
+# Runs scripts/score_v6_capture.py (see its header). Twice a day, after
+# production's daily snapshot (about 03:12 UTC): the script decides on its own
+#   * seal     inside a window of config/score_v6_shadow_protocol_v1.json -
+#              from 16:15 New York on the formation day to 07:30 New York on
+#              the trade day - while the window has no seal;
+#   * dry run  before the first window (31 Dec 2026), once a day;
+#   * nothing  at any other time (no provider is read).
+# The 04:17 run is the first after production's snapshot; the 10:17 run is a
+# second chance inside the same window (every deadline is 07:30 New York =
+# 11:30 or 12:30 UTC). Every load is an append; a seal is never replaced.
+#
+# Paper research only: nothing here reads or changes an order, a page or the
+# live scorer. The log carries counts and digests, never a symbol.
+# Kill switch: repository variable TFB_V6_CAPTURE = off.
+# =============================================================================
+name: 🧪 Score v6 Capture
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, mode={1}, write={2})', github.workflow, inputs.mode, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "17 4,10 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "auto = what the clock calls for (seal, dry run or nothing); dry-run = a dry run now"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - dry-run
+      write:
+        description: "Load into BigQuery? (default: no - reads the sources and prints the counts)"
+        required: false
+        default: false
+        type: boolean
+      limit:
+        description: "dry-run only: read this many names (empty = all)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  capture:
+    name: 🧪 Capture a formation of the score v6 shadow protocol
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 🧪 Run the capture
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
+          TFB_V6_CAPTURE: ${{ vars.TFB_V6_CAPTURE || 'on' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+          INPUT_LIMIT: ${{ github.event.inputs.limit }}
+        run: |
+          ARGS=(--mode auto --write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            case "${INPUT_MODE:-auto}" in
+              auto|dry-run) ARGS=(--mode "${INPUT_MODE:-auto}") ;;
+              *) echo "::error::mode must be auto or dry-run"; exit 2 ;;
+            esac
+            if [[ "${INPUT_WRITE}" == "true" ]]; then
+              ARGS+=(--write)
+            else
+              echo "No write - reading the sources, loading nothing (tick write=true to load)."
+            fi
+            if [[ -n "${INPUT_LIMIT}" ]]; then
+              [[ "${INPUT_LIMIT}" =~ ^[0-9]{1,5}$ ]] || { echo "::error::limit must be a number"; exit 2; }
+              ARGS+=(--limit "${INPUT_LIMIT}")
+            fi
+          fi
+          set +e
+          python scripts/score_v6_capture.py "${ARGS[@]}" 2>&1 | tee score_v6_capture.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### 🧪 Score v6 Capture"
+            echo ""
+            echo '```'
+            tail -n 40 score_v6_capture.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
