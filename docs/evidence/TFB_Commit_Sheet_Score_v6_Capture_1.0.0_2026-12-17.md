@@ -1,4 +1,4 @@
-# Commit sheet - scripts/score_v6_capture.py 1.0.1: the capture of each v6 formation
+# Commit sheet - scripts/score_v6_capture.py 1.0.2: the capture of each v6 formation
 
 Date: 2026-12-17. Paper research. Built on the v6 calculation (PR #1267), which must be merged first.
 
@@ -60,20 +60,30 @@ Still open, and required before the first seal: **the protocol must be amended**
 | P1: a quote-only refresh passes the vintage checks while keeping an old score. `scripts/intraday_quote_refresh.py` moves the price and every retrieval stamp but keeps the model's scores, and marks the row `acquisition_status:preserved` and `intraday_quote_model:preserved`. On 17 Dec the snapshot held 18 such US equity rows (3 still scored by 5.11.4); 7,485 came from the full run (`success`, scored by 5.12.0). | A name has v5 only when its row came from production's full run (`acquisition_status:success`, one status only, no `intraday_quote_` mark; reasons `v5_preserved` and `v5_not_full_run`) and its recommendation was made by the pinned scorer (`scoring_reco_source` = `scoring.py v5.12.0`). And no seal qualifies until production's full scoring run is bound to the formation (`run_binding()`; the binding is the next build, with protocol v1.0.2, as ChatGPT ruled): until then a seal is locked and recorded as NOT qualified, never qualified on row times alone. The attempts table carries `v5_run_bound`; the manifest carries the row rule and the binding. |
 | P2: the universe read kept the first page of the query's answer only, and did not wait for an unfinished query (the shared reader of `archive_symbol_deep`). The snapshot holds 9,693 rows. | `query_all()` waits until the job is complete, follows every page and refuses a read shorter than the result's row count, an error, or a further page without a job. Every read of this script goes through it. |
 
+## ChatGPT's review of 35345a12 (17 Dec), fixed in 1.0.2
+
+ChatGPT reproduced three problems with synthetic inputs.
+
+| Finding | Change |
+|---|---|
+| Calendar: removing the same trading Wednesday from both SPY and QQQ passed (the 252-session input moved from 40.77 to 40.76), and 430 calendar days cannot supply 320 sessions. | The sessions are NYSE's, frozen in the script by value from NYSE's published calendar (full-day closures July 2025 to December 2027, 24 dates, checked on nyse.com on 17 Dec; early closes are sessions). Both listings must hold exactly those sessions over the last 260 sessions to the last completed one (16:00 New York); a missing day or a day that is not an NYSE session stops the capture. 430 calendar days hold at least 290 sessions. A span outside the table stops the capture. |
+| Lock recovery: an interruption after the raw upload but before the lock allowed a replacement capture. | A reservation row (mode `reserved`) names the capture before any input is written. A window with a reservation is taken; if its lock never follows, the window is inconclusive and no later capture replaces it. |
+| BigQuery reads: an HTTP 503 or an unfinished query read as an absent lock; a paginated answer of 3,100 of 4,000 names passed. | The table check is `table_present()`: True on 200, False on 404, and any other answer stops the run. With 1.0.1's `query_all()` (wait, every page, reconciled count) no failed or partial read is taken for an answer. |
+
 ## Not here
 
 The return engine against registry 1.0.2; the replay of production's native rows (option B), which needs a parity test before it can replace option A; the reports. No page, plan, gate or order reads anything written here.
 
 ## Tests
 
-`tests/test_score_v6_capture.py`, 19 tests on invented names (ZV..., ZW...): the decision and the window in winter and summer, the price fields, the provider fields, v5 for a name, a complete capture scored after reading, failed names and a short list, the formation day and the vintage of v5, an invalid v5 is not a seal and a later valid capture in the window seals once, the manifest without symbols, the workflow and the CI list; (1.0.1) every page of a query or a refusal (K15), and a full-run row and a bound scoring run for v5 (K16). For 1.0.1, 13 more wrong versions were tried (no paging, no row count check, no wait, preserved or quote-marked rows accepted, no status required, two statuses accepted, the recommendation's scorer ignored, the binding ignored or always bound, the row check skipped, the universe read from one page); all 13 were caught. For 1.0.0, 15 wrong versions of the collector were tried; 14 were caught, and the fifteenth (T1 from the 252nd date) is equivalent, because the carried price before a name's first bar is empty.
+`tests/test_score_v6_capture.py`, 22 tests on invented names (ZV..., ZW...): the decision and the window in winter and summer, the price fields, the provider fields, v5 for a name, a complete capture scored after reading, failed names and a short list, the formation day and the vintage of v5, an invalid v5 is not a seal and a later valid capture in the window seals once, the manifest without symbols, the workflow and the CI list; (1.0.1) every page of a query or a refusal (K15), and a full-run row and a bound scoring run for v5 (K16); (1.0.2) the frozen NYSE calendar (K17), an interrupted reservation (K18), a table-check outage (K19). For 1.0.2, 12 wrong versions were tried (the holiday table ignored or one holiday dropped, the 16:00 close ignored, a mismatch or an extra day allowed, QQQ unchecked, the table's edge ignored, no reservation or one written after the inputs, a reservation not blocking, an inconclusive window not idle, a 503 read as absent); all 12 were caught. For 1.0.1, 13 more wrong versions were tried (no paging, no row count check, no wait, preserved or quote-marked rows accepted, no status required, two statuses accepted, the recommendation's scorer ignored, the binding ignored or always bound, the row check skipped, the universe read from one page); all 13 were caught. For 1.0.0, 15 wrong versions of the collector were tried; 14 were caught, and the fifteenth (T1 from the 252nd date) is equivalent, because the carried price before a name's first bar is empty.
 
 ## Files
 
 | File | Change |
 |---|---|
-| `scripts/score_v6_capture.py` | New, 1.0.1. |
-| `tests/test_score_v6_capture.py` | New, 19 tests. |
+| `scripts/score_v6_capture.py` | New, 1.0.2. |
+| `tests/test_score_v6_capture.py` | New, 22 tests. |
 | `.github/workflows/score_v6_capture.yml` | New: cron 04:17 and 10:17 UTC; job limit 345 minutes; dispatch inputs mode, write, limit; kill switch TFB_V6_CAPTURE. |
 | `.github/workflows/ci.yml` | 1.1.175: the new test joins the listed research tests. |
 

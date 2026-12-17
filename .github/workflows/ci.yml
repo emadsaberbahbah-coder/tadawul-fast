@@ -5,7 +5,7 @@
 # VERSION 1.1.175 (2026-12-17) -- THE SCORE V6 CAPTURE
 #
 # v1.1.175: run tests/test_score_v6_capture.py with the symbol loader's suite
-# (NEW scripts/score_v6_capture.py 1.0.1 and its workflow score_v6_capture.yml:
+# (NEW scripts/score_v6_capture.py 1.0.2 and its workflow score_v6_capture.yml:
 # the capture of each formation of the score v6 shadow protocol - production's
 # snapshot for v5 under the reviewer's option A, the calendar, bars and the
 # provider fields for v6 - scored by score_v6_shadow, append-only, a seal once

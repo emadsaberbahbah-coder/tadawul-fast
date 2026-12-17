@@ -1,6 +1,6 @@
 """scripts/score_v6_capture.py - the capture of the score v6 shadow protocol.
 
-VERSION 1.0.1 (2026-12-17)
+VERSION 1.0.2 (2026-12-17)
 
 WHAT IT IS
 config/score_v6_shadow_protocol_v1.json (frozen, v1.0.1) compares on paper a
@@ -57,7 +57,22 @@ locked and recorded, NOT qualified, never qualified on row times alone.
 BIGQUERY READS
 query_all() waits for each query to finish, follows every result page and
 refuses a read shorter than the result's row count (Codex, 17 Dec: one page of
-the snapshot is not the snapshot).
+the snapshot is not the snapshot). table_present() is True on 200, False on 404
+and stops the run on any other answer: an outage is never read as "no lock"
+(ChatGPT, 17 Dec).
+
+THE CALENDAR (ChatGPT, 17 Dec)
+The sessions are NYSE's, frozen here by value from NYSE's published holiday
+calendar (full-day closures from July 2025 to December 2027; early closes are
+sessions). Both calendar listings (SPY, QQQ) must hold exactly those sessions
+over the last 260 sessions to the last completed one; a day missing from both
+is caught. 430 calendar days of bars hold at least 290 sessions.
+
+THE RESERVATION (ChatGPT, 17 Dec)
+Before any input of a seal is written, a reservation row names the capture.
+A window with a reservation is taken: if its lock never follows (an interruption
+between reservation and lock), the window is inconclusive and no later capture
+replaces it.
 
 MODES (--mode auto, the default)
   seal     inside a window (after the formation close, before 07:30 New York on
@@ -121,7 +136,7 @@ import archive_symbol_deep as asd     # same folder: table, load and provider he
 import january_test_seal as jt        # same folder: the two providers' reader and the field parser
 import score_v6_shadow as v6          # same folder: every rule of the protocol
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 TABLE_ATTEMPTS = "v6_capture_attempts"
 TABLE_RAW = "v6_capture_raw"
@@ -129,6 +144,17 @@ TABLE_NAMES = "v6_capture_names"
 UNIVERSE_TABLE = "snap_universe_latest"
 CALENDAR_SYMBOL = "SPY"
 CALENDAR_CHECK = "QQQ"               # a second listing's sessions must agree: a missing day in one is caught
+CAL_CHECK_SESSIONS = 260             # T1 needs 253 session dates to d, the dollar volume 63
+# NYSE full-day closures, by value from NYSE's published calendar (nyse.com/markets/hours-calendars, read 17 Dec 2026;
+# NYSE Group's 2025-2027 calendar of 8 Nov 2024). Early closes (1:00 p.m.) are sessions.
+NYSE_TABLE_FROM, NYSE_TABLE_TO = "2025-07-01", "2027-12-31"
+NYSE_CLOSURES = frozenset({
+    "2025-07-04", "2025-09-01", "2025-11-27", "2025-12-25",
+    "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07",
+    "2026-11-26", "2026-12-25",
+    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06",
+    "2027-11-25", "2027-12-24",
+})
 PINNED_V5 = "5.12.0"
 PINNED_RECO_SOURCE = "scoring.py v" + PINNED_V5
 FULL_RUN_STATUS = "success"          # production's data engine marks a row of a full run acquisition_status:success
@@ -143,7 +169,8 @@ SEAL_BUDGET_SHARE = 0.95
 RAW_CHUNK_BYTES = 24 * 1024 * 1024
 SOURCE_SETTINGS = {
     "capture": {"attempts": 3},
-    "calendar": {"bars_calendar_days": 430},          # 253 sessions through d, and the 63 of the dollar volume
+    "calendar": {"bars_calendar_days": 430, "check_sessions": CAL_CHECK_SESSIONS,
+                 "nyse_table": [NYSE_TABLE_FROM, NYSE_TABLE_TO]},   # 430 days hold at least 290 sessions
     "fields": {"fundamentals_filter": "General,Highlights,AnalystRatings,SplitsDividends,Earnings::Trend"},
 }
 NY = zoneinfo.ZoneInfo("America/New_York")
@@ -154,7 +181,7 @@ _f = jt._f
 
 SCHEMA_ATTEMPTS = [
     _f("capture_id", _S, "REQUIRED", "identity of the capture"),
-    _f("mode", _S, "REQUIRED", "seal (the lock, written before scoring), seal_result or dry_run"),
+    _f("mode", _S, "REQUIRED", "reserved (before any input), seal (the lock, before scoring), seal_result or dry_run"),
     _f("window_no", _I, "NULLABLE", "the window of a seal"),
     _f("started_at", "TIMESTAMP", "REQUIRED", "when the capture began (UTC)"),
     _f("finished_at", "TIMESTAMP", "REQUIRED", "when its last answer arrived (UTC)"),
@@ -248,17 +275,20 @@ def window_bounds(w: Dict[str, Any]) -> Tuple[_dt.datetime, _dt.datetime]:
 
 
 def decide(proto: Dict[str, Any], now: _dt.datetime, sealed: Iterable[int], dry_done: bool,
-           forced: str = "auto") -> Tuple[str, Optional[Dict[str, Any]], str]:
-    """(mode, window, why). mode is seal, dry_run or idle."""
+           forced: str = "auto", inconclusive: Iterable[int] = ()) -> Tuple[str, Optional[Dict[str, Any]], str]:
+    """(mode, window, why). mode is seal, dry_run or idle. A window reserved and never locked is inconclusive."""
     windows = proto["calendar"]["windows"]
     if forced == "dry-run":
         return "dry_run", None, "a dry run was asked for"
     sealed = set(int(x) for x in sealed)
+    inconclusive = set(int(x) for x in inconclusive)
     for w in windows:
         opens, closes = window_bounds(w)
         if opens <= now < closes:
             if int(w["window"]) in sealed:
                 return "idle", w, "window %d is sealed" % int(w["window"])
+            if int(w["window"]) in inconclusive:
+                return "idle", w, "window %d is inconclusive: its capture was reserved and never locked" % int(w["window"])
             return "seal", w, "window %d is open until %s" % (int(w["window"]), jt.stamp(closes))
     first_open = window_bounds(windows[0])[0]
     if now < first_open:
@@ -455,24 +485,45 @@ def ensure_tables(session: Any, project: str, dataset: str) -> None:
         asd.ensure_table(session, project, dataset, table, spec=spec)
 
 
-def seals(session: Any, project: str, dataset: str, location: str) -> Dict[int, Dict[str, Any]]:
-    """{window: manifest} of the locked captures; a window has at most one, qualified or not."""
-    if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
-        return {}
+def table_present(session: Any, project: str, dataset: str, table: str) -> bool:
+    """True on 200, False on 404; any other answer stops the run (an outage is never "no lock")."""
+    resp = session.get(f"{asd.BQ_API}/projects/{project}/datasets/{dataset}/tables/{table}", timeout=60)
+    code = getattr(resp, "status_code", None)
+    if code == 200:
+        return True
+    if code == 404:
+        return False
+    raise RuntimeError(f"table check: {ams._err(resp)}")
+
+
+def taken(session: Any, project: str, dataset: str, location: str) -> Tuple[Dict[int, Dict[str, Any]], Dict[int, str]]:
+    """({window: manifest} of the locked captures, {window: capture id} of reservations never locked)."""
+    if not table_present(session, project, dataset, TABLE_ATTEMPTS):
+        return {}, {}
     rows = query_all(session, project, location,
-                     f"SELECT window_no, manifest FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
-                     "WHERE sealed AND complete AND mode = 'seal' ORDER BY finished_at")
-    out: Dict[int, Dict[str, Any]] = {}
+                     f"SELECT window_no, mode, capture_id, manifest FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
+                     "WHERE mode IN ('reserved', 'seal') ORDER BY started_at")
+    locked: Dict[int, Dict[str, Any]] = {}
+    reserved: Dict[int, str] = {}
     for r in rows:
         try:
-            out.setdefault(int(r["window_no"]), json.loads(r.get("manifest") or "{}"))
+            w = int(r["window_no"])
         except (TypeError, ValueError):
-            continue
-    return out
+            raise RuntimeError("a reservation or lock row carries no window") from None
+        if r.get("mode") == "seal":
+            locked.setdefault(w, json.loads(r.get("manifest") or "{}"))
+        else:
+            reserved.setdefault(w, str(r.get("capture_id") or ""))
+    return locked, {w: c for w, c in reserved.items() if w not in locked}
+
+
+def seals(session: Any, project: str, dataset: str, location: str) -> Dict[int, Dict[str, Any]]:
+    """{window: manifest} of the locked captures; a window has at most one, qualified or not."""
+    return taken(session, project, dataset, location)[0]
 
 
 def dry_run_done(session: Any, project: str, dataset: str, location: str, day: str) -> bool:
-    if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
+    if not table_present(session, project, dataset, TABLE_ATTEMPTS):
         return False
     rows = query_all(session, project, location,
                      f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
@@ -531,15 +582,45 @@ def parse_ts(text: Optional[str]) -> Optional[_dt.datetime]:
     return out if out.tzinfo else out.replace(tzinfo=UTC)
 
 
-def calendar_gap(sessions: Sequence[str], need: int = 320) -> Optional[str]:
-    """The calendar must be continuous: no more than four days between two sessions over the last `need`."""
-    tail = list(sessions[-need:])
-    if len(tail) < 254:
-        return "the calendar holds %d sessions, fewer than 254" % len(tail)
-    for a, b in zip(tail, tail[1:]):
-        if (_dt.date.fromisoformat(b) - _dt.date.fromisoformat(a)).days > 4:
-            return "the calendar has a gap from %s to %s" % (a, b)
-    return None
+def is_nyse_session(day: str) -> bool:
+    d = _dt.date.fromisoformat(day)
+    return d.weekday() < 5 and day not in NYSE_CLOSURES
+
+
+def last_completed_session(now: _dt.datetime) -> str:
+    """The last NYSE session whose 16:00 New York close is not after `now`."""
+    d = now.astimezone(NY).date()
+    while True:
+        day = d.isoformat()
+        if is_nyse_session(day) and ny_moment(day, 16, 0) <= now:
+            return day
+        d -= _dt.timedelta(days=1)
+
+
+def nyse_sessions(last: str, n: int) -> Optional[List[str]]:
+    """The n NYSE sessions ending at `last`, from the frozen table; None when they leave the table."""
+    if not (NYSE_TABLE_FROM <= last <= NYSE_TABLE_TO):
+        return None
+    out, d = [], _dt.date.fromisoformat(last)
+    while len(out) < n:
+        day = d.isoformat()
+        if day < NYSE_TABLE_FROM:
+            return None
+        if is_nyse_session(day):
+            out.append(day)
+        d -= _dt.timedelta(days=1)
+    return out[::-1]
+
+
+def calendar_mismatch(symbol: str, sessions: Sequence[str], expected: Sequence[str]) -> Optional[str]:
+    """A listing's sessions must be exactly NYSE's over the expected span."""
+    got = [s for s in sessions if expected[0] <= s <= expected[-1]]
+    if got == list(expected):
+        return None
+    missing = sorted(set(expected) - set(got))[:3]
+    extra = sorted(set(got) - set(expected))[:3]
+    return "the %s calendar does not match NYSE's sessions (missing %s; not NYSE sessions %s)" % (
+        symbol, ", ".join(missing) or "none", ", ".join(extra) or "none")
 
 
 def bars_shape(text: str, parse: Callable[[str, int], Any], now_ts: int) -> Optional[List[Dict[str, Any]]]:
@@ -585,7 +666,9 @@ def capture(source: Any, listed: Sequence[Dict[str, Any]], *, proto: Dict[str, A
     if len(listed) < MIN_LIST_NAMES:
         return stop("the universe list holds %d names, fewer than %d" % (len(listed), MIN_LIST_NAMES))
     now_ts = int(started.timestamp())
-    calendars = []
+    expected = nyse_sessions(last_completed_session(started), CAL_CHECK_SESSIONS)
+    if expected is None:
+        return stop("the frozen NYSE calendar does not cover the %d sessions to %s" % (CAL_CHECK_SESSIONS, capture_day))
     for sym in (CALENDAR_SYMBOL, CALENDAR_CHECK):
         cal = source.bars(sym)
         keep(sym, "calendar", cal)
@@ -597,13 +680,10 @@ def capture(source: Any, listed: Sequence[Dict[str, Any]], *, proto: Dict[str, A
             cal_bars = None
         if cal_bars is None:
             return stop("the calendar's answer is not a list of dated bars")
-        calendars.append(sessions_from(cal_bars, capture_day))
-    sessions = calendars[0]
-    if calendars[0][-320:] != calendars[1][-320:]:
-        return stop("the two calendars disagree on the sessions")
-    gap = calendar_gap(sessions)
-    if gap:
-        return stop(gap)
+        bad = calendar_mismatch(sym, sessions_from(cal_bars, capture_day), expected)
+        if bad:
+            return stop(bad)
+    sessions = list(expected)
     price_date = sessions[-1]
     res["price_date"] = price_date
     if mode == "seal" and price_date != window["formation_close"]:
@@ -774,6 +854,8 @@ def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], capture_id: st
         "scorer_version": v6.__version__, "script_version": __version__, "code_commit": commit or None,
         "source_settings": SOURCE_SETTINGS, "price_floor_for_fundamentals": PRICE_FLOOR,
         "calendar_symbols": [CALENDAR_SYMBOL, CALENDAR_CHECK],
+        "nyse_calendar": {"from": NYSE_TABLE_FROM, "to": NYSE_TABLE_TO, "check_sessions": CAL_CHECK_SESSIONS,
+                          "closures_sha256": jt.sha(v6.canonical(sorted(NYSE_CLOSURES)))},
         "price_date": res.get("price_date"), "started_at": jt.stamp(res["started_at"]), "finished_at": jt.stamp(res["finished_at"]),
         "complete": bool(res["complete"]), "reason": res.get("reason"),
         "v5": {"rule": "production's stored monthly score (option A)", "pinned_version": PINNED_V5, "price_match": PRICE_MATCH,
@@ -806,9 +888,9 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         budget: Optional[Callable[[int, float, str], Tuple[bool, str]]] = None,
         run_id: str = "", commit: str = "") -> int:
     now = now_fn()
-    existing = seals(session, project, dataset, location)
+    existing, unlocked = taken(session, project, dataset, location)
     done_today = forced == "auto" and dry_run_done(session, project, dataset, location, now.strftime("%Y-%m-%d"))
-    mode, window, why = decide(proto, now, existing.keys(), done_today, forced)
+    mode, window, why = decide(proto, now, existing.keys(), done_today, forced, inconclusive=unlocked.keys())
     _out(f"score v6 protocol {proto.get('version')}, sha256 {proto.get('_sha256')}; capture {__version__}, scorer {v6.__version__}")
     _out(f"{mode}: {why}")
     if mode == "idle":
@@ -843,9 +925,16 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         ensure_tables(session, project, dataset)
         for x in res["raw"]:
             x.update(capture_id=capture_id, capture_date=capture_day)
-        if int(window["window"]) in seals(session, project, dataset, location):
-            _out("a locked capture appeared while this one ran; this one is not the window's")
+        now_locked, now_reserved = taken(session, project, dataset, location)
+        if int(window["window"]) in now_locked or int(window["window"]) in now_reserved:
+            _out("a capture reserved or locked the window while this one ran; this one is not the window's")
         else:
+            # the reservation names this capture before any input is written (ChatGPT): an interruption from here
+            # to the lock leaves the window inconclusive, never open to a replacement
+            asd.load(session, project, dataset, location, TABLE_ATTEMPTS, None,
+                     [_lock_row(res, proto, capture_id, window, run_id, commit, reserve=True)],
+                     run_id, schema=SCHEMA_ATTEMPTS, disposition="WRITE_APPEND")
+            _out("RESERVED the window for this capture")
             load_chunks(session, project, dataset, location, TABLE_RAW, res["raw"], run_id)
             asd.load(session, project, dataset, location, TABLE_ATTEMPTS, None, [_lock_row(res, proto, capture_id, window, run_id, commit)],
                      run_id, schema=SCHEMA_ATTEMPTS, disposition="WRITE_APPEND")
@@ -889,7 +978,7 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         # the first complete capture of a window is its capture, locked before scoring whatever the checks say
         # (ChatGPT); a failed check, an invalid v5 or a pool under the floor withholds qualification, visibly
         if not locked:
-            note = "a locked capture appeared while this one ran; this one is not the window's"
+            note = "a capture reserved or locked the window while this one ran; this one is not the window's"
         else:
             qualified = bool(res["v5_valid"]) and bool(res["v5_run_bound"]) and checks_ok and coverage_ok
             if not res["v5_valid"]:
@@ -919,13 +1008,16 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
 
 
 def _lock_row(res: Dict[str, Any], proto: Dict[str, Any], capture_id: str, window: Dict[str, Any], run_id: str,
-              commit: str) -> Dict[str, Any]:
-    """The lock of a window: written with the complete inputs, before anything is scored."""
+              commit: str, reserve: bool = False) -> Dict[str, Any]:
+    """The reservation (reserve=True: before any input is written) or the lock of a window (after the inputs,
+    before anything is scored)."""
     c = res["counts"]
-    return {"capture_id": capture_id, "mode": "seal", "window_no": int(window["window"]), "started_at": jt.stamp(res["started_at"]),
+    return {"capture_id": capture_id, "mode": "reserved" if reserve else "seal", "window_no": int(window["window"]),
+            "started_at": jt.stamp(res["started_at"]),
             "finished_at": jt.stamp(res["finished_at"]), "price_date": res.get("price_date"), "complete": True,
-            "v5_valid": bool(res["v5_valid"]), "v5_run_bound": bool(res.get("v5_run_bound")), "sealed": True, "qualified": False,
-            "reason": "locked before scoring; the result follows in a seal_result row", "listed": c.get("listed"),
+            "v5_valid": bool(res["v5_valid"]), "v5_run_bound": bool(res.get("v5_run_bound")), "sealed": not reserve, "qualified": False,
+            "reason": ("reserved before the inputs are written; the lock follows" if reserve
+                       else "locked before scoring; the result follows in a seal_result row"), "listed": c.get("listed"),
             "candidates": c.get("candidates"), "failed": c.get("failed"), "eligible": None, "scored": None, "pooled": None,
             "coverage_ok": None, "protocol_version": str(proto.get("version")), "protocol_sha256": proto["_sha256"],
             "script_version": __version__, "scorer_version": v6.__version__, "code_commit": commit or None,

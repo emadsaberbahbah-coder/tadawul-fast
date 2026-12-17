@@ -16,6 +16,9 @@ K11 the workflow and the CI list
 K15 query_all(): waits for the job, follows every page, refuses a short read, an error or a page without a job
 K16 v5 needs a row of production's full run: a quote-only refresh (preserved) keeps an old score and is refused;
     no seal qualifies until production's scoring run is bound to the formation (protocol v1.0.2)
+K17 the frozen NYSE calendar: its closures, the last completed session, and a span outside the table
+K18 the reservation: an interruption between reservation and lock leaves the window inconclusive, never replaced
+K19 an outage of BigQuery's table check stops the run; it is never read as "no lock"
 """
 import datetime as dt
 import json
@@ -34,18 +37,14 @@ import score_v6_shadow as v6  # noqa: E402
 
 UTC = dt.timezone.utc
 PROTO = v6.load_protocol()
+REAL_TABLE_PRESENT = cap.table_present                                  # before any fixture stands in for it
 SMALL = json.loads(json.dumps(PROTO))                                   # the same rules with a floor a test world can reach
 SMALL["coverage"]["min_issuers"], SMALL["coverage"]["warning_issuers"] = 50, 60
 FORMATION = "2026-12-31"
 
 
-def sessions(n=320, last=FORMATION):
-    out, d = [], dt.date.fromisoformat(last)
-    while len(out) < n:
-        if d.weekday() < 5:
-            out.append(d.isoformat())
-        d -= dt.timedelta(days=1)
-    return out[::-1]
+def sessions(n=300, last=FORMATION):
+    return cap.nyse_sessions(last, n)                   # NYSE's sessions from the frozen table (K17 checks the table)
 
 
 SESS = sessions()
@@ -260,7 +259,10 @@ def test_k7_failed_names_and_a_short_list():
 def test_k8_the_formation_day_and_the_vintage_of_v5():
     listed, bars, funds = world()
     res, _ = run_capture(listed, bars, funds, cal=mk_bars(sess=sessions(last="2026-12-30")))
-    assert not res["complete"] and "not the window's formation day" in res["reason"]
+    assert not res["complete"] and res["reason"].startswith("the SPY calendar does not match NYSE's sessions (missing 2026-12-31")
+    later = mk_bars(sess=sessions(last="2027-01-04"))                         # a seal of window 1 run after 4 Jan's close
+    res, _ = run_capture(listed, bars, funds, cal=later, cal2=later, start=dt.datetime(2027, 1, 5, 4, 17, tzinfo=UTC))
+    assert not res["complete"] and "not the window's formation day 2026-12-31" in res["reason"]
     for snap, why in (("2026-12-31 20:00:00+00", "not taken after the formation close"),
                       ("2027-01-04 13:00:00+00", "after 07:30 New York")):
         res, _ = run_capture(listed, bars, funds, snap=snap)
@@ -284,6 +286,8 @@ class Store:
         self.listed, self.snap, self.tables, self.loads = listed, snap, {}, []
 
     def table_exists(self, session, project, dataset, table):
+        if getattr(self, "outage", False):
+            raise RuntimeError("table check: HTTP 503")
         return table in self.tables
 
     def ensure_table(self, session, project, dataset, table, spec=None):
@@ -309,15 +313,19 @@ class Store:
             day = re.search(r"DATE '(\d{4}-\d{2}-\d{2})'", sql).group(1)
             return [{"n": str(sum(1 for a in attempts if a["mode"] == "dry_run" and a["complete"] and a["started_at"].startswith(day)
                                   and not str(a.get("reason") or "").startswith("limited")))}]
-        return [{"window_no": str(a["window_no"]), "manifest": a["manifest"]} for a in attempts if a["sealed"] and a["complete"] and a["mode"] == "seal"]
+        assert "mode IN ('reserved', 'seal')" in sql
+        return [{"window_no": str(a["window_no"]), "mode": a["mode"], "capture_id": a["capture_id"], "manifest": a["manifest"]}
+                for a in attempts if a["mode"] in ("reserved", "seal")]
 
 
 @pytest.fixture()
 def store(monkeypatch):
     listed, bars, funds = world()
     st = Store(listed, SNAP_OK)
-    for name in ("table_exists", "ensure_table", "load"):
+    for name in ("ensure_table", "load"):
         monkeypatch.setattr(asd, name, getattr(st, name))
+    monkeypatch.setattr(asd, "table_exists", lambda *a, **k: pytest.fail("the collector checks tables through table_present"))
+    monkeypatch.setattr(cap, "table_present", st.table_exists)
     monkeypatch.setattr(asd, "run_query", lambda *a, **k: pytest.fail("the collector reads through query_all only"))
     monkeypatch.setattr(cap, "query_all", st.run_query)
     st.bound = True                                       # production's run bound (the v1.0.2 binding, stood in for)
@@ -337,8 +345,11 @@ def test_k9_run_writes_last_seals_once_and_logs_no_symbol(store, capsys):
     assert store.go("2027-01-01T04:17:00") == 2                                                 # a seal needs --write
     assert store.loads == []
     assert store.go("2027-01-01T04:17:00", write=True) == 0
-    assert store.loads == [cap.TABLE_RAW, cap.TABLE_ATTEMPTS, cap.TABLE_NAMES, cap.TABLE_ATTEMPTS]   # inputs and lock before scoring
-    lock, result = store.tables[cap.TABLE_ATTEMPTS]
+    # the reservation before any input, then the inputs and the lock before scoring
+    assert store.loads == [cap.TABLE_ATTEMPTS, cap.TABLE_RAW, cap.TABLE_ATTEMPTS, cap.TABLE_NAMES, cap.TABLE_ATTEMPTS]
+    reserved, lock, result = store.tables[cap.TABLE_ATTEMPTS]
+    assert reserved["mode"] == "reserved" and not reserved["sealed"] and reserved["capture_id"] == lock["capture_id"]
+    assert reserved["reason"] == "reserved before the inputs are written; the lock follows"
     assert lock["mode"] == "seal" and lock["sealed"] and not lock["qualified"] and lock["reason"].startswith("locked before scoring")
     assert result["mode"] == "seal_result" and result["qualified"] and not result["sealed"] and result["pooled"] == 60
     assert result["capture_id"] == lock["capture_id"] and result["window_no"] == lock["window_no"] == 1
@@ -346,10 +357,10 @@ def test_k9_run_writes_last_seals_once_and_logs_no_symbol(store, capsys):
     n = next(r for r in store.tables[cap.TABLE_NAMES] if r["symbol"] == "ZV0000.US")
     assert n["status"] == "scored" and n["pooled"] and n["record"] and n["detail"] and json.loads(n["record"])["id"] == "ZV0000.US"
     assert next(r for r in store.tables[cap.TABLE_NAMES] if r["symbol"] == "ZW0000.US")["prescreen"] == "no_traded_close"
-    assert store.go("2027-01-01T05:17:00", write=True) == 0 and store.loads.count(cap.TABLE_ATTEMPTS) == 2   # idle: locked
+    assert store.go("2027-01-01T05:17:00", write=True) == 0 and store.loads.count(cap.TABLE_ATTEMPTS) == 3   # idle: locked
     out = capsys.readouterr().out
     assert not re.search(r"Z[VW]\d{4}", out) and "LOCKED as the window's capture before scoring" in out
-    assert "the window's capture is qualified" in out and "matched pool 60" in out
+    assert "the window's capture is qualified" in out and "matched pool 60" in out and "RESERVED the window" in out
 
 
 def test_k9_a_dry_run_is_never_a_seal_and_runs_once_a_day(store):
@@ -358,7 +369,7 @@ def test_k9_a_dry_run_is_never_a_seal_and_runs_once_a_day(store):
     assert len(a) == 1 and a[0]["mode"] == "dry_run" and not a[0]["sealed"] and a[0]["window_no"] is None
     assert store.go("2026-12-31T09:17:00", write=True) == 0 and len(store.tables[cap.TABLE_ATTEMPTS]) == 1   # one a day
     assert store.go("2027-01-01T04:17:00", write=True) == 0 and store.tables[cap.TABLE_ATTEMPTS][-1]["qualified"]
-    assert [a["mode"] for a in store.tables[cap.TABLE_ATTEMPTS]] == ["dry_run", "seal", "seal_result"]
+    assert [a["mode"] for a in store.tables[cap.TABLE_ATTEMPTS]] == ["dry_run", "reserved", "seal", "seal_result"]
 
 
 def test_k10_the_manifest_names_no_symbol():
@@ -382,18 +393,18 @@ def test_k11_workflow_and_ci():
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_score_v6_capture.py \\") == 1
-    assert cap.__version__ == "1.0.1" and "VERSION 1.0.1 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    assert cap.__version__ == "1.0.2" and "VERSION 1.0.2 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
 
 
 def test_k9_the_first_complete_capture_is_locked_even_when_it_does_not_qualify(store, capsys):
     store.snap = "2026-12-31 20:00:00+00"                                                      # taken before the formation close
     assert store.go("2027-01-01T04:17:00", write=True) == 0
-    lock, result = store.tables[cap.TABLE_ATTEMPTS]
+    _, lock, result = store.tables[cap.TABLE_ATTEMPTS]
     assert lock["sealed"] and not result["qualified"] and not result["v5_valid"] and result["pooled"] == 0
     assert result["reason"].startswith("locked, NOT qualified: v5 is not valid")
     store.snap = SNAP_OK                                                                       # no second capture can cure it
     assert store.go("2027-01-01T10:17:00", write=True) == 0
-    assert len(store.tables[cap.TABLE_ATTEMPTS]) == 2
+    assert len(store.tables[cap.TABLE_ATTEMPTS]) == 3
     out = capsys.readouterr().out
     assert "v5 NOT valid" in out and "window 1 is sealed" in out
 
@@ -405,7 +416,7 @@ def test_k9_a_pool_under_the_floor_does_not_qualify(store):
     assert result["reason"] == "locked, NOT qualified: the matched pool is under the floor of 1,000 issuers"
 
 
-def test_k12_fundamentals_only_from_5_usd_and_a_continuous_calendar():
+def test_k12_fundamentals_only_from_5_usd_and_nyse_sessions():
     listed, bars, funds = world()
     low = listed[5]["symbol"]
     bars[low][-1].update(close=4.5)
@@ -414,7 +425,11 @@ def test_k12_fundamentals_only_from_5_usd_and_a_continuous_calendar():
     assert res["counts"]["candidates"] == 59
     holed = [b for b in mk_bars() if not ("2026-06-01" <= b["date"] <= "2026-06-12")]
     res, _ = run_capture(listed, bars, funds, cal=holed)
-    assert not res["complete"] and "the calendar has a gap" in res["reason"]
+    assert not res["complete"] and res["reason"] == ("the SPY calendar does not match NYSE's sessions "
+                                                     "(missing 2026-06-01, 2026-06-02, 2026-06-03; not NYSE sessions none)")
+    extra = mk_bars() + [{"date": "2026-11-26", "open": 50.0, "close": 50.0, "adj_close": 50.0, "volume": 1.0}]   # Thanksgiving
+    res, _ = run_capture(listed, bars, funds, cal=sorted(extra, key=lambda b: b["date"]))
+    assert not res["complete"] and "not NYSE sessions 2026-11-26" in res["reason"]
 
 
 def test_k13_the_light_removal_check_catches_a_filled_gap(monkeypatch):
@@ -434,13 +449,13 @@ def test_k13_the_light_removal_check_catches_a_filled_gap(monkeypatch):
     assert len(res["checks"]["removal_all_light"]) == 60 and res["checks"]["removal_all_light"][0] == "a scored name keeps Q1 without roa"
 
 
-def test_k14_two_calendars_must_agree_and_an_error_answer_is_a_failure():
+def test_k14_both_calendars_must_hold_nyse_sessions_and_an_error_answer_is_a_failure():
     listed, bars, funds = world()
     no_wednesday = [b for b in mk_bars() if b["date"] != "2026-11-18"]
     res, _ = run_capture(listed, bars, funds, cal2=no_wednesday)
-    assert not res["complete"] and res["reason"] == "the two calendars disagree on the sessions"
-    res, _ = run_capture(listed, bars, funds, cal=no_wednesday, cal2=no_wednesday)             # both agree: a closed day
-    assert res["complete"]
+    assert not res["complete"] and res["reason"].startswith("the QQQ calendar does not match NYSE's sessions (missing 2026-11-18")
+    res, _ = run_capture(listed, bars, funds, cal=no_wednesday, cal2=no_wednesday)             # ChatGPT's case: both miss it
+    assert not res["complete"] and res["reason"].startswith("the SPY calendar does not match NYSE's sessions (missing 2026-11-18")
     bars[listed[4]["symbol"]] = []                                                              # an error read as no bars
     res, _ = run_capture(listed, bars, funds)
     assert res["counts"]["failed"] == 1 and listed[4]["record"]["request_failed"]
@@ -523,10 +538,70 @@ def test_k16_v5_needs_a_full_run_and_a_bound_scoring_run(store, capsys):
     # the real binding: not built, so a complete seal is locked and NOT qualified
     store.bound = False
     assert store.go("2027-01-01T04:17:00", proto=SMALL, write=True) == 0
-    lock, result = store.tables[cap.TABLE_ATTEMPTS]
+    _, lock, result = store.tables[cap.TABLE_ATTEMPTS]
     assert lock["sealed"] and lock["v5_run_bound"] is False and result["v5_valid"] and result["pooled"] == 60
     assert not result["qualified"] and result["v5_run_bound"] is False
     assert result["reason"] == "locked, NOT qualified: production's scoring run is not bound to the formation (the binding comes with protocol v1.0.2)"
     assert json.loads(result["manifest"])["v5"]["run_bound"] is False
     out = capsys.readouterr().out
     assert "production's scoring run NOT bound" in out and "the window's capture is NOT qualified" in out
+
+
+def test_k17_the_frozen_nyse_calendar():
+    for day in ("2025-11-27", "2025-12-25", "2026-01-01", "2026-04-03", "2026-06-19", "2026-07-03", "2026-11-26",
+                "2026-12-25", "2027-01-01", "2027-03-26", "2027-06-18", "2027-07-05", "2027-12-24"):
+        assert not cap.is_nyse_session(day), day
+    for day in ("2026-11-27", "2026-12-24", "2026-12-31", "2027-01-04", "2026-11-18"):         # early closes are sessions
+        assert cap.is_nyse_session(day), day
+    assert len(cap.NYSE_CLOSURES) == 24 and all(cap.NYSE_TABLE_FROM <= d <= cap.NYSE_TABLE_TO for d in cap.NYSE_CLOSURES)
+    at = lambda t: dt.datetime.fromisoformat(t).replace(tzinfo=UTC)
+    assert cap.last_completed_session(at("2027-01-01T04:17:00")) == "2026-12-31"
+    assert cap.last_completed_session(at("2026-12-31T20:59:00")) == "2026-12-30"              # 15:59 New York
+    assert cap.last_completed_session(at("2026-12-31T21:00:00")) == "2026-12-31"
+    assert cap.last_completed_session(at("2027-01-04T10:17:00")) == "2026-12-31"              # holiday and weekend
+    assert cap.last_completed_session(at("2026-07-06T12:00:00")) == "2026-07-02"              # 3 July observed
+    span = cap.nyse_sessions("2026-12-31", 260)
+    assert len(span) == 260 and span[-1] == "2026-12-31" and "2026-11-26" not in span and span == sorted(span)
+    assert cap.nyse_sessions("2025-07-10", 10) is None and cap.nyse_sessions("2028-01-03", 5) is None
+    listed, bars, funds = world()                                                              # a capture outside the table stops
+    res, src = run_capture(listed, bars, funds, mode="dry_run", window=None, start=dt.datetime(2026, 1, 5, 4, 17, tzinfo=UTC))
+    assert not res["complete"] and res["reason"].startswith("the frozen NYSE calendar does not cover") and src.calls == []
+    assert cap.SOURCE_SETTINGS["calendar"]["bars_calendar_days"] * 5 // 7 - 12 >= cap.CAL_CHECK_SESSIONS
+
+
+def test_k18_an_interrupted_reservation_leaves_the_window_inconclusive(store, monkeypatch, capsys):
+    real = cap.load_chunks
+
+    def cut(session, project, dataset, location, table, rows, run_id):
+        raise RuntimeError("runner lost")
+
+    monkeypatch.setattr(cap, "load_chunks", cut)
+    with pytest.raises(RuntimeError, match="runner lost"):
+        store.go("2027-01-01T04:17:00", write=True)
+    assert [a["mode"] for a in store.tables[cap.TABLE_ATTEMPTS]] == ["reserved"]
+    monkeypatch.setattr(cap, "load_chunks", real)
+    assert store.go("2027-01-01T10:17:00", write=True) == 0                                   # no replacement capture
+    assert [a["mode"] for a in store.tables[cap.TABLE_ATTEMPTS]] == ["reserved"] and not store.tables.get(cap.TABLE_RAW)
+    out = capsys.readouterr().out
+    assert "window 1 is inconclusive: its capture was reserved and never locked" in out
+    locked, unlocked = cap.taken(None, "p", "d", "US")
+    assert locked == {} and list(unlocked) == [1]
+
+
+def test_k19_a_table_check_outage_stops_the_run(store, monkeypatch):
+    store.outage = True
+    with pytest.raises(RuntimeError, match="HTTP 503"):
+        store.go("2027-01-01T04:17:00", write=True)
+    assert store.loads == []
+
+    class S:
+        def __init__(self, code):
+            self.code = code
+
+        def get(self, url, timeout=None):
+            return Resp({}, status=self.code)
+
+    real = REAL_TABLE_PRESENT
+    assert real(S(200), "p", "d", "t") is True and real(S(404), "p", "d", "t") is False
+    with pytest.raises(RuntimeError, match="table check"):
+        real(S(503), "p", "d", "t")
