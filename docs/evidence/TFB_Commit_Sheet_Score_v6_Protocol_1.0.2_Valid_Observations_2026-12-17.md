@@ -1,0 +1,30 @@
+# Commit sheet - score v6 shadow protocol 1.0.2: prices are valid observations
+
+Date: 2026-12-17. Request: the owner, 17 Dec 2026 13:44 Riyadh: what is agreed with ChatGPT is built. ChatGPT's ruling of the same day on research registry 1.0.3 (#1274): v6 adopts the registry's definition through its own dated amendment before the first formation.
+
+## Why
+
+Research registry 1.0.3 defines a valid observation as a bar with a close above zero and volume above zero, because the provider fills sessions without a trade with zero-volume bars (about one stock bar in seven). The v6 capture read such a filler's price as a price. ChatGPT reproduced it: a zero-volume 999 at d-21 among valid prices of 100 came back as both `px_d21` and `px_high_252`. Both must be 100.
+
+No formation has been sealed (sealing is not armed) and no v6 score, book or return has been computed, so the protocol can still be corrected by a new version with a dated note.
+
+## What changes
+
+| File | Change |
+|---|---|
+| `config/score_v6_shadow_protocol_v1.json` 1.0.2 | Leans on research registry 1.0.3, pinned by its SHA-256 (`6060fecc...`); the trend prices are read from valid observations; executable price, missing bars, locked holdings and exits as registry 1.0.3 for the v6 book, the matched v5 book and the pool comparator alike; a dated amendment record replacing `fa2c5d3e...`. |
+| `scripts/score_v6_capture.py` 1.0.5 | `valid_observation()`; `price_facts()` reads only valid observations: a filler is never a price, a session without a valid one carries the last valid price, the first bar a window needs is the first valid one, the traded close of d is a valid observation on d. The production-binding version is renamed 1.0.3 in the texts. |
+| `scripts/score_v6_shadow.py` 1.0.1 | Accepts the 1.0.2 bytes; no rule changes. |
+| Tests | `test_score_v6_capture.py`: K3b, ChatGPT's 999 case and five more (fails on 1.0.4, passes on 1.0.5). `test_score_v6_protocol.py`: new hash, S11 pins registry 1.0.3 by the current file's bytes, S12 moves the two sections 1.0.2 changed out of the 1.0.0 set with their old digests on record, S15 for 1.0.2. `test_score_v6_shadow.py`: the new pins. |
+
+## Unchanged
+
+The session windows of T1 and T2 (253 and 252 session dates), the eligibility thresholds, the calendar, the four families and their weights, the universe's lines, the books and caps, the baseline, the costs, the capital, the test, the vetoes, the verdicts, the checkpoints and the coverage floor. Sealing stays unarmed.
+
+## Still to do (ChatGPT)
+
+Repeat the coverage dry run with 1.0.5: the collector's scheduled dry run does it at its next slot (04:17 and 10:17 UTC). The 10:17 UTC slot of 17 Dec did not run (GitHub's schedule); the next is 18 Dec 04:17 UTC.
+
+## Rollback
+
+Revert the commit: the protocol returns to 1.0.1 and the collector to 1.0.4. Nothing has been sealed or computed from either.

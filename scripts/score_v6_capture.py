@@ -1,9 +1,9 @@
 """scripts/score_v6_capture.py - the capture of the score v6 shadow protocol.
 
-VERSION 1.0.4 (2026-12-17)
+VERSION 1.0.5 (2026-12-17)
 
 WHAT IT IS
-config/score_v6_shadow_protocol_v1.json (frozen, v1.0.1) compares on paper a
+config/score_v6_shadow_protocol_v1.json (frozen, v1.0.2) compares on paper a
 target-free score (v6) with the live score (v5) over twelve windows. Each
 window starts from one formation: the inputs of every name as they stood after
 the formation close, captured once and never replaced. This script takes that
@@ -49,7 +49,7 @@ inconclusive: nothing is substituted, then or later.
 PRODUCTION'S SCORING RUN (option A's last condition; ChatGPT, 17 Dec)
 A seal qualifies only when production's own full monthly scoring run - pinned
 code, settings, switches and sources, on the formation's closing prices - is
-bound to the formation. That binding is the next build (protocol v1.0.2: a
+bound to the formation. That binding is the next build (protocol v1.0.3: a
 capture triggered by production's publication and bound to its run). Until it
 exists, run_binding() answers "not bound" and no seal qualifies: a seal is still
 locked and recorded, NOT qualified, never qualified on row times alone.
@@ -70,12 +70,17 @@ is caught. 430 calendar days of bars hold at least 290 sessions.
 1.0.4: the calendar, the paginated reader and the table check live in
 scripts/capture_safety.py, shared with january_test_seal; the code is moved
 unchanged and keeps its names here, so nothing this collector does changes.
+1.0.5: protocol 1.0.2 adopts research registry 1.0.3 - prices come from valid
+observations only, a bar with a close and a volume above zero (ChatGPT, 17 Dec:
+a zero-volume 999 at d-21 among valid 100s came back as px_d21 and
+px_high_252). A filler bar is never a price; a session without a valid one
+carries the last valid price; the windows and thresholds are unchanged.
 
 SEALING IS NOT ARMED (ChatGPT, 17 Dec)
 SEALING_ARMED is False. Inside an open window the collector takes only its
 daily dry run: no reservation, no lock, no seal, so window 1 cannot be consumed
 by a capture that cannot qualify. Arming is a reviewed change of this file, made
-only after protocol v1.0.2 binds production's scoring run (run, attempt, both
+only after protocol v1.0.3 binds production's scoring run (run, attempt, both
 source pages, the deployed scorer and its settings throughout the scoring) and
 an end-to-end dry run has shown at least 1,000 matched issuers, a verified
 common data vintage and every check passing.
@@ -152,7 +157,7 @@ from capture_safety import (          # 1.0.4: one copy, shared with january_tes
     ny_moment, nyse_sessions, table_present)
 from capture_safety import is_nyse_session  # noqa: F401 - kept under this name for its tests
 
-__version__ = "1.0.4"
+__version__ = "1.0.5"
 
 TABLE_ATTEMPTS = "v6_capture_attempts"
 TABLE_RAW = "v6_capture_raw"
@@ -310,18 +315,25 @@ def sessions_from(bars: Sequence[Dict[str, Any]], today: str) -> List[str]:
     return sorted({b["date"] for b in bars if (number(b.get("close")) or 0) > 0 and b["date"] <= today})
 
 
+def valid_observation(b: Dict[str, Any]) -> bool:
+    """Research registry 1.0.3 (protocol 1.0.2): a bar counts only with a close above zero and volume above zero.
+    A zero-volume bar - flat or with a range - and a bar whose volume is missing are not observations."""
+    return (number(b.get("close")) or 0) > 0 and (number(b.get("volume")) or 0) > 0
+
+
 def price_facts(bars: Sequence[Dict[str, Any]], sessions: Sequence[str], d: str) -> Dict[str, Any]:
-    """The price fields of a record. A session without a bar carries the last price (the registry's rule); T1
-    needs 253 session dates through d and T2 needs 252, so the name's first bar must be on or before the first of
-    them. The close is the traded close of d: a bar with a close and a volume above zero."""
-    good = sorted((b for b in bars if (number(b.get("close")) or 0) > 0), key=lambda b: b["date"])
+    """The price fields of a record, from valid observations only (registry 1.0.3, protocol 1.0.2). A session
+    without one carries the last valid price (the registry's rule); T1 needs 253 session dates through d and T2
+    needs 252, so the name's first valid observation must be on or before the first of them. The close is the
+    traded close of d. A filler bar the provider writes for a session without a trade never becomes a price."""
+    good = sorted((b for b in bars if valid_observation(b)), key=lambda b: b["date"])
     by_day = {b["date"]: b for b in good}
     out = {"close": None, "px_d": None, "px_d21": None, "px_d252": None, "px_high_252": None, "dollar_volume_63": None}
     if d not in sessions:
         return out
     idx = sessions.index(d)
     today = by_day.get(d)
-    if today is not None and (number(today.get("volume")) or 0) > 0:
+    if today is not None:
         out["close"] = number(today.get("close"))
     first = good[0]["date"] if good else None
 
@@ -426,8 +438,8 @@ def run_binding(session: Any, project: str, dataset: str, location: str, *, clos
                 deadline: Optional[_dt.datetime]) -> Tuple[bool, str]:
     """Is production's full monthly scoring run bound to this formation? Option A's last condition (ChatGPT, 17
     Dec): pinned code, settings, switches and sources on the formation's closing prices, shown by the run itself,
-    not by row times. The binding is the next build (protocol v1.0.2); until then no seal qualifies."""
-    return False, "production's scoring run is not bound to the formation (the binding comes with protocol v1.0.2)"
+    not by row times. The binding is the next build (protocol v1.0.3); until then no seal qualifies."""
+    return False, "production's scoring run is not bound to the formation (the binding comes with protocol v1.0.3)"
 
 
 def row_time(v: Any) -> Optional[_dt.datetime]:

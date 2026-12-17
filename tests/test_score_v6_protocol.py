@@ -1,4 +1,4 @@
-"""The score v6 shadow protocol 1.0.1, frozen 17 Dec 2026 - the rules of a paper comparison, fixed before its first formation.
+"""The score v6 shadow protocol 1.0.2, frozen 17 Dec 2026 - the rules of a paper comparison, fixed before its first formation.
 
 S1  the file is pinned: a change to it is a change to this test, on purpose
 S2  four families at 25% each, the reviewed inputs, and nothing a target, a forecast or the v5 score can reach
@@ -14,6 +14,7 @@ S11 the registry it leans on is the frozen one, and the baseline is the unrepair
 S12 v1.0.1: the amendment names the file it replaces, and twenty sections are 1.0.0's to the byte
 S13 v1.0.1: the revision rules are written here; the January protocol is their source, not their keeper
 S14 v1.0.1: issuer identity, the undefined margin, the peer count, the capture day, the warning line, the fee reserve
+S15 v1.0.2: registry 1.0.3 pinned by its bytes; prices are valid observations; nothing else moved
 """
 import hashlib
 import json
@@ -28,8 +29,8 @@ TEXT = RAW.decode("utf-8")
 
 
 def test_s1_the_file_is_pinned():
-    assert P["version"] == "1.0.1" and P["frozen_on"] == "2026-12-17"
-    assert hashlib.sha256(RAW).hexdigest() == "fa2c5d3eab7f0c82f2f69c6e78a6b75422e5860581dd6c384c43d7e46f906dbf"
+    assert P["version"] == "1.0.2" and P["frozen_on"] == "2026-12-17"
+    assert hashlib.sha256(RAW).hexdigest() == "30846f37fa845d45f857595b4be0201cce0104236d3b269a0ee9b2d9fb398221"
     assert "before the first formation" in P["status"] and "SHA-256 of this file goes into every result" in P["status"]
     assert "new version of this file with a new hash" in P["change_rule"] and "the failures included" in P["change_rule"]
     assert "cannot restart purchases" in P["purpose"] and "no page, pick or order reads it" in P["purpose"]
@@ -145,7 +146,7 @@ def test_s8_the_test():
     assert "47,500th smallest of the 49,999" in b["lower_bound"] and round(0.95 * (b["draws"] + 1)) == 47500
     assert "probability 1/L" in b["sampling"] and "wrapping after the last" in b["sampling"] and "stay together" in b["sampling"]
     assert t["pass"] == "Both one-sided 95% lower bounds strictly above zero."
-    assert P["exits"] == {"scenarios": ["D0", "D1", "D2", "ADVERSE"], "base": "D1", "definitions": "As research registry 1.0.2."}
+    assert P["exits"] == {"scenarios": ["D0", "D1", "D2", "ADVERSE"], "base": "D1", "definitions": "As research registry 1.0.3."}
 
 
 def test_s9_one_decision_and_nothing_rescues_a_failure():
@@ -171,13 +172,9 @@ def test_s10_three_checks_before_any_outcome():
 
 def test_s11_what_it_leans_on_and_what_it_leaves():
     left = P["leaves_unchanged"]
-    # the protocol leans on registry 1.0.2 by its hash; the registry has since been amended (1.0.3, 17 Dec 2026, what a
-    # bar is) and records 1.0.2 as the version it replaced. The frozen protocol is not re-pointed by that.
-    assert left["research_registry"] == {"version": "1.0.2",
-                                         "sha256": "a94b0c2cdfd5af6ad50f69d1228bd88e29087b2c11f0643eb5789d619858d5d2"}
-    registry = json.loads((ROOT / "config" / "research_registry_v1.json").read_text(encoding="utf-8"))
-    replaced = {a["version"]: a["replaces_sha256"] for a in registry["amendments"]}
-    assert replaced["1.0.3"] == left["research_registry"]["sha256"]
+    registry = (ROOT / "config" / "research_registry_v1.json").read_bytes()
+    assert left["research_registry"] == {"version": "1.0.3", "sha256": hashlib.sha256(registry).hexdigest()}
+    assert json.loads(registry.decode("utf-8"))["version"] == "1.0.3"
     assert "switched off by default" in left["live_scorer"] and "unrepaired 5.12.0" in left["live_scorer"]
     pin = P["baseline_v5"]["pin"]
     assert pin["scorer"] == "core/scoring.py 5.12.0" and pin["commit"].startswith("167307a7") and len(pin["commit"]) == 40
@@ -187,11 +184,13 @@ def test_s11_what_it_leans_on_and_what_it_leaves():
     assert "its own screens" in P["incumbent"] and "simulated orders" in P["incumbent"]
 
 
+# 1.0.2 changed two of 1.0.0's sections, on purpose (S15): leaves_unchanged (the registry pin, 1.0.0 digest
+# 182849715edb9201489d0feb884dc142b26718564cae749aa3eb5765b5533c90) and exits (its definitions, 1.0.0 digest
+# e8ba72a5ffeef5b87a325588f6123f9d74c135319370c42d5cf217c444ba34ec). The other eighteen are 1.0.0's to the byte.
 UNCHANGED_SINCE_1_0_0 = {
     "purpose": "758253d272871c0ac0a846431284d0940b63f0e8c7f79a8bc0846c1987da6892",
     "authority": "d49d69bcb0334222727b358b2f1769bd3db30304a05ddff726ba064429a3b5eb",
     "change_rule": "e88117e05698da30b25f3794d942a7c656011d5ab4938b92cbddbfbb81948604",
-    "leaves_unchanged": "182849715edb9201489d0feb884dc142b26718564cae749aa3eb5765b5533c90",
     "books": "981bdf45bc00f73a167b4f057f83ed4e8482665a9babaa08ba94599d8d9e1ed7",
     "baseline_v5": "4d883d100cfba9ca045a5eb6dbe94ef0977f026c72cd9a135cc52b4a822119a5",
     "incumbent": "75a8201ea5a63d67058cb3b116fd5e38c15846c7c5630e908da41b94b9026a77",
@@ -200,7 +199,6 @@ UNCHANGED_SINCE_1_0_0 = {
     "costs": "528beb684c95a2257a820bd58e2a0b82425d497bb44890c92ab554e4e7e18258",
     "capital": "fed5638059a40ca2a9dfa4eee9351c23ae72614eb49244da623239edeff2829c",
     "benchmarks": "32ddae13cfc2a35d3aaaa51661267a6bed1d6e80b2a854d25dc9793650477551",
-    "exits": "e8ba72a5ffeef5b87a325588f6123f9d74c135319370c42d5cf217c444ba34ec",
     "test": "bd3f183867a4ddccfae058b3b9a7be0e366d268ebd546e5704219053bc1448d1",
     "vetoes": "ea2aa74fe57babf10ad488e398b408e4624eb9deb8ed7850632b861b3d85c055",
     "verdicts": "baa8ea13ef6a0f90a58a1dd1a252238774a55e7abce8acf20006083ce6dc3b73",
@@ -216,18 +214,19 @@ def _canon(obj):
 
 
 def test_s12_the_amendment_and_what_it_left_alone():
-    (a,) = P["amendments"]
+    a, _second = P["amendments"]
     assert (a["version"], a["date"]) == ("1.0.1", "2026-12-17")
     assert a["replaces_sha256"] == "661d1446ad92a0598785ca34df8ac7a1be8a2bec2228146848997ef9aed1c9db"
     assert "No formation was sealed" in a["before"] and "no returns" in a["before"] and len(a["changes"]) == 12
     assert "Amended to 1.0.1 the same day, still before the first formation" in P["status"]
-    assert len(UNCHANGED_SINCE_1_0_0) == 20
+    assert len(UNCHANGED_SINCE_1_0_0) == 18
     for section, pin in UNCHANGED_SINCE_1_0_0.items():
         assert _canon(P[section]) == pin, section                                    # the same bytes as 1.0.0
     for word in ("weights", "books and caps", "baseline", "calendar", "costs", "capital", "test", "vetoes", "verdicts", "checkpoints", "coverage floor"):
         assert word in a["unchanged"], word
     assert set(P) - set(UNCHANGED_SINCE_1_0_0) == {"protocol", "version", "frozen_on", "status", "amendments", "universe", "coverage",
-                                                    "peers", "score", "information", "execution", "result_binding"}
+                                                    "peers", "score", "information", "execution", "result_binding",
+                                                    "leaves_unchanged", "exits"}
     assert P["coverage"]["min_issuers"] == 1000 and P["universe"]["market_value_min_usd"] == 2_000_000_000
     assert [P["score"]["families"][k]["weight"] for k in ("trend", "quality", "revisions", "value")] == [0.25] * 4
 
@@ -269,3 +268,27 @@ def test_s14_what_the_amendment_added():
     assert "n x formation close + cost(n) is no more than the slot's budget" in fee
     assert "absolute net change of shares" in fee and "no change of shares costs nothing" in fee
     assert "altered or exchanged fail the third check" in P["result_binding"] and "in another order pass" in P["result_binding"]
+
+
+def test_s15_version_1_0_2_adopts_registry_1_0_3_and_nothing_else():
+    """ChatGPT, 17 Dec 2026: v6 adopts research registry 1.0.3 through its own dated amendment before the first
+    formation, pinned to the registry's bytes, keeping v6's own windows, thresholds and calendar, and applying the
+    observation definition to v6, the matched v5 and the pool comparator alike."""
+    first, second = P["amendments"]
+    assert (second["version"], second["date"]) == ("1.0.2", "2026-12-17")
+    assert second["replaces_sha256"] == "fa2c5d3eab7f0c82f2f69c6e78a6b75422e5860581dd6c384c43d7e46f906dbf"   # 1.0.1
+    assert "No formation was sealed" in second["before"] and "999" in second["why"] and len(second["changes"]) == 4
+    assert "and to 1.0.2 the same day, still before it" in P["status"]
+    for word in ("253 and 252 session dates", "eligibility thresholds", "calendar", "weights", "books and caps",
+                 "baseline", "costs", "test", "vetoes", "verdicts", "coverage floor"):
+        assert word in second["unchanged"], word
+    assert "valid observations only" in P["score"]["families"]["trend"]["prices"]
+    assert "research registry 1.0.3" in P["score"]["families"]["trend"]["prices"]
+    assert P["execution"]["conventions"] == ("Executable price, missing bars, locked holdings and exits as research registry "
+                                            "1.0.3, for the v6 book, the matched v5 book and the pool comparator alike.")
+    assert P["exits"]["definitions"] == "As research registry 1.0.3."
+    assert P["score"]["families"]["trend"]["sessions"].startswith("T1 needs 253 session dates through d, T2 needs 252")
+    assert "volume above zero" in P["universe"]["price_rule"]
+    assert first["version"] == "1.0.1" and len(first["changes"]) == 12                   # the record of 1.0.1 stands
+    assert "1.0.2" not in TEXT.replace('"version": "1.0.2"', "").replace("to 1.0.2 the same day", "") \
+        .replace("announced as 1.0.2", "")                                               # no other mention of 1.0.2

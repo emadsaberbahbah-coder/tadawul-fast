@@ -15,7 +15,7 @@ K10 the manifest carries counts and digests, never a symbol
 K11 the workflow and the CI list
 K15 query_all(): waits for the job, follows every page, refuses a short read, an error or a page without a job
 K16 v5 needs a row of production's full run: a quote-only refresh (preserved) keeps an old score and is refused;
-    no seal qualifies until production's scoring run is bound to the formation (protocol v1.0.2)
+    no seal qualifies until production's scoring run is bound to the formation (protocol v1.0.3)
 K17 the frozen NYSE calendar: its closures, the last completed session, and a span outside the table
 K18 the reservation: an interruption between reservation and lock leaves the window inconclusive, never replaced
 K19 an outage of BigQuery's table check stops the run; it is never read as "no lock"
@@ -198,6 +198,38 @@ def test_k3_price_fields():
     assert cap.price_facts(bars, SESS, "2026-12-26")["close"] is None                         # not a session
 
 
+def test_k3b_a_filler_bar_never_becomes_a_price():
+    """ChatGPT, 17 Dec (protocol 1.0.2, registry 1.0.3): a zero-volume price of 999 at d-21 among valid prices of
+    100 returned 999 for px_d21 and px_high_252; both must be 100. A bar counts only with volume above zero."""
+    idx = len(SESS) - 1
+    bars = mk_bars(base=100.0)
+    filler = [dict(b, close=999.0, adj_close=999.0, open=999.0, volume=0.0) if b["date"] == SESS[idx - 21] else b
+              for b in bars]
+    f = cap.price_facts(filler, SESS, FORMATION)
+    assert f["px_d21"] == 100.0 and f["px_high_252"] == 100.0 and f["px_d"] == 100.0 and f["close"] == 100.0
+    missing = [dict(b, close=999.0, adj_close=999.0, volume=None) if b["date"] == SESS[idx - 21] else b for b in bars]
+    assert cap.price_facts(missing, SESS, FORMATION)["px_d21"] == 100.0             # no volume: not an observation
+    ranged = [dict(b, close=999.0, adj_close=999.0, open=900.0, volume=0) if b["date"] == SESS[idx - 21] else b
+              for b in bars]
+    assert cap.price_facts(ranged, SESS, FORMATION)["px_high_252"] == 100.0         # a range does not make it one
+    today = cap.price_facts(mk_bars(base=100.0, last_volume=0), SESS, FORMATION)
+    assert today["close"] is None and today["px_d"] is None                         # no valid observation on d
+    early = [dict(b, volume=0.0) if b["date"] <= SESS[idx - 252] else b for b in bars]
+    assert cap.price_facts(early, SESS, FORMATION)["px_d252"] is None               # the first valid one is too late
+    flat = [dict(b, close=100.0 + i, adj_close=100.0 + i, volume=1000.0 if i % 2 else 0.0)
+            for i, b in enumerate(bars)]
+    f = cap.price_facts(flat, SESS, FORMATION)
+    assert f["dollar_volume_63"] == statistics_median_valid(flat[-63:])
+    assert cap.valid_observation({"close": 1.0, "volume": 1.0})
+    for b in ({"close": 0, "volume": 1}, {"close": 1, "volume": 0}, {"close": 1, "volume": None}, {"close": 1}):
+        assert not cap.valid_observation(b)
+
+
+def statistics_median_valid(bars):
+    import statistics
+    return statistics.median(b["close"] * b["volume"] if b["volume"] > 0 else 0.0 for b in bars)
+
+
 def statistics_median(bars):
     import statistics
     return statistics.median(b["close"] * b["volume"] for b in bars)
@@ -330,7 +362,7 @@ def store(monkeypatch):
     monkeypatch.setattr(cap, "table_present", st.table_exists)
     monkeypatch.setattr(asd, "run_query", lambda *a, **k: pytest.fail("the collector reads through query_all only"))
     monkeypatch.setattr(cap, "query_all", st.run_query)
-    st.bound = True                                       # production's run bound (the v1.0.2 binding, stood in for)
+    st.bound = True                                       # production's run bound (the v1.0.3 binding, stood in for)
     monkeypatch.setattr(cap, "SEALING_ARMED", True)       # the seal path, as it will run once armed (K20: not armed)
     real_binding = cap.run_binding
     monkeypatch.setattr(cap, "run_binding", lambda *a, **k: (True, "") if st.bound else real_binding(*a, **k))
@@ -396,7 +428,7 @@ def test_k11_workflow_and_ci():
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_score_v6_capture.py \\") == 1
-    assert cap.__version__ == "1.0.4" and "VERSION 1.0.4 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    assert cap.__version__ == "1.0.5" and "VERSION 1.0.5 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
     import capture_safety as cs                                       # 1.0.4: one copy of the calendar, reader and table check
     assert cap.NYSE_CLOSURES is cs.NYSE_CLOSURES and cap.nyse_sessions is cs.nyse_sessions
     assert REAL_TABLE_PRESENT is cs.table_present and cap.last_completed_session is cs.last_completed_session
@@ -547,7 +579,7 @@ def test_k16_v5_needs_a_full_run_and_a_bound_scoring_run(store, capsys):
     _, lock, result = store.tables[cap.TABLE_ATTEMPTS]
     assert lock["sealed"] and lock["v5_run_bound"] is False and result["v5_valid"] and result["pooled"] == 60
     assert not result["qualified"] and result["v5_run_bound"] is False
-    assert result["reason"] == "locked, NOT qualified: production's scoring run is not bound to the formation (the binding comes with protocol v1.0.2)"
+    assert result["reason"] == "locked, NOT qualified: production's scoring run is not bound to the formation (the binding comes with protocol v1.0.3)"
     assert json.loads(result["manifest"])["v5"]["run_bound"] is False
     out = capsys.readouterr().out
     assert "production's scoring run NOT bound" in out and "the window's capture is NOT qualified" in out

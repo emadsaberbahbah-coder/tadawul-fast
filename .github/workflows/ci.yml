@@ -2,7 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.178 (2026-12-17) -- THE RESEARCH REGISTRY 1.0.3
+# VERSION 1.1.180 (2026-12-17) -- THE SCORE V6 PROTOCOL 1.0.2
+#
+# v1.1.180: no new test file. config/score_v6_shadow_protocol_v1.json is
+# amended to 1.0.2 before the first formation: it leans on research registry
+# 1.0.3 and reads prices from valid observations only (a close and a volume
+# above zero). scripts/score_v6_capture.py 1.0.5 reads them that way;
+# scripts/score_v6_shadow.py 1.0.1 accepts the new bytes.
+#
+# v1.1.178 (2026-12-17) -- THE RESEARCH REGISTRY 1.0.3
 #
 # v1.1.178: no new test file. config/research_registry_v1.json is amended to
 # 1.0.3 before any return: a bar counts for eligibility, the missing-bar
