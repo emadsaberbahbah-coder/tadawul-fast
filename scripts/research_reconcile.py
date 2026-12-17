@@ -94,6 +94,7 @@ TABLE_RECON = "research_reconciliations"
 QUERY_LABEL = "research-reconcile"
 UTC = _dt.timezone.utc
 SPLIT_UP, SPLIT_DOWN, ADJ_STILL = 1.8, 0.55, 0.15
+_RENAMED = r"_(?:[Oo][Ll][Dd])[0-9]*"           # the provider's suffix for a code given up by an earlier issuer
 STATES = ("ok", "ok_empty", "no_data", "unreadable", "failed", "other", "not_read")
 BLOCKS = ("not_yet_read", "unreadable_or_failed", "integrity", "isin_groups_unlinked")
 
@@ -327,8 +328,8 @@ g AS (SELECT isin, COUNT(*) AS c, LOGICAL_OR(delisted) AND LOGICAL_OR(NOT delist
              COUNT(DISTINCT tier) AS tiers,
              ARRAY_AGG(STRUCT(symbol, tier, delisted) ORDER BY symbol) AS codes
       FROM lst WHERE isin IS NOT NULL AND TRIM(isin) != '' GROUP BY isin HAVING COUNT(*) > 1),
-old AS (SELECT code, REGEXP_EXTRACT(code, r'^(.*?)_(?:[Oo][Ll][Dd])[0-9]*$') AS base FROM lst
-        WHERE REGEXP_CONTAINS(code, r'_(?:[Oo][Ll][Dd])[0-9]*$')),
+old AS (SELECT code, REGEXP_EXTRACT(code, r'^(.*?){_RENAMED}$') AS base FROM lst
+        WHERE REGEXP_CONTAINS(code, r'{_RENAMED}$')),
 held AS (SELECT DISTINCT code FROM lst),
 r AS (SELECT o.base, ARRAY_AGG(o.code ORDER BY o.code) AS renamed, LOGICAL_OR(h.code IS NOT NULL) AS held_again
       FROM old o LEFT JOIN held h ON h.code = o.base GROUP BY o.base)"""
@@ -441,8 +442,9 @@ def blocks_of(report: Dict[str, Any]) -> List[str]:
         out.append("not_yet_read")
     if any(c["unreadable"] or c["failed"] or c["other"] for c in cov):
         out.append("unreadable_or_failed")
-    if any(r[k] for r in report["integrity"] for k in INTEGRITY_BLOCKING) or any(c["ok_empty"] for c in cov):
-        out.append("integrity")
+    if any(r[k] for r in report["integrity"] for k in INTEGRITY_BLOCKING) or any(c["ok_empty"] for c in cov) \
+            or any(r["ok_nonempty"] != r["ok_fetches"] for r in report["integrity"]):
+        out.append("integrity")                  # an accepted fetch with no bars, on the list or off it, is one
     if report["identity"]["isin_groups"]:      # no link is recorded yet: every group is open
         out.append("isin_groups_unlinked")
     return out
@@ -507,6 +509,7 @@ def check_exceptions(report: Dict[str, Any], rows: List[Dict[str, Any]]) -> None
     n = {k: 0 for k in EXCEPTION_KINDS}
     seen = set()
     members = renamed = held = 0
+    grouped: set = set()
     for r in rows:
         kind, key = r.get("kind"), r.get("key")
         if kind not in n or not key or (kind, key) in seen:
@@ -521,13 +524,17 @@ def check_exceptions(report: Dict[str, Any], rows: List[Dict[str, Any]]) -> None
             if not _ISIN.fullmatch(key) or not isinstance(detail, list) or len(detail) < 2 \
                     or not all(_member(m) for m in detail) or len({m["symbol"] for m in detail}) != len(detail):
                 raise RuntimeError("an ISIN group's row is not a group of two or more codes")
+            if grouped & {m["symbol"] for m in detail}:
+                raise RuntimeError("a code is in more than one ISIN group")
+            grouped |= {m["symbol"] for m in detail}
             members += len(detail)
         elif kind == "renamed_code":
             codes = detail.get("renamed") if isinstance(detail, dict) else None
-            if not isinstance(codes, list) or not codes or not all(isinstance(c, str) and c.startswith(key + "_")
-                                                                    for c in codes) \
+            pattern = re.compile(re.escape(key) + _RENAMED)
+            if not isinstance(codes, list) or not codes or len(set(map(str, codes))) != len(codes) \
+                    or not all(isinstance(c, str) and pattern.fullmatch(c) for c in codes) \
                     or not isinstance(detail.get("held_again"), bool):
-                raise RuntimeError("a renamed code's row does not list its renamed codes")
+                raise RuntimeError("a renamed code's row does not list its distinct renamed codes")
             renamed += len(codes)
             held += int(detail["held_again"])
         else:

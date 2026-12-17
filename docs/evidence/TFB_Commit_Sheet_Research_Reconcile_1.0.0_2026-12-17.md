@@ -17,7 +17,7 @@ Read only on the research tables. Nothing here ranks a name, measures a return o
 | `tests/test_research_reconcile.py` | 63 tests (C1 to C13), the archive faked; no real share appears. Ten mutations of the corrections, all caught. |
 | `scripts/research_history.py` 1.0.1 | The volume column's description, in ChatGPT's wording: "Provider-reported volume; split-adjustment basis verified separately." Description only. |
 | `scripts/verify_deployment.py` | Pins `("research_history", "1.0.1")` and `("research_reconcile", "1.0.0")`. |
-| `.github/workflows/ci.yml` 1.1.177 | Runs the new test file. |
+| `.github/workflows/ci.yml` 1.1.181 | Runs the new test file. |
 
 ## Corrections from ChatGPT's review (17 Dec), made before the first merge
 
@@ -29,6 +29,11 @@ Read only on the research tables. Nothing here ranks a name, measures a return o
 
 4. Totals: names carrying bars in the bar check must equal the accepted fetches with bars (integrity `ok_nonempty`), and those must equal coverage `ok` plus accepted names with bars off the list, for stocks and funds. A null, empty, negative or fractional count is refused rather than read as zero.
 5. The private list: one row a (kind, key); every detail must parse and have its kind's shape (an ISIN group: a valid ISIN and two or more distinct codes, each with tier and list; a renamed code: its renamed codes, all of the form base_..., and whether the base is held again; an unreadable or failed name: a provider code with its tier and list); and the members must add up - group codes to the ISIN-group code count, renamed codes to the renamed-code count, held-again flags to the held-again count.
+
+## Third review (ChatGPT, 17 Dec), two small corrections
+
+6. An accepted fetch with no bars is an integrity item wherever it is - on the list or off it, stock or fund: integrity `ok_nonempty` must equal `ok_fetches`.
+7. Members are unique: a renamed list holds distinct codes, each the base followed by the provider's suffix (`_old`, `_old1` and so on); no code is in two ISIN groups.
 
 ## What the report holds (counts only)
 

@@ -453,11 +453,15 @@ def test_c12_a_track_missing_from_the_bar_check_publishes_nothing(arc):
 
 
 # --------------------------------------------------------------------------- C13
+def _group(i):
+    return GROUP.replace("ZQG1", f"ZQG{i}A").replace("ZQG2", f"ZQG{i}B")
+
+
 def _isin(a, n=1):
     a.answers["identity"][0]["isin_groups"] = str(n)
     a.answers["identity"][0]["isin_group_codes"] = str(2 * n)
     for i in range(n):
-        a.answers["exceptions"].append({"kind": "isin_group", "key": f"US000000000{i}", "detail": GROUP})
+        a.answers["exceptions"].append({"kind": "isin_group", "key": f"US000000000{i}", "detail": _group(i)})
 
 
 @pytest.mark.parametrize("change", [
@@ -480,6 +484,12 @@ def _isin(a, n=1):
     lambda a: (_isin(a), a.answers["exceptions"][-1].update(detail=GROUP.replace("ZQG2", "ZQG1"))),
     lambda a: (_isin(a), a.answers["exceptions"][-1].update(detail=GROUP.replace('"tier":1', '"tier":3', 1))),
     lambda a: (_isin(a), a.answers["identity"][0].update(isin_group_codes="3")),
+    # ChatGPT, 17 Dec (second recheck): a code twice in one renamed list, a code in two ISIN groups
+    lambda a: (a.answers["exceptions"][0].update(detail='{"renamed":["ZQOLD_old","ZQOLD_old"],"held_again":true}'),
+               a.answers["identity"][0].update(renamed_codes="2")),
+    lambda a: a.answers["exceptions"][0].update(detail='{"renamed":["ZQOLD_older"],"held_again":true}'),
+    lambda a: a.answers["exceptions"][0].update(detail='{"renamed":["ZQOLD_x"],"held_again":true}'),
+    lambda a: (_isin(a, 2), a.answers["exceptions"][-1].update(detail=_group(0))),
     lambda a: (move(a, "coverage", "unreadable"),
                a.answers["exceptions"].append({"kind": "unreadable", "key": "ZQX.US", "detail": "{}"})),
     lambda a: (move(a, "coverage", "failed"),
@@ -524,6 +534,23 @@ def test_c14_names_with_bars_must_match_the_accepted_fetches_with_bars(arc, caps
     assert arc.go("--write") == 1
     assert why in capsys.readouterr().err
     assert arc.loads == [] and not arc.out.exists()
+
+
+@pytest.mark.parametrize("track", [0, 1])
+def test_c14_an_accepted_fetch_without_bars_off_the_list_is_an_integrity_item(arc, track):
+    """ChatGPT, 17 Dec (second recheck): 22 accepted stock fetches, 21 with bars and one empty off the list, passed."""
+    _bump(arc, "integrity", track, "ok_fetches")
+    _bump(arc, "off", 0, "stock_off_ok" if track else "fund_off_ok")
+    if track:
+        _bump(arc, "off", 0, "stock_off")
+    assert arc.go() == 0
+    assert arc.report()["blocks"] == ["integrity"]
+
+
+def test_c13_renamed_codes_of_the_provider_forms_are_accepted(arc):
+    arc.answers["exceptions"][0]["detail"] = '{"renamed":["ZQOLD_old","ZQOLD_old1","ZQOLD_OLD2"],"held_again":true}'
+    arc.answers["identity"][0]["renamed_codes"] = "3"
+    assert arc.go("--write") == 0
 
 
 def test_c14_an_off_list_name_with_bars_is_counted(arc):
