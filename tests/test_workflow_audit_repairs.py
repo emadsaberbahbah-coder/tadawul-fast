@@ -131,6 +131,27 @@ class BaselineLifecycleTests(unittest.TestCase):
         self.assertEqual(off.exit_code, 2)
         self.assertFalse(off.stale_reverified)
 
+    # ---- audit_provider_target_coverage 1.3.1: an acceptance defines the reference's pages ----
+    def test_acceptance_after_narrowing_the_pages_restarts_a_reference_that_can_renew(self):
+        wide = {**self.base, "generated_at_utc": "2020-01-01T00:00:00+00:00",
+                "pages": {**self.base["pages"], "ML": {"share_pct": 44.7, "rows": 200, "provider": 89}}}
+        self.save_base(wide)
+        plain = ptc.audit_pages({"GM": grid(48)}, wide, self.cfg, bootstrap=True)    # 17 Dec: passed, wrote nothing
+        self.assertEqual(plain.exit_code, 0)
+        self.assertEqual(ptc.save_last_good(self.path, plain, "***"), "unchanged")
+        accepted = ptc.audit_pages({"GM": grid(48)}, wide, self.cfg, bootstrap=True, accept=True)
+        self.assertEqual(accepted.exit_code, 0)
+        self.assertEqual(ptc.save_last_good(self.path, accepted, "***"), "written")
+        new = json.loads(Path(self.path).read_text())
+        self.assertEqual(new["pages"], {"GM": {"share_pct": 48.0, "rows": 200, "provider": 96}})
+        self.assertIn("dropped from the reference (not audited): ML", accepted.baseline_update_detail)
+        later = ptc.audit_pages({"GM": grid(47)}, new, self.cfg)                       # a dip inside tolerance renews
+        self.assertEqual(later.exit_code, 0)
+        self.assertEqual(ptc.save_last_good(self.path, later, "***"), "written")
+        self.assertEqual(json.loads(Path(self.path).read_text())["pages"]["GM"]["share_pct"], 48.0)
+        widened = ptc.audit_pages({"GM": grid(48), "ML": grid(40)}, new, self.cfg)    # a page added back is not trusted
+        self.assertNotEqual(widened.exit_code, 0)
+
     def test_stale_reference_with_a_small_page_or_another_control_is_not_reverified(self):
         base = {**self.base, "generated_at_utc": "2020-01-01T00:00:00+00:00",
                 "pages": {"GM": {"share_pct": 50.0, "rows": 40, "provider": 20}}}
