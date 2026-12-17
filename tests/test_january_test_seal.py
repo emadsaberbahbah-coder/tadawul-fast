@@ -1,4 +1,4 @@
-"""january_test_seal 1.0.2 - the sealed snapshot of the January test.
+"""january_test_seal 1.1.0 - the sealed snapshot of the January test.
 
 Every symbol here is invented (ZQ...). No real share, book or ranking appears.
 
@@ -29,6 +29,20 @@ S24  the pin, the workflow and the append-only source
 S25  v1.0.1: a section answered with a text is absent; the latest record of the period, never a stale one
 S26  v1.0.1: an answer that cannot be read fails its own name only; a stop says where, and names no symbol
 S27  v1.0.2: the issuer's country is the headquarters address; a foreign primary listing; an unverified zero
+S28  v1.1.0: the calendar is NYSE's, to the last completed session, or nothing is read
+S29  v1.1.0: an outage, a slow answer or a short read is never "no seal"
+S30  v1.1.0: an attempt that failed while reading is proven incomplete: retried, and disclosed
+S31  v1.1.0: the failure limit counts the names read, not the list
+S32-S37 v1.1.0 (ChatGPT's Q-C2 rule and recheck): an interrupted attempt that cannot be proven incomplete makes the
+     cohort inconclusive; inputs are stored and locked before ranking and a crash after the lock is finished from
+     those inputs only; a lock that does not match is never sealed; a seal that cannot be read stops the run; an
+     error answer is a failure
+S38-S41 v1.1.0 (ChatGPT's second recheck): a failure after every name answered is inconclusive, one name short is
+     retried; a resume only under the lock's own protocol and code; stored names must be the locked ranking; inner
+     answer shapes; a seal only as its digest and identity say (S36)
+S42-S43 v1.1.0 (third recheck): every column of a stored name is checked; an answer counts when it arrives
+S44-S46 v1.1.0 (third recheck): raw answers re-hashed before a resume; nested errors; one protocol and code for both cohorts
+S47-S51 v1.1.0 (fourth recheck): every write made once under a job-id chain; errors inside lists
 """
 import datetime as dt
 import io
@@ -44,6 +58,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import archive_symbol_deep as asd  # noqa: E402
+import capture_safety as cs  # noqa: E402
 import january_test_seal as jt  # noqa: E402
 
 UTC = dt.timezone.utc
@@ -60,12 +75,8 @@ def proto(**over):
 
 
 def sessions(n=300, last=PRICE_DATE):
-    out, d = [], dt.date.fromisoformat(last)
-    while len(out) < n:
-        if d.weekday() < 5:
-            out.append(d.isoformat())
-        d -= dt.timedelta(days=1)
-    return out[::-1]
+    """NYSE's sessions (1.1.0: the calendar listing must hold exactly these)."""
+    return cs.nyse_sessions(last, n)
 
 
 SESS = sessions()
@@ -104,8 +115,12 @@ class Clock:
 
 
 class FakeSource:
-    def __init__(self, bars, funds, cal=None):
+    def __init__(self, bars, funds, cal=None, cutoff=None):
         self.b, self.f, self.cal, self.calls = bars, funds, cal if cal is not None else mk_bars(), []
+        self.cutoff = cutoff                                   # a run before the last bar sees the bars to its own day
+
+    def _cut(self, bars):
+        return [b for b in bars if self.cutoff is None or b["date"] <= self.cutoff]
 
     def _ans(self, status, obj):
         return {"status": status, "text": json.dumps(obj) if status == "ok" else "", "http": 200, "tries": 1,
@@ -115,9 +130,12 @@ class FakeSource:
     def bars(self, symbol):
         self.calls.append(("bars", symbol))
         if symbol == "SPY":
-            return self._ans("ok", {"bars": self.cal, "splits": []})
+            return self._ans("ok", {"bars": self._cut(self.cal), "splits": []})
         v = self.b.get(symbol, "no_data")
-        return self._ans(v, None) if isinstance(v, str) else self._ans("ok", v if isinstance(v, dict) else {"bars": v, "splits": []})
+        if isinstance(v, str):
+            return self._ans(v, None)
+        v = dict(v) if isinstance(v, dict) else {"bars": v, "splits": []}
+        return self._ans("ok", dict(v, bars=self._cut(v["bars"])))
 
     def fundamentals(self, symbol):
         self.calls.append(("fundamentals", symbol))
@@ -163,7 +181,7 @@ def row(res, sym):
 # --------------------------------------------------------------------------- S1
 def test_s1_protocol_is_a_draft_with_two_cohorts_of_twenty_sessions():
     p, digest = jt.load_protocol()
-    assert p["status"] == "draft" and p["version"] == "0.9.2"
+    assert p["status"] == "draft" and p["version"] == "0.9.3"
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
     assert digest == jt.sha(jt.PROTOCOL_PATH.read_bytes())
     assert [c["id"] for c in p["cohorts"]] == [1, 2]
@@ -471,13 +489,15 @@ def test_s14_a_seal_needs_the_cohorts_price_date_and_an_end_before_the_deadline(
     assert not res["complete"] and res["reason"] == "the capture ended after the deadline"
     crawl = Clock(dt.datetime(2026, 12, 31, 22, 0, tzinfo=UTC), step=900.0)    # more than nine hours
     res, _ = run_capture(names, bars, funds, p=p, mode="dry_run", clock=crawl)
-    assert not res["complete"] and "hours; the limit is 6" in res["reason"]
+    assert not res["complete"] and "stopped reading after 2.5 hours (the limit)" in res["reason"]   # 1.1.0
+    assert res["counts"]["candidates"] == 36 and "of 36 names read" in res["reason"]
 
 
 # --------------------------------------------------------------------------- the archive, in memory
 class Store:
     def __init__(self, names):
         self.names, self.tables, self.loads, self.hook = names, {}, [], None
+        self.jobs, self.fail = {}, {}
 
     def table_exists(self, session, project, dataset, table):
         return table in self.tables
@@ -487,10 +507,11 @@ class Store:
         self.tables.setdefault(table, [])
         return True
 
-    def load(self, session, project, dataset, location, table, day, rows, run_id, schema=None,
-             disposition="WRITE_TRUNCATE", **_kw):
-        assert disposition == "WRITE_APPEND" and day is None and schema is jt.TABLES[table][0]
-        fields = {f["name"]: f for f in schema}
+    # 1.1.0: BigQuery's load jobs, by id. self.fail[table] lists what happens to that table's next loads:
+    # "before" (the run dies before the write), "after" (the write is made, then the run dies), "delayed" (the client
+    # times out; the job is still running and completes when it is next looked at), "failed" (the job ends in error)
+    def _apply(self, table, rows):
+        fields = {f["name"]: f for f in jt.TABLES[table][0]}
         for r in rows:
             assert set(r) <= set(fields), sorted(set(r) - set(fields))
             assert all(r.get(n) is not None for n, f in fields.items() if f["mode"] == "REQUIRED"), table
@@ -498,10 +519,62 @@ class Store:
         self.loads.append(table)
         if self.hook:
             self.hook(table)
-        return len(rows)
+
+    def job_get(self, session, project, location, job_id):
+        j = self.jobs.get(job_id)
+        if j is None:
+            return None
+        if j["state"] == "RUNNING":
+            self._apply(j["table"], j["rows"])
+            j["state"] = "DONE"
+        out = {"status": {"state": j["state"]}, "statistics": {"load": {"outputRows": len(j["rows"])}}}
+        if j.get("error"):
+            out["status"]["errorResult"] = {"message": "failed"}
+        return out
+
+    def load_job(self, session, project, dataset, location, table, rows, job_id, sleep, clock):
+        assert re.fullmatch(r"[A-Za-z0-9_-]{1,1024}", job_id), job_id
+        if job_id in self.jobs:                                       # BigQuery: 409, the existing job is awaited
+            return self.job_get(session, project, location, job_id)
+        todo = self.fail.get(table) or []
+        how = todo.pop(0) if todo else None
+        if how == "before":
+            raise RuntimeError("the runner died before the write")
+        if how == "delayed":
+            self.jobs[job_id] = {"state": "RUNNING", "table": table, "rows": rows}
+            raise RuntimeError("load: the client timed out")
+        if how == "failed":
+            self.jobs[job_id] = {"state": "DONE", "table": table, "rows": rows, "error": True}
+            return self.job_get(session, project, location, job_id)
+        self._apply(table, rows)
+        self.jobs[job_id] = {"state": "DONE", "table": table, "rows": rows}
+        if how == "after":
+            raise RuntimeError("the runner died after the write")
+        return self.job_get(session, project, location, job_id)
 
     def run_query(self, session, project, location, sql):
         attempts = self.tables.get(jt.TABLE_ATTEMPTS, [])
+        if sql.startswith("SELECT capture_id, mode"):                  # 1.1.0: the window's earlier attempts
+            cid = int(re.search(r"cohort = (\d+)", sql).group(1))
+            return [dict(a) for a in sorted(attempts, key=lambda a: a["started_at"]) if a["cohort"] == cid]
+        if "TO_HEX(SHA256(payload))" in sql:                         # 1.1.0: a capture's raw answers, re-hashed
+            want = re.search(r"capture_id = '([^']+)'", sql).group(1)
+            return [{"grp": r["grp"], "symbol": r["symbol"], "status": r["status"],
+                     "payload_sha256": r["payload_sha256"],
+                     "ok": "true" if (r["payload"] is None and r["payload_sha256"] is None) or (
+                         r["payload"] is not None and jt.sha(r["payload"].encode("utf-8")) == r["payload_sha256"])
+                     else "false"}
+                    for r in self.tables.get(jt.TABLE_RAW, []) if r["capture_id"] == want and r["grp"] != "inputs"]
+        if "grp = 'inputs'" in sql:                                    # 1.1.0: the locked inputs of one capture
+            want = re.search(r"capture_id = '([^']+)'", sql).group(1)
+            return [{"payload": r["payload"], "payload_sha256": r["payload_sha256"]}
+                    for r in self.tables.get(jt.TABLE_RAW, []) if r["capture_id"] == want and r["grp"] == "inputs"]
+        if jt.TABLE_NAMES in sql and "WHERE capture_id = '" in sql:     # 1.1.0: a capture's stored names
+            want = re.search(r"capture_id = '([^']+)'", sql).group(1)
+            return [{k: (None if r.get(k) is None else str(r.get(k)).lower() if isinstance(r.get(k), bool)
+                         else str(r.get(k))) for k in jt.NAME_FIELDS}        # BigQuery answers in text
+                    for r in self.tables.get(jt.TABLE_NAMES, [])
+                    if r["capture_id"] == want]
         if jt.UNIVERSE_TABLE in sql:
             return [{"symbol": n["symbol"], "cap": str(n["list_market_cap"]), "px": str(n["list_price"]),
                      "snap": "2026-12-30"} for n in self.names]
@@ -510,25 +583,42 @@ class Store:
             n = sum(1 for a in attempts if a["mode"] == "dry_run" and a["complete"] and a["started_at"].startswith(day)
                     and not str(a.get("reason") or "").startswith("limited"))
             return [{"n": str(n)}]
-        return [{"cohort": str(a["cohort"]), "manifest": a["manifest"]} for a in attempts
+        return [{"capture_id": a["capture_id"], "cohort": str(a["cohort"]), "manifest": a["manifest"],
+                 "manifest_sha256": a.get("manifest_sha256")} for a in attempts
                 if a["sealed"] and a["complete"] and a["mode"] == "seal"]
+
+
+def ends(store, mode="seal"):
+    """The rows of jt_capture_attempts that end a capture (1.1.0 adds 'reserved' and 'locked' rows)."""
+    return [a for a in store.tables.get(jt.TABLE_ATTEMPTS, []) if a["mode"] == mode]
+
+
+def modes(store):
+    return [a["mode"] for a in store.tables.get(jt.TABLE_ATTEMPTS, [])]
 
 
 @pytest.fixture()
 def store(monkeypatch):
     names, bars, funds = world()
     st = Store(names)
-    for name in ("table_exists", "ensure_table", "load", "run_query"):
-        monkeypatch.setattr(asd, name, getattr(st, name))
-    st.bars, st.funds, st.sources = bars, funds, []
+    monkeypatch.setattr(asd, "ensure_table", st.ensure_table)
+    monkeypatch.setattr(jt, "_job_get", st.job_get)
+    monkeypatch.setattr(jt, "_load_job", st.load_job)
+    for name in ("table_exists", "run_query", "load"):               # 1.1.0: never these three again
+        monkeypatch.setattr(asd, name, lambda *a, **k: pytest.fail("the old archive reader was used"))
+    monkeypatch.setattr(cs, "table_present", st.table_exists)
+    monkeypatch.setattr(cs, "query_all", lambda s_, p_, l_, sql, **k: st.run_query(s_, p_, l_, sql))
+    st.bars, st.funds, st.sources, st.cutoff = bars, funds, [], None
 
     def source_for(_proto):
-        st.sources.append(FakeSource(st.bars, st.funds))
+        st.sources.append(FakeSource(st.bars, st.funds, cutoff=st.cutoff))
         return st.sources[-1]
 
     def go(when, p=None, **kw):
         p = p or proto(status="frozen")
-        return jt.run(None, source_for, proto=p, proto_sha="ab" * 32, project="p", dataset="d", location="US",
+        st.cutoff = min(PRICE_DATE, cs.last_completed_session(jt.parse_ts(when)))
+        kw.setdefault("proto_sha", "ab" * 32)
+        return jt.run(None, source_for, proto=p, project="p", dataset="d", location="US",
                       now_fn=Clock(jt.parse_ts(when)), sleep=lambda s: None, run_id="77", commit="c0ffee", **kw)
 
     st.go = go
@@ -540,14 +630,24 @@ def test_s15_the_seal_is_written_last_appended_and_never_replaced(store, capsys)
     assert store.go("2026-12-31T22:00:00Z") == 2                       # a seal needs --write
     assert store.tables == {} and store.sources == []
     assert store.go("2026-12-31T22:00:00Z", write=True) == 0
-    assert store.loads == [jt.TABLE_RAW, jt.TABLE_NAMES, jt.TABLE_ATTEMPTS]
-    (a,) = store.tables[jt.TABLE_ATTEMPTS]
+    # 1.1.0: reserved before any request, the inputs stored and locked before any ranking, the seal last
+    assert store.loads == [jt.TABLE_ATTEMPTS, jt.TABLE_RAW, jt.TABLE_ATTEMPTS, jt.TABLE_NAMES, jt.TABLE_ATTEMPTS]
+    res_row, lock, a = store.tables[jt.TABLE_ATTEMPTS]
+    assert (res_row["mode"], lock["mode"], a["mode"]) == ("reserved", "locked", "seal")
+    assert res_row["capture_id"] == lock["capture_id"] == a["capture_id"] and res_row["cohort"] == lock["cohort"] == 1
+    assert not res_row["complete"] and not res_row["sealed"] and res_row["manifest"] is None
+    assert lock["complete"] and not lock["sealed"] and lock["manifest_sha256"] == jt.sha(lock["manifest"].encode("utf-8"))
+    inputs = [r for r in store.tables[jt.TABLE_RAW] if r["grp"] == "inputs"]
+    assert len(inputs) == 1 and json.loads(lock["manifest"])["inputs_sha256"] == inputs[0]["payload_sha256"]
+    assert inputs[0]["payload_sha256"] == jt.sha(inputs[0]["payload"].encode("utf-8"))
+    assert not any(n["symbol"].split(".")[0] in lock["manifest"] for n in store.names)   # the lock names no share
+    assert json.loads(a["manifest"])["window"] == {"earlier_incomplete": 0, "resumed": False}
     assert a["sealed"] and a["complete"] and a["mode"] == "seal" and a["cohort"] == 1 and a["price_date"] == PRICE_DATE
     assert (a["screened"], a["candidates"], a["failed"], a["eligible"], a["covered"], a["ranked"]) == (36, 36, 0, 36, 30, 25)
     assert a["protocol_sha256"] == "ab" * 32 and a["script_version"] == jt.__version__ and a["code_commit"] == "c0ffee"
     assert a["manifest_sha256"] == jt.sha(a["manifest"].encode("utf-8"))
     assert f"manifest sha256 {a['manifest_sha256']}" in capsys.readouterr().err
-    assert len(store.tables[jt.TABLE_RAW]) == 1 + 2 * 36 and len(store.tables[jt.TABLE_NAMES]) == 36
+    assert len(store.tables[jt.TABLE_RAW]) == 1 + 2 * 36 + 1 and len(store.tables[jt.TABLE_NAMES]) == 36   # + inputs
     assert {r["capture_id"] for t in (jt.TABLE_RAW, jt.TABLE_NAMES) for r in store.tables[t]} == {a["capture_id"]}
     raw = store.tables[jt.TABLE_RAW][1]
     assert raw["payload_sha256"] == jt.sha(raw["payload"].encode("utf-8")) and raw["grp"] == "bars"
@@ -567,13 +667,15 @@ def test_s15_an_incomplete_capture_is_recorded_and_the_next_run_tries_again(stor
     sym = store.names[0]["symbol"]
     store.bars[sym] = "failed"
     assert store.go("2026-12-31T22:00:00Z", write=True) == 1
-    (a,) = store.tables[jt.TABLE_ATTEMPTS]
+    assert modes(store) == ["reserved", "seal"]                        # incomplete: no lock, its end recorded
+    (a,) = ends(store)
     assert not a["sealed"] and not a["complete"] and "names failed" in a["reason"]
     assert not any(r["sel_challenger"] for r in store.tables[jt.TABLE_NAMES])
     store.bars[sym] = mk_bars(far=40.0, near=40.25)
     assert store.go("2027-01-01T02:00:00Z", write=True) == 0
-    first, second = store.tables[jt.TABLE_ATTEMPTS]
+    first, second = ends(store)
     assert second["sealed"] and second["capture_id"] != first["capture_id"]
+    assert json.loads(second["manifest"])["window"] == {"earlier_incomplete": 1, "resumed": False}   # disclosed
 
 
 # --------------------------------------------------------------------------- S16
@@ -582,16 +684,17 @@ def test_s16_one_dry_run_a_day_and_a_limited_one_does_not_count(store, capsys):
     assert store.go("2026-12-17T03:00:00Z", p=p) == 0                   # no --write: read, nothing loaded
     assert store.tables == {} and "nothing was loaded" in capsys.readouterr().err
     assert store.go("2026-12-17T04:00:00Z", p=p, forced="dry-run", write=True, limit=5) == 0
-    (lim,) = store.tables[jt.TABLE_ATTEMPTS]
+    (lim,) = ends(store, "dry_run")                                     # 1.1.0: a dry run rehearses the seal's rows
+    assert modes(store) == ["reserved", "locked", "dry_run"] and all(a["cohort"] is None for a in store.tables[jt.TABLE_ATTEMPTS])
     assert lim["mode"] == "dry_run" and not lim["sealed"] and lim["reason"] == "limited to 5 names"
     assert lim["candidates"] == 5 and lim["cohort"] is None
     assert sum(1 for r in store.tables[jt.TABLE_NAMES] if r["first_failing_rule"] == "outside_limit") == 31
     assert store.go("2026-12-17T05:00:00Z", p=p, write=True) == 0       # the limited one did not count
-    full = store.tables[jt.TABLE_ATTEMPTS][1]
+    full = ends(store, "dry_run")[1]
     assert full["complete"] and not full["sealed"] and full["reason"] is None and full["candidates"] == 36
     n = len(store.sources)
     assert store.go("2026-12-17T15:00:00Z", p=p, write=True) == 0       # today's is done: idle
-    assert len(store.sources) == n and len(store.tables[jt.TABLE_ATTEMPTS]) == 2
+    assert len(store.sources) == n and len(ends(store, "dry_run")) == 2
     assert store.go("2026-12-20T03:00:00Z", p=p, write=True) == 0       # not a dry-run date: idle
     assert len(store.sources) == n
 
@@ -601,7 +704,7 @@ def test_s17_the_second_cohort_ranks_inside_the_first_seals_sectors(store):
     assert store.go("2027-02-01T22:00:00Z", write=True) == 1            # no first seal: refused
     assert store.sources == []
     assert store.go("2026-12-31T22:00:00Z", write=True) == 0
-    first = json.loads(store.tables[jt.TABLE_ATTEMPTS][0]["manifest"])
+    first = json.loads(ends(store)[0]["manifest"])
     assert first["sectors"] == SIX
     # by February the counts have moved: Energy now has more covered names than Basic Materials
     for n in store.names:
@@ -619,7 +722,8 @@ def test_s17_the_second_cohort_ranks_inside_the_first_seals_sectors(store):
     rc = jt.run(None, source_for, proto=proto(status="frozen"), proto_sha="ab" * 32, project="p", dataset="d",
                 location="US", write=True, now_fn=Clock(jt.parse_ts("2027-02-01T22:00:00Z")), sleep=lambda s: None)
     assert rc == 0
-    second = store.tables[jt.TABLE_ATTEMPTS][1]
+    second = ends(store)[1]
+    assert modes(store) == ["reserved", "locked", "seal"] * 2
     m = json.loads(second["manifest"])
     assert second["sealed"] and second["cohort"] == 2 and m["sectors"] == SIX and m["price_date"] == "2027-02-01"
     assert m["sector_counts"].get("Basic Materials") is None and m["selected"]["challenger"] == 10
@@ -629,7 +733,7 @@ def test_s17_the_second_cohort_ranks_inside_the_first_seals_sectors(store):
 def test_s18_the_manifest_has_one_byte_form_and_no_symbol(store, capsys):
     assert jt.canonical({"b": 1, "a": [1.5, "é"]}) == '{"a":[1.5,"é"],"b":1}'.encode("utf-8")
     assert store.go("2026-12-31T22:00:00Z", write=True) == 0
-    a = store.tables[jt.TABLE_ATTEMPTS][0]
+    (a,) = ends(store)
     m = json.loads(a["manifest"])
     assert jt.canonical(m).decode("utf-8") == a["manifest"]
     assert set(m["digests"]) == {"raw", "names", "rankings", "selections"}
@@ -665,16 +769,21 @@ def test_s18_the_digests_follow_the_content():
 
 
 # --------------------------------------------------------------------------- S20
+OTHER = jt.canonical({"capture_id": "jt-other", "cohort": 1, "mode": "seal", "sectors": SIX}).decode("utf-8")
+
+
 def test_s20_a_seal_that_appears_while_a_capture_runs_wins(store):
     def other_run_seals(table):
-        if table == jt.TABLE_NAMES and not store.tables.get(jt.TABLE_ATTEMPTS):
+        if table == jt.TABLE_NAMES and not any(a["mode"] == "seal" for a in store.tables.get(jt.TABLE_ATTEMPTS, [])):
             store.tables.setdefault(jt.TABLE_ATTEMPTS, []).append(
                 {"capture_id": "jt-other", "mode": "seal", "cohort": 1, "complete": True, "sealed": True,
-                 "manifest": "{}", "started_at": "2026-12-31T21:30:00Z", "reason": None})
+                 "manifest": OTHER, "manifest_sha256": jt.sha(OTHER.encode("utf-8")),
+                 "started_at": "2026-12-31T21:30:00Z", "reason": None})
 
     store.hook = other_run_seals
     assert store.go("2026-12-31T22:00:00Z", write=True) == 0
-    other, mine = store.tables[jt.TABLE_ATTEMPTS]
+    reserved, lock, other, mine = store.tables[jt.TABLE_ATTEMPTS]
+    assert (reserved["mode"], lock["mode"]) == ("reserved", "locked") and reserved["capture_id"] == mine["capture_id"]
     assert other["capture_id"] == "jt-other" and mine["complete"] and not mine["sealed"]
     assert mine["reason"] == "a seal appeared while this capture ran; this one is not the seal"
 
@@ -712,9 +821,9 @@ def live(script):
 
 
 def test_s21_the_live_source():
-    src, seen, naps = live(['{"General": {}}'])
+    src, seen, naps = live(['{"General": {"Code": "ZQ001"}}'])
     a = src.fundamentals("ZQ001.US")
-    assert a["status"] == "ok" and a["tries"] == 1 and a["text"] == '{"General": {}}' and naps == []
+    assert a["status"] == "ok" and a["tries"] == 1 and a["text"] == '{"General": {"Code": "ZQ001"}}' and naps == []
     assert "fundamentals/ZQ001.US?" in seen[0] and "filter=General%2CHighlights" in seen[0]
     assert "SECRETKEY" in seen[0] and "SECRETKEY" not in json.dumps(a)
     assert json.loads(a["params"]) == {"filter": proto()["fields"]["fundamentals_filter"]}
@@ -727,11 +836,20 @@ def test_s21_the_live_source():
     a = src.fundamentals("ZQ001.US")
     assert (a["status"], a["tries"], a["http"]) == ("failed", 3, 500) and naps == [1.5, 3.0, 4.5]
 
-    src, seen, naps = live([TimeoutError("SECRETKEY in a url"), "not json", '{"ok": 1}'])
+    src, seen, naps = live([TimeoutError("SECRETKEY in a url"), "not json", '{"General": {"Type": "Common Stock"}}'])
     a = src.fundamentals("ZQ001.US")
     assert (a["status"], a["tries"]) == ("ok", 3) and "SECRETKEY" not in json.dumps(a)
 
-    src, seen, naps = live([429, '{"chart": {"result": null}}'])
+    # 1.1.0 (ChatGPT): an error answer with HTTP 200 is retried and then failed, never "ok"
+    src, seen, naps = live(['{"error": "quota"}', '{"ok": 1}', '{"error": "quota"}'])
+    a = src.fundamentals("ZQ001.US")
+    assert (a["status"], a["tries"], a["text"]) == ("failed", 3, "") and naps == [1.5, 3.0, 4.5]
+    src, seen, naps = live(['{"chart": {"result": null, "error": {"code": "Too Many Requests"}}}'] * 6)
+    assert src.bars("ZQ001.US")["status"] == "failed"
+    with pytest.raises(ValueError, match="error answer"):
+        src.parse_bars('{"chart": {"result": null, "error": {"code": "x"}}}', 0)
+
+    src, seen, naps = live([429, '{"chart": {"result": [{"meta": {}}], "error": null}}'])
     a = src.bars("ZQ001.US")                                            # the second host answers
     assert a["status"] == "ok" and a["tries"] == 2 and naps == []
     assert seen[0].startswith("https://query1.") and seen[1].startswith("https://query2.") and "/chart/ZQ001?" in seen[0]
@@ -771,7 +889,7 @@ def test_s23_main_keeps_the_key_out_of_the_log(monkeypatch, capsys):
     def broken(*a, **k):
         raise RuntimeError("GET https://x/?api_token=SECRETKEY failed")
 
-    monkeypatch.setattr(asd, "table_exists", broken)
+    monkeypatch.setattr(cs, "table_present", broken)
     assert jt.main([], session=object(), source_for=lambda p: None) == 1
     err = capsys.readouterr().err
     assert "stopped: RuntimeError" in err and "SECRETKEY" not in err
@@ -779,13 +897,13 @@ def test_s23_main_keeps_the_key_out_of_the_log(monkeypatch, capsys):
 
 # --------------------------------------------------------------------------- S24
 def test_s24_pin_workflow_and_append_only_source():
-    assert jt.__version__ == "1.0.2"
+    assert jt.__version__ == "1.1.0"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("january_test_seal", "1.0.2",' in pins
+    assert '("january_test_seal", "1.1.0",' in pins
     src = (ROOT / "scripts" / "january_test_seal.py").read_text(encoding="utf-8")
     for word in ("WRITE_TRUNCATE", "DELETE FROM", "DROP TABLE", "TRUNCATE TABLE", "CREATE OR REPLACE"):
         assert word not in src
-    assert src.count('disposition="WRITE_APPEND"') == 3
+    assert src.count('"writeDisposition": "WRITE_APPEND"') == 1 and "asd.load(" not in src   # one loader, appends only
     wf = (ROOT / ".github" / "workflows" / "january_test_seal.yml").read_text(encoding="utf-8")
     crons = re.findall(r'cron: "([^"]+)"', wf)
     assert len(crons) == len(set(crons)) >= 6
@@ -883,7 +1001,7 @@ def test_s26_an_answer_that_cannot_be_read_fails_its_own_name_only(monkeypatch):
     assert sum(1 for r in res["rows"] if r["sel_challenger"]) > 0       # the others were ranked
     notes = res["unreadable_first"]
     assert set(notes) == {"bars", "fundamentals"}
-    assert re.fullmatch(r"AttributeError at test_january_test_seal\.py:\d+ fund < january_test_seal\.py:\d+ capture",
+    assert re.fullmatch(r"AttributeError at test_january_test_seal\.py:\d+ fund < january_test_seal\.py:\d+ read_inputs",
                         notes["fundamentals"])
     assert notes["bars"].startswith("ZeroDivisionError at test_january_test_seal.py:")
     assert not any("ZQ" in n for n in notes.values())
@@ -909,7 +1027,7 @@ def test_s26_a_stop_says_where_and_names_no_symbol(monkeypatch, capsys):
     def broken(*a, **k):
         raise KeyError("ZQ001.US and BRK-B.US at ?api_token=SECRETKEY")
 
-    monkeypatch.setattr(asd, "table_exists", broken)
+    monkeypatch.setattr(cs, "table_present", broken)
     assert jt.main([], session=object(), source_for=lambda p: None) == 1
     err = capsys.readouterr().err
     assert "stopped: KeyError" in err and "<symbol> and <symbol>" in err
@@ -964,3 +1082,518 @@ def test_s27_an_unverified_zero_has_no_revision_and_never_enters_a_book():
     trend["epsTrend90daysAgo"], trend["epsTrendCurrent"] = "-0.9", "-0.4"
     res, _src = run_capture(names, bars, funds)
     assert row(res, leader)["covered"] and row(res, leader)["revision"] > 0
+
+
+# --------------------------------------------------------------------------- S28-S31 (1.1.0, the v6 safeguards)
+def test_s28_the_calendar_must_be_nyses_to_the_last_completed_session():
+    names, bars, funds = world()
+    # a session missing from the calendar listing
+    res, src = run_capture(names, bars, funds, cal=[b for b in mk_bars() if b["date"] != "2026-12-15"])
+    assert not res["complete"] and "does not match NYSE's sessions (missing 2026-12-15" in res["reason"]
+    assert src.calls == [("bars", "SPY")] and res["rows"] == []           # stopped before any name
+    # a bar on a full-day closure (Christmas)
+    extra = sorted(mk_bars() + [{"date": "2026-12-25", "open": 50.0, "close": 50.0, "adj_close": 50.0,
+                                 "volume": 1.0}], key=lambda b: b["date"])
+    res, src = run_capture(names, bars, funds, cal=extra)
+    assert not res["complete"] and "not NYSE sessions 2026-12-25" in res["reason"] and src.calls == [("bars", "SPY")]
+    # a late provider: the last bar is not NYSE's last completed session when the capture began
+    late = mk_bars(sess=sessions(last="2026-12-30"))
+    res, src = run_capture(names, bars, funds, cal=late,
+                           clock=Clock(dt.datetime(2027, 1, 1, 3, 0, tzinfo=UTC)))
+    assert not res["complete"] and res["price_date"] == "2026-12-30" and src.calls == [("bars", "SPY")]
+    assert res["reason"] == "the calendar's last session is 2026-12-30; NYSE's last completed session is 2026-12-31"
+    # before the close the last completed session is the day before: a bar of today is not a completed session
+    res, _ = run_capture(names, bars, funds, clock=Clock(dt.datetime(2026, 12, 31, 20, 0, tzinfo=UTC)))
+    assert not res["complete"] and "NYSE's last completed session is 2026-12-30" in res["reason"]
+    # outside the frozen table nothing can be checked, so nothing is read
+    old = mk_bars(sess=[d.isoformat() for d in (dt.date(2025, 1, 1) + dt.timedelta(days=i) for i in range(400))
+                        if d.weekday() < 5 and d.isoformat() <= "2025-09-30"])
+    res, src = run_capture(names, bars, funds, cal=old, clock=Clock(dt.datetime(2025, 9, 30, 22, 0, tzinfo=UTC)))
+    assert not res["complete"] and "frozen calendar does not hold" in res["reason"] and src.calls == [("bars", "SPY")]
+
+
+class _HTTP:
+    """A BigQuery that answers slowly, in pages, or not at all."""
+
+    def __init__(self, table_status=200, pages=None):
+        self.table_status, self.pages, self.calls = table_status, pages or [], []
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self.body, self.text = code, body, json.dumps(body)
+
+        def json(self):
+            return self.body
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append(("get", url.rsplit("/", 1)[-1], (params or {}).get("pageToken")))
+        if "/tables/" in url:
+            return self.R(self.table_status, {"error": {"message": "backend error"}} if self.table_status != 200 else {})
+        return self.R(200, self.pages.pop(0))
+
+    def post(self, url, timeout=None, json=None):
+        self.calls.append(("post", url.rsplit("/", 1)[-1], None))
+        return self.R(200, {"jobComplete": False, "jobReference": {"jobId": "J1", "location": "US"}})
+
+
+def test_s29_an_outage_or_a_slow_answer_is_never_no_seal():
+    schema = {"fields": [{"name": "capture_id"}, {"name": "cohort"}, {"name": "manifest"}, {"name": "manifest_sha256"}]}
+
+    def row(c):
+        m = jt.canonical({"capture_id": f"jt-{c}", "cohort": c, "mode": "seal"}).decode("utf-8")
+        return {"f": [{"v": f"jt-{c}"}, {"v": str(c)}, {"v": m}, {"v": jt.sha(m.encode("utf-8"))}]}
+    http = _HTTP(pages=[{"jobComplete": False},                                    # still running: wait, never "none"
+                        {"jobComplete": True, "schema": schema, "totalRows": "2", "rows": [row(1)], "pageToken": "t2"},
+                        {"jobComplete": True, "schema": schema, "totalRows": "2", "rows": [row(2)]}])
+    assert sorted(jt.seals(http, "p", "d", "US")) == [1, 2]                          # both pages read
+    assert [c for c in http.calls if c[0] == "get" and c[2] == "t2"]
+    with pytest.raises(RuntimeError, match="table check"):                         # an outage stops the run
+        jt.seals(_HTTP(table_status=503), "p", "d", "US")
+    with pytest.raises(RuntimeError, match="read 1 of 3 rows"):                     # a short read stops it too
+        jt.seals(_HTTP(pages=[{"jobComplete": True, "schema": schema, "totalRows": "3", "rows": [row(1)]}]),
+                 "p", "d", "US")
+    assert jt.seals(_HTTP(table_status=404), "p", "d", "US") == {}                 # only a 404 is "no table"
+
+
+def test_s30_an_attempt_that_failed_while_reading_is_proven_incomplete_and_retried(store, monkeypatch):
+    real = jt.read_inputs
+    monkeypatch.setattr(jt, "read_inputs", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the runner died")))
+    with pytest.raises(RuntimeError):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    assert modes(store) == ["reserved", "seal"]                        # its end is on record: incomplete
+    (end,) = ends(store)
+    assert not end["complete"] and end["reason"] == "aborted while reading after 0 of the answers (RuntimeError)"
+    assert store.tables.get(jt.TABLE_RAW) == [] and store.tables.get(jt.TABLE_NAMES) == []
+    monkeypatch.setattr(jt, "read_inputs", real)
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0                         # retried and disclosed
+    seal = [a for a in ends(store) if a["sealed"]]
+    assert len(seal) == 1 and json.loads(seal[0]["manifest"])["window"] == {"earlier_incomplete": 1, "resumed": False}
+
+
+def test_s32_an_interrupted_attempt_with_no_lock_and_no_end_makes_the_cohort_inconclusive(store, capsys):
+    """Q-C2 (ChatGPT): completeness cannot be established, so no later capture may seal the cohort."""
+    store.tables[jt.TABLE_ATTEMPTS] = [jt.attempt_row("jt-20261231T210500Z-0123abcd", "reserved", {"id": 1},
+                                                      "2026-12-31T21:05:00Z", "2026-12-31T21:05:00Z",
+                                                      reason="a capture is starting", proto=proto(), proto_sha="ab" * 32,
+                                                      commit="", run_id="")]
+    before = json.dumps(store.tables, sort_keys=True)
+    assert store.go("2026-12-31T23:00:00Z", write=True) == 1
+    assert "cohort 1 is inconclusive: 1 earlier attempt(s)" in capsys.readouterr().err
+    assert store.sources == [] and json.dumps(store.tables, sort_keys=True) == before          # nothing read or written
+    # an attempt that recorded it lost a complete read before its lock is the same case
+    store.tables[jt.TABLE_ATTEMPTS].append(jt.attempt_row(
+        "jt-20261231T210500Z-0123abcd", "seal", {"id": 1}, "2026-12-31T21:05:00Z", "2026-12-31T21:30:00Z",
+        reason=jt.LOST_COMPLETE + " (RuntimeError)", proto=proto(), proto_sha="ab" * 32, commit="", run_id=""))
+    assert store.go("2026-12-31T23:30:00Z", write=True) == 1 and store.sources == []
+
+
+def test_s33_a_failure_between_the_read_and_the_lock_is_recorded_as_a_lost_complete_read(store, monkeypatch):
+    store.fail[jt.TABLE_ATTEMPTS] = [None, "before"]                  # the reservation is written, the lock is not
+    with pytest.raises(RuntimeError):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    (end,) = ends(store)
+    assert end["reason"].startswith(jt.LOST_COMPLETE) and not end["complete"] and store.tables[jt.TABLE_NAMES] == []
+    n = len(store.sources)
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 1 and len(store.sources) == n     # inconclusive: no new read
+
+
+def test_s34_a_crash_after_the_lock_is_finished_from_the_locked_inputs_and_no_others(store, monkeypatch):
+    """Q-C2: the capture whose complete inputs were locked is the one that seals, even if the provider's data
+    changed since; ChatGPT's reproduction (a crash after the selection, a retry on changed data) cannot recur."""
+    store.fail[jt.TABLE_NAMES] = ["before"]
+    with pytest.raises(RuntimeError):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    assert modes(store) == ["reserved", "locked"] and store.tables[jt.TABLE_NAMES] == []
+    locked_id = store.tables[jt.TABLE_ATTEMPTS][1]["capture_id"]
+    # the provider's data changes before the next run: one estimate moves - the seal must not see it
+    target = next(n["symbol"] for n in store.names if store.funds[n["symbol"]]["General"]["Sector"] == "Technology")
+    store.funds[target]["Earnings"]["Trend"]["2027-12-31"]["epsTrendCurrent"] = "9.99"
+    n = len(store.sources)
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0
+    assert len(store.sources) == n                                      # nothing was read again
+    seal = ends(store)[-1]
+    assert seal["sealed"] and seal["capture_id"] == locked_id and seal["reason"] == "finished from its locked inputs by a later run"
+    assert json.loads(seal["manifest"])["window"] == {"earlier_incomplete": 0, "resumed": True}
+    names = store.tables[jt.TABLE_NAMES]
+    assert len(names) == 36 and len({r["symbol"] for r in names}) == 36
+    # the selection is the one an uninterrupted capture of the same inputs makes
+    fz = json.loads(next(r["payload"] for r in store.tables[jt.TABLE_RAW] if r["grp"] == "inputs"))
+    direct = jt.rank_frozen(fz, proto(status="frozen"), None)
+    assert sorted(r["symbol"] for r in names if r["sel_challenger"]) == sorted(
+        r["symbol"] for r in direct["rows"] if r.get("sel_challenger"))
+    assert store.go("2027-01-01T04:00:00Z", write=True) == 0 and modes(store).count("seal") == 1   # sealed: idle
+
+
+def test_s35_locked_inputs_that_do_not_match_their_lock_are_never_sealed(store, monkeypatch):
+    store.fail[jt.TABLE_NAMES] = ["before"]
+    with pytest.raises(RuntimeError):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    inp = next(r for r in store.tables[jt.TABLE_RAW] if r["grp"] == "inputs")
+    inp["payload"] = inp["payload"].replace('"complete":true', '"complete":true ', 1)
+    with pytest.raises(RuntimeError, match="do not match their lock"):
+        store.go("2027-01-01T02:00:00Z", write=True)
+    assert ends(store) == []
+    for row in store.tables[jt.TABLE_ATTEMPTS]:                         # an id that is not one of ours
+        row["capture_id"] = "x' OR '1'='1"
+    with pytest.raises(RuntimeError, match="unexpected shape"):
+        store.go("2027-01-01T03:00:00Z", write=True)
+
+
+def test_s36_a_seal_that_cannot_be_read_stops_the_run(store):
+    """ChatGPT: a corrupted seal was read as no seal; now it stops every run."""
+    assert store.go("2026-12-31T22:00:00Z", write=True) == 0
+    seal = ends(store)[0]
+    good = seal["manifest"]
+    for bad in ("{not json", "", "[]", "{}"):
+        seal["manifest"] = bad
+        with pytest.raises(RuntimeError, match="cannot be read"):
+            store.go("2027-01-01T02:00:00Z", write=True)
+    # ChatGPT: a seal changed without its digest (here its sectors) is not accepted either
+    m = json.loads(good)
+    m["sectors"] = list(reversed(m["sectors"]))
+    seal["manifest"] = jt.canonical(m).decode("utf-8")
+    with pytest.raises(RuntimeError, match="does not match its digest or its identity"):
+        store.go("2027-02-01T22:00:00Z", write=True)                       # cohort 2 would have used them
+    m = json.loads(good)
+    m["cohort"] = 2
+    seal["manifest"] = jt.canonical(m).decode("utf-8")
+    seal["manifest_sha256"] = jt.sha(seal["manifest"].encode("utf-8"))  # a right digest of the wrong cohort
+    with pytest.raises(RuntimeError, match="does not match its digest or its identity"):
+        store.go("2027-01-01T02:00:00Z", write=True)
+    assert modes(store).count("seal") == 1
+
+
+def test_s37_quota_answers_are_failures_not_a_complete_capture_with_nothing_ranked():
+    """ChatGPT's reproduction: 36 {"error": "quota"} answers gave complete=True, no failure and no rank."""
+    names, bars, funds = world()
+    quota = {n["symbol"]: {"error": "quota"} for n in names}
+    res, _ = run_capture(names, bars, quota)
+    assert not res["complete"] and res["counts"]["failed"] == 36 and res["counts"]["ranked"] == 0
+    assert "36 of 36 names failed" in res["reason"] and res["unreadable_first"]["fundamentals"].startswith("ValueError")
+    assert jt.fundamentals_shape_error({}) is None and jt.fundamentals_shape_error({"General": "NA"}) is None
+    assert jt.fundamentals_shape_error([1]) == "the fundamentals answer is not an object"
+    assert jt.fundamentals_shape_error({"Other": 1}) == "the fundamentals answer holds none of the sections asked for"
+    assert jt.chart_shape_error({"chart": {"result": [{}], "error": None}}) is None
+    assert jt.chart_shape_error({"chart": {"result": []}}) == "the chart answer has no result"
+
+def test_s31_the_failure_limit_counts_the_names_read():
+    p, _ = jt.load_protocol()
+    assert "of the names read (the names inside the prescreen band)" in p["capture"]["complete"]
+    assert "NYSE's published sessions" in p["calendar"]["sessions"]
+    names, bars, funds = world()
+    names = names + [{"symbol": f"ZR{i:03d}.US", "list_market_cap": 1e8, "list_price": 5.0} for i in range(64)]
+    bars[names[0]["symbol"]] = "failed"
+    res, src = run_capture(names, bars, funds)
+    assert res["counts"]["screened"] == 100 and res["counts"]["candidates"] == 36 and res["counts"]["failed"] == 1
+    assert not res["complete"] and res["reason"] == "1 of 36 names failed; the limit is 1.0%"   # 1 of 100 would pass
+    assert not any(c[1].startswith("ZR") for c in src.calls)                        # outside the band: never read
+
+
+def test_s38_a_failure_after_every_name_answered_is_not_proven_incomplete(store, monkeypatch):
+    """ChatGPT: an exception in the final pause, after all 73 requests answered, let a fresh capture seal."""
+    real = jt.read_inputs
+
+    def dies_in_the_last_pause(*a, **k):
+        calls = {"n": 0}
+        sleep = k["sleep"]
+
+        def last_pause(s):
+            calls["n"] += 1
+            if calls["n"] == 36:
+                raise RuntimeError("the runner died")
+            return sleep(s)
+        return real(*a, **dict(k, sleep=last_pause))
+
+    monkeypatch.setattr(jt, "read_inputs", dies_in_the_last_pause)
+    with pytest.raises(RuntimeError):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    (end,) = ends(store)
+    assert end["reason"].startswith(jt.LOST_COMPLETE) and "every request answered" in end["reason"]
+    monkeypatch.setattr(jt, "read_inputs", real)
+    n = len(store.sources)
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 1 and len(store.sources) == n   # inconclusive
+    # one name short of the end is positively incomplete: retried
+    store.tables.clear()
+
+    def dies_one_short(*a, **k):
+        calls = {"n": 0}
+        sleep = k["sleep"]
+
+        def pause(s):
+            calls["n"] += 1
+            if calls["n"] == 35:
+                raise RuntimeError("the runner died")
+            return sleep(s)
+        return real(*a, **dict(k, sleep=pause))
+
+    monkeypatch.setattr(jt, "read_inputs", dies_one_short)
+    with pytest.raises(RuntimeError):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    assert ends(store)[0]["reason"] == "aborted while reading after 71 of 73 answers (RuntimeError)"
+    monkeypatch.setattr(jt, "read_inputs", real)
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0 and ends(store)[-1]["sealed"]
+
+
+def _crash_after_lock(store, monkeypatch, loaded=0):
+    """The run dies after its lock: before its names are written (loaded=0) or after all of them (a load is
+    all or nothing since 1.1.0)."""
+    store.fail[jt.TABLE_NAMES] = ["after" if loaded else "before"]
+    with pytest.raises(RuntimeError):
+        store.go("2026-12-31T22:00:00Z", write=True)
+
+
+def test_s39_a_locked_capture_is_finished_only_under_its_own_protocol_and_code(store, monkeypatch):
+    """ChatGPT: a resume under changed selection rules sealed 8 stored challengers while the manifest said 6."""
+    _crash_after_lock(store, monkeypatch, loaded=36)
+    changed = proto(status="frozen")
+    changed["ranking"]["per_sector"] = 1
+    with pytest.raises(RuntimeError, match="another protocol file"):
+        store.go("2027-01-01T02:00:00Z", p=changed, proto_sha="cd" * 32, write=True)
+    real_sha = jt.SCRIPT_SHA
+    monkeypatch.setattr(jt, "SCRIPT_SHA", "ef" * 32)
+    with pytest.raises(RuntimeError, match="another version of this code"):
+        store.go("2027-01-01T02:00:00Z", write=True)
+    monkeypatch.setattr(jt, "SCRIPT_SHA", real_sha)
+    lock = store.tables[jt.TABLE_ATTEMPTS][1]
+    lock["manifest"] = lock["manifest"].replace('"price_date"', '"price_date" ', 1)
+    with pytest.raises(RuntimeError, match="its own digest"):
+        store.go("2027-01-01T02:00:00Z", write=True)
+    assert ends(store) == []
+
+
+def test_s40_names_already_stored_must_be_the_ranking_of_the_locked_inputs(store, monkeypatch):
+    _crash_after_lock(store, monkeypatch, loaded=36)
+    picked = next(r for r in store.tables[jt.TABLE_NAMES] if r["sel_challenger"])
+    picked["sel_challenger"] = False                                 # a stored row that is not what the inputs rank
+    with pytest.raises(RuntimeError, match="not exactly the ranking of its inputs"):
+        store.go("2027-01-01T02:00:00Z", write=True)
+    assert ends(store) == []
+    picked["sel_challenger"] = True                                  # restored: the finish loads nothing twice
+    assert store.go("2027-01-01T03:00:00Z", write=True) == 0
+    assert len(store.tables[jt.TABLE_NAMES]) == 36 and ends(store)[0]["sealed"]
+
+
+def test_s41_inner_shapes():
+    """ChatGPT: an empty close list against populated timestamps and {"General": {"error": "quota"}} passed."""
+    ok = {"chart": {"error": None, "result": [{"timestamp": [1, 2], "indicators": {"quote": [
+        {"open": [1, 2], "high": [1, 2], "low": [1, 2], "close": [1, 2], "volume": [1, 2]}]}}]}}
+    assert jt.chart_shape_error(ok) is None
+    assert jt.chart_shape_error({"chart": {"result": [{"meta": {}}]}}) is None              # no session: no bars
+    bad = json.loads(json.dumps(ok))
+    bad["chart"]["result"][0]["indicators"]["quote"][0]["close"] = []
+    assert jt.chart_shape_error(bad) == "the chart answer's close list does not match its timestamps"
+    assert jt.chart_shape_error({"chart": {"result": [{"timestamp": [1]}]}}) == "the chart answer has timestamps and no prices"
+    assert jt.fundamentals_shape_error({"General": {"error": "quota"}}) == \
+        "the fundamentals answer's General section is an error answer"
+    assert jt.fundamentals_shape_error({"General": {"Sector": "x"}}) == \
+        "the fundamentals answer's General section names no security"
+    assert jt.fundamentals_shape_error({"General": {"Type": "Common Stock"}, "Highlights": "quota exceeded"}) == \
+        "the fundamentals answer's Highlights section is a text that is not NA"
+    assert jt.fundamentals_shape_error({"General": {"Type": "Common Stock"}, "AnalystRatings": "NA"}) is None
+    assert jt.bars_shape_error([{"date": "2026-12-31", "close": 0}]) == "a bar whose close is not a positive number"
+    assert jt.bars_shape_error([{"date": "2026-12-31", "close": 5.0, "open": float("nan")}]) == \
+        "a bar whose open is not a positive number"
+    assert jt.bars_shape_error([{"close": 5.0}]) == "a bar without a day"
+    # in a capture: one malformed answer among 36 is one failure, never zero
+    names, bars, funds = world()
+    funds[names[3]["symbol"]] = {"General": {"error": "quota"}}
+    bars[names[4]["symbol"]] = [dict(b, close=-1.0) if i == 5 else b for i, b in enumerate(bars[names[4]["symbol"]])]
+    res, _ = run_capture(names, bars, funds)
+    assert res["counts"]["failed"] == 2 and not res["complete"]
+
+
+def test_s42_a_stored_name_changed_in_any_column_stops_the_resume(store, monkeypatch):
+    """ChatGPT: a changed stored score survived recovery when only the marks were compared."""
+    _crash_after_lock(store, monkeypatch, loaded=36)
+    row = next(r for r in store.tables[jt.TABLE_NAMES] if r["sel_challenger"])
+    row["score_challenger"] = row["score_challenger"] * 1.01
+    with pytest.raises(RuntimeError, match="not exactly the ranking of its inputs"):
+        store.go("2027-01-01T02:00:00Z", write=True)
+    row["score_challenger"] = row["score_challenger"] / 1.01
+    assert jt.same_name_row({k: (str(v).lower() if isinstance(v, bool) else v) for k, v in row.items()}, row)
+    assert store.go("2027-01-01T03:00:00Z", write=True) == 0 and ends(store)[0]["sealed"]
+
+
+def test_s43_a_failure_after_the_last_answer_arrived_is_not_incomplete(store, monkeypatch):
+    """ChatGPT: an interruption while hashing the last answer allowed a replacement capture."""
+    last = store.names[-1]["symbol"]
+    real = FakeSource.fundamentals
+
+    def unreadable_last(self, symbol):
+        ans = real(self, symbol)
+        return dict(ans, text=12345) if symbol == last else ans      # processing it fails after it arrived
+
+    monkeypatch.setattr(FakeSource, "fundamentals", unreadable_last)
+    with pytest.raises(AttributeError):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    (end,) = ends(store)
+    assert end["reason"].startswith(jt.LOST_COMPLETE) and "every request answered" in end["reason"]
+    monkeypatch.setattr(FakeSource, "fundamentals", real)
+    n = len(store.sources)
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 1 and len(store.sources) == n   # inconclusive
+
+
+def test_s44_the_raw_answers_must_match_the_lock_before_a_resume_seals(store, monkeypatch):
+    """ChatGPT: removing a raw answer after an interruption still permitted a seal."""
+    _crash_after_lock(store, monkeypatch, loaded=0)
+    raw = store.tables[jt.TABLE_RAW]
+    gone = raw.pop(5)
+    with pytest.raises(RuntimeError, match="raw answers stored for the capture do not match their lock"):
+        store.go("2027-01-01T02:00:00Z", write=True)
+    raw.insert(5, gone)
+    edited = next(r for r in raw if r["grp"] == "fundamentals" and r["payload"])
+    keep = edited["payload"]
+    edited["payload"] = keep.replace('"Sector"', '"Sector" ', 1)        # its digest no longer matches
+    with pytest.raises(RuntimeError, match="do not match their lock"):
+        store.go("2027-01-01T02:30:00Z", write=True)
+    edited["payload"] = keep
+    assert store.go("2027-01-01T03:00:00Z", write=True) == 0 and ends(store)[0]["sealed"]
+
+
+def test_s45_nested_errors_and_prices_without_times_are_failures():
+    """ChatGPT: prices without timestamps and Earnings.Trend = {"error": "quota"} made complete captures."""
+    assert jt.chart_shape_error({"chart": {"result": [{"indicators": {"quote": [{"close": [1.0]}]}}]}}) == \
+        "the chart answer has prices and no timestamps"
+    assert jt.chart_shape_error({"chart": {"result": [{"indicators": {"quote": [{"close": []}]}}]}}) is None
+    nested = {"General": {"Type": "Common Stock"}, "Earnings": {"Trend": {"error": "quota"}}}
+    assert jt.fundamentals_shape_error(nested).startswith("the fundamentals answer's Earnings section holds an error")
+    flat = {"General": {"Type": "Common Stock"}, "Earnings::Trend": {"error": "quota"}}
+    assert jt.fundamentals_shape_error(flat) == "the fundamentals answer's Earnings::Trend section is an error answer"
+    assert jt.fundamentals_shape_error({"General": {"Type": "x"}, "Earnings::Trend": {"a": 1}}) == \
+        "the fundamentals answer's EPS trend holds a record that is not an object"
+    assert jt.fundamentals_shape_error({"General": {"Type": "x"}, "Earnings::Trend": "NA"}) is None
+    names, bars, funds = world()
+    for n in names[:2]:
+        f = json.loads(json.dumps(funds[n["symbol"]]))
+        f["Earnings"]["Trend"] = {"error": "quota"}
+        funds[n["symbol"]] = f
+    res, _ = run_capture(names, bars, funds)
+    assert res["counts"]["failed"] == 2 and not res["complete"]
+
+
+def test_s46_the_second_cohort_runs_only_under_the_first_seals_protocol_and_code(store, monkeypatch):
+    """ChatGPT: cohort two sealed six names under a changed protocol; a changed script hash also passed."""
+    assert store.go("2026-12-31T22:00:00Z", write=True) == 0
+    m = json.loads(ends(store)[0]["manifest"])
+    assert m["script_sha256"] == jt.SCRIPT_SHA and m["protocol_sha256"] == "ab" * 32
+    n = len(store.sources)
+    assert store.go("2027-02-01T22:00:00Z", write=True, proto_sha="cd" * 32) == 1 and len(store.sources) == n
+    monkeypatch.setattr(jt, "SCRIPT_SHA", "ef" * 32)
+    assert store.go("2027-02-01T22:30:00Z", write=True) == 1 and len(store.sources) == n
+    assert modes(store).count("seal") == 1
+
+
+def test_s47_a_timed_out_write_that_completes_later_is_never_written_twice(store):
+    """ChatGPT: a timed-out append completed during recovery: 72 rows for 36 names, 24 challenger marks."""
+    store.fail[jt.TABLE_NAMES] = ["delayed"]                         # the client gives up; the job goes on
+    with pytest.raises(RuntimeError, match="timed out"):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    assert store.tables[jt.TABLE_NAMES] == []                          # not landed yet
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0          # the resume waits for it, writes nothing twice
+    names = store.tables[jt.TABLE_NAMES]
+    assert len(names) == 36 and len({r["symbol"] for r in names}) == 36
+    assert sum(1 for r in names if r["sel_challenger"]) == 12 and modes(store).count("seal") == 1
+    assert json.loads(ends(store)[0]["manifest"])["selected"]["challenger"] == 12
+
+
+def test_s48_a_timed_out_seal_row_that_completes_later_is_the_only_seal(store):
+    store.fail[jt.TABLE_ATTEMPTS] = [None, None, "delayed"]          # reservation, lock, then the seal row times out
+    with pytest.raises(RuntimeError, match="timed out"):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    assert modes(store) == ["reserved", "locked"]
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0          # resumes; the delayed seal row lands; no second
+    assert modes(store).count("seal") == 1 and ends(store)[0]["sealed"] and len(store.tables[jt.TABLE_NAMES]) == 36
+    assert store.go("2027-01-01T04:00:00Z", write=True) == 0 and modes(store).count("seal") == 1
+
+
+def test_s49_a_failed_load_is_retried_under_the_next_id_of_its_chain(store):
+    store.fail[jt.TABLE_NAMES] = ["failed"]
+    with pytest.raises(RuntimeError, match="load jt_capture_names: failed"):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    assert store.tables[jt.TABLE_NAMES] == []
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0
+    cid = ends(store)[0]["capture_id"]
+    assert sorted(j for j in store.jobs if "_names" in j) == [f"{cid}_names", f"{cid}_names_r1"]
+    assert len(store.tables[jt.TABLE_NAMES]) == 36
+
+
+def test_s50_errors_inside_lists_are_errors():
+    """ChatGPT: Earnings.Trend = [{"error": "quota"}] and the flat equivalent passed."""
+    g = {"General": {"Type": "Common Stock"}}
+    assert jt.fundamentals_shape_error(dict(g, Earnings={"Trend": [{"error": "quota"}]})).startswith(
+        "the fundamentals answer's Earnings section holds an error answer")
+    assert jt.fundamentals_shape_error(dict(g, **{"Earnings::Trend": [{"error": "quota"}]})).startswith(
+        "the fundamentals answer's Earnings::Trend section holds an error answer")
+    assert jt.fundamentals_shape_error(dict(g, **{"Earnings::Trend": [{"period": "+1y", "date": "2027-12-31"}]})) is None
+    names, bars, funds = world()
+    f = json.loads(json.dumps(funds[names[0]["symbol"]]))
+    f["Earnings"]["Trend"] = [{"error": "quota"}]
+    funds[names[0]["symbol"]] = f
+    res, _ = run_capture(names, bars, funds)
+    assert res["counts"]["failed"] == 1 and not res["complete"]
+
+
+class _JobsHTTP:
+    """BigQuery's job endpoints as load_once meets them: 404 for an unknown id, 409 for a reused one."""
+
+    def __init__(self, existing=None, put_code=200, fail_on_job=False):
+        self.jobs = dict(existing or {})
+        self.put_code, self.fail_on_job, self.uploads, self.pending = put_code, fail_on_job, [], None
+
+    class R:
+        def __init__(self, code, body=None, headers=None):
+            self.status_code, self.body, self.headers, self.text = code, body or {}, headers or {}, json.dumps(body or {})
+
+        def json(self):
+            return self.body
+
+    def get(self, url, params=None, timeout=None):
+        jid = url.rsplit("/", 1)[-1]
+        if jid not in self.jobs:
+            return self.R(404, {"error": {"message": "Not found"}})
+        return self.R(200, self.jobs[jid])
+
+    def post(self, url, json=None, timeout=None, headers=None):
+        jid = json["jobReference"]["jobId"]
+        if jid in self.jobs:
+            return self.R(409, {"error": {"message": "Already Exists"}})
+        self.pending = jid
+        return self.R(200, {}, {"Location": "https://upload/" + jid})
+
+    def put(self, url, data=None, timeout=None, headers=None):
+        self.uploads.append((self.pending, data))
+        state = {"state": "DONE", **({"errorResult": {"message": "bad row"}} if self.fail_on_job else {})}
+        self.jobs[self.pending] = {"status": state, "statistics": {"load": {"outputRows": "3"}}}
+        return self.R(self.put_code, self.jobs[self.pending])
+
+
+def test_s51_load_once_against_the_job_endpoints():
+    rows = [{"capture_id": "jt-1", "mode": "reserved"}]
+    http = _JobsHTTP()
+    assert jt.load_once(http, "p", "d", "US", jt.TABLE_ATTEMPTS, rows, "jt-1_reserved", sleep=lambda s: None) == 3
+    assert [u[0] for u in http.uploads] == ["jt-1_reserved"]
+    assert jt.load_once(http, "p", "d", "US", jt.TABLE_ATTEMPTS, rows, "jt-1_reserved", sleep=lambda s: None) == 0
+    assert len(http.uploads) == 1                                      # made once: the second call writes nothing
+    running = {"jt-2_names": {"status": {"state": "RUNNING"}}}
+    http = _JobsHTTP(existing=running)
+    ticks = iter(range(10 ** 6))
+
+    def later(_s):                                                     # the earlier job finishes while it is awaited
+        http.jobs["jt-2_names"] = {"status": {"state": "DONE"}}
+    assert jt.load_once(http, "p", "d", "US", jt.TABLE_NAMES, rows, "jt-2_names", sleep=later,
+                        clock=lambda: next(ticks)) == 0 and http.uploads == []
+    stuck = _JobsHTTP(existing={"jt-3_end": {"status": {"state": "RUNNING"}}})
+    clock = iter([0.0, 0.0, jt.JOB_WAIT_S + 1, jt.JOB_WAIT_S + 2])
+    with pytest.raises(RuntimeError, match="still running"):
+        jt.load_once(stuck, "p", "d", "US", jt.TABLE_ATTEMPTS, rows, "jt-3_end", sleep=lambda s: None,
+                     clock=lambda: next(clock))
+    failed = _JobsHTTP(existing={"jt-4_names": {"status": {"state": "DONE", "errorResult": {"message": "x"}}}})
+    assert jt.load_once(failed, "p", "d", "US", jt.TABLE_NAMES, rows, "jt-4_names", sleep=lambda s: None) == 3
+    assert [u[0] for u in failed.uploads] == ["jt-4_names_r1"]       # the next id of the chain
+    bad = _JobsHTTP(fail_on_job=True)
+    with pytest.raises(RuntimeError, match="bad row"):
+        jt.load_once(bad, "p", "d", "US", jt.TABLE_NAMES, rows, "jt-5_names", sleep=lambda s: None)
+    gone = _JobsHTTP()
+    gone.get = lambda url, params=None, timeout=None: _JobsHTTP.R(503, {"error": {"message": "backend"}})
+    with pytest.raises(RuntimeError, match="job check"):
+        jt.load_once(gone, "p", "d", "US", jt.TABLE_NAMES, rows, "jt-6_names", sleep=lambda s: None)

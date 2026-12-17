@@ -1,6 +1,6 @@
 """scripts/score_v6_capture.py - the capture of the score v6 shadow protocol.
 
-VERSION 1.0.3 (2026-12-17)
+VERSION 1.0.4 (2026-12-17)
 
 WHAT IT IS
 config/score_v6_shadow_protocol_v1.json (frozen, v1.0.1) compares on paper a
@@ -67,6 +67,9 @@ calendar (full-day closures from July 2025 to December 2027; early closes are
 sessions). Both calendar listings (SPY, QQQ) must hold exactly those sessions
 over the last 260 sessions to the last completed one; a day missing from both
 is caught. 430 calendar days of bars hold at least 290 sessions.
+1.0.4: the calendar, the paginated reader and the table check live in
+scripts/capture_safety.py, shared with january_test_seal; the code is moved
+unchanged and keeps its names here, so nothing this collector does changes.
 
 SEALING IS NOT ARMED (ChatGPT, 17 Dec)
 SEALING_ARMED is False. Inside an open window the collector takes only its
@@ -137,15 +140,19 @@ import statistics
 import sys
 import time
 import uuid
-import zoneinfo
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
 import archive_market_series as ams   # same folder: the Yahoo reader and the BigQuery session
 import archive_symbol_deep as asd     # same folder: table, load and provider helpers
 import january_test_seal as jt        # same folder: the two providers' reader and the field parser
 import score_v6_shadow as v6          # same folder: every rule of the protocol
+import capture_safety as cs           # same folder: NYSE's frozen calendar, the paginated reader, the table check
+from capture_safety import (          # 1.0.4: one copy, shared with january_test_seal; same names, same behaviour
+    NYSE_CLOSURES, NYSE_TABLE_FROM, NYSE_TABLE_TO, calendar_mismatch, last_completed_session,
+    ny_moment, nyse_sessions, table_present)
+from capture_safety import is_nyse_session  # noqa: F401 - kept under this name for its tests
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 
 TABLE_ATTEMPTS = "v6_capture_attempts"
 TABLE_RAW = "v6_capture_raw"
@@ -155,16 +162,6 @@ CALENDAR_SYMBOL = "SPY"
 CALENDAR_CHECK = "QQQ"               # a second listing's sessions must agree: a missing day in one is caught
 SEALING_ARMED = False                # see SEALING IS NOT ARMED above; arming is a reviewed change, never a variable
 CAL_CHECK_SESSIONS = 260             # T1 needs 253 session dates to d, the dollar volume 63
-# NYSE full-day closures, by value from NYSE's published calendar (nyse.com/markets/hours-calendars, read 17 Dec 2026;
-# NYSE Group's 2025-2027 calendar of 8 Nov 2024). Early closes (1:00 p.m.) are sessions.
-NYSE_TABLE_FROM, NYSE_TABLE_TO = "2025-07-01", "2027-12-31"
-NYSE_CLOSURES = frozenset({
-    "2025-07-04", "2025-09-01", "2025-11-27", "2025-12-25",
-    "2026-01-01", "2026-01-19", "2026-02-16", "2026-04-03", "2026-05-25", "2026-06-19", "2026-07-03", "2026-09-07",
-    "2026-11-26", "2026-12-25",
-    "2027-01-01", "2027-01-18", "2027-02-15", "2027-03-26", "2027-05-31", "2027-06-18", "2027-07-05", "2027-09-06",
-    "2027-11-25", "2027-12-24",
-})
 PINNED_V5 = "5.12.0"
 PINNED_RECO_SOURCE = "scoring.py v" + PINNED_V5
 FULL_RUN_STATUS = "success"          # production's data engine marks a row of a full run acquisition_status:success
@@ -183,8 +180,8 @@ SOURCE_SETTINGS = {
                  "nyse_table": [NYSE_TABLE_FROM, NYSE_TABLE_TO]},   # 430 days hold at least 290 sessions
     "fields": {"fundamentals_filter": "General,Highlights,AnalystRatings,SplitsDividends,Earnings::Trend"},
 }
-NY = zoneinfo.ZoneInfo("America/New_York")
-UTC = _dt.timezone.utc
+NY = cs.NY
+UTC = cs.UTC
 
 _S, _F, _I, _B = "STRING", "FLOAT", "INTEGER", "BOOLEAN"
 _f = jt._f
@@ -274,11 +271,6 @@ def number(v: Any) -> Optional[float]:
 
 
 # --------------------------------------------------------------------- the calendar
-def ny_moment(day: str, hour: int, minute: int) -> _dt.datetime:
-    d = _dt.date.fromisoformat(day)
-    return _dt.datetime(d.year, d.month, d.day, hour, minute, tzinfo=NY).astimezone(UTC)
-
-
 def window_bounds(w: Dict[str, Any]) -> Tuple[_dt.datetime, _dt.datetime]:
     """A seal may be taken from 16:15 New York on the formation day until 07:30 New York on the trade day."""
     return ny_moment(w["formation_close"], 16, 15), ny_moment(w["trade_close"], 7, 30)
@@ -447,67 +439,14 @@ def row_time(v: Any) -> Optional[_dt.datetime]:
 
 
 # --------------------------------------------------------------------- storage
-def _bq_body(resp: Any, what: str) -> Dict[str, Any]:
-    if getattr(resp, "status_code", None) != 200:
-        raise RuntimeError(f"{what}: {ams._err(resp)}")
-    body = resp.json() or {}
-    if body.get("errors"):
-        raise RuntimeError(f"{what}: " + str(body["errors"][0].get("message") or "failed")[:300])
-    return body
-
-
-def query_all(session: Any, project: str, location: str, sql: str, *, page_rows: int = 5000,
-              max_waits: int = 30) -> List[Dict[str, Any]]:
-    """Every row of a query: waits until the job is complete, follows every page, and refuses a read shorter than
-    the result's row count (the shared reader of archive_symbol_deep keeps the first page only)."""
-    base = f"{asd.BQ_API}/projects/{project}/queries"
-    body = _bq_body(session.post(base, timeout=120, json={"query": sql, "useLegacySql": False, "location": location,
-                                                          "timeoutMs": 60000, "maxResults": page_rows,
-                                                          "labels": {"tfb": "score-v6-capture"}}), "query")
-    job = (body.get("jobReference") or {}).get("jobId")
-    loc = (body.get("jobReference") or {}).get("location") or location
-
-    def more(token: Optional[str] = None) -> Dict[str, Any]:
-        if not job:
-            raise RuntimeError("query: more results exist but the answer carries no job")
-        params = {"location": loc, "timeoutMs": 60000, "maxResults": page_rows}
-        if token:
-            params["pageToken"] = token
-        return _bq_body(session.get(f"{base}/{job}", params=params, timeout=120), "query results")
-
-    waits = 0
-    while not body.get("jobComplete"):
-        waits += 1
-        if waits > max_waits:
-            raise RuntimeError(f"query: not complete after {max_waits} waits")
-        body = more()
-    names = [f["name"] for f in ((body.get("schema") or {}).get("fields") or [])]
-    total = int(body.get("totalRows") or 0)
-    rows = [{n: (c or {}).get("v") for n, c in zip(names, row.get("f") or [])} for row in body.get("rows") or []]
-    token = body.get("pageToken")
-    while token:
-        body = more(token)
-        rows.extend({n: (c or {}).get("v") for n, c in zip(names, row.get("f") or [])} for row in body.get("rows") or [])
-        token = body.get("pageToken")
-    if len(rows) != total:
-        raise RuntimeError(f"query: read {len(rows)} of {total} rows")
-    return rows
-
-
 def ensure_tables(session: Any, project: str, dataset: str) -> None:
     for table, spec in TABLES.items():
         asd.ensure_table(session, project, dataset, table, spec=spec)
 
 
-def table_present(session: Any, project: str, dataset: str, table: str) -> bool:
-    """True on 200, False on 404; any other answer stops the run (an outage is never "no lock")."""
-    resp = session.get(f"{asd.BQ_API}/projects/{project}/datasets/{dataset}/tables/{table}", timeout=60)
-    code = getattr(resp, "status_code", None)
-    if code == 200:
-        return True
-    if code == 404:
-        return False
-    raise RuntimeError(f"table check: {ams._err(resp)}")
+def query_all(session: Any, project: str, location: str, sql: str, **kw: Any) -> List[Dict[str, Any]]:
+    """capture_safety.query_all under this collector's job label."""
+    return cs.query_all(session, project, location, sql, label="score-v6-capture", **kw)
 
 
 def taken(session: Any, project: str, dataset: str, location: str) -> Tuple[Dict[int, Dict[str, Any]], Dict[int, str]]:
@@ -594,47 +533,6 @@ def parse_ts(text: Optional[str]) -> Optional[_dt.datetime]:
     except ValueError:
         return None
     return out if out.tzinfo else out.replace(tzinfo=UTC)
-
-
-def is_nyse_session(day: str) -> bool:
-    d = _dt.date.fromisoformat(day)
-    return d.weekday() < 5 and day not in NYSE_CLOSURES
-
-
-def last_completed_session(now: _dt.datetime) -> str:
-    """The last NYSE session whose 16:00 New York close is not after `now`."""
-    d = now.astimezone(NY).date()
-    while True:
-        day = d.isoformat()
-        if is_nyse_session(day) and ny_moment(day, 16, 0) <= now:
-            return day
-        d -= _dt.timedelta(days=1)
-
-
-def nyse_sessions(last: str, n: int) -> Optional[List[str]]:
-    """The n NYSE sessions ending at `last`, from the frozen table; None when they leave the table."""
-    if not (NYSE_TABLE_FROM <= last <= NYSE_TABLE_TO):
-        return None
-    out, d = [], _dt.date.fromisoformat(last)
-    while len(out) < n:
-        day = d.isoformat()
-        if day < NYSE_TABLE_FROM:
-            return None
-        if is_nyse_session(day):
-            out.append(day)
-        d -= _dt.timedelta(days=1)
-    return out[::-1]
-
-
-def calendar_mismatch(symbol: str, sessions: Sequence[str], expected: Sequence[str]) -> Optional[str]:
-    """A listing's sessions must be exactly NYSE's over the expected span."""
-    got = [s for s in sessions if expected[0] <= s <= expected[-1]]
-    if got == list(expected):
-        return None
-    missing = sorted(set(expected) - set(got))[:3]
-    extra = sorted(set(got) - set(expected))[:3]
-    return "the %s calendar does not match NYSE's sessions (missing %s; not NYSE sessions %s)" % (
-        symbol, ", ".join(missing) or "none", ", ".join(extra) or "none")
 
 
 def bars_shape(text: str, parse: Callable[[str, int], Any], now_ts: int) -> Optional[List[Dict[str, Any]]]:

@@ -33,12 +33,15 @@ WHAT IT WRITES (only with --write; every load is an append)
   jt_capture_names     one row a screened name: fields, first failing rule,
                        factor values, percentiles, ranks and the two marks
   jt_capture_attempts  one row a capture, written last: complete or not and
-                       why, the counts, the canonical manifest and its SHA-256
+                       why, the counts, the canonical manifest and its SHA-256;
+                       1.1.0: also a 'reserved' row before the first provider
+                       request and a 'locked' row once complete inputs are stored
 No code path truncates, replaces or deletes these tables.
 
 COMPLETE (fixed before any ranking is computed)
-The universe list (at least min_list_names long) and the calendar answered;
-the names whose requests still failed after the protocol's attempts are at
+The universe list (at least min_list_names long) and the calendar answered,
+and the calendar holds exactly NYSE's sessions over the history window, ending
+at NYSE's last completed session when the capture began (1.1.0); the names whose requests still failed after the protocol's attempts are at
 most max_failed_share of the names read; the capture took at most max_hours;
 and for a seal the price date found equals the cohort's price date and the
 capture ended before the deadline. "No coverage" is a valid answer and never
@@ -94,6 +97,85 @@ v1.0.2 (2026-12-15) - what the first complete dry run (50 names) showed.
     rankings (rule eps_zero_unverified, the outside reviewer's rule). The
     value is kept as downloaded; negative estimates stay valid; a 60- or
     30-day value is never put in its place.
+
+v1.1.0 (2026-12-17) - the v6 collector's safeguards, before the freeze (joint
+  review by ChatGPT and Claude, 17 Dec; protocol 0.9.3).
+  * Every archive read goes through capture_safety.query_all: it waits for the
+    job, follows every page and refuses a short read. The shared reader used
+    before returned the first page only and returned nothing at all when the
+    job was still running, so a slow answer could read as "no seal" and let a
+    second capture seal the same cohort.
+  * The table check is capture_safety.table_present: True on 200, False on
+    404, and any other answer stops the run. The check used before read an
+    outage as "the table does not exist", which is again "no seal".
+  * The calendar. The calendar listing's sessions must be exactly NYSE's
+    (frozen by value in capture_safety) over the history window, and its last
+    session must be NYSE's last completed session when the capture began. A
+    missing day, a holiday bar or a late provider stops the capture before
+    any name is read; the next run tries again.
+  * Recovery (ChatGPT's ruling Q-C2). Every capture with --write (a dry run
+    rehearses the seal) writes a 'reserved' row before its first provider
+    request. Once the reads are done and the capture is complete, its inputs -
+    every screened name as read, frozen in one byte form - are stored as one
+    row of jt_capture_raw (grp 'inputs') and a 'locked' row carries their
+    SHA-256; only then is anything ranked, and ranking reads only those bytes.
+    In a cohort's window the earlier attempts decide what a run may do:
+      - one that recorded its own end without a complete read (it failed while
+        reading, or was incomplete) is retried; the seal discloses the count
+        (window.earlier_incomplete);
+      - one that locked its inputs and never wrote its end is finished from
+        those inputs and no others, after their digest is checked
+        (window.resumed); names already loaded are not loaded twice;
+      - one that neither locked nor recorded its end, or that recorded losing a
+        complete read before its lock, makes the cohort inconclusive: nothing
+        is read and no later capture may seal it.
+    ChatGPT reproduced the case this closes: a run that crashed after ranking
+    left nothing behind, and a retry on one changed estimate sealed another
+    name.
+  * Provider answers are checked by shape inside the retries: a fundamentals
+    answer must be an object holding an asked-for section and no error key; a
+    chart answer must hold a result. An error answer that arrives with HTTP 200
+    ({"error": "quota"}) is retried and then failed - it counts toward the
+    failure limit - where it used to read as a valid answer with no data
+    (ChatGPT: 36 such answers made a "complete" capture with nothing ranked).
+  * seals() stops on a seal row whose cohort or manifest cannot be read; it
+    used to skip it, which read a corrupted seal as "no seal" (ChatGPT). A
+    seal is accepted only as written: its manifest's SHA-256 must equal the
+    row's, and the manifest must name the row's cohort, mode and capture.
+  * ChatGPT's second recheck: the lock binds the protocol file's SHA-256 and
+    this file's own SHA-256 (SCRIPT_SHA); a resume under another protocol or
+    another version of the code is refused, and so is a lock row that does
+    not match its own digest. Names a crashed finish already stored must equal
+    the ranking of the locked inputs in every column (same_name_row), or
+    nothing is sealed. A failure while reading is "positively incomplete" only
+    when a request was never answered (read_inputs counts each answer the
+    moment it arrives, before it is processed); a failure after the last
+    answer arrived is a lost complete read: inconclusive. A resume also
+    re-hashes every stored raw answer in BigQuery and requires their digest
+    to equal the lock's. The second cohort runs only under the first seal's
+    protocol file and code (its manifest carries script_sha256). Answers are
+    checked to three levels (an error object inside Earnings.Trend) and a
+    chart with prices but no timestamps is an error.
+  * Writes made once (ChatGPT's fourth recheck: a timed-out append that
+    completed during a recovery doubled a book). Every load has a
+    deterministic BigQuery job id - <capture>_reserved, _locked, _end,
+    _names, _raw_c<i> - and a chain of retries (_r1, _r2, ...): every job of
+    the chain that exists is waited for, one that succeeded means its rows are
+    stored (a load is all or nothing) and nothing is written again, and only
+    after every earlier job failed is the next id used. The names are one
+    load, and before any seal the names stored are checked: one row per name,
+    equal in every column. Error objects are found inside lists too.
+    Answers are checked inside: a chart's price lists must match its
+    timestamps; a fundamentals section must be an object without an error key
+    or the text NA, and General must name the security; parsed bars must carry
+    a day and positive prices, whatever the source.
+  * The time limit is the job's: the reads stop at max_hours (protocol 0.9.3:
+    2.5 hours, inside the workflow's 180 minutes) and the capture is recorded
+    as incomplete, instead of being killed with nothing recorded. The dry runs
+    took 16 to 18 minutes.
+  * The failure limit's denominator is the names read (inside the prescreen
+    band), as the code always counted; protocol 0.9.3 says so (0.9.2 said "the
+    screened list").
 """
 from __future__ import annotations
 
@@ -115,11 +197,14 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 import archive_symbol_deep as asd    # same folder: table, load and provider helpers
+import capture_safety as cs          # same folder: NYSE's frozen calendar, the paginated reader, the table check
 
-__version__ = "1.0.2"
+__version__ = "1.1.0"
 
 PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "config" / "january_test_protocol_v1.json"
 TABLE_ATTEMPTS = "jt_capture_attempts"
+QUERY_LABEL = "january-test-seal"
+SCRIPT_SHA = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # 1.1.0: the selection code's identity
 TABLE_RAW = "jt_capture_raw"
 TABLE_NAMES = "jt_capture_names"
 UNIVERSE_TABLE = "snap_universe_latest"
@@ -137,7 +222,7 @@ def _f(name: str, typ: str, mode: str, desc: str) -> Dict[str, str]:
 
 SCHEMA_ATTEMPTS = [
     _f("capture_id", _S, "REQUIRED", "identity of the capture"),
-    _f("mode", _S, "REQUIRED", "seal or dry_run"),
+    _f("mode", _S, "REQUIRED", "seal, dry_run or reserved (a seal capture that is starting, 1.1.0)"),
     _f("cohort", _I, "NULLABLE", "the cohort of a seal"),
     _f("started_at", "TIMESTAMP", "REQUIRED", "when the capture began (UTC)"),
     _f("finished_at", "TIMESTAMP", "REQUIRED", "when its last answer arrived (UTC)"),
@@ -325,6 +410,136 @@ def decide(proto: Dict[str, Any], now: _dt.datetime, sealed: Iterable[int], dry_
 
 
 # --------------------------------------------------------------------- the sources
+FUND_SECTIONS = ("General", "Highlights", "AnalystRatings", "SplitsDividends", "Earnings::Trend", "Earnings")
+
+
+_ERROR_KEYS = ("error", "errors", "Error", "message")
+
+
+def fundamentals_shape_error(obj: Any) -> Optional[str]:
+    """1.1.0 (ChatGPT, 17 Dec): why a fundamentals answer is not an answer, else None. An empty object is the
+    provider holding nothing (no data); an object must carry one of the sections asked for and no error key, at the
+    top or inside a section - a quota or error answer arrives with HTTP 200 and parses as JSON. A section the
+    provider does not hold is the text "NA" (or empty); General, when held, names the security (Code, Type or Name)."""
+    if obj in ({}, []):
+        return None
+    if not isinstance(obj, dict):
+        return "the fundamentals answer is not an object"
+    if any(k in obj for k in _ERROR_KEYS):
+        return "the fundamentals answer is an error answer"
+    if not any(k in obj for k in FUND_SECTIONS):
+        return "the fundamentals answer holds none of the sections asked for"
+    for k in FUND_SECTIONS:
+        if k not in obj:
+            continue
+        v = obj[k]
+        if isinstance(v, dict):
+            if any(e in v for e in _ERROR_KEYS):
+                return f"the fundamentals answer's {k} section is an error answer"
+            nested = _nested_error(v)
+            if nested:
+                return f"the fundamentals answer's {k} section holds an error answer ({nested})"
+        elif isinstance(v, str):
+            if v.strip().upper() not in ("", "NA", "N/A"):
+                return f"the fundamentals answer's {k} section is a text that is not NA"
+        elif isinstance(v, list):
+            nested = _nested_error(v)
+            if nested or any(isinstance(x, dict) and any(e in x for e in _ERROR_KEYS) for x in v):
+                return f"the fundamentals answer's {k} section holds an error answer ({nested or '0'})"
+        elif not (isinstance(v, list) and k in ("Earnings::Trend", "Earnings")) and v is not None:
+            return f"the fundamentals answer's {k} section is neither an object nor NA"
+    g = obj.get("General")
+    if isinstance(g, dict) and not any(x in g for x in ("Code", "Type", "Name")):
+        return "the fundamentals answer's General section names no security"
+    trend = obj.get("Earnings::Trend")
+    if trend is None and isinstance(obj.get("Earnings"), dict):
+        trend = obj["Earnings"].get("Trend")
+    if isinstance(trend, dict):
+        recs = list(trend.values())
+    elif isinstance(trend, list):
+        recs = trend
+    elif trend is None or (isinstance(trend, str) and trend.strip().upper() in ("", "NA", "N/A")):
+        recs = []
+    else:
+        return "the fundamentals answer's EPS trend is neither records nor NA"
+    if any(not isinstance(r, dict) for r in recs):
+        return "the fundamentals answer's EPS trend holds a record that is not an object"
+    return None
+
+
+def _nested_error(v: Any, depth: int = 0) -> Optional[str]:
+    """1.1.0 (ChatGPT): an error object inside a section, through objects and lists to four levels
+    (Earnings.Trend = {"error": ...} or [{"error": ...}])."""
+    if depth > 4:
+        return None
+    items = list(v.items()) if isinstance(v, dict) else list(enumerate(v)) if isinstance(v, list) else []
+    for key, x in items:
+        if isinstance(x, dict) and any(e in x for e in ("error", "errors", "Error")):
+            return str(key)[:40]
+        found = _nested_error(x, depth + 1)
+        if found:
+            return f"{str(key)[:40]}.{found}"
+    return None
+
+
+def chart_shape_error(obj: Any) -> Optional[str]:
+    """1.1.0: why a chart answer is not an answer, else None: {"chart": {"result": [ {...} ], "error": null}}."""
+    chart = obj.get("chart") if isinstance(obj, dict) else None
+    if not isinstance(chart, dict):
+        return "the chart answer has no chart object"
+    if chart.get("error"):
+        return "the chart answer is an error answer"
+    res = chart.get("result")
+    if not isinstance(res, list) or not res or not isinstance(res[0], dict):
+        return "the chart answer has no result"
+    ts = res[0].get("timestamp")
+    if ts in (None, []):                      # no session in the range: a legitimate answer with no bars ...
+        try:
+            quote = res[0]["indicators"]["quote"][0]
+        except (KeyError, IndexError, TypeError):
+            return None
+        if isinstance(quote, dict) and any(isinstance(quote.get(k), list) and quote.get(k) for k in
+                                           ("open", "high", "low", "close", "volume")):
+            return "the chart answer has prices and no timestamps"   # ... unless it holds prices (ChatGPT)
+        return None
+    if not isinstance(ts, list):
+        return "the chart answer's timestamps are not a list"
+    try:
+        quote = res[0]["indicators"]["quote"][0]
+    except (KeyError, IndexError, TypeError):
+        return "the chart answer has timestamps and no prices"
+    for k in ("open", "high", "low", "close", "volume"):
+        if not isinstance(quote.get(k), list) or len(quote[k]) != len(ts):
+            return f"the chart answer's {k} list does not match its timestamps"
+    return None
+
+
+def bars_shape_error(bars: Any) -> Optional[str]:
+    """1.1.0: parsed bars must each carry a day and a finite positive close (an open, high or low present must be
+    finite and positive too); anything else is an answer that cannot be read."""
+    if not isinstance(bars, list):
+        return "the bars are not a list"
+    for b in bars:
+        if not isinstance(b, dict) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(b.get("date") or "")):
+            return "a bar without a day"
+        for k in ("open", "high", "low", "close"):
+            if k not in b and k != "close":
+                continue
+            v = num(b.get(k))
+            if v is None or not math.isfinite(v) or v <= 0:
+                return f"a bar whose {k} is not a positive number"
+    return None
+
+
+def _shape_ok(check: Callable[[Any], Optional[str]]) -> Callable[[str], bool]:
+    def ok(body: str) -> bool:
+        try:
+            return check(json.loads(body)) is None
+        except ValueError:
+            return False
+    return ok
+
+
 class LiveSource:
     """The two providers. Every answer comes back as
     {status, text, http, tries, endpoint, params, started_at, finished_at}."""
@@ -379,16 +594,20 @@ class LiveSource:
         ysym = urllib.parse.quote(asd.yahoo_symbol(symbol), safe="")
         path = ams.YAHOO_PATH.format(sym=ysym, p1=p1, p2=p2)
         return self._read(["https://" + h + path for h in ams.YAHOO_HOSTS], "yahoo chart v8",
-                          {"interval": "1d", "period1": p1, "period2": p2, "events": "div,splits"}, self._is_json)
+                          {"interval": "1d", "period1": p1, "period2": p2, "events": "div,splits"},
+                          _shape_ok(chart_shape_error))                  # 1.1.0: the shape, inside the retries
 
     def fundamentals(self, symbol: str) -> Dict[str, Any]:
         esym = urllib.parse.quote(asd.eodhd_symbol(symbol))
         q = urllib.parse.urlencode({"filter": self.filter, "api_token": self.token, "fmt": "json"})
         return self._read([f"{asd.EODHD_API}/fundamentals/{esym}?{q}"], "eodhd fundamentals",
-                          {"filter": self.filter}, self._is_json)
+                          {"filter": self.filter}, _shape_ok(fundamentals_shape_error))   # 1.1.0
 
     def parse_bars(self, text: str, now_ts: int) -> Tuple[List[Dict[str, Any]], List[Tuple[str, float]]]:
         payload = json.loads(text)
+        bad = chart_shape_error(payload)                                # 1.1.0: never "no bars" for an error answer
+        if bad:
+            raise ValueError(bad)
         return ams.parse_chart(payload, now_ts), yahoo_splits(payload)
 
 
@@ -675,72 +894,203 @@ def ensure_tables(session: Any, project: str, dataset: str) -> None:
 
 def seals(session: Any, project: str, dataset: str, location: str) -> Dict[int, Dict[str, Any]]:
     """{cohort: manifest} of the seals that exist; {} before the first write."""
-    if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
+    if not cs.table_present(session, project, dataset, TABLE_ATTEMPTS):
         return {}
-    rows = asd.run_query(session, project, location,
-                         f"SELECT cohort, manifest FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
-                         "WHERE sealed AND complete AND mode = 'seal' ORDER BY finished_at")
+    rows = cs.query_all(session, project, location,
+                        f"SELECT capture_id, cohort, manifest, manifest_sha256 FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
+                        "WHERE sealed AND complete AND mode = 'seal' ORDER BY finished_at", label=QUERY_LABEL)
     out: Dict[int, Dict[str, Any]] = {}
     for r in rows:
-        try:
-            out.setdefault(int(r["cohort"]), json.loads(r.get("manifest") or "{}"))
-        except (TypeError, ValueError):
-            continue
+        try:                                      # 1.1.0 (ChatGPT): a seal that cannot be read is never "no seal"
+            text = str(r.get("manifest") or "")
+            cid, m = int(r["cohort"]), json.loads(text)
+            if not isinstance(m, dict) or not m:
+                raise ValueError("empty")
+        except (TypeError, ValueError, KeyError):
+            raise RuntimeError("a seal row carries a cohort or a manifest that cannot be read; nothing is read") from None
+        # ... and a seal is accepted only as written: its digest, its cohort, its mode and its capture
+        if (sha(text.encode("utf-8")) != r.get("manifest_sha256") or m.get("cohort") != cid
+                or m.get("mode") != "seal" or m.get("capture_id") != r.get("capture_id")):
+            raise RuntimeError(f"the seal of cohort {cid} does not match its digest or its identity; nothing is read")
+        out.setdefault(cid, m)
     return out
 
 
 def dry_run_done(session: Any, project: str, dataset: str, location: str, day: str) -> bool:
-    if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
+    if not cs.table_present(session, project, dataset, TABLE_ATTEMPTS):
         return False
-    rows = asd.run_query(session, project, location,
-                         f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
-                         f"WHERE mode = 'dry_run' AND complete AND DATE(started_at) = DATE '{day}' "
-                         "AND IFNULL(reason, '') NOT LIKE 'limited%'")
+    rows = cs.query_all(session, project, location,
+                        f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
+                        f"WHERE mode = 'dry_run' AND complete AND DATE(started_at) = DATE '{day}' "
+                        "AND IFNULL(reason, '') NOT LIKE 'limited%'", label=QUERY_LABEL)
     return bool(rows) and int(float(rows[0].get("n") or 0)) > 0
 
 
+LOST_COMPLETE = "aborted after a complete read, before its inputs were locked"
+ABORTED_READING = "aborted while reading"
+INPUTS_SYMBOL, INPUTS_GRP = "__inputs__", "inputs"
+_CAPTURE_ID = re.compile(r"jt-[0-9TZ]+-[0-9a-f]{8}")
+
+
+def _true(v: Any) -> bool:
+    return v is True or str(v).strip().lower() == "true"
+
+
+def window_state(session: Any, project: str, dataset: str, location: str, cohort_id: int) -> Dict[str, Any]:
+    """1.1.0 (Q-C2, ChatGPT's rule): what the rows prove about every earlier attempt of the cohort.
+    incomplete  the attempt recorded its own end without a complete read: retried, and disclosed
+    resumable   its inputs were locked complete and it has no end: the next run finishes THAT capture
+    lost        it reserved and neither locked its inputs nor recorded an end, or it recorded that it lost a
+                complete read before the lock: completeness cannot be established - the cohort is inconclusive"""
+    out: Dict[str, Any] = {"incomplete": 0, "resumable": [], "lost": []}
+    if not cs.table_present(session, project, dataset, TABLE_ATTEMPTS):
+        return out
+    rows = cs.query_all(session, project, location,
+                        "SELECT capture_id, mode, complete, reason, manifest, manifest_sha256, protocol_sha256, "
+                        "script_version, started_at, finished_at "
+                        f"FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` WHERE cohort = {int(cohort_id)} "
+                        "ORDER BY started_at", label=QUERY_LABEL)
+    by: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for r in rows:
+        by.setdefault(str(r.get("capture_id")), {}).setdefault(str(r.get("mode")), r)
+    for cid, m in by.items():
+        if "reserved" not in m:
+            continue
+        fin = m.get("seal")
+        if fin is not None:
+            if not _true(fin.get("complete")) and str(fin.get("reason") or "").startswith(LOST_COMPLETE):
+                out["lost"].append(cid)
+            elif not _true(fin.get("complete")):
+                out["incomplete"] += 1
+        elif "locked" in m:
+            out["resumable"].append(m["locked"])
+        else:
+            out["lost"].append(cid)
+    return out
+
 def universe(session: Any, project: str, dataset: str, location: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Every US equity on the archive's latest universe snapshot, by symbol."""
-    rows = asd.run_query(session, project, location,
-                         "SELECT symbol, MAX(market_cap) AS cap, MAX(current_price) AS px, "
-                         "CAST(MAX(snapshot_date) AS STRING) AS snap "
-                         f"FROM `{project}.{dataset}.{UNIVERSE_TABLE}` "
-                         "WHERE symbol LIKE '%.US' AND asset_class = 'EQUITY' GROUP BY symbol ORDER BY symbol")
+    rows = cs.query_all(session, project, location,
+                        "SELECT symbol, MAX(market_cap) AS cap, MAX(current_price) AS px, "
+                        "CAST(MAX(snapshot_date) AS STRING) AS snap "
+                        f"FROM `{project}.{dataset}.{UNIVERSE_TABLE}` "
+                        "WHERE symbol LIKE '%.US' AND asset_class = 'EQUITY' GROUP BY symbol ORDER BY symbol",
+                        label=QUERY_LABEL)
     out = [{"symbol": str(r["symbol"]), "list_market_cap": num(r.get("cap")), "list_price": num(r.get("px"))}
            for r in rows if r.get("symbol")]
     snap = max((str(r.get("snap") or "") for r in rows), default="") or None
     return out, snap
 
 
+JOB_WAIT_S = 900.0          # 1.1.0: how long a run waits for an earlier write of the same capture to finish
+
+
+def _job_get(session: Any, project: str, location: str, job_id: str) -> Optional[Dict[str, Any]]:
+    """A BigQuery job by its id; None when no such job exists. Any other answer stops the run."""
+    resp = session.get(f"{asd.BQ_API}/projects/{project}/jobs/{job_id}", params={"location": location}, timeout=60)
+    code = getattr(resp, "status_code", None)
+    if code == 404:
+        return None
+    if code != 200:
+        raise RuntimeError(f"job check: {ams._err(resp)}")
+    return resp.json() or {}
+
+
+def _job_wait(session: Any, project: str, location: str, job_id: str, sleep: Callable[[float], None],
+              clock: Callable[[], float]) -> Dict[str, Any]:
+    deadline = clock() + JOB_WAIT_S
+    while True:
+        job = _job_get(session, project, location, job_id)
+        if job is None:
+            raise RuntimeError(f"the write job {job_id} disappeared")
+        if (job.get("status") or {}).get("state") == "DONE":
+            return job
+        if clock() > deadline:
+            raise RuntimeError(f"an earlier write of this capture ({job_id}) is still running; nothing more is written")
+        sleep(5.0)
+
+
+def _load_job(session: Any, project: str, dataset: str, location: str, table: str, rows: List[Dict[str, Any]],
+              job_id: str, sleep: Callable[[float], None], clock: Callable[[], float]) -> Dict[str, Any]:
+    """Submit one append load under `job_id` and wait for it; a job of that id that already exists is waited for
+    instead (BigQuery refuses a second job with the same id, so a retried write can never be applied twice)."""
+    data = ams.ndjson(rows)
+    config = {
+        "jobReference": {"projectId": project, "jobId": job_id, "location": location},
+        "configuration": {"load": {
+            "destinationTable": {"projectId": project, "datasetId": dataset, "tableId": table},
+            "sourceFormat": "NEWLINE_DELIMITED_JSON", "writeDisposition": "WRITE_APPEND",
+            "createDisposition": "CREATE_NEVER", "schema": {"fields": TABLES[table][0]}, "maxBadRecords": 0,
+        }, "labels": {"tfb": "january-test-seal"}},
+    }
+    start = session.post(f"{asd.BQ_UPLOAD}/projects/{project}/jobs?uploadType=resumable", json=config, timeout=60,
+                         headers={"X-Upload-Content-Type": "application/octet-stream",
+                                  "X-Upload-Content-Length": str(len(data))})
+    if start.status_code == 409:
+        return _job_wait(session, project, location, job_id, sleep, clock)
+    if start.status_code not in (200, 201):
+        raise RuntimeError(f"load {table}: start {ams._err(start)}")
+    headers = getattr(start, "headers", {}) or {}
+    url = headers.get("Location") or headers.get("location")
+    if not url:
+        raise RuntimeError(f"load {table}: no upload session")
+    put = session.put(url, data=data, timeout=600, headers={"Content-Type": "application/octet-stream"})
+    if put.status_code not in (200, 201, 409):
+        raise RuntimeError(f"load {table}: upload {ams._err(put)}")
+    return _job_wait(session, project, location, job_id, sleep, clock)
+
+
+def load_once(session: Any, project: str, dataset: str, location: str, table: str, rows: List[Dict[str, Any]],
+              base: str, sleep: Callable[[float], None] = time.sleep,
+              clock: Callable[[], float] = time.monotonic) -> int:
+    """1.1.0 (ChatGPT: a timed-out append that completed later duplicated a book). Append `rows` exactly once under
+    the chain of job ids base, base_r1, base_r2, ...: every job of the chain that exists is waited for; one that
+    succeeded means the rows are stored (a load is all or nothing), and nothing is written again; only after every
+    earlier job is known to have failed is the next id used. Returns the rows this call loaded (0 if already there)."""
+    k = 0
+    while True:
+        job_id = base if k == 0 else f"{base}_r{k}"
+        job = _job_get(session, project, location, job_id)
+        if job is None:
+            job = _load_job(session, project, dataset, location, table, rows, job_id, sleep, clock)
+            status = job.get("status") or {}
+            if status.get("errorResult"):
+                raise RuntimeError(f"load {table}: " + str(status["errorResult"].get("message", "failed"))[:300])
+            return int(((job.get("statistics") or {}).get("load") or {}).get("outputRows") or len(rows))
+        if (job.get("status") or {}).get("state") != "DONE":
+            job = _job_wait(session, project, location, job_id, sleep, clock)
+        if not (job.get("status") or {}).get("errorResult"):
+            return 0
+        k += 1
+
+
 def load_chunks(session: Any, project: str, dataset: str, location: str, table: str,
-                rows: List[Dict[str, Any]], run_id: str, limit: int = RAW_CHUNK_BYTES) -> int:
-    """Append `rows` in loads of at most `limit` bytes of payload each."""
-    done, chunk, size = 0, [], 0
+                rows: List[Dict[str, Any]], base: str, limit: int = RAW_CHUNK_BYTES) -> int:
+    """Append `rows` in loads of at most `limit` bytes of payload each, each made once (load_once, ids base_c<i>)."""
+    done, chunk, size, part = 0, [], 0, 0
     for r in rows:
         weight = len(r.get("payload") or "") + 600
         if chunk and size + weight > limit:
-            done += asd.load(session, project, dataset, location, table, None, chunk, run_id,
-                             schema=TABLES[table][0], disposition="WRITE_APPEND")
-            chunk, size = [], 0
+            done += load_once(session, project, dataset, location, table, chunk, f"{base}_c{part}")
+            chunk, size, part = [], 0, part + 1
         chunk.append(r)
         size += weight
     if chunk:
-        done += asd.load(session, project, dataset, location, table, None, chunk, run_id,
-                         schema=TABLES[table][0], disposition="WRITE_APPEND")
+        done += load_once(session, project, dataset, location, table, chunk, f"{base}_c{part}")
     return done
-
 
 # --------------------------------------------------------------------- the capture
 NAME_FIELDS = [f["name"] for f in SCHEMA_NAMES]
 DIGEST_SKIP = ("capture_id", "capture_date")
 
 
-def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, Any], mode: str,
-            cohort: Optional[Dict[str, Any]], fixed_sectors: Optional[Sequence[str]],
-            now_fn: Callable[[], _dt.datetime], sleep: Callable[[float], None] = time.sleep,
-            pause: float = 0.1, limit: int = 0) -> Dict[str, Any]:
-    """Read everything, decide complete or not, then (and only then) rank.
-    Returns {complete, reason, price_date, rows, raw, counts, funnel, sectors, sector_counts}."""
+def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, Any], mode: str,
+                cohort: Optional[Dict[str, Any]], now_fn: Callable[[], _dt.datetime],
+                sleep: Callable[[float], None] = time.sleep, pause: float = 0.1, limit: int = 0,
+                progress: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Read everything and decide complete or not; nothing is ranked here (1.1.0, Q-C2).
+    Returns {complete, reason, price_date, raw, counts, started_at, finished_at, inputs?}; `inputs` (every screened
+    name as read, the names asked for, the capture day) is present once the names were read."""
     started = now_fn()
     cap = proto["capture"]
     raw: List[Dict[str, Any]] = []
@@ -761,7 +1111,10 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
     first_unreadable: Dict[str, str] = {}      # per request group: the kind of error and where, never a value
     result["unreadable_first"] = first_unreadable
     cal_symbol = str(proto["calendar"]["symbol"])
+    prog = progress if progress is not None else {}
+    prog.update(needed=None, answers=0)      # 1.1.0: an answer counts the moment it arrives, before it is processed
     ans = source.bars(cal_symbol)
+    prog["answers"] += 1
     keep(cal_symbol, "calendar", ans)
     sessions: List[str] = []
     if ans["status"] == "ok":
@@ -776,6 +1129,19 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
         return result
     price_date = sessions[-1]
     result["price_date"] = price_date
+    # 1.1.0: the calendar listing must hold exactly NYSE's sessions, to the last completed one, before any name is read
+    last_done = cs.last_completed_session(started)
+    span = max(int(proto["universe"]["history_sessions"]), need)
+    expected = cs.nyse_sessions(price_date, span)
+    if price_date != last_done:
+        bad = f"the calendar's last session is {price_date}; NYSE's last completed session is {last_done}"
+    elif expected is None:
+        bad = f"NYSE's frozen calendar does not hold the {span} sessions to {price_date}"
+    else:
+        bad = cs.calendar_mismatch(cal_symbol, sessions, expected)
+    if bad:
+        result.update(reason=bad, finished_at=now_fn())
+        return result
     capture_day = started.strftime("%Y-%m-%d")
 
     rows = [dict(n, fail=None, eligible=False, covered=False, ranked=False,
@@ -786,13 +1152,23 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
     wanted = {r["symbol"] for r in candidates}
     failed = unreadable = 0
     period = str(proto["factors"]["revision"]["period"])
+    budget_s = float(cap["max_hours"]) * 3600.0
+    n_read = 0
+    prog["needed"] = 1 + 2 * len(candidates)                # 1.1.0: every request of this capture, the calendar's too
     for r in candidates:
+        if (now_fn() - started).total_seconds() > budget_s:     # 1.1.0: stop and say so, before the job is killed
+            break
+        n_read += 1
         bars_ans = source.bars(r["symbol"])
+        prog["answers"] += 1
         keep(r["symbol"], "bars", bars_ans)
         r["bars_status"] = bars_ans["status"]
         if bars_ans["status"] == "ok":
             try:
                 bars, splits = source.parse_bars(bars_ans["text"], int(now_fn().timestamp()))
+                bad = bars_shape_error(bars)                                 # 1.1.0: read, never assumed
+                if bad:
+                    raise ValueError(bad)
                 facts = bar_facts(bars, splits, sessions, price_date, proto) if bars else None
             except Exception as exc:  # noqa: BLE001 - an answer that cannot be read is a failed request, for this name only
                 facts, r["bars_status"] = None, "failed"
@@ -803,11 +1179,15 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
             elif r["bars_status"] == "ok":
                 r["bars_status"] = "no_data"
         fund_ans = source.fundamentals(r["symbol"])
+        prog["answers"] += 1
         keep(r["symbol"], "fundamentals", fund_ans)
         r["fundamentals_status"] = fund_ans["status"]
         if fund_ans["status"] == "ok":
             try:
                 obj = json.loads(fund_ans["text"])
+                bad = fundamentals_shape_error(obj)                     # 1.1.0: an error answer is not an answer
+                if bad:
+                    raise ValueError(bad)
                 fields = parse_fundamentals(obj, period) if isinstance(obj, dict) and obj else None
             except Exception as exc:  # noqa: BLE001 - the same rule for the fundamentals answer
                 fields, r["fundamentals_status"] = None, "failed"
@@ -828,6 +1208,9 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
     reason = None
     if not candidates:
         reason = "no name inside the prescreen band"
+    elif n_read < len(candidates):
+        reason = (f"the capture stopped reading after {float(cap['max_hours']):.1f} hours (the limit); "
+                  f"{n_read} of {len(candidates)} names read")
     elif failed > float(cap["max_failed_share"]) * len(candidates):
         reason = f"{failed} of {len(candidates)} names failed; the limit is {float(cap['max_failed_share']):.1%}"
     elif hours > float(cap["max_hours"]):
@@ -838,7 +1221,26 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
         elif finished >= parse_ts(cohort["deadline"]):
             reason = "the capture ended after the deadline"
     result["complete"], result["reason"] = reason is None, reason
+    result["inputs"] = {"rows": rows, "wanted": sorted(wanted), "capture_day": capture_day}
+    return result
 
+
+def freeze(res: Dict[str, Any]) -> bytes:
+    """1.1.0 (Q-C2): a capture's immutable inputs in one byte form - every screened name as read (list fields,
+    request statuses, provider fields, bar facts), the names asked for, the capture day, the price date, the counts
+    and the completeness, all decided before any ranking. A seal ranks only these bytes, read back."""
+    inp = res["inputs"]
+    return canonical({"rows": inp["rows"], "wanted": inp["wanted"], "capture_day": inp["capture_day"],
+                      "price_date": res.get("price_date"), "counts": res["counts"], "complete": bool(res["complete"]),
+                      "reason": res.get("reason"), "started_at": stamp(res["started_at"]),
+                      "finished_at": stamp(res["finished_at"]), "unreadable_first": res.get("unreadable_first") or {}})
+
+
+def rank_frozen(frozen: Dict[str, Any], proto: Dict[str, Any],
+                fixed_sectors: Optional[Sequence[str]]) -> Dict[str, Any]:
+    """The funnel of every name and, for a complete capture, the ranks - from frozen inputs only (1.1.0)."""
+    rows, wanted, capture_day = frozen["rows"], set(frozen["wanted"]), frozen["capture_day"]
+    complete = bool(frozen["complete"])
     # the funnel is recorded for every capture; ranks only for a complete one
     for r in rows:
         r["fail"] = prescreen_fail(r, proto)
@@ -852,20 +1254,69 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
             r["covered"] = r["fail"] is None
     covered = [r for r in rows if r["covered"]]
     sectors, sector_counts = choose_sectors(covered, proto, fixed_sectors)
-    if result["complete"]:
+    if complete:
         rank_and_select(covered, sectors, proto)
     for r in rows:
         if r["covered"] and not r["ranked"]:
-            r["fail"] = "sector_not_chosen" if result["complete"] else "capture_incomplete"
+            r["fail"] = "sector_not_chosen" if complete else "capture_incomplete"
     funnel: Dict[str, int] = {}
     for r in rows:
         key = r["fail"] or "ranked"
         funnel[key] = funnel.get(key, 0) + 1
-    result["counts"].update(eligible=sum(1 for r in rows if r["eligible"]), covered=len(covered),
-                            ranked=sum(1 for r in rows if r["ranked"]))
-    result.update(rows=rows, funnel=funnel, sectors=sectors, sector_counts=sector_counts)
-    return result
+    counts = dict(frozen["counts"], eligible=sum(1 for r in rows if r["eligible"]), covered=len(covered),
+                  ranked=sum(1 for r in rows if r["ranked"]))
+    return {"rows": rows, "funnel": funnel, "sectors": sectors, "sector_counts": sector_counts, "counts": counts}
 
+
+def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, Any], mode: str,
+            cohort: Optional[Dict[str, Any]], fixed_sectors: Optional[Sequence[str]],
+            now_fn: Callable[[], _dt.datetime], sleep: Callable[[float], None] = time.sleep,
+            pause: float = 0.1, limit: int = 0) -> Dict[str, Any]:
+    """Read everything, decide complete or not, freeze the inputs, then (and only then) rank the frozen bytes.
+    Returns {complete, reason, price_date, rows, raw, counts, funnel, sectors, sector_counts, frozen?}."""
+    res = read_inputs(source, names, proto=proto, mode=mode, cohort=cohort, now_fn=now_fn, sleep=sleep,
+                      pause=pause, limit=limit)
+    if "inputs" in res:
+        res["frozen"] = freeze(res)
+        res.update(rank_frozen(json.loads(res["frozen"]), proto, fixed_sectors))
+    return res
+
+
+_NAME_TYPES = {f["name"]: f["type"] for f in SCHEMA_NAMES}
+
+
+def _norm(kind: str, v: Any) -> Any:
+    if v is None or v == "":
+        return None
+    if kind == "BOOLEAN":
+        return v is True or str(v).strip().lower() == "true"
+    if kind == "INTEGER":
+        return int(float(v))
+    if kind == "FLOAT":
+        return float(v)
+    if kind == "DATE":
+        return str(v)[:10]
+    return str(v)
+
+
+def same_name_row(stored: Dict[str, Any], mine: Dict[str, Any]) -> bool:
+    """1.1.0 (ChatGPT): a name row already stored equals the one built here in EVERY column but the capture's own
+    two, read alike from BigQuery's text values (floats to 12 significant digits, the extra JSON parsed)."""
+    for name, kind in _NAME_TYPES.items():
+        if name in ("capture_id", "capture_date"):
+            continue
+        a, b = _norm(kind, stored.get(name)), _norm(kind, mine.get(name))
+        if name == "extra" and a is not None and b is not None:
+            try:
+                a, b = json.loads(a), json.loads(b)
+            except ValueError:
+                return False
+        if kind == "FLOAT" and a is not None and b is not None:
+            if not (math.isclose(a, b, rel_tol=1e-12, abs_tol=1e-12) or (math.isnan(a) and math.isnan(b))):
+                return False
+        elif a != b:
+            return False
+    return True
 
 def name_row(r: Dict[str, Any], capture_id: str, capture_day: str) -> Dict[str, Any]:
     row = {k: r.get(k) for k in NAME_FIELDS}
@@ -881,8 +1332,8 @@ def name_row(r: Dict[str, Any], capture_id: str, capture_day: str) -> Dict[str, 
 
 def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], proto_sha: str, capture_id: str, mode: str,
                    cohort: Optional[Dict[str, Any]], names: Sequence[Dict[str, Any]],
-                   universe_snapshot: Optional[str], commit: str) -> Dict[str, Any]:
-    raw_lines = sorted(f"{x['grp']}|{x['symbol']}|{x['status']}|{x['payload_sha256'] or ''}" for x in res["raw"])
+                   universe_snapshot: Optional[str], commit: str,
+                   window: Optional[Dict[str, Any]] = None, raw_digest: Optional[str] = None) -> Dict[str, Any]:
     ordered = sorted(names, key=lambda r: r["symbol"])
     plain = [{k: v for k, v in r.items() if k not in DIGEST_SKIP} for r in ordered]
     ranks = [[r["symbol"], r.get("sector"), r.get("pct_revision"), r.get("pct_momentum"), r.get("pct_upside"),
@@ -890,10 +1341,11 @@ def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], proto_sha: str
              for r in ordered if r.get("ranked")]
     chal = sorted(r["symbol"] for r in ordered if r.get("sel_challenger"))
     comp = sorted(r["symbol"] for r in ordered if r.get("sel_comparator"))
-    return {
+    out = {
         "protocol": proto.get("protocol"), "protocol_version": proto.get("version"),
         "protocol_status": proto.get("status"), "protocol_sha256": proto_sha,
         "script": "january_test_seal", "script_version": __version__, "code_commit": commit or None,
+        "script_sha256": SCRIPT_SHA,
         "capture_id": capture_id, "mode": mode, "cohort": int(cohort["id"]) if cohort else None,
         "price_date": res.get("price_date"), "started_at": stamp(res["started_at"]),
         "finished_at": stamp(res["finished_at"]), "universe_snapshot": universe_snapshot,
@@ -901,13 +1353,64 @@ def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], proto_sha: str
         "counts": res["counts"], "funnel": res["funnel"],
         "sectors": list(res["sectors"]), "sector_counts": res["sector_counts"],
         "selected": {"challenger": len(chal), "comparator": len(comp), "shared": len(set(chal) & set(comp))},
-        "digests": {"raw": sha("\n".join(raw_lines).encode("utf-8")), "names": sha(canonical(plain)),
+        "digests": {"raw": raw_digest or raw_digest_of(res["raw"]), "names": sha(canonical(plain)),
                     "rankings": sha(canonical(ranks)),
                     "selections": sha(canonical({"challenger": chal, "comparator": comp}))},
     }
+    if window is not None:          # 1.1.0, seal captures only: earlier attempts in the window that never finished
+        out["window"] = dict(window)
+    return out
 
 
 # --------------------------------------------------------------------- run
+def attempt_row(capture_id: str, mode: str, cohort: Optional[Dict[str, Any]], started: str, finished: str, *,
+                proto: Dict[str, Any], proto_sha: str, commit: str, run_id: str, complete: bool = False,
+                sealed: bool = False, reason: Optional[str] = None, price_date: Optional[str] = None,
+                counts: Optional[Dict[str, Any]] = None, manifest: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """One row of jt_capture_attempts. Modes: reserved (a capture is starting, 1.1.0), locked (its complete inputs
+    are stored and ranking follows, 1.1.0), seal or dry_run (the capture's end)."""
+    c = counts or {}
+    text = canonical(manifest).decode("utf-8") if manifest is not None else None
+    return {"capture_id": capture_id, "mode": mode, "cohort": int(cohort["id"]) if cohort else None,
+            "started_at": started, "finished_at": finished, "price_date": price_date, "complete": bool(complete),
+            "sealed": bool(sealed), "reason": reason, "screened": c.get("screened"), "candidates": c.get("candidates"),
+            "failed": c.get("failed"), "eligible": c.get("eligible"), "covered": c.get("covered"),
+            "ranked": c.get("ranked"), "protocol_version": str(proto.get("version")), "protocol_sha256": proto_sha,
+            "script_version": __version__, "code_commit": commit or None,
+            "manifest_sha256": sha(text.encode("utf-8")) if text else None, "manifest": text,
+            "run_id": run_id or None}
+
+
+def load_attempt(session: Any, project: str, dataset: str, location: str, row: Dict[str, Any], run_id: str,
+                 kind: Optional[str] = None) -> None:
+    """One attempts row, written once under the job chain jt_<capture>_<kind> (reserved, locked or end)."""
+    kind = kind or ("end" if row["mode"] in ("seal", "dry_run") else row["mode"])
+    load_once(session, project, dataset, location, TABLE_ATTEMPTS, [row], f"{row['capture_id']}_{kind}")
+
+
+def _record_end(session: Any, project: str, dataset: str, location: str, row: Dict[str, Any], run_id: str) -> None:
+    """Record an attempt's end after a failure; a failure to record is logged and never hides the first one."""
+    try:
+        load_attempt(session, project, dataset, location, row, run_id)
+    except Exception as exc:  # noqa: BLE001
+        _out(f"the end of this attempt could not be recorded ({type(exc).__name__}); the cohort's next run will "
+             "find it interrupted")
+
+
+def raw_digest_of(raw: Sequence[Dict[str, Any]]) -> str:
+    lines = sorted(f"{x['grp']}|{x['symbol']}|{x['status']}|{x['payload_sha256'] or ''}" for x in raw
+                   if x.get("grp") != INPUTS_GRP)
+    return sha("\n".join(lines).encode("utf-8"))
+
+
+def inputs_raw_row(capture_id: str, capture_day: str, frozen: bytes, started: str, finished: str) -> Dict[str, Any]:
+    """1.1.0: the frozen inputs, stored as one row of jt_capture_raw before any ranking."""
+    text = frozen.decode("utf-8")
+    return {"capture_id": capture_id, "capture_date": capture_day, "symbol": INPUTS_SYMBOL, "grp": INPUTS_GRP,
+            "status": "ok", "attempts": 0, "http_status": None, "endpoint": "january_test_seal: inputs before ranking",
+            "params": None, "started_at": started, "finished_at": finished,
+            "payload_sha256": sha(frozen), "payload": text}
+
 def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dict[str, Any], proto_sha: str,
         project: str, dataset: str, location: str, forced: str = "auto", write: bool = False, limit: int = 0,
         now_fn: Callable[[], _dt.datetime] = _utcnow, sleep: Callable[[float], None] = time.sleep,
@@ -928,10 +1431,30 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         return 2
     fixed = None
     if mode == "seal" and int(cohort["id"]) > 1:
-        fixed = list((existing.get(1) or {}).get("sectors") or [])
+        first = existing.get(1) or {}
+        fixed = list(first.get("sectors") or [])
         if not fixed:
             _out("the first seal carries no sectors; nothing was read")
             return 1
+        # 1.1.0 (ChatGPT): both cohorts run under one protocol file and one selection code
+        if first.get("protocol_sha256") != proto_sha or first.get("script_sha256") != SCRIPT_SHA:
+            _out("the first seal was made under another protocol file or another version of this code; the second "
+                 "cohort must run under the same ones; nothing was read")
+            return 1
+    earlier: Dict[str, Any] = {"incomplete": 0, "resumable": [], "lost": []}
+    if mode == "seal":                                # 1.1.0 (Q-C2): what the cohort's earlier attempts prove
+        earlier = window_state(session, project, dataset, location, int(cohort["id"]))
+        if earlier["lost"]:
+            _out(f"cohort {cohort['id']} is inconclusive: {len(earlier['lost'])} earlier attempt(s) in its window "
+                 "stopped without locking their inputs or recording their end, so whether a complete capture came "
+                 "first cannot be established; nothing is read")
+            return 1
+        if earlier["resumable"]:
+            return resume(session, earlier["resumable"][0], project=project, dataset=dataset, location=location,
+                          cohort=cohort, fixed=fixed, window={"earlier_incomplete": earlier["incomplete"]},
+                          proto=proto, proto_sha=proto_sha, commit=commit, run_id=run_id)
+        if earlier["incomplete"]:
+            _out(f"earlier attempts in this window that ended incomplete: {earlier['incomplete']}")
     names, snapshot = universe(session, project, dataset, location)
     _out(f"universe list: {len(names)} names (snapshot {snapshot})")
     planned = sum(1 for n in names if prescreen_fail(n, proto) is None)
@@ -943,15 +1466,111 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         if not ok and mode != "seal":
             _out("the provider's day cannot carry a dry run now; nothing was read")
             return 1
-    res = capture(source_for(proto), names, proto=proto, mode=mode, cohort=cohort, fixed_sectors=fixed,
-                  now_fn=now_fn, sleep=sleep, limit=limit if mode == "dry_run" else 0)
-    capture_id = "jt-%s-%s" % (res["started_at"].strftime("%Y%m%dT%H%M%SZ"), uuid.uuid4().hex[:8])
+    capture_id = "jt-%s-%s" % (now.strftime("%Y%m%dT%H%M%SZ"), uuid.uuid4().hex[:8])
+    kw = dict(proto=proto, proto_sha=proto_sha, commit=commit, run_id=run_id)
+    if write:
+        # 1.1.0 (Q-C2): the attempt is on record before the first provider request
+        ensure_tables(session, project, dataset)
+        load_attempt(session, project, dataset, location,
+                     attempt_row(capture_id, "reserved", cohort, stamp(now), stamp(now), reason="a capture is starting",
+                                 **kw), run_id)
+        _out("reserved: the attempt is on record before any provider request")
+    progress: Dict[str, Any] = {}
+    try:
+        res = read_inputs(source_for(proto), names, proto=proto, mode=mode, cohort=cohort, now_fn=now_fn, sleep=sleep,
+                          limit=limit if mode == "dry_run" else 0, progress=progress)
+    except Exception as exc:
+        if write:
+            # ChatGPT: retried only where incompleteness is positively established - a request never answered
+            needed, answered = progress.get("needed"), int(progress.get("answers") or 0)
+            if needed is None or answered < int(needed):
+                why = (f"{ABORTED_READING} after {answered} of {needed if needed is not None else 'the'} answers "
+                       f"({type(exc).__name__})")
+            else:
+                why = f"{LOST_COMPLETE}: every request answered, then {type(exc).__name__}"
+            _record_end(session, project, dataset, location,
+                        attempt_row(capture_id, mode, cohort, stamp(now), stamp(now_fn()), reason=why, **kw), run_id)
+        raise
     capture_day = res["started_at"].strftime("%Y-%m-%d")
     if limit and mode == "dry_run" and res["complete"]:
         res["reason"] = f"limited to {limit} names"
+    frozen = freeze(res) if "inputs" in res else None
+    raw_digest = raw_digest_of(res["raw"])
+    if write:
+        try:
+            for x in res["raw"]:
+                x.update(capture_id=capture_id, capture_date=capture_day)
+            raw_rows = list(res["raw"])
+            if frozen is not None:
+                raw_rows.append(inputs_raw_row(capture_id, capture_day, frozen, stamp(res["started_at"]),
+                                               stamp(res["finished_at"])))
+            n_raw = load_chunks(session, project, dataset, location, TABLE_RAW, raw_rows, f"{capture_id}_raw")
+            if res["complete"]:                       # the lock: complete inputs stored, ranking follows
+                load_attempt(session, project, dataset, location,
+                             attempt_row(capture_id, "locked", cohort, stamp(res["started_at"]),
+                                         stamp(res["finished_at"]), complete=True, price_date=res.get("price_date"),
+                                         reason="the inputs are stored; ranking follows", counts=res["counts"],
+                                         manifest={"inputs_sha256": sha(frozen), "raw_digest": raw_digest,
+                                                   "capture_day": capture_day, "price_date": res.get("price_date"),
+                                                   "universe_snapshot": snapshot, "protocol_sha256": proto_sha,
+                                                   "script_sha256": SCRIPT_SHA, "script_version": __version__},
+                                         **kw), run_id)
+                _out("locked: the complete inputs are stored before any ranking")
+        except Exception as exc:
+            why = LOST_COMPLETE if res["complete"] else "aborted before its end was recorded"
+            _record_end(session, project, dataset, location,
+                        attempt_row(capture_id, mode, cohort, stamp(res["started_at"]), stamp(now_fn()),
+                                    reason=f"{why} ({type(exc).__name__})", counts=res["counts"],
+                                    price_date=res.get("price_date"), **kw), run_id)
+            raise
+    else:
+        n_raw = 0
+    window = {"earlier_incomplete": earlier["incomplete"], "resumed": False} if mode == "seal" else None
+    return finish(session, capture_id, frozen, res, raw_digest, n_raw, project=project, dataset=dataset,
+                  location=location, mode=mode, cohort=cohort, fixed=fixed, snapshot=snapshot, window=window,
+                  write=write, **kw)
+
+
+def verify_stored_names(session: Any, project: str, dataset: str, location: str, capture_id: str,
+                        name_rows: Sequence[Dict[str, Any]]) -> None:
+    """1.1.0: the names stored for the capture are exactly these rows - one per name, equal in every column."""
+    if not _CAPTURE_ID.fullmatch(capture_id):
+        raise RuntimeError("a capture id of an unexpected shape; nothing is sealed")
+    stored = cs.query_all(session, project, location,
+                          f"SELECT {', '.join(NAME_FIELDS)} FROM `{project}.{dataset}.{TABLE_NAMES}` "
+                          f"WHERE capture_id = '{capture_id}'", label=QUERY_LABEL)
+    mine = {r["symbol"]: r for r in name_rows}
+    seen = set()
+    for r in stored:
+        sym = str(r.get("symbol"))
+        if sym in seen or sym not in mine or not same_name_row(r, mine[sym]):
+            raise RuntimeError("the names stored for this capture are not exactly the ranking of its inputs "
+                               "(a name twice, a name too many or a column that differs); nothing is sealed")
+        seen.add(sym)
+    if len(seen) != len(mine):
+        raise RuntimeError(f"{len(mine) - len(seen)} name(s) of this capture are not stored; nothing is sealed")
+
+
+def finish(session: Any, capture_id: str, frozen: Optional[bytes], res: Dict[str, Any], raw_digest: str, n_raw: int,
+           *, project: str, dataset: str, location: str, mode: str, cohort: Optional[Dict[str, Any]],
+           fixed: Optional[Sequence[str]], snapshot: Optional[str], window: Optional[Dict[str, Any]], write: bool,
+           proto: Dict[str, Any], proto_sha: str, commit: str, run_id: str, resumed: bool = False) -> int:
+    """Rank the frozen inputs (read back from their bytes), then write the names and the capture's end - the seal
+    when it is one. The same code finishes a capture and a resumed one (1.1.0)."""
+    kw = dict(proto=proto, proto_sha=proto_sha, commit=commit, run_id=run_id)
+    if frozen is not None:
+        fz = json.loads(frozen)
+        res = dict(res, started_at=parse_ts(fz["started_at"]), finished_at=parse_ts(fz["finished_at"]),
+                   price_date=fz["price_date"], complete=bool(fz["complete"]), reason=fz["reason"],
+                   unreadable_first=fz.get("unreadable_first") or {})
+        res.update(rank_frozen(fz, proto, fixed))
+        capture_day = fz["capture_day"]
+    else:
+        capture_day = res["started_at"].strftime("%Y-%m-%d")
     name_rows = [name_row(r, capture_id, capture_day) for r in res["rows"]]
     manifest = build_manifest(res, proto=proto, proto_sha=proto_sha, capture_id=capture_id, mode=mode,
-                              cohort=cohort, names=name_rows, universe_snapshot=snapshot, commit=commit)
+                              cohort=cohort, names=name_rows, universe_snapshot=snapshot, commit=commit,
+                              window=window, raw_digest=raw_digest)
     digest = sha(canonical(manifest))
     c = res["counts"]
     _out(f"price date {res.get('price_date')}; screened {c.get('screened')}, inside the band {c.get('candidates')}, "
@@ -968,32 +1587,70 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         _out("no --write: nothing was loaded")
         return 0 if res["complete"] else 1
     ensure_tables(session, project, dataset)
-    for x in res["raw"]:
-        x.update(capture_id=capture_id, capture_date=capture_day)
-    n_raw = load_chunks(session, project, dataset, location, TABLE_RAW, res["raw"], run_id)
-    n_names = load_chunks(session, project, dataset, location, TABLE_NAMES, name_rows, run_id)
+    # 1.1.0 (ChatGPT): the names are one load, made once under the job chain <capture>_names (a crashed or
+    # timed-out earlier load of this capture is waited for, and one that succeeded is not repeated); then the rows
+    # stored are checked: exactly one row per name, each equal in every column to the row built here
+    n_names = load_once(session, project, dataset, location, TABLE_NAMES, name_rows, f"{capture_id}_names")
+    verify_stored_names(session, project, dataset, location, capture_id, name_rows)
     sealed = False
     note = res.get("reason")
+    if resumed:
+        note = "finished from its locked inputs by a later run"
     if mode == "seal" and res["complete"]:
         if int(cohort["id"]) in seals(session, project, dataset, location):
             note = "a seal appeared while this capture ran; this one is not the seal"
         else:
             sealed = True
-    attempt = {
-        "capture_id": capture_id, "mode": mode, "cohort": int(cohort["id"]) if cohort else None,
-        "started_at": stamp(res["started_at"]), "finished_at": stamp(res["finished_at"]),
-        "price_date": res.get("price_date"), "complete": bool(res["complete"]), "sealed": sealed, "reason": note,
-        "screened": c.get("screened"), "candidates": c.get("candidates"), "failed": c.get("failed"),
-        "eligible": c.get("eligible"), "covered": c.get("covered"), "ranked": c.get("ranked"),
-        "protocol_version": str(proto.get("version")), "protocol_sha256": proto_sha,
-        "script_version": __version__, "code_commit": commit or None, "manifest_sha256": digest,
-        "manifest": canonical(manifest).decode("utf-8"), "run_id": run_id or None,
-    }
-    asd.load(session, project, dataset, location, TABLE_ATTEMPTS, None, [attempt], run_id,
-             schema=SCHEMA_ATTEMPTS, disposition="WRITE_APPEND")
+    end = attempt_row(capture_id, mode, cohort, stamp(res["started_at"]), stamp(res["finished_at"]),
+                      complete=bool(res["complete"]), sealed=sealed, reason=note, price_date=res.get("price_date"),
+                      counts=c, manifest=manifest, **kw)
+    load_attempt(session, project, dataset, location, end, run_id)
     _out(f"loaded {n_raw} answers, {n_names} names and the capture row" + ("; SEALED" if sealed else ""))
     return 0 if res["complete"] else 1
 
+
+def resume(session: Any, lock: Dict[str, Any], *, project: str, dataset: str, location: str,
+           cohort: Dict[str, Any], fixed: Optional[Sequence[str]], window: Dict[str, Any],
+           proto: Dict[str, Any], proto_sha: str, commit: str, run_id: str) -> int:
+    """1.1.0 (Q-C2): finish the capture whose complete inputs were locked and whose end was never written - that
+    capture and no other. Its inputs are read back and must match the lock's digest, or nothing is sealed."""
+    capture_id = str(lock.get("capture_id") or "")
+    if not _CAPTURE_ID.fullmatch(capture_id):
+        raise RuntimeError("a lock row carries a capture id of an unexpected shape; nothing is sealed")
+    text = str(lock.get("manifest") or "")
+    meta = json.loads(text)
+    if sha(text.encode("utf-8")) != lock.get("manifest_sha256"):
+        raise RuntimeError("the lock row does not match its own digest; nothing is sealed")
+    if meta.get("protocol_sha256") != proto_sha or lock.get("protocol_sha256") != proto_sha:
+        raise RuntimeError("the capture was locked under another protocol file; it cannot be finished under this one; "
+                           "nothing is sealed")
+    if meta.get("script_sha256") != SCRIPT_SHA:
+        raise RuntimeError("the capture was locked by another version of this code (%s); it cannot be finished by "
+                           "this one; nothing is sealed" % (meta.get("script_version") or "unknown"))
+    rows = cs.query_all(session, project, location,
+                        f"SELECT payload, payload_sha256 FROM `{project}.{dataset}.{TABLE_RAW}` "
+                        f"WHERE capture_id = '{capture_id}' AND grp = '{INPUTS_GRP}'", label=QUERY_LABEL)
+    if len(rows) != 1:
+        raise RuntimeError(f"the locked inputs of the capture are missing or doubled ({len(rows)} rows); nothing is sealed")
+    payload = str(rows[0].get("payload") or "").encode("utf-8")
+    want = meta.get("inputs_sha256")
+    if not want or sha(payload) != want or rows[0].get("payload_sha256") != want:
+        raise RuntimeError("the locked inputs do not match their lock; nothing is sealed")
+    raw = cs.query_all(session, project, location,
+                       "SELECT grp, symbol, status, payload_sha256, "
+                       "(payload IS NULL AND payload_sha256 IS NULL) OR TO_HEX(SHA256(payload)) = payload_sha256 AS ok "
+                       f"FROM `{project}.{dataset}.{TABLE_RAW}` WHERE capture_id = '{capture_id}' AND grp != '{INPUTS_GRP}'",
+                       label=QUERY_LABEL)
+    if not all(_true(r.get("ok")) for r in raw) or raw_digest_of(raw) != meta.get("raw_digest"):
+        raise RuntimeError("the raw answers stored for the capture do not match their lock; nothing is sealed")
+    fz = json.loads(payload)
+    _out(f"resuming the capture locked at {lock.get('finished_at')}: its inputs and {len(raw)} answers match their lock")
+    res = {"raw": [], "rows": [], "counts": fz["counts"], "funnel": {}, "sectors": [], "sector_counts": {},
+           "started_at": parse_ts(fz["started_at"]), "finished_at": parse_ts(fz["finished_at"])}
+    return finish(session, capture_id, payload, res, str(meta.get("raw_digest") or ""), 0, project=project,
+                  dataset=dataset, location=location, mode="seal", cohort=cohort, fixed=fixed,
+                  snapshot=meta.get("universe_snapshot"), window=dict(window, resumed=True), write=True,
+                  proto=proto, proto_sha=proto_sha, commit=commit, run_id=run_id, resumed=True)
 
 _SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.\-]*\.US\b")
 
