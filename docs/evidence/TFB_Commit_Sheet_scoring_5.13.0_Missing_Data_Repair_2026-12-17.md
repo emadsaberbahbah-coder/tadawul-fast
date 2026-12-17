@@ -62,16 +62,16 @@ The rule now:
 
 The four risk branches are now one function, `_risk_rule`, with the same order, conditions and words; with the switch off every label is still 5.12.0's.
 
-### A missing risk input (ChatGPT, 17 Dec, on the second rework)
+### A missing risk input (ChatGPT, 17 Dec, on the second and third reworks)
 
-The reviewer then showed that the risk score has the same fault: an absent input hands its weight to the others. With a 1-year drawdown of -10% a row's risk is 68.5 and its label REDUCE; with the drawdown missing its risk is 100 and its label SELL. The ruling: verified risk inputs, or a conservative lower bound on risk, before any exit.
+The risk score has the same fault as the others: an absent input hands its weight to the rest. With a 1-year drawdown of -10% a row's risk is 68.5 and its label REDUCE; with the drawdown missing its risk is 100 and its label SELL. A first answer bounded the risk below and ran the whole rule chain at that bound; the reviewer then showed two more holes in it: the chain is not monotone in risk (at 79 the REDUCE rule comes first; at the lower bound of 65 a score-based SELL fires), and a missing drawdown of -55% turned REDUCE into BUY.
 
-1. A row that lacks a risk input of the main set (90-day volatility, 1-year drawdown, VaR, Sharpe) is tagged `risk_inputs_missing:<names>`, and its risk is bounded below by scoring it with each absent one at its lowest-risk value. The bound is the third number of the best-case tag.
-2. Every exit must hold at that bound. If a required input is also missing, only a risk rule can establish it, as above.
-3. If only risk inputs are missing, the whole rule chain is run at the best case (the bounded risk and the best overall score). Its exit, capped by the rules' own label, passes with its own words. The drawdown row above reads REDUCE, "Score is below preferred quality threshold": at the lowest possible risk of 65 its observed facts still give REDUCE, but not SELL.
-4. A row that lacks only risk inputs keeps its buys. Whether risk inputs become required for a buy waits for the availability counts, as the reviewer asked for every family beyond the first seven inputs.
+The rule now:
 
-A stored row is read by its tag (`incomplete_inputs:<names>` in `scoring_errors`). `derive_canonical_recommendation` does not look for raw inputs, because a page row never carried them.
+1. A row that lacks a risk input of the main set (90-day volatility, 1-year drawdown, VaR, Sharpe) is tagged `risk_inputs_missing:<names>`. Its risk is bounded below with each absent input at its lowest-risk value (the third number of `incomplete_best`), and above with each at its highest-risk value (`risk_worst:<overall>,<risk>`).
+2. On any row with a gap, required or risk, only a risk rule can establish an exit, at the best case and the lower bound on risk, capped by the rules' own label. A single risk rule is monotone; the chain is not.
+3. A buy on a row that lacks only risk inputs stands only if the rules still give a buy at the highest risk, and no stronger than that buy. A row that lacks a required input never keeps a buy.
+4. A stored page row is read by its tags; without the bound a tag would carry, nothing is established and the label is HOLD.
 
 ## Before any activation
 
@@ -92,7 +92,7 @@ The reviewer's release criterion, none of which is in this change:
 
 ## Tests
 
-`tests/test_scoring_missing_data_repair.py`, 27 tests.
+`tests/test_scoring_missing_data_repair.py`, 30 tests.
 
 | Tests | What they hold |
 |---|---|
@@ -109,13 +109,16 @@ The reviewer's release criterion, none of which is in this change:
 | R11 | The best case bounds the score and the confidence on 60+ seeded rows; a stored row without the tag establishes no exit. |
 | R12 | A filled row that still cannot be read establishes nothing. |
 | R13 | The reviewer's drawdown case: a missing risk input cannot raise the risk into an exit or worsen one. |
-| R14 | A row that lacks only risk inputs keeps its buys; its exits hold at the bounded risk. |
+| R14 | A row that lacks only risk inputs: its buy must survive the highest risk; its exit must be a risk rule at the lowest. |
+| R15 | A lower risk cannot reach a score-based sale (the reviewer's -25% drawdown case). |
+| R16 | A missing risk input cannot make a buy (the reviewer's -55% drawdown case). |
+| R17 | Swept over 100+ complete rows and 1,000+ single deletions: under restrict a deletion never makes a label more positive, never creates an exit and never makes one more severe. |
 
 ## Files
 
 | File | Change |
 |---|---|
-| `core/scoring.py` | 5.13.0. Nine functions added, none removed. `compute_recommendation` takes four optional arguments that default to nothing; `compute_scores` one private keyword. |
+| `core/scoring.py` | 5.13.0. Eleven functions added, none removed. `compute_recommendation` takes five optional arguments that default to nothing; `compute_scores` one private keyword. |
 | `scripts/verify_deployment.py` | Manifest pin 5.12.0 -> 5.13.0. |
 | `tests/test_scoring_missing_data_repair.py` | New. |
 | `tests/test_scoring_score_only_hold.py`, `tests/test_de_label_truth.py` | Version pins. |
