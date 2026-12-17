@@ -19,6 +19,7 @@ K16 v5 needs a row of production's full run: a quote-only refresh (preserved) ke
 K17 the frozen NYSE calendar: its closures, the last completed session, and a span outside the table
 K18 the reservation: an interruption between reservation and lock leaves the window inconclusive, never replaced
 K19 an outage of BigQuery's table check stops the run; it is never read as "no lock"
+K20 sealing is not armed: inside an open window only the daily dry run is taken, nothing is reserved or locked
 """
 import datetime as dt
 import json
@@ -151,7 +152,8 @@ def run_capture(listed, bars, funds, mode="seal", window=W1, snap=SNAP_OK, start
     return res, src
 
 
-def test_k1_decide():
+def test_k1_decide(monkeypatch):
+    monkeypatch.setattr(cap, "SEALING_ARMED", True)                   # the decision once armed (K20: not armed)
     at = lambda s: dt.datetime.fromisoformat(s).replace(tzinfo=UTC)  # noqa: E731
     assert cap.decide(PROTO, at("2026-12-20T04:17:00"), [], False)[0] == "dry_run"
     assert cap.decide(PROTO, at("2026-12-20T04:17:00"), [], True)[0] == "idle"
@@ -329,6 +331,7 @@ def store(monkeypatch):
     monkeypatch.setattr(asd, "run_query", lambda *a, **k: pytest.fail("the collector reads through query_all only"))
     monkeypatch.setattr(cap, "query_all", st.run_query)
     st.bound = True                                       # production's run bound (the v1.0.2 binding, stood in for)
+    monkeypatch.setattr(cap, "SEALING_ARMED", True)       # the seal path, as it will run once armed (K20: not armed)
     real_binding = cap.run_binding
     monkeypatch.setattr(cap, "run_binding", lambda *a, **k: (True, "") if st.bound else real_binding(*a, **k))
 
@@ -393,7 +396,7 @@ def test_k11_workflow_and_ci():
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_score_v6_capture.py \\") == 1
-    assert cap.__version__ == "1.0.2" and "VERSION 1.0.2 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    assert cap.__version__ == "1.0.3" and "VERSION 1.0.3 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
 
 
 def test_k9_the_first_complete_capture_is_locked_even_when_it_does_not_qualify(store, capsys):
@@ -605,3 +608,18 @@ def test_k19_a_table_check_outage_stops_the_run(store, monkeypatch):
     assert real(S(200), "p", "d", "t") is True and real(S(404), "p", "d", "t") is False
     with pytest.raises(RuntimeError, match="table check"):
         real(S(503), "p", "d", "t")
+
+
+def test_k20_sealing_is_not_armed(store, monkeypatch, capsys):
+    assert cap.__dict__["SEALING_ARMED"] is True                    # the fixture's stand-in; the file's own value:
+    assert re.search(r"^SEALING_ARMED = False\b", (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8"), re.M)
+    monkeypatch.setattr(cap, "SEALING_ARMED", False)
+    at = lambda t: dt.datetime.fromisoformat(t).replace(tzinfo=UTC)
+    assert cap.decide(PROTO, at("2027-01-01T04:17:00"), [], False)[:2] == ("dry_run", None)
+    assert cap.decide(PROTO, at("2027-01-01T10:17:00"), [], True)[0] == "idle"
+    assert store.go("2027-01-01T04:17:00", write=True) == 0
+    assert [a["mode"] for a in store.tables[cap.TABLE_ATTEMPTS]] == ["dry_run"]
+    assert store.tables[cap.TABLE_ATTEMPTS][0]["window_no"] is None and not store.tables[cap.TABLE_ATTEMPTS][0]["sealed"]
+    assert store.go("2027-01-01T10:17:00", write=True) == 0 and len(store.tables[cap.TABLE_ATTEMPTS]) == 1
+    out = capsys.readouterr().out
+    assert "window 1 is open but sealing is not armed: one dry run a day" in out and "RESERVED" not in out and "LOCKED" not in out

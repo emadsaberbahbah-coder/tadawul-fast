@@ -1,6 +1,6 @@
 """scripts/score_v6_capture.py - the capture of the score v6 shadow protocol.
 
-VERSION 1.0.2 (2026-12-17)
+VERSION 1.0.3 (2026-12-17)
 
 WHAT IT IS
 config/score_v6_shadow_protocol_v1.json (frozen, v1.0.1) compares on paper a
@@ -67,6 +67,15 @@ calendar (full-day closures from July 2025 to December 2027; early closes are
 sessions). Both calendar listings (SPY, QQQ) must hold exactly those sessions
 over the last 260 sessions to the last completed one; a day missing from both
 is caught. 430 calendar days of bars hold at least 290 sessions.
+
+SEALING IS NOT ARMED (ChatGPT, 17 Dec)
+SEALING_ARMED is False. Inside an open window the collector takes only its
+daily dry run: no reservation, no lock, no seal, so window 1 cannot be consumed
+by a capture that cannot qualify. Arming is a reviewed change of this file, made
+only after protocol v1.0.2 binds production's scoring run (run, attempt, both
+source pages, the deployed scorer and its settings throughout the scoring) and
+an end-to-end dry run has shown at least 1,000 matched issuers, a verified
+common data vintage and every check passing.
 
 THE RESERVATION (ChatGPT, 17 Dec)
 Before any input of a seal is written, a reservation row names the capture.
@@ -136,7 +145,7 @@ import archive_symbol_deep as asd     # same folder: table, load and provider he
 import january_test_seal as jt        # same folder: the two providers' reader and the field parser
 import score_v6_shadow as v6          # same folder: every rule of the protocol
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 TABLE_ATTEMPTS = "v6_capture_attempts"
 TABLE_RAW = "v6_capture_raw"
@@ -144,6 +153,7 @@ TABLE_NAMES = "v6_capture_names"
 UNIVERSE_TABLE = "snap_universe_latest"
 CALENDAR_SYMBOL = "SPY"
 CALENDAR_CHECK = "QQQ"               # a second listing's sessions must agree: a missing day in one is caught
+SEALING_ARMED = False                # see SEALING IS NOT ARMED above; arming is a reviewed change, never a variable
 CAL_CHECK_SESSIONS = 260             # T1 needs 253 session dates to d, the dollar volume 63
 # NYSE full-day closures, by value from NYSE's published calendar (nyse.com/markets/hours-calendars, read 17 Dec 2026;
 # NYSE Group's 2025-2027 calendar of 8 Nov 2024). Early closes (1:00 p.m.) are sessions.
@@ -289,6 +299,10 @@ def decide(proto: Dict[str, Any], now: _dt.datetime, sealed: Iterable[int], dry_
                 return "idle", w, "window %d is sealed" % int(w["window"])
             if int(w["window"]) in inconclusive:
                 return "idle", w, "window %d is inconclusive: its capture was reserved and never locked" % int(w["window"])
+            if not SEALING_ARMED:
+                if dry_done:
+                    return "idle", None, "window %d is open, sealing is not armed, and a dry run was already taken today" % int(w["window"])
+                return "dry_run", None, "window %d is open but sealing is not armed: one dry run a day" % int(w["window"])
             return "seal", w, "window %d is open until %s" % (int(w["window"]), jt.stamp(closes))
     first_open = window_bounds(windows[0])[0]
     if now < first_open:

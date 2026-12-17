@@ -1,4 +1,4 @@
-# Commit sheet - scripts/score_v6_capture.py 1.0.2: the capture of each v6 formation
+# Commit sheet - scripts/score_v6_capture.py 1.0.3: the capture of each v6 formation
 
 Date: 2026-12-17. Paper research. Built on the v6 calculation (PR #1267), which must be merged first.
 
@@ -70,20 +70,24 @@ ChatGPT reproduced three problems with synthetic inputs.
 | Lock recovery: an interruption after the raw upload but before the lock allowed a replacement capture. | A reservation row (mode `reserved`) names the capture before any input is written. A window with a reservation is taken; if its lock never follows, the window is inconclusive and no later capture replaces it. |
 | BigQuery reads: an HTTP 503 or an unfinished query read as an absent lock; a paginated answer of 3,100 of 4,000 names passed. | The table check is `table_present()`: True on 200, False on 404, and any other answer stops the run. With 1.0.1's `query_all()` (wait, every page, reconciled count) no failed or partial read is taken for an answer. |
 
+## Sealing is not armed (1.0.3; ChatGPT, 17 Dec)
+
+ChatGPT confirmed the three fixes of 1.0.2 and asked that automatic sealing stay off until an end-to-end dry run has shown at least 1,000 matched issuers, a verified common data vintage and every check passing: as built, a capture on 1 Jan would reserve and lock window 1 as not qualified (production's scoring run is not yet bound), which cannot be undone. `SEALING_ARMED` is False: inside an open window the collector takes only its daily dry run, with no reservation, lock or seal. Arming is a reviewed change of the script, never a repository variable, made after protocol v1.0.2 binds production's run (the run and its attempt, both source pages, mixed reads prevented, the deployed scorer and its settings proved throughout the scoring) and after that dry run. Test K20; 3 wrong versions tried (armed by default, the gate skipped, unlimited dry runs), all caught.
+
 ## Not here
 
 The return engine against registry 1.0.2; the replay of production's native rows (option B), which needs a parity test before it can replace option A; the reports. No page, plan, gate or order reads anything written here.
 
 ## Tests
 
-`tests/test_score_v6_capture.py`, 22 tests on invented names (ZV..., ZW...): the decision and the window in winter and summer, the price fields, the provider fields, v5 for a name, a complete capture scored after reading, failed names and a short list, the formation day and the vintage of v5, an invalid v5 is not a seal and a later valid capture in the window seals once, the manifest without symbols, the workflow and the CI list; (1.0.1) every page of a query or a refusal (K15), and a full-run row and a bound scoring run for v5 (K16); (1.0.2) the frozen NYSE calendar (K17), an interrupted reservation (K18), a table-check outage (K19). For 1.0.2, 12 wrong versions were tried (the holiday table ignored or one holiday dropped, the 16:00 close ignored, a mismatch or an extra day allowed, QQQ unchecked, the table's edge ignored, no reservation or one written after the inputs, a reservation not blocking, an inconclusive window not idle, a 503 read as absent); all 12 were caught. For 1.0.1, 13 more wrong versions were tried (no paging, no row count check, no wait, preserved or quote-marked rows accepted, no status required, two statuses accepted, the recommendation's scorer ignored, the binding ignored or always bound, the row check skipped, the universe read from one page); all 13 were caught. For 1.0.0, 15 wrong versions of the collector were tried; 14 were caught, and the fifteenth (T1 from the 252nd date) is equivalent, because the carried price before a name's first bar is empty.
+`tests/test_score_v6_capture.py`, 23 tests on invented names (ZV..., ZW...): the decision and the window in winter and summer, the price fields, the provider fields, v5 for a name, a complete capture scored after reading, failed names and a short list, the formation day and the vintage of v5, an invalid v5 is not a seal and a later valid capture in the window seals once, the manifest without symbols, the workflow and the CI list; (1.0.1) every page of a query or a refusal (K15), and a full-run row and a bound scoring run for v5 (K16); (1.0.2) the frozen NYSE calendar (K17), an interrupted reservation (K18), a table-check outage (K19). For 1.0.2, 12 wrong versions were tried (the holiday table ignored or one holiday dropped, the 16:00 close ignored, a mismatch or an extra day allowed, QQQ unchecked, the table's edge ignored, no reservation or one written after the inputs, a reservation not blocking, an inconclusive window not idle, a 503 read as absent); all 12 were caught. For 1.0.1, 13 more wrong versions were tried (no paging, no row count check, no wait, preserved or quote-marked rows accepted, no status required, two statuses accepted, the recommendation's scorer ignored, the binding ignored or always bound, the row check skipped, the universe read from one page); all 13 were caught. For 1.0.0, 15 wrong versions of the collector were tried; 14 were caught, and the fifteenth (T1 from the 252nd date) is equivalent, because the carried price before a name's first bar is empty.
 
 ## Files
 
 | File | Change |
 |---|---|
-| `scripts/score_v6_capture.py` | New, 1.0.2. |
-| `tests/test_score_v6_capture.py` | New, 22 tests. |
+| `scripts/score_v6_capture.py` | New, 1.0.3. |
+| `tests/test_score_v6_capture.py` | New, 23 tests. |
 | `.github/workflows/score_v6_capture.yml` | New: cron 04:17 and 10:17 UTC; job limit 345 minutes; dispatch inputs mode, write, limit; kill switch TFB_V6_CAPTURE. |
 | `.github/workflows/ci.yml` | 1.1.175: the new test joins the listed research tests. |
 
