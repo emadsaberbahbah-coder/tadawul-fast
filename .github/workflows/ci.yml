@@ -2,7 +2,18 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.172 (2026-12-17) -- THE SCORE V6 SHADOW PROTOCOL
+# VERSION 1.1.173 (2026-12-17) -- THE SCORE V6 SHADOW PROTOCOL 1.0.1
+#
+# v1.1.173: tests/test_score_v6_protocol.py follows the protocol to 1.0.1
+# (config/score_v6_shadow_protocol_v1.json amended before its first formation:
+# the revision rules are written in the file instead of being read from the
+# January draft, an operating margin without revenue is undefined, a name
+# without an issuer number is not counted, and the reviewer's conditions on
+# banks, peers, prices, the capture day and the fee reserve are text. The
+# test pins the new hash and holds twenty sections to 1.0.0's bytes). No
+# test is added or removed and nothing live depends on the file.
+#
+# v1.1.172 (2026-12-17) -- THE SCORE V6 SHADOW PROTOCOL
 #
 # v1.1.172: run tests/test_score_v6_protocol.py with the symbol loader's suite
 # (NEW config/score_v6_shadow_protocol_v1.json: the rules of a paper
