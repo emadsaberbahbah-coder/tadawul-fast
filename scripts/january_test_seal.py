@@ -33,12 +33,15 @@ WHAT IT WRITES (only with --write; every load is an append)
   jt_capture_names     one row a screened name: fields, first failing rule,
                        factor values, percentiles, ranks and the two marks
   jt_capture_attempts  one row a capture, written last: complete or not and
-                       why, the counts, the canonical manifest and its SHA-256
+                       why, the counts, the canonical manifest and its SHA-256;
+                       a seal capture also writes a 'reserved' row before its
+                       first provider request (1.1.0)
 No code path truncates, replaces or deletes these tables.
 
 COMPLETE (fixed before any ranking is computed)
-The universe list (at least min_list_names long) and the calendar answered;
-the names whose requests still failed after the protocol's attempts are at
+The universe list (at least min_list_names long) and the calendar answered,
+and the calendar holds exactly NYSE's sessions over the history window, ending
+at NYSE's last completed session when the capture began (1.1.0); the names whose requests still failed after the protocol's attempts are at
 most max_failed_share of the names read; the capture took at most max_hours;
 and for a seal the price date found equals the cohort's price date and the
 capture ended before the deadline. "No coverage" is a valid answer and never
@@ -94,6 +97,29 @@ v1.0.2 (2026-12-15) - what the first complete dry run (50 names) showed.
     rankings (rule eps_zero_unverified, the outside reviewer's rule). The
     value is kept as downloaded; negative estimates stay valid; a 60- or
     30-day value is never put in its place.
+
+v1.1.0 (2026-12-17) - the v6 collector's safeguards, before the freeze (joint
+  review by ChatGPT and Claude, 17 Dec; protocol 0.9.3).
+  * Every archive read goes through capture_safety.query_all: it waits for the
+    job, follows every page and refuses a short read. The shared reader used
+    before returned the first page only and returned nothing at all when the
+    job was still running, so a slow answer could read as "no seal" and let a
+    second capture seal the same cohort.
+  * The table check is capture_safety.table_present: True on 200, False on
+    404, and any other answer stops the run. The check used before read an
+    outage as "the table does not exist", which is again "no seal".
+  * The calendar. The calendar listing's sessions must be exactly NYSE's
+    (frozen by value in capture_safety) over the history window, and its last
+    session must be NYSE's last completed session when the capture began. A
+    missing day, a holiday bar or a late provider stops the capture before
+    any name is read; the next run tries again.
+  * The reservation. A seal capture writes a 'reserved' row before its first
+    provider request. The seal is still the first complete capture; the seal's
+    manifest counts the earlier attempts in the window that never finished
+    (window.unfinished_before), so a capture abandoned part-way is on record.
+  * The failure limit's denominator is the names read (inside the prescreen
+    band), as the code always counted; protocol 0.9.3 says so (0.9.2 said "the
+    screened list").
 """
 from __future__ import annotations
 
@@ -115,11 +141,13 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 import archive_symbol_deep as asd    # same folder: table, load and provider helpers
+import capture_safety as cs          # same folder: NYSE's frozen calendar, the paginated reader, the table check
 
-__version__ = "1.0.2"
+__version__ = "1.1.0"
 
 PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "config" / "january_test_protocol_v1.json"
 TABLE_ATTEMPTS = "jt_capture_attempts"
+QUERY_LABEL = "january-test-seal"
 TABLE_RAW = "jt_capture_raw"
 TABLE_NAMES = "jt_capture_names"
 UNIVERSE_TABLE = "snap_universe_latest"
@@ -137,7 +165,7 @@ def _f(name: str, typ: str, mode: str, desc: str) -> Dict[str, str]:
 
 SCHEMA_ATTEMPTS = [
     _f("capture_id", _S, "REQUIRED", "identity of the capture"),
-    _f("mode", _S, "REQUIRED", "seal or dry_run"),
+    _f("mode", _S, "REQUIRED", "seal, dry_run or reserved (a seal capture that is starting, 1.1.0)"),
     _f("cohort", _I, "NULLABLE", "the cohort of a seal"),
     _f("started_at", "TIMESTAMP", "REQUIRED", "when the capture began (UTC)"),
     _f("finished_at", "TIMESTAMP", "REQUIRED", "when its last answer arrived (UTC)"),
@@ -675,11 +703,11 @@ def ensure_tables(session: Any, project: str, dataset: str) -> None:
 
 def seals(session: Any, project: str, dataset: str, location: str) -> Dict[int, Dict[str, Any]]:
     """{cohort: manifest} of the seals that exist; {} before the first write."""
-    if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
+    if not cs.table_present(session, project, dataset, TABLE_ATTEMPTS):
         return {}
-    rows = asd.run_query(session, project, location,
-                         f"SELECT cohort, manifest FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
-                         "WHERE sealed AND complete AND mode = 'seal' ORDER BY finished_at")
+    rows = cs.query_all(session, project, location,
+                        f"SELECT cohort, manifest FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
+                        "WHERE sealed AND complete AND mode = 'seal' ORDER BY finished_at", label=QUERY_LABEL)
     out: Dict[int, Dict[str, Any]] = {}
     for r in rows:
         try:
@@ -690,22 +718,38 @@ def seals(session: Any, project: str, dataset: str, location: str) -> Dict[int, 
 
 
 def dry_run_done(session: Any, project: str, dataset: str, location: str, day: str) -> bool:
-    if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
+    if not cs.table_present(session, project, dataset, TABLE_ATTEMPTS):
         return False
-    rows = asd.run_query(session, project, location,
-                         f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
-                         f"WHERE mode = 'dry_run' AND complete AND DATE(started_at) = DATE '{day}' "
-                         "AND IFNULL(reason, '') NOT LIKE 'limited%'")
+    rows = cs.query_all(session, project, location,
+                        f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
+                        f"WHERE mode = 'dry_run' AND complete AND DATE(started_at) = DATE '{day}' "
+                        "AND IFNULL(reason, '') NOT LIKE 'limited%'", label=QUERY_LABEL)
     return bool(rows) and int(float(rows[0].get("n") or 0)) > 0
+
+
+def unfinished_attempts(session: Any, project: str, dataset: str, location: str, cohort_id: int,
+                        own_capture: str) -> int:
+    """Earlier seal captures of this cohort that reserved and never wrote their row (1.1.0)."""
+    if not cs.table_present(session, project, dataset, TABLE_ATTEMPTS):
+        return 0
+    if not re.fullmatch(r"jt-[0-9TZ]+-[0-9a-f]{8}", own_capture):
+        raise ValueError("a capture id of an unexpected shape")
+    table = f"`{project}.{dataset}.{TABLE_ATTEMPTS}`"
+    rows = cs.query_all(session, project, location,
+                        f"SELECT COUNT(*) AS n FROM {table} WHERE mode = 'reserved' AND cohort = {int(cohort_id)} "
+                        f"AND capture_id != '{own_capture}' "
+                        f"AND capture_id NOT IN (SELECT capture_id FROM {table} WHERE mode = 'seal')", label=QUERY_LABEL)
+    return int(float(rows[0].get("n") or 0)) if rows else 0
 
 
 def universe(session: Any, project: str, dataset: str, location: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Every US equity on the archive's latest universe snapshot, by symbol."""
-    rows = asd.run_query(session, project, location,
-                         "SELECT symbol, MAX(market_cap) AS cap, MAX(current_price) AS px, "
-                         "CAST(MAX(snapshot_date) AS STRING) AS snap "
-                         f"FROM `{project}.{dataset}.{UNIVERSE_TABLE}` "
-                         "WHERE symbol LIKE '%.US' AND asset_class = 'EQUITY' GROUP BY symbol ORDER BY symbol")
+    rows = cs.query_all(session, project, location,
+                        "SELECT symbol, MAX(market_cap) AS cap, MAX(current_price) AS px, "
+                        "CAST(MAX(snapshot_date) AS STRING) AS snap "
+                        f"FROM `{project}.{dataset}.{UNIVERSE_TABLE}` "
+                        "WHERE symbol LIKE '%.US' AND asset_class = 'EQUITY' GROUP BY symbol ORDER BY symbol",
+                        label=QUERY_LABEL)
     out = [{"symbol": str(r["symbol"]), "list_market_cap": num(r.get("cap")), "list_price": num(r.get("px"))}
            for r in rows if r.get("symbol")]
     snap = max((str(r.get("snap") or "") for r in rows), default="") or None
@@ -776,6 +820,19 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
         return result
     price_date = sessions[-1]
     result["price_date"] = price_date
+    # 1.1.0: the calendar listing must hold exactly NYSE's sessions, to the last completed one, before any name is read
+    last_done = cs.last_completed_session(started)
+    span = max(int(proto["universe"]["history_sessions"]), need)
+    expected = cs.nyse_sessions(price_date, span)
+    if price_date != last_done:
+        bad = f"the calendar's last session is {price_date}; NYSE's last completed session is {last_done}"
+    elif expected is None:
+        bad = f"NYSE's frozen calendar does not hold the {span} sessions to {price_date}"
+    else:
+        bad = cs.calendar_mismatch(cal_symbol, sessions, expected)
+    if bad:
+        result.update(reason=bad, finished_at=now_fn())
+        return result
     capture_day = started.strftime("%Y-%m-%d")
 
     rows = [dict(n, fail=None, eligible=False, covered=False, ranked=False,
@@ -881,7 +938,8 @@ def name_row(r: Dict[str, Any], capture_id: str, capture_day: str) -> Dict[str, 
 
 def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], proto_sha: str, capture_id: str, mode: str,
                    cohort: Optional[Dict[str, Any]], names: Sequence[Dict[str, Any]],
-                   universe_snapshot: Optional[str], commit: str) -> Dict[str, Any]:
+                   universe_snapshot: Optional[str], commit: str,
+                   window: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     raw_lines = sorted(f"{x['grp']}|{x['symbol']}|{x['status']}|{x['payload_sha256'] or ''}" for x in res["raw"])
     ordered = sorted(names, key=lambda r: r["symbol"])
     plain = [{k: v for k, v in r.items() if k not in DIGEST_SKIP} for r in ordered]
@@ -890,7 +948,7 @@ def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], proto_sha: str
              for r in ordered if r.get("ranked")]
     chal = sorted(r["symbol"] for r in ordered if r.get("sel_challenger"))
     comp = sorted(r["symbol"] for r in ordered if r.get("sel_comparator"))
-    return {
+    out = {
         "protocol": proto.get("protocol"), "protocol_version": proto.get("version"),
         "protocol_status": proto.get("status"), "protocol_sha256": proto_sha,
         "script": "january_test_seal", "script_version": __version__, "code_commit": commit or None,
@@ -905,9 +963,24 @@ def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], proto_sha: str
                     "rankings": sha(canonical(ranks)),
                     "selections": sha(canonical({"challenger": chal, "comparator": comp}))},
     }
+    if window is not None:          # 1.1.0, seal captures only: earlier attempts in the window that never finished
+        out["window"] = dict(window)
+    return out
 
 
 # --------------------------------------------------------------------- run
+def reservation_row(capture_id: str, cohort: Dict[str, Any], now: _dt.datetime, proto: Dict[str, Any],
+                    proto_sha: str, commit: str, run_id: str) -> Dict[str, Any]:
+    """The row a seal capture writes before its first provider request (1.1.0): mode 'reserved', never complete."""
+    return {"capture_id": capture_id, "mode": "reserved", "cohort": int(cohort["id"]),
+            "started_at": stamp(now), "finished_at": stamp(now), "price_date": None, "complete": False,
+            "sealed": False, "reason": "a seal capture is starting", "screened": None, "candidates": None,
+            "failed": None, "eligible": None, "covered": None, "ranked": None,
+            "protocol_version": str(proto.get("version")), "protocol_sha256": proto_sha,
+            "script_version": __version__, "code_commit": commit or None, "manifest_sha256": None,
+            "manifest": None, "run_id": run_id or None}
+
+
 def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dict[str, Any], proto_sha: str,
         project: str, dataset: str, location: str, forced: str = "auto", write: bool = False, limit: int = 0,
         now_fn: Callable[[], _dt.datetime] = _utcnow, sleep: Callable[[float], None] = time.sleep,
@@ -943,15 +1016,29 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         if not ok and mode != "seal":
             _out("the provider's day cannot carry a dry run now; nothing was read")
             return 1
+    capture_id = "jt-%s-%s" % (now.strftime("%Y%m%dT%H%M%SZ"), uuid.uuid4().hex[:8])
+    if mode == "seal":
+        # 1.1.0: the attempt is on record before the first provider request, so every capture taken inside the
+        # window can be counted, finished or not (the seal is still the first complete one)
+        ensure_tables(session, project, dataset)
+        asd.load(session, project, dataset, location, TABLE_ATTEMPTS, None,
+                 [reservation_row(capture_id, cohort, now, proto, proto_sha, commit, run_id)], run_id,
+                 schema=SCHEMA_ATTEMPTS, disposition="WRITE_APPEND")
+        _out("reserved: the attempt is on record before any provider request")
     res = capture(source_for(proto), names, proto=proto, mode=mode, cohort=cohort, fixed_sectors=fixed,
                   now_fn=now_fn, sleep=sleep, limit=limit if mode == "dry_run" else 0)
-    capture_id = "jt-%s-%s" % (res["started_at"].strftime("%Y%m%dT%H%M%SZ"), uuid.uuid4().hex[:8])
     capture_day = res["started_at"].strftime("%Y-%m-%d")
+    window = None
+    if mode == "seal":
+        window = {"unfinished_before": unfinished_attempts(session, project, dataset, location, int(cohort["id"]),
+                                                           capture_id)}
+        _out(f"earlier attempts in this window that never finished: {window['unfinished_before']}")
     if limit and mode == "dry_run" and res["complete"]:
         res["reason"] = f"limited to {limit} names"
     name_rows = [name_row(r, capture_id, capture_day) for r in res["rows"]]
     manifest = build_manifest(res, proto=proto, proto_sha=proto_sha, capture_id=capture_id, mode=mode,
-                              cohort=cohort, names=name_rows, universe_snapshot=snapshot, commit=commit)
+                              cohort=cohort, names=name_rows, universe_snapshot=snapshot, commit=commit,
+                              window=window)
     digest = sha(canonical(manifest))
     c = res["counts"]
     _out(f"price date {res.get('price_date')}; screened {c.get('screened')}, inside the band {c.get('candidates')}, "

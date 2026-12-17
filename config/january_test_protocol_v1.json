@@ -1,6 +1,6 @@
 {
   "protocol": "tfb-january-test",
-  "version": "0.9.2",
+  "version": "0.9.3",
   "status": "draft",
   "notes": [
     "The rules of a paper experiment: two rankings of the same covered set of US shares, each held as a 12-name paper book for 20 NYSE sessions, twice.",
@@ -10,7 +10,8 @@
   "calendar": {
     "exchange": "NYSE",
     "symbol": "SPY",
-    "bars_calendar_days": 420
+    "bars_calendar_days": 420,
+    "sessions": "the calendar symbol's sessions equal NYSE's published sessions over the history window, ending at NYSE's last completed session when the capture begins; NYSE's full-day closures are frozen by value in scripts/capture_safety.py"
   },
   "universe": {
     "list": "the archive's latest US equity universe snapshot",
@@ -95,7 +96,7 @@
     "attempts": 3,
     "max_failed_share": 0.01,
     "max_hours": 6.0,
-    "complete": "the universe list holds at least min_list_names, every request group answered, failed names at most max_failed_share of the screened list, finished within max_hours and before the deadline, and the price date found equals the cohort's price date",
+    "complete": "the universe list holds at least min_list_names, every request group answered, failed names at most max_failed_share of the names read (the names inside the prescreen band), finished within max_hours and before the deadline, and the price date found equals the cohort's price date",
     "no_coverage": "a valid answer; never the same as a failed request"
   },
   "cohorts": [

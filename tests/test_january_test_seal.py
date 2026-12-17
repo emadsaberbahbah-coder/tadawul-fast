@@ -1,4 +1,4 @@
-"""january_test_seal 1.0.2 - the sealed snapshot of the January test.
+"""january_test_seal 1.1.0 - the sealed snapshot of the January test.
 
 Every symbol here is invented (ZQ...). No real share, book or ranking appears.
 
@@ -29,6 +29,10 @@ S24  the pin, the workflow and the append-only source
 S25  v1.0.1: a section answered with a text is absent; the latest record of the period, never a stale one
 S26  v1.0.1: an answer that cannot be read fails its own name only; a stop says where, and names no symbol
 S27  v1.0.2: the issuer's country is the headquarters address; a foreign primary listing; an unverified zero
+S28  v1.1.0: the calendar is NYSE's, to the last completed session, or nothing is read
+S29  v1.1.0: an outage, a slow answer or a short read is never "no seal"
+S30  v1.1.0: a seal capture reserves first; the seal counts the earlier attempts that never finished
+S31  v1.1.0: the failure limit counts the names read, not the list
 """
 import datetime as dt
 import io
@@ -44,6 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
 import archive_symbol_deep as asd  # noqa: E402
+import capture_safety as cs  # noqa: E402
 import january_test_seal as jt  # noqa: E402
 
 UTC = dt.timezone.utc
@@ -60,12 +65,8 @@ def proto(**over):
 
 
 def sessions(n=300, last=PRICE_DATE):
-    out, d = [], dt.date.fromisoformat(last)
-    while len(out) < n:
-        if d.weekday() < 5:
-            out.append(d.isoformat())
-        d -= dt.timedelta(days=1)
-    return out[::-1]
+    """NYSE's sessions (1.1.0: the calendar listing must hold exactly these)."""
+    return cs.nyse_sessions(last, n)
 
 
 SESS = sessions()
@@ -104,8 +105,12 @@ class Clock:
 
 
 class FakeSource:
-    def __init__(self, bars, funds, cal=None):
+    def __init__(self, bars, funds, cal=None, cutoff=None):
         self.b, self.f, self.cal, self.calls = bars, funds, cal if cal is not None else mk_bars(), []
+        self.cutoff = cutoff                                   # a run before the last bar sees the bars to its own day
+
+    def _cut(self, bars):
+        return [b for b in bars if self.cutoff is None or b["date"] <= self.cutoff]
 
     def _ans(self, status, obj):
         return {"status": status, "text": json.dumps(obj) if status == "ok" else "", "http": 200, "tries": 1,
@@ -115,9 +120,12 @@ class FakeSource:
     def bars(self, symbol):
         self.calls.append(("bars", symbol))
         if symbol == "SPY":
-            return self._ans("ok", {"bars": self.cal, "splits": []})
+            return self._ans("ok", {"bars": self._cut(self.cal), "splits": []})
         v = self.b.get(symbol, "no_data")
-        return self._ans(v, None) if isinstance(v, str) else self._ans("ok", v if isinstance(v, dict) else {"bars": v, "splits": []})
+        if isinstance(v, str):
+            return self._ans(v, None)
+        v = dict(v) if isinstance(v, dict) else {"bars": v, "splits": []}
+        return self._ans("ok", dict(v, bars=self._cut(v["bars"])))
 
     def fundamentals(self, symbol):
         self.calls.append(("fundamentals", symbol))
@@ -163,7 +171,7 @@ def row(res, sym):
 # --------------------------------------------------------------------------- S1
 def test_s1_protocol_is_a_draft_with_two_cohorts_of_twenty_sessions():
     p, digest = jt.load_protocol()
-    assert p["status"] == "draft" and p["version"] == "0.9.2"
+    assert p["status"] == "draft" and p["version"] == "0.9.3"
     assert re.fullmatch(r"[0-9a-f]{64}", digest)
     assert digest == jt.sha(jt.PROTOCOL_PATH.read_bytes())
     assert [c["id"] for c in p["cohorts"]] == [1, 2]
@@ -502,6 +510,12 @@ class Store:
 
     def run_query(self, session, project, location, sql):
         attempts = self.tables.get(jt.TABLE_ATTEMPTS, [])
+        if "mode = 'reserved'" in sql:
+            own = re.search(r"capture_id != '([^']+)'", sql).group(1)
+            done = {a["capture_id"] for a in attempts if a["mode"] == "seal"}
+            cid = int(re.search(r"cohort = (\d+)", sql).group(1))
+            return [{"n": str(sum(1 for a in attempts if a["mode"] == "reserved" and a["cohort"] == cid
+                                  and a["capture_id"] != own and a["capture_id"] not in done))}]
         if jt.UNIVERSE_TABLE in sql:
             return [{"symbol": n["symbol"], "cap": str(n["list_market_cap"]), "px": str(n["list_price"]),
                      "snap": "2026-12-30"} for n in self.names]
@@ -518,16 +532,21 @@ class Store:
 def store(monkeypatch):
     names, bars, funds = world()
     st = Store(names)
-    for name in ("table_exists", "ensure_table", "load", "run_query"):
+    for name in ("ensure_table", "load"):
         monkeypatch.setattr(asd, name, getattr(st, name))
-    st.bars, st.funds, st.sources = bars, funds, []
+    for name in ("table_exists", "run_query"):                       # 1.1.0: never these two again
+        monkeypatch.setattr(asd, name, lambda *a, **k: pytest.fail("the old archive reader was used"))
+    monkeypatch.setattr(cs, "table_present", st.table_exists)
+    monkeypatch.setattr(cs, "query_all", lambda s_, p_, l_, sql, **k: st.run_query(s_, p_, l_, sql))
+    st.bars, st.funds, st.sources, st.cutoff = bars, funds, [], None
 
     def source_for(_proto):
-        st.sources.append(FakeSource(st.bars, st.funds))
+        st.sources.append(FakeSource(st.bars, st.funds, cutoff=st.cutoff))
         return st.sources[-1]
 
     def go(when, p=None, **kw):
         p = p or proto(status="frozen")
+        st.cutoff = min(PRICE_DATE, cs.last_completed_session(jt.parse_ts(when)))
         return jt.run(None, source_for, proto=p, proto_sha="ab" * 32, project="p", dataset="d", location="US",
                       now_fn=Clock(jt.parse_ts(when)), sleep=lambda s: None, run_id="77", commit="c0ffee", **kw)
 
@@ -540,8 +559,11 @@ def test_s15_the_seal_is_written_last_appended_and_never_replaced(store, capsys)
     assert store.go("2026-12-31T22:00:00Z") == 2                       # a seal needs --write
     assert store.tables == {} and store.sources == []
     assert store.go("2026-12-31T22:00:00Z", write=True) == 0
-    assert store.loads == [jt.TABLE_RAW, jt.TABLE_NAMES, jt.TABLE_ATTEMPTS]
-    (a,) = store.tables[jt.TABLE_ATTEMPTS]
+    assert store.loads == [jt.TABLE_ATTEMPTS, jt.TABLE_RAW, jt.TABLE_NAMES, jt.TABLE_ATTEMPTS]
+    res_row, a = store.tables[jt.TABLE_ATTEMPTS]                       # 1.1.0: the reservation comes first
+    assert res_row["mode"] == "reserved" and res_row["capture_id"] == a["capture_id"] and res_row["cohort"] == 1
+    assert not res_row["complete"] and not res_row["sealed"] and res_row["manifest"] is None
+    assert json.loads(a["manifest"])["window"] == {"unfinished_before": 0}
     assert a["sealed"] and a["complete"] and a["mode"] == "seal" and a["cohort"] == 1 and a["price_date"] == PRICE_DATE
     assert (a["screened"], a["candidates"], a["failed"], a["eligible"], a["covered"], a["ranked"]) == (36, 36, 0, 36, 30, 25)
     assert a["protocol_sha256"] == "ab" * 32 and a["script_version"] == jt.__version__ and a["code_commit"] == "c0ffee"
@@ -567,13 +589,14 @@ def test_s15_an_incomplete_capture_is_recorded_and_the_next_run_tries_again(stor
     sym = store.names[0]["symbol"]
     store.bars[sym] = "failed"
     assert store.go("2026-12-31T22:00:00Z", write=True) == 1
-    (a,) = store.tables[jt.TABLE_ATTEMPTS]
+    _res, a = store.tables[jt.TABLE_ATTEMPTS]
     assert not a["sealed"] and not a["complete"] and "names failed" in a["reason"]
     assert not any(r["sel_challenger"] for r in store.tables[jt.TABLE_NAMES])
     store.bars[sym] = mk_bars(far=40.0, near=40.25)
     assert store.go("2027-01-01T02:00:00Z", write=True) == 0
-    first, second = store.tables[jt.TABLE_ATTEMPTS]
+    _r1, first, _r2, second = store.tables[jt.TABLE_ATTEMPTS]
     assert second["sealed"] and second["capture_id"] != first["capture_id"]
+    assert json.loads(second["manifest"])["window"] == {"unfinished_before": 0}   # the first one finished, unsealed
 
 
 # --------------------------------------------------------------------------- S16
@@ -601,7 +624,7 @@ def test_s17_the_second_cohort_ranks_inside_the_first_seals_sectors(store):
     assert store.go("2027-02-01T22:00:00Z", write=True) == 1            # no first seal: refused
     assert store.sources == []
     assert store.go("2026-12-31T22:00:00Z", write=True) == 0
-    first = json.loads(store.tables[jt.TABLE_ATTEMPTS][0]["manifest"])
+    first = json.loads(store.tables[jt.TABLE_ATTEMPTS][1]["manifest"])     # [0] is its reservation
     assert first["sectors"] == SIX
     # by February the counts have moved: Energy now has more covered names than Basic Materials
     for n in store.names:
@@ -619,7 +642,8 @@ def test_s17_the_second_cohort_ranks_inside_the_first_seals_sectors(store):
     rc = jt.run(None, source_for, proto=proto(status="frozen"), proto_sha="ab" * 32, project="p", dataset="d",
                 location="US", write=True, now_fn=Clock(jt.parse_ts("2027-02-01T22:00:00Z")), sleep=lambda s: None)
     assert rc == 0
-    second = store.tables[jt.TABLE_ATTEMPTS][1]
+    res2, second = store.tables[jt.TABLE_ATTEMPTS][2:]
+    assert res2["mode"] == "reserved" and res2["cohort"] == 2
     m = json.loads(second["manifest"])
     assert second["sealed"] and second["cohort"] == 2 and m["sectors"] == SIX and m["price_date"] == "2027-02-01"
     assert m["sector_counts"].get("Basic Materials") is None and m["selected"]["challenger"] == 10
@@ -629,7 +653,7 @@ def test_s17_the_second_cohort_ranks_inside_the_first_seals_sectors(store):
 def test_s18_the_manifest_has_one_byte_form_and_no_symbol(store, capsys):
     assert jt.canonical({"b": 1, "a": [1.5, "é"]}) == '{"a":[1.5,"é"],"b":1}'.encode("utf-8")
     assert store.go("2026-12-31T22:00:00Z", write=True) == 0
-    a = store.tables[jt.TABLE_ATTEMPTS][0]
+    a = store.tables[jt.TABLE_ATTEMPTS][1]                              # [0] is the reservation
     m = json.loads(a["manifest"])
     assert jt.canonical(m).decode("utf-8") == a["manifest"]
     assert set(m["digests"]) == {"raw", "names", "rankings", "selections"}
@@ -667,14 +691,15 @@ def test_s18_the_digests_follow_the_content():
 # --------------------------------------------------------------------------- S20
 def test_s20_a_seal_that_appears_while_a_capture_runs_wins(store):
     def other_run_seals(table):
-        if table == jt.TABLE_NAMES and not store.tables.get(jt.TABLE_ATTEMPTS):
+        if table == jt.TABLE_NAMES and not any(a["mode"] == "seal" for a in store.tables.get(jt.TABLE_ATTEMPTS, [])):
             store.tables.setdefault(jt.TABLE_ATTEMPTS, []).append(
                 {"capture_id": "jt-other", "mode": "seal", "cohort": 1, "complete": True, "sealed": True,
                  "manifest": "{}", "started_at": "2026-12-31T21:30:00Z", "reason": None})
 
     store.hook = other_run_seals
     assert store.go("2026-12-31T22:00:00Z", write=True) == 0
-    other, mine = store.tables[jt.TABLE_ATTEMPTS]
+    reserved, other, mine = store.tables[jt.TABLE_ATTEMPTS]
+    assert reserved["mode"] == "reserved" and reserved["capture_id"] == mine["capture_id"]
     assert other["capture_id"] == "jt-other" and mine["complete"] and not mine["sealed"]
     assert mine["reason"] == "a seal appeared while this capture ran; this one is not the seal"
 
@@ -771,7 +796,7 @@ def test_s23_main_keeps_the_key_out_of_the_log(monkeypatch, capsys):
     def broken(*a, **k):
         raise RuntimeError("GET https://x/?api_token=SECRETKEY failed")
 
-    monkeypatch.setattr(asd, "table_exists", broken)
+    monkeypatch.setattr(cs, "table_present", broken)
     assert jt.main([], session=object(), source_for=lambda p: None) == 1
     err = capsys.readouterr().err
     assert "stopped: RuntimeError" in err and "SECRETKEY" not in err
@@ -779,13 +804,13 @@ def test_s23_main_keeps_the_key_out_of_the_log(monkeypatch, capsys):
 
 # --------------------------------------------------------------------------- S24
 def test_s24_pin_workflow_and_append_only_source():
-    assert jt.__version__ == "1.0.2"
+    assert jt.__version__ == "1.1.0"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("january_test_seal", "1.0.2",' in pins
+    assert '("january_test_seal", "1.1.0",' in pins
     src = (ROOT / "scripts" / "january_test_seal.py").read_text(encoding="utf-8")
     for word in ("WRITE_TRUNCATE", "DELETE FROM", "DROP TABLE", "TRUNCATE TABLE", "CREATE OR REPLACE"):
         assert word not in src
-    assert src.count('disposition="WRITE_APPEND"') == 3
+    assert src.count('disposition="WRITE_APPEND"') == 4                # raw, names (two loads), the reservation, the row
     wf = (ROOT / ".github" / "workflows" / "january_test_seal.yml").read_text(encoding="utf-8")
     crons = re.findall(r'cron: "([^"]+)"', wf)
     assert len(crons) == len(set(crons)) >= 6
@@ -909,7 +934,7 @@ def test_s26_a_stop_says_where_and_names_no_symbol(monkeypatch, capsys):
     def broken(*a, **k):
         raise KeyError("ZQ001.US and BRK-B.US at ?api_token=SECRETKEY")
 
-    monkeypatch.setattr(asd, "table_exists", broken)
+    monkeypatch.setattr(cs, "table_present", broken)
     assert jt.main([], session=object(), source_for=lambda p: None) == 1
     err = capsys.readouterr().err
     assert "stopped: KeyError" in err and "<symbol> and <symbol>" in err
@@ -964,3 +989,101 @@ def test_s27_an_unverified_zero_has_no_revision_and_never_enters_a_book():
     trend["epsTrend90daysAgo"], trend["epsTrendCurrent"] = "-0.9", "-0.4"
     res, _src = run_capture(names, bars, funds)
     assert row(res, leader)["covered"] and row(res, leader)["revision"] > 0
+
+
+# --------------------------------------------------------------------------- S28-S31 (1.1.0, the v6 safeguards)
+def test_s28_the_calendar_must_be_nyses_to_the_last_completed_session():
+    names, bars, funds = world()
+    # a session missing from the calendar listing
+    res, src = run_capture(names, bars, funds, cal=[b for b in mk_bars() if b["date"] != "2026-12-15"])
+    assert not res["complete"] and "does not match NYSE's sessions (missing 2026-12-15" in res["reason"]
+    assert src.calls == [("bars", "SPY")] and res["rows"] == []           # stopped before any name
+    # a bar on a full-day closure (Christmas)
+    extra = sorted(mk_bars() + [{"date": "2026-12-25", "open": 50.0, "close": 50.0, "adj_close": 50.0,
+                                 "volume": 1.0}], key=lambda b: b["date"])
+    res, src = run_capture(names, bars, funds, cal=extra)
+    assert not res["complete"] and "not NYSE sessions 2026-12-25" in res["reason"] and src.calls == [("bars", "SPY")]
+    # a late provider: the last bar is not NYSE's last completed session when the capture began
+    late = mk_bars(sess=sessions(last="2026-12-30"))
+    res, src = run_capture(names, bars, funds, cal=late,
+                           clock=Clock(dt.datetime(2027, 1, 1, 3, 0, tzinfo=UTC)))
+    assert not res["complete"] and res["price_date"] == "2026-12-30" and src.calls == [("bars", "SPY")]
+    assert res["reason"] == "the calendar's last session is 2026-12-30; NYSE's last completed session is 2026-12-31"
+    # before the close the last completed session is the day before: a bar of today is not a completed session
+    res, _ = run_capture(names, bars, funds, clock=Clock(dt.datetime(2026, 12, 31, 20, 0, tzinfo=UTC)))
+    assert not res["complete"] and "NYSE's last completed session is 2026-12-30" in res["reason"]
+    # outside the frozen table nothing can be checked, so nothing is read
+    old = mk_bars(sess=[d.isoformat() for d in (dt.date(2025, 1, 1) + dt.timedelta(days=i) for i in range(400))
+                        if d.weekday() < 5 and d.isoformat() <= "2025-09-30"])
+    res, src = run_capture(names, bars, funds, cal=old, clock=Clock(dt.datetime(2025, 9, 30, 22, 0, tzinfo=UTC)))
+    assert not res["complete"] and "frozen calendar does not hold" in res["reason"] and src.calls == [("bars", "SPY")]
+
+
+class _HTTP:
+    """A BigQuery that answers slowly, in pages, or not at all."""
+
+    def __init__(self, table_status=200, pages=None):
+        self.table_status, self.pages, self.calls = table_status, pages or [], []
+
+    class R:
+        def __init__(self, code, body):
+            self.status_code, self.body, self.text = code, body, json.dumps(body)
+
+        def json(self):
+            return self.body
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append(("get", url.rsplit("/", 1)[-1], (params or {}).get("pageToken")))
+        if "/tables/" in url:
+            return self.R(self.table_status, {"error": {"message": "backend error"}} if self.table_status != 200 else {})
+        return self.R(200, self.pages.pop(0))
+
+    def post(self, url, timeout=None, json=None):
+        self.calls.append(("post", url.rsplit("/", 1)[-1], None))
+        return self.R(200, {"jobComplete": False, "jobReference": {"jobId": "J1", "location": "US"}})
+
+
+def test_s29_an_outage_or_a_slow_answer_is_never_no_seal():
+    schema = {"fields": [{"name": "cohort"}, {"name": "manifest"}]}
+    row = lambda c: {"f": [{"v": str(c)}, {"v": json.dumps({"cohort": c})}]}        # noqa: E731
+    http = _HTTP(pages=[{"jobComplete": False},                                    # still running: wait, never "none"
+                        {"jobComplete": True, "schema": schema, "totalRows": "2", "rows": [row(1)], "pageToken": "t2"},
+                        {"jobComplete": True, "schema": schema, "totalRows": "2", "rows": [row(2)]}])
+    assert jt.seals(http, "p", "d", "US") == {1: {"cohort": 1}, 2: {"cohort": 2}}    # both pages read
+    assert [c for c in http.calls if c[0] == "get" and c[2] == "t2"]
+    with pytest.raises(RuntimeError, match="table check"):                         # an outage stops the run
+        jt.seals(_HTTP(table_status=503), "p", "d", "US")
+    with pytest.raises(RuntimeError, match="read 1 of 3 rows"):                     # a short read stops it too
+        jt.seals(_HTTP(pages=[{"jobComplete": True, "schema": schema, "totalRows": "3", "rows": [row(1)]}]),
+                 "p", "d", "US")
+    assert jt.seals(_HTTP(table_status=404), "p", "d", "US") == {}                 # only a 404 is "no table"
+
+
+def test_s30_a_seal_capture_reserves_first_and_counts_the_unfinished(store, monkeypatch):
+    real = jt.capture
+    monkeypatch.setattr(jt, "capture", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("the runner died")))
+    with pytest.raises(RuntimeError):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    (r,) = store.tables[jt.TABLE_ATTEMPTS]                                         # on record before any request
+    assert r["mode"] == "reserved" and r["cohort"] == 1 and not r["complete"] and store.tables.get(jt.TABLE_RAW) == []
+    monkeypatch.setattr(jt, "capture", real)
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0                         # still the first complete capture
+    seal = [a for a in store.tables[jt.TABLE_ATTEMPTS] if a["mode"] == "seal"]
+    assert len(seal) == 1 and seal[0]["sealed"]
+    assert json.loads(seal[0]["manifest"])["window"] == {"unfinished_before": 1}
+    assert [a["mode"] for a in store.tables[jt.TABLE_ATTEMPTS]] == ["reserved", "reserved", "seal"]
+    with pytest.raises(ValueError):
+        jt.unfinished_attempts(None, "p", "d", "US", 1, "x' OR '1'='1")
+
+
+def test_s31_the_failure_limit_counts_the_names_read():
+    p, _ = jt.load_protocol()
+    assert "of the names read (the names inside the prescreen band)" in p["capture"]["complete"]
+    assert "NYSE's published sessions" in p["calendar"]["sessions"]
+    names, bars, funds = world()
+    names = names + [{"symbol": f"ZR{i:03d}.US", "list_market_cap": 1e8, "list_price": 5.0} for i in range(64)]
+    bars[names[0]["symbol"]] = "failed"
+    res, src = run_capture(names, bars, funds)
+    assert res["counts"]["screened"] == 100 and res["counts"]["candidates"] == 36 and res["counts"]["failed"] == 1
+    assert not res["complete"] and res["reason"] == "1 of 36 names failed; the limit is 1.0%"   # 1 of 100 would pass
+    assert not any(c[1].startswith("ZR") for c in src.calls)                        # outside the band: never read
