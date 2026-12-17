@@ -513,6 +513,10 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # frozen rules of config/portfolio_evidence_v1.json 1.0.1. Research only: the history replay is diagnostic and the
     # forward record is held; nothing live reads it.
     ("portfolio_evidence", "1.0.1", "portfolio evidence"),
+    # 2026-12-18 (new script, pinned on arrival): every buy the page gives held four weeks as a paper recommendation
+    # (ChatGPT's P1 ruling: weekly formation, next open, no duplicate, no reset), measured net of costs against SPY
+    # and RSP. Read only on the archive; nothing live reads it.
+    ("paper_recommendations", "1.0.0", "paper recommendations"),
     # 2026-10-31 (C8 Phase 3; pin only): NEW scripts/archive_symbol_deep.py -
     # two-year candles (Yahoo), analyst consensus and per-symbol news (EODHD,
     # behind a daily-budget guard) for the portfolio / Top-10 / symbol pages.
