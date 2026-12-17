@@ -260,9 +260,9 @@ def test_b7_the_setting(monkeypatch, value, want):
 
 
 def test_b7_version_doc_and_workflow():
-    assert ep.__version__ == "1.14.1"
+    assert ep.__version__ in ("1.14.1", "1.14.2")                    # moved: 1.14.2 [TAB-ORDERS-CAPTURE]
     doc = ep.__doc__ or ""
-    assert "VERSION 1.14.1 (2026-12-13)" in doc and "[BASIS-EXACT]" in doc and "TFB_EXIT_BASIS_SNAP" in doc
+    assert "1.14.1 (13 Dec 2026)" in doc and "[BASIS-EXACT]" in doc and "TFB_EXIT_BASIS_SNAP" in doc
     wf = (ROOT / ".github" / "workflows" / "exit_plan.yml").read_text(encoding="utf-8")
     assert "VERSION 1.14.1 (2026-12-13)" in wf
     assert "TFB_EXIT_BASIS_SNAP: ${{ vars.TFB_EXIT_BASIS_SNAP || 'on' }}" in wf
@@ -396,4 +396,4 @@ def test_b7_ci_runs_this_file():
     assert "# VERSION 1.1.164 (2026-12-13)" in ci
     assert "# VERSION 1.1.163 (2026-12-12)" in ci                  # the line before it is kept
     vd = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("exit_plan", "1.14.1", "exit plan")' in vd
+    assert '("exit_plan", "%s", "exit plan")' % ep.__version__ in vd
