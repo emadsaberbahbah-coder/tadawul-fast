@@ -489,7 +489,14 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # funds from their first day and of every US common stock, listed or delisted, from 2000, appended to four
     # research tables (config/research_history_v1.json). Data only: it ranks nothing, measures no return,
     # reads no live decision and changes none.
-    ("research_history", "1.0.0", "research history collector"),
+    # 2026-12-17 (same day): 1.0.0 -> 1.0.1 (the volume column's description: shares as the provider gives them,
+    # adjusted for later splits, not as traded; nothing collected changes).
+    ("research_history", "1.0.1", "research history collector"),
+    # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
+    # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
+    # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks
+    # nothing, measures no return, reads no live decision and changes none.
+    ("research_reconcile", "1.0.0", "research reconciliation"),
     # 2026-12-17 (new script, pinned on arrival): the bill series (the Treasury's own feed, primary, and the
     # provider's, a cross-check) and the provider's split events, every answer archived as downloaded, in four
     # research tables (config/research_reference_v1.json). Data only: it ranks nothing, computes no factor or
