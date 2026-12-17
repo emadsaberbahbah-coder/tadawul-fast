@@ -1,5 +1,5 @@
-"""The research registry, frozen 16 Dec 2026 and amended to 1.0.1 and 1.0.2 the same day - the rules and the gate,
-fixed before any return was computed.
+"""The research registry, frozen 16 Dec 2026, amended to 1.0.1 and 1.0.2 the same day and to 1.0.3 on 17 Dec - the
+rules and the gate, fixed before any return was computed.
 
 G1  the file is pinned: a change to it is a change to this test, on purpose
 G2  thirteen rules; one route each; seven Return, five Protection, one control that cannot pass
@@ -15,6 +15,7 @@ G11 two universes for a stock rule, and the collector reads both tiers of the na
 G12 version 1.0.2: the base case decides first, and an alternative can only withhold a pass
 G13 version 1.0.2: a provisional exit is a mark, not cash; a trade with no price is not filled
 G14 version 1.0.2 froze those conventions and nothing else: every other part is as in 1.0.1
+G15 version 1.0.3: a bar counts only with a close above zero and volume above zero; nothing else moved
 """
 import hashlib
 import json
@@ -29,13 +30,15 @@ TEXT = RAW.decode("utf-8")
 
 
 def test_g1_the_file_is_pinned():
-    assert REG["version"] == "1.0.2" and REG["frozen_on"] == "2026-12-16" and REG["amended_on"] == "2026-12-16"
-    assert hashlib.sha256(RAW).hexdigest() == "a94b0c2cdfd5af6ad50f69d1228bd88e29087b2c11f0643eb5789d619858d5d2"
-    amend, second = REG["amendments"]                                              # one record a version, in order
+    assert REG["version"] == "1.0.3" and REG["frozen_on"] == "2026-12-16" and REG["amended_on"] == "2026-12-17"
+    assert hashlib.sha256(RAW).hexdigest() == "6060fecc3d52a12abe944374892151e8c1ff875cef88eeff2ce8fb9ebb74d2b5"
+    amend, second, third = REG["amendments"]                                       # one record a version, in order
     assert amend["version"] == "1.0.1" and amend["before_the_first_return"] is True and len(amend["changed"]) == 6
     assert amend["replaces_sha256"] == "94eb2e94e0b8ea2d4f7905f01dad344143bf903a544f1a6578b78c214a041d4a"   # 1.0.0
     assert second["version"] == "1.0.2" and second["before_the_first_return"] is True and len(second["changed"]) == 5
     assert second["replaces_sha256"] == "2929a70ce8ebcc5581c98e899ab5c8728dbf85f6ce0c3cc6e4d48945d1d218a6"  # 1.0.1
+    assert third["version"] == "1.0.3" and third["before_the_first_return"] is True and len(third["changed"]) == 5
+    assert third["replaces_sha256"] == "a94b0c2cdfd5af6ad50f69d1228bd88e29087b2c11f0643eb5789d619858d5d2"   # 1.0.2
     assert "new version of this file with a new hash" in REG["change_rule"]
     assert "No rule can change its route" in REG["change_rule"] and "the failures included" in REG["change_rule"]
 
@@ -301,3 +304,32 @@ def test_g14_version_1_0_2_froze_those_conventions_and_nothing_else():
     assert REG["amendments"][1]["replaces_sha256"] == "2929a70ce8ebcc5581c98e899ab5c8728dbf85f6ce0c3cc6e4d48945d1d218a6"
     assert _digest(REG["amendments"][0]) == "b8c5caa6cd5e4b5f67d51714a94728ca722a8b9cc7577a233361f1b5687c5e77"   # the record of 1.0.1, word for word
     assert len(REG["before_the_run"]) == 5
+
+
+def test_g15_a_bar_counts_only_with_a_close_and_volume_above_zero():
+    """Version 1.0.3 (17 Dec 2026). The reconciliation found that the provider fills sessions without a trade with
+    zero-volume bars; the independent review ruled that positive volume decides, whether or not the prices are equal."""
+    obs = REG["observations"]
+    assert list(obs) == ["valid", "table", "consequences", "safeguard", "rows", "report"]
+    assert "a close above zero and volume above zero" in obs["valid"]
+    assert "for eligibility at a formation date, for the missing-bar rule, for the exit clock or for execution" in obs["valid"]
+    assert "every security, stock or fund" in obs["valid"] and "in MAIN and in WIDE alike" in obs["valid"]
+    t = obs["table"]
+    assert t["positive close, positive volume"] == {"formation_eligible": True, "resets_exit_clock": True, "executable": True}
+    for zero in ("zero volume, open = high = low = close", "zero volume, with a range"):
+        assert t[zero] == {"formation_eligible": False, "resets_exit_clock": False, "executable": False}
+    assert t["volume missing or invalid"] == {"formation_eligible": False, "resets_exit_clock": "only after validation",
+                                              "executable": False}
+    c = " ".join(obs["consequences"])
+    assert "towards the 253 bars" in c and "the dates on which SPY has a bar as stored" in c
+    assert "counts as zero dollar volume" in c and "missing sessions 1 to 9" in c and "63-session finalisation is unchanged" in c
+    assert "restores trading. A bar of zero volume does not" in c
+    assert "never creates exit cash" in obs["safeguard"] and "stays locked" in obs["safeguard"]
+    assert "deletes and rewrites none" in obs["rows"] and "in MAIN and in WIDE" in obs["report"]
+    # the calendar, the executable price and the eligibility lines are word for word as before: the section defines
+    # the word they use, it does not rewrite them
+    assert REG["calendar"]["sessions"] == "The dates on which SPY has a bar."
+    assert "close above zero and volume above zero" in REG["execution"]["executable_price"]
+    third = REG["amendments"][2]
+    assert "Every rule, route and threshold" in third["unchanged"] and "lifecycle" in third["unchanged"]
+    assert "17 Dec 2026" in REG["status"] and "1.0.3" in REG["status"]

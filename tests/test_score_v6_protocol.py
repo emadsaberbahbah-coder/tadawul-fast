@@ -171,8 +171,13 @@ def test_s10_three_checks_before_any_outcome():
 
 def test_s11_what_it_leans_on_and_what_it_leaves():
     left = P["leaves_unchanged"]
-    registry = (ROOT / "config" / "research_registry_v1.json").read_bytes()
-    assert left["research_registry"] == {"version": "1.0.2", "sha256": hashlib.sha256(registry).hexdigest()}
+    # the protocol leans on registry 1.0.2 by its hash; the registry has since been amended (1.0.3, 17 Dec 2026, what a
+    # bar is) and records 1.0.2 as the version it replaced. The frozen protocol is not re-pointed by that.
+    assert left["research_registry"] == {"version": "1.0.2",
+                                         "sha256": "a94b0c2cdfd5af6ad50f69d1228bd88e29087b2c11f0643eb5789d619858d5d2"}
+    registry = json.loads((ROOT / "config" / "research_registry_v1.json").read_text(encoding="utf-8"))
+    replaced = {a["version"]: a["replaces_sha256"] for a in registry["amendments"]}
+    assert replaced["1.0.3"] == left["research_registry"]["sha256"]
     assert "switched off by default" in left["live_scorer"] and "unrepaired 5.12.0" in left["live_scorer"]
     pin = P["baseline_v5"]["pin"]
     assert pin["scorer"] == "core/scoring.py 5.12.0" and pin["commit"].startswith("167307a7") and len(pin["commit"]) == 40

@@ -2,7 +2,17 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.176 (2026-12-17) -- THE JANUARY TEST'S SAFEGUARDS
+# VERSION 1.1.178 (2026-12-17) -- THE RESEARCH REGISTRY 1.0.3
+#
+# v1.1.178: no new test file. config/research_registry_v1.json is amended to
+# 1.0.3 before any return: a bar counts for eligibility, the missing-bar
+# rule, the exit clock and execution only with a close above zero and
+# volume above zero (the provider fills idle sessions with zero-volume
+# bars). tests/test_research_registry.py pins the new hash and adds G15;
+# tests/test_score_v6_protocol.py keeps the frozen v6 protocol on 1.0.2 by
+# its hash, which 1.0.3 records as the version it replaced.
+#
+# v1.1.176 (2026-12-17) -- THE JANUARY TEST'S SAFEGUARDS
 # (scripts/capture_safety.py 1.0.0, NEW: NYSE's frozen calendar, the
 # paginated BigQuery reader and the outage-proof table check, moved unchanged
 # out of scripts/score_v6_capture.py (1.0.4) so both collectors use one copy;
