@@ -9,7 +9,9 @@ VERSION 1.14.2 (2026-12-17) - first written 2026-11-11 (1.0.0)
     dated that fallback by _IBKR_Account's as_of alone; nothing dated the orders: the orders tab holds orders of
     28 Sep, so a refreshed account tab would have made those old orders read as today's working stops. The orders
     tab now counts only when it carries an as_of column and every order row's as_of is the account tab's as_of
-    (one capture, inside the age limit); otherwise the stops are "broker orders unknown". The tab carries no such
+    (one capture, inside the age limit, compared with its zone and never dated in the future), an order counts as
+    working only under the capture's exact status allowlist (scripts/ibkr_capture.py, 1.5.1), and a tab without a
+    readable header is unknown too (ChatGPT's recheck); otherwise the stops are "broker orders unknown". The tab carries no such
     column today and the account tab is of 17 Oct, so today's page is unchanged: the fallback already read
     "unknown". TFB_EXIT_TAB_ORDERS capture (default) | legacy (1.14.1's reading). Rollback: TFB_EXIT_TAB_ORDERS=legacy.
 1.14.1 (13 Dec 2026): A STOP OF RECORD NO LONGER RISES BY A ROUNDING OF ITS DIVIDEND BASIS
@@ -1524,12 +1526,84 @@ def _parse_ts(v: Any, tz: _dt.tzinfo = UTC) -> Optional[_dt.datetime]:
     return None
 
 
+_STAMP_RE = re.compile(r"^\s*(\d{4}-\d{2}-\d{2})[ T](\d{2}):(\d{2})(?::(\d{2}))?\s*"
+                       r"(Riyadh|AST|UTC|GMT|Z|[+-]\d{2}:?\d{2})?\s*$", re.I)
+
+
+def parse_stamp(value: Any) -> Optional[_dt.datetime]:
+    """1.14.2: a broker-tab time with its zone - "Riyadh"/"AST" (or no zone: the tabs' own convention), "UTC"/"GMT"/
+    "Z", or an offset such as +03:00. Anything else is unreadable (None), so 11:27 Riyadh never equals 11:27 UTC."""
+    m = _STAMP_RE.match(text(value))
+    if not m:
+        return None
+    day, hh, mm, ss, zone = m.groups()
+    z = (zone or "").upper()
+    if z in ("", "RIYADH", "AST"):
+        tz = RIYADH
+    elif z in ("UTC", "GMT", "Z"):
+        tz = _dt.timezone.utc
+    else:
+        sign = -1 if z[0] == "-" else 1
+        digits = z[1:].replace(":", "")
+        tz = _dt.timezone(sign * _dt.timedelta(hours=int(digits[:2]), minutes=int(digits[2:])))
+    try:
+        d = _dt.date.fromisoformat(day)
+        return _dt.datetime(d.year, d.month, d.day, int(hh), int(mm), int(ss or 0), tzinfo=tz)
+    except ValueError:
+        return None
+
+
 def read_broker_stops(account: Sequence[Sequence[Any]], orders: Sequence[Sequence[Any]],
                       now: _dt.datetime, max_age_h: float = 30.0,
                       same_capture: bool = True) -> Tuple[Dict[str, float], str]:
     """Working SELL STOP prices per symbol when the _IBKR_Account read is fresh, else ({}, why).
     1.14.2 [TAB-ORDERS-CAPTURE]: with `same_capture` the orders count only when every order row carries the account
-    read's own as_of (one capture); an orders tab without its own capture time is "broker orders unknown"."""
+    read's own as_of (one capture, compared with its zone, never in the future), an order is working only under the
+    capture's exact status allowlist (scripts/ibkr_capture.py), and an orders tab without a readable header or its
+    own capture time is "broker orders unknown". same_capture=False is 1.14.1's reading, for the rollback."""
+    if not same_capture:
+        return _read_broker_stops_legacy(account, orders, now, max_age_h)
+    from scripts.ibkr_capture import _WORKING_STATUSES  # noqa: PLC0415 - one allowlist for the capture and the tabs
+    as_of = None
+    for r in account:
+        if text(cell(r, 0)).lower() == "as_of":
+            as_of = parse_stamp(cell(r, 1))
+    if as_of is None:
+        return {}, "broker orders unknown (no readable _IBKR_Account read time)"
+    shown = as_of.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M")
+    age = (now - as_of).total_seconds() / 3600.0
+    if age < -5.0 / 60.0:
+        return {}, "broker orders unknown (the account read of %s Riyadh is dated in the future)" % shown
+    if age > max_age_h:
+        return {}, "broker orders unknown (last read %s, %.0f h old)" % (shown, age)
+    h, col = table_index(orders, ("symbol", "side", "type", "price", "status"))
+    if h is None:
+        return {}, "broker orders unknown (_IBKR_Orders has no readable header)"
+    if "as_of" not in col:
+        return {}, ("broker orders unknown (_IBKR_Orders carries no capture time of its own; the account read "
+                    "of %s does not date its orders)" % shown)
+    out: Dict[str, float] = {}
+    for r in list(orders)[h + 1:]:
+        if not text(cell(r, col.get("symbol"))):
+            continue
+        if parse_stamp(cell(r, col.get("as_of"))) != as_of:
+            return {}, ("broker orders unknown (_IBKR_Orders holds orders of another capture than the account "
+                        "read of %s)" % shown)
+        if text(cell(r, col.get("side"))).upper() != "SELL" or "STOP" not in text(cell(r, col.get("type"))).upper():
+            continue
+        if re.sub(r"[^A-Z]", "", text(cell(r, col.get("status"))).upper()) not in _WORKING_STATUSES:
+            continue
+        sym = text(cell(r, col.get("symbol"))).upper()
+        sym = sym if "." in sym else sym + ".US"
+        px = num(cell(r, col.get("price")))
+        if px:
+            out[sym] = max(px, out.get(sym, 0.0))
+    return out, "broker orders read %s" % shown
+
+
+def _read_broker_stops_legacy(account: Sequence[Sequence[Any]], orders: Sequence[Sequence[Any]],
+                              now: _dt.datetime, max_age_h: float = 30.0) -> Tuple[Dict[str, float], str]:
+    """1.14.1's reading, unchanged (TFB_EXIT_TAB_ORDERS=legacy)."""
     as_of = None
     for r in account:
         if text(cell(r, 0)).lower() == "as_of":
@@ -1547,21 +1621,6 @@ def read_broker_stops(account: Sequence[Sequence[Any]], orders: Sequence[Sequenc
     out: Dict[str, float] = {}
     if h is None:
         return out, "broker orders read %s" % as_of.strftime("%Y-%m-%d %H:%M")
-    if same_capture:                                                               # 1.14.2 [TAB-ORDERS-CAPTURE]
-        if "as_of" not in col:
-            return {}, ("broker orders unknown (_IBKR_Orders carries no capture time of its own; the account read "
-                        "of %s does not date its orders)" % as_of.strftime("%Y-%m-%d %H:%M"))
-        for r in list(orders)[h + 1:]:
-            if not text(cell(r, col.get("symbol"))):
-                continue
-            stamp_ = text(cell(r, col.get("as_of")))
-            try:
-                row_at = _dt.datetime.strptime(stamp_[:16], "%Y-%m-%d %H:%M").replace(tzinfo=RIYADH)
-            except ValueError:
-                row_at = None
-            if row_at != as_of:
-                return {}, ("broker orders unknown (_IBKR_Orders holds orders of another capture than the account "
-                            "read of %s)" % as_of.strftime("%Y-%m-%d %H:%M"))
     for r in list(orders)[h + 1:]:
         if text(cell(r, col.get("side"))).upper() != "SELL" or "STOP" not in text(cell(r, col.get("type"))).upper():
             continue
@@ -1573,7 +1632,6 @@ def read_broker_stops(account: Sequence[Sequence[Any]], orders: Sequence[Sequenc
         if px:
             out[sym] = max(px, out.get(sym, 0.0))
     return out, "broker orders read %s" % as_of.strftime("%Y-%m-%d %H:%M")
-
 
 def capture_stops(cap: Optional[Dict[str, Any]], now: _dt.datetime,
                   max_age_h: float = 30.0) -> Optional[Tuple[Dict[str, float], str]]:

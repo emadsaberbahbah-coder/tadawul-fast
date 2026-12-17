@@ -14,6 +14,9 @@ T4  a stale account read is unknown whatever the orders say (unchanged)
 T5  the switch: capture (default) | legacy = 1.14.1's reading
 T6  version, workflow line and pin
 T7  the switch reaches the run
+T8  times compared with their zones, never in the future (ChatGPT recheck)
+T9  the capture's exact status allowlist (ChatGPT recheck)
+T10 no readable header is unknown (ChatGPT recheck)
 Every symbol here is invented.
 """
 import datetime as dt
@@ -117,3 +120,38 @@ def test_t7_the_run_reads_the_tabs_under_the_switch(monkeypatch):
                       capture={"ok": False, "reason": "none"}) == 0
         seen[mode] = sc._rows(b)["QQA.US"]["Broker stop"]
         assert seen[mode] == want, (mode, seen[mode])
+
+
+def test_t8_times_are_compared_with_their_zones_and_never_in_the_future():
+    """ChatGPT's recheck: 11:27 Riyadh and 11:27 UTC matched; a time in the future was accepted."""
+    acct = [["as_of", "2026-12-17 09:30 Riyadh"]]
+    same_instant = orders(["ZQA", "SELL", "STOP", 100, 9.5, "NEW", "", "2026-12-17 06:30 UTC"])
+    assert ep.read_broker_stops(acct, same_instant, NOW)[0] == {"ZQA.US": 9.5}
+    same_clock = orders(["ZQA", "SELL", "STOP", 100, 9.5, "NEW", "", "2026-12-17 09:30 UTC"])
+    got, note = ep.read_broker_stops(acct, same_clock, NOW)
+    assert got == {} and "another capture" in note
+    assert ep.parse_stamp("2026-12-17 09:30 +03:00") == ep.parse_stamp("2026-12-17 06:30Z")
+    assert ep.parse_stamp("2026-12-17 09:30 Mars") is None and ep.parse_stamp("2026-13-17 09:30") is None
+    later = [["as_of", "2026-12-17 12:30 Riyadh"]]                          # NOW is 11:00 Riyadh
+    got, note = ep.read_broker_stops(later, orders(["ZQA", "SELL", "STOP", 100, 9.5, "NEW", "", "2026-12-17 12:30 Riyadh"]), NOW)
+    assert got == {} and "dated in the future" in note
+    assert ep.read_broker_stops([["as_of", "yesterday"]], same_instant, NOW)[1].startswith("broker orders unknown")
+
+
+def test_t9_only_the_captures_working_statuses_count():
+    """ChatGPT: PENDING_CANCEL, PENDING_SUBMIT, NOT_WORKING and blank statuses returned a workbook stop."""
+    at = "2026-12-17 09:30 Riyadh"
+    for status in ("PENDING_CANCEL", "PENDING_SUBMIT", "NOT_WORKING", "", "Not Submitted", "HELD"):
+        got, _ = ep.read_broker_stops(ACCT, orders(["ZQA", "SELL", "STOP", 100, 9.5, status, "", at]), NOW)
+        assert got == {}, status
+    for status in ("Submitted", "PreSubmitted", "Partially Filled", "REPLACED", "new"):
+        got, _ = ep.read_broker_stops(ACCT, orders(["ZQA", "SELL", "STOP", 100, 9.5, status, "", at]), NOW)
+        assert got == {"ZQA.US": 9.5}, status
+
+
+def test_t10_an_orders_tab_without_a_readable_header_is_unknown():
+    for tab in ([], [["sym", "side"], ["ZQA", "SELL"]], [["", ""]]):
+        got, note = ep.read_broker_stops(ACCT, tab, NOW)
+        assert got == {} and note == "broker orders unknown (_IBKR_Orders has no readable header)"
+    # 1.14.1's reading is kept for the rollback: no header there was "read" with no stop
+    assert ep.read_broker_stops(ACCT, [], NOW, same_capture=False) == ({}, "broker orders read 2026-12-17 09:30")
