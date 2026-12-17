@@ -16,9 +16,10 @@ capture and hands it to scripts/score_v6_shadow.py, which applies every rule.
                              replayed through the scorer, so production's own
                              score is taken, and only when its vintage is the
                              formation's)
-  2. the calendar            the daily bars of SPY: the sessions
-  3. bars                    daily bars of every name in the prescreen band
-  4. fundamentals            one request a name, the protocol's provider fields
+  2. the calendar            the daily bars of SPY: the sessions, continuous
+  3. bars                    daily bars of EVERY listed name
+  4. fundamentals            one request for every name whose captured close
+                             reaches 5 USD, with the protocol's provider fields
 
 then, only once the capture is known to be complete, it scores the formation,
 builds both books, runs the three checks the protocol puts before any outcome,
@@ -27,9 +28,12 @@ and writes everything.
 V5 IS VALID FOR A NAME ONLY WHEN (option A's conditions)
   * production's snapshot was taken after the formation close and before 07:30
     New York on the trade day (for a dry run: after the dry run's price date);
+  * the row itself was refreshed after the formation close and before the
+    deadline, on the snapshot's day (its last update time; ChatGPT: the
+    snapshot's own time only records the table's rebuild);
   * the row's scorer version is the pinned one (5.12.0);
-  * the row's price is the formation close: within 0.5% of the close read from
-    the bars (matching timestamps alone is not enough);
+  * the row's price is the formation close within 0.5% (a check of
+    discrepancy, not of vintage);
   * the row carries a score.
 A name that fails one has no v5 and so stays out of the matched pool; the
 reason is kept. If the snapshot itself is outside the window, or production's
@@ -38,8 +42,10 @@ inconclusive: nothing is substituted, then or later.
 
 MODES (--mode auto, the default)
   seal     inside a window (after the formation close, before 07:30 New York on
-           the trade day) while that window has no seal. The first complete
-           capture is the seal; a later run finds it and stops.
+           the trade day) while that window has no locked capture. The first
+           complete capture is the window's capture, locked whatever its checks
+           say; it qualifies only if v5 is valid and every check passes. A later
+           run finds it and stops: nothing cures a capture that does not qualify.
   dry run  before the first window opens, once a day; the same work, never a seal
   idle     any other time: nothing is read
 --mode dry-run forces a dry run (--limit N reads N names only).
@@ -56,7 +62,8 @@ No code path truncates, replaces or deletes these tables.
 COMPLETE (fixed before anything is scored; independent of coverage)
 The universe list holds at least 3,000 names and the calendar answered; the
 names whose requests still failed after three attempts are at most 1% of the
-names read; the capture took at most 6 hours; and for a seal the price date is
+names read (a name counts once); the capture took at most 5 hours (inside
+GitHub's six-hour job); and for a seal the price date is
 the window's formation day and the capture ended before the deadline. A failed
 request is never the same as an absent input, and it is never retried later.
 
@@ -102,11 +109,11 @@ UNIVERSE_TABLE = "snap_universe_latest"
 CALENDAR_SYMBOL = "SPY"
 PINNED_V5 = "5.12.0"
 PRICE_MATCH = 0.005                  # production's price must be the formation close within 0.5%
-PRESCREEN = {"cap_min_usd": 1.6e9, "price_min_usd": 4.0}   # list values lag; the protocol's own lines decide
+PRICE_FLOOR = 5.0                    # fundamentals are read for every listed name whose captured close reaches it
 MIN_LIST_NAMES = 3000
 MAX_FAILED_SHARE = 0.01
-MAX_HOURS = 6.0
-REMOVAL_SAMPLE = 12                  # names put through check 1 at each formation
+MAX_HOURS = 5.0                      # inside GitHub's six-hour job, leaving time to score and store
+REMOVAL_SAMPLE = 12                  # names put through the full check 1 at each formation (all scored names get the light one)
 COST_FUNDAMENTALS = 10
 SEAL_BUDGET_SHARE = 0.95
 RAW_CHUNK_BYTES = 24 * 1024 * 1024
@@ -130,10 +137,11 @@ SCHEMA_ATTEMPTS = [
     _f("price_date", "DATE", "NULLABLE", "the formation day: the last completed session found"),
     _f("complete", _B, "REQUIRED", "the capture met the definition of complete"),
     _f("v5_valid", _B, "REQUIRED", "production's snapshot is of the formation's vintage and version"),
-    _f("sealed", _B, "REQUIRED", "this capture is the window's seal"),
+    _f("sealed", _B, "REQUIRED", "this capture is the window's capture, locked: the first complete one"),
+    _f("qualified", _B, "REQUIRED", "sealed, v5 valid and every check passed: the formation counts"),
     _f("reason", _S, "NULLABLE", "why it is not complete or not valid, or a note"),
     _f("listed", _I, "NULLABLE", "names on production's snapshot"),
-    _f("candidates", _I, "NULLABLE", "names inside the prescreen band"),
+    _f("candidates", _I, "NULLABLE", "names whose fundamentals were read (captured close at or above 5 USD)"),
     _f("failed", _I, "NULLABLE", "names whose requests failed"),
     _f("eligible", _I, "NULLABLE", "names inside the universe"),
     _f("scored", _I, "NULLABLE", "names with a v6 score"),
@@ -155,7 +163,7 @@ SCHEMA_NAMES = [
     _f("symbol", _S, "REQUIRED", "the listed name"),
     _f("list_market_cap", _F, "NULLABLE", "market cap on production's snapshot"),
     _f("list_price", _F, "NULLABLE", "price on production's snapshot"),
-    _f("prescreen", _S, "NULLABLE", "why the name was not read, if it was not"),
+    _f("prescreen", _S, "NULLABLE", "why the name's fundamentals were not read, if they were not"),
     _f("request_failed", _B, "REQUIRED", "a request of the name failed after its attempts"),
     _f("status", _S, "NULLABLE", "excluded, not_scored or scored (scorer)"),
     _f("reason", _S, "NULLABLE", "the first rule the name fails, or its first missing input"),
@@ -302,8 +310,11 @@ def fundamental_facts(obj: Any, proto: Dict[str, Any]) -> Dict[str, Any]:
     }
 
 
-def v5_check(prod: Optional[Dict[str, Any]], close: Optional[float]) -> Tuple[Optional[float], Optional[str]]:
-    """Production's stored score for the name, when its row is of the formation's vintage and version."""
+def v5_check(prod: Optional[Dict[str, Any]], close: Optional[float], after: Optional[_dt.datetime] = None,
+             before: Optional[_dt.datetime] = None) -> Tuple[Optional[float], Optional[str]]:
+    """Production's stored score for the name, when its row is of the formation's vintage and version: the row
+    itself was refreshed after the formation close (and before the deadline), on the day of the snapshot, by the
+    pinned scorer, and its price is the formation close within 0.5% (a check of discrepancy, not of vintage)."""
     if prod is None:
         return None, "v5_not_listed"
     if str(prod.get("scoring_schema_version") or "") != PINNED_V5:
@@ -311,10 +322,25 @@ def v5_check(prod: Optional[Dict[str, Any]], close: Optional[float]) -> Tuple[Op
     score = number(prod.get("overall_score"))
     if score is None:
         return None, "v5_no_score"
+    if after is not None:
+        updated = row_time(prod.get("last_updated_utc"))
+        if updated is None or updated <= after or (before is not None and updated >= before):
+            return None, "v5_row_vintage"
+        age = number(prod.get("snapshot_age_days"))
+        if age is not None and age != 0.0:
+            return None, "v5_row_vintage"
     price = number(prod.get("current_price"))
     if close is None or price is None or close <= 0 or abs(price / close - 1.0) > PRICE_MATCH:
         return None, "v5_price_vintage"
     return score, None
+
+
+def row_time(v: Any) -> Optional[_dt.datetime]:
+    """A row time as BigQuery writes it in JSON: epoch seconds, as a number or a text, or an ISO text."""
+    n = number(v)
+    if n is not None:
+        return _dt.datetime.fromtimestamp(n, tz=UTC)
+    return parse_ts(v) if isinstance(v, str) else None
 
 
 # --------------------------------------------------------------------- storage
@@ -324,6 +350,7 @@ def ensure_tables(session: Any, project: str, dataset: str) -> None:
 
 
 def seals(session: Any, project: str, dataset: str, location: str) -> Dict[int, Dict[str, Any]]:
+    """{window: manifest} of the locked captures; a window has at most one, qualified or not."""
     if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
         return {}
     rows = asd.run_query(session, project, location,
@@ -398,16 +425,43 @@ def parse_ts(text: Optional[str]) -> Optional[_dt.datetime]:
     return out if out.tzinfo else out.replace(tzinfo=UTC)
 
 
+def calendar_gap(sessions: Sequence[str], need: int = 320) -> Optional[str]:
+    """The calendar must be continuous: no more than four days between two sessions over the last `need`."""
+    tail = list(sessions[-need:])
+    if len(tail) < 254:
+        return "the calendar holds %d sessions, fewer than 254" % len(tail)
+    for a, b in zip(tail, tail[1:]):
+        if (_dt.date.fromisoformat(b) - _dt.date.fromisoformat(a)).days > 4:
+            return "the calendar has a gap from %s to %s" % (a, b)
+    return None
+
+
+def bars_shape(text: str, parse: Callable[[str, int], Any], now_ts: int) -> Optional[List[Dict[str, Any]]]:
+    """The bars of an answer, or None when the answer is not a list of dated bars."""
+    bars, _splits = parse(text, now_ts)
+    if not isinstance(bars, list) or any(not isinstance(b, dict) or not isinstance(b.get("date"), str) for b in bars):
+        return None
+    return bars
+
+
+def fundamentals_shape(text: str) -> Optional[Dict[str, Any]]:
+    """The fundamentals of an answer, or None when it is not an object with a General section."""
+    obj = json.loads(text)
+    return obj if isinstance(obj, dict) and isinstance(obj.get("General"), dict) else None
+
+
 def capture(source: Any, listed: Sequence[Dict[str, Any]], *, proto: Dict[str, Any], mode: str,
             window: Optional[Dict[str, Any]], snapshot_at: Optional[str],
             now_fn: Callable[[], _dt.datetime], sleep: Callable[[float], None] = time.sleep,
-            pause: float = 0.1, limit: int = 0) -> Dict[str, Any]:
-    """Read everything, decide complete or not, then (and only then) score."""
+            pause: float = 0.05, limit: int = 0) -> Dict[str, Any]:
+    """Read everything, decide complete or not, then (and only then) score. Bars are read for every listed name;
+    fundamentals for every name whose captured close reaches 5 USD (ChatGPT: a buffer on listed values cannot
+    guarantee inclusion)."""
     started = now_fn()
     capture_day = started.strftime("%Y-%m-%d")
     raw: List[Dict[str, Any]] = []
     res: Dict[str, Any] = {"started_at": started, "complete": False, "reason": None, "price_date": None,
-                           "v5_valid": False, "v5_reason": None, "records": [], "names": [], "raw": raw,
+                           "v5_valid": False, "v5_reason": None, "records": [], "raw": raw,
                            "counts": {"listed": len(listed)}, "result": None, "checks": {}}
 
     def keep(symbol: str, grp: str, ans: Dict[str, Any]) -> None:
@@ -417,25 +471,31 @@ def capture(source: Any, listed: Sequence[Dict[str, Any]], *, proto: Dict[str, A
                     "started_at": ans.get("started_at") or jt.stamp(now_fn()), "finished_at": ans.get("finished_at") or jt.stamp(now_fn()),
                     "payload_sha256": jt.sha(text.encode("utf-8")) if text else None, "payload": text or None})
 
-    if len(listed) < MIN_LIST_NAMES:
-        res["reason"] = "the universe list holds %d names, fewer than %d" % (len(listed), MIN_LIST_NAMES)
-        res["finished_at"] = now_fn()
+    def stop(reason: str) -> Dict[str, Any]:
+        res["reason"], res["finished_at"] = reason, now_fn()
         return res
+
+    if len(listed) < MIN_LIST_NAMES:
+        return stop("the universe list holds %d names, fewer than %d" % (len(listed), MIN_LIST_NAMES))
     cal = source.bars(CALENDAR_SYMBOL)
     keep(CALENDAR_SYMBOL, "calendar", cal)
     if cal["status"] != "ok":
-        res["reason"] = "the calendar did not answer"
-        res["finished_at"] = now_fn()
-        return res
+        return stop("the calendar did not answer")
     now_ts = int(started.timestamp())
-    cal_bars, _ = source.parse_bars(cal["text"], now_ts)
+    try:
+        cal_bars = bars_shape(cal["text"], source.parse_bars, now_ts)
+    except (ValueError, TypeError, KeyError):
+        cal_bars = None
+    if cal_bars is None:
+        return stop("the calendar's answer is not a list of dated bars")
     sessions = sessions_from(cal_bars, capture_day)
-    price_date = sessions[-1] if sessions else None
+    gap = calendar_gap(sessions)
+    if gap:
+        return stop(gap)
+    price_date = sessions[-1]
     res["price_date"] = price_date
     if mode == "seal" and price_date != window["formation_close"]:
-        res["reason"] = "the last completed session is %s, not the window's formation day %s" % (price_date, window["formation_close"])
-        res["finished_at"] = now_fn()
-        return res
+        return stop("the last completed session is %s, not the window's formation day %s" % (price_date, window["formation_close"]))
 
     # option A's formation-level conditions: the snapshot's time and production's version
     snap = parse_ts(snapshot_at)
@@ -443,7 +503,8 @@ def capture(source: Any, listed: Sequence[Dict[str, Any]], *, proto: Dict[str, A
     deadline = window_bounds(window)[1] if window else None
     versions: Dict[str, int] = {}
     for n in listed:
-        versions[str(n["row"].get("scoring_schema_version") or "")] = versions.get(str(n["row"].get("scoring_schema_version") or ""), 0) + 1
+        key = str(n["row"].get("scoring_schema_version") or "")
+        versions[key] = versions.get(key, 0) + 1
     main_version = max(versions.items(), key=lambda kv: kv[1])[0] if versions else ""
     if snap is None or snap <= close_at:
         res["v5_reason"] = "production's snapshot was not taken after the formation close"
@@ -455,54 +516,65 @@ def capture(source: Any, listed: Sequence[Dict[str, Any]], *, proto: Dict[str, A
         res["v5_valid"] = True
     res["counts"]["production_versions"] = dict(sorted(versions.items()))
 
-    candidates, failed = [], 0
-    for n in listed:
-        cap0, px0 = number(n["row"].get("market_cap")), number(n["row"].get("current_price"))
-        why = None
-        if cap0 is None or cap0 < PRESCREEN["cap_min_usd"]:
-            why = "prescreen_cap"
-        elif px0 is None or px0 < PRESCREEN["price_min_usd"]:
-            why = "prescreen_price"
-        n["prescreen"] = why
-        if why is None:
-            candidates.append(n)
-    if limit and limit > 0:
-        candidates = candidates[:limit]
-    res["counts"]["candidates"] = len(candidates)
-
-    for n in candidates:
+    names = list(listed)[:limit] if limit and limit > 0 else list(listed)
+    failed, read_f = 0, 0
+    for n in names:
         sym = n["symbol"]
-        b, f = source.bars(sym), source.fundamentals(sym)
-        keep(sym, "bars", b)
-        keep(sym, "fundamentals", f)
-        keep(sym, "production_row", {"status": "ok", "text": n["row_json"], "tries": 0, "endpoint": UNIVERSE_TABLE,
-                                     "params": json.dumps({"snapshot_at": snapshot_at}), "started_at": jt.stamp(started),
-                                     "finished_at": jt.stamp(started)})
+        n_failed = False
         rec: Dict[str, Any] = {"id": sym, "request_failed": False}
-        if b["status"] == "failed" or f["status"] == "failed":
-            rec["request_failed"] = True
-            failed += 1
-        try:
-            if f["status"] == "ok":
-                rec.update(fundamental_facts(json.loads(f["text"]), proto))
-            if b["status"] == "ok":
-                bars, _splits = source.parse_bars(b["text"], now_ts)
+        b = source.bars(sym)
+        keep(sym, "bars", b)
+        n["prescreen"] = None
+        if b["status"] == "failed":
+            n_failed = True
+        elif b["status"] == "ok":
+            try:
+                bars = bars_shape(b["text"], source.parse_bars, now_ts)
+            except (ValueError, TypeError, KeyError):
+                bars = None
+            if bars is None:
+                n_failed = True
+            else:
                 rec.update(price_facts(bars, sessions, price_date))
-        except (ValueError, TypeError, KeyError, AttributeError):
-            rec["request_failed"] = True                    # an answer that cannot be read fails its own name only
-            failed += 1
-        score, why = v5_check(n["row"], rec.get("close"))
-        if not res["v5_valid"]:
-            score, why = None, "v5_formation_invalid"
-        rec["v5_overall"], rec["_v5_reason"] = score, why
-        n["record"] = rec
-        res["records"].append(rec)
+        close = rec.get("close")
+        if not n_failed and (close is None or close < PRICE_FLOOR):
+            n["prescreen"] = "no_traded_close" if close is None else "close_below_5"
+        if not n_failed and n["prescreen"] is None:
+            f = source.fundamentals(sym)
+            keep(sym, "fundamentals", f)
+            read_f += 1
+            if f["status"] == "failed":
+                n_failed = True
+            elif f["status"] == "ok":
+                try:
+                    obj = fundamentals_shape(f["text"])
+                except ValueError:
+                    obj = None
+                if obj is None:
+                    n_failed = True
+                else:
+                    rec.update(fundamental_facts(obj, proto))
+            keep(sym, "production_row", {"status": "ok", "text": n["row_json"], "tries": 0, "endpoint": UNIVERSE_TABLE,
+                                         "params": json.dumps({"snapshot_at": snapshot_at}), "started_at": jt.stamp(started),
+                                         "finished_at": jt.stamp(started)})
+        if n_failed:
+            rec["request_failed"] = True
+            failed += 1                                       # a name counts once, whichever request failed
+        if n["prescreen"] is None or n_failed:
+            score, why = v5_check(n["row"], rec.get("close"), after=close_at, before=deadline)
+            if not res["v5_valid"]:
+                score, why = None, "v5_formation_invalid"
+            rec["v5_overall"], rec["_v5_reason"] = score, why
+            n["record"] = rec
+            res["records"].append(rec)
         sleep(pause)
+    res["counts"]["read"] = len(names)
+    res["counts"]["candidates"] = read_f
     res["counts"]["failed"] = failed
     res["finished_at"] = now_fn()
     hours = (res["finished_at"] - started).total_seconds() / 3600.0
-    if candidates and failed / len(candidates) > MAX_FAILED_SHARE:
-        res["reason"] = "%d of %d names failed, more than %.0f%%" % (failed, len(candidates), 100 * MAX_FAILED_SHARE)
+    if names and failed / len(names) > MAX_FAILED_SHARE:
+        res["reason"] = "%d of %d names failed, more than %.0f%%" % (failed, len(names), 100 * MAX_FAILED_SHARE)
     elif hours > MAX_HOURS:
         res["reason"] = "the capture took %.1f hours, more than %.0f" % (hours, MAX_HOURS)
     elif mode == "seal" and res["finished_at"] >= deadline:
@@ -511,6 +583,27 @@ def capture(source: Any, listed: Sequence[Dict[str, Any]], *, proto: Dict[str, A
         res["complete"] = True
     res["listed"] = listed
     return res
+
+
+_REMOVABLE = (("T1", ("px_d21",)), ("T1", ("px_d252",)), ("T2", ("px_d",)), ("T2", ("px_high_252",)), ("Q1", ("roa",)),
+              ("V1", ("eps_ttm",)), ("V2", ("book_value_ps",)), ("R1", ("eps_now",)), ("R1", ("eps_90",)))
+
+
+def light_removal(records: Sequence[Dict[str, Any]], result: Dict[str, Any], proto: Dict[str, Any], cday: str) -> List[str]:
+    """Check 1 on every scored name, cheaply: each declared input removed from the name's record must leave that
+    input missing in the scorer's own reading (so the name cannot stay scored)."""
+    by_id = {r["id"]: r for r in records}
+    out: List[str] = []
+    for i, n in result["names"].items():
+        if n.get("status") != "scored":
+            continue
+        rec = by_id[i]
+        q2 = ("roe",) if v6.is_bank(rec, proto) else ("operating_margin",)
+        for key, fields in _REMOVABLE + (("Q2", q2),):
+            _vals, why = v6.raw_inputs(dict(rec, **{f: None for f in fields}), proto, cday)
+            if key not in why:
+                out.append("a scored name keeps %s without %s" % (key, "/".join(fields)))
+    return out
 
 
 def score_formation(res: Dict[str, Any], proto: Dict[str, Any], capture_id: str) -> None:
@@ -522,12 +615,13 @@ def score_formation(res: Dict[str, Any], proto: Dict[str, Any], capture_id: str)
         records.append(r)
     day, cday = res["price_date"], res["started_at"].strftime("%Y-%m-%d")
     result = v6.seal(records, proto, day, cday)
-    pooled = sorted(result["pool"])
-    sample = sorted(pooled, key=lambda i: hashlib.sha256((capture_id + i).encode()).hexdigest())[:REMOVAL_SAMPLE]
+    issuers = {r["id"]: str(r.get("issuer_number") or r["id"]) for r in records}
+    sample = sorted(result["pool"], key=lambda i: hashlib.sha256((day + "|" + issuers[i]).encode()).hexdigest())[:REMOVAL_SAMPLE]
     res["checks"] = {
         "same_capture": v6.check_same_capture(records, result, proto, day, cday),
         "target_independence": v6.check_target_independence(records, proto, day, cday),
         "removal": v6.check_removal(records, proto, day, cday, only=sample),
+        "removal_all_light": light_removal(records, result, proto, cday),
         "removal_sample": len(sample),
     }
     res["result"], res["scored_records"] = result, records
@@ -566,7 +660,7 @@ def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], capture_id: st
         "capture_id": capture_id, "mode": mode, "window": int(window["window"]) if window else None,
         "protocol": {"version": proto["version"], "sha256": proto["_sha256"]},
         "scorer_version": v6.__version__, "script_version": __version__, "code_commit": commit or None,
-        "source_settings": SOURCE_SETTINGS, "prescreen": PRESCREEN, "calendar_symbol": CALENDAR_SYMBOL,
+        "source_settings": SOURCE_SETTINGS, "price_floor_for_fundamentals": PRICE_FLOOR, "calendar_symbol": CALENDAR_SYMBOL,
         "price_date": res.get("price_date"), "started_at": jt.stamp(res["started_at"]), "finished_at": jt.stamp(res["finished_at"]),
         "complete": bool(res["complete"]), "reason": res.get("reason"),
         "v5": {"rule": "production's stored monthly score (option A)", "pinned_version": PINNED_V5, "price_match": PRICE_MATCH,
@@ -608,7 +702,7 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         return 2
     listed, snapshot_at = production(session, project, dataset, location)
     _out(f"production's snapshot: {len(listed)} names, taken {snapshot_at}")
-    planned = sum(1 for n in listed if (number(n["row"].get("market_cap")) or 0) >= PRESCREEN["cap_min_usd"])
+    planned = sum(1 for n in listed if (number(n["row"].get("current_price")) or 0) >= PRICE_FLOOR)
     planned = min(planned, limit) if limit and limit > 0 else planned
     if budget is not None:
         share = SEAL_BUDGET_SHARE if mode == "seal" else asd.max_share()
@@ -630,7 +724,7 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
     digest = jt.sha(v6.canonical(manifest))
     c, result = res["counts"], res.get("result") or {}
     sc = result.get("counts") or {}
-    _out(f"price date {res.get('price_date')}; listed {c.get('listed')}, read {c.get('candidates')}, failed {c.get('failed')}")
+    _out(f"price date {res.get('price_date')}; listed {c.get('listed')}, bars read {c.get('read')}, fundamentals read {c.get('candidates')}, failed {c.get('failed')}")
     _out(f"v5 {'valid' if res['v5_valid'] else 'NOT valid'}" + (f": {res['v5_reason']}" if res.get("v5_reason") else ""))
     if result:
         _out(f"eligible {sc.get('eligible')}, scored {sc.get('scored')}, matched pool {sc.get('pool')} "
@@ -650,21 +744,24 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
     n_raw = load_chunks(session, project, dataset, location, TABLE_RAW, res["raw"], run_id)
     n_names = load_chunks(session, project, dataset, location, TABLE_NAMES, rows, run_id)
     checks_ok = bool(res.get("checks")) and all(not v for v in res["checks"].values() if isinstance(v, list))
-    sealed, note = False, res.get("reason")
+    sealed, qualified, note = False, False, res.get("reason")
     if mode == "seal" and res["complete"]:
-        if not res["v5_valid"]:
-            note = "v5 is not valid for this formation: " + str(res.get("v5_reason"))
-        elif not checks_ok:
-            note = "a check before any outcome failed"
-        elif int(window["window"]) in seals(session, project, dataset, location):
-            note = "a seal appeared while this capture ran; this one is not the seal"
+        # the first complete capture of a window is its capture, locked whatever the checks say (ChatGPT); a failed
+        # check or an invalid v5 withholds qualification, visibly, and is never cured by another capture
+        if int(window["window"]) in seals(session, project, dataset, location):
+            note = "a locked capture appeared while this one ran; this one is not the window's"
         else:
             sealed = True
+            qualified = bool(res["v5_valid"]) and checks_ok
+            if not res["v5_valid"]:
+                note = "locked, NOT qualified: v5 is not valid for this formation: " + str(res.get("v5_reason"))
+            elif not checks_ok:
+                note = "locked, NOT qualified: a check before any outcome failed"
     attempt = {
         "capture_id": capture_id, "mode": mode, "window_no": int(window["window"]) if window else None,
         "started_at": jt.stamp(res["started_at"]), "finished_at": jt.stamp(res["finished_at"]),
         "price_date": res.get("price_date"), "complete": bool(res["complete"]), "v5_valid": bool(res["v5_valid"]),
-        "sealed": sealed, "reason": note, "listed": c.get("listed"), "candidates": c.get("candidates"),
+        "sealed": sealed, "qualified": qualified, "reason": note, "listed": c.get("listed"), "candidates": c.get("candidates"),
         "failed": c.get("failed"), "eligible": sc.get("eligible"), "scored": sc.get("scored"), "pooled": sc.get("pool"),
         "coverage_ok": result.get("coverage_ok") if result else None,
         "protocol_version": str(proto.get("version")), "protocol_sha256": proto["_sha256"],
@@ -673,7 +770,8 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
     }
     asd.load(session, project, dataset, location, TABLE_ATTEMPTS, None, [attempt], run_id,
              schema=SCHEMA_ATTEMPTS, disposition="WRITE_APPEND")
-    _out(f"loaded {n_raw} answers, {n_names} names and the capture row" + ("; SEALED" if sealed else ""))
+    _out(f"loaded {n_raw} answers, {n_names} names and the capture row"
+         + ("; LOCKED as the window's capture, " + ("qualified" if qualified else "NOT qualified") if sealed else ""))
     return 0 if res["complete"] else 1
 
 

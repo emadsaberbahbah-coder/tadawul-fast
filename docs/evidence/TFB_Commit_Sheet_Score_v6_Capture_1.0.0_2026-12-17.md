@@ -10,8 +10,8 @@ The score v6 shadow protocol (v1.0.1, main 0db4a3a6) starts each of its twelve w
 
 | Step | Rule |
 |---|---|
-| When | Twice a day, at 04:17 and 10:17 UTC, after production's daily snapshot (about 03:12 UTC). Inside a window - from 16:15 New York on the formation day to 07:30 New York on the trade day - it seals, once. Before the first window it takes one dry run a day. Otherwise it reads nothing. |
-| The list | Production's latest snapshot of US equities (at least 3,000 names). A name is read when its listed market value is at least 1.6 billion USD and its price at least 4 USD; the protocol's own lines (2 billion, 5 USD) are applied by the scorer to the captured values. |
+| When | Twice a day, at 04:17 and 10:17 UTC, after production's daily snapshot (about 03:12 UTC). Inside a window - from 16:15 New York on the formation day to 07:30 New York on the trade day - it takes the window's capture, once. Before the first window it takes one dry run a day. Otherwise it reads nothing. |
+| The list | Production's latest snapshot of US equities (at least 3,000 names). Bars are read for every name; fundamentals for every name whose captured close is 5 USD or more. The 2 billion USD line is applied by the scorer to the captured value. |
 | v6 inputs | Daily bars from the same reader as the January test (SPY gives the sessions) and one EODHD fundamentals answer a name, with the protocol's provider fields. |
 | Prices | The close is the traded close of the formation day (a bar with a close and a volume). A session without a bar carries the last adjusted price, the registry's rule. T1 needs 253 session dates through the formation day and T2 needs 252; the name's first bar must come on or before the first of them. Dollar volume is the median of close x volume over the last 63 sessions, a session without a bar counting as zero. |
 | v5 | ChatGPT's option A: production's own stored monthly score, valid for a name only if production's snapshot was taken after the formation close and before 07:30 New York on the trade day, production's scorer is the pinned 5.12.0, the row carries a score, and the row's price is the formation close within 0.5%. Matching timestamps alone is not enough. A name that fails has no v5 and stays out of the matched pool, with its reason. If the snapshot or the version fails, the whole formation's v5 is invalid and the capture is not a seal; nothing is substituted. |
@@ -30,12 +30,20 @@ The score v6 shadow protocol (v1.0.1, main 0db4a3a6) starts each of its twelve w
 | Exclusion and identity records, unmatched v5 names included | `v6_capture_names`: prescreen, status, reason, v5 reason |
 | Target independence on the captured records, with the matched pool | check 2 on every formation; the manifest records the result |
 
-## Decided here (open to ChatGPT's correction before 31 Dec)
+## ChatGPT's corrections of 17 Dec, made before any run
 
-1. The prescreen band (1.6 billion USD and 4 USD on the listed values), so that a name whose listed value lags is still read.
-2. The price-vintage tolerance of 0.5%.
-3. The window opens at 16:15 New York, a quarter of an hour after the close.
-4. Check 1 is run on 12 pooled names a formation, chosen by a hash of the capture id and the name, because putting every name through it would take hours.
+ChatGPT reviewed the first version (b2dc1ffe), reproduced two failures and asked for these before the first seal. Dry runs may start; sealing waits for the protocol amendment below.
+
+| Correction | Now |
+|---|---|
+| A prescreen on listed values cannot guarantee inclusion | Bars are read for every listed name; fundamentals for every name whose captured close reaches 5 USD; the 2 billion USD line is applied to the captured value. |
+| The snapshot's time records the table's rebuild, and its rows can be days old | v5 needs the row itself refreshed after the formation close and before the deadline (its last update time), on the snapshot's day, by the pinned scorer. The 0.5% price test stays as a check of discrepancy. |
+| The workflow's 4-hour limit did not match the 6-hour allowance | The capture may take 5 hours; the job's limit is 345 minutes, inside GitHub's six. |
+| Twelve names are not enough for check 1 | The twelve stay for the full check; every scored name also gets a light check (each declared input removed from its record must leave that input missing in the scorer's reading). The twelve are chosen by formation day and issuer, not by capture id. |
+| A failed check let another capture be taken | The first complete capture of a window is locked as its capture whatever its checks say. It qualifies only if v5 is valid and every check passes; otherwise it is visibly not qualified and nothing cures it. |
+| Validate answers and the calendar; count a name once | An answer that is not a list of dated bars, or not an object with a General section, fails its name; the calendar must hold 254 sessions with no gap over four days; a name counts once among the failed. |
+
+Still open, and required before the first seal: **the protocol must be amended** (v1.0.2), because its clause for a production change still calls for a separate replay, which conflicts with option A. And a finding of the dry-run design: production's rows on 17 Dec were last refreshed at 20:13 UTC the day before, during the session. If production has no refresh after the close, option A's vintage test will reject every row, and the formation would be inconclusive. That needs the owner and ChatGPT before 31 Dec.
 
 ## Not here
 
@@ -43,15 +51,15 @@ The return engine against registry 1.0.2; the replay of production's native rows
 
 ## Tests
 
-`tests/test_score_v6_capture.py`, 13 tests on invented names (ZV..., ZW...): the decision and the window in winter and summer, the price fields, the provider fields, v5 for a name, a complete capture scored after reading, failed names and a short list, the formation day and the vintage of v5, an invalid v5 is not a seal and a later valid capture in the window seals once, the manifest without symbols, the workflow and the CI list. 15 wrong versions of the collector were tried; 14 were caught, and the fifteenth (T1 from the 252nd date) is equivalent, because the carried price before a name's first bar is empty.
+`tests/test_score_v6_capture.py`, 15 tests on invented names (ZV..., ZW...): the decision and the window in winter and summer, the price fields, the provider fields, v5 for a name, a complete capture scored after reading, failed names and a short list, the formation day and the vintage of v5, an invalid v5 is not a seal and a later valid capture in the window seals once, the manifest without symbols, the workflow and the CI list. 15 wrong versions of the collector were tried; 14 were caught, and the fifteenth (T1 from the 252nd date) is equivalent, because the carried price before a name's first bar is empty.
 
 ## Files
 
 | File | Change |
 |---|---|
 | `scripts/score_v6_capture.py` | New, 1.0.0. |
-| `tests/test_score_v6_capture.py` | New, 13 tests. |
-| `.github/workflows/score_v6_capture.yml` | New: cron 04:17 and 10:17 UTC; dispatch inputs mode, write, limit; kill switch TFB_V6_CAPTURE. |
+| `tests/test_score_v6_capture.py` | New, 15 tests. |
+| `.github/workflows/score_v6_capture.yml` | New: cron 04:17 and 10:17 UTC; job limit 345 minutes; dispatch inputs mode, write, limit; kill switch TFB_V6_CAPTURE. |
 | `.github/workflows/ci.yml` | 1.1.175: the new test joins the listed research tests. |
 
 ## Rollback

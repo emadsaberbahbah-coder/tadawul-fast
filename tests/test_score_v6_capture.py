@@ -103,7 +103,10 @@ class FakeSource:
         return json.loads(text)["bars"], []
 
 
-def world(n_read=60, n_small=2940, version="5.12.0", price=None):
+ROW_TIME = dt.datetime(2027, 1, 1, 3, 10, tzinfo=dt.timezone.utc).timestamp()   # refreshed after the close of 31 Dec
+
+
+def world(n_read=60, n_small=2940, version="5.12.0", price=None, updated=ROW_TIME):
     """n_read invented names inside the band in two sectors of one industry each, and n_small below it."""
     listed, bars, funds = [], {}, {}
     for k in range(n_read):
@@ -111,7 +114,8 @@ def world(n_read=60, n_small=2940, version="5.12.0", price=None):
         sector, industry = (("Technology", "Software - Application") if k % 2 else ("Industrials", "Railroads"))
         close = 50.0 + 0.01 * k
         row = {"symbol": sym, "market_cap": 5e9 + 1e7 * k, "current_price": close if price is None else price,
-               "overall_score": 50.0 + (k * 7) % 40, "scoring_schema_version": version}
+               "overall_score": 50.0 + (k * 7) % 40, "scoring_schema_version": version,
+               "last_updated_utc": updated, "snapshot_age_days": 0}
         listed.append({"symbol": sym, "row": row, "row_json": json.dumps(row)})
         bars[sym] = mk_bars(base=40.0 + k * 0.1, slope=0.01 * (k % 5))
         bars[sym][-1].update(close=close)
@@ -214,7 +218,7 @@ def test_k6_a_complete_capture_scores_after_reading():
     result = res["result"]
     assert result["counts"]["scored"] == 60 and result["counts"]["pool"] == 60 and result["coverage_ok"] is False
     assert res["checks"]["same_capture"] == [] and res["checks"]["target_independence"] == [] and res["checks"]["removal"] == []
-    assert res["checks"]["removal_sample"] == 12
+    assert res["checks"]["removal_sample"] == 12 and res["checks"]["removal_all_light"] == []
     assert len(result["books"]["v6"]["names"]) == len(result["books"]["v5"]["names"]) == 6   # three an industry, two industries
     grp = {r["grp"] for r in res["raw"]}
     assert grp == {"calendar", "bars", "fundamentals", "production_row"}
@@ -223,13 +227,17 @@ def test_k6_a_complete_capture_scores_after_reading():
 
 def test_k7_failed_names_and_a_short_list():
     listed, bars, funds = world()
-    bars[listed[0]["symbol"]] = "failed"
+    for n in listed[:31]:                                                                       # 31 of the 3,000 names read fail
+        bars[n["symbol"]] = "failed"
     res, _ = run_capture(listed, bars, funds)
-    assert not res["complete"] and "1 of 60 names failed" in res["reason"]
-    funds[listed[1]["symbol"]] = "no_data"                                                     # "no data" is an answer, not a failure
-    bars[listed[0]["symbol"]] = mk_bars()
-    res, _ = run_capture(listed, bars, funds)
-    assert res["complete"] and res["counts"]["failed"] == 0
+    assert not res["complete"] and res["reason"].startswith("31 of 3000 names failed")
+    l2, b2, f2 = world()
+    f2[l2[1]["symbol"]] = "no_data"                                                             # "no data" is an answer, not a failure
+    f2[l2[2]["symbol"]] = "failed"                                                              # one failure counts once
+    b2[l2[3]["symbol"]] = {"bars": "not a list"}                                                # an unreadable answer fails its own name
+    res, src = run_capture(l2, b2, f2)
+    assert res["complete"] and res["counts"]["failed"] == 2
+    assert ("fundamentals", l2[3]["symbol"]) not in src.calls                                   # no close was read, so no fundamentals
     short, b2, f2 = world(n_read=10, n_small=100)
     res, src = run_capture(short, b2, f2)
     assert not res["complete"] and "fewer than 3000" in res["reason"] and src.calls == []
@@ -247,6 +255,9 @@ def test_k8_the_formation_day_and_the_vintage_of_v5():
     l2, b2, f2 = world(version="5.13.0")
     res, _ = run_capture(l2, b2, f2)
     assert not res["v5_valid"] and "not the pinned 5.12.0" in res["v5_reason"]
+    l4, b4, f4 = world(updated=dt.datetime(2026, 12, 31, 20, 13, tzinfo=dt.timezone.utc).timestamp())   # refreshed before the close
+    res, _ = run_capture(l4, b4, f4)
+    assert res["v5_valid"] and {r["_v5_reason"] for r in res["records"]} == {"v5_row_vintage"}
     l3, b3, f3 = world(price=60.0)                                                              # production's price is another day's
     res, _ = run_capture(l3, b3, f3)
     assert res["v5_valid"] and {r["_v5_reason"] for r in res["records"]} == {"v5_price_vintage"}
@@ -309,14 +320,14 @@ def test_k9_run_writes_last_seals_once_and_logs_no_symbol(store, capsys):
     assert store.go("2027-01-01T04:17:00", write=True) == 0
     assert store.loads[-1] == cap.TABLE_ATTEMPTS and store.loads.count(cap.TABLE_ATTEMPTS) == 1
     a = store.tables[cap.TABLE_ATTEMPTS][0]
-    assert a["sealed"] and a["complete"] and a["v5_valid"] and a["window_no"] == 1 and a["pooled"] == 60
+    assert a["sealed"] and a["qualified"] and a["complete"] and a["v5_valid"] and a["window_no"] == 1 and a["pooled"] == 60
     assert len(store.tables[cap.TABLE_NAMES]) == 3000
     n = next(r for r in store.tables[cap.TABLE_NAMES] if r["symbol"] == "ZV0000.US")
     assert n["status"] == "scored" and n["pooled"] and n["record"] and n["detail"] and json.loads(n["record"])["id"] == "ZV0000.US"
-    assert next(r for r in store.tables[cap.TABLE_NAMES] if r["symbol"] == "ZW0000.US")["prescreen"] == "prescreen_cap"
+    assert next(r for r in store.tables[cap.TABLE_NAMES] if r["symbol"] == "ZW0000.US")["prescreen"] == "no_traded_close"
     assert store.go("2027-01-01T05:17:00", write=True) == 0 and store.loads.count(cap.TABLE_ATTEMPTS) == 1   # idle: sealed
     out = capsys.readouterr().out
-    assert not re.search(r"Z[VW]\d{4}", out) and "SEALED" in out and "matched pool 60" in out
+    assert not re.search(r"Z[VW]\d{4}", out) and "LOCKED as the window's capture, qualified" in out and "matched pool 60" in out
 
 
 def test_k9_a_dry_run_is_never_a_seal_and_runs_once_a_day(store):
@@ -324,7 +335,7 @@ def test_k9_a_dry_run_is_never_a_seal_and_runs_once_a_day(store):
     a = store.tables[cap.TABLE_ATTEMPTS]
     assert len(a) == 1 and a[0]["mode"] == "dry_run" and not a[0]["sealed"] and a[0]["window_no"] is None
     assert store.go("2026-12-31T09:17:00", write=True) == 0 and len(store.tables[cap.TABLE_ATTEMPTS]) == 1   # one a day
-    assert store.go("2027-01-01T04:17:00", write=True) == 0 and store.tables[cap.TABLE_ATTEMPTS][-1]["sealed"]
+    assert store.go("2027-01-01T04:17:00", write=True) == 0 and store.tables[cap.TABLE_ATTEMPTS][-1]["qualified"]
 
 
 def test_k10_the_manifest_names_no_symbol():
@@ -350,13 +361,43 @@ def test_k11_workflow_and_ci():
     assert cap.__version__ == "1.0.0" and "VERSION 1.0.0 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
 
 
-def test_k9_an_invalid_v5_is_not_a_seal(store, capsys):
+def test_k9_the_first_complete_capture_is_locked_even_when_it_does_not_qualify(store, capsys):
     store.snap = "2026-12-31 20:00:00+00"                                                      # taken before the formation close
     assert store.go("2027-01-01T04:17:00", write=True) == 0
     a = store.tables[cap.TABLE_ATTEMPTS][-1]
-    assert a["complete"] and not a["v5_valid"] and not a["sealed"] and a["reason"].startswith("v5 is not valid")
-    assert a["pooled"] == 0
-    store.snap = SNAP_OK                                                                       # a later capture inside the window can seal
+    assert a["complete"] and a["sealed"] and not a["qualified"] and not a["v5_valid"] and a["pooled"] == 0
+    assert a["reason"].startswith("locked, NOT qualified: v5 is not valid")
+    store.snap = SNAP_OK                                                                       # no second capture can cure it
     assert store.go("2027-01-01T10:17:00", write=True) == 0
-    assert store.tables[cap.TABLE_ATTEMPTS][-1]["sealed"] and sum(x["sealed"] for x in store.tables[cap.TABLE_ATTEMPTS]) == 1
-    assert "v5 NOT valid" in capsys.readouterr().out
+    assert len(store.tables[cap.TABLE_ATTEMPTS]) == 1
+    out = capsys.readouterr().out
+    assert "v5 NOT valid" in out and "window 1 is sealed" in out
+
+
+def test_k12_fundamentals_only_from_5_usd_and_a_continuous_calendar():
+    listed, bars, funds = world()
+    low = listed[5]["symbol"]
+    bars[low][-1].update(close=4.5)
+    res, src = run_capture(listed, bars, funds)
+    assert res["complete"] and ("fundamentals", low) not in src.calls and listed[5]["prescreen"] == "close_below_5"
+    assert res["counts"]["candidates"] == 59
+    holed = [b for b in mk_bars() if not ("2026-06-01" <= b["date"] <= "2026-06-12")]
+    res, _ = run_capture(listed, bars, funds, cal=holed)
+    assert not res["complete"] and "the calendar has a gap" in res["reason"]
+
+
+def test_k13_the_light_removal_check_catches_a_filled_gap(monkeypatch):
+    listed, bars, funds = world()
+    res, _ = run_capture(listed, bars, funds)
+    real = v6.raw_inputs
+
+    def filled(r, proto, capture_day):
+        vals, why = real(r, proto, capture_day)
+        if "Q1" in why:
+            vals["Q1"] = 0.05
+            why.pop("Q1")
+        return vals, why
+
+    monkeypatch.setattr(v6, "raw_inputs", filled)
+    cap.score_formation(res, PROTO, "v6-test")
+    assert len(res["checks"]["removal_all_light"]) == 60 and res["checks"]["removal_all_light"][0] == "a scored name keeps Q1 without roa"
