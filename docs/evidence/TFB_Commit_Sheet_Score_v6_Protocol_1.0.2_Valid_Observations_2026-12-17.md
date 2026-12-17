@@ -28,3 +28,13 @@ Repeat the coverage dry run with 1.0.5: the collector's scheduled dry run does i
 ## Rollback
 
 Revert the commit: the protocol returns to 1.0.1 and the collector to 1.0.4. Nothing has been sealed or computed from either.
+
+## The recheck (ChatGPT, 17 Dec): the collector, 1.0.6
+
+ChatGPT approved the protocol bytes and reproduced three faults through the real chart parser, among valid prices of 100: a boolean volume at d-21 with a price of 999 gave px_d21 = 999; a Sunday 999 before a Monday without a trade gave a 252-session high of 999; 261 adjusted closes for 260 timestamps put a 999 on a session.
+
+- `raw_chart_error()` checks the raw answer before anything is converted or de-duplicated: whole-number timestamps and offset, every quote list and the adjusted-close list as long as the timestamps, every value null or a real number, no trading date given twice. An answer that fails is unreadable. The calendar's answers go through the same check.
+- `price_facts()` counts only bars on verified NYSE sessions of the frozen table, the observation that seeds a carried price included.
+- Tests K3c feed raw answers through `jt.LiveSource.parse_bars`; they fail on 1.0.5. Nine mutations of the new checks are caught.
+- 6,100 stored chart answers of the January captures hold no repeated date, weekend bar or short adjusted-close list, so the check removes no real answer.
+- The protocol bytes are unchanged. The coverage dry run is repeated at the collector's next scheduled slot.
