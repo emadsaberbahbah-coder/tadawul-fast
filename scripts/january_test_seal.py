@@ -150,7 +150,12 @@ v1.1.0 (2026-12-17) - the v6 collector's safeguards, before the freeze (joint
     nothing is sealed. A failure while reading is "positively incomplete" only
     when a request was never answered (read_inputs counts each answer the
     moment it arrives, before it is processed); a failure after the last
-    answer arrived is a lost complete read: inconclusive.
+    answer arrived is a lost complete read: inconclusive. A resume also
+    re-hashes every stored raw answer in BigQuery and requires their digest
+    to equal the lock's. The second cohort runs only under the first seal's
+    protocol file and code (its manifest carries script_sha256). Answers are
+    checked to three levels (an error object inside Earnings.Trend) and a
+    chart with prices but no timestamps is an error.
     Answers are checked inside: a chart's price lists must match its
     timestamps; a fundamentals section must be an object without an error key
     or the text NA, and General must name the security; parsed bars must carry
@@ -422,6 +427,9 @@ def fundamentals_shape_error(obj: Any) -> Optional[str]:
         if isinstance(v, dict):
             if any(e in v for e in _ERROR_KEYS):
                 return f"the fundamentals answer's {k} section is an error answer"
+            nested = _nested_error(v)
+            if nested:
+                return f"the fundamentals answer's {k} section holds an error answer ({nested})"
         elif isinstance(v, str):
             if v.strip().upper() not in ("", "NA", "N/A"):
                 return f"the fundamentals answer's {k} section is a text that is not NA"
@@ -430,6 +438,33 @@ def fundamentals_shape_error(obj: Any) -> Optional[str]:
     g = obj.get("General")
     if isinstance(g, dict) and not any(x in g for x in ("Code", "Type", "Name")):
         return "the fundamentals answer's General section names no security"
+    trend = obj.get("Earnings::Trend")
+    if trend is None and isinstance(obj.get("Earnings"), dict):
+        trend = obj["Earnings"].get("Trend")
+    if isinstance(trend, dict):
+        recs = list(trend.values())
+    elif isinstance(trend, list):
+        recs = trend
+    elif trend is None or (isinstance(trend, str) and trend.strip().upper() in ("", "NA", "N/A")):
+        recs = []
+    else:
+        return "the fundamentals answer's EPS trend is neither records nor NA"
+    if any(not isinstance(r, dict) for r in recs):
+        return "the fundamentals answer's EPS trend holds a record that is not an object"
+    return None
+
+
+def _nested_error(v: Any, depth: int = 0) -> Optional[str]:
+    """1.1.0 (ChatGPT): an error object inside a section (Earnings.Trend = {"error": ...}), to three levels."""
+    if depth > 3:
+        return None
+    if isinstance(v, dict):
+        for key, x in v.items():
+            if isinstance(x, dict) and any(e in x for e in ("error", "errors", "Error")):
+                return str(key)[:40]
+            found = _nested_error(x, depth + 1)
+            if found:
+                return f"{str(key)[:40]}.{found}"
     return None
 
 
@@ -444,7 +479,14 @@ def chart_shape_error(obj: Any) -> Optional[str]:
     if not isinstance(res, list) or not res or not isinstance(res[0], dict):
         return "the chart answer has no result"
     ts = res[0].get("timestamp")
-    if ts in (None, []):                      # no session in the range: a legitimate answer with no bars
+    if ts in (None, []):                      # no session in the range: a legitimate answer with no bars ...
+        try:
+            quote = res[0]["indicators"]["quote"][0]
+        except (KeyError, IndexError, TypeError):
+            return None
+        if isinstance(quote, dict) and any(isinstance(quote.get(k), list) and quote.get(k) for k in
+                                           ("open", "high", "low", "close", "volume")):
+            return "the chart answer has prices and no timestamps"   # ... unless it holds prices (ChatGPT)
         return None
     if not isinstance(ts, list):
         return "the chart answer's timestamps are not a list"
@@ -1210,6 +1252,7 @@ def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], proto_sha: str
         "protocol": proto.get("protocol"), "protocol_version": proto.get("version"),
         "protocol_status": proto.get("status"), "protocol_sha256": proto_sha,
         "script": "january_test_seal", "script_version": __version__, "code_commit": commit or None,
+        "script_sha256": SCRIPT_SHA,
         "capture_id": capture_id, "mode": mode, "cohort": int(cohort["id"]) if cohort else None,
         "price_date": res.get("price_date"), "started_at": stamp(res["started_at"]),
         "finished_at": stamp(res["finished_at"]), "universe_snapshot": universe_snapshot,
@@ -1293,9 +1336,15 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         return 2
     fixed = None
     if mode == "seal" and int(cohort["id"]) > 1:
-        fixed = list((existing.get(1) or {}).get("sectors") or [])
+        first = existing.get(1) or {}
+        fixed = list(first.get("sectors") or [])
         if not fixed:
             _out("the first seal carries no sectors; nothing was read")
+            return 1
+        # 1.1.0 (ChatGPT): both cohorts run under one protocol file and one selection code
+        if first.get("protocol_sha256") != proto_sha or first.get("script_sha256") != SCRIPT_SHA:
+            _out("the first seal was made under another protocol file or another version of this code; the second "
+                 "cohort must run under the same ones; nothing was read")
             return 1
     earlier: Dict[str, Any] = {"incomplete": 0, "resumable": [], "lost": []}
     if mode == "seal":                                # 1.1.0 (Q-C2): what the cohort's earlier attempts prove
@@ -1483,8 +1532,15 @@ def resume(session: Any, lock: Dict[str, Any], *, project: str, dataset: str, lo
     want = meta.get("inputs_sha256")
     if not want or sha(payload) != want or rows[0].get("payload_sha256") != want:
         raise RuntimeError("the locked inputs do not match their lock; nothing is sealed")
+    raw = cs.query_all(session, project, location,
+                       "SELECT grp, symbol, status, payload_sha256, "
+                       "(payload IS NULL AND payload_sha256 IS NULL) OR TO_HEX(SHA256(payload)) = payload_sha256 AS ok "
+                       f"FROM `{project}.{dataset}.{TABLE_RAW}` WHERE capture_id = '{capture_id}' AND grp != '{INPUTS_GRP}'",
+                       label=QUERY_LABEL)
+    if not all(_true(r.get("ok")) for r in raw) or raw_digest_of(raw) != meta.get("raw_digest"):
+        raise RuntimeError("the raw answers stored for the capture do not match their lock; nothing is sealed")
     fz = json.loads(payload)
-    _out(f"resuming the capture locked at {lock.get('finished_at')}: its inputs match their lock")
+    _out(f"resuming the capture locked at {lock.get('finished_at')}: its inputs and {len(raw)} answers match their lock")
     res = {"raw": [], "rows": [], "counts": fz["counts"], "funnel": {}, "sectors": [], "sector_counts": {},
            "started_at": parse_ts(fz["started_at"]), "finished_at": parse_ts(fz["finished_at"])}
     return finish(session, capture_id, payload, res, str(meta.get("raw_digest") or ""), 0, project=project,

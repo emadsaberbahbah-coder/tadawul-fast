@@ -41,6 +41,7 @@ S38-S41 v1.1.0 (ChatGPT's second recheck): a failure after every name answered i
      retried; a resume only under the lock's own protocol and code; stored names must be the locked ranking; inner
      answer shapes; a seal only as its digest and identity say (S36)
 S42-S43 v1.1.0 (third recheck): every column of a stored name is checked; an answer counts when it arrives
+S44-S46 v1.1.0 (third recheck): raw answers re-hashed before a resume; nested errors; one protocol and code for both cohorts
 """
 import datetime as dt
 import io
@@ -522,6 +523,14 @@ class Store:
         if sql.startswith("SELECT capture_id, mode"):                  # 1.1.0: the window's earlier attempts
             cid = int(re.search(r"cohort = (\d+)", sql).group(1))
             return [dict(a) for a in sorted(attempts, key=lambda a: a["started_at"]) if a["cohort"] == cid]
+        if "TO_HEX(SHA256(payload))" in sql:                         # 1.1.0: a capture's raw answers, re-hashed
+            want = re.search(r"capture_id = '([^']+)'", sql).group(1)
+            return [{"grp": r["grp"], "symbol": r["symbol"], "status": r["status"],
+                     "payload_sha256": r["payload_sha256"],
+                     "ok": "true" if (r["payload"] is None and r["payload_sha256"] is None) or (
+                         r["payload"] is not None and jt.sha(r["payload"].encode("utf-8")) == r["payload_sha256"])
+                     else "false"}
+                    for r in self.tables.get(jt.TABLE_RAW, []) if r["capture_id"] == want and r["grp"] != "inputs"]
         if "grp = 'inputs'" in sql:                                    # 1.1.0: the locked inputs of one capture
             want = re.search(r"capture_id = '([^']+)'", sql).group(1)
             return [{"payload": r["payload"], "payload_sha256": r["payload_sha256"]}
@@ -1422,3 +1431,53 @@ def test_s43_a_failure_after_the_last_answer_arrived_is_not_incomplete(store, mo
     monkeypatch.setattr(FakeSource, "fundamentals", real)
     n = len(store.sources)
     assert store.go("2027-01-01T02:00:00Z", write=True) == 1 and len(store.sources) == n   # inconclusive
+
+
+def test_s44_the_raw_answers_must_match_the_lock_before_a_resume_seals(store, monkeypatch):
+    """ChatGPT: removing a raw answer after an interruption still permitted a seal."""
+    _crash_after_lock(store, monkeypatch, loaded=0)
+    raw = store.tables[jt.TABLE_RAW]
+    gone = raw.pop(5)
+    with pytest.raises(RuntimeError, match="raw answers stored for the capture do not match their lock"):
+        store.go("2027-01-01T02:00:00Z", write=True)
+    raw.insert(5, gone)
+    edited = next(r for r in raw if r["grp"] == "fundamentals" and r["payload"])
+    keep = edited["payload"]
+    edited["payload"] = keep.replace('"Sector"', '"Sector" ', 1)        # its digest no longer matches
+    with pytest.raises(RuntimeError, match="do not match their lock"):
+        store.go("2027-01-01T02:30:00Z", write=True)
+    edited["payload"] = keep
+    assert store.go("2027-01-01T03:00:00Z", write=True) == 0 and ends(store)[0]["sealed"]
+
+
+def test_s45_nested_errors_and_prices_without_times_are_failures():
+    """ChatGPT: prices without timestamps and Earnings.Trend = {"error": "quota"} made complete captures."""
+    assert jt.chart_shape_error({"chart": {"result": [{"indicators": {"quote": [{"close": [1.0]}]}}]}}) == \
+        "the chart answer has prices and no timestamps"
+    assert jt.chart_shape_error({"chart": {"result": [{"indicators": {"quote": [{"close": []}]}}]}}) is None
+    nested = {"General": {"Type": "Common Stock"}, "Earnings": {"Trend": {"error": "quota"}}}
+    assert jt.fundamentals_shape_error(nested).startswith("the fundamentals answer's Earnings section holds an error")
+    flat = {"General": {"Type": "Common Stock"}, "Earnings::Trend": {"error": "quota"}}
+    assert jt.fundamentals_shape_error(flat) == "the fundamentals answer's Earnings::Trend section is an error answer"
+    assert jt.fundamentals_shape_error({"General": {"Type": "x"}, "Earnings::Trend": {"a": 1}}) == \
+        "the fundamentals answer's EPS trend holds a record that is not an object"
+    assert jt.fundamentals_shape_error({"General": {"Type": "x"}, "Earnings::Trend": "NA"}) is None
+    names, bars, funds = world()
+    for n in names[:2]:
+        f = json.loads(json.dumps(funds[n["symbol"]]))
+        f["Earnings"]["Trend"] = {"error": "quota"}
+        funds[n["symbol"]] = f
+    res, _ = run_capture(names, bars, funds)
+    assert res["counts"]["failed"] == 2 and not res["complete"]
+
+
+def test_s46_the_second_cohort_runs_only_under_the_first_seals_protocol_and_code(store, monkeypatch):
+    """ChatGPT: cohort two sealed six names under a changed protocol; a changed script hash also passed."""
+    assert store.go("2026-12-31T22:00:00Z", write=True) == 0
+    m = json.loads(ends(store)[0]["manifest"])
+    assert m["script_sha256"] == jt.SCRIPT_SHA and m["protocol_sha256"] == "ab" * 32
+    n = len(store.sources)
+    assert store.go("2027-02-01T22:00:00Z", write=True, proto_sha="cd" * 32) == 1 and len(store.sources) == n
+    monkeypatch.setattr(jt, "SCRIPT_SHA", "ef" * 32)
+    assert store.go("2027-02-01T22:30:00Z", write=True) == 1 and len(store.sources) == n
+    assert modes(store).count("seal") == 1
