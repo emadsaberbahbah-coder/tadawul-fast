@@ -114,7 +114,8 @@ def test_r1_a_working_status_with_shares_left_is_cover(status):
     ("PENDING_REPLACE", "PENDING_REPLACE"), ("HELD", "HELD"), ("Suspended", "SUSPENDED"), ("UNKNOWN", "UNKNOWN"),
     ("NEW_CANCEL_REQUESTED", "NEW_CANCEL_REQUESTED"), ("Working (rejected)", "WORKING_REJECTED"),
     ("PENDING_SUBMIT", "PENDING_SUBMIT"), ("Pending Submit", "PENDING_SUBMIT"), ("PendingSubmit", "PENDINGSUBMIT"),
-    ("PENDING_NEW", "PENDING_NEW")])
+    ("PENDING_NEW", "PENDING_NEW"), ("NOT_WORKING", "NOT_WORKING"), ("Not Submitted", "NOT_SUBMITTED"),
+    ("SUBMITTED_FOR_CANCEL", "SUBMITTED_FOR_CANCEL"), ("RENEWED", "RENEWED"), ("ACCEPTED", "ACCEPTED")])
 def test_r2_a_status_that_does_not_name_a_working_order_is_listed_and_is_not_cover(status, word):
     p = read([stop("QQA", "50.00", 10, status)])
     assert p["stops"] == {} and ic.stop_cover(p, "QQA.US") == (None, 0)
@@ -696,9 +697,10 @@ def test_l1_versions_headers_pins_workflow_and_lane():
     # 1.5.1: a PENDING status is not cover here; the workbook's reader still lists PENDING_SUBMIT as active until its
     # next delivery (recorded in ibkr_capture's header), so the two lists are pinned as they stand
     assert "return /NEW|SUBMITTED|PRESUBMITTED|PENDING_SUBMIT|WORKING|PARTIALLY/.test(st);" in gs
-    assert ic._WORKING_RE.pattern == "NEW|SUBMITTED|PRESUBMITTED|WORKING|PARTIALLY|REPLACED"
     assert "if (/CANCEL|REPLACED|INACTIVE|REJECT|EXPIRED/.test(st)) return false;" in gs
-    assert ic._NOT_WORKING_RE.pattern == "CANCEL|INACTIVE|REJECT|EXPIRED|PENDING"
+    # 1.5.1: an exact allowlist here (ChatGPT's recheck: a status that contains a working word is not one)
+    assert ic._WORKING_STATUSES == {"NEW", "SUBMITTED", "PRESUBMITTED", "WORKING", "PARTIALLYFILLED", "REPLACED"}
+    assert not hasattr(ic, "_WORKING_RE") and not hasattr(ic, "_NOT_WORKING_RE")
     # no real ticker in this file: every symbol is of the invented QQ family
     me = Path(__file__).read_text(encoding="utf-8")
     assert set(re.findall(r'"([A-Z]{2,5})(?:\.US)?"', me)) - {"QQA", "QQB", "QQC", "QQD", "QQE", "QQF", "QQG", "QQH",

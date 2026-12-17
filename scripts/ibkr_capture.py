@@ -14,6 +14,12 @@ PENDING_REPLACE) is "stops_unsure": listed, may still sell, not cover. No order
 of the four holdings read on 17 Dec carried such a status, so no page changed.
 The workbook's reader (27_Decision_Pages_v2, dp2OrderActive_) still counts
 PENDING_SUBMIT as active; its next delivery brings it in line. Rollback: revert.
+ChatGPT's recheck of #1270: a status is cover only when it IS one of the
+working statuses, not when it contains one: "NOT_WORKING" and "NOT_SUBMITTED"
+contained WORKING and SUBMITTED and so counted as cover. The status is now
+reduced to its letters and must equal one of NEW, SUBMITTED, PRESUBMITTED,
+WORKING, PARTIALLYFILLED, REPLACED (_WORKING_STATUSES); anything else, an
+unknown word included, is listed as not confirmed.
 
 1.5.0 [COVER-CONFIRMED]: A STOP ORDER PROTECTS SHARES ONLY WHEN ITS OWN ROW SAYS
 SO (outside review by ChatGPT, R4 of 11 Dec 2026, question B1: the reader "keeps
@@ -158,8 +164,9 @@ _FOLDER_RE = re.compile(r"^[A-Za-z0-9_-]{10,200}$")
 _DONE_RE = re.compile(r"^(FILLED|(API_?)?CANCELL?ED|EXPIRED|INACTIVE|REJECTED)$", re.I)
 # 1.5.0 [COVER-CONFIRMED]: the statuses under which a sell stop is cover - searched in the whole status, as the
 # workbook's reader does (dp2OrderActive_), after the words that end an order or put it in doubt.
-_WORKING_RE = re.compile(r"NEW|SUBMITTED|PRESUBMITTED|WORKING|PARTIALLY|REPLACED")
-_NOT_WORKING_RE = re.compile(r"CANCEL|INACTIVE|REJECT|EXPIRED|PENDING")
+# 1.5.1: an exact allowlist on the status reduced to its letters ("Partially Filled" -> PARTIALLYFILLED,
+# "Pre-Submitted" -> PRESUBMITTED); a status that only contains one of these words (NOT_WORKING) is not cover.
+_WORKING_STATUSES = frozenset({"NEW", "SUBMITTED", "PRESUBMITTED", "WORKING", "PARTIALLYFILLED", "REPLACED"})
 _DESC_RE = re.compile(r"^(buy|sell)\s+[\d,\.]+\s+(\S+)", re.I)
 _STP_RE = re.compile(r"STP\s+(?:LMT\s+)?([\d,]*\.?\d+)", re.I)
 _DAY_RE = re.compile(r"(?:^|[,;\s])day\s*$", re.I)        # 1.1.0: "Limit 28.20, Day" - the time in force comes last
@@ -347,7 +354,7 @@ def _stop_left(o: Dict[str, Any]) -> Tuple[float, str]:
     status = re.sub(r"[\s-]+", "_", str(o.get("order_status") or "").strip()).upper()
     if not status:
         why.append("its status is not stated")
-    elif _NOT_WORKING_RE.search(status) or not _WORKING_RE.search(status):
+    elif re.sub(r"[^A-Z]", "", status) not in _WORKING_STATUSES:
         why.append("its status reads %s" % (re.sub(r"[^A-Z_]", "", status)[:24] or "a word that is not a status"))
     return left, " and ".join(why)
 
