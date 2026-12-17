@@ -396,7 +396,10 @@ def test_k11_workflow_and_ci():
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_score_v6_capture.py \\") == 1
-    assert cap.__version__ == "1.0.3" and "VERSION 1.0.3 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    assert cap.__version__ == "1.0.4" and "VERSION 1.0.4 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    import capture_safety as cs                                       # 1.0.4: one copy of the calendar, reader and table check
+    assert cap.NYSE_CLOSURES is cs.NYSE_CLOSURES and cap.nyse_sessions is cs.nyse_sessions
+    assert REAL_TABLE_PRESENT is cs.table_present and cap.last_completed_session is cs.last_completed_session
 
 
 def test_k9_the_first_complete_capture_is_locked_even_when_it_does_not_qualify(store, capsys):
