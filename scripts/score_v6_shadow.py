@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """scripts/score_v6_shadow.py - the score v6 shadow protocol: the calculation.
 
-VERSION 1.0.0 (2026-12-17)
+VERSION 1.0.1 (2026-12-17)
 
-WHY: config/score_v6_shadow_protocol_v1.json 1.0.1 (frozen 17 Dec 2026) fixes
+WHY: config/score_v6_shadow_protocol_v1.json 1.0.2 (frozen 17 Dec 2026) fixes
 the rules of a paper comparison of one target-free score (v6) with the live
 score (v5). This file is those rules as code, and nothing else: which names
 are in, what the seven inputs are, how a name is ranked among its peers, the
@@ -34,6 +34,10 @@ THE THREE CHECKS that come before any outcome is read are functions here:
   check_same_capture         the result was computed from these records, of one capture
 
 Functions: 27. Paper research only; not a forecast and not advice to trade.
+
+1.0.1: the protocol is 1.0.2 (it adopts research registry 1.0.3: a price is a valid observation, a close
+and a volume above zero). The collector reads prices that way; nothing in this file's rules changes, only
+the bytes of the protocol it accepts.
 """
 from __future__ import annotations
 
@@ -44,11 +48,11 @@ import math
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 _ROOT = Path(__file__).resolve().parents[1]
 PROTOCOL_PATH = _ROOT / "config" / "score_v6_shadow_protocol_v1.json"
-PROTOCOL_SHA256 = "fa2c5d3eab7f0c82f2f69c6e78a6b75422e5860581dd6c384c43d7e46f906dbf"
+PROTOCOL_SHA256 = "30846f37fa845d45f857595b4be0201cce0104236d3b269a0ee9b2d9fb398221"
 
 INPUTS: Tuple[str, ...] = ("T1", "T2", "Q1", "Q2", "R1", "V1", "V2")
 FAMILIES: Dict[str, Tuple[str, ...]] = {
