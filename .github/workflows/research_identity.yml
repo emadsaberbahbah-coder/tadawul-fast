@@ -1,0 +1,136 @@
+# =============================================================================
+# 🪪 Research Identity — which provider codes are one security (step 3)
+# =============================================================================
+# VERSION 1.0.0 (2026-12-17) -- the research registry (exits.not_an_exit) says
+#       two codes are one security only on a verified ISIN match with a
+#       compatible share class, currency and effective dates, or an official
+#       notice; one security is counted once. scripts/research_identity.py
+#       v1.0.0 applies the frozen conventions of
+#       config/research_identity_v1.json (ChatGPT's rulings of 17 Dec 2026).
+# READ ONLY on the research tables, all read at one instant, bound to the
+#       latest reconcile publication: if the accepted bar fetches changed
+#       since that reconciliation, nothing is published. It ranks nothing,
+#       measures no return, writes NOTHING to the workbook, and nothing live
+#       reads what it writes. The log, the summary and the report hold counts
+#       only - never a symbol or an ISIN.
+# WRITES: research_identity_links (one row a code pair inside an ISIN group),
+#       research_security_episodes (one row a list name), then
+#       research_identity_runs (the bound inputs and the report) - all append
+#       only - and the counts-only report as an artifact.
+# SCHEDULE: once a day from 18 to 31 Dec 2026 at 06:37 UTC, fifty minutes
+#       after the reconciliation, and on 1 Jan 2027 at 04:37 UTC, after the
+#       final one. The first step closes every other date.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User.
+# GATE: armed here (TFB_RESEARCH_IDENTITY defaults to on); kill with the
+#       repository Variable TFB_RESEARCH_IDENTITY=off. A manual dispatch
+#       records nothing unless write=true.
+# =============================================================================
+name: 🪪 Research Identity
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "37 6 18-31 12 *"
+    - cron: "37 4 1 1 *"
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Record the decisions in BigQuery? (default: no — the report is made and kept as an artifact only)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  identity:
+    name: 🪪 Decide which codes are one security
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: 🗓️ Is the schedule still open?
+        id: window
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # A cron line has no year: without this the schedule would fire every December and January.
+          if [[ "${EVENT_NAME}" == "schedule" && "$(date -u +%Y)" != "2026" && "$(date -u +%F)" != "2027-01-01" ]]; then
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            echo "The schedule was for 18 Dec 2026 to 1 Jan 2027 and has ended. Nothing is read." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: ⬇️ Checkout
+        if: steps.window.outputs.open == 'true'
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        if: steps.window.outputs.open == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        if: steps.window.outputs.open == 'true'
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 🪪 Run the identity decisions
+        if: steps.window.outputs.open == 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_RESEARCH_IDENTITY: ${{ vars.TFB_RESEARCH_IDENTITY || 'on' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+        run: |
+          ARGS=(--out research_identity.json --write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_WRITE}" != "true" ]]; then
+            ARGS=(--out research_identity.json)
+            echo "No write — the report is made and kept as an artifact only (tick write=true to record it)."
+          fi
+          set +e
+          python scripts/research_identity.py "${ARGS[@]}" 2>&1 | tee research_identity.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### 🪪 Research Identity"
+            echo ""
+            echo '```'
+            tail -n 40 research_identity.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Keep the report
+        if: steps.window.outputs.open == 'true' && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: research-identity-${{ github.run_id }}
+          path: |
+            research_identity.json
+            research_identity.log
+          if-no-files-found: ignore
+          retention-days: 90
