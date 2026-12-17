@@ -19,6 +19,8 @@ THE INPUTS ARE BOUND (ChatGPT, 17 Dec 2026)
   * the accepted bar fetches (each list name's latest 'ok' fetch): their digest at this snapshot must equal
     their digest at the reconcile publication's snapshot - a clean earlier reconciliation cannot certify a
     changed input set; otherwise nothing is published (exit 1);
+  * the exchange calendar (1.0.2): SPY's accepted fund fetch id and the digest of its ordered session dates must
+    be equal at this snapshot and at the reconcile publication's, and the decision uses exactly those sessions;
   * every splits fetch outcome at the snapshot (failed, unreadable and quarantined included), by digest and
     counts by status;
   * the prior identity assignments and the notices read, by digest and count;
@@ -63,6 +65,16 @@ v1.0.1 (2026-12-17)  before its first run, ChatGPT's six corrections and the aut
                      list's ISIN-group pairs exactly; split matching by exchange sessions, one to one; exact
                      medians for the bridge; the switch screen and the scale explanation in the verdicts and the
                      evidence; safe stop messages.
+v1.0.2 (2026-12-17)  ChatGPT's four further corrections to #1277 (merged before they arrived), with config 1.0.2
+                     pinned by its literal digest: (1) the exchange calendar must cover the observations it locates
+                     - no gap over seven calendar days, an end no earlier than the newest group observation - and a
+                     date outside it is never located (no match, no switch screen); (2) the calendar is bound like
+                     the bars - SPY's accepted fetch id and its ordered-session digest must agree at this snapshot
+                     and at the reconcile publication's, and the decision uses exactly the bound sessions - and the
+                     prior-assignment digest covers ISIN, effective dates and decision time; (3) a pair without a
+                     shared session stays 'unproven' even when the switch screen passes: the switch is flagged for
+                     review in the evidence and the report and quarantines nothing; (4) a new anchor that would
+                     regenerate an incompatible prior id stops the run for review.
 """
 from __future__ import annotations
 
@@ -83,7 +95,7 @@ import capture_safety as cs          # same folder: a query read in full
 import research_history as rh        # same folder: the collector's tables
 import research_reconcile as rr      # same folder: the snapshot reader and the split bounds
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "research_identity_v1.json"
@@ -98,7 +110,7 @@ TABLE_NOTICES = "research_identity_notices"
 REF_FETCHES = "research_reference_fetches"     # research_reference.py
 SPLIT_EVENTS = "research_split_events"         # research_reference.py
 
-CONFIG_SHA256 = "72e285f27b2eed0eb8a9569f290372add0164593784af1495813da8dd1cef5de"   # config/research_identity_v1.json 1.0.1, literal
+CONFIG_SHA256 = "5f9c2a23eb21d834e68a90864f11a25daf223a6b27a47f10e3a1ce4a4ac2d332"   # config/research_identity_v1.json 1.0.2, literal
 VERDICTS = ("linked", "review", "insufficient", "unproven", "conflict")
 UNRESOLVED = ("review", "insufficient", "conflict")
 STATUSES = ("linked", "single", "quarantined")
@@ -110,6 +122,7 @@ BRIDGE_SD = 0.001
 SWITCH_SESSIONS, SWITCH_MOVE_LN = 5, 0.2231
 FACTOR_LN = math.log(1.02)
 LOCATE = 3
+MAX_CAL_GAP_DAYS = 7          # 1.0.2: the longest US closure since 1993 (Sept 2001) leaves a 7-day gap
 
 _S, _I, _B = "STRING", "INTEGER", "BOOLEAN"
 _f = rh._f
@@ -282,8 +295,10 @@ def verdict(attrs: Dict[str, Any], ev: Dict[str, Any], diag: Optional[Dict[str, 
     if attrs["class"] == "conflict":
         return ("conflict", "class conflict") if ag != "none" else ("unproven", "no shared valid session")
     if ag == "none":
+        # 1.0.2 (ChatGPT, 17 Dec): quarantine is for unresolved OVERLAPPING relations. A switch that passes the
+        # screen stays 'unproven' and is flagged for review in the evidence, pending official evidence.
         if (diag.get("switch") or {}).get("passes"):
-            return "review", "a switch that passes the switch screen, without an official notice"
+            return "unproven", "no shared valid session; the switch passes the switch screen (switch review, pending official evidence)"
         return "unproven", "no shared valid session"
     if ag == "insufficient":
         return "insufficient", "1 to 19 shared valid sessions"
@@ -368,8 +383,11 @@ def canonical(members: Sequence[Dict[str, Any]]) -> str:
     return sorted(members, key=lambda m: (not consistency(m), m["symbol"]))[0]["symbol"]
 
 
-def _session_at(sessions: Sequence[str], day: str) -> int:
-    """The index of the first exchange session on or after day."""
+def _session_at(sessions: Sequence[str], day: str) -> Optional[int]:
+    """The index of the first exchange session on or after day; None when day lies outside the calendar (1.0.2,
+    ChatGPT 17 Dec: a truncated calendar must not place a December jump and a July split on the same session)."""
+    if not sessions or not day or str(day) < sessions[0] or str(day) > sessions[-1]:
+        return None
     lo, hi = 0, len(sessions)
     while lo < hi:
         mid = (lo + hi) // 2
@@ -378,6 +396,19 @@ def _session_at(sessions: Sequence[str], day: str) -> int:
         else:
             hi = mid
     return lo
+
+
+def check_calendar(sessions: Sequence[str], newest: Optional[str]) -> None:
+    """1.0.2 (ChatGPT, 17 Dec): the exchange calendar must be whole where it is used. It must be in order, hold
+    at least 250 sessions, have no gap over MAX_CAL_GAP_DAYS calendar days, and end no earlier than the newest
+    observation it has to locate. Otherwise nothing is decided."""
+    if len(sessions) < 250 or list(sessions) != sorted(set(sessions)):
+        raise Stop("the exchange calendar (SPY's stored bars) is missing or not in order")
+    days = [_dt.date.fromisoformat(str(d)[:10]) for d in sessions]
+    if any((b - a).days > MAX_CAL_GAP_DAYS for a, b in zip(days, days[1:])):
+        raise Stop("the exchange calendar has a gap longer than any market closure: it is truncated")
+    if newest and str(newest) > sessions[-1]:
+        raise Stop("the exchange calendar ends before the observations it must locate")
 
 
 def match_events(rows: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]], sessions: Sequence[str],
@@ -404,6 +435,8 @@ def match_events(rows: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]
             jumps.append(i)
         for j, ev in enumerate(events):
             k = _session_at(sessions, str(ev["date"]))
+            if k is None or at[i] is None:              # 1.0.2: a date outside the calendar is never located
+                continue
             dist = abs(at[i] - k)
             diff = abs(math.log(implied) - math.log(float(ev["new_shares"]) / float(ev["old_shares"])))
             if dist <= LOCATE and diff <= FACTOR_LN:
@@ -429,10 +462,14 @@ def switch_screen(early: Dict[str, Any], late: Dict[str, Any], sessions: Sequenc
     e_close, l_close = _num(early.get("last_close")), _num(late.get("first_close"))
     if not (e_last and l_first and e_last < l_first and e_close and l_close and e_close > 0 and l_close > 0):
         return out
-    gap = _session_at(sessions, l_first) - _session_at(sessions, e_last)
+    k, k0 = _session_at(sessions, l_first), _session_at(sessions, e_last)
+    if k is None or k0 is None:                         # 1.0.2: outside the calendar - never screened as passing
+        out.update({"applies": True, "outside_calendar": True})
+        return out
+    gap = k - k0
     move = math.log(l_close / e_close)
-    k = _session_at(sessions, l_first)
-    explained = any(abs(_session_at(sessions, str(ev["date"])) - k) <= LOCATE
+    explained = any(_session_at(sessions, str(ev["date"])) is not None
+                    and abs(_session_at(sessions, str(ev["date"])) - k) <= LOCATE
                     and abs(move + math.log(float(ev["new_shares"]) / float(ev["old_shares"]))) <= FACTOR_LN
                     for ev in events)
     out.update({"applies": True, "sessions": gap, "move_ln": round(move, 6), "split_explained": explained,
@@ -473,6 +510,14 @@ def compatible(prior_ep: Dict[str, Any], name: Dict[str, Any]) -> bool:
     return max(str(pf), str(nf)) <= min(str(pt), str(nt))
 
 
+def _fresh(sid: str, refused: Set[str]) -> str:
+    """A newly anchored id, unless it regenerates an id this run refused as incompatible: that stops the run for
+    review (1.0.2, ChatGPT 17 Dec: histories 2005-2025, 2020-2025 and 2005-2010 re-created the first id)."""
+    if sid in refused:
+        raise Stop("a new anchor regenerates an incompatible prior security id: review before publishing")
+    return sid
+
+
 def episodes(names: Sequence[Dict[str, Any]], pairs: Sequence[Dict[str, Any]],
              prior: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One episode a list name. names: {symbol, isin, first, last, split_evidence, events, matched, unexplained}.
@@ -482,6 +527,8 @@ def episodes(names: Sequence[Dict[str, Any]], pairs: Sequence[Dict[str, Any]],
     compatible episode, and only by a component that holds every code now carrying it."""
     by = {n["symbol"]: n for n in names}
     displaced = {s: str(p["security_id"]) for s, p in prior.items() if s in by}
+    # 1.0.2 (ChatGPT, 17 Dec): an id refused as incompatible must never come back from a new anchor
+    refused = {str(p["security_id"]) for s, p in prior.items() if s in by and not compatible(p, by[s])}
     prior = {s: str(p["security_id"]) for s, p in prior.items() if s in by and compatible(p, by[s])}
     status, root = resolve(by.keys(), pairs)
     comp: Dict[str, List[str]] = {}
@@ -506,7 +553,7 @@ def episodes(names: Sequence[Dict[str, Any]], pairs: Sequence[Dict[str, Any]],
         # linked identity splits (a quarantine, a conflict), each code gets its own id and records the old one.
         if linked:
             keep = [prior[s] for s in [anchor] + members if s in prior and holders[prior[s]] <= set(members)]
-            sid = keep[0] if keep else security_id(by[anchor].get("isin"), anchor, by[anchor].get("first"))
+            sid = keep[0] if keep else _fresh(security_id(by[anchor].get("isin"), anchor, by[anchor].get("first")), refused)
         for s in members:
             n = by[s]
             if linked:
@@ -514,7 +561,7 @@ def episodes(names: Sequence[Dict[str, Any]], pairs: Sequence[Dict[str, Any]],
             elif s in prior and holders[prior[s]] == {s}:
                 this = prior[s]
             else:
-                this = security_id(n.get("isin"), s, n.get("first"))
+                this = _fresh(security_id(n.get("isin"), s, n.get("first")), refused)
             role = "sole" if not linked else ("canonical" if s == canon else "duplicate")
             b = None
             if role == "duplicate":
@@ -577,8 +624,12 @@ WHERE rn = 1 ORDER BY symbol"""
 
 
 def sql_prior_digest(t: rr.Tables) -> str:
+    """1.0.2 (ChatGPT, 17 Dec): the digest covers everything a prior assignment decides with - code, id, ISIN,
+    effective dates, run and decision time."""
     return f"""WITH {_published_episodes(t)}
-SELECT COUNT(*) AS n, TO_HEX(SHA256(IFNULL(STRING_AGG(CONCAT(symbol, ' ', security_id, ' ', identity_run), '\\n'
+SELECT COUNT(*) AS n, TO_HEX(SHA256(IFNULL(STRING_AGG(CONCAT(symbol, ' ', security_id, ' ', IFNULL(isin, '-'), ' ',
+       IFNULL(valid_from, '-'), ' ', IFNULL(valid_to, '-'), ' ', identity_run, ' ',
+       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', decided_at, 'UTC')), '\\n'
        ORDER BY symbol, identity_run, security_id), ''))) AS digest FROM pub"""
 
 
@@ -616,13 +667,31 @@ def _median(arr: str) -> str:
             f"WHERE o IN (DIV(ARRAY_LENGTH({arr}) - 1, 2), DIV(ARRAY_LENGTH({arr}), 2)))")
 
 
+def _calendar_cte(t: rr.Tables) -> str:
+    return (f"a AS (SELECT ARRAY_AGG(fe.fetch_id ORDER BY fe.fetched_at DESC, fe.fetch_id DESC LIMIT 1)[OFFSET(0)] AS fetch_id "
+            f"FROM {t.ref(rh.TABLE_FETCHES, 'fe')} WHERE fe.track = 'fund' AND fe.symbol = 'SPY.US' AND fe.status = 'ok')")
+
+
 def sql_sessions(t: rr.Tables) -> str:
     """The exchange sessions: the dates on which SPY has a bar as stored (the registry's calendar), from its
     accepted fetch."""
-    return f"""WITH a AS (SELECT ARRAY_AGG(fe.fetch_id ORDER BY fe.fetched_at DESC, fe.fetch_id DESC LIMIT 1)[OFFSET(0)] AS fetch_id
-           FROM {t.ref(rh.TABLE_FETCHES, 'fe')} WHERE fe.track = 'fund' AND fe.symbol = 'SPY.US' AND fe.status = 'ok')
+    return f"""WITH {_calendar_cte(t)}
 SELECT CAST(fb.date AS STRING) AS date FROM {t.ref(rh.TABLE_FUND_BARS, 'fb')} JOIN a ON fb.fetch_id = a.fetch_id
 WHERE fb.symbol = 'SPY.US' AND fb.close > 0 ORDER BY fb.date"""
+
+
+def sql_calendar_digest(t: rr.Tables) -> str:
+    """1.0.2 (ChatGPT, 17 Dec): the calendar is an input like the bars - SPY's accepted fetch id and the digest of
+    its ordered session dates (the same rows sql_sessions reads)."""
+    return f"""WITH {_calendar_cte(t)}
+SELECT ANY_VALUE(a.fetch_id) AS fetch_id, COUNT(fb.date) AS n,
+       TO_HEX(SHA256(IFNULL(STRING_AGG(CAST(fb.date AS STRING), '\\n' ORDER BY fb.date), ''))) AS digest
+FROM a LEFT JOIN {t.ref(rh.TABLE_FUND_BARS, 'fb')} ON fb.fetch_id = a.fetch_id AND fb.symbol = 'SPY.US' AND fb.close > 0"""
+
+
+def sessions_digest(sessions: Sequence[str]) -> str:
+    """The digest sql_calendar_digest computes, from the sessions as read."""
+    return sha_text("\n".join(sessions))
 
 
 def sql_pairs(t: rr.Tables, list_id: str) -> str:
@@ -705,6 +774,11 @@ def bind_inputs(query: Callable[[str], List[Dict[str, Any]]], project: str, data
     then = _single(query(sql_accepted_digest(then_t, list_id)), "the accepted bar fetches at the reconciliation")
     if (str(now.get("digest")), int(now.get("n") or 0)) != (str(then.get("digest")), int(then.get("n") or 0)):
         raise Stop("the accepted bar fetches changed since the reconciliation: nothing is certified")
+    cal_now = _single(query(sql_calendar_digest(t)), "the exchange calendar")
+    cal_then = _single(query(sql_calendar_digest(then_t)), "the exchange calendar at the reconciliation")
+    cal_key = lambda c: (str(c.get("fetch_id")), int(c.get("n") or 0), str(c.get("digest")))  # noqa: E731
+    if not cal_now.get("fetch_id") or cal_key(cal_now) != cal_key(cal_then):
+        raise Stop("the exchange calendar changed since the reconciliation: nothing is certified")
     splits = _single(query(sql_split_outcomes(t)), "the splits fetch outcomes")
     prior_d = (_single(query(sql_prior_digest(t)), "prior episodes")
                if present(TABLE_EPISODES) and present(TABLE_RUNS) else {"n": 0, "digest": sha_text("")})
@@ -715,6 +789,8 @@ def bind_inputs(query: Callable[[str], List[Dict[str, Any]]], project: str, data
         "reconcile": {"reconciled_at": rec.get("reconciled_at"), "snapshot_at": rec.get("snapshot_at"),
                       "report_sha256": rec.get("report_sha256"), "blocks": blocks},
         "accepted_bars": {"n": int(now.get("n") or 0), "digest": str(now.get("digest"))},
+        "calendar": {"fetch_id": str(cal_now.get("fetch_id")), "n": int(cal_now.get("n") or 0),
+                     "digest": str(cal_now.get("digest"))},
         "split_outcomes": {"n": int(splits.get("n") or 0), "digest": str(splits.get("digest")),
                            "by_status": json.loads(splits.get("by_status") or "[]")},
         "prior_assignments": {"n": int(prior_d.get("n") or 0), "digest": str(prior_d.get("digest"))},
@@ -733,8 +809,9 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     pairs_ev = query(sql_pairs(t, list_id))
     check_pair_set(by, pairs_ev)
     sessions = [str(r["date"]) for r in query(sql_sessions(t))]
-    if len(sessions) < 250 or sessions != sorted(set(sessions)):
-        raise Stop("the exchange calendar (SPY's stored bars) is missing or not in order")
+    cal = bound.get("calendar") or {}
+    if len(sessions) != int(cal.get("n") or -1) or sessions_digest(sessions) != cal.get("digest"):
+        raise Stop("the exchange calendar read is not the bound one")
     ev_rows = query(sql_split_evidence(t, list_id))
     fetches = sorted({str(r["split_fetch"]) for r in ev_rows if r.get("accepted") in (True, "true")})
     events: Dict[str, List[Dict[str, Any]]] = {}
@@ -749,6 +826,8 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     for s, rs in rows.items():
         if s in by and rs:
             by[s]["first_close"], by[s]["last_close"] = rs[0]["close"], rs[-1]["close"]
+    newest = max((str(r["date"]) for rs in rows.values() for r in rs), default=None)
+    check_calendar(sessions, newest)
     for r in ev_rows:
         s = str(r["symbol"])
         m = by[s]
@@ -769,6 +848,7 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
         attrs = attributes(a, b)
         v, rule = verdict(attrs, ev, diag)
         evidence = {"attributes": attrs, "shared": ev, "agreement": agreement(ev), "diagnostics": diag,
+                    "switch_review": bool(v == "unproven" and (diag.get("switch") or {}).get("passes")),
                     "spans": {"a": [a.get("first"), a.get("last")], "b": [b.get("first"), b.get("last")]},
                     "split_evidence": {m_: {k: by[sym].get(k) for k in ("split_evidence", "events", "matched", "unexplained")}
                                        for m_, sym in (("a", a["symbol"]), ("b", b["symbol"]))},
@@ -831,6 +911,7 @@ def make_report(by: Dict[str, Dict[str, Any]], pairs: Sequence[Dict[str, Any]],
                               "stored_dollar_volume_share": round(q_dv / total_dv, 6) if total_dv else 0.0},
         "split_evidence": {k: count(s for s in by.values() if s.get("split_evidence") == k) for k in ("accepted", "unknown")},
         "remapped": count(e for e in eps if e.get("prior_security_id")),
+        "switch_review": count(p for p in pairs if (p.get("evidence") or {}).get("switch_review")),
     }
     got = [(p["isin"], p["symbol_a"], p["symbol_b"]) for p in pairs]
     rep["complete"] = (len(eps) == len(by) and all(p["verdict"] in VERDICTS for p in pairs)
