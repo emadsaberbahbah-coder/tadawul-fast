@@ -95,7 +95,7 @@
     "requests": ["universe list", "calendar bars", "bars", "fundamentals"],
     "attempts": 3,
     "max_failed_share": 0.01,
-    "max_hours": 6.0,
+    "max_hours": 2.5,
     "complete": "the universe list holds at least min_list_names, every request group answered, failed names at most max_failed_share of the names read (the names inside the prescreen band), finished within max_hours and before the deadline, and the price date found equals the cohort's price date",
     "no_coverage": "a valid answer; never the same as a failed request"
   },
@@ -107,6 +107,7 @@
   ],
   "seal": {
     "rule": "the first complete capture that starts after window_start and finishes before the deadline; its vintage is its own capture time; a later capture never replaces it; none in the window means the cohort is not run",
+    "recovery": "the inputs of a complete capture are stored and locked before any ranking, and ranking reads only the locked inputs; an attempt that recorded its own end without a complete read is retried in the window and disclosed in the seal; an attempt whose inputs were locked and whose end was not written is finished from those inputs and no others; an attempt that neither locked its inputs nor recorded its end, or that lost a complete read before its lock, makes the cohort inconclusive (completeness cannot be established)",
     "entry": "regular-session open of the entry date",
     "exit": "regular-session close of the exit date"
   },
