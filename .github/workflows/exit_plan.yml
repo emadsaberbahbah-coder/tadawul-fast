@@ -1,6 +1,14 @@
 # =============================================================================
 # 🎯 Exit Plan - the stop and the target of every holding, reviewed every morning
 # -----------------------------------------------------------------------------
+# VERSION 1.14.2 (2026-12-17)
+# 1.14.2: THE WORKBOOK'S ORDERS TAB COUNTS ONLY WITH THE CAPTURE TIME OF ITS OWN
+# ORDERS (exit_plan 1.14.2 [TAB-ORDERS-CAPTURE]). When the IBKR capture is too
+# old, the stops fall back to the _IBKR_Account / _IBKR_Orders tabs; the orders
+# were dated by the account tab alone. They now count only when every order row
+# carries the account read's own as_of. Today's page is unchanged (the fallback
+# already read "unknown"). TFB_EXIT_TAB_ORDERS capture | legacy.
+# Rollback: TFB_EXIT_TAB_ORDERS=legacy.
 # VERSION 1.14.1 (2026-12-13)
 # 1.14.1: A STOP OF RECORD NO LONGER RISES BY A ROUNDING OF ITS DIVIDEND BASIS
 # (exit_plan 1.14.1 [BASIS-EXACT]). The ledger stores a row's dividend Basis to
@@ -242,6 +250,7 @@ jobs:
           TFB_EXIT_LOT_CARRY: ${{ vars.TFB_EXIT_LOT_CARRY || 'on' }}
           # 1.14.1: the stop record is read on the exact dividend factor (off = 1.14.0's arithmetic)
           TFB_EXIT_BASIS_SNAP: ${{ vars.TFB_EXIT_BASIS_SNAP || 'on' }}
+          TFB_EXIT_TAB_ORDERS: ${{ vars.TFB_EXIT_TAB_ORDERS || 'capture' }}
           # 1.12.0 [STATE]: the exits follow the US market's state
           TFB_EXIT_STATE: ${{ vars.TFB_EXIT_STATE || 'enforce' }}
           TFB_EXIT_STATE_FROM: ${{ vars.TFB_EXIT_STATE_FROM || '2026-12-07' }}
