@@ -15,7 +15,7 @@ Data only. Nothing here ranks a name, computes a factor or a return, or tests a 
 | `config/research_reference_v1.json` 1.0.0 | Bills from 2002, the Treasury first and primary, the provider second; splits from 1990; the run's limits. |
 | `scripts/research_reference.py` 1.0.0 | The collector: a year a request for each bill source, a name a request for splits. Resumes. |
 | `.github/workflows/research_reference.yml` 1.0.0 | Twice a day from 18 to 31 Dec 2026 (03:41 and 15:41 UTC, between the bars collector's runs), and the final split sweep on 1 Jan 2027 at 02:41 UTC; every other date closed by the first step. A manual run loads nothing unless write is ticked. |
-| `tests/test_research_reference.py` | 55 tests (F1 to F15), invented symbols only; every correction's mutations caught but one equivalent. |
+| `tests/test_research_reference.py` | 70 tests (F1 to F16), invented symbols only; every correction's mutations caught but one equivalent. |
 | `scripts/verify_deployment.py` | Pin `("research_reference", "1.0.0")`. |
 | `.github/workflows/ci.yml` 1.1.179 | Runs the new test file. |
 
@@ -41,6 +41,14 @@ A key's rows are those of its latest `ok` fetch - the rule of the research histo
 6. Raw evidence: every attempt carries its own address and its own time of arrival.
 7. Ambiguity: an entry that gives a recognised element twice (two daily yields, 1.18 and 9.99), pages that state different totals, and `next` links that do not match the pages given all keep no rate.
 8. The final sweep: on 1 Jan 2027 the run is `--part splits --write --final`; afterwards no name whose bars count may be left without a finished splits fetch, or the run fails. A reader never falls back to an older `ok` splits fetch when the latest finished one is quarantined or `no_data`.
+
+## The second recheck (ChatGPT, 17 Dec), three more corrections
+
+9. Pagination: `links.next` is validated, never read as a yes or no and never followed. It must be the bill-rates address of the year asked with a whole-number `page[offset]` equal to where the rows given end; the next request is rebuilt against the trusted address with that offset. ChatGPT's page advertising offset 1 after 1,000 rows, a link elsewhere, another year, a fractional or boolean total (`total=1.9` with one row), missing meta and malformed links all make the year unreadable. A page shorter than the limit is followed from where it ends.
+10. Budget: when the planned requests are used, the provider's live budget is asked again for ten more, then one (at most thirty times a run, `refill_requests` and `refill_checks` in the config), so a year of three pages is read whole; the run stops when the day has no room.
+11. Treasury completeness: every Atom entry must hold exactly one properties block, each entry must be in the year asked before empty tenors are passed over, and no properties block may sit outside an entry. ChatGPT's valid 2024 entry beside an empty entry, or beside a 2025 entry of nulls, keeps no rate.
+
+70 tests; mutations of every new check caught (two first survived and got tests: the advertised offset of a short page, and links without `next`).
 
 The provider's bill rates are a separate delivery channel of the same official Treasury data: a cross-check of delivery, not an independent measurement.
 

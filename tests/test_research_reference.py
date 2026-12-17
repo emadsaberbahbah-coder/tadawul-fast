@@ -49,6 +49,12 @@ def cfg(**capture):
     return c
 
 
+def next_link(year, offset, limit=1000):
+    """The provider's next link as the documented offset pagination writes it."""
+    return (f"https://eodhd.com/api/ust/bill-rates?filter%5Byear%5D={year}&page%5Blimit%5D={limit}"
+            f"&page%5Boffset%5D={offset}&fmt=json")
+
+
 def provider_page(year, rows, total=None, extra=None, nxt=None):
     data = [{"date": f"{year}-{m:02d}-02", "tenor": t, "discount": 4.1, "coupon": 4.2, "avg_discount": 4.0,
              "avg_coupon": 4.1, "maturity_date": f"{year}-{m:02d}-30", "cusip": "912797XX1"}
@@ -376,7 +382,7 @@ def test_f6_pages_are_kept_apart_and_hashed_apart(monkeypatch):
     days = [(dt.date(2024, 1, 1) + dt.timedelta(days=i)).isoformat() for i in range(250)]
     data = [{"date": d, "tenor": t, "discount": 4.1, "coupon": 4.2} for d in days
             for t in ("4WK", "8WK", "13WK", "26WK")]                 # 1,000 rows: a full page, so the next is asked
-    body = {"meta": {"total": 1001}, "data": data, "links": {"next": "more"}}
+    body = {"meta": {"total": 1001}, "data": data, "links": {"next": next_link(2024, 1000)}}
     last = {"meta": {"total": 1001}, "data": [{"date": "2024-12-30", "tenor": "26WK", "coupon": 4.0}],
             "links": {"next": None}}
     pages = [json.dumps(body), json.dumps(last)]
@@ -492,18 +498,20 @@ def test_f9_the_budget_counts_every_provider_attempt(monkeypatch, capsys):
     st = Store(bars=[f"ZQ{i:03d}.US" for i in range(30)])
     asked = []
 
-    def budget(planned, share, today):
-        asked.append(planned)
-        return (planned <= 10, f"{planned}")
-    c = cfg(budget_steps=[20, 10, 5])
     src = FakeSource()
+
+    def budget(planned, share, today):                                         # the provider's day has room for 10
+        asked.append(planned)
+        made = len([x for x in src.calls if x[0] != "treasury"])
+        return (made + planned <= 10, f"{planned}")
+    c = cfg(budget_steps=[20, 10, 5])
     go(st, monkeypatch, src, c=c, part="all", budget=budget)
-    assert asked == [36, 20, 10]                                               # 2 pages x 3 provider years + 30 names
+    assert asked == [36, 20, 10, 10, 1]          # 2 pages x 3 provider years + 30 names; then the day is asked again
     provider_calls = [x for x in src.calls if x[0] != "treasury"]
     assert len(provider_calls) == 11                                           # 10 allowed, the 11th refused
     assert len([x for x in st.tables["research_reference_fetches"] if x["part"] != "bills_treasury"]) == 10
     assert len([x for x in src.calls if x[0] == "treasury"]) == 3              # the Treasury is not counted
-    assert "10 requests made of 10 allowed" in capsys.readouterr().err
+    assert "10 requests made, 10 planned, 1 further budget checks" in capsys.readouterr().err
     st2 = Store()
     go(st2, monkeypatch, FakeSource(), c=c, part="splits", budget=lambda p, s, t: (False, "no"))
     assert st2.tables["research_reference_fetches"] == []
@@ -518,7 +526,8 @@ def test_f9_retries_use_the_allowance(monkeypatch):
 
     st = Store(bars=[f"ZQ{i:03d}.US" for i in range(10)])
     src = rf.LiveSource(KEY, cfg(attempts=3), opener=opener, sleep=lambda s: None)
-    go(st, monkeypatch, src, c=cfg(attempts=3, budget_steps=[]), part="splits", budget=lambda p, s, t: (p <= 10, "ok"))
+    go(st, monkeypatch, src, c=cfg(attempts=3, budget_steps=[]), part="splits",
+       budget=lambda p, s, t: (len(calls) + p <= 10, "ok"))
     assert len(calls) == 10                                                   # 10 allowed: 3 + 3 + 3 + 1
     f = st.tables["research_reference_fetches"]
     assert [x["tries"] for x in f] == [3, 3, 3, 1] and all(x["status"] == "unreadable" for x in f)
@@ -628,7 +637,7 @@ def _two_pages(year=2024):
     days = [(dt.date(year, 1, 1) + dt.timedelta(days=i)).isoformat() for i in range(250)]
     data = [{"date": d, "tenor": t, "coupon": 4.2} for d in days for t in ("4WK", "8WK", "13WK", "26WK")]
     last = [{"date": f"{year}-12-30", "tenor": "52WK", "coupon": 4.0}]
-    return [json.dumps({"meta": {"total": 1001}, "data": data, "links": {"next": "more"}}),
+    return [json.dumps({"meta": {"total": 1001}, "data": data, "links": {"next": next_link(year, 1000)}}),
             json.dumps({"meta": {"total": 1001}, "data": last, "links": {"next": None}})]
 
 
@@ -645,7 +654,7 @@ def test_f15_a_year_cut_between_pages_keeps_what_arrived(monkeypatch):
     st = Store(bars=[])
     src = FakeSource(provider={2024: _two_pages()})
     go(st, monkeypatch, src, c=cfg(budget_steps=[1]), part="bills", limit=1,
-       budget=lambda p, s, t: (p <= 1, "one request"))
+       budget=lambda p, s, t: (len([x for x in src.calls if x[0] != "treasury"]) + p <= 1, "one request"))
     f = [x for x in st.tables["research_reference_fetches"] if x["part"] == "bills_provider"]
     raw = [r for r in st.tables["research_reference_raw"] if r["part"] == "bills_provider"]
     assert len(f) == 1 and f[0]["status"] == "failed" and f[0]["rows"] == 0 and f[0]["pages"] == 0
@@ -655,10 +664,26 @@ def test_f15_a_year_cut_between_pages_keeps_what_arrived(monkeypatch):
 
 @pytest.mark.parametrize("pages,why", [
     (lambda p: [p[0], p[1].replace('"total": 1001', '"total": 1002')], "different totals"),
-    (lambda p: [p[0], p[1].replace('"next": null', '"next": "again"')], "next links do not match"),
-    (lambda p: [p[0].replace('"next": "more"', '"next": null'), p[1]], "next links do not match"),
+    (lambda p: [p[0], p[1].replace('"next": null', json.dumps({"next": next_link(2024, 1001)})[1:-1])],
+     "next links do not match"),
+    (lambda p: [p[0], p[1].replace('"next": null', '"next": "again"')], "not the bill-rates address"),
+    (lambda p: [p[0].replace(json.dumps(next_link(2024, 1000)), 'null'), p[1]], "next links do not match"),
     (lambda p: [p[0].replace('"total": 1001', '"total": "many"'), p[1].replace('"total": 1001', '"total": "many"')],
-     "not a number"),
+     "not a whole number"),
+    # ChatGPT, 17 Dec: a page of 1,000 rows advertising offset 1 was read as offset 1,000 and the year accepted
+    (lambda p: [p[0].replace("page%5Boffset%5D=1000", "page%5Boffset%5D=1"), p[1]], "not where the rows given end"),
+    # total=1.9 with one row passed
+    (lambda p: [json.dumps({"meta": {"total": 1.9}, "data": json.loads(p[1])["data"], "links": {"next": None}})],
+     "not a whole number"),
+    (lambda p: [p[0].replace('"total": 1001', '"total": true'), p[1].replace('"total": 1001', '"total": true')],
+     "not a whole number"),
+    (lambda p: [p[0].replace('"meta": {"total": 1001}, ', ''), p[1]], "states no total"),
+    (lambda p: [p[0], p[1].replace('"links": {"next": null}', '"links": []')], "links are malformed"),
+    (lambda p: [p[0], p[1].replace('"links": {"next": null}', '"links": {}')], "links are malformed"),
+    (lambda p: [p[0].replace("https://eodhd.com/", "https://elsewhere.example/"), p[1]], "not the bill-rates address"),
+    (lambda p: [p[0].replace("filter%5Byear%5D=2024", "filter%5Byear%5D=2025"), p[1]], "asks for another year"),
+    (lambda p: [p[0].replace("page%5Boffset%5D=1000", "page%5Boffset%5D=1e3"), p[1]], "no whole-number offset"),
+    (lambda p: [p[0].replace("page%5Blimit%5D=1000", "page%5Blimit%5D=0"), p[1]], "limit is malformed"),
 ])
 def test_f15_pages_that_disagree_keep_no_rate(pages, why):
     rows, problems = rf.parse_provider_bills(pages(_two_pages()), 2024)
@@ -710,3 +735,96 @@ def test_f15_the_final_sweep_is_splits_only_and_fails_if_anything_is_left(monkey
 def test_f15_the_january_run_is_the_final_sweep():
     wf = (ROOT / ".github" / "workflows" / "research_reference.yml").read_text(encoding="utf-8")
     assert '"$(date -u +%F)" == "2027-01-01" ]]; then\n            ARGS=(--part splits --write --final)' in wf
+
+
+# --------------------------------------------------------------------------- F16 (ChatGPT, 17 Dec, second recheck)
+def test_f16_the_collector_asks_the_advertised_offset_and_refuses_a_wrong_one():
+    """The offset is validated and asked of the trusted address; a page advertising offset 1 is unreadable."""
+    calls = []
+
+    def live(pages):
+        def opener(req, timeout):
+            calls.append(req.full_url)
+            return Resp(pages[len(calls) - 1].encode())
+        return rf.LiveSource(KEY, cfg(), opener=opener, sleep=lambda s: None)
+    good = _two_pages()
+    assert rf._provider_year(live(good), 2024)["status"] == "ok" and "page%5Boffset%5D=1000" in calls[1]
+    calls.clear()
+    wrong = [good[0].replace("page%5Boffset%5D=1000", "page%5Boffset%5D=1"), good[1]]
+    ans = rf._provider_year(live(wrong), 2024)
+    assert ans["status"] == "unreadable" and len(calls) == 1 and len(ans["attempts"]) == 1     # page one's bytes kept
+    calls.clear()
+    elsewhere = [good[0].replace("https://eodhd.com/", "https://elsewhere.example/"), good[1]]
+    assert rf._provider_year(live(elsewhere), 2024)["status"] == "unreadable" and len(calls) == 1
+    assert all("elsewhere" not in c for c in calls)                                 # a link is never followed
+    calls.clear()
+    short = json.loads(good[0])                                     # a page shorter than the limit: 800 rows
+    rest = short["data"][800:] + json.loads(good[1])["data"]
+    short["data"], short["links"]["next"] = short["data"][:800], next_link(2024, 800)
+    second = {"meta": {"total": 1001}, "data": rest, "links": {"next": None}}
+    ans = rf._provider_year(live([json.dumps(short), json.dumps(second)]), 2024)
+    assert ans["status"] == "ok" and "page%5Boffset%5D=800" in calls[1]          # the advertised offset, not 1,000
+    calls.clear()
+    empty = [json.dumps({"meta": {"total": 5}, "data": [], "links": {"next": next_link(2024, 0)}})]
+    assert rf._provider_year(live(empty), 2024)["status"] == "unreadable" and len(calls) == 1
+
+
+def _three_pages(year=2024):
+    days = [(dt.date(year, 1, 1) + dt.timedelta(days=i)).isoformat() for i in range(366) if
+            (dt.date(year, 1, 1) + dt.timedelta(days=i)).year == year]
+    data = [{"date": d, "tenor": t, "coupon": 4.2} for d in days for t in ("4WK", "8WK", "13WK", "17WK", "26WK", "52WK")]
+    chunks = [data[0:1000], data[1000:2000], data[2000:]]
+    out = []
+    for i, ch in enumerate(chunks):
+        nxt = next_link(year, 1000 * (i + 1)) if i < 2 else None
+        out.append(json.dumps({"meta": {"total": len(data)}, "data": ch, "links": {"next": nxt}}))
+    return out
+
+
+def test_f16_a_year_of_three_pages_asks_the_day_again(monkeypatch, capsys):
+    """Two requests a year planned: a third page asks the provider's live budget again and reads the year whole."""
+    st = Store(bars=[])
+    src = FakeSource(provider={2024: _three_pages()})
+    asked = []
+
+    def budget(planned, share, today):
+        asked.append(planned)
+        return (True, "room")
+    go(st, monkeypatch, src, c=cfg(), part="bills", limit=1, budget=budget)
+    f = [x for x in st.tables["research_reference_fetches"] if x["part"] == "bills_provider"]
+    assert len(f) == 1 and f[0]["status"] == "ok" and f[0]["pages"] == 3 and f[0]["rows"] == 366 * 6
+    assert asked == [2, 10]
+    assert "3 requests made, 2 planned, 1 further budget checks" in capsys.readouterr().err
+
+
+def test_f16_the_further_checks_are_bounded(monkeypatch):
+    """A day that always says yes to one more request cannot keep a run going past refill_checks."""
+    st = Store(bars=[f"ZQ{i:03d}.US" for i in range(40)])
+    src = FakeSource()
+    asked = []
+
+    def budget(planned, share, today):
+        asked.append(planned)
+        return (planned == 1, "one at a time")
+    go(st, monkeypatch, src, c=cfg(budget_steps=[1], refill_checks=3), part="splits", budget=budget)
+    assert len(st.tables["research_reference_fetches"]) == 1 + 3                # the plan's one, then three more
+    assert asked.count(10) == 3
+
+
+def test_f16_treasury_entries_hold_one_properties_block_and_the_year_asked():
+    """A valid 2024 entry beside an empty entry, or beside a 2025 entry of nulls, passed."""
+    ok = entry("2024-01-02")
+    empty = "<entry><id>y</id><content type=\"application/xml\"></content></entry>"
+    rows, problems = rf.parse_treasury_bills(feed(ok, empty), 2024)
+    assert any("exactly one properties block" in p for p in problems)
+    nulls = entry("2025-01-02", four=("", ""), avg=("", ""), thirteen=("", ""))
+    rows, problems = rf.parse_treasury_bills(feed(ok, nulls), 2024)
+    assert any("outside the year asked" in p for p in problems)
+    two = ok.replace("</content></entry>", "</content><content><m:properties></m:properties></content></entry>")
+    assert any("exactly one properties block" in p for p in rf.parse_treasury_bills(feed(two), 2024)[1])
+    stray = feed(ok)[:-len("</feed>")] + "<m:properties></m:properties></feed>"
+    assert any("outside an entry" in p for p in rf.parse_treasury_bills(stray, 2024)[1])
+    rows, problems = rf.parse_treasury_bills(feed(ok, entry("2024-01-03")), 2024)
+    assert problems == [] and len(rows) == 4
+    with pytest.raises(ValueError):
+        rf.parse_treasury_bills(feed(), 2024)

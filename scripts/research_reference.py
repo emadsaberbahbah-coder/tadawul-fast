@@ -65,8 +65,15 @@ RESUMES
            for. A final sweep (--part splits --final) runs on 1 Jan 2027, after the bars collector's last
            December run, and fails if any name is still left without a finished splits fetch.
 THE BUDGET COUNTS REQUESTS. The provider's day is checked for the requests the run plans (two pages a
-provider bill year, one request a split name); every attempt to the provider, a retry included, then uses one of them, and the
-run stops when they are used. The Treasury's feed is not the provider's and is not counted.
+provider bill year, one request a split name); every attempt to the provider, a retry included, then uses one of them. When they
+are used the provider's live budget is asked again for a few more (refill_requests, at most refill_checks times a run), so a
+year of three pages is read whole; the run stops when the day has no room. The Treasury's feed is not the provider's and is
+not counted.
+
+PAGES. The provider pages by offset. A page's links.next is never read as a yes or no and never followed: it must be the
+bill-rates address of the year asked with a whole-number page[offset] equal to where the rows given end, and the next request
+is rebuilt against the trusted address with that offset. meta.total must be the same whole number on every page and equal
+the rows given. The Treasury's feed must hold exactly one properties block in every entry, each entry in the year asked.
 A run also stops when its minutes are used or when requests keep failing.
 
 THE LOG prints counts and years only - never a symbol.
@@ -340,28 +347,74 @@ def _finish_bills(rows: List[Dict[str, Any]], problems: List[str], year: int) ->
     return sorted(rows, key=lambda r: (r["date"], r["tenor"])), problems
 
 
+_BILLS_PATH = "/api/ust/bill-rates"
+_WHOLE = re.compile(r"(?:0|[1-9][0-9]{0,8})")
+
+
+def next_offset(links: Any, year: int) -> Tuple[Optional[int], Optional[str]]:
+    """(the offset the provider's next page starts at, or None when the answer says it is complete; a problem).
+    ChatGPT, 17 Dec: `next` is never read as a yes or no - it must be the bill-rates address of this year with a
+    whole-number page[offset]; the request is rebuilt against the trusted address, never followed."""
+    if not isinstance(links, dict) or "next" not in links:
+        return None, "the answer's links are malformed"
+    nxt = links["next"]
+    if nxt is None:
+        return None, None
+    if not isinstance(nxt, str) or not nxt.strip():
+        return None, "the next link is malformed"
+    try:
+        u = urllib.parse.urlsplit(nxt.strip())
+        q = urllib.parse.parse_qs(u.query, keep_blank_values=True, strict_parsing=bool(u.query))
+    except ValueError:
+        return None, "the next link is malformed"
+    if u.scheme not in ("", "https") or u.netloc not in ("", "eodhd.com") or not u.path.endswith(_BILLS_PATH):
+        return None, "the next link is not the bill-rates address"
+    off, lim, yr = q.get("page[offset]"), q.get("page[limit]"), q.get("filter[year]")
+    if not off or len(off) != 1 or not _WHOLE.fullmatch(off[0]):
+        return None, "the next link has no whole-number offset"
+    if lim is not None and (len(lim) != 1 or not _WHOLE.fullmatch(lim[0]) or int(lim[0]) == 0):
+        return None, "the next link's limit is malformed"
+    if yr is not None and yr != [str(year)]:
+        return None, "the next link asks for another year"
+    return int(off[0]), None
+
+
+def stated_total(meta: Any) -> Tuple[Optional[int], Optional[str]]:
+    """(the total a page states, a problem): a whole number of zero or more - never a fraction or a boolean."""
+    if not isinstance(meta, dict) or "total" not in meta:
+        return None, "a page states no total"
+    t = meta["total"]
+    if not isinstance(t, int) or isinstance(t, bool) or t < 0:
+        return None, "the stated total is not a whole number"
+    return t, None
+
+
 def parse_provider_bills(pages: Sequence[str], year: int) -> Tuple[List[Dict[str, Any]], List[str]]:
     """(rows, problems) of the provider's answer pages for `year`. Any problem means no row is kept.
     ValueError when a page is not the expected object."""
     items: List[Any] = []
-    totals: List[Any] = []
+    totals: List[int] = []
     problems: List[str] = []
     for i, text in enumerate(pages):
         payload = json.loads(text)
         if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
             raise ValueError("the bill-rates answer is not an object with a data list")
-        meta = payload.get("meta") or {}
-        totals.append(meta.get("total") if isinstance(meta, dict) else None)
-        links = payload.get("links") or {}
-        if (i < len(pages) - 1) != bool(isinstance(links, dict) and links.get("next")):
-            problems.append("the pages' next links do not match the pages given")
+        t, bad = stated_total(payload.get("meta"))
+        if bad:
+            problems.append(bad)
+        else:
+            totals.append(t)
+        off, bad = next_offset(payload.get("links"), year)
         items.extend(payload["data"])
-    if len(set(map(str, totals))) > 1:
+        if bad:
+            problems.append(bad)
+        elif (i < len(pages) - 1) != (off is not None):
+            problems.append("the pages' next links do not match the pages given")
+        elif off is not None and (off != len(items) or not payload["data"]):
+            problems.append("a next link's offset is not where the rows given end")   # ChatGPT: offset 1 after 1,000
+    if len(set(totals)) > 1:
         problems.append("the pages state different totals")
-    total = int(totals[-1]) if totals and isinstance(totals[-1], (int, float)) and not isinstance(totals[-1], bool) \
-        else None
-    if totals and totals[-1] is not None and total is None:
-        problems.append("the stated total is not a number")
+    total = totals[-1] if totals and len(totals) == len(pages) else None
     if total is not None and total != len(items):
         problems.append(f"the answer states {total} rows and gives {len(items)}")
     rows = []
@@ -392,6 +445,7 @@ _T_FIELDS = (
     (re.compile(r"CUSIP_(\d{1,2})WK"), "cusip"),
 )
 _RATES = ("discount", "coupon", "avg_discount", "avg_coupon")
+_ATOM = "{http://www.w3.org/2005/Atom}"
 
 
 def parse_treasury_bills(text: str, year: int) -> Tuple[List[Dict[str, Any]], List[str]]:
@@ -402,11 +456,16 @@ def parse_treasury_bills(text: str, year: int) -> Tuple[List[Dict[str, Any]], Li
     root = ET.fromstring(text)
     rows: List[Dict[str, Any]] = []
     problems: List[str] = []
-    entries = 0
-    for props in root.iter():
-        if not str(props.tag).endswith("}properties"):
+    entries = [e for e in root.iter() if str(e.tag) == _ATOM + "entry"]
+    blocks = [p for p in root.iter() if str(p.tag).endswith("}properties")]
+    held = 0
+    for ent in entries:
+        mine = [p for p in ent.iter() if str(p.tag).endswith("}properties")]
+        held += len(mine)
+        if len(mine) != 1:
+            problems.append("an entry without exactly one properties block")   # ChatGPT, 17 Dec: an empty entry
             continue
-        entries += 1
+        props = mine[0]
         names = [str(c.tag).split("}")[-1] for c in props]
         fields = {n: (c.text or "").strip() for n, c in zip(names, props)}
         recognised = [n for n in names if n in ("INDEX_DATE", "QUOTE_DATE") or any(rx.fullmatch(n) for rx, _ in _T_FIELDS)]
@@ -419,6 +478,9 @@ def parse_treasury_bills(text: str, year: int) -> Tuple[List[Dict[str, Any]], Li
             continue
         if fields.get("QUOTE_DATE") and _day(fields["QUOTE_DATE"]) != day:
             problems.append("an entry whose QUOTE_DATE differs from its INDEX_DATE")
+            continue
+        if day[:4] != str(year):            # checked before empty tenors are passed over (a 2025 entry of nulls)
+            problems.append("an entry outside the year asked")
             continue
         per: Dict[str, Dict[str, str]] = {}
         for name, value in fields.items():
@@ -436,8 +498,10 @@ def parse_treasury_bills(text: str, year: int) -> Tuple[List[Dict[str, Any]], Li
             rows.append({"date": day, "tenor": tenor, **{k: checks[k][1] for k in _RATES},
                          "maturity_date": _day(vals.get("maturity_date")),
                          "cusip": rh.text_of(vals.get("cusip"), 20) if vals.get("cusip") else None})
-    if entries == 0:
+    if not entries:
         raise ValueError("the Treasury answer holds no entry")
+    if held != len(blocks):
+        problems.append("a properties block outside an entry")
     return _finish_bills(rows, problems, year)
 
 
@@ -518,12 +582,17 @@ class Archive:
 
 # --------------------------------------------------------------------- one run
 class Allowance:
-    """The provider requests a run may make: every attempt, a retry included, takes one."""
+    """The provider requests a run may make: every attempt, a retry included, takes one. ChatGPT, 17 Dec: a year
+    may need more pages than planned, so when the allowance is used the provider's live budget is asked again
+    (refill) for a few more - at most `checks` times a run - before the run stops for the day."""
 
-    def __init__(self, n: int):
-        self.left, self.used = int(n), 0
+    def __init__(self, n: int, refill: Optional[Callable[[], int]] = None, checks: int = 0):
+        self.left, self.used, self.refill, self.checks, self.refills = int(n), 0, refill, int(checks), 0
 
     def __call__(self) -> bool:
+        if self.left <= 0 and self.refill is not None and self.refills < self.checks:
+            self.refills += 1
+            self.left += max(0, int(self.refill()))
         if self.left <= 0:
             return False
         self.left -= 1
@@ -590,12 +659,13 @@ def _provider_year(source: Any, year: int) -> Dict[str, Any]:
     """Every page of a provider year; every attempt of every page is kept."""
     pages: List[bytes] = []
     attempts: List[Dict[str, Any]] = []
-    limit, url, http = 1000, "", None
+    limit, url, http, offset = 1000, "", None, 0
     for page in range(20):
-        ans = source.provider_bills(year, page * limit, limit, page)
+        ans = source.provider_bills(year, offset, limit, page)
         attempts.extend(ans.get("attempts") or [])
         url, http = url or str(ans.get("url") or ""), ans.get("http")
         if ans["status"] != "ok":
+            # 'deferred' after earlier pages: a year cut between pages; run_bills keeps what arrived
             return {"status": ans["status"], "pages": [], "attempts": attempts, "http": http, "url": url,
                     "budget_used": bool(ans.get("budget_used"))}
         pages.append(ans["body"])
@@ -603,10 +673,16 @@ def _provider_year(source: Any, year: int) -> Dict[str, Any]:
             body = json.loads(ans["body"].decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             body = None
-        links = body.get("links") if isinstance(body, dict) else None
-        nxt = links.get("next") if isinstance(links, dict) else None
-        if not nxt:                         # the answer says it is complete; the parser checks it agrees
+        data = body.get("data") if isinstance(body, dict) else None
+        nxt, bad = next_offset(body.get("links") if isinstance(body, dict) else None, year)
+        if not isinstance(data, list) or bad:
+            return {"status": "unreadable", "pages": [], "attempts": attempts, "http": http, "url": url}
+        if nxt is None:                     # the answer says it is complete; the parser checks it agrees
             return {"status": "ok", "pages": pages, "attempts": attempts, "http": http, "url": url}
+        if not data or nxt != offset + len(data):
+            # ChatGPT, 17 Dec: a page of 1,000 rows advertising offset 1 was read as offset 1,000, skipping a date
+            return {"status": "unreadable", "pages": [], "attempts": attempts, "http": http, "url": url}
+        offset = nxt                        # the validated offset, asked of the trusted address
     # twenty pages and still a next one: not an answer this script can call complete
     return {"status": "unreadable", "pages": [], "attempts": attempts, "http": http, "url": url}
 
@@ -758,7 +834,18 @@ def run(arc: Archive, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, part: s
     want = PROVIDER_PAGES * len(years_for.get("provider", [])) + len(todo)   # a provider year may need two pages
     planned, why = _budget_plan(budget, want, cfg, now_fn().astimezone(UTC).strftime("%Y-%m-%d"))
     _out(f"the provider: {why}")
-    source.gate = Allowance(planned) if planned is not None else None
+    cap = cfg.get("capture") or {}
+    today = now_fn().astimezone(UTC).strftime("%Y-%m-%d")
+
+    def refill() -> int:
+        """More requests, only if the provider's day still has room for them (the same check as the plan)."""
+        for n in (int(cap.get("refill_requests") or 10), 1):
+            ok, _why = budget(n, _share(cfg), today) if budget is not None else (False, "")
+            if ok:
+                return n
+        return 0
+    source.gate = (Allowance(planned, refill if planned else None, int(cap.get("refill_checks") or 0))
+                   if planned is not None else None)
     out = Rows(cfg_sha, run_id, commit, now_fn)
     if years_for:
         c = run_bills(arc, source, cfg=cfg, write=write, limit=limit, now_fn=now_fn, out=out, years_for=years_for)
@@ -766,7 +853,8 @@ def run(arc: Archive, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, part: s
     if part in ("all", "splits"):
         run_splits(arc, source, cfg=cfg, write=write, todo=todo, clock=clock, out=out)
     if source.gate is not None:
-        _out(f"the provider: {source.gate.used} requests made of {planned} allowed")
+        _out(f"the provider: {source.gate.used} requests made, {planned} planned, "
+             f"{source.gate.refills} further budget checks")
     if not write:
         _out("nothing was loaded (no --write)")
     return 0

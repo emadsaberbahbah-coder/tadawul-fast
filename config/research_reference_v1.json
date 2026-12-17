@@ -30,6 +30,8 @@
     "stop_after_failed": 50,
     "stop_failed_share": 0.2,
     "look_limit": 25,
+    "refill_requests": 10,
+    "refill_checks": 30,
     "max_answer_bytes": 20000000
   }
 }
