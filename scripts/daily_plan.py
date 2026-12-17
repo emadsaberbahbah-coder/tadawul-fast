@@ -223,6 +223,8 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.35.2 (2026-12-18): Pending cuts have no stability comparison. Prior names appear as history only.
+
 1.35.1 (2026-12-13): A PICK BOUGHT AFTER ITS PLAN DAY'S LAST RUN IS NOTED, IN ITS OWN COLUMN [FILL-NOTE] (the
     outside review R6 and its confirmation of 13 Dec 2026). A pick reads EXECUTED when the portfolio ledger shows
     its lot while the plan of its day is still being refreshed. The ledger learns of a buy when the owner records
@@ -772,7 +774,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.35.1"
+__version__ = "1.35.2"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -3615,11 +3617,33 @@ def page_rows(today_rows: List[Dict[str, Any]], prev_picks: Sequence[str], info:
     out.append(pad([info.get("headline", "")]))
     out.append(pad([info.get("money", "")]))
     now_syms = [text(d["Symbol"]) for d in picks]
+    # Presentation only. Keep decision inputs and the append-only fill note independent.
+    prev_picks = [s for s in prev_picks if s not in info.get("closed_previous", ())]
     kept = [s for s in now_syms if s in prev_picks]
-    out.append(pad(["Stability: picks changed today after the cut: 0 (frozen) · versus the previous plan: "
-                    "%d kept, %d new, %d dropped" % (len(kept), len(now_syms) - len(kept),
-                                                    len([s for s in prev_picks if s not in now_syms]))]))
-    out.append(pad([]))
+    # Compare completed cuts only. A pending cut has no picks to compare yet.
+    previous = info.get("previous_date", "")
+    history = ""
+    if not today_rows:
+        stability = "Stability: awaiting today's cut · comparison pending · no new ticket"
+        if previous and prev_picks:
+            old_status = info.get("previous_status", {})
+            labels = ["%s (was %s)" % (s, old_status[s]) if old_status.get(s) else s for s in prev_picks]
+            history = "History only · %s · prior picks without a current fill confirmation: %s · no carry-over order" % (
+                previous, ", ".join(labels))
+    else:
+        dropped = [s for s in prev_picks if s not in now_syms]
+        stability = ("Stability: picks changed today after the cut: 0 (frozen) · versus the previous plan: "
+                     "%d kept, %d new, %d dropped" % (len(kept), len(now_syms) - len(kept), len(dropped)))
+        if previous and dropped:
+            waits = {text(d["Symbol"]): text(d["Waiting For"]) for d in pipe}
+            details = []
+            for sym in dropped:
+                reason = ("pipeline · " + (waits[sym] or "reason unrecorded")
+                          if sym in waits else "absent from this cut · reason unrecorded")
+                details.append("%s (%s)" % (sym, reason))
+            history = "History only · %s · no longer picked: %s" % (previous, " | ".join(details))
+    out.append(pad([stability]))
+    out.append(pad([history]))
     out.append(pad(["TODAY'S PICKS (%d)" % len(picks)]))
     out.append(pad(["#", "Symbol", "Name", "Sector", "Entry", "Entry zone", "Qty", "Amount SAR", "Stop", "TP1",
                     "TP2", "Risk SAR", "Status", "Why / notes"]))
@@ -4073,6 +4097,20 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                 text(d["Status Reason"])))
         else:
             _out("  plan pick %d of %d: %s" % (i, len(picks_now), text(d["Status"]) or "-"))
+    info["previous_date"] = prev_dates[-1] if prev_dates else ""
+    if prev_picks:
+        # Read the lot facts directly so the optional fill annotation never drives the display.
+        purchases = bought_lots(lot_grid)
+        info["previous_status"] = {
+            text(d["Symbol"]): text(d["Status"]) for d in older
+            if text(d["Plan Date"]) == info["previous_date"] and text(d["Kind"]) == "PICK"
+        }
+        info["closed_previous"] = {
+            text(d["Symbol"]) for d in older
+            if text(d["Plan Date"]) == info["previous_date"] and text(d["Kind"]) == "PICK"
+            and (text(d["Status"]) == "INVALIDATED"
+                 or (text(d["Symbol"]).upper(), info["previous_date"]) in purchases)
+        }
     page = page_rows(today_rows, prev_picks, info)
     if not write:
         _out("%s - nothing written" % ("dry run" if dry_run else "observe"))
