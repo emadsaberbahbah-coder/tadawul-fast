@@ -21,7 +21,7 @@ from a main exchange to an over-the-counter venue - the usual path of a
 failure - sits in tier 2. Tier 2 is listed now and read only when the config's
 read_tiers says so; nothing is lost by listing it.
 One request a symbol (the provider's end-of-day history): date, open, high,
-low, close, adjusted close and volume.
+low, close, adjusted close and volume (as the provider reports it - see v1.0.1).
 
 DATA ONLY. Nothing here ranks a name, measures a return or tests a rule, and
 nothing live reads these tables: no page, gate, plan, order or count depends
@@ -72,6 +72,12 @@ TFB_BQ_PROJECT, TFB_BQ_DATASET, TFB_BQ_LOCATION, TFB_RESEARCH_HISTORY,
 TFB_RESEARCH_EODHD_SHARE, TFB_RESEARCH_MAX_MINUTES, GITHUB_RUN_ID, GITHUB_SHA.
 
 v1.0.0 (2026-12-16)  new.
+v1.0.1 (2026-12-17)  the volume column's description said "shares, as traded". It is the volume as the
+                     provider reports it: documented as adjusted for later splits, but one documented
+                     reverse split was found where it was not. The description is now ChatGPT's wording:
+                     "Provider-reported volume; split-adjustment basis verified separately." Only the
+                     description changes: the columns, what is collected and how it is stored are as
+                     before. The loader compares names, types and modes, never descriptions.
 """
 from __future__ import annotations
 
@@ -93,7 +99,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 import archive_market_series as ams  # same folder: the BigQuery session
 import archive_symbol_deep as asd    # same folder: table, load and provider helpers
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "research_history_v1.json"
 TABLE_SYMBOLS = "research_symbols"
@@ -161,7 +167,7 @@ SCHEMA_BARS = [
     _f("low", _F, "NULLABLE", "as traded"),
     _f("close", _F, "REQUIRED", "as traded"),
     _f("adj_close", _F, "NULLABLE", "the provider's close adjusted for splits and dividends"),
-    _f("volume", _F, "NULLABLE", "shares, as traded"),
+    _f("volume", _F, "NULLABLE", "Provider-reported volume; split-adjustment basis verified separately."),
     _f("fetch_id", _S, "REQUIRED", "the request this bar came from (research_fetches)"),
 ]
 TABLES = {

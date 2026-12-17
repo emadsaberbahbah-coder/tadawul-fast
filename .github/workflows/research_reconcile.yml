@@ -1,0 +1,134 @@
+# =============================================================================
+# 🧾 Research Reconcile — the reconciliation the research registry asks for
+# =============================================================================
+# VERSION 1.0.0 (2026-12-17) -- the research registry (before_the_run) says the
+#       stock history is reconciled with its names list before any return is
+#       measured, and each item is recorded with its date; ChatGPT's ruling of
+#       17 Dec 2026 adds a check of every accepted fetch against its stored
+#       bars. scripts/research_reconcile.py v1.0.0 does that.
+# READ ONLY on the research tables (research_symbols, research_fetches,
+#       research_stock_bars, research_fund_bars), all read at one instant. It ranks nothing, measures no
+#       return, writes NOTHING to the workbook, and nothing live reads what it
+#       writes. The log, the summary and the report hold counts only - never a
+#       symbol.
+# WRITES: one dated row a run to research_reconciliations and the private list
+#       behind the counts to research_reconcile_exceptions (both append only),
+#       and the counts-only report as an artifact.
+# SCHEDULE: once a day from 18 to 31 Dec 2026, after the collector's night run,
+#       and once more on 1 Jan 2027 at 03:47 UTC - the final reconciliation,
+#       after the collector's last December run (31 Dec 19:23 UTC, at most 350
+#       minutes) has ended. The first step closes every other date.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User.
+# GATE: armed here (TFB_RESEARCH_RECONCILE defaults to on); kill with the
+#       repository Variable TFB_RESEARCH_RECONCILE=off. A manual dispatch
+#       records nothing unless write=true.
+# =============================================================================
+name: 🧾 Research Reconcile
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "47 5 18-31 12 *"
+    - cron: "47 3 1 1 *"
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Record the dated report in BigQuery? (default: no — the report is made and kept as an artifact only)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  reconcile:
+    name: 🧾 Reconcile the research history
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: 🗓️ Is the schedule still open?
+        id: window
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # A cron line has no year: without this the schedule would fire every December and January.
+          if [[ "${EVENT_NAME}" == "schedule" && "$(date -u +%Y)" != "2026" && "$(date -u +%F)" != "2027-01-01" ]]; then
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            echo "The schedule was for 18 Dec 2026 to 1 Jan 2027 and has ended. Nothing is read." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: ⬇️ Checkout
+        if: steps.window.outputs.open == 'true'
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        if: steps.window.outputs.open == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        if: steps.window.outputs.open == 'true'
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 🧾 Run the reconciliation
+        if: steps.window.outputs.open == 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_RESEARCH_RECONCILE: ${{ vars.TFB_RESEARCH_RECONCILE || 'on' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+        run: |
+          ARGS=(--out research_reconcile.json --write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_WRITE}" != "true" ]]; then
+            ARGS=(--out research_reconcile.json)
+            echo "No write — the report is made and kept as an artifact only (tick write=true to record it)."
+          fi
+          set +e
+          python scripts/research_reconcile.py "${ARGS[@]}" 2>&1 | tee research_reconcile.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### 🧾 Research Reconcile"
+            echo ""
+            echo '```'
+            tail -n 40 research_reconcile.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Keep the report
+        if: steps.window.outputs.open == 'true' && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: research-reconcile-${{ github.run_id }}
+          path: |
+            research_reconcile.json
+            research_reconcile.log
+          if-no-files-found: ignore
+          retention-days: 90
