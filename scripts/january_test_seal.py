@@ -139,7 +139,21 @@ v1.1.0 (2026-12-17) - the v6 collector's safeguards, before the freeze (joint
     failure limit - where it used to read as a valid answer with no data
     (ChatGPT: 36 such answers made a "complete" capture with nothing ranked).
   * seals() stops on a seal row whose cohort or manifest cannot be read; it
-    used to skip it, which read a corrupted seal as "no seal" (ChatGPT).
+    used to skip it, which read a corrupted seal as "no seal" (ChatGPT). A
+    seal is accepted only as written: its manifest's SHA-256 must equal the
+    row's, and the manifest must name the row's cohort, mode and capture.
+  * ChatGPT's second recheck: the lock binds the protocol file's SHA-256 and
+    this file's own SHA-256 (SCRIPT_SHA); a resume under another protocol or
+    another version of the code is refused, and so is a lock row that does
+    not match its own digest. Names a crashed finish already stored must equal
+    the ranking of the locked inputs (name_key: rule, flags, ranks, marks), or
+    nothing is sealed. A failure while reading is "positively incomplete" only
+    when a name was never answered (read_inputs reports its progress); a
+    failure after every name answered is a lost complete read: inconclusive.
+    Answers are checked inside: a chart's price lists must match its
+    timestamps; a fundamentals section must be an object without an error key
+    or the text NA, and General must name the security; parsed bars must carry
+    a day and positive prices, whatever the source.
   * The time limit is the job's: the reads stop at max_hours (protocol 0.9.3:
     2.5 hours, inside the workflow's 180 minutes) and the capture is recorded
     as incomplete, instead of being killed with nothing recorded. The dry runs
@@ -175,6 +189,7 @@ __version__ = "1.1.0"
 PROTOCOL_PATH = Path(__file__).resolve().parents[1] / "config" / "january_test_protocol_v1.json"
 TABLE_ATTEMPTS = "jt_capture_attempts"
 QUERY_LABEL = "january-test-seal"
+SCRIPT_SHA = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()   # 1.1.0: the selection code's identity
 TABLE_RAW = "jt_capture_raw"
 TABLE_NAMES = "jt_capture_names"
 UNIVERSE_TABLE = "snap_universe_latest"
@@ -383,18 +398,37 @@ def decide(proto: Dict[str, Any], now: _dt.datetime, sealed: Iterable[int], dry_
 FUND_SECTIONS = ("General", "Highlights", "AnalystRatings", "SplitsDividends", "Earnings::Trend", "Earnings")
 
 
+_ERROR_KEYS = ("error", "errors", "Error", "message")
+
+
 def fundamentals_shape_error(obj: Any) -> Optional[str]:
     """1.1.0 (ChatGPT, 17 Dec): why a fundamentals answer is not an answer, else None. An empty object is the
-    provider holding nothing (no data); an object must carry one of the sections asked for and no error key - a
-    quota or error answer ({"error": ...}) arrives with HTTP 200 and parses as JSON."""
+    provider holding nothing (no data); an object must carry one of the sections asked for and no error key, at the
+    top or inside a section - a quota or error answer arrives with HTTP 200 and parses as JSON. A section the
+    provider does not hold is the text "NA" (or empty); General, when held, names the security (Code, Type or Name)."""
     if obj in ({}, []):
         return None
     if not isinstance(obj, dict):
         return "the fundamentals answer is not an object"
-    if any(k in obj for k in ("error", "errors", "Error", "message")):
+    if any(k in obj for k in _ERROR_KEYS):
         return "the fundamentals answer is an error answer"
     if not any(k in obj for k in FUND_SECTIONS):
         return "the fundamentals answer holds none of the sections asked for"
+    for k in FUND_SECTIONS:
+        if k not in obj:
+            continue
+        v = obj[k]
+        if isinstance(v, dict):
+            if any(e in v for e in _ERROR_KEYS):
+                return f"the fundamentals answer's {k} section is an error answer"
+        elif isinstance(v, str):
+            if v.strip().upper() not in ("", "NA", "N/A"):
+                return f"the fundamentals answer's {k} section is a text that is not NA"
+        elif not (isinstance(v, list) and k in ("Earnings::Trend", "Earnings")) and v is not None:
+            return f"the fundamentals answer's {k} section is neither an object nor NA"
+    g = obj.get("General")
+    if isinstance(g, dict) and not any(x in g for x in ("Code", "Type", "Name")):
+        return "the fundamentals answer's General section names no security"
     return None
 
 
@@ -408,6 +442,35 @@ def chart_shape_error(obj: Any) -> Optional[str]:
     res = chart.get("result")
     if not isinstance(res, list) or not res or not isinstance(res[0], dict):
         return "the chart answer has no result"
+    ts = res[0].get("timestamp")
+    if ts in (None, []):                      # no session in the range: a legitimate answer with no bars
+        return None
+    if not isinstance(ts, list):
+        return "the chart answer's timestamps are not a list"
+    try:
+        quote = res[0]["indicators"]["quote"][0]
+    except (KeyError, IndexError, TypeError):
+        return "the chart answer has timestamps and no prices"
+    for k in ("open", "high", "low", "close", "volume"):
+        if not isinstance(quote.get(k), list) or len(quote[k]) != len(ts):
+            return f"the chart answer's {k} list does not match its timestamps"
+    return None
+
+
+def bars_shape_error(bars: Any) -> Optional[str]:
+    """1.1.0: parsed bars must each carry a day and a finite positive close (an open, high or low present must be
+    finite and positive too); anything else is an answer that cannot be read."""
+    if not isinstance(bars, list):
+        return "the bars are not a list"
+    for b in bars:
+        if not isinstance(b, dict) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(b.get("date") or "")):
+            return "a bar without a day"
+        for k in ("open", "high", "low", "close"):
+            if k not in b and k != "close":
+                continue
+            v = num(b.get(k))
+            if v is None or not math.isfinite(v) or v <= 0:
+                return f"a bar whose {k} is not a positive number"
     return None
 
 
@@ -777,16 +840,21 @@ def seals(session: Any, project: str, dataset: str, location: str) -> Dict[int, 
     if not cs.table_present(session, project, dataset, TABLE_ATTEMPTS):
         return {}
     rows = cs.query_all(session, project, location,
-                        f"SELECT cohort, manifest FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
+                        f"SELECT capture_id, cohort, manifest, manifest_sha256 FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
                         "WHERE sealed AND complete AND mode = 'seal' ORDER BY finished_at", label=QUERY_LABEL)
     out: Dict[int, Dict[str, Any]] = {}
     for r in rows:
         try:                                      # 1.1.0 (ChatGPT): a seal that cannot be read is never "no seal"
-            cid, m = int(r["cohort"]), json.loads(r.get("manifest") or "")
+            text = str(r.get("manifest") or "")
+            cid, m = int(r["cohort"]), json.loads(text)
             if not isinstance(m, dict) or not m:
                 raise ValueError("empty")
         except (TypeError, ValueError, KeyError):
             raise RuntimeError("a seal row carries a cohort or a manifest that cannot be read; nothing is read") from None
+        # ... and a seal is accepted only as written: its digest, its cohort, its mode and its capture
+        if (sha(text.encode("utf-8")) != r.get("manifest_sha256") or m.get("cohort") != cid
+                or m.get("mode") != "seal" or m.get("capture_id") != r.get("capture_id")):
+            raise RuntimeError(f"the seal of cohort {cid} does not match its digest or its identity; nothing is read")
         out.setdefault(cid, m)
     return out
 
@@ -821,7 +889,8 @@ def window_state(session: Any, project: str, dataset: str, location: str, cohort
     if not cs.table_present(session, project, dataset, TABLE_ATTEMPTS):
         return out
     rows = cs.query_all(session, project, location,
-                        "SELECT capture_id, mode, complete, reason, manifest, started_at "
+                        "SELECT capture_id, mode, complete, reason, manifest, manifest_sha256, protocol_sha256, "
+                        "script_version, started_at, finished_at "
                         f"FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` WHERE cohort = {int(cohort_id)} "
                         "ORDER BY started_at", label=QUERY_LABEL)
     by: Dict[str, Dict[str, Dict[str, Any]]] = {}
@@ -881,7 +950,8 @@ DIGEST_SKIP = ("capture_id", "capture_date")
 
 def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, Any], mode: str,
                 cohort: Optional[Dict[str, Any]], now_fn: Callable[[], _dt.datetime],
-                sleep: Callable[[float], None] = time.sleep, pause: float = 0.1, limit: int = 0) -> Dict[str, Any]:
+                sleep: Callable[[float], None] = time.sleep, pause: float = 0.1, limit: int = 0,
+                progress: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Read everything and decide complete or not; nothing is ranked here (1.1.0, Q-C2).
     Returns {complete, reason, price_date, raw, counts, started_at, finished_at, inputs?}; `inputs` (every screened
     name as read, the names asked for, the capture day) is present once the names were read."""
@@ -945,6 +1015,8 @@ def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str
     period = str(proto["factors"]["revision"]["period"])
     budget_s = float(cap["max_hours"]) * 3600.0
     n_read = 0
+    prog = progress if progress is not None else {}
+    prog.update(total=len(candidates), answered=0)          # 1.1.0: what a failure can be proven to have missed
     for r in candidates:
         if (now_fn() - started).total_seconds() > budget_s:     # 1.1.0: stop and say so, before the job is killed
             break
@@ -955,6 +1027,9 @@ def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str
         if bars_ans["status"] == "ok":
             try:
                 bars, splits = source.parse_bars(bars_ans["text"], int(now_fn().timestamp()))
+                bad = bars_shape_error(bars)                                 # 1.1.0: read, never assumed
+                if bad:
+                    raise ValueError(bad)
                 facts = bar_facts(bars, splits, sessions, price_date, proto) if bars else None
             except Exception as exc:  # noqa: BLE001 - an answer that cannot be read is a failed request, for this name only
                 facts, r["bars_status"] = None, "failed"
@@ -984,6 +1059,7 @@ def read_inputs(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str
                 r["fundamentals_status"] = "no_data"
         if "failed" in (r["bars_status"], r["fundamentals_status"]):
             failed += 1
+        prog["answered"] = n_read
         sleep(pause)
 
     finished = now_fn()
@@ -1065,6 +1141,23 @@ def capture(source: Any, names: Sequence[Dict[str, Any]], *, proto: Dict[str, An
         res["frozen"] = freeze(res)
         res.update(rank_frozen(json.loads(res["frozen"]), proto, fixed_sectors))
     return res
+
+
+NAME_CHECK = ("symbol", "first_failing_rule", "eligible", "covered", "ranked", "rank_challenger", "rank_comparator",
+              "sel_challenger", "sel_comparator")
+
+
+def name_key(r: Dict[str, Any]) -> Tuple[Any, ...]:
+    """1.1.0: the fields that decide a name's place, read alike from a row built here or one read back from BigQuery
+    (which returns every value as text)."""
+    def b(v: Any) -> bool:
+        return v is True or str(v).strip().lower() == "true"
+
+    def i(v: Any) -> Optional[int]:
+        return None if v in (None, "") else int(float(v))
+    return (str(r.get("symbol")), r.get("first_failing_rule") or None, b(r.get("eligible")), b(r.get("covered")),
+            b(r.get("ranked")), i(r.get("rank_challenger")), i(r.get("rank_comparator")),
+            b(r.get("sel_challenger")), b(r.get("sel_comparator")))
 
 
 def name_row(r: Dict[str, Any], capture_id: str, capture_day: str) -> Dict[str, Any]:
@@ -1215,14 +1308,21 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
                      attempt_row(capture_id, "reserved", cohort, stamp(now), stamp(now), reason="a capture is starting",
                                  **kw), run_id)
         _out("reserved: the attempt is on record before any provider request")
+    progress: Dict[str, Any] = {}
     try:
         res = read_inputs(source_for(proto), names, proto=proto, mode=mode, cohort=cohort, now_fn=now_fn, sleep=sleep,
-                          limit=limit if mode == "dry_run" else 0)
+                          limit=limit if mode == "dry_run" else 0, progress=progress)
     except Exception as exc:
-        if write:                                     # proven incomplete: the reading itself never finished
+        if write:
+            # ChatGPT: retried only where incompleteness is positively established - a name never answered
+            total, answered = progress.get("total"), int(progress.get("answered") or 0)
+            if total is None or answered < int(total):
+                why = (f"{ABORTED_READING} after {answered} of {total if total is not None else 'no'} names "
+                       f"({type(exc).__name__})")
+            else:
+                why = f"{LOST_COMPLETE}: every name answered, then {type(exc).__name__}"
             _record_end(session, project, dataset, location,
-                        attempt_row(capture_id, mode, cohort, stamp(now), stamp(now_fn()),
-                                    reason=f"{ABORTED_READING} ({type(exc).__name__})", **kw), run_id)
+                        attempt_row(capture_id, mode, cohort, stamp(now), stamp(now_fn()), reason=why, **kw), run_id)
         raise
     capture_day = res["started_at"].strftime("%Y-%m-%d")
     if limit and mode == "dry_run" and res["complete"]:
@@ -1245,7 +1345,8 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
                                          reason="the inputs are stored; ranking follows", counts=res["counts"],
                                          manifest={"inputs_sha256": sha(frozen), "raw_digest": raw_digest,
                                                    "capture_day": capture_day, "price_date": res.get("price_date"),
-                                                   "universe_snapshot": snapshot},
+                                                   "universe_snapshot": snapshot, "protocol_sha256": proto_sha,
+                                                   "script_sha256": SCRIPT_SHA, "script_version": __version__},
                                          **kw), run_id)
                 _out("locked: the complete inputs are stored before any ranking")
         except Exception as exc:
@@ -1299,10 +1400,18 @@ def finish(session: Any, capture_id: str, frozen: Optional[bytes], res: Dict[str
         _out("no --write: nothing was loaded")
         return 0 if res["complete"] else 1
     ensure_tables(session, project, dataset)
-    if resumed:                                       # names a crashed finish already loaded are not loaded twice
-        have = {str(r.get("symbol")) for r in cs.query_all(
-            session, project, location, f"SELECT symbol FROM `{project}.{dataset}.{TABLE_NAMES}` "
-            f"WHERE capture_id = '{capture_id}'", label=QUERY_LABEL)}
+    if resumed:          # names a crashed finish already loaded must be these rows exactly; they are not loaded twice
+        stored = cs.query_all(session, project, location,
+                              f"SELECT {', '.join(NAME_CHECK)} FROM `{project}.{dataset}.{TABLE_NAMES}` "
+                              f"WHERE capture_id = '{capture_id}'", label=QUERY_LABEL)
+        mine = {r["symbol"]: name_key(r) for r in name_rows}
+        have = set()
+        for r in stored:
+            sym = str(r.get("symbol"))
+            if sym in have or mine.get(sym) != name_key(r):
+                raise RuntimeError("the names already stored for this capture differ from the ranking of its locked "
+                                   "inputs; nothing is sealed")
+            have.add(sym)
         name_rows_to_load = [r for r in name_rows if r["symbol"] not in have]
     else:
         name_rows_to_load = name_rows
@@ -1332,7 +1441,16 @@ def resume(session: Any, lock: Dict[str, Any], *, project: str, dataset: str, lo
     capture_id = str(lock.get("capture_id") or "")
     if not _CAPTURE_ID.fullmatch(capture_id):
         raise RuntimeError("a lock row carries a capture id of an unexpected shape; nothing is sealed")
-    meta = json.loads(lock.get("manifest") or "")
+    text = str(lock.get("manifest") or "")
+    meta = json.loads(text)
+    if sha(text.encode("utf-8")) != lock.get("manifest_sha256"):
+        raise RuntimeError("the lock row does not match its own digest; nothing is sealed")
+    if meta.get("protocol_sha256") != proto_sha or lock.get("protocol_sha256") != proto_sha:
+        raise RuntimeError("the capture was locked under another protocol file; it cannot be finished under this one; "
+                           "nothing is sealed")
+    if meta.get("script_sha256") != SCRIPT_SHA:
+        raise RuntimeError("the capture was locked by another version of this code (%s); it cannot be finished by "
+                           "this one; nothing is sealed" % (meta.get("script_version") or "unknown"))
     rows = cs.query_all(session, project, location,
                         f"SELECT payload, payload_sha256 FROM `{project}.{dataset}.{TABLE_RAW}` "
                         f"WHERE capture_id = '{capture_id}' AND grp = '{INPUTS_GRP}'", label=QUERY_LABEL)
