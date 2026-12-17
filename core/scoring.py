@@ -365,9 +365,15 @@ logger.addHandler(logging.NullHandler())
 #     would have said, it reads HOLD, with the original words kept and the note
 #     "incomplete data: HOLD, no new capital and no score-based sale", and the
 #     label it would have carried is kept for audit (incomplete_original:
-#     <LABEL>). One kind of label passes: an exit decided by a risk rule (risk
-#     of 70 or more). So a gap can create neither a buy nor a sale by itself,
-#     and risk exits stand.
+#     <LABEL>). An exit passes only when it is established without the gap:
+#     the row is scored again with each missing input at its most favourable
+#     value (RSI over a grid), and a risk rule must fire with the row's risk at
+#     that best case (incomplete_best:<overall>,<confidence>). The exit that
+#     passes is the less severe of that rule's exit and the rules' own label,
+#     so a gap can neither start an exit nor make one worse, and an early AVOID
+#     cannot hide a risk exit. No best case (a filled row still unreadable, or
+#     a stored row without the tag): no exit passes. (ChatGPT's ruling of 17
+#     Dec: only independently established risk exits.)
 #     Required, where it applies: ROE, ROA, operating margin, net margin,
 #     revenue growth, debt to equity (not for banks and REITs), and RSI. A fund
 #     is asked for RSI only. derive_canonical_recommendation honours the tag
@@ -384,9 +390,10 @@ logger.addHandler(logging.NullHandler())
 # after the data engine's final classification, in the Top 10 and in the
 # Daily Plan, and a replay of captured rows through the whole decision path.
 # Valuation, momentum, opportunity, technical, risk and confidence are computed
-# the same way in all three modes. Read at call time. Functions added: 4
+# the same way in all three modes. Read at call time. Functions added: 7
 # (_missing_data_mode, _absent_fundamental_inputs, _missing_required_inputs,
-# _tagged_incomplete_inputs). Removed: 0.
+# _tagged_incomplete_inputs, _risk_rule - v5.12.0's four risk branches, same
+# order and words - _best_case_bounds, _tagged_best_case). Removed: 0.
 __version__ = "5.13.0"
 SCORING_VERSION = __version__
 SCORING_SCHEMA_VERSION = __version__
@@ -2615,6 +2622,26 @@ def _active_roi_for_horizon(
     return None, "12M"
 
 
+# v5.13.0: the risk rules, in their order. Each needs a high risk score and a weak overall score (or confidence),
+# so a higher overall score or confidence can only turn a rule off; restrict mode relies on that.
+_EXIT_SEVERITY = {"REDUCE": 1, "SELL": 2, "STRONG_SELL": 3, "AVOID": 4}
+
+
+def _risk_rule(o: float, r: float, c: float, active: float) -> Optional[Tuple[str, str]]:
+    """The first risk rule that fires, as (label, words), else None. Unchanged from v5.12.0's four branches."""
+    if r >= 90.0 and (c < 45.0 or o < 45.0):
+        # v5.7.0: tightened text — "or avoidance" removed because AVOID is
+        # now a distinct tier with its own checks above.
+        return "STRONG_SELL", "Extreme risk and weak support require urgent exit."
+    if r >= 85.0 and o < 55.0:
+        return "SELL", "Very high risk overrides the score profile."
+    if r >= 75.0 and o < 70.0:
+        return "REDUCE", "High risk overrides otherwise acceptable score."
+    if r >= 70.0 and active < 0.0 and o < 75.0:
+        return "REDUCE", "High risk combined with negative expected return does not support exposure."
+    return None
+
+
 def compute_recommendation(
     overall: Optional[float],
     risk: Optional[float],
@@ -2639,10 +2666,14 @@ def compute_recommendation(
     sector_relative: Optional[float] = None,
     missing_inputs: Optional[Sequence[str]] = None,
     audit: Optional[List[str]] = None,
+    best_case: Optional[Tuple[Optional[float], Optional[float]]] = None,
 ) -> Tuple[str, str]:
-    # v5.13.0: missing_inputs (the restrict mode's list for this row) withholds every label but HOLD and a risk
-    # rule's exit; audit, when a list is given, receives the label the rules would have carried. Both default to
-    # None and then nothing here differs from v5.12.0.
+    # v5.13.0: missing_inputs (the restrict mode's list for this row) withholds every label but HOLD; audit, when a
+    # list is given, receives the label the rules would have carried. An exit passes only if a risk rule fires with
+    # the row's risk at best_case - the highest overall score and confidence the missing inputs could give - and it
+    # is never more severe than the label the rules gave: a gap can neither start an exit nor make one worse.
+    # Without best_case nothing establishes an exit, so none passes. All three default to None and then nothing
+    # here differs from v5.12.0.
     if fundamental_view is None:
         fundamental_view = derive_fundamental_view(quality, growth)
     if technical_view is None:
@@ -2654,15 +2685,35 @@ def compute_recommendation(
 
     view_prefix = _build_view_prefix(fundamental_view, technical_view, risk_view, value_view)
 
-    def _reason(rec: str, prose: str, risk_exit: bool = False) -> Tuple[str, str]:
+    def _reason(rec: str, prose: str) -> Tuple[str, str]:
         code = normalize_recommendation_code(rec)
-        if missing_inputs and code != "HOLD" and not risk_exit:
-            if audit is not None:
-                audit.append(code)
-            prose = "%s (incomplete data: HOLD, no new capital and no score-based sale; missing %s; label without the gap: %s)" % (
-                prose, ", ".join(missing_inputs), code)
-            code = "HOLD"
+        if missing_inputs and code != "HOLD":
+            exit_rule = _independent_exit()
+            if exit_rule is not None and code in _EXIT_SEVERITY and exit_rule[0] in _EXIT_SEVERITY:
+                if _EXIT_SEVERITY[exit_rule[0]] < _EXIT_SEVERITY[code]:
+                    if audit is not None:
+                        audit.append(code)
+                    prose = "%s (incomplete data: the exit stands at the best case for missing %s; label without the gap: %s)" % (
+                        exit_rule[1], ", ".join(missing_inputs), code)
+                    code = exit_rule[0]
+                # else: the rules' own exit is no more severe than the one established at the best case; it stands.
+            else:
+                if audit is not None:
+                    audit.append(code)
+                prose = "%s (incomplete data: HOLD, no new capital and no score-based sale; missing %s; label without the gap: %s)" % (
+                    prose, ", ".join(missing_inputs), code)
+                code = "HOLD"
         return code, _format_recommendation_reason(code, prose, overall, risk, confidence100, roi1, roi3, roi12, horizon)
+
+    def _independent_exit() -> Optional[Tuple[str, str]]:
+        o_best = best_case[0] if best_case and best_case[0] is not None else None
+        c_best = best_case[1] if best_case and best_case[1] is not None else None
+        if o_best is None or risk is None:
+            return None
+        if c_best is None:
+            c_best = 100.0 if confidence100 is None else max(confidence100, 55.0)
+        roi_now, _ = _active_roi_for_horizon(horizon, roi1, roi3, roi12, upside_pct)
+        return _risk_rule(max(o_best, overall or 0.0), risk, c_best, roi_now if roi_now is not None else 0.0)
 
     if overall is None:
         return _reason("HOLD", "Insufficient data to score reliably.")
@@ -2710,16 +2761,9 @@ def compute_recommendation(
             "valuation — uninvestable, do not enter or hold.",
         )
 
-    if r >= 90.0 and (c < 45.0 or o < 45.0):
-        # v5.7.0: tightened text — "or avoidance" removed because AVOID is
-        # now a distinct tier with its own checks above.
-        return _reason("STRONG_SELL", "Extreme risk and weak support require urgent exit.", risk_exit=True)
-    if r >= 85.0 and o < 55.0:
-        return _reason("SELL", "Very high risk overrides the score profile.", risk_exit=True)
-    if r >= 75.0 and o < 70.0:
-        return _reason("REDUCE", "High risk overrides otherwise acceptable score.", risk_exit=True)
-    if r >= 70.0 and active < 0.0 and o < 75.0:
-        return _reason("REDUCE", "High risk combined with negative expected return does not support exposure.", risk_exit=True)
+    rule = _risk_rule(o, r, c, active)
+    if rule is not None:
+        return _reason(rule[0], rule[1])
 
     # Short-term technical routes.
     if horizon in {Horizon.DAY, Horizon.WEEK}:
@@ -2909,6 +2953,7 @@ def derive_canonical_recommendation(
         conviction=conviction,
         sector_relative=sector_rel,
         missing_inputs=(_tagged_incomplete_inputs(row) or None) if _missing_data_mode() == "restrict" else None,
+        best_case=_tagged_best_case(row) if _missing_data_mode() == "restrict" else None,
     )
     canonical_rec = normalize_recommendation_code(rec)
     aligned = _align_reason_to_canonical_recommendation(reason, canonical_rec)
@@ -2972,7 +3017,57 @@ def _clean_structured_reason(reason: str, canonical_rec: str) -> str:
     return reason
 
 
-def compute_scores(row: Dict[str, Any], settings: Any = None) -> Dict[str, Any]:
+# v5.13.0: the most favourable value of each required input, for restrict mode's best case. RSI has no single best
+# value (momentum peaks at 55, the technical score favours an oversold reading), so a grid is scored.
+_BEST_CASE_VALUES = {
+    "roe": 0.35, "roa": 0.18, "operating_margin": 0.40, "profit_margin": 0.30, "debt_to_equity": 0.0,
+    "revenue_growth_yoy": 0.30,
+}
+_BEST_CASE_RSI = (10.0, 20.0, 25.0, 30.0, 35.0, 40.0, 45.0, 50.0, 55.0, 60.0, 65.0, 70.0, 80.0)
+
+
+def _best_case_bounds(source: Mapping[str, Any], missing: Sequence[str], settings: Any) -> Tuple[Optional[float], Optional[float]]:
+    """v5.13.0: the highest overall score and confidence a row could reach if each missing required input took its
+    most favourable value. (None, None) when a filled row still lacks a required input, so nothing is established."""
+    base = dict(source)
+    receipts = base.get("_margin_unit_basis")
+    for name in missing:
+        if name in _BEST_CASE_VALUES:
+            base[name] = _BEST_CASE_VALUES[name]
+            if isinstance(receipts, Mapping) and name in receipts:      # a filled margin is read as a plain fraction
+                receipts = {k: v for k, v in receipts.items() if k != name}
+                base["_margin_unit_basis"] = receipts
+    grid = _BEST_CASE_RSI if "rsi_14" in missing else (None,)
+    best_o: Optional[float] = None
+    best_c: Optional[float] = None
+    for rsi in grid:
+        probe = dict(base)
+        if rsi is not None:
+            probe["rsi_14"] = rsi
+        out = compute_scores(probe, settings, _best_case_probe=True)
+        if out.get("_best_case_still_missing"):
+            return None, None
+        o, c = _safe_float(out.get("overall_score")), _safe_float(out.get("confidence_score"))
+        if o is not None:
+            best_o = o if best_o is None else max(best_o, o)
+        if c is not None:
+            best_c = c if best_c is None else max(best_c, c)
+    return best_o, best_c
+
+
+def _tagged_best_case(row: Mapping[str, Any]) -> Optional[Tuple[Optional[float], Optional[float]]]:
+    """v5.13.0: the (overall, confidence) of a stored row's incomplete_best tag, else None."""
+    errors = row.get("scoring_errors")
+    items = errors if isinstance(errors, (list, tuple)) else re.split(r"[;|]\s*", str(errors or ""))
+    for item in items:
+        text = str(item).strip()
+        if text.startswith("incomplete_best:"):
+            parts = (text[len("incomplete_best:"):].split(",") + ["", ""])[:2]
+            return _safe_float(parts[0]), _safe_float(parts[1])
+    return None
+
+
+def compute_scores(row: Dict[str, Any], settings: Any = None, *, _best_case_probe: bool = False) -> Dict[str, Any]:
     source = dict(row or {})
     scoring_errors: List[str] = []
 
@@ -3168,10 +3263,18 @@ def compute_scores(row: Dict[str, Any], settings: Any = None) -> Dict[str, Any]:
     # v5.13.0: in restrict mode a scored row that lacks a required input is tagged, and its label is withheld.
     incomplete_inputs: List[str] = []
     withheld_label: List[str] = []
+    best_case: Optional[Tuple[Optional[float], Optional[float]]] = None
+    probe_still_missing = False
     if _missing_data_mode() == "restrict" and not insufficient_inputs:
         incomplete_inputs = _missing_required_inputs(working)
-        if incomplete_inputs:
+        if _best_case_probe:
+            probe_still_missing = bool(incomplete_inputs)
+            incomplete_inputs = []
+        elif incomplete_inputs:
             scoring_errors.append(_INCOMPLETE_TAG + ",".join(incomplete_inputs))
+            best_case = _best_case_bounds(source, incomplete_inputs, settings)
+            scoring_errors.append("incomplete_best:%s,%s" % (
+                "na" if best_case[0] is None else "%.2f" % best_case[0], "na" if best_case[1] is None else "%.2f" % best_case[1]))
     rec, reason = compute_recommendation(
         overall if not insufficient_inputs or not _nullable_overall_enabled() else None,
         risk,
@@ -3195,6 +3298,7 @@ def compute_scores(row: Dict[str, Any], settings: Any = None) -> Dict[str, Any]:
         sector_relative=None,
         missing_inputs=incomplete_inputs or None,
         audit=withheld_label,
+        best_case=best_case,
     )
     if withheld_label:
         scoring_errors.append("incomplete_original:" + withheld_label[-1])
@@ -3350,6 +3454,11 @@ def compute_scores(row: Dict[str, Any], settings: Any = None) -> Dict[str, Any]:
         recommendation_source=RECOMMENDATION_SOURCE_TAG,
         scoring_schema_version=SCORING_SCHEMA_VERSION,
     )
+    if _best_case_probe:
+        # v5.13.0: an internal probe of restrict mode's best case; never returned by a public call.
+        out = scores.to_dict()
+        out["_best_case_still_missing"] = probe_still_missing
+        return out
     return scores.to_dict()
 
 

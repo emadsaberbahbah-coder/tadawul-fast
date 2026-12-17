@@ -3,7 +3,8 @@
 The fault: a row that knows less could be rated higher. SCORING_MISSING_DATA_REPAIR has three modes.
   off       the default: every score and label as 5.12.0
   restrict  the candidate for production: scores as off; a row that lacks a required input reads HOLD
-            unless a risk rule exits; the label it would have carried is kept for audit
+            unless a risk rule fires even at the best case for its missing inputs, and never more severely
+            than the rules' own label; the label it would have carried is kept for audit
   floor     a worst-case calculation for study: an absent financial input counts at the floor of its range
 
 M1  version, pin and the four new functions
@@ -23,10 +24,14 @@ R1  restrict: every number of every row is the number of the off mode
 R2  restrict: the reviewer's four cases - no ratios with a high target, RSI removed, growth removed, ROE removed
 R3  restrict: a complete row keeps its label, whatever it is
 R4  restrict: an exit decided by a risk rule stands on an incomplete row, and the row is still tagged
-R5  restrict: over 300 seeded rows no incomplete row carries a positive label or a score-based sale
+R5  restrict: over 300 seeded rows no incomplete row carries a positive label, a score-based sale or a worse exit
 R6  restrict: a fund is asked for RSI only
 R7  restrict: a stored row is read by its tag, not by looking for raw inputs it never carried
 R8  the audit of the other inputs: what removing each one does today, recorded
+R9  restrict: a missing input cannot intensify an exit - the reviewer's case, risk unchanged, SELL held at REDUCE
+R10 restrict: an early AVOID cannot suppress a risk exit established at the best case
+R11 restrict: the best case is a real upper bound, and without it nothing establishes an exit
+R12 restrict: when a filled row still cannot be read, no best case exists and no exit passes
 """
 import os
 import random
@@ -136,7 +141,8 @@ def test_m1_version_pin_and_functions():
     assert sc.__version__ == "5.13.0" and sc.RECOMMENDATION_SOURCE_TAG == "scoring.py v5.13.0"
     src = (ROOT / "core" / "scoring.py").read_text(encoding="utf-8")
     assert src.count("WHY v5.13.0") == 1 and src.count("[NO-REWARD-FOR-ABSENCE]") == 1
-    for name in ("_missing_data_mode", "_absent_fundamental_inputs", "_missing_required_inputs", "_tagged_incomplete_inputs"):
+    for name in ("_missing_data_mode", "_absent_fundamental_inputs", "_missing_required_inputs", "_tagged_incomplete_inputs",
+                 "_risk_rule", "_best_case_bounds", "_tagged_best_case"):
         assert src.count("def %s(" % name) == 1, name
     assert src.count('os.getenv("SCORING_MISSING_DATA_REPAIR")') == 1          # read in one place, at call time
     assert "required before any activation" in src and "never for display" in src
@@ -315,18 +321,21 @@ def test_r2_restrict_the_reviewers_cases():
     a = score(REVIEW["a_no_ratios_target_130"], "restrict")                      # floor alone left this one BUY at 68.06
     assert four(score(REVIEW["a_no_ratios_target_130"], "floor")) == (44.5, 66.67, 68.06, "BUY")
     assert four(a) == (89.0, 66.67, 76.78, "HOLD")
-    assert a["scoring_errors"] == ["incomplete_inputs:roe,roa,operating_margin,profit_margin,debt_to_equity", "incomplete_original:BUY"]
+    assert tags(a, "incomplete_inputs:") + tags(a, "incomplete_original:") == [
+        "incomplete_inputs:roe,roa,operating_margin,profit_margin,debt_to_equity", "incomplete_original:BUY"]
     assert (score(REVIEW["b_rsi_10"])["overall_score"], score(REVIEW["b_rsi_10"])["recommendation"]) == (61.68, "REDUCE")
     assert (score(REVIEW["b_rsi_removed"])["overall_score"], score(REVIEW["b_rsi_removed"])["recommendation"]) == (69.24, "BUY")
     b = score(REVIEW["b_rsi_removed"], "restrict")
     assert (b["overall_score"], b["recommendation"]) == (69.24, "HOLD")
-    assert b["scoring_errors"] == ["incomplete_inputs:rsi_14", "incomplete_original:BUY"]
+    assert tags(b, "incomplete_inputs:") + tags(b, "incomplete_original:") == ["incomplete_inputs:rsi_14", "incomplete_original:BUY"]
     assert four(score(REVIEW["c_growth_minus_75"]))[2:] == (26.8, "AVOID") and four(score(REVIEW["c_growth_removed"]))[2:] == (39.27, "SELL")
     c = score(REVIEW["c_growth_removed"], "restrict")
-    assert four(c)[2:] == (39.27, "HOLD") and c["scoring_errors"] == ["incomplete_inputs:revenue_growth_yoy", "incomplete_original:SELL"]
+    assert four(c)[2:] == (39.27, "HOLD") and tags(c, "incomplete_inputs:") + tags(c, "incomplete_original:") == [
+        "incomplete_inputs:revenue_growth_yoy", "incomplete_original:SELL"]
     assert four(score(REVIEW["d_roe_present"]))[2:] == (65.15, "ACCUMULATE") and four(score(REVIEW["d_roe_removed"]))[2:] == (64.27, "REDUCE")
     d = score(REVIEW["d_roe_removed"], "restrict")                               # a gap alone creates no sale either
-    assert four(d)[2:] == (64.27, "HOLD") and d["scoring_errors"] == ["incomplete_inputs:roe", "incomplete_original:REDUCE"]
+    assert four(d)[2:] == (64.27, "HOLD") and tags(d, "incomplete_inputs:") + tags(d, "incomplete_original:") == [
+        "incomplete_inputs:roe", "incomplete_original:REDUCE"]
     reason = d["recommendation_reason"]
     assert reason.startswith("HOLD: Score is below preferred quality threshold.")                 # the original words stay first
     assert "(incomplete data: HOLD, no new capital and no score-based sale; missing roe; label without the gap: REDUCE)" in reason
@@ -351,7 +360,7 @@ def test_r4_restrict_a_risk_exit_stands():
     assert off["risk_score"] == 100.0 and off["recommendation"] == res["recommendation"] == "REDUCE"
     assert "High risk overrides otherwise acceptable score." in res["recommendation_reason"]
     assert "incomplete data" not in res["recommendation_reason"]
-    assert res["scoring_errors"] == ["incomplete_inputs:roa"]                    # tagged, and no label was withheld
+    assert res["scoring_errors"] == ["incomplete_inputs:roa", "incomplete_best:56.13,70.00"]   # tagged; no label withheld
     assert score(REVIEW["risky_complete"], "restrict")["scoring_errors"] == []
 
 
@@ -361,8 +370,18 @@ def _risk_exit(reason):
         "High risk overrides otherwise acceptable score.", "High risk combined with negative expected return"))
 
 
+def _established(res, off):
+    """The exit a risk rule gives at the row's tagged best case: what restrict may let through."""
+    best = [e for e in res["scoring_errors"] if e.startswith("incomplete_best:")]
+    o, c = best[0][len("incomplete_best:"):].split(",")
+    act, _ = sc._active_roi_for_horizon(sc.Horizon.MONTH, sc._as_roi_fraction(off["expected_roi_1m"]),
+                                         sc._as_roi_fraction(off["expected_roi_3m"]), sc._as_roi_fraction(off["expected_roi_12m"]), None)
+    rule = sc._risk_rule(max(float(o), off["overall_score"]), off["risk_score"], float(c), act or 0.0)
+    return rule[0] if rule else "HOLD"
+
+
 def test_r5_restrict_no_incomplete_row_is_bought_or_sold_on_its_score():
-    seen = {"incomplete": 0, "withheld": 0, "risk_exit": 0, "complete_positive": 0}
+    seen = {"incomplete": 0, "withheld": 0, "risk_exit": 0, "complete_positive": 0, "eased": 0}
     rng = random.Random(20261217)
     for i, row in enumerate(_random_rows(300, 99)):
         if i % 4 == 0:
@@ -383,8 +402,13 @@ def test_r5_restrict_no_incomplete_row_is_bought_or_sold_on_its_score():
         assert tags(res, "incomplete_inputs:") == ["incomplete_inputs:" + ",".join(missing)]
         assert res["recommendation"] not in POSITIVE
         if res["recommendation"] != "HOLD":
-            assert _risk_exit(res["recommendation_reason"]) and res["recommendation"] == off["recommendation"]
-            assert tags(res, "incomplete_original:") == []
+            assert _risk_exit(res["recommendation_reason"]) and RANK[res["recommendation"]] >= RANK[off["recommendation"]]
+            assert res["recommendation"] == _established(res, off)
+            if res["recommendation"] == off["recommendation"]:
+                assert tags(res, "incomplete_original:") == []
+            else:
+                assert tags(res, "incomplete_original:") == ["incomplete_original:" + off["recommendation"]]
+                seen["eased"] += 1
             seen["risk_exit"] += 1
         elif off["recommendation"] != "HOLD":
             assert tags(res, "incomplete_original:") == ["incomplete_original:" + off["recommendation"]]
@@ -459,3 +483,77 @@ def test_r8_the_audit_of_the_other_inputs():
     assert lifts == {"rsi_14": 3.03, "percent_change": -1.32, "target_price": 8.32}
     res = score(without(weak, "rsi_14"), "restrict")                              # of the three, RSI is the one required so far
     assert res["recommendation"] not in POSITIVE and tags(res, "incomplete_inputs:") == ["incomplete_inputs:rsi_14"]
+
+
+def _escalation_rows():
+    present = dict(_RISKY, target_price=118.0)
+    return present, without(present, "roe")
+
+
+def test_r9_restrict_a_gap_cannot_intensify_an_exit():
+    present, removed = _escalation_rows()
+    a, b = score(present), score(removed)
+    assert (a["risk_score"], a["overall_score"], a["recommendation"]) == (100.0, 55.29, "REDUCE")
+    assert (b["risk_score"], b["overall_score"], b["recommendation"]) == (100.0, 54.59, "SELL")     # risk unchanged, exit worse
+    res = score(removed, "restrict")
+    assert res["overall_score"] == 54.59 and res["recommendation"] == "REDUCE"
+    assert res["scoring_errors"] == ["incomplete_inputs:roe", "incomplete_best:55.65,70.00", "incomplete_original:SELL"]
+    assert res["recommendation_reason"].startswith("REDUCE: High risk overrides otherwise acceptable score. (incomplete data: "
+                                                   "the exit stands at the best case for missing roe; label without the gap: SELL)")
+    assert score(present, "restrict")["recommendation"] == "REDUCE" and score(present, "restrict")["scoring_errors"] == []
+
+
+def _avoid_row():
+    return without(dict(_RISKY, target_price=60.0, revenue_growth_yoy=-0.5, pe_ttm=40.0, pb_ratio=8.0, ps_ratio=12.0, rsi_14=75.0,
+                        roe=0.02, roa=0.0, operating_margin=0.01, profit_margin=-0.05, percent_change=-3.0), "roa")
+
+
+def test_r10_restrict_an_early_avoid_cannot_suppress_a_risk_exit():
+    off, res = score(_avoid_row()), score(_avoid_row(), "restrict")
+    assert (off["overall_score"], off["risk_score"], off["recommendation"]) == (16.26, 100.0, "AVOID")
+    assert res["recommendation"] == "STRONG_SELL"                                 # established at the best case of 17.48
+    assert res["scoring_errors"] == ["incomplete_inputs:roa", "incomplete_best:17.48,70.00", "incomplete_original:AVOID"]
+    assert "Extreme risk and weak support require urgent exit." in res["recommendation_reason"]
+    calm = dict(_avoid_row(), volatility_30d=0.25, volatility_90d=0.28, max_drawdown_1y=-0.18)   # no risk rule: the AVOID is withheld
+    off2, res2 = score(calm), score(calm, "restrict")
+    assert off2["recommendation"] == "AVOID" and off2["risk_score"] < 70 and res2["recommendation"] == "HOLD"
+
+
+def test_r11_the_best_case_bounds_the_score_and_nothing_else_establishes_an_exit():
+    n = 0
+    for i, row in enumerate(_random_rows(120, 7)):
+        if i % 3 == 0:
+            row = without(row, "rsi_14")
+        res = score(row, "restrict")
+        best = tags(res, "incomplete_best:")
+        if not sc._missing_required_inputs(row):
+            assert best == []
+            continue
+        o, c = (float(x) for x in best[0][len("incomplete_best:"):].split(","))
+        assert o >= res["overall_score"] and c >= res["confidence_score"]
+        n += 1
+    assert n > 60
+    present, removed = _escalation_rows()
+    scored = score(removed, "restrict")
+    stored = {k: scored[k] for k in ("overall_score", "risk_score", "confidence_score", "valuation_score", "quality_score", "growth_score",
+                                      "momentum_score", "technical_score", "expected_roi_1m", "expected_roi_3m", "expected_roi_12m")}
+    stored["rsi_14"] = 55.0
+    os.environ[SWITCH] = "restrict"
+    try:
+        with_best = dict(stored, scoring_errors=scored["scoring_errors"])
+        without_best = dict(stored, scoring_errors=["incomplete_inputs:roe"])
+        assert sc.derive_canonical_recommendation(with_best, overwrite=True)[0] == "REDUCE"
+        assert sc.derive_canonical_recommendation(without_best, overwrite=True)[0] == "HOLD"   # nothing establishes the exit
+        assert sc._tagged_best_case({"scoring_errors": "x; incomplete_best:55.65,na"}) == (55.65, None)
+        assert sc._tagged_best_case({"scoring_errors": None}) is None
+    finally:
+        os.environ.pop(SWITCH, None)
+    assert "_best_case_still_missing" not in score(removed, "restrict")
+
+
+def test_r12_restrict_an_unreadable_fill_establishes_nothing():
+    row = dict(_RISKY, target_price=118.0, _margin_unit_basis="not-a-receipt")       # the margins cannot be read, filled or not
+    off, res = score(row), score(row, "restrict")
+    assert off["recommendation"] == "REDUCE" and off["risk_score"] == 100.0
+    assert res["recommendation"] == "HOLD"
+    assert res["scoring_errors"] == ["incomplete_inputs:operating_margin,profit_margin", "incomplete_best:na,na", "incomplete_original:REDUCE"]

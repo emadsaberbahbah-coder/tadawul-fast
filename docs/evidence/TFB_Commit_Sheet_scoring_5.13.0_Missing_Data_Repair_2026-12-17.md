@@ -30,7 +30,7 @@ With the floor on: a row with no ratio and a target 30% above the price still re
 | Mode | Scores | Labels |
 |---|---|---|
 | off (default, and every word but the two below) | 5.12.0 | 5.12.0 |
-| restrict | As off, to the digit | A row that lacks a required input reads HOLD. The original words are kept, with the note "incomplete data: HOLD, no new capital and no score-based sale", and the label it would have carried is kept for audit. One kind of label passes: an exit decided by a risk rule. |
+| restrict | As off, to the digit | A row that lacks a required input reads HOLD. The original words are kept, with the note "incomplete data: HOLD, no new capital and no score-based sale", and the label it would have carried is kept for audit. An exit passes only when a risk rule fires at the best case for the missing inputs, and never more severely than the rules' own label. |
 | floor | Worst case, for study only | Follow the floored score. Never for display. |
 
 Required inputs, where they apply: return on equity, return on assets, operating margin, net margin, revenue growth, debt to equity (not for banks and REITs), and RSI. A fund is asked for RSI only. The wider set waits for counts of how often each input is absent.
@@ -44,7 +44,23 @@ The same rows under restrict:
 | The -20% revenue growth removed | 71.68 | HOLD | BUY |
 | The RSI of 10 removed | 69.24 | HOLD | BUY |
 | The strong return on equity removed | 64.27 | HOLD | REDUCE |
-| High risk, return on assets removed | 55.50 | REDUCE (risk rule) | - |
+| High risk, return on assets removed | 55.50 | REDUCE (risk rule, holds at the best case 56.13) | - |
+| High risk, strong ROE removed (rules: SELL) | 54.59 | REDUCE (SELL would need the gap; best case 55.65) | SELL |
+| High risk, rules say AVOID, ROA removed | 16.26 | STRONG_SELL (holds at the best case 17.48) | AVOID |
+| High risk, margins unreadable even when filled | 56.01 | HOLD (no best case, so no exit is established) | REDUCE |
+
+### Which exits pass (ChatGPT's ruling of 17 Dec, after the first rework)
+
+The first rework let every exit decided by a risk rule through. The reviewer showed that the risk rules also read the overall score: with risk unchanged at 100, removing a strong return on equity lowered the overall score from 55.29 to 54.59 and turned REDUCE into SELL. The ruling: only independently established risk exits pass, a missing input never starts or worsens an exit, and an early AVOID must not hide a risk exit.
+
+The rule now:
+
+1. The row is scored again with each missing input at its most favourable value. RSI has no single best value, so a grid of 13 readings is scored. The highest overall score and confidence are kept: the best case, tagged `incomplete_best:<overall>,<confidence>`.
+2. Every risk rule needs a high risk score and a weak overall score or confidence, so a higher score can only turn a rule off. A risk rule that fires at the best case therefore fires whatever the missing inputs are.
+3. The exit that passes is the less severe of that rule's exit and the rules' own label. An AVOID reached early gives way to the risk exit established at the best case.
+4. If a filled row still cannot be read, or a stored row carries no best-case tag, nothing is established and no exit passes.
+
+The four risk branches are now one function, `_risk_rule`, with the same order, conditions and words; with the switch off every label is still 5.12.0's.
 
 A stored row is read by its tag (`incomplete_inputs:<names>` in `scoring_errors`). `derive_canonical_recommendation` does not look for raw inputs, because a page row never carried them.
 
@@ -67,7 +83,7 @@ The reviewer's release criterion, none of which is in this change:
 
 ## Tests
 
-`tests/test_scoring_missing_data_repair.py`, 21 tests.
+`tests/test_scoring_missing_data_repair.py`, 25 tests.
 
 | Tests | What they hold |
 |---|---|
@@ -76,15 +92,19 @@ The reviewer's release criterion, none of which is in this change:
 | R1 | Restrict changes no number. |
 | R2 | The reviewer's four cases. |
 | R3, R4 | A complete row keeps its label; a risk exit stands on an incomplete row. |
-| R5 | Over 300 seeded rows, no incomplete row carries a positive label or a score-based sale. |
+| R5 | Over 300 seeded rows, no incomplete row carries a positive label, a score-based sale or an exit worse than the rules' own; every exit that passes is the one a risk rule gives at the tagged best case. |
 | R6, R7 | A fund is asked for RSI only; a stored row is read by its tag. |
 | R8 | The audit of the other inputs, recorded. |
+| R9 | The reviewer's escalation case: risk unchanged, a missing ROE cannot turn REDUCE into SELL. |
+| R10 | An early AVOID cannot hide a risk exit established at the best case; without a risk rule the AVOID is withheld. |
+| R11 | The best case bounds the score and the confidence on 60+ seeded rows; a stored row without the tag establishes no exit. |
+| R12 | A filled row that still cannot be read establishes nothing. |
 
 ## Files
 
 | File | Change |
 |---|---|
-| `core/scoring.py` | 5.13.0. Four functions added, none removed. `compute_recommendation` takes two optional arguments that default to nothing. |
+| `core/scoring.py` | 5.13.0. Seven functions added, none removed. `compute_recommendation` takes three optional arguments that default to nothing; `compute_scores` one private keyword. |
 | `scripts/verify_deployment.py` | Manifest pin 5.12.0 -> 5.13.0. |
 | `tests/test_scoring_missing_data_repair.py` | New. |
 | `tests/test_scoring_score_only_hold.py`, `tests/test_de_label_truth.py` | Version pins. |
