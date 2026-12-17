@@ -64,3 +64,18 @@ Set the repository Variable `TFB_RESEARCH_IDENTITY=off`. The script then reads n
 2. When a previously linked identity splits (a quarantine, a conflict), each code gets its own id from its own anchor and records the old one in `prior_security_id`. A prior id is kept only by a component that holds every code now carrying it. `check_report` refuses a security of one code shared by another code.
 
 The config's `identity.security_id` and `publication.binds` text says so. New config SHA-256 below in the PR. 43 tests; the 5 new mutations and the 16 earlier ones are all caught.
+
+## ChatGPT's review (17 Dec): six corrections, script 1.0.1 and config 1.0.1
+
+| # | Finding | Correction |
+|---|---|---|
+| 1 | A reused ticker kept its old id despite another ISIN and disjoint dates | A prior id carries over only across a compatible episode: same ISIN and an overlapping valid span. Otherwise a new id, with the old one recorded |
+| 2 | A missing or duplicated pair decision still gave complete=True | The pair decisions must equal, exactly, the ISIN-group pairs derived from the list alone. Checked when decided and again from the episodes; otherwise nothing is published |
+| 3 | A January jump matched a July split across missing observations; two events matched one jump | The window counts exchange sessions (SPY's stored bars; 8,529 sessions from 1993). Matching is one to one, nearest first |
+| 4 | The bridge used approximate quantiles | Exact medians of the canonical-to-duplicate ratios, both directions, checked live (626 of 628 shared pairs reciprocal-consistent; the 2 others have an even count) |
+| 5 | The config changed while still at 1.0.0, and altered conventions passed I1 | Config 1.0.1 with a dated amendment record. The script pins its literal SHA-256, and any other bytes stop the run |
+| 6 | An ISIN in an exception reached the public log | A stop prints the script's own message, or only the type of any other error, with symbols and ISINs masked |
+
+Also: the switch screen (pairs without shared sessions) and the scale explanation (a constant ratio matched by accepted split factors) now feed the verdicts (review rather than unproven or conflict) and are recorded with each pair's split matching in the evidence.
+
+53 tests. All 21 mutations of the new rules and the earlier fixes are caught, run without bytecode caching.

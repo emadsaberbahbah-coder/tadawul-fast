@@ -1,10 +1,10 @@
 {
   "identity": {
     "episode": "An episode is one code over one effective-dated interval of one security: (security_id, symbol, valid_from, valid_to, role, decision_id).",
-    "security_id": "'RS' + the first 16 hex digits of SHA-256 of the anchor episode: its ISIN (or '-'), its code and its first valid session. Prior assignments are read from PUBLISHED runs only (episodes whose run has its research_identity_runs row) and bound. A prior id is kept only by a component that holds every code now carrying it: a linked component keeps it, and so does a single code that alone carries it; when a previously linked identity splits (a quarantine, a conflict), each code gets its own id from its own anchor and records the old one in prior_security_id. A security of one code is never shared by another code. A ticker string alone never carries an identity: a code can later belong to an unrelated issuer.",
+    "security_id": "'RS' + the first 16 hex digits of SHA-256 of the anchor episode: its ISIN (or '-'), its code and its first valid session. Prior assignments are read from PUBLISHED runs only (episodes whose run has its research_identity_runs row) and bound. A prior id carries over to a code only across a compatible, effective-dated episode: the same ISIN (both missing counts as the same) and a valid span that overlaps the prior episode's; a code now carrying another issuer's history (another ISIN, or disjoint dates) gets a new id and records the old one. A usable prior id is kept only by a component that holds every code now carrying it: a linked component keeps it, and so does a single code that alone carries it; when a previously linked identity splits, each code gets its own id from its own anchor and records the old one in prior_security_id. A security of one code is never shared by another code. A ticker string alone never carries an identity.",
     "change": "A later change is a new dated episode row with its own decision; nothing is overwritten or deleted."
   },
-  "version": "1.0.0",
+  "version": "1.0.1",
   "frozen_on": "2026-12-17",
   "status": "conventions frozen before any return; the script that applies them is reviewed against this file",
   "purpose": "Step 3 of the research programme: decide which provider codes are one security, record every decision with its evidence, and give every later step one row per security per session. It measures no return and ranks nothing.",
@@ -46,23 +46,28 @@
     "switch_screen": {
       "max_sessions": 5,
       "max_move_ln": 0.2231,
-      "status": "a review screen for codes without a shared session: it neither proves nor disproves continuity"
+      "status": "a review screen for codes without a shared session: it neither proves nor disproves continuity",
+      "applies": "to two codes with no shared valid session, one ending before the other begins: the gap counts exchange sessions from the older code's last valid session to the newer code's first; the move is ln(first close / last close); a move is also explained by an accepted split event of either code within three sessions of the switch whose factor offsets it within 2%. Passing makes the pair 'review', never 'linked'."
     },
     "split_match": {
       "implied_factor": "close(d-1) / close(d) x adj_close(d) / adj_close(d-1), so ordinary movement and distributions are allowed for",
       "factor_tolerance": 0.02,
       "locate_sessions": 3,
-      "status": "the window only locates a discrepancy; it never moves an event's economic effective date. A distribution on the same session can distort the implied factor: an event that does not match within tolerance is 'unexplained', never assumed matched."
+      "status": "the window only locates a discrepancy; it never moves an event's economic effective date. A distribution on the same session can distort the implied factor: an event that does not match within tolerance is 'unexplained', never assumed matched.",
+      "window": "three EXCHANGE sessions (the dates on which SPY has a bar as stored), not three observations: a jump months away never matches across missing observations",
+      "one_to_one": "an event takes at most one jump and a jump at most one event, nearest session first, then the smaller factor difference; a split-like jump that no event takes is unexplained"
     },
     "volume_agreement": {
       "tolerance": 0.01,
       "status": "a comparison diagnostic only"
     },
     "adjustment_bridge": {
-      "rule": "Two linked histories are combined (a session one code lacks filled from the other) only across a verified adjustment bridge: on the shared valid sessions the ratio of adjusted closes is constant, sd of ln(adj_a / adj_b) <= 0.001 over all N, and the other code's adjusted closes are rescaled by the median ratio, recorded.",
+      "rule": "Two linked histories are combined (a session one code lacks filled from the other) only across a verified adjustment bridge: on the shared valid sessions the ratio of adjusted closes is constant, sd of ln(adj_a / adj_b) <= 0.001 over all N with none missing, and the other code's adjusted closes are rescaled by the EXACT median of the canonical-to-duplicate ratios (the middle value, or the mean of the two middle values), recorded.",
       "without": "No verified bridge: the link stands (the security is counted once) but nothing is combined; the canonical code's own sessions only, the rest recorded as uncombined. Raw-close agreement alone never establishes continuity of adjusted prices."
     },
-    "split_evidence": "A code's split evidence is 'accepted' only when its latest finished splits fetch at the snapshot is 'ok' and was fetched at or after its accepted bars fetch. Missing, failed, unreadable, quarantined or stale (fetched before the bars) evidence is 'unknown': it cannot establish the absence of splits, and a code with unknown evidence is never 'consistent'."
+    "split_evidence": "A code's split evidence is 'accepted' only when its latest finished splits fetch at the snapshot is 'ok' and was fetched at or after its accepted bars fetch. Missing, failed, unreadable, quarantined or stale (fetched before the bars) evidence is 'unknown': it cannot establish the absence of splits, and a code with unknown evidence is never 'consistent'.",
+    "scale": "A constant scale difference (sd of the log close ratio <= 0.01 over the shared sessions) that a suffix product of either code's accepted split factors matches within 2% makes the pair 'review' rather than 'conflict'.",
+    "diagnostics": "The switch screen and the split matching of both codes are recorded in each pair's evidence."
   },
   "verdicts": {
     "linked": "Valid shared ISIN, class 'match', equal currency and country, compatible effective dates, and the agreement rule met; or an official corporate-action notice naming both codes and the switch date.",
@@ -117,6 +122,26 @@
     "research_security_episodes": "effective-dated episodes as above.",
     "research_identity_notices": "candidate and official notices with their source, as received."
   },
-  "privacy": "Symbols, ISINs and decisions live in BigQuery only. The public log and report print counts.",
-  "change_rule": "Before the first return a correction is a new version of this file with a dated note; after it this file cannot change."
+  "privacy": "Symbols, ISINs and decisions live in BigQuery only. The public log and report print counts. On a stop the log prints the script's own message, or only the type of any other error, with symbols and ISINs masked.",
+  "change_rule": "Before the first return a correction is a new version of this file with a dated note; after it this file cannot change.",
+  "amended_on": "2026-12-17",
+  "completeness": "The pair decisions must equal, exactly, the set of code pairs inside the list's ISIN groups derived from the list alone (ISINs trimmed and upper-cased): none missing, none extra, none twice. Otherwise nothing is published; 'complete' is never reported without it.",
+  "amendments": [
+    {
+      "version": "1.0.1",
+      "date": "2026-12-17",
+      "replaces_sha256": "2c6c75a78c6c161fe3e26266f62e03aae14d448986687d122170e731f8547123",
+      "why": "ChatGPT's review of #1277 (17 Dec, six corrections) and the automated review (two findings), before any run or return; the intermediate edit 41f334bb... kept the version 1.0.0 and is superseded by this dated amendment.",
+      "changes": [
+        "prior ids carry over only across compatible, effective-dated episodes; prior assignments from published runs only; a split identity gets distinct ids",
+        "the pair decisions must equal the list's ISIN-group pairs exactly",
+        "split matching counts exchange sessions and is one to one",
+        "the adjustment bridge uses the exact median of the canonical-to-duplicate ratios",
+        "the switch screen and the scale explanation feed the verdicts and are recorded",
+        "stops print safe messages only",
+        "the script pins this file by its literal SHA-256"
+      ],
+      "unchanged": "the attributes, class rule, agreement windows and tolerances, verdict meanings, quarantine propagation, canonical order, volume rules, bindings and tables"
+    }
+  ]
 }

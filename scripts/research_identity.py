@@ -57,6 +57,12 @@ ENV: GOOGLE_SHEETS_CREDENTIALS (the archive's service account), TFB_BQ_PROJECT, 
 TFB_BQ_LOCATION, TFB_RESEARCH_IDENTITY, GITHUB_RUN_ID, GITHUB_SHA.
 
 v1.0.0 (2026-12-17)  new, built against the frozen conventions of config/research_identity_v1.json.
+v1.0.1 (2026-12-17)  before its first run, ChatGPT's six corrections and the automated review's two findings,
+                     with config 1.0.1 pinned by its literal digest: prior ids only across compatible episodes
+                     and from published runs, distinct ids when an identity splits; the pair decisions equal the
+                     list's ISIN-group pairs exactly; split matching by exchange sessions, one to one; exact
+                     medians for the bridge; the switch screen and the scale explanation in the verdicts and the
+                     evidence; safe stop messages.
 """
 from __future__ import annotations
 
@@ -77,7 +83,7 @@ import capture_safety as cs          # same folder: a query read in full
 import research_history as rh        # same folder: the collector's tables
 import research_reconcile as rr      # same folder: the snapshot reader and the split bounds
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "research_identity_v1.json"
@@ -92,6 +98,7 @@ TABLE_NOTICES = "research_identity_notices"
 REF_FETCHES = "research_reference_fetches"     # research_reference.py
 SPLIT_EVENTS = "research_split_events"         # research_reference.py
 
+CONFIG_SHA256 = "72e285f27b2eed0eb8a9569f290372add0164593784af1495813da8dd1cef5de"   # config/research_identity_v1.json 1.0.1, literal
 VERDICTS = ("linked", "review", "insufficient", "unproven", "conflict")
 UNRESOLVED = ("review", "insufficient", "conflict")
 STATUSES = ("linked", "single", "quarantined")
@@ -100,6 +107,7 @@ STATUSES = ("linked", "single", "quarantined")
 AGREE_LN = math.log(1.005)
 MIN_SHARED, WINDOW, RECENT_SHARE, ALL_SHARE = 20, 60, 0.99, 0.90
 BRIDGE_SD = 0.001
+SWITCH_SESSIONS, SWITCH_MOVE_LN = 5, 0.2231
 FACTOR_LN = math.log(1.02)
 LOCATE = 3
 
@@ -153,6 +161,11 @@ SPECS = {
 }
 
 
+class Stop(RuntimeError):
+    """A stop whose message this script wrote: never data from the archive (1.0.1: the public log prints this
+    message, and only the type of any other error)."""
+
+
 def _out(msg: str) -> None:
     print(f"[research_identity v{__version__}] {msg}", file=sys.stderr, flush=True)
 
@@ -166,10 +179,15 @@ def sha_text(text: str) -> str:
 
 
 def load_config(path: Path = CONFIG_PATH) -> Tuple[Dict[str, Any], str]:
+    """The frozen conventions, by their literal digest (1.0.1, ChatGPT 17 Dec): a file whose bytes differ from the
+    pinned version stops the run before anything is read."""
     raw = path.read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    if sha != CONFIG_SHA256:
+        raise Stop("the conventions file is not the frozen version this script applies")
     cfg = json.loads(raw.decode("utf-8"))
     check_config(cfg)
-    return cfg, hashlib.sha256(raw).hexdigest()
+    return cfg, sha
 
 
 def check_config(cfg: Dict[str, Any]) -> None:
@@ -179,15 +197,15 @@ def check_config(cfg: Dict[str, Any]) -> None:
     if "ln(1.005)" not in str(ag.get("measure")) or "N >= 20" not in str(ag.get("rule")) \
             or "99% agreement over the last min(60, N)" not in str(ag.get("rule")) \
             or "90% over all N" not in str(ag.get("rule")):
-        raise RuntimeError("the config's agreement rule is not the one this script applies")
+        raise Stop("the config's agreement rule is not the one this script applies")
     if "0.001" not in str((ev.get("adjustment_bridge") or {}).get("rule")):
-        raise RuntimeError("the config's adjustment bridge is not the one this script applies")
+        raise Stop("the config's adjustment bridge is not the one this script applies")
     sm = ev.get("split_match") or {}
     if float(sm.get("factor_tolerance", -1)) != 0.02 or int(sm.get("locate_sessions", -1)) != LOCATE:
-        raise RuntimeError("the config's split matching is not the one this script applies")
+        raise Stop("the config's split matching is not the one this script applies")
     auth = (cfg.get("authority") or {}).get("registry") or {}
     if auth.get("sha256") != rr.sha_file(REGISTRY_PATH):
-        raise RuntimeError("the registry is not the one the config names")
+        raise Stop("the registry is not the one the config names")
 
 
 # --------------------------------------------------------------------- attributes
@@ -253,18 +271,25 @@ def agreement(ev: Dict[str, Any]) -> str:
     return "met" if recent >= RECENT_SHARE * nw else "review_band"
 
 
-def verdict(attrs: Dict[str, Any], ev: Dict[str, Any]) -> Tuple[str, str]:
-    """(verdict, rule) of one pair, by the frozen conventions. Official notices: none are held in v1.0.0."""
+def verdict(attrs: Dict[str, Any], ev: Dict[str, Any], diag: Optional[Dict[str, Any]] = None) -> Tuple[str, str]:
+    """(verdict, rule) of one pair, by the frozen conventions. Official notices: none are held in this version.
+    diag (1.0.1, ChatGPT 17 Dec): the switch screen of a pair without shared sessions and whether accepted split
+    events explain a constant scale difference; both decide between their two verdicts and are recorded."""
+    diag = diag or {}
     ag = agreement(ev)
     if not attrs["currency_equal"] or not attrs["country_equal"]:
         return ("conflict", "unequal currency or country") if ag != "none" else ("unproven", "no shared valid session")
     if attrs["class"] == "conflict":
         return ("conflict", "class conflict") if ag != "none" else ("unproven", "no shared valid session")
     if ag == "none":
+        if (diag.get("switch") or {}).get("passes"):
+            return "review", "a switch that passes the switch screen, without an official notice"
         return "unproven", "no shared valid session"
     if ag == "insufficient":
         return "insufficient", "1 to 19 shared valid sessions"
     if ag == "below":
+        if diag.get("scale_explained"):
+            return "review", "a constant scale difference that accepted split events may explain"
         return "conflict", "below 90% agreement over all shared sessions"
     if ag == "review_band":
         return "review", "the 90% band: below 99% over the recent window"
@@ -275,14 +300,15 @@ def verdict(attrs: Dict[str, Any], ev: Dict[str, Any]) -> Tuple[str, str]:
     return "linked", "valid ISIN, class match, currency and country equal, agreement met"
 
 
-def bridge(ev: Dict[str, Any]) -> Optional[float]:
-    """The verified adjustment bridge - the median of adj_close(b) / adj_close(a) on the shared sessions when
-    that ratio is constant (sd of its log <= 0.001, none missing, N >= 20) - or None. episodes() turns it into
-    canonical / duplicate."""
-    sd, med, missing = ev.get("sd_adj"), ev.get("median_adj"), int(ev.get("adj_missing") or 0)
-    if sd is None or med is None or missing or int(ev.get("n") or 0) < MIN_SHARED:
+def bridge(ev: Dict[str, Any]) -> Optional[Dict[str, float]]:
+    """The verified adjustment bridge, or None: when the ratio of adjusted closes is constant on the shared sessions
+    (sd of its log <= 0.001, none missing, N >= 20), the EXACT medians of adj_a / adj_b ('ab') and adj_b / adj_a
+    ('ba') - each the median of its own ratios (1.0.1, ChatGPT 17 Dec). episodes() takes canonical / duplicate."""
+    sd, missing = ev.get("sd_adj"), int(ev.get("adj_missing") or 0)
+    ab, ba = _num(ev.get("median_adj_ab")), _num(ev.get("median_adj_ba"))
+    if sd is None or ab is None or ba is None or missing or int(ev.get("n") or 0) < MIN_SHARED:
         return None
-    return float(med) if float(sd) <= BRIDGE_SD else None
+    return {"ab": ab, "ba": ba} if float(sd) <= BRIDGE_SD else None
 
 
 # --------------------------------------------------------------------- the graph
@@ -342,45 +368,91 @@ def canonical(members: Sequence[Dict[str, Any]]) -> str:
     return sorted(members, key=lambda m: (not consistency(m), m["symbol"]))[0]["symbol"]
 
 
-def match_events(rows: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]],
+def _session_at(sessions: Sequence[str], day: str) -> int:
+    """The index of the first exchange session on or after day."""
+    lo, hi = 0, len(sessions)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if sessions[mid] < day:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def match_events(rows: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]], sessions: Sequence[str],
                  up: float = rr.SPLIT_UP, down: float = rr.SPLIT_DOWN, still: float = rr.ADJ_STILL) -> Tuple[int, int, int]:
-    """(events, matched, unexplained jumps) of one code. rows: its valid observations in date order with
-    close and adj_close; events: its accepted split events {date, new_shares, old_shares}. An event matches
-    when, within LOCATE sessions of its date, the implied factor close(d-1)/close(d) x adj(d)/adj(d-1) is
-    within 2% of new/old. A split-like jump (close ratio beyond the reconcile bounds, adjusted close still)
-    with no event within LOCATE sessions is unexplained. The window only locates; it moves no date."""
-    dates = [r["date"] for r in rows]
-    implied: List[Optional[float]] = [None]
-    jump: List[bool] = [False]
+    """(events, matched, unexplained jumps) of one code. rows: its valid observations in date order with close and
+    adj_close; events: its accepted split events {date, new_shares, old_shares}; sessions: the exchange sessions
+    (the dates on which SPY has a bar as stored, the registry's calendar). 1.0.1 (ChatGPT, 17 Dec): the locating
+    window counts EXCHANGE sessions, not observations, so a jump months away cannot match across missing
+    observations; and matching is one to one - an event takes at most one jump and a jump at most one event,
+    nearest first. An event matches a jump whose implied factor close(prev)/close(d) x adj(d)/adj(prev) is within
+    2% of new/old and whose session lies within three sessions of the event's. A split-like jump (close ratio
+    beyond the reconcile bounds, adjusted close still) that no event takes is unexplained. The window only
+    locates; it moves no date."""
+    cand: List[Tuple[int, float, int, int]] = []
+    jumps: List[int] = []
+    at = [_session_at(sessions, r["date"]) for r in rows]
     for i in range(1, len(rows)):
         c0, c1, a0, a1 = (rows[i - 1].get("close"), rows[i].get("close"), rows[i - 1].get("adj_close"), rows[i].get("adj_close"))
-        if c0 and c1 and a0 and a1 and c0 > 0 and c1 > 0 and a0 > 0 and a1 > 0:
-            implied.append((c0 / c1) * (a1 / a0))
-            r = c1 / c0
-            jump.append((r > up or r < down) and abs(a1 / a0 - 1.0) < still)
-        else:
-            implied.append(None)
-            jump.append(False)
+        if not (c0 and c1 and a0 and a1 and c0 > 0 and c1 > 0 and a0 > 0 and a1 > 0):
+            continue
+        implied = (c0 / c1) * (a1 / a0)
+        r = c1 / c0
+        if (r > up or r < down) and abs(a1 / a0 - 1.0) < still:
+            jumps.append(i)
+        for j, ev in enumerate(events):
+            k = _session_at(sessions, str(ev["date"]))
+            dist = abs(at[i] - k)
+            diff = abs(math.log(implied) - math.log(float(ev["new_shares"]) / float(ev["old_shares"])))
+            if dist <= LOCATE and diff <= FACTOR_LN:
+                cand.append((dist, diff, j, i))
+    used_e: Set[int] = set()
+    used_r: Set[int] = set()
+    for dist, diff, j, i in sorted(cand):
+        if j not in used_e and i not in used_r:
+            used_e.add(j)
+            used_r.add(i)
+    unexplained = sum(1 for i in jumps if i not in used_r)
+    return len(events), len(used_e), unexplained
 
-    def at(day: str) -> int:
-        lo, hi = 0, len(dates)
-        while lo < hi:
-            mid = (lo + hi) // 2
-            if dates[mid] < day:
-                lo = mid + 1
-            else:
-                hi = mid
-        return lo
-    matched, near = 0, set()
-    for ev in events:
-        k = at(str(ev["date"]))
-        factor = float(ev["new_shares"]) / float(ev["old_shares"])
-        window = range(max(1, k - LOCATE), min(len(rows), k + LOCATE + 1))
-        near.update(window)
-        if any(implied[i] is not None and abs(math.log(implied[i]) - math.log(factor)) <= FACTOR_LN for i in window):
-            matched += 1
-    unexplained = sum(1 for i, j in enumerate(jump) if j and i not in near)
-    return len(events), matched, unexplained
+
+def switch_screen(early: Dict[str, Any], late: Dict[str, Any], sessions: Sequence[str],
+                  events: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The switch screen of two codes without a shared valid session (a review screen: it neither proves nor
+    disproves continuity). early ends before late begins. Passes when late's first valid session is within five
+    exchange sessions of early's last and its first close is within ln(1.25) of early's last close, or the move is
+    explained by an accepted split event of either code located within three sessions of the switch."""
+    out: Dict[str, Any] = {"applies": False, "passes": False}
+    e_last, l_first = early.get("last"), late.get("first")
+    e_close, l_close = _num(early.get("last_close")), _num(late.get("first_close"))
+    if not (e_last and l_first and e_last < l_first and e_close and l_close and e_close > 0 and l_close > 0):
+        return out
+    gap = _session_at(sessions, l_first) - _session_at(sessions, e_last)
+    move = math.log(l_close / e_close)
+    k = _session_at(sessions, l_first)
+    explained = any(abs(_session_at(sessions, str(ev["date"])) - k) <= LOCATE
+                    and abs(move + math.log(float(ev["new_shares"]) / float(ev["old_shares"]))) <= FACTOR_LN
+                    for ev in events)
+    out.update({"applies": True, "sessions": gap, "move_ln": round(move, 6), "split_explained": explained,
+                "passes": gap <= SWITCH_SESSIONS and (abs(move) <= SWITCH_MOVE_LN or explained)})
+    return out
+
+
+def scale_explained(ev: Dict[str, Any], events: Sequence[Dict[str, Any]]) -> bool:
+    """A constant scale difference (sd of the log close ratio <= 0.01) that a suffix product of a code's accepted
+    split factors explains within 2%: a history adjusted for splits the other is not."""
+    sd, med = _num(ev.get("sd_log_ratio")), _num(ev.get("median_log_ratio"))
+    if sd is None or med is None or sd > 0.01 or not events:
+        return False
+    factors = [math.log(float(e["new_shares"]) / float(e["old_shares"]))
+               for e in sorted(events, key=lambda e: str(e["date"]))]
+    for i in range(len(factors)):
+        total = sum(factors[i:])
+        if abs(abs(med) - abs(total)) <= FACTOR_LN:
+            return True
+    return False
 
 
 # --------------------------------------------------------------------- ids and episodes
@@ -389,16 +461,33 @@ def security_id(isin: Any, code: str, first: Any) -> str:
     return "RS" + hashlib.sha256(anchor.encode("utf-8")).hexdigest()[:16]
 
 
-def episodes(names: Sequence[Dict[str, Any]], pairs: Sequence[Dict[str, Any]], prior: Dict[str, str]) -> List[Dict[str, Any]]:
+def compatible(prior_ep: Dict[str, Any], name: Dict[str, Any]) -> bool:
+    """1.0.1 (ChatGPT, 17 Dec - ticker reuse): a prior id carries over to a code only across a compatible,
+    effective-dated episode: the same ISIN (both missing counts as the same) and a valid span that overlaps the
+    prior episode's. A code now carrying another issuer's history - another ISIN, or disjoint dates - is new."""
+    if _norm(prior_ep.get("isin")) != _norm(name.get("isin")):
+        return False
+    pf, pt, nf, nt = prior_ep.get("valid_from"), prior_ep.get("valid_to"), name.get("first"), name.get("last")
+    if not (pf and pt and nf and nt):
+        return not (pf or pt or nf or nt)
+    return max(str(pf), str(nf)) <= min(str(pt), str(nt))
+
+
+def episodes(names: Sequence[Dict[str, Any]], pairs: Sequence[Dict[str, Any]],
+             prior: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
     """One episode a list name. names: {symbol, isin, first, last, split_evidence, events, matched, unexplained}.
-    A linked component is one security: its id is the anchor member's prior id if it has one, else any member's
-    prior id (alphabetical), else new from its anchor (the earliest first valid session, then the code)."""
+    prior: symbol -> its latest published episode {security_id, isin, valid_from, valid_to}. A linked component is
+    one security: its id is the anchor member's usable prior id, else another member's (alphabetical), else new
+    from its anchor (the earliest first valid session, then the code). A prior id is usable only across a
+    compatible episode, and only by a component that holds every code now carrying it."""
     by = {n["symbol"]: n for n in names}
+    displaced = {s: str(p["security_id"]) for s, p in prior.items() if s in by}
+    prior = {s: str(p["security_id"]) for s, p in prior.items() if s in by and compatible(p, by[s])}
     status, root = resolve(by.keys(), pairs)
     comp: Dict[str, List[str]] = {}
     for s, r in root.items():
         comp.setdefault(r, []).append(s)
-    bridges: Dict[Tuple[str, str], Optional[float]] = {}
+    bridges: Dict[Tuple[str, str], Optional[Dict[str, float]]] = {}
     for p in pairs:
         if p["verdict"] == "linked":
             bridges[(p["symbol_a"], p["symbol_b"])] = p.get("bridge")
@@ -430,13 +519,13 @@ def episodes(names: Sequence[Dict[str, Any]], pairs: Sequence[Dict[str, Any]], p
             b = None
             if role == "duplicate":
                 key = (min(s, canon), max(s, canon))
-                b = bridges.get(key)
-                if b is not None and key[1] == s:              # stored as adj_b / adj_a; kept as canonical / duplicate
-                    b = 1.0 / b
+                med = bridges.get(key)
+                if med is not None:                             # canonical / duplicate, the exact median of its own ratios
+                    b = med["ab"] if key[0] == canon else med["ba"]
             out.append({"security_id": this, "symbol": s, "isin": n.get("isin"), "valid_from": n.get("first"),
                         "valid_to": n.get("last"), "role": role, "status": st,
                         "combined": (b is not None) if role == "duplicate" else None, "bridge": b,
-                        "prior_security_id": prior[s] if s in prior and prior[s] != this else None})
+                        "prior_security_id": displaced[s] if s in displaced and displaced[s] != this else None})
     return out
 
 
@@ -475,14 +564,16 @@ FROM {t.ref(REF_FETCHES, 'sf')} WHERE sf.part = 'splits'"""
 def _published_episodes(t: rr.Tables) -> str:
     """Episodes of PUBLISHED runs only: a run's row in research_identity_runs is written last and certifies its
     inputs, so episodes appended by a run that never wrote its row are not prior assignments (Codex, 17 Dec)."""
-    return (f"pub AS (SELECT ep.symbol, ep.security_id, ep.identity_run, ru.decided_at FROM {t.ref(TABLE_EPISODES, 'ep')} "
+    return (f"pub AS (SELECT ep.symbol, ep.security_id, ep.isin, CAST(ep.valid_from AS STRING) AS valid_from, "
+            f"CAST(ep.valid_to AS STRING) AS valid_to, ep.identity_run, ru.decided_at FROM {t.ref(TABLE_EPISODES, 'ep')} "
             f"JOIN {t.ref(TABLE_RUNS, 'ru')} ON ru.identity_run = ep.identity_run)")
 
 
 def sql_prior(t: rr.Tables) -> str:
     return f"""WITH {_published_episodes(t)}
-SELECT symbol, ARRAY_AGG(security_id ORDER BY decided_at DESC, identity_run DESC LIMIT 1)[OFFSET(0)] AS security_id
-FROM pub GROUP BY symbol ORDER BY symbol"""
+SELECT symbol, security_id, isin, valid_from, valid_to FROM (
+  SELECT pub.*, ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY decided_at DESC, identity_run DESC) AS rn FROM pub)
+WHERE rn = 1 ORDER BY symbol"""
 
 
 def sql_prior_digest(t: rr.Tables) -> str:
@@ -519,6 +610,21 @@ b AS (SELECT gl.isin, x.symbol, x.date, x.close, x.adj_close, x.volume
       JOIN gl ON gl.symbol = x.symbol JOIN g ON g.isin = gl.isin WHERE x.close > 0 AND x.volume > 0)"""
 
 
+def _median(arr: str) -> str:
+    """The exact median of a sorted array: the middle value, or the mean of the two middle values (1.0.1)."""
+    return (f"(SELECT AVG(v) FROM UNNEST({arr}) AS v WITH OFFSET o "
+            f"WHERE o IN (DIV(ARRAY_LENGTH({arr}) - 1, 2), DIV(ARRAY_LENGTH({arr}), 2)))")
+
+
+def sql_sessions(t: rr.Tables) -> str:
+    """The exchange sessions: the dates on which SPY has a bar as stored (the registry's calendar), from its
+    accepted fetch."""
+    return f"""WITH a AS (SELECT ARRAY_AGG(fe.fetch_id ORDER BY fe.fetched_at DESC, fe.fetch_id DESC LIMIT 1)[OFFSET(0)] AS fetch_id
+           FROM {t.ref(rh.TABLE_FETCHES, 'fe')} WHERE fe.track = 'fund' AND fe.symbol = 'SPY.US' AND fe.status = 'ok')
+SELECT CAST(fb.date AS STRING) AS date FROM {t.ref(rh.TABLE_FUND_BARS, 'fb')} JOIN a ON fb.fetch_id = a.fetch_id
+WHERE fb.symbol = 'SPY.US' AND fb.close > 0 ORDER BY fb.date"""
+
+
 def sql_pairs(t: rr.Tables, list_id: str) -> str:
     """Every code pair inside an ISIN group, with the shared-session evidence (none when they share nothing)."""
     return f"""WITH {_group_cte(t, list_id)},
@@ -531,12 +637,14 @@ sh AS (SELECT x.isin, x.symbol AS symbol_a, y.symbol AS symbol_b,
               ROW_NUMBER() OVER (PARTITION BY x.isin, x.symbol, y.symbol ORDER BY x.date DESC) AS rn
        FROM b x JOIN b y ON y.isin = x.isin AND x.symbol < y.symbol AND y.date = x.date),
 ov AS (SELECT isin, symbol_a, symbol_b, COUNT(*) AS n, COUNTIF(ag) AS agree, COUNTIF(ag AND rn <= {WINDOW}) AS agree_recent,
-              APPROX_QUANTILES(lr, 2)[OFFSET(1)] AS median_log_ratio, STDDEV(lr) AS sd_log_ratio,
-              EXP(APPROX_QUANTILES(la, 2 IGNORE NULLS)[SAFE_OFFSET(1)]) AS median_adj, STDDEV(la) AS sd_adj,
-              COUNTIF(la IS NULL) AS adj_missing, COUNTIF(vag) AS volume_agree
+              ARRAY_AGG(lr ORDER BY lr) AS lrs, STDDEV(lr) AS sd_log_ratio,
+              ARRAY_AGG(IF(la IS NULL, NULL, EXP(-la)) IGNORE NULLS ORDER BY EXP(-la)) AS abs_,
+              ARRAY_AGG(IF(la IS NULL, NULL, EXP(la)) IGNORE NULLS ORDER BY EXP(la)) AS bas,
+              STDDEV(la) AS sd_adj, COUNTIF(la IS NULL) AS adj_missing, COUNTIF(vag) AS volume_agree
        FROM sh GROUP BY 1, 2, 3)
 SELECT pr.isin, pr.symbol_a, pr.symbol_b, IFNULL(ov.n, 0) AS n, IFNULL(ov.agree, 0) AS agree,
-       IFNULL(ov.agree_recent, 0) AS agree_recent, ov.median_log_ratio, ov.sd_log_ratio, ov.median_adj, ov.sd_adj,
+       IFNULL(ov.agree_recent, 0) AS agree_recent, {_median('ov.lrs')} AS median_log_ratio, ov.sd_log_ratio,
+       {_median('ov.abs_')} AS median_adj_ab, {_median('ov.bas')} AS median_adj_ba, ov.sd_adj,
        IFNULL(ov.adj_missing, 0) AS adj_missing, IFNULL(ov.volume_agree, 0) AS volume_agree
 FROM pr LEFT JOIN ov USING (isin, symbol_a, symbol_b) ORDER BY pr.isin, pr.symbol_a, pr.symbol_b"""
 
@@ -576,7 +684,7 @@ def _num(v: Any) -> Optional[float]:
 
 def _single(rows: List[Dict[str, Any]], what: str) -> Dict[str, Any]:
     if len(rows) != 1:
-        raise RuntimeError(f"the archive did not answer one row for {what}")
+        raise Stop(f"the archive did not answer one row for {what}")
     return rows[0]
 
 
@@ -586,17 +694,17 @@ def bind_inputs(query: Callable[[str], List[Dict[str, Any]]], project: str, data
     t = rr.Tables(project, dataset, at)
     for table in (rr.TABLE_RECON, REF_FETCHES, SPLIT_EVENTS):
         if not present(table):
-            raise RuntimeError(f"an input table is not there yet: {table}")
+            raise Stop(f"an input table is not there yet: {table}")
     rec = _single(query(sql_reconcile(t)), "the reconcile publication")
     blocks = [b for b in str(rec.get("blocks") or "").split(",") if b]
     if "integrity" in blocks:
-        raise RuntimeError("the latest reconcile publication has integrity issues")
+        raise Stop("the latest reconcile publication has integrity issues")
     list_id = str(rec.get("list_id") or "")
     now = _single(query(sql_accepted_digest(t, list_id)), "the accepted bar fetches")
     then_t = rr.Tables(project, dataset, str(rec.get("snapshot_at") or ""))
     then = _single(query(sql_accepted_digest(then_t, list_id)), "the accepted bar fetches at the reconciliation")
     if (str(now.get("digest")), int(now.get("n") or 0)) != (str(then.get("digest")), int(then.get("n") or 0)):
-        raise RuntimeError("the accepted bar fetches changed since the reconciliation: nothing is certified")
+        raise Stop("the accepted bar fetches changed since the reconciliation: nothing is certified")
     splits = _single(query(sql_split_outcomes(t)), "the splits fetch outcomes")
     prior_d = (_single(query(sql_prior_digest(t)), "prior episodes")
                if present(TABLE_EPISODES) and present(TABLE_RUNS) else {"n": 0, "digest": sha_text("")})
@@ -621,8 +729,12 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     names = query(sql_names(t, list_id))
     by = {str(n["symbol"]): dict(n, symbol=str(n["symbol"])) for n in names}
     if len(by) != len(names):
-        raise RuntimeError("the names list holds a code twice")
+        raise Stop("the names list holds a code twice")
     pairs_ev = query(sql_pairs(t, list_id))
+    check_pair_set(by, pairs_ev)
+    sessions = [str(r["date"]) for r in query(sql_sessions(t))]
+    if len(sessions) < 250 or sessions != sorted(set(sessions)):
+        raise Stop("the exchange calendar (SPY's stored bars) is missing or not in order")
     ev_rows = query(sql_split_evidence(t, list_id))
     fetches = sorted({str(r["split_fetch"]) for r in ev_rows if r.get("accepted") in (True, "true")})
     events: Dict[str, List[Dict[str, Any]]] = {}
@@ -634,31 +746,66 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     for r in query(sql_member_rows(t, list_id)):
         rows.setdefault(str(r["symbol"]), []).append({"date": r["date"], "close": _num(r.get("close")),
                                                       "adj_close": _num(r.get("adj_close"))})
+    for s, rs in rows.items():
+        if s in by and rs:
+            by[s]["first_close"], by[s]["last_close"] = rs[0]["close"], rs[-1]["close"]
     for r in ev_rows:
         s = str(r["symbol"])
         m = by[s]
         m["split_evidence"] = "accepted" if r.get("accepted") in (True, "true") else "unknown"
         m["split_status"] = r.get("split_status")
         if m["split_evidence"] == "accepted":
-            m["events"], m["matched"], m["unexplained"] = match_events(rows.get(s, []), events.get(s, []))
+            m["events"], m["matched"], m["unexplained"] = match_events(rows.get(s, []), events.get(s, []), sessions)
     pairs = []
     for p in pairs_ev:
         a, b = by[str(p["symbol_a"])], by[str(p["symbol_b"])]
-        ev = {k: p.get(k) for k in ("n", "agree", "agree_recent", "median_log_ratio", "sd_log_ratio", "median_adj",
-                                     "sd_adj", "adj_missing", "volume_agree")}
+        ev = {k: p.get(k) for k in ("n", "agree", "agree_recent", "median_log_ratio", "sd_log_ratio", "median_adj_ab",
+                                     "median_adj_ba", "sd_adj", "adj_missing", "volume_agree")}
+        accepted = [e for m in (a, b) if m.get("split_evidence") == "accepted" for e in events.get(m["symbol"], [])]
+        early, late = sorted((a, b), key=lambda m: (m.get("first") or "9999-99-99", m["symbol"]))
+        diag = {"switch": switch_screen(early, late, sessions, accepted) if int(ev.get("n") or 0) == 0 else {"applies": False},
+                "scale_explained": scale_explained(ev, events.get(a["symbol"], []) if a.get("split_evidence") == "accepted" else [])
+                or scale_explained(ev, events.get(b["symbol"], []) if b.get("split_evidence") == "accepted" else [])}
         attrs = attributes(a, b)
-        v, rule = verdict(attrs, ev)
-        evidence = {"attributes": attrs, "shared": ev, "agreement": agreement(ev),
+        v, rule = verdict(attrs, ev, diag)
+        evidence = {"attributes": attrs, "shared": ev, "agreement": agreement(ev), "diagnostics": diag,
                     "spans": {"a": [a.get("first"), a.get("last")], "b": [b.get("first"), b.get("last")]},
-                    "split_evidence": {"a": a.get("split_evidence"), "b": b.get("split_evidence")},
+                    "split_evidence": {m_: {k: by[sym].get(k) for k in ("split_evidence", "events", "matched", "unexplained")}
+                                       for m_, sym in (("a", a["symbol"]), ("b", b["symbol"]))},
                     "volume_basis": {"a": f"provider, split-adjusted as of {a.get('bars_at')}",
                                      "b": f"provider, split-adjusted as of {b.get('bars_at')}"}}
         pairs.append({"isin": _norm(p["isin"]), "symbol_a": a["symbol"], "symbol_b": b["symbol"], "verdict": v,
                       "rule": rule, "bridge": bridge(ev) if v == "linked" else None, "evidence": evidence})
-    prior = {str(r["symbol"]): str(r["security_id"]) for r in prior_rows}
+    prior = {str(r["symbol"]): {"security_id": str(r["security_id"]), "isin": r.get("isin"),
+                                "valid_from": r.get("valid_from"), "valid_to": r.get("valid_to")} for r in prior_rows}
     eps = episodes(list(by.values()), pairs, prior)
     report = make_report(by, pairs, eps)
     return pairs, eps, report
+
+
+def expected_pairs(names: Iterable[Dict[str, Any]]) -> Set[Tuple[str, str, str]]:
+    """Every code pair inside an ISIN group, derived from the list alone (1.0.1, ChatGPT 17 Dec): the pair
+    decisions must equal this set exactly - none missing, none extra, none twice."""
+    groups: Dict[str, List[str]] = {}
+    for n in names:
+        isin = _norm(n.get("isin"))
+        if isin:
+            groups.setdefault(isin, []).append(str(n["symbol"]))
+    out = set()
+    for isin, codes in groups.items():
+        codes = sorted(codes)
+        for i in range(len(codes)):
+            for j in range(i + 1, len(codes)):
+                out.add((isin, codes[i], codes[j]))
+    return out
+
+
+def check_pair_set(by: Dict[str, Dict[str, Any]], pairs: Sequence[Dict[str, Any]]) -> None:
+    got = [(_norm(p.get("isin")), str(p.get("symbol_a")), str(p.get("symbol_b"))) for p in pairs]
+    if len(got) != len(set(got)):
+        raise Stop("a pair decision appears twice")
+    if set(got) != expected_pairs(by.values()):
+        raise Stop("the pair decisions do not cover the ISIN groups exactly")
 
 
 def make_report(by: Dict[str, Dict[str, Any]], pairs: Sequence[Dict[str, Any]],
@@ -685,31 +832,38 @@ def make_report(by: Dict[str, Dict[str, Any]], pairs: Sequence[Dict[str, Any]],
         "split_evidence": {k: count(s for s in by.values() if s.get("split_evidence") == k) for k in ("accepted", "unknown")},
         "remapped": count(e for e in eps if e.get("prior_security_id")),
     }
-    rep["complete"] = (len(eps) == len(by) and all(p["verdict"] in VERDICTS for p in pairs))
+    got = [(p["isin"], p["symbol_a"], p["symbol_b"]) for p in pairs]
+    rep["complete"] = (len(eps) == len(by) and all(p["verdict"] in VERDICTS for p in pairs)
+                       and len(got) == len(set(got)) and set(got) == expected_pairs(by.values()))
     rep["clear"] = rep["status"]["quarantined"] == 0
     return rep
 
 
 def check_report(rep: Dict[str, Any], pairs: Sequence[Dict[str, Any]], eps: Sequence[Dict[str, Any]]) -> None:
-    """The parts must agree, or nothing is published."""
-    if sum(rep["verdicts"].values()) != len(pairs) or sum(rep["class"].values()) != len(pairs):
-        raise RuntimeError("the verdicts do not add up to the pairs")
-    if sum(rep["status"].values()) != rep["names"] or len(eps) != rep["names"]:
-        raise RuntimeError("the episodes do not add up to the names")
+    """The parts must agree, or nothing is published. The expected pairs are derived again from the episodes."""
     if len({e["symbol"] for e in eps}) != len(eps):
-        raise RuntimeError("a name has two episodes")
+        raise Stop("a name has two episodes")
+    got = [(p["isin"], p["symbol_a"], p["symbol_b"]) for p in pairs]
+    if len(got) != len(set(got)) or set(got) != expected_pairs(eps) or not rep.get("complete"):
+        raise Stop("the pair decisions are not exactly the ISIN groups' pairs")
+    if sum(rep["verdicts"].values()) != len(pairs) or sum(rep["class"].values()) != len(pairs):
+        raise Stop("the verdicts do not add up to the pairs")
+    if sum(rep["status"].values()) != rep["names"] or len(eps) != rep["names"]:
+        raise Stop("the episodes do not add up to the names")
+    if len({e["symbol"] for e in eps}) != len(eps):
+        raise Stop("a name has two episodes")
     by_sec: Dict[str, Set[str]] = {}
     for e in eps:
         by_sec.setdefault(e["security_id"], set()).add(e["status"])
     if any(len(v) != 1 for v in by_sec.values()):
-        raise RuntimeError("a security mixes statuses")
+        raise Stop("a security mixes statuses")
     if any(e["status"] == "quarantined" and e["role"] != "sole" for e in eps):
-        raise RuntimeError("a quarantined code is part of a combined security")
+        raise Stop("a quarantined code is part of a combined security")
     codes: Dict[str, int] = {}
     for e in eps:
         codes[e["security_id"]] = codes.get(e["security_id"], 0) + 1
     if any(e["role"] == "sole" and codes[e["security_id"]] != 1 for e in eps):
-        raise RuntimeError("a security of one code is shared by another code")
+        raise Stop("a security of one code is shared by another code")
 
 
 _SYMBOL = re.compile(r"[A-Za-z0-9^][A-Za-z0-9._\-]*\.US\b")
@@ -750,10 +904,21 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         else:
             _out("not recorded (no --write)")
         return 0
-    except Exception as exc:  # noqa: BLE001 - a public log never carries a symbol
-        _out("stopped: " + _SYMBOL.sub("<symbol>", f"{type(exc).__name__}: {exc}")[:300])
+    except Exception as exc:  # noqa: BLE001 - a public log never carries a symbol or an ISIN
+        _out("stopped: " + safe_error(exc))
         _out("at " + rh.where(exc))
         return 1
+
+
+_ISIN_ANY = re.compile(r"\b[A-Za-z]{2}[A-Za-z0-9]{9}[0-9]\b")
+
+
+def safe_error(exc: BaseException) -> str:
+    """1.0.1 (ChatGPT, 17 Dec: an ISIN in an exception reached the public log): a Stop prints its own message,
+    which this script wrote; any other error prints its type only. Symbols and ISINs are masked either way."""
+    text = (f"{type(exc).__name__}: {exc}" if isinstance(exc, Stop)
+            else f"{type(exc).__name__} (its text is not printed: it may hold archive data)")
+    return _ISIN_ANY.sub("<isin>", _SYMBOL.sub("<symbol>", text))[:300]
 
 
 def summary(rep: Dict[str, Any]) -> List[str]:

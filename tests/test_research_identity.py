@@ -35,12 +35,24 @@ ISIN_B = isin_of("USZQ0000002")
 
 
 # --------------------------------------------------------------------------- I1 the config is the frozen one
+def test_i1_altered_conventions_never_load(tmp_path):
+    """ChatGPT, 17 Dec: altered conventions passed I1. The script pins the file's literal digest."""
+    raw = (ROOT / "config" / "research_identity_v1.json").read_text(encoding="utf-8")
+    for change in (raw.replace("<= 0.001", "<= 0.01"), raw.replace('"version": "1.0.1"', '"version": "1.0.2"'), raw + " "):
+        f = tmp_path / "c.json"
+        f.write_text(change, encoding="utf-8")
+        with pytest.raises(ri.Stop, match="not the frozen version"):
+            ri.load_config(f)
+    assert re.search(r'CONFIG_SHA256 = "[0-9a-f]{64}"', (ROOT / "scripts" / "research_identity.py").read_text())
+
+
 def test_i1_the_config_is_frozen_and_checked():
     cfg, sha = ri.load_config()
     raw = (ROOT / "config" / "research_identity_v1.json").read_bytes()
     assert sha == hashlib.sha256(raw).hexdigest()
     assert cfg["authority"]["registry"]["sha256"] == rr.sha_file(rr.REGISTRY_PATH)
-    assert cfg["version"] == "1.0.0" and cfg["frozen_on"] == "2026-12-17"
+    assert cfg["version"] == "1.0.1" and cfg["frozen_on"] == "2026-12-17" and sha == ri.CONFIG_SHA256
+    assert cfg["amendments"][-1]["replaces_sha256"].startswith("2c6c75a7")
     bad = json.loads(raw)
     bad["evidence"]["agreement"]["rule"] = bad["evidence"]["agreement"]["rule"].replace("99%", "95%")
     with pytest.raises(RuntimeError, match="agreement rule"):
@@ -169,17 +181,45 @@ def series(closes, adjs, start=dt.date(2024, 1, 1)):
     return out
 
 
+def weekdays(start=dt.date(2023, 1, 2), n=600):
+    out, d = [], start
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += dt.timedelta(days=1)
+    return out
+
+
+SESS = weekdays()
+
+
 def test_i5_a_split_with_a_distribution_is_matched():
     """ChatGPT's example: 2-for-1 with closes 100 and 52 and the adjusted close up 4%: implied factor 2."""
     rows = series([100.0] * 10 + [52.0] * 10, [50.0] * 10 + [52.0] * 10)
     day = rows[10]["date"]
-    assert ri.match_events(rows, [{"date": day, "new_shares": 2, "old_shares": 1}]) == (1, 1, 0)
+    assert ri.match_events(rows, [{"date": day, "new_shares": 2, "old_shares": 1}], SESS) == (1, 1, 0)
     late = rows[12]["date"]                                                   # the provider's date two sessions late
-    assert ri.match_events(rows, [{"date": late, "new_shares": 2, "old_shares": 1}]) == (1, 1, 0)
+    assert ri.match_events(rows, [{"date": late, "new_shares": 2, "old_shares": 1}], SESS) == (1, 1, 0)
     far = rows[15]["date"]                                                    # five sessions away: not located
-    assert ri.match_events(rows, [{"date": far, "new_shares": 2, "old_shares": 1}]) == (1, 0, 1)
-    assert ri.match_events(rows, []) == (0, 0, 1)                             # the jump without an event
-    assert ri.match_events(rows, [{"date": day, "new_shares": 3, "old_shares": 1}]) == (1, 0, 0)   # wrong factor
+    assert ri.match_events(rows, [{"date": far, "new_shares": 2, "old_shares": 1}], SESS) == (1, 0, 1)
+    assert ri.match_events(rows, [], SESS) == (0, 0, 1)                       # the jump without an event
+    assert ri.match_events(rows, [{"date": day, "new_shares": 3, "old_shares": 1}], SESS) == (1, 0, 1)   # wrong factor
+
+
+def test_i5_the_window_counts_exchange_sessions_and_matching_is_one_to_one():
+    """ChatGPT, 17 Dec: a January jump matched a July split across missing observations; two events matched one
+    jump. The window now counts exchange sessions, and an event and a jump pair once."""
+    jan = [{"date": "2024-01-0%d" % d, "close": c, "adj_close": a} for d, c, a in ((2, 100.0, 50.0), (3, 52.0, 52.0))]
+    july = [{"date": "2024-07-01", "close": 52.0, "adj_close": 52.0}, {"date": "2024-07-02", "close": 52.0, "adj_close": 52.0}]
+    rows = jan + july                                                         # no observation from January to July
+    ev_july = [{"date": "2024-07-01", "new_shares": 2, "old_shares": 1}]
+    assert ri.match_events(rows, ev_july, SESS) == (1, 0, 1)                  # not located: months of sessions apart
+    rows = series([100.0] * 10 + [52.0] * 10, [50.0] * 10 + [52.0] * 10)
+    two = [{"date": rows[10]["date"], "new_shares": 2, "old_shares": 1}, {"date": rows[11]["date"], "new_shares": 2, "old_shares": 1}]
+    assert ri.match_events(rows, two, SESS) == (2, 1, 0)                      # one jump, two events: one match
+    rows2 = series([100.0] * 5 + [52.0] * 5 + [27.04] * 5, [25.0] * 5 + [26.0] * 5 + [27.04] * 5)
+    one = [{"date": rows2[5]["date"], "new_shares": 2, "old_shares": 1}]
+    assert ri.match_events(rows2, one, SESS) == (1, 1, 1)                     # two jumps, one event: one unexplained
 
 
 def test_i5_canonical_order():
@@ -195,10 +235,19 @@ def test_i5_canonical_order():
 
 # --------------------------------------------------------------------------- I6 bridges, ids and episodes
 def test_i6_the_adjustment_bridge():
-    assert ri.bridge({"n": 100, "sd_adj": 0.0005, "median_adj": 1.25, "adj_missing": 0}) == 1.25
-    assert ri.bridge({"n": 100, "sd_adj": 0.002, "median_adj": 1.25, "adj_missing": 0}) is None
-    assert ri.bridge({"n": 100, "sd_adj": 0.0, "median_adj": 1.0, "adj_missing": 1}) is None
-    assert ri.bridge({"n": 10, "sd_adj": 0.0, "median_adj": 1.0, "adj_missing": 0}) is None
+    good = {"n": 100, "sd_adj": 0.0005, "median_adj_ab": 0.8, "median_adj_ba": 1.25, "adj_missing": 0}
+    assert ri.bridge(good) == {"ab": 0.8, "ba": 1.25}
+    assert ri.bridge(dict(good, sd_adj=0.002)) is None
+    assert ri.bridge(dict(good, adj_missing=1)) is None
+    assert ri.bridge(dict(good, n=10)) is None
+    assert ri.bridge(dict(good, median_adj_ba=None)) is None
+
+
+def test_i6_the_bridge_median_is_exact():
+    """ChatGPT, 17 Dec: approximate quantiles; the median is now the exact middle (or the mean of the two)."""
+    sql = ri.sql_pairs(rr.Tables("p", "d", "2026-12-18 06:40:00.000000+00"), LIST)
+    assert "APPROX_QUANTILES" not in sql and sql.count("DIV(ARRAY_LENGTH(") == 6
+    assert "ARRAY_AGG(IF(la IS NULL, NULL, EXP(-la)) IGNORE NULLS ORDER BY EXP(-la)) AS abs_" in sql
 
 
 def N(sym, first="2020-01-02", last="2026-12-16", isin=ISIN_A, **kw):
@@ -208,7 +257,7 @@ def N(sym, first="2020-01-02", last="2026-12-16", isin=ISIN_A, **kw):
 def test_i6_episodes():
     names = [N("ZQA.US", first="2018-01-02"), N("ZQB.US"), N("ZQC.US", isin=ISIN_B), N("ZQD.US", isin=ISIN_B),
              N("ZQE.US", isin=None, first=None, last=None)]
-    pairs = [dict(P("ZQA.US", "ZQB.US", "linked"), bridge=2.0), P("ZQC.US", "ZQD.US", "conflict")]
+    pairs = [dict(P("ZQA.US", "ZQB.US", "linked"), bridge={"ab": 0.5, "ba": 2.0}), P("ZQC.US", "ZQD.US", "conflict")]
     eps = {e["symbol"]: e for e in ri.episodes(names, pairs, {})}
     assert eps["ZQA.US"]["security_id"] == eps["ZQB.US"]["security_id"] == ri.security_id(ISIN_A, "ZQA.US", "2018-01-02")
     assert (eps["ZQA.US"]["role"], eps["ZQB.US"]["role"]) == ("canonical", "duplicate")
@@ -221,21 +270,27 @@ def test_i6_episodes():
                for n in names]                                               # B consistent: B is canonical
     eps2 = {e["symbol"]: e for e in ri.episodes(flipped, pairs, {})}
     assert (eps2["ZQA.US"]["role"], eps2["ZQB.US"]["role"]) == ("duplicate", "canonical")
-    assert eps2["ZQA.US"]["bridge"] == 2.0                                   # adj_B / adj_A as stored
+    assert eps2["ZQA.US"]["bridge"] == 2.0                                   # canonical B / duplicate A: the 'ba' median
     unbridged = {e["symbol"]: e for e in ri.episodes(names, [P("ZQA.US", "ZQB.US", "linked")], {})}
     assert unbridged["ZQB.US"]["combined"] is False and unbridged["ZQB.US"]["bridge"] is None
+
+
+def pri(sid, n, **kw):
+    """A prior published episode of the name n, compatible unless kw changes it."""
+    return dict({"security_id": sid, "isin": n.get("isin"), "valid_from": n.get("first"), "valid_to": n.get("last")}, **kw)
 
 
 def test_i6_prior_assignments_are_kept():
     names = [N("ZQA.US"), N("ZQB.US")]
     pairs = [P("ZQA.US", "ZQB.US", "linked")]
-    prior = {"ZQB.US": "RS00000000000000bb"}
+    prior = {"ZQB.US": pri("RS00000000000000bb", names[1])}
     eps = {e["symbol"]: e for e in ri.episodes(names, pairs, prior)}
     assert eps["ZQA.US"]["security_id"] == eps["ZQB.US"]["security_id"] == "RS00000000000000bb"
     assert eps["ZQA.US"]["prior_security_id"] is None and eps["ZQB.US"]["prior_security_id"] is None
-    single = {e["symbol"]: e for e in ri.episodes([N("ZQA.US")], [], {"ZQA.US": "RS00000000000000aa"})}
+    single = {e["symbol"]: e for e in ri.episodes([N("ZQA.US")], [], {"ZQA.US": pri("RS00000000000000aa", N("ZQA.US"))})}
     assert single["ZQA.US"]["security_id"] == "RS00000000000000aa"
-    moved = {e["symbol"]: e for e in ri.episodes(names, pairs, {"ZQA.US": "RS0000000000000001", "ZQB.US": "RS0000000000000002"})}
+    moved = {e["symbol"]: e for e in ri.episodes(names, pairs, {"ZQA.US": pri("RS0000000000000001", names[0]),
+                                                                "ZQB.US": pri("RS0000000000000002", names[1])})}
     assert moved["ZQB.US"]["security_id"] == "RS0000000000000001" and moved["ZQB.US"]["prior_security_id"] == "RS0000000000000002"
 
 
@@ -251,6 +306,7 @@ class Archive:
         self.names, self.pairs, self.splits, self.events, self.rows = names, pairs, list(splits), list(events), list(rows)
         self.digest_now, self.digest_then, self.blocks, self.tables = digest_now, digest_then, blocks, set(tables)
         self.sql, self.loads, self.ensured, self.prior = [], [], [], []
+        self.sessions = weekdays(dt.date(2019, 1, 1), 2100)
 
     def query(self, sql):
         self.sql.append(sql)
@@ -266,11 +322,13 @@ class Archive:
             return [{"n": len(self.splits), "digest": "s" * 64, "by_status": json.dumps([{"s": "ok", "c": len(self.splits)}])}]
         if "TO_JSON_STRING(STRUCT(" in sql or "CONCAT(symbol, ' ', security_id" in sql:
             return [{"n": len(self.prior), "digest": hashlib.sha256(b"").hexdigest()}]
-        if "ARRAY_AGG(security_id ORDER BY decided_at DESC" in sql:
+        if "ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY decided_at DESC" in sql:
             return [dict(r) for r in self.prior]
+        if "fe.symbol = 'SPY.US'" in sql:
+            return [{"date": d} for d in self.sessions]
         if "stored_dollar_volume" in sql:
             return [dict(n) for n in self.names]
-        if "median_adj" in sql:
+        if "median_adj_ab" in sql:
             return [dict(p) for p in self.pairs]
         if "split_fetch" in sql:
             return [dict(s) for s in self.splits]
@@ -292,8 +350,8 @@ def name_row(sym, isin=ISIN_A, name="Zq Class A", first="2020-01-02", valid=1500
 
 def pair_row(a, b, isin=ISIN_A, n=1500, agree=None, recent=60, sd_adj=0.0, median_adj=1.0):
     return {"isin": isin, "symbol_a": a, "symbol_b": b, "n": n, "agree": n if agree is None else agree,
-            "agree_recent": recent, "median_log_ratio": 0.0, "sd_log_ratio": 0.0, "median_adj": median_adj,
-            "sd_adj": sd_adj, "adj_missing": 0, "volume_agree": n}
+            "agree_recent": recent, "median_log_ratio": 0.0, "sd_log_ratio": 0.0, "median_adj_ab": 1.0 / median_adj,
+            "median_adj_ba": median_adj, "sd_adj": sd_adj, "adj_missing": 0, "volume_agree": n}
 
 
 def world():
@@ -401,8 +459,8 @@ def test_i8_workflow_ci_and_pin():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_research_identity.py \\") == 1
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_identity", "1.0.0", "research identity")' in pins
-    assert ri.__version__ == "1.0.0"
+    assert '("research_identity", "1.0.1", "research identity")' in pins
+    assert ri.__version__ == "1.0.1"
 
 
 # --------------------------------------------------------------------------- I9 Codex's review of #1277 (17 Dec)
@@ -410,18 +468,19 @@ def test_i9_a_split_identity_gives_each_code_its_own_id():
     """Two codes that shared an id and now conflict must not keep one id as two quarantined securities."""
     names = [N("ZQA.US"), N("ZQB.US")]
     old = "RS00000000000000ab"
-    eps = {e["symbol"]: e for e in ri.episodes(names, [P("ZQA.US", "ZQB.US", "conflict")], {"ZQA.US": old, "ZQB.US": old})}
+    both = {"ZQA.US": pri(old, names[0]), "ZQB.US": pri(old, names[1])}
+    eps = {e["symbol"]: e for e in ri.episodes(names, [P("ZQA.US", "ZQB.US", "conflict")], both)}
     assert eps["ZQA.US"]["security_id"] != eps["ZQB.US"]["security_id"]
     assert eps["ZQA.US"]["prior_security_id"] == eps["ZQB.US"]["prior_security_id"] == old
     rep = ri.make_report({n["symbol"]: n for n in names}, [dict(P("ZQA.US", "ZQB.US", "conflict"), isin=ISIN_A,
                          evidence={"attributes": {"class": "match"}})], list(eps.values()))
     assert rep["securities"] == 2
     # a linked pair keeps its shared id; a code that left a linked pair does not carry it away
-    kept = {e["symbol"]: e for e in ri.episodes(names, [P("ZQA.US", "ZQB.US", "linked")], {"ZQA.US": old, "ZQB.US": old})}
+    kept = {e["symbol"]: e for e in ri.episodes(names, [P("ZQA.US", "ZQB.US", "linked")], both)}
     assert kept["ZQA.US"]["security_id"] == kept["ZQB.US"]["security_id"] == old
     three = names + [N("ZQC.US")]
     moved = {e["symbol"]: e for e in ri.episodes(three, [P("ZQA.US", "ZQB.US", "linked")],
-                                                 {"ZQA.US": old, "ZQB.US": old, "ZQC.US": old})}
+                                                 dict(both, **{"ZQC.US": pri(old, three[2])}))}
     assert moved["ZQC.US"]["security_id"] != old and moved["ZQC.US"]["prior_security_id"] == old
     assert moved["ZQA.US"]["security_id"] != old                     # the id now spans codes outside the pair
 
@@ -448,8 +507,100 @@ def test_i9_prior_assignments_come_from_published_runs_only(monkeypatch, tmp_pat
     assert not any("FROM pub" in q for q in arc.sql)
     arc = world()
     arc.tables.update({ri.TABLE_EPISODES, ri.TABLE_RUNS})
-    arc.prior = [{"symbol": "ZQA.US", "security_id": "RS00000000000000aa"}]
+    arc.prior = [{"symbol": "ZQA.US", "security_id": "RS00000000000000aa", "isin": ISIN_A, "valid_from": "2020-01-02",
+                  "valid_to": "2026-12-16"}]
     rc, rep = run(monkeypatch, arc, tmp_path, "--write")
     eps = {e["symbol"]: e for e in arc.loads[1][1]}
     assert rc == 0 and eps["ZQA.US"]["security_id"] == eps["ZQB.US"]["security_id"] == "RS00000000000000aa"
     assert json.loads(arc.loads[-1][1][0]["bound"])["prior_assignments"]["n"] == 1
+
+
+# --------------------------------------------------------------------------- I10 ChatGPT's six corrections (17 Dec)
+def test_i10_ticker_reuse_never_keeps_an_old_id():
+    """A code now carrying another issuer's history keeps no prior id: another ISIN, or disjoint dates."""
+    n = N("ZQA.US", first="2024-01-02", last="2026-12-16")
+    old = "RS00000000000000aa"
+    for prior in (pri(old, n, isin=ISIN_B),                                         # another ISIN
+                  pri(old, n, valid_from="2001-01-02", valid_to="2009-06-30"),     # disjoint dates
+                  pri(old, n, valid_from=None, valid_to=None)):                     # no span against a span
+        e = ri.episodes([n], [], {"ZQA.US": prior})[0]
+        assert e["security_id"] != old and e["prior_security_id"] == old
+    e = ri.episodes([n], [], {"ZQA.US": pri(old, n, valid_from="2020-01-02", valid_to="2025-01-02")})[0]
+    assert e["security_id"] == old and e["prior_security_id"] is None              # overlapping, same ISIN: kept
+    assert ri.compatible({"isin": None, "valid_from": None, "valid_to": None}, {"isin": None, "first": None, "last": None})
+
+
+def test_i10_the_pair_decisions_must_be_exactly_the_groups_pairs(monkeypatch, tmp_path, capsys):
+    """ChatGPT reproduced complete=True, clear=True with a same-ISIN pair missing, and with a pair twice."""
+    arc = world()
+    arc.pairs = [p for p in arc.pairs if p["symbol_a"] != "ZQC.US"]               # the C-D pair missing
+    assert run(monkeypatch, arc, tmp_path, "--write")[0] == 1 and arc.loads == []
+    assert "do not cover the ISIN groups exactly" in capsys.readouterr().err
+    arc = world()
+    arc.pairs = arc.pairs + [dict(arc.pairs[0])]                                   # a pair twice
+    assert run(monkeypatch, arc, tmp_path, "--write")[0] == 1 and arc.loads == []
+    assert "appears twice" in capsys.readouterr().err
+    names = [N("ZQA.US"), N("ZQB.US"), N("ZQC.US"), N("ZQD.US", isin=" " + ISIN_A.lower() + " "), N("ZQE.US", isin=None)]
+    assert ri.expected_pairs(names) == {(ISIN_A, a, b) for a, b in (("ZQA.US", "ZQB.US"), ("ZQA.US", "ZQC.US"), ("ZQA.US", "ZQD.US"),
+                                                                     ("ZQB.US", "ZQC.US"), ("ZQB.US", "ZQD.US"), ("ZQC.US", "ZQD.US"))}
+    eps = ri.episodes(names[:2], [P("ZQA.US", "ZQB.US", "linked")], {})
+    rep = ri.make_report({n["symbol"]: n for n in names[:2]}, [], eps)
+    assert rep["complete"] is False                                                # never complete without the pair
+    with pytest.raises(ri.Stop, match="not exactly"):
+        ri.check_report(dict(rep, complete=True), [], eps)
+
+
+def test_i10_the_switch_screen_feeds_the_verdict():
+    old = {"symbol": "ZQA.US", "last": "2024-03-01", "last_close": 40.0}
+    new = {"symbol": "ZQB.US", "first": "2024-03-04", "first_close": 41.0}          # the next session, +2.5%
+    sw = ri.switch_screen(old, new, SESS, [])
+    assert sw["applies"] and sw["sessions"] == 1 and sw["passes"]
+    assert ri.verdict(GOOD, ev(0), {"switch": sw})[0] == "review"                   # never linked without a notice
+    assert ri.verdict(GOOD, ev(0), {"switch": {"applies": False}})[0] == "unproven"
+    assert not ri.switch_screen(old, dict(new, first="2024-03-12"), SESS, [])["passes"]          # six sessions
+    assert not ri.switch_screen(old, dict(new, first_close=60.0), SESS, [])["passes"]           # a 40% move
+    split = [{"date": "2024-03-04", "new_shares": 2, "old_shares": 1}]
+    halved = ri.switch_screen(old, dict(new, first_close=20.2), SESS, split)                    # explained by a 2:1
+    assert halved["split_explained"] and halved["passes"]
+    assert not ri.switch_screen(old, dict(new, first_close=20.5), SESS, split)["split_explained"]   # 2.5% off: not within 2%
+    assert not ri.switch_screen(dict(old, last="2024-03-05"), new, SESS, [])["applies"]         # they overlap
+
+
+def test_i10_a_scale_difference_explained_by_splits_is_review():
+    e = ev(500, agree=0, recent=0, sd_log_ratio=0.002, median_log_ratio=math.log(10))
+    tenth = [{"date": "2022-05-02", "new_shares": 1, "old_shares": 10}]
+    assert ri.scale_explained(e, tenth) and ri.verdict(GOOD, e, {"scale_explained": True})[0] == "review"
+    assert not ri.scale_explained(dict(e, sd_log_ratio=0.05), tenth)                # not constant
+    assert not ri.scale_explained(e, [{"date": "2022-05-02", "new_shares": 3, "old_shares": 1}])
+    two = [{"date": "2020-01-02", "new_shares": 2, "old_shares": 1}, {"date": "2021-01-04", "new_shares": 5, "old_shares": 1}]
+    assert ri.scale_explained(e, two)                                               # 2 x 5 = 10
+    assert ri.verdict(GOOD, e, {"scale_explained": False})[0] == "conflict"
+
+
+def test_i10_the_public_log_never_prints_an_isin_or_a_symbol(monkeypatch, tmp_path, capsys):
+    """ChatGPT simulated an exception holding an ISIN: it reached the public log."""
+    def boom(*a, **k):
+        raise KeyError(f"{ISIN_A} for ZQA.US")
+    arc = world()
+    monkeypatch.setattr(ri, "decide", boom)
+    assert run(monkeypatch, arc, tmp_path)[0] == 1
+    err = capsys.readouterr().err
+    assert "KeyError (its text is not printed" in err and ISIN_A not in err and "ZQA.US" not in err
+    assert ri.safe_error(ri.Stop(f"a stop naming {ISIN_A} and ZQB.US")) == "Stop: a stop naming <isin> and <symbol>"
+
+
+def test_i10_the_evidence_records_the_diagnostics(monkeypatch, tmp_path):
+    arc = world()
+    arc.rows = [{"symbol": "ZQA.US", "date": "2020-01-02", "close": 10.0, "adj_close": 10.0}]
+    run(monkeypatch, arc, tmp_path, "--write")
+    ev_ = json.loads(arc.loads[0][1][0]["evidence"])
+    assert set(ev_["diagnostics"]) == {"switch", "scale_explained"}
+    assert set(ev_["split_evidence"]["a"]) == {"split_evidence", "events", "matched", "unexplained"}
+
+
+def test_i10_no_exchange_calendar_no_decision(monkeypatch, tmp_path, capsys):
+    for bad in ([], weekdays(dt.date(2019, 1, 1), 100), list(reversed(weekdays(dt.date(2019, 1, 1), 300)))):
+        arc = world()
+        arc.sessions = bad
+        assert run(monkeypatch, arc, tmp_path, "--write")[0] == 1 and arc.loads == []
+        assert "exchange calendar" in capsys.readouterr().err
