@@ -516,7 +516,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-18 (new script, pinned on arrival): every buy the page gives held four weeks as a paper recommendation
     # (ChatGPT's P1 ruling: weekly formation, next open, no duplicate, no reset), measured net of costs against SPY
     # and RSP. Read only on the archive; nothing live reads it.
-    ("paper_recommendations", "1.1.0", "paper recommendations"),
+    ("paper_recommendations", "1.2.0", "paper recommendations"),
     # 2026-10-31 (C8 Phase 3; pin only): NEW scripts/archive_symbol_deep.py -
     # two-year candles (Yahoo), analyst consensus and per-symbol news (EODHD,
     # behind a daily-budget guard) for the portfolio / Top-10 / symbol pages.

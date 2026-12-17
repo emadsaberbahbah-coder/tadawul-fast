@@ -148,3 +148,57 @@ ChatGPT returned a P1 suite, `tests/test_paper_recommendations_review.py`: 10 of
 **Tests:**
 - `tests/test_paper_recommendations.py` was rewritten for 1.1.0 (PR1–PR10, 10 tests).
 - ChatGPT's 11 cases pass unchanged.
+
+## 1.2.0: ChatGPT's recheck of 45b4e3e6
+
+ChatGPT sent three suites: `tests/test_paper_lifecycle_45b.py`, `tests/test_paper_publication_45b4e3e6.py` and `tests/test_paper_rank_review.py`. 21 of their 25 checks failed at 45b4e3e6. All three suites are now in the repository as ChatGPT sent them, with byte-identical sizes. All 25 checks pass, with its 11 earlier cases, our 10 tests and the portfolio suite: 69 in all.
+
+**ChatGPT's ruling on missing entry evidence.**
+- A later signal is recorded as blocked while the earlier outcome is unknown.
+- An unresolved entry is not a fill, not a holding and not a scored return. It is never released by elapsed time.
+- A verified unfilled entry releases the name.
+- A confirmed purchase is released only by an evidenced exit.
+
+**Membership.**
+- The roster itself is frozen. Each run row keeps every final formation's names, pages and capture evidence privately, in the `membership` column, with its SHA-256. Later runs restore it.
+- A changed capture, a missing capture or a different list is flagged. It never replaces or erases the roster.
+- Completeness is judged against the median rows of the page's last 20 captures available by the deadline. A lone first capture is its own reference.
+- A missing row count is used but flagged `capture_unverified`.
+- Two rows of one name with the same snapshot date and different values are a label conflict. The name is left out and counted. (The real archive has 0 such rows in 42 captures and 1,328 labels.)
+
+**Lifecycle.**
+- A confirmed entry is immutable. If its source rotates out, the episode becomes `exit_unpriced`, or keeps its last mark flagged stale. It never becomes `no_bars`.
+- Conflict flags are kept as history.
+
+**Prices.**
+- A day without volume in any source, at any needed date, is a verified halt. This holds for episodes, benchmarks and the universe alike. A source that prices that day is flagged `halt_conflict`.
+- An open episode is marked by the source with the latest complete pair.
+
+**Benchmarks.**
+- Benchmarks are resolved on the episode's own frozen dates, even after the name leaves the data.
+- Excess is always the episode's own net less the benchmark.
+
+**Ranks.**
+- An episode is ranked only if its name is in the formation's eligible universe with the same gross over the same opens. Otherwise it is unranked, with the reason: absent, unpriced, conflicting, eligible_changed or no_universe.
+- The universe reads stock and fund history, as the episodes do, with the same halt veto.
+- The eligible roster's size and digest are pinned at the first ranking. A later difference withholds that formation's ranks.
+
+**Publication.**
+- The episodes digest covers every field, and episode ids must be unique.
+- The run row carries the report, the membership and a content key, each with its SHA-256. The content key covers the report and the episodes, without run ids or the carried mark. All are read back before commit.
+- They are verified again on restore. A committed run that no longer verifies stops every later run for reconciliation. Orphan episode writes are still ignored.
+- A run is skipped only when the report, the content key and the membership all match the last committed run.
+- The `--out` file says `committed: true` only after both read-backs.
+
+**Reporting.** Per formation, the report gives:
+- labelled = new + reselected + blocked;
+- the fill outcomes;
+- closed = ranked + unranked;
+- the ranked mean gross, universe median, mean percentile, the above-median and top-quartile counts, and coverage.
+
+**Checked on the real archive (read-only, counts only).** The new label SQL and universe SQL run in seconds. The 30 Oct formation has 3,685 eligible names, 3,558 of them priced.
+
+**Before arming.** Recording stays off. ChatGPT also asks for:
+- a read-only integration check of the real SQL;
+- an isolated test write before scheduled writes are enabled;
+- for any forward use, proof that the page read completed before the open.

@@ -1,6 +1,11 @@
 # =============================================================================
 # 📌 Paper Recommendations — every buy the page gives, held four weeks
 # =============================================================================
+# VERSION 1.2.0 (2026-12-18) -- ChatGPT's recheck of 45b4e3e6: the roster frozen in
+#       the run row (private), no release of an unknown outcome by elapsed
+#       time, halts verified across sources, benchmarks on the episode's own
+#       dates, ranks only for a matched name, every field verified on write and
+#       on restore. Recording stays OFF (TFB_PAPER_RECS_WRITE, default off).
 # VERSION 1.1.0 (2026-12-18) -- ChatGPT's review of 1.0.0: final weekly
 #       membership frozen at the entry open (provisional before it), fills
 #       resolved before a holding is counted, prices chosen by exact dates in

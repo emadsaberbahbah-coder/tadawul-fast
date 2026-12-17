@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/paper_recommendations.py - every buy the page gives, held as a paper recommendation for four weeks.
 
-VERSION 1.1.0 (2026-12-18)
+VERSION 1.2.0 (2026-12-18)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: "if there is a recommendation to buy it will not disappear after one day; also we
@@ -13,51 +13,60 @@ calendar - formation on the last US session of each week, entry at the next sche
 duplicate positions and no reset of the holding clock - and keep the daily label history apart from the active paper
 recommendations. Stop- or SELL-triggered exits are separate registered experiments and are not here.
 
-1.1.0 - ChatGPT's review of 1.0.0 (370f250f; its P1 suite tests/test_paper_recommendations_review.py, 10 of 11 failed):
-  membership   a formation is final only once its entry open has passed (its deadline); before that its names are
-               provisional and counted apart, never as recommendations. A final formation reads, on each page, the
-               latest COMPLETE capture after its close and before its deadline (rows at least 95% of the page's median
-               capture); the capture times and row counts are its evidence. The first complete run that records a
-               formation as final freezes those captures: later runs read the same captures, and a different latest
-               capture or a different membership is flagged, never silently used. Both pages are kept; a name on both
-               is one recommendation; names are sorted; each formation has a membership digest (kept in the archive,
-               not in the public report) and each recommendation a stable episode id. Every formation before the
-               forward start (FORWARD_START; None = the forward trial is not armed) is a replay, labelled as such.
-  fills        an entry is resolved before it can block a later selection: a verified non-trading day (a bar with no
-               volume) at the entry is unfilled and holds nothing; missing evidence (no_bars) is unresolved - it is not
-               a holding and not a fill, and it defers a re-selection of the same name (counted as blocked) rather
-               than allow a duplicate. pending is kept only for an entry session not yet completed. An exit whose
-               session has passed without a price (exit_unpriced) keeps the name blocked. A closed holding's age stops
-               at its exit (four weeks).
-  prices       a valid close is kept even when the open is missing. Each recommendation and each benchmark chooses its
-               source by the exact dates it needs (entry open; exit open, or the mark's close): the deep set when it
-               decides them, else one complete alternative (the research history) for all of them - never two
-               sources in one return, never chosen by outcome, and never past a verified non-trading day. A second
-               source that decides differently is flagged; a mark older than the last session is flagged stale.
-               A closed or unfilled outcome is final: later runs carry the archived one (a deep-set rotation cannot
-               undo it) and flag, never apply, a recomputation that differs.
-  reporting    every average says its denominator: per benchmark the paired count, the missing count, mean net and
-               excess over the pairs and the wins among them - no bare win rate. With --universe, each closed
-               recommendation is ranked within the same formation's eligible universe over identical opens
-               (percentile, excess over the universe median, coverage).
-  publication  the run row is written last, after the episodes are loaded, read back and matched by count and digest;
-               the run row is read back too. A run whose report equals the last complete run's is not written again.
+1.1.0 - ChatGPT's review of 1.0.0 (370f250f; tests/test_paper_recommendations_review.py): final weekly membership
+after the entry open (provisional before it), fills resolved before a holding counts, prices chosen by exact dates in
+one source, archived outcomes carried, paired reporting with its denominators, the eligible-universe rank
+(--universe), the run row written only after the episodes read back.
+
+1.2.0 - ChatGPT's recheck of 45b4e3e6 (tests/test_paper_lifecycle_45b.py, tests/test_paper_publication_45b4e3e6.py,
+tests/test_paper_rank_review.py; 21 of 25 failed) and its ruling on missing entry evidence:
+  membership   the roster itself is frozen, not only its capture times: the run row keeps, privately, every final
+               formation's names with their pages and capture evidence (column membership); later runs restore that
+               roster - a changed or vanished capture is flagged, never allowed to replace or erase it. A capture is
+               complete against the median rows of the page's captures available by the formation's deadline (the
+               last 20; a lone first capture is its own reference), never against later weeks. A capture without a
+               row count is used but flagged unverified. Two rows of one name in one capture with the same snapshot
+               date and different labels are a conflict: the name is left out and counted.
+  lifecycle    ChatGPT's ruling: a later signal while the outcome of an earlier one is unknown is recorded as blocked;
+               an unresolved entry (no_bars) is neither a fill nor a holding nor a scored return and is never released
+               by elapsed time; a verified unfilled entry releases the name; a confirmed purchase is released only by
+               an evidenced exit (closed), never by four weeks passing. A confirmed entry is immutable evidence: when its
+               source later rotates out, the episode keeps its entry and becomes exit_unpriced (or keeps its last mark,
+               flagged stale), never no_bars. Conflict flags are history: a carried episode keeps them.
+  prices       a day without volume in any source at a needed date is a verified halt, for episodes, benchmarks and
+               the universe alike; a source that prices it is flagged halt_conflict. An open episode is marked by the
+               source with the latest complete pair (entry open and a close), not by a stale partial deep series.
+  benchmarks   resolved on the episode's own frozen dates, also after the name left the data; the excess is always
+               the episode's own net less the benchmark.
+  ranks        a closed episode is ranked only if its name is in its formation's eligible universe with a priced
+               return equal to its own gross over the same opens; else it is unranked with the reason (absent, unpriced,
+               conflicting). The universe reads stock and fund history like the episodes, with the same halt veto. The
+               eligible roster's size and digest are pinned at the first ranking; a later difference withholds that
+               formation's ranks.
+  publication  the episodes digest covers every field; episode ids must be unique; the run row carries the report,
+               the membership and a content key (report + episodes without run ids or the carried mark), each with its
+               SHA-256, all read back before the run is called committed - and verified again when a later run restores
+               it: a committed run that no longer verifies stops every later run for reconciliation (an episode write
+               without a run row is still ignored). A run is skipped only when its report and its content key both
+               equal the last committed run's. The --out file says committed only after both read-backs.
+  reporting    per formation: labelled = new + reselected + blocked, the fill outcomes, closed = ranked + unranked,
+               and the ranked episodes' mean gross, the universe median, mean percentile, above-median and top-quartile
+               counts with the universe's coverage.
 
 WHAT IT DOES (read only on the archive; research, nothing live reads it)
   1. Formations: the last NYSE session of each calendar week from 30 Oct 2026 (portfolio_evidence's calendar).
   2. The label at a final formation: the page's own INVESTABLE label (Global_Markets or Market_Leaders), US listings,
-     equity, price above 0 and 30-day dollar volume of at least 1,000,000 USD, in the frozen captures. No complete
-     Global_Markets capture in the window: the formation adds nothing, and a later capture is never used in its place.
+     equity, price above 0 and 30-day dollar volume of at least 1,000,000 USD, in the frozen captures.
   3. A paper recommendation: a name labelled at a final formation and not held. Entry at the adjusted open of the
-     next session; exit at the adjusted open of the session after the fourth formation that follows. A held name
-     labelled again is re-selected; its clock is not reset and nothing is added.
+     next session; exit at the adjusted open of the session after the fourth formation that follows.
   4. Its result: gross and net of 0.30% a side (the research registry's base cost), against SPY and RSP over the same
-     two opens (no cost). An open recommendation is marked at its last close and is not counted as closed.
+     endpoints (no cost). An open recommendation is marked at its last close and is not counted as closed.
+  Every formation before FORWARD_START (None: the forward trial is not armed) is a replay, labelled as such.
 
 WHAT IT WRITES (only with --write; every load is an append)
-  paper_rec_runs      one row a run: the full report, its SHA-256 and the episodes' count and digest
+  paper_rec_runs      one row a run: the report, the private membership and the episodes' count and digests
   paper_rec_episodes  one row a recommendation as it stood at that run
-THE LOG AND THE --out FILE hold counts and averages only - never a symbol, never a membership digest.
+THE LOG AND THE --out FILE hold counts and averages only - never a symbol, a name list or a membership digest.
 """
 from __future__ import annotations
 
@@ -75,7 +84,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.1.0"
+__version__ = "1.2.0"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -85,7 +94,8 @@ FORWARD_START: Optional[str] = None        # the first formation of the forward 
 HOLD_FORMATIONS = 4
 LIQUIDITY_USD = 1_000_000.0
 COST_PER_SIDE = 0.003
-COMPLETE_SHARE = 0.95                       # a capture is complete with at least this share of its page's median rows
+COMPLETE_SHARE = 0.95                       # a complete capture holds this share of the reference rows at least
+REFERENCE_CAPTURES = 20                     # the reference: the median rows of the page's last 20 captures by the deadline
 CONFLICT_TOLERANCE = 1e-6                   # two sources (or a stored and a recomputed outcome) differ beyond this
 PAGES = ("Global_Markets", "Market_Leaders")
 BENCHMARKS = ("SPY.US", "RSP.US")
@@ -97,7 +107,8 @@ _SYM = re.compile(r"^[A-Z0-9][A-Z0-9.\-]{0,15}\.US$")
 DECIDED = ("unfilled", "open", "closed")    # states a source can decide on its own
 FINAL = ("unfilled", "closed")              # outcomes later runs carry from the archive
 HOLDING = ("open", "closed", "open_unpriced", "exit_unpriced")   # an entry that was filled
-UNRESOLVED_ENTRY = ("no_bars", "pending")
+HISTORY_FLAGS = ("source_conflict", "benchmark_conflict", "halt_conflict", "stored_conflict", "exit_halt",
+                 "entry_carried")           # kept by a carried episode, run after run
 
 
 class Stop(RuntimeError):
@@ -144,6 +155,12 @@ def _day(v: Any) -> Optional[str]:
 
 def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _flags(v: Any) -> List[str]:
+    if isinstance(v, (list, tuple, set)):
+        return [str(x) for x in v if x]
+    return [x for x in str(v or "").split(",") if x]
 
 
 def episode_id(formation: str, symbol: str) -> str:
@@ -207,6 +224,13 @@ class Bars:
             return "halt"
         return "missing"
 
+    def close_status(self, day: str) -> str:
+        if day in self.closes:
+            return "price"
+        if day in self.halts:
+            return "halt"
+        return "missing"
+
 
 def resolve_one(src: "Bars", entry: str, exit_day: Optional[str], last_day: str) -> Optional[Dict[str, Any]]:
     """What one source says about a recommendation: None when it has no evidence at the entry."""
@@ -233,44 +257,66 @@ def resolve_one(src: "Bars", entry: str, exit_day: Optional[str], last_day: str)
     return out
 
 
-def _decided(r: Dict[str, Any]) -> bool:
-    return r["state"] in DECIDED or (r["state"] == "exit_unpriced" and bool(r.get("exit_halt")))
-
-
 def choose(sources: Sequence[Tuple[str, Optional["Bars"]]], entry: str, exit_day: Optional[str],
            last_day: str) -> Tuple[str, Optional[Dict[str, Any]], List[str]]:
-    """(source, its result, flags). The first source whose evidence decides every date the recommendation needs; else
-    the first with evidence at the entry (an unresolved exit or mark); else none. A verified day without trading is
-    evidence: a later source is never used past it."""
+    """(source, its result, flags). A day without volume in any source at the entry (or the due exit) is a verified
+    halt and decides, whatever another source says (halt_conflict when one prices it). A due exit: the first source
+    that has both opens; else the first with the entry (exit_unpriced). An open episode: the source with the latest
+    complete pair (entry open and a close). Two sources that decide the same endpoints differently: source_conflict."""
     said = [(n, resolve_one(b, entry, exit_day, last_day)) for n, b in sources if b is not None]
     said = [(n, r) for n, r in said if r is not None]
+    if not said:
+        return "none", None, []
     flags: List[str] = []
-    decided = [(n, r) for n, r in said if _decided(r)]
-    if decided:
-        name, pick = decided[0]
-        for _n, other in decided[1:]:
-            if other["state"] != pick["state"] or (
-                    "gross" in pick and "gross" in other and abs(other["gross"] - pick["gross"]) > CONFLICT_TOLERANCE):
+    halted = [(n, r) for n, r in said if r["state"] == "unfilled"]
+    if halted:
+        if any(r["state"] != "unfilled" for _n, r in said):
+            flags.append("halt_conflict")
+        return halted[0][0], halted[0][1], flags
+    due = exit_day is not None and exit_day <= last_day
+    if due:
+        xh = [(n, r) for n, r in said if r["state"] == "exit_unpriced" and r.get("exit_halt")]
+        closed = [(n, r) for n, r in said if r["state"] == "closed"]
+        if xh:
+            if closed:
+                flags.append("halt_conflict")
+            return xh[0][0], xh[0][1], flags
+        if closed:
+            name, pick = closed[0]
+            if any(abs(r["gross"] - pick["gross"]) > CONFLICT_TOLERANCE for _n, r in closed[1:]):
                 flags.append("source_conflict")
-                break
-        return name, pick, flags
-    if said:
+            return name, pick, flags
         return said[0][0], said[0][1], flags
-    return "none", None, flags
+    opens = [(n, r) for n, r in said if r["state"] == "open"]
+    if opens:
+        latest = max(r["marked_on"] for _n, r in opens)
+        best = [(n, r) for n, r in opens if r["marked_on"] == latest]
+        name, pick = best[0]
+        if any(abs(r["gross"] - pick["gross"]) > CONFLICT_TOLERANCE for _n, r in best[1:]):
+            flags.append("source_conflict")
+        return name, pick, flags
+    return said[0][0], said[0][1], flags
 
 
 def bench_return(sources: Sequence[Tuple[str, Optional["Bars"]]], start: str, end: str,
                  end_is_close: bool) -> Tuple[Optional[float], str, bool]:
     """(return, source, conflict) of a benchmark from the open at `start` to the open (or close) at `end`, both in
-    one source: the first source that has both."""
-    got = []
+    one source. A day without volume at either end in any source is a verified halt: no return."""
+    got, halted = [], False
     for n, b in sources:
         if b is None:
             continue
-        p0 = b.open_at(start)
-        p1 = b.close_at(end) if end_is_close else b.open_at(end)
-        if p0 is not None and p1 is not None:
+        s0 = b.status(start)
+        s1 = b.close_status(end) if end_is_close else b.status(end)
+        if "halt" in (s0, s1):
+            halted = True
+            continue
+        if s0 == "price" and s1 == "price":
+            p0 = b.open_at(start)
+            p1 = b.close_at(end) if end_is_close else b.open_at(end)
             got.append((n, p1 / p0 - 1.0))
+    if halted:
+        return None, "none", bool(got)
     if not got:
         return None, "none", False
     conflict = any(abs(v - got[0][1]) > CONFLICT_TOLERANCE for _n, v in got[1:])
@@ -284,20 +330,29 @@ def label_at(captures: Sequence[_dt.datetime], close: _dt.datetime, next_open: _
     return max(ok) if ok else None
 
 
-def complete_captures(captures: Dict[str, Dict[_dt.datetime, Optional[int]]]) -> Dict[str, List[_dt.datetime]]:
-    """Per page, the captures with at least COMPLETE_SHARE of the page's median rows (a capture whose rows are not
-    reported is kept; its evidence says so)."""
-    out: Dict[str, List[_dt.datetime]] = {}
-    for page, caps in captures.items():
-        known = [n for n in caps.values() if n is not None]
-        floor = COMPLETE_SHARE * statistics.median(known) if known else None
-        out[page] = sorted(t for t, n in caps.items() if floor is None or n is None or n >= floor)
-    return out
+def complete_by(counts: Dict[_dt.datetime, Optional[int]], deadline: _dt.datetime) -> List[_dt.datetime]:
+    """The captures before `deadline` that hold at least COMPLETE_SHARE of the reference: the median rows of the
+    page's last REFERENCE_CAPTURES captures before the deadline that report rows (a first capture is its own
+    reference). A capture without a row count is kept; its evidence says unverified."""
+    before = sorted(t for t in counts if t < deadline)
+    known = [counts[t] for t in before if counts[t] is not None][-REFERENCE_CAPTURES:]
+    ref = statistics.median(known) if known else None
+    return [t for t in before if ref is None or counts[t] is None or counts[t] >= COMPLETE_SHARE * ref]
 
 
-def membership_digest(formation: str, caps: Dict[str, str], names: Sequence[Tuple[str, str]]) -> str:
+def membership_digest(formation: str, caps: Dict[str, str], names: Sequence[Sequence[str]]) -> str:
     return _sha(json.dumps({"formation": formation, "captures": caps, "names": [list(x) for x in names]},
                            sort_keys=True, separators=(",", ":")))
+
+
+def _names(chosen: Dict[str, _dt.datetime], labelled: Dict[Tuple[str, _dt.datetime], List[str]]) -> List[List[str]]:
+    pages_of: Dict[str, List[str]] = {}
+    for pg, t in sorted(chosen.items()):
+        for s in labelled.get((pg, t), []):
+            pages_of.setdefault(s, [])
+            if pg not in pages_of[s]:
+                pages_of[s].append(pg)
+    return [[s, ",".join(sorted(p))] for s, p in sorted(pages_of.items())]
 
 
 def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
@@ -306,9 +361,9 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
                 frozen: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
     """One row a formation. status: final (its entry open has passed), provisional (not yet), no_capture (final, no
     complete Global_Markets capture in its window) or no_entry (the calendar has no next session). `frozen`:
-    formation -> the final row the last complete run recorded (its captures are read again, not re-chosen)."""
+    formation -> the roster the last committed run recorded; it is restored as it was, and any difference with what
+    the archive says now is flagged (capture_changed, capture_missing, membership_changed)."""
     frozen = frozen or {}
-    usable = complete_captures(captures)
     rows: List[Dict[str, Any]] = []
     for f, entry in forms:
         row: Dict[str, Any] = {"formation": f, "entry": entry, "origin": origin_of(f), "labelled": 0, "new": 0,
@@ -319,14 +374,26 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
             continue
         close, deadline = cal.close_at(f), cal.open_at(entry)
         row["deadline"] = _iso(deadline)
-        chosen = {pg: label_at(usable.get(pg, []), close, deadline) for pg in PAGES}
-        chosen = {pg: t for pg, t in chosen.items() if t is not None}
+        chosen: Dict[str, _dt.datetime] = {}
+        for pg in PAGES:
+            t = label_at(complete_by(captures.get(pg, {}), deadline), close, deadline)
+            if t is not None:
+                chosen[pg] = t
         held = frozen.get(f)
-        if held is not None and held.get("captures"):
-            stored = {pg: _ts(v["captured_at"]) for pg, v in held["captures"].items()}
+        if held is not None:
+            stored = {pg: _ts(v["captured_at"]) for pg, v in (held.get("captures") or {}).items()}
             if {pg: _iso(t) for pg, t in stored.items()} != {pg: _iso(t) for pg, t in chosen.items()}:
                 row["flags"].append("capture_changed")
-            chosen = stored
+            if any(t not in captures.get(pg, {}) for pg, t in stored.items()):
+                row["flags"].append("capture_missing")
+            now_names = _names(stored, labelled)
+            names = [list(x) for x in held.get("names") or []]
+            if now_names != names:
+                row["flags"].append("membership_changed")
+            row.update(status="final", names=[(s, p) for s, p in names],
+                       captures=held.get("captures") or {}, digest=held.get("digest"))
+            row["labelled"] = len(names)
+            continue
         if now < deadline:
             row["status"] = "provisional"
         elif PAGES[0] not in chosen:
@@ -336,43 +403,55 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
             row["status"] = "final"
         row["captures"] = {pg: {"captured_at": _iso(t), "rows": captures.get(pg, {}).get(t)}
                            for pg, t in sorted(chosen.items())}
+        if any(v["rows"] is None for v in row["captures"].values()):
+            row["flags"].append("capture_unverified")
         if PAGES[0] not in chosen:
             continue
-        pages_of: Dict[str, List[str]] = {}
-        for pg, t in sorted(chosen.items()):
-            for s in labelled.get((pg, t), []):
-                pages_of.setdefault(s, [])
-                if pg not in pages_of[s]:
-                    pages_of[s].append(pg)
-        row["names"] = [(s, ",".join(sorted(p))) for s, p in sorted(pages_of.items())]
-        row["labelled"] = len(row["names"])
-        row["digest"] = membership_digest(f, {pg: v["captured_at"] for pg, v in row["captures"].items()}, row["names"])
-        if held is not None and held.get("digest") and held["digest"] != row["digest"]:
-            row["flags"].append("membership_changed")
+        names = _names(chosen, labelled)
+        row["names"] = [(s, p) for s, p in names]
+        row["labelled"] = len(names)
+        row["digest"] = membership_digest(f, {pg: v["captured_at"] for pg, v in row["captures"].items()}, names)
     return rows
+
+
+def frozen_membership(rows: Sequence[Dict[str, Any]], pinned: Optional[Dict[str, Dict[str, Any]]] = None
+                      ) -> Dict[str, Dict[str, Any]]:
+    """The private roster of every final formation, as the run row keeps it (column membership)."""
+    pinned = pinned or {}
+    out: Dict[str, Dict[str, Any]] = {}
+    for x in rows:
+        if x.get("status") != "final":
+            continue
+        rec = {"captures": x["captures"], "names": [list(n) for n in x["names"]], "digest": x.get("digest")}
+        if x["formation"] in pinned:
+            rec["eligible"] = pinned[x["formation"]]
+        out[x["formation"]] = rec
+    return out
 
 
 # --------------------------------------------------------------------- the ledger
 def ledger(rows: List[Dict[str, Any]], exits: Sequence[Tuple[str, Optional[str]]],
            resolve: Callable[[Dict[str, Any]], None]) -> List[Dict[str, Any]]:
     """The recommendations of the final formations, in order. `exits`: the calendar's formations (they reach past the
-    data). `resolve(rec)` fills a recommendation's state and result; it runs as the recommendation is made, so a later
-    formation knows whether the entry was filled."""
+    data). `resolve(rec)` fills a recommendation's state and result as it is made. A name stays blocked until its
+    episode is resolved: a verified unfilled entry releases it at once; a filled one only by an evidenced exit (closed)
+    once its exit formation is reached; an unresolved entry or exit never by elapsed time. A later signal for a held
+    name inside its four weeks is a re-selection; any other while it is blocked is recorded as blocked."""
     recs: List[Dict[str, Any]] = []
     active: Dict[str, Dict[str, Any]] = {}
     for i, row in enumerate(rows):
         if row["status"] != "final":
             continue
         for sym, r in list(active.items()):
-            if r["exit_formation_index"] <= i and r["state"] != "exit_unpriced":
-                del active[sym]                       # its exit is this formation's entry open (or earlier)
+            if r["exit_formation_index"] <= i and r["state"] == "closed":
+                del active[sym]                       # an evidenced exit at (or before) this formation's entry open
         for sym, pages in row["names"]:
             held = active.get(sym)
             if held is not None:
-                if held["state"] in HOLDING:
+                if held["state"] in HOLDING and held["exit_formation_index"] > i:
                     held["reselected"] += 1
                     row["reselected"] += 1
-                else:                                 # an unresolved entry: not a holding, and no duplicate either
+                else:                                 # its outcome is not known: no second episode, and no release
                     held["blocked"] += 1
                     row["blocked"] += 1
                 continue
@@ -392,7 +471,20 @@ def ledger(rows: List[Dict[str, Any]], exits: Sequence[Tuple[str, Optional[str]]
 
 _CARRY = ("state", "source", "entry_px", "exit_px", "mark_px", "marked_on", "gross", "net", "spy", "rsp",
           "excess_spy", "excess_rsp", "spy_source", "rsp_source", "weeks_held")
-_BENCH_FIELDS = ("spy", "rsp", "excess_spy", "excess_rsp", "spy_source", "rsp_source")
+_RESULT = ("entry_px", "exit_px", "mark_px", "marked_on", "gross", "net", "spy", "rsp", "excess_spy", "excess_rsp",
+           "spy_source", "rsp_source", "weeks_held")
+
+
+def _typed(k: str, v: Any) -> Any:
+    if v is None:
+        return None
+    if k in ("state", "source", "spy_source", "rsp_source"):
+        return str(v)
+    if k == "marked_on":
+        return _day(v)
+    if k == "weeks_held":
+        return _int(v)
+    return _num(v)
 
 
 def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: str,
@@ -402,116 +494,154 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
     fdates = [f for f, _e in exits]
 
     def resolve(r: Dict[str, Any]) -> None:
-        r.setdefault("flags", [])
+        flags: set = set(r.get("flags") or [])
+        for k in _RESULT:
+            r.pop(k, None)
         r["source"] = "none"
+        got: Optional[Dict[str, Any]] = None
         if r["entry"] > last_day:
             r["state"] = "pending"
         else:
             sym = r["symbol"]
-            name, got, flags = choose((("deep", deep.get(sym)), ("research", research.get(sym))),
-                                      r["entry"], r["exit"], last_day)
-            r["flags"].extend(flags)
+            name, got, fl = choose((("deep", deep.get(sym)), ("research", research.get(sym))),
+                                   r["entry"], r["exit"], last_day)
+            flags.update(fl)
             r["source"] = name
             if got is None:
                 r["state"] = "no_bars"                 # missing evidence: unresolved, not unfilled
             else:
                 r.update({k: v for k, v in got.items() if k != "exit_halt"})
                 if got.get("exit_halt"):
-                    r["flags"].append("exit_halt")
+                    flags.add("exit_halt")
+        if r.get("gross") is not None:
+            r["net"] = (1.0 + r["gross"]) * (1.0 - cost) / (1.0 + cost) - 1.0
+        old = stored.get(r["episode_id"])
+        if old is not None:
+            flags.update(x for x in _flags(old.get("flags")) if x in HISTORY_FLAGS)
+            fresh = {k: r.get(k) for k in _CARRY}
+            if old.get("state") in FINAL:
+                old_net = _num(old.get("net"))
+                if fresh["state"] in DECIDED and (
+                        fresh["state"] != old["state"] or
+                        (old_net is not None and fresh.get("net") is not None
+                         and abs(fresh["net"] - old_net) > CONFLICT_TOLERANCE)):
+                    flags.add("stored_conflict")
+                for k in _CARRY:
+                    r.pop(k, None)
+                    v = _typed(k, old.get(k))
+                    if v is not None:
+                        r[k] = v
+                flags.add("carried")
+            elif old.get("state") in HOLDING and _num(old.get("entry_px")) is not None and (
+                    got is None or r["state"] not in HOLDING):
+                # a confirmed entry is immutable evidence: a rotated-out source cannot undo the fill
+                if r["state"] == "unfilled":
+                    flags.add("stored_conflict")
+                for k in _RESULT:
+                    r.pop(k, None)
+                r["entry_px"], r["source"] = _num(old["entry_px"]), str(old.get("source") or "none")
+                if r["exit"] is not None and r["exit"] <= last_day:
+                    r["state"] = "exit_unpriced"
+                elif _num(old.get("mark_px")) is not None and _day(old.get("marked_on")):
+                    r.update(state="open", mark_px=_num(old["mark_px"]), marked_on=_day(old["marked_on"]),
+                             gross=_num(old.get("gross")))
+                else:
+                    r["state"] = "open_unpriced"
+                flags.update(("entry_carried", "carried"))
         if r["state"] in HOLDING:
             end = min(last_day, r["exit_formation"] or last_day)
             r["weeks_held"] = sum(1 for f in fdates if r["formation"] < f <= end)
-        if "gross" in r:
+        if r.get("gross") is not None and r.get("net") is None:
             r["net"] = (1.0 + r["gross"]) * (1.0 - cost) / (1.0 + cost) - 1.0
+        if r.get("net") is not None and r.get("marked_on"):
             closed = r["state"] == "closed"
-            if not closed and r.get("marked_on", last_day) < last_day:
-                r["flags"].append("stale_mark")
+            if not closed and r["marked_on"] < last_day:
+                flags.add("stale_mark")
             for b in BENCHMARKS:
                 key = b.split(".")[0].lower()
-                v, src, conflict = bench_return((("deep", deep.get(b)), ("research", research.get(b))),
-                                                r["entry"], r["marked_on"], end_is_close=not closed)
-                if conflict:
-                    r["flags"].append("benchmark_conflict")
-                if v is None:
-                    r["flags"].append(key + "_missing")
+                if r.get(key) is None:                 # resolved on the episode's own dates, the stock aside
+                    v, src, conflict = bench_return((("deep", deep.get(b)), ("research", research.get(b))),
+                                                    r["entry"], r["marked_on"], end_is_close=not closed)
+                    if conflict:
+                        flags.add("benchmark_conflict")
+                    if v is not None:
+                        r[key], r[key + "_source"] = v, src
+                if r.get(key) is None:
+                    flags.add(key + "_missing")
+                    r.pop("excess_" + key, None)
                     continue
-                r[key], r[key + "_source"] = v, src
-                r["excess_" + key] = r["net"] - v
-        old = stored.get(r["episode_id"])
-        if old is not None and old.get("state") in FINAL:
-            fresh = {k: r.get(k) for k in _CARRY}
-            old_net = _num(old.get("net"))
-            differs = fresh["state"] in DECIDED and (
-                fresh["state"] != old["state"] or
-                (old_net is not None and fresh.get("net") is not None and abs(fresh["net"] - old_net) > CONFLICT_TOLERANCE))
-            for k in _CARRY:
-                r.pop(k, None)
-                v = old.get(k)
-                if v is None and fresh.get(k) is not None and k in _BENCH_FIELDS:
-                    v = fresh[k]                       # a benchmark the archive lacked may be filled, never changed
-                if v is None:
-                    continue
-                if k in ("state", "source", "spy_source", "rsp_source"):
-                    r[k] = str(v)
-                elif k == "marked_on":
-                    r[k] = _day(v)
-                elif k == "weeks_held":
-                    r[k] = _int(v)
-                else:
-                    r[k] = _num(v)
-            keep = []
-            for x in r["flags"]:
-                if x in ("spy_missing", "rsp_missing") and r.get(x.split("_")[0]) is not None:
-                    continue
-                if x in ("source_conflict", "exit_halt", "stale_mark", "benchmark_conflict"):
-                    continue                           # the archived outcome stands; only its own conflict is flagged
-                keep.append(x)
-            r["flags"] = keep + ["carried"] + (["stored_conflict"] if differs else [])
-        r["flags"] = sorted(set(r["flags"]))
+                flags.discard(key + "_missing")
+                r["excess_" + key] = r["net"] - r[key]  # always the episode's own net less the benchmark
+        r["flags"] = sorted(flags)
 
     return resolve
 
 
 # --------------------------------------------------------------------- the eligible universe (with --universe)
-def universe_rank(recs: Sequence[Dict[str, Any]], returns: Dict[str, Dict[str, Optional[float]]]) -> Dict[str, Any]:
-    """Each closed recommendation within its formation's eligible universe over the same two opens.
-    returns: formation -> {universe name: gross return or None (not priced)}."""
+def eligible_pin(names: Sequence[str]) -> Dict[str, Any]:
+    return {"n": len(names), "sha256": _sha("\n".join(sorted(names)))}
+
+
+def universe_rank(recs: Sequence[Dict[str, Any]], returns: Dict[str, Dict[str, Optional[float]]],
+                  withheld: Sequence[str] = ()) -> Dict[str, Any]:
+    """Each closed recommendation within its formation's eligible universe over the same two opens. A rank needs the
+    name in that universe with a priced return equal to its own gross; else it is unranked with the reason.
+    returns: formation -> {eligible name: gross return or None (not priced)}. withheld: formations whose eligible
+    roster differs from the one pinned at their first ranking."""
     per_form = []
     for f in sorted(returns):
         vals = [v for v in returns[f].values() if v is not None]
         per_form.append({"formation": f, "eligible": len(returns[f]), "priced": len(vals),
                          "coverage": (len(vals) / len(returns[f])) if returns[f] else None,
-                         "median": statistics.median(vals) if vals else None})
+                         "median": statistics.median(vals) if vals else None,
+                         "withheld": f in withheld})
     pct, exc, top = [], [], 0
-    uncovered = 0
+    reasons: Dict[str, int] = {}
     for r in recs:
         if r.get("state") != "closed" or r.get("gross") is None:
             continue
-        vals = [v for v in (returns.get(r["formation"]) or {}).values() if v is not None]
-        if not vals:
-            uncovered += 1
+        for k in ("universe_percentile", "universe_excess", "universe_median"):
+            r.pop(k, None)
+        pool = returns.get(r["formation"])
+        if pool is None or r["formation"] in withheld:
+            why = "eligible_changed" if r["formation"] in withheld else "no_universe"
+        elif r["symbol"] not in pool:
+            why = "absent"
+        elif pool[r["symbol"]] is None:
+            why = "unpriced"
+        elif abs(pool[r["symbol"]] - r["gross"]) > CONFLICT_TOLERANCE:
+            why = "conflicting"
+        else:
+            why = ""
+        if why:
+            r["universe_status"] = why
+            reasons[why] = reasons.get(why, 0) + 1
             continue
+        vals = [v for v in pool.values() if v is not None]
         g = r["gross"]
         below = sum(1 for v in vals if v < g - 1e-12)
         same = sum(1 for v in vals if abs(v - g) <= 1e-12)
         p = (below + 0.5 * same) / len(vals)
-        r["universe_percentile"] = p
-        r["universe_excess"] = g - statistics.median(vals)
+        med = statistics.median(vals)
+        r.update(universe_status="ranked", universe_percentile=p, universe_excess=g - med, universe_median=med)
         pct.append(p)
-        exc.append(r["universe_excess"])
+        exc.append(g - med)
         top += p >= 0.75
-    out: Dict[str, Any] = {"formations": per_form, "closed_ranked": len(pct), "closed_unranked": uncovered}
+    out: Dict[str, Any] = {"formations": per_form, "closed_ranked": len(pct),
+                           "closed_unranked": sum(reasons.values()), "unranked_reasons": reasons,
+                           "top_quartile": top}
     if pct:
         out.update(mean_percentile=sum(pct) / len(pct), median_percentile=statistics.median(pct),
                    mean_excess_vs_median=sum(exc) / len(exc), median_excess_vs_median=statistics.median(exc),
-                   top_quartile=top)
+                   above_median=sum(1 for v in exc if v > 0))
     return out
 
 
 def sql_universe(p: str, d: str, spans: Sequence[Tuple[str, str, str, str, str]]) -> str:
     """spans: (formation, page, captured_at ISO, entry, exit). Every eligible name of those captures (the label's
     rules without the label) and its gross return from the entry open to the exit open, in one source: the deep set
-    when it has both opens, else the research history; a name with a day without trading at either is not priced."""
+    when it has both opens, else the research history (stock and fund bars, like the episodes); a name with a day
+    without volume at either open in any source is not priced (the same veto as the episodes)."""
     if not spans:
         raise Stop("no closed formation to rank")
     for f, pg, t, e, x in spans:
@@ -538,7 +668,9 @@ deep AS (
   SELECT symbol, date, open, close, adj_close, volume FROM `{p}.{d}.symbol_bars_daily` WHERE date IN ({days})
   QUALIFY ROW_NUMBER() OVER (PARTITION BY symbol, date ORDER BY captured_at DESC) = 1),
 hist0 AS (
-  SELECT symbol, fetch_id, date, open, close, adj_close, volume FROM `{p}.{d}.research_stock_bars` WHERE date IN ({days})),
+  SELECT symbol, fetch_id, date, open, close, adj_close, volume FROM `{p}.{d}.research_stock_bars` WHERE date IN ({days})
+  UNION ALL
+  SELECT symbol, fetch_id, date, open, close, adj_close, volume FROM `{p}.{d}.research_fund_bars` WHERE date IN ({days})),
 ok AS (
   SELECT symbol, ARRAY_AGG(fetch_id ORDER BY fetched_at DESC, fetch_id DESC LIMIT 1)[OFFSET(0)] AS fetch_id
   FROM `{p}.{d}.research_fetches` WHERE status = 'ok' GROUP BY symbol),
@@ -590,6 +722,34 @@ def stats(group_: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
     return out
 
 
+UNRESOLVED = ("no_bars", "pending", "open_unpriced", "exit_unpriced")
+
+
+def reconcile(row: Dict[str, Any], recs: Sequence[Dict[str, Any]],
+              universe: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """One formation's counts. labelled = new + reselected + blocked; closed = ranked + unranked (with --universe)."""
+    mine = [r for r in recs if r.get("formation") == row["formation"]]
+    closed = [r for r in mine if r.get("state") == "closed"]
+    ranked = [r for r in closed if r.get("universe_status") == "ranked"]
+    out: Dict[str, Any] = {"new": len(mine), "unfilled": sum(1 for r in mine if r.get("state") == "unfilled"),
+                           "unresolved": sum(1 for r in mine if r.get("state") in UNRESOLVED),
+                           "open": sum(1 for r in mine if r.get("state") == "open"), "closed": len(closed),
+                           "priced": sum(1 for r in closed if r.get("gross") is not None)}
+    out["labelled_reconciles"] = row.get("labelled", 0) == row.get("new", 0) + row.get("reselected", 0) + row.get("blocked", 0)
+    if universe is not None:
+        u = next((x for x in universe.get("formations", []) if x["formation"] == row["formation"]), None)
+        out.update(ranked=len(ranked), unranked=len(closed) - len(ranked),
+                   universe_eligible=u["eligible"] if u else None, universe_priced=u["priced"] if u else None,
+                   universe_coverage=u["coverage"] if u else None, universe_median=u["median"] if u else None)
+        if ranked:
+            out.update(ranked_mean_gross=_mean([r["gross"] for r in ranked]),
+                       mean_percentile=_mean([r["universe_percentile"] for r in ranked]),
+                       above_median=sum(1 for r in ranked if r["universe_excess"] > 0),
+                       top_quartile=sum(1 for r in ranked if r["universe_percentile"] >= 0.75))
+        out["closed_reconciles"] = out["closed"] == out["ranked"] + out["unranked"]
+    return out
+
+
 def report(rows: Sequence[Dict[str, Any]], recs: Sequence[Dict[str, Any]], last_day: str,
            universe: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     by_state: Dict[str, int] = {}
@@ -606,6 +766,13 @@ def report(rows: Sequence[Dict[str, Any]], recs: Sequence[Dict[str, Any]], last_
             flags[fl] = flags.get(fl, 0) + 1
     final = [x for x in rows if x.get("status") == "final"]
     prov = [x for x in rows if x.get("status") == "provisional"]
+    per = []
+    for x in rows:
+        item = {k: x.get(k) for k in ("formation", "entry", "deadline", "status", "origin", "captures",
+                                      "labelled", "new", "reselected", "blocked", "flags", "digest")}
+        if x.get("status") == "final":
+            item["counts"] = reconcile(x, recs, universe)
+        per.append(item)
     rep = {"script_version": __version__, "last_day": last_day,
            "formations": len(final), "formations_provisional": len(prov),
            "formations_without_capture": sum(1 for x in rows if x.get("status") == "no_capture"),
@@ -613,16 +780,16 @@ def report(rows: Sequence[Dict[str, Any]], recs: Sequence[Dict[str, Any]], last_
            "reselected": sum(x.get("reselected", 0) for x in final),
            "blocked_by_unresolved": sum(x.get("blocked", 0) for x in final),
            "provisional_candidates": sum(x.get("labelled", 0) for x in prov),
+           "reconciles": all(p["counts"]["labelled_reconciles"] and p["counts"].get("closed_reconciles", True)
+                             for p in per if "counts" in p),
            "by_state": by_state, "by_origin": origins, "flags": flags,
            "closed": stats([r for r in recs if r.get("state") == "closed"]),
            "open": stats([r for r in recs if r.get("state") == "open"]),
-           "per_formation": [{k: x.get(k) for k in ("formation", "entry", "deadline", "status", "origin", "captures",
-                                                     "labelled", "new", "reselected", "blocked", "flags", "digest")}
-                             for x in rows],
+           "per_formation": per,
            "rules": {"first_formation": FIRST_FORMATION, "forward_start": FORWARD_START,
                      "hold_formations": HOLD_FORMATIONS, "liquidity_usd": LIQUIDITY_USD,
-                     "cost_per_side": COST_PER_SIDE, "complete_share": COMPLETE_SHARE, "pages": list(PAGES),
-                     "benchmarks": list(BENCHMARKS)}}
+                     "cost_per_side": COST_PER_SIDE, "complete_share": COMPLETE_SHARE,
+                     "reference_captures": REFERENCE_CAPTURES, "pages": list(PAGES), "benchmarks": list(BENCHMARKS)}}
     if universe is not None:
         rep["universe"] = universe
     return rep
@@ -640,8 +807,8 @@ def summary(rep: Dict[str, Any]) -> List[str]:
     lines = [f"paper recommendations to {rep['last_day']}: {rep['formations']} final weekly formations "
              f"({rep['formations_without_capture']} without a complete capture, {rep['formations_provisional']} "
              f"provisional with {rep['provisional_candidates']} candidates not counted), {rep['recommendations']} "
-             f"recommendations, {rep['reselected']} re-selections while held, {rep['blocked_by_unresolved']} deferred "
-             f"behind an unresolved entry",
+             f"recommendations, {rep['reselected']} re-selections while held, {rep['blocked_by_unresolved']} later "
+             f"signals blocked behind an unknown outcome; counts reconcile: {'yes' if rep.get('reconciles') else 'NO'}",
              "  states: " + (", ".join(f"{k} {v}" for k, v in sorted(rep["by_state"].items())) or "none"),
              "  origin: " + (", ".join(f"{k} {v}" for k, v in sorted(rep["by_origin"].items())) or "none")]
     if rep.get("flags"):
@@ -666,8 +833,12 @@ def summary(rep: Dict[str, Any]) -> List[str]:
         if u.get("closed_ranked"):
             lines.append(f"  vs the eligible universe (same opens): {u['closed_ranked']} ranked, "
                          f"{u['closed_unranked']} not; mean percentile {u['mean_percentile']:.2f}, median "
-                         f"{u['median_percentile']:.2f}; mean excess over the universe median "
-                         f"{u['mean_excess_vs_median']:+.2%}; top quartile {u['top_quartile']} of {u['closed_ranked']}")
+                         f"{u['median_percentile']:.2f}; above the universe median {u['above_median']} of "
+                         f"{u['closed_ranked']}; top quartile {u['top_quartile']} of {u['closed_ranked']}")
+        else:
+            lines.append(f"  vs the eligible universe: none ranked, {u['closed_unranked']} not")
+        if u.get("unranked_reasons"):
+            lines.append("  unranked: " + ", ".join(f"{k} {v}" for k, v in sorted(u["unranked_reasons"].items())))
         lines.append(f"  universe coverage (priced/eligible): {cov or 'none'}")
     return lines
 
@@ -681,16 +852,23 @@ def sql_captures(p: str, d: str) -> str:
 
 
 def sql_labels(p: str, d: str) -> str:
+    """The INVESTABLE names of every capture; a name whose latest snapshot rows in one capture disagree (two rows with
+    the same snapshot date and different labels or values) is returned with conflict = TRUE and is not labelled."""
     return f"""WITH x AS (
   SELECT source_page, symbol, captured_at, snapshot_date, UPPER(IFNULL(CAST(investability_status AS STRING), '')) AS status,
     current_price, avg_volume_30d, UPPER(CAST(asset_class AS STRING)) AS asset_class
   FROM `{p}.{d}.v_universe`
   WHERE source_page IN ('Global_Markets', 'Market_Leaders') AND snapshot_date >= DATE '{FIRST_FORMATION}'
     AND ENDS_WITH(symbol, '.US')
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY source_page, symbol, captured_at ORDER BY snapshot_date DESC) = 1)
-SELECT source_page, symbol, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', captured_at, 'UTC') AS captured_at
-FROM x WHERE status = 'INVESTABLE' AND asset_class = 'EQUITY' AND current_price > 0
-  AND avg_volume_30d * current_price >= {LIQUIDITY_USD:.0f}"""
+  QUALIFY RANK() OVER (PARTITION BY source_page, symbol, captured_at ORDER BY snapshot_date DESC) = 1),
+y AS (
+  SELECT source_page, symbol, captured_at,
+    COUNT(DISTINCT FORMAT('%s|%s|%t|%t', status, asset_class, current_price, avg_volume_30d)) > 1 AS conflict,
+    LOGICAL_AND(status = 'INVESTABLE' AND asset_class = 'EQUITY' AND current_price > 0
+                AND avg_volume_30d * current_price >= {LIQUIDITY_USD:.0f}) AS ok
+  FROM x GROUP BY source_page, symbol, captured_at)
+SELECT source_page, symbol, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', captured_at, 'UTC') AS captured_at, conflict
+FROM y WHERE ok OR conflict"""
 
 
 def _quoted(symbols: Sequence[str]) -> str:
@@ -724,7 +902,7 @@ def _rid(run: str) -> str:
 
 
 def sql_runs(p: str, d: str) -> str:
-    return f"SELECT run, made_at, report, report_sha256, episodes_n, episodes_digest FROM `{p}.{d}.{TABLE_RUNS}`"
+    return f"SELECT * FROM `{p}.{d}.{TABLE_RUNS}`"
 
 
 def sql_run_episodes(p: str, d: str, run: str) -> str:
@@ -751,8 +929,11 @@ SCHEMA_RUNS = [
     _f("last_day", "DATE", "REQUIRED", "the last completed NYSE session"),
     _f("report", _S, "REQUIRED", "the full report (JSON; membership digests included, never a symbol)"),
     _f("report_sha256", _S, "REQUIRED", "SHA-256 of the report"),
+    _f("membership", _S, "REQUIRED", "PRIVATE: every final formation's frozen roster (names, pages, captures; JSON)"),
+    _f("membership_sha256", _S, "REQUIRED", "SHA-256 of the membership"),
     _f("episodes_n", _I, "REQUIRED", "episode rows of this run, read back before this row was written"),
-    _f("episodes_digest", _S, "REQUIRED", "digest of those rows (episodes_digest())"),
+    _f("episodes_digest", _S, "REQUIRED", "digest of every field of those rows (episodes_digest())"),
+    _f("content_sha256", _S, "REQUIRED", "the run's content key: report and episodes without run ids or carried marks"),
     _f("script_version", _S, "REQUIRED", "version of this script"),
     _f("code_commit", _S, "NULLABLE", "the commit the run checked out"),
     _f("run_id", _S, "NULLABLE", "the workflow run"),
@@ -770,7 +951,7 @@ SCHEMA_EPISODES = [
     _f("source", _S, "REQUIRED", "deep, research or none"),
     _f("weeks_held", _I, "NULLABLE", "formations passed since the formation, to the exit at most"),
     _f("reselected", _I, "REQUIRED", "times labelled again while held"),
-    _f("blocked", _I, "REQUIRED", "times labelled again while its entry was unresolved"),
+    _f("blocked", _I, "REQUIRED", "times labelled again while its outcome was unknown"),
     _f("entry_px", _F, "NULLABLE", "adjusted open at entry"),
     _f("exit_px", _F, "NULLABLE", "adjusted open at exit"),
     _f("mark_px", _F, "NULLABLE", "last adjusted close of an open recommendation"),
@@ -783,28 +964,54 @@ SCHEMA_EPISODES = [
     _f("excess_rsp", _F, "NULLABLE", "net less RSP"),
     _f("spy_source", _S, "NULLABLE", "the source of SPY's two prices"),
     _f("rsp_source", _S, "NULLABLE", "the source of RSP's two prices"),
+    _f("universe_status", _S, "NULLABLE", "ranked, or why not: absent, unpriced, conflicting, eligible_changed, no_universe"),
     _f("universe_percentile", _F, "NULLABLE", "share of the formation's eligible universe below it (same opens)"),
     _f("universe_excess", _F, "NULLABLE", "gross less the eligible universe's median (same opens)"),
-    _f("flags", _S, "NULLABLE", "comma-separated: carried, stored_conflict, source_conflict, stale_mark, ..."),
+    _f("universe_median", _F, "NULLABLE", "the eligible universe's median gross (same opens)"),
+    _f("flags", _S, "NULLABLE", "comma-separated: carried, stored_conflict, source_conflict, halt_conflict, stale_mark, ..."),
 ]
-SPEC_RUNS = (SCHEMA_RUNS, None, ["run"], "Paper recommendations: one row a run, written after its episodes are read back (paper_recommendations.py); append-only")
+SPEC_RUNS = (SCHEMA_RUNS, None, ["run"], "Paper recommendations: one row a run, written after its episodes are read back; "
+             "the membership column is private (paper_recommendations.py); append-only")
 SPEC_EPISODES = (SCHEMA_EPISODES, None, ["run", "state"],
                  "Paper recommendations: every buy of the page held four weeks, as it stood at each run (paper_recommendations.py); append-only")
+EPISODE_FIELDS = [f["name"] for f in SCHEMA_EPISODES if f["name"] != "run"]
+_DATES = ("formation", "entry", "exit", "marked_on")
+_INTS = ("weeks_held", "reselected", "blocked")
+_FLOATS = tuple(f["name"] for f in SCHEMA_EPISODES if f["type"] == _F)
 
 
-def _fmt(v: Any) -> str:
-    f = _num(v)
-    return "" if f is None else format(f, ".9e")
+def _canon_value(k: str, v: Any) -> str:
+    if v is None or v == "":
+        return ""
+    if k in _DATES:
+        return _day(v) or ""
+    if k in _INTS:
+        i = _int(v)
+        return "" if i is None else str(i)
+    if k in _FLOATS:
+        f = _num(v)
+        return "" if f is None else format(f, ".9e")
+    return str(v)
+
+
+def _canon_episode(r: Dict[str, Any], content: bool = False) -> str:
+    vals = []
+    for k in EPISODE_FIELDS:
+        v = r.get(k)
+        if content and k == "flags":
+            v = ",".join(x for x in _flags(v) if x != "carried")
+        vals.append(k + "=" + _canon_value(k, v))
+    return "|".join(vals)
 
 
 def episodes_digest(rows: Sequence[Dict[str, Any]]) -> str:
-    lines = []
-    for r in sorted(rows, key=lambda x: str(x.get("episode_id"))):
-        lines.append("|".join([str(r.get("episode_id")), str(r.get("state")), str(r.get("source")),
-                               _day(r.get("entry")) or "", _day(r.get("exit")) or "", _day(r.get("marked_on")) or "",
-                               _fmt(r.get("entry_px")), _fmt(r.get("exit_px")), _fmt(r.get("net")),
-                               _fmt(r.get("spy")), _fmt(r.get("rsp")), str(r.get("flags") or "")]))
-    return _sha("\n".join(lines))
+    """Every field of every row but the run, in a canonical form."""
+    return _sha("\n".join(sorted(_canon_episode(r) for r in rows)))
+
+
+def content_key(report_text: str, rows: Sequence[Dict[str, Any]]) -> str:
+    """The run's content: the report and the episodes, without run ids or the carried mark (repeat-only provenance)."""
+    return _sha(_sha(report_text) + "\n" + "\n".join(sorted(_canon_episode(r, content=True) for r in rows)))
 
 
 def episode_rows(recs: Sequence[Dict[str, Any]], run: str) -> List[Dict[str, Any]]:
@@ -814,21 +1021,49 @@ def episode_rows(recs: Sequence[Dict[str, Any]], run: str) -> List[Dict[str, Any
         row = {k: r.get(k) for k in keys}
         row.update(run=run, state=r.get("state", "pending"), source=r.get("source", "none"),
                    reselected=int(r.get("reselected", 0)), blocked=int(r.get("blocked", 0)),
-                   flags=",".join(r.get("flags", [])) or None)
+                   flags=",".join(_flags(r.get("flags"))) or None)
         out.append(row)
     return out
 
 
+def verify_run(run: Dict[str, Any], eps: Sequence[Dict[str, Any]]) -> Optional[str]:
+    """None when a committed run reads back whole, else what does not."""
+    ids = [str(e.get("episode_id")) for e in eps]
+    if len(ids) != len(set(ids)):
+        return "duplicate episode ids"
+    if len(eps) != _int(run.get("episodes_n")):
+        return f"{len(eps)} episode rows, {run.get('episodes_n')} recorded"
+    if episodes_digest(eps) != run.get("episodes_digest"):
+        return "the episodes do not match their digest"
+    report = str(run.get("report") or "")
+    if _sha(report) != run.get("report_sha256"):
+        return "the report does not match its SHA-256"
+    if _sha(str(run.get("membership") or "")) != run.get("membership_sha256"):
+        return "the membership does not match its SHA-256"
+    if content_key(report, eps) != run.get("content_sha256"):
+        return "the content key does not match"
+    try:
+        json.loads(report)
+        json.loads(str(run.get("membership")))
+    except ValueError:
+        return "the report or the membership is not JSON"
+    return None
+
+
 def last_complete(query: Callable[[str], List[Dict[str, Any]]], p: str, d: str
                   ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
-    """(the latest run whose episodes read back whole, its episodes). A run row whose episodes do not match its count
-    and digest is skipped, and so is an episode row without a run row (a write that did not finish)."""
+    """(the latest committed run, its episodes). A run row is a commit: if the latest one no longer verifies - the
+    report, the membership, the episodes, their ids or the content key - every later run stops for reconciliation
+    rather than silently fall back. An episode row without a run row (a write that did not finish) is ignored."""
     runs = sorted(query(sql_runs(p, d)), key=lambda r: (_ts(r["made_at"]), str(r["run"])), reverse=True)
-    for run in runs:
-        eps = [e for e in query(sql_run_episodes(p, d, str(run["run"]))) if str(e.get("run")) == str(run["run"])]
-        if len(eps) == _int(run.get("episodes_n")) and episodes_digest(eps) == run.get("episodes_digest"):
-            return run, eps
-    return None, []
+    if not runs:
+        return None, []
+    run = runs[0]
+    eps = [e for e in query(sql_run_episodes(p, d, str(run["run"]))) if str(e.get("run")) == str(run["run"])]
+    why = verify_run(run, eps)
+    if why is not None:
+        raise Stop(f"the last recorded run does not verify ({why}): reconcile it; nothing is measured on top of it")
+    return run, eps
 
 
 def main(argv: Optional[Sequence[str]] = None, session: Any = None,
@@ -866,17 +1101,17 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             prior, prior_eps = last_complete(query, project, dataset)
         else:
             prior, prior_eps = None, []
-        frozen: Dict[str, Dict[str, Any]] = {}
-        if prior is not None:
-            for x in json.loads(prior["report"]).get("per_formation", []):
-                if x.get("status") == "final":
-                    frozen[x["formation"]] = x
+        frozen: Dict[str, Dict[str, Any]] = json.loads(prior["membership"]) if prior is not None else {}
         stored = {str(e["episode_id"]): e for e in prior_eps}
         captures: Dict[str, Dict[_dt.datetime, Optional[int]]] = {}
         for r in query(sql_captures(project, dataset)):
             captures.setdefault(str(r["source_page"]), {})[_ts(r["captured_at"])] = _int(r.get("rows_n"))
         labelled: Dict[Tuple[str, _dt.datetime], List[str]] = {}
+        conflicts = 0
         for r in query(sql_labels(project, dataset)):
+            if str(r.get("conflict")).strip().lower() in ("true", "1"):
+                conflicts += 1                                     # ambiguous rows: not labelled, counted
+                continue
             labelled.setdefault((str(r["source_page"]), _ts(r["captured_at"])), []).append(str(r["symbol"]).upper())
         rows = memberships(forms, cal, captures, labelled, now, frozen)
         symbols = sorted({s for x in rows if x["status"] == "final" for s, _p in x["names"]})
@@ -886,6 +1121,10 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         else:
             deep, research = {}, {}
         recs = ledger(rows, exits, make_resolver(deep, research, last_day, exits, stored))
+        ids = [r["episode_id"] for r in recs]
+        if len(ids) != len(set(ids)):
+            raise Stop("duplicate episode ids")
+        pinned = {f: v["eligible"] for f, v in frozen.items() if v.get("eligible")}
         universe = None
         if args.universe:
             spans = sorted({(x["formation"], pg, v["captured_at"], x["entry"], exits[i + HOLD_FORMATIONS][1])
@@ -896,17 +1135,32 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             if spans:
                 for r in query(sql_universe(project, dataset, spans)):
                     returns.setdefault(str(r["formation"])[:10], {})[str(r["symbol"])] = _num(r.get("ret"))
-            universe = universe_rank(recs, returns)
+            withheld = []
+            for f, pool in returns.items():
+                pin = eligible_pin(list(pool))
+                if f in pinned and pinned[f] != pin:
+                    withheld.append(f)
+                pinned.setdefault(f, pin)
+            universe = universe_rank(recs, returns, withheld)
         rep = report(rows, recs, last_day, universe)
+        if conflicts:
+            rep["flags"]["label_conflict"] = conflicts
         text = json.dumps(rep, sort_keys=True, separators=(",", ":"))
-        digest = _sha(text)
-        Path(args.out).write_text(json.dumps(public(rep), sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+        membership = json.dumps(frozen_membership(rows, pinned), sort_keys=True, separators=(",", ":"))
+        pub = public(rep)
+        pub["committed"] = False if args.write else None
+        Path(args.out).write_text(json.dumps(pub, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
         for line in summary(rep):
             _out(line)
         if not args.write:
             return 0
-        if prior is not None and prior.get("report_sha256") == digest:
+        probe = episode_rows(recs, "pr-00000000T000000Z-00000000")
+        key = content_key(text, probe)
+        if prior is not None and prior.get("report_sha256") == _sha(text) and prior.get("content_sha256") == key \
+                and prior.get("membership_sha256") == _sha(membership):
             _out(f"nothing new since run {prior['run']}: not written again")
+            pub["committed"] = True
+            Path(args.out).write_text(json.dumps(pub, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
             return 0
         run = "pr-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
         run_id = os.environ.get("GITHUB_RUN_ID") or None
@@ -918,17 +1172,21 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             raise Stop(f"episodes: loaded {loaded} of {len(eps)}; the run is not recorded")
         back = [e for e in query(sql_run_episodes(project, dataset, run)) if str(e.get("run")) == run]
         if len(back) != len(eps) or episodes_digest(back) != want:
-            raise Stop(f"episodes: read back {len(back)} of {len(eps)} or a different digest; the run is not recorded")
+            raise Stop(f"episodes: read back {len(back)} of {len(eps)} or different fields; the run is not recorded")
         row = {"run": run, "made_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "last_day": last_day, "report": text,
-               "report_sha256": digest, "episodes_n": len(eps), "episodes_digest": want, "script_version": __version__,
-               "code_commit": os.environ.get("GITHUB_SHA") or None, "run_id": run_id}
+               "report_sha256": _sha(text), "membership": membership, "membership_sha256": _sha(membership),
+               "episodes_n": len(eps), "episodes_digest": want, "content_sha256": key,
+               "script_version": __version__, "code_commit": os.environ.get("GITHUB_SHA") or None, "run_id": run_id}
         if asd.load(session, project, dataset, location, TABLE_RUNS, None, [row], run_id, schema=SCHEMA_RUNS,
                     disposition="WRITE_APPEND") != 1:
             raise Stop("run row: not loaded")
         mine = [r for r in query(sql_runs(project, dataset)) if str(r.get("run")) == run]
-        if len(mine) != 1 or mine[0].get("report_sha256") != digest or _int(mine[0].get("episodes_n")) != len(eps):
-            raise Stop("run row: not read back whole")
-        _out(f"recorded run {run}: {len(recs)} recommendations, episodes read back and matched")
+        if len(mine) != 1 or verify_run(mine[0], back) is not None or \
+                any(mine[0].get(k) != row[k] for k in ("report_sha256", "membership_sha256", "episodes_digest", "content_sha256")):
+            raise Stop("run row: not read back whole; reconcile it")
+        pub["committed"] = True
+        Path(args.out).write_text(json.dumps(pub, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
+        _out(f"recorded run {run}: {len(recs)} recommendations; episodes and run row read back and matched")
         return 0
     except Exception as exc:  # noqa: BLE001 - the public log never carries a symbol
         _out("stopped: " + re.sub(r"[A-Z0-9][A-Z0-9.\-]*\.US\b", "<symbol>", f"{type(exc).__name__}: {exc}")[:300])

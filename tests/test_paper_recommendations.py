@@ -72,9 +72,11 @@ def test_pr2_label_window_and_completeness():
     assert pr.label_at(caps, close, nxt) == caps[2]
     assert pr.label_at(caps[:1] + caps[3:], close, nxt) is None
     short = {caps[1]: 6600, caps[2]: 3000, caps[0]: 6590}            # the latest one in the window is half a capture
-    usable = pr.complete_captures({GM: short})
-    assert caps[2] not in usable[GM] and pr.label_at(usable[GM], close, nxt) == caps[1]
-    assert pr.complete_captures({GM: {caps[1]: None}})[GM] == [caps[1]]   # rows not reported: kept, evidence says null
+    usable = pr.complete_by(short, nxt)
+    assert caps[2] not in usable and pr.label_at(usable, close, nxt) == caps[1]
+    assert pr.complete_by({caps[1]: None}, nxt) == [caps[1]]         # rows not reported: kept, flagged unverified
+    later = {nxt + dt.timedelta(days=7 * k): 9000 for k in (1, 2, 3)}  # later, bigger captures do not count
+    assert pr.complete_by({**short, **later}, nxt) == [caps[0], caps[1]]
 
 
 def world(weeks=8, skip=(3,)):
@@ -113,13 +115,16 @@ def test_pr3_membership():
     later = t0 + dt.timedelta(hours=20)
     caps2 = {GM: {**caps[GM], later: 6600}, ML: caps[ML]}
     lab2 = {**lab, (GM, later): []}
-    frozen = {fs[0]: {"captures": rows[0]["captures"], "digest": rows[0]["digest"]}}
+    frozen = pr.frozen_membership(rows[:1])
     fr = pr.memberships(FORMS[:1], CAL, caps2, lab2, LATE, frozen)
     assert fr[0]["names"] == rows[0]["names"] and fr[0]["flags"] == ["capture_changed"]
+    gone = pr.memberships(FORMS[:1], CAL, {}, {}, LATE, frozen)          # the capture vanished: the roster stays
+    assert gone[0]["names"] == rows[0]["names"] and "capture_missing" in gone[0]["flags"]
     unfrozen = pr.memberships(FORMS[:1], CAL, caps2, lab2, LATE)
     assert unfrozen[0]["names"] == []                                # without the freeze the later capture wins
     changed = {**lab, (GM, t0): ["ZP9.US"]}
-    assert "membership_changed" in pr.memberships(FORMS[:1], CAL, caps, changed, LATE, frozen)[0]["flags"]
+    ch = pr.memberships(FORMS[:1], CAL, caps, changed, LATE, frozen)[0]
+    assert "membership_changed" in ch["flags"] and ch["names"] == rows[0]["names"]   # flagged, never replaced
     only_ml = pr.memberships(FORMS[:3], CAL, {ML: caps[ML]}, lab, LATE)
     assert all(r["status"] == "no_capture" for r in only_ml)
     assert pr.episode_id(fs[0], "ZP1.US") == pr.episode_id(fs[0], "ZP1.US") != pr.episode_id(fs[1], "ZP1.US")
@@ -155,7 +160,7 @@ def test_pr4_ledger():
     gap = pr.group(bars("ZP1.US", lambda i, d: None if d == FORMS[4][1] else 100.0) + flat("SPY.US") + flat("RSP.US"), last)
     recs3 = pr.ledger(pr.memberships(FORMS[:8], CAL, caps, lab, LATE), FORMS, pr.make_resolver(gap, {}, last, FORMS))
     z = [r for r in recs3 if r["symbol"] == "ZP1.US"]
-    assert len(z) == 1 and z[0]["state"] == "exit_unpriced" and z[0]["reselected"] == 6
+    assert len(z) == 1 and z[0]["state"] == "exit_unpriced" and (z[0]["reselected"], z[0]["blocked"]) == (2, 4)
 
 
 # PR5
@@ -206,7 +211,8 @@ def test_pr6_archived_outcome_is_carried():
                                     "marked_on": x, "gross": "0.1", "net": "0.0934", "spy": None, "weeks_held": "4"}}
     a = rec()
     pr.make_resolver({}, {}, FORMS[6][1], FORMS, stored)(a)             # the name left the deep set: no bars now
-    assert a["state"] == "closed" and a["net"] == pytest.approx(0.0934) and a["flags"] == ["carried"]
+    assert a["state"] == "closed" and a["net"] == pytest.approx(0.0934)
+    assert a["flags"] == ["carried", "rsp_missing", "spy_missing"]      # no benchmark bars at all here
     deep = {"ZP1.US": pr.Bars(bars("ZP1.US", lambda i, d: 100.0 if d < x else 120.0)),
             "SPY.US": pr.Bars(bars("SPY.US", lambda i, d: 400.0 if d < x else 404.0)), "RSP.US": pr.Bars(flat("RSP.US"))}
     b = rec()
@@ -237,15 +243,22 @@ def test_pr7_report():
 
 # PR8
 def test_pr8_universe():
-    recs = [{"state": "closed", "formation": "2026-10-30", "gross": 0.10},
-            {"state": "closed", "formation": "2026-11-06", "gross": 0.0},
-            {"state": "open", "formation": "2026-10-30", "gross": 0.5}]
-    returns = {"2026-10-30": {"A": -0.1, "B": 0.0, "C": 0.05, "D": 0.20, "E": None}}
+    recs = [{"state": "closed", "symbol": "R", "formation": "2026-10-30", "gross": 0.10},
+            {"state": "closed", "symbol": "S", "formation": "2026-10-30", "gross": 0.30},     # the universe says 0.20
+            {"state": "closed", "symbol": "T", "formation": "2026-11-06", "gross": 0.0},
+            {"state": "open", "symbol": "A", "formation": "2026-10-30", "gross": 0.5}]
+    returns = {"2026-10-30": {"A": -0.1, "B": 0.0, "C": 0.05, "S": 0.20, "R": 0.10, "E": None}}
     u = pr.universe_rank(recs, returns)
-    assert recs[0]["universe_percentile"] == pytest.approx(0.75) and recs[0]["universe_excess"] == pytest.approx(0.075)
-    assert u["closed_ranked"] == 1 and u["closed_unranked"] == 1 and u["top_quartile"] == 1
-    assert u["formations"] == [{"formation": "2026-10-30", "eligible": 5, "priced": 4, "coverage": 0.8,
-                                "median": pytest.approx(0.025)}]
+    assert recs[0]["universe_percentile"] == pytest.approx(0.7) and recs[0]["universe_excess"] == pytest.approx(0.05)
+    assert recs[1].get("universe_percentile") is None and recs[1]["universe_status"] == "conflicting"
+    assert recs[2]["universe_status"] == "no_universe" and "universe_status" not in recs[3]
+    assert (u["closed_ranked"], u["closed_unranked"], u["top_quartile"]) == (1, 2, 0)
+    assert u["unranked_reasons"] == {"conflicting": 1, "no_universe": 1}
+    assert u["formations"] == [{"formation": "2026-10-30", "eligible": 6, "priced": 5, "coverage": pytest.approx(5 / 6),
+                                "median": pytest.approx(0.05), "withheld": False}]
+    w = pr.universe_rank([dict(recs[0])], returns, withheld=["2026-10-30"])
+    assert (w["closed_ranked"], w["unranked_reasons"]) == (0, {"eligible_changed": 1})
+    assert pr.eligible_pin(["B", "A"]) == pr.eligible_pin(["A", "B"]) != pr.eligible_pin(["A"])
     ok = [("2026-10-30", GM, "2026-11-02T02:21:52.547923Z", "2026-11-02", "2026-11-30")]
     sql = pr.sql_universe("p", "d", ok)
     assert "symbol_bars_daily" in sql and "research_stock_bars" in sql and "WHEN halted THEN NULL" in sql
@@ -329,7 +342,9 @@ def test_pr10_workflow_pin_ci():
     run = wf.split("📌 Run", 1)[1]
     assert "ARGS=(--out paper_recommendations.json --universe)" in run       # no --write by default, scheduled or not
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("paper_recommendations", "1.1.0", "paper recommendations")' in pins and pr.__version__ == "1.1.0"
+    assert '("paper_recommendations", "1.2.0", "paper recommendations")' in pins and pr.__version__ == "1.2.0"
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_paper_recommendations.py \\") == 1
-    assert ci.count("tests/test_paper_recommendations_review.py \\") == 1
+    for suite in ("test_paper_recommendations_review.py", "test_paper_lifecycle_45b.py",
+                  "test_paper_publication_45b4e3e6.py", "test_paper_rank_review.py"):
+        assert ci.count("tests/%s \\" % suite) == 1
