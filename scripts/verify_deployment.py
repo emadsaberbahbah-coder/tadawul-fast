@@ -491,7 +491,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # reads no live decision and changes none.
     # 2026-12-17 (same day): 1.0.0 -> 1.0.1 (the volume column's description: shares as the provider gives them,
     # adjusted for later splits, not as traded; nothing collected changes).
-    ("research_history", "1.0.1", "research history collector"),
+    ("research_history", "1.0.2", "research history collector"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks

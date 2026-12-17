@@ -72,6 +72,12 @@ TFB_BQ_PROJECT, TFB_BQ_DATASET, TFB_BQ_LOCATION, TFB_RESEARCH_HISTORY,
 TFB_RESEARCH_EODHD_SHARE, TFB_RESEARCH_MAX_MINUTES, GITHUB_RUN_ID, GITHUB_SHA.
 
 v1.0.0 (2026-12-16)  new.
+v1.0.2 (2026-12-18)  a name whose answer was unreadable at least twice, byte for byte the same (one SHA-256),
+                     is settled: it is not read again, and the log counts it. The provider gives that name
+                     nothing a row can be kept from, so reading it again only trips the failure stop: on
+                     17 Dec 22:55 UTC the last 58 names were all such, and every run from then on would have
+                     stopped after 50 of them with exit 1 (run 50177819593). An answer that changes is read
+                     again as before.
 v1.0.1 (2026-12-17)  the volume column's description said "shares, as traded". It is the volume as the
                      provider reports it: documented as adjusted for later splits, but one documented
                      reverse split was found where it was not. The description is now ChatGPT's wording:
@@ -99,7 +105,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 import archive_market_series as ams  # same folder: the BigQuery session
 import archive_symbol_deep as asd    # same folder: table, load and provider helpers
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "research_history_v1.json"
 TABLE_SYMBOLS = "research_symbols"
@@ -110,6 +116,7 @@ BARS_TABLE = {"fund": TABLE_FUND_BARS, "stock": TABLE_STOCK_BARS}
 PAGE = 5000                       # rows a query page returns
 MAX_SHARE = 0.8                   # the most of the provider's day research may ever be allowed
 DONE = ("ok", "no_data")          # a fetch with one of these is not read again
+SETTLE_UNREADABLE = 2             # v1.0.2: this many unreadable answers, all the same bytes, settle a name
 UTC = _dt.timezone.utc
 
 _S, _I, _B, _F = "STRING", "INTEGER", "BOOLEAN", "FLOAT"
@@ -506,6 +513,20 @@ def done_symbols(session: Any, project: str, dataset: str, location: str) -> Set
     return {(str(r["track"]), str(r["symbol"])) for r in rows}
 
 
+def settled_unreadable(session: Any, project: str, dataset: str, location: str) -> Set[Tuple[str, str]]:
+    """v1.0.2: (track, symbol) of every name whose answer was unreadable at least SETTLE_UNREADABLE times, every time
+    the same bytes (one SHA-256, none missing): the provider has nothing a row can be kept from for it."""
+    _ident(project, dataset)
+    inner = (f"SELECT track, symbol FROM `{project}.{dataset}.{TABLE_FETCHES}` WHERE status = 'unreadable' "
+             f"GROUP BY track, symbol HAVING COUNT(*) >= {int(SETTLE_UNREADABLE)} "
+             f"AND COUNT(DISTINCT answer_sha256) = 1 AND COUNTIF(answer_sha256 IS NULL) = 0")
+    n = _count(session, project, location, f"SELECT COUNT(*) AS n FROM ({inner})")
+    rows = _pages(session, project, location, inner + " ORDER BY track, symbol") if n else []
+    if len(rows) != n:
+        raise RuntimeError(f"the settled names read {len(rows)} rows where {n} were counted")
+    return {(str(r["track"]), str(r["symbol"])) for r in rows}
+
+
 def _append(session: Any, project: str, dataset: str, location: str, table: str,
             rows: List[Dict[str, Any]], run_id: str) -> int:
     return asd.load(session, project, dataset, location, table, None, rows, run_id,
@@ -579,7 +600,11 @@ def run(session: Any, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, project
     # 2. what is left
     names = (_fund_names(cfg) if track in ("all", "funds") else []) + (stocks if track in ("all", "stocks") else [])
     done = done_symbols(session, project, dataset, location) if stored else set()
-    todo = [n for n in names if (n["track"], n["symbol"]) not in done]
+    settled = (settled_unreadable(session, project, dataset, location) - done) if stored else set()
+    todo = [n for n in names if (n["track"], n["symbol"]) not in done and (n["track"], n["symbol"]) not in settled]
+    if settled:
+        _out(f"{sum(1 for n in names if (n['track'], n['symbol']) in settled)} names settled as unreadable "
+             f"(the same unusable answer at least {SETTLE_UNREADABLE} times): not read again")
     left_before = len(todo)
     if not todo:
         _out(f"nothing left to read: {len(names)} names done")
