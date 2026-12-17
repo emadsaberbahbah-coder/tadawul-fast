@@ -2,7 +2,16 @@
 """
 scripts/exit_plan.py - TFB Exit Plan
 ====================================
-VERSION 1.14.1 (2026-12-13) - first written 2026-11-11 (1.0.0)
+VERSION 1.14.2 (2026-12-17) - first written 2026-11-11 (1.0.0)
+1.14.2 (17 Dec 2026): THE WORKBOOK'S ORDERS TAB COUNTS ONLY WITH THE CAPTURE TIME OF ITS OWN ORDERS
+    [TAB-ORDERS-CAPTURE] (joint review by ChatGPT and Claude, 17 Dec 2026, holdings' exits). When the IBKR capture
+    is missing or too old, the broker stops fall back to the _IBKR_Account / _IBKR_Orders tabs. read_broker_stops()
+    dated that fallback by _IBKR_Account's as_of alone; nothing dated the orders: the orders tab holds orders of
+    28 Sep, so a refreshed account tab would have made those old orders read as today's working stops. The orders
+    tab now counts only when it carries an as_of column and every order row's as_of is the account tab's as_of
+    (one capture, inside the age limit); otherwise the stops are "broker orders unknown". The tab carries no such
+    column today and the account tab is of 17 Oct, so today's page is unchanged: the fallback already read
+    "unknown". TFB_EXIT_TAB_ORDERS capture (default) | legacy (1.14.1's reading). Rollback: TFB_EXIT_TAB_ORDERS=legacy.
 1.14.1 (13 Dec 2026): A STOP OF RECORD NO LONGER RISES BY A ROUNDING OF ITS DIVIDEND BASIS
     [BASIS-EXACT] (found in the owner's review of the workbook, 13 Dec 2026). The ledger (_Exit_Plan) stores each
     row's Stop and its dividend Basis to four decimals. prior_row() turned the record back into a normalised stop by
@@ -496,7 +505,7 @@ from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
 
-__version__ = "1.14.1"
+__version__ = "1.14.2"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -669,6 +678,7 @@ def knobs() -> Dict[str, Any]:
         "wht": _env_num("TFB_EXIT_WHT_PCT", 30.0, 0.0, 100.0),
         "mail": _env("TFB_EXIT_MAIL", "0") in ("1", "true", "on", "yes"),
         "ibkr_max_h": _env_num("TFB_EXIT_IBKR_MAX_AGE_H", 30.0, 1.0, 240.0),      # 1.3.2
+        "tab_orders": "legacy" if _env("TFB_EXIT_TAB_ORDERS", "capture").lower() == "legacy" else "capture",  # 1.14.2
         "ibkr_session_max_h": _env_num("TFB_EXIT_IBKR_SESSION_MAX_AGE_H", 2.5, 0.25, 240.0),   # 1.14.0
         "div_net": _env("TFB_EXIT_DIV_NET", "on").lower() not in ("off", "0", "false", "no"),   # 1.4.0
         "broker_floor": _env("TFB_EXIT_BROKER_FLOOR", "on").lower() not in ("off", "0", "false", "no"),   # 1.5.0
@@ -1515,8 +1525,11 @@ def _parse_ts(v: Any, tz: _dt.tzinfo = UTC) -> Optional[_dt.datetime]:
 
 
 def read_broker_stops(account: Sequence[Sequence[Any]], orders: Sequence[Sequence[Any]],
-                      now: _dt.datetime, max_age_h: float = 30.0) -> Tuple[Dict[str, float], str]:
-    """Working SELL STOP prices per symbol when the _IBKR_Account read is fresh, else ({}, why)."""
+                      now: _dt.datetime, max_age_h: float = 30.0,
+                      same_capture: bool = True) -> Tuple[Dict[str, float], str]:
+    """Working SELL STOP prices per symbol when the _IBKR_Account read is fresh, else ({}, why).
+    1.14.2 [TAB-ORDERS-CAPTURE]: with `same_capture` the orders count only when every order row carries the account
+    read's own as_of (one capture); an orders tab without its own capture time is "broker orders unknown"."""
     as_of = None
     for r in account:
         if text(cell(r, 0)).lower() == "as_of":
@@ -1534,6 +1547,21 @@ def read_broker_stops(account: Sequence[Sequence[Any]], orders: Sequence[Sequenc
     out: Dict[str, float] = {}
     if h is None:
         return out, "broker orders read %s" % as_of.strftime("%Y-%m-%d %H:%M")
+    if same_capture:                                                               # 1.14.2 [TAB-ORDERS-CAPTURE]
+        if "as_of" not in col:
+            return {}, ("broker orders unknown (_IBKR_Orders carries no capture time of its own; the account read "
+                        "of %s does not date its orders)" % as_of.strftime("%Y-%m-%d %H:%M"))
+        for r in list(orders)[h + 1:]:
+            if not text(cell(r, col.get("symbol"))):
+                continue
+            stamp_ = text(cell(r, col.get("as_of")))
+            try:
+                row_at = _dt.datetime.strptime(stamp_[:16], "%Y-%m-%d %H:%M").replace(tzinfo=RIYADH)
+            except ValueError:
+                row_at = None
+            if row_at != as_of:
+                return {}, ("broker orders unknown (_IBKR_Orders holds orders of another capture than the account "
+                            "read of %s)" % as_of.strftime("%Y-%m-%d %H:%M"))
     for r in list(orders)[h + 1:]:
         if text(cell(r, col.get("side"))).upper() != "SELL" or "STOP" not in text(cell(r, col.get("type"))).upper():
             continue
@@ -2402,7 +2430,8 @@ def run(dry_run: bool, send: bool, book=None, now: Optional[_dt.datetime] = None
             news_grid, news_span = read_newest(book, "_News_Items", NEWS_COLS)        # 1.7.1: the newest rows
             news = read_news(news_grid, now, k["news_days"], k["news_asof"])             # 1.10.0 [NEWS-ASOF]
             stops, broker_note = read_broker_stops(_read(book, "_IBKR_Account", "A1:B40"),
-                                                   _read(book, "_IBKR_Orders", "A1:H200"), now)
+                                                   _read(book, "_IBKR_Orders", "A1:I200"), now,
+                                                   same_capture=k["tab_orders"] != "legacy")       # 1.14.2
             plan_grid = _read(book, "_Daily_Plan", "A1:AB2001")
             picks = read_plan_picks(plan_grid, today)
             ledger = parse_ledger(_read(book, LEDGER_TAB, "A1:%s%d" % (_col(len(LEDGER_HEADERS)), MAX_LEDGER_ROWS + 1)))

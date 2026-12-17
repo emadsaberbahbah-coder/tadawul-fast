@@ -374,7 +374,8 @@ def test_c9b_a_newer_capture_decides_and_the_older_record_is_kept(monkeypatch, c
     before - and the word says nothing is confirmed."""
     monkeypatch.setitem(base.SERIES, "QQA", [100.0] * 40)
     monkeypatch.setenv("TFB_EXIT_STOP_CHECK", "on")
-    orders = [["symbol", "side", "type", "qty", "price", "status"], ["QQA", "SELL", "STOP", 10, 80.0, "Submitted"]]
+    orders = [["symbol", "side", "type", "qty", "price", "status", "as_of"],         # 1.14.2: the orders' own time
+              ["QQA", "SELL", "STOP", 10, 80.0, "Submitted", "2026-11-10 18:00"]]
     account = [["as_of", "2026-11-10 18:00"]]                   # 13.5 h before the run: inside the tab's own limit
     b = _book([("QQA.US", "10")], orders, account)
     c = cap({"QQA.US": 10.0}, {"QQA.US": [(91.0, 10.0)]})
@@ -511,7 +512,7 @@ def test_c12_workflow_pins_and_lane():
     assert env["TFB_EXIT_STOP_CHECK_TOL_PCT"] == "${{ vars.TFB_EXIT_STOP_CHECK_TOL_PCT || '1' }}"
     assert "# VERSION 1.13.0 (2026-12-08)" in raw and "# VERSION 1.12.0 (2026-12-06)" in raw
     doc = ep.__doc__ or ""
-    assert ep.__version__ in ("1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1") and "1.13.0 (8 Dec 2026)" in doc
+    assert ep.__version__ in ("1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1", "1.14.2") and "1.13.0 (8 Dec 2026)" in doc
     assert "1.13.0 (8 Dec 2026): ONE WORD SAYS WHETHER THE BROKER'S STOP MATCHES THE STOP OF RECORD [STOP-CHECK]" in doc
     for w in ep.STOP_CHECK_WORDS:
         assert "      %s " % w in doc or "      %s\n" % w in doc, w                  # every word is in the header
