@@ -1,8 +1,32 @@
 {
   "protocol": "TFB score v6 shadow protocol",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "frozen_on": "2026-12-17",
-  "status": "Frozen on 17 Dec 2026, before the first formation and before any v6 score, book or return was computed. The commit that carries this file is its timestamp; the SHA-256 of this file goes into every result.",
+  "status": "Frozen on 17 Dec 2026, before the first formation and before any v6 score, book or return was computed. Amended to 1.0.1 the same day, still before the first formation. The commit that carries this file is its timestamp; the SHA-256 of this file goes into every result.",
+  "amendments": [
+    {
+      "version": "1.0.1",
+      "date": "2026-12-17",
+      "replaces_sha256": "661d1446ad92a0598785ca34df8ac7a1be8a2bec2228146848997ef9aed1c9db",
+      "before": "No formation was sealed and no v6 score, book or return had been computed. The only data read was a dry run of coverage on the January test's capture of 16 Dec 2026: counts of names, no returns.",
+      "why": "ChatGPT's independent confirmation of 1.0.0 (17 Dec 2026) accepted the design and asked for the imported revision rules to be bound to this file before the first seal; it set conditions on the bank, peer and price definitions. The dry run found one input the provider reports as zero where it is undefined. ChatGPT adjudicated this amendment the same day and added the issuer identity, the capture date, the warning line and the rebalance clause of the fee reserve.",
+      "changes": [
+        "The revision rules are written here in full. 1.0.0 took them from the January protocol, which is still a draft and may change.",
+        "Banks: pooled for accounting percentiles only; ranked with every other name on trend and revisions; their two industry labels kept for the three-name cap.",
+        "Peers: counted per accounting input among eligible issuers, before both scores are required; the path each name takes is reported.",
+        "Trend: the session counts each input needs are stated.",
+        "Quality: an operating margin is undefined where trailing revenue is absent or not positive. Such a name lacks the input and is not scored.",
+        "The provider fields behind each input are named.",
+        "The fee reserve of a slot is defined.",
+        "Classification is read as captured; changes and excluded counts are reported.",
+        "A name without the provider's issuer number is not counted.",
+        "Staleness and the split check are measured to the actual capture day.",
+        "A warning line of 1,150 matched issuers is added. It is operational; the floor of 1,000 is unchanged.",
+        "What a result must carry so that it can be tied to its records."
+      ],
+      "unchanged": "The four families and their weights, the universe's lines, the books and caps, the baseline, the calendar, the costs, the capital, the test, the vetoes, the verdicts, the checkpoints and the coverage floor."
+    }
+  ],
   "purpose": "One target-free score built from four families (v6) is compared on paper with the live score (v5) on the same names, the same book rules, the same execution and the same costs, over 240 sessions. Paper research only: no page, pick or order reads it. A pass buys nothing and cannot restart purchases: what follows a pass is the owner's decision.",
   "authority": [
     "Owner, 16 Dec 2026: no real-money purchases until the system has shown it can choose; research may be widened safely.",
@@ -37,8 +61,9 @@
     "price_min_usd": 5.0,
     "price_rule": "A traded close on the formation date of 5.00 USD or more: a bar with a close above zero and volume above zero.",
     "market_value_min_usd": 2000000000,
-    "classification": "Sector and industry both known, in the provider's classification as captured.",
+    "classification": "Sector and industry both known, in the provider's classification as captured at the formation. A change of a name's classification between formations and the count of names each exclusion removes are reported. A real-estate company that is not a trust stays eligible.",
     "one_issuer_once": "One share class an issuer: the class with the highest median dollar volume over the last 63 sessions, then the stable identifier.",
+    "issuer_identity": "The issuer is the provider's issuer number (the SEC's CIK). A name without one cannot be told from another class of an issuer already counted, so it is not counted (issuer_unverified).",
     "excluded_industries": {
       "reit_rule": "Every industry whose name begins with 'REIT - '.",
       "reit_at_freeze": [
@@ -68,6 +93,9 @@
   },
   "coverage": {
     "min_issuers": 1000,
+    "warning_issuers": 1150,
+    "warning": "1,150 matched issuers or more: proceed. From 1,000 to 1,149: proceed, with a coverage warning in the formation's report. The warning line is operational and decides nothing; the floor above is the registered one.",
+    "below_floor_before_the_first_seal": "A dry run below 1,000 is diagnosed first: exclusions by reason and failed captures. If the shortfall is real, the size line may be lowered to 1.5 billion USD by a dated amendment before the first seal, and not after it.",
     "rule": "At every formation at least 1,000 distinct issuers must carry a valid v6 score and a valid v5 score. One formation below that makes the whole trial inconclusive.",
     "failed_capture": "A failed request is kept apart from an input that is genuinely absent. A missing required seal invalidates qualification. A window is never replaced or repeated.",
     "report": "Every formation publishes the excluded names by reason and by sector against the full universe, and the later returns of the excluded names are reported apart."
@@ -76,13 +104,16 @@
     "complete_first": "Peer groups are formed from the names that carry the input, before any ranking.",
     "min_names": 20,
     "accounting_inputs": "A quality or value input is ranked inside the industry when at least 20 names of it carry the input; otherwise inside the sector group when at least 20 do; otherwise the input is unavailable for the name.",
+    "counted": "The 20 are eligible issuers that carry that one input, counted input by input, before both scores are required of anyone.",
+    "report": "At every formation the number of names ranked by industry, by sector, among banks and left without peers is reported for each accounting input.",
     "sector_group": "All names of the sector that carry the input, banks left out.",
     "banks": {
       "industries": [
         "Banks - Regional",
         "Banks - Diversified"
       ],
-      "rule": "Banks form one peer group of their own and are never pooled with other companies. Fewer than 20 banks carrying an input make it unavailable for banks."
+      "rule": "For the accounting inputs banks form one peer group of their own and are never pooled with other companies. Fewer than 20 banks carrying an input make it unavailable for banks.",
+      "elsewhere": "On trend and revisions a bank is ranked with every other name. In the books the two industries stay two: the three-name cap applies to each as captured."
     },
     "broad_inputs": "A trend or revisions input is ranked across all names of the universe that carry it. The within-sector versions go to the diagnostic page, and the better variant is not picked afterwards.",
     "frozen_membership": "The peer map, the counts and the membership are stored with the seal before any score is computed.",
@@ -98,7 +129,8 @@
           "T1": "P(d-21) / P(d-252) - 1, the score of registry rule B1.",
           "T2": "P(d) divided by the highest P of the 252 sessions ending at d, the score of registry rule B3."
         },
-        "prices": "The registry's return prices; d is the formation date."
+        "prices": "The registry's adjusted return prices and its missing-bar rules; d is the formation date.",
+        "sessions": "T1 needs 253 session dates through d, T2 needs 252 (d-251 through d). A name without them lacks the input."
       },
       "quality": {
         "weight": 0.25,
@@ -111,6 +143,8 @@
           "Q1": "Return on assets.",
           "Q2": "Return on equity, where book equity is positive."
         },
+        "undefined": "For an ordinary company the operating margin is undefined where trailing revenue is absent or not positive: the provider then reports a margin of zero, which is not an observation. The name lacks Q2 and is not scored (operating_margin_undefined). Trailing revenue is read for this test only.",
+        "zero": "Any other exact zero is a value, a return on assets of zero included. The number of exact zeros of each input among eligible names is reported at every formation. A zero is set aside only where independent evidence shows an invalid denominator or a provider's placeholder, and such a rule is a new version of this file.",
         "never_used": [
           "a data-quality label",
           "field completeness",
@@ -124,7 +158,24 @@
         "inputs": {
           "R1": "The consensus EPS for the next fiscal year at the capture, less the same consensus 90 days earlier, divided by the formation close."
         },
-        "rules": "The fiscal period, the analyst count, the split check and the unverified-zero rule are those of the January protocol."
+        "rules": {
+          "period": "+1y",
+          "record": "Among the provider's records carrying the period code, the one with the latest fiscal-period end.",
+          "stale": "A record whose fiscal period ended on or before the capture day is not used.",
+          "min_analysts": 3,
+          "split_lookback_days": 100,
+          "split": "A name with a split in the 100 days to the capture day has no revision.",
+          "zero": "A current or 90-day value of exactly zero is unverified: the name has no revision, whatever the direction or size of the apparent change.",
+          "negative": "A negative estimate is a value.",
+          "no_substitution": "A 60- or 30-day value is never used in place of the 90-day value.",
+          "source": {
+            "file": "config/january_test_protocol_v1.json",
+            "version": "0.9.2 (draft)",
+            "sha256": "48b851420b6a7b58c0e2d078cec8c6efa0f701575aacdd2988313215f908e535",
+            "commit": "8c43a2013ce12366df97e46868208d9e5d93dbcb"
+          },
+          "bound_here": "These rules are part of this protocol as written above. A later change to the January protocol does not change them."
+        }
       },
       "value": {
         "weight": 0.25,
@@ -134,6 +185,22 @@
           "V2": "Book equity over market value, where book equity is positive."
         }
       }
+    },
+    "fields": {
+      "provider": "EODHD fundamentals, as the answer stands at the capture.",
+      "roa": "Highlights.ReturnOnAssetsTTM",
+      "roe": "Highlights.ReturnOnEquityTTM",
+      "operating_margin": "Highlights.OperatingMarginTTM",
+      "revenue_ttm": "Highlights.RevenueTTM",
+      "eps_ttm": "Highlights.DilutedEpsTTM",
+      "book_value_ps": "Highlights.BookValue",
+      "eps_now": "Earnings.Trend[period].epsTrendCurrent",
+      "eps_90": "Earnings.Trend[period].epsTrend90daysAgo",
+      "eps_analysts": "Earnings.Trend[period].earningsEstimateNumberOfAnalysts",
+      "fiscal_end": "Earnings.Trend[period].date",
+      "last_split_date": "SplitsDividends.LastSplitDate",
+      "issuer_number": "General.CIK",
+      "basis": "Per-share fields are in USD and on the share basis of the formation close. A split inside the revision rule's 100 days removes the name through R1, so no per-share field is read across a recent split."
     },
     "family_score": "The mean of the family's input percentiles.",
     "score": "The mean of the four family scores, 25% each, at full precision.",
@@ -326,11 +393,13 @@
   "information": {
     "prices": "The formation close.",
     "other_fields": "Frozen at the first complete common capture after the formation close and before 07:30 New York time on the trade day. The capture's actual time is recorded as its vintage. A value is called available at the close only with evidence that it was. A later snapshot is never dated back.",
+    "capture_day": "Whether a fiscal period has ended and how old a split is are measured to the actual day of the capture, in the scoring and in each of the three checks.",
     "per_issuer": "One observation an issuer a completed session, kept with its source, capture time, splits, dividends and prices."
   },
   "execution": {
     "trade": "The close of the next scheduled session after the formation.",
     "sizing": "Whole shares, from formation prices, with a reserve for fees. The requested quantities are frozen before the trade.",
+    "fee_reserve": "The requested quantity of a slot is the largest whole number of shares n for which n x formation close + cost(n) is no more than the slot's budget, cost(n) being the order's own cost at the cost level being run. At a first formation the budget is one thirtieth of the wealth. At a later formation the reserve and the charge apply to the absolute net change of shares of each security, and no change of shares costs nothing.",
     "shortfall": "If the proceeds of the sales fall short, purchases are cut from the lowest rank upward until the book is funded. A paper convention.",
     "no_price": "No executable close: no trade, no fee, no replacement and no later fill.",
     "netting": "Each security is netted once a rebalance.",
@@ -414,6 +483,7 @@
     "Changing only analyst targets leaves v6 eligibility, scores, order and position sizes unchanged. A dry run perturbs the targets and checks it.",
     "v5 and v6 are compared on identical point-in-time data, and the complete decision processes are compared apart."
   ],
+  "result_binding": "A result carries its capture id, its capture day, its formation day, this file's hash and a digest of the records it was computed from. Records that were altered or exchanged fail the third check; the same records in another order pass.",
   "diagnostics": {
     "never_decide": true,
     "items": [

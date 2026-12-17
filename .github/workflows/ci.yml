@@ -2,15 +2,29 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.173 (2026-12-17) -- THE MISSING-DATA REPAIR, SWITCHED OFF
+# VERSION 1.1.175 (2026-12-17) -- MISSING INPUTS IN THREE MODES, SWITCHED OFF
 #
-# v1.1.173: run tests/test_scoring_missing_data_repair.py in the lean lane,
+# v1.1.175: run tests/test_scoring_missing_data_repair.py in the lean lane,
 # right after tests/test_scoring_score_only_hold.py (core/scoring.py 5.13.0:
 # SCORING_MISSING_DATA_REPAIR=restrict leaves every score alone and reads a
 # row that lacks a required input as HOLD unless a risk rule exits; =floor is
 # a worst-case calculation for study. Default off = 5.12.0 in every score and
 # label: the test pins ten fixture rows to the values 5.12.0 gave. No
 # workflow sets the switch, and it is not for activation yet).
+#
+# (1.1.174 is the score v6 calculation, scripts/score_v6_shadow.py, in its own
+# pull request.)
+#
+# v1.1.173 (2026-12-17) -- THE SCORE V6 SHADOW PROTOCOL 1.0.1
+#
+# v1.1.173: tests/test_score_v6_protocol.py follows the protocol to 1.0.1
+# (config/score_v6_shadow_protocol_v1.json amended before its first formation:
+# the revision rules are written in the file instead of being read from the
+# January draft, an operating margin without revenue is undefined, a name
+# without an issuer number is not counted, and the reviewer's conditions on
+# banks, peers, prices, the capture day and the fee reserve are text. The
+# test pins the new hash and holds twenty sections to 1.0.0's bytes). No
+# test is added or removed and nothing live depends on the file.
 #
 # v1.1.172 (2026-12-17) -- THE SCORE V6 SHADOW PROTOCOL
 #
