@@ -1,9 +1,9 @@
 {
   "registry": "TFB research registry",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "frozen_on": "2026-12-16",
-  "amended_on": "2026-12-16",
-  "status": "Version 1.0.0 was frozen on 16 Dec 2026 (commit 2cbfd3d8), before any return was computed and before the stock history was collected. Version 1.0.1 amends it the same day, still before both. Version 1.0.2 freezes four implementation conventions the same day, still before any return is computed. The commit that carries a version is its timestamp; the SHA-256 of this file goes into every result.",
+  "amended_on": "2026-12-17",
+  "status": "Version 1.0.0 was frozen on 16 Dec 2026 (commit 2cbfd3d8), before any return was computed and before the stock history was collected. Version 1.0.1 amends it the same day, still before both. Version 1.0.2 freezes four implementation conventions the same day, still before any return is computed. Version 1.0.3, on 17 Dec 2026, defines what a bar is, still before any return is computed. The commit that carries a version is its timestamp; the SHA-256 of this file goes into every result.",
   "purpose": "Thirteen fixed rules are run once on history. The question is whether any of them would have chosen investments that beat their comparator after costs, or protected capital, by more than luck explains. Paper research only. A pass buys nothing: what follows a pass is the owner's decision.",
   "authority": [
     "Owner, 16 Dec 2026 08:51 Riyadh: no new purchase with real money until the system has shown that it can choose; research is to be widened.",
@@ -43,6 +43,21 @@
         "Coverage: a finished fetch is not a usable history. Both tiers are reconciled by listed and delisted status before any return is measured."
       ],
       "unchanged": "Every rule, route and threshold, the calendar, the statistics, the cash series, the costs, the two universes, the four exit valuations, the comparators, the vetoes and the forward check."
+    },
+    {
+      "version": "1.0.3",
+      "date": "2026-12-17",
+      "before_the_first_return": true,
+      "replaces_sha256": "a94b0c2cdfd5af6ad50f69d1228bd88e29087b2c11f0643eb5789d619858d5d2",
+      "why": "The reconciliation of the stock history found that the provider fills sessions without a trade with bars of zero volume: about one stock bar in seven, most of them flat, some for months after trading stopped. As 1.0.2 was written, such a name would never reach its tenth missing session and would stay eligible on price alone. The independent review of 17 Dec 2026 agreed to the amendment with a stronger definition: positive volume, whether or not the prices are equal.",
+      "changed": [
+        "Observations: a new section defines a valid observation as a bar with a close above zero and volume above zero. Wherever this registry speaks of a bar for eligibility, the missing-bar rule, the exit clock or execution, it means a valid observation.",
+        "A bar with zero volume, flat or with a range, makes a name neither eligible nor executable and does not reset the exit clock. A bar whose volume is missing or invalid is neither eligible nor executable and resets the clock only after validation.",
+        "The session calendar is unchanged: the dates on which SPY has a bar as stored.",
+        "A verified feed outage or a documented trading suspension never creates exit cash: it is recorded apart and the holding stays locked until resolved.",
+        "Every stored row is kept. The first report counts how many exits, holdings and eligibility decisions the definition changes, for MAIN, WIDE and every comparator alike."
+      ],
+      "unchanged": "Every rule, route and threshold, the calendar, the statistics, the cash series, the costs, the two universes, the four exit valuations and their lifecycle, the comparators, the vetoes and the forward check."
     }
   ],
   "change_rule": "Before the first return is computed, a correction is a new version of this file with a new hash and a dated note of what changed and why. After the first return is computed this registry cannot change: a changed rule is a new rule in a new registry. No rule can change its route. All thirteen results are published, the failures included.",
@@ -62,6 +77,25 @@
     "traded_price": "The close as traded, for the 5 USD test and for dollar volume.",
     "missing_bar": "A held name with no bar on a session is carried at its last price. A name needs a bar on the formation date to be eligible.",
     "history": "Observed history only. No fund is used before its first bar; no index is spliced in front of a fund."
+  },
+
+  "observations": {
+    "valid": "A valid observation is a bar with a close above zero and volume above zero. Wherever this registry speaks of a bar for eligibility at a formation date, for the missing-bar rule, for the exit clock or for execution, it means a valid observation. This holds for every security, stock or fund, and for every rule and comparator, in MAIN and in WIDE alike.",
+    "table": {
+      "positive close, positive volume": {"formation_eligible": true, "resets_exit_clock": true, "executable": true},
+      "zero volume, open = high = low = close": {"formation_eligible": false, "resets_exit_clock": false, "executable": false},
+      "zero volume, with a range": {"formation_eligible": false, "resets_exit_clock": false, "executable": false},
+      "volume missing or invalid": {"formation_eligible": false, "resets_exit_clock": "only after validation", "executable": false}
+    },
+    "consequences": [
+      "Only valid observations count towards the 253 bars of the eligibility rule.",
+      "The session calendar stays the dates on which SPY has a bar as stored. A session without a valid observation counts as zero dollar volume.",
+      "A held name is carried at its last valid price through missing sessions 1 to 9; the provisional mark applies at the tenth; the 63-session finalisation is unchanged.",
+      "A valid observation with equal open, high, low and close restores trading. A bar of zero volume does not."
+    ],
+    "safeguard": "A verified feed outage or a documented trading suspension never creates exit cash. It is recorded apart from the exits, and the holding stays locked until it is resolved.",
+    "rows": "Every stored row is kept as the provider gave it. The definition chooses which rows count; it deletes and rewrites none.",
+    "report": "The first report counts how many exits, holdings and eligibility decisions the definition changes against counting every stored bar, for each rule and comparator, in MAIN and in WIDE."
   },
 
   "costs": {

@@ -2,9 +2,9 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.179 (2026-12-17) -- THE RESEARCH REFERENCE SERIES
+# VERSION 1.1.182 (2026-12-17) -- THE RESEARCH REFERENCE SERIES
 #
-# v1.1.179: run tests/test_research_reference.py with the symbol loader's suite
+# v1.1.182: run tests/test_research_reference.py with the symbol loader's suite
 # (NEW scripts/research_reference.py 1.0.0 and its workflow
 # research_reference.yml: from 2002 the Treasury's Daily Treasury Bill Rates,
 # the primary bill source, and the provider's bill rates as a cross-check,
@@ -12,6 +12,16 @@
 # answer archived as downloaded with its address and SHA-256, in four
 # BigQuery research tables it only appends to. Data only; nothing live
 # reads it).
+#
+# v1.1.178 (2026-12-17) -- THE RESEARCH REGISTRY 1.0.3
+#
+# v1.1.178: no new test file. config/research_registry_v1.json is amended to
+# 1.0.3 before any return: a bar counts for eligibility, the missing-bar
+# rule, the exit clock and execution only with a close above zero and
+# volume above zero (the provider fills idle sessions with zero-volume
+# bars). tests/test_research_registry.py pins the new hash and adds G15;
+# tests/test_score_v6_protocol.py keeps the frozen v6 protocol on 1.0.2 by
+# its hash, which 1.0.3 records as the version it replaced.
 #
 # v1.1.176 (2026-12-17) -- THE JANUARY TEST'S SAFEGUARDS
 # (scripts/capture_safety.py 1.0.0, NEW: NYSE's frozen calendar, the
