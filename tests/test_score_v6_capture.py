@@ -31,6 +31,8 @@ import score_v6_shadow as v6  # noqa: E402
 
 UTC = dt.timezone.utc
 PROTO = v6.load_protocol()
+SMALL = json.loads(json.dumps(PROTO))                                   # the same rules with a floor a test world can reach
+SMALL["coverage"]["min_issuers"], SMALL["coverage"]["warning_issuers"] = 50, 60
 FORMATION = "2026-12-31"
 
 
@@ -80,8 +82,9 @@ class Clock:
 
 
 class FakeSource:
-    def __init__(self, bars, funds, cal=None):
+    def __init__(self, bars, funds, cal=None, cal2=None):
         self.b, self.f, self.cal, self.calls = bars, funds, cal if cal is not None else mk_bars(), []
+        self.cal2 = cal2
 
     def _ans(self, status, obj):
         return {"status": status, "text": json.dumps(obj) if status == "ok" else "", "http": 200, "tries": 1,
@@ -89,8 +92,8 @@ class FakeSource:
 
     def bars(self, symbol):
         self.calls.append(("bars", symbol))
-        if symbol == cap.CALENDAR_SYMBOL:
-            return self._ans("ok", {"bars": self.cal})
+        if symbol in (cap.CALENDAR_SYMBOL, cap.CALENDAR_CHECK):
+            return self._ans("ok", {"bars": self.cal2 if symbol == cap.CALENDAR_CHECK and self.cal2 is not None else self.cal})
         v = self.b.get(symbol, "no_data")
         return self._ans(v, None) if isinstance(v, str) else self._ans("ok", {"bars": v})
 
@@ -133,8 +136,8 @@ START = dt.datetime(2027, 1, 1, 4, 17, tzinfo=UTC)
 W1 = PROTO["calendar"]["windows"][0]
 
 
-def run_capture(listed, bars, funds, mode="seal", window=W1, snap=SNAP_OK, start=START, cal=None, limit=0):
-    src = FakeSource(bars, funds, cal)
+def run_capture(listed, bars, funds, mode="seal", window=W1, snap=SNAP_OK, start=START, cal=None, limit=0, cal2=None):
+    src = FakeSource(bars, funds, cal, cal2)
     res = cap.capture(src, listed, proto=PROTO, mode=mode, window=window if mode == "seal" else None, snapshot_at=snap,
                       now_fn=Clock(start), sleep=lambda s: None, limit=limit)
     return res, src
@@ -305,8 +308,8 @@ def store(monkeypatch):
     for name in ("table_exists", "ensure_table", "load", "run_query"):
         monkeypatch.setattr(asd, name, getattr(st, name))
 
-    def go(when, **kw):
-        return cap.run(None, lambda _s: FakeSource(bars, funds), proto=PROTO, project="p", dataset="d", location="US",
+    def go(when, proto=SMALL, **kw):
+        return cap.run(None, lambda _s: FakeSource(bars, funds), proto=proto, project="p", dataset="d", location="US",
                        now_fn=Clock(dt.datetime.fromisoformat(when).replace(tzinfo=UTC)), sleep=lambda s: None,
                        run_id="77", commit="c0ffee", **kw)
 
@@ -318,16 +321,19 @@ def test_k9_run_writes_last_seals_once_and_logs_no_symbol(store, capsys):
     assert store.go("2027-01-01T04:17:00") == 2                                                 # a seal needs --write
     assert store.loads == []
     assert store.go("2027-01-01T04:17:00", write=True) == 0
-    assert store.loads[-1] == cap.TABLE_ATTEMPTS and store.loads.count(cap.TABLE_ATTEMPTS) == 1
-    a = store.tables[cap.TABLE_ATTEMPTS][0]
-    assert a["sealed"] and a["qualified"] and a["complete"] and a["v5_valid"] and a["window_no"] == 1 and a["pooled"] == 60
+    assert store.loads == [cap.TABLE_RAW, cap.TABLE_ATTEMPTS, cap.TABLE_NAMES, cap.TABLE_ATTEMPTS]   # inputs and lock before scoring
+    lock, result = store.tables[cap.TABLE_ATTEMPTS]
+    assert lock["mode"] == "seal" and lock["sealed"] and not lock["qualified"] and lock["reason"].startswith("locked before scoring")
+    assert result["mode"] == "seal_result" and result["qualified"] and not result["sealed"] and result["pooled"] == 60
+    assert result["capture_id"] == lock["capture_id"] and result["window_no"] == lock["window_no"] == 1
     assert len(store.tables[cap.TABLE_NAMES]) == 3000
     n = next(r for r in store.tables[cap.TABLE_NAMES] if r["symbol"] == "ZV0000.US")
     assert n["status"] == "scored" and n["pooled"] and n["record"] and n["detail"] and json.loads(n["record"])["id"] == "ZV0000.US"
     assert next(r for r in store.tables[cap.TABLE_NAMES] if r["symbol"] == "ZW0000.US")["prescreen"] == "no_traded_close"
-    assert store.go("2027-01-01T05:17:00", write=True) == 0 and store.loads.count(cap.TABLE_ATTEMPTS) == 1   # idle: sealed
+    assert store.go("2027-01-01T05:17:00", write=True) == 0 and store.loads.count(cap.TABLE_ATTEMPTS) == 2   # idle: locked
     out = capsys.readouterr().out
-    assert not re.search(r"Z[VW]\d{4}", out) and "LOCKED as the window's capture, qualified" in out and "matched pool 60" in out
+    assert not re.search(r"Z[VW]\d{4}", out) and "LOCKED as the window's capture before scoring" in out
+    assert "the window's capture is qualified" in out and "matched pool 60" in out
 
 
 def test_k9_a_dry_run_is_never_a_seal_and_runs_once_a_day(store):
@@ -336,6 +342,7 @@ def test_k9_a_dry_run_is_never_a_seal_and_runs_once_a_day(store):
     assert len(a) == 1 and a[0]["mode"] == "dry_run" and not a[0]["sealed"] and a[0]["window_no"] is None
     assert store.go("2026-12-31T09:17:00", write=True) == 0 and len(store.tables[cap.TABLE_ATTEMPTS]) == 1   # one a day
     assert store.go("2027-01-01T04:17:00", write=True) == 0 and store.tables[cap.TABLE_ATTEMPTS][-1]["qualified"]
+    assert [a["mode"] for a in store.tables[cap.TABLE_ATTEMPTS]] == ["dry_run", "seal", "seal_result"]
 
 
 def test_k10_the_manifest_names_no_symbol():
@@ -364,14 +371,21 @@ def test_k11_workflow_and_ci():
 def test_k9_the_first_complete_capture_is_locked_even_when_it_does_not_qualify(store, capsys):
     store.snap = "2026-12-31 20:00:00+00"                                                      # taken before the formation close
     assert store.go("2027-01-01T04:17:00", write=True) == 0
-    a = store.tables[cap.TABLE_ATTEMPTS][-1]
-    assert a["complete"] and a["sealed"] and not a["qualified"] and not a["v5_valid"] and a["pooled"] == 0
-    assert a["reason"].startswith("locked, NOT qualified: v5 is not valid")
+    lock, result = store.tables[cap.TABLE_ATTEMPTS]
+    assert lock["sealed"] and not result["qualified"] and not result["v5_valid"] and result["pooled"] == 0
+    assert result["reason"].startswith("locked, NOT qualified: v5 is not valid")
     store.snap = SNAP_OK                                                                       # no second capture can cure it
     assert store.go("2027-01-01T10:17:00", write=True) == 0
-    assert len(store.tables[cap.TABLE_ATTEMPTS]) == 1
+    assert len(store.tables[cap.TABLE_ATTEMPTS]) == 2
     out = capsys.readouterr().out
     assert "v5 NOT valid" in out and "window 1 is sealed" in out
+
+
+def test_k9_a_pool_under_the_floor_does_not_qualify(store):
+    assert store.go("2027-01-01T04:17:00", proto=PROTO, write=True) == 0                         # 60 matched names, floor 1,000
+    result = store.tables[cap.TABLE_ATTEMPTS][-1]
+    assert result["pooled"] == 60 and result["coverage_ok"] is False and not result["qualified"]
+    assert result["reason"] == "locked, NOT qualified: the matched pool is under the floor of 1,000 issuers"
 
 
 def test_k12_fundamentals_only_from_5_usd_and_a_continuous_calendar():
@@ -401,3 +415,15 @@ def test_k13_the_light_removal_check_catches_a_filled_gap(monkeypatch):
     monkeypatch.setattr(v6, "raw_inputs", filled)
     cap.score_formation(res, PROTO, "v6-test")
     assert len(res["checks"]["removal_all_light"]) == 60 and res["checks"]["removal_all_light"][0] == "a scored name keeps Q1 without roa"
+
+
+def test_k14_two_calendars_must_agree_and_an_error_answer_is_a_failure():
+    listed, bars, funds = world()
+    no_wednesday = [b for b in mk_bars() if b["date"] != "2026-11-18"]
+    res, _ = run_capture(listed, bars, funds, cal2=no_wednesday)
+    assert not res["complete"] and res["reason"] == "the two calendars disagree on the sessions"
+    res, _ = run_capture(listed, bars, funds, cal=no_wednesday, cal2=no_wednesday)             # both agree: a closed day
+    assert res["complete"]
+    bars[listed[4]["symbol"]] = []                                                              # an error read as no bars
+    res, _ = run_capture(listed, bars, funds)
+    assert res["counts"]["failed"] == 1 and listed[4]["record"]["request_failed"]

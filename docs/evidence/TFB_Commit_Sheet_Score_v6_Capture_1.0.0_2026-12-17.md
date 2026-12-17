@@ -43,7 +43,15 @@ ChatGPT reviewed the first version (b2dc1ffe), reproduced two failures and asked
 | A failed check let another capture be taken | The first complete capture of a window is locked as its capture whatever its checks say. It qualifies only if v5 is valid and every check passes; otherwise it is visibly not qualified and nothing cures it. |
 | Validate answers and the calendar; count a name once | An answer that is not a list of dated bars, or not an object with a General section, fails its name; the calendar must hold 254 sessions with no gap over four days; a name counts once among the failed. |
 
-Still open, and required before the first seal: **the protocol must be amended** (v1.0.2), because its clause for a production change still calls for a separate replay, which conflicts with option A. And a finding of the dry-run design: production's rows on 17 Dec were last refreshed at 20:13 UTC the day before, during the session. If production has no refresh after the close, option A's vintage test will reject every row, and the formation would be inconclusive. That needs the owner and ChatGPT before 31 Dec.
+ChatGPT's second review of the corrected version (016f2885) found three more defects, now fixed:
+
+| Defect | Now |
+|---|---|
+| A capture with zero matched issuers could still qualify | Qualification also needs the matched pool at the protocol's floor of 1,000. |
+| An interruption during scoring left no lock, so a later capture could replace it | The complete raw inputs and the lock (mode `seal`) are written before scoring; the result follows in a `seal_result` row. |
+| A missing Wednesday passed the continuity test, and an error answer could become an empty bar list | A second listing (QQQ) must give the same sessions as SPY over the last 320; an empty bar list is a failed answer. |
+
+Still open, and required before the first seal: **the protocol must be amended** (v1.0.2), because its clause for a production change still calls for a separate replay, which conflicts with option A. ChatGPT accepted the wording with two additions: option A needs a verified full monthly scoring run under the pinned code, settings, switches and sources on the formation's closing prices (no quote-only refresh, no preserved score), and option B must show exact parity before the first seal and is frozen then. **And v5 must be read later:** production's daily publication of its main page ran from 03:23 to 04:18 UTC on 17 Dec, after the archive's snapshot (03:10). ChatGPT asked for a research-only capture of production's rows triggered by that publication's success and bound to its run id, before 07:30 New York, with row-level vintage and matched coverage verified in a dry run. A live change is to be asked of the owner only if that fails and option B is unproven.
 
 ## Not here
 
@@ -51,14 +59,14 @@ The return engine against registry 1.0.2; the replay of production's native rows
 
 ## Tests
 
-`tests/test_score_v6_capture.py`, 15 tests on invented names (ZV..., ZW...): the decision and the window in winter and summer, the price fields, the provider fields, v5 for a name, a complete capture scored after reading, failed names and a short list, the formation day and the vintage of v5, an invalid v5 is not a seal and a later valid capture in the window seals once, the manifest without symbols, the workflow and the CI list. 15 wrong versions of the collector were tried; 14 were caught, and the fifteenth (T1 from the 252nd date) is equivalent, because the carried price before a name's first bar is empty.
+`tests/test_score_v6_capture.py`, 17 tests on invented names (ZV..., ZW...): the decision and the window in winter and summer, the price fields, the provider fields, v5 for a name, a complete capture scored after reading, failed names and a short list, the formation day and the vintage of v5, an invalid v5 is not a seal and a later valid capture in the window seals once, the manifest without symbols, the workflow and the CI list. 15 wrong versions of the collector were tried; 14 were caught, and the fifteenth (T1 from the 252nd date) is equivalent, because the carried price before a name's first bar is empty.
 
 ## Files
 
 | File | Change |
 |---|---|
 | `scripts/score_v6_capture.py` | New, 1.0.0. |
-| `tests/test_score_v6_capture.py` | New, 15 tests. |
+| `tests/test_score_v6_capture.py` | New, 17 tests. |
 | `.github/workflows/score_v6_capture.yml` | New: cron 04:17 and 10:17 UTC; job limit 345 minutes; dispatch inputs mode, write, limit; kill switch TFB_V6_CAPTURE. |
 | `.github/workflows/ci.yml` | 1.1.175: the new test joins the listed research tests. |
 

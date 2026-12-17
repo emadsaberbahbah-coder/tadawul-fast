@@ -107,6 +107,7 @@ TABLE_RAW = "v6_capture_raw"
 TABLE_NAMES = "v6_capture_names"
 UNIVERSE_TABLE = "snap_universe_latest"
 CALENDAR_SYMBOL = "SPY"
+CALENDAR_CHECK = "QQQ"               # a second listing's sessions must agree: a missing day in one is caught
 PINNED_V5 = "5.12.0"
 PRICE_MATCH = 0.005                  # production's price must be the formation close within 0.5%
 PRICE_FLOOR = 5.0                    # fundamentals are read for every listed name whose captured close reaches it
@@ -130,7 +131,7 @@ _f = jt._f
 
 SCHEMA_ATTEMPTS = [
     _f("capture_id", _S, "REQUIRED", "identity of the capture"),
-    _f("mode", _S, "REQUIRED", "seal or dry_run"),
+    _f("mode", _S, "REQUIRED", "seal (the lock, written before scoring), seal_result or dry_run"),
     _f("window_no", _I, "NULLABLE", "the window of a seal"),
     _f("started_at", "TIMESTAMP", "REQUIRED", "when the capture began (UTC)"),
     _f("finished_at", "TIMESTAMP", "REQUIRED", "when its last answer arrived (UTC)"),
@@ -439,8 +440,8 @@ def calendar_gap(sessions: Sequence[str], need: int = 320) -> Optional[str]:
 def bars_shape(text: str, parse: Callable[[str, int], Any], now_ts: int) -> Optional[List[Dict[str, Any]]]:
     """The bars of an answer, or None when the answer is not a list of dated bars."""
     bars, _splits = parse(text, now_ts)
-    if not isinstance(bars, list) or any(not isinstance(b, dict) or not isinstance(b.get("date"), str) for b in bars):
-        return None
+    if not isinstance(bars, list) or not bars or any(not isinstance(b, dict) or not isinstance(b.get("date"), str) for b in bars):
+        return None                                           # an error answer read as no bars is a failure, not a name without bars
     return bars
 
 
@@ -477,18 +478,23 @@ def capture(source: Any, listed: Sequence[Dict[str, Any]], *, proto: Dict[str, A
 
     if len(listed) < MIN_LIST_NAMES:
         return stop("the universe list holds %d names, fewer than %d" % (len(listed), MIN_LIST_NAMES))
-    cal = source.bars(CALENDAR_SYMBOL)
-    keep(CALENDAR_SYMBOL, "calendar", cal)
-    if cal["status"] != "ok":
-        return stop("the calendar did not answer")
     now_ts = int(started.timestamp())
-    try:
-        cal_bars = bars_shape(cal["text"], source.parse_bars, now_ts)
-    except (ValueError, TypeError, KeyError):
-        cal_bars = None
-    if cal_bars is None:
-        return stop("the calendar's answer is not a list of dated bars")
-    sessions = sessions_from(cal_bars, capture_day)
+    calendars = []
+    for sym in (CALENDAR_SYMBOL, CALENDAR_CHECK):
+        cal = source.bars(sym)
+        keep(sym, "calendar", cal)
+        if cal["status"] != "ok":
+            return stop("the calendar did not answer")
+        try:
+            cal_bars = bars_shape(cal["text"], source.parse_bars, now_ts)
+        except (ValueError, TypeError, KeyError):
+            cal_bars = None
+        if cal_bars is None:
+            return stop("the calendar's answer is not a list of dated bars")
+        calendars.append(sessions_from(cal_bars, capture_day))
+    sessions = calendars[0]
+    if calendars[0][-320:] != calendars[1][-320:]:
+        return stop("the two calendars disagree on the sessions")
     gap = calendar_gap(sessions)
     if gap:
         return stop(gap)
@@ -660,7 +666,8 @@ def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], capture_id: st
         "capture_id": capture_id, "mode": mode, "window": int(window["window"]) if window else None,
         "protocol": {"version": proto["version"], "sha256": proto["_sha256"]},
         "scorer_version": v6.__version__, "script_version": __version__, "code_commit": commit or None,
-        "source_settings": SOURCE_SETTINGS, "price_floor_for_fundamentals": PRICE_FLOOR, "calendar_symbol": CALENDAR_SYMBOL,
+        "source_settings": SOURCE_SETTINGS, "price_floor_for_fundamentals": PRICE_FLOOR,
+        "calendar_symbols": [CALENDAR_SYMBOL, CALENDAR_CHECK],
         "price_date": res.get("price_date"), "started_at": jt.stamp(res["started_at"]), "finished_at": jt.stamp(res["finished_at"]),
         "complete": bool(res["complete"]), "reason": res.get("reason"),
         "v5": {"rule": "production's stored monthly score (option A)", "pinned_version": PINNED_V5, "price_match": PRICE_MATCH,
@@ -715,6 +722,21 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
                   now_fn=now_fn, sleep=sleep, limit=limit if mode == "dry_run" else 0)
     capture_id = "v6-%s-%s" % (res["started_at"].strftime("%Y%m%dT%H%M%SZ"), uuid.uuid4().hex[:8])
     capture_day = res["started_at"].strftime("%Y-%m-%d")
+    locked = False
+    if write and mode == "seal" and res["complete"]:
+        # the complete inputs and the lock are written BEFORE scoring (ChatGPT): an interruption cannot let a later
+        # capture replace this one
+        ensure_tables(session, project, dataset)
+        for x in res["raw"]:
+            x.update(capture_id=capture_id, capture_date=capture_day)
+        if int(window["window"]) in seals(session, project, dataset, location):
+            _out("a locked capture appeared while this one ran; this one is not the window's")
+        else:
+            load_chunks(session, project, dataset, location, TABLE_RAW, res["raw"], run_id)
+            asd.load(session, project, dataset, location, TABLE_ATTEMPTS, None, [_lock_row(res, proto, capture_id, window, run_id, commit)],
+                     run_id, schema=SCHEMA_ATTEMPTS, disposition="WRITE_APPEND")
+            locked = True
+            _out("LOCKED as the window's capture before scoring")
     if res["complete"]:
         score_formation(res, proto, capture_id)
     if limit and mode == "dry_run" and res["complete"]:
@@ -738,27 +760,31 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         _out("no --write: nothing was loaded")
         return 0 if res["complete"] else 1
     ensure_tables(session, project, dataset)
-    for x in res["raw"]:
-        x.update(capture_id=capture_id, capture_date=capture_day)
     rows = [name_row(n, res, capture_id, capture_day) for n in res.get("listed") or listed]
-    n_raw = load_chunks(session, project, dataset, location, TABLE_RAW, res["raw"], run_id)
+    n_raw = 0
+    if not locked:
+        for x in res["raw"]:
+            x.update(capture_id=capture_id, capture_date=capture_day)
+        n_raw = load_chunks(session, project, dataset, location, TABLE_RAW, res["raw"], run_id)
     n_names = load_chunks(session, project, dataset, location, TABLE_NAMES, rows, run_id)
     checks_ok = bool(res.get("checks")) and all(not v for v in res["checks"].values() if isinstance(v, list))
+    coverage_ok = bool(result.get("coverage_ok")) if result else False
     sealed, qualified, note = False, False, res.get("reason")
     if mode == "seal" and res["complete"]:
-        # the first complete capture of a window is its capture, locked whatever the checks say (ChatGPT); a failed
-        # check or an invalid v5 withholds qualification, visibly, and is never cured by another capture
-        if int(window["window"]) in seals(session, project, dataset, location):
+        # the first complete capture of a window is its capture, locked before scoring whatever the checks say
+        # (ChatGPT); a failed check, an invalid v5 or a pool under the floor withholds qualification, visibly
+        if not locked:
             note = "a locked capture appeared while this one ran; this one is not the window's"
         else:
-            sealed = True
-            qualified = bool(res["v5_valid"]) and checks_ok
+            qualified = bool(res["v5_valid"]) and checks_ok and coverage_ok
             if not res["v5_valid"]:
                 note = "locked, NOT qualified: v5 is not valid for this formation: " + str(res.get("v5_reason"))
             elif not checks_ok:
                 note = "locked, NOT qualified: a check before any outcome failed"
+            elif not coverage_ok:
+                note = "locked, NOT qualified: the matched pool is under the floor of 1,000 issuers"
     attempt = {
-        "capture_id": capture_id, "mode": mode, "window_no": int(window["window"]) if window else None,
+        "capture_id": capture_id, "mode": "seal_result" if locked else mode, "window_no": int(window["window"]) if window else None,
         "started_at": jt.stamp(res["started_at"]), "finished_at": jt.stamp(res["finished_at"]),
         "price_date": res.get("price_date"), "complete": bool(res["complete"]), "v5_valid": bool(res["v5_valid"]),
         "sealed": sealed, "qualified": qualified, "reason": note, "listed": c.get("listed"), "candidates": c.get("candidates"),
@@ -771,8 +797,23 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
     asd.load(session, project, dataset, location, TABLE_ATTEMPTS, None, [attempt], run_id,
              schema=SCHEMA_ATTEMPTS, disposition="WRITE_APPEND")
     _out(f"loaded {n_raw} answers, {n_names} names and the capture row"
-         + ("; LOCKED as the window's capture, " + ("qualified" if qualified else "NOT qualified") if sealed else ""))
+         + ("; the window's capture is " + ("qualified" if qualified else "NOT qualified") if locked else ""))
     return 0 if res["complete"] else 1
+
+
+def _lock_row(res: Dict[str, Any], proto: Dict[str, Any], capture_id: str, window: Dict[str, Any], run_id: str,
+              commit: str) -> Dict[str, Any]:
+    """The lock of a window: written with the complete inputs, before anything is scored."""
+    c = res["counts"]
+    return {"capture_id": capture_id, "mode": "seal", "window_no": int(window["window"]), "started_at": jt.stamp(res["started_at"]),
+            "finished_at": jt.stamp(res["finished_at"]), "price_date": res.get("price_date"), "complete": True,
+            "v5_valid": bool(res["v5_valid"]), "sealed": True, "qualified": False,
+            "reason": "locked before scoring; the result follows in a seal_result row", "listed": c.get("listed"),
+            "candidates": c.get("candidates"), "failed": c.get("failed"), "eligible": None, "scored": None, "pooled": None,
+            "coverage_ok": None, "protocol_version": str(proto.get("version")), "protocol_sha256": proto["_sha256"],
+            "script_version": __version__, "scorer_version": v6.__version__, "code_commit": commit or None,
+            "manifest_sha256": jt.sha(v6.canonical(sorted(r["payload_sha256"] or "" for r in res["raw"]))),
+            "manifest": None, "run_id": run_id or None}
 
 
 _SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.\-]*\.US\b")
