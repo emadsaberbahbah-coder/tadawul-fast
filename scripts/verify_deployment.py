@@ -497,6 +497,11 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks
     # nothing, measures no return, reads no live decision and changes none.
     ("research_reconcile", "1.0.0", "research reconciliation"),
+    # 2026-12-17 (new script, pinned on arrival): the bill series (the Treasury's own feed, primary, and the
+    # provider's, a cross-check) and the provider's split events, every answer archived as downloaded, in four
+    # research tables (config/research_reference_v1.json). Data only: it ranks nothing, computes no factor or
+    # return, reads no live decision and changes none.
+    ("research_reference", "1.0.0", "research reference collector"),
     # 2026-10-31 (C8 Phase 3; pin only): NEW scripts/archive_symbol_deep.py -
     # two-year candles (Yahoo), analyst consensus and per-symbol news (EODHD,
     # behind a daily-budget guard) for the portfolio / Top-10 / symbol pages.
