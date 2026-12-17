@@ -1,0 +1,1294 @@
+#!/usr/bin/env python3
+"""scripts/portfolio_evidence.py - F1 portfolio evidence and F2 trial C-3: do the recommendations choose better
+securities when they are held as a portfolio?
+
+WHY (owner, 17 Dec 2026 19:19 Riyadh: "make the full review ... and determine the reason of why not able to
+select the best investment ... and start working to improve system"; agreed with ChatGPT the same evening)
+Every trial so far scores recommendations call by call: a name the list keeps for forty days counts forty times.
+This script holds each recommendation arm as a real portfolio - four staggered weekly cohorts of at most two
+names, 10% a slot, sector caps, whole shares, costs, net dividends - against its own exposure-matched SPY book,
+so that selection is separated from market exposure, repetition, costs and constraints. It also registers trial
+C-3 (C-2 plus persistence on the list), the sole confirmatory definition frozen in
+config/portfolio_evidence_v1.json.
+
+READ ONLY on the archive; research only. Nothing live reads what it writes, and no page, pick, gate or order
+depends on it. Promotion of any arm is the owner's decision alone, on the forward record (104 weeks and the
+thresholds in the config).
+
+WHAT IT READS
+  v_c2_calls (US, 1M: each record's eligibility and analyst target upside - never its day-level rank),
+  performance_log (when each record was first captured, and the snapshot times), symbol_bars_daily,
+  v_symbol_sector, v_market_regime, research_symbols (venues) and research_security_episodes (issuers) when
+  present, and its own frozen tables.
+
+WHAT IT WRITES (only with --write; append only)
+  portfolio_evidence_membership, then _sessions (each session row binds its run, member count and digest)
+  portfolio_evidence_bars and _events            the forward period's bars and dividend/corporate-action events,
+                                                 frozen at first sight
+  portfolio_evidence_daily / _trades / _weekly   the history replay (in-sample, diagnostic) and the forward record
+  portfolio_evidence_runs                        one row a run, written last
+Always: the report (counts and statistics only) as JSON at --out. Symbols never reach the log.
+
+SWITCH: repository Variable TFB_PORTFOLIO_EVIDENCE=off reads nothing (default on).
+
+v1.0.1 (2026-12-17)  ChatGPT's ten corrections before the first forward week: the exchange calendar with early
+                     closes; C-2 ranked per session from that session's own records; all five C-3 sessions frozen
+                     with sector, issuer and regime; the registry's exit lifecycle in place of the vanished-name
+                     rule; selections frozen at the formation close; matched-book financing; the equal-weight
+                     divisor; history books stopped at the terminal open; the full promotion rule; verified
+                     publication with frozen bars and events; dividends on overnight holdings and unresolved
+                     corporate actions.
+v1.0.0 (2026-12-17)  new (never merged).
+"""
+from __future__ import annotations
+
+import argparse
+import bisect
+import datetime as _dt
+import hashlib
+import json
+import math
+import random
+import re
+import sys
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from zoneinfo import ZoneInfo
+
+import archive_market_series as ams  # same folder: the BigQuery session
+import archive_symbol_deep as asd    # same folder: table and load helpers
+import capture_safety as cs          # same folder: a query read in full
+import research_history as rh        # same folder: schema helper, env, where()
+
+__version__ = "1.0.1"
+
+ROOT = Path(__file__).resolve().parents[1]
+CONFIG_PATH = ROOT / "config" / "portfolio_evidence_v1.json"
+CONFIG_SHA256 = "96432d600ffedac141ccf69848469bd6a4d77790987cb97092afcd7ba2ccb360"  # config/portfolio_evidence_v1.json 1.0.1, literal
+QUERY_LABEL = "portfolio-evidence"
+UTC = _dt.timezone.utc
+NY = ZoneInfo("America/New_York")
+
+T_MEMBERS = "portfolio_evidence_membership"
+T_SESSIONS = "portfolio_evidence_sessions"
+T_BARS = "portfolio_evidence_bars"
+T_EVENTS = "portfolio_evidence_events"
+T_DAILY = "portfolio_evidence_daily"
+T_TRADES = "portfolio_evidence_trades"
+T_WEEKLY = "portfolio_evidence_weekly"
+T_RUNS = "portfolio_evidence_runs"
+
+# the frozen numbers (config/portfolio_evidence_v1.json; checked against the file at start)
+CAPITAL = 25000.0
+SLOT = 0.10
+NEW_PER_FORMATION = 2
+MAX_HOLDINGS = 8
+HOLD_FORMATIONS = 4
+SECTOR_CAP = 2
+C3_SESSIONS, C3_MIN = 5, 3
+WITHHOLDING = 0.30
+DIV_EPS = 1e-6
+CA_FACTOR = 0.25            # an implied close/adjusted factor beyond this is a corporate action, never a dividend
+READJUST_TOL = 0.02         # the provider restating frozen closes by more than this marks a corporate action
+MISSING_PROVISIONAL, MISSING_FINAL = 10, 63
+HAIRCUT = {"NYSE": 0.30, "AMEX": 0.30, "NYSE MKT": 0.30, "NYSE AMERICAN": 0.30, "NASDAQ": 0.55}
+HAIRCUT_UNKNOWN = 0.55
+FEE_MULT = {"base": 1.0, "stress": 2.0, "gross": 0.0}
+HISTORY = ("2026-09-04", "2026-12-11")
+FREEZE_FROM = "2027-01-04"
+FORWARD_FROM = "2027-01-08"
+SINCE = "2026-08-20"
+REC_ARMS = ("champion", "c2", "c3", "c2_calm", "c3_calm", "ew_universe")
+ARMS = REC_ARMS + ("spy_bh",)
+SPY = "SPY.US"
+DRAWS = 49999
+BLOCKS = (8, 13)
+PROMOTION = {"forward_weeks": 104, "interim_review_weeks": 52, "min_c3_investments": 30,
+             "min_weeks_c2_c3_differ": 26, "newey_west_t": 2.0, "max_drawdown_worse_than_matched_pp": 2.0}
+VINTAGES = ("first_appearance", "pre_open_snapshot")
+
+_S, _I, _B, _F, _D, _T = "STRING", "INTEGER", "BOOLEAN", "FLOAT", "DATE", "TIMESTAMP"
+_f = rh._f
+SCHEMA_MEMBERS = [_f("session_date", _D, "REQUIRED", "the US session"), _f("symbol", _S, "REQUIRED", "the listed code"),
+                  _f("issuer", _S, "REQUIRED", "the issuer key: the identity work's security id, or the code"),
+                  _f("issuer_basis", _S, "REQUIRED", "security_id or code-level"),
+                  _f("eligible", _B, "REQUIRED", "eligible under C-2's rule"), _f("c2_keep", _B, "REQUIRED", "C-2 keeps it this session"),
+                  _f("c2_rank", _I, "NULLABLE", "its rank among the session's eligible calls"),
+                  _f("target_upside_pp", _F, "NULLABLE", "analyst target upside at the call, points"),
+                  _f("sector", _S, "REQUIRED", "its sector at freezing"), _f("record_id", _S, "REQUIRED", "the record used"),
+                  _f("recorded_at", _T, "REQUIRED", "when the record was made"),
+                  _f("known_at", _T, "NULLABLE", "when the archive first captured it"),
+                  _f("recorded_run", _S, "REQUIRED", "the run"), _f("recorded_on", _T, "REQUIRED", "when frozen")]
+SCHEMA_SESSIONS = [_f("session_date", _D, "REQUIRED", "the US session"), _f("captures", _I, "REQUIRED", "distinct record times in its window"),
+                   _f("names", _I, "REQUIRED", "codes listed"), _f("members_sha256", _S, "REQUIRED", "SHA-256 of its member rows"),
+                   _f("window_from", _T, "REQUIRED", "its close"), _f("window_to", _T, "REQUIRED", "the next open"),
+                   _f("regime", _S, "NULLABLE", "the market regime at its close"),
+                   _f("late_records", _I, "REQUIRED", "records first captured by the archive after the window"),
+                   _f("vintage", _S, "REQUIRED", "the capture-vintage rule applied"),
+                   _f("recorded_run", _S, "REQUIRED", "the run"), _f("recorded_on", _T, "REQUIRED", "when frozen")]
+SCHEMA_BARS = [_f("symbol", _S, "REQUIRED", "the code"), _f("date", _D, "REQUIRED", "the session"),
+               _f("open", _F, "NULLABLE", "open"), _f("close", _F, "NULLABLE", "close"), _f("volume", _F, "NULLABLE", "volume"),
+               _f("recorded_run", _S, "REQUIRED", "the run"), _f("recorded_on", _T, "REQUIRED", "when frozen")]
+SCHEMA_EVENTS = [_f("symbol", _S, "REQUIRED", "the code"), _f("date", _D, "REQUIRED", "the ex-date or event date"),
+                 _f("kind", _S, "REQUIRED", "dividend or corporate_action"), _f("gross", _F, "NULLABLE", "gross dividend a share"),
+                 _f("factor", _F, "NULLABLE", "the implied factor that marked a corporate action"),
+                 _f("recorded_run", _S, "REQUIRED", "the run"), _f("recorded_on", _T, "REQUIRED", "when frozen")]
+SCHEMA_DAILY = [_f("run", _S, "REQUIRED", "the run"), _f("period", _S, "REQUIRED", "history or forward"),
+                _f("arm", _S, "REQUIRED", "the arm"), _f("cost_level", _S, "REQUIRED", "base, stress or gross"),
+                _f("date", _D, "REQUIRED", "the session"), _f("wealth", _F, "REQUIRED", "cash plus holdings"),
+                _f("cash", _F, "REQUIRED", "cash"), _f("invested", _F, "REQUIRED", "holdings"),
+                _f("locked", _F, "REQUIRED", "holdings that cannot be sold"), _f("holdings", _I, "REQUIRED", "names held"),
+                _f("matched_wealth", _F, "NULLABLE", "its matched SPY book"),
+                _f("matched_cash", _F, "NULLABLE", "the matched book's cash (negative: financing)"),
+                _f("at_open", _B, "REQUIRED", "valued at the open (the history's terminal day)")]
+SCHEMA_TRADES = [_f("run", _S, "REQUIRED", "the run"), _f("period", _S, "REQUIRED", "history or forward"),
+                 _f("arm", _S, "REQUIRED", "the arm"), _f("symbol", _S, "REQUIRED", "the holding"),
+                 _f("issuer", _S, "REQUIRED", "its issuer key"), _f("sector", _S, "REQUIRED", "its sector"),
+                 _f("formation", _D, "REQUIRED", "the formation session"), _f("entry_date", _D, "REQUIRED", "the execution session"),
+                 _f("entry_price", _F, "REQUIRED", "the open paid"), _f("shares", _I, "REQUIRED", "whole shares"),
+                 _f("entry_fee", _F, "REQUIRED", "fee paid"), _f("exit_date", _D, "NULLABLE", "when it left"),
+                 _f("exit_price", _F, "NULLABLE", "the price received"), _f("exit_fee", _F, "NULLABLE", "fee paid"),
+                 _f("dividends", _F, "REQUIRED", "net dividends received"),
+                 _f("result", _F, "NULLABLE", "net result in dollars (open: valued at the end)"),
+                 _f("status", _S, "REQUIRED", "closed, open, locked, provisional or corporate_action"),
+                 _f("exit_rule", _S, "NULLABLE", "scheduled, late or final")]
+SCHEMA_WEEKLY = [_f("run", _S, "REQUIRED", "the run"), _f("period", _S, "REQUIRED", "history or forward"),
+                 _f("arm", _S, "REQUIRED", "the arm"), _f("formation", _D, "REQUIRED", "the formation that ends the week"),
+                 _f("ret_base", _F, "NULLABLE", "weekly return, base costs"), _f("ret_stress", _F, "NULLABLE", "stress costs"),
+                 _f("ret_gross", _F, "NULLABLE", "no costs"), _f("matched_ret", _F, "NULLABLE", "its matched SPY book (base)"),
+                 _f("matched_ret_stress", _F, "NULLABLE", "its matched SPY book (stress)"),
+                 _f("spy_ret", _F, "NULLABLE", "SPY held"), _f("opened_by", _D, "REQUIRED", "the formation whose execution opened the week"),
+                 _f("inconclusive", _B, "REQUIRED", "that formation could not be formed"),
+                 _f("matched_inconclusive", _B, "REQUIRED", "SPY had no open at that execution"),
+                 _f("new_entries", _I, "REQUIRED", "holdings opened at that execution")]
+SCHEMA_RUNS = [_f("run", _S, "REQUIRED", "the run"), _f("decided_at", _T, "REQUIRED", "when the run computed"),
+               _f("report", _S, "REQUIRED", "the report as JSON: counts and statistics only"),
+               _f("report_sha256", _S, "REQUIRED", "SHA-256 of the report"), _f("inputs", _S, "REQUIRED", "input digests as JSON"),
+               _f("config_sha256", _S, "REQUIRED", "SHA-256 of config/portfolio_evidence_v1.json"),
+               _f("script_version", _S, "REQUIRED", "version of this script"), _f("code_commit", _S, "NULLABLE", "commit"),
+               _f("run_id", _S, "NULLABLE", "the workflow run")]
+SPECS = {
+    T_MEMBERS: (SCHEMA_MEMBERS, None, ["session_date", "symbol"], "Portfolio evidence: the frozen list by session; append-only"),
+    T_SESSIONS: (SCHEMA_SESSIONS, None, ["session_date"], "Portfolio evidence: frozen sessions, each binding its members; append-only"),
+    T_BARS: (SCHEMA_BARS, None, ["symbol", "date"], "Portfolio evidence: forward bars frozen at first sight; append-only"),
+    T_EVENTS: (SCHEMA_EVENTS, None, ["symbol", "date"], "Portfolio evidence: dividend and corporate-action events frozen at first sight; append-only"),
+    T_DAILY: (SCHEMA_DAILY, None, ["run", "arm"], "Portfolio evidence: daily wealth by run, period, arm and cost level; append-only"),
+    T_TRADES: (SCHEMA_TRADES, None, ["run", "arm"], "Portfolio evidence: holdings by run, period and arm; append-only"),
+    T_WEEKLY: (SCHEMA_WEEKLY, None, ["run", "arm"], "Portfolio evidence: weekly returns by run, period and arm; append-only"),
+    T_RUNS: (SCHEMA_RUNS, None, ["run"], "Portfolio evidence: one row a run, written last; append-only"),
+}
+
+
+class Stop(RuntimeError):
+    """A stop whose message this script wrote: never data from the archive."""
+
+
+def _out(msg: str) -> None:
+    print(f"[portfolio_evidence v{__version__}] {msg}", file=sys.stderr, flush=True)
+
+
+def enabled() -> bool:
+    return (rh._env("TFB_PORTFOLIO_EVIDENCE", "on") or "on").strip().lower() not in ("off", "0", "false", "no")
+
+
+def sha_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+# --------------------------------------------------------------------- config
+def load_config(path: Path = CONFIG_PATH) -> Tuple[Dict[str, Any], str]:
+    raw = path.read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    if sha != CONFIG_SHA256:
+        raise Stop("the evidence config is not the frozen version this script applies")
+    cfg = json.loads(raw.decode("utf-8"))
+    check_config(cfg)
+    return cfg, sha
+
+
+def check_config(cfg: Dict[str, Any]) -> None:
+    p, pr = cfg.get("portfolio") or {}, (cfg.get("statistics") or {}).get("promotion") or {}
+    if int(p.get("capital_usd", -1)) != int(CAPITAL) or "10%" not in str(p.get("slot")) or "two holdings a sector" not in str(p.get("sector_cap")):
+        raise Stop("the config's portfolio rules are not the ones this script applies")
+    if "three of the five, including the latest" not in str((cfg.get("arms") or {}).get("c3")):
+        raise Stop("the config's C-3 definition is not the one this script applies")
+    for k, v in PROMOTION.items():
+        if float(pr.get(k, -1)) != float(v):
+            raise Stop("the config's promotion rule is not the one this script applies")
+    if str((cfg.get("periods") or {}).get("forward", "")).split(" ")[2:3] != [FORWARD_FROM]:
+        raise Stop("the config's forward start is not the one this script applies")
+    cap = cfg.get("captures") or {}
+    if cap.get("freeze_from") != FREEZE_FROM or cap.get("vintage_rule") not in VINTAGES:
+        raise Stop("the config's freezing rules are not ones this script applies")
+    if int((cfg.get("statistics") or {}).get("bootstrap_draws", -1)) != DRAWS:
+        raise Stop("the config's bootstrap draw count is not the one this script applies")
+
+
+# --------------------------------------------------------------------- the exchange calendar
+class Calendar:
+    """The NYSE calendar of the config: weekdays less holidays; 16:00 close, 13:00 on an early close."""
+
+    def __init__(self, holidays: Iterable[str], early: Iterable[str], first: str, last: str):
+        self.holidays, self.early, self.first, self.last = set(holidays), set(early), first, last
+
+    @classmethod
+    def from_config(cls, cfg: Dict[str, Any]) -> "Calendar":
+        c = cfg["calendar"]
+        return cls(c["holidays"], c["early_closes"], c["covers"][0], c["covers"][1])
+
+    def sessions(self, a: str, b: str) -> List[str]:
+        if a < self.first or b > self.last:
+            raise Stop("the exchange calendar in the config does not cover the period read")
+        d, end, out = _dt.date.fromisoformat(a), _dt.date.fromisoformat(b), []
+        while d <= end:
+            if d.weekday() < 5 and d.isoformat() not in self.holidays:
+                out.append(d.isoformat())
+            d += _dt.timedelta(days=1)
+        return out
+
+    def open_at(self, day: str) -> _dt.datetime:
+        d = _dt.date.fromisoformat(day)
+        return _dt.datetime(d.year, d.month, d.day, 9, 30, tzinfo=NY).astimezone(UTC)
+
+    def close_at(self, day: str) -> _dt.datetime:
+        d = _dt.date.fromisoformat(day)
+        return _dt.datetime(d.year, d.month, d.day, 13 if day in self.early else 16, 0, tzinfo=NY).astimezone(UTC)
+
+
+def check_spy_calendar(spy_dates: Iterable[str], cal: Calendar, first: str) -> List[str]:
+    """The sessions: SPY's bar dates, which must equal the exchange calendar from first to SPY's last bar."""
+    have = sorted(d for d in set(spy_dates) if d >= first)
+    if len(have) < 20:
+        raise Stop("the exchange calendar (SPY's bars) is missing or too short")
+    if have != cal.sessions(first, have[-1]):
+        raise Stop("SPY's bar dates do not match the exchange calendar")
+    return have
+
+
+def windows(sessions: Sequence[str], cal: Calendar) -> Dict[str, Tuple[_dt.datetime, _dt.datetime]]:
+    """Each session with a known next session: [its close, the next open)."""
+    return {a: (cal.close_at(a), cal.open_at(b)) for a, b in zip(sessions, sessions[1:])}
+
+
+def _ts(v: Any) -> _dt.datetime:
+    if isinstance(v, _dt.datetime):
+        return v.astimezone(UTC)
+    s = str(v).strip()
+    if re.fullmatch(r"-?\d+(\.\d+)?(E\d+)?", s):                   # BigQuery REST: seconds since the epoch
+        return _dt.datetime.fromtimestamp(float(s), tz=UTC)
+    s = s.replace(" UTC", "+00:00").replace("Z", "+00:00")
+    t = _dt.datetime.fromisoformat(s)
+    return (t if t.tzinfo else t.replace(tzinfo=UTC)).astimezone(UTC)
+
+
+def _bool(v: Any) -> bool:
+    return v is True or str(v).strip().lower() == "true"
+
+
+def _num(v: Any) -> Optional[float]:
+    if v is None or v == "":
+        return None
+    f = float(v)
+    return f if math.isfinite(f) else None
+
+
+def _iso(t: _dt.datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+# --------------------------------------------------------------------- the list of each session
+def assign(records: Iterable[Dict[str, Any]], sessions: Sequence[str], cal: Calendar, snapshots: Sequence[_dt.datetime],
+           vintage: str) -> Tuple[Dict[str, Dict[str, Any]], int]:
+    """(lists by session, records outside every window). A session's list counts each code once (its latest record
+    in the window) and is ranked by C-2 from its own records only. Only sessions whose capture is established are
+    returned (the config's capture vintage); any other session is a missing capture."""
+    win = windows(sessions, cal)
+    keys = sorted(win)
+    starts = [win[k][0] for k in keys]
+    snaps = sorted(snapshots)
+    raw: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    caps: Dict[str, Set[str]] = {}
+    late: Dict[str, int] = {}
+    unused = 0
+    for r in records:
+        t = _ts(r["recorded_at"])
+        i = bisect.bisect_right(starts, t) - 1
+        if i < 0 or not (win[keys[i]][0] <= t < win[keys[i]][1]):
+            unused += 1
+            continue
+        s = keys[i]
+        known = _ts(r["known_at"]) if r.get("known_at") not in (None, "") else None
+        is_late = known is None or known >= win[s][1]
+        if vintage == "pre_open_snapshot" and is_late:
+            continue
+        late[s] = late.get(s, 0) + (1 if is_late else 0)
+        caps.setdefault(s, set()).add(t.isoformat())
+        sym, rid = str(r["symbol"]).strip().upper(), str(r.get("record_id") or "")
+        cur = raw.setdefault(s, {}).get(sym)
+        if cur is None or (t, rid) >= (cur["recorded_at"], cur["record_id"]):
+            raw[s][sym] = {"eligible": _bool(r.get("eligible")), "upside": _num(r.get("target_upside_pp")),
+                           "record_id": rid, "recorded_at": t, "known_at": known}
+    out: Dict[str, Dict[str, Any]] = {}
+    for s, names in raw.items():
+        w0, w1 = win[s]
+        if vintage == "first_appearance":
+            established = any(x >= w1 for x in snaps)                  # a later snapshot shows the window whole
+        else:
+            established = any(w0 <= x < w1 for x in snaps)             # a snapshot taken inside the window
+        if established:
+            rank_c2(names)
+            out[s] = {"captures": len(caps[s]), "names": names, "late": late.get(s, 0)}
+    return out, unused
+
+
+def rank_c2(names: Dict[str, Dict[str, Any]]) -> None:
+    """C-2 on one session's list: the eligible calls by target upside (highest first, then code); keep the first
+    ceil(n/2)."""
+    el = sorted((s for s, v in names.items() if v["eligible"] and v["upside"] is not None),
+                key=lambda s: (-names[s]["upside"], s))
+    keep = math.ceil(len(el) / 2)
+    for v in names.values():
+        v["c2_rank"], v["c2_keep"] = None, False
+    for i, s in enumerate(el, 1):
+        names[s]["c2_rank"], names[s]["c2_keep"] = i, i <= keep
+
+
+def formations(sessions: Sequence[str], first: str) -> List[Tuple[str, Optional[str]]]:
+    """(formation session, execution session) for every calendar week from first: its last session and the next
+    session (None when not yet known)."""
+    out = []
+    for i, s in enumerate(sessions):
+        nxt = sessions[i + 1] if i + 1 < len(sessions) else None
+        if nxt is not None and _dt.date.fromisoformat(nxt).isocalendar()[:2] == _dt.date.fromisoformat(s).isocalendar()[:2]:
+            continue
+        if s >= first:
+            out.append((s, nxt))
+    return out
+
+
+def _present(mem: Dict[str, Dict[str, Any]], s: str) -> bool:
+    return int((mem.get(s) or {}).get("captures") or 0) > 0
+
+
+def candidates(arm: str, f: str, sessions: Sequence[str], mem: Dict[str, Dict[str, Any]],
+               regime: Dict[str, str]) -> Optional[List[str]]:
+    """The arm's ordered list at formation f, or None when the formation is inconclusive."""
+    if not _present(mem, f):
+        return None
+    names = mem[f]["names"]
+    if arm in ("champion", "ew_universe"):
+        return sorted(names, key=lambda s: (names[s]["upside"] is None, -(names[s]["upside"] or 0.0), s))
+    if arm.endswith("_calm"):
+        if f not in regime:
+            return None
+        if regime[f] != "calm":
+            return []
+    c2 = sorted((s for s, v in names.items() if v["c2_keep"]), key=lambda s: (names[s]["c2_rank"], s))
+    if arm in ("c2", "c2_calm"):
+        return c2
+    if arm in ("c3", "c3_calm"):
+        i = list(sessions).index(f)
+        five = list(sessions)[max(0, i - C3_SESSIONS + 1): i + 1]
+        if len(five) < C3_SESSIONS or not all(_present(mem, s) for s in five):
+            return None
+        return [s for s in c2 if sum(1 for d in five if s in mem[d]["names"]) >= C3_MIN]
+    raise ValueError(arm)
+
+
+def fresh_picks(cand: Sequence[str], sectors: Dict[str, str]) -> List[str]:
+    """The path-independent picks of a list: its first two names on an empty book, one new name a sector."""
+    out, seen = [], set()
+    for s in cand:
+        sec = sectors.get(s, "Unknown")
+        if sec not in seen:
+            out.append(s)
+            seen.add(sec)
+        if len(out) == NEW_PER_FORMATION:
+            break
+    return out
+
+
+# --------------------------------------------------------------------- prices, dividends and corporate actions
+def fee(shares: float, price: float, mult: float) -> float:
+    """The v6 cost of one order: 1.15 x max(1.99, 0.0199 x shares) + 0.003 x traded dollars, times mult."""
+    if mult == 0 or shares <= 0:
+        return 0.0
+    return mult * (1.15 * max(1.99, 0.0199 * shares) + 0.003 * shares * price)
+
+
+def whole_shares(budget: float, price: float, mult: float) -> int:
+    """The most whole shares that budget buys with its fee."""
+    if price <= 0 or budget <= 0:
+        return 0
+    n = int(budget // price)
+    while n > 0 and n * price + fee(n, price, mult) > budget + 1e-9:
+        n -= 1
+    return n
+
+
+class Bars:
+    """Valid bars (positive open, close and volume) by symbol and date, with dividend and corporate-action events.
+    A bar with no volume, or none at all, is a missing session."""
+
+    def __init__(self, rows: Iterable[Dict[str, Any]], events: Optional[Dict[str, Dict[str, Tuple[str, float]]]] = None):
+        self.by: Dict[str, Dict[str, Tuple[float, float]]] = {}
+        for r in rows:
+            o, c, v = _num(r.get("open")), _num(r.get("close")), _num(r.get("volume"))
+            if o and c and o > 0 and c > 0 and (v is None or v > 0):
+                self.by.setdefault(str(r["symbol"]).upper(), {})[str(r["date"])[:10]] = (o, c)
+        self.events = events or {}
+
+    def open(self, sym: str, d: str) -> Optional[float]:
+        v = (self.by.get(sym) or {}).get(d)
+        return v[0] if v else None
+
+    def close(self, sym: str, d: str) -> Optional[float]:
+        v = (self.by.get(sym) or {}).get(d)
+        return v[1] if v else None
+
+    def event(self, sym: str, d: str) -> Optional[Tuple[str, float]]:
+        return (self.events.get(sym) or {}).get(d)
+
+
+def detect_events(live_rows: Iterable[Dict[str, Any]], first: str) -> Dict[str, Dict[str, Tuple[str, float]]]:
+    """Dividend and corporate-action events from one vintage of bars (each pair of consecutive bars of a code):
+    the implied factor f = (close1/close0) / (adj1/adj0). |f - 1| beyond CA_FACTOR is a corporate action; otherwise
+    close0 x (1 - f) above DIV_EPS is a gross dividend on the ex-date."""
+    by: Dict[str, List[Tuple[str, float, float]]] = {}
+    for r in live_rows:
+        c, a = _num(r.get("close")), _num(r.get("adj_close"))
+        if c and a and c > 0 and a > 0:
+            by.setdefault(str(r["symbol"]).upper(), []).append((str(r["date"])[:10], c, a))
+    out: Dict[str, Dict[str, Tuple[str, float]]] = {}
+    for sym, xs in by.items():
+        xs.sort()
+        for (_d0, c0, a0), (d1, c1, a1) in zip(xs, xs[1:]):
+            if d1 < first:
+                continue
+            f = (c1 / c0) / (a1 / a0)
+            if abs(f - 1.0) > CA_FACTOR:
+                out.setdefault(sym, {})[d1] = ("corporate_action", f)
+            elif c0 * (1.0 - f) > DIV_EPS:
+                out.setdefault(sym, {})[d1] = ("dividend", c0 * (1.0 - f))
+    return out
+
+
+def readjusted(frozen: Iterable[Dict[str, Any]], live: Iterable[Dict[str, Any]]) -> Dict[str, str]:
+    """Codes whose provider history now restates frozen closes by more than READJUST_TOL (a split or similar after
+    the freeze): code -> the first frozen date after the latest restated one (the event's session)."""
+    lv: Dict[Tuple[str, str], float] = {}
+    for r in live:
+        c = _num(r.get("close"))
+        if c and c > 0:
+            lv[(str(r["symbol"]).upper(), str(r["date"])[:10])] = c
+    by: Dict[str, List[Tuple[str, float]]] = {}
+    for r in frozen:
+        c = _num(r.get("close"))
+        k = (str(r["symbol"]).upper(), str(r["date"])[:10])
+        if c and c > 0 and k in lv:
+            by.setdefault(k[0], []).append((k[1], lv[k] / c))
+    out = {}
+    for sym, xs in by.items():
+        xs.sort()
+        after = None
+        for d, ratio in reversed(xs):
+            if abs(ratio - 1.0) > READJUST_TOL:
+                out[sym] = after or d
+                break
+            after = d
+    return out
+
+
+# --------------------------------------------------------------------- the portfolio
+_HIDDEN = ("exit_exec", "missing", "mark", "last_px", "state", "m_units", "units")
+
+
+def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Sequence[str], mem: Dict[str, Dict[str, Any]],
+             bars: Bars, sectors: Dict[str, str], issuers: Dict[str, str], regime: Dict[str, str], venues: Dict[str, str],
+             level: str, end: str, entry_forms: Optional[Set[str]] = None, terminal: bool = False,
+             scenario: str = "D1") -> Dict[str, Any]:
+    """One arm at one cost level, from the first formation's close to end: valued at every session close, or at
+    the open of end when terminal. Picks are frozen at each formation close; only formations in entry_forms pick.
+    A provisional exit is marked under the scenario: D1 (the venue haircut), D0 (the last valid close) or D2 (zero).
+    For C-3 each formation also records whether its funded selection differs from the one C-2's list would make
+    on the same book (a genuine difference). Returns {daily, trades, at_formation, meta, flags, end}."""
+    mult = FEE_MULT[level]
+    order = [f for f, _ in forms]
+    entry_forms = set(order) if entry_forms is None else entry_forms
+    exec_of = {e: f for f, e in forms if e}
+    res: Dict[str, Any] = {"daily": [], "trades": [], "at_formation": {}, "meta": {f: {"inconclusive": False, "new": 0,
+                                                                                    "matched_inconclusive": False} for f in order},
+                           "flags": {"failed_exits": 0, "unfilled": 0, "dropped": 0, "provisional": 0, "restored": 0,
+                                     "final": 0, "corporate_actions": 0, "matched_inconclusive": 0, "max_financing": 0.0,
+                                     "max_matched_exposure_ratio": 0.0}, "end": end}
+    if not forms:
+        return res
+    fl, meta = res["flags"], res["meta"]
+    days = [d for d in sessions if forms[0][0] <= d <= end]
+    cash, m_cash = CAPITAL, CAPITAL
+    pos: Dict[str, Dict[str, Any]] = {}          # by issuer
+    pending: Dict[str, Optional[List[Tuple[str, float]]]] = {}
+    spy_last: Optional[float] = None
+    bh: Optional[Dict[str, Any]] = None
+
+    def mark(p: Dict[str, Any]) -> float:
+        return p["mark"] if p["state"] == "provisional" else p["last_px"]
+
+    def closed(p: Dict[str, Any], d: str, px: float, ef: float, rule: str) -> None:
+        res["trades"].append({k: v for k, v in p.items() if k not in _HIDDEN}
+                             | {"exit_date": d, "exit_price": px, "exit_fee": ef, "status": "closed", "exit_rule": rule,
+                                "result": p["shares"] * px - ef - p["shares"] * p["entry_price"] - p["entry_fee"] + p["dividends"]})
+
+    for d in days:
+        spy_open, spy_close = bars.open(SPY, d), bars.close(SPY, d)
+        spy_trade = spy_open or spy_close
+        # 1) dividends on overnight holdings (held at the previous close), and corporate actions
+        for p in pos.values():
+            ev = bars.event(p["symbol"], d)
+            if ev and p["entry_date"] < d and p["state"] not in ("provisional", "corporate_action"):
+                if ev[0] == "dividend":
+                    net = ev[1] * p["shares"] * (1.0 - WITHHOLDING)
+                    p["dividends"] += net
+                    cash += net
+                else:
+                    p["state"] = "corporate_action"
+                    fl["corporate_actions"] += 1
+        sev = bars.event(SPY, d)
+        if sev and sev[0] == "dividend":
+            m_cash += sum(p["m_units"] for p in pos.values() if p["entry_date"] < d) * sev[1] * (1.0 - WITHHOLDING)
+            if bh is not None and bh["entry_date"] < d:
+                net = bh["units"] * sev[1] * (1.0 - WITHHOLDING)
+                cash += net
+                bh["dividends"] += net
+        # 2) an execution open: exits first (scheduled, late or final), then the picks frozen at the formation close
+        if d in exec_of:
+            f = exec_of[d]
+            if spy_open is None:
+                meta[f]["matched_inconclusive"] = True
+                fl["matched_inconclusive"] += 1
+            for iss in sorted(pos):
+                p = pos[iss]
+                if p["state"] == "provisional" and p["missing"] >= MISSING_FINAL:
+                    cash += p["shares"] * p["mark"]
+                    m_cash += p["m_units"] * (spy_trade or 0.0)
+                    closed(p, d, p["mark"], 0.0, "final")
+                    fl["final"] += 1
+                    del pos[iss]
+                    continue
+                if p["exit_exec"] is None or p["exit_exec"] > d:
+                    continue
+                px = bars.open(p["symbol"], d)
+                if px is None or p["state"] in ("provisional", "corporate_action"):
+                    fl["failed_exits"] += 1                                       # locked: retried at the next execution
+                    continue
+                ef = fee(p["shares"], px, mult)
+                cash += p["shares"] * px - ef
+                m_cash += p["m_units"] * (spy_trade or 0.0) - ef
+                closed(p, d, px, ef, "scheduled" if p["exit_exec"] == d else "late")
+                del pos[iss]
+            if arm == "spy_bh":
+                if bh is None and spy_open:
+                    units = whole_shares(cash, spy_open, mult)
+                    ef = fee(units, spy_open, mult)
+                    cash -= units * spy_open + ef
+                    bh = {"arm": arm, "symbol": SPY, "issuer": SPY, "sector": "Index", "formation": f, "entry_date": d,
+                          "entry_price": spy_open, "shares": units, "units": units, "entry_fee": ef, "dividends": 0.0}
+                    meta[f]["new"] = 1
+            else:
+                k = order.index(f)
+                exit_exec = forms[k + HOLD_FORMATIONS][1] if k + HOLD_FORMATIONS < len(forms) else None
+                for sym, budget in pending.pop(d, None) or []:
+                    iss, sec, px = issuers.get(sym, sym), sectors.get(sym, "Unknown"), bars.open(sym, d)
+                    if px is None:
+                        fl["unfilled"] += 1                                       # the slot stays cash; no replacement
+                        continue
+                    if iss in pos or (arm != "ew_universe" and (
+                            len(pos) >= MAX_HOLDINGS or sum(1 for q in pos.values() if q["sector"] == sec) >= SECTOR_CAP)):
+                        fl["dropped"] += 1                                        # a failed exit left no room
+                        continue
+                    n = whole_shares(min(budget, cash), px, mult)
+                    if n < 1:
+                        fl["unfilled"] += 1
+                        continue
+                    ef = fee(n, px, mult)
+                    cash -= n * px + ef
+                    units = (n * px) / spy_trade if spy_trade else 0.0
+                    m_cash -= n * px + ef if spy_trade else 0.0
+                    pos[iss] = {"arm": arm, "symbol": sym, "issuer": iss, "sector": sec, "formation": f, "entry_date": d,
+                                "entry_price": px, "shares": n, "entry_fee": ef, "dividends": 0.0, "exit_exec": exit_exec,
+                                "missing": 0, "state": "normal", "last_px": px, "mark": None, "m_units": units}
+                    meta[f]["new"] += 1
+        if terminal and d == end:
+            # the history's terminal execution open: everything valued at this open
+            vals = [(p, p["shares"] * (bars.open(p["symbol"], d) or mark(p))) for p in pos.values()]
+            sp = spy_open or spy_last or 0.0
+            inv = sum(v for _, v in vals) + (bh["units"] * sp if bh else 0.0)
+            mw = None if arm == "spy_bh" else m_cash + sum(p["m_units"] for p in pos.values()) * sp
+            res["daily"].append({"date": d, "wealth": cash + inv, "cash": cash, "invested": inv,
+                                 "locked": sum(v for p, v in vals if p["state"] != "normal"), "holdings": len(pos) + (1 if bh else 0),
+                                 "matched_wealth": mw, "matched_cash": None if arm == "spy_bh" else m_cash, "at_open": True})
+            break
+        # 3) the close: the missing-session lifecycle, then valuation
+        for p in pos.values():
+            if p["state"] == "corporate_action":
+                continue
+            c = bars.close(p["symbol"], d)
+            if c is not None:
+                if p["state"] == "provisional":
+                    fl["restored"] += 1
+                p["state"], p["missing"], p["last_px"] = "normal", 0, c
+            else:
+                p["missing"] += 1
+                if p["missing"] == MISSING_PROVISIONAL:
+                    p["state"] = "provisional"
+                    cut = {"D0": 0.0, "D2": 1.0}.get(scenario, HAIRCUT.get(str(venues.get(p["symbol"], "")).upper(), HAIRCUT_UNKNOWN))
+                    p["mark"] = p["last_px"] * (1.0 - cut)
+                    fl["provisional"] += 1
+                elif p["state"] != "provisional":
+                    p["state"] = "locked"
+        spy_last = spy_close or spy_last
+        inv = sum(p["shares"] * mark(p) for p in pos.values()) + (bh["units"] * (spy_last or 0.0) if bh else 0.0)
+        w, mw = cash + inv, None
+        if arm != "spy_bh":
+            exposure = sum(p["m_units"] for p in pos.values()) * (spy_last or 0.0)
+            mw = m_cash + exposure
+            fl["max_financing"] = max(fl["max_financing"], -m_cash)
+            if mw > 0:
+                fl["max_matched_exposure_ratio"] = max(fl["max_matched_exposure_ratio"], exposure / mw)
+        res["daily"].append({"date": d, "wealth": w, "cash": cash, "invested": inv,
+                             "locked": sum(p["shares"] * mark(p) for p in pos.values() if p["state"] != "normal"),
+                             "holdings": len(pos) + (1 if bh else 0), "matched_wealth": mw,
+                             "matched_cash": None if arm == "spy_bh" else m_cash, "at_open": False})
+        # 4) a formation close: record the wealth and freeze the next execution's picks
+        if d in meta:
+            res["at_formation"][d] = (w, mw if mw is not None else w)
+            ex = forms[order.index(d)][1]
+            if ex is None or arm == "spy_bh":
+                continue
+            if d not in entry_forms:
+                pending[ex] = []
+                continue
+            cand = candidates(arm, d, sessions, mem, regime)
+            if cand is None:
+                meta[d]["inconclusive"] = True
+                pending[ex] = []
+                continue
+            held = set(pos)                                                      # held at the formation: never re-bought
+            if arm == "ew_universe":
+                picks = [s for s in cand if issuers.get(s, s) not in held]
+                pending[ex] = [(s, w * SLOT * NEW_PER_FORMATION / len(picks)) for s in picks]
+                continue
+            staying = [p for p in pos.values() if p["exit_exec"] is None or p["exit_exec"] > ex]
+            chosen = choose(cand, held, staying, sectors, issuers)
+            pending[ex] = [(s, w * SLOT) for s in chosen]
+            if arm == "c3":
+                c2 = candidates("c2", d, sessions, mem, regime)
+                if c2 is not None:
+                    meta[d]["differs"] = {issuers.get(s, s) for s in chosen} != {issuers.get(s, s) for s in choose(c2, held, staying, sectors, issuers)}
+    for p in pos.values():
+        res["trades"].append({k: v for k, v in p.items() if k not in _HIDDEN}
+                             | {"exit_date": None, "exit_price": None, "exit_fee": None,
+                                "status": "open" if p["state"] == "normal" else p["state"], "exit_rule": None,
+                                "result": p["shares"] * mark(p) - p["shares"] * p["entry_price"] - p["entry_fee"] + p["dividends"]})
+    if bh is not None and res["daily"]:
+        last = res["daily"][-1]
+        res["trades"].append({k: v for k, v in bh.items() if k not in _HIDDEN}
+                             | {"exit_date": None, "exit_price": None, "exit_fee": None, "status": "open", "exit_rule": None,
+                                "result": last["invested"] - bh["units"] * bh["entry_price"] - bh["entry_fee"] + bh["dividends"]})
+    return res
+
+
+def choose(cand: Sequence[str], held: Set[str], staying: Sequence[Dict[str, Any]], sectors: Dict[str, str],
+           issuers: Dict[str, str]) -> List[str]:
+    """The funded picks of a list at a formation close: in its order, skipping issuers held at the formation, a
+    second new name in one sector and a sector at its cap of two; at most two new names and eight holdings."""
+    chosen: List[str] = []
+    new_secs: Set[str] = set()
+    for s in cand:
+        if len(chosen) == NEW_PER_FORMATION or len(staying) + len(chosen) >= MAX_HOLDINGS:
+            break
+        sec = sectors.get(s, "Unknown")
+        if issuers.get(s, s) in held or sec in new_secs or sum(1 for p in staying if p["sector"] == sec) >= SECTOR_CAP:
+            continue
+        chosen.append(s)
+        new_secs.add(sec)
+    return chosen
+
+
+def weekly(sim: Dict[str, Any], forms: Sequence[Tuple[str, Optional[str]]]) -> List[Dict[str, Any]]:
+    """Returns between consecutive formation closes. Each week carries the formation whose execution opened it,
+    with that execution's entries and flags."""
+    out, prev = [], None
+    for f, _ in forms:
+        if f not in sim["at_formation"]:
+            continue
+        w, mw = sim["at_formation"][f]
+        if prev is not None:
+            pf, pw, pmw = prev
+            m = sim["meta"].get(pf, {})
+            out.append({"formation": f, "ret": w / pw - 1.0, "matched_ret": mw / pmw - 1.0, "opened_by": pf,
+                        "inconclusive": bool(m.get("inconclusive")), "matched_inconclusive": bool(m.get("matched_inconclusive")),
+                        "new": int(m.get("new") or 0)})
+        prev = (f, w, mw)
+    return out
+
+
+# --------------------------------------------------------------------- statistics and the promotion reading
+def newey_west_t(x: Sequence[float], lags: int = 4) -> Optional[float]:
+    n = len(x)
+    if n < lags + 2:
+        return None
+    m = sum(x) / n
+    e = [v - m for v in x]
+    var = sum(v * v for v in e) / n
+    for L in range(1, lags + 1):
+        var += 2.0 * (1.0 - L / (lags + 1.0)) * sum(e[i] * e[i - L] for i in range(L, n)) / n
+    if var <= 0:
+        return None
+    return m / math.sqrt(var / n)
+
+
+def stationary_bootstrap_lower(x: Sequence[float], block: float, draws: int = DRAWS, seed: int = 20261217,
+                               q: float = 0.05) -> Optional[float]:
+    """The q quantile of the stationary-bootstrap distribution of the mean (Politis-Romano)."""
+    n = len(x)
+    if n < 2:
+        return None
+    rng = random.Random(seed)
+    p = 1.0 / block
+    means = []
+    for _ in range(draws):
+        i, tot = rng.randrange(n), 0.0
+        for _k in range(n):
+            tot += x[i]
+            i = rng.randrange(n) if rng.random() < p else (i + 1) % n
+        means.append(tot / n)
+    means.sort()
+    return means[int(q * len(means))]
+
+
+def max_drawdown(ws: Sequence[float]) -> float:
+    """The largest fall from a peak, the starting capital being the first peak."""
+    peak, mdd = CAPITAL, 0.0
+    for w in ws:
+        peak = max(peak, w)
+        mdd = min(mdd, w / peak - 1.0)
+    return mdd
+
+
+def compounded(rs: Iterable[float]) -> float:
+    g = 1.0
+    for r in rs:
+        g *= 1.0 + r
+    return g - 1.0
+
+
+def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, Any]]], c3_completed: int, differ: int,
+            dd3: float, dd3m: float, bootstrap: bool = True, matched_min: float = CAPITAL) -> Dict[str, Any]:
+    """The primary comparisons on exactly the first forward_weeks weeks: C-3 against C-2 and against its matched
+    book. c3 and c2 hold the weekly rows by cost level ('base', 'stress'). Unrounded throughout."""
+    need = PROMOTION["forward_weeks"]
+    b3, s3 = c3["base"][:need], c3["stress"][:need]
+    b2 = {w["formation"]: w for w in c2["base"]}
+    s2 = {w["formation"]: w for w in c2["stress"]}
+    d_c2 = [w["ret"] - b2[w["formation"]]["ret"] for w in b3 if w["formation"] in b2]
+    d_m = [w["ret"] - w["matched_ret"] for w in b3]
+    out: Dict[str, Any] = {
+        "weeks": len(b3), "c3_completed_issuers": c3_completed, "genuine_differences": differ,
+        "matched_unresolved_weeks": sum(1 for w in b3 if w.get("matched_inconclusive")), "matched_min_wealth": matched_min,
+        "mean_vs_c2": (sum(d_c2) / len(d_c2)) if d_c2 else None, "mean_vs_matched": (sum(d_m) / len(d_m)) if d_m else None,
+        "nw_t_vs_c2": newey_west_t(d_c2), "nw_t_vs_matched": newey_west_t(d_m),
+        "stress_advantage_vs_c2": compounded(w["ret"] for w in s3) - compounded(s2[w["formation"]]["ret"] for w in s3 if w["formation"] in s2),
+        "stress_advantage_vs_matched": compounded(w["ret"] for w in s3) - compounded(w["matched_ret"] for w in s3),
+        "max_drawdown": dd3, "matched_max_drawdown": dd3m}
+    if len(b3) < need:
+        stage = "interim review (diagnostic)" if len(b3) >= PROMOTION["interim_review_weeks"] else "collecting"
+        out["reading"] = f"{stage}: {len(b3)} of {need} forward weeks; no promotion before then (owner decides)"
+        return out
+    if bootstrap:
+        for b in BLOCKS:
+            out[f"boot_lower_vs_c2_b{b}"] = stationary_bootstrap_lower(d_c2, b)
+            out[f"boot_lower_vs_matched_b{b}"] = stationary_bootstrap_lower(d_m, b)
+    t = PROMOTION["newey_west_t"]
+    checks = {
+        "t_vs_c2": out["nw_t_vs_c2"] is not None and out["nw_t_vs_c2"] >= t,
+        "t_vs_matched": out["nw_t_vs_matched"] is not None and out["nw_t_vs_matched"] >= t,
+        "bootstrap": all((out.get(f"boot_lower_vs_{k}_b{b}") or 0.0) > 0 for k in ("c2", "matched") for b in BLOCKS),
+        "stress_vs_c2": out["stress_advantage_vs_c2"] > 0, "stress_vs_matched": out["stress_advantage_vs_matched"] > 0,
+        "drawdown": dd3 >= dd3m - PROMOTION["max_drawdown_worse_than_matched_pp"] / 100.0,
+        "investments": c3_completed >= PROMOTION["min_c3_investments"],
+        "matched_resolved": out["matched_unresolved_weeks"] == 0 and matched_min > 0,
+        "differences": differ >= PROMOTION["min_weeks_c2_c3_differ"]}
+    out["checks"] = checks
+    out["reading"] = "all thresholds met: for the owner's review" if all(checks.values()) else "not met"
+    return out
+
+
+# --------------------------------------------------------------------- SQL
+def _sym_ok(col: str) -> str:
+    return f"ENDS_WITH({col}, '.US') AND NOT REGEXP_CONTAINS({col}, r'[=^]')"
+
+
+def sql_calls(p: str, d: str, since: str) -> str:
+    return f"""SELECT record_id, UPPER(TRIM(symbol)) AS symbol, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_at, 'UTC') AS recorded_at,
+       eligible, target_upside_pp
+FROM `{p}.{d}.v_c2_calls`
+WHERE market_group = 'US' AND horizon = '1M' AND recorded_date >= '{since}' AND {_sym_ok('UPPER(TRIM(symbol))')}"""
+
+
+def sql_first_capture(p: str, d: str, since: str) -> str:
+    return f"""WITH snaps AS (SELECT snapshot_date, captured_at, row_num, cells FROM `{p}.{d}.performance_log`
+                WHERE snapshot_date >= DATE_SUB(DATE '{since}', INTERVAL 7 DAY)),
+hdr AS (SELECT snapshot_date, row_num AS hrow, cells AS h FROM snaps WHERE 'Record ID' IN UNNEST(cells) AND 'Symbol' IN UNNEST(cells)
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY snapshot_date ORDER BY row_num) = 1)
+SELECT `{p}.{d}.f_cell`(hdr.h, s.cells, 'Record ID') AS record_id,
+       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', MIN(s.captured_at), 'UTC') AS known_at
+FROM snaps AS s JOIN hdr USING (snapshot_date) WHERE s.row_num > hdr.hrow
+GROUP BY 1 HAVING record_id IS NOT NULL"""
+
+
+def sql_snapshots(p: str, d: str, since: str) -> str:
+    return (f"SELECT DISTINCT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', captured_at, 'UTC') AS captured_at "
+            f"FROM `{p}.{d}.performance_log` WHERE snapshot_date >= DATE_SUB(DATE '{since}', INTERVAL 7 DAY)")
+
+
+def sql_bars(p: str, d: str, since: str, symbols: Sequence[str]) -> str:
+    quoted = ", ".join("'" + s.replace("'", "") + "'" for s in sorted(set(symbols) | {SPY}))
+    return f"""SELECT symbol, CAST(date AS STRING) AS date, open, close, adj_close, volume
+FROM `{p}.{d}.symbol_bars_daily`
+WHERE date >= '{since}' AND symbol IN ({quoted})
+QUALIFY ROW_NUMBER() OVER (PARTITION BY symbol, date ORDER BY captured_at DESC) = 1
+ORDER BY symbol, date"""
+
+
+def sql_sectors(p: str, d: str) -> str:
+    return f"SELECT UPPER(symbol) AS symbol, ANY_VALUE(sector) AS sector FROM `{p}.{d}.v_symbol_sector` GROUP BY 1"
+
+
+def sql_regime(p: str, d: str, since: str) -> str:
+    return f"SELECT CAST(date AS STRING) AS date, regime FROM `{p}.{d}.v_market_regime` WHERE date >= '{since}'"
+
+
+def sql_venues(p: str, d: str) -> str:
+    return (f"SELECT UPPER(symbol) AS symbol, ANY_VALUE(exchange) AS exchange FROM `{p}.{d}.research_symbols` "
+            f"WHERE list_id = (SELECT list_id FROM `{p}.{d}.research_symbols` ORDER BY captured_at DESC LIMIT 1) GROUP BY 1")
+
+
+def sql_issuers(p: str, d: str) -> str:
+    return (f"SELECT UPPER(symbol) AS symbol, security_id, status, CAST(valid_from AS STRING) AS valid_from, "
+            f"CAST(valid_to AS STRING) AS valid_to FROM `{p}.{d}.research_security_episodes` "
+            f"WHERE identity_run = (SELECT identity_run FROM `{p}.{d}.research_security_episodes` ORDER BY decided_at DESC LIMIT 1)")
+
+
+FROZEN_COLS = {
+    T_SESSIONS: "CAST(session_date AS STRING) AS session_date, captures, names, members_sha256, regime, late_records, recorded_run",
+    T_MEMBERS: ("CAST(session_date AS STRING) AS session_date, symbol, issuer, issuer_basis, eligible, c2_keep, c2_rank, "
+                "target_upside_pp, sector, record_id, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_at, 'UTC') AS recorded_at, "
+                "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', known_at, 'UTC') AS known_at, recorded_run"),
+    T_BARS: "symbol, CAST(date AS STRING) AS date, open, close, volume, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on",
+    T_EVENTS: "symbol, CAST(date AS STRING) AS date, kind, gross, factor, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on"}
+
+
+def sql_frozen(p: str, d: str, table: str) -> str:
+    return f"SELECT {FROZEN_COLS[table]} FROM `{p}.{d}.{table}`"
+
+
+# --------------------------------------------------------------------- frozen inputs: verified reading
+def member_line(m: Dict[str, Any]) -> str:
+    up = "" if m.get("target_upside_pp") in (None, "") else f"{float(m['target_upside_pp']):.6f}"
+    rank = "" if m.get("c2_rank") in (None, "") else str(int(m["c2_rank"]))
+    return "|".join([str(m["session_date"])[:10], str(m["symbol"]).upper(), str(m["issuer"]), str(m["issuer_basis"]),
+                     str(_bool(m["eligible"])), str(_bool(m["c2_keep"])), rank, up, str(m["sector"]), str(m["record_id"])])
+
+
+def members_digest(rows: Iterable[Dict[str, Any]]) -> str:
+    return sha_text("\n".join(sorted(member_line(r) for r in rows)))
+
+
+def read_frozen(sess_rows: Sequence[Dict[str, Any]], mem_rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """The frozen lists, verified: one session row a date, whose own run's member rows match its count and digest."""
+    out: Dict[str, Dict[str, Any]] = {}
+    by_run: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    for r in mem_rows:
+        by_run.setdefault((str(r["session_date"])[:10], str(r["recorded_run"])), []).append(r)
+    for r in sess_rows:
+        s = str(r["session_date"])[:10]
+        if s in out:
+            raise Stop("a session was frozen twice")
+        ms = by_run.get((s, str(r["recorded_run"])), [])
+        if len(ms) != int(r["names"]) or members_digest(ms) != str(r["members_sha256"]):
+            raise Stop("a frozen session does not match its member rows (interrupted or altered publication)")
+        names = {}
+        for m in ms:
+            names[str(m["symbol"]).upper()] = {"eligible": _bool(m["eligible"]), "c2_keep": _bool(m["c2_keep"]),
+                                              "c2_rank": int(m["c2_rank"]) if m.get("c2_rank") not in (None, "") else None,
+                                              "upside": _num(m.get("target_upside_pp")), "sector": str(m["sector"]),
+                                              "issuer": str(m["issuer"]), "issuer_basis": str(m["issuer_basis"]),
+                                              "record_id": str(m["record_id"]), "recorded_at": _ts(m["recorded_at"]),
+                                              "known_at": _ts(m["known_at"]) if m.get("known_at") not in (None, "") else None}
+        out[s] = {"captures": int(r["captures"]), "names": names, "regime": r.get("regime") or None,
+                  "late": int(r.get("late_records") or 0)}
+    return out
+
+
+def first_seen(rows: Iterable[Dict[str, Any]]) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """The first recorded row of each (code, date): frozen tables are append-only and a later row never replaces it."""
+    out: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for r in sorted(rows, key=lambda r: str(r.get("recorded_on") or "")):
+        out.setdefault((str(r["symbol"]).upper(), str(r["date"])[:10]), r)
+    return out
+
+
+def issuer_of(sym: str, day: str, episodes: Sequence[Dict[str, Any]]) -> Tuple[str, str]:
+    for e in episodes:
+        if str(e["symbol"]).upper() != sym or str(e.get("status")) == "quarantined":
+            continue
+        if (not e.get("valid_from") or str(e["valid_from"]) <= day) and (not e.get("valid_to") or day <= str(e["valid_to"])):
+            return str(e["security_id"]), "security_id"
+    return sym, "code-level"
+
+
+# --------------------------------------------------------------------- one run, pure
+def compute(calls: Sequence[Dict[str, Any]], known: Dict[str, str], snapshots: Sequence[str], live_bars: Sequence[Dict[str, Any]],
+            sectors: Dict[str, str], regime_live: Dict[str, str], venues: Dict[str, str], episodes: Sequence[Dict[str, Any]],
+            frozen: Dict[str, Dict[str, Any]], frozen_bars: Sequence[Dict[str, Any]], frozen_events: Sequence[Dict[str, Any]],
+            cal: Calendar, vintage: str, now: _dt.datetime, forward_enabled: bool = False) -> Dict[str, Any]:
+    """Everything one run decides, from its inputs. Pure: no I/O. With the forward record switched off (the config;
+    it needs the pre-open research capture and the event archive) nothing is frozen and only the history is kept."""
+    spy_dates = [str(r["date"])[:10] for r in live_bars if str(r["symbol"]).upper() == SPY and (_num(r.get("close")) or 0) > 0]
+    sessions = check_spy_calendar(spy_dates, cal, SINCE)
+    win = windows(sessions, cal)
+    recs = [dict(r, known_at=known.get(str(r.get("record_id")))) for r in calls]
+    live, unused = assign(recs, sessions, cal, [_ts(x) for x in snapshots], vintage)
+    # the lists: live before FREEZE_FROM (the history); frozen rows from it, frozen now once a window has closed
+    new_frozen: Dict[str, Dict[str, Any]] = {}
+    for s in sessions:
+        if forward_enabled and s >= FREEZE_FROM and s in win and win[s][1] <= now and s not in frozen and s in live:
+            names = {}
+            for sym, v in live[s]["names"].items():
+                iss, basis = issuer_of(sym, s, episodes)
+                names[sym] = dict(v, sector=sectors.get(sym) or "Unknown", issuer=iss, issuer_basis=basis)
+            new_frozen[s] = {"captures": live[s]["captures"], "names": names, "regime": regime_live.get(s), "late": live[s]["late"]}
+    mem: Dict[str, Dict[str, Any]] = {s: live[s] for s in sessions if s < FREEZE_FROM and s in live}
+    mem.update({s: v for s, v in list(frozen.items()) + list(new_frozen.items()) if s in set(sessions)})
+    sec_hist, sec_fwd, iss_fwd = dict(sectors), dict(sectors), {}
+    reg_hist = dict(regime_live)
+    reg_fwd = {s: r for s, r in regime_live.items() if s < FREEZE_FROM}
+    for s, m in mem.items():
+        if s >= FREEZE_FROM:
+            if m.get("regime"):
+                reg_fwd[s] = m["regime"]
+            for sym, v in m["names"].items():
+                sec_fwd[sym] = v.get("sector") or "Unknown"
+                iss_fwd[sym] = v.get("issuer") or sym
+    # bars: live for the history; frozen at first sight for the forward period
+    fz_bars = first_seen(frozen_bars)
+    universe = {sym for s, m in mem.items() if s >= FREEZE_FROM for sym in m["names"]} | {SPY}
+    new_bars = [r for r in live_bars if forward_enabled and str(r["symbol"]).upper() in universe
+                and FREEZE_FROM <= str(r["date"])[:10] <= sessions[-1] and (str(r["symbol"]).upper(), str(r["date"])[:10]) not in fz_bars]
+    fwd_rows = [r for r in live_bars if str(r["date"])[:10] < FREEZE_FROM] + list(fz_bars.values()) + new_bars
+    live_events = detect_events(live_bars, SINCE)
+    fz_ev = first_seen(frozen_events)
+    new_events: List[Dict[str, Any]] = []
+    for sym, ds in live_events.items():
+        for d, (kind, v) in ds.items():
+            if forward_enabled and sym in universe and d >= FREEZE_FROM and (sym, d) not in fz_ev:
+                new_events.append({"symbol": sym, "date": d, "kind": kind, "gross": v if kind == "dividend" else None,
+                                   "factor": v if kind == "corporate_action" else None})
+    for sym, d in (readjusted(fz_bars.values(), live_bars) if forward_enabled else {}).items():
+        if (sym, d) not in fz_ev and not any(e["symbol"] == sym and e["date"] == d for e in new_events):
+            new_events.append({"symbol": sym, "date": d, "kind": "corporate_action", "gross": None, "factor": None})
+    fwd_ev: Dict[str, Dict[str, Tuple[str, float]]] = {sym: {d: v for d, v in ds.items() if d < FREEZE_FROM}
+                                                        for sym, ds in live_events.items()}
+    for e in list(fz_ev.values()) + new_events:
+        fwd_ev.setdefault(str(e["symbol"]).upper(), {})[str(e["date"])[:10]] = (
+            str(e["kind"]), float((e.get("gross") if e["kind"] == "dividend" else e.get("factor")) or 0.0))
+    bars_by = {"history": Bars(live_bars, live_events), "forward": Bars(fwd_rows, fwd_ev)}
+    result: Dict[str, Any] = {
+        "sessions": len(sessions), "records_outside_windows": unused, "new_frozen": new_frozen,
+        "windows": {s: win[s] for s in new_frozen}, "new_bars": new_bars, "new_events": new_events,
+        "late_records": sum(m.get("late", 0) for s, m in mem.items() if s >= FORWARD_FROM),
+        "code_level_issuers": sum(1 for s, m in mem.items() if s >= FREEZE_FROM for v in m["names"].values()
+                                  if v.get("issuer_basis") == "code-level"),
+        "periods": {}}
+    periods = [("history", HISTORY[0], HISTORY[1])] + ([("forward", FORWARD_FROM, None)] if forward_enabled else [])
+    for period, first, last in periods:
+        forms = [(f, e) for f, e in formations(sessions, first) if e is not None]
+        entry = {f for f, _ in forms if last is None or f <= last}
+        p_end, terminal = sessions[-1], False
+        if last is not None and entry:
+            k = max(i for i, (f, _) in enumerate(forms) if f in entry)
+            if k + HOLD_FORMATIONS < len(forms):
+                forms = forms[: k + HOLD_FORMATIONS + 1]
+                p_end, terminal = forms[-1][1], True
+        sec = sec_hist if period == "history" else sec_fwd
+        iss = {} if period == "history" else iss_fwd
+        reg = reg_hist if period == "history" else reg_fwd
+        sims = {arm: {lv: simulate(arm, forms, sessions, mem, bars_by[period], sec, iss, reg, venues, lv, p_end, entry, terminal)
+                      for lv in FEE_MULT} for arm in ARMS}
+        empty_book = 0
+        for f, _ in forms:
+            if f in entry:
+                c2, c3 = candidates("c2", f, sessions, mem, reg), candidates("c3", f, sessions, mem, reg)
+                if c2 is not None and c3 is not None and set(fresh_picks(c2, sec)) != set(fresh_picks(c3, sec)):
+                    empty_book += 1
+        scen = {arm: {sc: simulate(arm, forms, sessions, mem, bars_by[period], sec, iss, reg, venues, "base", p_end, entry,
+                                   terminal, scenario=sc) for sc in ("D0", "D2")}
+                for arm in ("c2", "c3") if sims[arm]["base"]["flags"]["provisional"] > 0}
+        result["periods"][period] = {"forms": forms, "sims": sims, "entry": entry, "empty_book_differences": empty_book,
+                                     "scenarios": scen, "terminal": terminal, "terminal_open": forms[k + HOLD_FORMATIONS][1]
+                                     if last is not None and entry and k + HOLD_FORMATIONS < len(forms) else None}
+    return result
+
+
+def _rounded(o: Any) -> Any:
+    if isinstance(o, float):
+        return round(o, 6)
+    if isinstance(o, dict):
+        return {k: _rounded(v) for k, v in o.items()}
+    if isinstance(o, list):
+        return [_rounded(v) for v in o]
+    return o
+
+
+def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
+    """The report: counts and statistics only. Decisions use unrounded values; the report rounds what it prints."""
+    rep: Dict[str, Any] = {"sessions": res["sessions"], "records_outside_windows": res["records_outside_windows"],
+                           "sessions_frozen_now": len(res["new_frozen"]), "bars_frozen_now": len(res["new_bars"]),
+                           "events_frozen_now": len(res["new_events"]), "forward_late_records": res["late_records"],
+                           "code_level_issuers": res["code_level_issuers"], "periods": {}}
+    for period, pr in res["periods"].items():
+        forms, sims = pr["forms"], pr["sims"]
+        wk = {arm: {lv: weekly(sims[arm][lv], forms) for lv in FEE_MULT} for arm in ARMS}
+        spy_end = sims["spy_bh"]["base"]["daily"][-1]["wealth"] if sims["spy_bh"]["base"]["daily"] else None
+        arms: Dict[str, Any] = {}
+        for arm in ARMS:
+            base = sims[arm]["base"]
+            if not base["daily"]:
+                arms[arm] = {"weeks": 0}
+                continue
+            last, t = base["daily"][-1], base["trades"]
+            a = {"weeks": len(wk[arm]["base"]), "return_pct": 100 * (last["wealth"] / CAPITAL - 1),
+                 "return_stress_pct": 100 * (sims[arm]["stress"]["daily"][-1]["wealth"] / CAPITAL - 1),
+                 "return_gross_pct": 100 * (sims[arm]["gross"]["daily"][-1]["wealth"] / CAPITAL - 1),
+                 "max_drawdown_pct": 100 * max_drawdown([d["wealth"] for d in base["daily"]]),
+                 "holdings_opened": len(t), "completed": sum(1 for x in t if x["status"] == "closed"),
+                 "winners": sum(1 for x in t if (x.get("result") or 0) > 0),
+                 "fees_pct_of_capital": 100 * sum((x.get("entry_fee") or 0) + (x.get("exit_fee") or 0) for x in t) / CAPITAL,
+                 "net_dividends_pct_of_capital": 100 * sum(x.get("dividends") or 0 for x in t) / CAPITAL,
+                 "average_invested_pct": 100 * sum(d["invested"] / d["wealth"] for d in base["daily"] if d["wealth"] > 0) / len(base["daily"]),
+                 "inconclusive_formations": sum(1 for f, _ in forms if base["meta"].get(f, {}).get("inconclusive")),
+                 "ended_at_open": bool(last["at_open"]), "flags": dict(base["flags"])}
+            if last["matched_wealth"] is not None:
+                a["matched_spy_pct"] = 100 * (last["matched_wealth"] / CAPITAL - 1)
+                a["selection_pp"] = 100 * (last["wealth"] - last["matched_wealth"]) / CAPITAL
+                a["matched_max_drawdown_pct"] = 100 * max_drawdown([d["matched_wealth"] for d in base["daily"]])
+                if spy_end is not None:
+                    a["exposure_timing_pp"] = 100 * (last["matched_wealth"] - spy_end) / CAPITAL
+            arms[arm] = a
+        b3 = sims["c3"]["base"]
+        p: Dict[str, Any] = {"formations": len(forms), "arms": arms}
+        weeks = wk["c3"]["base"][:PROMOTION["forward_weeks"]]
+        within = {w["opened_by"] for w in weeks}
+        last_day = weeks[-1]["formation"] if weeks else ""
+        completed = {x["issuer"] for x in b3["trades"] if x["status"] == "closed" and x["formation"] in within
+                     and str(x.get("exit_date") or "") <= last_day}
+        differ = sum(1 for f in within if b3["meta"].get(f, {}).get("differs") and not b3["meta"][f].get("inconclusive"))
+        matched = [d["matched_wealth"] for d in b3["daily"] if d["matched_wealth"] is not None]
+        p["c3_vs_c2"] = reading({"base": wk["c3"]["base"], "stress": wk["c3"]["stress"]},
+                                {"base": wk["c2"]["base"], "stress": wk["c2"]["stress"]}, len(completed), differ,
+                                max_drawdown([d["wealth"] for d in b3["daily"]]), max_drawdown(matched),
+                                bootstrap=bootstrap and period == "forward", matched_min=min(matched) if matched else CAPITAL)
+        p["c3_vs_c2"]["empty_book_differences"] = pr["empty_book_differences"]
+        p["scenarios"] = {arm: {sc: 100 * (v["daily"][-1]["wealth"] / CAPITAL - 1) for sc, v in sc_.items() if v["daily"]}
+                          for arm, sc_ in pr["scenarios"].items()}
+        if period == "history":
+            p["label"] = ("in-sample replay: diagnostic only, never evidence; session lists under the first-appearance vintage and "
+                          "dividends credited at the ex-date (payment dates are not in the bars), both historical approximations")
+            p["status"] = "final: ended at the terminal execution open" if pr["terminal"] else \
+                "interim: the terminal execution open (four formations after 11 Dec) has not occurred yet"
+            p["c3_vs_c2"].pop("checks", None)
+            p["c3_vs_c2"]["reading"] = "in-sample replay: diagnostic only, never a qualification verdict"
+        rep["periods"][period] = p
+    if "forward" not in res["periods"]:
+        rep["periods"]["forward"] = {"held": "forward record held: needs the pre-open research capture and the event archive"}
+    return _rounded(rep)
+
+
+# --------------------------------------------------------------------- rows
+def rows_for(res: Dict[str, Any], run: str) -> Dict[str, List[Dict[str, Any]]]:
+    daily, trades, weekly_rows = [], [], []
+    for period, pr in res["periods"].items():
+        forms, sims = pr["forms"], pr["sims"]
+        spy = {w["formation"]: w["ret"] for w in weekly(sims["spy_bh"]["base"], forms)}
+        for arm in ARMS:
+            for level, sim in sims[arm].items():
+                daily += [{"run": run, "period": period, "arm": arm, "cost_level": level, **d} for d in sim["daily"]]
+            for t in sims[arm]["base"]["trades"]:
+                trades.append({"run": run, "period": period, "arm": arm, "symbol": t["symbol"], "issuer": t["issuer"],
+                               "sector": t["sector"], "formation": t["formation"], "entry_date": t["entry_date"],
+                               "entry_price": t["entry_price"], "shares": int(t["shares"]), "entry_fee": t["entry_fee"],
+                               "exit_date": t.get("exit_date"), "exit_price": t.get("exit_price"), "exit_fee": t.get("exit_fee"),
+                               "dividends": t["dividends"], "result": t.get("result"), "status": t["status"],
+                               "exit_rule": t.get("exit_rule")})
+            wb = weekly(sims[arm]["base"], forms)
+            ws = {w["formation"]: w for w in weekly(sims[arm]["stress"], forms)}
+            wg = {w["formation"]: w for w in weekly(sims[arm]["gross"], forms)}
+            for w in wb:
+                f = w["formation"]
+                weekly_rows.append({"run": run, "period": period, "arm": arm, "formation": f, "ret_base": w["ret"],
+                                    "ret_stress": ws[f]["ret"] if f in ws else None, "ret_gross": wg[f]["ret"] if f in wg else None,
+                                    "matched_ret": None if arm == "spy_bh" else w["matched_ret"],
+                                    "matched_ret_stress": None if arm == "spy_bh" or f not in ws else ws[f]["matched_ret"],
+                                    "spy_ret": spy.get(f), "opened_by": w["opened_by"], "inconclusive": w["inconclusive"],
+                                    "matched_inconclusive": w["matched_inconclusive"], "new_entries": w["new"]})
+    return {"daily": daily, "trades": trades, "weekly": weekly_rows}
+
+
+def freeze_rows(res: Dict[str, Any], run: str, stamp: str, vintage: str) -> Dict[str, List[Dict[str, Any]]]:
+    members, sessions = [], []
+    for s in sorted(res["new_frozen"]):
+        m = res["new_frozen"][s]
+        rows = [{"session_date": s, "symbol": sym, "issuer": v["issuer"], "issuer_basis": v["issuer_basis"],
+                 "eligible": bool(v["eligible"]), "c2_keep": bool(v["c2_keep"]), "c2_rank": v["c2_rank"],
+                 "target_upside_pp": v["upside"], "sector": v["sector"], "record_id": v["record_id"],
+                 "recorded_at": _iso(v["recorded_at"]), "known_at": _iso(v["known_at"]) if v.get("known_at") else None,
+                 "recorded_run": run, "recorded_on": stamp} for sym, v in sorted(m["names"].items())]
+        members += rows
+        w0, w1 = res["windows"][s]
+        sessions.append({"session_date": s, "captures": int(m["captures"]), "names": len(rows), "members_sha256": members_digest(rows),
+                         "window_from": _iso(w0), "window_to": _iso(w1), "regime": m.get("regime"),
+                         "late_records": int(m.get("late") or 0), "vintage": vintage, "recorded_run": run, "recorded_on": stamp})
+    bars = [{"symbol": str(r["symbol"]).upper(), "date": str(r["date"])[:10], "open": _num(r.get("open")),
+             "close": _num(r.get("close")), "volume": _num(r.get("volume")), "recorded_run": run, "recorded_on": stamp}
+            for r in res["new_bars"]]
+    events = [dict(e, recorded_run=run, recorded_on=stamp) for e in res["new_events"]]
+    return {"members": members, "sessions": sessions, "bars": bars, "events": events}
+
+
+# --------------------------------------------------------------------- the run
+_SYMBOL = re.compile(r"\b[A-Za-z0-9^][A-Za-z0-9._\-]*\.US\b")
+
+
+def safe_error(exc: BaseException) -> str:
+    if isinstance(exc, Stop):
+        return "Stop: " + _SYMBOL.sub("<symbol>", str(exc))
+    return f"{type(exc).__name__} (its text is not printed: it may quote archive data)"
+
+
+def summary(rep: Dict[str, Any]) -> List[str]:
+    lines = [f"sessions {rep['sessions']}; records outside the capture windows {rep['records_outside_windows']}; frozen now: "
+             f"{rep['sessions_frozen_now']} sessions, {rep['bars_frozen_now']} bars, {rep['events_frozen_now']} events; "
+             f"forward late records {rep['forward_late_records']}; code-level issuers {rep['code_level_issuers']}"]
+    for period, p in rep["periods"].items():
+        if "held" in p:
+            lines.append(f"{period}: {p['held']}")
+            continue
+        lines.append(f"{period}: {p['formations']} formations" + (f" ({p['label']})" if p.get("label") else ""))
+        for arm in ARMS:
+            a = p["arms"].get(arm) or {}
+            if not a.get("weeks"):
+                lines.append(f"  {arm}: no week yet")
+                continue
+            extra = "" if a.get("matched_spy_pct") is None else f", matched SPY {a['matched_spy_pct']:+.2f}%, selection {a['selection_pp']:+.2f} pt"
+            lines.append(f"  {arm}: {a['return_pct']:+.2f}% (stress {a['return_stress_pct']:+.2f}%){extra}; "
+                         f"{a['holdings_opened']} holdings, {a['inconclusive_formations']} inconclusive")
+        lines.append(f"  C-3 vs C-2: {p['c3_vs_c2'].get('reading')}")
+    return lines
+
+
+def main(argv: Optional[Sequence[str]] = None, session: Any = None,
+         now_fn: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(UTC)) -> int:
+    ap = argparse.ArgumentParser(description="Hold the recommendations as portfolios and measure them. Research only.")
+    ap.add_argument("--write", action="store_true", help="append the frozen inputs, the books and the run row")
+    ap.add_argument("--out", default="portfolio_evidence.json")
+    args = ap.parse_args(argv)
+    if not enabled():
+        _out("TFB_PORTFOLIO_EVIDENCE is off: nothing was read")
+        return 0
+    project = rh._env("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36")
+    dataset = rh._env("TFB_BQ_DATASET", "tfb_archive")
+    location = rh._env("TFB_BQ_LOCATION", "US")
+    try:
+        cfg, cfg_sha = load_config()
+        cal = Calendar.from_config(cfg)
+        vintage = cfg["captures"]["vintage_rule"]
+        forward_enabled = bool((cfg.get("periods") or {}).get("forward_enabled"))
+        session = session if session is not None else ams.make_session()
+        query = lambda sql: cs.query_all(session, project, location, sql, label=QUERY_LABEL)  # noqa: E731
+        present = lambda t: cs.table_present(session, project, dataset, t)  # noqa: E731
+        calls = query(sql_calls(project, dataset, SINCE))
+        known = {str(r["record_id"]): r["known_at"] for r in query(sql_first_capture(project, dataset, SINCE))}
+        snapshots = [str(r["captured_at"]) for r in query(sql_snapshots(project, dataset, SINCE))]
+        frozen = {}
+        if present(T_SESSIONS) and present(T_MEMBERS):
+            frozen = read_frozen(query(sql_frozen(project, dataset, T_SESSIONS)), query(sql_frozen(project, dataset, T_MEMBERS)))
+        frozen_bars = query(sql_frozen(project, dataset, T_BARS)) if present(T_BARS) else []
+        frozen_events = query(sql_frozen(project, dataset, T_EVENTS)) if present(T_EVENTS) else []
+        symbols = sorted({str(r["symbol"]).upper() for r in calls} | {s for m in frozen.values() for s in m["names"]})
+        live_bars = query(sql_bars(project, dataset, "2026-07-01", symbols))
+        sectors = {str(r["symbol"]).upper(): str(r["sector"] or "") for r in query(sql_sectors(project, dataset))}
+        regime = {str(r["date"]): str(r["regime"]) for r in query(sql_regime(project, dataset, SINCE))}
+        venues = {str(r["symbol"]).upper(): str(r["exchange"] or "") for r in query(sql_venues(project, dataset))} \
+            if present("research_symbols") else {}
+        episodes = query(sql_issuers(project, dataset)) if present("research_security_episodes") else []
+        now = now_fn().astimezone(UTC)
+        res = compute(calls, known, snapshots, live_bars, sectors, regime, venues, episodes, frozen, frozen_bars,
+                      frozen_events, cal, vintage, now, forward_enabled)
+        rep = report_of(res)
+        rep.update({"decided_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "config_sha256": cfg_sha, "script_version": __version__,
+                    "vintage": vintage})
+        text = json.dumps(rep, sort_keys=True, separators=(",", ":"))
+        Path(args.out).write_text(text + "\n", encoding="utf-8")
+        for line in summary(rep):
+            _out(line)
+        inputs = {"calls": {"n": len(calls), "digest": sha_text("\n".join(sorted(
+                      f"{r['record_id']} {r['symbol']} {r['recorded_at']} {r.get('eligible')} {r.get('target_upside_pp')}" for r in calls)))},
+                  "known": len(known), "snapshots": len(snapshots), "bars": len(live_bars), "frozen_sessions": len(frozen),
+                  "frozen_bars": len(frozen_bars), "frozen_events": len(frozen_events), "sectors": len(sectors),
+                  "regime_days": len(regime), "venues": len(venues), "episodes": len(episodes)}
+        if args.write:
+            write(session, project, dataset, location, res, text, inputs, now, cfg_sha, vintage)
+        else:
+            _out("not recorded (no --write)")
+        return 0
+    except Exception as exc:  # noqa: BLE001 - a public log never carries a symbol
+        _out("stopped: " + safe_error(exc))
+        _out("at " + rh.where(exc))
+        return 1
+
+
+def write(session: Any, project: str, dataset: str, location: str, res: Dict[str, Any], text: str,
+          inputs: Dict[str, Any], now: _dt.datetime, cfg_sha: str, vintage: str) -> None:
+    """Members before their session rows; frozen bars and events; the books; the run row last."""
+    run = "pe-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
+    stamp = _iso(now)
+    run_id = rh._env("GITHUB_RUN_ID")
+    fz = freeze_rows(res, run, stamp, vintage)
+    for table, spec in SPECS.items():
+        if table in (T_MEMBERS, T_SESSIONS, T_BARS, T_EVENTS) and "forward" not in res["periods"]:
+            continue                                                     # nothing is frozen while the forward record is held
+        asd.ensure_table(session, project, dataset, table, spec=spec)
+
+    def load(table: str, rows: List[Dict[str, Any]], schema: List[Dict[str, str]]) -> None:
+        if rows:
+            asd.load(session, project, dataset, location, table, None, rows, run_id, schema=schema, disposition="WRITE_APPEND")
+
+    load(T_MEMBERS, fz["members"], SCHEMA_MEMBERS)
+    load(T_SESSIONS, fz["sessions"], SCHEMA_SESSIONS)
+    load(T_BARS, fz["bars"], SCHEMA_BARS)
+    load(T_EVENTS, fz["events"], SCHEMA_EVENTS)
+    rows = rows_for(res, run)
+    load(T_DAILY, rows["daily"], SCHEMA_DAILY)
+    load(T_TRADES, rows["trades"], SCHEMA_TRADES)
+    load(T_WEEKLY, rows["weekly"], SCHEMA_WEEKLY)
+    load(T_RUNS, [{"run": run, "decided_at": stamp, "report": text, "report_sha256": sha_text(text),
+                   "inputs": json.dumps(inputs, sort_keys=True), "config_sha256": cfg_sha, "script_version": __version__,
+                   "code_commit": rh._env("GITHUB_SHA") or None, "run_id": run_id or None}], SCHEMA_RUNS)
+    _out(f"recorded run {run}: {len(fz['sessions'])} sessions, {len(fz['bars'])} bars and {len(fz['events'])} events frozen; "
+         f"{len(rows['daily'])} daily rows, {len(rows['weekly'])} weekly rows")
+
+
+if __name__ == "__main__":  # pragma: no cover
+    sys.exit(main())
