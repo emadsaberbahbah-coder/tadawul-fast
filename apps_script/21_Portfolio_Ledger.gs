@@ -224,7 +224,11 @@
  * ============================================================================
  */
 
-var PL_VERSION = '1.5.2';
+var PL_VERSION = '1.5.3';
+/* 1.5.3 (2026-12-18): v1.5.2 blocked NEW same-day dividend credits but
+ * left old AUTO lines in active lot returns. Quarantine legacy US credits
+ * at read time. Preserve raw events, keys, manual offsets and frozen lots.
+ * Rollback: revert this change and refresh active lots. */
 /* v1.5.2 (2026-12-04) — POUNDS ARE NOT PENCE; NO DIVIDEND ON THE EX-DATE
  * WHY (one-time audit of 4 Dec 2026):
  *  (1) plFxRates_ upper-cased every CCY of the TFB_FX_LOOKUP table. The
@@ -1104,9 +1108,10 @@ function plDivLogSheet_(ss) {
 
 /** Read the whole dividend log once -> { keys: {divKey:1}, totals: {lotKey:sum} }. */
 function plDivLogIndex_(logSheet) {
-  var keys = {}, totals = {};
+  var index = { keys: {}, totals: {}, heldRows: [], reviewRows: [] };
+  var keys = index.keys, totals = index.totals, pending = [], mixed = {};
   var last = logSheet.getLastRow();
-  if (last < 2) { return { keys: keys, totals: totals }; }
+  if (last < 2) { return index; }
   var vals = logSheet.getRange(2, 1, last - 1,
       PL_DIVLOG_HEADERS.length).getValues();
   for (var i = 0; i < vals.length; i++) {
@@ -1117,11 +1122,31 @@ function plDivLogIndex_(logSheet) {
                 plTrim_(vals[i][4]);
     var amt = plNum_(vals[i][7]);
     if (!sym || amt === null) { continue; }
-    keys[plDivKey_(sym, buyKey, exKey)] = 1;
+    var dk = plDivKey_(sym, buyKey, exKey);
+    keys[dk] = 1;
     var lk = plLotKey_(sym, buyKey);
+    // Only the documented Yahoo AUTO format. Group first so a posted
+    // manual reversal cannot be subtracted twice, regardless of row order.
+    if (buyKey === exKey && /^\d{4}-\d{2}-\d{2}$/.test(buyKey) &&
+        /\.US$/.test(sym) && plTrim_(vals[i][8]) === 'USD' &&
+        plTrim_(vals[i][1]) === 'AUTO' && amt > 0 &&
+        plTrim_(vals[i][9]) === 'yahoo_chart events=div') {
+      pending.push({ row: i + 2, dk: dk, lk: lk, amt: amt });
+      continue;
+    }
+    mixed[dk] = true;
     totals[lk] = (totals[lk] || 0) + amt;
   }
-  return { keys: keys, totals: totals };
+  for (var j = 0; j < pending.length; j++) {
+    var item = pending[j];
+    if (mixed[item.dk]) {
+      totals[item.lk] = (totals[item.lk] || 0) + item.amt;
+      index.reviewRows.push(item.row);
+    } else {
+      index.heldRows.push(item.row);
+    }
+  }
+  return index;
 }
 
 /** v1.4.0: the symbol Yahoo resolves — bare ticker for '.US', otherwise as-is. */
@@ -1180,6 +1205,8 @@ function plSyncDividends_(ss, lots) {
   var idx = plDivLogIndex_(logSheet);
   var mode = plProp_(PL_PROP_DIV_MODE).toLowerCase();
   var out = { totals: idx.totals, added: 0, failed: [], skipped: mode === 'off' };
+  out.heldRows = idx.heldRows || [];
+  out.reviewRows = idx.reviewRows || [];
   if (mode === 'off') { return out; }
   var now = plNow_();
   var toAppend = [];
@@ -1564,6 +1591,14 @@ function refreshPortfolioLedger() {
     bits.push('div: ' + (divRes.skipped ? 'OFF' : '+' + divRes.added +
         ' event(s)' + (divRes.failed.length ? ', fail ' +
         divRes.failed.join(',') : '')));
+    if (!divRes.skipped && divRes.heldRows.length) {
+      bits.push('same-day AUTO held from active totals: _Dividend_Log rows ' +
+                divRes.heldRows.join(','));
+    }
+    if (divRes.reviewRows.length) {
+      bits.push('check mixed dividend rows (totals unchanged): _Dividend_Log ' +
+                divRes.reviewRows.join(','));
+    }
     bits.push(syncRes.ok ? syncRes.note : 'sync: ' + syncRes.note);
     var pxList = [];
     for (var pk in pxMissing) { if (pxMissing.hasOwnProperty(pk)) {
