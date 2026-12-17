@@ -1,0 +1,570 @@
+{
+  "registry": "TFB research registry",
+  "version": "1.0.4",
+  "frozen_on": "2026-12-16",
+  "amended_on": "2026-12-18",
+  "status": "Version 1.0.0 was frozen on 16 Dec 2026 (commit 2cbfd3d8), before any return was computed and before the stock history was collected. Version 1.0.1 amends it the same day, still before both. Version 1.0.2 freezes four implementation conventions the same day, still before any return is computed. Version 1.0.3, on 17 Dec 2026, defines what a bar is, still before any return is computed. The commit that carries a version is its timestamp; the SHA-256 of this file goes into every result. Version 1.0.4, on 18 Dec 2026, is kept in its own file, config/research_registry_v1_0_4.json, beside the byte-for-byte 1.0.3 file, which other files pin; it sets the order in which the rules are run, still before any return is computed, and changes no rule.",
+  "purpose": "Thirteen fixed rules are run once on history. The question is whether any of them would have chosen investments that beat their comparator after costs, or protected capital, by more than luck explains. Paper research only. A pass buys nothing: what follows a pass is the owner's decision.",
+  "authority": [
+    "Owner, 16 Dec 2026 08:51 Riyadh: no new purchase with real money until the system has shown that it can choose; research is to be widened.",
+    "Independent review by ChatGPT, 16 Dec 2026 (programme): four material corrections, all accepted.",
+    "Independent review by ChatGPT, 16 Dec 2026 (registry): routes, statistics and the eight weeks confirmed; the delisting treatment objected to and corrected here as required.",
+    "Independent confirmation by ChatGPT, 16 Dec 2026 (v1.0.0): four added definitions confirmed, five objected to and corrected in v1.0.1.",
+    "Independent confirmation by ChatGPT, 16 Dec 2026 (v1.0.1): the five corrections and both implementation choices confirmed; one conflict on the verdict and four conventions to freeze, done in v1.0.2.",
+    "Owner, 18 Dec 2026 00:58 Riyadh: reduce the time the system needs to be live with a real, positive return; keep auditing, fixing and re-testing.",
+    "Independent review by ChatGPT, 18 Dec 2026: the four Protection rules of track A may run before the joint run, once this order is frozen and hashed and the fund-bar, bill and shared implementation checks are published; A2's standalone performance stays withheld until the joint run. 1.0.3 stays byte-for-byte; 1.0.4 is its dated successor in its own file, and the research engine verifies both hashes and records them in every result."
+  ],
+  "amendments": [
+    {
+      "version": "1.0.1",
+      "date": "2026-12-16",
+      "before_the_first_return": true,
+      "replaces_sha256": "94eb2e94e0b8ea2d4f7905f01dad344143bf903a544f1a6578b78c214a041d4a",
+      "why": "The independent confirmation of v1.0.0 objected to five definitions that had been added to make the registry exact, and set conditions on four it confirmed.",
+      "changed": [
+        "Exits: an exit is recognised at the tenth missing session, not at the last bar. Until then the holding is carried and cannot be traded.",
+        "One security under two codes: a verified ISIN match or an official notice. Matching prices alone never merge two histories.",
+        "Resolved exits: the actual cash, the actual exchange ratio times the successor share's value, or both. Bankruptcy alone is not a final recovery.",
+        "Universe: the rule that left out five-character codes ending in F or Y is removed. Every stock rule runs on two universes, and its verdict must hold in both.",
+        "Neighbour veto, Protection: the maximum peak-to-trough drawdown on daily net closing wealth, strictly smaller than SPY's.",
+        "Conditions on confirmed definitions: only available exit cash can be reinvested; the haircut uses the last verified primary exchange where known; the cost stress repeats no significance test; SPY is the dividend-reinvested total return from the common first trade close."
+      ],
+      "unchanged": "Every rule, route and threshold, the calendar, the statistics, the cash series, the costs, the exit scenarios D0, D2 and the adverse comparison, and the forward check."
+    },
+    {
+      "version": "1.0.2",
+      "date": "2026-12-16",
+      "before_the_first_return": true,
+      "replaces_sha256": "2929a70ce8ebcc5581c98e899ab5c8728dbf85f6ce0c3cc6e4d48945d1d218a6",
+      "why": "The independent confirmation of v1.0.1 accepted the five corrections and both implementation choices. It found two sentences on the verdict that disagreed, and it asked for four conventions to be frozen before the first return.",
+      "changed": [
+        "Verdict precedence: the base case decides first. A stock rule that fails in WIDE fails whatever MAIN shows; one that passes in WIDE and not in MAIN is inconclusive. The sentence that made every difference inconclusive is removed.",
+        "Alternatives: the seven-column joint test is run again under each alternative universe and exit valuation with the same bootstrap draws. An alternative can only withhold qualification. B4 is assessed against SPY in both universes.",
+        "Provisional exits: the mark of the tenth missing session is a valuation, not cash. A holding whose trading resumes is restored at its observable value, with nothing restated and nothing counted twice. A provisional exit becomes final after 63 sessions without a bar.",
+        "Execution: no executable price means no fill and no cost; an unfilled purchase stays in bills; nothing is replaced or ranked again; a holding that cannot be sold is locked and finances nothing.",
+        "Coverage: a finished fetch is not a usable history. Both tiers are reconciled by listed and delisted status before any return is measured."
+      ],
+      "unchanged": "Every rule, route and threshold, the calendar, the statistics, the cash series, the costs, the two universes, the four exit valuations, the comparators, the vetoes and the forward check."
+    },
+    {
+      "version": "1.0.3",
+      "date": "2026-12-17",
+      "before_the_first_return": true,
+      "replaces_sha256": "a94b0c2cdfd5af6ad50f69d1228bd88e29087b2c11f0643eb5789d619858d5d2",
+      "why": "The reconciliation of the stock history found that the provider fills sessions without a trade with bars of zero volume: about one stock bar in seven, most of them flat, some for months after trading stopped. As 1.0.2 was written, such a name would never reach its tenth missing session and would stay eligible on price alone. The independent review of 17 Dec 2026 agreed to the amendment with a stronger definition: positive volume, whether or not the prices are equal.",
+      "changed": [
+        "Observations: a new section defines a valid observation as a bar with a close above zero and volume above zero. Wherever this registry speaks of a bar for eligibility, the missing-bar rule, the exit clock or execution, it means a valid observation.",
+        "A bar with zero volume, flat or with a range, makes a name neither eligible nor executable and does not reset the exit clock. A bar whose volume is missing or invalid is neither eligible nor executable and resets the clock only after validation.",
+        "The session calendar is unchanged: the dates on which SPY has a bar as stored.",
+        "A verified feed outage or a documented trading suspension never creates exit cash: it is recorded apart and the holding stays locked until resolved.",
+        "Every stored row is kept. The first report counts how many exits, holdings and eligibility decisions the definition changes, for MAIN, WIDE and every comparator alike."
+      ],
+      "unchanged": "Every rule, route and threshold, the calendar, the statistics, the cash series, the costs, the two universes, the four exit valuations and their lifecycle, the comparators, the vetoes and the forward check."
+    },
+    {
+      "version": "1.0.4",
+      "date": "2026-12-18",
+      "before_the_first_return": true,
+      "replaces_sha256": "6060fecc3d52a12abe944374892151e8c1ff875cef88eeff2ce8fb9ebb74d2b5",
+      "file": "config/research_registry_v1_0_4.json",
+      "why": "The four Protection rules of track A (A1, A3, A5, A6) are not in the bootstrap family of the seven Return rules and need only the fund bars and the bill series, both archived. Running them first shortens the time to a verdict and to the forward check without changing what is tested. 1.0.3's before_the_run required the stock reconciliation before any return, so the order needs this amendment. 1.0.3's bytes are pinned by config/research_identity_v1.json and by score v6 protocol 1.0.2, so 1.0.4 is a new file and 1.0.3 stays as it is.",
+      "changed": [
+        "before_the_run: the stock reconciliation precedes any return of a stock rule and of the joint run of the seven Return rules; the Protection rules of track A run after the published checks of the staging section.",
+        "staging: a new section that sets the order of the runs, seals A2's standalone performance and A4 until the joint run, and records five implementation conventions of the engine."
+      ],
+      "unchanged": "Every rule, route, threshold, comparator, cost, the cash series, the calendar, the statistics, the two universes, the exits and their scenarios, the gate, the vetoes, the verdicts, the reporting and the forward check."
+    }
+  ],
+  "change_rule": "Before the first return is computed, a correction is a new version of this file with a new hash and a dated note of what changed and why. After the first return is computed this registry cannot change: a changed rule is a new rule in a new registry. No rule can change its route. All thirteen results are published, the failures included.",
+  "calendar": {
+    "months": {
+      "first": "2005-01",
+      "last": "2026-11",
+      "count": 263
+    },
+    "sessions": "The dates on which SPY has a bar.",
+    "formation": "The last session of each calendar month, from December 2004. A signal uses data up to that close and nothing later.",
+    "trade": "The close of the first session after the formation date. The holdings of the month before are kept until that close.",
+    "wealth": "Daily, at closes, net of costs. Each series starts at 1 in bills at the close of the last session of December 2004. A month's return is wealth at the month's last session over wealth at the last session of the month before, less 1.",
+    "halves": {
+      "first": [
+        "2005-01",
+        "2015-12",
+        132
+      ],
+      "second": [
+        "2016-01",
+        "2026-11",
+        131
+      ]
+    },
+    "full_years": {
+      "first": 2005,
+      "last": 2025,
+      "count": 21,
+      "note": "2026 is partial and is left out of the worst-years ranking only."
+    }
+  },
+  "prices": {
+    "return_price": "The provider's close adjusted for splits and dividends.",
+    "traded_price": "The close as traded, for the 5 USD test and for dollar volume.",
+    "missing_bar": "A held name with no bar on a session is carried at its last price. A name needs a bar on the formation date to be eligible.",
+    "history": "Observed history only. No fund is used before its first bar; no index is spliced in front of a fund."
+  },
+  "observations": {
+    "valid": "A valid observation is a bar with a close above zero and volume above zero. Wherever this registry speaks of a bar for eligibility at a formation date, for the missing-bar rule, for the exit clock or for execution, it means a valid observation. This holds for every security, stock or fund, and for every rule and comparator, in MAIN and in WIDE alike.",
+    "table": {
+      "positive close, positive volume": {
+        "formation_eligible": true,
+        "resets_exit_clock": true,
+        "executable": true
+      },
+      "zero volume, open = high = low = close": {
+        "formation_eligible": false,
+        "resets_exit_clock": false,
+        "executable": false
+      },
+      "zero volume, with a range": {
+        "formation_eligible": false,
+        "resets_exit_clock": false,
+        "executable": false
+      },
+      "volume missing or invalid": {
+        "formation_eligible": false,
+        "resets_exit_clock": "only after validation",
+        "executable": false
+      }
+    },
+    "consequences": [
+      "Only valid observations count towards the 253 bars of the eligibility rule.",
+      "The session calendar stays the dates on which SPY has a bar as stored. A session without a valid observation counts as zero dollar volume.",
+      "A held name is carried at its last valid price through missing sessions 1 to 9; the provisional mark applies at the tenth; the 63-session finalisation is unchanged.",
+      "A valid observation with equal open, high, low and close restores trading. A bar of zero volume does not."
+    ],
+    "safeguard": "A verified feed outage or a documented trading suspension never creates exit cash. It is recorded apart from the exits, and the holding stays locked until it is resolved.",
+    "rows": "Every stored row is kept as the provider gave it. The definition chooses which rows count; it deletes and rewrites none.",
+    "report": "The first report counts how many exits, holdings and eligibility decisions the definition changes against counting every stored bar, for each rule and comparator, in MAIN and in WIDE."
+  },
+  "costs": {
+    "base_per_side": 0.003,
+    "stress_per_side": 0.006,
+    "basis": "At every trade, the rate times the notional traded: the sum over securities of the absolute change from the drifted weight to the target weight, times wealth. Moves between a security and bills pay on the security side only.",
+    "who_pays": "Every rule, and every comparator that trades. SPY held throughout pays nothing."
+  },
+  "cash": {
+    "series": "US Treasury 4-week bill, investment (coupon-equivalent) yield in percent, the last quote on or before the formation date.",
+    "monthly_return": "yield / 1200 for the calendar month after the formation date, accrued evenly over that month's sessions.",
+    "compounded_proxy": "The product of (1 + monthly_return) over the months concerned.",
+    "missing": "No quote within 10 calendar days before a formation date stops the run. Nothing is substituted.",
+    "use": "One series for every rule and every comparator. Uninvested weight earns it."
+  },
+  "execution": {
+    "executable_price": "A bar on the trade session with a close above zero and volume above zero. It is the eligibility rule's own test of a traded session.",
+    "no_fill": "A purchase or a sale with no executable price at the trade close is not filled and pays no cost. It is not filled on a later day: the next chance is the next scheduled trade.",
+    "unfilled_purchase": "Its allocation stays in bills until the next scheduled trade.",
+    "no_replacement": "The selection made at the formation date stands. No name is replaced and nothing is ranked again.",
+    "locked": "A holding that cannot be sold stays in the book at its value and cannot finance a purchase. Locked holdings are a name with no executable price at the trade close, a name in missing sessions 1 to 9, and a provisional exit.",
+    "targets": "A rule's target weights apply to available wealth: total wealth at the trade close less locked holdings. In a stock book each selected name's target is an equal share of it. A selected name that is not filled leaves its share in bills; if it is already held and locked, it stays as it is.",
+    "who": "Every rule and every comparator that trades, on both tracks.",
+    "report": "For every rule and comparator: the number of unfilled purchases and of locked sales, and the weight they left in bills or locked."
+  },
+  "track_a": {
+    "sector_funds": [
+      "XLB",
+      "XLC",
+      "XLE",
+      "XLF",
+      "XLI",
+      "XLK",
+      "XLP",
+      "XLRE",
+      "XLU",
+      "XLV",
+      "XLY"
+    ],
+    "asset_funds": [
+      "SPY",
+      "EFA",
+      "EEM",
+      "IEF",
+      "TLT",
+      "LQD",
+      "GLD",
+      "DBC",
+      "VNQ"
+    ],
+    "eligibility": "A fund is eligible for a rule at a formation date when it has, from its own bars, every price that rule needs at that date."
+  },
+  "track_b": {
+    "names": "Common stocks on the provider's listed and delisted US lists, tiers 1 and 2 of the names list. Both tiers are collected in full.",
+    "universes": {
+      "MAIN": "Tier 1: names whose last-known venue is NYSE, NASDAQ or AMEX.",
+      "WIDE": "Tiers 1 and 2 together.",
+      "why_two": "The provider gives a name's last-known venue only, so listing on a main exchange at each formation date cannot be established from it. MAIN leaves out a company that was later moved to an over-the-counter venue. WIDE takes in names that were never exchange-listed. A code's suffix is not evidence of either.",
+      "listing_dates": "Where a primary source establishes the dates a name was listed on a main exchange, those dates decide its eligibility in both universes. No such source is used at this version.",
+      "rule": "Every figure is reported for both universes, each with its own equal-weight comparator. The base case is WIDE. MAIN is an alternative: it can only withhold a pass. A stock rule that passes in WIDE and in MAIN passes. One that passes in WIDE and not in MAIN is inconclusive, and qualification is withheld. One that fails in WIDE fails, whatever MAIN shows. B4 is assessed against SPY in both universes.",
+      "holdings": "A held name stays in its book through a later change of venue and is valued from its own bars, so that its recovery or loss is measured."
+    },
+    "eligible_at_formation": [
+      "a bar on the formation date",
+      "at least 253 bars up to and including the formation date (252 daily returns)",
+      "close as traded of 5.00 USD or more on the formation date",
+      "traded (volume above zero) on at least 50 of the 63 sessions ending at the formation date",
+      "among the 1500 highest by median daily dollar volume over those 63 sessions, a session without a bar counting as zero"
+    ],
+    "dollar_volume": "Price as traded times shares as traded on that day.",
+    "book": {
+      "names": 30,
+      "weights": "equal, set at the trade close",
+      "rebuilt": "every month",
+      "fewer_eligible": "all eligible names, equal weight"
+    },
+    "lags": "Counted in sessions of the calendar, with a name's last price carried over a session it did not trade.",
+    "ties": "The higher median dollar volume, then the code in alphabetical order, unless the rule says otherwise."
+  },
+  "rules": {
+    "A1": {
+      "name": "Index trend",
+      "route": "protection",
+      "definition": "Hold SPY when its return price at the formation date is above the arithmetic mean of its return prices at the last 10 formation dates, this one included. Otherwise hold bills.",
+      "comparator": "SPY",
+      "neighbours": {
+        "months": [
+          8,
+          12
+        ]
+      },
+      "source_year": 2007
+    },
+    "A2": {
+      "name": "Sector strength",
+      "route": "return",
+      "definition": "Sector funds with return prices at this formation date and at the formation dates 6 and 12 months earlier. Rank by 6-month return and by 12-month return, rank 1 the highest. Score: the mean of the two ranks. Hold the 3 lowest scores, one third each. Ties: the higher 12-month return, then the code.",
+      "comparator": "EW_SECTORS",
+      "neighbours": {
+        "held": [
+          2,
+          4
+        ]
+      },
+      "source_year": 1999
+    },
+    "A3": {
+      "name": "Strength across asset classes with a bill filter",
+      "route": "protection",
+      "definition": "Asset funds with return prices at this formation date and at the one 12 months earlier. Rank by 12-month return. The top three each take a one-third slot. A slot whose fund's 12-month return is below the compounded bill proxy for the same 12 months holds bills instead; the other slots are unchanged. With fewer than three eligible funds the empty slots hold bills. Ties: the code.",
+      "comparator": "SPY",
+      "reported_against": "EW_ASSETS",
+      "neighbours": {
+        "held": [
+          2,
+          4
+        ]
+      },
+      "source_year": 2007
+    },
+    "A4": {
+      "name": "Same calendar month, prior years only",
+      "route": "return",
+      "definition": "For the month after the formation date, sector funds with at least 5 earlier observations of that calendar month (complete calendar-month returns from their own return prices). Score: the mean of all those earlier observations. Hold the 3 highest, one third each. Ties: the code. No observation from the month being predicted or later is used.",
+      "comparator": "EW_SECTORS",
+      "neighbours": {
+        "held": [
+          2,
+          4
+        ]
+      },
+      "source_year": 2008
+    },
+    "A5": {
+      "name": "Volatility-scaled index",
+      "route": "protection",
+      "definition": "Hold SPY at weight min(1, 0.12 / s), where s is the sample standard deviation of SPY's last 63 daily returns to the formation date times the square root of 252. The rest in bills. The weight is set at each trade and drifts until the next.",
+      "comparator": "SPY",
+      "neighbours": {
+        "target": [
+          0.1,
+          0.14
+        ]
+      },
+      "source_year": 2017
+    },
+    "A6": {
+      "name": "Sector strength with the index trend",
+      "route": "protection",
+      "definition": "When A1 holds SPY, hold A2's three sectors. When A1 holds bills, hold bills.",
+      "comparator": "SPY",
+      "reported_against": "A2",
+      "neighbours": {
+        "months": [
+          8,
+          12
+        ]
+      },
+      "source_year": 2007
+    },
+    "B1": {
+      "name": "12-month strength, last month left out",
+      "route": "return",
+      "definition": "Score: P(d-21) / P(d-252) - 1. The 30 highest.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {
+        "names": [
+          20,
+          40
+        ]
+      },
+      "source_year": 1993
+    },
+    "B2": {
+      "name": "6-month strength",
+      "route": "return",
+      "definition": "Score: P(d) / P(d-126) - 1. The 30 highest.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {
+        "names": [
+          20,
+          40
+        ]
+      },
+      "source_year": 1993
+    },
+    "B3": {
+      "name": "Nearness to the 52-week high",
+      "route": "return",
+      "definition": "Score: P(d) divided by the highest P of the 252 sessions ending at d. The 30 highest.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {
+        "names": [
+          20,
+          40
+        ]
+      },
+      "source_year": 2004
+    },
+    "B4": {
+      "name": "Low volatility",
+      "route": "protection",
+      "definition": "Score: the sample standard deviation of the 252 daily returns ending at d. The 30 lowest.",
+      "comparator": "SPY",
+      "reported_against": "EW_UNIVERSE",
+      "neighbours": {
+        "names": [
+          20,
+          40
+        ]
+      },
+      "source_year": 2006
+    },
+    "B5": {
+      "name": "One-month reversal",
+      "route": "return",
+      "definition": "Score: P(d) / P(d-21) - 1. The 30 lowest.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {
+        "names": [
+          20,
+          40
+        ]
+      },
+      "source_year": 1990
+    },
+    "B6": {
+      "name": "Steady climbers",
+      "route": "return",
+      "definition": "Among the top fifth of eligible names by B1's score (rounded up), the 30 with the lowest value of sign(B1 score) x (down days - up days) / valid days, over the daily returns from d-252 to d-21. A day with no price change counts in the valid days. Ties: the higher B1 score, then the higher median dollar volume, then the code.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {
+        "names": [
+          20,
+          40
+        ]
+      },
+      "source_year": 2014
+    },
+    "B7": {
+      "name": "Control: the quarter's laggards",
+      "route": "control",
+      "definition": "Score: P(d) / P(d-63) - 1. The 30 lowest. This is what the account bought in 2026. It is reported and cannot pass.",
+      "comparator": "EW_UNIVERSE",
+      "neighbours": {
+        "names": [
+          20,
+          40
+        ]
+      },
+      "source_year": null
+    }
+  },
+  "comparators": {
+    "SPY": "SPY's total return with dividends reinvested, from the common first trade close, held throughout, with no trading cost. It is the comparator of every Protection rule and the second test of every Return rule.",
+    "EW_SECTORS": "Equal weight of the sector funds eligible for the rule at that date, reset at every trade, paying costs.",
+    "EW_ASSETS": "Equal weight of the asset funds eligible for A3 at that date, reset at every trade, paying costs.",
+    "EW_UNIVERSE": "Equal weight of every name eligible at that formation date in the same universe as the rule, rebuilt at every trade, paying costs, with the same exit treatment as the rule.",
+    "A2": "The rule A2 itself, for A6's report."
+  },
+  "routes": {
+    "return": [
+      "A2",
+      "A4",
+      "B1",
+      "B2",
+      "B3",
+      "B5",
+      "B6"
+    ],
+    "protection": [
+      "A1",
+      "A3",
+      "A5",
+      "A6",
+      "B4"
+    ],
+    "control": [
+      "B7"
+    ]
+  },
+  "gate": {
+    "return": {
+      "statistic": "t of 2.7 or more and adjusted p of 0.05 or less, both from the statistics section, on monthly net return less the rule's comparator.",
+      "halves": "Mean monthly net excess over the comparator above zero in each half.",
+      "spy": "Mean monthly net excess over SPY above zero over the whole period.",
+      "bills": "Net compound annual growth above that of bills over the whole period.",
+      "note": "The 2.7 is a registered screening hurdle on top of the adjusted p. It is not a guarantee."
+    },
+    "protection": {
+      "growth": "Net compound annual growth at least SPY's total-return compound annual growth less 1.00 percentage point. Any outperformance meets this condition.",
+      "drawdown": "The largest peak-to-trough fall in daily closing wealth, net of costs and with distributions, is no more than 60% of SPY's.",
+      "worst_years": "Rank SPY's 21 full calendar years. In at least 4 of its 5 lowest, the rule's annual return is strictly higher than SPY's, even where the year is positive.",
+      "bills": "Net compound annual growth above that of bills over the whole period.",
+      "note": "These are registered policy thresholds, not statistical tests. A pass shows historical defensive performance. It does not show stock-picking skill."
+    },
+    "vetoes": {
+      "rule": "A veto can reject a rule or make it inconclusive. No veto, sensitivity or alternative setting can rescue a rule that failed its base case.",
+      "cost_stress": "At 0.0060 a side on the notional actually traded, for the rule and for a comparator that trades. Return: mean net excess over the comparator and over SPY both stay above zero. Protection: the growth, drawdown and worst-years conditions all still hold. No significance test is repeated.",
+      "neighbours": "Each of the rule's two neighbouring settings, at base costs. A neighbour is the same rule with that one setting changed; 'held' and 'names' are the number held, at equal weights. Return: its mean net excess over the comparator is above zero. Protection: its maximum peak-to-trough drawdown, measured on daily net closing wealth, is strictly smaller than SPY's over the same period. The 60% threshold applies to the rule itself; the neighbour test shows only that the direction holds.",
+      "exits": "See the exits section."
+    },
+    "verdicts": {
+      "base_case": "Base costs, exit scenario D1 and, for a stock rule, the WIDE universe.",
+      "precedence": "The base case decides first. A rule that fails its base case fails, whatever an alternative shows. An alternative can only withhold a pass.",
+      "pass": "The base case meets its route's conditions, no veto applies, and every alternative meets those conditions too.",
+      "inconclusive": "The base case meets its route's conditions and no cost or neighbour veto applies, but at least one alternative does not meet them: the verdict depends on how an unresolved exit is valued or on which universe is used. Qualification is withheld.",
+      "fail": "Anything else. A failed base case stays failed.",
+      "by_universe": {
+        "WIDE pass, MAIN pass": "pass",
+        "WIDE pass, MAIN fail": "inconclusive",
+        "WIDE fail, MAIN pass": "fail",
+        "WIDE fail, MAIN fail": "fail"
+      }
+    },
+    "alternatives": {
+      "list": "For a stock rule: WIDE under D0, under D2 and under the adverse comparison; MAIN under D0, D1, D2 and the adverse comparison. A fund rule has no exits and one universe, so it has none.",
+      "return_rules": "The whole joint test is run again under each alternative. All seven columns are recomputed under it, and the bootstrap uses the same draws as the base case: the same generator, the same seed and the same sequence of blocks. The two fund columns are the same in every alternative. The rule's t, its adjusted p and its other Return conditions are then read under that alternative.",
+      "b4": "Its four Protection conditions are assessed under each alternative, against SPY in both universes.",
+      "vetoes": "The cost-stress and neighbour vetoes are assessed in the base case.",
+      "effect": "An alternative can only withhold qualification. It never turns a fail into a pass, and its figures never replace those of the base case."
+    }
+  },
+  "exits": {
+    "what_is_an_exit": "Ten consecutive sessions without a bar trigger an exit review. Until an economic event is confirmed or the tenth missing session is reached, the holding stays valued at its last valid price and cannot be traded. The exit is recognised on the tenth missing session, never earlier, and it is provisional: the lifecycle below says how it is valued and how it ends. Later data may establish that the security continued; they cannot create an earlier chance to trade. A gap still shorter than ten sessions when the data end remains unresolved: the name is carried at its last valid price.",
+    "lifecycle": {
+      "sessions_1_to_9": "Carried at the last valid price. No trading.",
+      "tenth_session": "A provisional exit. The holding is marked at the scenario's value on that date. The mark is a valuation, not cash: it cannot be sold, it earns nothing and it cannot finance a purchase.",
+      "trading_resumes": "A bar that appears while the exit is provisional restores the holding: from that session it is valued from its own bars again, in place of the mark. Nothing earlier is restated and nothing is counted twice. It can be traded again at the next trade where it has an executable price.",
+      "corporate_action": "A primary document replaces the mark with the documented terms on their effective dates, as the resolved part says. Cash is available on its payment date.",
+      "final": "With no bar for 63 consecutive sessions and no primary document, a provisional exit becomes final at the next scheduled trade: the scenario's value is cash at that trade and is reinvested there. The book then no longer holds the name, and a later bar restores nothing.",
+      "why_63": "A quarter without a bar is the window the eligibility rule already uses. Without an end, the value of every unresolved exit, a cash acquisition included, would lie idle for the rest of the period. The number is an accounting convention chosen before the data and is reported as one.",
+      "end_of_data": "An exit that is still provisional when the data end stays at its mark."
+    },
+    "not_an_exit": "Two codes are one security only on a verified ISIN match with a compatible share class, currency and effective dates, or on an official corporate-action notice. Closes that match on the last 60 common sessions are supporting evidence only: they never merge two histories without that confirmation. One security is counted once.",
+    "one_record": "One event record a security and exit date, used by every rule and comparator that held it. The same security has the same outcome in every book within a scenario.",
+    "resolved": {
+      "requirement": "An exit is resolved only by a primary document that states the event and its terms: an SEC filing or the exchange's notice. The record keeps the document, its date and the date it was read. Resolved outcomes take precedence over every scenario.",
+      "cash_acquisition": "The actual contractual cash consideration, on its payment date.",
+      "share_exchange": "The actual exchange ratio times the value of the successor share.",
+      "mixed_acquisition": "The cash plus the successor-share consideration.",
+      "bankruptcy": "Zero on documented cancellation of the shares without recovery. Bankruptcy alone does not establish the shareholders' final recovery.",
+      "unconfirmed": "The scenarios below.",
+      "successor_shares": "Marked daily until the next trade at which they may be sold."
+    },
+    "at_freeze": "No exit is resolved at the freeze. The provider gives the last price only: no delisting return, no later distribution, no reason code.",
+    "proceeds": "Exit cash is available only when it is received: a documented payment on its payment date, or a final exit at the trade where it becomes final. Available exit cash earns nothing until the next trade, where it is reinvested. Consideration that has not been paid, and a provisional mark, cannot finance a purchase.",
+    "scenarios": {
+      "D0": "Unresolved exits at the last valid close. A valuation sensitivity; it does not claim the close was an executable exit.",
+      "D1": "Base case. Unresolved exits at the last valid close less 30% for a name whose venue is NYSE or AMEX (NYSE MKT, NYSE AMERICAN), less 55% for NASDAQ. The venue is the last verified primary exchange before the name left it, where that is known; otherwise the provider's last-known label. Any other or unknown venue: less 55%, and flagged. The haircut for an unknown reason is an assumption and is reported as one.",
+      "D2": "Unresolved exits at zero, in every book, whatever the name's last price.",
+      "ADVERSE": "Every unresolved holding of the rule at zero and every unresolved holding of its comparator at the last valid close. A deliberately one-sided stress. It can only withhold a pass. It is never reported as a return."
+    },
+    "report": "For every rule and comparator: the number of exit events, the position-months and the weight exposed, and the change in net excess under each scenario, for both sides. Also how many provisional exits were restored, resolved by a document, became final, or were still provisional at the end."
+  },
+  "statistics": {
+    "columns": "For each of the seven Return rules, monthly net return less its comparator, on the same dates, cost basis and trading clock.",
+    "t": "The column's mean over its Newey-West standard error with Bartlett weights and 4 monthly lags. Signed. One-sided.",
+    "bootstrap": {
+      "method": "Stationary bootstrap. Each column is centred at its own mean. The same blocks of calendar months are drawn for all seven columns, wrapping at the end of the sample. In each draw all seven t statistics and their standard errors are recomputed and the largest signed t is kept.",
+      "block": "geometric lengths with mean 6 months",
+      "draws": 49999,
+      "generator": "PCG64",
+      "seed": 20261216,
+      "adjusted_p": "(1 + the number of draws whose largest t is at least the rule's observed t) / 50000"
+    },
+    "decision": "A Return rule needs its own t of 2.7 or more and its own adjusted p of 0.05 or less. A family-wide result cannot qualify a single rule.",
+    "scope": "The adjustment aims at family-wise error control across the seven Return comparisons under weak dependence and stationarity. It says nothing about superiority to SPY and it does not validate the Protection route."
+  },
+  "forward_check": {
+    "name": "Forward operational verification",
+    "length": "At least eight weeks and at least two completed signal-to-fill reconciliations on paper, one of them a rebuild.",
+    "checks": "Timestamps, charges, cash, corporate actions, and that the code picks the same names again from the sealed data.",
+    "not": "No return hurdle, no tuning, no choice of a winner, and no automatic restart of purchases. An unresolved discrepancy extends it.",
+    "january_test": "The January test runs under its own protocol. Its results are kept apart from this registry's."
+  },
+  "reporting": [
+    "All thirteen rules, the failures included.",
+    "For each rule: growth, volatility, largest daily fall, turnover, costs paid, and every figure the gate uses, with the verdict and its reason.",
+    "Each half, and the months after the year the rule's source was published.",
+    "The exit report of the exits section.",
+    "For B4: market beta, and sector weights where the provider gives a sector label.",
+    "The SHA-256 of this file and of the data read."
+  ],
+  "before_the_run": [
+    "The stock history is collected for tiers 1 and 2 and reconciled with the names list before any return of a stock rule, and before the joint run of the seven Return rules, is measured. The Protection rules of track A are run after the checks of the staging section are published, as that section orders. A finished fetch is not a usable history: an empty answer and the provider's 'not found' both count as finished. The reconciliation counts, by tier and by listed or delisted, the names on the list, those with bars, those with no data, and the unreadable and failed ones. It lists duplicate identities (one ISIN under several codes) and reused codes (one code for more than one issuer, or on both lists). It is published with the first report.",
+    "The bill series is archived with its source and date.",
+    "The provider's volume convention is established from a documented split, and dollar volume is computed as price as traded times shares as traded.",
+    "Codes that are one security are linked as the exits section says.",
+    "Each of these is recorded with its date. None changes a rule."
+  ],
+  "limits": [
+    "Type and venue are the provider's last-known labels, not the labels of each date. That is why every stock rule runs on two universes.",
+    "Depositary receipts listed on the main exchanges are typed as common stock and stay in.",
+    "The funds of track A exist today; the choice of one fund for an asset class is made with today's knowledge.",
+    "2005 to 2026 is research history, not an untouched holdout.",
+    "Without resolved exits a stock rule that passes its base case is likely to be inconclusive.",
+    "A name with no usable history cannot enter a book or a comparator. The reconciliation shows how many there are; it does not repair them."
+  ],
+  "staging": {
+    "protection_first": [
+      "A1",
+      "A3",
+      "A5",
+      "A6"
+    ],
+    "sealed": {
+      "A2": "Computed only for A6: its rankings and holdings are A6's holdings when A1 holds SPY. No figure of A2 alone is printed, stored or reported before the joint run. A6's comparison with A2 is reported in the joint run.",
+      "A4": "Not run before the joint run."
+    },
+    "order": [
+      "Step 1. Publish the checks: the fund-bar check of the twenty track A funds; the bill check of every month end a rule reads a yield for (Treasury primary, the provider as a cross-check, a difference above one basis point listed); and the shared implementation checks (tests/test_research_track_a.py, known answers on synthetic series, run by the workflow before the check and recorded in the report). The report carries the digests of the data read. No return of any rule is computed in a check.",
+      "Step 2. The report is reviewed. Its SHA-256 is written into config/research_track_a_acceptance_v1.json by a dated commit; nothing else in that file decides anything.",
+      "Step 3. A1, A3, A5 and A6 are run once, with their neighbours and the cost stress, on data whose digests equal the accepted report's, and judged by the Protection gate. Every result records the SHA-256 of 1.0.3 and of 1.0.4. A result is never replaced and the rules are never run again.",
+      "Step 4. A2 and A4 run with track B in the joint run, after the stock reconciliation, because the seven Return rules share one bootstrap. Their results and A6's comparison with A2 are reported there."
+    ],
+    "conventions": {
+      "C1": "A trade's cost is the rate times the notional traded at pre-trade wealth; the post-trade book is then scaled by (1 - cost / available wealth), so every position and bills pay it pro rata.",
+      "C2": "A look-back to formation dates earlier than December 2004 uses the last session of those calendar months on the same calendar.",
+      "C3": "A month's bill return, yield / 1200, is accrued geometrically over that month's sessions: (1 + m) ** (1 / n) - 1 a session.",
+      "C4": "Compound annual growth is final wealth ** (12 / months) - 1, with months = 263.",
+      "C5": "Ranks are ordinal: equal values are ordered by the registry's tie rule, then by code."
+    }
+  }
+}

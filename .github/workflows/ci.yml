@@ -2,8 +2,15 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.188 (2026-12-17) -- THE PORTFOLIO EVIDENCE 1.0.1
+# VERSION 1.1.189 (2026-12-18) -- RESEARCH TRACK A AND REGISTRY 1.0.4
 #
+# v1.1.189: run tests/test_research_track_a.py with the research identity
+# suite (NEW scripts/research_track_a.py 1.0.0, the dated successor
+# config/research_registry_v1_0_4.json beside the byte-for-byte 1.0.3 file,
+# config/research_track_a_acceptance_v1.json and the workflow
+# research_track_a.yml: the fund-bar, bill and implementation checks, then
+# the one run of the four Protection rules of track A once a published check
+# report is accepted; ChatGPT's ruling of 18 Dec 2026).
 # v1.1.188: run tests/test_portfolio_evidence.py with the research identity
 # suite (NEW scripts/portfolio_evidence.py 1.0.1, config
 # config/portfolio_evidence_v1.json 1.0.1 and the workflow
@@ -2058,6 +2065,7 @@ jobs:
             tests/test_research_reference.py \
             tests/test_research_identity.py \
             tests/test_portfolio_evidence.py \
+            tests/test_research_track_a.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \

@@ -1,0 +1,172 @@
+# =============================================================================
+# 🛡️ Research Track A — the checks, then the four Protection rules once
+# =============================================================================
+# VERSION 1.0.0 (2026-12-18) -- registry 1.0.4 (config/research_registry_v1_0_4.json,
+#       the dated successor of the byte-for-byte 1.0.3 file) lets the four
+#       Protection rules of track A (A1, A3, A5, A6) run before the joint run,
+#       after the fund-bar, bill and shared implementation checks are
+#       published (ChatGPT's ruling of 18 Dec 2026). scripts/research_track_a.py
+#       v1.0.0 does both steps.
+# STEP 1 (every scheduled run until the rules have run): the implementation
+#       tests, then the check. The check computes no return of any rule. Its
+#       report (counts, flags, the formation-date bill quotes, the digests of
+#       the data read) is recorded in research_track_a_checks.
+# STEP 3 (only once config/research_track_a_acceptance_v1.json names an
+#       accepted report): the one run of the four rules, recorded in
+#       research_track_a_results. The script refuses a second run.
+# READ ONLY on the research tables. Nothing live reads what it writes, and it
+#       writes nothing to the workbook. Track A holds funds only.
+# SCHEDULE: twice a day from 18 to 31 Dec 2026 and on 1 to 15 Jan 2027, an hour
+#       after the bill series is collected (research_reference, 03:41 and
+#       15:41 UTC).
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User.
+# GATE: armed here (TFB_RESEARCH_TRACK_A defaults to on); kill with the
+#       repository Variable TFB_RESEARCH_TRACK_A=off. A manual dispatch records
+#       nothing unless write=true.
+# =============================================================================
+name: 🛡️ Research Track A
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "43 4,16 18-31 12 *"
+    - cron: "43 4,16 1-15 1 *"
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Record the check (and, once accepted, the run) in BigQuery? (default: no)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  track_a:
+    name: 🛡️ Check, then run track A once
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: 🗓️ Is the schedule still open?
+        id: window
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # A cron line has no year: without this the schedule would fire every December and January.
+          ym="$(date -u +%Y-%m)"
+          if [[ "${EVENT_NAME}" == "schedule" && "${ym}" != "2026-12" && "${ym}" != "2027-01" ]]; then
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            echo "The schedule was for 18 Dec 2026 to 15 Jan 2027 and has ended. Nothing is read." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: ⬇️ Checkout
+        if: steps.window.outputs.open == 'true'
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        if: steps.window.outputs.open == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        if: steps.window.outputs.open == 'true'
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1" "pytest==8.4.2"
+
+      - name: 🧪 Shared implementation checks (known answers)
+        if: steps.window.outputs.open == 'true'
+        id: tests
+        run: |
+          set +e
+          python -m pytest -q -p no:cacheprovider tests/test_research_track_a.py 2>&1 | tee research_track_a_tests.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [[ "$rc" == "0" ]]; then echo "result=passed" >> "$GITHUB_OUTPUT"; else echo "result=failed" >> "$GITHUB_OUTPUT"; fi
+
+      - name: 🛡️ Check (no return is computed)
+        if: steps.window.outputs.open == 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_RESEARCH_TRACK_A: ${{ vars.TFB_RESEARCH_TRACK_A || 'on' }}
+          TFB_TRACK_A_TESTS: ${{ steps.tests.outputs.result }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+        run: |
+          ARGS=(check --out research_track_a_check.json --write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_WRITE}" != "true" ]]; then
+            ARGS=(check --out research_track_a_check.json)
+          fi
+          set +e
+          python scripts/research_track_a.py "${ARGS[@]}" 2>&1 | tee research_track_a_check.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          { echo "### 🛡️ Research Track A — check"; echo ""; echo '```'; tail -n 40 research_track_a_check.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 🛡️ Run the four Protection rules once (only after an accepted check)
+        if: steps.window.outputs.open == 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_RESEARCH_TRACK_A: ${{ vars.TFB_RESEARCH_TRACK_A || 'on' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+        run: |
+          accepted="$(python -c 'import json;print(json.load(open("config/research_track_a_acceptance_v1.json")).get("accepted") or "")')"
+          if [[ -z "${accepted}" ]]; then
+            echo "No check report is accepted yet: the rules are not run." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          ARGS=(run --out research_track_a_results.json --write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_WRITE}" != "true" ]]; then
+            ARGS=(run --out research_track_a_results.json)
+          fi
+          set +e
+          python scripts/research_track_a.py "${ARGS[@]}" 2>&1 | tee research_track_a_run.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if grep -q "already been run" research_track_a_run.log; then rc=0; fi
+          { echo "### 🛡️ Research Track A — the one run"; echo ""; echo '```'; tail -n 40 research_track_a_run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Keep the reports
+        if: steps.window.outputs.open == 'true' && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: research-track-a-${{ github.run_id }}
+          path: |
+            research_track_a_tests.log
+            research_track_a_check.json
+            research_track_a_check.log
+            research_track_a_results.json
+            research_track_a_run.log
+          if-no-files-found: ignore
+          retention-days: 90
