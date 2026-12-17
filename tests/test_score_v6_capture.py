@@ -352,6 +352,31 @@ def test_k3d_the_raw_check_is_part_of_accepting_an_answer():
     ans = jt.LiveSource("k", cap.SOURCE_SETTINGS, opener=op, sleep=lambda s: None, now_fn=when).bars("ZV0001.US")
     assert ans["status"] == "ok" and ans["text"] == bad and ans["tries"] == 1
     assert "V6Source(token, p, now_fn=now_fn)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    # 1.0.8 (ChatGPT, 17 Dec): an answer with no timestamps, or whose closes are all null, is asked again; a
+    # non-object metadata with no timestamps is refused instead of aborting the capture
+    empty = json.dumps({"chart": {"error": None, "result": [{"meta": {"gmtoffset": NY_OFF}, "timestamp": [],
+                                                             "indicators": {"quote": [{}], "adjclose": [{"adjclose": []}]}}]}})
+    nulls = raw_chart([dict(b, close=None) for b in bars])
+    abort = json.dumps({"chart": {"result": [{"timestamp": [], "meta": [1]}]}})
+    for first in (empty, nulls, abort):
+        op, seen = opener_of([first, good])
+        ans = cap.V6Source("k", cap.SOURCE_SETTINGS, opener=op, sleep=lambda s: None, now_fn=when).bars("ZV0001.US")
+        assert ans["status"] == "ok" and ans["text"] == good and ans["tries"] == 2           # recovered
+        op, seen = opener_of([first])
+        ans = cap.V6Source("k", cap.SOURCE_SETTINGS, opener=op, sleep=lambda s: None, now_fn=when).bars("ZV0001.US")
+        assert ans["status"] == "failed" and len(seen) == ans["tries"] == 6                  # exhausted: 3 rounds x 2 hosts
+        assert cap.bars_shape(first, real_parse, NOW_TS) is None                             # and never an abort
+    assert not cap.v6_accepts("not json", NOW_TS) and cap.v6_accepts(good, NOW_TS)
+    assert "metadata is not an object" in cap.raw_chart_error(json.loads(abort))         # even with no timestamps
+    real = cap.ams.parse_chart
+    for err in (AttributeError, TypeError, KeyError, IndexError):
+        def broken(payload, now_ts=None, err=err):
+            raise err("the parser failed")
+        cap.ams.parse_chart = broken
+        try:
+            assert cap.v6_accepts(good, NOW_TS) is False                                   # refused, never raised
+        finally:
+            cap.ams.parse_chart = real
     # metadata present but not an object is malformed, before the parser reads it
     for meta in ([1, 2], None, "x"):
         t = json.loads(good)
@@ -579,7 +604,7 @@ def test_k11_workflow_and_ci():
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_score_v6_capture.py \\") == 1
-    assert cap.__version__ == "1.0.7" and "VERSION 1.0.7 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    assert cap.__version__ == "1.0.8" and "VERSION 1.0.8 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
     import capture_safety as cs                                       # 1.0.4: one copy of the calendar, reader and table check
     assert cap.NYSE_CLOSURES is cs.NYSE_CLOSURES and cap.nyse_sessions is cs.nyse_sessions
     assert REAL_TABLE_PRESENT is cs.table_present and cap.last_completed_session is cs.last_completed_session

@@ -46,3 +46,11 @@ ChatGPT reproduced through the collector that the raw check ran after the retry 
 - `V6Source` is January's reader with v6's acceptance: a chart answer is accepted inside the retry loop only when `v6_chart_error` (January's shape check, then `raw_chart_error`) passes. A malformed answer is asked again and fails only if every attempt is malformed. `bars_shape` keeps the check as a safeguard. January's own source is unchanged (a test shows it still accepts the first answer).
 - Metadata that is present but not an object (a list, null, a string) is malformed before the parser reads it; absent metadata means an offset of zero.
 - Test K3d; four mutations caught. The protocol bytes are unchanged; the coverage dry run repeats at the next scheduled slot.
+
+## The fourth recheck (ChatGPT, 17 Dec): an accepted answer has bars, 1.0.8
+
+ChatGPT reproduced three answers the retry loop still accepted on the first attempt: empty timestamps and all-null closes (each failed downstream although a clean second answer was available), and `{"chart":{"result":[{"timestamp":[],"meta":[1]}]}}`, which aborted the capture with an AttributeError.
+
+- `v6_accepts(body, now_ts)`: the v6 source accepts an answer only when it passes the raw check and the parser turns it into a non-empty list of dated bars; anything else, a parser error included, is asked again, and the name fails only when every answer is refused.
+- `raw_chart_error` refuses metadata that is not an object before looking at the timestamps, so the abort case is refused even with no timestamps; `bars_shape` turns a parser AttributeError into an unreadable answer.
+- K3d covers recovery (malformed first, clean second: ok on the second) and exhaustion (every answer refused: failed after six tries) for each of the three cases, the parser raising each error type, and the metadata refusal. Mutations of each change are caught. January's source and the protocol bytes are unchanged.

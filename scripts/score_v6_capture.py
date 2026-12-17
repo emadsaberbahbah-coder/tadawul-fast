@@ -1,6 +1,6 @@
 """scripts/score_v6_capture.py - the capture of the score v6 shadow protocol.
 
-VERSION 1.0.7 (2026-12-17)
+VERSION 1.0.8 (2026-12-17)
 
 WHAT IT IS
 config/score_v6_shadow_protocol_v1.json (frozen, v1.0.2) compares on paper a
@@ -89,6 +89,11 @@ January's shape check and raw_chart_error both pass, so a malformed first answer
 is asked again rather than archived as ok and failed; bars_shape keeps the check
 as a safeguard. Metadata that is present but not an object is malformed.
 January's own source is unchanged.
+1.0.8: the v6 source accepts an answer only when it passes the raw check AND
+parses into a non-empty list of dated bars (ChatGPT, 17 Dec): an answer with no
+timestamps, or whose closes are all null, is asked again instead of being
+accepted and failing later; metadata that is not an object is refused even
+when there are no timestamps; bars_shape never lets a parser error escape.
 
 SEALING IS NOT ARMED (ChatGPT, 17 Dec)
 SEALING_ARMED is False. Inside an open window the collector takes only its
@@ -172,7 +177,7 @@ from capture_safety import (          # 1.0.4: one copy, shared with january_tes
     ny_moment, nyse_sessions, table_present)
 from capture_safety import is_nyse_session  # noqa: F401 - kept under this name for its tests
 
-__version__ = "1.0.7"
+__version__ = "1.0.8"
 
 TABLE_ATTEMPTS = "v6_capture_attempts"
 TABLE_RAW = "v6_capture_raw"
@@ -355,13 +360,13 @@ def raw_chart_error(payload: Any) -> Optional[str]:
         return "the chart answer has no result"
     if not isinstance(r0, dict):
         return "the chart answer has no result"
+    if "meta" in r0 and not isinstance(r0["meta"], dict):
+        return "the chart answer's metadata is not an object"     # 1.0.7: before the parser reads it (1.0.8: always)
     ts = r0.get("timestamp")
     if ts in (None, []):
         return None                                           # no session in the range: the shape check decides
     if not isinstance(ts, list) or any(not isinstance(t, int) or isinstance(t, bool) for t in ts):
         return "the chart answer's timestamps are not whole numbers"
-    if "meta" in r0 and not isinstance(r0["meta"], dict):
-        return "the chart answer's metadata is not an object"     # 1.0.7: before the parser reads it
     meta = r0.get("meta") or {}
     off = meta.get("gmtoffset", 0)
     if off is None:
@@ -395,6 +400,20 @@ def v6_chart_error(obj: Any) -> Optional[str]:
     return jt.chart_shape_error(obj) or raw_chart_error(obj)
 
 
+def v6_accepts(body: str, now_ts: int) -> bool:
+    """1.0.8 (ChatGPT, 17 Dec): an answer the v6 source accepts passes the raw check and parses into a non-empty
+    list of dated bars. Anything else - no timestamps, every close null, an error the parser would raise - is asked
+    again, and the name fails only when every answer is refused."""
+    try:
+        payload = json.loads(body)
+        if v6_chart_error(payload):
+            return False
+        bars = ams.parse_chart(payload, now_ts)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return False
+    return bool(bars) and all(isinstance(b, dict) and isinstance(b.get("date"), str) for b in bars)
+
+
 class V6Source(jt.LiveSource):
     """1.0.7 (ChatGPT, 17 Dec): January's reader with v6's acceptance. A chart answer is accepted inside the retry
     loop only when v6_chart_error passes, so a malformed answer is asked again (and fails only if every attempt is
@@ -407,7 +426,7 @@ class V6Source(jt.LiveSource):
         path = ams.YAHOO_PATH.format(sym=ysym, p1=p1, p2=p2)
         return self._read(["https://" + h + path for h in ams.YAHOO_HOSTS], "yahoo chart v8",
                           {"interval": "1d", "period1": p1, "period2": p2, "events": "div,splits"},
-                          jt._shape_ok(v6_chart_error))
+                          lambda body: v6_accepts(body, now_ts))
 
 
 def valid_observation(b: Dict[str, Any]) -> bool:
@@ -649,7 +668,10 @@ def bars_shape(text: str, parse: Callable[[str, int], Any], now_ts: int) -> Opti
     payload = json.loads(text)
     if isinstance(payload, dict) and "chart" in payload and raw_chart_error(payload):
         return None
-    bars, _splits = parse(text, now_ts)
+    try:
+        bars, _splits = parse(text, now_ts)
+    except AttributeError:                                    # 1.0.8: a parser error is an unreadable answer
+        return None
     if not isinstance(bars, list) or not bars or any(not isinstance(b, dict) or not isinstance(b.get("date"), str) for b in bars):
         return None                                           # an error answer read as no bars is a failure, not a name without bars
     return bars
