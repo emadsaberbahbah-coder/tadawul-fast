@@ -99,6 +99,8 @@ The history replay uses two historical approximations, both labelled:
 2. **Unresolved matched legs.** Any unresolved matched leg suppresses the arm's matched return, selection, timing and matched drawdown in the report, and it withholds qualification. This includes a matched sale still queued at the end. The weekly matched returns of affected weeks are left empty.
 3. **Wording.** Every selection is now worded as frozen at the simulated pre-open cutoff.
 
+In its fourth recheck ChatGPT asked for one more change. When a matched leg is unresolved, the reading now also suppresses every statistic against the matched book: the mean, t, stress advantage, drawdown comparison and bootstrap bounds. The statistics of C-3 against C-2 still stand. Unresolved weeks and queued sales are counted separately, and the change has a regression test. ChatGPT then cleared Stage 1 to merge once CI is green.
+
 ## Files
 
 | File | What |
@@ -106,7 +108,7 @@ The history replay uses two historical approximations, both labelled:
 | `config/portfolio_evidence_v1.json` | 1.0.1, with the dated amendment. Pinned by SHA-256. |
 | `scripts/portfolio_evidence.py` | 1.0.1, new. |
 | `.github/workflows/portfolio_evidence.yml` | Runs Tuesday to Saturday at 07:17 UTC. Gate `TFB_PORTFOLIO_EVIDENCE` (default on). |
-| `tests/test_portfolio_evidence.py` | 23 tests (P1–P10), invented codes only. Of 33 mutations, 32 are caught. The survivor blanks the reconciliation diagnostic itself; the reconciliation property is tested directly. |
+| `tests/test_portfolio_evidence.py` | 23 tests (P1–P10), invented codes only, including the unresolved-matched regression. Of 33 mutations, 32 are caught. The survivor blanks the reconciliation diagnostic itself; the reconciliation property is tested directly. |
 | `.github/workflows/ci.yml` | 1.1.188, which runs the new tests. |
 | `scripts/verify_deployment.py` | Pin `portfolio_evidence 1.0.1`. |
 

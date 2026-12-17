@@ -65,7 +65,7 @@ __version__ = "1.0.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "portfolio_evidence_v1.json"
-CONFIG_SHA256 = "87fda01f5db689d960abcd19e78e3fe4789998fd4785c3baebe7f0d1bfbe5dd2"  # config/portfolio_evidence_v1.json 1.0.1, literal
+CONFIG_SHA256 = "c4c6d5bc23dc2bf245774b243ee0ee514e53f5471ca04b933faf4aa8517ac03b"  # config/portfolio_evidence_v1.json 1.0.1, literal
 QUERY_LABEL = "portfolio-evidence"
 UTC = _dt.timezone.utc
 NY = ZoneInfo("America/New_York")
@@ -876,13 +876,17 @@ def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, An
     d_m = [w["ret"] - w["matched_ret"] for w in b3]
     out: Dict[str, Any] = {
         "weeks": len(b3), "c3_completed_issuers": c3_completed, "genuine_differences": differ,
-        "matched_unresolved_weeks": sum(1 for w in b3 if w.get("matched_inconclusive")) + unresolved_at_end,
-        "matched_min_wealth": matched_min,
+        "matched_unresolved_weeks": sum(1 for w in b3 if w.get("matched_inconclusive")),
+        "matched_queued_at_end": unresolved_at_end, "matched_min_wealth": matched_min,
         "mean_vs_c2": (sum(d_c2) / len(d_c2)) if d_c2 else None, "mean_vs_matched": (sum(d_m) / len(d_m)) if d_m else None,
         "nw_t_vs_c2": newey_west_t(d_c2), "nw_t_vs_matched": newey_west_t(d_m),
         "stress_advantage_vs_c2": compounded(w["ret"] for w in s3) - compounded(s2[w["formation"]]["ret"] for w in s3 if w["formation"] in s2),
         "stress_advantage_vs_matched": compounded(w["ret"] for w in s3) - compounded(w["matched_ret"] for w in s3),
         "max_drawdown": dd3, "matched_max_drawdown": dd3m}
+    matched_ok = out["matched_unresolved_weeks"] == 0 and unresolved_at_end == 0
+    if not matched_ok:                                                             # nothing that leans on an unresolved SPY leg
+        for k in ("mean_vs_matched", "nw_t_vs_matched", "stress_advantage_vs_matched", "matched_max_drawdown"):
+            out[k] = None
     if len(b3) < need:
         stage = "interim review (diagnostic)" if len(b3) >= PROMOTION["interim_review_weeks"] else "collecting"
         out["reading"] = f"{stage}: {len(b3)} of {need} forward weeks; no promotion before then (owner decides)"
@@ -890,16 +894,17 @@ def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, An
     if bootstrap:
         for b in BLOCKS:
             out[f"boot_lower_vs_c2_b{b}"] = stationary_bootstrap_lower(d_c2, b)
-            out[f"boot_lower_vs_matched_b{b}"] = stationary_bootstrap_lower(d_m, b)
+            out[f"boot_lower_vs_matched_b{b}"] = stationary_bootstrap_lower(d_m, b) if matched_ok else None
     t = PROMOTION["newey_west_t"]
     checks = {
         "t_vs_c2": out["nw_t_vs_c2"] is not None and out["nw_t_vs_c2"] >= t,
         "t_vs_matched": out["nw_t_vs_matched"] is not None and out["nw_t_vs_matched"] >= t,
         "bootstrap": all((out.get(f"boot_lower_vs_{k}_b{b}") or 0.0) > 0 for k in ("c2", "matched") for b in BLOCKS),
-        "stress_vs_c2": out["stress_advantage_vs_c2"] > 0, "stress_vs_matched": out["stress_advantage_vs_matched"] > 0,
-        "drawdown": dd3 >= dd3m - PROMOTION["max_drawdown_worse_than_matched_pp"] / 100.0,
+        "stress_vs_c2": out["stress_advantage_vs_c2"] > 0,
+        "stress_vs_matched": matched_ok and out["stress_advantage_vs_matched"] > 0,
+        "drawdown": matched_ok and dd3 >= dd3m - PROMOTION["max_drawdown_worse_than_matched_pp"] / 100.0,
         "investments": c3_completed >= PROMOTION["min_c3_investments"],
-        "matched_resolved": out["matched_unresolved_weeks"] == 0 and matched_min > 0,
+        "matched_resolved": matched_ok and matched_min > 0,
         "differences": differ >= PROMOTION["min_weeks_c2_c3_differ"]}
     out["checks"] = checks
     out["reading"] = "all thresholds met: for the owner's review" if all(checks.values()) else "not met"

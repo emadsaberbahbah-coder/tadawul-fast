@@ -343,7 +343,13 @@ def test_p7_reading_needs_every_threshold(monkeypatch):
     r2 = pe.reading({"base": weeks(good), "stress": weeks(bad)}, z, 31, 30, -0.12, 0.0)        # ChatGPT's synthetic case
     assert r2["reading"] == "not met" and not r2["checks"]["stress_vs_c2"] and not r2["checks"]["drawdown"]
     r3 = pe.reading({"base": weeks(good, unresolved={5}), "stress": weeks(good)}, z, 31, 30, -0.05, -0.05)
-    assert not r3["checks"]["matched_resolved"]
+    assert not r3["checks"]["matched_resolved"] and r3["matched_unresolved_weeks"] == 1
+    for k in ("mean_vs_matched", "nw_t_vs_matched", "stress_advantage_vs_matched", "matched_max_drawdown", "boot_lower_vs_matched_b8"):
+        assert r3[k] is None                                                                   # nothing leans on the unresolved leg
+    assert r3["nw_t_vs_c2"] is not None and r3["stress_advantage_vs_c2"] > 0                  # C-3 against C-2 stands
+    rq = pe.reading({"base": weeks(good[:14]), "stress": weeks(good[:14])}, z, 3, 2, -0.05, -0.05, unresolved_at_end=1)
+    assert rq["matched_queued_at_end"] == 1 and rq["matched_unresolved_weeks"] == 0 and rq["stress_advantage_vs_matched"] is None
+    assert rq["nw_t_vs_matched"] is None and rq["mean_vs_c2"] is not None
     r3b = pe.reading({"base": weeks(good), "stress": weeks(good)}, z, 31, 30, -0.05, -0.05, matched_min=0.0)
     assert not r3b["checks"]["matched_resolved"]
     r4 = pe.reading({"base": weeks(good), "stress": weeks(good)}, z, 29, 25, -0.05, -0.05)

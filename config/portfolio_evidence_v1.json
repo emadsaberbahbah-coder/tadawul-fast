@@ -130,7 +130,7 @@
         "Restoration and corporate actions: corporate-action events are applied first, provisional holdings included; terminal values and trade results use the same marks, and trade results reconcile to wealth.",
         "Matched-book dividends are reckoned on units held overnight (queued sales included, delayed purchases excluded) before any queued trade executes.",
         "A corporate action keeps the holding at the effective mark it had when the action began (its scenario mark if provisional) until resolved.",
-        "Any unresolved matched leg, including a matched sale still queued at the end, suppresses that arm's matched return, selection, timing and matched drawdown in the report and withholds qualification."
+        "Any unresolved matched leg suppresses everything that leans on it: the arm's matched return, selection, timing and matched drawdown in the report, and in the reading the mean, t-statistic, stress advantage, drawdown comparison and bootstrap bounds against the matched book; unresolved weeks and matched sales still queued at the end are counted separately; C-3 against C-2 stands; qualification is withheld."
       ],
       "unchanged": "The C-3 definition, the arms, the portfolio sizes and caps, the holding period, the costs and the promotion thresholds."
     }
