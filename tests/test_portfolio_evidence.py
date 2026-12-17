@@ -545,3 +545,31 @@ def test_p10_a_close_without_an_open_never_restores_at_the_open():
                    venues={"ZQA.US": "NYSE"})
     t = sim["trades"][0]
     assert t["status"] == "provisional" and t["result"] == pytest.approx(t["shares"] * (7.0 - 10.0) - t["entry_fee"])
+
+
+def test_p10_corporate_action_keeps_the_mark_and_unresolved_matched_legs_are_suppressed(monkeypatch, tmp_path):
+    days = sess("2026-09-04", "2026-11-27")
+    forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
+    mem = mem_of({d: {"ZQA.US": 1, "ZQX.US": None} for d in days})
+    i0 = days.index(forms[0][1])
+    rows = [r for r in flat(["SPY.US", "ZQA.US"], days) if not (r["symbol"] == "ZQA.US" and r["date"] > days[i0])]
+    sim = pe.simulate("c2", forms, days, mem, pe.Bars(rows, {"ZQA.US": {days[i0 + 15]: ("corporate_action", 0.5)}}), {}, {}, {},
+                      {"ZQA.US": "NYSE"}, "base", days[-1], {forms[0][0]})
+    t = sim["trades"][0]
+    assert t["status"] == "corporate_action" and t["result"] == pytest.approx(t["shares"] * (7.0 - 10.0) - t["entry_fee"])
+    simt = pe.simulate("c2", forms[:5], days, mem, pe.Bars(rows, {"ZQA.US": {days[i0 + 15]: ("corporate_action", 0.5)}}), {}, {}, {},
+                       {"ZQA.US": "NYSE"}, "base", forms[4][1], {forms[0][0]}, True)
+    assert simt["trades"][0]["result"] == pytest.approx(t["result"]) and simt["reconciliation_error"] < 1e-6   # the same mark at the terminal open
+    # a matched sale still queued at the terminal open: no selection or matched return is published
+    ex = forms[4][1]
+    rows2 = [dict(r, open=None) if r["symbol"] == "SPY.US" and r["date"] == ex else r for r in flat(["SPY.US", "ZQA.US"], days)]
+    sim2 = pe.simulate("c2", forms[:5], days, mem, pe.Bars(rows2), {}, {}, {}, {}, "base", ex, {forms[0][0]}, True)
+    assert sim2["flags"]["matched_unresolved_at_end"] == 1
+    res = {"sessions": 1, "records_outside_windows": 0, "new_frozen": {}, "new_bars": [], "new_events": [], "late_records": 0,
+           "history_late_records": 0, "code_level_issuers": 0,
+           "periods": {"history": {"forms": forms[:5], "entry": {forms[0][0]}, "empty_book_differences": 0, "scenarios": {}, "terminal": True,
+                                   "sims": {arm: {lv: (sim2 if arm == "c2" else pe.simulate(arm, forms[:5], days, mem, pe.Bars(rows2), {}, {}, {}, {},
+                                                                                         lv, ex, {forms[0][0]}, True)) for lv in pe.FEE_MULT}
+                                            for arm in pe.ARMS}}}}
+    a = pe.report_of(res, bootstrap=False)["periods"]["history"]["arms"]["c2"]
+    assert a["matched_unresolved"] >= 1 and "selection_pp" not in a and "matched_spy_pct" not in a

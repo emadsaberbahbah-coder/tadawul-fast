@@ -34,7 +34,7 @@ SWITCH: repository Variable TFB_PORTFOLIO_EVIDENCE=off reads nothing (default on
 v1.0.1 (2026-12-17)  ChatGPT's ten corrections before the first forward week: the exchange calendar with early
                      closes; C-2 ranked per session from that session's own records; all five C-3 sessions frozen
                      with sector, issuer and regime; the registry's exit lifecycle in place of the vanished-name
-                     rule; selections frozen at the formation close; matched-book financing; the equal-weight
+                     rule; selections frozen at the simulated pre-open cutoff; matched-book financing; the equal-weight
                      divisor; history books stopped at the terminal open; the full promotion rule; verified
                      publication with frozen bars and events; dividends on overnight holdings and unresolved
                      corporate actions.
@@ -65,7 +65,7 @@ __version__ = "1.0.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "portfolio_evidence_v1.json"
-CONFIG_SHA256 = "ac4930dfd3135ec663f5450e2b29635a6c94532ae9cdcdacbf2f66106a471454"  # config/portfolio_evidence_v1.json 1.0.1, literal
+CONFIG_SHA256 = "87fda01f5db689d960abcd19e78e3fe4789998fd4785c3baebe7f0d1bfbe5dd2"  # config/portfolio_evidence_v1.json 1.0.1, literal
 QUERY_LABEL = "portfolio-evidence"
 UTC = _dt.timezone.utc
 NY = ZoneInfo("America/New_York")
@@ -513,7 +513,7 @@ def readjusted(frozen: Iterable[Dict[str, Any]], live: Iterable[Dict[str, Any]])
 
 
 # --------------------------------------------------------------------- the portfolio
-_HIDDEN = ("exit_exec", "missing", "mark", "last_px", "state", "m_units", "units", "val_px", "withheld", "documented")
+_HIDDEN = ("exit_exec", "missing", "mark", "last_px", "state", "m_units", "units", "val_px", "withheld", "documented", "ca_px")
 
 
 def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Sequence[str], mem: Dict[str, Dict[str, Any]],
@@ -547,6 +547,8 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
     m_queue: List[Tuple[str, Optional[str], float, float]] = []    # matched trades waiting for an SPY open: (kind, issuer, amount, fee)
 
     def mark(p: Dict[str, Any]) -> float:
+        if p["state"] == "corporate_action":
+            return p["ca_px"]                                                      # the effective mark when the action began
         return p["mark"] if p["state"] == "provisional" else p["last_px"]
 
     def queued() -> float:
@@ -594,6 +596,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
             if not ev or p["entry_date"] >= d or p["state"] == "corporate_action":
                 continue
             if ev[0] == "corporate_action":                                       # provisional holdings included
+                p["ca_px"] = mark(p)
                 p["state"] = "corporate_action"
                 fl["corporate_actions"] += 1
             elif p["state"] in ("normal", "locked"):
@@ -702,7 +705,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
         # 4) the close: the missing-session lifecycle, then valuation
         for p in pos.values():
             if p["state"] == "corporate_action":
-                p["val_px"] = p["last_px"]
+                p["val_px"] = p["ca_px"]
                 continue
             c = bars.close(p["symbol"], d)
             if c is not None:
@@ -862,7 +865,7 @@ def compounded(rs: Iterable[float]) -> float:
 
 
 def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, Any]]], c3_completed: int, differ: int,
-            dd3: float, dd3m: float, bootstrap: bool = True, matched_min: float = CAPITAL) -> Dict[str, Any]:
+            dd3: float, dd3m: float, bootstrap: bool = True, matched_min: float = CAPITAL, unresolved_at_end: int = 0) -> Dict[str, Any]:
     """The primary comparisons on exactly the first forward_weeks weeks: C-3 against C-2 and against its matched
     book. c3 and c2 hold the weekly rows by cost level ('base', 'stress'). Unrounded throughout."""
     need = PROMOTION["forward_weeks"]
@@ -873,7 +876,8 @@ def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, An
     d_m = [w["ret"] - w["matched_ret"] for w in b3]
     out: Dict[str, Any] = {
         "weeks": len(b3), "c3_completed_issuers": c3_completed, "genuine_differences": differ,
-        "matched_unresolved_weeks": sum(1 for w in b3 if w.get("matched_inconclusive")), "matched_min_wealth": matched_min,
+        "matched_unresolved_weeks": sum(1 for w in b3 if w.get("matched_inconclusive")) + unresolved_at_end,
+        "matched_min_wealth": matched_min,
         "mean_vs_c2": (sum(d_c2) / len(d_c2)) if d_c2 else None, "mean_vs_matched": (sum(d_m) / len(d_m)) if d_m else None,
         "nw_t_vs_c2": newey_west_t(d_c2), "nw_t_vs_matched": newey_west_t(d_m),
         "stress_advantage_vs_c2": compounded(w["ret"] for w in s3) - compounded(s2[w["formation"]]["ret"] for w in s3 if w["formation"] in s2),
@@ -1186,7 +1190,10 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
                  "inconclusive_formations": sum(1 for f, _ in forms if base["meta"].get(f, {}).get("inconclusive")),
                  "ended_at_open": bool(last["at_open"]), "flags": dict(base["flags"]),
                  "reconciliation_error": max(sims[arm][lv].get("reconciliation_error", 0.0) for lv in FEE_MULT)}
-            if last["matched_wealth"] is not None:
+            unresolved = sum(1 for f, _ in forms if base["meta"].get(f, {}).get("matched_inconclusive")) + \
+                base["flags"].get("matched_unresolved_at_end", 0)
+            a["matched_unresolved"] = unresolved
+            if last["matched_wealth"] is not None and unresolved == 0:
                 a["matched_spy_pct"] = 100 * (last["matched_wealth"] / CAPITAL - 1)
                 a["selection_pp"] = 100 * (last["wealth"] - last["matched_wealth"]) / CAPITAL
                 a["matched_max_drawdown_pct"] = 100 * max_drawdown([d["matched_wealth"] for d in base["daily"]])
@@ -1205,7 +1212,8 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
         p["c3_vs_c2"] = reading({"base": wk["c3"]["base"], "stress": wk["c3"]["stress"]},
                                 {"base": wk["c2"]["base"], "stress": wk["c2"]["stress"]}, len(completed), differ,
                                 max_drawdown([d["wealth"] for d in b3["daily"]]), max_drawdown(matched),
-                                bootstrap=bootstrap and period == "forward", matched_min=min(matched) if matched else CAPITAL)
+                                bootstrap=bootstrap and period == "forward", matched_min=min(matched) if matched else CAPITAL,
+                                unresolved_at_end=b3["flags"].get("matched_unresolved_at_end", 0))
         p["c3_vs_c2"]["empty_book_differences"] = pr["empty_book_differences"]
         p["scenarios"] = {arm: {sc: 100 * (v["daily"][-1]["wealth"] / CAPITAL - 1) for sc, v in sc_.items() if v["daily"]}
                           for arm, sc_ in pr["scenarios"].items()}
@@ -1246,8 +1254,8 @@ def rows_for(res: Dict[str, Any], run: str) -> Dict[str, List[Dict[str, Any]]]:
                 f = w["formation"]
                 weekly_rows.append({"run": run, "period": period, "arm": arm, "formation": f, "ret_base": w["ret"],
                                     "ret_stress": ws[f]["ret"] if f in ws else None, "ret_gross": wg[f]["ret"] if f in wg else None,
-                                    "matched_ret": None if arm == "spy_bh" else w["matched_ret"],
-                                    "matched_ret_stress": None if arm == "spy_bh" or f not in ws else ws[f]["matched_ret"],
+                                    "matched_ret": None if arm == "spy_bh" or w["matched_inconclusive"] else w["matched_ret"],
+                                    "matched_ret_stress": None if arm == "spy_bh" or f not in ws or w["matched_inconclusive"] else ws[f]["matched_ret"],
                                     "spy_ret": spy.get(f), "opened_by": w["opened_by"], "inconclusive": w["inconclusive"],
                                     "matched_inconclusive": w["matched_inconclusive"], "new_entries": w["new"]})
     return {"daily": daily, "trades": trades, "weekly": weekly_rows}

@@ -113,7 +113,7 @@
       "changed": [
         "Calendar: the NYSE calendar below, with 13:00 early closes; SPY's sessions must equal it or the run stops.",
         "C-2 is ranked per session from that session's own records with C-2's own conventions (eligible: not HIGH confidence, reliability below 80, an analyst target present); rank by target upside, highest first, then code; keep ceil(n/2). The day-level rank in v_c2_calls is never read.",
-        "Selections are frozen at the formation close from formation-close wealth and holdings: an issuer held at the formation is never bought at that open; a missing open leaves the slot in cash, never replaced; if a scheduled exit fails, the lowest-ranked new picks are dropped so that holdings never exceed eight and the sector cap holds.",
+        "Selections are frozen at the simulated pre-open cutoff, from the formation close's wealth and holdings: an issuer held at the formation is never bought at that open; a missing open leaves the slot in cash, never replaced; if a scheduled exit fails, the lowest-ranked new picks are dropped so that holdings never exceed eight and the sector cap holds.",
         "Matched SPY book: financing at an explicit 0% rate; its largest financing and exposure/wealth ratio are reported; a missing SPY open marks that week's matched leg unresolved. SPY held is a holding with its fee and net dividends.",
         "Equal-weight list: the two-slot budget is divided by the calls not already held.",
         "History books stop at the terminal execution open: exits there, everything valued at that open.",
@@ -128,7 +128,9 @@
         "History records: each record's fields are those of its first appearance in the archive; its analyst target comes from raw signal_history at each signal's earliest version (before a missing target is filtered), ignoring any signal stamped at or after the execution open; late records are counted and reported.",
         "Exits follow the research registry's lifecycle: missing sessions 1-9 locked at the last valid close; the tenth a provisional exit marked at D1 (D0 and D2 run for every affected arm); restored only by an executable open. A provisional exit never becomes exit cash here: a verified outage or a documented suspension cannot be told apart without a primary document, which this archive does not hold, so the mark stays (counted as a withheld final).",
         "Restoration and corporate actions: corporate-action events are applied first, provisional holdings included; terminal values and trade results use the same marks, and trade results reconcile to wealth.",
-        "Matched-book dividends are reckoned on units held overnight (queued sales included, delayed purchases excluded) before any queued trade executes."
+        "Matched-book dividends are reckoned on units held overnight (queued sales included, delayed purchases excluded) before any queued trade executes.",
+        "A corporate action keeps the holding at the effective mark it had when the action began (its scenario mark if provisional) until resolved.",
+        "Any unresolved matched leg, including a matched sale still queued at the end, suppresses that arm's matched return, selection, timing and matched drawdown in the report and withholds qualification."
       ],
       "unchanged": "The C-3 definition, the arms, the portfolio sizes and caps, the holding period, the costs and the promotion thresholds."
     }

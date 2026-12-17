@@ -93,6 +93,12 @@ The history replay uses two historical approximations, both labelled:
 4. **No exit cash without a document.** The archive holds no primary documents, so a verified outage or a documented suspension cannot be told apart from an exit. A provisional holding therefore keeps its mark, never becomes cash, and is counted as a withheld final.
 5. **Reporting and wording.** History late records are reported. The history's issuer identity is labelled code-level. Selection is worded as frozen at the simulated pre-open cutoff, from the wealth and holdings at the formation close.
 
+## ChatGPT's third recheck (two calculation corrections and one wording fix, all applied)
+
+1. **Corporate actions.** A holding keeps the effective mark it had when the action began until the action is resolved. For a provisional holding that is its scenario mark, and it is kept at every close and at the terminal open.
+2. **Unresolved matched legs.** Any unresolved matched leg suppresses the arm's matched return, selection, timing and matched drawdown in the report, and it withholds qualification. This includes a matched sale still queued at the end. The weekly matched returns of affected weeks are left empty.
+3. **Wording.** Every selection is now worded as frozen at the simulated pre-open cutoff.
+
 ## Files
 
 | File | What |
@@ -100,7 +106,7 @@ The history replay uses two historical approximations, both labelled:
 | `config/portfolio_evidence_v1.json` | 1.0.1, with the dated amendment. Pinned by SHA-256. |
 | `scripts/portfolio_evidence.py` | 1.0.1, new. |
 | `.github/workflows/portfolio_evidence.yml` | Runs Tuesday to Saturday at 07:17 UTC. Gate `TFB_PORTFOLIO_EVIDENCE` (default on). |
-| `tests/test_portfolio_evidence.py` | 22 tests (P1–P10), invented codes only. Of 31 mutations, 30 are caught. The survivor blanks the reconciliation diagnostic itself; the reconciliation property is tested directly. |
+| `tests/test_portfolio_evidence.py` | 23 tests (P1–P10), invented codes only. Of 33 mutations, 32 are caught. The survivor blanks the reconciliation diagnostic itself; the reconciliation property is tested directly. |
 | `.github/workflows/ci.yml` | 1.1.188, which runs the new tests. |
 | `scripts/verify_deployment.py` | Pin `portfolio_evidence 1.0.1`. |
 
