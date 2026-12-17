@@ -103,9 +103,9 @@ def test_r2_gate_on_queues_the_exact_payload(env, monkeypatch, capsys):
     _exhaust(api)
     assert sync._STAMP_REPAIR_QUEUE == [("Global_Markets", PAYLOAD)]
     out = capsys.readouterr().out
-    assert ("::warning::[STATUS-STAMP v6.76.0] stamp FAILED for Global_Markets after 4 attempt(s)"
+    assert ("::warning::[STATUS-STAMP v6.76.1] stamp FAILED for Global_Markets after 4 attempt(s)"
             in out)
-    assert "::notice::[STAMP-REPAIR v6.76.0] Global_Markets stamp queued for the end-of-run repair" in out
+    assert "::notice::[STAMP-REPAIR v6.76.1] Global_Markets stamp queued for the end-of-run repair" in out
 
 
 def test_r3_repair_writes_the_same_payload_after_waits(env, monkeypatch, capsys):
@@ -124,7 +124,7 @@ def test_r3_repair_writes_the_same_payload_after_waits(env, monkeypatch, capsys)
     assert out_map["Global_Markets"]["attempts"] == 2
     assert out_map["Global_Markets"]["where"] == "row 3"
     out = capsys.readouterr().out
-    assert ("::notice::[STAMP-REPAIR v6.76.0] Global_Markets _Status stamp written (row 3) "
+    assert ("::notice::[STAMP-REPAIR v6.76.1] Global_Markets _Status stamp written (row 3) "
             "after 2 repair attempt(s)") in out
     assert "still NOT written" not in out
     assert sync._STAMP_REPAIR_QUEUE == []
@@ -151,7 +151,7 @@ def test_r5_budget_ends_the_pass_with_nothing_written(env, monkeypatch, capsys):
     assert api.grid[2] == ["Global_Markets"]           # untouched
     assert out_map["Global_Markets"]["repaired"] is False
     out = capsys.readouterr().out
-    assert ("::warning::[STAMP-REPAIR v6.76.0] Global_Markets _Status stamp still NOT written "
+    assert ("::warning::[STAMP-REPAIR v6.76.1] Global_Markets _Status stamp still NOT written "
             "after 2 repair attempt(s)") in out
     assert "cohort mismatch" in out
 
@@ -210,9 +210,80 @@ def test_r9_end_of_run_call_order():
 
 
 def test_r10_version_pins():
-    assert sync.SCRIPT_VERSION == "6.76.0"          # 6.76.0 (2026-12-11): HOLDINGS-MASK + PF-TAIL; STAMP-REPAIR unchanged
+    assert sync.SCRIPT_VERSION == "6.76.1"          # 6.76.0 (2026-12-11): HOLDINGS-MASK + PF-TAIL; STAMP-REPAIR unchanged
     src = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("run_dashboard_sync", "6.76.0", "dashboard sync")' in src
+    assert '("run_dashboard_sync", "6.76.1", "dashboard sync")' in src
     head = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")[:8200]                  # 6.76.0: one more section above
     assert "v6.72.0 - a _Status stamp that times out is written again at the end of the" in head
     assert "v6.71.0 - FW-2 keeps a witnessed row whose P/E is only stale (2026-10-29)" in head
+
+
+# 6.76.1. The Last Updated cells are separate from the _Status receipt.
+@pytest.mark.parametrize("stamp,riyadh,expected", [
+    ("2026-12-17T20:12:35.134188+00:00", False, "2026-12-17T20:12:35.134188"),
+    ("2026-12-17T20:12:35Z", True, "2026-12-17T20:12:35"),
+    ("2026-12-18 01:12:35+03:00", False, "2026-12-17T22:12:35"),
+    ("2026-12-17T15:12:35-05:00", False, "2026-12-17T20:12:35"),
+    ("2026-12-17 20:12:35", False, "2026-12-17T20:12:35"),
+    ("2026-12-18 01:12", True, "2026-12-17T22:12:00"),
+    ("2026-12-17", False, "2026-12-17T00:00:00"),
+    (45000.5, True, "2023-03-15T09:00:00"),
+])
+def test_last_updated_clock(stamp, riyadh, expected):
+    assert sync._parse_stamp_cell(stamp, riyadh=riyadh).isoformat() == expected
+
+
+@pytest.mark.parametrize("stamp", [None, False, "", "2026-12-17T99:99:00",
+                                   "2026-12-17???", "2026-12-17T12:00+03:90"])
+def test_last_updated_rejects_bad_time(stamp):
+    assert sync._parse_stamp_cell(stamp) is None
+
+
+def test_last_updated_utc_freshness_and_order(monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+
+    class Page:
+        def read_values(self, book, sheet, a1):
+            return {
+                "A1:EZ45": [["Symbol", "Last Updated (UTC)"]],
+                "A2:A": [["NEW"], ["OLD"]],
+                "B2:B": [["2026-12-17T20:12:35.134188+00:00"],
+                         ["2026-12-17T19:25:43.095881+00:00"]],
+            }[a1]
+
+    args = Page(), "book", "Global_Markets"
+    monkeypatch.setattr(sync, "_utc_now", lambda: datetime(2026, 12, 17, 20, 17, tzinfo=timezone.utc))
+    assert sync._page_newest_stamp_age_h(*args) == pytest.approx(264.865812 / 3600)
+    stamps = sync._page_symbol_stamps(*args)
+    assert sync._order_symbols_oldest_first(["NEW", "OLD"], stamps) == ["OLD", "NEW"]
+
+    monkeypatch.setenv("TFB_SYNC_STALE_SKIP_RED", "1")
+    monkeypatch.setenv("TFB_SYNC_SKIP_MAX_STALE_H", "30")
+    task = SimpleNamespace(sheet_name=args[2], status="skipped", warnings=["guard"], rows_written=0, error="")
+    for hour, expected in [(7, "skipped"), (22, "skipped")]:
+        monkeypatch.setattr(sync, "_utc_now", lambda: datetime(2026, 12, 18, hour, tzinfo=timezone.utc))
+        sync._apply_stale_skip_escalation([task], *args[:2])
+        assert task.status == expected
+    monkeypatch.setattr(sync, "_utc_now", lambda: datetime(2026, 12, 19, 3, tzinfo=timezone.utc))
+    sync._apply_stale_skip_escalation([task], *args[:2])
+    assert task.status == "failed"
+
+
+def test_last_updated_mixed_riyadh_page_and_survivor(monkeypatch):
+    from datetime import datetime, timezone
+
+    headers = ["Symbol", "Last Updated (Riyadh)"]
+    stamps = [["2026-12-18 01:00:00"], ["2026-12-17T22:30:00Z"]]
+
+    class Page:
+        def read_values(self, book, sheet, a1):
+            return {"A1:EZ45": [headers], "A2:A": [["A"], ["B"]], "B2:B": stamps}[a1]
+
+    args = Page(), "book", "Global_Markets"
+    monkeypatch.setattr(sync, "_utc_now", lambda: datetime(2026, 12, 17, 23, 0, tzinfo=timezone.utc))
+    assert sync._page_newest_stamp_age_h(*args) == pytest.approx(0.5)
+    times = sync._page_symbol_stamps(*args)
+    assert times["A"] < times["B"]
+    rows = [["A", stamps[0][0]], ["B", stamps[1][0]]]
+    assert sync._name_dedup_survivors(headers, rows, 0, ["A", "B"]) == {"B"}

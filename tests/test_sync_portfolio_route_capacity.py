@@ -92,11 +92,11 @@ def test_c3_tracker_capacity_default():
 
 
 def test_v_version_pins():
-    assert sync.SCRIPT_VERSION == "6.76.0"                   # 6.74.0, 6.75.0 and 6.76.0 (HOLDINGS-MASK + PF-TAIL) moved the pins
+    assert sync.SCRIPT_VERSION == "6.76.1"                   # 6.74.0, 6.75.0 and 6.76.0 (HOLDINGS-MASK + PF-TAIL) moved the pins
     head = (_REPO / "scripts" / "run_dashboard_sync.py").read_text(encoding="utf-8")[:5700]
-    assert "DASHBOARD SYNC RUNNER (v6.76.0)" in head and "v6.73.0 - My_Portfolio is served by the enrichment" in head
+    assert "DASHBOARD SYNC RUNNER (v6.76.1)" in head and "v6.73.0 - My_Portfolio is served by the enrichment" in head
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("run_dashboard_sync", "6.76.0", "dashboard sync")' in vd
+    assert '("run_dashboard_sync", "6.76.1", "dashboard sync")' in vd
     assert '("track_performance", "6.56.0", "track performance")' in vd   # 2026-12-11: 6.55.1 -> 6.56.0 (pin only)
     assert re.search(r'^SCRIPT_VERSION = "6\.56\.0"', (_REPO / "scripts" / "track_performance.py")
                      .read_text(encoding="utf-8"), re.M)
