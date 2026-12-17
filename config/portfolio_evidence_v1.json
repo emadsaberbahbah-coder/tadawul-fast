@@ -26,7 +26,7 @@
     "when": "The last US session of each calendar week (Monday to Friday) is a formation.",
     "execution": "At the next session's open.",
     "inconclusive": "A formation whose own session has a missing capture makes no new entry in any recommendation arm; C-3 also needs captures on all five sessions it reads. Inconclusive formations are recorded and counted.",
-    "selection": "Picks are frozen at the formation close (before the next open), from that close's wealth and holdings; the execution open only fills them under its constraints."
+    "selection": "Picks are frozen at the simulated pre-open cutoff, from the formation close's wealth and holdings; the execution open only fills them under its constraints."
   },
   "arms": {
     "champion": "Every US buy call of the formation session, ranked by target upside (highest first; none last), then by symbol.",
@@ -114,7 +114,6 @@
         "Calendar: the NYSE calendar below, with 13:00 early closes; SPY's sessions must equal it or the run stops.",
         "C-2 is ranked per session from that session's own records with C-2's own conventions (eligible: not HIGH confidence, reliability below 80, an analyst target present); rank by target upside, highest first, then code; keep ceil(n/2). The day-level rank in v_c2_calls is never read.",
         "Selections are frozen at the formation close from formation-close wealth and holdings: an issuer held at the formation is never bought at that open; a missing open leaves the slot in cash, never replaced; if a scheduled exit fails, the lowest-ranked new picks are dropped so that holdings never exceed eight and the sector cap holds.",
-        "Exits follow the research registry's lifecycle (missing sessions 1-9 locked at the last valid close; the tenth a provisional exit marked at D1; restored by a bar; final after 63 sessions without a bar, cash at the next execution open; a verified outage or suspension never creates exit cash). D0 and D2 are run beside D1 whenever a provisional exit occurs; in the forward record they and the adverse comparison are qualification vetoes.",
         "Matched SPY book: financing at an explicit 0% rate; its largest financing and exposure/wealth ratio are reported; a missing SPY open marks that week's matched leg unresolved. SPY held is a holding with its fee and net dividends.",
         "Equal-weight list: the two-slot budget is divided by the calls not already held.",
         "History books stop at the terminal execution open: exits there, everything valued at that open.",
@@ -123,11 +122,13 @@
         "Publication: member rows before their session row, which binds its run, member count and SHA-256; a reader stops on any mismatch. Bars and events of the forward period are frozen at first sight (switched off until the forward record starts).",
         "Isolation: with periods.forward_enabled false no run, scheduled or manual, freezes a session, bar or event, writes a forward row or issues a qualification verdict; the history reading is diagnostic only and carries no checks.",
         "Forward start: re-registered prospectively, by this amendment made on 17 Dec 2026, as the formation of 8 Jan 2027 (freezing from 4 Jan, execution 11 Jan); the 104-week calendar runs from it and cannot slide.",
-        "History records: each record's fields are those of its first appearance in the archive; the analyst target joined to it ignores any signal stamped at or after the execution open; late records are counted.",
         "Observations: a session is valid for valuation with a positive close and positive volume, and for execution only with a positive open as well.",
         "Matched book: a missing SPY open defers the matched trade to the next SPY open (never zero, never a later close) and leaves that week's matched leg unresolved.",
-        "Restoration: a holding whose bar returns on an execution day is restored before exits; terminal values and trade results use the same marks, and trade results reconcile to wealth; D0 and D2 are run for every affected arm.",
-        "Genuine differences compare the funded selections of C-3 and of C-2's list on the same book under the same execution constraints."
+        "Genuine differences compare the funded selections of C-3 and of C-2's list on the same book under the same execution constraints.",
+        "History records: each record's fields are those of its first appearance in the archive; its analyst target comes from raw signal_history at each signal's earliest version (before a missing target is filtered), ignoring any signal stamped at or after the execution open; late records are counted and reported.",
+        "Exits follow the research registry's lifecycle: missing sessions 1-9 locked at the last valid close; the tenth a provisional exit marked at D1 (D0 and D2 run for every affected arm); restored only by an executable open. A provisional exit never becomes exit cash here: a verified outage or a documented suspension cannot be told apart without a primary document, which this archive does not hold, so the mark stays (counted as a withheld final).",
+        "Restoration and corporate actions: corporate-action events are applied first, provisional holdings included; terminal values and trade results use the same marks, and trade results reconcile to wealth.",
+        "Matched-book dividends are reckoned on units held overnight (queued sales included, delayed purchases excluded) before any queued trade executes."
       ],
       "unchanged": "The C-3 definition, the arms, the portfolio sizes and caps, the holding period, the costs and the promotion thresholds."
     }

@@ -65,7 +65,7 @@ __version__ = "1.0.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "portfolio_evidence_v1.json"
-CONFIG_SHA256 = "fc7c113c7326cc257ed721caa930bc65ff79418bc3fc78e43dc7b6e0cdb437cd"  # config/portfolio_evidence_v1.json 1.0.1, literal
+CONFIG_SHA256 = "ac4930dfd3135ec663f5450e2b29635a6c94532ae9cdcdacbf2f66106a471454"  # config/portfolio_evidence_v1.json 1.0.1, literal
 QUERY_LABEL = "portfolio-evidence"
 UTC = _dt.timezone.utc
 NY = ZoneInfo("America/New_York")
@@ -513,7 +513,7 @@ def readjusted(frozen: Iterable[Dict[str, Any]], live: Iterable[Dict[str, Any]])
 
 
 # --------------------------------------------------------------------- the portfolio
-_HIDDEN = ("exit_exec", "missing", "mark", "last_px", "state", "m_units", "units", "val_px")
+_HIDDEN = ("exit_exec", "missing", "mark", "last_px", "state", "m_units", "units", "val_px", "withheld", "documented")
 
 
 def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Sequence[str], mem: Dict[str, Dict[str, Any]],
@@ -532,7 +532,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
     res: Dict[str, Any] = {"daily": [], "trades": [], "at_formation": {}, "meta": {f: {"inconclusive": False, "new": 0,
                                                                                     "matched_inconclusive": False} for f in order},
                            "flags": {"failed_exits": 0, "unfilled": 0, "dropped": 0, "provisional": 0, "restored": 0,
-                                     "final": 0, "corporate_actions": 0, "matched_inconclusive": 0, "max_financing": 0.0,
+                                     "final": 0, "final_withheld": 0, "corporate_actions": 0, "matched_inconclusive": 0, "max_financing": 0.0,
                                      "max_matched_exposure_ratio": 0.0}, "end": end}
     if not forms:
         return res
@@ -588,7 +588,26 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
 
     for d in days:
         spy_open, spy_close = bars.open(SPY, d), bars.close(SPY, d)
-        # 0) matched trades that waited for an SPY open
+        # 1) dividends and corporate actions on overnight holdings (held at the previous close), before anything trades
+        for p in pos.values():
+            ev = bars.event(p["symbol"], d)
+            if not ev or p["entry_date"] >= d or p["state"] == "corporate_action":
+                continue
+            if ev[0] == "corporate_action":                                       # provisional holdings included
+                p["state"] = "corporate_action"
+                fl["corporate_actions"] += 1
+            elif p["state"] in ("normal", "locked"):
+                net = ev[1] * p["shares"] * (1.0 - WITHHOLDING)
+                p["dividends"] += net
+                cash += net
+        sev = bars.event(SPY, d)
+        if sev and sev[0] == "dividend":                                          # units held overnight, queued sales included
+            m_cash += (sum(p["m_units"] for p in pos.values() if p["entry_date"] < d) + queued()) * sev[1] * (1.0 - WITHHOLDING)
+            if bh is not None and bh["entry_date"] < d:
+                net = bh["units"] * sev[1] * (1.0 - WITHHOLDING)
+                cash += net
+                bh["dividends"] += net
+        # 2) matched trades that waited for an SPY open
         if spy_open and m_queue:
             for kind, iss, amount, ef in m_queue:
                 if kind == "sell":
@@ -600,38 +619,24 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                     else:
                         m_cash += (amount / spy_open) * spy_open      # its stock already left: the units leave at once
             m_queue = []
-        # 1) dividends on overnight holdings (held at the previous close), and corporate actions
-        for p in pos.values():
-            ev = bars.event(p["symbol"], d)
-            if ev and p["entry_date"] < d and p["state"] not in ("provisional", "corporate_action"):
-                if ev[0] == "dividend":
-                    net = ev[1] * p["shares"] * (1.0 - WITHHOLDING)
-                    p["dividends"] += net
-                    cash += net
-                else:
-                    p["state"] = "corporate_action"
-                    fl["corporate_actions"] += 1
-        sev = bars.event(SPY, d)
-        if sev and sev[0] == "dividend":
-            m_cash += sum(p["m_units"] for p in pos.values() if p["entry_date"] < d) * sev[1] * (1.0 - WITHHOLDING)
-            if bh is not None and bh["entry_date"] < d:
-                net = bh["units"] * sev[1] * (1.0 - WITHHOLDING)
-                cash += net
-                bh["dividends"] += net
-        # 2) an execution open: restorations, then exits (final, scheduled or late), then the frozen picks
+        # 3) an execution open: restorations, then exits (scheduled or late), then the picks frozen at the cutoff
         if d in exec_of:
             f = exec_of[d]
             if spy_open is None:
                 meta[f]["matched_inconclusive"] = True
                 fl["matched_inconclusive"] += 1
-            for p in pos.values():                                                 # a bar back today restores first
-                if p["state"] in ("locked", "provisional") and bars.close(p["symbol"], d) is not None:
+            for p in pos.values():                                                 # an executable open restores first
+                if p["state"] in ("locked", "provisional") and bars.open(p["symbol"], d) is not None:
                     if p["state"] == "provisional":
                         fl["restored"] += 1
                     p["state"], p["missing"] = "normal", 0
             for iss in sorted(pos):
                 p = pos[iss]
-                if p["state"] == "provisional" and p["missing"] >= MISSING_FINAL:
+                if p["state"] == "provisional" and p["missing"] >= MISSING_FINAL and not p.get("documented"):
+                    if not p.get("withheld"):                                     # an outage or a suspension cannot be told
+                        p["withheld"] = True                                      # apart: the mark stays, no exit cash
+                        fl["final_withheld"] += 1
+                elif p["state"] == "provisional" and p["missing"] >= MISSING_FINAL:
                     cash += p["shares"] * p["mark"]
                     m_sell(iss, p["m_units"], 0.0, spy_open, f)
                     closed(p, d, p["mark"], 0.0, "final")
@@ -694,7 +699,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                                  "holdings": len(pos) + (1 if bh else 0), "matched_wealth": mw,
                                  "matched_cash": None if arm == "spy_bh" else m_cash, "at_open": True})
             break
-        # 3) the close: the missing-session lifecycle, then valuation
+        # 4) the close: the missing-session lifecycle, then valuation
         for p in pos.values():
             if p["state"] == "corporate_action":
                 p["val_px"] = p["last_px"]
@@ -730,7 +735,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                              "locked": sum(p["shares"] * p["val_px"] for p in pos.values() if p["state"] != "normal"),
                              "holdings": len(pos) + (1 if bh else 0), "matched_wealth": mw,
                              "matched_cash": None if arm == "spy_bh" else m_cash, "at_open": False})
-        # 4) a formation close: record the wealth and freeze the next execution's picks
+        # 5) a formation close: record the wealth and freeze the next execution's picks (the simulated pre-open cutoff)
         if d in meta:
             res["at_formation"][d] = (w, mw if mw is not None else w)
             ex = forms[order.index(d)][1]
@@ -904,7 +909,8 @@ def _sym_ok(col: str) -> str:
 
 def sql_records(p: str, d: str, since: str) -> str:
     """Each US one-month buy record at its first appearance in the archive (its fields as first captured), with the
-    analyst targets C-2 joins to it: the first signal within 60 seconds after it and the latest in the 3 days before."""
+    analyst targets C-2 joins to it: the first signal within 60 seconds after it and the latest in the 3 days before,
+    each signal read from raw signal_history at its earliest version (before a missing target is filtered)."""
     return f"""WITH snaps AS (SELECT snapshot_date, captured_at, row_num, cells FROM `{p}.{d}.performance_log`
                 WHERE snapshot_date >= DATE_SUB(DATE '{since}', INTERVAL 7 DAY)),
 hdr AS (SELECT snapshot_date, row_num AS hrow, cells AS h FROM snaps WHERE 'Record ID' IN UNNEST(cells) AND 'Symbol' IN UNNEST(cells)
@@ -919,9 +925,20 @@ x AS (SELECT s.captured_at, s.row_num, `{p}.{d}.f_cell`(hdr.h, s.cells, 'Record 
 first AS (SELECT * FROM x WHERE record_id IS NOT NULL QUALIFY ROW_NUMBER() OVER (PARTITION BY record_id ORDER BY captured_at, row_num) = 1),
 rec AS (SELECT * FROM first WHERE horizon = '1M' AND recorded_at >= TIMESTAMP('{since}') AND ENDS_WITH(symbol, '.US')
         AND NOT REGEXP_CONTAINS(symbol, r'[=^]') AND rec IN ('BUY', 'STRONG BUY', 'ACCUMULATE')),
-sig AS (SELECT UPPER(TRIM(symbol)) AS symbol, recorded_at, target_upside_pp FROM `{p}.{d}.v_signal_history`
-        WHERE recorded_at >= TIMESTAMP_SUB(TIMESTAMP('{since}'), INTERVAL 4 DAY) AND target_upside_pp IS NOT NULL
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY UPPER(TRIM(symbol)), recorded_at ORDER BY snapshot_date) = 1),
+sig_raw AS (SELECT snapshot_date, captured_at, row_num, cells FROM `{p}.{d}.signal_history`
+            WHERE snapshot_date >= DATE_SUB(DATE '{since}', INTERVAL 7 DAY)),
+sig_hdr AS (SELECT snapshot_date, cells AS h FROM sig_raw WHERE row_num = 1),
+sig_x AS (SELECT r.captured_at, r.row_num, `{p}.{d}.f_cell`(h, r.cells, 'Snapshot ID') AS sid, `{p}.{d}.f_cell`(h, r.cells, 'Key') AS skey,
+                 `{p}.{d}.f_ts`(`{p}.{d}.f_cell`(h, r.cells, 'Recorded At (Riyadh)')) AS recorded_at,
+                 UPPER(TRIM(`{p}.{d}.f_cell`(h, r.cells, 'Symbol'))) AS symbol,
+                 `{p}.{d}.f_num`(`{p}.{d}.f_cell`(h, r.cells, 'Price')) AS price, `{p}.{d}.f_num`(`{p}.{d}.f_cell`(h, r.cells, 'Target Price')) AS target
+          FROM sig_raw AS r JOIN sig_hdr USING (snapshot_date) WHERE r.row_num > 1),
+sig AS (SELECT symbol, recorded_at, target_upside_pp FROM (
+          SELECT symbol, recorded_at, ROUND((SAFE_DIVIDE(target, price) - 1) * 100, 4) AS target_upside_pp FROM sig_x
+          WHERE symbol IS NOT NULL AND recorded_at >= TIMESTAMP_SUB(TIMESTAMP('{since}'), INTERVAL 4 DAY)
+          QUALIFY ROW_NUMBER() OVER (PARTITION BY IFNULL(sid, CONCAT(symbol, '|', IFNULL(skey, ''), '|', IFNULL(CAST(recorded_at AS STRING), '')))
+                                     ORDER BY captured_at, row_num) = 1)
+        WHERE target_upside_pp IS NOT NULL),
 after AS (SELECT r.record_id, s.recorded_at AS t, s.target_upside_pp AS u FROM rec AS r JOIN sig AS s
           ON s.symbol = r.symbol AND s.recorded_at >= r.recorded_at AND s.recorded_at <= TIMESTAMP_ADD(r.recorded_at, INTERVAL 60 SECOND)
           QUALIFY ROW_NUMBER() OVER (PARTITION BY r.record_id ORDER BY s.recorded_at) = 1),
@@ -1095,6 +1112,7 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
         "sessions": len(sessions), "records_outside_windows": unused, "new_frozen": new_frozen,
         "windows": {s: win[s] for s in new_frozen}, "new_bars": new_bars, "new_events": new_events,
         "late_records": sum(m.get("late", 0) for s, m in mem.items() if s >= FORWARD_FROM),
+        "history_late_records": sum(m.get("late", 0) for s, m in live.items() if s < FREEZE_FROM),
         "code_level_issuers": sum(1 for s, m in mem.items() if s >= FREEZE_FROM for v in m["names"].values()
                                   if v.get("issuer_basis") == "code-level"),
         "periods": {}}
@@ -1143,6 +1161,7 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
     rep: Dict[str, Any] = {"sessions": res["sessions"], "records_outside_windows": res["records_outside_windows"],
                            "sessions_frozen_now": len(res["new_frozen"]), "bars_frozen_now": len(res["new_bars"]),
                            "events_frozen_now": len(res["new_events"]), "forward_late_records": res["late_records"],
+                           "history_late_records": res["history_late_records"],
                            "code_level_issuers": res["code_level_issuers"], "periods": {}}
     for period, pr in res["periods"].items():
         forms, sims = pr["forms"], pr["sims"]
@@ -1193,6 +1212,7 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
         if period == "history":
             p["label"] = ("in-sample replay: diagnostic only, never evidence; session lists under the first-appearance vintage and "
                           "dividends credited at the ex-date (payment dates are not in the bars), both historical approximations")
+            p["issuer_identity"] = "code-level: the history identifies issuers by code"
             p["status"] = "final: ended at the terminal execution open" if pr["terminal"] else \
                 "interim: the terminal execution open (four formations after 11 Dec) has not occurred yet"
             p["c3_vs_c2"].pop("checks", None)

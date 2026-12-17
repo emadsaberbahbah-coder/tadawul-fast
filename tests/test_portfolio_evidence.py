@@ -251,34 +251,34 @@ def test_p6_sector_caps_and_the_genuine_difference_flag():
     assert sim4["meta"][forms4[1][0]]["differs"] is False
 
 
-def test_p6_registry_lifecycle_d0_d1_d2_restore_and_final():
+def test_p6_registry_lifecycle_d0_d1_d2_restore_and_no_exit_cash_without_a_document():
     days = sess("2026-09-04", "2027-01-29")
     forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
     i0 = days.index(forms[0][1])
-    gone = set(days[i0 + 1: i0 + 71])                                                          # 70 sessions without a bar
+    gone = set(days[i0 + 1:])                                                                  # the bars stop for good
     rows = [r for r in flat(["SPY.US", "ZQA.US"], days) if not (r["symbol"] == "ZQA.US" and r["date"] in gone)]
     spec = lambda d: {"ZQA.US": 1, "ZQX.US": None}  # noqa: E731
-    out = {}
-    for sc in ("D0", "D1", "D2"):
+    marks = {"D0": 10.0, "D1": 7.0, "D2": 0.0}                                                 # NYSE: last close less 30%
+    for sc, m in marks.items():
         sim, *_ = book("c2", spec, {}, rows, end_s="2027-01-29", entry={forms[0][0]}, scenario=sc, venues={"ZQA.US": "NYSE"})
         t = next(x for x in sim["trades"] if x["symbol"] == "ZQA.US")
-        out[sc] = (t["exit_rule"], t["exit_price"], sim["flags"])
-    assert out["D1"][0] == "final" and out["D1"][1] == pytest.approx(7.0)                      # NYSE: last close less 30%
-    assert out["D0"][1] == pytest.approx(10.0) and out["D2"][1] == 0.0
-    assert out["D1"][2]["provisional"] == 1 and out["D1"][2]["final"] == 1 and out["D1"][2]["failed_exits"] >= 1
-    execs = [e for _, e in forms]
-    final_day = next(e for e in execs if days.index(e) >= i0 + 1 + pe.MISSING_FINAL)          # 63 missing closes before that open
-    sim_d1, *_ = book("c2", spec, {}, rows, end_s="2027-01-29", entry={forms[0][0]}, venues={"ZQA.US": "NYSE"})
-    assert next(x for x in sim_d1["trades"] if x["symbol"] == "ZQA.US")["exit_date"] == final_day
-    short = set(days[i0 + 1: i0 + 10])                                                         # nine missing sessions: locked only
-    rows9 = [r for r in flat(["SPY.US", "ZQA.US"], days) if not (r["symbol"] == "ZQA.US" and r["date"] in short)]
-    sim9, *_ = book("c2", spec, {}, rows9, end_s="2027-01-29", entry={forms[0][0]})
-    assert sim9["flags"]["provisional"] == 0 and any(d["locked"] > 0 for d in sim9["daily"])
+        assert t["status"] == "provisional" and t["exit_rule"] is None                        # never cash: an outage cannot be ruled out
+        assert t["result"] == pytest.approx(t["shares"] * (m - 10.0) - t["entry_fee"])
+        assert sim["flags"]["provisional"] == 1 and sim["flags"]["final"] == 0 and sim["flags"]["final_withheld"] == 1
+        assert sim["daily"][-1]["cash"] == pytest.approx(sim["daily"][days.index(forms[0][1]) - days.index(forms[0][0])]["cash"])
+        assert sim["reconciliation_error"] < 1e-6
     back = set(days[i0 + 1: i0 + 21])                                                          # a bar returns after 20 sessions
     rows2 = [r for r in flat(["SPY.US", "ZQA.US"], days) if not (r["symbol"] == "ZQA.US" and r["date"] in back)]
     sim2, *_ = book("c2", spec, {}, rows2, end_s="2027-01-29", entry={forms[0][0]})
     t2 = next(x for x in sim2["trades"] if x["symbol"] == "ZQA.US")
     assert sim2["flags"]["restored"] == 1 and t2["exit_rule"] == "late" and t2["exit_price"] == 10.0
+    short = set(days[i0 + 1: i0 + 10])                                                         # nine missing sessions: locked only
+    rows9 = [r for r in flat(["SPY.US", "ZQA.US"], days) if not (r["symbol"] == "ZQA.US" and r["date"] in short)]
+    sim9, *_ = book("c2", spec, {}, rows9, end_s="2027-01-29", entry={forms[0][0]})
+    assert sim9["flags"]["provisional"] == 0 and any(d["locked"] > 0 for d in sim9["daily"])
+    afternoon = [dict(r, open=None) if r["symbol"] == "ZQA.US" and r["date"] == forms[4][1] else r for r in rows2]
+    sim10, *_ = book("c2", spec, {}, afternoon, end_s="2027-01-29", entry={forms[0][0]})
+    assert next(x for x in sim10["trades"] if x["symbol"] == "ZQA.US")["exit_date"] != forms[4][1]  # a close alone never restores at the open
 
 
 def test_p6_dividends_on_overnight_holdings_and_corporate_action_lock():
@@ -359,7 +359,7 @@ class Archive:
 
     def query(self, sql):
         self.sql.append(sql)
-        if "v_signal_history" in sql and "performance_log" in sql:
+        if "signal_history" in sql and "performance_log" in sql:
             return [dict(c) for c in self.calls]
         if "DISTINCT FORMAT_TIMESTAMP" in sql:
             return [{"captured_at": (CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")} for d in self.days]
@@ -508,3 +508,40 @@ def test_p10_genuine_differences_need_funded_selections():
     no_opens = [dict(r, open=None) if r["symbol"] != "SPY.US" and r["date"] == forms[1][1] else r for r in flat(ALL, days)]
     sim, *_ = book("c3", spec, {"ZQA.US": "F", "ZQB.US": "E", "ZQC.US": "I"}, no_opens)
     assert sim["meta"][forms[1][0]]["differs"] is False                                        # neither book could fund anything
+
+
+def test_p10_spy_dividend_entitlement_with_deferred_matched_trades_and_ca_on_provisional():
+    days = sess("2026-09-04", "2026-11-27")
+    forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
+    mem = mem_of({d: {"ZQA.US": 1, "ZQX.US": None} for d in days})
+    nxt = lambda d: days[days.index(d) + 1]  # noqa: E731
+    run = lambda rows, ev: pe.simulate("c2", forms, days, mem, pe.Bars(rows, ev), {}, {}, {}, {}, "gross", days[-1], {forms[0][0]})  # noqa: E731
+    flat_rows = flat(["SPY.US", "ZQA.US"], days)
+    # a delayed matched purchase (no SPY open at the entry) is not entitled to the next morning's SPY dividend
+    rows = [dict(r, open=None) if r["symbol"] == "SPY.US" and r["date"] == forms[0][1] else r for r in flat_rows]
+    base = run(rows, {})["daily"][-1]["matched_wealth"]
+    paid = run(rows, {"SPY.US": {nxt(forms[0][1]): ("dividend", 1.0)}})["daily"][-1]["matched_wealth"]
+    assert paid == pytest.approx(base)
+    # a delayed matched sale (no SPY open at the exit) was held overnight and is entitled
+    rows = [dict(r, open=None) if r["symbol"] == "SPY.US" and r["date"] == forms[4][1] else r for r in flat_rows]
+    sim = run(rows, {"SPY.US": {nxt(forms[4][1]): ("dividend", 1.0)}})
+    units = sim["trades"][0]["shares"] * 10.0 / 10.0
+    assert sim["daily"][-1]["matched_wealth"] - run(rows, {})["daily"][-1]["matched_wealth"] == pytest.approx(units * 0.7)
+    # a corporate action reaches a provisional holding too
+    i0 = days.index(forms[0][1])
+    gone = set(days[i0 + 1:])
+    rows = [r for r in flat_rows if not (r["symbol"] == "ZQA.US" and r["date"] in gone)]
+    sim = run(rows, {"ZQA.US": {days[i0 + 15]: ("corporate_action", 0.5)}})
+    assert sim["trades"][0]["status"] == "corporate_action" and sim["flags"]["corporate_actions"] == 1
+
+
+def test_p10_a_close_without_an_open_never_restores_at_the_open():
+    days = sess("2026-09-04", "2026-11-27")
+    forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
+    i0, ex = days.index(forms[0][1]), forms[4][1]
+    rows = [r for r in flat(["SPY.US", "ZQA.US"], days) if not (r["symbol"] == "ZQA.US" and days[i0] < r["date"] < ex)]
+    rows = [dict(r, open=None) if r["symbol"] == "ZQA.US" and r["date"] == ex else r for r in rows]   # an afternoon bar only
+    sim, *_ = book("c2", lambda d: {"ZQA.US": 1, "ZQX.US": None}, {}, rows, entry={forms[0][0]}, terminal=True, end=ex,
+                   venues={"ZQA.US": "NYSE"})
+    t = sim["trades"][0]
+    assert t["status"] == "provisional" and t["result"] == pytest.approx(t["shares"] * (7.0 - 10.0) - t["entry_fee"])

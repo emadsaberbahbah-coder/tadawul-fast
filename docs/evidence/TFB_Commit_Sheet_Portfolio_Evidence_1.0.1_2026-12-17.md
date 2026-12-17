@@ -85,6 +85,14 @@ The history replay uses two historical approximations, both labelled:
 5. **Genuine differences.** These compare funded selections on the same book under the same execution constraints.
 6. **Config and workflow text.** Stale dates were removed, and the history's issuer identity is labelled code-level. Calendar coverage into January 2029 is required before activation.
 
+## ChatGPT's second recheck (five corrections, all applied)
+
+1. **Signal vintage.** Analyst targets now come from raw `signal_history`, taking each signal at its earliest version before a missing target is filtered. Checked on the archive today: 805 records, 768 with a target in the following 60 seconds and 636 with one in the preceding three days. These are the same counts as before.
+2. **Restoration.** A holding is restored only by an executable open; a close alone never restores it at the open. Corporate actions are applied first, and they reach provisional holdings too.
+3. **Matched-book dividends.** SPY dividends are reckoned on units held overnight before any queued trade runs. Queued sales are included and delayed purchases are excluded.
+4. **No exit cash without a document.** The archive holds no primary documents, so a verified outage or a documented suspension cannot be told apart from an exit. A provisional holding therefore keeps its mark, never becomes cash, and is counted as a withheld final.
+5. **Reporting and wording.** History late records are reported. The history's issuer identity is labelled code-level. Selection is worded as frozen at the simulated pre-open cutoff, from the wealth and holdings at the formation close.
+
 ## Files
 
 | File | What |
@@ -92,7 +100,7 @@ The history replay uses two historical approximations, both labelled:
 | `config/portfolio_evidence_v1.json` | 1.0.1, with the dated amendment. Pinned by SHA-256. |
 | `scripts/portfolio_evidence.py` | 1.0.1, new. |
 | `.github/workflows/portfolio_evidence.yml` | Runs Tuesday to Saturday at 07:17 UTC. Gate `TFB_PORTFOLIO_EVIDENCE` (default on). |
-| `tests/test_portfolio_evidence.py` | 20 tests (P1–P10), invented codes only. Of 29 mutations, 28 are caught. The survivor blanks the reconciliation diagnostic itself; the reconciliation property is tested directly. |
+| `tests/test_portfolio_evidence.py` | 22 tests (P1–P10), invented codes only. Of 31 mutations, 30 are caught. The survivor blanks the reconciliation diagnostic itself; the reconciliation property is tested directly. |
 | `.github/workflows/ci.yml` | 1.1.188, which runs the new tests. |
 | `scripts/verify_deployment.py` | Pin `portfolio_evidence 1.0.1`. |
 
