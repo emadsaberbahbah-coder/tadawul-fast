@@ -5,19 +5,22 @@ WHY
 The research registry (config/research_registry_v1.json) needs two things the bars do not carry. Its cash
 rule is the US Treasury 4-week bill's coupon-equivalent yield, the last quote on or before each formation
 date, and before_the_run says the bill series is archived with its source and date. Its dollar volume is
-price as traded times shares as traded; the provider gives the volume adjusted for later splits, so the
-documented split events are needed to undo that (ChatGPT, 17 Dec 2026: documented split events are the
-primary source, jumps in the close are only a cross-check, and the provider's values are kept as given).
+price as traded times shares as traded; the provider reports volume adjusted for later splits (not on every
+split - the reconciliation found one where it was not), so the documented split events are needed
+(ChatGPT, 17 Dec 2026: documented split events are the primary source, jumps in the close only a
+cross-check, and the provider's values are kept as given, apart from any derived factor).
 
 WHAT IT COLLECTS (config/research_reference_v1.json)
   bills    the daily bill rates of every tenor the source gives, a calendar year a request, from
            bills.from_year to this year, from two sources:
              treasury  the US Treasury's own Daily Treasury Bill Rates feed (home.treasury.gov):
-                       the primary source (ChatGPT, 17 Dec 2026)
-             provider  the market-data provider's US Treasury bill-rates endpoint: an independent
-                       cross-check
-           Both are kept side by side. The comparison of every formation-date quote, and what
-           happens to a difference above one basis point, is the acceptance record's work.
+                       the primary source (ChatGPT, 17 Dec 2026). The registered cash series is its
+                       INDEX_DATE and ROUND_B1_YIELD_4WK_2 (the daily coupon equivalent), never the
+                       CS_4WK_YIELD_AVG average.
+             provider  the market-data provider's US Treasury bill-rates endpoint: a separate delivery
+                       channel of the same official data, a cross-check
+           The comparison of every formation-date quote, and what happens to a difference above one
+           basis point, is the acceptance record's work.
   splits   the provider's split events for every stock whose bars count (its latest 'ok' fetch in
            research_fetches), one request a name, the ratio kept as the text given.
 
@@ -25,29 +28,43 @@ DATA ONLY. Nothing here ranks a name, measures a return, computes a factor or te
 live reads these tables.
 
 WHAT IT WRITES (only with --write; every load is an append)
-  research_bill_rates         one row a source, date and tenor
-  research_split_events       one row a split event as the provider gives it
-  research_reference_raw      every answer exactly as downloaded, with the address asked (never the
-                              key), its SHA-256 and the time it arrived
-  research_reference_fetches  one row a request, written last: part, key (the year or the symbol),
-                              status, rows kept and dropped, first and last date, the address asked
-                              and the SHA-256 of the answer
+  research_reference_raw      every attempt of every page exactly as it arrived: the original bytes
+                              (base64), their SHA-256 and size, the HTTP status, the page and attempt
+                              numbers and the address asked (never the key) - a failed or refused
+                              attempt included
+  research_bill_rates         one row a source, date and tenor of an accepted answer
+  research_split_events       one row a split event of an accepted answer
+  research_reference_fetches  one row a request, written last so that it makes its rows count: part,
+                              key, status, rows kept, rows found malformed, first and last date, pages,
+                              the address and the answer's SHA-256 (one page: that page's SHA-256;
+                              several: the SHA-256 of their SHA-256s in page order, one a line)
 No code path truncates, replaces or deletes these tables.
 
 HOW A READER USES IT
 A key's rows are the rows whose fetch_id is that key's latest fetch with status 'ok' in
 research_reference_fetches - the rule of research_history.
 
+WHAT IS ACCEPTED (ChatGPT, 17 Dec 2026)
+  bills    an answer is 'ok' only when every day it holds is in the year asked, the days and tenors are
+           unique, every rate is a number or absent, at least one 4-week coupon equivalent is usable,
+           and - for the Treasury - each entry has an explicit INDEX_DATE agreeing with its QUOTE_DATE
+           where one is given. Anything else is 'unreadable', stores no rate and is read again: an
+           unknown layout never becomes a rate.
+  splits   an empty list is 'ok' with no event; the provider's 404 is 'no_data'; an answer that is not a
+           list is 'unreadable' and read again; a list with a malformed event or two events on one day
+           is 'quarantined': kept raw, no event stored, listed for review and not read again.
+The bytes are decoded as strict UTF-8: an answer that is not is 'unreadable', never repaired.
+
 RESUMES
   bills    a year is done for a source once it has an 'ok' fetch made more than complete_after_days
            after the year ended; until then (this year included) every run reads it again.
-  splits   a name is done once it has an 'ok' or 'no_data' splits fetch made after its latest 'ok' bars
-           fetch, so every split that could have adjusted its stored bars has been asked for.
-A run stops when the names are done, when its minutes are used, when the provider's daily budget would
-be passed, or when requests keep failing.
-
-'ok' WITH NO ROWS is an answer that is an empty list: the provider knows no split for that name. 'no_data'
-is the provider's 404. An answer that is not what the part expects is 'unreadable'; it is read again.
+  splits   a name is done once it has an 'ok', 'no_data' or 'quarantined' splits fetch made after its
+           latest 'ok' bars fetch, so every split that could have adjusted its stored bars has been asked
+           for. A final sweep runs on 1 Jan 2027, after the bars collector's last December run.
+THE BUDGET COUNTS REQUESTS. The provider's day is checked for the requests the run plans (provider bill
+years and split names); every attempt to the provider, a retry included, then uses one of them, and the
+run stops when they are used. The Treasury's feed is not the provider's and is not counted.
+A run also stops when its minutes are used or when requests keep failing.
 
 THE LOG prints counts and years only - never a symbol.
 
@@ -58,11 +75,15 @@ ENV: EODHD_API_KEY, GOOGLE_SHEETS_CREDENTIALS (the archive's service account), T
 TFB_BQ_DATASET, TFB_BQ_LOCATION, TFB_RESEARCH_REFERENCE, TFB_RESEARCH_EODHD_SHARE,
 TFB_RESEARCH_REFERENCE_MINUTES, GITHUB_RUN_ID, GITHUB_SHA.
 
-v1.0.0 (2026-12-17)  new.
+v1.0.0 (2026-12-17)  new. Before its first merge, ChatGPT's four corrections: year and layout checks
+                     with the verified Treasury element names; split conflicts and malformed answers
+                     quarantined; every page and attempt kept as original bytes; every provider attempt
+                     counted against the day's budget, and a final split sweep on 1 Jan 2027.
 """
 from __future__ import annotations
 
 import argparse
+import base64
 import datetime as _dt
 import hashlib
 import json
@@ -94,15 +115,17 @@ TREASURY_URL = "https://home.treasury.gov/resource-center/data-chart-center/inte
 UA = "TFB-research-reference/1.0"
 UTC = _dt.timezone.utc
 PARTS = ("bills_provider", "bills_treasury", "splits")
+SPLITS_DONE = ("ok", "no_data", "quarantined")
+CASH_TENOR = "4WK"
 
 _S, _I, _F = "STRING", "INTEGER", "FLOAT"
 _f = rh._f
 SCHEMA_BILLS = [
-    _f("source", _S, "REQUIRED", "provider or treasury"),
-    _f("date", "DATE", "REQUIRED", "the day the rate is for"),
+    _f("source", _S, "REQUIRED", "treasury or provider"),
+    _f("date", "DATE", "REQUIRED", "the day the rate is for (the Treasury's INDEX_DATE)"),
     _f("tenor", _S, "REQUIRED", "the bill's term as 4WK, 13WK and so on"),
-    _f("discount", _F, "NULLABLE", "the bank discount rate, percent, as given"),
-    _f("coupon", _F, "NULLABLE", "the coupon-equivalent (investment) yield, percent, as given"),
+    _f("discount", _F, "NULLABLE", "the bank discount rate of the day, percent, as given"),
+    _f("coupon", _F, "NULLABLE", "the coupon-equivalent (investment) yield of the day, percent, as given"),
     _f("avg_discount", _F, "NULLABLE", "the source's average discount rate where it gives one"),
     _f("avg_coupon", _F, "NULLABLE", "the source's average coupon equivalent where it gives one"),
     _f("maturity_date", "DATE", "NULLABLE", "the maturity of the bill quoted"),
@@ -121,15 +144,16 @@ SCHEMA_FETCHES = [
     _f("fetch_id", _S, "REQUIRED", "identity of the request; the rows it kept carry it"),
     _f("part", _S, "REQUIRED", "bills_provider, bills_treasury or splits"),
     _f("key", _S, "REQUIRED", "the year for bills, the provider's code with .US for splits"),
-    _f("status", _S, "REQUIRED", "ok, no_data, failed or unreadable"),
+    _f("status", _S, "REQUIRED", "ok, no_data, failed, unreadable or quarantined"),
     _f("http", _I, "NULLABLE", "the last HTTP status"),
-    _f("tries", _I, "NULLABLE", "requests made"),
+    _f("tries", _I, "NULLABLE", "attempts made, every page"),
     _f("rows", _I, "REQUIRED", "rows kept"),
-    _f("bad_rows", _I, "REQUIRED", "rows of the answer that were dropped"),
+    _f("bad_rows", _I, "REQUIRED", "problems found in the answer (an answer with any keeps no row)"),
     _f("first_date", "DATE", "NULLABLE", "the first date kept"),
     _f("last_date", "DATE", "NULLABLE", "the last date kept"),
-    _f("answer_bytes", _I, "NULLABLE", "size of the answer as downloaded"),
-    _f("answer_sha256", _S, "NULLABLE", "SHA-256 of the answer as downloaded"),
+    _f("pages", _I, "REQUIRED", "pages accepted"),
+    _f("answer_bytes", _I, "NULLABLE", "size of the accepted pages as they arrived"),
+    _f("answer_sha256", _S, "NULLABLE", "one page: its SHA-256; several: SHA-256 of their SHA-256s, a line each"),
     _f("source_url", _S, "REQUIRED", "the address asked, without the key"),
     _f("fetched_at", "TIMESTAMP", "REQUIRED", "when the answer arrived (UTC)"),
     _f("config_sha256", _S, "REQUIRED", "SHA-256 of the config file"),
@@ -141,22 +165,29 @@ SCHEMA_RAW = [
     _f("fetch_id", _S, "REQUIRED", "the request (research_reference_fetches)"),
     _f("part", _S, "REQUIRED", "bills_provider, bills_treasury or splits"),
     _f("key", _S, "REQUIRED", "the year for bills, the provider's code with .US for splits"),
+    _f("page", _I, "REQUIRED", "the page of the request, from 0"),
+    _f("attempt", _I, "REQUIRED", "the attempt of that page, from 1"),
     _f("source_url", _S, "REQUIRED", "the address asked, without the key"),
-    _f("body", _S, "REQUIRED", "the answer exactly as downloaded (a provider year's pages joined by a newline)"),
-    _f("body_sha256", _S, "REQUIRED", "SHA-256 of the body"),
-    _f("fetched_at", "TIMESTAMP", "REQUIRED", "when the answer arrived (UTC)"),
+    _f("http", _I, "NULLABLE", "the HTTP status of the attempt"),
+    _f("outcome", _S, "REQUIRED", "accepted, rejected or error"),
+    _f("body_b64", _S, "REQUIRED", "the bytes that arrived, base64; empty when none did"),
+    _f("body_bytes", _I, "REQUIRED", "how many bytes arrived"),
+    _f("body_sha256", _S, "REQUIRED", "SHA-256 of the bytes that arrived"),
+    _f("received_at", "TIMESTAMP", "REQUIRED", "when the attempt ended (UTC)"),
 ]
 TABLES = {
+    TABLE_RAW: (SCHEMA_RAW, None, ["part", "key"],
+                "Research reference: every attempt of every page as it arrived, original bytes and hash; "
+                "append-only"),
     TABLE_BILLS: (SCHEMA_BILLS, None, ["source", "tenor", "date"],
-                  "Research reference: daily US Treasury bill rates from two sources (research_reference.py). "
-                  "A year's rows are those of its latest 'ok' fetch; append-only"),
+                  "Research reference: daily US Treasury bill rates, the Treasury's feed (primary) and the "
+                  "provider's (cross-check) (research_reference.py). A year's rows are those of its latest 'ok' "
+                  "fetch; append-only"),
     TABLE_SPLITS: (SCHEMA_SPLITS, None, ["symbol", "date"],
                    "Research reference: the provider's split events as given (research_reference.py). "
                    "A symbol's rows are those of its latest 'ok' fetch; append-only"),
     TABLE_FETCHES: (SCHEMA_FETCHES, None, ["part", "key"],
                     "Research reference: one row a request, written after its rows; append-only"),
-    TABLE_RAW: (SCHEMA_RAW, None, ["part", "key"],
-                "Research reference: every answer exactly as downloaded, with its address and hash; append-only"),
 }
 
 
@@ -174,6 +205,10 @@ def load_config(path: Path = CONFIG_PATH) -> Tuple[Dict[str, Any], str]:
     return json.loads(data.decode("utf-8")), hashlib.sha256(data).hexdigest()
 
 
+def _stamp(t: _dt.datetime) -> str:
+    return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 _STAMP = re.compile(r"\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z?)?")
 
 
@@ -183,13 +218,24 @@ def _day(v: Any) -> Optional[str]:
     return rh.day_of(s[:10]) if _STAMP.fullmatch(s) else None
 
 
-def _num(v: Any) -> Optional[float]:
-    return rh.num(v)
+def _rate(v: Any) -> Tuple[bool, Optional[float]]:
+    """(well formed, value): absent or empty is well formed and None; a number is itself; anything else is not."""
+    if v is None or (isinstance(v, str) and not v.strip()):
+        return True, None
+    if isinstance(v, bool):
+        return False, None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return False, None
+    return (f == f and abs(f) < 1e6), (f if f == f and abs(f) < 1e6 else None)
 
 
 # --------------------------------------------------------------------- the sources
 class LiveSource:
-    """Both sources. Every answer comes back as {status, text, http, tries, bytes}; the key never does."""
+    """Both sources. Every request comes back as {status, pages, attempts, http, tries, url}: the accepted
+    pages as the bytes that arrived, and every attempt of every page with its bytes. The key never comes back.
+    `gate`, when set, is asked before every attempt to the provider; no means the day's budget is used."""
 
     def __init__(self, token: str, cfg: Dict[str, Any],
                  opener: Callable[..., Any] = ams._default_opener,
@@ -198,58 +244,76 @@ class LiveSource:
         self.token, self.opener, self.sleep = token, opener, sleep
         self.attempts = max(1, int(cap.get("attempts") or 3))
         self.max_bytes = int(cap.get("max_answer_bytes") or 20_000_000)
+        self.gate: Optional[Callable[[], bool]] = None
 
-    def _read(self, url: str, public: str, timeout: float, accept: str, check: Callable[[str], bool]) -> Dict[str, Any]:
-        status, text, http, tries = "failed", "", None, 0
-        for attempt in range(self.attempts):
-            tries += 1
+    def _page(self, url: str, timeout: float, accept: str, check: Callable[[str], bool], page: int,
+              gated: bool) -> Dict[str, Any]:
+        status, body, http = "failed", b"", None
+        attempts: List[Dict[str, Any]] = []
+        for attempt in range(1, self.attempts + 1):
+            if gated and self.gate is not None and not self.gate():
+                # the day's budget is used: no request is made. After a real attempt the answer stands as it is
+                # and the caller stops; before any, nothing happened and nothing is recorded.
+                if attempts:
+                    return {"status": status, "body": b"", "http": http, "attempts": attempts, "budget_used": True}
+                return {"status": "deferred", "body": b"", "http": http, "attempts": [], "budget_used": True}
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
+            raw, outcome = b"", "error"
             try:
                 with self.opener(req, timeout) as resp:
                     raw = resp.read(self.max_bytes + 1)
                 http = 200
                 if len(raw) > self.max_bytes:
-                    status, text = "unreadable", ""
-                    break
-                body = raw.decode("utf-8", "replace")
-                if check(body):
-                    status, text = "ok", body
-                    break
-                status, text = "unreadable", body          # kept for the raw archive, never parsed
+                    status, outcome = "unreadable", "rejected"
+                else:
+                    try:
+                        text = raw.decode("utf-8")
+                        good = check(text)
+                    except UnicodeDecodeError:
+                        good = False
+                    status, outcome = ("ok", "accepted") if good else ("unreadable", "rejected")
             except Exception as exc:  # noqa: BLE001 - the error text can carry the request; only its code is kept
                 http = getattr(exc, "code", None)
-                status = "failed"
-                if http == 404:
-                    status = "no_data"
-                    break
-            if attempt + 1 < self.attempts:
-                self.sleep(20.0 * (attempt + 1) if http == 429 else 1.5 * (attempt + 1))
-        return {"status": status, "text": text, "http": http, "tries": tries, "url": public}
+                status = "no_data" if http == 404 else "failed"
+                try:
+                    raw = exc.read(self.max_bytes) if hasattr(exc, "read") else b""
+                except Exception:  # noqa: BLE001
+                    raw = b""
+                raw = raw if isinstance(raw, bytes) else b""
+            attempts.append({"page": page, "attempt": attempt, "http": http, "outcome": outcome, "body": raw})
+            if status in ("ok", "no_data"):
+                body = raw
+                break
+            if attempt < self.attempts:
+                self.sleep(20.0 * attempt if http == 429 else 1.5 * attempt)
+        return {"status": status, "body": body, "http": http, "attempts": attempts}
 
     @staticmethod
-    def _is_json(body: str) -> bool:
+    def _is_json(text: str) -> bool:
         try:
-            json.loads(body)
+            json.loads(text)
             return True
         except ValueError:
             return False
 
-    def provider_bills(self, year: int, offset: int, limit: int) -> Dict[str, Any]:
+    def provider_bills(self, year: int, offset: int, limit: int, page: int = 0) -> Dict[str, Any]:
         args = {"filter[year]": str(year), "page[limit]": str(limit), "page[offset]": str(offset), "fmt": "json"}
         public = f"{asd.EODHD_API}/ust/bill-rates?{urllib.parse.urlencode(args)}"
         q = urllib.parse.urlencode(dict(args, api_token=self.token))
-        return self._read(f"{asd.EODHD_API}/ust/bill-rates?{q}", public, 90, "application/json", self._is_json)
+        return dict(self._page(f"{asd.EODHD_API}/ust/bill-rates?{q}", 90, "application/json", self._is_json,
+                               page, True), url=public)
 
     def treasury_bills(self, year: int) -> Dict[str, Any]:
         q = urllib.parse.urlencode({"data": "daily_treasury_bill_rates", "field_tdr_date_value": str(year)})
-        return self._read(f"{TREASURY_URL}?{q}", f"{TREASURY_URL}?{q}", 120, "application/xml, text/xml",
-                          lambda body: body.lstrip().startswith("<"))
+        url = f"{TREASURY_URL}?{q}"
+        return dict(self._page(url, 120, "application/xml, text/xml", lambda t: t.lstrip().startswith("<"), 0,
+                               False), url=url)
 
     def splits(self, code: str, start: str) -> Dict[str, Any]:
         path = f"{asd.EODHD_API}/splits/{urllib.parse.quote(code + '.US', safe='')}"
         public = f"{path}?{urllib.parse.urlencode({'from': start, 'fmt': 'json'})}"
         q = urllib.parse.urlencode({"from": start, "api_token": self.token, "fmt": "json"})
-        return self._read(f"{path}?{q}", public, 60, "application/json", self._is_json)
+        return dict(self._page(f"{path}?{q}", 60, "application/json", self._is_json, 0, True), url=public)
 
 
 # --------------------------------------------------------------------- parsing
@@ -257,9 +321,22 @@ _TENOR = re.compile(r"\d{1,2}WK")
 _RATIO = re.compile(r"\s*([0-9]+(?:\.[0-9]+)?)\s*/\s*([0-9]+(?:\.[0-9]+)?)\s*")
 
 
-def parse_provider_bills(pages: Sequence[str]) -> Tuple[List[Dict[str, Any]], int]:
-    """(rows, rows dropped) of the provider's answer pages. ValueError when a page is not the expected
-    object, or when the rows read differ from the total the answer states."""
+def _finish_bills(rows: List[Dict[str, Any]], problems: List[str], year: int) -> Tuple[List[Dict[str, Any]], List[str]]:
+    seen = set()
+    for r in rows:
+        if r["date"][:4] != str(year):
+            problems.append("a day outside the year asked")
+        if (r["date"], r["tenor"]) in seen:
+            problems.append("a day and tenor given twice")
+        seen.add((r["date"], r["tenor"]))
+    if not any(r["tenor"] == CASH_TENOR and r["coupon"] is not None for r in rows):
+        problems.append("no usable 4-week coupon equivalent")
+    return sorted(rows, key=lambda r: (r["date"], r["tenor"])), problems
+
+
+def parse_provider_bills(pages: Sequence[str], year: int) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """(rows, problems) of the provider's answer pages for `year`. Any problem means no row is kept.
+    ValueError when a page is not the expected object."""
     items: List[Any] = []
     total: Optional[int] = None
     for text in pages:
@@ -271,94 +348,102 @@ def parse_provider_bills(pages: Sequence[str]) -> Tuple[List[Dict[str, Any]], in
         if t is not None:
             total = int(t)
         items.extend(payload["data"])
+    problems: List[str] = []
     if total is not None and total != len(items):
-        raise ValueError(f"the bill-rates answer states {total} rows and gives {len(items)}")
-    rows: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    bad = 0
+        problems.append(f"the answer states {total} rows and gives {len(items)}")
+    rows = []
     for it in items:
-        day = _day(it.get("date")) if isinstance(it, dict) else None
-        tenor = str(it.get("tenor") or "").strip().upper() if isinstance(it, dict) else ""
-        disc, coup = (_num(it.get("discount")), _num(it.get("coupon"))) if isinstance(it, dict) else (None, None)
-        if day is None or not _TENOR.fullmatch(tenor) or (disc is None and coup is None):
-            bad += 1
+        if not isinstance(it, dict):
+            problems.append("a row that is not an object")
             continue
-        if (day, tenor) in rows:
-            bad += 1
-        rows[(day, tenor)] = {"date": day, "tenor": tenor, "discount": disc, "coupon": coup,
-                              "avg_discount": _num(it.get("avg_discount")), "avg_coupon": _num(it.get("avg_coupon")),
-                              "maturity_date": _day(it.get("maturity_date")),
-                              "cusip": rh.text_of(it.get("cusip"), 20)}
-    return [rows[k] for k in sorted(rows)], bad
+        day, tenor = _day(it.get("date")), str(it.get("tenor") or "").strip().upper()
+        checks = {k: _rate(it.get(k)) for k in ("discount", "coupon", "avg_discount", "avg_coupon")}
+        if day is None or not _TENOR.fullmatch(tenor) or not all(ok for ok, _ in checks.values()):
+            problems.append("a malformed row")
+            continue
+        rows.append({"date": day, "tenor": tenor, "discount": checks["discount"][1], "coupon": checks["coupon"][1],
+                     "avg_discount": checks["avg_discount"][1], "avg_coupon": checks["avg_coupon"][1],
+                     "maturity_date": _day(it.get("maturity_date")), "cusip": rh.text_of(it.get("cusip"), 20)})
+    return _finish_bills(rows, problems, year)
 
 
-_T_DISC = re.compile(r"ROUND_B1_CLOSE_(\d{1,2})WK_2")
-_T_COUP = re.compile(r"ROUND_B1_YIELD_(\d{1,2})WK_2")
-_T_MAT = re.compile(r"MATURITY_DATE_(\d{1,2})WK")
-_T_CUSIP = re.compile(r"CUSIP_(\d{1,2})WK")
-_T_AVG = re.compile(r"CS_(\d{1,2})WK_CLOSE_AVG")
+# The Treasury feed's elements inside m:properties, as ChatGPT read them on the live feed (17 Dec 2026, entry of
+# 2 Jan 2003): INDEX_DATE, QUOTE_DATE, ROUND_B1_CLOSE_4WK_2 (discount), ROUND_B1_YIELD_4WK_2 (coupon equivalent),
+# MATURITY_DATE_4WK, CUSIP_4WK, CS_4WK_CLOSE_AVG and CS_4WK_YIELD_AVG (the averages), one set a tenor.
+_T_FIELDS = (
+    (re.compile(r"ROUND_B1_CLOSE_(\d{1,2})WK_2"), "discount"),
+    (re.compile(r"ROUND_B1_YIELD_(\d{1,2})WK_2"), "coupon"),
+    (re.compile(r"CS_(\d{1,2})WK_CLOSE_AVG"), "avg_discount"),
+    (re.compile(r"CS_(\d{1,2})WK_YIELD_AVG"), "avg_coupon"),
+    (re.compile(r"MATURITY_DATE_(\d{1,2})WK"), "maturity_date"),
+    (re.compile(r"CUSIP_(\d{1,2})WK"), "cusip"),
+)
+_RATES = ("discount", "coupon", "avg_discount", "avg_coupon")
 
 
-def parse_treasury_bills(text: str) -> Tuple[List[Dict[str, Any]], int]:
-    """(rows, rows dropped) of the Treasury's XML feed: one row a day and tenor. ValueError when the
-    answer is not XML or holds no day at all."""
-    if "<!DOCTYPE" in text[:2000].upper() or "<!ENTITY" in text.upper():
+def parse_treasury_bills(text: str, year: int) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """(rows, problems) of the Treasury's XML feed for `year`: one row a day and issued tenor. Any problem means
+    no row is kept. ValueError when the answer is not XML, declares a document type, or holds no entry."""
+    if "<!DOCTYPE" in text[:4000].upper() or "<!ENTITY" in text.upper():
         raise ValueError("the Treasury answer declares a document type")
     root = ET.fromstring(text)
-    rows: Dict[Tuple[str, str], Dict[str, Any]] = {}
-    bad = days = 0
+    rows: List[Dict[str, Any]] = []
+    problems: List[str] = []
+    entries = 0
     for props in root.iter():
-        if not str(props.tag).endswith("}properties") and props.tag != "properties":
+        if not str(props.tag).endswith("}properties"):
             continue
-        days += 1
+        entries += 1
         fields = {str(c.tag).split("}")[-1]: (c.text or "").strip() for c in props}
-        named = [fields[k] for k in ("INDEX_DATE", "NEW_DATE", "RECORD_DATE", "QUOTE_DATE") if fields.get(k)]
-        other = [v for k, v in fields.items() if k.endswith("DATE") and not k.startswith("MATURITY") and v]
-        day = _day((named or other or [None])[0])
-        per: Dict[str, Dict[str, Any]] = {}
+        day = _day(fields.get("INDEX_DATE"))
+        if day is None:
+            problems.append("an entry without a readable INDEX_DATE")
+            continue
+        if fields.get("QUOTE_DATE") and _day(fields["QUOTE_DATE"]) != day:
+            problems.append("an entry whose QUOTE_DATE differs from its INDEX_DATE")
+            continue
+        per: Dict[str, Dict[str, str]] = {}
         for name, value in fields.items():
-            for rx, key in ((_T_DISC, "discount"), (_T_COUP, "coupon"), (_T_MAT, "maturity_date"),
-                            (_T_CUSIP, "cusip"), (_T_AVG, "avg_discount")):
+            for rx, key in _T_FIELDS:
                 m = rx.fullmatch(name)
                 if m:
                     per.setdefault(m.group(1) + "WK", {})[key] = value
-        if day is None:
-            bad += 1
-            continue
-        for tenor, vals in per.items():
-            disc, coup = _num(vals.get("discount")), _num(vals.get("coupon"))
-            if disc is None and coup is None:
+        for tenor, vals in sorted(per.items()):
+            checks = {k: _rate(vals.get(k)) for k in _RATES}
+            if not all(ok for ok, _ in checks.values()):
+                problems.append("a rate that is not a number")
+                continue
+            if checks["discount"][1] is None and checks["coupon"][1] is None:
                 continue                    # the tenor was not issued that day: not a row, not a fault
-            if (day, tenor) in rows:
-                bad += 1
-            rows[(day, tenor)] = {"date": day, "tenor": tenor, "discount": disc, "coupon": coup,
-                                  "avg_discount": _num(vals.get("avg_discount")), "avg_coupon": None,
-                                  "maturity_date": _day(vals.get("maturity_date")),
-                                  "cusip": rh.text_of(vals.get("cusip"), 20)}
-    if days == 0:
-        raise ValueError("the Treasury answer holds no day")
-    return [rows[k] for k in sorted(rows)], bad
+            rows.append({"date": day, "tenor": tenor, **{k: checks[k][1] for k in _RATES},
+                         "maturity_date": _day(vals.get("maturity_date")),
+                         "cusip": rh.text_of(vals.get("cusip"), 20) if vals.get("cusip") else None})
+    if entries == 0:
+        raise ValueError("the Treasury answer holds no entry")
+    return _finish_bills(rows, problems, year)
 
 
-def parse_splits(text: str) -> Tuple[List[Dict[str, Any]], int]:
-    """(events by date, rows dropped). An event needs a real date and a ratio of two numbers above zero.
-    ValueError when the answer is not a list."""
+def parse_splits(text: str) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """(events by date, problems). ValueError when the answer is not a list. A malformed event or two events on
+    one day is a problem: the answer is quarantined and keeps no event."""
     payload = json.loads(text)
     if not isinstance(payload, list):
         raise ValueError("the splits answer is not a list")
     kept: Dict[str, Dict[str, Any]] = {}
-    bad = 0
+    problems: List[str] = []
     for it in payload:
         day = _day(it.get("date")) if isinstance(it, dict) else None
         ratio = str(it.get("split") or "") if isinstance(it, dict) else ""
         m = _RATIO.fullmatch(ratio)
         new, old = (float(m.group(1)), float(m.group(2))) if m else (0.0, 0.0)
         if day is None or new <= 0 or old <= 0:
-            bad += 1
+            problems.append("a malformed event")
             continue
         if day in kept:
-            bad += 1
+            problems.append("two events on one day")
+            continue
         kept[day] = {"date": day, "split": ratio.strip()[:40], "new_shares": new, "old_shares": old}
-    return [kept[d] for d in sorted(kept)], bad
+    return [kept[d] for d in sorted(kept)], problems
 
 
 # --------------------------------------------------------------------- BigQuery
@@ -395,14 +480,15 @@ class Archive:
         return {int(r["key"]) for r in rows}
 
     def split_todo(self) -> List[str]:
-        """Symbols whose bars count and that have no splits fetch made after their latest 'ok' bars fetch."""
+        """Symbols whose bars count and that have no finished splits fetch made after their latest 'ok' bars fetch."""
         bars = (f"SELECT symbol, MAX(fetched_at) AS bars_at FROM {self.t(rh.TABLE_FETCHES)} "
                 "WHERE track = 'stock' AND status = 'ok' GROUP BY symbol")
         if not self.present(TABLE_FETCHES):
             sql = f"SELECT symbol FROM ({bars}) ORDER BY symbol"
         else:
+            done = ", ".join(f"'{s}'" for s in SPLITS_DONE)
             sp = (f"SELECT key AS symbol, MAX(fetched_at) AS sp_at FROM {self.t(TABLE_FETCHES)} "
-                  "WHERE part = 'splits' AND status IN ('ok', 'no_data') GROUP BY key")
+                  f"WHERE part = 'splits' AND status IN ({done}) GROUP BY key")
             sql = (f"SELECT b.symbol FROM ({bars}) b LEFT JOIN ({sp}) s USING (symbol) "
                    "WHERE s.sp_at IS NULL OR s.sp_at < b.bars_at ORDER BY b.symbol")
         out = [str(r["symbol"]) for r in self.q(sql)]
@@ -413,104 +499,145 @@ class Archive:
 
 
 # --------------------------------------------------------------------- one run
-def _fetch_row(part: str, key: str, ans: Dict[str, Any], rows: List[Dict[str, Any]], bad: int, status: str,
-               now: _dt.datetime, cfg_sha: str, run_id: str, commit: str) -> Dict[str, Any]:
-    dates = [r["date"] for r in rows]
-    text = ans.get("text") or ""
-    return {"fetch_id": f"rr-{part}-{uuid.uuid4().hex[:16]}", "part": part, "key": key, "status": status,
-            "http": ans.get("http"), "tries": ans.get("tries"), "rows": len(rows), "bad_rows": bad,
-            "first_date": min(dates) if dates else None, "last_date": max(dates) if dates else None,
-            "answer_bytes": len(text.encode("utf-8")) if text else None,
-            "answer_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest() if text else None,
-            "source_url": str(ans.get("url") or ""),
-            "fetched_at": now.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"), "config_sha256": cfg_sha,
-            "script_version": __version__, "code_commit": commit or None, "run_id": run_id or None}
+class Allowance:
+    """The provider requests a run may make: every attempt, a retry included, takes one."""
+
+    def __init__(self, n: int):
+        self.left, self.used = int(n), 0
+
+    def __call__(self) -> bool:
+        if self.left <= 0:
+            return False
+        self.left -= 1
+        self.used += 1
+        return True
 
 
-def _raw_row(fr: Dict[str, Any], ans: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The answer exactly as downloaded, beside its fetch row; None when nothing arrived."""
-    text = ans.get("text") or ""
-    if not text:
+def _sha(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def _answer_sha(pages: Sequence[bytes]) -> Optional[str]:
+    if not pages:
         return None
-    return {"fetch_id": fr["fetch_id"], "part": fr["part"], "key": fr["key"], "source_url": fr["source_url"],
-            "body": text, "body_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-            "fetched_at": fr["fetched_at"]}
+    if len(pages) == 1:
+        return _sha(pages[0])
+    return _sha("".join(_sha(p) + "\n" for p in pages).encode("ascii"))
+
+
+class Rows:
+    """What one run writes, in the order that keeps the archive readable: raw, rows, then fetch rows."""
+
+    def __init__(self, cfg_sha: str, run_id: str, commit: str, now_fn: Callable[[], _dt.datetime]):
+        self.cfg_sha, self.run_id, self.commit, self.now_fn = cfg_sha, run_id, commit, now_fn
+        self.raw: List[Dict[str, Any]] = []
+        self.data: List[Dict[str, Any]] = []
+        self.fetches: List[Dict[str, Any]] = []
+
+    def record(self, part: str, key: str, ans: Dict[str, Any], rows: List[Dict[str, Any]], problems: int,
+               status: str, extra: Dict[str, Any]) -> Dict[str, Any]:
+        fetch_id = f"rr-{part}-{uuid.uuid4().hex[:16]}"
+        now = _stamp(self.now_fn())
+        pages = ans.get("pages") or []
+        dates = [r["date"] for r in rows]
+        for a in ans.get("attempts") or []:
+            self.raw.append({"fetch_id": fetch_id, "part": part, "key": key, "page": a["page"],
+                             "attempt": a["attempt"], "source_url": str(ans.get("url") or ""), "http": a["http"],
+                             "outcome": a["outcome"], "body_b64": base64.b64encode(a["body"]).decode("ascii"),
+                             "body_bytes": len(a["body"]), "body_sha256": _sha(a["body"]), "received_at": now})
+        fr = {"fetch_id": fetch_id, "part": part, "key": key, "status": status, "http": ans.get("http"),
+              "tries": len(ans.get("attempts") or []), "rows": len(rows), "bad_rows": problems,
+              "first_date": min(dates) if dates else None, "last_date": max(dates) if dates else None,
+              "pages": len(pages) if status == "ok" else 0,
+              "answer_bytes": sum(len(p) for p in pages) if pages else None,
+              "answer_sha256": _answer_sha(pages), "source_url": str(ans.get("url") or ""), "fetched_at": now,
+              "config_sha256": self.cfg_sha, "script_version": __version__, "code_commit": self.commit or None,
+              "run_id": self.run_id or None}
+        self.data.extend(dict(r, **extra, fetch_id=fetch_id) for r in rows)
+        self.fetches.append(fr)
+        return fr
+
+    def flush(self, arc: Archive, data_table: str, write: bool) -> None:
+        if write and self.fetches:
+            if self.raw:
+                arc.append(TABLE_RAW, self.raw, self.run_id)
+            if self.data:
+                arc.append(data_table, self.data, self.run_id)
+            arc.append(TABLE_FETCHES, self.fetches, self.run_id)   # last: it makes the rows count
+        self.raw, self.data, self.fetches = [], [], []
 
 
 def _provider_year(source: Any, year: int) -> Dict[str, Any]:
-    """Every page of a provider year, as one answer whose text is the pages joined by a newline."""
-    pages, tries, limit, url = [], 0, 1000, ""
+    """Every page of a provider year; every attempt of every page is kept."""
+    pages: List[bytes] = []
+    attempts: List[Dict[str, Any]] = []
+    limit, url, http = 1000, "", None
     for page in range(20):
-        ans = source.provider_bills(year, page * limit, limit)
-        tries += ans.get("tries") or 0
-        url = url or str(ans.get("url") or "")
+        ans = source.provider_bills(year, page * limit, limit, page)
+        attempts.extend(ans.get("attempts") or [])
+        url, http = url or str(ans.get("url") or ""), ans.get("http")
         if ans["status"] != "ok":
-            return dict(ans, tries=tries, url=url, text="\n".join(pages + [ans.get("text") or ""]).strip("\n"))
-        pages.append(ans["text"])
-        body = json.loads(ans["text"])
+            return {"status": ans["status"], "pages": [], "attempts": attempts, "http": http, "url": url,
+                    "budget_used": bool(ans.get("budget_used"))}
+        pages.append(ans["body"])
+        body = json.loads(ans["body"].decode("utf-8"))
         data = body.get("data") if isinstance(body, dict) else None
         nxt = (body.get("links") or {}).get("next") if isinstance(body, dict) else None
         if not isinstance(data, list) or len(data) < limit or not nxt:
-            return {"status": "ok", "text": "\n".join(pages), "http": ans.get("http"), "tries": tries,
-                    "pages": pages, "url": url}
-    return {"status": "unreadable", "text": "\n".join(pages), "http": None, "tries": tries, "url": url}
+            return {"status": "ok", "pages": pages, "attempts": attempts, "http": http, "url": url}
+    return {"status": "unreadable", "pages": [], "attempts": attempts, "http": http, "url": url}
 
 
-def run_bills(arc: Archive, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, write: bool, limit: int,
-              now_fn: Callable[[], _dt.datetime], run_id: str, commit: str) -> Dict[str, int]:
-    b = cfg.get("bills") or {}
-    first, this_year = int(b.get("from_year") or 2002), now_fn().astimezone(UTC).year
-    after = int(b.get("complete_after_days") or 10)
-    counts = {"years": 0, "rows": 0, "failed": 0}
-    for src in b.get("sources") or []:
-        part = "bills_" + str(src)
-        if part not in PARTS:
-            raise ValueError("a bill source is not known")
-        done = arc.done_years(part, after) if write else set()
-        years = [y for y in range(first, this_year + 1) if y not in done]
-        if not write:
-            years = years[-(limit or 2):]
-        elif limit:
-            years = years[:limit]
-        rows_out, fetches, raws = [], [], []
+def _one_page(ans: Dict[str, Any]) -> Dict[str, Any]:
+    return dict(ans, pages=[ans["body"]] if ans["status"] == "ok" else [])
+
+
+def run_bills(arc: Archive, source: Any, *, cfg: Dict[str, Any], write: bool, limit: int,
+              now_fn: Callable[[], _dt.datetime], out: Rows, years_for: Dict[str, List[int]]) -> Dict[str, int]:
+    counts = {"years": 0, "rows": 0, "failed": 0, "deferred": 0}
+    for src, years in years_for.items():
+        part = "bills_" + src
         for y in years:
-            ans = _provider_year(source, y) if src == "provider" else source.treasury_bills(y)
-            rows, bad, status = [], 0, ans["status"]
+            ans = _provider_year(source, y) if src == "provider" else _one_page(source.treasury_bills(y))
+            if ans["status"] == "deferred":
+                counts["deferred"] += 1
+                _out(f"{part}: the day's budget is used; the next run carries on")
+                break
+            rows: List[Dict[str, Any]] = []
+            problems: List[str] = []
+            status = ans["status"]
             if status == "ok":
                 try:
-                    rows, bad = (parse_provider_bills(ans["pages"]) if src == "provider"
-                                 else parse_treasury_bills(ans["text"]))
-                    if not rows:
-                        status = "no_data" if not bad else "unreadable"
+                    texts = [p.decode("utf-8") for p in ans["pages"]]
+                    rows, problems = (parse_provider_bills(texts, y) if src == "provider"
+                                      else parse_treasury_bills(texts[0], y))
                 except (ValueError, ET.ParseError):
-                    rows, bad, status = [], 0, "unreadable"
+                    rows, problems = [], ["the answer cannot be read"]
+                if problems:
+                    rows, status = [], "unreadable"
             if status in ("failed", "unreadable"):
                 counts["failed"] += 1
-            fr = _fetch_row(part, str(y), ans, rows, bad, status, now_fn(), cfg_sha, run_id, commit)
-            rows_out.extend(dict(r, source=src, fetch_id=fr["fetch_id"]) for r in rows)
-            fetches.append(fr)
-            raw = _raw_row(fr, ans)
-            if raw:
-                raws.append(raw)
+            out.record(part, str(y), ans, rows, len(problems), status, {"source": src})
             counts["years"] += 1
             counts["rows"] += len(rows)
-            _out(f"{part} {y}: {status}, {len(rows)} rows, {bad} dropped")
-        if write and fetches:
-            if raws:
-                arc.append(TABLE_RAW, raws, run_id)
-            if rows_out:
-                arc.append(TABLE_BILLS, rows_out, run_id)
-            arc.append(TABLE_FETCHES, fetches, run_id)       # last: it makes the rows count
+            _out(f"{part} {y}: {status}, {len(rows)} rows, {len(problems)} problems")
+            if ans.get("budget_used"):
+                _out(f"{part}: the day's budget is used; the next run carries on")
+                break
+        out.flush(arc, TABLE_BILLS, write)
     return counts
 
 
 def _budget_plan(budget: Optional[Callable[[int, float, str], Tuple[bool, str]]], want: int, cfg: Dict[str, Any],
-                 today: str) -> Tuple[int, str]:
-    if budget is None or want == 0:
-        return want, "no budget check"
+                 today: str) -> Tuple[Optional[int], str]:
+    if budget is None:
+        return None, "no budget check"
+    if want == 0:
+        return 0, "nothing to ask the provider"
     share = _share(cfg)
-    steps = [s for s in ((cfg.get("capture") or {}).get("budget_steps") or [want]) if s <= want] or [want]
-    for planned in [want] + [s for s in steps if s < want]:
+    steps = [s for s in ((cfg.get("capture") or {}).get("budget_steps") or []) if s < want]
+    why = ""
+    for planned in [want] + steps:
         ok, why = budget(planned, share, today)
         if ok:
             return planned, why
@@ -533,74 +660,49 @@ def _minutes(cfg: Dict[str, Any]) -> float:
     return v if v > 0 else 150.0
 
 
-def run_splits(arc: Archive, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, write: bool, limit: int,
-               now_fn: Callable[[], _dt.datetime], clock: Callable[[], float],
-               budget: Optional[Callable[[int, float, str], Tuple[bool, str]]], run_id: str,
-               commit: str) -> Dict[str, int]:
+def run_splits(arc: Archive, source: Any, *, cfg: Dict[str, Any], write: bool, todo: List[str],
+               clock: Callable[[], float], out: Rows) -> Dict[str, int]:
     cap = cfg.get("capture") or {}
     start = str((cfg.get("splits") or {}).get("from") or "1990-01-01")
-    todo = arc.split_todo()
-    _out(f"splits: {len(todo)} names to read")
-    if not write:
-        todo = todo[: int(cap.get("look_limit") or 25) if not limit else min(limit, 25)]
-    elif limit:
-        todo = todo[:limit]
-    planned, why = _budget_plan(budget, len(todo), cfg, now_fn().astimezone(UTC).strftime("%Y-%m-%d"))
-    _out(f"splits: budget {why}")
-    todo = todo[:planned]
-    counts = {"names": 0, "events": 0, "failed": 0, "no_data": 0, "stopped": 0}
+    counts = {"names": 0, "events": 0, "failed": 0, "no_data": 0, "quarantined": 0}
     chunk_rows = int(cap.get("chunk_rows") or 200000)
     stop_after, stop_share = int(cap.get("stop_after_failed") or 50), float(cap.get("stop_failed_share") or 0.2)
     deadline = clock() + _minutes(cfg) * 60.0
-    rows_out: List[Dict[str, Any]] = []
-    fetches: List[Dict[str, Any]] = []
-    raws: List[Dict[str, Any]] = []
-
-    def flush() -> None:
-        if write and fetches:
-            if raws:
-                arc.append(TABLE_RAW, raws, run_id)
-            if rows_out:
-                arc.append(TABLE_SPLITS, rows_out, run_id)
-            arc.append(TABLE_FETCHES, fetches, run_id)   # last: it makes the rows count
-        rows_out.clear()
-        fetches.clear()
-        raws.clear()
-
     for symbol in todo:
         if clock() > deadline:
-            counts["stopped"] = 1
             _out("splits: the run's minutes are used; the next run carries on")
             break
-        ans = source.splits(symbol[:-3], start)
-        rows, bad, status = [], 0, ans["status"]
+        ans = _one_page(source.splits(symbol[:-3], start))
+        if ans["status"] == "deferred":
+            _out("splits: the day's budget is used; the next run carries on")
+            break
+        rows: List[Dict[str, Any]] = []
+        problems: List[str] = []
+        status = ans["status"]
         if status == "ok":
             try:
-                rows, bad = parse_splits(ans["text"])
-                if bad and not rows:
-                    status = "unreadable"
+                rows, problems = parse_splits(ans["pages"][0].decode("utf-8"))
+                if problems:
+                    rows, status = [], "quarantined"
             except ValueError:
-                rows, bad, status = [], 0, "unreadable"
-        if status in ("failed", "unreadable"):
-            counts["failed"] += 1
-        if status == "no_data":
-            counts["no_data"] += 1
-        fr = _fetch_row("splits", symbol, ans, rows, bad, status, now_fn(), cfg_sha, run_id, commit)
-        rows_out.extend(dict(r, symbol=symbol, fetch_id=fr["fetch_id"]) for r in rows)
-        fetches.append(fr)
-        raw = _raw_row(fr, ans)
-        if raw:
-            raws.append(raw)
+                rows, problems, status = [], ["not a list"], "unreadable"
+        counts["failed"] += status in ("failed", "unreadable")
+        counts["no_data"] += status == "no_data"
+        counts["quarantined"] += status == "quarantined"
+        out.record("splits", symbol, ans, rows, len(problems), status, {"symbol": symbol})
         counts["names"] += 1
         counts["events"] += len(rows)
-        if len(rows_out) >= chunk_rows or len(fetches) >= 2000:
-            flush()
+        if ans.get("budget_used"):
+            _out("splits: the day's budget is used; the next run carries on")
+            break
+        if len(out.data) >= chunk_rows or len(out.fetches) >= 2000:
+            out.flush(arc, TABLE_SPLITS, write)
         if counts["failed"] >= stop_after and counts["failed"] >= stop_share * counts["names"]:
-            flush()
+            out.flush(arc, TABLE_SPLITS, write)
             raise RuntimeError(f"requests keep failing: {counts['failed']} of {counts['names']}")
-    flush()
+    out.flush(arc, TABLE_SPLITS, write)
     _out(f"splits: {counts['names']} names read, {counts['events']} events, {counts['no_data']} no data, "
-         f"{counts['failed']} failed or unreadable")
+         f"{counts['quarantined']} quarantined, {counts['failed']} failed or unreadable")
     return counts
 
 
@@ -609,16 +711,37 @@ def run(arc: Archive, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, part: s
         budget: Optional[Callable[[int, float, str], Tuple[bool, str]]], run_id: str, commit: str) -> int:
     if write:
         arc.ensure()
-    elif not all(arc.present(t) for t in (rh.TABLE_FETCHES,)):
+    elif not arc.present(rh.TABLE_FETCHES):
         _out("the research history is not there yet: nothing to read")
         return 0
+    b = cfg.get("bills") or {}
+    first, this_year = int(b.get("from_year") or 2002), now_fn().astimezone(UTC).year
+    years_for: Dict[str, List[int]] = {}
     if part in ("all", "bills"):
-        c = run_bills(arc, source, cfg=cfg, cfg_sha=cfg_sha, write=write, limit=limit, now_fn=now_fn,
-                      run_id=run_id, commit=commit)
+        for src in b.get("sources") or []:
+            if "bills_" + str(src) not in PARTS:
+                raise ValueError("a bill source is not known")
+            done = arc.done_years("bills_" + src, int(b.get("complete_after_days") or 10)) if write else set()
+            years = [y for y in range(first, this_year + 1) if y not in done]
+            years_for[src] = years[-(limit or 2):] if not write else (years[:limit] if limit else years)
+    todo: List[str] = []
+    if part in ("all", "splits"):
+        todo = arc.split_todo()
+        _out(f"splits: {len(todo)} names to read")
+        look = int((cfg.get("capture") or {}).get("look_limit") or 25)
+        todo = todo[:min(limit, look) if limit else look] if not write else (todo[:limit] if limit else todo)
+    want = len(years_for.get("provider", [])) + len(todo)
+    planned, why = _budget_plan(budget, want, cfg, now_fn().astimezone(UTC).strftime("%Y-%m-%d"))
+    _out(f"the provider: {why}")
+    source.gate = Allowance(planned) if planned is not None else None
+    out = Rows(cfg_sha, run_id, commit, now_fn)
+    if years_for:
+        c = run_bills(arc, source, cfg=cfg, write=write, limit=limit, now_fn=now_fn, out=out, years_for=years_for)
         _out(f"bills: {c['years']} source-years read, {c['rows']} rows, {c['failed']} failed or unreadable")
     if part in ("all", "splits"):
-        run_splits(arc, source, cfg=cfg, cfg_sha=cfg_sha, write=write, limit=limit, now_fn=now_fn, clock=clock,
-                   budget=budget, run_id=run_id, commit=commit)
+        run_splits(arc, source, cfg=cfg, write=write, todo=todo, clock=clock, out=out)
+    if source.gate is not None:
+        _out(f"the provider: {source.gate.used} requests made of {planned} allowed")
     if not write:
         _out("nothing was loaded (no --write)")
     return 0

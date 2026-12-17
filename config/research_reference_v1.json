@@ -9,7 +9,7 @@
       "provider"
     ],
     "primary": "treasury",
-    "note": "ChatGPT, 17 Dec 2026: the Treasury's own feed is the primary source and the provider an independent cross-check; which is read, and the tolerance between them, is the acceptance record's decision."
+    "note": "ChatGPT, 17 Dec 2026: the Treasury's own feed is the primary source; the provider is a separate delivery channel of the same official data, a cross-check. The registered cash series is the Treasury's INDEX_DATE and ROUND_B1_YIELD_4WK_2, never its average. The comparison and its tolerance are the acceptance record's work."
   },
   "splits": {
     "from": "1990-01-01"

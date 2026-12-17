@@ -3,20 +3,25 @@
 Every symbol here is invented (ZQ...). No real share appears, nothing is ranked and no factor is computed.
 
 F1   the config: the Treasury first and primary, the provider a cross-check, from 2002; sane limits
-F2   provider bills: one row a day and tenor; a total that does not match, or an answer that is not the object, is refused
-F3   Treasury bills: the feed's XML read by element name; an unissued tenor is no row; a declared document type is refused
-F4   splits: the ratio kept as given and read as new / old shares; a bad ratio is dropped; an empty list is no split
-F5   the sources: the key never comes back; 404 is no data; a wrong answer is unreadable and kept; a large one is refused
-F6   bills: every year from 2002 to this year that is not done, both sources; raw, then rows, then the fetch rows
+F2   provider bills: a year's answer is kept only when every day is in the year, days and tenors are unique, every
+     rate is a number and a 4-week coupon is there; otherwise no rate is kept
+F3   Treasury bills: the verified element names; the daily coupon, never the average; INDEX_DATE agrees with
+     QUOTE_DATE; an unknown layout keeps no rate
+F4   splits: the ratio kept as given; a malformed event or two on one day quarantines the answer; [] is no split
+F5   the sources: every attempt's bytes kept as they arrived; strict UTF-8; 404 is no data; the key never comes back
+F6   bills: every year from 2002 to this year not done, both sources; raw, then rows, then the fetch rows
 F7   bills: a year is done once fetched more than ten days after it ended; this year is read every run
-F8   splits: the names whose bars count and that have no splits fetch since; the budget, the minutes and the failure stop
-F9   splits: chunks - raw, rows, then the fetch rows that make them count
-F10  without --write a handful is read and nothing is created or loaded
-F11  the log names no symbol; a stop says where and names no symbol or key
-F12  main(): the switch, a missing key, --limit
-F13  the pin, the workflow and the append-only source
+F8   splits: the names whose bars count and have no finished splits fetch since; quarantined is finished
+F9   the budget counts every provider attempt; when it is used the run stops and records nothing it did not ask
+F10  splits: chunks - raw, rows, then the fetch rows; the minutes and the failure stop
+F11  without --write a handful is read and nothing is created or loaded
+F12  the log names no symbol; a stop says where and names no symbol or key
+F13  main(): the switch, a missing key, --limit
+F14  the pin, the workflow and the append-only source
 """
+import base64
 import datetime as dt
+import hashlib
 import io
 import json
 import re
@@ -44,57 +49,78 @@ def cfg(**capture):
     return c
 
 
-def provider_page(year, rows, total=None):
+def provider_page(year, rows, total=None, extra=None, nxt=None):
     data = [{"date": f"{year}-{m:02d}-02", "tenor": t, "discount": 4.1, "coupon": 4.2, "avg_discount": 4.0,
              "avg_coupon": 4.1, "maturity_date": f"{year}-{m:02d}-30", "cusip": "912797XX1"}
-            for m in range(1, rows + 1) for t in ("4WK", "13WK")]
-    return json.dumps({"meta": {"total": len(data) if total is None else total}, "data": data,
-                       "links": {"next": None}})
+            for m in range(1, rows + 1) for t in ("4WK", "13WK")] + list(extra or [])
+    return json.dumps({"meta": {"total": len(data) if total is None else total}, "data": data, "links": {"next": nxt}})
 
 
-def treasury_xml(year, days=2, extra=""):
-    entries = []
-    for d in range(1, days + 1):
-        entries.append(f"""<entry><content type="application/xml"><m:properties>
-<d:INDEX_DATE m:type="Edm.DateTime">{year}-01-{d + 1:02d}T00:00:00</d:INDEX_DATE>
-<d:ROUND_B1_CLOSE_4WK_2 m:type="Edm.Double">4.10</d:ROUND_B1_CLOSE_4WK_2>
-<d:ROUND_B1_YIELD_4WK_2 m:type="Edm.Double">4.19</d:ROUND_B1_YIELD_4WK_2>
-<d:MATURITY_DATE_4WK m:type="Edm.DateTime">{year}-01-30T00:00:00</d:MATURITY_DATE_4WK>
-<d:CUSIP_4WK>912797AA1</d:CUSIP_4WK>
+def entry(day, four=("1.16", "1.18"), avg=("1.16", "1.18"), quote=None, thirteen=("1.20", "1.22"), more=""):
+    q = quote if quote is not None else day
+    return f"""<entry><id>x</id><content type="application/xml"><m:properties>
+<d:INDEX_DATE m:type="Edm.DateTime">{day}T00:00:00</d:INDEX_DATE>
+<d:QUOTE_DATE m:type="Edm.DateTime">{q}T00:00:00</d:QUOTE_DATE>
+<d:ROUND_B1_CLOSE_4WK_2 m:type="Edm.Double">{four[0]}</d:ROUND_B1_CLOSE_4WK_2>
+<d:ROUND_B1_YIELD_4WK_2 m:type="Edm.Double">{four[1]}</d:ROUND_B1_YIELD_4WK_2>
+<d:MATURITY_DATE_4WK m:type="Edm.DateTime">{day[:4]}-01-30T00:00:00</d:MATURITY_DATE_4WK>
+<d:CUSIP_4WK>912795LW9</d:CUSIP_4WK>
+<d:CS_4WK_CLOSE_AVG m:type="Edm.Double">{avg[0]}</d:CS_4WK_CLOSE_AVG>
+<d:CS_4WK_YIELD_AVG m:type="Edm.Double">{avg[1]}</d:CS_4WK_YIELD_AVG>
 <d:ROUND_B1_CLOSE_6WK_2 m:type="Edm.Double" m:null="true"></d:ROUND_B1_CLOSE_6WK_2>
 <d:ROUND_B1_YIELD_6WK_2 m:type="Edm.Double" m:null="true"></d:ROUND_B1_YIELD_6WK_2>
-<d:ROUND_B1_CLOSE_13WK_2 m:type="Edm.Double">4.05</d:ROUND_B1_CLOSE_13WK_2>
-<d:ROUND_B1_YIELD_13WK_2 m:type="Edm.Double">4.15</d:ROUND_B1_YIELD_13WK_2>
-{extra}</m:properties></content></entry>""")
+<d:ROUND_B1_CLOSE_13WK_2 m:type="Edm.Double">{thirteen[0]}</d:ROUND_B1_CLOSE_13WK_2>
+<d:ROUND_B1_YIELD_13WK_2 m:type="Edm.Double">{thirteen[1]}</d:ROUND_B1_YIELD_13WK_2>
+{more}</m:properties></content></entry>"""
+
+
+def feed(*entries):
     return ('<?xml version="1.0" encoding="utf-8"?><feed xmlns="http://www.w3.org/2005/Atom" '
             'xmlns:d="http://schemas.microsoft.com/ado/2007/08/dataservices" '
             'xmlns:m="http://schemas.microsoft.com/ado/2007/08/dataservices/metadata">' + "".join(entries) + "</feed>")
 
 
+def treasury_xml(year, days=2):
+    return feed(*[entry(f"{year}-01-{d + 1:02d}") for d in range(1, days + 1)])
+
+
 class FakeSource:
+    """Answers as the live source gives them. Provider requests ask the gate first, as the live source does."""
+
     def __init__(self, splits=None, provider=None, treasury=None):
         self.splits_map = splits or {}
         self.provider_map = provider or {}
         self.treasury_map = treasury or {}
         self.calls = []
+        self.gate = None
 
-    @staticmethod
-    def _ans(v, url):
+    def _ans(self, v, url, gated, page=0):
+        if gated and self.gate is not None and not self.gate():
+            return {"status": "deferred", "body": b"", "http": None, "attempts": [], "url": url, "budget_used": True}
         if v in ("failed", "no_data", "unreadable"):
-            return {"status": v, "text": "", "http": 404 if v == "no_data" else 500, "tries": 1, "url": url}
-        return {"status": "ok", "text": v, "http": 200, "tries": 1, "url": url}
+            http = 404 if v == "no_data" else 500 if v == "failed" else 200
+            body = b"<html>bad</html>" if v == "unreadable" else b""
+            return {"status": v, "body": b"", "http": http, "url": url,
+                    "attempts": [{"page": page, "attempt": 1, "http": http, "outcome": "error" if v != "unreadable"
+                                  else "rejected", "body": body}]}
+        raw = v.encode("utf-8") if isinstance(v, str) else v
+        return {"status": "ok", "body": raw, "http": 200, "url": url,
+                "attempts": [{"page": page, "attempt": 1, "http": 200, "outcome": "accepted", "body": raw}]}
 
-    def provider_bills(self, year, offset, limit):
+    def provider_bills(self, year, offset, limit, page=0):
         self.calls.append(("provider", year))
-        return self._ans(self.provider_map.get(year, provider_page(year, 2)), f"https://p/bills?y={year}")
+        v = self.provider_map.get(year, provider_page(year, 2))
+        if isinstance(v, list):
+            v = v[page]
+        return self._ans(v, f"https://p/bills?y={year}&p={page}", True, page)
 
     def treasury_bills(self, year):
         self.calls.append(("treasury", year))
-        return self._ans(self.treasury_map.get(year, treasury_xml(year)), f"https://t/bills?y={year}")
+        return self._ans(self.treasury_map.get(year, treasury_xml(year)), f"https://t/bills?y={year}", False)
 
     def splits(self, code, start):
         self.calls.append(("splits", code))
-        return self._ans(self.splits_map.get(code, "[]"), f"https://p/splits/{code}.US")
+        return self._ans(self.splits_map.get(code, "[]"), f"https://p/splits/{code}.US", True)
 
 
 class Store:
@@ -111,7 +137,7 @@ class Store:
 
         class A(rf.Archive):
             def present(self, table):
-                return table == "research_fetches" or bool(st.created) and table in st.created
+                return table == "research_fetches" or table in st.created
 
             def ensure(self):
                 for t in rf.TABLES:
@@ -135,7 +161,7 @@ class Store:
 
             def split_todo(self):
                 done = {f["key"] for f in st.tables["research_reference_fetches"]
-                        if f["part"] == "splits" and f["status"] in ("ok", "no_data")}
+                        if f["part"] == "splits" and f["status"] in rf.SPLITS_DONE}
                 return [s for s in sorted(st.bars) if s not in done]
 
         return A(object(), "p", "d", "US")
@@ -163,55 +189,92 @@ def test_f1_the_config():
 
 # --------------------------------------------------------------------------- F2
 def test_f2_provider_bills():
-    rows, bad = rf.parse_provider_bills([provider_page(2024, 3)])
-    assert len(rows) == 6 and bad == 0
+    rows, problems = rf.parse_provider_bills([provider_page(2024, 3)], 2024)
+    assert len(rows) == 6 and problems == []
     assert rows[0] == {"date": "2024-01-02", "tenor": "13WK", "discount": 4.1, "coupon": 4.2, "avg_discount": 4.0,
                        "avg_coupon": 4.1, "maturity_date": "2024-01-30", "cusip": "912797XX1"}
-    with pytest.raises(ValueError, match="states 9 rows and gives 6"):
-        rf.parse_provider_bills([provider_page(2024, 3, total=9)])
     for bad_text in ("[]", '{"data": {}}', '"x"'):
         with pytest.raises(ValueError):
-            rf.parse_provider_bills([bad_text])
-    body = json.loads(provider_page(2024, 1))
-    body["data"] += [{"date": "x", "tenor": "4WK", "coupon": 1}, {"date": "2024-02-02", "tenor": "4 weeks", "coupon": 1},
-                     {"date": "2024-02-02", "tenor": "4WK"}, dict(body["data"][0])]
-    body["meta"]["total"] = len(body["data"])
-    rows, bad = rf.parse_provider_bills([json.dumps(body)])
-    assert len(rows) == 2 and bad == 4                         # three unusable rows and one repeat
+            rf.parse_provider_bills([bad_text], 2024)
+
+
+@pytest.mark.parametrize("page,why", [
+    (provider_page(2024, 3, total=9), "states 9 rows and gives 6"),
+    (provider_page(2025, 2), "outside the year"),                               # ChatGPT: 2025 days for 2024
+    (provider_page(2024, 1, extra=[{"date": "2024-01-02", "tenor": "4WK", "coupon": 4.2}]), "given twice"),
+    (provider_page(2024, 1, extra=[{"date": "x", "tenor": "4WK", "coupon": 1}]), "malformed"),
+    (provider_page(2024, 1, extra=[{"date": "2024-02-02", "tenor": "4 weeks", "coupon": 1}]), "malformed"),
+    (provider_page(2024, 1, extra=[{"date": "2024-02-02", "tenor": "4WK", "coupon": "N/A"}]), "malformed"),
+    (json.dumps({"meta": {"total": 1}, "data": [{"date": "2024-01-02", "tenor": "13WK", "coupon": 1}]}),
+     "no usable 4-week"),                                                       # ChatGPT: a year without the 4WK
+    (json.dumps({"meta": {"total": 1}, "data": ["x"]}), "not an object"),
+])
+def test_f2_a_problem_keeps_no_rate(page, why):
+    rows, problems = rf.parse_provider_bills([page], 2024)
+    assert any(why in p for p in problems), problems
 
 
 # --------------------------------------------------------------------------- F3
-def test_f3_treasury_bills():
-    rows, bad = rf.parse_treasury_bills(treasury_xml(2024, days=3))
-    assert bad == 0 and len(rows) == 6                          # 4WK and 13WK; the 6-week bill was not issued
-    first = rows[0]
-    assert first == {"date": "2024-01-02", "tenor": "13WK", "discount": 4.05, "coupon": 4.15, "avg_discount": None,
-                     "avg_coupon": None, "maturity_date": None, "cusip": None}
+def test_f3_treasury_bills_with_the_verified_element_names():
+    rows, problems = rf.parse_treasury_bills(feed(entry("2003-01-02")), 2003)
+    assert problems == []
     four = [r for r in rows if r["tenor"] == "4WK"][0]
-    assert four["coupon"] == 4.19 and four["discount"] == 4.1 and four["maturity_date"] == "2024-01-30"
-    assert four["cusip"] == "912797AA1"
-    other = treasury_xml(2024, days=1).replace("INDEX_DATE", "NEW_DATE")
-    assert rf.parse_treasury_bills(other)[0][0]["date"] == "2024-01-02"
+    assert four == {"date": "2003-01-02", "tenor": "4WK", "discount": 1.16, "coupon": 1.18, "avg_discount": 1.16,
+                    "avg_coupon": 1.18, "maturity_date": "2003-01-30", "cusip": "912795LW9"}
+    assert [r["tenor"] for r in rows] == ["13WK", "4WK"]                       # the 6-week bill was not issued
+
+
+def test_f3_the_daily_coupon_never_the_average():
+    """ChatGPT, 17 Dec: on 31 Dec 2003 the daily 4-week yield is 0.90 and the average 0.85."""
+    rows, problems = rf.parse_treasury_bills(feed(entry("2003-12-31", four=("0.88", "0.90"), avg=("0.83", "0.85"))),
+                                             2003)
+    four = [r for r in rows if r["tenor"] == "4WK"][0]
+    assert problems == [] and four["coupon"] == 0.90 and four["avg_coupon"] == 0.85 and four["discount"] == 0.88
+
+
+@pytest.mark.parametrize("text,why", [
+    (feed(entry("2025-01-02")), "outside the year"),
+    (feed(entry("2024-01-02", quote="2024-01-03")), "QUOTE_DATE differs"),          # ChatGPT: two dates, one item
+    (feed(entry("2024-01-02"), entry("2024-01-02")), "given twice"),
+    (feed(entry("2024-01-02").replace("INDEX_DATE", "SOME_DATE")), "without a readable INDEX_DATE"),
+    (feed(entry("2024-01-02", four=("", ""))), "no usable 4-week"),
+    (feed(entry("2024-01-02", thirteen=("x", "1.2"))), "not a number"),
+    (feed(entry("2024-01-02").replace("ROUND_B1_YIELD", "RATE").replace("ROUND_B1_CLOSE", "PRICE")), "no usable"),
+])
+def test_f3_an_unknown_layout_keeps_no_rate(text, why):
+    rows, problems = rf.parse_treasury_bills(text, 2024)
+    assert any(why in p for p in problems), problems
+
+
+def test_f3_answers_that_are_not_the_feed():
     with pytest.raises(ValueError, match="document type"):
-        rf.parse_treasury_bills('<!DOCTYPE x [<!ENTITY a "b">]><feed/>')
-    with pytest.raises(ValueError, match="no day"):
-        rf.parse_treasury_bills("<feed></feed>")
-    nodate = treasury_xml(2024, days=1).replace("INDEX_DATE", "SOMETHING")
-    assert rf.parse_treasury_bills(nodate) == ([], 1)
+        rf.parse_treasury_bills('<!DOCTYPE x [<!ENTITY a "b">]><feed/>', 2024)
+    with pytest.raises(ValueError, match="no entry"):
+        rf.parse_treasury_bills("<feed></feed>", 2024)
 
 
 # --------------------------------------------------------------------------- F4
 def test_f4_splits():
-    rows, bad = rf.parse_splits('[{"date": "2020-08-31", "split": "4.000000/1.000000"},'
-                                ' {"date": "2026-07-13", "split": "1.000000/10.000000"},'
-                                ' {"date": "2021-01-01", "split": "0/1"}, {"date": "", "split": "2/1"},'
-                                ' {"date": "2022-01-03", "split": "two for one"}]')
-    assert bad == 3
+    rows, problems = rf.parse_splits('[{"date": "2020-08-31", "split": "4.000000/1.000000"},'
+                                     ' {"date": "2026-07-13", "split": "1.000000/10.000000"}]')
+    assert problems == []
     assert rows == [{"date": "2020-08-31", "split": "4.000000/1.000000", "new_shares": 4.0, "old_shares": 1.0},
                     {"date": "2026-07-13", "split": "1.000000/10.000000", "new_shares": 1.0, "old_shares": 10.0}]
-    assert rf.parse_splits("[]") == ([], 0)
+    assert rf.parse_splits("[]") == ([], [])
     with pytest.raises(ValueError):
         rf.parse_splits('{"date": "2020-08-31"}')
+
+
+@pytest.mark.parametrize("text,why", [
+    ('[{"date": "2020-08-31", "split": "4/1"}, {"date": "2020-08-31", "split": "1/10"}]', "two events on one day"),
+    ('[{"date": "2020-08-31", "split": "4/1"}, {"date": "2021-01-01", "split": "0/1"}]', "malformed"),
+    ('[{"date": "", "split": "2/1"}]', "malformed"),
+    ('[{"date": "2022-01-03", "split": "two for one"}]', "malformed"),
+    ('["x"]', "malformed"),
+])
+def test_f4_conflicts_and_malformed_events_are_problems(text, why):
+    rows, problems = rf.parse_splits(text)
+    assert any(why in p for p in problems)
 
 
 # --------------------------------------------------------------------------- F5
@@ -223,36 +286,58 @@ class Resp(io.BytesIO):
         return False
 
 
-def test_f5_the_key_never_comes_back_and_answers_are_classified():
+def test_f5_every_attempt_is_kept_as_it_arrived_and_the_key_never_comes_back():
     seen = []
 
     def opener(req, timeout):
         seen.append(req.full_url)
         if "/splits/ZQN" in req.full_url:
-            raise urllib.error.HTTPError(req.full_url, 404, "nf", {}, None)
+            raise urllib.error.HTTPError(req.full_url, 404, "nf", {}, io.BytesIO(b'{"error":"nf"}'))
         if "/splits/ZQW" in req.full_url:
             return Resp(b"<html>not json</html>")
+        if "/splits/ZQU" in req.full_url:
+            return Resp(b'["\xff\xfe"]')                                       # not UTF-8: never repaired
         if "/splits/ZQL" in req.full_url:
             return Resp(b"[" + b" " * 100 + b"]")
-        if "home.treasury.gov" in req.full_url:
-            return Resp(treasury_xml(2024).encode())
         return Resp(b'[{"date": "2020-08-31", "split": "4/1"}]')
 
-    c = cfg(max_answer_bytes=50, attempts=2)
-    src = rf.LiveSource(KEY, c, opener=opener, sleep=lambda s: None)
+    src = rf.LiveSource(KEY, cfg(max_answer_bytes=50, attempts=2), opener=opener, sleep=lambda s: None)
     ok = src.splits("ZQA", "1990-01-01")
-    assert ok["status"] == "ok" and KEY not in json.dumps(ok) and "api_token" not in ok["url"]
+    assert ok["status"] == "ok" and ok["body"] == b'[{"date": "2020-08-31", "split": "4/1"}]'
     assert ok["url"] == "https://eodhd.com/api/splits/ZQA.US?from=1990-01-01&fmt=json"
-    assert KEY in seen[-1]                                      # the key is sent, never returned
-    assert src.splits("ZQN", "1990-01-01")["status"] == "no_data"
+    assert KEY in seen[-1] and KEY not in repr(ok)                             # sent, never returned
+    assert ok["attempts"] == [{"page": 0, "attempt": 1, "http": 200, "outcome": "accepted", "body": ok["body"]}]
+    nd = src.splits("ZQN", "1990-01-01")
+    assert nd["status"] == "no_data" and nd["attempts"][0]["body"] == b'{"error":"nf"}' and len(nd["attempts"]) == 1
     wrong = src.splits("ZQW", "1990-01-01")
-    assert wrong["status"] == "unreadable" and wrong["text"] == "<html>not json</html>" and wrong["tries"] == 2
+    assert wrong["status"] == "unreadable" and [a["body"] for a in wrong["attempts"]] == [b"<html>not json</html>"] * 2
+    bad = src.splits("ZQU", "1990-01-01")
+    assert bad["status"] == "unreadable" and bad["attempts"][0]["body"] == b'["\xff\xfe"]'   # the bytes, unchanged
     assert src.splits("ZQL", "1990-01-01")["status"] == "unreadable"
-    big = rf.LiveSource(KEY, cfg(), opener=opener, sleep=lambda s: None)
+    big = rf.LiveSource(KEY, cfg(), opener=lambda r, t: Resp(treasury_xml(2024).encode()), sleep=lambda s: None)
     t = big.treasury_bills(2024)
     assert t["status"] == "ok" and t["url"].startswith(rf.TREASURY_URL) and "field_tdr_date_value=2024" in t["url"]
     p = big.provider_bills(2024, 0, 1000)
     assert "filter%5Byear%5D=2024" in p["url"] and KEY not in p["url"]
+
+
+def test_f5_the_gate_is_asked_before_every_provider_attempt_and_never_for_the_treasury():
+    calls = []
+
+    def opener(req, timeout):
+        calls.append(req.full_url)
+        return Resp(b"<html>x</html>")
+
+    src = rf.LiveSource(KEY, cfg(attempts=3), opener=opener, sleep=lambda s: None)
+    src.gate = rf.Allowance(2)
+    ans = src.splits("ZQA", "1990-01-01")
+    assert len(calls) == 2 and ans["status"] == "unreadable" and ans["budget_used"] is True
+    assert len(ans["attempts"]) == 2
+    assert src.splits("ZQB", "1990-01-01") == {"status": "deferred", "body": b"", "http": None, "attempts": [],
+                                               "budget_used": True, "url": ans["url"].replace("ZQA", "ZQB")}
+    assert len(calls) == 2
+    assert src.treasury_bills(2024)["status"] == "ok"                          # not the provider: not counted
+    assert len(calls) == 3 and src.gate.used == 2 and src.gate.left == 0
 
 
 # --------------------------------------------------------------------------- F6
@@ -260,37 +345,61 @@ def test_f6_bills_every_year_both_sources_raw_then_rows_then_fetches(monkeypatch
     st = Store()
     src = FakeSource()
     assert go(st, monkeypatch, src, part="bills") == 0
-    assert [c for c in src.calls] == [("treasury", 2024), ("treasury", 2025), ("treasury", 2026),
-                                      ("provider", 2024), ("provider", 2025), ("provider", 2026)]
+    assert src.calls == [("treasury", 2024), ("treasury", 2025), ("treasury", 2026),
+                         ("provider", 2024), ("provider", 2025), ("provider", 2026)]
     assert st.order[:3] == [("research_reference_raw", 3), ("research_bill_rates", 12),
                             ("research_reference_fetches", 3)]
     f = st.tables["research_reference_fetches"]
     assert [x["part"] for x in f] == ["bills_treasury"] * 3 + ["bills_provider"] * 3
-    assert all(x["status"] == "ok" and KEY not in x["source_url"] for x in f)
+    assert all(x["status"] == "ok" and x["pages"] == 1 and x["bad_rows"] == 0 for x in f)
     assert [x["source_url"] for x in f] == [f"https://t/bills?y={y}" for y in (2024, 2025, 2026)] + \
-        [f"https://p/bills?y={y}" for y in (2024, 2025, 2026)]
+        [f"https://p/bills?y={y}&p=0" for y in (2024, 2025, 2026)]
     raw = st.tables["research_reference_raw"]
-    assert len(raw) == 6 and [r["fetch_id"] for r in raw] == [x["fetch_id"] for x in f]
-    assert [r["source_url"] for r in raw] == [x["source_url"] for x in f]
-    import hashlib
-    assert all(r["body_sha256"] == hashlib.sha256(r["body"].encode()).hexdigest() for r in raw)
-    assert all(x["answer_sha256"] == r["body_sha256"] for x, r in zip(f, raw))
+    assert [r["fetch_id"] for r in raw] == [x["fetch_id"] for x in f]
+    for r, x in zip(raw, f):
+        body = base64.b64decode(r["body_b64"])
+        assert r["body_sha256"] == hashlib.sha256(body).hexdigest() == x["answer_sha256"]
+        assert r["body_bytes"] == len(body) == x["answer_bytes"] and r["source_url"] == x["source_url"]
+        assert r["outcome"] == "accepted" and (r["page"], r["attempt"]) == (0, 1)
     bills = st.tables["research_bill_rates"]
     assert {b["source"] for b in bills} == {"treasury", "provider"} and len(bills) == 24
-    assert all(b["fetch_id"] in {x["fetch_id"] for x in f} for b in bills)
-    assert [k["name"] for k in rf.SCHEMA_BILLS] == list(bills[0]) or set(bills[0]) == {k["name"] for k in rf.SCHEMA_BILLS}
+    assert all(set(b) == {k["name"] for k in rf.SCHEMA_BILLS} for b in bills)
+    assert all(set(r) == {k["name"] for k in rf.SCHEMA_RAW} for r in raw)
+    assert all(set(x) == {k["name"] for k in rf.SCHEMA_FETCHES} for x in f)
 
 
-def test_f6_a_year_that_cannot_be_read_is_recorded_and_its_body_kept(monkeypatch):
+def test_f6_pages_are_kept_apart_and_hashed_apart(monkeypatch):
     st = Store()
-    src = FakeSource(treasury={2025: "<feed><broken"}, provider={2024: "failed"})
+    days = [(dt.date(2024, 1, 1) + dt.timedelta(days=i)).isoformat() for i in range(250)]
+    data = [{"date": d, "tenor": t, "discount": 4.1, "coupon": 4.2} for d in days
+            for t in ("4WK", "8WK", "13WK", "26WK")]                 # 1,000 rows: a full page, so the next is asked
+    body = {"meta": {"total": 1001}, "data": data, "links": {"next": "more"}}
+    last = {"meta": {"total": 1001}, "data": [{"date": "2024-12-30", "tenor": "26WK", "coupon": 4.0}],
+            "links": {"next": None}}
+    pages = [json.dumps(body), json.dumps(last)]
+    src = FakeSource(provider={2024: pages})
+    go(st, monkeypatch, src, c=cfg(), part="bills", limit=1)
+    f = [x for x in st.tables["research_reference_fetches"] if x["part"] == "bills_provider"][0]
+    raw = [r for r in st.tables["research_reference_raw"] if r["part"] == "bills_provider"]
+    assert [r["page"] for r in raw] == [0, 1] and f["pages"] == 2
+    digests = [hashlib.sha256(p.encode()).hexdigest() for p in pages]
+    assert [r["body_sha256"] for r in raw] == digests
+    assert f["answer_sha256"] == hashlib.sha256("".join(d + "\n" for d in digests).encode()).hexdigest()
+
+
+def test_f6_a_year_that_cannot_be_read_keeps_no_rate_and_its_bytes(monkeypatch):
+    st = Store()
+    src = FakeSource(treasury={2025: "<feed><broken"}, provider={2024: "failed", 2026: provider_page(2025, 2)})
     assert go(st, monkeypatch, src, part="bills") == 0
     f = {(x["part"], x["key"]): x for x in st.tables["research_reference_fetches"]}
     assert f[("bills_treasury", "2025")]["status"] == "unreadable" and f[("bills_treasury", "2025")]["rows"] == 0
     assert f[("bills_provider", "2024")]["status"] == "failed"
+    assert f[("bills_provider", "2026")]["status"] == "unreadable" and f[("bills_provider", "2026")]["bad_rows"] > 0
+    assert not [b for b in st.tables["research_bill_rates"] if b["fetch_id"] in
+                (f[("bills_treasury", "2025")]["fetch_id"], f[("bills_provider", "2026")]["fetch_id"])]
     raw = {(r["part"], r["key"]): r for r in st.tables["research_reference_raw"]}
-    assert raw[("bills_treasury", "2025")]["body"] == "<feed><broken"
-    assert ("bills_provider", "2024") not in raw                  # nothing arrived, nothing to keep
+    assert base64.b64decode(raw[("bills_treasury", "2025")]["body_b64"]) == b"<feed><broken"
+    assert raw[("bills_provider", "2024")]["outcome"] == "error"
 
 
 # --------------------------------------------------------------------------- F7
@@ -340,7 +449,8 @@ def test_f8_split_todo_query():
             return [{"symbol": "ZQA.US"}]
 
     assert A(object(), "p", "d", "US").split_todo() == ["ZQA.US"]
-    assert "s.sp_at IS NULL OR s.sp_at < b.bars_at" in seen[-1] and "status IN ('ok', 'no_data')" in seen[-1]
+    assert "s.sp_at IS NULL OR s.sp_at < b.bars_at" in seen[-1]
+    assert "status IN ('ok', 'no_data', 'quarantined')" in seen[-1]
     assert "track = 'stock' AND status = 'ok'" in seen[-1]
     assert A(object(), "p", "d", "US", present=False).split_todo() == ["ZQA.US"]
     assert "research_reference_fetches" not in seen[-1]
@@ -352,23 +462,28 @@ def test_f8_split_todo_query():
         B(object(), "p", "d", "US").split_todo()
 
 
-def test_f8_splits_are_read_once_and_kept_as_given(monkeypatch):
-    st = Store()
+def test_f8_splits_are_read_once_kept_as_given_and_conflicts_quarantined(monkeypatch):
+    st = Store(bars=("ZQA.US", "ZQB.US", "ZQC.US", "ZQD.US", "ZQE.US"))
     src = FakeSource(splits={"ZQA": '[{"date": "2020-08-31", "split": "4.000000/1.000000"}]', "ZQB": "no_data",
-                             "ZQC": "[]"})
+                             "ZQC": "[]", "ZQD": '[{"date": "2020-08-31", "split": "4/1"}, {"date": "2020-08-31",'
+                             ' "split": "1/10"}]', "ZQE": '{"not": "a list"}'})
     assert go(st, monkeypatch, src, part="splits") == 0
     ev = st.tables["research_split_events"]
     assert ev == [{"date": "2020-08-31", "split": "4.000000/1.000000", "new_shares": 4.0, "old_shares": 1.0,
                    "symbol": "ZQA.US", "fetch_id": ev[0]["fetch_id"]}]
     f = {x["key"]: x for x in st.tables["research_reference_fetches"]}
-    assert f["ZQA.US"]["status"] == "ok" and f["ZQB.US"]["status"] == "no_data" and f["ZQC.US"]["status"] == "ok"
-    assert f["ZQC.US"]["rows"] == 0
+    assert {k: v["status"] for k, v in f.items()} == {"ZQA.US": "ok", "ZQB.US": "no_data", "ZQC.US": "ok",
+                                                     "ZQD.US": "quarantined", "ZQE.US": "unreadable"}
+    assert f["ZQC.US"]["rows"] == 0 and f["ZQD.US"]["rows"] == 0 and f["ZQD.US"]["bad_rows"] == 1
+    raw = {r["key"]: r for r in st.tables["research_reference_raw"]}
+    assert b'"1/10"' in base64.b64decode(raw["ZQD.US"]["body_b64"])           # kept for review
     src2 = FakeSource()
     go(st, monkeypatch, src2, part="splits")
-    assert src2.calls == []                                     # all three are done
+    assert src2.calls == [("splits", "ZQE")]                                    # only the unreadable one again
 
 
-def test_f8_the_budget_the_minutes_and_the_failure_stop(monkeypatch):
+# --------------------------------------------------------------------------- F9
+def test_f9_the_budget_counts_every_provider_attempt(monkeypatch, capsys):
     st = Store(bars=[f"ZQ{i:03d}.US" for i in range(30)])
     asked = []
 
@@ -377,23 +492,35 @@ def test_f8_the_budget_the_minutes_and_the_failure_stop(monkeypatch):
         return (planned <= 10, f"{planned}")
     c = cfg(budget_steps=[20, 10, 5])
     src = FakeSource()
-    go(st, monkeypatch, src, c=c, part="splits", budget=budget)
-    assert asked == [30, 20, 10] and len(src.calls) == 10
-    go(st, monkeypatch, FakeSource(), c=c, part="splits", budget=lambda p, s, t: (False, "no"))
-    assert len(st.tables["research_reference_fetches"]) == 10
-    ticks = iter(range(0, 10_000, 60))
-    src3 = FakeSource()
-    go(st, monkeypatch, src3, c=cfg(max_minutes=2), part="splits", clock=lambda: float(next(ticks)))
-    assert 1 <= len(src3.calls) <= 3
-    st4 = Store(bars=[f"ZQ{i:03d}.US" for i in range(60)])
-    bad = FakeSource(splits={f"ZQ{i:03d}": "failed" for i in range(60)})
-    with pytest.raises(RuntimeError, match="requests keep failing"):
-        go(st4, monkeypatch, bad, c=cfg(stop_after_failed=5, stop_failed_share=0.5), part="splits")
-    assert len(st4.tables["research_reference_fetches"]) == 5   # what was read is kept
+    go(st, monkeypatch, src, c=c, part="all", budget=budget)
+    assert asked == [33, 20, 10]                                               # 3 provider years + 30 names
+    provider_calls = [x for x in src.calls if x[0] != "treasury"]
+    assert len(provider_calls) == 11                                           # 10 allowed, the 11th refused
+    assert len([x for x in st.tables["research_reference_fetches"] if x["part"] != "bills_treasury"]) == 10
+    assert len([x for x in src.calls if x[0] == "treasury"]) == 3              # the Treasury is not counted
+    assert "10 requests made of 10 allowed" in capsys.readouterr().err
+    st2 = Store()
+    go(st2, monkeypatch, FakeSource(), c=c, part="splits", budget=lambda p, s, t: (False, "no"))
+    assert st2.tables["research_reference_fetches"] == []
 
 
-# --------------------------------------------------------------------------- F9
-def test_f9_chunks_raw_rows_then_fetch_rows(monkeypatch):
+def test_f9_retries_use_the_allowance(monkeypatch):
+    calls = []
+
+    def opener(req, timeout):
+        calls.append(1)
+        return Resp(b"<html>x</html>")
+
+    st = Store(bars=[f"ZQ{i:03d}.US" for i in range(10)])
+    src = rf.LiveSource(KEY, cfg(attempts=3), opener=opener, sleep=lambda s: None)
+    go(st, monkeypatch, src, c=cfg(attempts=3, budget_steps=[]), part="splits", budget=lambda p, s, t: (p <= 10, "ok"))
+    assert len(calls) == 10                                                   # 10 allowed: 3 + 3 + 3 + 1
+    f = st.tables["research_reference_fetches"]
+    assert [x["tries"] for x in f] == [3, 3, 3, 1] and all(x["status"] == "unreadable" for x in f)
+
+
+# --------------------------------------------------------------------------- F10
+def test_f10_chunks_raw_rows_then_fetch_rows(monkeypatch):
     st = Store(bars=[f"ZQ{i:03d}.US" for i in range(5)])
     src = FakeSource(splits={f"ZQ{i:03d}": '[{"date": "2020-08-31", "split": "2/1"}]' for i in range(5)})
     go(st, monkeypatch, src, c=cfg(chunk_rows=2), part="splits")
@@ -402,27 +529,40 @@ def test_f9_chunks_raw_rows_then_fetch_rows(monkeypatch):
                         ("research_reference_raw", 1), ("research_split_events", 1), ("research_reference_fetches", 1)]
 
 
-# --------------------------------------------------------------------------- F10
-def test_f10_without_write_a_handful_is_read_and_nothing_loaded(monkeypatch, capsys):
+def test_f10_the_minutes_and_the_failure_stop(monkeypatch):
+    st = Store(bars=[f"ZQ{i:03d}.US" for i in range(30)])
+    ticks = iter(range(0, 10_000, 60))
+    src = FakeSource()
+    go(st, monkeypatch, src, c=cfg(max_minutes=2), part="splits", clock=lambda: float(next(ticks)))
+    assert 1 <= len(src.calls) <= 3
+    st4 = Store(bars=[f"ZQ{i:03d}.US" for i in range(60)])
+    bad = FakeSource(splits={f"ZQ{i:03d}": "failed" for i in range(60)})
+    with pytest.raises(RuntimeError, match="requests keep failing"):
+        go(st4, monkeypatch, bad, c=cfg(stop_after_failed=5, stop_failed_share=0.5), part="splits")
+    assert len(st4.tables["research_reference_fetches"]) == 5   # what was read is kept
+
+
+# --------------------------------------------------------------------------- F11
+def test_f11_without_write_a_handful_is_read_and_nothing_loaded(monkeypatch, capsys):
     st = Store(bars=[f"ZQ{i:03d}.US" for i in range(40)])
     src = FakeSource()
     assert go(st, monkeypatch, src, write=False) == 0
     assert st.created == [] and st.order == []
-    assert [c for c in src.calls if c[0] == "splits"].__len__() == 25
+    assert len([c for c in src.calls if c[0] == "splits"]) == 25
     assert [c for c in src.calls if c[0] != "splits"] == [("treasury", 2025), ("treasury", 2026),
                                                          ("provider", 2025), ("provider", 2026)]
     assert "nothing was loaded" in capsys.readouterr().err
 
 
-# --------------------------------------------------------------------------- F11
-def test_f11_the_log_names_no_symbol(monkeypatch, capsys):
+# --------------------------------------------------------------------------- F12
+def test_f12_the_log_names_no_symbol(monkeypatch, capsys):
     st = Store(bars=["ZQA.US", "ZQB_old.US"])
     go(st, monkeypatch, FakeSource(splits={"ZQB_old": "failed"}))
     err = capsys.readouterr().err
     assert "ZQA" not in err and "ZQB" not in err and err.count(f"[research_reference v{rf.__version__}]") >= 6
 
 
-def test_f11_a_stop_says_where_and_names_no_symbol_or_key(monkeypatch, capsys):
+def test_f12_a_stop_says_where_and_names_no_symbol_or_key(monkeypatch, capsys):
     monkeypatch.setenv("TFB_RESEARCH_REFERENCE", "on")
     monkeypatch.setenv("EODHD_API_KEY", KEY)
 
@@ -434,8 +574,8 @@ def test_f11_a_stop_says_where_and_names_no_symbol_or_key(monkeypatch, capsys):
     assert KEY not in err and "ZQA" not in err and "ZQB" not in err and "<symbol>" in err and "at " in err
 
 
-# --------------------------------------------------------------------------- F12
-def test_f12_main(monkeypatch, capsys):
+# --------------------------------------------------------------------------- F13
+def test_f13_main(monkeypatch, capsys):
     monkeypatch.setenv("TFB_RESEARCH_REFERENCE", "off")
     assert rf.main(["--write"]) == 0 and "off: nothing was read" in capsys.readouterr().err
     monkeypatch.setenv("TFB_RESEARCH_REFERENCE", "on")
@@ -444,21 +584,21 @@ def test_f12_main(monkeypatch, capsys):
     assert rf.main(["--limit", "-1"], source=FakeSource()) == 2
 
 
-def test_f12_limit_caps_each_part(monkeypatch):
+def test_f13_limit_caps_each_part(monkeypatch):
     st = Store(bars=[f"ZQ{i:03d}.US" for i in range(10)])
     src = FakeSource()
     go(st, monkeypatch, src, limit=1)
     assert src.calls == [("treasury", 2024), ("provider", 2024), ("splits", "ZQ000")]
 
 
-# --------------------------------------------------------------------------- F13
-def test_f13_pin_workflow_and_append_only_source():
+# --------------------------------------------------------------------------- F14
+def test_f14_pin_workflow_and_append_only_source():
     assert rf.__version__ == "1.0.0"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
     assert '("research_reference", "1.0.0",' in pins
     src = (ROOT / "scripts" / "research_reference.py").read_text(encoding="utf-8")
     assert src.count("asd.load(") == 1 and src.count('disposition="WRITE_APPEND"') == 1
-    for word in ("WRITE_TRUNCATE", "DELETE ", "TRUNCATE TABLE", "DROP TABLE"):
+    for word in ("WRITE_TRUNCATE", "DELETE ", "TRUNCATE TABLE", "DROP TABLE", 'decode("utf-8", "replace")'):
         assert word not in src
     for table, spec in rf.TABLES.items():
         assert spec[0] and spec[1] is None and "append-only" in spec[3], table
@@ -466,9 +606,10 @@ def test_f13_pin_workflow_and_append_only_source():
     yaml = pytest.importorskip("yaml")
     doc = yaml.safe_load(wf)
     on = doc.get("on", doc.get(True))
-    assert [c["cron"] for c in on["schedule"]] == ["41 3,15 18-31 12 *"]
+    assert [c["cron"] for c in on["schedule"]] == ["41 3,15 18-31 12 *", "41 2 1 1 *"]
     steps = doc["jobs"]["collect"]["steps"]
-    assert steps[0]["id"] == "window" and '"$(date -u +%Y)" != "2026"' in steps[0]["run"]
+    assert steps[0]["id"] == "window"
+    assert '"$(date -u +%Y)" != "2026" && "$(date -u +%F)" != "2027-01-01"' in steps[0]["run"]
     assert all(s["if"] == "steps.window.outputs.open == 'true'" for s in steps[1:])
     assert "scripts/research_reference.py" in wf and 'ARGS=(--part all --write)' in wf
     assert "contents: read" in wf and "contents: write" not in wf and "cancel-in-progress: false" in wf

@@ -10,8 +10,8 @@
 # scripts/research_reference.py v1.0.0 collects, from 2002, the Treasury's Daily
 #       Treasury Bill Rates and the provider's bill rates, a year a request, and
 #       the provider's split events for every stock whose bars count, a name a
-#       request. Every answer is archived as downloaded, with the address asked
-#       (never the key) and its SHA-256. It appends to four BigQuery research
+#       request. Every attempt of every page is archived as the bytes that
+#       arrived, with the address asked (never the key) and its SHA-256. It appends to four BigQuery research
 #       tables: research_bill_rates, research_split_events,
 #       research_reference_raw and research_reference_fetches. DATA ONLY:
 #       nothing is ranked, no factor or return is computed, NOTHING is written
@@ -22,7 +22,9 @@
 #       made after its latest bars fetch. A run stops when its minutes are used
 #       or the provider's daily budget would be passed.
 # SCHEDULE: twice a day from 18 to 31 Dec 2026, between the collector's runs,
-#       and in 2026 only (the first step checks the year).
+#       and a final split sweep on 1 Jan 2027 at 02:41 UTC, after the bars
+#       collector's last December run (31 Dec 19:23 UTC, at most 350 minutes).
+#       The first step closes every other date.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User, and the provider's key (EODHD_API_KEY).
 # GATE: armed here (TFB_RESEARCH_REFERENCE defaults to on); kill with the
@@ -35,6 +37,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch,
 on:
   schedule:
     - cron: "41 3,15 18-31 12 *"
+    - cron: "41 2 1 1 *"
   workflow_dispatch:
     inputs:
       part:
@@ -84,10 +87,10 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
         run: |
-          # A cron line has no year: without this the schedule would fire every December.
-          if [[ "${EVENT_NAME}" == "schedule" && "$(date -u +%Y)" != "2026" ]]; then
+          # A cron line has no year: without this the schedule would fire every December and January.
+          if [[ "${EVENT_NAME}" == "schedule" && "$(date -u +%Y)" != "2026" && "$(date -u +%F)" != "2027-01-01" ]]; then
             echo "open=false" >> "$GITHUB_OUTPUT"
-            echo "The schedule was for 18 to 31 Dec 2026 and has ended. Nothing is read." | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "The schedule was for 18 Dec 2026 to 1 Jan 2027 and has ended. Nothing is read." | tee -a "$GITHUB_STEP_SUMMARY"
           else
             echo "open=true" >> "$GITHUB_OUTPUT"
           fi
