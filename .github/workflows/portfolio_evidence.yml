@@ -13,11 +13,13 @@
 #       registered there as the sole confirmatory definition.
 # READ ONLY on the archive; research only. No page, pick, gate or order reads
 #       what it writes; promotion of any arm is the owner's decision alone, on
-#       the forward record (from the formation of 18 Dec 2026). The history
+#       the forward record (from the formation of 8 Jan 2027), which is held
+#       until the pre-open capture and the event archive exist. The history
 #       replay (4 Sep to 11 Dec) is in-sample and diagnostic only.
-# WRITES (append only): portfolio_evidence_sessions and _membership (the
-#       frozen list of each closed session from 18 Dec), _daily, _trades,
-#       _weekly, then _runs last; and the counts-only report as an artifact.
+# WRITES (append only): _daily, _trades and _weekly of the history, then
+#       _runs last; and the counts-only report as an artifact. The frozen
+#       tables (_membership, _sessions, _bars, _events) are written only once
+#       the forward record is switched on.
 #       The log, the summary and the report never hold a symbol.
 # SCHEDULE: Tuesday to Saturday at 07:17 UTC, after the 06:00 UTC bar capture
 #       has brought the previous US session's bars.

@@ -65,7 +65,7 @@ __version__ = "1.0.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "portfolio_evidence_v1.json"
-CONFIG_SHA256 = "96432d600ffedac141ccf69848469bd6a4d77790987cb97092afcd7ba2ccb360"  # config/portfolio_evidence_v1.json 1.0.1, literal
+CONFIG_SHA256 = "fc7c113c7326cc257ed721caa930bc65ff79418bc3fc78e43dc7b6e0cdb437cd"  # config/portfolio_evidence_v1.json 1.0.1, literal
 QUERY_LABEL = "portfolio-evidence"
 UTC = _dt.timezone.utc
 NY = ZoneInfo("America/New_York")
@@ -325,10 +325,11 @@ def assign(records: Iterable[Dict[str, Any]], sessions: Sequence[str], cal: Cale
         late[s] = late.get(s, 0) + (1 if is_late else 0)
         caps.setdefault(s, set()).add(t.isoformat())
         sym, rid = str(r["symbol"]).strip().upper(), str(r.get("record_id") or "")
+        up = record_upside(r, win[s][1])
+        el = up is not None and str(r.get("conf") or "").upper() != "HIGH" and (_num(r.get("rel")) or 0.0) < 80.0
         cur = raw.setdefault(s, {}).get(sym)
         if cur is None or (t, rid) >= (cur["recorded_at"], cur["record_id"]):
-            raw[s][sym] = {"eligible": _bool(r.get("eligible")), "upside": _num(r.get("target_upside_pp")),
-                           "record_id": rid, "recorded_at": t, "known_at": known}
+            raw[s][sym] = {"eligible": el, "upside": up, "record_id": rid, "recorded_at": t, "known_at": known}
     out: Dict[str, Dict[str, Any]] = {}
     for s, names in raw.items():
         w0, w1 = win[s]
@@ -340,6 +341,16 @@ def assign(records: Iterable[Dict[str, Any]], sessions: Sequence[str], cal: Cale
             rank_c2(names)
             out[s] = {"captures": len(caps[s]), "names": names, "late": late.get(s, 0)}
     return out, unused
+
+
+def record_upside(r: Dict[str, Any], cutoff: _dt.datetime) -> Optional[float]:
+    """C-2's analyst-target join, cut at the execution open: the first signal at or within 60 seconds after the record,
+    unless it is stamped at or after the cutoff; otherwise the latest signal in the three days before the record."""
+    if r.get("after_at") not in (None, "") and _ts(r["after_at"]) < cutoff and _num(r.get("after_upside")) is not None:
+        return _num(r["after_upside"])
+    if r.get("before_at") not in (None, "") and _num(r.get("before_upside")) is not None:
+        return _num(r["before_upside"])
+    return None
 
 
 def rank_c2(names: Dict[str, Dict[str, Any]]) -> None:
@@ -428,15 +439,16 @@ def whole_shares(budget: float, price: float, mult: float) -> int:
 
 
 class Bars:
-    """Valid bars (positive open, close and volume) by symbol and date, with dividend and corporate-action events.
-    A bar with no volume, or none at all, is a missing session."""
+    """Valid sessions by symbol and date, with dividend and corporate-action events. A session is valid for
+    valuation when its bar has a positive close and positive volume (the registry: a bar without traded volume, or
+    none at all, is a missing session); it is valid for execution when it also has a positive open."""
 
     def __init__(self, rows: Iterable[Dict[str, Any]], events: Optional[Dict[str, Dict[str, Tuple[str, float]]]] = None):
-        self.by: Dict[str, Dict[str, Tuple[float, float]]] = {}
+        self.by: Dict[str, Dict[str, Tuple[Optional[float], float]]] = {}
         for r in rows:
             o, c, v = _num(r.get("open")), _num(r.get("close")), _num(r.get("volume"))
-            if o and c and o > 0 and c > 0 and (v is None or v > 0):
-                self.by.setdefault(str(r["symbol"]).upper(), {})[str(r["date"])[:10]] = (o, c)
+            if c and c > 0 and v is not None and v > 0:
+                self.by.setdefault(str(r["symbol"]).upper(), {})[str(r["date"])[:10]] = (o if o and o > 0 else None, c)
         self.events = events or {}
 
     def open(self, sym: str, d: str) -> Optional[float]:
@@ -501,7 +513,7 @@ def readjusted(frozen: Iterable[Dict[str, Any]], live: Iterable[Dict[str, Any]])
 
 
 # --------------------------------------------------------------------- the portfolio
-_HIDDEN = ("exit_exec", "missing", "mark", "last_px", "state", "m_units", "units")
+_HIDDEN = ("exit_exec", "missing", "mark", "last_px", "state", "m_units", "units", "val_px")
 
 
 def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Sequence[str], mem: Dict[str, Dict[str, Any]],
@@ -528,21 +540,66 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
     days = [d for d in sessions if forms[0][0] <= d <= end]
     cash, m_cash = CAPITAL, CAPITAL
     pos: Dict[str, Dict[str, Any]] = {}          # by issuer
-    pending: Dict[str, Optional[List[Tuple[str, float]]]] = {}
+    pending: Dict[str, Dict[str, Any]] = {}
     spy_last: Optional[float] = None
     bh: Optional[Dict[str, Any]] = None
 
+    m_queue: List[Tuple[str, Optional[str], float, float]] = []    # matched trades waiting for an SPY open: (kind, issuer, amount, fee)
+
     def mark(p: Dict[str, Any]) -> float:
         return p["mark"] if p["state"] == "provisional" else p["last_px"]
+
+    def queued() -> float:
+        """Matched units sold but not yet executed: still held until an SPY open."""
+        return sum(amount for kind, _iss, amount, _ef in m_queue if kind == "sell")
 
     def closed(p: Dict[str, Any], d: str, px: float, ef: float, rule: str) -> None:
         res["trades"].append({k: v for k, v in p.items() if k not in _HIDDEN}
                              | {"exit_date": d, "exit_price": px, "exit_fee": ef, "status": "closed", "exit_rule": rule,
                                 "result": p["shares"] * px - ef - p["shares"] * p["entry_price"] - p["entry_fee"] + p["dividends"]})
 
+    def m_sell(iss: str, units: float, ef: float, spy_open: Optional[float], f: str) -> None:
+        nonlocal m_cash
+        if spy_open:
+            m_cash += units * spy_open - ef
+        else:                                                                      # never zero, never a later close
+            m_queue.append(("sell", iss, units, ef))
+            meta[f]["matched_inconclusive"] = True
+
+    def fund(picks: Sequence[Tuple[str, float]], d: str, cash_now: float) -> List[Tuple[str, str, float, int, float]]:
+        """The picks that fill at this open, under the open's constraints: (code, issuer, price, shares, fee)."""
+        out, held, cash_left = [], set(pos), cash_now
+        secs = [q["sector"] for q in pos.values()]
+        for sym, budget in picks:
+            iss, sec, px = issuers.get(sym, sym), sectors.get(sym, "Unknown"), bars.open(sym, d)
+            if px is None:
+                continue
+            if iss in held or (arm != "ew_universe" and (len(held) >= MAX_HOLDINGS or secs.count(sec) >= SECTOR_CAP)):
+                continue
+            n = whole_shares(min(budget, cash_left), px, mult)
+            if n < 1:
+                continue
+            ef = fee(n, px, mult)
+            cash_left -= n * px + ef
+            held.add(iss)
+            secs.append(sec)
+            out.append((sym, iss, px, n, ef))
+        return out
+
     for d in days:
         spy_open, spy_close = bars.open(SPY, d), bars.close(SPY, d)
-        spy_trade = spy_open or spy_close
+        # 0) matched trades that waited for an SPY open
+        if spy_open and m_queue:
+            for kind, iss, amount, ef in m_queue:
+                if kind == "sell":
+                    m_cash += amount * spy_open - ef
+                else:
+                    m_cash -= amount + ef
+                    if iss in pos:
+                        pos[iss]["m_units"] += amount / spy_open
+                    else:
+                        m_cash += (amount / spy_open) * spy_open      # its stock already left: the units leave at once
+            m_queue = []
         # 1) dividends on overnight holdings (held at the previous close), and corporate actions
         for p in pos.values():
             ev = bars.event(p["symbol"], d)
@@ -561,17 +618,22 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                 net = bh["units"] * sev[1] * (1.0 - WITHHOLDING)
                 cash += net
                 bh["dividends"] += net
-        # 2) an execution open: exits first (scheduled, late or final), then the picks frozen at the formation close
+        # 2) an execution open: restorations, then exits (final, scheduled or late), then the frozen picks
         if d in exec_of:
             f = exec_of[d]
             if spy_open is None:
                 meta[f]["matched_inconclusive"] = True
                 fl["matched_inconclusive"] += 1
+            for p in pos.values():                                                 # a bar back today restores first
+                if p["state"] in ("locked", "provisional") and bars.close(p["symbol"], d) is not None:
+                    if p["state"] == "provisional":
+                        fl["restored"] += 1
+                    p["state"], p["missing"] = "normal", 0
             for iss in sorted(pos):
                 p = pos[iss]
                 if p["state"] == "provisional" and p["missing"] >= MISSING_FINAL:
                     cash += p["shares"] * p["mark"]
-                    m_cash += p["m_units"] * (spy_trade or 0.0)
+                    m_sell(iss, p["m_units"], 0.0, spy_open, f)
                     closed(p, d, p["mark"], 0.0, "final")
                     fl["final"] += 1
                     del pos[iss]
@@ -579,12 +641,12 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                 if p["exit_exec"] is None or p["exit_exec"] > d:
                     continue
                 px = bars.open(p["symbol"], d)
-                if px is None or p["state"] in ("provisional", "corporate_action"):
+                if px is None or p["state"] != "normal":
                     fl["failed_exits"] += 1                                       # locked: retried at the next execution
                     continue
                 ef = fee(p["shares"], px, mult)
                 cash += p["shares"] * px - ef
-                m_cash += p["m_units"] * (spy_trade or 0.0) - ef
+                m_sell(iss, p["m_units"], ef, spy_open, f)
                 closed(p, d, px, ef, "scheduled" if p["exit_exec"] == d else "late")
                 del pos[iss]
             if arm == "spy_bh":
@@ -593,45 +655,49 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                     ef = fee(units, spy_open, mult)
                     cash -= units * spy_open + ef
                     bh = {"arm": arm, "symbol": SPY, "issuer": SPY, "sector": "Index", "formation": f, "entry_date": d,
-                          "entry_price": spy_open, "shares": units, "units": units, "entry_fee": ef, "dividends": 0.0}
+                          "entry_price": spy_open, "shares": units, "units": units, "entry_fee": ef, "dividends": 0.0,
+                          "val_px": spy_open}
                     meta[f]["new"] = 1
             else:
+                plan = pending.pop(d, {"picks": [], "shadow": None})
+                fills = fund(plan["picks"], d, cash)
+                if plan["shadow"] is not None:                                     # C-3: the same book, C-2's list
+                    meta[f]["differs"] = {x[1] for x in fills} != {x[1] for x in fund(plan["shadow"], d, cash)}
+                fl["unfilled"] += sum(1 for sym, _ in plan["picks"] if bars.open(sym, d) is None)
+                fl["dropped"] += len(plan["picks"]) - len(fills) - sum(1 for sym, _ in plan["picks"] if bars.open(sym, d) is None)
                 k = order.index(f)
                 exit_exec = forms[k + HOLD_FORMATIONS][1] if k + HOLD_FORMATIONS < len(forms) else None
-                for sym, budget in pending.pop(d, None) or []:
-                    iss, sec, px = issuers.get(sym, sym), sectors.get(sym, "Unknown"), bars.open(sym, d)
-                    if px is None:
-                        fl["unfilled"] += 1                                       # the slot stays cash; no replacement
-                        continue
-                    if iss in pos or (arm != "ew_universe" and (
-                            len(pos) >= MAX_HOLDINGS or sum(1 for q in pos.values() if q["sector"] == sec) >= SECTOR_CAP)):
-                        fl["dropped"] += 1                                        # a failed exit left no room
-                        continue
-                    n = whole_shares(min(budget, cash), px, mult)
-                    if n < 1:
-                        fl["unfilled"] += 1
-                        continue
-                    ef = fee(n, px, mult)
+                for sym, iss, px, n, ef in fills:
                     cash -= n * px + ef
-                    units = (n * px) / spy_trade if spy_trade else 0.0
-                    m_cash -= n * px + ef if spy_trade else 0.0
-                    pos[iss] = {"arm": arm, "symbol": sym, "issuer": iss, "sector": sec, "formation": f, "entry_date": d,
-                                "entry_price": px, "shares": n, "entry_fee": ef, "dividends": 0.0, "exit_exec": exit_exec,
-                                "missing": 0, "state": "normal", "last_px": px, "mark": None, "m_units": units}
+                    units = 0.0
+                    if spy_open:
+                        units = (n * px) / spy_open
+                        m_cash -= n * px + ef
+                    else:
+                        m_queue.append(("buy", iss, n * px, ef))
+                    pos[iss] = {"arm": arm, "symbol": sym, "issuer": iss, "sector": sectors.get(sym, "Unknown"), "formation": f,
+                                "entry_date": d, "entry_price": px, "shares": n, "entry_fee": ef, "dividends": 0.0,
+                                "exit_exec": exit_exec, "missing": 0, "state": "normal", "last_px": px, "mark": None,
+                                "m_units": units, "val_px": px}
                     meta[f]["new"] += 1
         if terminal and d == end:
-            # the history's terminal execution open: everything valued at this open
-            vals = [(p, p["shares"] * (bars.open(p["symbol"], d) or mark(p))) for p in pos.values()]
+            # the history's terminal execution open: everything valued at this open (marks where there is none)
+            for p in pos.values():
+                p["val_px"] = bars.open(p["symbol"], d) if p["state"] == "normal" and bars.open(p["symbol"], d) else mark(p)
             sp = spy_open or spy_last or 0.0
-            inv = sum(v for _, v in vals) + (bh["units"] * sp if bh else 0.0)
-            mw = None if arm == "spy_bh" else m_cash + sum(p["m_units"] for p in pos.values()) * sp
+            if bh is not None:
+                bh["val_px"] = sp
+            inv = sum(p["shares"] * p["val_px"] for p in pos.values()) + (bh["units"] * sp if bh else 0.0)
+            mw = None if arm == "spy_bh" else m_cash + (sum(p["m_units"] for p in pos.values()) + queued()) * sp
             res["daily"].append({"date": d, "wealth": cash + inv, "cash": cash, "invested": inv,
-                                 "locked": sum(v for p, v in vals if p["state"] != "normal"), "holdings": len(pos) + (1 if bh else 0),
-                                 "matched_wealth": mw, "matched_cash": None if arm == "spy_bh" else m_cash, "at_open": True})
+                                 "locked": sum(p["shares"] * p["val_px"] for p in pos.values() if p["state"] != "normal"),
+                                 "holdings": len(pos) + (1 if bh else 0), "matched_wealth": mw,
+                                 "matched_cash": None if arm == "spy_bh" else m_cash, "at_open": True})
             break
         # 3) the close: the missing-session lifecycle, then valuation
         for p in pos.values():
             if p["state"] == "corporate_action":
+                p["val_px"] = p["last_px"]
                 continue
             c = bars.close(p["symbol"], d)
             if c is not None:
@@ -647,17 +713,21 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                     fl["provisional"] += 1
                 elif p["state"] != "provisional":
                     p["state"] = "locked"
+            p["val_px"] = mark(p)
         spy_last = spy_close or spy_last
-        inv = sum(p["shares"] * mark(p) for p in pos.values()) + (bh["units"] * (spy_last or 0.0) if bh else 0.0)
+        if bh is not None:
+            bh["val_px"] = spy_last or bh["val_px"]
+        inv = sum(p["shares"] * p["val_px"] for p in pos.values()) + (bh["units"] * bh["val_px"] if bh else 0.0)
         w, mw = cash + inv, None
         if arm != "spy_bh":
-            exposure = sum(p["m_units"] for p in pos.values()) * (spy_last or 0.0)
+            exposure = (sum(p["m_units"] for p in pos.values()) + queued()) * (spy_last or 0.0)
             mw = m_cash + exposure
             fl["max_financing"] = max(fl["max_financing"], -m_cash)
             if mw > 0:
                 fl["max_matched_exposure_ratio"] = max(fl["max_matched_exposure_ratio"], exposure / mw)
+            fl["matched_min_wealth"] = min(fl.get("matched_min_wealth", mw), mw)
         res["daily"].append({"date": d, "wealth": w, "cash": cash, "invested": inv,
-                             "locked": sum(p["shares"] * mark(p) for p in pos.values() if p["state"] != "normal"),
+                             "locked": sum(p["shares"] * p["val_px"] for p in pos.values() if p["state"] != "normal"),
                              "holdings": len(pos) + (1 if bh else 0), "matched_wealth": mw,
                              "matched_cash": None if arm == "spy_bh" else m_cash, "at_open": False})
         # 4) a formation close: record the wealth and freeze the next execution's picks
@@ -667,35 +737,37 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
             if ex is None or arm == "spy_bh":
                 continue
             if d not in entry_forms:
-                pending[ex] = []
+                pending[ex] = {"picks": [], "shadow": None}
                 continue
             cand = candidates(arm, d, sessions, mem, regime)
             if cand is None:
                 meta[d]["inconclusive"] = True
-                pending[ex] = []
+                pending[ex] = {"picks": [], "shadow": None}
                 continue
             held = set(pos)                                                      # held at the formation: never re-bought
             if arm == "ew_universe":
                 picks = [s for s in cand if issuers.get(s, s) not in held]
-                pending[ex] = [(s, w * SLOT * NEW_PER_FORMATION / len(picks)) for s in picks]
+                pending[ex] = {"picks": [(s, w * SLOT * NEW_PER_FORMATION / len(picks)) for s in picks], "shadow": None}
                 continue
             staying = [p for p in pos.values() if p["exit_exec"] is None or p["exit_exec"] > ex]
-            chosen = choose(cand, held, staying, sectors, issuers)
-            pending[ex] = [(s, w * SLOT) for s in chosen]
+            shadow = None
             if arm == "c3":
                 c2 = candidates("c2", d, sessions, mem, regime)
                 if c2 is not None:
-                    meta[d]["differs"] = {issuers.get(s, s) for s in chosen} != {issuers.get(s, s) for s in choose(c2, held, staying, sectors, issuers)}
+                    shadow = [(s, w * SLOT) for s in choose(c2, held, staying, sectors, issuers)]
+            pending[ex] = {"picks": [(s, w * SLOT) for s in choose(cand, held, staying, sectors, issuers)], "shadow": shadow}
     for p in pos.values():
         res["trades"].append({k: v for k, v in p.items() if k not in _HIDDEN}
                              | {"exit_date": None, "exit_price": None, "exit_fee": None,
                                 "status": "open" if p["state"] == "normal" else p["state"], "exit_rule": None,
-                                "result": p["shares"] * mark(p) - p["shares"] * p["entry_price"] - p["entry_fee"] + p["dividends"]})
-    if bh is not None and res["daily"]:
-        last = res["daily"][-1]
+                                "result": p["shares"] * p["val_px"] - p["shares"] * p["entry_price"] - p["entry_fee"] + p["dividends"]})
+    if bh is not None:
         res["trades"].append({k: v for k, v in bh.items() if k not in _HIDDEN}
                              | {"exit_date": None, "exit_price": None, "exit_fee": None, "status": "open", "exit_rule": None,
-                                "result": last["invested"] - bh["units"] * bh["entry_price"] - bh["entry_fee"] + bh["dividends"]})
+                                "result": bh["units"] * bh["val_px"] - bh["units"] * bh["entry_price"] - bh["entry_fee"] + bh["dividends"]})
+    fl["matched_unresolved_at_end"] = len(m_queue)
+    if res["daily"]:                                                             # trade results reconcile to the wealth
+        res["reconciliation_error"] = abs(sum(t["result"] for t in res["trades"]) - (res["daily"][-1]["wealth"] - CAPITAL))
     return res
 
 
@@ -830,22 +902,37 @@ def _sym_ok(col: str) -> str:
     return f"ENDS_WITH({col}, '.US') AND NOT REGEXP_CONTAINS({col}, r'[=^]')"
 
 
-def sql_calls(p: str, d: str, since: str) -> str:
-    return f"""SELECT record_id, UPPER(TRIM(symbol)) AS symbol, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_at, 'UTC') AS recorded_at,
-       eligible, target_upside_pp
-FROM `{p}.{d}.v_c2_calls`
-WHERE market_group = 'US' AND horizon = '1M' AND recorded_date >= '{since}' AND {_sym_ok('UPPER(TRIM(symbol))')}"""
-
-
-def sql_first_capture(p: str, d: str, since: str) -> str:
+def sql_records(p: str, d: str, since: str) -> str:
+    """Each US one-month buy record at its first appearance in the archive (its fields as first captured), with the
+    analyst targets C-2 joins to it: the first signal within 60 seconds after it and the latest in the 3 days before."""
     return f"""WITH snaps AS (SELECT snapshot_date, captured_at, row_num, cells FROM `{p}.{d}.performance_log`
                 WHERE snapshot_date >= DATE_SUB(DATE '{since}', INTERVAL 7 DAY)),
 hdr AS (SELECT snapshot_date, row_num AS hrow, cells AS h FROM snaps WHERE 'Record ID' IN UNNEST(cells) AND 'Symbol' IN UNNEST(cells)
-        QUALIFY ROW_NUMBER() OVER (PARTITION BY snapshot_date ORDER BY row_num) = 1)
-SELECT `{p}.{d}.f_cell`(hdr.h, s.cells, 'Record ID') AS record_id,
-       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', MIN(s.captured_at), 'UTC') AS known_at
-FROM snaps AS s JOIN hdr USING (snapshot_date) WHERE s.row_num > hdr.hrow
-GROUP BY 1 HAVING record_id IS NOT NULL"""
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY snapshot_date ORDER BY row_num) = 1),
+x AS (SELECT s.captured_at, s.row_num, `{p}.{d}.f_cell`(hdr.h, s.cells, 'Record ID') AS record_id,
+             UPPER(TRIM(`{p}.{d}.f_cell`(hdr.h, s.cells, 'Symbol'))) AS symbol, `{p}.{d}.f_cell`(hdr.h, s.cells, 'Horizon') AS horizon,
+             `{p}.{d}.f_ts`(`{p}.{d}.f_cell`(hdr.h, s.cells, 'Date Recorded (Riyadh)')) AS recorded_at,
+             UPPER(IFNULL(`{p}.{d}.f_cell`(hdr.h, s.cells, 'Entry Recommendation'), '')) AS rec,
+             UPPER(IFNULL(`{p}.{d}.f_cell`(hdr.h, s.cells, 'Confidence'), '')) AS conf,
+             `{p}.{d}.f_num`(`{p}.{d}.f_cell`(hdr.h, s.cells, 'Entry Forecast Reliability')) AS rel
+      FROM snaps AS s JOIN hdr USING (snapshot_date) WHERE s.row_num > hdr.hrow),
+first AS (SELECT * FROM x WHERE record_id IS NOT NULL QUALIFY ROW_NUMBER() OVER (PARTITION BY record_id ORDER BY captured_at, row_num) = 1),
+rec AS (SELECT * FROM first WHERE horizon = '1M' AND recorded_at >= TIMESTAMP('{since}') AND ENDS_WITH(symbol, '.US')
+        AND NOT REGEXP_CONTAINS(symbol, r'[=^]') AND rec IN ('BUY', 'STRONG BUY', 'ACCUMULATE')),
+sig AS (SELECT UPPER(TRIM(symbol)) AS symbol, recorded_at, target_upside_pp FROM `{p}.{d}.v_signal_history`
+        WHERE recorded_at >= TIMESTAMP_SUB(TIMESTAMP('{since}'), INTERVAL 4 DAY) AND target_upside_pp IS NOT NULL
+        QUALIFY ROW_NUMBER() OVER (PARTITION BY UPPER(TRIM(symbol)), recorded_at ORDER BY snapshot_date) = 1),
+after AS (SELECT r.record_id, s.recorded_at AS t, s.target_upside_pp AS u FROM rec AS r JOIN sig AS s
+          ON s.symbol = r.symbol AND s.recorded_at >= r.recorded_at AND s.recorded_at <= TIMESTAMP_ADD(r.recorded_at, INTERVAL 60 SECOND)
+          QUALIFY ROW_NUMBER() OVER (PARTITION BY r.record_id ORDER BY s.recorded_at) = 1),
+before AS (SELECT r.record_id, s.recorded_at AS t, s.target_upside_pp AS u FROM rec AS r JOIN sig AS s
+           ON s.symbol = r.symbol AND s.recorded_at < r.recorded_at AND s.recorded_at >= TIMESTAMP_SUB(r.recorded_at, INTERVAL 3 DAY)
+           QUALIFY ROW_NUMBER() OVER (PARTITION BY r.record_id ORDER BY s.recorded_at DESC) = 1)
+SELECT r.record_id, r.symbol, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.recorded_at, 'UTC') AS recorded_at,
+       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.captured_at, 'UTC') AS known_at, r.conf, r.rel,
+       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', a.t, 'UTC') AS after_at, a.u AS after_upside,
+       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', b.t, 'UTC') AS before_at, b.u AS before_upside
+FROM rec AS r LEFT JOIN after AS a USING (record_id) LEFT JOIN before AS b USING (record_id)"""
 
 
 def sql_snapshots(p: str, d: str, since: str) -> str:
@@ -950,7 +1037,7 @@ def issuer_of(sym: str, day: str, episodes: Sequence[Dict[str, Any]]) -> Tuple[s
 
 
 # --------------------------------------------------------------------- one run, pure
-def compute(calls: Sequence[Dict[str, Any]], known: Dict[str, str], snapshots: Sequence[str], live_bars: Sequence[Dict[str, Any]],
+def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_bars: Sequence[Dict[str, Any]],
             sectors: Dict[str, str], regime_live: Dict[str, str], venues: Dict[str, str], episodes: Sequence[Dict[str, Any]],
             frozen: Dict[str, Dict[str, Any]], frozen_bars: Sequence[Dict[str, Any]], frozen_events: Sequence[Dict[str, Any]],
             cal: Calendar, vintage: str, now: _dt.datetime, forward_enabled: bool = False) -> Dict[str, Any]:
@@ -959,8 +1046,7 @@ def compute(calls: Sequence[Dict[str, Any]], known: Dict[str, str], snapshots: S
     spy_dates = [str(r["date"])[:10] for r in live_bars if str(r["symbol"]).upper() == SPY and (_num(r.get("close")) or 0) > 0]
     sessions = check_spy_calendar(spy_dates, cal, SINCE)
     win = windows(sessions, cal)
-    recs = [dict(r, known_at=known.get(str(r.get("record_id")))) for r in calls]
-    live, unused = assign(recs, sessions, cal, [_ts(x) for x in snapshots], vintage)
+    live, unused = assign(records, sessions, cal, [_ts(x) for x in snapshots], vintage)
     # the lists: live before FREEZE_FROM (the history); frozen rows from it, frozen now once a window has closed
     new_frozen: Dict[str, Dict[str, Any]] = {}
     for s in sessions:
@@ -1035,7 +1121,7 @@ def compute(calls: Sequence[Dict[str, Any]], known: Dict[str, str], snapshots: S
                     empty_book += 1
         scen = {arm: {sc: simulate(arm, forms, sessions, mem, bars_by[period], sec, iss, reg, venues, "base", p_end, entry,
                                    terminal, scenario=sc) for sc in ("D0", "D2")}
-                for arm in ("c2", "c3") if sims[arm]["base"]["flags"]["provisional"] > 0}
+                for arm in ARMS if sims[arm]["base"]["flags"]["provisional"] > 0}
         result["periods"][period] = {"forms": forms, "sims": sims, "entry": entry, "empty_book_differences": empty_book,
                                      "scenarios": scen, "terminal": terminal, "terminal_open": forms[k + HOLD_FORMATIONS][1]
                                      if last is not None and entry and k + HOLD_FORMATIONS < len(forms) else None}
@@ -1079,7 +1165,8 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
                  "net_dividends_pct_of_capital": 100 * sum(x.get("dividends") or 0 for x in t) / CAPITAL,
                  "average_invested_pct": 100 * sum(d["invested"] / d["wealth"] for d in base["daily"] if d["wealth"] > 0) / len(base["daily"]),
                  "inconclusive_formations": sum(1 for f, _ in forms if base["meta"].get(f, {}).get("inconclusive")),
-                 "ended_at_open": bool(last["at_open"]), "flags": dict(base["flags"])}
+                 "ended_at_open": bool(last["at_open"]), "flags": dict(base["flags"]),
+                 "reconciliation_error": max(sims[arm][lv].get("reconciliation_error", 0.0) for lv in FEE_MULT)}
             if last["matched_wealth"] is not None:
                 a["matched_spy_pct"] = 100 * (last["matched_wealth"] / CAPITAL - 1)
                 a["selection_pp"] = 100 * (last["wealth"] - last["matched_wealth"]) / CAPITAL
@@ -1218,15 +1305,14 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         session = session if session is not None else ams.make_session()
         query = lambda sql: cs.query_all(session, project, location, sql, label=QUERY_LABEL)  # noqa: E731
         present = lambda t: cs.table_present(session, project, dataset, t)  # noqa: E731
-        calls = query(sql_calls(project, dataset, SINCE))
-        known = {str(r["record_id"]): r["known_at"] for r in query(sql_first_capture(project, dataset, SINCE))}
+        records = query(sql_records(project, dataset, SINCE))
         snapshots = [str(r["captured_at"]) for r in query(sql_snapshots(project, dataset, SINCE))]
         frozen = {}
         if present(T_SESSIONS) and present(T_MEMBERS):
             frozen = read_frozen(query(sql_frozen(project, dataset, T_SESSIONS)), query(sql_frozen(project, dataset, T_MEMBERS)))
         frozen_bars = query(sql_frozen(project, dataset, T_BARS)) if present(T_BARS) else []
         frozen_events = query(sql_frozen(project, dataset, T_EVENTS)) if present(T_EVENTS) else []
-        symbols = sorted({str(r["symbol"]).upper() for r in calls} | {s for m in frozen.values() for s in m["names"]})
+        symbols = sorted({str(r["symbol"]).upper() for r in records} | {s for m in frozen.values() for s in m["names"]})
         live_bars = query(sql_bars(project, dataset, "2026-07-01", symbols))
         sectors = {str(r["symbol"]).upper(): str(r["sector"] or "") for r in query(sql_sectors(project, dataset))}
         regime = {str(r["date"]): str(r["regime"]) for r in query(sql_regime(project, dataset, SINCE))}
@@ -1234,7 +1320,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             if present("research_symbols") else {}
         episodes = query(sql_issuers(project, dataset)) if present("research_security_episodes") else []
         now = now_fn().astimezone(UTC)
-        res = compute(calls, known, snapshots, live_bars, sectors, regime, venues, episodes, frozen, frozen_bars,
+        res = compute(records, snapshots, live_bars, sectors, regime, venues, episodes, frozen, frozen_bars,
                       frozen_events, cal, vintage, now, forward_enabled)
         rep = report_of(res)
         rep.update({"decided_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "config_sha256": cfg_sha, "script_version": __version__,
@@ -1243,9 +1329,10 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         Path(args.out).write_text(text + "\n", encoding="utf-8")
         for line in summary(rep):
             _out(line)
-        inputs = {"calls": {"n": len(calls), "digest": sha_text("\n".join(sorted(
-                      f"{r['record_id']} {r['symbol']} {r['recorded_at']} {r.get('eligible')} {r.get('target_upside_pp')}" for r in calls)))},
-                  "known": len(known), "snapshots": len(snapshots), "bars": len(live_bars), "frozen_sessions": len(frozen),
+        inputs = {"records": {"n": len(records), "digest": sha_text("\n".join(sorted(
+                      "|".join(str(r.get(k)) for k in ("record_id", "symbol", "recorded_at", "known_at", "conf", "rel", "after_at",
+                                                       "after_upside", "before_at", "before_upside")) for r in records)))},
+                  "snapshots": len(snapshots), "bars": len(live_bars), "frozen_sessions": len(frozen),
                   "frozen_bars": len(frozen_bars), "frozen_events": len(frozen_events), "sectors": len(sectors),
                   "regime_days": len(regime), "venues": len(venues), "episodes": len(episodes)}
         if args.write:

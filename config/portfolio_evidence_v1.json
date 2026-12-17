@@ -16,7 +16,7 @@
     "window": "A record belongs to US session S when it was made at or after S's close (16:00 New York, 13:00 on an early close) and before the next session's 09:30 New York open.",
     "membership": "A session's list is the union of its captures; an issuer counts once a session however often it is recorded. Its C-2 flag, rank and upside are those of its latest capture in the window.",
     "missing": "A session without any capture is a missing capture. The record stream cannot show an empty list, so a session without records is treated as missing.",
-    "frozen": "From the session of 14 Dec, each closed session's list is frozen with each name's sector (a name without one is in 'Unknown'), issuer key and the session's regime; forward formations read only frozen rows. Held while the forward record is held.",
+    "frozen": "From the session of 4 Jan 2027 (the first of the five C-3 sessions of the first forward formation), each closed session's list is frozen with each name's sector (a name without one is in 'Unknown'), issuer key and the session's regime; forward formations read only frozen rows. Held while the forward record is held.",
     "vintage_rule": "first_appearance",
     "vintage": "History (diagnostic): a record's fields are those of the archive's view and its capture time is its first appearance in a performance_log snapshot; a session's list is established once a snapshot captured after its window exists; records first captured after the open are counted as late. Forward (R-1: A): a session's list is the latest complete snapshot demonstrably available after its close and before the next open, with verified completion of both Performance_Log and Signal_History under matching run ids, complete reads and no truncation, from a dedicated pre-open research capture; a session without that evidence is a missing capture.",
     "freeze_from": "2027-01-04",
@@ -25,7 +25,8 @@
   "formation": {
     "when": "The last US session of each calendar week (Monday to Friday) is a formation.",
     "execution": "At the next session's open.",
-    "inconclusive": "A formation whose own session has a missing capture makes no new entry in any recommendation arm; C-3 also needs captures on all five sessions it reads. Inconclusive formations are recorded and counted."
+    "inconclusive": "A formation whose own session has a missing capture makes no new entry in any recommendation arm; C-3 also needs captures on all five sessions it reads. Inconclusive formations are recorded and counted.",
+    "selection": "Picks are frozen at the formation close (before the next open), from that close's wealth and holdings; the execution open only fills them under its constraints."
   },
   "arms": {
     "champion": "Every US buy call of the formation session, ranked by target upside (highest first; none last), then by symbol.",
@@ -65,7 +66,7 @@
   },
   "periods": {
     "history": "Formations from 2026-09-04 to 2026-12-11: an in-sample replay (C-2 and the regime labels were fixed in mid-November on these weeks). Diagnostic only; never evidence for promotion.",
-    "forward": "Formations from 2027-01-08 onward, starting again from the capital, on the fixed weekly formation calendar (104 weeks, never extended). The only evidence. Registered by the dated amendment of 17 Dec 2026, before the first original formation (18 Dec), so that the pre-open capture and the event archive exist first.",
+    "forward": "Formations from 2027-01-08 onward, starting again from the capital, on the fixed weekly formation calendar (104 weeks, never extended). The only evidence. Registered prospectively by the dated amendment of 17 Dec 2026, so that the pre-open capture and the event archive exist first.",
     "forward_enabled": false
   },
   "statistics": {
@@ -102,7 +103,7 @@
     "portfolio_evidence_events": "Forward dividend and corporate-action events frozen at first sight (held until the forward record starts)."
   },
   "privacy": "Symbols live only in the private BigQuery tables. The log, the step summary and the report hold counts and statistics only.",
-  "change_rule": "This file is pinned by its literal SHA-256. Before the first forward formation (2026-12-18) a correction is a new version with a dated note; after it, the C-3 definition, the portfolio rules and the promotion rule cannot change.",
+  "change_rule": "This file is pinned by its literal SHA-256. Before the first forward formation (2027-01-08) a correction is a new version with a dated note; after it, the C-3 definition, the portfolio rules and the promotion rule cannot change.",
   "amendments": [
     {
       "date": "2026-12-17",
@@ -120,8 +121,13 @@
         "Promotion reading: the first 104 forward weeks of the fixed formation calendar, never extended; unrounded statistics; both compounded stress advantages; drawdown with the starting capital as first peak; 30 distinct issuers with a funded, completed C-3 investment; 26 genuine differences; t >= 2 and both bootstrap block lengths on both comparisons; a constant 49,999 draws; an unresolved matched leg or nonpositive benchmark wealth withholds qualification.",
         "Dividends are credited on holdings held overnight into the ex-date. In the history (one provider vintage) the dividend is read from close and adjusted close and credited at the ex-date; payment dates are not in the bars.",
         "Publication: member rows before their session row, which binds its run, member count and SHA-256; a reader stops on any mismatch. Bars and events of the forward period are frozen at first sight (switched off until the forward record starts).",
-        "Forward start: re-registered prospectively, before 18 Dec, as the formation of 8 Jan 2027 (its five C-3 sessions 4-8 Jan); 18 Dec is not a forward formation. The 104-week calendar runs from 8 Jan 2027 and cannot slide.",
-        "Isolation: with periods.forward_enabled false no run, scheduled or manual, freezes a session, bar or event, writes a forward row or issues a qualification verdict; the history reading is diagnostic only and carries no checks."
+        "Isolation: with periods.forward_enabled false no run, scheduled or manual, freezes a session, bar or event, writes a forward row or issues a qualification verdict; the history reading is diagnostic only and carries no checks.",
+        "Forward start: re-registered prospectively, by this amendment made on 17 Dec 2026, as the formation of 8 Jan 2027 (freezing from 4 Jan, execution 11 Jan); the 104-week calendar runs from it and cannot slide.",
+        "History records: each record's fields are those of its first appearance in the archive; the analyst target joined to it ignores any signal stamped at or after the execution open; late records are counted.",
+        "Observations: a session is valid for valuation with a positive close and positive volume, and for execution only with a positive open as well.",
+        "Matched book: a missing SPY open defers the matched trade to the next SPY open (never zero, never a later close) and leaves that week's matched leg unresolved.",
+        "Restoration: a holding whose bar returns on an execution day is restored before exits; terminal values and trade results use the same marks, and trade results reconcile to wealth; D0 and D2 are run for every affected arm.",
+        "Genuine differences compare the funded selections of C-3 and of C-2's list on the same book under the same execution constraints."
       ],
       "unchanged": "The C-3 definition, the arms, the portfolio sizes and caps, the holding period, the costs and the promotion thresholds."
     }
@@ -169,6 +175,8 @@
       "2027-11-26",
       "2028-07-03",
       "2028-11-24"
-    ]
-  }
+    ],
+    "note": "Coverage must reach past the 104th forward week (January 2029) before the forward record is switched on."
+  },
+  "history_issuers": "The history replay identifies issuers by code (code-level); verified issuer mappings apply to the forward record only."
 }

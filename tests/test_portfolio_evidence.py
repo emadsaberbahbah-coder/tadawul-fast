@@ -113,10 +113,18 @@ def test_p2_holidays_early_closes_and_the_spy_check():
 
 
 # --------------------------------------------------------------------------- P3 session lists and C-2 per session (B1, R-1)
-def rec(sym, t, el=True, up=30.0, known=None):
-    return {"record_id": f"{sym}-{t.isoformat()}", "symbol": sym, "recorded_at": t.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-            "eligible": "true" if el else "false", "target_upside_pp": None if up is None else str(up),
-            "known_at": None if known is None else known.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
+def iso(t):
+    return None if t is None else t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def rec(sym, t, el=True, up=30.0, known=None, after=0, before=None):
+    """A first-appearance record: el=False is HIGH confidence; its analyst target comes from a signal `after` seconds
+    after it (None: no such signal) or, failing that, `before` (an upside from three days earlier)."""
+    return {"record_id": f"{sym}-{t.isoformat()}", "symbol": sym, "recorded_at": iso(t), "known_at": iso(known),
+            "conf": "MEDIUM" if el else "HIGH", "rel": "50",
+            "after_at": None if after is None or up is None else iso(t + dt.timedelta(seconds=after)),
+            "after_upside": None if after is None or up is None else str(up),
+            "before_at": None if before is None else iso(t - dt.timedelta(days=1)), "before_upside": None if before is None else str(before)}
 
 
 def test_p3_windows_one_code_a_session_and_c2_ranked_from_the_session_alone():
@@ -135,6 +143,14 @@ def test_p3_windows_one_code_a_session_and_c2_ranked_from_the_session_alone():
     assert sorted(k for k in n if n[k]["c2_keep"]) == ["ZQB.US", "ZQC.US"]                    # ceil(3/2) = 2; tie by code
     assert n["ZQD.US"]["c2_rank"] is None and n["ZQE.US"]["c2_rank"] is None                   # no target; not eligible
     assert set(mem[s[1]]["names"]) == {"ZQG.US"}
+    o2 = CAL.open_at(s[1])
+    cut = [rec("ZQH.US", o2 - dt.timedelta(seconds=20), up=40.0, after=30, before=10.0),         # its signal lands after the open
+           rec("ZQI.US", o2 - dt.timedelta(seconds=60), up=40.0, after=30, before=10.0),
+           rec("ZQJ.US", o2 - dt.timedelta(seconds=60), up=40.0, after=30, el=False)]
+    m2, _ = pe.assign(cut, s, CAL, [c1 + dt.timedelta(days=3)], "first_appearance")
+    nn = m2[s[0]]["names"]
+    assert nn["ZQH.US"]["upside"] == 10.0 and nn["ZQI.US"]["upside"] == 40.0                 # no signal after the cutoff
+    assert nn["ZQJ.US"]["eligible"] is False                                                   # C-2's own HIGH-confidence rule
 
 
 def test_p3_capture_vintage_rules():
@@ -343,10 +359,8 @@ class Archive:
 
     def query(self, sql):
         self.sql.append(sql)
-        if "v_c2_calls" in sql:
+        if "v_signal_history" in sql and "performance_log" in sql:
             return [dict(c) for c in self.calls]
-        if "MIN(s.captured_at)" in sql:
-            return [{"record_id": c["record_id"], "known_at": c["recorded_at"]} for c in self.calls]
         if "DISTINCT FORMAT_TIMESTAMP" in sql:
             return [{"captured_at": (CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")} for d in self.days]
         if "symbol_bars_daily" in sql:
@@ -368,8 +382,7 @@ def world():
     for d in days:
         t = CAL.close_at(d) + dt.timedelta(hours=1)
         for s, up in (("ZQA.US", 40.0), ("ZQB.US", 30.0), ("ZQC.US", 20.0)):
-            calls.append({"record_id": f"{s}-{d}", "symbol": s, "recorded_at": t.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-                          "eligible": "true", "target_upside_pp": str(up)})
+            calls.append(dict(rec(s, t, up=up, known=t), record_id=f"{s}-{d}"))
     return days, calls
 
 
@@ -427,11 +440,10 @@ def test_p8_switch_no_write_and_stops(monkeypatch, tmp_path, capsys):
 
 def test_p8_frozen_publication_is_verified():
     days, calls = world()
-    known = {c["record_id"]: c["recorded_at"] for c in calls}
     snaps = [(CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for d in days]
     bars = Archive(days, calls).query("symbol_bars_daily")
     now = dt.datetime(2027, 1, 30, tzinfo=UTC)
-    res = pe.compute(calls, known, snaps, bars, {"ZQA.US": "F"}, {d: "calm" for d in days}, {}, [], {}, [], [], CAL,
+    res = pe.compute(calls, snaps, bars, {"ZQA.US": "F"}, {d: "calm" for d in days}, {}, [], {}, [], [], CAL,
                      "pre_open_snapshot", now, forward_enabled=True)
     assert min(res["new_frozen"]) == pe.FREEZE_FROM and "forward" in res["periods"] and res["new_bars"]
     fz = pe.freeze_rows(res, "pe-x", "2027-01-30T00:00:00.000000Z", "pre_open_snapshot")
@@ -441,7 +453,7 @@ def test_p8_frozen_publication_is_verified():
         pe.read_frozen(fz["sessions"], fz["members"][1:])
     with pytest.raises(pe.Stop, match="frozen twice"):
         pe.read_frozen(fz["sessions"] + fz["sessions"][:1], fz["members"])
-    res2 = pe.compute(calls, known, snaps, bars, {}, {}, {}, [], back, fz["bars"], [], CAL, "pre_open_snapshot", now,
+    res2 = pe.compute(calls, snaps, bars, {}, {}, {}, [], back, fz["bars"], [], CAL, "pre_open_snapshot", now,
                       forward_enabled=True)
     assert res2["new_frozen"] == {} and res2["new_bars"] == []                                 # nothing frozen twice
     assert pe.report_of(res, bootstrap=False)["periods"]["forward"]["c3_vs_c2"]["reading"].startswith("collecting")
@@ -458,3 +470,41 @@ def test_p9_workflow_ci_and_pin():
     assert ci.count("tests/test_portfolio_evidence.py \\") == 1
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
     assert '("portfolio_evidence", "1.0.1", "portfolio evidence")' in pins
+
+
+# --------------------------------------------------------------------------- P10 ChatGPT's recheck of #1279
+def test_p10_observations_matched_deferral_restoration_and_reconciliation():
+    b = pe.Bars([{"symbol": "ZQA.US", "date": "2026-12-01", "open": 10, "close": 10, "volume": None},
+                 {"symbol": "ZQA.US", "date": "2026-12-02", "open": None, "close": 11, "volume": 5}])
+    assert b.close("ZQA.US", "2026-12-01") is None                                             # no volume: missing
+    assert b.close("ZQA.US", "2026-12-02") == 11 and b.open("ZQA.US", "2026-12-02") is None    # valued, not tradable
+    days = sess("2026-09-04", "2026-11-27")
+    forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
+    spec = lambda d: {"ZQA.US": 1, "ZQX.US": None}  # noqa: E731
+    rows = [dict(r, open=None) if r["symbol"] == "SPY.US" and r["date"] == forms[4][1] else r for r in flat(["SPY.US", "ZQA.US"], days)]
+    sim, *_ = book("c2", spec, {}, rows, level="gross")
+    assert sim["meta"][forms[4][0]]["matched_inconclusive"] and min(d["matched_wealth"] for d in sim["daily"]) == pytest.approx(pe.CAPITAL)
+    i0 = days.index(forms[0][1])
+    back_on = forms[4][1]                                                                      # the bar returns on its exit day
+    gone = {d for d in days if days[i0] < d < back_on}
+    rows2 = [r for r in flat(["SPY.US", "ZQA.US"], days) if not (r["symbol"] == "ZQA.US" and r["date"] in gone)]
+    sim2, *_ = book("c2", spec, {}, rows2, entry={forms[0][0]}, end_s="2026-12-31")
+    t = sim2["trades"][0]
+    assert sim2["flags"]["restored"] == 1 and t["exit_rule"] == "scheduled"                    # restored before its exit
+    for arm in ("c2", "c3", "champion", "ew_universe", "spy_bh"):
+        for sc in ("D0", "D1", "D2"):
+            s3, *_ = book(arm, lambda d: {"ZQA.US": 1, "ZQB.US": 2, "ZQX.US": None}, {"ZQA.US": "F", "ZQB.US": "E"}, rows2,
+                          end_s="2026-12-31", scenario=sc)
+            assert s3["reconciliation_error"] < 1e-6                                          # trade results equal the wealth change
+    s4, f4, _ = book("c2", spec, {}, rows2, entry={forms[0][0]}, terminal=True, end=forms[4][1])
+    assert s4["reconciliation_error"] < 1e-6 and s4["daily"][-1]["at_open"]
+
+
+def test_p10_genuine_differences_need_funded_selections():
+    friday = lambda d: dt.date.fromisoformat(d).weekday() == 4  # noqa: E731
+    spec = lambda d: {**({"ZQA.US": 1} if friday(d) else {}), "ZQB.US": 2, "ZQC.US": 3}  # noqa: E731
+    days = sess("2026-09-04", "2026-11-27")
+    forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
+    no_opens = [dict(r, open=None) if r["symbol"] != "SPY.US" and r["date"] == forms[1][1] else r for r in flat(ALL, days)]
+    sim, *_ = book("c3", spec, {"ZQA.US": "F", "ZQB.US": "E", "ZQC.US": "I"}, no_opens)
+    assert sim["meta"][forms[1][0]]["differs"] is False                                        # neither book could fund anything
