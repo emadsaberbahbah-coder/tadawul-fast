@@ -279,8 +279,9 @@ def test_x12_parsers():
     orders = [["symbol", "side", "type", "qty", "price", "status"], ["DDI", "SELL", "STOP", 240, 12.9, "NEW"],
               ["DDI", "SELL", "LIMIT", 240, 16, "NEW"], ["GLPI", "SELL", "STOP", 79, 37.33, "CANCELLED"],
               ["2222.SR", "SELL", "STOP", 10, 25, "NEW"]]
-    stops, note = ep.read_broker_stops(acct, orders, NOW)
+    stops, note = ep.read_broker_stops(acct, orders, NOW, same_capture=False)        # 1.14.1's reading (legacy)
     assert stops == {"DDI.US": 12.9, "2222.SR": 25.0} and note == "broker orders read 2026-11-11 06:00"
+    assert ep.read_broker_stops(acct, orders, NOW)[0] == {}                          # 1.14.2: the orders carry no time
     stale, note2 = ep.read_broker_stops([["as_of", "2026-11-09 06:00 Riyadh"]], orders, NOW)
     assert stale == {} and "unknown" in note2 and "50 h old" in note2
     assert ep.read_broker_stops([], orders, NOW)[0] == {}
@@ -981,8 +982,9 @@ def test_x17b_run_stores_the_brokers_stop(monkeypatch):
     # no usable capture: the workbook's broker tabs are read, and they never set the floor
     b2 = wbook()
     b2.tabs["_IBKR_Account"] = Sheet([["as_of", "2026-11-11 07:30"]])              # Riyadh time = NOW
-    b2.tabs["_IBKR_Orders"] = Sheet([["symbol", "side", "type", "price", "status"],
-                                     ["DDI", "SELL", "STOP", 93.0, "Submitted"], ["DDI", "SELL", "STOP", 94.0, "Submitted"]])
+    b2.tabs["_IBKR_Orders"] = Sheet([["symbol", "side", "type", "price", "status", "as_of"],      # 1.14.2: dated
+                                     ["DDI", "SELL", "STOP", 93.0, "Submitted", "2026-11-11 07:30"],
+                                     ["DDI", "SELL", "STOP", 94.0, "Submitted", "2026-11-11 07:30"]])
     assert ep.run(False, False, book=b2, now=NOW, opener=opener, capture={"ok": False, "reason": "none"}) == 0
     assert round(ep.parse_ledger(b2.tabs["_Exit_Plan"].values)[0]["Stop"], 6) == 91.0
     page2 = "\n".join(" | ".join(str(c) for c in r) for r in b2.tabs["Exit_Plan"].values)
@@ -1668,7 +1670,7 @@ def test_x31i_workflow_and_pins():
     assert step["env"]["TFB_EXIT_CAPTURE_LOT_DAYS"] == "${{ vars.TFB_EXIT_CAPTURE_LOT_DAYS || '7' }}"
     assert any("# VERSION %s" % v in raw for v in ("1.9.0 (2026-12-01)", "1.10.0 (2026-12-04)", "1.11.0 (2026-12-06)",
                                                     "1.12.0 (2026-12-06)"))
-    assert ep.__version__ in ("1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1") and "1.9.0 (1 Dec 2026)" in (ep.__doc__ or "")
+    assert ep.__version__ in ("1.9.0", "1.10.0", "1.11.0", "1.12.0", "1.13.0", "1.13.1", "1.13.2", "1.14.0", "1.14.1", "1.14.2") and "1.9.0 (1 Dec 2026)" in (ep.__doc__ or "")
     gs = (ROOT / "apps_script/32_Risk_Watch.gs").read_text(encoding="utf-8")
     assert "/^HOLDINGS \\((\\d+)\\)/" in gs                       # the watch's own anchor: only the HOLDINGS band
     assert ep.PROVISIONAL == "PROVISIONAL"
