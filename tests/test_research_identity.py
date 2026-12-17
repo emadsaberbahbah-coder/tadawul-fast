@@ -250,7 +250,7 @@ class Archive:
                  blocks="isin_groups_unlinked", tables=("research_reconciliations", ri.REF_FETCHES, ri.SPLIT_EVENTS)):
         self.names, self.pairs, self.splits, self.events, self.rows = names, pairs, list(splits), list(events), list(rows)
         self.digest_now, self.digest_then, self.blocks, self.tables = digest_now, digest_then, blocks, set(tables)
-        self.sql, self.loads, self.ensured = [], [], []
+        self.sql, self.loads, self.ensured, self.prior = [], [], [], []
 
     def query(self, sql):
         self.sql.append(sql)
@@ -264,10 +264,10 @@ class Archive:
             return [{"n": len(self.names), "digest": self.digest_then if then else self.digest_now}]
         if "sf.part = 'splits'" in sql and "by_status" in sql:
             return [{"n": len(self.splits), "digest": "s" * 64, "by_status": json.dumps([{"s": "ok", "c": len(self.splits)}])}]
-        if "TO_JSON_STRING(STRUCT(" in sql:
-            return [{"n": 0, "digest": hashlib.sha256(b"").hexdigest()}]
-        if "SELECT ep.symbol" in sql:
-            return []
+        if "TO_JSON_STRING(STRUCT(" in sql or "CONCAT(symbol, ' ', security_id" in sql:
+            return [{"n": len(self.prior), "digest": hashlib.sha256(b"").hexdigest()}]
+        if "ARRAY_AGG(security_id ORDER BY decided_at DESC" in sql:
+            return [dict(r) for r in self.prior]
         if "stored_dollar_volume" in sql:
             return [dict(n) for n in self.names]
         if "median_adj" in sql:
@@ -403,3 +403,53 @@ def test_i8_workflow_ci_and_pin():
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
     assert '("research_identity", "1.0.0", "research identity")' in pins
     assert ri.__version__ == "1.0.0"
+
+
+# --------------------------------------------------------------------------- I9 Codex's review of #1277 (17 Dec)
+def test_i9_a_split_identity_gives_each_code_its_own_id():
+    """Two codes that shared an id and now conflict must not keep one id as two quarantined securities."""
+    names = [N("ZQA.US"), N("ZQB.US")]
+    old = "RS00000000000000ab"
+    eps = {e["symbol"]: e for e in ri.episodes(names, [P("ZQA.US", "ZQB.US", "conflict")], {"ZQA.US": old, "ZQB.US": old})}
+    assert eps["ZQA.US"]["security_id"] != eps["ZQB.US"]["security_id"]
+    assert eps["ZQA.US"]["prior_security_id"] == eps["ZQB.US"]["prior_security_id"] == old
+    rep = ri.make_report({n["symbol"]: n for n in names}, [dict(P("ZQA.US", "ZQB.US", "conflict"), isin=ISIN_A,
+                         evidence={"attributes": {"class": "match"}})], list(eps.values()))
+    assert rep["securities"] == 2
+    # a linked pair keeps its shared id; a code that left a linked pair does not carry it away
+    kept = {e["symbol"]: e for e in ri.episodes(names, [P("ZQA.US", "ZQB.US", "linked")], {"ZQA.US": old, "ZQB.US": old})}
+    assert kept["ZQA.US"]["security_id"] == kept["ZQB.US"]["security_id"] == old
+    three = names + [N("ZQC.US")]
+    moved = {e["symbol"]: e for e in ri.episodes(three, [P("ZQA.US", "ZQB.US", "linked")],
+                                                 {"ZQA.US": old, "ZQB.US": old, "ZQC.US": old})}
+    assert moved["ZQC.US"]["security_id"] != old and moved["ZQC.US"]["prior_security_id"] == old
+    assert moved["ZQA.US"]["security_id"] != old                     # the id now spans codes outside the pair
+
+
+def test_i9_check_report_refuses_a_shared_sole_id():
+    names = [N("ZQA.US"), N("ZQB.US")]
+    eps = ri.episodes(names, [P("ZQA.US", "ZQB.US", "conflict")], {})
+    pairs = [dict(P("ZQA.US", "ZQB.US", "conflict"), isin=ISIN_A, evidence={"attributes": {"class": "match"}})]
+    rep = ri.make_report({n["symbol"]: n for n in names}, pairs, eps)
+    ri.check_report(rep, pairs, eps)
+    shared = [dict(e, security_id=eps[0]["security_id"]) for e in eps]
+    with pytest.raises(RuntimeError, match="shared by another code"):
+        ri.check_report(rep, pairs, shared)
+
+
+def test_i9_prior_assignments_come_from_published_runs_only(monkeypatch, tmp_path):
+    t = rr.Tables("p", "d", "2026-12-18 06:40:00.000000+00")
+    for sql in (ri.sql_prior(t), ri.sql_prior_digest(t)):
+        assert " JOIN `p.d.research_identity_runs` AS ru FOR SYSTEM_TIME AS OF" in sql and "LEFT JOIN" not in sql
+        assert "ru.identity_run = ep.identity_run" in sql
+    arc = world()                                                  # episodes there, no run table: no prior is read
+    arc.tables.add(ri.TABLE_EPISODES)
+    run(monkeypatch, arc, tmp_path)
+    assert not any("FROM pub" in q for q in arc.sql)
+    arc = world()
+    arc.tables.update({ri.TABLE_EPISODES, ri.TABLE_RUNS})
+    arc.prior = [{"symbol": "ZQA.US", "security_id": "RS00000000000000aa"}]
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    eps = {e["symbol"]: e for e in arc.loads[1][1]}
+    assert rc == 0 and eps["ZQA.US"]["security_id"] == eps["ZQB.US"]["security_id"] == "RS00000000000000aa"
+    assert json.loads(arc.loads[-1][1][0]["bound"])["prior_assignments"]["n"] == 1

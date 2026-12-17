@@ -402,6 +402,10 @@ def episodes(names: Sequence[Dict[str, Any]], pairs: Sequence[Dict[str, Any]], p
     for p in pairs:
         if p["verdict"] == "linked":
             bridges[(p["symbol_a"], p["symbol_b"])] = p.get("bridge")
+    holders: Dict[str, Set[str]] = {}
+    for s, pid in prior.items():
+        if s in by:
+            holders.setdefault(pid, set()).add(s)
     out = []
     for r, members in sorted(comp.items()):
         members.sort()
@@ -409,13 +413,19 @@ def episodes(names: Sequence[Dict[str, Any]], pairs: Sequence[Dict[str, Any]], p
         linked = st == "linked"
         anchor = sorted(members, key=lambda s: (by[s].get("first") or "9999-99-99", s))[0]
         canon = canonical([by[s] for s in members]) if linked else None
-        ids = [prior[s] for s in [anchor] + members if s in prior]
-        sid = ids[0] if ids and linked else None
+        # Codex, 17 Dec: a prior id is kept only by a component that holds every code now carrying it; when a
+        # linked identity splits (a quarantine, a conflict), each code gets its own id and records the old one.
+        if linked:
+            keep = [prior[s] for s in [anchor] + members if s in prior and holders[prior[s]] <= set(members)]
+            sid = keep[0] if keep else security_id(by[anchor].get("isin"), anchor, by[anchor].get("first"))
         for s in members:
             n = by[s]
-            this = sid if linked else (prior.get(s) or security_id(n.get("isin"), s, n.get("first")))
-            if this is None:
-                this = sid = security_id(by[anchor].get("isin"), anchor, by[anchor].get("first"))
+            if linked:
+                this = sid
+            elif s in prior and holders[prior[s]] == {s}:
+                this = prior[s]
+            else:
+                this = security_id(n.get("isin"), s, n.get("first"))
             role = "sole" if not linked else ("canonical" if s == canon else "duplicate")
             b = None
             if role == "duplicate":
@@ -462,9 +472,23 @@ def sql_split_outcomes(t: rr.Tables) -> str:
 FROM {t.ref(REF_FETCHES, 'sf')} WHERE sf.part = 'splits'"""
 
 
+def _published_episodes(t: rr.Tables) -> str:
+    """Episodes of PUBLISHED runs only: a run's row in research_identity_runs is written last and certifies its
+    inputs, so episodes appended by a run that never wrote its row are not prior assignments (Codex, 17 Dec)."""
+    return (f"pub AS (SELECT ep.symbol, ep.security_id, ep.identity_run, ru.decided_at FROM {t.ref(TABLE_EPISODES, 'ep')} "
+            f"JOIN {t.ref(TABLE_RUNS, 'ru')} ON ru.identity_run = ep.identity_run)")
+
+
 def sql_prior(t: rr.Tables) -> str:
-    return f"""SELECT ep.symbol, ARRAY_AGG(ep.security_id ORDER BY ep.decided_at DESC LIMIT 1)[OFFSET(0)] AS security_id
-FROM {t.ref(TABLE_EPISODES, 'ep')} GROUP BY ep.symbol ORDER BY ep.symbol"""
+    return f"""WITH {_published_episodes(t)}
+SELECT symbol, ARRAY_AGG(security_id ORDER BY decided_at DESC, identity_run DESC LIMIT 1)[OFFSET(0)] AS security_id
+FROM pub GROUP BY symbol ORDER BY symbol"""
+
+
+def sql_prior_digest(t: rr.Tables) -> str:
+    return f"""WITH {_published_episodes(t)}
+SELECT COUNT(*) AS n, TO_HEX(SHA256(IFNULL(STRING_AGG(CONCAT(symbol, ' ', security_id, ' ', identity_run), '\\n'
+       ORDER BY symbol, identity_run, security_id), ''))) AS digest FROM pub"""
 
 
 def sql_digest_of(t: rr.Tables, table: str, cols: str) -> str:
@@ -574,8 +598,8 @@ def bind_inputs(query: Callable[[str], List[Dict[str, Any]]], project: str, data
     if (str(now.get("digest")), int(now.get("n") or 0)) != (str(then.get("digest")), int(then.get("n") or 0)):
         raise RuntimeError("the accepted bar fetches changed since the reconciliation: nothing is certified")
     splits = _single(query(sql_split_outcomes(t)), "the splits fetch outcomes")
-    prior_d = (_single(query(sql_digest_of(t, TABLE_EPISODES, "x.symbol, x.security_id, x.identity_run")), "prior episodes")
-               if present(TABLE_EPISODES) else {"n": 0, "digest": sha_text("")})
+    prior_d = (_single(query(sql_prior_digest(t)), "prior episodes")
+               if present(TABLE_EPISODES) and present(TABLE_RUNS) else {"n": 0, "digest": sha_text("")})
     notices_d = (_single(query(sql_digest_of(t, TABLE_NOTICES, "x.*")), "notices")
                  if present(TABLE_NOTICES) else {"n": 0, "digest": sha_text("")})
     bound = {
@@ -681,6 +705,11 @@ def check_report(rep: Dict[str, Any], pairs: Sequence[Dict[str, Any]], eps: Sequ
         raise RuntimeError("a security mixes statuses")
     if any(e["status"] == "quarantined" and e["role"] != "sole" for e in eps):
         raise RuntimeError("a quarantined code is part of a combined security")
+    codes: Dict[str, int] = {}
+    for e in eps:
+        codes[e["security_id"]] = codes.get(e["security_id"], 0) + 1
+    if any(e["role"] == "sole" and codes[e["security_id"]] != 1 for e in eps):
+        raise RuntimeError("a security of one code is shared by another code")
 
 
 _SYMBOL = re.compile(r"[A-Za-z0-9^][A-Za-z0-9._\-]*\.US\b")
@@ -705,7 +734,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         query = lambda sql: cs.query_all(session, project, location, sql, label=QUERY_LABEL)  # noqa: E731
         present = lambda table: cs.table_present(session, project, dataset, table)  # noqa: E731
         t, bound = bind_inputs(query, project, dataset, present)
-        prior_rows = query(sql_prior(t)) if present(TABLE_EPISODES) else []
+        prior_rows = query(sql_prior(t)) if present(TABLE_EPISODES) and present(TABLE_RUNS) else []
         pairs, eps, report = decide(t, bound, query, prior_rows)
         check_report(report, pairs, eps)
         decided = now_fn().astimezone(UTC)

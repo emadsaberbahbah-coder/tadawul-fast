@@ -57,3 +57,10 @@ This is a finding for ChatGPT. The excluded pairs are mostly one company stored 
 ## Rollback
 
 Set the repository Variable `TFB_RESEARCH_IDENTITY=off`. The script then reads nothing. Its tables are append-only research tables, and nothing live reads them.
+
+## Review by the automated reviewer (17 Dec), two findings fixed
+
+1. Prior assignments are read only from published runs (episodes joined to their `research_identity_runs` row). A run that appended episodes and failed before its row is never a source of ids, and the bound digest covers the same set.
+2. When a previously linked identity splits (a quarantine, a conflict), each code gets its own id from its own anchor and records the old one in `prior_security_id`. A prior id is kept only by a component that holds every code now carrying it. `check_report` refuses a security of one code shared by another code.
+
+The config's `identity.security_id` and `publication.binds` text says so. New config SHA-256 below in the PR. 43 tests; the 5 new mutations and the 16 earlier ones are all caught.

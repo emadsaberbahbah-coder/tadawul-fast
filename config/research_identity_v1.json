@@ -1,7 +1,7 @@
 {
   "identity": {
     "episode": "An episode is one code over one effective-dated interval of one security: (security_id, symbol, valid_from, valid_to, role, decision_id).",
-    "security_id": "'RS' + the first 16 hex digits of SHA-256 of the anchor episode: its ISIN (or '-'), its code and its first valid session. A code already mapped in research_security_episodes keeps its security_id: the run reads the prior assignments first (and binds them). A ticker string alone never carries an identity: a code can later belong to an unrelated issuer.",
+    "security_id": "'RS' + the first 16 hex digits of SHA-256 of the anchor episode: its ISIN (or '-'), its code and its first valid session. Prior assignments are read from PUBLISHED runs only (episodes whose run has its research_identity_runs row) and bound. A prior id is kept only by a component that holds every code now carrying it: a linked component keeps it, and so does a single code that alone carries it; when a previously linked identity splits (a quarantine, a conflict), each code gets its own id from its own anchor and records the old one in prior_security_id. A security of one code is never shared by another code. A ticker string alone never carries an identity: a code can later belong to an unrelated issuer.",
     "change": "A later change is a new dated episode row with its own decision; nothing is overwritten or deleted."
   },
   "version": "1.0.0",
@@ -102,7 +102,7 @@
       "the list_id",
       "SHA-256 and count of the sorted 'symbol fetch_id' lines of the accepted bar fetches, which must equal the same digest computed at the reconcile publication's snapshot (the reconciliation covered these exact inputs)",
       "SHA-256 of the sorted 'code fetch_id status fetched_at' lines of every splits fetch outcome at the snapshot, with counts by status (failed, unreadable and quarantined included)",
-      "SHA-256 and count of the prior identity assignments read (research_security_episodes) and of the notices read (research_identity_notices)",
+      "SHA-256 and count of the prior identity assignments read (episodes of published runs only) and of the notices read (research_identity_notices)",
       "this file's SHA-256",
       "the registry's SHA-256",
       "the snapshot timestamp",
