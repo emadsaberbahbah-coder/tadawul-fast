@@ -735,5 +735,5 @@ def test_r24_answers_with_no_usable_row_count_towards_the_failure_stop(store, ca
 def test_r25_the_volume_is_described_as_the_provider_gives_it():
     vol = [f for f in rh.SCHEMA_BARS if f["name"] == "volume"][0]
     assert vol == {"name": "volume", "type": "FLOAT", "mode": "NULLABLE",
-                   "description": "shares as the provider gives them: adjusted for later splits, not as traded"}
+                   "description": "Provider-reported volume; split-adjustment basis verified separately."}
     assert [f["description"] for f in rh.SCHEMA_BARS if f["name"] == "close"] == ["as traded"]
