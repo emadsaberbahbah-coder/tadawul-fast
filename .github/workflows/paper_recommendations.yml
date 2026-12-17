@@ -1,24 +1,31 @@
 # =============================================================================
 # 📌 Paper Recommendations — every buy the page gives, held four weeks
 # =============================================================================
+# VERSION 1.1.0 (2026-12-18) -- ChatGPT's review of 1.0.0: final weekly
+#       membership frozen at the entry open (provisional before it), fills
+#       resolved before a holding is counted, prices chosen by exact dates in
+#       one source, archived outcomes carried, paired reporting with its
+#       denominators, the eligible-universe rank (--universe), and the run row
+#       written only after the episodes read back. RECORDING IS OFF: no run
+#       writes unless the repository Variable TFB_PAPER_RECS_WRITE is 'on'
+#       (ChatGPT: keep scheduled writes disabled until the recheck passes).
 # VERSION 1.0.0 (2026-12-18) -- the owner (18 Dec 2026 00:58 Riyadh): a buy
 #       recommendation must not disappear after one day, and whether it earned
 #       must be measured. ChatGPT's P1 ruling: formation on the last US session
 #       of each week, entry at the next open, a four-week hold, no duplicate and
-#       no reset of the clock; daily labels kept apart. scripts/
-#       paper_recommendations.py v1.0.0 does that from the archive.
+#       no reset of the clock; daily labels kept apart.
 # READ ONLY on the archive (v_universe, symbol_bars_daily, research bars). It
 #       writes nothing to the workbook, changes no page, gate, plan or order,
-#       and nothing live reads what it writes. The log holds counts only.
-# WRITES: one row a run to paper_rec_runs and the recommendations as they stood
-#       to paper_rec_episodes (both append only), and the report as an artifact.
+#       and nothing live reads what it writes. The log and the artifact hold
+#       counts only (no symbol, no membership digest).
+# WRITES (only when armed): one row a run to paper_rec_runs and the
+#       recommendations as they stood to paper_rec_episodes (both append only).
 # SCHEDULE: Tuesday to Saturday at 07:37 UTC, after the deep set's bars
 #       (06:02 UTC) have the previous session.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User.
-# GATE: armed here (TFB_PAPER_RECS defaults to on); kill with the repository
-#       Variable TFB_PAPER_RECS=off. A manual dispatch records nothing unless
-#       write=true.
+# GATES: TFB_PAPER_RECS=off stops it; TFB_PAPER_RECS_WRITE=on (default off)
+#       lets a scheduled run, or a dispatch with write=true, record the run.
 # =============================================================================
 name: 📌 Paper Recommendations
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
@@ -29,7 +36,7 @@ on:
   workflow_dispatch:
     inputs:
       write:
-        description: "Record the run in BigQuery? (default: no — the report is kept as an artifact only)"
+        description: "Record the run in BigQuery? Only when TFB_PAPER_RECS_WRITE is on (default: no — the report is kept as an artifact only)"
         required: false
         default: false
         type: boolean
@@ -76,15 +83,20 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
           GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
           TFB_PAPER_RECS: ${{ vars.TFB_PAPER_RECS || 'on' }}
+          TFB_PAPER_RECS_WRITE: ${{ vars.TFB_PAPER_RECS_WRITE || 'off' }}
           TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
           TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
           TFB_BQ_LOCATION: "US"
           EVENT_NAME: ${{ github.event_name }}
           INPUT_WRITE: ${{ github.event.inputs.write }}
         run: |
-          ARGS=(--out paper_recommendations.json --write)
-          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_WRITE}" != "true" ]]; then
-            ARGS=(--out paper_recommendations.json)
+          ARGS=(--out paper_recommendations.json --universe)
+          if [[ "${TFB_PAPER_RECS_WRITE}" == "on" ]]; then
+            if [[ "${EVENT_NAME}" == "schedule" || "${INPUT_WRITE}" == "true" ]]; then
+              ARGS+=(--write)
+            fi
+          elif [[ "${INPUT_WRITE}" == "true" ]]; then
+            echo "write=true asked, but TFB_PAPER_RECS_WRITE is not 'on': nothing is recorded"
           fi
           set +e
           python scripts/paper_recommendations.py "${ARGS[@]}" 2>&1 | tee paper_recommendations.log

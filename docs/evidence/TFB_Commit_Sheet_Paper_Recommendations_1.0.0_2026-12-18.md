@@ -100,3 +100,51 @@ Results:
 No page, gate, plan, label or order changes. Nothing live reads the two new tables.
 
 The page wording that ChatGPT recommended, "Selection skill unproven. Historical and forward validation in progress", is a separate display change.
+
+## 1.1.0: ChatGPT's review of 1.0.0 (head 370f250f)
+
+ChatGPT returned a P1 suite, `tests/test_paper_recommendations_review.py`: 10 of its 11 cases failed on 1.0.0. The suite is now in the repository as ChatGPT sent it, and all 11 pass. Recording stays off until ChatGPT's recheck passes.
+
+**1. Weekly membership.**
+- A formation is final only once its entry open (its deadline) has passed. Before that, its names are provisional. They are counted apart and are never recommendations. A later weekend capture can no longer remove a recommendation that was already counted.
+- A final formation reads, on each page, the latest complete capture after its close and before its deadline. A capture is complete if it holds at least 95% of the page's median rows. The capture times and row counts are its evidence.
+- The first complete run that records a formation as final freezes its captures. Later runs read the same captures. If a different latest capture or a different membership appears, it is flagged (`capture_changed`, `membership_changed`) and never silently used.
+- Both pages are kept. A name labelled on both pages is one recommendation, and both pages are recorded on it. Names are sorted.
+- Each formation has a membership digest. It is kept in the archive, not in the public report, because a digest of a short list of names can be reversed by trial.
+- Each recommendation has a stable episode id, built from the formation and the name.
+- Every formation before `FORWARD_START` is a replay and is labelled as such. `FORWARD_START` is None for now: the forward trial is not armed, so everything is a replay.
+
+**2. Fills.**
+- An entry is resolved before it can block a later selection.
+- A verified non-trading day at the entry (a bar with zero volume) makes the recommendation unfilled. It holds nothing, and the name may be selected again.
+- Missing evidence (`no_bars`) is unresolved. It is neither a holding nor a fill. A re-selection of the same name is deferred and counted as blocked, never added as a duplicate.
+- `pending` is used only when the entry session has not yet completed.
+- An exit whose session has passed without a price (`exit_unpriced`) keeps the name blocked.
+- A closed holding's age stops at its exit: four weeks.
+
+**3. Prices.**
+- A valid close is kept even when the open is missing.
+- Each recommendation and each benchmark chooses its source by the exact dates it needs: the entry open, plus the exit open or the mark's close.
+  - The deep set is used when it decides all of them.
+  - Otherwise one complete alternative, the research history, is used for all of them.
+  - Two sources are never mixed in one return, and the source is never chosen by outcome. A verified non-trading day is never overridden by another source.
+- Flags: `source_conflict` when a second source decides differently, and `stale_mark` when a mark is older than the last session.
+- Closed and unfilled outcomes are final. Later runs carry the archived outcome, so a deep-set rotation cannot undo it. A recomputation that differs is flagged (`stored_conflict`) and never applied. A benchmark that the archived row lacked may be filled in, but never changed.
+
+**4. Reporting.**
+- Every figure states its denominator: the paired count, the missing count, mean net, mean and median excess, and wins among the pairs. There is no bare win rate.
+- With `--universe`, each closed recommendation is ranked within its formation's eligible universe over identical opens, reporting its percentile, its excess over the universe median, and the coverage (priced / eligible).
+
+**5. Publication.**
+- The episodes are loaded, then read back and matched by count and digest. Only then is the run row written, and the run row is read back too.
+- A zero-row or short load records no run.
+- An episode write without a run row is ignored by every later run.
+- A run whose report equals the last complete run's is not written again.
+
+**Workflow** (`paper_recommendations.yml` 1.1.0):
+- Scheduled and dispatched runs pass `--universe` and do not record.
+- Recording needs the repository Variable `TFB_PAPER_RECS_WRITE=on`, which defaults to off. With it set, a scheduled run, or a dispatch with `write=true`, records.
+
+**Tests:**
+- `tests/test_paper_recommendations.py` was rewritten for 1.1.0 (PR1–PR10, 10 tests).
+- ChatGPT's 11 cases pass unchanged.
