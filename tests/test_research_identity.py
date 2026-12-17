@@ -604,3 +604,9 @@ def test_i10_no_exchange_calendar_no_decision(monkeypatch, tmp_path, capsys):
         arc.sessions = bad
         assert run(monkeypatch, arc, tmp_path, "--write")[0] == 1 and arc.loads == []
         assert "exchange calendar" in capsys.readouterr().err
+
+
+def test_i11_the_reference_tables_are_the_collectors():
+    import research_reference as rf
+    assert (ri.REF_FETCHES, ri.SPLIT_EVENTS) == (rf.TABLE_FETCHES, rf.TABLE_SPLITS)
+    assert set(rf.SPLITS_DONE) == {"ok", "no_data", "quarantined"}                 # the finished statuses sql_split_evidence reads
