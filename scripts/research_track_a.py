@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_track_a.py - track A of the research registry: the checks, then the four Protection rules.
 
-VERSION 1.0.2 (2026-12-18)
+VERSION 1.0.3 (2026-12-18)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: cut the time it takes the system to be live with a real, positive return.
@@ -39,13 +39,16 @@ CONVENTIONS (registry 1.0.4, staging.conventions)
   C2  A rule's look-back to "formation dates" earlier than December 2004 uses the last session of those calendar
       months on the same calendar; nothing after the formation close is read.
   C3  A month's bill return yield / 1200 is accrued over that month's sessions geometrically:
-      (1 + m) ** (1 / n) - 1 a session, so the month compounds to exactly 1 + m.
+      (1 + m) ** (1 / n) - 1 a session, so the month compounds to exactly 1 + m. A factor 1 + m not above zero
+      fails the check.
   C4  Compound annual growth is final wealth ** (12 / months) - 1, months = 263.
   C5  Ranks are ordinal. A2's 6-month ranking orders equal returns by the higher 12-month return, then the code;
       its 12-month ranking by the code; the mean ranks by the registry's tie rule (the higher 12-month return, then
       the code). A3 orders equal 12-month returns by the code.
   C6  Every gate comparison is made on the difference rounded to 12 decimal places in decimal-return units: equality
       never satisfies a strict inequality. Wealth keeps full precision; turnover and costs are summed with math.fsum.
+      A rebalance at or below 1e-12 of wealth is reported as not executed.
+  C7  Signals compare exact decimal values (fractions), A5's variance included, against the squared target.
 
 1.0.1 (18 Dec 2026): ChatGPT's review of #1286 at 1652fa6e (eleven synthetic regression cases, kept in
 tests/test_track_a_review_1286.py). C5's six-month tie and C6 (a false pass from rounding: four equal years counted
@@ -69,6 +72,17 @@ fund; the review suites are bound with the tests. The run step receives the test
 refusal into success: a run already complete and verified is the only no-op; an orphan reservation, a partial result
 or a contested reservation is reported for reconciliation. Publication needs exactly the seven rules, an exclusive
 reservation before and after the write, and a field-by-field read-back.
+
+1.0.3 (18 Dec 2026): ChatGPT's recheck of f7906a4a (tests/test_track_a_recheck_f7906a4a.py, 9 of 11 failing, all
+passing now). Recovery: a verified publication ends with a completion record in the reservations table carrying the
+SHA-256 of the seven stored rows; every later invocation recomputes that digest from the stored rows and is a no-op
+only when it matches. A read-back that failed, a completion that is missing, or rows that no longer match their
+digest exit non-zero for reconciliation and are never measured again. A reservation must be the only one, by count
+(the same token delivered twice is contested), and its stored fields - the accepted report's SHA-256 above all - are
+read back before any measurement. Data: an executable bar (close and volume above zero) without a valid adjusted
+close fails its fund's check. C7: A5 compares the exact annualised variance with the squared target before any square
+root. C3: a bill yield whose monthly factor 1 + yield / 1200 is not above zero fails the check (ordinary negative
+yields stay valid). C6's wording now says what the code does: a rebalance at or below 1e-12 of wealth is not executed.
 """
 from __future__ import annotations
 
@@ -85,14 +99,14 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = ROOT / "config" / "research_registry_v1.json"            # 1.0.3, byte-for-byte
 REGISTRY_NEXT_PATH = ROOT / "config" / "research_registry_v1_0_4.json"   # 1.0.4, its dated successor
 ACCEPT_PATH = ROOT / "config" / "research_track_a_acceptance_v1.json"
 REGISTRY_SHA256 = "6060fecc3d52a12abe944374892151e8c1ff875cef88eeff2ce8fb9ebb74d2b5"
-REGISTRY_NEXT_SHA256 = "cdbdc1189bb1a1b0d3588de0eda29b79b53c4cd2f4ffdc685499ea0a3c41007e"
+REGISTRY_NEXT_SHA256 = "139aac70f12331101d959a74050469af4280cc3f5c4605d4a832a128c707de84"
 TABLE_CHECKS = "research_track_a_checks"
 TABLE_RESULTS = "research_track_a_results"
 QUERY_LABEL = "research-track-a"
@@ -165,6 +179,15 @@ def valid(r: Dict[str, Any]) -> bool:
         return f if math.isfinite(f) else None
     c, v, a = num("close"), num("volume"), num("adj_close")
     return c is not None and c > 0 and v is not None and v > 0 and a is not None and a > 0
+
+
+def executable(r: Dict[str, Any]) -> bool:
+    """A bar that traded: a close above zero and a volume above zero (its adjusted close aside)."""
+    try:
+        c, v = float(r.get("close")), float(r.get("volume"))
+    except (TypeError, ValueError):
+        return False
+    return math.isfinite(c) and math.isfinite(v) and c > 0 and v > 0
 
 
 class Calendar:
@@ -252,6 +275,8 @@ class Period:
             q = bills.at(f)
             self.bill_quote[f] = q
             mr = q[1] / 1200.0
+            if not 1.0 + mr > 0:
+                raise Stop(f"the bill yield quoted {q[0]} gives a monthly factor of {1.0 + mr} (C3): not above zero")
             self.bill_monthly[(y, m)] = mr
             sess = cal.sessions_of_month(y, m)
             daily = (1.0 + mr) ** (1.0 / len(sess)) - 1.0      # C3
@@ -271,7 +296,10 @@ class Period:
         for k in range(12, 0, -1):
             prev = self.month_end_back(f, k)
             q = self.bills.at(prev)
-            out *= 1 + exact(q[1]) / 1200
+            factor = 1 + exact(q[1]) / 1200
+            if factor <= 0:
+                raise Stop(f"the bill yield quoted {q[0]} gives a monthly factor not above zero (C3)")
+            out *= factor
         return out - 1
 
 
@@ -344,11 +372,14 @@ def targets_a5(funds: Dict[str, Fund], per: Period, f: Date, target: float = 0.1
     px = [spy.at(d) for d in days]
     if any(p is None for p in px):
         raise Stop(f"SPY lacks a valid observation in the 63 sessions to {f}")
-    rs = [px[k] / px[k - 1] - 1.0 for k in range(1, 64)]
-    mean = sum(rs) / len(rs)
-    s = math.sqrt(sum((x - mean) ** 2 for x in rs) / (len(rs) - 1)) * math.sqrt(TRADING_DAYS)
-    w = 1.0 if s <= 0 else min(1.0, target / s)
-    return {"SPY": w}
+    xs = [exact(p) for p in px]
+    rs = [xs[k] / xs[k - 1] - 1 for k in range(1, 64)]               # C7: exact returns, mean and variance
+    mean = sum(rs, Fraction(0)) / len(rs)
+    var = sum(((x - mean) ** 2 for x in rs), Fraction(0)) / (len(rs) - 1) * TRADING_DAYS
+    cap = exact(target) ** 2
+    if var <= cap:                                                   # at or under the target: fully invested
+        return {"SPY": 1.0}
+    return {"SPY": min(1.0, float(exact(target)) / math.sqrt(float(var)))}
 
 
 def targets_a6(funds: Dict[str, Fund], sectors: Dict[str, Fund], per: Period, f: Date, months: int = 10) -> Dict[str, float]:
@@ -715,7 +746,8 @@ def bill_digest(bills: Bills, upto: Optional[Date] = None) -> str:
     return h.hexdigest()
 
 
-REVIEW_TESTS = ("test_track_a_review_1286.py", "test_track_a_signal_review.py", "test_track_a_archive_review.py")
+REVIEW_TESTS = ("test_track_a_review_1286.py", "test_track_a_signal_review.py", "test_track_a_archive_review.py",
+                "test_track_a_recheck_f7906a4a.py")
 
 
 def code_digests() -> Dict[str, str]:
@@ -734,10 +766,13 @@ def check_fund(fund: Fund, cal: Calendar, end: Date) -> Dict[str, Any]:
     dup = len(dates) - len(set(dates))
     outside = sum(1 for d in set(dates) if d not in cal.index)
     zero_vol = sum(1 for r in fund.rows if not valid(r))
+    bad_adj = [iso(parse_date(r["date"])) for r in fund.rows
+               if parse_date(r["date"]) <= end and executable(r) and not valid(r)]
     valid_to_end = sum(1 for d in fund.valid_dates if d <= end)
     rep: Dict[str, Any] = {"rows": len(fund.rows), "valid": len(fund.valid_dates), "valid_to_period_end": valid_to_end,
                            "not_valid": zero_vol,
                            "duplicates": dup, "outside_calendar": outside,
+                           "executable_without_adjusted_close": len(bad_adj), "adjustment_defects": bad_adj[:20],
                            "first_valid": iso(fund.valid_dates[0]) if fund.valid_dates else None,
                            "last_valid": iso(fund.valid_dates[-1]) if fund.valid_dates else None}
     runs: List[Tuple[Date, int]] = []
@@ -776,7 +811,8 @@ def check_fund(fund: Fund, cal: Calendar, end: Date) -> Dict[str, Any]:
     rep["daily_moves_over_20pct"] = jumps
     rep["adjustment_steps_over_15pct"] = ratio
     rep["ok"] = (dup == 0 and outside == 0 and rep["longest_missing_run"] < GAP_STOP
-                 and valid_to_end >= MIN_VALID)                      # counted through the reviewed period only
+                 and valid_to_end >= MIN_VALID                       # counted through the reviewed period only
+                 and not bad_adj)                                    # a traded day without a return price is a defect
     return rep
 
 
@@ -826,7 +862,7 @@ def check_report(funds: Dict[str, Fund], bills: Bills, provider: Bills, reg: Dic
     while (y, m) <= add_months(ly, lm, -1):
         need.append(cal.end_of(y, m))
         y, m = add_months(y, m, 1)
-    quotes, flagged, missing = [], [], []
+    quotes, flagged, missing, nonpositive = [], [], [], []
     for d in need:
         try:
             q, yv = bills.at(d)
@@ -834,14 +870,17 @@ def check_report(funds: Dict[str, Fund], bills: Bills, provider: Bills, reg: Dic
             missing.append(iso(d))
             continue
         row = {"month_end": iso(d), "quote_date": iso(q), "yield": yv}
+        if not 1 + exact(yv) / 1200 > 0:
+            nonpositive.append(iso(q))
         pv = provider.quotes.get(q)
         row["provider"] = pv
         if pv is None or abs(pv - yv) > 0.01 + 1e-12:
             flagged.append(row)
         quotes.append(row)
     rep["bills"] = {"needed": len(need), "found": len(quotes), "missing": missing, "provider_differs_or_absent": flagged,
+                    "nonpositive_monthly_factor": nonpositive,
                     "quotes": quotes, "first_needed": iso(need[0]), "last_needed": iso(need[-1])}
-    if missing:
+    if missing or nonpositive:
         rep["blocks"].append("bills")
     rep["implementation"] = {"tests": "tests/test_research_track_a.py", "passed": bool(tests_passed)}
     if not tests_passed:
@@ -992,8 +1031,10 @@ SCHEMA_CHECKS = [
     _f("run_id", _S, "NULLABLE", "the workflow run"),
 ]
 SCHEMA_RESERVATIONS = [
-    _f("reserved_at", "TIMESTAMP", "REQUIRED", "when the one run was reserved (UTC), before any measurement"),
+    _f("reserved_at", "TIMESTAMP", "REQUIRED", "when the row was written (UTC); a reserve row precedes any measurement"),
+    _f("kind", _S, "REQUIRED", "reserve (before the measurement) or complete (after the seven rows read back)"),
     _f("reservation", _S, "REQUIRED", "identity of the reservation; the result rows carry it"),
+    _f("results_sha256", _S, "NULLABLE", "complete rows: SHA-256 of the seven stored result rows (results_digest())"),
     _f("check_report_sha256", _S, "REQUIRED", "the accepted check report"),
     _f("registry_1_0_4_sha256", _S, "REQUIRED", "SHA-256 of config/research_registry_v1_0_4.json"),
     _f("code_commit", _S, "NULLABLE", "the commit the run checked out"),
@@ -1085,26 +1126,54 @@ def same_rows(back: Sequence[Dict[str, Any]], prepared: Sequence[Dict[str, Any]]
     return sorted(_canon(r) for r in back) == sorted(_canon(r) for r in prepared)
 
 
+def results_digest(rows: Sequence[Dict[str, Any]]) -> str:
+    """SHA-256 of result rows in their canonical form (every field, the instant of run_at), in sorted order."""
+    return hashlib.sha256("\n".join(sorted(_canon(r) for r in rows)).encode("utf-8")).hexdigest()
+
+
+def _kind(r: Dict[str, Any]) -> str:
+    return str(r.get("kind") or "reserve")
+
+
+def _blank(v: Any) -> Optional[str]:
+    return None if v in (None, "") else str(v)
+
+
+def reservation_rows(query: Callable[[str], List[Dict[str, Any]]], project: str, dataset: str,
+                     next_sha: str) -> List[Dict[str, Any]]:
+    rows = query(f"SELECT * FROM `{project}.{dataset}.{TABLE_RESERVATIONS}` WHERE registry_1_0_4_sha256 = '{next_sha}'")
+    return [r for r in rows if r.get("registry_1_0_4_sha256") == next_sha]
+
+
 def run_state(query: Callable[[str], List[Dict[str, Any]]], session: Any, project: str, dataset: str, next_sha: str,
-              cs: Any) -> str:
-    """'empty' (never reserved), 'complete' (one reservation and its seven verified rows), or what needs
-    reconciliation: 'reserved without results', 'partial', 'contested'."""
-    res = (query(f"SELECT reservation FROM `{project}.{dataset}.{TABLE_RESERVATIONS}` "
-                 f"WHERE registry_1_0_4_sha256 = '{next_sha}'")
+              cs: Any, acc: Optional[str] = None) -> str:
+    """'empty' (never reserved), 'complete' (one reservation bound to the accepted report, its seven rows, and one
+    completion record whose digest the stored rows still hash to), or what needs reconciliation: 'contested' (no
+    single reservation, by count, or one bound to another report), 'reserved without results', 'partial',
+    'results without a verified completion', 'corrupted' (the stored rows no longer match their completion)."""
+    res = (reservation_rows(query, project, dataset, next_sha)
            if asd_table_present(session, project, dataset, TABLE_RESERVATIONS, cs) else [])
     out = (query(f"SELECT * FROM `{project}.{dataset}.{TABLE_RESULTS}` WHERE registry_1_0_4_sha256 = '{next_sha}'")
            if asd_table_present(session, project, dataset, TABLE_RESULTS, cs) else [])
+    reserves = [r for r in res if _kind(r) == "reserve"]
+    completes = [r for r in res if _kind(r) == "complete"]
     if not res and not out:
         return "empty"
-    if len({r.get("reservation") for r in res}) != 1:
-        return "contested" if res else "partial"
-    owner = res[0].get("reservation")
+    if len(reserves) != 1:
+        return "contested" if reserves else "partial"
+    owner = reserves[0].get("reservation")
+    if acc is not None and reserves[0].get("check_report_sha256") != acc:
+        return "contested"
     if not out:
-        return "reserved without results"
+        return "reserved without results" if not completes else "corrupted"
     rules = sorted(r.get("rule") for r in out)
-    if rules == sorted(RESULT_RULES) and all(r.get("reservation") == owner for r in out):
-        return "complete"
-    return "partial"
+    if rules != sorted(RESULT_RULES) or any(r.get("reservation") != owner for r in out):
+        return "partial"
+    if len(completes) != 1 or completes[0].get("reservation") != owner or not completes[0].get("results_sha256"):
+        return "results without a verified completion"
+    if results_digest(out) != completes[0]["results_sha256"]:
+        return "corrupted"
+    return "complete"
 
 
 def verify_accepted(rows: Sequence[Dict[str, Any]], acc: str, current: Dict[str, str]) -> Dict[str, Any]:
@@ -1201,7 +1270,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             raise Stop("today's check does not pass: nothing is measured")
         verify_accepted(query(f"SELECT * FROM `{project}.{dataset}.{TABLE_CHECKS}` WHERE report_sha256 = '{acc}'"),
                         acc, current)
-        state = run_state(query, session, project, dataset, next_sha, cs)
+        state = run_state(query, session, project, dataset, next_sha, cs, acc)
         if state == "complete":
             _out("track A has already run under registry 1.0.4 and its seven rows verify: nothing to do")
             return 0
@@ -1210,18 +1279,27 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         reservation = "ta-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + hashlib.sha256(os.urandom(16)).hexdigest()[:8]
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
         asd.ensure_table(session, project, dataset, TABLE_RESERVATIONS, spec=SPEC_RESERVATIONS)
-        asd.load(session, project, dataset, location, TABLE_RESERVATIONS, None, [{
-            "reserved_at": stamp, "reservation": reservation, "check_report_sha256": acc,
-            "registry_1_0_4_sha256": next_sha, "code_commit": commit, "run_id": run_id}], run_id,
-            schema=SCHEMA_RESERVATIONS, disposition="WRITE_APPEND")
+        claim = {"reserved_at": stamp, "kind": "reserve", "reservation": reservation, "results_sha256": None,
+                 "check_report_sha256": acc, "registry_1_0_4_sha256": next_sha, "code_commit": commit,
+                 "run_id": run_id}
+        asd.load(session, project, dataset, location, TABLE_RESERVATIONS, None, [claim], run_id,
+                 schema=SCHEMA_RESERVATIONS, disposition="WRITE_APPEND")
 
         def exclusive() -> bool:
-            held = query(f"SELECT reservation FROM `{project}.{dataset}.{TABLE_RESERVATIONS}` "
-                         f"WHERE registry_1_0_4_sha256 = '{next_sha}'")
-            return [r.get("reservation") for r in held] == [reservation]
+            """Exactly one reserve row under registry 1.0.4, by count, and it is ours, field by field: the accepted
+            report's SHA-256, the registry hash, the token, the commit and the workflow run."""
+            held = [r for r in reservation_rows(query, project, dataset, next_sha) if _kind(r) == "reserve"]
+            if len(held) != 1:
+                return False
+            h = held[0]
+            return (h.get("reservation") == reservation and h.get("check_report_sha256") == acc
+                    and h.get("registry_1_0_4_sha256") == next_sha and _blank(h.get("code_commit")) == _blank(commit)
+                    and _blank(h.get("run_id")) == _blank(run_id) and not h.get("results_sha256")
+                    and _instant(h.get("reserved_at")) == _instant(stamp))
 
         if not exclusive():
-            raise Stop("another reservation exists under registry 1.0.4: nothing is measured; reconcile")
+            raise Stop("the reservation under registry 1.0.4 is not ours alone or does not read back as written "
+                       "(the accepted report, the token): nothing is measured; reconcile")
         first, last = reg["calendar"]["months"]["first"], reg["calendar"]["months"]["last"]
         per = Period(Calendar(funds["SPY"].rows), bills, first, last)
         out = run_rules(funds, reg, per)
@@ -1258,6 +1336,20 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             return 2
         if not ok_owner:
             _out(f"stopped: the reservation is not exclusive at publication; no result is published; reconcile "
+                 f"reservation {reservation}")
+            return 2
+        digest = results_digest(back)
+        try:
+            asd.load(session, project, dataset, location, TABLE_RESERVATIONS, None, [dict(
+                claim, kind="complete", results_sha256=digest, reserved_at=now_fn().strftime("%Y-%m-%dT%H:%M:%SZ"))],
+                run_id, schema=SCHEMA_RESERVATIONS, disposition="WRITE_APPEND")
+            done = run_state(query, session, project, dataset, next_sha, cs, acc)
+        except Exception as exc:  # noqa: BLE001
+            _out(f"stopped: the completion record is uncertain ({type(exc).__name__}); no result is published; "
+                 f"reconcile reservation {reservation}")
+            return 2
+        if done != "complete":
+            _out(f"stopped: after the completion record the run reads as '{done}'; no result is published; reconcile "
                  f"reservation {reservation}")
             return 2
         text = json.dumps(out, sort_keys=True, separators=(",", ":"), default=str)

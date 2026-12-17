@@ -457,7 +457,7 @@ def test_ta16_workflow_pin_and_ci():
     assert "research_track_a_acceptance_v1.json" in wf
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_track_a", "1.0.2", "research track A")' in pins and ta.__version__ == "1.0.2"
+    assert '("research_track_a", "1.0.3", "research track A")' in pins and ta.__version__ == "1.0.3"
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_research_track_a.py \\") == 1
 
@@ -561,8 +561,9 @@ def test_ta19_run_once_reserved_and_read_back(monkeypatch, tmp_path, capsys):
     mode["fail_results"] = False                                                       # the orphan blocks, visibly
     assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 1
     assert "reserved without results: reconcile" in capsys.readouterr().out and len(entered) == 1
-    tables[ta.TABLE_RESERVATIONS] = [{"reservation": "ta-a", "registry_1_0_4_sha256": "x"},
-                                     {"reservation": "ta-b", "registry_1_0_4_sha256": "x"}]
+    nxt = ta.load_registries()[2]
+    tables[ta.TABLE_RESERVATIONS] = [{"reservation": "ta-a", "kind": "reserve", "registry_1_0_4_sha256": nxt},
+                                     {"reservation": "ta-b", "kind": "reserve", "registry_1_0_4_sha256": nxt}]
     assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 1   # two reservations
     assert "contested" in capsys.readouterr().out and len(entered) == 1 and not out.exists()
     tables[ta.TABLE_RESERVATIONS] = []
@@ -601,7 +602,8 @@ def test_ta20_a_late_reservation_stops_before_any_result_is_written(monkeypatch,
         return len(rows_)
 
     def rules_with_a_late_claim(funds, reg, per):
-        tables[ta.TABLE_RESERVATIONS].append({"reservation": "ta-late"})
+        tables[ta.TABLE_RESERVATIONS].append({"reservation": "ta-late", "kind": "reserve",
+                                              "registry_1_0_4_sha256": ta.load_registries()[2]})
         return {"SPY": {}, "BILLS": {}, "EW_ASSETS": {}, "rules": {k: {"verdict": "fail", "reason": "x"} for k in ta.PROTECTION}}
 
     monkeypatch.setattr(cs, "query_all", q)

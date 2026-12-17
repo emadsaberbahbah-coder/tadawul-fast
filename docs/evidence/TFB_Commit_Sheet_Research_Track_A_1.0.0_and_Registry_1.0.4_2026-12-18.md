@@ -143,9 +143,44 @@ The first review suite's double now carries each fund's fetch receipt. ChatGPT a
 | The run step lacked the tests' result; a log-text grep turned refusals into success | The run step receives `TFB_TRACK_A_TESTS`, and the grep is removed. Only a run already complete and verified is a no-op (exit 0). These are reported for reconciliation (exit 1) and never measured again:<br>• a reservation without results;<br>• a partial result;<br>• a contested reservation |
 | A missing A6, corrupted figures, a wrong registry hash in the stored rows, and a late second reservation each passed | Publication now requires:<br>• SPY, BILLS, EW_ASSETS, A1, A3, A5 and A6 exactly once each;<br>• an exclusive reservation after measurement and after the write (a late reservation stops the run before any row is written);<br>• a field-by-field read-back of every stored row |
 
-The 1.0.4 candidate now states C1–C8 and the binding. Its SHA-256 is `cdbdc1189bb1a1b0d3588de0eda29b79b53c4cd2f4ffdc685499ea0a3c41007e`. 1.0.3 is unchanged. The acceptance stays null.
+The 1.0.4 candidate now states C1–C8 and the binding. Its SHA-256 is `139aac70f12331101d959a74050469af4280cc3f5c4605d4a832a128c707de84 (1.0.3; earlier heads: cdbdc118...)`. 1.0.3 is unchanged. The acceptance stays null.
 
 Tests:
 - 50 Track A tests: ours 20, plus ChatGPT's 11, 11 and 8.
 - 161 pass with the registry, identity, v6 protocol and portfolio evidence suites.
 - The new rules' mutations are caught. Two survive only where a second check of the same rule also refuses (defence in depth); TA20 now pins the first of them.
+
+## 1.0.3: ChatGPT's recheck of f7906a4a
+
+ChatGPT's recheck added `tests/test_track_a_recheck_f7906a4a.py`. Nine of its eleven cases failed at f7906a4a. The suite is now in the repository as ChatGPT sent it and all eleven pass. It is bound with the other review suites (`REVIEW_TESTS`), run in CI, and run by the workflow's test step.
+
+**Recovery integrity.**
+- A verified publication ends with a completion record. It is a `complete` row in `research_track_a_reservations` that carries the SHA-256 of the seven stored result rows (`results_digest()`). It is written only after the seven rows read back field by field.
+- Every later invocation recomputes that digest from the stored rows. It is a no-op (exit 0) only when the digest matches.
+- Exit is non-zero, for reconciliation, in each of these cases:
+  - a failed read-back, which leaves no completion record;
+  - a missing completion record;
+  - rows altered after success (`corrupted`).
+- Nothing is ever measured again.
+- A reservation must be the only one, counted by rows: the same token delivered twice is `contested`.
+- The stored reservation is read back field by field before any measurement. Its accepted check-report SHA-256 must be the accepted one.
+
+**Adjusted-price integrity.**
+- An executable bar is one with a close and a volume above zero. If such a bar has no valid adjusted close, it fails its fund's check. The defect is reported as `executable_without_adjusted_close` and `adjustment_defects`.
+- Such a bar can no longer pass as a gap and leave a rule holding bills.
+
+**C7.**
+- A5's 63-session returns, mean and annualised sample variance are exact fractions.
+- The variance is compared with the squared 12% target before any square root. The exact boundary therefore gives a weight of 1.0.
+
+**C3.**
+- A bill quote whose monthly factor, 1 + yield / 1200, is not above zero fails the check (`nonpositive_monthly_factor`). `Period` and the A3 bill proxy also stop on it.
+- Ordinary negative yields stay valid.
+
+**C6.** The wording now matches the code: a rebalance at or below 1e-12 of wealth is not executed.
+
+**Registry 1.0.4 candidate.** The candidate is re-hashed to `139aac70f12331101d959a74050469af4280cc3f5c4605d4a832a128c707de84`. Only the wording of C3, C6 and C7 changed. Registry 1.0.3 is unchanged. Acceptance stays null.
+
+**Tests.** 61 pass:
+- `tests/test_research_track_a.py`: 20, with TA19 and TA20's doubles now carrying the registry hash and `kind`;
+- ChatGPT's four suites: 41.
