@@ -1,0 +1,147 @@
+{
+  "identity": {
+    "episode": "An episode is one code over one effective-dated interval of one security: (security_id, symbol, valid_from, valid_to, role, decision_id).",
+    "security_id": "'RS' + the first 16 hex digits of SHA-256 of the anchor episode: its ISIN (or '-'), its code and its first valid session. Prior assignments are read from PUBLISHED runs only (episodes whose run has its research_identity_runs row) and bound. A prior id carries over to a code only across a compatible, effective-dated episode: the same ISIN (both missing counts as the same) and a valid span that overlaps the prior episode's; a code now carrying another issuer's history (another ISIN, or disjoint dates) gets a new id and records the old one. A usable prior id is kept only by a component that holds every code now carrying it: a linked component keeps it, and so does a single code that alone carries it; when a previously linked identity splits, each code gets its own id from its own anchor and records the old one in prior_security_id. A security of one code is never shared by another code. A ticker string alone never carries an identity.",
+    "change": "A later change is a new dated episode row with its own decision; nothing is overwritten or deleted."
+  },
+  "version": "1.0.1",
+  "frozen_on": "2026-12-17",
+  "status": "conventions frozen before any return; the script that applies them is reviewed against this file",
+  "purpose": "Step 3 of the research programme: decide which provider codes are one security, record every decision with its evidence, and give every later step one row per security per session. It measures no return and ranks nothing.",
+  "authority": {
+    "registry": {
+      "file": "config/research_registry_v1.json",
+      "version": "1.0.3",
+      "sha256": "6060fecc3d52a12abe944374892151e8c1ff875cef88eeff2ce8fb9ebb74d2b5"
+    },
+    "rulings": "ChatGPT, 17 Dec 2026: Q1 member-level quarantine with propagation; Q2 tolerances as diagnostics only; Q3 the provider's symbol-change history is candidate evidence only; Q4 volume only when verified or reconstructed as traded; identities anchored to effective-dated episodes; the publication bound to its exact inputs; Q5 matching explicit class designations are class evidence, no designation on either name is 'unknown' and needs further affirmative evidence, a CUSIP read from the ISIN is not independent; Q6 the agreement windows below; Q7 four corrections before the freeze (Q5/Q6 explicit, propagation from both endpoints of an unresolved conflict, a verified adjustment bridge before histories are combined, C7's binding of every split fetch outcome, prior assignments and notices, and the reconciliation's inputs).",
+    "registry_rule": "exits.not_an_exit: two codes are one security only on a verified ISIN match with a compatible share class, currency and effective dates, or on an official corporate-action notice; closes that match on the last 60 common sessions are supporting evidence only."
+  },
+  "inputs": {
+    "list": "research_symbols, track 'stock', the list_id named in the bound reconcile publication.",
+    "bars": "research_stock_bars of each name's accepted fetch: its latest research_fetches row with status 'ok' at the snapshot.",
+    "splits": "research_split_events of each name's latest FINISHED splits fetch at the snapshot, only when that fetch is 'ok'; otherwise the name has no accepted events.",
+    "reconcile": "a research_reconciliations row published at or before the snapshot, on the same list_id, with zero integrity issues.",
+    "snapshot": "every table read at one recorded FOR SYSTEM_TIME AS OF timestamp, as research_reconcile does."
+  },
+  "observation": "A valid observation: close above zero and volume above zero (registry 1.0.3). Only valid observations enter any comparison.",
+  "attributes": {
+    "isin": "The same ISIN on both codes, trimmed and upper-cased, valid by its ISO 6166 check digit. A US ISIN's middle nine characters are the CUSIP.",
+    "class": "Security-class evidence. The provider's type ('Common Stock') does not establish it. The list names are read for the class or instrument they designate (tokens: CLASS followed by a letter, SERIES followed by a letter, PREFERRED or PFD or PREF, WARRANT or WT or WTS, UNIT or UNITS, RIGHT or RIGHTS or RT, DEPOSITARY or ADR or ADS, NOTE or NOTES, BOND or DEBENTURE, ETN, normalised to one name each). 'match': both names carry the same non-empty set. 'conflict': the sets differ (a token on one name only, or two different ones). 'unknown': neither name carries a token - this is not class evidence, and the pair cannot be linked automatically without further affirmative evidence (an official notice). A CUSIP read from the ISIN is not independent corroboration.",
+    "currency": "Equal after trimming and upper-casing; missing on either side is not a match.",
+    "country": "Equal after trimming and upper-casing; missing on either side is not a match.",
+    "effective_dates": "Compatible when the two valid histories do not contradict each other: the shared sessions agree (see evidence), or one history ends before the other begins.",
+    "rule": "A link needs a valid shared ISIN, class 'match', equal currency, equal country and compatible effective dates - or an official corporate-action notice (an exchange notice, an SEC filing or a FINRA corporate-action record) naming both codes and the switch date. Unequal currency or country, or class 'conflict', is a conflict."
+  },
+  "evidence": {
+    "agreement": {
+      "measure": "symmetric: a shared valid session agrees when |ln(close_a / close_b)| <= ln(1.005)",
+      "shared": "N = the shared valid sessions (both codes have a valid observation on the date)",
+      "rule": "N >= 20, at least 99% agreement over the last min(60, N) shared sessions, and at least 90% over all N; no unresolved contradiction",
+      "insufficient": "1 to 19 shared sessions: 'insufficient', never linked",
+      "none": "0 shared sessions: 'unproven' absent official confirmation",
+      "review_band": "N >= 20 and the rule failed while at least 90% of all N agree: 'review'",
+      "status": "supporting evidence only: agreement never links two codes by itself"
+    },
+    "switch_screen": {
+      "max_sessions": 5,
+      "max_move_ln": 0.2231,
+      "status": "a review screen for codes without a shared session: it neither proves nor disproves continuity",
+      "applies": "to two codes with no shared valid session, one ending before the other begins: the gap counts exchange sessions from the older code's last valid session to the newer code's first; the move is ln(first close / last close); a move is also explained by an accepted split event of either code within three sessions of the switch whose factor offsets it within 2%. Passing makes the pair 'review', never 'linked'."
+    },
+    "split_match": {
+      "implied_factor": "close(d-1) / close(d) x adj_close(d) / adj_close(d-1), so ordinary movement and distributions are allowed for",
+      "factor_tolerance": 0.02,
+      "locate_sessions": 3,
+      "status": "the window only locates a discrepancy; it never moves an event's economic effective date. A distribution on the same session can distort the implied factor: an event that does not match within tolerance is 'unexplained', never assumed matched.",
+      "window": "three EXCHANGE sessions (the dates on which SPY has a bar as stored), not three observations: a jump months away never matches across missing observations",
+      "one_to_one": "an event takes at most one jump and a jump at most one event, nearest session first, then the smaller factor difference; a split-like jump that no event takes is unexplained"
+    },
+    "volume_agreement": {
+      "tolerance": 0.01,
+      "status": "a comparison diagnostic only"
+    },
+    "adjustment_bridge": {
+      "rule": "Two linked histories are combined (a session one code lacks filled from the other) only across a verified adjustment bridge: on the shared valid sessions the ratio of adjusted closes is constant, sd of ln(adj_a / adj_b) <= 0.001 over all N with none missing, and the other code's adjusted closes are rescaled by the EXACT median of the canonical-to-duplicate ratios (the middle value, or the mean of the two middle values), recorded.",
+      "without": "No verified bridge: the link stands (the security is counted once) but nothing is combined; the canonical code's own sessions only, the rest recorded as uncombined. Raw-close agreement alone never establishes continuity of adjusted prices."
+    },
+    "split_evidence": "A code's split evidence is 'accepted' only when its latest finished splits fetch at the snapshot is 'ok' and was fetched at or after its accepted bars fetch. Missing, failed, unreadable, quarantined or stale (fetched before the bars) evidence is 'unknown': it cannot establish the absence of splits, and a code with unknown evidence is never 'consistent'.",
+    "scale": "A constant scale difference (sd of the log close ratio <= 0.01 over the shared sessions) that a suffix product of either code's accepted split factors matches within 2% makes the pair 'review' rather than 'conflict'.",
+    "diagnostics": "The switch screen and the split matching of both codes are recorded in each pair's evidence."
+  },
+  "verdicts": {
+    "linked": "Valid shared ISIN, class 'match', equal currency and country, compatible effective dates, and the agreement rule met; or an official corporate-action notice naming both codes and the switch date.",
+    "review": "The agreement rule failed within the review band, or class 'unknown' with the agreement rule met, or a scale difference that accepted split events may explain, or a switch that passes the switch screen without an official notice. Never linked automatically; recorded with its evidence.",
+    "insufficient": "1 to 19 shared valid sessions.",
+    "unproven": "No shared valid session and no official notice: neither linked nor declared separate. A long gap alone proves nothing.",
+    "conflict": "Shared valid sessions with less than 90% agreement over all of them and no documented explanation, or class 'conflict', or unequal currency or country.",
+    "candidate_notice": "A provider symbol-change record: kept as candidate evidence with status 'awaiting official confirmation'; it confirms nothing."
+  },
+  "quarantine": {
+    "rule": "Member-level with propagation (ChatGPT, 17 Dec): (1) the two endpoints of every unresolved overlapping relation - 'review', 'insufficient' or 'conflict' - are quarantined; (2) quarantine then spreads through 'linked' edges: every code linked, directly or through others, to a quarantined code is quarantined; (3) a 'linked' component in which two members are also 'conflict' or 'review' (A=B, B=C, A!=C) is quarantined whole. 'unproven' relations (no shared session) quarantine nothing. Every other code keeps its own decision.",
+    "effect": "A quarantined code is its own security, flagged; it is excluded from MAIN and WIDE until resolved, and the report states how many names, valid sessions and how much stored close x volume that removes, and how many of them are review rather than conflict."
+  },
+  "canonical": {
+    "price": {
+      "order": [
+        "corporate-action consistency: split evidence 'accepted', every accepted split event matched by an implied factor within the locating window, and no unexplained close-to-close jump beyond the reconcile split bounds",
+        "alphabetical code"
+      ],
+      "never": [
+        "still listed",
+        "longest history"
+      ],
+      "use": "On sessions both linked codes have, the canonical code supplies the price. A session only one code has comes from that code."
+    },
+    "volume": "Chosen per session in step 4 (dollar volume), from the linked code whose volume is verified as traded there; recorded apart from the price source. Step 3 records each code's volume basis and the comparison diagnostics only."
+  },
+  "volume": {
+    "basis": "The provider documents raw closes and split-adjusted volume, adjusted as of the fetch: a later split changes earlier volume even with no split in a window.",
+    "verified": "as_traded only when step 4 reconstructs it through the code's cumulative accepted split chain up to its accepted fetch's fetched_at, or a documented split in the code's own history shows it as traded. 'not_tested' is never 'as_traded'. Step 3 records each code's basis as 'provider, split-adjusted as of fetched_at' with that timestamp.",
+    "sources": "The price source and the volume source of each session are recorded separately; both must be the same security and session.",
+    "unresolved": "Unresolved units invalidate only the liquidity figure they feed. They never create a zero-volume session, an exit, or the disappearance of a holding. Duplicate volumes are never summed."
+  },
+  "publication": {
+    "binds": [
+      "the reconcile publication used: its reconciled_at, snapshot_at and report SHA-256",
+      "the list_id",
+      "SHA-256 and count of the sorted 'symbol fetch_id' lines of the accepted bar fetches, which must equal the same digest computed at the reconcile publication's snapshot (the reconciliation covered these exact inputs)",
+      "SHA-256 of the sorted 'code fetch_id status fetched_at' lines of every splits fetch outcome at the snapshot, with counts by status (failed, unreadable and quarantined included)",
+      "SHA-256 and count of the prior identity assignments read (episodes of published runs only) and of the notices read (research_identity_notices)",
+      "this file's SHA-256",
+      "the registry's SHA-256",
+      "the snapshot timestamp",
+      "the script version and commit"
+    ],
+    "rule": "An identity publication certifies only the inputs it names. If the accepted bar fetches at the identity snapshot differ from those at the bound reconcile snapshot, nothing is published (exit 1): a clean earlier reconciliation cannot certify a changed input set.",
+    "separate": "Completion of identity decisions (every ISIN group has a recorded verdict) is reported apart from clearance of data problems (quarantined and review counts)."
+  },
+  "tables": {
+    "research_identity_runs": "one row a run, written last: the bound inputs, counts by verdict, completion and clearance.",
+    "research_identity_links": "one row a pair inside an ISIN group: verdict, rule, evidence JSON (shared sessions, agreement in the window, symmetric log-ratio median and spread, split matches, volume diagnostics, spans, attributes).",
+    "research_security_episodes": "effective-dated episodes as above.",
+    "research_identity_notices": "candidate and official notices with their source, as received."
+  },
+  "privacy": "Symbols, ISINs and decisions live in BigQuery only. The public log and report print counts. On a stop the log prints the script's own message, or only the type of any other error, with symbols and ISINs masked.",
+  "change_rule": "Before the first return a correction is a new version of this file with a dated note; after it this file cannot change.",
+  "amended_on": "2026-12-17",
+  "completeness": "The pair decisions must equal, exactly, the set of code pairs inside the list's ISIN groups derived from the list alone (ISINs trimmed and upper-cased): none missing, none extra, none twice. Otherwise nothing is published; 'complete' is never reported without it.",
+  "amendments": [
+    {
+      "version": "1.0.1",
+      "date": "2026-12-17",
+      "replaces_sha256": "2c6c75a78c6c161fe3e26266f62e03aae14d448986687d122170e731f8547123",
+      "why": "ChatGPT's review of #1277 (17 Dec, six corrections) and the automated review (two findings), before any run or return; the intermediate edit 41f334bb... kept the version 1.0.0 and is superseded by this dated amendment.",
+      "changes": [
+        "prior ids carry over only across compatible, effective-dated episodes; prior assignments from published runs only; a split identity gets distinct ids",
+        "the pair decisions must equal the list's ISIN-group pairs exactly",
+        "split matching counts exchange sessions and is one to one",
+        "the adjustment bridge uses the exact median of the canonical-to-duplicate ratios",
+        "the switch screen and the scale explanation feed the verdicts and are recorded",
+        "stops print safe messages only",
+        "the script pins this file by its literal SHA-256"
+      ],
+      "unchanged": "the attributes, class rule, agreement windows and tolerances, verdict meanings, quarantine propagation, canonical order, volume rules, bindings and tables"
+    }
+  ]
+}

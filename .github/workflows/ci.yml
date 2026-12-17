@@ -2,7 +2,18 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.185 (2026-12-17) -- THE RESEARCH REFERENCE SERIES
+# VERSION 1.1.186 (2026-12-17) -- THE RESEARCH IDENTITY
+#
+# v1.1.186: run tests/test_research_identity.py with the symbol loader's suite
+# (NEW scripts/research_identity.py 1.0.1, config/research_identity_v1.json
+# 1.0.1 and the workflow research_identity.yml: step 3 of the research
+# programme - which provider codes are one security, by the conventions frozen
+# with ChatGPT on 17 Dec 2026, each pair's verdict with its evidence, an
+# effective-dated episode for every list name, bound to the reconcile
+# publication and the exact accepted inputs. Read only on the research tables;
+# nothing live reads it).
+#
+# v1.1.185 (2026-12-17) -- THE RESEARCH REFERENCE SERIES
 #
 # v1.1.185: run tests/test_research_reference.py with the symbol loader's suite
 # (NEW scripts/research_reference.py 1.0.0 and its workflow
@@ -2034,6 +2045,7 @@ jobs:
             tests/test_score_v6_capture.py \
             tests/test_research_reconcile.py \
             tests/test_research_reference.py \
+            tests/test_research_identity.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
