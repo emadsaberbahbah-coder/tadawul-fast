@@ -2,8 +2,14 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.187 (2026-12-17) -- THE RESEARCH IDENTITY 1.0.2
+# VERSION 1.1.188 (2026-12-17) -- THE PORTFOLIO EVIDENCE 1.0.1
 #
+# v1.1.188: run tests/test_portfolio_evidence.py with the research identity
+# suite (NEW scripts/portfolio_evidence.py 1.0.1, config
+# config/portfolio_evidence_v1.json 1.0.1 and the workflow
+# portfolio_evidence.yml: F1, the recommendations held as portfolios against
+# exposure-matched SPY books, and F2, trial C-3; the history replay only, the
+# forward record held until the pre-open capture and the event archive exist).
 # v1.1.187: header only - tests/test_research_identity.py already runs; it now
 # holds research_identity 1.0.2 and config 1.0.2 (ChatGPT's four further
 # corrections to #1277: the exchange calendar covers and is bound like the
@@ -2051,6 +2057,7 @@ jobs:
             tests/test_research_reconcile.py \
             tests/test_research_reference.py \
             tests/test_research_identity.py \
+            tests/test_portfolio_evidence.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \

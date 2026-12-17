@@ -508,6 +508,11 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # it ranks nothing, measures no return, reads no live decision and changes none. 1.0.1 -> 1.0.2 (17 Dec):
     # ChatGPT's four further corrections (calendar coverage and binding, unproven switches, no regenerated id).
     ("research_identity", "1.0.2", "research identity"),
+    # 2026-12-17 (new script, pinned on arrival): F1/F2 - the recommendations held as portfolios (four weekly cohorts,
+    # 10% slots, sector caps, costs, net dividends) against exposure-matched SPY books, and trial C-3, under the
+    # frozen rules of config/portfolio_evidence_v1.json 1.0.1. Research only: the history replay is diagnostic and the
+    # forward record is held; nothing live reads it.
+    ("portfolio_evidence", "1.0.1", "portfolio evidence"),
     # 2026-10-31 (C8 Phase 3; pin only): NEW scripts/archive_symbol_deep.py -
     # two-year candles (Yahoo), analyst consensus and per-symbol news (EODHD,
     # behind a daily-budget guard) for the portfolio / Top-10 / symbol pages.

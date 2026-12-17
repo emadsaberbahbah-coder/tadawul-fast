@@ -1,0 +1,185 @@
+{
+  "identity": "TFB portfolio evidence (F1) and trial C-3 (F2)",
+  "version": "1.0.1",
+  "frozen_on": "2026-12-17",
+  "status": "1.0.0 was frozen on 17 Dec 2026 and never ran; 1.0.1 is the dated amendment below, made before any forward outcome was read. The forward record is held (periods.forward_enabled is false) until the pre-open research capture and the event archive exist and ChatGPT has rechecked them.",
+  "purpose": "Measure, as a real portfolio would hold them, whether TFB's recommendations choose better securities once market exposure, repeated recommendations, trading costs and portfolio constraints are removed. Per-call averages count a name once a day it stays on the list; this counts each holding once, in money.",
+  "authority": "Research only. Nothing live reads what this writes; no page, pick, gate or order depends on it. Promotion of any arm is the owner's decision alone, and only on the forward record.",
+  "inputs": {
+    "recommendations": "v_c2_calls (the record-level membership of trial C-2): US market group, horizon 1M, symbols ending .US with no '=' or '^'. Each record carries recorded_at, c2_keep, upside_rank and target_upside_pp. Every record is a BUY, STRONG BUY or ACCUMULATE call (the original list before C-2 filtering).",
+    "bars": "symbol_bars_daily, the latest captured row a symbol and date: open, close and adj_close. The same table and the same treatment for stocks and for SPY.US (ChatGPT R8).",
+    "calendar": "The US exchange sessions are the dates on which SPY.US has a bar.",
+    "sectors": "v_symbol_sector; a name without one is in the sector 'Unknown'.",
+    "regime": "v_market_regime (calm, weak, stress, drawdown, crash_day) at the formation session's close; only the calm-only arms read it."
+  },
+  "captures": {
+    "window": "A record belongs to US session S when it was made at or after S's close (16:00 New York, 13:00 on an early close) and before the next session's 09:30 New York open.",
+    "membership": "A session's list is the union of its captures; an issuer counts once a session however often it is recorded. Its C-2 flag, rank and upside are those of its latest capture in the window.",
+    "missing": "A session without any capture is a missing capture. The record stream cannot show an empty list, so a session without records is treated as missing.",
+    "frozen": "From the session of 4 Jan 2027 (the first of the five C-3 sessions of the first forward formation), each closed session's list is frozen with each name's sector (a name without one is in 'Unknown'), issuer key and the session's regime; forward formations read only frozen rows. Held while the forward record is held.",
+    "vintage_rule": "first_appearance",
+    "vintage": "History (diagnostic): a record's fields are those of the archive's view and its capture time is its first appearance in a performance_log snapshot; a session's list is established once a snapshot captured after its window exists; records first captured after the open are counted as late. Forward (R-1: A): a session's list is the latest complete snapshot demonstrably available after its close and before the next open, with verified completion of both Performance_Log and Signal_History under matching run ids, complete reads and no truncation, from a dedicated pre-open research capture; a session without that evidence is a missing capture.",
+    "freeze_from": "2027-01-04",
+    "c2_ranking": "Per session, from that session's records: eligible = not HIGH confidence, reliability below 80, an analyst target present; rank by target upside desc, then code; keep ceil(n_eligible/2)."
+  },
+  "formation": {
+    "when": "The last US session of each calendar week (Monday to Friday) is a formation.",
+    "execution": "At the next session's open.",
+    "inconclusive": "A formation whose own session has a missing capture makes no new entry in any recommendation arm; C-3 also needs captures on all five sessions it reads. Inconclusive formations are recorded and counted.",
+    "selection": "Picks are frozen at the simulated pre-open cutoff, from the formation close's wealth and holdings; the execution open only fills them under its constraints."
+  },
+  "arms": {
+    "champion": "Every US buy call of the formation session, ranked by target upside (highest first; none last), then by symbol.",
+    "c2": "The calls C-2 keeps (c2_keep), in C-2's own order: upside_rank, then symbol.",
+    "c3": "C-3, the sole confirmatory definition (ChatGPT, 17 Dec; no other threshold may be tested and chosen): US-listed recommendations at the one-month horizon, from the original BUY, STRONG BUY and ACCUMULATE list before C-2 filtering; five complete, consecutive US session captures ending at the formation session; each issuer counted once a session; present on at least three of the five, including the latest; kept by C-2 at the formation session; in C-2's order. A missing capture among the five makes the formation inconclusive. Re-qualifying never adds to a holding or restarts its clock.",
+    "c2_calm": "C-2, with no new entry unless the formation session's regime reads calm.",
+    "c3_calm": "C-3, with no new entry unless the formation session's regime reads calm.",
+    "ew_universe": "Every US buy call of the formation session equally weighted, with the cohort's capital (two slots) spread across all of them: the opportunity set the other arms choose from.",
+    "spy_bh": "SPY bought with all the capital at the first execution and held."
+  },
+  "portfolio": {
+    "capital_usd": 25000,
+    "cohorts": "Four staggered weekly cohorts; each formation opens one cohort of at most two new holdings.",
+    "slot": "Each new holding is 10% of the wealth at the formation close. A vacant slot stays cash; its weight is never reallocated.",
+    "sector_cap": "At most two holdings a sector across the portfolio, and at most one new holding a sector at each formation.",
+    "one_issuer": "An issuer already held is skipped; it is never added to, and its exit date is never moved.",
+    "shares": "Whole shares at the execution open, the most that the slot buys with its fee; none when fewer than one.",
+    "exit": "Four weeks after entry, at the execution open of the fourth formation after the one that opened it. A holding with no open then is locked and leaves at the next execution open with one. Missing sessions and unresolved exits follow the research registry's lifecycle (see amendments).",
+    "valuation": "Every session's close; a missing close carries the last one.",
+    "dividends": "Net of the 30% US withholding, on holdings held overnight into the ex-date. Read from close and adjusted close of one provider vintage: close(d-1) x (1 - (close(d)/close(d-1)) / (adj_close(d)/adj_close(d-1))) when above 1e-6; an implied factor beyond 25% is a corporate action, never a dividend.",
+    "max_holdings": 8
+  },
+  "costs": {
+    "per_order_usd": "1.15 * max(1.99, 0.0199 * shares) + 0.003 * traded_dollars (score v6 protocol: commission, 15% VAT, 0.30% friction a side)",
+    "stress": "The whole expression doubled.",
+    "gross": "No cost, to show what costs take.",
+    "levels": [
+      "base",
+      "stress",
+      "gross"
+    ]
+  },
+  "benchmarks": {
+    "matched_spy": "Each recommendation arm has its own exposure-matched SPY book: when a stock receives a funded slot, the book puts the same dollars into SPY at the same open (fractional units) and sells them at the stock's exit open, paying the same fee dollars. Arm minus its matched SPY is selection; matched SPY minus SPY held is exposure and timing.",
+    "spy_bh": "SPY held throughout, as the owner's market alternative.",
+    "financing": "The matched book may hold negative cash: financed at an explicit 0% rate, reported as its largest financing and exposure/wealth ratio."
+  },
+  "periods": {
+    "history": "Formations from 2026-09-04 to 2026-12-11: an in-sample replay (C-2 and the regime labels were fixed in mid-November on these weeks). Diagnostic only; never evidence for promotion.",
+    "forward": "Formations from 2027-01-08 onward, starting again from the capital, on the fixed weekly formation calendar (104 weeks, never extended). The only evidence. Registered prospectively by the dated amendment of 17 Dec 2026, so that the pre-open capture and the event archive exist first.",
+    "forward_enabled": false
+  },
+  "statistics": {
+    "weekly_returns": "Wealth at each formation close; paired weekly returns, cash weeks included.",
+    "primary": "C-3 against C-2 (unrestricted), and C-3 against its own matched SPY. The calm-only arms are secondary.",
+    "newey_west": "One-sided Newey-West t of the mean weekly difference, four lags (Bartlett weights).",
+    "bootstrap": "Paired stationary bootstrap of the mean weekly difference, 49,999 draws, mean block lengths 8 and 13 weeks; the 95% lower bound (5th percentile).",
+    "promotion": {
+      "forward_weeks": 104,
+      "interim_review_weeks": 52,
+      "min_c3_investments": 30,
+      "min_weeks_c2_c3_differ": 26,
+      "newey_west_t": 2.0,
+      "bootstrap_lower_bound_above_zero": true,
+      "stress_costs_advantage_positive": true,
+      "max_drawdown_worse_than_matched_pp": 2.0,
+      "decision": "Owner review only. Below these, the reading is 'collecting' or 'inconclusive'; an interim review is diagnostic.",
+      "c3_investments": "30 distinct issuers with at least one funded, completed C-3 investment within the 104 weeks (R-2a).",
+      "genuine_differences": "A formation counts when C-2 and C-3 are both conclusive and C-3's funded selection differs from the selection C-2's list makes on C-3's own formation-close wealth and holdings, with the same capacity; holdings, capacity, missing prices and execution failures cannot create one (R-2b). The empty-book comparison is reported as a diagnostic.",
+      "issuer_identity": "Verified, effective-dated issuer mappings; a code-level fallback is diagnostic only where unresolved identity could affect selection, persistence, caps or counts (R-2c).",
+      "calendar": "Exactly the first 104 weeks of the fixed formation calendar from the first forward formation; never extended to replace inconclusive or disappointing weeks.",
+      "vetoes": "D0, D2 and the adverse comparison; an unresolved matched leg; nonpositive benchmark wealth; an unresolved material corporate-action discrepancy."
+    },
+    "bootstrap_draws": 49999
+  },
+  "tables": {
+    "portfolio_evidence_sessions": "One row a recorded session: its capture count and window.",
+    "portfolio_evidence_membership": "One row a session and listed issuer: the frozen list.",
+    "portfolio_evidence_daily": "One row a run, period, arm, cost level and session: wealth, cash, invested, holdings, and the matched SPY wealth.",
+    "portfolio_evidence_trades": "One row a run, period, arm and holding (base costs): entry, exit, fees, net dividends, result.",
+    "portfolio_evidence_weekly": "One row a run, period, arm and formation: weekly returns at each cost level, the matched SPY and SPY held.",
+    "portfolio_evidence_runs": "One row a run, written last: inputs digests, the report (counts and statistics only) and its SHA-256.",
+    "portfolio_evidence_bars": "Forward bars frozen at first sight (held until the forward record starts).",
+    "portfolio_evidence_events": "Forward dividend and corporate-action events frozen at first sight (held until the forward record starts)."
+  },
+  "privacy": "Symbols live only in the private BigQuery tables. The log, the step summary and the report hold counts and statistics only.",
+  "change_rule": "This file is pinned by its literal SHA-256. Before the first forward formation (2027-01-08) a correction is a new version with a dated note; after it, the C-3 definition, the portfolio rules and the promotion rule cannot change.",
+  "amendments": [
+    {
+      "date": "2026-12-17",
+      "version": "1.0.1",
+      "replaces_sha256": "9c13ada841996b7e473d3eed3f99c6fd2f598f2fb4d2cc9f16346374786568ef",
+      "why": "ChatGPT's review of 1.0.0 (B1-B10) and its rulings R-1 (capture vintage: A, the latest complete pre-open snapshot) and R-2 (completed issuers, genuine differences, issuer identity).",
+      "changed": [
+        "Calendar: the NYSE calendar below, with 13:00 early closes; SPY's sessions must equal it or the run stops.",
+        "C-2 is ranked per session from that session's own records with C-2's own conventions (eligible: not HIGH confidence, reliability below 80, an analyst target present); rank by target upside, highest first, then code; keep ceil(n/2). The day-level rank in v_c2_calls is never read.",
+        "Selections are frozen at the simulated pre-open cutoff, from the formation close's wealth and holdings: an issuer held at the formation is never bought at that open; a missing open leaves the slot in cash, never replaced; if a scheduled exit fails, the lowest-ranked new picks are dropped so that holdings never exceed eight and the sector cap holds.",
+        "Matched SPY book: financing at an explicit 0% rate; its largest financing and exposure/wealth ratio are reported; a missing SPY open marks that week's matched leg unresolved. SPY held is a holding with its fee and net dividends.",
+        "Equal-weight list: the two-slot budget is divided by the calls not already held.",
+        "History books stop at the terminal execution open: exits there, everything valued at that open.",
+        "Promotion reading: the first 104 forward weeks of the fixed formation calendar, never extended; unrounded statistics; both compounded stress advantages; drawdown with the starting capital as first peak; 30 distinct issuers with a funded, completed C-3 investment; 26 genuine differences; t >= 2 and both bootstrap block lengths on both comparisons; a constant 49,999 draws; an unresolved matched leg or nonpositive benchmark wealth withholds qualification.",
+        "Dividends are credited on holdings held overnight into the ex-date. In the history (one provider vintage) the dividend is read from close and adjusted close and credited at the ex-date; payment dates are not in the bars.",
+        "Publication: member rows before their session row, which binds its run, member count and SHA-256; a reader stops on any mismatch. Bars and events of the forward period are frozen at first sight (switched off until the forward record starts).",
+        "Isolation: with periods.forward_enabled false no run, scheduled or manual, freezes a session, bar or event, writes a forward row or issues a qualification verdict; the history reading is diagnostic only and carries no checks.",
+        "Forward start: re-registered prospectively, by this amendment made on 17 Dec 2026, as the formation of 8 Jan 2027 (freezing from 4 Jan, execution 11 Jan); the 104-week calendar runs from it and cannot slide.",
+        "Observations: a session is valid for valuation with a positive close and positive volume, and for execution only with a positive open as well.",
+        "Matched book: a missing SPY open defers the matched trade to the next SPY open (never zero, never a later close) and leaves that week's matched leg unresolved.",
+        "Genuine differences compare the funded selections of C-3 and of C-2's list on the same book under the same execution constraints.",
+        "History records: each record's fields are those of its first appearance in the archive; its analyst target comes from raw signal_history at each signal's earliest version (before a missing target is filtered), ignoring any signal stamped at or after the execution open; late records are counted and reported.",
+        "Exits follow the research registry's lifecycle: missing sessions 1-9 locked at the last valid close; the tenth a provisional exit marked at D1 (D0 and D2 run for every affected arm); restored only by an executable open. A provisional exit never becomes exit cash here: a verified outage or a documented suspension cannot be told apart without a primary document, which this archive does not hold, so the mark stays (counted as a withheld final).",
+        "Restoration and corporate actions: corporate-action events are applied first, provisional holdings included; terminal values and trade results use the same marks, and trade results reconcile to wealth.",
+        "Matched-book dividends are reckoned on units held overnight (queued sales included, delayed purchases excluded) before any queued trade executes.",
+        "A corporate action keeps the holding at the effective mark it had when the action began (its scenario mark if provisional) until resolved.",
+        "Any unresolved matched leg suppresses everything that leans on it: the arm's matched return, selection, timing and matched drawdown in the report, and in the reading the mean, t-statistic, stress advantage, drawdown comparison and bootstrap bounds against the matched book; unresolved weeks and matched sales still queued at the end are counted separately; C-3 against C-2 stands; qualification is withheld."
+      ],
+      "unchanged": "The C-3 definition, the arms, the portfolio sizes and caps, the holding period, the costs and the promotion thresholds."
+    }
+  ],
+  "calendar": {
+    "source": "NYSE holidays and 1:00 p.m. early closes as published on nyse.com, read 17 Dec 2026",
+    "covers": [
+      "2026-01-01",
+      "2028-12-31"
+    ],
+    "holidays": [
+      "2026-01-01",
+      "2026-01-19",
+      "2026-02-16",
+      "2026-04-03",
+      "2026-05-25",
+      "2026-06-19",
+      "2026-07-03",
+      "2026-09-07",
+      "2026-11-26",
+      "2026-12-25",
+      "2027-01-01",
+      "2027-01-18",
+      "2027-02-15",
+      "2027-03-26",
+      "2027-05-31",
+      "2027-06-18",
+      "2027-07-05",
+      "2027-09-06",
+      "2027-11-25",
+      "2027-12-24",
+      "2028-01-17",
+      "2028-02-21",
+      "2028-04-14",
+      "2028-05-29",
+      "2028-06-19",
+      "2028-07-04",
+      "2028-09-04",
+      "2028-11-23",
+      "2028-12-25"
+    ],
+    "early_closes": [
+      "2026-11-27",
+      "2026-12-24",
+      "2027-11-26",
+      "2028-07-03",
+      "2028-11-24"
+    ],
+    "note": "Coverage must reach past the 104th forward week (January 2029) before the forward record is switched on."
+  },
+  "history_issuers": "The history replay identifies issuers by code (code-level); verified issuer mappings apply to the forward record only."
+}

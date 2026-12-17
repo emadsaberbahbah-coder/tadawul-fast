@@ -1,0 +1,121 @@
+# =============================================================================
+# 📒 Portfolio Evidence — do the recommendations choose better when held? (F1, F2)
+# =============================================================================
+# VERSION 1.0.0 (2026-12-17) -- the selection review of 17 Dec 2026 (owner's
+#       request, agreed with ChatGPT): per-call averages count a name once a day
+#       it stays on the list, so they cannot say whether the system chooses
+#       better securities. scripts/portfolio_evidence.py v1.0.0 holds each
+#       recommendation arm (champion, C-2, C-3, their calm-only versions, the
+#       equal-weight list) as a real portfolio - four staggered weekly cohorts,
+#       10% slots, sector caps, whole shares, costs, net dividends - beside its
+#       own exposure-matched SPY book and SPY held, under the frozen rules of
+#       config/portfolio_evidence_v1.json. Trial C-3 (C-2 plus persistence) is
+#       registered there as the sole confirmatory definition.
+# READ ONLY on the archive; research only. No page, pick, gate or order reads
+#       what it writes; promotion of any arm is the owner's decision alone, on
+#       the forward record (from the formation of 8 Jan 2027), which is held
+#       until the pre-open capture and the event archive exist. The history
+#       replay (4 Sep to 11 Dec) is in-sample and diagnostic only.
+# WRITES (append only): _daily, _trades and _weekly of the history, then
+#       _runs last; and the counts-only report as an artifact. The frozen
+#       tables (_membership, _sessions, _bars, _events) are written only once
+#       the forward record is switched on.
+#       The log, the summary and the report never hold a symbol.
+# SCHEDULE: Tuesday to Saturday at 07:17 UTC, after the 06:00 UTC bar capture
+#       has brought the previous US session's bars.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User.
+# GATE: armed here (TFB_PORTFOLIO_EVIDENCE defaults to on); kill with the
+#       repository Variable TFB_PORTFOLIO_EVIDENCE=off. A manual dispatch
+#       records nothing unless write=true.
+# =============================================================================
+name: 📒 Portfolio Evidence
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "17 7 * * 2-6"
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Record the frozen list and the books in BigQuery? (default: no — the report is made and kept as an artifact only)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  evidence:
+    name: 📒 Hold the recommendations as portfolios
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 📒 Run the portfolio evidence
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_PORTFOLIO_EVIDENCE: ${{ vars.TFB_PORTFOLIO_EVIDENCE || 'on' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+        run: |
+          ARGS=(--out portfolio_evidence.json --write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_WRITE}" != "true" ]]; then
+            ARGS=(--out portfolio_evidence.json)
+            echo "No write — the report is made and kept as an artifact only (tick write=true to record it)."
+          fi
+          set +e
+          python scripts/portfolio_evidence.py "${ARGS[@]}" 2>&1 | tee portfolio_evidence.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### 📒 Portfolio Evidence"
+            echo ""
+            echo '```'
+            tail -n 60 portfolio_evidence.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Keep the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: portfolio-evidence-${{ github.run_id }}
+          path: |
+            portfolio_evidence.json
+            portfolio_evidence.log
+          if-no-files-found: ignore
+          retention-days: 90
