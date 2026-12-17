@@ -2,7 +2,18 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.176 (2026-12-17) -- THE JANUARY TEST'S SAFEGUARDS
+# VERSION 1.1.179 (2026-12-17) -- THE RESEARCH REFERENCE SERIES
+#
+# v1.1.179: run tests/test_research_reference.py with the symbol loader's suite
+# (NEW scripts/research_reference.py 1.0.0 and its workflow
+# research_reference.yml: from 2002 the Treasury's Daily Treasury Bill Rates,
+# the primary bill source, and the provider's bill rates as a cross-check,
+# and the provider's split events for every stock whose bars count; every
+# answer archived as downloaded with its address and SHA-256, in four
+# BigQuery research tables it only appends to. Data only; nothing live
+# reads it).
+#
+# v1.1.176 (2026-12-17) -- THE JANUARY TEST'S SAFEGUARDS
 # (scripts/capture_safety.py 1.0.0, NEW: NYSE's frozen calendar, the
 # paginated BigQuery reader and the outage-proof table check, moved unchanged
 # out of scripts/score_v6_capture.py (1.0.4) so both collectors use one copy;
@@ -1986,6 +1997,7 @@ jobs:
             tests/test_score_v6_protocol.py \
             tests/test_score_v6_shadow.py \
             tests/test_score_v6_capture.py \
+            tests/test_research_reference.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \

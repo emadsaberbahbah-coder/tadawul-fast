@@ -1,0 +1,35 @@
+{
+  "version": "1.0.0",
+  "note": "What scripts/research_reference.py collects beside the bars: the bill series the research registry's cash rule needs, from two sources, and the provider's split events. Data only: nothing is ranked and no return is computed from this file. Changing it changes what later runs fetch; nothing stored is rewritten.",
+  "bills": {
+    "from_year": 2002,
+    "complete_after_days": 10,
+    "sources": [
+      "treasury",
+      "provider"
+    ],
+    "primary": "treasury",
+    "note": "ChatGPT, 17 Dec 2026: the Treasury's own feed is the primary source and the provider an independent cross-check; which is read, and the tolerance between them, is the acceptance record's decision."
+  },
+  "splits": {
+    "from": "1990-01-01"
+  },
+  "capture": {
+    "attempts": 3,
+    "chunk_rows": 200000,
+    "max_minutes": 150,
+    "budget_share": 0.6,
+    "budget_steps": [
+      20000,
+      10000,
+      5000,
+      2000,
+      1000,
+      500
+    ],
+    "stop_after_failed": 50,
+    "stop_failed_share": 0.2,
+    "look_limit": 25,
+    "max_answer_bytes": 20000000
+  }
+}
