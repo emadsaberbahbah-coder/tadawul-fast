@@ -101,7 +101,7 @@ def read(orders, positions=(("QQA", 10.0),)):
 
 # ----------------------------------------------------------------------------- R1
 @pytest.mark.parametrize("status", ["NEW", "new", "REPLACED", "PARTIALLY_FILLED", "Partially Filled", "Submitted",
-                                    "PreSubmitted", "Pre-Submitted", "PENDING_SUBMIT", "Working", "PENDING_NEW"])
+                                    "PreSubmitted", "Pre-Submitted", "Working"])
 def test_r1_a_working_status_with_shares_left_is_cover(status):
     p = read([stop("QQA", "50.00", 10, status)])
     assert p["stops"] == {"QQA.US": [(50.0, 10.0)]} and p["stops_unsure"] == {}
@@ -112,7 +112,10 @@ def test_r1_a_working_status_with_shares_left_is_cover(status):
 @pytest.mark.parametrize("status, word", [
     ("PENDING_CANCEL", "PENDING_CANCEL"), ("Pending Cancel", "PENDING_CANCEL"), ("pending-cancel", "PENDING_CANCEL"),
     ("PENDING_REPLACE", "PENDING_REPLACE"), ("HELD", "HELD"), ("Suspended", "SUSPENDED"), ("UNKNOWN", "UNKNOWN"),
-    ("NEW_CANCEL_REQUESTED", "NEW_CANCEL_REQUESTED"), ("Working (rejected)", "WORKING_REJECTED")])
+    ("NEW_CANCEL_REQUESTED", "NEW_CANCEL_REQUESTED"), ("Working (rejected)", "WORKING_REJECTED"),
+    ("PENDING_SUBMIT", "PENDING_SUBMIT"), ("Pending Submit", "PENDING_SUBMIT"), ("PendingSubmit", "PENDINGSUBMIT"),
+    ("PENDING_NEW", "PENDING_NEW"), ("NOT_WORKING", "NOT_WORKING"), ("Not Submitted", "NOT_SUBMITTED"),
+    ("SUBMITTED_FOR_CANCEL", "SUBMITTED_FOR_CANCEL"), ("RENEWED", "RENEWED"), ("ACCEPTED", "ACCEPTED")])
 def test_r2_a_status_that_does_not_name_a_working_order_is_listed_and_is_not_cover(status, word):
     p = read([stop("QQA", "50.00", 10, status)])
     assert p["stops"] == {} and ic.stop_cover(p, "QQA.US") == (None, 0)
@@ -667,14 +670,15 @@ def test_t4_in_a_session_this_page_judges_its_capture_under_the_exit_plans_limit
 
 # ----------------------------------------------------------------------------- L1
 def test_l1_versions_headers_pins_workflow_and_lane():
-    assert ic.__version__ == "1.5.0" and "VERSION 1.5.0 (2026-12-11)" in (ic.__doc__ or "")
+    assert ic.__version__ == "1.5.1" and "VERSION 1.5.1 (2026-12-17)" in (ic.__doc__ or "")
     assert "1.5.0 [COVER-CONFIRMED]: A STOP ORDER PROTECTS SHARES ONLY WHEN ITS OWN ROW SAYS" in (ic.__doc__ or "")
+    assert "1.5.1 [PENDING-NOT-COVER]: A STOP THE BROKER HAS NOT YET ACCEPTED IS NOT COVER" in (ic.__doc__ or "")
     assert ep.__version__ in ("1.14.0", "1.14.1", "1.14.2")       # 1.14.1 [BASIS-EXACT], 1.14.2 [TAB-ORDERS-CAPTURE]
     assert "1.14.0 (11 Dec 2026): THE STOP CHECK COUNTS ONLY WHAT THE BROKER CONFIRMS" in (ep.__doc__ or "")
     assert tap.__version__ in ("1.16.1", "1.17.0", "1.17.1") and "v1.16.1 (2026-12-11)" in (tap.__doc__ or "")
     assert "1.16.1: [COVER-CONFIRMED]" in (tap.__doc__ or "")
     manifest = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    for line in ('("ibkr_capture", "1.5.0", "ibkr capture")', '("exit_plan", "%s", "exit plan")' % ep.__version__,
+    for line in ('("ibkr_capture", "1.5.1", "ibkr capture")', '("exit_plan", "%s", "exit plan")' % ep.__version__,
                  '("today_action_plan", "%s", "today action plan")' % tap.__version__):
         assert line in manifest, line
     raw_wf = (ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8")
@@ -690,10 +694,13 @@ def test_l1_versions_headers_pins_workflow_and_lane():
     assert "# VERSION 1.1.161 (2026-12-11)" in ci
     # the workbook's reader and this one name the same working statuses (27_Decision_Pages_v2, dp2OrderActive_)
     gs = (ROOT / "apps_script/27_Decision_Pages_v2.gs").read_text(encoding="utf-8")
+    # 1.5.1: a PENDING status is not cover here; the workbook's reader still lists PENDING_SUBMIT as active until its
+    # next delivery (recorded in ibkr_capture's header), so the two lists are pinned as they stand
     assert "return /NEW|SUBMITTED|PRESUBMITTED|PENDING_SUBMIT|WORKING|PARTIALLY/.test(st);" in gs
-    assert ic._WORKING_RE.pattern == "NEW|SUBMITTED|PRESUBMITTED|PENDING_SUBMIT|WORKING|PARTIALLY|REPLACED"
     assert "if (/CANCEL|REPLACED|INACTIVE|REJECT|EXPIRED/.test(st)) return false;" in gs
-    assert ic._NOT_WORKING_RE.pattern == "CANCEL|INACTIVE|REJECT|EXPIRED"
+    # 1.5.1: an exact allowlist here (ChatGPT's recheck: a status that contains a working word is not one)
+    assert ic._WORKING_STATUSES == {"NEW", "SUBMITTED", "PRESUBMITTED", "WORKING", "PARTIALLYFILLED", "REPLACED"}
+    assert not hasattr(ic, "_WORKING_RE") and not hasattr(ic, "_NOT_WORKING_RE")
     # no real ticker in this file: every symbol is of the invented QQ family
     me = Path(__file__).read_text(encoding="utf-8")
     assert set(re.findall(r'"([A-Z]{2,5})(?:\.US)?"', me)) - {"QQA", "QQB", "QQC", "QQD", "QQE", "QQF", "QQG", "QQH",
