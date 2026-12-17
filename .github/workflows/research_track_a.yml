@@ -1,8 +1,10 @@
 # =============================================================================
 # 🛡️ Research Track A — the checks, then the four Protection rules once
 # =============================================================================
-# VERSION 1.0.1 (2026-12-18) -- the run step needs a record (never a dry run);
-#       the tests step runs ChatGPT's 11 review cases too.
+# VERSION 1.0.2 (2026-12-18) -- the run step receives the tests' result; no log
+#       text turns a refusal into success (only a verified complete run is a
+#       no-op); the tests step runs ChatGPT's three review suites.
+# VERSION 1.0.1 (2026-12-18) -- the run step needs a record (never a dry run).
 # VERSION 1.0.0 (2026-12-18) -- registry 1.0.4 (config/research_registry_v1_0_4.json,
 #       the dated successor of the byte-for-byte 1.0.3 file) lets the four
 #       Protection rules of track A (A1, A3, A5, A6) run before the joint run,
@@ -101,7 +103,7 @@ jobs:
         id: tests
         run: |
           set +e
-          python -m pytest -q -p no:cacheprovider tests/test_research_track_a.py tests/test_track_a_review_1286.py 2>&1 | tee research_track_a_tests.log
+          python -m pytest -q -p no:cacheprovider tests/test_research_track_a.py tests/test_track_a_review_1286.py tests/test_track_a_signal_review.py tests/test_track_a_archive_review.py 2>&1 | tee research_track_a_tests.log
           rc=${PIPESTATUS[0]}
           set -e
           if [[ "$rc" == "0" ]]; then echo "result=passed" >> "$GITHUB_OUTPUT"; else echo "result=failed" >> "$GITHUB_OUTPUT"; fi
@@ -136,6 +138,7 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}
           GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
           TFB_RESEARCH_TRACK_A: ${{ vars.TFB_RESEARCH_TRACK_A || 'on' }}
+          TFB_TRACK_A_TESTS: ${{ steps.tests.outputs.result }}
           TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
           TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
           TFB_BQ_LOCATION: "US"
@@ -152,7 +155,7 @@ jobs:
           python scripts/research_track_a.py "${ARGS[@]}" 2>&1 | tee research_track_a_run.log
           rc=${PIPESTATUS[0]}
           set -e
-          if grep -q "it runs once" research_track_a_run.log; then rc=0; fi
+          # 0 = measured and verified now, or already run and every row verifies; anything else needs reconciling.
           { echo "### 🛡️ Research Track A — the one run"; echo ""; echo '```'; tail -n 40 research_track_a_run.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
 

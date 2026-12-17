@@ -124,3 +124,28 @@ Tests:
 - 19 of ours and ChatGPT's 11: 30 pass.
 - 118 pass with the registry, identity and v6 protocol suites.
 - 16 of 16 mutations of the new rules are caught.
+
+## 1.0.2: ChatGPT's recheck of 3838f76e
+
+ChatGPT's two new review suites, `tests/test_track_a_signal_review.py` and `tests/test_track_a_archive_review.py`, are kept byte-identical. They had 18 failing cases and 1 passing control; all pass now.
+
+The first review suite's double now carries each fund's fetch receipt. ChatGPT asked for this: production receipt validation stays mandatory and the fixtures supply receipts. The suite's assertions are unchanged.
+
+| Finding | Correction |
+|---|---|
+| Ten equal prices of 12.81 put A1 in SPY; two exact 10% returns picked the wrong third fund; a fund return exactly equal to the bill proxy went to bills | C7: signals compare exact values. Prices and yields are read as the decimal given, and returns, means, ranks and the A3 bill proxy are exact fractions |
+| Floating noise at SPY's fifth-worst year could turn a fail into a pass | C6: the worst years are chosen on returns rounded to 12 decimals, the earlier year first on a tie |
+| A flat book counted a 1.7e-16 rebalance as executed | A rebalance below 1e-12 of wealth is reported as not executed (reporting only) |
+| The valid-observation report counted only targets | C8: it counts eligibility (formation × fund), targets, actual holdings (each book simulated under both definitions) and exits (0 for funds), per rule and EW_ASSETS. The counts are persisted in the seven rows |
+| 253 observations could be reached with a later bar | Observations are counted through the end of the period only |
+| One null receipt disabled the receipt check for every fund | Receipts are judged fund by fund. An absent, incomplete or inconsistent receipt blocks that fund. The production query always returns receipts |
+| The review suites were not bound | The digest of the three review suites is bound in the report, the row and the current build |
+| The run step lacked the tests' result; a log-text grep turned refusals into success | The run step receives `TFB_TRACK_A_TESTS`, and the grep is removed. Only a run already complete and verified is a no-op (exit 0). These are reported for reconciliation (exit 1) and never measured again:<br>• a reservation without results;<br>• a partial result;<br>• a contested reservation |
+| A missing A6, corrupted figures, a wrong registry hash in the stored rows, and a late second reservation each passed | Publication now requires:<br>• SPY, BILLS, EW_ASSETS, A1, A3, A5 and A6 exactly once each;<br>• an exclusive reservation after measurement and after the write (a late reservation stops the run before any row is written);<br>• a field-by-field read-back of every stored row |
+
+The 1.0.4 candidate now states C1–C8 and the binding. Its SHA-256 is `cdbdc1189bb1a1b0d3588de0eda29b79b53c4cd2f4ffdc685499ea0a3c41007e`. 1.0.3 is unchanged. The acceptance stays null.
+
+Tests:
+- 50 Track A tests: ours 20, plus ChatGPT's 11, 11 and 8.
+- 161 pass with the registry, identity, v6 protocol and portfolio evidence suites.
+- The new rules' mutations are caught. Two survive only where a second check of the same rule also refuses (defence in depth); TA20 now pins the first of them.

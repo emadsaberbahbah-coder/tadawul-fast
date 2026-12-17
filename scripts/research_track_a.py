@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_track_a.py - track A of the research registry: the checks, then the four Protection rules.
 
-VERSION 1.0.1 (2026-12-18)
+VERSION 1.0.2 (2026-12-18)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: cut the time it takes the system to be live with a real, positive return.
@@ -58,11 +58,24 @@ digests of this script and its tests; the report file is those exact bytes. The 
 are written in one load and read back before any figure is printed or saved; an uncertain write leaves no result.
 Reporting: the holdings after each trade beside the targets, months in bills from those holdings, executed trades
 apart from scheduled ones, the valid-observation impact counts, and no ratio formatted when SPY has no fall.
+
+1.0.2 (18 Dec 2026): ChatGPT's recheck of 3838f76e (tests/test_track_a_signal_review.py and
+tests/test_track_a_archive_review.py, 18 failing cases, all passing now). C7: signals compare exact decimal values (ten
+equal prices are not above their mean; equal returns go to the code; a fund return equal to the bill proxy keeps the
+fund). C6: equal worst years keep the earlier year; a dust rebalance is not reported as executed. C8: the
+valid-observation report counts eligibility, targets, actual holdings and exits per rule and EW_ASSETS, persisted in the
+seven rows. The 253 observations are counted through the end of the period; a missing or inconsistent receipt blocks its
+fund; the review suites are bound with the tests. The run step receives the tests' result and no log text turns a
+refusal into success: a run already complete and verified is the only no-op; an orphan reservation, a partial result
+or a contested reservation is reported for reconciliation. Publication needs exactly the seven rules, an exclusive
+reservation before and after the write, and a field-by-field read-back.
 """
 from __future__ import annotations
 
 import argparse
 import datetime as _dt
+from decimal import Decimal
+from fractions import Fraction
 import hashlib
 import json
 import math
@@ -72,14 +85,14 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = ROOT / "config" / "research_registry_v1.json"            # 1.0.3, byte-for-byte
 REGISTRY_NEXT_PATH = ROOT / "config" / "research_registry_v1_0_4.json"   # 1.0.4, its dated successor
 ACCEPT_PATH = ROOT / "config" / "research_track_a_acceptance_v1.json"
 REGISTRY_SHA256 = "6060fecc3d52a12abe944374892151e8c1ff875cef88eeff2ce8fb9ebb74d2b5"
-REGISTRY_NEXT_SHA256 = "8efbda8653bec1772d4f279adf218f6a0ba7203556c25c0e140f7b3d2e061f7e"
+REGISTRY_NEXT_SHA256 = "cdbdc1189bb1a1b0d3588de0eda29b79b53c4cd2f4ffdc685499ea0a3c41007e"
 TABLE_CHECKS = "research_track_a_checks"
 TABLE_RESULTS = "research_track_a_results"
 QUERY_LABEL = "research-track-a"
@@ -251,39 +264,46 @@ class Period:
         y, m = add_months(f.year, f.month, -k)
         return self.cal.end_of(y, m)
 
-    def bill_proxy_12(self, f: Date) -> float:
+    def bill_proxy_12(self, f: Date) -> Fraction:
         """The compounded bill proxy over the 12 months that end at formation f: each month's yield is the quote
-        at the formation before it."""
-        out = 1.0
+        at the formation before it. Exact (C7): the yields as their decimal source values."""
+        out = Fraction(1)
         for k in range(12, 0, -1):
             prev = self.month_end_back(f, k)
             q = self.bills.at(prev)
-            out *= 1.0 + q[1] / 1200.0
-        return out - 1.0
+            out *= 1 + exact(q[1]) / 1200
+        return out - 1
 
 
 # --------------------------------------------------------------------- the rules: targets at a formation
-def ret(fund: Fund, f: Date, back: Date) -> Optional[float]:
+def exact(x: float) -> Fraction:
+    """C7: a stored number as the exact decimal it was given as (its shortest round-trip text), so equal decimal
+    prices, returns and bill proxies compare as equal."""
+    return Fraction(Decimal(repr(float(x))))
+
+
+def ret(fund: Fund, f: Date, back: Date) -> Optional[Fraction]:
     a, b = fund.at(f), fund.at(back)
     if a is None or b is None:
         return None
-    return a / b - 1.0
+    return exact(a) / exact(b) - 1
 
 
 def a1_holds_spy(spy: Fund, per: Period, f: Date, months: int) -> bool:
     """A1: SPY's return price at f above the mean of its return prices at the last `months` formation dates, f
-    included. A missing price at any of them is not 'above' (bills)."""
+    included. A missing price at any of them is not 'above' (bills). Exact (C7)."""
     pts = [spy.at(per.month_end_back(f, k)) for k in range(months - 1, -1, -1)]
     if any(p is None for p in pts):
         return False
-    return pts[-1] > sum(pts) / len(pts)
+    xs = [exact(p) for p in pts]
+    return xs[-1] > sum(xs) / len(xs)
 
 
 def a2_picks(sectors: Dict[str, Fund], per: Period, f: Date, held: int) -> List[str]:
     """A2: rank by 6- and 12-month return (rank 1 the highest), score = mean rank, the `held` lowest scores.
     Ties: the higher 12-month return, then the code (C5). Sealed: used only as A6's holdings."""
-    r6: Dict[str, float] = {}
-    r12: Dict[str, float] = {}
+    r6: Dict[str, Fraction] = {}
+    r12: Dict[str, Fraction] = {}
     for code, fund in sectors.items():
         x6 = ret(fund, f, per.month_end_back(f, 6))
         x12 = ret(fund, f, per.month_end_back(f, 12))
@@ -292,7 +312,7 @@ def a2_picks(sectors: Dict[str, Fund], per: Period, f: Date, held: int) -> List[
     codes = sorted(r6)
     rank6 = {c: i + 1 for i, c in enumerate(sorted(codes, key=lambda c: (-r6[c], -r12[c], c)))}
     rank12 = {c: i + 1 for i, c in enumerate(sorted(codes, key=lambda c: (-r12[c], c)))}
-    order = sorted(codes, key=lambda c: ((rank6[c] + rank12[c]) / 2.0, -r12[c], c))
+    order = sorted(codes, key=lambda c: (Fraction(rank6[c] + rank12[c], 2), -r12[c], c))
     return order[:held]
 
 
@@ -301,7 +321,7 @@ def targets_a1(funds: Dict[str, Fund], per: Period, f: Date, months: int = 10) -
 
 
 def targets_a3(assets: Dict[str, Fund], per: Period, f: Date, held: int = 3) -> Dict[str, float]:
-    r12: Dict[str, float] = {}
+    r12: Dict[str, Fraction] = {}
     for code, fund in assets.items():
         x = ret(fund, f, per.month_end_back(f, 12))
         if x is not None:
@@ -366,6 +386,9 @@ class Result:
     @property
     def notional(self) -> float:
         return math.fsum(self.notional_items)
+
+
+EXECUTED_TOLERANCE = 1e-12          # a rebalance whose notional is below this share of wealth is counted as not executed
 
 
 def total(cash: float, vals: Dict[str, float]) -> float:
@@ -434,7 +457,7 @@ def rebalance(res: Result, funds: Dict[str, Fund], d: Date, tgt: Dict[str, float
     res.cost_items.append(cost)
     res.notional_items.append(notional / w)
     res.trades += 1
-    if notional > 0:
+    if notional / w > EXECUTED_TOLERANCE:                    # reporting only: dust is not a trade
         res.executed += 1
     newlast = {c: (last[c] if c in locked else funds[c].at(d)) for c in out}
     return cash, out, newlast
@@ -516,7 +539,7 @@ def diff(a: float, b: float) -> float:
 
 
 def protection_gate(rule: Dict[str, Any], spy: Dict[str, Any], bills: Dict[str, Any], years: Sequence[int]) -> Dict[str, Any]:
-    worst = sorted(years, key=lambda y: (spy["annual"][str(y)], y))[:5]
+    worst = sorted(years, key=lambda y: (round(spy["annual"][str(y)], DECIMALS), y))[:5]   # C6: equal -> earlier year
     beat = [y for y in worst if diff(rule["annual"][str(y)], spy["annual"][str(y)]) > 0]
     out = {
         "growth": diff(rule["cagr"], spy["cagr"] - 0.01) >= 0,
@@ -594,10 +617,11 @@ def run_rules(funds: Dict[str, Fund], reg: Dict[str, Any], per: Period) -> Dict[
                            "BILLS": {"cagr": bills["cagr"], "final_wealth": bills["final_wealth"]}, "rules": {}}
     ew = figures(simulate("EW_ASSETS", funds, per, tg["EW_ASSETS"], base_rate), per, years)
     out["EW_ASSETS"] = ew
-    stored = {c: Fund(c, f.rows, stored=True) for c, f in funds.items()}
-    tg_stored = build_targets(stored, reg, per)
-    out["valid_observation_impact"] = {
-        k: sum(1 for f in per.formations if tg[k][f] != tg_stored[k][f]) for k in ("A1", "A3", "A5", "A6", "EW_ASSETS")}
+    impact = observation_impact(funds, reg, per, tg, base_rate)
+    out["valid_observation_impact"] = impact
+    out["EW_ASSETS"]["valid_observation_impact"] = impact["EW_ASSETS"]
+    for k in ("SPY", "BILLS"):
+        out[k]["valid_observation_impact"] = {"eligibility": 0, "targets": 0, "holdings": 0, "exits": 0}
     for rid in PROTECTION:
         rule = reg["rules"][rid]
         base_res = simulate(rid, funds, per, tg[rid], base_rate)
@@ -627,7 +651,45 @@ def run_rules(funds: Dict[str, Fund], reg: Dict[str, Any], per: Period) -> Dict[
             rep["reported_against"] = {"EW_ASSETS": {"cagr": ew["cagr"], "max_drawdown": ew["max_drawdown"]}}
         if rid == "A6":
             rep["reported_against"] = {"A2": "withheld until the joint run (registry 1.0.4, staging, step 4)"}
+        rep["valid_observation_impact"] = impact[rid]
         out["rules"][rid] = rep
+    return out
+
+
+def _eligibility(funds: Dict[str, Fund], reg: Dict[str, Any], per: Period, f: Date) -> Dict[str, Any]:
+    """What each rule may use at f: A1 and A5 a SPY history, A3 and EW_ASSETS the asset funds with a 12-month return,
+    A6 the A1 history and the sector funds A2 may rank (A2 itself is never reported)."""
+    spy = funds["SPY"]
+    a1 = all(spy.at(per.month_end_back(f, k)) is not None for k in range(10))
+    i = per.cal.index[f]
+    a5 = i >= 63 and all(spy.at(d) is not None for d in per.cal.sessions[i - 63:i + 1])
+    assets = {c for c in reg["track_a"]["asset_funds"] if ret(funds[c], f, per.month_end_back(f, 12)) is not None}
+    sectors = {c for c in reg["track_a"]["sector_funds"]
+               if ret(funds[c], f, per.month_end_back(f, 6)) is not None and ret(funds[c], f, per.month_end_back(f, 12)) is not None}
+    return {"A1": {"SPY"} if a1 else set(), "A5": {"SPY"} if a5 else set(), "A3": assets, "EW_ASSETS": assets,
+            "A6": ({"SPY"} if a1 else set()) | sectors}
+
+
+def observation_impact(funds: Dict[str, Fund], reg: Dict[str, Any], per: Period, tg: Dict[str, Dict[Date, Dict[str, float]]],
+                       rate: float) -> Dict[str, Dict[str, int]]:
+    """Registry 'observations.report': against counting every stored bar (any volume), how many eligibility decisions
+    (formation x fund), targets (formations), actual holdings (trades) and exits the valid-observation definition
+    changes, per rule and EW_ASSETS. Funds have no exits: 0."""
+    stored = {c: Fund(c, f.rows, stored=True) for c, f in funds.items()}
+    tg_stored = build_targets(stored, reg, per)
+    keys = ("A1", "A3", "A5", "A6", "EW_ASSETS")
+    out = {k: {"eligibility": 0, "targets": 0, "holdings": 0, "exits": 0} for k in keys}
+    for f in per.formations:
+        e1, e2 = _eligibility(funds, reg, per, f), _eligibility(stored, reg, per, f)
+        for k in keys:
+            out[k]["eligibility"] += len(e1[k] ^ e2[k])
+            out[k]["targets"] += int(tg[k][f] != tg_stored[k][f])
+    for k in keys:
+        a = simulate(k, funds, per, tg[k], rate).holdings
+        b = simulate(k + "@stored", stored, per, tg_stored[k], rate).holdings
+        for (_f1, _t1, h1), (_f2, _t2, h2) in zip(a, b):
+            if set(h1) != set(h2) or any(abs(h1[c] - h2[c]) > 1e-9 for c in h1):
+                out[k]["holdings"] += 1
     return out
 
 
@@ -653,10 +715,15 @@ def bill_digest(bills: Bills, upto: Optional[Date] = None) -> str:
     return h.hexdigest()
 
 
+REVIEW_TESTS = ("test_track_a_review_1286.py", "test_track_a_signal_review.py", "test_track_a_archive_review.py")
+
+
 def code_digests() -> Dict[str, str]:
+    """The script, its own tests and ChatGPT's review suites, each bound by SHA-256 into the accepted report."""
+    review = hashlib.sha256("".join(f"{n}:{sha_file(ROOT / 'tests' / n)}\n" for n in REVIEW_TESTS).encode()).hexdigest()
     return {"script_sha256": sha_file(Path(__file__).resolve()),
             "tests_sha256": sha_file(ROOT / "tests" / "test_research_track_a.py"),
-            "review_tests_sha256": sha_file(ROOT / "tests" / "test_track_a_review_1286.py")}
+            "review_tests_sha256": review}
 
 
 MIN_VALID = 253                    # the registry's eligibility count of valid observations
@@ -667,7 +734,9 @@ def check_fund(fund: Fund, cal: Calendar, end: Date) -> Dict[str, Any]:
     dup = len(dates) - len(set(dates))
     outside = sum(1 for d in set(dates) if d not in cal.index)
     zero_vol = sum(1 for r in fund.rows if not valid(r))
-    rep: Dict[str, Any] = {"rows": len(fund.rows), "valid": len(fund.valid_dates), "not_valid": zero_vol,
+    valid_to_end = sum(1 for d in fund.valid_dates if d <= end)
+    rep: Dict[str, Any] = {"rows": len(fund.rows), "valid": len(fund.valid_dates), "valid_to_period_end": valid_to_end,
+                           "not_valid": zero_vol,
                            "duplicates": dup, "outside_calendar": outside,
                            "first_valid": iso(fund.valid_dates[0]) if fund.valid_dates else None,
                            "last_valid": iso(fund.valid_dates[-1]) if fund.valid_dates else None}
@@ -707,7 +776,7 @@ def check_fund(fund: Fund, cal: Calendar, end: Date) -> Dict[str, Any]:
     rep["daily_moves_over_20pct"] = jumps
     rep["adjustment_steps_over_15pct"] = ratio
     rep["ok"] = (dup == 0 and outside == 0 and rep["longest_missing_run"] < GAP_STOP
-                 and len(fund.valid_dates) >= MIN_VALID)
+                 and valid_to_end >= MIN_VALID)                      # counted through the reviewed period only
     return rep
 
 
@@ -723,7 +792,12 @@ def check_report(funds: Dict[str, Fund], bills: Bills, provider: Bills, reg: Dic
     for code in sorted(funds):
         rep["funds"][code] = check_fund(funds[code], cal, end)
         if receipts is not None:
-            rc = receipts.get(code) or {}
+            rc = receipts.get(code)
+            if rc is None:
+                rep["funds"][code]["ok"] = False
+                rep["funds"][code]["receipt"] = None                 # absent, incomplete or inconsistent
+                rep["blocks"].append(f"fund {code}")
+                continue
             got = {"rows": len(funds[code].rows),
                    "first": iso(parse_date(funds[code].rows[0]["date"])) if funds[code].rows else None,
                    "last": iso(parse_date(funds[code].rows[-1]["date"])) if funds[code].rows else None}
@@ -864,15 +938,21 @@ def bills_from(rows: Iterable[Dict[str, Any]]) -> Bills:
     return Bills(q)
 
 
-def receipts_from(rows: Iterable[Dict[str, Any]]) -> Optional[Dict[str, Dict[str, Any]]]:
-    """The accepted fetch's receipt of each fund (rows, first and last date), when the query returned it."""
-    out: Dict[str, Dict[str, Any]] = {}
+def receipts_from(rows: Iterable[Dict[str, Any]]) -> Dict[str, Optional[Dict[str, Any]]]:
+    """The accepted fetch's receipt of each fund (rows, first and last date), judged fund by fund: a fund whose rows
+    carry no receipt, an incomplete one or two different ones has None, and the check blocks that fund."""
+    seen: Dict[str, set] = {}
     for r in rows:
-        if r.get("receipt_bars") is None:
-            return None
-        out[str(r["symbol"]).split(".")[0]] = {"bars": r.get("receipt_bars"), "first_date": r.get("receipt_first"),
-                                               "last_date": r.get("receipt_last")}
-    return out or None
+        code = str(r["symbol"]).split(".")[0]
+        seen.setdefault(code, set()).add((r.get("receipt_bars"), r.get("receipt_first"), r.get("receipt_last")))
+    out: Dict[str, Optional[Dict[str, Any]]] = {}
+    for code, vals in seen.items():
+        if len(vals) != 1 or any(v is None for v in next(iter(vals))):
+            out[code] = None
+            continue
+        b, f, l = next(iter(vals))
+        out[code] = {"bars": b, "first_date": f, "last_date": l}
+    return out
 
 
 def funds_from(rows: Iterable[Dict[str, Any]], codes: Sequence[str]) -> Dict[str, Fund]:
@@ -906,6 +986,7 @@ SCHEMA_CHECKS = [
     _f("registry_1_0_4_sha256", _S, "REQUIRED", "SHA-256 of config/research_registry_v1_0_4.json"),
     _f("script_sha256", _S, "REQUIRED", "SHA-256 of scripts/research_track_a.py"),
     _f("tests_sha256", _S, "REQUIRED", "SHA-256 of tests/test_research_track_a.py"),
+    _f("review_tests_sha256", _S, "REQUIRED", "digest of ChatGPT's review suites (REVIEW_TESTS)"),
     _f("script_version", _S, "REQUIRED", "version of this script"),
     _f("code_commit", _S, "NULLABLE", "the commit the run checked out"),
     _f("run_id", _S, "NULLABLE", "the workflow run"),
@@ -975,6 +1056,57 @@ def summary_run(out: Dict[str, Any]) -> List[str]:
     return lines
 
 
+ROW_FIELDS = ("rule", "verdict", "reason", "figures", "reservation", "check_report_sha256", "funds_sha256",
+              "bills_sha256", "registry_sha256", "registry_1_0_4_sha256", "script_version", "code_commit", "run_id")
+
+
+def _instant(v: Any) -> Optional[float]:
+    if v is None:
+        return None
+    t = str(v).strip()
+    if re.fullmatch(r"-?\d+(\.\d+)?(E\d+)?", t):
+        return round(float(t), 3)
+    t = t.replace(" UTC", "+00:00").replace("Z", "+00:00")
+    x = _dt.datetime.fromisoformat(t)
+    return round((x if x.tzinfo else x.replace(tzinfo=UTC)).timestamp(), 3)
+
+
+def _canon(row: Dict[str, Any]) -> str:
+    keep = {k: (None if row.get(k) in (None, "") and k in ("verdict", "reason", "code_commit", "run_id") else row.get(k))
+            for k in ROW_FIELDS}
+    keep["run_at"] = _instant(row.get("run_at"))
+    return json.dumps(keep, sort_keys=True, default=str)
+
+
+def same_rows(back: Sequence[Dict[str, Any]], prepared: Sequence[Dict[str, Any]]) -> bool:
+    """R5: the stored rows are exactly the prepared ones - every field, each rule once."""
+    if len(back) != len(prepared):
+        return False
+    return sorted(_canon(r) for r in back) == sorted(_canon(r) for r in prepared)
+
+
+def run_state(query: Callable[[str], List[Dict[str, Any]]], session: Any, project: str, dataset: str, next_sha: str,
+              cs: Any) -> str:
+    """'empty' (never reserved), 'complete' (one reservation and its seven verified rows), or what needs
+    reconciliation: 'reserved without results', 'partial', 'contested'."""
+    res = (query(f"SELECT reservation FROM `{project}.{dataset}.{TABLE_RESERVATIONS}` "
+                 f"WHERE registry_1_0_4_sha256 = '{next_sha}'")
+           if asd_table_present(session, project, dataset, TABLE_RESERVATIONS, cs) else [])
+    out = (query(f"SELECT * FROM `{project}.{dataset}.{TABLE_RESULTS}` WHERE registry_1_0_4_sha256 = '{next_sha}'")
+           if asd_table_present(session, project, dataset, TABLE_RESULTS, cs) else [])
+    if not res and not out:
+        return "empty"
+    if len({r.get("reservation") for r in res}) != 1:
+        return "contested" if res else "partial"
+    owner = res[0].get("reservation")
+    if not out:
+        return "reserved without results"
+    rules = sorted(r.get("rule") for r in out)
+    if rules == sorted(RESULT_RULES) and all(r.get("reservation") == owner for r in out):
+        return "complete"
+    return "partial"
+
+
 def verify_accepted(rows: Sequence[Dict[str, Any]], acc: str, current: Dict[str, str]) -> Dict[str, Any]:
     """R4: exactly one stored report; its bytes hash to the accepted SHA-256; it is a pass; and its registry hashes,
     data digests and code digests equal today's, in the report and in the row alike."""
@@ -990,10 +1122,11 @@ def verify_accepted(rows: Sequence[Dict[str, Any]], acc: str, current: Dict[str,
     seen = {"registry": rep.get("registry_sha256"), "registry_1_0_4": rep.get("registry_1_0_4_sha256"),
             "funds": rep.get("digests", {}).get("funds"), "bills": rep.get("digests", {}).get("bills"),
             "provider": rep.get("digests", {}).get("provider"), "script": rep.get("code", {}).get("script_sha256"),
-            "tests": rep.get("code", {}).get("tests_sha256")}
+            "tests": rep.get("code", {}).get("tests_sha256"), "review_tests": rep.get("code", {}).get("review_tests_sha256")}
     cols = {"registry": row.get("registry_sha256"), "registry_1_0_4": row.get("registry_1_0_4_sha256"),
             "funds": row.get("funds_sha256"), "bills": row.get("bills_sha256"), "provider": row.get("provider_sha256"),
-            "script": row.get("script_sha256"), "tests": row.get("tests_sha256")}
+            "script": row.get("script_sha256"), "tests": row.get("tests_sha256"),
+            "review_tests": row.get("review_tests_sha256")}
     for k, v in current.items():
         if seen.get(k) != v or cols.get(k) != v:
             raise Stop(f"the accepted report's {k} digest differs from today's")
@@ -1038,7 +1171,8 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         rep["code"] = code_digests()
         current = {"registry": reg_sha, "registry_1_0_4": next_sha, "funds": rep["digests"]["funds"],
                    "bills": rep["digests"]["bills"], "provider": rep["digests"]["provider"],
-                   "script": rep["code"]["script_sha256"], "tests": rep["code"]["tests_sha256"]}
+                   "script": rep["code"]["script_sha256"], "tests": rep["code"]["tests_sha256"],
+                   "review_tests": rep["code"]["review_tests_sha256"]}
         if args.mode == "check":
             text = json.dumps(rep, sort_keys=True, separators=(",", ":"))
             Path(args.out).write_bytes(text.encode("utf-8"))           # the file is the hashed bytes, exactly
@@ -1054,6 +1188,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
                     "bills_sha256": current["bills"], "provider_sha256": current["provider"],
                     "registry_sha256": reg_sha, "registry_1_0_4_sha256": next_sha,
                     "script_sha256": current["script"], "tests_sha256": current["tests"],
+                    "review_tests_sha256": current["review_tests"],
                     "script_version": __version__, "code_commit": commit, "run_id": run_id}], run_id,
                     schema=SCHEMA_CHECKS, disposition="WRITE_APPEND")
                 _out("recorded in " + TABLE_CHECKS)
@@ -1066,12 +1201,12 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             raise Stop("today's check does not pass: nothing is measured")
         verify_accepted(query(f"SELECT * FROM `{project}.{dataset}.{TABLE_CHECKS}` WHERE report_sha256 = '{acc}'"),
                         acc, current)
-        for table in (TABLE_RESULTS, TABLE_RESERVATIONS):
-            if asd_table_present(session, project, dataset, table, cs):
-                n = query(f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{table}` "
-                          f"WHERE registry_1_0_4_sha256 = '{next_sha}'")
-                if n and int(n[0]["n"]) > 0:
-                    raise Stop(f"track A is already reserved or run under registry 1.0.4 ({table}): it runs once")
+        state = run_state(query, session, project, dataset, next_sha, cs)
+        if state == "complete":
+            _out("track A has already run under registry 1.0.4 and its seven rows verify: nothing to do")
+            return 0
+        if state != "empty":
+            raise Stop(f"track A under registry 1.0.4 is {state}: reconcile it; nothing is measured again")
         reservation = "ta-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + hashlib.sha256(os.urandom(16)).hexdigest()[:8]
         stamp = now.strftime("%Y-%m-%dT%H:%M:%SZ")
         asd.ensure_table(session, project, dataset, TABLE_RESERVATIONS, spec=SPEC_RESERVATIONS)
@@ -1079,9 +1214,13 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             "reserved_at": stamp, "reservation": reservation, "check_report_sha256": acc,
             "registry_1_0_4_sha256": next_sha, "code_commit": commit, "run_id": run_id}], run_id,
             schema=SCHEMA_RESERVATIONS, disposition="WRITE_APPEND")
-        held = query(f"SELECT reservation FROM `{project}.{dataset}.{TABLE_RESERVATIONS}` "
-                     f"WHERE registry_1_0_4_sha256 = '{next_sha}'")
-        if [r.get("reservation") for r in held] != [reservation]:
+
+        def exclusive() -> bool:
+            held = query(f"SELECT reservation FROM `{project}.{dataset}.{TABLE_RESERVATIONS}` "
+                         f"WHERE registry_1_0_4_sha256 = '{next_sha}'")
+            return [r.get("reservation") for r in held] == [reservation]
+
+        if not exclusive():
             raise Stop("another reservation exists under registry 1.0.4: nothing is measured; reconcile")
         first, last = reg["calendar"]["months"]["first"], reg["calendar"]["months"]["last"]
         per = Period(Calendar(funds["SPY"].rows), bills, first, last)
@@ -1091,21 +1230,35 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
                   "registry_1_0_4_sha256": next_sha, "script_version": __version__, "code_commit": commit,
                   "run_id": run_id}
         rows_out = [dict(common, rule=k, verdict=None, reason=None,
-                         figures=json.dumps(out[k], sort_keys=True, default=str)) for k in ("SPY", "BILLS", "EW_ASSETS")]
-        rows_out += [dict(common, rule=rid, verdict=r["verdict"], reason=r["reason"],
-                          figures=json.dumps(r, sort_keys=True, default=str)) for rid, r in out["rules"].items()]
+                         figures=json.dumps(out.get(k), sort_keys=True, default=str)) for k in ("SPY", "BILLS", "EW_ASSETS")]
+        rows_out += [dict(common, rule=rid, verdict=r.get("verdict"), reason=r.get("reason"),
+                          figures=json.dumps(r, sort_keys=True, default=str)) for rid, r in sorted(out.get("rules", {}).items())]
+        if sorted(r["rule"] for r in rows_out) != sorted(RESULT_RULES) or any(r["figures"] == "null" for r in rows_out):
+            _out(f"stopped: the measurement did not give exactly {', '.join(RESULT_RULES)} once each; nothing is "
+                 f"published; reconcile reservation {reservation}")
+            return 2
+        if not exclusive():
+            _out(f"stopped: another reservation appeared during the measurement; nothing is published; reconcile "
+                 f"reservation {reservation}")
+            return 2
         try:
             asd.ensure_table(session, project, dataset, TABLE_RESULTS, spec=SPEC_RESULTS)
             asd.load(session, project, dataset, location, TABLE_RESULTS, None, rows_out, run_id,
                      schema=SCHEMA_RESULTS, disposition="WRITE_APPEND")
-            back = query(f"SELECT rule, verdict FROM `{project}.{dataset}.{TABLE_RESULTS}` "
-                         f"WHERE reservation = '{reservation}'")
+            back = query(f"SELECT * FROM `{project}.{dataset}.{TABLE_RESULTS}` WHERE reservation = '{reservation}'")
+            ok_back = same_rows(back, rows_out)
+            ok_owner = exclusive()
         except Exception as exc:  # noqa: BLE001
             _out(f"stopped: the write is uncertain ({type(exc).__name__}); no result is published; reconcile "
                  f"reservation {reservation} - never run again automatically")
             return 2
-        if sorted((r["rule"], r.get("verdict")) for r in back) != sorted((r["rule"], r["verdict"]) for r in rows_out):
-            _out(f"stopped: the stored rows do not match; no result is published; reconcile reservation {reservation}")
+        if not ok_back:
+            _out(f"stopped: the stored rows do not match what was measured; no result is published; reconcile "
+                 f"reservation {reservation}")
+            return 2
+        if not ok_owner:
+            _out(f"stopped: the reservation is not exclusive at publication; no result is published; reconcile "
+                 f"reservation {reservation}")
             return 2
         text = json.dumps(out, sort_keys=True, separators=(",", ":"), default=str)
         Path(args.out).write_bytes(text.encode("utf-8"))

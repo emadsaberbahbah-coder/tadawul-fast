@@ -103,7 +103,9 @@ def test_preflight_must_not_accept_bad_inputs(flat, defect):
 @pytest.fixture
 def stub(monkeypatch, tmp_path, flat):
     # Never contact a service. Prove whether measurement was reachable.
-    rows = [dict(r, symbol=c+".US") for c in CODES for r in flat[c].rows]
+    # The double carries each fund's fetch receipt (registry 1.0.4 step 1; the production query returns it).
+    rows = [dict(r, symbol=c+".US", receipt_bars=len(flat[c].rows), receipt_first=flat[c].rows[0]["date"],
+                 receipt_last=flat[c].rows[-1]["date"]) for c in CODES for r in flat[c].rows]
     bills = [dict(date=d.isoformat(), coupon=0.0) for d in DAYS]
     ledger, attempts = {}, []
     def query(_s, _pr, _lo, sql, **kw):

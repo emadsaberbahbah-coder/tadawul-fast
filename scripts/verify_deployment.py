@@ -517,7 +517,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # implementation checks (no return), then the one run of the four Protection rules (A1, A3, A5, A6) once a
     # published check report is accepted, under registry 1.0.4 (config/research_registry_v1_0_4.json, the dated
     # successor of the byte-for-byte 1.0.3). Research only; nothing live reads it.
-    ("research_track_a", "1.0.1", "research track A"),
+    ("research_track_a", "1.0.2", "research track A"),
     # 2026-10-31 (C8 Phase 3; pin only): NEW scripts/archive_symbol_deep.py -
     # two-year candles (Yahoo), analyst consensus and per-symbol news (EODHD,
     # behind a daily-budget guard) for the portfolio / Top-10 / symbol pages.

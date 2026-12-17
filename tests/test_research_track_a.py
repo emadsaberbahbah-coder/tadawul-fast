@@ -20,7 +20,9 @@ TA15 main(): check writes nothing without --write and fails without the tests; r
 TA16 the workflow (tests, then the check, then the run only after an acceptance), the deployment pin and the CI list
 TA17 1.0.1: fund rows reconciled with their fetch receipt; a non-finite yield stops
 TA18 1.0.1: the acceptance is bound to one stored report, its bytes, both registry hashes, the data and the code
-TA19 1.0.1: one run - reserved before measuring, written in one load, read back before anything is published
+TA19 1.0.1: one run - reserved before measuring, written in one load, read back before anything is published;
+     1.0.2: an orphan, a contested reservation or a partial result is reported, a verified complete run is a no-op
+TA20 1.0.2: a reservation that appears during the measurement stops the run before any result is written
 """
 import datetime as dt
 import hashlib
@@ -343,7 +345,7 @@ def test_ta13_registry_1_0_4():
     assert "Protection rules of track A" in new["before_the_run"][0]
     st = new["staging"]
     assert st["protection_first"] == ["A1", "A3", "A5", "A6"] and set(st["sealed"]) == {"A2", "A4"}
-    assert set(st["conventions"]) == {"C1", "C2", "C3", "C4", "C5", "C6"} and len(st["order"]) == 4
+    assert set(st["conventions"]) == {"C1", "C2", "C3", "C4", "C5", "C6", "C7", "C8"} and len(st["order"]) == 4
     # tampering stops
     with pytest.raises(ta.Stop):
         ta.check_amendment(old, old_sha, dict(new, gate={}))
@@ -393,7 +395,10 @@ def test_ta14_whole_run_on_synthetic_data():
     assert out["BILLS"]["cagr"] == pytest.approx(1.001 ** 12 - 1, rel=1e-9)
     assert out["SPY"]["costs_paid"] == 0.0
     assert set(out["valid_observation_impact"]) == {"A1", "A3", "A5", "A6", "EW_ASSETS"}
-    assert all(isinstance(v, int) for v in out["valid_observation_impact"].values())
+    assert all(set(v) == {"eligibility", "targets", "holdings", "exits"} and all(isinstance(x, int) for x in v.values())
+               for v in out["valid_observation_impact"].values())
+    assert out["rules"]["A3"]["valid_observation_impact"] == out["valid_observation_impact"]["A3"]
+    assert out["SPY"]["valid_observation_impact"]["exits"] == 0
     assert all(len(h) == 3 for h in out["rules"]["A1"]["holdings"])
 
 
@@ -419,7 +424,8 @@ def test_ta15_main(monkeypatch, tmp_path, capsys):
     long_days = weekdays(D(2003, 1, 1), D(2026, 12, 16))
     rows = []
     for c in codes:
-        rows += [dict(r, symbol=c + ".US") for r in bars(lambda i, d: 10.0, days=long_days)]
+        rows += [dict(r, symbol=c + ".US", receipt_bars=len(long_days), receipt_first=long_days[0].isoformat(),
+                      receipt_last=long_days[-1].isoformat()) for r in bars(lambda i, d: 10.0, days=long_days)]
     bill_rows = [{"date": d.isoformat(), "coupon": 1.2} for d in long_days]
     monkeypatch.setattr(cs, "query_all", _FakeQuery(rows, bill_rows))
     monkeypatch.setattr(asd, "ensure_table", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no write")))
@@ -451,7 +457,7 @@ def test_ta16_workflow_pin_and_ci():
     assert "research_track_a_acceptance_v1.json" in wf
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_track_a", "1.0.1", "research track A")' in pins and ta.__version__ == "1.0.1"
+    assert '("research_track_a", "1.0.2", "research track A")' in pins and ta.__version__ == "1.0.2"
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_research_track_a.py \\") == 1
 
@@ -472,7 +478,13 @@ def test_ta17_receipts_and_finite_bills():
         ta.Bills({D(2005, 1, 3): float("inf")})
     assert ta.receipts_from([{"symbol": "SPY.US", "receipt_bars": 3, "receipt_first": "2003-01-02", "receipt_last": "2003-01-06"}]) == \
         {"SPY": {"bars": 3, "first_date": "2003-01-02", "last_date": "2003-01-06"}}
-    assert ta.receipts_from([{"symbol": "SPY.US"}]) is None
+    assert ta.receipts_from([{"symbol": "SPY.US"}]) == {"SPY": None}                   # absent: judged per fund
+    two = [{"symbol": "SPY.US", "receipt_bars": 3, "receipt_first": "a", "receipt_last": "b"},
+           {"symbol": "SPY.US", "receipt_bars": 4, "receipt_first": "a", "receipt_last": "b"},
+           {"symbol": "EFA.US", "receipt_bars": 1, "receipt_first": "a", "receipt_last": "b"}]
+    assert ta.receipts_from(two) == {"SPY": None, "EFA": {"bars": 1, "first_date": "a", "last_date": "b"}}
+    rep4 = ta.check_report(funds, flat_bills(), flat_bills(), reg, True, at, dict(good, XLB=None))
+    assert rep4["status"] == "fail" and rep4["blocks"] == ["fund XLB"]
 
 
 # TA18 (1.0.1)
@@ -493,53 +505,44 @@ def test_ta18_verify_accepted():
             ta.verify_accepted([row], sha, dict(cur, **{k: "changed"}))          # code or data changed after acceptance
 
 
-# TA19 (1.0.1)
+# TA19 (1.0.1, 1.0.2)
 def test_ta19_run_once_reserved_and_read_back(monkeypatch, tmp_path, capsys):
     import capture_safety as cs
     import archive_symbol_deep as asd
     codes = sorted(set(REG["track_a"]["sector_funds"]) | set(REG["track_a"]["asset_funds"]))
     long_days = weekdays(D(2003, 1, 1), D(2026, 11, 30))
-    rows = [dict(r, symbol=c + ".US") for c in codes for r in bars(lambda i, d: 10.0, days=long_days)]
+    rows = [dict(r, symbol=c + ".US", receipt_bars=len(long_days), receipt_first=long_days[0].isoformat(),
+                 receipt_last=long_days[-1].isoformat()) for c in codes for r in bars(lambda i, d: 10.0, days=long_days)]
     bill_rows = [{"date": d.isoformat(), "coupon": 1.2} for d in long_days]
-    store = {"checks": [], "res": [], "results": [], "present": False, "fail_results": False, "bad_back": False}
+    tables = {ta.TABLE_CHECKS: [], ta.TABLE_RESERVATIONS: [], ta.TABLE_RESULTS: []}
+    mode = {"fail_results": False}
 
     def q(session, project, location, sql, label=None, **kw):
         if "research_fund_bars" in sql:
             return rows
         if "research_bill_rates" in sql:
             return bill_rows
-        if "research_track_a_checks" in sql:
-            return store["checks"]
-        if "COUNT(*)" in sql:
-            return [{"n": len(store["res"]) if ta.TABLE_RESERVATIONS in sql else len(store["results"])}]
-        if "SELECT reservation" in sql:
-            return [{"reservation": r["reservation"]} for r in store["res"]]
-        if "SELECT rule, verdict" in sql:
-            got = [{"rule": r["rule"], "verdict": r["verdict"]} for r in store["results"]]
-            return got[:-1] if store["bad_back"] else got
+        for t in tables:
+            if t in sql:
+                return [dict(r) for r in tables[t]]
         raise AssertionError(sql[:60])
 
     def load(session, project, dataset, location, table, day, rows_, run_id, **kw):
-        if table == ta.TABLE_CHECKS:
-            store["checks"] += rows_
-        elif table == ta.TABLE_RESERVATIONS:
-            store["res"] += rows_
-        elif table == ta.TABLE_RESULTS:
-            if store["fail_results"]:
-                raise TimeoutError("uncertain")
-            store["results"] += rows_
-        return 1
+        if table == ta.TABLE_RESULTS and mode["fail_results"]:
+            raise TimeoutError("uncertain")
+        tables[table] += [dict(r) for r in rows_]
+        return len(rows_)
 
     entered = []
 
     def fake_rules(funds, reg, per):
         entered.append(1)
-        return {"SPY": {"cagr": 0.08, "max_drawdown": 0.5}, "BILLS": {"cagr": 0.01}, "EW_ASSETS": {},
+        return {"SPY": {"cagr": 0.08, "max_drawdown": 0.5}, "BILLS": {"cagr": 0.01}, "EW_ASSETS": {"cagr": 0.02},
                 "rules": {k: {"name": k, "verdict": "fail", "reason": "base case: drawdown", "base": {"cagr": 0.05, "max_drawdown": 0.4},
                               "gate": {"drawdown_ratio": 0.8, "worst_years_beaten": []}} for k in ta.PROTECTION}}
 
     monkeypatch.setattr(cs, "query_all", q)
-    monkeypatch.setattr(cs, "table_present", lambda *a, **k: store["present"])
+    monkeypatch.setattr(cs, "table_present", lambda *a, **k: bool(tables[a[-1]]))
     monkeypatch.setattr(asd, "ensure_table", lambda *a, **k: None)
     monkeypatch.setattr(asd, "load", load)
     monkeypatch.setattr(ta, "run_rules", fake_rules)
@@ -548,24 +551,68 @@ def test_ta19_run_once_reserved_and_read_back(monkeypatch, tmp_path, capsys):
     at = lambda: dt.datetime(2026, 12, 18, 5, tzinfo=dt.timezone.utc)  # noqa: E731
     chk = tmp_path / "check.json"
     assert ta.main(["check", "--write", "--out", str(chk)], session=object(), now_fn=at) == 0
-    sha = store["checks"][0]["report_sha256"]
+    sha = tables[ta.TABLE_CHECKS][0]["report_sha256"]
     assert hashlib.sha256(chk.read_bytes()).hexdigest() == sha                          # the file is the hashed bytes
     (tmp_path / "accept.json").write_text(json.dumps({"accepted": sha}))
-    store["fail_results"] = True                                                       # an uncertain write
     out = tmp_path / "run.json"
+    mode["fail_results"] = True                                                        # an uncertain write
     assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 2
-    assert not out.exists() and "no result is published" in capsys.readouterr().out and len(store["res"]) == 1
-    store["present"] = True                                                            # reserved: never again
+    assert not out.exists() and "no result is published" in capsys.readouterr().out
+    mode["fail_results"] = False                                                       # the orphan blocks, visibly
     assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 1
-    assert "it runs once" in capsys.readouterr().out and len(entered) == 1
-    store.update(res=[{"reservation": "ta-elsewhere"}], results=[], present=False, fail_results=False)
-    assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 1   # a concurrent reservation
-    assert "another reservation exists" in capsys.readouterr().out and len(entered) == 1 and not out.exists()
-    store.update(res=[], results=[], fail_results=False, bad_back=True)                # read-back does not match
-    assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 2 and not out.exists()
-    store.update(res=[], results=[], bad_back=False)
+    assert "reserved without results: reconcile" in capsys.readouterr().out and len(entered) == 1
+    tables[ta.TABLE_RESERVATIONS] = [{"reservation": "ta-a", "registry_1_0_4_sha256": "x"},
+                                     {"reservation": "ta-b", "registry_1_0_4_sha256": "x"}]
+    assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 1   # two reservations
+    assert "contested" in capsys.readouterr().out and len(entered) == 1 and not out.exists()
+    tables[ta.TABLE_RESERVATIONS] = []
     assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 0
     printed = capsys.readouterr().out
-    assert out.exists() and "A1 A1: FAIL" in printed and len(store["results"]) == 7
-    assert {r["rule"] for r in store["results"]} == set(ta.RESULT_RULES)
-    assert all(r["reservation"] == store["res"][0]["reservation"] for r in store["results"])
+    assert out.exists() and "A1 A1: FAIL" in printed and len(tables[ta.TABLE_RESULTS]) == 7 and len(entered) == 2
+    assert {r["rule"] for r in tables[ta.TABLE_RESULTS]} == set(ta.RESULT_RULES)
+    assert all(r["reservation"] == tables[ta.TABLE_RESERVATIONS][0]["reservation"] for r in tables[ta.TABLE_RESULTS])
+    out.unlink()
+    assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 0   # a verified complete run
+    assert "already run" in capsys.readouterr().out and len(entered) == 2 and not out.exists()
+    tables[ta.TABLE_RESULTS].pop()                                                     # a partial result is visible
+    assert ta.main(["run", "--write", "--out", str(out)], session=object(), now_fn=at) == 1
+    assert "partial" in capsys.readouterr().out and len(entered) == 2
+
+
+# TA20 (1.0.2)
+def test_ta20_a_late_reservation_stops_before_any_result_is_written(monkeypatch, tmp_path, capsys):
+    import capture_safety as cs
+    import archive_symbol_deep as asd
+    codes = sorted(set(REG["track_a"]["sector_funds"]) | set(REG["track_a"]["asset_funds"]))
+    long_days = weekdays(D(2003, 1, 1), D(2026, 11, 30))
+    rows = [dict(r, symbol=c + ".US", receipt_bars=len(long_days), receipt_first=long_days[0].isoformat(),
+                 receipt_last=long_days[-1].isoformat()) for c in codes for r in bars(lambda i, d: 10.0, days=long_days)]
+    tables = {ta.TABLE_CHECKS: [], ta.TABLE_RESERVATIONS: [], ta.TABLE_RESULTS: []}
+
+    def q(session, project, location, sql, label=None, **kw):
+        if "research_fund_bars" in sql:
+            return rows
+        if "research_bill_rates" in sql:
+            return [{"date": d.isoformat(), "coupon": 1.2} for d in long_days]
+        return [dict(r) for t in tables if t in sql for r in tables[t]]
+
+    def load(session, project, dataset, location, table, day, rows_, run_id, **kw):
+        tables[table] += [dict(r) for r in rows_]
+        return len(rows_)
+
+    def rules_with_a_late_claim(funds, reg, per):
+        tables[ta.TABLE_RESERVATIONS].append({"reservation": "ta-late"})
+        return {"SPY": {}, "BILLS": {}, "EW_ASSETS": {}, "rules": {k: {"verdict": "fail", "reason": "x"} for k in ta.PROTECTION}}
+
+    monkeypatch.setattr(cs, "query_all", q)
+    monkeypatch.setattr(cs, "table_present", lambda *a, **k: bool(tables[a[-1]]))
+    monkeypatch.setattr(asd, "ensure_table", lambda *a, **k: None)
+    monkeypatch.setattr(asd, "load", load)
+    monkeypatch.setattr(ta, "run_rules", rules_with_a_late_claim)
+    monkeypatch.setattr(ta, "ACCEPT_PATH", tmp_path / "accept.json")
+    monkeypatch.setenv("TFB_TRACK_A_TESTS", "passed")
+    assert ta.main(["check", "--write", "--out", str(tmp_path / "c")], session=object()) == 0
+    (tmp_path / "accept.json").write_text(json.dumps({"accepted": tables[ta.TABLE_CHECKS][0]["report_sha256"]}))
+    assert ta.main(["run", "--write", "--out", str(tmp_path / "r")], session=object()) == 2
+    assert tables[ta.TABLE_RESULTS] == [] and not (tmp_path / "r").exists()
+    assert "another reservation appeared during the measurement" in capsys.readouterr().out
