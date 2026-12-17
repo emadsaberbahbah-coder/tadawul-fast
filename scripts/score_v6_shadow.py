@@ -33,7 +33,7 @@ THE THREE CHECKS that come before any outcome is read are functions here:
   check_target_independence  changing only analyst targets changes nothing
   check_same_capture         the result was computed from these records, of one capture
 
-Functions: 23. Paper research only; not a forecast and not advice to trade.
+Functions: 27. Paper research only; not a forecast and not advice to trade.
 """
 from __future__ import annotations
 
@@ -67,9 +67,43 @@ def num(v: Any) -> Optional[float]:
     return f if math.isfinite(f) else None
 
 
+def _finite(obj: Any) -> Any:
+    """The same value with every NaN and infinity written as a named text, so that it has one
+    byte form. A record may carry one: num() reads it as a missing input, and the digest of the
+    records must still exist."""
+    if isinstance(obj, float) and not math.isfinite(obj):
+        return "float:nan" if math.isnan(obj) else ("float:inf" if obj > 0 else "float:-inf")
+    if isinstance(obj, dict):
+        return {k: _finite(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_finite(v) for v in obj]
+    return obj
+
+
+def flag(v: Any) -> bool:
+    """True for a true flag in any of the forms a capture may write it: True, 1, "true", "1", "yes"."""
+    return v is True or (not isinstance(v, bool) and str(v).strip().lower() in ("true", "1", "yes"))
+
+
+def day_of(v: Any) -> Optional[str]:
+    """An ISO day (YYYY-MM-DD) from a date or a date-time text, else None."""
+    try:
+        return _dt.date.fromisoformat(str(v).strip()[:10]).isoformat()
+    except ValueError:
+        return None
+
+
+def issuer_key(v: Any) -> Optional[str]:
+    """One form for an issuer number, so that two classes of an issuer meet: text, without leading zeros."""
+    text = str(v).strip() if v is not None and not isinstance(v, bool) else ""
+    if text.endswith(".0") and text[:-2].isdigit():
+        text = text[:-2]                                  # a number that was read as a float
+    return (text.lstrip("0") or "0") if text else None
+
+
 def canonical(obj: Any) -> bytes:
     """One byte string for one value: sorted keys, no spaces, floats as Python writes them."""
-    return json.dumps(obj, sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
+    return json.dumps(_finite(obj), sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
 
 
 def digest(obj: Any) -> str:
@@ -117,7 +151,7 @@ def eligibility_fail(r: Dict[str, Any], proto: Dict[str, Any]) -> Optional[str]:
     """The first rule of the universe the security fails, else None. A failed request is named first:
     it is not a missing input and is never counted as one."""
     uni = proto["universe"]
-    if r.get("request_failed"):
+    if flag(r.get("request_failed")):
         return "request_failed"
     if r.get("sec_type") != uni["security_type"]:
         return "security_type"
@@ -127,12 +161,12 @@ def eligibility_fail(r: Dict[str, Any], proto: Dict[str, Any]) -> Optional[str]:
         return "currency"
     if (r.get("exchange") or "").upper() not in [str(x).upper() for x in uni["exchanges"]]:
         return "exchange"
-    if r.get("delisted"):
+    if flag(r.get("delisted")):
         return "delisted"
     primary = (r.get("primary_ticker") or "").upper()
     if primary and not primary.endswith(".US"):
         return "not_primary_ticker"
-    if not r.get("issuer_number"):
+    if issuer_key(r.get("issuer_number")) is None:
         return "issuer_unverified"
     if not r.get("sector") or not r.get("industry"):
         return "classification"
@@ -159,7 +193,7 @@ def one_class_per_issuer(rows: Sequence[Dict[str, Any]]) -> None:
     by_issuer: Dict[str, List[Dict[str, Any]]] = {}
     for r in rows:
         if r["fail"] is None:
-            by_issuer.setdefault(str(r["issuer_number"]), []).append(r)
+            by_issuer.setdefault(issuer_key(r["issuer_number"]), []).append(r)
     for group in by_issuer.values():
         group.sort(key=lambda r: (-(num(r.get("dollar_volume_63")) or 0.0), r["id"]))
         for r in group[1:]:
@@ -171,10 +205,10 @@ def revision(r: Dict[str, Any], proto: Dict[str, Any], capture_day: str) -> Tupl
     """R1 under the protocol's revision rules: the record must be for a fiscal period still open,
     neither endpoint may be an unverified zero, three analysts or more, no recent split."""
     rules = proto["score"]["families"]["revisions"]["rules"]
-    now, old = num(r.get("eps_now")), num(r.get("eps_90"))
-    if now is None or old is None or not r.get("fiscal_end"):
-        return None, "eps_missing"
-    if str(r["fiscal_end"]) <= capture_day:
+    now, old, fiscal_end = num(r.get("eps_now")), num(r.get("eps_90")), day_of(r.get("fiscal_end"))
+    if now is None or old is None or fiscal_end is None:
+        return None, "eps_missing"                        # a fiscal period that cannot be read is no record
+    if fiscal_end <= capture_day:
         return None, "eps_stale"
     if now == 0 or old == 0:
         return None, "eps_zero_unverified"
@@ -183,7 +217,10 @@ def revision(r: Dict[str, Any], proto: Dict[str, Any], capture_day: str) -> Tupl
         return None, "eps_analysts"
     split = r.get("last_split_date")
     if split:
-        age = (_dt.date.fromisoformat(capture_day) - _dt.date.fromisoformat(str(split))).days
+        split_day = day_of(split)
+        if split_day is None:
+            return None, "split_date_unreadable"          # a split that cannot be dated is not shown to be old
+        age = (_dt.date.fromisoformat(capture_day) - _dt.date.fromisoformat(split_day)).days
         if age <= int(rules["split_lookback_days"]):
             return None, "split_recent"
     return (now - old) / float(r["close"]), None
@@ -292,6 +329,8 @@ def score(records: Sequence[Dict[str, Any]], proto: Dict[str, Any], formation_da
           capture_day: Optional[str] = None) -> Dict[str, Any]:
     """Universe, inputs, peers, percentiles and the score of every record of one capture."""
     capture_day = capture_day or formation_day
+    if day_of(formation_day) != formation_day or day_of(capture_day) != capture_day:
+        raise ValueError("score v6: the formation day and the capture day are ISO days (YYYY-MM-DD)")
     rows = [dict(r) for r in records]
     ids = [r.get("id") for r in rows]
     if any(not i for i in ids) or len(set(ids)) != len(ids):

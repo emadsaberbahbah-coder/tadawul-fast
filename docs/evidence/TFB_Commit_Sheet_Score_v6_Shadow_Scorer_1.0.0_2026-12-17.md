@@ -35,6 +35,10 @@ Each returns the list of what broke, so an empty list is the pass. Checks 1 and 
 
 The first version of this file went up as pull request 1265. The Codex reviewer found that check 3 passed when the records of one capture were handed in with the result of another, because the result kept nothing of its capture. That was right. The result now carries its provenance and check 3 recomputes it. This pull request replaces 1265.
 
+On this pull request the reviewer found a second fault: one record with a value that is not a number (NaN or infinity) stopped the whole formation, because the digest of the records could not be written, although the scorer reads such a value as a missing input. That was right too. Such a value now has one byte form in the digest, and the formation is scored and sealed with that name listed as lacking the input.
+
+Three more inputs were hardened in the same pass, before anyone found them: a fiscal period or a split date that cannot be read (the first is no record, the second is not assumed old), a flag written as text ("false" is not true), and an issuer number written in different forms for two classes of one issuer.
+
 ## What the dry run and the reviewer changed
 
 A dry run on the January test's capture of 16 Dec showed the provider reporting an operating margin of exactly zero for companies with no revenue. Protocol 1.0.1 makes that margin undefined, and the scorer follows. Any other exact zero stays a value and is counted in the report. The reviewer also asked that a name without an issuer number not be counted, and that an order of no shares cost nothing.
@@ -52,7 +56,7 @@ A dry run on the January test's capture of 16 Dec showed the provider reporting 
 - Check 3 is tried with another capture's records, one altered value, a missing record, another day and another protocol hash (C17).
 - The functions that decide v6 read 26 named fields of a record and the four prices, and no other (C19).
 
-38 wrong versions of the scorer were each caught: the percentile formula, the price floor, the trust exclusion, the share-class rule, each input, the revision rules, the peer floor, banks in sector groups, the family weights, the pool, the order, the caps, locked holdings, the tax, the stress doubling, the cost reserve, the coverage floor, the hash check, the issuer number, the revenue rule, the warning line, the cost of no shares, the capture day and each part of check 3.
+38 wrong versions of the scorer were each caught before these last changes: the percentile formula, the price floor, the trust exclusion, the share-class rule, each input, the revision rules, the peer floor, banks in sector groups, the family weights, the pool, the order, the caps, locked holdings, the tax, the stress doubling, the cost reserve, the coverage floor, the hash check, the issuer number, the revenue rule, the warning line, the cost of no shares, the capture day and each part of check 3.
 
 ## What did not change
 

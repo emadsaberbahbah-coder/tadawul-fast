@@ -140,6 +140,15 @@ def test_c4_one_class_an_issuer():
     reasons = {i[2:6]: n["reason"] for i, n in names.items() if n["status"] == "excluded"}
     assert reasons == {"0001": "share_class", "0004": "share_class", "0005": "issuer_unverified", "0006": "no_traded_close",
                        "0008": "issuer_unverified"}                                # 7 stands: 6 was out already
+    forms = [rec(1, issuer_number="0001650729", dollar_volume_63=9e7), rec(2, issuer_number="1650729"), rec(3, issuer_number=1650729),
+             rec(4, issuer_number=1650729.0), rec(5, issuer_number=" 0001650729 ")]
+    kept = [i for i, n in v6.score(forms, PROTO, DAY)["names"].items() if n["reason"] != "share_class"]
+    assert kept == ["ZZ0001.US"]                                                    # one issuer, however its number is written
+    assert v6.issuer_key(None) is None and v6.issuer_key("") is None and v6.issuer_key(True) is None and v6.issuer_key("000") == "0"
+    for text, want in (("false", None), ("False", None), ("0", None), (False, None), (None, None), ("true", "delisted"), (True, "delisted"),
+                       (1, "delisted"), ("1", "delisted")):
+        assert v6.eligibility_fail(rec(1, delisted=text), PROTO) == want, text     # a flag written as text is read as a flag
+    assert v6.eligibility_fail(rec(1, request_failed="false"), PROTO) is None
 
 
 def test_c5_the_seven_inputs():
@@ -181,6 +190,13 @@ def test_c6_the_revision_rules():
     assert why(eps_analysts=2) == why(eps_analysts=None) == "eps_analysts" and why(eps_analysts=3) is None
     assert why(last_split_date="2026-09-22") == "split_recent" and why(last_split_date="2026-09-21") is None   # 100 days, 101 days
     assert v6.revision(rec(1), PROTO, "2026-12-31")[0] == pytest.approx(0.005)
+    assert why(fiscal_end="2027-12-31T00:00:00") is None and why(fiscal_end="2026-12-31 00:00:00") == "eps_stale"
+    assert why(fiscal_end="31/12/2027") == why(fiscal_end="next year") == "eps_missing"       # a period that cannot be read is no record
+    assert why(last_split_date="2:1 last autumn") == "split_date_unreadable"                  # not shown to be old, so not assumed old
+    assert why(last_split_date="2026-09-22T09:30:00") == "split_recent"
+    for bad in ("2026-12-31T00:00", "31-12-2026", ""):
+        with pytest.raises(ValueError, match="ISO days"):
+            v6.score([rec(1)], PROTO, bad or "2026-12-31", bad or "x")
 
 
 def test_c7_no_positive_book_equity_no_score():
@@ -423,6 +439,18 @@ def test_c18_the_seal_and_its_digest():
     with pytest.raises(ValueError, match="its own id"):
         v6.score([rec(1), rec(1)], PROTO, DAY)
     assert v6.digest({"b": 1, "a": 0.1}) == v6.digest({"a": 0.1, "b": 1})
+    # a record may carry a value that is not a number: it is a missing input, and the capture is still scored and sealed
+    odd = [dict(r, roa=float("nan")) if k == 3 else dict(r, eps_ttm=float("inf")) if k == 4 else dict(r, book_value_ps=float("-inf")) if k == 5 else r
+           for k, r in enumerate(rows)]
+    d = v6.seal(odd, PROTO, DAY)
+    assert d["names"]["ZZ0003.US"]["missing"] == {"Q1": "roa_missing"} and d["names"]["ZZ0004.US"]["missing"] == {"V1": "eps_ttm_missing"}
+    assert d["names"]["ZZ0005.US"]["reason"] == "book_missing" and d["counts"]["scored"] == a["counts"]["scored"] - 3
+    assert d["digest"] == v6.seal(list(reversed(odd)), PROTO, DAY)["digest"] and d["records_digest"] != a["records_digest"]
+    assert v6.check_same_capture(odd, d, PROTO, DAY) == [] and v6.check_same_capture(rows, d, PROTO, DAY) == [
+        "the result was not computed from these records"]
+    assert v6.records_digest([{"id": "x", "v": float("nan")}]) != v6.records_digest([{"id": "x", "v": None}])
+    assert v6.records_digest([{"id": "x", "v": float("inf")}]) != v6.records_digest([{"id": "x", "v": float("-inf")}])
+    assert v6.canonical({"v": [float("nan"), (1.5, float("inf"))]}) == b'{"v":["float:nan",[1.5,"float:inf"]]}'
 
 
 def test_c19_what_the_source_never_reads():
