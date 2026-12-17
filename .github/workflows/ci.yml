@@ -2,8 +2,13 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.186 (2026-12-17) -- THE RESEARCH IDENTITY
+# VERSION 1.1.187 (2026-12-17) -- THE RESEARCH IDENTITY 1.0.2
 #
+# v1.1.187: header only - tests/test_research_identity.py already runs; it now
+# holds research_identity 1.0.2 and config 1.0.2 (ChatGPT's four further
+# corrections to #1277: the exchange calendar covers and is bound like the
+# bars, a switch without overlap stays unproven and quarantines nothing, a new
+# anchor never regenerates an incompatible prior id).
 # v1.1.186: run tests/test_research_identity.py with the symbol loader's suite
 # (NEW scripts/research_identity.py 1.0.1, config/research_identity_v1.json
 # 1.0.1 and the workflow research_identity.yml: step 3 of the research

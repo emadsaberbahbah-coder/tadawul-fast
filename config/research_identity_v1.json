@@ -4,7 +4,7 @@
     "security_id": "'RS' + the first 16 hex digits of SHA-256 of the anchor episode: its ISIN (or '-'), its code and its first valid session. Prior assignments are read from PUBLISHED runs only (episodes whose run has its research_identity_runs row) and bound. A prior id carries over to a code only across a compatible, effective-dated episode: the same ISIN (both missing counts as the same) and a valid span that overlaps the prior episode's; a code now carrying another issuer's history (another ISIN, or disjoint dates) gets a new id and records the old one. A usable prior id is kept only by a component that holds every code now carrying it: a linked component keeps it, and so does a single code that alone carries it; when a previously linked identity splits, each code gets its own id from its own anchor and records the old one in prior_security_id. A security of one code is never shared by another code. A ticker string alone never carries an identity.",
     "change": "A later change is a new dated episode row with its own decision; nothing is overwritten or deleted."
   },
-  "version": "1.0.1",
+  "version": "1.0.2",
   "frozen_on": "2026-12-17",
   "status": "conventions frozen before any return; the script that applies them is reviewed against this file",
   "purpose": "Step 3 of the research programme: decide which provider codes are one security, record every decision with its evidence, and give every later step one row per security per session. It measures no return and ranks nothing.",
@@ -22,7 +22,8 @@
     "bars": "research_stock_bars of each name's accepted fetch: its latest research_fetches row with status 'ok' at the snapshot.",
     "splits": "research_split_events of each name's latest FINISHED splits fetch at the snapshot, only when that fetch is 'ok'; otherwise the name has no accepted events.",
     "reconcile": "a research_reconciliations row published at or before the snapshot, on the same list_id, with zero integrity issues.",
-    "snapshot": "every table read at one recorded FOR SYSTEM_TIME AS OF timestamp, as research_reconcile does."
+    "snapshot": "every table read at one recorded FOR SYSTEM_TIME AS OF timestamp, as research_reconcile does.",
+    "calendar": "The exchange calendar: the dates on which SPY.US has a stored bar in its accepted fund fetch (latest 'ok' research_fetches row at the snapshot). Its fetch id and the SHA-256 of its ordered dates must be equal at the snapshot and at the bound reconcile publication's snapshot, and the decision uses exactly those sessions. It must hold at least 250 sessions, have no gap longer than 7 calendar days, and end no earlier than the newest ISIN-group observation; otherwise nothing is decided (1.0.2)."
   },
   "observation": "A valid observation: close above zero and volume above zero (registry 1.0.3). Only valid observations enter any comparison.",
   "attributes": {
@@ -47,7 +48,7 @@
       "max_sessions": 5,
       "max_move_ln": 0.2231,
       "status": "a review screen for codes without a shared session: it neither proves nor disproves continuity",
-      "applies": "to two codes with no shared valid session, one ending before the other begins: the gap counts exchange sessions from the older code's last valid session to the newer code's first; the move is ln(first close / last close); a move is also explained by an accepted split event of either code within three sessions of the switch whose factor offsets it within 2%. Passing makes the pair 'review', never 'linked'."
+      "applies": "to two codes with no shared valid session, one ending before the other begins: the gap counts exchange sessions from the older code's last valid session to the newer code's first; the move is ln(first close / last close); a move is also explained by an accepted split event of either code within three sessions of the switch whose factor offsets it within 2%. Passing flags the pair 'switch_review' and leaves it 'unproven', never 'linked' (1.0.2). A date outside the exchange calendar is never located: such a pair is not screened as passing."
     },
     "split_match": {
       "implied_factor": "close(d-1) / close(d) x adj_close(d) / adj_close(d-1), so ordinary movement and distributions are allowed for",
@@ -71,9 +72,9 @@
   },
   "verdicts": {
     "linked": "Valid shared ISIN, class 'match', equal currency and country, compatible effective dates, and the agreement rule met; or an official corporate-action notice naming both codes and the switch date.",
-    "review": "The agreement rule failed within the review band, or class 'unknown' with the agreement rule met, or a scale difference that accepted split events may explain, or a switch that passes the switch screen without an official notice. Never linked automatically; recorded with its evidence.",
+    "review": "The agreement rule failed within the review band, or class 'unknown' with the agreement rule met, or a scale difference that accepted split events may explain. Never linked automatically; recorded with its evidence.",
     "insufficient": "1 to 19 shared valid sessions.",
-    "unproven": "No shared valid session and no official notice: neither linked nor declared separate. A long gap alone proves nothing.",
+    "unproven": "No shared valid session and no official notice: neither linked nor declared separate. A long gap alone proves nothing. A switch that passes the switch screen stays 'unproven', flagged 'switch_review' in the evidence and counted in the report, pending official evidence; it quarantines nothing (1.0.2).",
     "conflict": "Shared valid sessions with less than 90% agreement over all of them and no documented explanation, or class 'conflict', or unequal currency or country.",
     "candidate_notice": "A provider symbol-change record: kept as candidate evidence with status 'awaiting official confirmation'; it confirms nothing."
   },
@@ -142,6 +143,19 @@
         "the script pins this file by its literal SHA-256"
       ],
       "unchanged": "the attributes, class rule, agreement windows and tolerances, verdict meanings, quarantine propagation, canonical order, volume rules, bindings and tables"
+    },
+    {
+      "version": "1.0.2",
+      "date": "2026-12-17",
+      "replaces_sha256": "72e285f27b2eed0eb8a9569f290372add0164593784af1495813da8dd1cef5de",
+      "why": "ChatGPT's recheck of #1277 (17 Dec): four further cases with reproductions, received after the owner merged 1.0.1 and before any run published a return.",
+      "changes": [
+        "the exchange calendar must cover the observations it locates (no gap over 7 calendar days, an end no earlier than the newest group observation); a date outside it is never located",
+        "the calendar is a bound input: SPY's accepted fetch id and ordered-session digest agree at both snapshots, and the prior-assignment digest covers ISIN, effective dates and decision time",
+        "a pair without a shared session stays 'unproven' when the switch screen passes; the switch is flagged for review and quarantines nothing",
+        "a new anchor that would regenerate an incompatible prior security id stops the run for review"
+      ],
+      "unchanged": "the attributes, class rule, agreement windows and tolerances, the split matching tolerance and window, linked and conflict meanings, quarantine of overlapping relations, canonical order, bridge, volume rules and tables"
     }
   ]
 }

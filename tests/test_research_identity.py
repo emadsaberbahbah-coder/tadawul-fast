@@ -1,4 +1,4 @@
-"""tests/test_research_identity.py - research_identity 1.0.0 (step 3: which codes are one security).
+"""tests/test_research_identity.py - research_identity 1.0.2 (step 3: which codes are one security).
 
 Invented codes only (ZQ...): no real symbol, ISIN or holding appears here. Each test names the convention of
 config/research_identity_v1.json, or ChatGPT's ruling of 17 Dec 2026, that it holds the script to.
@@ -38,7 +38,7 @@ ISIN_B = isin_of("USZQ0000002")
 def test_i1_altered_conventions_never_load(tmp_path):
     """ChatGPT, 17 Dec: altered conventions passed I1. The script pins the file's literal digest."""
     raw = (ROOT / "config" / "research_identity_v1.json").read_text(encoding="utf-8")
-    for change in (raw.replace("<= 0.001", "<= 0.01"), raw.replace('"version": "1.0.1"', '"version": "1.0.2"'), raw + " "):
+    for change in (raw.replace("<= 0.001", "<= 0.01"), raw.replace('"version": "1.0.2"', '"version": "1.0.3"'), raw + " "):
         f = tmp_path / "c.json"
         f.write_text(change, encoding="utf-8")
         with pytest.raises(ri.Stop, match="not the frozen version"):
@@ -51,8 +51,10 @@ def test_i1_the_config_is_frozen_and_checked():
     raw = (ROOT / "config" / "research_identity_v1.json").read_bytes()
     assert sha == hashlib.sha256(raw).hexdigest()
     assert cfg["authority"]["registry"]["sha256"] == rr.sha_file(rr.REGISTRY_PATH)
-    assert cfg["version"] == "1.0.1" and cfg["frozen_on"] == "2026-12-17" and sha == ri.CONFIG_SHA256
-    assert cfg["amendments"][-1]["replaces_sha256"].startswith("2c6c75a7")
+    assert cfg["version"] == "1.0.2" and cfg["frozen_on"] == "2026-12-17" and sha == ri.CONFIG_SHA256
+    assert [a["version"] for a in cfg["amendments"]] == ["1.0.1", "1.0.2"]
+    assert cfg["amendments"][0]["replaces_sha256"].startswith("2c6c75a7")
+    assert cfg["amendments"][-1]["replaces_sha256"].startswith("72e285f2")          # 1.0.1, as merged in #1277
     bad = json.loads(raw)
     bad["evidence"]["agreement"]["rule"] = bad["evidence"]["agreement"]["rule"].replace("99%", "95%")
     with pytest.raises(RuntimeError, match="agreement rule"):
@@ -307,6 +309,7 @@ class Archive:
         self.digest_now, self.digest_then, self.blocks, self.tables = digest_now, digest_then, blocks, set(tables)
         self.sql, self.loads, self.ensured, self.prior = [], [], [], []
         self.sessions = weekdays(dt.date(2019, 1, 1), 2100)
+        self.cal_then = None                     # 1.0.2: the calendar at the reconcile snapshot, when it differs
 
     def query(self, sql):
         self.sql.append(sql)
@@ -324,6 +327,9 @@ class Archive:
             return [{"n": len(self.prior), "digest": hashlib.sha256(b"").hexdigest()}]
         if "ROW_NUMBER() OVER (PARTITION BY symbol ORDER BY decided_at DESC" in sql:
             return [dict(r) for r in self.prior]
+        if "AS fetch_id, COUNT(fb.date) AS n" in sql:                       # 1.0.2: the bound calendar
+            cal = self.cal_then if (self.cal_then is not None and "2026-12-18 05:48:00.000000+00" in sql) else self.sessions
+            return [{"fetch_id": "fb-spy", "n": len(cal), "digest": hashlib.sha256("\n".join(cal).encode()).hexdigest()}]
         if "fe.symbol = 'SPY.US'" in sql:
             return [{"date": d} for d in self.sessions]
         if "stored_dollar_volume" in sql:
@@ -459,8 +465,8 @@ def test_i8_workflow_ci_and_pin():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_research_identity.py \\") == 1
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_identity", "1.0.1", "research identity")' in pins
-    assert ri.__version__ == "1.0.1"
+    assert '("research_identity", "1.0.2", "research identity")' in pins
+    assert ri.__version__ == "1.0.2"
 
 
 # --------------------------------------------------------------------------- I9 Codex's review of #1277 (17 Dec)
@@ -555,7 +561,8 @@ def test_i10_the_switch_screen_feeds_the_verdict():
     new = {"symbol": "ZQB.US", "first": "2024-03-04", "first_close": 41.0}          # the next session, +2.5%
     sw = ri.switch_screen(old, new, SESS, [])
     assert sw["applies"] and sw["sessions"] == 1 and sw["passes"]
-    assert ri.verdict(GOOD, ev(0), {"switch": sw})[0] == "review"                   # never linked without a notice
+    v, rule = ri.verdict(GOOD, ev(0), {"switch": sw})                               # 1.0.2: unproven, flagged
+    assert v == "unproven" and "switch review" in rule
     assert ri.verdict(GOOD, ev(0), {"switch": {"applies": False}})[0] == "unproven"
     assert not ri.switch_screen(old, dict(new, first="2024-03-12"), SESS, [])["passes"]          # six sessions
     assert not ri.switch_screen(old, dict(new, first_close=60.0), SESS, [])["passes"]           # a 40% move
@@ -610,3 +617,78 @@ def test_i11_the_reference_tables_are_the_collectors():
     import research_reference as rf
     assert (ri.REF_FETCHES, ri.SPLIT_EVENTS) == (rf.TABLE_FETCHES, rf.TABLE_SPLITS)
     assert set(rf.SPLITS_DONE) == {"ok", "no_data", "quarantined"}                 # the finished statuses sql_split_evidence reads
+
+
+# --------------------------------------------------------------------------- I12 ChatGPT's recheck of #1277 (17 Dec, 1.0.2)
+def test_i12_a_truncated_calendar_never_locates_across_its_gap_or_end():
+    """A December 2024 jump matched a July 2025 split when the calendar skipped six months, or ended early."""
+    jump = [{"date": "2024-12-19", "close": 100.0, "adj_close": 50.0}, {"date": "2024-12-20", "close": 50.0, "adj_close": 50.0}]
+    july = [{"date": "2025-07-15", "new_shares": 2, "old_shares": 1}]
+    gap = [d for d in weekdays(dt.date(2023, 1, 2), 900) if d <= "2024-12-20" or d >= "2025-07-14"]
+    with pytest.raises(ri.Stop, match="gap longer than any market closure"):
+        ri.check_calendar(gap, "2025-12-01")
+    ends = [d for d in weekdays(dt.date(2023, 1, 2), 900) if d <= "2024-12-20"]
+    assert ri.match_events(jump, july, ends) == (1, 0, 1)                         # out of range: never located
+    with pytest.raises(ri.Stop, match="ends before the observations"):
+        ri.check_calendar(ends, "2025-07-15")
+    whole = weekdays(dt.date(2023, 1, 2), 900)
+    ri.check_calendar(whole, "2025-07-15")
+    assert ri.match_events(jump, july, whole) == (1, 0, 1)                        # months apart on a whole calendar
+    assert ri.match_events(jump, [{"date": "2024-12-20", "new_shares": 2, "old_shares": 1}], whole) == (1, 1, 0)
+    old = {"symbol": "ZQA.US", "last": "2024-12-20", "last_close": 40.0}
+    sw = ri.switch_screen(old, {"symbol": "ZQB.US", "first": "2025-07-15", "first_close": 40.0}, ends, [])
+    assert sw["applies"] and not sw["passes"] and sw.get("outside_calendar")
+
+
+def test_i12_the_calendar_is_a_bound_input(monkeypatch, tmp_path, capsys):
+    arc = world()
+    arc.cal_then = weekdays(dt.date(2019, 1, 1), 2099)                             # SPY's calendar changed since
+    assert run(monkeypatch, arc, tmp_path, "--write")[0] == 1 and arc.loads == []
+    assert "exchange calendar changed since the reconciliation" in capsys.readouterr().err
+    arc = world()
+    t, bound = ri.bind_inputs(arc.query, "p", "d", arc.present)
+    assert bound["calendar"]["fetch_id"] == "fb-spy" and bound["calendar"]["n"] == len(arc.sessions)
+    arc.sessions = arc.sessions[:-1]                                               # the decision reads another calendar
+    with pytest.raises(ri.Stop, match="not the bound one"):
+        ri.decide(t, bound, arc.query, [])
+    arc = world()
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0 and json.loads(arc.loads[-1][1][0]["bound"])["calendar"]["digest"] == ri.sessions_digest(arc.sessions)
+    sql = ri.sql_prior_digest(rr.Tables("p", "d", "2026-12-18 06:40:00.000000+00"))
+    for part in ("IFNULL(isin, '-')", "IFNULL(valid_from, '-')", "IFNULL(valid_to, '-')", "decided_at, 'UTC'"):
+        assert part in sql
+
+
+def test_i12_a_switch_without_overlap_stays_unproven_and_quarantines_nothing(monkeypatch, tmp_path):
+    """A one-session ticker switch with identical prices became 'review' and quarantined both histories."""
+    pairs = [{"symbol_a": "ZQA.US", "symbol_b": "ZQB.US", "verdict": ri.verdict(GOOD, ev(0), {"switch": {"applies": True, "passes": True}})[0]}]
+    assert pairs[0]["verdict"] == "unproven"
+    status, _ = ri.resolve(["ZQA.US", "ZQB.US"], pairs)
+    assert status == {"ZQA.US": "single", "ZQB.US": "single"}
+    arc = world()
+    arc.names = [name_row("ZQA.US", first="2020-01-02"), name_row("ZQB.US", first="2024-03-04")]
+    arc.names[0]["last"] = "2024-03-01"
+    arc.pairs = [pair_row("ZQA.US", "ZQB.US", n=0, agree=0, recent=0)]
+    arc.splits = []
+    arc.rows = [{"symbol": "ZQA.US", "date": "2024-03-01", "close": 40.0, "adj_close": 40.0},
+                {"symbol": "ZQB.US", "date": "2024-03-04", "close": 40.0, "adj_close": 40.0}]
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0 and rep["verdicts"]["unproven"] == 1 and rep["verdicts"]["review"] == 0
+    assert rep["status"]["quarantined"] == 0 and rep["switch_review"] == 1 and rep["clear"] is True
+    link = arc.loads[0][1][0]
+    assert link["verdict"] == "unproven" and json.loads(link["evidence"])["switch_review"] is True
+
+
+def test_i12_a_new_anchor_never_regenerates_an_incompatible_prior_id():
+    """Histories 2005-2025, 2020-2025, then 2005-2010 re-created the first id on the third run."""
+    def name(first, last):
+        return {"symbol": "ZQA.US", "isin": ISIN_A, "first": first, "last": last}
+    def prior_of(ep):
+        return {"ZQA.US": {k: ep[k] for k in ("security_id", "isin", "valid_from", "valid_to")}}
+    run1 = ri.episodes([name("2005-01-03", "2025-12-31")], [], {})[0]
+    run2 = ri.episodes([name("2020-01-02", "2025-12-31")], [], prior_of(run1))[0]
+    assert run2["security_id"] == run1["security_id"]                              # compatible: carried over
+    with pytest.raises(ri.Stop, match="regenerates an incompatible prior security id"):
+        ri.episodes([name("2005-01-03", "2010-12-31")], [], prior_of(run2))
+    other = ri.episodes([name("2011-01-03", "2015-12-31")], [], prior_of(run2))[0]   # a genuinely new anchor
+    assert other["security_id"] != run1["security_id"] and other["prior_security_id"] == run1["security_id"]
