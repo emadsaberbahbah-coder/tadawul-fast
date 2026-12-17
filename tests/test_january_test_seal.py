@@ -42,6 +42,7 @@ S38-S41 v1.1.0 (ChatGPT's second recheck): a failure after every name answered i
      answer shapes; a seal only as its digest and identity say (S36)
 S42-S43 v1.1.0 (third recheck): every column of a stored name is checked; an answer counts when it arrives
 S44-S46 v1.1.0 (third recheck): raw answers re-hashed before a resume; nested errors; one protocol and code for both cohorts
+S47-S51 v1.1.0 (fourth recheck): every write made once under a job-id chain; errors inside lists
 """
 import datetime as dt
 import io
@@ -496,6 +497,7 @@ def test_s14_a_seal_needs_the_cohorts_price_date_and_an_end_before_the_deadline(
 class Store:
     def __init__(self, names):
         self.names, self.tables, self.loads, self.hook = names, {}, [], None
+        self.jobs, self.fail = {}, {}
 
     def table_exists(self, session, project, dataset, table):
         return table in self.tables
@@ -505,10 +507,11 @@ class Store:
         self.tables.setdefault(table, [])
         return True
 
-    def load(self, session, project, dataset, location, table, day, rows, run_id, schema=None,
-             disposition="WRITE_TRUNCATE", **_kw):
-        assert disposition == "WRITE_APPEND" and day is None and schema is jt.TABLES[table][0]
-        fields = {f["name"]: f for f in schema}
+    # 1.1.0: BigQuery's load jobs, by id. self.fail[table] lists what happens to that table's next loads:
+    # "before" (the run dies before the write), "after" (the write is made, then the run dies), "delayed" (the client
+    # times out; the job is still running and completes when it is next looked at), "failed" (the job ends in error)
+    def _apply(self, table, rows):
+        fields = {f["name"]: f for f in jt.TABLES[table][0]}
         for r in rows:
             assert set(r) <= set(fields), sorted(set(r) - set(fields))
             assert all(r.get(n) is not None for n, f in fields.items() if f["mode"] == "REQUIRED"), table
@@ -516,7 +519,38 @@ class Store:
         self.loads.append(table)
         if self.hook:
             self.hook(table)
-        return len(rows)
+
+    def job_get(self, session, project, location, job_id):
+        j = self.jobs.get(job_id)
+        if j is None:
+            return None
+        if j["state"] == "RUNNING":
+            self._apply(j["table"], j["rows"])
+            j["state"] = "DONE"
+        out = {"status": {"state": j["state"]}, "statistics": {"load": {"outputRows": len(j["rows"])}}}
+        if j.get("error"):
+            out["status"]["errorResult"] = {"message": "failed"}
+        return out
+
+    def load_job(self, session, project, dataset, location, table, rows, job_id, sleep, clock):
+        assert re.fullmatch(r"[A-Za-z0-9_-]{1,1024}", job_id), job_id
+        if job_id in self.jobs:                                       # BigQuery: 409, the existing job is awaited
+            return self.job_get(session, project, location, job_id)
+        todo = self.fail.get(table) or []
+        how = todo.pop(0) if todo else None
+        if how == "before":
+            raise RuntimeError("the runner died before the write")
+        if how == "delayed":
+            self.jobs[job_id] = {"state": "RUNNING", "table": table, "rows": rows}
+            raise RuntimeError("load: the client timed out")
+        if how == "failed":
+            self.jobs[job_id] = {"state": "DONE", "table": table, "rows": rows, "error": True}
+            return self.job_get(session, project, location, job_id)
+        self._apply(table, rows)
+        self.jobs[job_id] = {"state": "DONE", "table": table, "rows": rows}
+        if how == "after":
+            raise RuntimeError("the runner died after the write")
+        return self.job_get(session, project, location, job_id)
 
     def run_query(self, session, project, location, sql):
         attempts = self.tables.get(jt.TABLE_ATTEMPTS, [])
@@ -567,9 +601,10 @@ def modes(store):
 def store(monkeypatch):
     names, bars, funds = world()
     st = Store(names)
-    for name in ("ensure_table", "load"):
-        monkeypatch.setattr(asd, name, getattr(st, name))
-    for name in ("table_exists", "run_query"):                       # 1.1.0: never these two again
+    monkeypatch.setattr(asd, "ensure_table", st.ensure_table)
+    monkeypatch.setattr(jt, "_job_get", st.job_get)
+    monkeypatch.setattr(jt, "_load_job", st.load_job)
+    for name in ("table_exists", "run_query", "load"):               # 1.1.0: never these three again
         monkeypatch.setattr(asd, name, lambda *a, **k: pytest.fail("the old archive reader was used"))
     monkeypatch.setattr(cs, "table_present", st.table_exists)
     monkeypatch.setattr(cs, "query_all", lambda s_, p_, l_, sql, **k: st.run_query(s_, p_, l_, sql))
@@ -868,7 +903,7 @@ def test_s24_pin_workflow_and_append_only_source():
     src = (ROOT / "scripts" / "january_test_seal.py").read_text(encoding="utf-8")
     for word in ("WRITE_TRUNCATE", "DELETE FROM", "DROP TABLE", "TRUNCATE TABLE", "CREATE OR REPLACE"):
         assert word not in src
-    assert src.count('disposition="WRITE_APPEND"') == 3                # load_chunks (two loads) and load_attempt
+    assert src.count('"writeDisposition": "WRITE_APPEND"') == 1 and "asd.load(" not in src   # one loader, appends only
     wf = (ROOT / ".github" / "workflows" / "january_test_seal.yml").read_text(encoding="utf-8")
     crons = re.findall(r'cron: "([^"]+)"', wf)
     assert len(crons) == len(set(crons)) >= 6
@@ -1153,19 +1188,11 @@ def test_s32_an_interrupted_attempt_with_no_lock_and_no_end_makes_the_cohort_inc
 
 
 def test_s33_a_failure_between_the_read_and_the_lock_is_recorded_as_a_lost_complete_read(store, monkeypatch):
-    real = jt.load_attempt
-
-    def no_lock(session, project, dataset, location, row, run_id):
-        if row["mode"] == "locked":
-            raise RuntimeError("the archive went away")
-        return real(session, project, dataset, location, row, run_id)
-
-    monkeypatch.setattr(jt, "load_attempt", no_lock)
+    store.fail[jt.TABLE_ATTEMPTS] = [None, "before"]                  # the reservation is written, the lock is not
     with pytest.raises(RuntimeError):
         store.go("2026-12-31T22:00:00Z", write=True)
     (end,) = ends(store)
     assert end["reason"].startswith(jt.LOST_COMPLETE) and not end["complete"] and store.tables[jt.TABLE_NAMES] == []
-    monkeypatch.setattr(jt, "load_attempt", real)
     n = len(store.sources)
     assert store.go("2027-01-01T02:00:00Z", write=True) == 1 and len(store.sources) == n     # inconclusive: no new read
 
@@ -1173,20 +1200,10 @@ def test_s33_a_failure_between_the_read_and_the_lock_is_recorded_as_a_lost_compl
 def test_s34_a_crash_after_the_lock_is_finished_from_the_locked_inputs_and_no_others(store, monkeypatch):
     """Q-C2: the capture whose complete inputs were locked is the one that seals, even if the provider's data
     changed since; ChatGPT's reproduction (a crash after the selection, a retry on changed data) cannot recur."""
-    real = jt.load_chunks
-    state = {"names": 0}
-
-    def crash_mid_names(session, project, dataset, location, table, rows, run_id, limit=jt.RAW_CHUNK_BYTES):
-        if table == jt.TABLE_NAMES and state["names"] == 0:
-            state["names"] += 1
-            real(session, project, dataset, location, table, rows[:10], run_id, limit)       # part of the names
-            raise RuntimeError("the runner died")
-        return real(session, project, dataset, location, table, rows, run_id, limit)
-
-    monkeypatch.setattr(jt, "load_chunks", crash_mid_names)
+    store.fail[jt.TABLE_NAMES] = ["before"]
     with pytest.raises(RuntimeError):
         store.go("2026-12-31T22:00:00Z", write=True)
-    assert modes(store) == ["reserved", "locked"] and len(store.tables[jt.TABLE_NAMES]) == 10
+    assert modes(store) == ["reserved", "locked"] and store.tables[jt.TABLE_NAMES] == []
     locked_id = store.tables[jt.TABLE_ATTEMPTS][1]["capture_id"]
     # the provider's data changes before the next run: one estimate moves - the seal must not see it
     target = next(n["symbol"] for n in store.names if store.funds[n["symbol"]]["General"]["Sector"] == "Technology")
@@ -1198,9 +1215,8 @@ def test_s34_a_crash_after_the_lock_is_finished_from_the_locked_inputs_and_no_ot
     assert seal["sealed"] and seal["capture_id"] == locked_id and seal["reason"] == "finished from its locked inputs by a later run"
     assert json.loads(seal["manifest"])["window"] == {"earlier_incomplete": 0, "resumed": True}
     names = store.tables[jt.TABLE_NAMES]
-    assert len(names) == 36 and len({r["symbol"] for r in names}) == 36   # the 10 already loaded are not loaded twice
+    assert len(names) == 36 and len({r["symbol"] for r in names}) == 36
     # the selection is the one an uninterrupted capture of the same inputs makes
-    monkeypatch.setattr(jt, "load_chunks", real)
     fz = json.loads(next(r["payload"] for r in store.tables[jt.TABLE_RAW] if r["grp"] == "inputs"))
     direct = jt.rank_frozen(fz, proto(status="frozen"), None)
     assert sorted(r["symbol"] for r in names if r["sel_challenger"]) == sorted(
@@ -1209,17 +1225,9 @@ def test_s34_a_crash_after_the_lock_is_finished_from_the_locked_inputs_and_no_ot
 
 
 def test_s35_locked_inputs_that_do_not_match_their_lock_are_never_sealed(store, monkeypatch):
-    real = jt.load_chunks
-
-    def crash_names(session, project, dataset, location, table, rows, run_id, limit=jt.RAW_CHUNK_BYTES):
-        if table == jt.TABLE_NAMES:
-            raise RuntimeError("the runner died")
-        return real(session, project, dataset, location, table, rows, run_id, limit)
-
-    monkeypatch.setattr(jt, "load_chunks", crash_names)
+    store.fail[jt.TABLE_NAMES] = ["before"]
     with pytest.raises(RuntimeError):
         store.go("2026-12-31T22:00:00Z", write=True)
-    monkeypatch.setattr(jt, "load_chunks", real)
     inp = next(r for r in store.tables[jt.TABLE_RAW] if r["grp"] == "inputs")
     inp["payload"] = inp["payload"].replace('"complete":true', '"complete":true ', 1)
     with pytest.raises(RuntimeError, match="do not match their lock"):
@@ -1327,24 +1335,16 @@ def test_s38_a_failure_after_every_name_answered_is_not_proven_incomplete(store,
 
 
 def _crash_after_lock(store, monkeypatch, loaded=0):
-    real = jt.load_chunks
-
-    def crash(session, project, dataset, location, table, rows, run_id, limit=jt.RAW_CHUNK_BYTES):
-        if table == jt.TABLE_NAMES:
-            if loaded:
-                real(session, project, dataset, location, table, rows[:loaded], run_id, limit)
-            raise RuntimeError("the runner died")
-        return real(session, project, dataset, location, table, rows, run_id, limit)
-
-    monkeypatch.setattr(jt, "load_chunks", crash)
+    """The run dies after its lock: before its names are written (loaded=0) or after all of them (a load is
+    all or nothing since 1.1.0)."""
+    store.fail[jt.TABLE_NAMES] = ["after" if loaded else "before"]
     with pytest.raises(RuntimeError):
         store.go("2026-12-31T22:00:00Z", write=True)
-    monkeypatch.setattr(jt, "load_chunks", real)
 
 
 def test_s39_a_locked_capture_is_finished_only_under_its_own_protocol_and_code(store, monkeypatch):
     """ChatGPT: a resume under changed selection rules sealed 8 stored challengers while the manifest said 6."""
-    _crash_after_lock(store, monkeypatch, loaded=10)
+    _crash_after_lock(store, monkeypatch, loaded=36)
     changed = proto(status="frozen")
     changed["ranking"]["per_sector"] = 1
     with pytest.raises(RuntimeError, match="another protocol file"):
@@ -1365,7 +1365,7 @@ def test_s40_names_already_stored_must_be_the_ranking_of_the_locked_inputs(store
     _crash_after_lock(store, monkeypatch, loaded=36)
     picked = next(r for r in store.tables[jt.TABLE_NAMES] if r["sel_challenger"])
     picked["sel_challenger"] = False                                 # a stored row that is not what the inputs rank
-    with pytest.raises(RuntimeError, match="differ from the ranking of its locked inputs"):
+    with pytest.raises(RuntimeError, match="not exactly the ranking of its inputs"):
         store.go("2027-01-01T02:00:00Z", write=True)
     assert ends(store) == []
     picked["sel_challenger"] = True                                  # restored: the finish loads nothing twice
@@ -1407,7 +1407,7 @@ def test_s42_a_stored_name_changed_in_any_column_stops_the_resume(store, monkeyp
     _crash_after_lock(store, monkeypatch, loaded=36)
     row = next(r for r in store.tables[jt.TABLE_NAMES] if r["sel_challenger"])
     row["score_challenger"] = row["score_challenger"] * 1.01
-    with pytest.raises(RuntimeError, match="differ from the ranking of its locked inputs"):
+    with pytest.raises(RuntimeError, match="not exactly the ranking of its inputs"):
         store.go("2027-01-01T02:00:00Z", write=True)
     row["score_challenger"] = row["score_challenger"] / 1.01
     assert jt.same_name_row({k: (str(v).lower() if isinstance(v, bool) else v) for k, v in row.items()}, row)
@@ -1481,3 +1481,119 @@ def test_s46_the_second_cohort_runs_only_under_the_first_seals_protocol_and_code
     monkeypatch.setattr(jt, "SCRIPT_SHA", "ef" * 32)
     assert store.go("2027-02-01T22:30:00Z", write=True) == 1 and len(store.sources) == n
     assert modes(store).count("seal") == 1
+
+
+def test_s47_a_timed_out_write_that_completes_later_is_never_written_twice(store):
+    """ChatGPT: a timed-out append completed during recovery: 72 rows for 36 names, 24 challenger marks."""
+    store.fail[jt.TABLE_NAMES] = ["delayed"]                         # the client gives up; the job goes on
+    with pytest.raises(RuntimeError, match="timed out"):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    assert store.tables[jt.TABLE_NAMES] == []                          # not landed yet
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0          # the resume waits for it, writes nothing twice
+    names = store.tables[jt.TABLE_NAMES]
+    assert len(names) == 36 and len({r["symbol"] for r in names}) == 36
+    assert sum(1 for r in names if r["sel_challenger"]) == 12 and modes(store).count("seal") == 1
+    assert json.loads(ends(store)[0]["manifest"])["selected"]["challenger"] == 12
+
+
+def test_s48_a_timed_out_seal_row_that_completes_later_is_the_only_seal(store):
+    store.fail[jt.TABLE_ATTEMPTS] = [None, None, "delayed"]          # reservation, lock, then the seal row times out
+    with pytest.raises(RuntimeError, match="timed out"):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    assert modes(store) == ["reserved", "locked"]
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0          # resumes; the delayed seal row lands; no second
+    assert modes(store).count("seal") == 1 and ends(store)[0]["sealed"] and len(store.tables[jt.TABLE_NAMES]) == 36
+    assert store.go("2027-01-01T04:00:00Z", write=True) == 0 and modes(store).count("seal") == 1
+
+
+def test_s49_a_failed_load_is_retried_under_the_next_id_of_its_chain(store):
+    store.fail[jt.TABLE_NAMES] = ["failed"]
+    with pytest.raises(RuntimeError, match="load jt_capture_names: failed"):
+        store.go("2026-12-31T22:00:00Z", write=True)
+    assert store.tables[jt.TABLE_NAMES] == []
+    assert store.go("2027-01-01T02:00:00Z", write=True) == 0
+    cid = ends(store)[0]["capture_id"]
+    assert sorted(j for j in store.jobs if "_names" in j) == [f"{cid}_names", f"{cid}_names_r1"]
+    assert len(store.tables[jt.TABLE_NAMES]) == 36
+
+
+def test_s50_errors_inside_lists_are_errors():
+    """ChatGPT: Earnings.Trend = [{"error": "quota"}] and the flat equivalent passed."""
+    g = {"General": {"Type": "Common Stock"}}
+    assert jt.fundamentals_shape_error(dict(g, Earnings={"Trend": [{"error": "quota"}]})).startswith(
+        "the fundamentals answer's Earnings section holds an error answer")
+    assert jt.fundamentals_shape_error(dict(g, **{"Earnings::Trend": [{"error": "quota"}]})).startswith(
+        "the fundamentals answer's Earnings::Trend section holds an error answer")
+    assert jt.fundamentals_shape_error(dict(g, **{"Earnings::Trend": [{"period": "+1y", "date": "2027-12-31"}]})) is None
+    names, bars, funds = world()
+    f = json.loads(json.dumps(funds[names[0]["symbol"]]))
+    f["Earnings"]["Trend"] = [{"error": "quota"}]
+    funds[names[0]["symbol"]] = f
+    res, _ = run_capture(names, bars, funds)
+    assert res["counts"]["failed"] == 1 and not res["complete"]
+
+
+class _JobsHTTP:
+    """BigQuery's job endpoints as load_once meets them: 404 for an unknown id, 409 for a reused one."""
+
+    def __init__(self, existing=None, put_code=200, fail_on_job=False):
+        self.jobs = dict(existing or {})
+        self.put_code, self.fail_on_job, self.uploads, self.pending = put_code, fail_on_job, [], None
+
+    class R:
+        def __init__(self, code, body=None, headers=None):
+            self.status_code, self.body, self.headers, self.text = code, body or {}, headers or {}, json.dumps(body or {})
+
+        def json(self):
+            return self.body
+
+    def get(self, url, params=None, timeout=None):
+        jid = url.rsplit("/", 1)[-1]
+        if jid not in self.jobs:
+            return self.R(404, {"error": {"message": "Not found"}})
+        return self.R(200, self.jobs[jid])
+
+    def post(self, url, json=None, timeout=None, headers=None):
+        jid = json["jobReference"]["jobId"]
+        if jid in self.jobs:
+            return self.R(409, {"error": {"message": "Already Exists"}})
+        self.pending = jid
+        return self.R(200, {}, {"Location": "https://upload/" + jid})
+
+    def put(self, url, data=None, timeout=None, headers=None):
+        self.uploads.append((self.pending, data))
+        state = {"state": "DONE", **({"errorResult": {"message": "bad row"}} if self.fail_on_job else {})}
+        self.jobs[self.pending] = {"status": state, "statistics": {"load": {"outputRows": "3"}}}
+        return self.R(self.put_code, self.jobs[self.pending])
+
+
+def test_s51_load_once_against_the_job_endpoints():
+    rows = [{"capture_id": "jt-1", "mode": "reserved"}]
+    http = _JobsHTTP()
+    assert jt.load_once(http, "p", "d", "US", jt.TABLE_ATTEMPTS, rows, "jt-1_reserved", sleep=lambda s: None) == 3
+    assert [u[0] for u in http.uploads] == ["jt-1_reserved"]
+    assert jt.load_once(http, "p", "d", "US", jt.TABLE_ATTEMPTS, rows, "jt-1_reserved", sleep=lambda s: None) == 0
+    assert len(http.uploads) == 1                                      # made once: the second call writes nothing
+    running = {"jt-2_names": {"status": {"state": "RUNNING"}}}
+    http = _JobsHTTP(existing=running)
+    ticks = iter(range(10 ** 6))
+
+    def later(_s):                                                     # the earlier job finishes while it is awaited
+        http.jobs["jt-2_names"] = {"status": {"state": "DONE"}}
+    assert jt.load_once(http, "p", "d", "US", jt.TABLE_NAMES, rows, "jt-2_names", sleep=later,
+                        clock=lambda: next(ticks)) == 0 and http.uploads == []
+    stuck = _JobsHTTP(existing={"jt-3_end": {"status": {"state": "RUNNING"}}})
+    clock = iter([0.0, 0.0, jt.JOB_WAIT_S + 1, jt.JOB_WAIT_S + 2])
+    with pytest.raises(RuntimeError, match="still running"):
+        jt.load_once(stuck, "p", "d", "US", jt.TABLE_ATTEMPTS, rows, "jt-3_end", sleep=lambda s: None,
+                     clock=lambda: next(clock))
+    failed = _JobsHTTP(existing={"jt-4_names": {"status": {"state": "DONE", "errorResult": {"message": "x"}}}})
+    assert jt.load_once(failed, "p", "d", "US", jt.TABLE_NAMES, rows, "jt-4_names", sleep=lambda s: None) == 3
+    assert [u[0] for u in failed.uploads] == ["jt-4_names_r1"]       # the next id of the chain
+    bad = _JobsHTTP(fail_on_job=True)
+    with pytest.raises(RuntimeError, match="bad row"):
+        jt.load_once(bad, "p", "d", "US", jt.TABLE_NAMES, rows, "jt-5_names", sleep=lambda s: None)
+    gone = _JobsHTTP()
+    gone.get = lambda url, params=None, timeout=None: _JobsHTTP.R(503, {"error": {"message": "backend"}})
+    with pytest.raises(RuntimeError, match="job check"):
+        jt.load_once(gone, "p", "d", "US", jt.TABLE_NAMES, rows, "jt-6_names", sleep=lambda s: None)

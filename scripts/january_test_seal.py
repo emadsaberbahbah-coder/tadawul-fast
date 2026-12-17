@@ -156,6 +156,15 @@ v1.1.0 (2026-12-17) - the v6 collector's safeguards, before the freeze (joint
     protocol file and code (its manifest carries script_sha256). Answers are
     checked to three levels (an error object inside Earnings.Trend) and a
     chart with prices but no timestamps is an error.
+  * Writes made once (ChatGPT's fourth recheck: a timed-out append that
+    completed during a recovery doubled a book). Every load has a
+    deterministic BigQuery job id - <capture>_reserved, _locked, _end,
+    _names, _raw_c<i> - and a chain of retries (_r1, _r2, ...): every job of
+    the chain that exists is waited for, one that succeeded means its rows are
+    stored (a load is all or nothing) and nothing is written again, and only
+    after every earlier job failed is the next id used. The names are one
+    load, and before any seal the names stored are checked: one row per name,
+    equal in every column. Error objects are found inside lists too.
     Answers are checked inside: a chart's price lists must match its
     timestamps; a fundamentals section must be an object without an error key
     or the text NA, and General must name the security; parsed bars must carry
@@ -433,6 +442,10 @@ def fundamentals_shape_error(obj: Any) -> Optional[str]:
         elif isinstance(v, str):
             if v.strip().upper() not in ("", "NA", "N/A"):
                 return f"the fundamentals answer's {k} section is a text that is not NA"
+        elif isinstance(v, list):
+            nested = _nested_error(v)
+            if nested or any(isinstance(x, dict) and any(e in x for e in _ERROR_KEYS) for x in v):
+                return f"the fundamentals answer's {k} section holds an error answer ({nested or '0'})"
         elif not (isinstance(v, list) and k in ("Earnings::Trend", "Earnings")) and v is not None:
             return f"the fundamentals answer's {k} section is neither an object nor NA"
     g = obj.get("General")
@@ -455,16 +468,17 @@ def fundamentals_shape_error(obj: Any) -> Optional[str]:
 
 
 def _nested_error(v: Any, depth: int = 0) -> Optional[str]:
-    """1.1.0 (ChatGPT): an error object inside a section (Earnings.Trend = {"error": ...}), to three levels."""
-    if depth > 3:
+    """1.1.0 (ChatGPT): an error object inside a section, through objects and lists to four levels
+    (Earnings.Trend = {"error": ...} or [{"error": ...}])."""
+    if depth > 4:
         return None
-    if isinstance(v, dict):
-        for key, x in v.items():
-            if isinstance(x, dict) and any(e in x for e in ("error", "errors", "Error")):
-                return str(key)[:40]
-            found = _nested_error(x, depth + 1)
-            if found:
-                return f"{str(key)[:40]}.{found}"
+    items = list(v.items()) if isinstance(v, dict) else list(enumerate(v)) if isinstance(v, list) else []
+    for key, x in items:
+        if isinstance(x, dict) and any(e in x for e in ("error", "errors", "Error")):
+            return str(key)[:40]
+        found = _nested_error(x, depth + 1)
+        if found:
+            return f"{str(key)[:40]}.{found}"
     return None
 
 
@@ -968,23 +982,102 @@ def universe(session: Any, project: str, dataset: str, location: str) -> Tuple[L
     return out, snap
 
 
+JOB_WAIT_S = 900.0          # 1.1.0: how long a run waits for an earlier write of the same capture to finish
+
+
+def _job_get(session: Any, project: str, location: str, job_id: str) -> Optional[Dict[str, Any]]:
+    """A BigQuery job by its id; None when no such job exists. Any other answer stops the run."""
+    resp = session.get(f"{asd.BQ_API}/projects/{project}/jobs/{job_id}", params={"location": location}, timeout=60)
+    code = getattr(resp, "status_code", None)
+    if code == 404:
+        return None
+    if code != 200:
+        raise RuntimeError(f"job check: {ams._err(resp)}")
+    return resp.json() or {}
+
+
+def _job_wait(session: Any, project: str, location: str, job_id: str, sleep: Callable[[float], None],
+              clock: Callable[[], float]) -> Dict[str, Any]:
+    deadline = clock() + JOB_WAIT_S
+    while True:
+        job = _job_get(session, project, location, job_id)
+        if job is None:
+            raise RuntimeError(f"the write job {job_id} disappeared")
+        if (job.get("status") or {}).get("state") == "DONE":
+            return job
+        if clock() > deadline:
+            raise RuntimeError(f"an earlier write of this capture ({job_id}) is still running; nothing more is written")
+        sleep(5.0)
+
+
+def _load_job(session: Any, project: str, dataset: str, location: str, table: str, rows: List[Dict[str, Any]],
+              job_id: str, sleep: Callable[[float], None], clock: Callable[[], float]) -> Dict[str, Any]:
+    """Submit one append load under `job_id` and wait for it; a job of that id that already exists is waited for
+    instead (BigQuery refuses a second job with the same id, so a retried write can never be applied twice)."""
+    data = ams.ndjson(rows)
+    config = {
+        "jobReference": {"projectId": project, "jobId": job_id, "location": location},
+        "configuration": {"load": {
+            "destinationTable": {"projectId": project, "datasetId": dataset, "tableId": table},
+            "sourceFormat": "NEWLINE_DELIMITED_JSON", "writeDisposition": "WRITE_APPEND",
+            "createDisposition": "CREATE_NEVER", "schema": {"fields": TABLES[table][0]}, "maxBadRecords": 0,
+        }, "labels": {"tfb": "january-test-seal"}},
+    }
+    start = session.post(f"{asd.BQ_UPLOAD}/projects/{project}/jobs?uploadType=resumable", json=config, timeout=60,
+                         headers={"X-Upload-Content-Type": "application/octet-stream",
+                                  "X-Upload-Content-Length": str(len(data))})
+    if start.status_code == 409:
+        return _job_wait(session, project, location, job_id, sleep, clock)
+    if start.status_code not in (200, 201):
+        raise RuntimeError(f"load {table}: start {ams._err(start)}")
+    headers = getattr(start, "headers", {}) or {}
+    url = headers.get("Location") or headers.get("location")
+    if not url:
+        raise RuntimeError(f"load {table}: no upload session")
+    put = session.put(url, data=data, timeout=600, headers={"Content-Type": "application/octet-stream"})
+    if put.status_code not in (200, 201, 409):
+        raise RuntimeError(f"load {table}: upload {ams._err(put)}")
+    return _job_wait(session, project, location, job_id, sleep, clock)
+
+
+def load_once(session: Any, project: str, dataset: str, location: str, table: str, rows: List[Dict[str, Any]],
+              base: str, sleep: Callable[[float], None] = time.sleep,
+              clock: Callable[[], float] = time.monotonic) -> int:
+    """1.1.0 (ChatGPT: a timed-out append that completed later duplicated a book). Append `rows` exactly once under
+    the chain of job ids base, base_r1, base_r2, ...: every job of the chain that exists is waited for; one that
+    succeeded means the rows are stored (a load is all or nothing), and nothing is written again; only after every
+    earlier job is known to have failed is the next id used. Returns the rows this call loaded (0 if already there)."""
+    k = 0
+    while True:
+        job_id = base if k == 0 else f"{base}_r{k}"
+        job = _job_get(session, project, location, job_id)
+        if job is None:
+            job = _load_job(session, project, dataset, location, table, rows, job_id, sleep, clock)
+            status = job.get("status") or {}
+            if status.get("errorResult"):
+                raise RuntimeError(f"load {table}: " + str(status["errorResult"].get("message", "failed"))[:300])
+            return int(((job.get("statistics") or {}).get("load") or {}).get("outputRows") or len(rows))
+        if (job.get("status") or {}).get("state") != "DONE":
+            job = _job_wait(session, project, location, job_id, sleep, clock)
+        if not (job.get("status") or {}).get("errorResult"):
+            return 0
+        k += 1
+
+
 def load_chunks(session: Any, project: str, dataset: str, location: str, table: str,
-                rows: List[Dict[str, Any]], run_id: str, limit: int = RAW_CHUNK_BYTES) -> int:
-    """Append `rows` in loads of at most `limit` bytes of payload each."""
-    done, chunk, size = 0, [], 0
+                rows: List[Dict[str, Any]], base: str, limit: int = RAW_CHUNK_BYTES) -> int:
+    """Append `rows` in loads of at most `limit` bytes of payload each, each made once (load_once, ids base_c<i>)."""
+    done, chunk, size, part = 0, [], 0, 0
     for r in rows:
         weight = len(r.get("payload") or "") + 600
         if chunk and size + weight > limit:
-            done += asd.load(session, project, dataset, location, table, None, chunk, run_id,
-                             schema=TABLES[table][0], disposition="WRITE_APPEND")
-            chunk, size = [], 0
+            done += load_once(session, project, dataset, location, table, chunk, f"{base}_c{part}")
+            chunk, size, part = [], 0, part + 1
         chunk.append(r)
         size += weight
     if chunk:
-        done += asd.load(session, project, dataset, location, table, None, chunk, run_id,
-                         schema=TABLES[table][0], disposition="WRITE_APPEND")
+        done += load_once(session, project, dataset, location, table, chunk, f"{base}_c{part}")
     return done
-
 
 # --------------------------------------------------------------------- the capture
 NAME_FIELDS = [f["name"] for f in SCHEMA_NAMES]
@@ -1288,9 +1381,11 @@ def attempt_row(capture_id: str, mode: str, cohort: Optional[Dict[str, Any]], st
             "run_id": run_id or None}
 
 
-def load_attempt(session: Any, project: str, dataset: str, location: str, row: Dict[str, Any], run_id: str) -> None:
-    asd.load(session, project, dataset, location, TABLE_ATTEMPTS, None, [row], run_id,
-             schema=SCHEMA_ATTEMPTS, disposition="WRITE_APPEND")
+def load_attempt(session: Any, project: str, dataset: str, location: str, row: Dict[str, Any], run_id: str,
+                 kind: Optional[str] = None) -> None:
+    """One attempts row, written once under the job chain jt_<capture>_<kind> (reserved, locked or end)."""
+    kind = kind or ("end" if row["mode"] in ("seal", "dry_run") else row["mode"])
+    load_once(session, project, dataset, location, TABLE_ATTEMPTS, [row], f"{row['capture_id']}_{kind}")
 
 
 def _record_end(session: Any, project: str, dataset: str, location: str, row: Dict[str, Any], run_id: str) -> None:
@@ -1409,7 +1504,7 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
             if frozen is not None:
                 raw_rows.append(inputs_raw_row(capture_id, capture_day, frozen, stamp(res["started_at"]),
                                                stamp(res["finished_at"])))
-            n_raw = load_chunks(session, project, dataset, location, TABLE_RAW, raw_rows, run_id)
+            n_raw = load_chunks(session, project, dataset, location, TABLE_RAW, raw_rows, f"{capture_id}_raw")
             if res["complete"]:                       # the lock: complete inputs stored, ranking follows
                 load_attempt(session, project, dataset, location,
                              attempt_row(capture_id, "locked", cohort, stamp(res["started_at"]),
@@ -1434,6 +1529,26 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
     return finish(session, capture_id, frozen, res, raw_digest, n_raw, project=project, dataset=dataset,
                   location=location, mode=mode, cohort=cohort, fixed=fixed, snapshot=snapshot, window=window,
                   write=write, **kw)
+
+
+def verify_stored_names(session: Any, project: str, dataset: str, location: str, capture_id: str,
+                        name_rows: Sequence[Dict[str, Any]]) -> None:
+    """1.1.0: the names stored for the capture are exactly these rows - one per name, equal in every column."""
+    if not _CAPTURE_ID.fullmatch(capture_id):
+        raise RuntimeError("a capture id of an unexpected shape; nothing is sealed")
+    stored = cs.query_all(session, project, location,
+                          f"SELECT {', '.join(NAME_FIELDS)} FROM `{project}.{dataset}.{TABLE_NAMES}` "
+                          f"WHERE capture_id = '{capture_id}'", label=QUERY_LABEL)
+    mine = {r["symbol"]: r for r in name_rows}
+    seen = set()
+    for r in stored:
+        sym = str(r.get("symbol"))
+        if sym in seen or sym not in mine or not same_name_row(r, mine[sym]):
+            raise RuntimeError("the names stored for this capture are not exactly the ranking of its inputs "
+                               "(a name twice, a name too many or a column that differs); nothing is sealed")
+        seen.add(sym)
+    if len(seen) != len(mine):
+        raise RuntimeError(f"{len(mine) - len(seen)} name(s) of this capture are not stored; nothing is sealed")
 
 
 def finish(session: Any, capture_id: str, frozen: Optional[bytes], res: Dict[str, Any], raw_digest: str, n_raw: int,
@@ -1472,22 +1587,11 @@ def finish(session: Any, capture_id: str, frozen: Optional[bytes], res: Dict[str
         _out("no --write: nothing was loaded")
         return 0 if res["complete"] else 1
     ensure_tables(session, project, dataset)
-    if resumed:          # names a crashed finish already loaded must be these rows exactly; they are not loaded twice
-        stored = cs.query_all(session, project, location,
-                              f"SELECT {', '.join(NAME_FIELDS)} FROM `{project}.{dataset}.{TABLE_NAMES}` "
-                              f"WHERE capture_id = '{capture_id}'", label=QUERY_LABEL)
-        mine = {r["symbol"]: r for r in name_rows}
-        have = set()
-        for r in stored:
-            sym = str(r.get("symbol"))
-            if sym in have or sym not in mine or not same_name_row(r, mine[sym]):
-                raise RuntimeError("the names already stored for this capture differ from the ranking of its locked "
-                                   "inputs; nothing is sealed")
-            have.add(sym)
-        name_rows_to_load = [r for r in name_rows if r["symbol"] not in have]
-    else:
-        name_rows_to_load = name_rows
-    n_names = load_chunks(session, project, dataset, location, TABLE_NAMES, name_rows_to_load, run_id)
+    # 1.1.0 (ChatGPT): the names are one load, made once under the job chain <capture>_names (a crashed or
+    # timed-out earlier load of this capture is waited for, and one that succeeded is not repeated); then the rows
+    # stored are checked: exactly one row per name, each equal in every column to the row built here
+    n_names = load_once(session, project, dataset, location, TABLE_NAMES, name_rows, f"{capture_id}_names")
+    verify_stored_names(session, project, dataset, location, capture_id, name_rows)
     sealed = False
     note = res.get("reason")
     if resumed:
