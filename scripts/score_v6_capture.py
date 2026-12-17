@@ -1,6 +1,6 @@
 """scripts/score_v6_capture.py - the capture of the score v6 shadow protocol.
 
-VERSION 1.0.0 (2026-12-17)
+VERSION 1.0.1 (2026-12-17)
 
 WHAT IT IS
 config/score_v6_shadow_protocol_v1.json (frozen, v1.0.1) compares on paper a
@@ -31,7 +31,13 @@ V5 IS VALID FOR A NAME ONLY WHEN (option A's conditions)
   * the row itself was refreshed after the formation close and before the
     deadline, on the snapshot's day (its last update time; ChatGPT: the
     snapshot's own time only records the table's rebuild);
-  * the row's scorer version is the pinned one (5.12.0);
+  * the row's scorer version is the pinned one (5.12.0), and so is the
+    scorer that made its recommendation;
+  * the row came from a full run of production's data engine
+    (acquisition_status:success) and carries no mark of a quote-only refresh:
+    scripts/intraday_quote_refresh.py moves the price and the row's times but
+    keeps the score (acquisition_status:preserved, intraday_quote_...), so
+    such a row's score may predate the formation close (Codex, 17 Dec);
   * the row's price is the formation close within 0.5% (a check of
     discrepancy, not of vintage);
   * the row carries a score.
@@ -40,12 +46,27 @@ reason is kept. If the snapshot itself is outside the window, or production's
 version is not the pinned one, the formation's v5 is invalid and the seal is
 inconclusive: nothing is substituted, then or later.
 
+PRODUCTION'S SCORING RUN (option A's last condition; ChatGPT, 17 Dec)
+A seal qualifies only when production's own full monthly scoring run - pinned
+code, settings, switches and sources, on the formation's closing prices - is
+bound to the formation. That binding is the next build (protocol v1.0.2: a
+capture triggered by production's publication and bound to its run). Until it
+exists, run_binding() answers "not bound" and no seal qualifies: a seal is still
+locked and recorded, NOT qualified, never qualified on row times alone.
+
+BIGQUERY READS
+query_all() waits for each query to finish, follows every result page and
+refuses a read shorter than the result's row count (Codex, 17 Dec: one page of
+the snapshot is not the snapshot).
+
 MODES (--mode auto, the default)
   seal     inside a window (after the formation close, before 07:30 New York on
            the trade day) while that window has no locked capture. The first
            complete capture is the window's capture, locked whatever its checks
            say; it qualifies only if v5 is valid and every check passes. A later
            run finds it and stops: nothing cures a capture that does not qualify.
+           A capture qualifies only if v5 is valid, production's run is bound,
+           every check passes and the matched pool meets the floor.
   dry run  before the first window opens, once a day; the same work, never a seal
   idle     any other time: nothing is read
 --mode dry-run forces a dry run (--limit N reads N names only).
@@ -100,7 +121,7 @@ import archive_symbol_deep as asd     # same folder: table, load and provider he
 import january_test_seal as jt        # same folder: the two providers' reader and the field parser
 import score_v6_shadow as v6          # same folder: every rule of the protocol
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 TABLE_ATTEMPTS = "v6_capture_attempts"
 TABLE_RAW = "v6_capture_raw"
@@ -109,6 +130,8 @@ UNIVERSE_TABLE = "snap_universe_latest"
 CALENDAR_SYMBOL = "SPY"
 CALENDAR_CHECK = "QQQ"               # a second listing's sessions must agree: a missing day in one is caught
 PINNED_V5 = "5.12.0"
+PINNED_RECO_SOURCE = "scoring.py v" + PINNED_V5
+FULL_RUN_STATUS = "success"          # production's data engine marks a row of a full run acquisition_status:success
 PRICE_MATCH = 0.005                  # production's price must be the formation close within 0.5%
 PRICE_FLOOR = 5.0                    # fundamentals are read for every listed name whose captured close reaches it
 MIN_LIST_NAMES = 3000
@@ -138,8 +161,9 @@ SCHEMA_ATTEMPTS = [
     _f("price_date", "DATE", "NULLABLE", "the formation day: the last completed session found"),
     _f("complete", _B, "REQUIRED", "the capture met the definition of complete"),
     _f("v5_valid", _B, "REQUIRED", "production's snapshot is of the formation's vintage and version"),
+    _f("v5_run_bound", _B, "NULLABLE", "production's full scoring run is bound to the formation (option A)"),
     _f("sealed", _B, "REQUIRED", "this capture is the window's capture, locked: the first complete one"),
-    _f("qualified", _B, "REQUIRED", "sealed, v5 valid and every check passed: the formation counts"),
+    _f("qualified", _B, "REQUIRED", "sealed, v5 valid, production's run bound, every check passed: the formation counts"),
     _f("reason", _S, "NULLABLE", "why it is not complete or not valid, or a note"),
     _f("listed", _I, "NULLABLE", "names on production's snapshot"),
     _f("candidates", _I, "NULLABLE", "names whose fundamentals were read (captured close at or above 5 USD)"),
@@ -318,11 +342,15 @@ def v5_check(prod: Optional[Dict[str, Any]], close: Optional[float], after: Opti
     pinned scorer, and its price is the formation close within 0.5% (a check of discrepancy, not of vintage)."""
     if prod is None:
         return None, "v5_not_listed"
-    if str(prod.get("scoring_schema_version") or "") != PINNED_V5:
+    if str(prod.get("scoring_schema_version") or "") != PINNED_V5 or \
+            str(prod.get("scoring_reco_source") or "") != PINNED_RECO_SOURCE:
         return None, "v5_version"
     score = number(prod.get("overall_score"))
     if score is None:
         return None, "v5_no_score"
+    run = row_run(prod.get("warnings"))
+    if run is not None:
+        return None, run
     if after is not None:
         updated = row_time(prod.get("last_updated_utc"))
         if updated is None or updated <= after or (before is not None and updated >= before):
@@ -336,6 +364,36 @@ def v5_check(prod: Optional[Dict[str, Any]], close: Optional[float], after: Opti
     return score, None
 
 
+def row_run(warnings: Any) -> Optional[str]:
+    """None when the row came from a full run of production's data engine; else why not. A quote-only refresh
+    keeps the score and moves the price and the row's times (scripts/intraday_quote_refresh.py: acquisition_status
+    preserved, intraday_quote_... marks), so its score may predate the formation close."""
+    text = str(warnings or "")
+    status = None
+    for part in text.split(";"):
+        key, _, value = part.strip().partition(":")
+        k = key.strip().lower()
+        if k.startswith("intraday_quote_"):
+            return "v5_preserved"
+        if k == "acquisition_status":
+            if status is not None and status != value.strip().lower():
+                return "v5_not_full_run"                     # two statuses: not one run's row
+            status = value.strip().lower()
+    if status == "preserved":
+        return "v5_preserved"
+    if status != FULL_RUN_STATUS:
+        return "v5_not_full_run"
+    return None
+
+
+def run_binding(session: Any, project: str, dataset: str, location: str, *, close_at: Optional[_dt.datetime],
+                deadline: Optional[_dt.datetime]) -> Tuple[bool, str]:
+    """Is production's full monthly scoring run bound to this formation? Option A's last condition (ChatGPT, 17
+    Dec): pinned code, settings, switches and sources on the formation's closing prices, shown by the run itself,
+    not by row times. The binding is the next build (protocol v1.0.2); until then no seal qualifies."""
+    return False, "production's scoring run is not bound to the formation (the binding comes with protocol v1.0.2)"
+
+
 def row_time(v: Any) -> Optional[_dt.datetime]:
     """A row time as BigQuery writes it in JSON: epoch seconds, as a number or a text, or an ISO text."""
     n = number(v)
@@ -345,6 +403,53 @@ def row_time(v: Any) -> Optional[_dt.datetime]:
 
 
 # --------------------------------------------------------------------- storage
+def _bq_body(resp: Any, what: str) -> Dict[str, Any]:
+    if getattr(resp, "status_code", None) != 200:
+        raise RuntimeError(f"{what}: {ams._err(resp)}")
+    body = resp.json() or {}
+    if body.get("errors"):
+        raise RuntimeError(f"{what}: " + str(body["errors"][0].get("message") or "failed")[:300])
+    return body
+
+
+def query_all(session: Any, project: str, location: str, sql: str, *, page_rows: int = 5000,
+              max_waits: int = 30) -> List[Dict[str, Any]]:
+    """Every row of a query: waits until the job is complete, follows every page, and refuses a read shorter than
+    the result's row count (the shared reader of archive_symbol_deep keeps the first page only)."""
+    base = f"{asd.BQ_API}/projects/{project}/queries"
+    body = _bq_body(session.post(base, timeout=120, json={"query": sql, "useLegacySql": False, "location": location,
+                                                          "timeoutMs": 60000, "maxResults": page_rows,
+                                                          "labels": {"tfb": "score-v6-capture"}}), "query")
+    job = (body.get("jobReference") or {}).get("jobId")
+    loc = (body.get("jobReference") or {}).get("location") or location
+
+    def more(token: Optional[str] = None) -> Dict[str, Any]:
+        if not job:
+            raise RuntimeError("query: more results exist but the answer carries no job")
+        params = {"location": loc, "timeoutMs": 60000, "maxResults": page_rows}
+        if token:
+            params["pageToken"] = token
+        return _bq_body(session.get(f"{base}/{job}", params=params, timeout=120), "query results")
+
+    waits = 0
+    while not body.get("jobComplete"):
+        waits += 1
+        if waits > max_waits:
+            raise RuntimeError(f"query: not complete after {max_waits} waits")
+        body = more()
+    names = [f["name"] for f in ((body.get("schema") or {}).get("fields") or [])]
+    total = int(body.get("totalRows") or 0)
+    rows = [{n: (c or {}).get("v") for n, c in zip(names, row.get("f") or [])} for row in body.get("rows") or []]
+    token = body.get("pageToken")
+    while token:
+        body = more(token)
+        rows.extend({n: (c or {}).get("v") for n, c in zip(names, row.get("f") or [])} for row in body.get("rows") or [])
+        token = body.get("pageToken")
+    if len(rows) != total:
+        raise RuntimeError(f"query: read {len(rows)} of {total} rows")
+    return rows
+
+
 def ensure_tables(session: Any, project: str, dataset: str) -> None:
     for table, spec in TABLES.items():
         asd.ensure_table(session, project, dataset, table, spec=spec)
@@ -354,9 +459,9 @@ def seals(session: Any, project: str, dataset: str, location: str) -> Dict[int, 
     """{window: manifest} of the locked captures; a window has at most one, qualified or not."""
     if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
         return {}
-    rows = asd.run_query(session, project, location,
-                         f"SELECT window_no, manifest FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
-                         "WHERE sealed AND complete AND mode = 'seal' ORDER BY finished_at")
+    rows = query_all(session, project, location,
+                     f"SELECT window_no, manifest FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
+                     "WHERE sealed AND complete AND mode = 'seal' ORDER BY finished_at")
     out: Dict[int, Dict[str, Any]] = {}
     for r in rows:
         try:
@@ -369,19 +474,19 @@ def seals(session: Any, project: str, dataset: str, location: str) -> Dict[int, 
 def dry_run_done(session: Any, project: str, dataset: str, location: str, day: str) -> bool:
     if not asd.table_exists(session, project, dataset, TABLE_ATTEMPTS):
         return False
-    rows = asd.run_query(session, project, location,
-                         f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
-                         f"WHERE mode = 'dry_run' AND complete AND DATE(started_at) = DATE '{day}' "
-                         "AND IFNULL(reason, '') NOT LIKE 'limited%'")
+    rows = query_all(session, project, location,
+                     f"SELECT COUNT(*) AS n FROM `{project}.{dataset}.{TABLE_ATTEMPTS}` "
+                     f"WHERE mode = 'dry_run' AND complete AND DATE(started_at) = DATE '{day}' "
+                     "AND IFNULL(reason, '') NOT LIKE 'limited%'")
     return bool(rows) and int(float(rows[0].get("n") or 0)) > 0
 
 
 def production(session: Any, project: str, dataset: str, location: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
     """Production's latest snapshot of US equities: one row a symbol, whole, with the time it was taken."""
-    rows = asd.run_query(session, project, location,
-                         "SELECT symbol, CAST(snapshot_at AS STRING) AS snap_at, TO_JSON_STRING(t) AS row_json "
-                         f"FROM `{project}.{dataset}.{UNIVERSE_TABLE}` t "
-                         "WHERE symbol LIKE '%.US' AND asset_class = 'EQUITY' ORDER BY symbol")
+    rows = query_all(session, project, location,
+                     "SELECT symbol, CAST(snapshot_at AS STRING) AS snap_at, TO_JSON_STRING(t) AS row_json "
+                     f"FROM `{project}.{dataset}.{UNIVERSE_TABLE}` t "
+                     "WHERE symbol LIKE '%.US' AND asset_class = 'EQUITY' ORDER BY symbol")
     out, seen, snap = [], set(), None
     for r in rows:
         sym = str(r.get("symbol") or "")
@@ -462,7 +567,8 @@ def capture(source: Any, listed: Sequence[Dict[str, Any]], *, proto: Dict[str, A
     capture_day = started.strftime("%Y-%m-%d")
     raw: List[Dict[str, Any]] = []
     res: Dict[str, Any] = {"started_at": started, "complete": False, "reason": None, "price_date": None,
-                           "v5_valid": False, "v5_reason": None, "records": [], "raw": raw,
+                           "v5_valid": False, "v5_reason": None, "v5_run_bound": False, "v5_run_reason": None,
+                           "records": [], "raw": raw,
                            "counts": {"listed": len(listed)}, "result": None, "checks": {}}
 
     def keep(symbol: str, grp: str, ans: Dict[str, Any]) -> None:
@@ -672,6 +778,9 @@ def build_manifest(res: Dict[str, Any], *, proto: Dict[str, Any], capture_id: st
         "complete": bool(res["complete"]), "reason": res.get("reason"),
         "v5": {"rule": "production's stored monthly score (option A)", "pinned_version": PINNED_V5, "price_match": PRICE_MATCH,
                "snapshot_at": snapshot_at, "valid": bool(res["v5_valid"]), "reason": res.get("v5_reason"),
+               "row_rule": {"reco_source": PINNED_RECO_SOURCE, "acquisition_status": FULL_RUN_STATUS,
+                            "rejects": ["acquisition_status:preserved", "intraday_quote_*"]},
+               "run_bound": bool(res.get("v5_run_bound")), "run_reason": res.get("v5_run_reason"),
                "versions": res["counts"].get("production_versions"),
                "by_reason": _count(r.get("_v5_reason") for r in res["records"])},
         "counts": {k: v for k, v in res["counts"].items() if k != "production_versions"},
@@ -721,6 +830,11 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
     res = capture(source_for(SOURCE_SETTINGS), listed, proto=proto, mode=mode, window=window, snapshot_at=snapshot_at,
                   now_fn=now_fn, sleep=sleep, limit=limit if mode == "dry_run" else 0)
     capture_id = "v6-%s-%s" % (res["started_at"].strftime("%Y%m%dT%H%M%SZ"), uuid.uuid4().hex[:8])
+    close_at = ny_moment(res["price_date"], 16, 0) if res.get("price_date") else None
+    res["v5_run_bound"], res["v5_run_reason"] = run_binding(session, project, dataset, location, close_at=close_at,
+                                                            deadline=window_bounds(window)[1] if window else None)
+    if res["v5_run_bound"]:
+        res["v5_run_reason"] = None
     capture_day = res["started_at"].strftime("%Y-%m-%d")
     locked = False
     if write and mode == "seal" and res["complete"]:
@@ -748,6 +862,7 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
     sc = result.get("counts") or {}
     _out(f"price date {res.get('price_date')}; listed {c.get('listed')}, bars read {c.get('read')}, fundamentals read {c.get('candidates')}, failed {c.get('failed')}")
     _out(f"v5 {'valid' if res['v5_valid'] else 'NOT valid'}" + (f": {res['v5_reason']}" if res.get("v5_reason") else ""))
+    _out("production's scoring run " + ("bound" if res["v5_run_bound"] else "NOT bound: " + str(res["v5_run_reason"])))
     if result:
         _out(f"eligible {sc.get('eligible')}, scored {sc.get('scored')}, matched pool {sc.get('pool')} "
              f"(floor 1,000: {'met' if result.get('coverage_ok') else 'NOT met'}"
@@ -776,9 +891,11 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         if not locked:
             note = "a locked capture appeared while this one ran; this one is not the window's"
         else:
-            qualified = bool(res["v5_valid"]) and checks_ok and coverage_ok
+            qualified = bool(res["v5_valid"]) and bool(res["v5_run_bound"]) and checks_ok and coverage_ok
             if not res["v5_valid"]:
                 note = "locked, NOT qualified: v5 is not valid for this formation: " + str(res.get("v5_reason"))
+            elif not res["v5_run_bound"]:
+                note = "locked, NOT qualified: " + str(res.get("v5_run_reason"))
             elif not checks_ok:
                 note = "locked, NOT qualified: a check before any outcome failed"
             elif not coverage_ok:
@@ -787,7 +904,7 @@ def run(session: Any, source_for: Callable[[Dict[str, Any]], Any], *, proto: Dic
         "capture_id": capture_id, "mode": "seal_result" if locked else mode, "window_no": int(window["window"]) if window else None,
         "started_at": jt.stamp(res["started_at"]), "finished_at": jt.stamp(res["finished_at"]),
         "price_date": res.get("price_date"), "complete": bool(res["complete"]), "v5_valid": bool(res["v5_valid"]),
-        "sealed": sealed, "qualified": qualified, "reason": note, "listed": c.get("listed"), "candidates": c.get("candidates"),
+        "v5_run_bound": bool(res["v5_run_bound"]), "sealed": sealed, "qualified": qualified, "reason": note, "listed": c.get("listed"), "candidates": c.get("candidates"),
         "failed": c.get("failed"), "eligible": sc.get("eligible"), "scored": sc.get("scored"), "pooled": sc.get("pool"),
         "coverage_ok": result.get("coverage_ok") if result else None,
         "protocol_version": str(proto.get("version")), "protocol_sha256": proto["_sha256"],
@@ -807,7 +924,7 @@ def _lock_row(res: Dict[str, Any], proto: Dict[str, Any], capture_id: str, windo
     c = res["counts"]
     return {"capture_id": capture_id, "mode": "seal", "window_no": int(window["window"]), "started_at": jt.stamp(res["started_at"]),
             "finished_at": jt.stamp(res["finished_at"]), "price_date": res.get("price_date"), "complete": True,
-            "v5_valid": bool(res["v5_valid"]), "sealed": True, "qualified": False,
+            "v5_valid": bool(res["v5_valid"]), "v5_run_bound": bool(res.get("v5_run_bound")), "sealed": True, "qualified": False,
             "reason": "locked before scoring; the result follows in a seal_result row", "listed": c.get("listed"),
             "candidates": c.get("candidates"), "failed": c.get("failed"), "eligible": None, "scored": None, "pooled": None,
             "coverage_ok": None, "protocol_version": str(proto.get("version")), "protocol_sha256": proto["_sha256"],

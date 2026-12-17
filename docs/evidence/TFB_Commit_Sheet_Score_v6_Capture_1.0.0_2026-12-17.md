@@ -1,4 +1,4 @@
-# Commit sheet - scripts/score_v6_capture.py 1.0.0: the capture of each v6 formation
+# Commit sheet - scripts/score_v6_capture.py 1.0.1: the capture of each v6 formation
 
 Date: 2026-12-17. Paper research. Built on the v6 calculation (PR #1267), which must be merged first.
 
@@ -53,20 +53,27 @@ ChatGPT's second review of the corrected version (016f2885) found three more def
 
 Still open, and required before the first seal: **the protocol must be amended** (v1.0.2), because its clause for a production change still calls for a separate replay, which conflicts with option A. ChatGPT accepted the wording with two additions: option A needs a verified full monthly scoring run under the pinned code, settings, switches and sources on the formation's closing prices (no quote-only refresh, no preserved score), and option B must show exact parity before the first seal and is frozen then. **And v5 must be read later:** production's daily publication of its main page ran from 03:23 to 04:18 UTC on 17 Dec, after the archive's snapshot (03:10). ChatGPT asked for a research-only capture of production's rows triggered by that publication's success and bound to its run id, before 07:30 New York, with row-level vintage and matched coverage verified in a dry run. A live change is to be asked of the owner only if that fails and option B is unproven.
 
+## Codex's review of 17 Dec (on 12483dc2), fixed in 1.0.1
+
+| Finding | Change |
+|---|---|
+| P1: a quote-only refresh passes the vintage checks while keeping an old score. `scripts/intraday_quote_refresh.py` moves the price and every retrieval stamp but keeps the model's scores, and marks the row `acquisition_status:preserved` and `intraday_quote_model:preserved`. On 17 Dec the snapshot held 18 such US equity rows (3 still scored by 5.11.4); 7,485 came from the full run (`success`, scored by 5.12.0). | A name has v5 only when its row came from production's full run (`acquisition_status:success`, one status only, no `intraday_quote_` mark; reasons `v5_preserved` and `v5_not_full_run`) and its recommendation was made by the pinned scorer (`scoring_reco_source` = `scoring.py v5.12.0`). And no seal qualifies until production's full scoring run is bound to the formation (`run_binding()`; the binding is the next build, with protocol v1.0.2, as ChatGPT ruled): until then a seal is locked and recorded as NOT qualified, never qualified on row times alone. The attempts table carries `v5_run_bound`; the manifest carries the row rule and the binding. |
+| P2: the universe read kept the first page of the query's answer only, and did not wait for an unfinished query (the shared reader of `archive_symbol_deep`). The snapshot holds 9,693 rows. | `query_all()` waits until the job is complete, follows every page and refuses a read shorter than the result's row count, an error, or a further page without a job. Every read of this script goes through it. |
+
 ## Not here
 
 The return engine against registry 1.0.2; the replay of production's native rows (option B), which needs a parity test before it can replace option A; the reports. No page, plan, gate or order reads anything written here.
 
 ## Tests
 
-`tests/test_score_v6_capture.py`, 17 tests on invented names (ZV..., ZW...): the decision and the window in winter and summer, the price fields, the provider fields, v5 for a name, a complete capture scored after reading, failed names and a short list, the formation day and the vintage of v5, an invalid v5 is not a seal and a later valid capture in the window seals once, the manifest without symbols, the workflow and the CI list. 15 wrong versions of the collector were tried; 14 were caught, and the fifteenth (T1 from the 252nd date) is equivalent, because the carried price before a name's first bar is empty.
+`tests/test_score_v6_capture.py`, 19 tests on invented names (ZV..., ZW...): the decision and the window in winter and summer, the price fields, the provider fields, v5 for a name, a complete capture scored after reading, failed names and a short list, the formation day and the vintage of v5, an invalid v5 is not a seal and a later valid capture in the window seals once, the manifest without symbols, the workflow and the CI list; (1.0.1) every page of a query or a refusal (K15), and a full-run row and a bound scoring run for v5 (K16). For 1.0.1, 13 more wrong versions were tried (no paging, no row count check, no wait, preserved or quote-marked rows accepted, no status required, two statuses accepted, the recommendation's scorer ignored, the binding ignored or always bound, the row check skipped, the universe read from one page); all 13 were caught. For 1.0.0, 15 wrong versions of the collector were tried; 14 were caught, and the fifteenth (T1 from the 252nd date) is equivalent, because the carried price before a name's first bar is empty.
 
 ## Files
 
 | File | Change |
 |---|---|
-| `scripts/score_v6_capture.py` | New, 1.0.0. |
-| `tests/test_score_v6_capture.py` | New, 17 tests. |
+| `scripts/score_v6_capture.py` | New, 1.0.1. |
+| `tests/test_score_v6_capture.py` | New, 19 tests. |
 | `.github/workflows/score_v6_capture.yml` | New: cron 04:17 and 10:17 UTC; job limit 345 minutes; dispatch inputs mode, write, limit; kill switch TFB_V6_CAPTURE. |
 | `.github/workflows/ci.yml` | 1.1.175: the new test joins the listed research tests. |
 

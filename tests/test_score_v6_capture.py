@@ -13,6 +13,9 @@ K8  a seal needs the formation day; v5 is invalid for a snapshot before the clos
 K9  run(): the capture row is written last, appended; a seal happens once; a second run is idle; the log names no symbol
 K10 the manifest carries counts and digests, never a symbol
 K11 the workflow and the CI list
+K15 query_all(): waits for the job, follows every page, refuses a short read, an error or a page without a job
+K16 v5 needs a row of production's full run: a quote-only refresh (preserved) keeps an old score and is refused;
+    no seal qualifies until production's scoring run is bound to the formation (protocol v1.0.2)
 """
 import datetime as dt
 import json
@@ -109,7 +112,12 @@ class FakeSource:
 ROW_TIME = dt.datetime(2027, 1, 1, 3, 10, tzinfo=dt.timezone.utc).timestamp()   # refreshed after the close of 31 Dec
 
 
-def world(n_read=60, n_small=2940, version="5.12.0", price=None, updated=ROW_TIME):
+FULL_RUN = "acquisition_status:success; acquisition_provider:eodhd"
+QUOTE_ONLY = ("acquisition_status:preserved; acquisition_provider:eodhd; acquisition_quote_asof:2027-01-01T03:00:00+00:00; "
+              "intraday_quote_model:preserved")
+
+
+def world(n_read=60, n_small=2940, version="5.12.0", price=None, updated=ROW_TIME, warnings=FULL_RUN):
     """n_read invented names inside the band in two sectors of one industry each, and n_small below it."""
     listed, bars, funds = [], {}, {}
     for k in range(n_read):
@@ -118,6 +126,7 @@ def world(n_read=60, n_small=2940, version="5.12.0", price=None, updated=ROW_TIM
         close = 50.0 + 0.01 * k
         row = {"symbol": sym, "market_cap": 5e9 + 1e7 * k, "current_price": close if price is None else price,
                "overall_score": 50.0 + (k * 7) % 40, "scoring_schema_version": version,
+               "scoring_reco_source": "scoring.py v" + version, "warnings": warnings,
                "last_updated_utc": updated, "snapshot_age_days": 0}
         listed.append({"symbol": sym, "row": row, "row_json": json.dumps(row)})
         bars[sym] = mk_bars(base=40.0 + k * 0.1, slope=0.01 * (k % 5))
@@ -203,8 +212,10 @@ def test_k4_provider_fields():
 
 
 def test_k5_v5_for_a_name():
-    row = {"scoring_schema_version": "5.12.0", "overall_score": 61.5, "current_price": 50.2}
+    row = {"scoring_schema_version": "5.12.0", "scoring_reco_source": "scoring.py v5.12.0", "overall_score": 61.5,
+           "current_price": 50.2, "warnings": FULL_RUN}
     assert cap.v5_check(row, 50.0) == (61.5, None)
+    assert cap.v5_check(dict(row, scoring_reco_source="scoring.py v5.11.4"), 50.0) == (None, "v5_version")
     assert cap.v5_check(dict(row, current_price=50.3), 50.0) == (None, "v5_price_vintage")             # 0.6% away
     assert cap.v5_check(dict(row, scoring_schema_version="5.13.0"), 50.0) == (None, "v5_version")
     assert cap.v5_check(dict(row, overall_score=None), 50.0) == (None, "v5_no_score")
@@ -305,8 +316,13 @@ class Store:
 def store(monkeypatch):
     listed, bars, funds = world()
     st = Store(listed, SNAP_OK)
-    for name in ("table_exists", "ensure_table", "load", "run_query"):
+    for name in ("table_exists", "ensure_table", "load"):
         monkeypatch.setattr(asd, name, getattr(st, name))
+    monkeypatch.setattr(asd, "run_query", lambda *a, **k: pytest.fail("the collector reads through query_all only"))
+    monkeypatch.setattr(cap, "query_all", st.run_query)
+    st.bound = True                                       # production's run bound (the v1.0.2 binding, stood in for)
+    real_binding = cap.run_binding
+    monkeypatch.setattr(cap, "run_binding", lambda *a, **k: (True, "") if st.bound else real_binding(*a, **k))
 
     def go(when, proto=SMALL, **kw):
         return cap.run(None, lambda _s: FakeSource(bars, funds), proto=proto, project="p", dataset="d", location="US",
@@ -353,6 +369,7 @@ def test_k10_the_manifest_names_no_symbol():
     text = json.dumps(m)
     assert not re.search(r"Z[VW]\d{4}", text)
     assert m["v5"]["valid"] and m["v5"]["pinned_version"] == "5.12.0" and m["v5"]["by_reason"] == {"valid": 60}
+    assert m["v5"]["run_bound"] is False and m["v5"]["row_rule"]["acquisition_status"] == "success"
     assert m["protocol"]["sha256"] == v6.PROTOCOL_SHA256 and m["scorer"]["counts"]["pool"] == 60
     assert all(c["passed"] for k, c in m["checks"].items() if isinstance(c, dict))
     assert set(m["books"]) == {"v6", "v5"} and len(m["books"]["v6"]["names_sha256"]) == 64
@@ -365,7 +382,7 @@ def test_k11_workflow_and_ci():
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_score_v6_capture.py \\") == 1
-    assert cap.__version__ == "1.0.0" and "VERSION 1.0.0 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    assert cap.__version__ == "1.0.1" and "VERSION 1.0.1 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
 
 
 def test_k9_the_first_complete_capture_is_locked_even_when_it_does_not_qualify(store, capsys):
@@ -427,3 +444,89 @@ def test_k14_two_calendars_must_agree_and_an_error_answer_is_a_failure():
     bars[listed[4]["symbol"]] = []                                                              # an error read as no bars
     res, _ = run_capture(listed, bars, funds)
     assert res["counts"]["failed"] == 1 and listed[4]["record"]["request_failed"]
+
+
+class Resp:
+    def __init__(self, body, status=200):
+        self.body, self.status_code = body, status
+
+    def json(self):
+        return self.body
+
+
+class BQ:
+    """A BigQuery query API in miniature: the first answer, then each poll or page in turn."""
+    def __init__(self, first, rest):
+        self.first, self.rest, self.calls = first, list(rest), []
+
+    def post(self, url, timeout=None, json=None):
+        self.calls.append(("post", url, json))
+        return self.first
+
+    def get(self, url, params=None, timeout=None):
+        self.calls.append(("get", url, dict(params or {})))
+        return self.rest.pop(0)
+
+
+SCHEMA = {"fields": [{"name": "symbol"}, {"name": "n"}]}
+
+
+def page(rows, total, token=None, complete=True, job="j1"):
+    b = {"jobComplete": complete, "jobReference": {"jobId": job, "location": "US"}, "totalRows": str(total)}
+    if complete:
+        b.update(schema=SCHEMA, rows=[{"f": [{"v": s}, {"v": str(i)}]} for i, s in rows])
+    if token:
+        b["pageToken"] = token
+    return Resp(b)
+
+
+def test_k15_query_all_reads_every_page_or_refuses():
+    first = page([], 5, complete=False)
+    bq = BQ(first, [page([(0, "ZV0000.US"), (1, "ZV0001.US")], 5, token="t2"),
+                    page([(2, "ZV0002.US"), (3, "ZV0003.US")], 5, token="t3"),
+                    page([(4, "ZV0004.US")], 5)])
+    rows = cap.query_all(bq, "p", "US", "SELECT 1")
+    assert [r["symbol"] for r in rows] == ["ZV%04d.US" % i for i in range(5)] and rows[4]["n"] == "4"
+    gets = [c for c in bq.calls if c[0] == "get"]
+    assert [g[2].get("pageToken") for g in gets] == [None, "t2", "t3"] and all(g[1].endswith("/queries/j1") for g in gets)
+    assert bq.calls[0][2]["maxResults"] == 5000
+    with pytest.raises(RuntimeError, match="read 2 of 3 rows"):                                # a short read is refused
+        cap.query_all(BQ(page([(0, "ZV0000.US"), (1, "ZV0001.US")], 3), []), "p", "US", "SELECT 1")
+    with pytest.raises(RuntimeError, match="carries no job"):
+        cap.query_all(BQ(page([(0, "ZV0000.US")], 2, token="t2", job=None), []), "p", "US", "SELECT 1")
+    with pytest.raises(RuntimeError, match="not complete after 2 waits"):
+        cap.query_all(BQ(page([], 1, complete=False), [page([], 1, complete=False)] * 3), "p", "US", "SELECT 1", max_waits=2)
+    with pytest.raises(RuntimeError, match="boom"):
+        cap.query_all(BQ(Resp({"errors": [{"message": "boom"}]}), []), "p", "US", "SELECT 1")
+    with pytest.raises(RuntimeError, match="HTTP 403"):
+        cap.query_all(BQ(Resp({}, status=403), []), "p", "US", "SELECT 1")
+    assert cap.query_all(BQ(page([], 0), []), "p", "US", "SELECT 1") == []
+
+
+def test_k16_v5_needs_a_full_run_and_a_bound_scoring_run(store, capsys):
+    row = {"scoring_schema_version": "5.12.0", "scoring_reco_source": "scoring.py v5.12.0", "overall_score": 61.5,
+           "current_price": 50.2, "warnings": FULL_RUN}
+    assert cap.v5_check(dict(row, warnings=QUOTE_ONLY), 50.0) == (None, "v5_preserved")
+    assert cap.v5_check(dict(row, warnings="acquisition_status:preserved"), 50.0) == (None, "v5_preserved")
+    assert cap.v5_check(dict(row, warnings=FULL_RUN + "; intraday_quote_currency:USD"), 50.0) == (None, "v5_preserved")
+    assert cap.v5_check(dict(row, warnings=None), 50.0) == (None, "v5_not_full_run")
+    assert cap.v5_check(dict(row, warnings="acquisition_status:unavailable"), 50.0) == (None, "v5_not_full_run")
+    assert cap.v5_check(dict(row, warnings="acquisition_status:success; acquisition_status:partial"), 50.0) == (None, "v5_not_full_run")
+    assert cap.v5_check(dict(row, warnings="acquisition_status:partial; acquisition_status:success"), 50.0) == (None, "v5_not_full_run")
+    assert cap.v5_check(dict(row, warnings=" Acquisition_Status:SUCCESS "), 50.0) == (61.5, None)
+    # Codex's case: a quote refresh after the close moves the price and the row's time, the score is older
+    listed, bars, funds = world(warnings=QUOTE_ONLY)
+    res, _ = run_capture(listed, bars, funds)
+    assert res["v5_valid"] and {r["_v5_reason"] for r in res["records"]} == {"v5_preserved"}
+    cap.score_formation(res, PROTO, "v6-test")
+    assert res["result"]["counts"]["pool"] == 0
+    # the real binding: not built, so a complete seal is locked and NOT qualified
+    store.bound = False
+    assert store.go("2027-01-01T04:17:00", proto=SMALL, write=True) == 0
+    lock, result = store.tables[cap.TABLE_ATTEMPTS]
+    assert lock["sealed"] and lock["v5_run_bound"] is False and result["v5_valid"] and result["pooled"] == 60
+    assert not result["qualified"] and result["v5_run_bound"] is False
+    assert result["reason"] == "locked, NOT qualified: production's scoring run is not bound to the formation (the binding comes with protocol v1.0.2)"
+    assert json.loads(result["manifest"])["v5"]["run_bound"] is False
+    out = capsys.readouterr().out
+    assert "production's scoring run NOT bound" in out and "the window's capture is NOT qualified" in out
