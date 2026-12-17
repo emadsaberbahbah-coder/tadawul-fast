@@ -91,8 +91,8 @@ def test_h3_hold_changes_nothing_else(monkeypatch):
 
 
 def test_h4_version_and_pin():
-    assert sc.__version__ == "5.12.0" and sc.RECOMMENDATION_SOURCE_TAG == "scoring.py v5.12.0"
+    assert sc.__version__ == "5.13.0" and sc.RECOMMENDATION_SOURCE_TAG == "scoring.py v5.13.0"   # 5.13.0: the missing-data repair, default off
     vd = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert "(\"core.scoring\", \"__version__\", '5.12.0'," in vd
+    assert "(\"core.scoring\", \"__version__\", '5.13.0'," in vd
     src = (ROOT / "core" / "scoring.py").read_text(encoding="utf-8")
     assert "WHY v5.12.0" in src and src.count("def _score_only_fallback_mode") == 1

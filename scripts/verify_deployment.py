@@ -205,7 +205,10 @@ MODULES: List[Tuple[str, str, str, str]] = [
     # string is divided once under TFB_LABEL_TRUTH=enforce; legacy otherwise).
     # 2026-12-04: 5.11.5 -> 5.12.0 (SCORING_SCORE_ONLY_FALLBACK=hold: the score-only REDUCE / SELL fallbacks
     # become HOLD; default reduce = 5.11.5).
-    ("core.scoring", "__version__", '5.12.0', "scoring"),
+    # 2026-12-17: 5.12.0 -> 5.13.0 (SCORING_MISSING_DATA_REPAIR=restrict: a row that lacks a required input reads
+    # HOLD unless a risk rule exits, scores unchanged; =floor: a worst-case calculation for study; default off =
+    # every score and label of 5.12.0).
+    ("core.scoring", "__version__", '5.13.0', "scoring"),
     ("core.financial_units", "__version__", "1.0.0", "financial unit contract"),
     ("core.execution_accounting", "__version__", "1.0.1", "offline execution accounting"),
     ("core.portfolio_reconciliation", "__version__", '1.1.0', "portfolio input reconciliation"),

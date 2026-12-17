@@ -2,7 +2,20 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.173 (2026-12-17) -- THE SCORE V6 SHADOW PROTOCOL 1.0.1
+# VERSION 1.1.175 (2026-12-17) -- MISSING INPUTS IN THREE MODES, SWITCHED OFF
+#
+# v1.1.175: run tests/test_scoring_missing_data_repair.py in the lean lane,
+# right after tests/test_scoring_score_only_hold.py (core/scoring.py 5.13.0:
+# SCORING_MISSING_DATA_REPAIR=restrict leaves every score alone and reads a
+# row that lacks a required input as HOLD unless a risk rule exits; =floor is
+# a worst-case calculation for study. Default off = 5.12.0 in every score and
+# label: the test pins ten fixture rows to the values 5.12.0 gave. No
+# workflow sets the switch, and it is not for activation yet).
+#
+# (1.1.174 is the score v6 calculation, scripts/score_v6_shadow.py, in its own
+# pull request.)
+#
+# v1.1.173 (2026-12-17) -- THE SCORE V6 SHADOW PROTOCOL 1.0.1
 #
 # v1.1.173: tests/test_score_v6_protocol.py follows the protocol to 1.0.1
 # (config/score_v6_shadow_protocol_v1.json amended before its first formation:
@@ -2112,6 +2125,7 @@ jobs:
             tests/test_pf_confirm_session_p168b.py \
             tests/test_scoring_engine_contract.py \
             tests/test_scoring_score_only_hold.py \
+            tests/test_scoring_missing_data_repair.py \
             tests/test_top10_selector.py \
             tests/test_top10_kpi_label_compat.py \
             tests/test_learning_guards.py \
