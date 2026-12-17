@@ -1542,10 +1542,16 @@ def parse_stamp(value: Any) -> Optional[_dt.datetime]:
         tz = RIYADH
     elif z in ("UTC", "GMT", "Z"):
         tz = _dt.timezone.utc
-    else:
+    else:                                     # ChatGPT: +02:60 is no offset and +24:00 is out of range - unknown
         sign = -1 if z[0] == "-" else 1
         digits = z[1:].replace(":", "")
-        tz = _dt.timezone(sign * _dt.timedelta(hours=int(digits[:2]), minutes=int(digits[2:])))
+        oh, om = int(digits[:2]), int(digits[2:])
+        if oh > 23 or om > 59:
+            return None
+        try:
+            tz = _dt.timezone(sign * _dt.timedelta(hours=oh, minutes=om))
+        except ValueError:
+            return None
     try:
         d = _dt.date.fromisoformat(day)
         return _dt.datetime(d.year, d.month, d.day, int(hh), int(mm), int(ss or 0), tzinfo=tz)

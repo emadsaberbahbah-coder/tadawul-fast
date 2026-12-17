@@ -132,6 +132,11 @@ def test_t8_times_are_compared_with_their_zones_and_never_in_the_future():
     assert got == {} and "another capture" in note
     assert ep.parse_stamp("2026-12-17 09:30 +03:00") == ep.parse_stamp("2026-12-17 06:30Z")
     assert ep.parse_stamp("2026-12-17 09:30 Mars") is None and ep.parse_stamp("2026-13-17 09:30") is None
+    for bad in ("2026-12-17 09:30 +02:60", "2026-12-17 09:30 +24:00", "2026-12-17 09:30 -2400", "2026-12-17 24:30 UTC"):
+        assert ep.parse_stamp(bad) is None, bad                      # ChatGPT: unknown, never an error or Riyadh
+    assert ep.parse_stamp("2026-12-17 09:30 +14:00") is not None
+    got, note = ep.read_broker_stops([["as_of", "2026-12-17 09:30 +24:00"]], same_instant, NOW)
+    assert got == {} and note.startswith("broker orders unknown")
     later = [["as_of", "2026-12-17 12:30 Riyadh"]]                          # NOW is 11:00 Riyadh
     got, note = ep.read_broker_stops(later, orders(["ZQA", "SELL", "STOP", 100, 9.5, "NEW", "", "2026-12-17 12:30 Riyadh"]), NOW)
     assert got == {} and "dated in the future" in note
