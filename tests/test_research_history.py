@@ -1,4 +1,4 @@
-"""research_history 1.0.0 - the long price record that rules are tested on.
+"""research_history 1.0.1 - the long price record that rules are tested on.
 
 Every symbol here is invented (ZQ...). No real share appears, and nothing is ranked.
 
@@ -586,7 +586,7 @@ def test_r19_the_log_names_no_symbol(store, capsys):
     store.go(write=True)
     store.go(c=cfg(max_minutes=1), clock=Clock(step=60.0), write=True, track="stocks")
     err = capsys.readouterr().err
-    assert err.count("[research_history v1.0.0]") >= 8
+    assert err.count("[research_history v1.0.1]") >= 8
     for code in ALL + TIER2 + ["ZQP", "ZQE", "ZQW"]:
         assert code not in err
 
@@ -627,9 +627,9 @@ def test_r20_the_switch_a_missing_key_and_the_limit(monkeypatch, capsys):
 
 # --------------------------------------------------------------------------- R21
 def test_r21_pin_workflow_and_append_only_source():
-    assert rh.__version__ == "1.0.0"
+    assert rh.__version__ == "1.0.1"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_history", "1.0.0",' in pins
+    assert '("research_history", "1.0.1",' in pins
     src = (ROOT / "scripts" / "research_history.py").read_text(encoding="utf-8")
     for word in ("WRITE_TRUNCATE", "DELETE FROM", "DROP TABLE", "TRUNCATE TABLE", "CREATE OR REPLACE", "MERGE INTO",
                  "UPDATE `"):
@@ -730,3 +730,10 @@ def test_r24_answers_with_no_usable_row_count_towards_the_failure_stop(store, ca
     assert store.go(allbad, c=cfg(stop_after_failed=2, stop_failed_share=0.5), write=True) == 1
     assert allbad.read() == ALL[:2] and [f["status"] for f in fetches(store)] == ["unreadable", "unreadable"]
     assert "stopped: too many requests failed" in capsys.readouterr().err
+
+
+def test_r25_the_volume_is_described_as_the_provider_gives_it():
+    vol = [f for f in rh.SCHEMA_BARS if f["name"] == "volume"][0]
+    assert vol == {"name": "volume", "type": "FLOAT", "mode": "NULLABLE",
+                   "description": "shares as the provider gives them: adjusted for later splits, not as traded"}
+    assert [f["description"] for f in rh.SCHEMA_BARS if f["name"] == "close"] == ["as traded"]

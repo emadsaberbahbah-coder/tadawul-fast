@@ -2,7 +2,18 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.176 (2026-12-17) -- THE JANUARY TEST'S SAFEGUARDS
+# VERSION 1.1.177 (2026-12-17) -- THE RESEARCH RECONCILIATION
+#
+# v1.1.177: run tests/test_research_reconcile.py with the symbol loader's suite
+# (NEW scripts/research_reconcile.py 1.0.0 and its workflow
+# research_reconcile.yml: the reconciliation the research registry asks for
+# before any return - coverage by tier and listed or delisted, every counted
+# fetch against its stored bars, dropped rows, bar checks, identities and
+# split candidates, in counts, with one dated row appended to
+# research_reconciliations. Read only on the research tables; nothing live
+# reads it). research_history 1.0.1: the volume column's description only.
+#
+# v1.1.176 (2026-12-17) -- THE JANUARY TEST'S SAFEGUARDS
 # (scripts/capture_safety.py 1.0.0, NEW: NYSE's frozen calendar, the
 # paginated BigQuery reader and the outage-proof table check, moved unchanged
 # out of scripts/score_v6_capture.py (1.0.4) so both collectors use one copy;
@@ -1986,6 +1997,7 @@ jobs:
             tests/test_score_v6_protocol.py \
             tests/test_score_v6_shadow.py \
             tests/test_score_v6_capture.py \
+            tests/test_research_reconcile.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
