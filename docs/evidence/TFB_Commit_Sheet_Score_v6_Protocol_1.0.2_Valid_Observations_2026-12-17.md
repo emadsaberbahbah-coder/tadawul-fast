@@ -38,3 +38,11 @@ ChatGPT approved the protocol bytes and reproduced three faults through the real
 - Tests K3c feed raw answers through `jt.LiveSource.parse_bars`; they fail on 1.0.5. Nine mutations of the new checks are caught.
 - 6,100 stored chart answers of the January captures hold no repeated date, weekend bar or short adjusted-close list, so the check removes no real answer.
 - The protocol bytes are unchanged. The coverage dry run is repeated at the collector's next scheduled slot.
+
+## The third recheck (ChatGPT, 17 Dec): the check is part of accepting an answer, 1.0.7
+
+ChatGPT reproduced through the collector that the raw check ran after the retry loop had accepted the answer: with a malformed first answer and a clean second one available, both malformed answers were archived as ok after one attempt and two of 100 names failed.
+
+- `V6Source` is January's reader with v6's acceptance: a chart answer is accepted inside the retry loop only when `v6_chart_error` (January's shape check, then `raw_chart_error`) passes. A malformed answer is asked again and fails only if every attempt is malformed. `bars_shape` keeps the check as a safeguard. January's own source is unchanged (a test shows it still accepts the first answer).
+- Metadata that is present but not an object (a list, null, a string) is malformed before the parser reads it; absent metadata means an offset of zero.
+- Test K3d; four mutations caught. The protocol bytes are unchanged; the coverage dry run repeats at the next scheduled slot.

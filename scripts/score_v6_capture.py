@@ -1,6 +1,6 @@
 """scripts/score_v6_capture.py - the capture of the score v6 shadow protocol.
 
-VERSION 1.0.6 (2026-12-17)
+VERSION 1.0.7 (2026-12-17)
 
 WHAT IT IS
 config/score_v6_shadow_protocol_v1.json (frozen, v1.0.2) compares on paper a
@@ -83,6 +83,12 @@ onto a session), or one trading date given twice makes the answer unreadable.
 Prices come only from verified NYSE sessions of the frozen table: a weekend or
 holiday bar (a Sunday 999 before a Monday without a trade) never becomes a
 price, and the observation that seeds a carried price must be a session too.
+1.0.7: the raw check is part of accepting an answer (ChatGPT, 17 Dec): the v6
+source (V6Source) accepts a chart answer inside the retry loop only when
+January's shape check and raw_chart_error both pass, so a malformed first answer
+is asked again rather than archived as ok and failed; bars_shape keeps the check
+as a safeguard. Metadata that is present but not an object is malformed.
+January's own source is unchanged.
 
 SEALING IS NOT ARMED (ChatGPT, 17 Dec)
 SEALING_ARMED is False. Inside an open window the collector takes only its
@@ -152,6 +158,7 @@ import re
 import statistics
 import sys
 import time
+import urllib.parse
 import uuid
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -165,7 +172,7 @@ from capture_safety import (          # 1.0.4: one copy, shared with january_tes
     ny_moment, nyse_sessions, table_present)
 from capture_safety import is_nyse_session  # noqa: F401 - kept under this name for its tests
 
-__version__ = "1.0.6"
+__version__ = "1.0.7"
 
 TABLE_ATTEMPTS = "v6_capture_attempts"
 TABLE_RAW = "v6_capture_raw"
@@ -353,7 +360,9 @@ def raw_chart_error(payload: Any) -> Optional[str]:
         return None                                           # no session in the range: the shape check decides
     if not isinstance(ts, list) or any(not isinstance(t, int) or isinstance(t, bool) for t in ts):
         return "the chart answer's timestamps are not whole numbers"
-    meta = r0.get("meta") if isinstance(r0.get("meta"), dict) else {}
+    if "meta" in r0 and not isinstance(r0["meta"], dict):
+        return "the chart answer's metadata is not an object"     # 1.0.7: before the parser reads it
+    meta = r0.get("meta") or {}
     off = meta.get("gmtoffset", 0)
     if off is None:
         off = 0
@@ -379,6 +388,26 @@ def raw_chart_error(payload: Any) -> Optional[str]:
     if len(set(days)) != len(days):
         return "the chart answer gives one trading date twice"
     return None
+
+
+def v6_chart_error(obj: Any) -> Optional[str]:
+    """1.0.7: what the v6 source accepts: January's shape check, then the raw check."""
+    return jt.chart_shape_error(obj) or raw_chart_error(obj)
+
+
+class V6Source(jt.LiveSource):
+    """1.0.7 (ChatGPT, 17 Dec): January's reader with v6's acceptance. A chart answer is accepted inside the retry
+    loop only when v6_chart_error passes, so a malformed answer is asked again (and fails only if every attempt is
+    malformed) instead of being archived as ok after one attempt. Everything else is January's, unchanged."""
+
+    def bars(self, symbol: str) -> Dict[str, Any]:
+        now_ts = int(self.now_fn().timestamp())
+        p1, p2 = now_ts - self.days * 86400, now_ts + 86400
+        ysym = urllib.parse.quote(asd.yahoo_symbol(symbol), safe="")
+        path = ams.YAHOO_PATH.format(sym=ysym, p1=p1, p2=p2)
+        return self._read(["https://" + h + path for h in ams.YAHOO_HOSTS], "yahoo chart v8",
+                          {"interval": "1d", "period1": p1, "period2": p2, "events": "div,splits"},
+                          jt._shape_ok(v6_chart_error))
 
 
 def valid_observation(b: Dict[str, Any]) -> bool:
@@ -1044,7 +1073,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         if not token:
             _out("EODHD_API_KEY is missing")
             return 2
-        source_for = lambda p: jt.LiveSource(token, p, now_fn=now_fn)  # noqa: E731
+        source_for = lambda p: V6Source(token, p, now_fn=now_fn)  # noqa: E731 - 1.0.7: v6's acceptance
         budget = lambda planned, share, today: asd.budget_check(  # noqa: E731
             token, planned, share, ams._default_opener, today=today)
     session = session if session is not None else ams.make_session()

@@ -311,6 +311,57 @@ def test_k3c_raw_answers_through_the_real_parser():
     assert cap.bars_shape(raw_chart(bars, adj=shifted), real_parse, NOW_TS) is None
 
 
+def test_k3d_the_raw_check_is_part_of_accepting_an_answer():
+    """ChatGPT, 17 Dec: the raw check ran after the retry loop had accepted the answer, so a malformed first
+    answer was archived as ok and the name failed although a clean second answer was there. The v6 source now
+    asks again; January's source is unchanged."""
+    bars = mk_bars(base=100.0)
+    idx = len(SESS) - 1
+    bad = raw_chart([dict(b, volume=True) if b["date"] == SESS[idx - 21] else b for b in bars])
+    good = raw_chart(bars)
+    when = lambda: dt.datetime(2027, 1, 1, 9, 17, tzinfo=dt.timezone.utc)  # noqa: E731
+
+    class Answer:                                                        # what urllib's opener gives back
+        def __init__(self, text):
+            self.text = text
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return self.text.encode("utf-8")
+
+    def opener_of(answers):
+        seen = []
+
+        def opener(req, timeout):
+            seen.append(req.full_url)
+            return Answer(answers[min(len(seen), len(answers)) - 1])
+        return opener, seen
+    op, seen = opener_of([bad, good])
+    ans = cap.V6Source("k", cap.SOURCE_SETTINGS, opener=op, sleep=lambda s: None, now_fn=when).bars("ZV0001.US")
+    assert ans["status"] == "ok" and ans["text"] == good and ans["tries"] == 2
+    assert cap.bars_shape(ans["text"], real_parse, NOW_TS) is not None
+    op, seen = opener_of([bad])
+    ans = cap.V6Source("k", cap.SOURCE_SETTINGS, opener=op, sleep=lambda s: None, now_fn=when).bars("ZV0001.US")
+    assert ans["status"] == "failed" and ans["text"] == "" and len(seen) == ans["tries"] > 1   # every answer malformed
+    op, seen = opener_of([bad, good])                                       # January's source: as it was
+    ans = jt.LiveSource("k", cap.SOURCE_SETTINGS, opener=op, sleep=lambda s: None, now_fn=when).bars("ZV0001.US")
+    assert ans["status"] == "ok" and ans["text"] == bad and ans["tries"] == 1
+    assert "V6Source(token, p, now_fn=now_fn)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    # metadata present but not an object is malformed, before the parser reads it
+    for meta in ([1, 2], None, "x"):
+        t = json.loads(good)
+        t["chart"]["result"][0]["meta"] = meta
+        assert "metadata is not an object" in cap.v6_chart_error(t)
+    t = json.loads(good)
+    del t["chart"]["result"][0]["meta"]
+    assert cap.raw_chart_error(t) is None                                 # absent: the offset is zero
+
+
 def test_k3c_the_seeding_observation_must_be_a_session():
     """1.0.6: a carried price is seeded only by a verified session; a holiday or weekend bar never seeds one."""
     idx = len(SESS) - 1
@@ -528,7 +579,7 @@ def test_k11_workflow_and_ci():
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_score_v6_capture.py \\") == 1
-    assert cap.__version__ == "1.0.6" and "VERSION 1.0.6 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    assert cap.__version__ == "1.0.7" and "VERSION 1.0.7 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
     import capture_safety as cs                                       # 1.0.4: one copy of the calendar, reader and table check
     assert cap.NYSE_CLOSURES is cs.NYSE_CLOSURES and cap.nyse_sessions is cs.nyse_sessions
     assert REAL_TABLE_PRESENT is cs.table_present and cap.last_completed_session is cs.last_completed_session
