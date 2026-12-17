@@ -41,8 +41,10 @@ WHAT IT WRITES (only with --write; every load is an append)
 No code path truncates, replaces or deletes these tables.
 
 HOW A READER USES IT
-A key's rows are the rows whose fetch_id is that key's latest fetch with status 'ok' in
-research_reference_fetches - the rule of research_history.
+Bills: a year's rows are the rows whose fetch_id is that year's latest fetch with status 'ok' - the rule of
+research_history. Splits: a name's events are those of its latest FINISHED splits fetch ('ok', 'no_data' or
+'quarantined') only when that fetch is 'ok'. If the latest finished fetch is quarantined or no_data, the name
+has no accepted events: a reader never falls back to an older 'ok' fetch (ChatGPT, 17 Dec 2026).
 
 WHAT IS ACCEPTED (ChatGPT, 17 Dec 2026)
   bills    an answer is 'ok' only when every day it holds is in the year asked, the days and tenors are
@@ -60,9 +62,10 @@ RESUMES
            after the year ended; until then (this year included) every run reads it again.
   splits   a name is done once it has an 'ok', 'no_data' or 'quarantined' splits fetch made after its
            latest 'ok' bars fetch, so every split that could have adjusted its stored bars has been asked
-           for. A final sweep runs on 1 Jan 2027, after the bars collector's last December run.
-THE BUDGET COUNTS REQUESTS. The provider's day is checked for the requests the run plans (provider bill
-years and split names); every attempt to the provider, a retry included, then uses one of them, and the
+           for. A final sweep (--part splits --final) runs on 1 Jan 2027, after the bars collector's last
+           December run, and fails if any name is still left without a finished splits fetch.
+THE BUDGET COUNTS REQUESTS. The provider's day is checked for the requests the run plans (two pages a
+provider bill year, one request a split name); every attempt to the provider, a retry included, then uses one of them, and the
 run stops when they are used. The Treasury's feed is not the provider's and is not counted.
 A run also stops when its minutes are used or when requests keep failing.
 
@@ -116,6 +119,7 @@ UA = "TFB-research-reference/1.0"
 UTC = _dt.timezone.utc
 PARTS = ("bills_provider", "bills_treasury", "splits")
 SPLITS_DONE = ("ok", "no_data", "quarantined")
+PROVIDER_PAGES = 2                      # a year holds about 1,500 rows; a page holds 1,000
 CASH_TENOR = "4WK"
 
 _S, _I, _F = "STRING", "INTEGER", "FLOAT"
@@ -239,14 +243,15 @@ class LiveSource:
 
     def __init__(self, token: str, cfg: Dict[str, Any],
                  opener: Callable[..., Any] = ams._default_opener,
-                 sleep: Callable[[float], None] = time.sleep) -> None:
+                 sleep: Callable[[float], None] = time.sleep,
+                 now_fn: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(UTC)) -> None:
         cap = cfg.get("capture") or {}
-        self.token, self.opener, self.sleep = token, opener, sleep
+        self.token, self.opener, self.sleep, self.now_fn = token, opener, sleep, now_fn
         self.attempts = max(1, int(cap.get("attempts") or 3))
         self.max_bytes = int(cap.get("max_answer_bytes") or 20_000_000)
         self.gate: Optional[Callable[[], bool]] = None
 
-    def _page(self, url: str, timeout: float, accept: str, check: Callable[[str], bool], page: int,
+    def _page(self, url: str, public: str, timeout: float, accept: str, check: Callable[[str], bool], page: int,
               gated: bool) -> Dict[str, Any]:
         status, body, http = "failed", b"", None
         attempts: List[Dict[str, Any]] = []
@@ -280,7 +285,8 @@ class LiveSource:
                 except Exception:  # noqa: BLE001
                     raw = b""
                 raw = raw if isinstance(raw, bytes) else b""
-            attempts.append({"page": page, "attempt": attempt, "http": http, "outcome": outcome, "body": raw})
+            attempts.append({"page": page, "attempt": attempt, "http": http, "outcome": outcome, "body": raw,
+                             "url": public, "received_at": _stamp(self.now_fn())})
             if status in ("ok", "no_data"):
                 body = raw
                 break
@@ -300,20 +306,20 @@ class LiveSource:
         args = {"filter[year]": str(year), "page[limit]": str(limit), "page[offset]": str(offset), "fmt": "json"}
         public = f"{asd.EODHD_API}/ust/bill-rates?{urllib.parse.urlencode(args)}"
         q = urllib.parse.urlencode(dict(args, api_token=self.token))
-        return dict(self._page(f"{asd.EODHD_API}/ust/bill-rates?{q}", 90, "application/json", self._is_json,
+        return dict(self._page(f"{asd.EODHD_API}/ust/bill-rates?{q}", public, 90, "application/json", self._is_json,
                                page, True), url=public)
 
     def treasury_bills(self, year: int) -> Dict[str, Any]:
         q = urllib.parse.urlencode({"data": "daily_treasury_bill_rates", "field_tdr_date_value": str(year)})
         url = f"{TREASURY_URL}?{q}"
-        return dict(self._page(url, 120, "application/xml, text/xml", lambda t: t.lstrip().startswith("<"), 0,
+        return dict(self._page(url, url, 120, "application/xml, text/xml", lambda t: t.lstrip().startswith("<"), 0,
                                False), url=url)
 
     def splits(self, code: str, start: str) -> Dict[str, Any]:
         path = f"{asd.EODHD_API}/splits/{urllib.parse.quote(code + '.US', safe='')}"
         public = f"{path}?{urllib.parse.urlencode({'from': start, 'fmt': 'json'})}"
         q = urllib.parse.urlencode({"from": start, "api_token": self.token, "fmt": "json"})
-        return dict(self._page(f"{path}?{q}", 60, "application/json", self._is_json, 0, True), url=public)
+        return dict(self._page(f"{path}?{q}", public, 60, "application/json", self._is_json, 0, True), url=public)
 
 
 # --------------------------------------------------------------------- parsing
@@ -338,17 +344,24 @@ def parse_provider_bills(pages: Sequence[str], year: int) -> Tuple[List[Dict[str
     """(rows, problems) of the provider's answer pages for `year`. Any problem means no row is kept.
     ValueError when a page is not the expected object."""
     items: List[Any] = []
-    total: Optional[int] = None
-    for text in pages:
+    totals: List[Any] = []
+    problems: List[str] = []
+    for i, text in enumerate(pages):
         payload = json.loads(text)
         if not isinstance(payload, dict) or not isinstance(payload.get("data"), list):
             raise ValueError("the bill-rates answer is not an object with a data list")
         meta = payload.get("meta") or {}
-        t = meta.get("total") if isinstance(meta, dict) else None
-        if t is not None:
-            total = int(t)
+        totals.append(meta.get("total") if isinstance(meta, dict) else None)
+        links = payload.get("links") or {}
+        if (i < len(pages) - 1) != bool(isinstance(links, dict) and links.get("next")):
+            problems.append("the pages' next links do not match the pages given")
         items.extend(payload["data"])
-    problems: List[str] = []
+    if len(set(map(str, totals))) > 1:
+        problems.append("the pages state different totals")
+    total = int(totals[-1]) if totals and isinstance(totals[-1], (int, float)) and not isinstance(totals[-1], bool) \
+        else None
+    if totals and totals[-1] is not None and total is None:
+        problems.append("the stated total is not a number")
     if total is not None and total != len(items):
         problems.append(f"the answer states {total} rows and gives {len(items)}")
     rows = []
@@ -394,7 +407,12 @@ def parse_treasury_bills(text: str, year: int) -> Tuple[List[Dict[str, Any]], Li
         if not str(props.tag).endswith("}properties"):
             continue
         entries += 1
-        fields = {str(c.tag).split("}")[-1]: (c.text or "").strip() for c in props}
+        names = [str(c.tag).split("}")[-1] for c in props]
+        fields = {n: (c.text or "").strip() for n, c in zip(names, props)}
+        recognised = [n for n in names if n in ("INDEX_DATE", "QUOTE_DATE") or any(rx.fullmatch(n) for rx, _ in _T_FIELDS)]
+        if len(recognised) != len(set(recognised)):
+            problems.append("an entry that gives one element twice")       # ChatGPT: 1.18 and 9.99 for one yield
+            continue
         day = _day(fields.get("INDEX_DATE"))
         if day is None:
             problems.append("an entry without a readable INDEX_DATE")
@@ -542,9 +560,10 @@ class Rows:
         dates = [r["date"] for r in rows]
         for a in ans.get("attempts") or []:
             self.raw.append({"fetch_id": fetch_id, "part": part, "key": key, "page": a["page"],
-                             "attempt": a["attempt"], "source_url": str(ans.get("url") or ""), "http": a["http"],
-                             "outcome": a["outcome"], "body_b64": base64.b64encode(a["body"]).decode("ascii"),
-                             "body_bytes": len(a["body"]), "body_sha256": _sha(a["body"]), "received_at": now})
+                             "attempt": a["attempt"], "source_url": str(a.get("url") or ans.get("url") or ""),
+                             "http": a["http"], "outcome": a["outcome"],
+                             "body_b64": base64.b64encode(a["body"]).decode("ascii"), "body_bytes": len(a["body"]),
+                             "body_sha256": _sha(a["body"]), "received_at": a.get("received_at") or now})
         fr = {"fetch_id": fetch_id, "part": part, "key": key, "status": status, "http": ans.get("http"),
               "tries": len(ans.get("attempts") or []), "rows": len(rows), "bad_rows": problems,
               "first_date": min(dates) if dates else None, "last_date": max(dates) if dates else None,
@@ -580,11 +599,15 @@ def _provider_year(source: Any, year: int) -> Dict[str, Any]:
             return {"status": ans["status"], "pages": [], "attempts": attempts, "http": http, "url": url,
                     "budget_used": bool(ans.get("budget_used"))}
         pages.append(ans["body"])
-        body = json.loads(ans["body"].decode("utf-8"))
-        data = body.get("data") if isinstance(body, dict) else None
-        nxt = (body.get("links") or {}).get("next") if isinstance(body, dict) else None
-        if not isinstance(data, list) or len(data) < limit or not nxt:
+        try:
+            body = json.loads(ans["body"].decode("utf-8"))
+        except (ValueError, UnicodeDecodeError):
+            body = None
+        links = body.get("links") if isinstance(body, dict) else None
+        nxt = links.get("next") if isinstance(links, dict) else None
+        if not nxt:                         # the answer says it is complete; the parser checks it agrees
             return {"status": "ok", "pages": pages, "attempts": attempts, "http": http, "url": url}
+    # twenty pages and still a next one: not an answer this script can call complete
     return {"status": "unreadable", "pages": [], "attempts": attempts, "http": http, "url": url}
 
 
@@ -601,6 +624,8 @@ def run_bills(arc: Archive, source: Any, *, cfg: Dict[str, Any], write: bool, li
             ans = _provider_year(source, y) if src == "provider" else _one_page(source.treasury_bills(y))
             if ans["status"] == "deferred":
                 counts["deferred"] += 1
+                if ans.get("attempts"):            # a year cut between pages: what arrived is kept, the year is not done
+                    out.record(part, str(y), dict(ans, pages=[]), [], 0, "failed", {"source": src})
                 _out(f"{part}: the day's budget is used; the next run carries on")
                 break
             rows: List[Dict[str, Any]] = []
@@ -730,7 +755,7 @@ def run(arc: Archive, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, part: s
         _out(f"splits: {len(todo)} names to read")
         look = int((cfg.get("capture") or {}).get("look_limit") or 25)
         todo = todo[:min(limit, look) if limit else look] if not write else (todo[:limit] if limit else todo)
-    want = len(years_for.get("provider", [])) + len(todo)
+    want = PROVIDER_PAGES * len(years_for.get("provider", [])) + len(todo)   # a provider year may need two pages
     planned, why = _budget_plan(budget, want, cfg, now_fn().astimezone(UTC).strftime("%Y-%m-%d"))
     _out(f"the provider: {why}")
     source.gate = Allowance(planned) if planned is not None else None
@@ -758,8 +783,13 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, source: Any 
     ap.add_argument("--write", action="store_true", help="load into BigQuery (append only)")
     ap.add_argument("--part", choices=("all", "bills", "splits"), default="all")
     ap.add_argument("--limit", type=int, default=0, help="read at most this many keys a part in this run")
+    ap.add_argument("--final", action="store_true",
+                    help="the last sweep: afterwards no name may be left without a finished splits fetch")
     ap.add_argument("--config", default=str(CONFIG_PATH))
     args = ap.parse_args(argv)
+    if args.final and (args.part != "splits" or not args.write):
+        _out("--final is a splits sweep with --write")
+        return 2
     if not enabled():
         _out("TFB_RESEARCH_REFERENCE is off: nothing was read")
         return 0
@@ -780,9 +810,16 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, source: Any 
         session = session if session is not None else ams.make_session()
         arc = Archive(session, rh._env("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36"),
                       rh._env("TFB_BQ_DATASET", "tfb_archive"), rh._env("TFB_BQ_LOCATION", "US"))
-        return run(arc, source, cfg=cfg, cfg_sha=cfg_sha, part=args.part, write=args.write, limit=args.limit,
-                   now_fn=now_fn, clock=clock, budget=budget, run_id=rh._env("GITHUB_RUN_ID"),
-                   commit=rh._env("GITHUB_SHA"))
+        rc = run(arc, source, cfg=cfg, cfg_sha=cfg_sha, part=args.part, write=args.write, limit=args.limit,
+                 now_fn=now_fn, clock=clock, budget=budget, run_id=rh._env("GITHUB_RUN_ID"),
+                 commit=rh._env("GITHUB_SHA"))
+        if args.final:
+            left = arc.split_todo()
+            if left:
+                _out(f"final sweep: {len(left)} names still have no finished splits fetch")
+                return 1
+            _out("final sweep: every name whose bars count has a finished splits fetch")
+        return rc
     except Exception as exc:  # noqa: BLE001 - a public log never carries a provider URL, a key or a symbol
         _out("stopped: " + _SYMBOL.sub("<symbol>", asd._scrub(f"{type(exc).__name__}: {exc}", token))[:300])
         _out("at " + rh.where(exc))

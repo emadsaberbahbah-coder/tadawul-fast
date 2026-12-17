@@ -22,8 +22,10 @@
 #       made after its latest bars fetch. A run stops when its minutes are used
 #       or the provider's daily budget would be passed.
 # SCHEDULE: twice a day from 18 to 31 Dec 2026, between the collector's runs,
-#       and a final split sweep on 1 Jan 2027 at 02:41 UTC, after the bars
-#       collector's last December run (31 Dec 19:23 UTC, at most 350 minutes).
+#       and a final split sweep on 1 Jan 2027 at 02:41 UTC (--part splits
+#       --final: it fails if any name is left without a finished splits fetch),
+#       after the bars collector's last December run (31 Dec 19:23 UTC, at most
+#       350 minutes).
 #       The first step closes every other date.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User, and the provider's key (EODHD_API_KEY).
@@ -131,6 +133,9 @@ jobs:
           INPUT_LIMIT: ${{ github.event.inputs.limit }}
         run: |
           ARGS=(--part all --write)
+          if [[ "${EVENT_NAME}" == "schedule" && "$(date -u +%F)" == "2027-01-01" ]]; then
+            ARGS=(--part splits --write --final)    # the final sweep: splits only, and nothing may be left
+          fi
           if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
             case "${INPUT_PART:-all}" in
               all|bills|splits) ARGS=(--part "${INPUT_PART:-all}") ;;

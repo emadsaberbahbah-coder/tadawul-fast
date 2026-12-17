@@ -15,7 +15,7 @@ Data only. Nothing here ranks a name, computes a factor or a return, or tests a 
 | `config/research_reference_v1.json` 1.0.0 | Bills from 2002, the Treasury first and primary, the provider second; splits from 1990; the run's limits. |
 | `scripts/research_reference.py` 1.0.0 | The collector: a year a request for each bill source, a name a request for splits. Resumes. |
 | `.github/workflows/research_reference.yml` 1.0.0 | Twice a day from 18 to 31 Dec 2026 (03:41 and 15:41 UTC, between the bars collector's runs), and the final split sweep on 1 Jan 2027 at 02:41 UTC; every other date closed by the first step. A manual run loads nothing unless write is ticked. |
-| `tests/test_research_reference.py` | 45 tests (F1 to F14), invented symbols only; fourteen mutations of the corrections, thirteen caught and one equivalent. |
+| `tests/test_research_reference.py` | 55 tests (F1 to F15), invented symbols only; every correction's mutations caught but one equivalent. |
 | `scripts/verify_deployment.py` | Pin `("research_reference", "1.0.0")`. |
 | `.github/workflows/ci.yml` 1.1.179 | Runs the new test file. |
 
@@ -34,6 +34,13 @@ A key's rows are those of its latest `ok` fetch - the rule of the research histo
 2. Splits. An empty list is `ok` with no event; the provider's 404 is `no_data`; an answer that is not a list is `unreadable` and read again; a malformed event or two events on one day makes the answer `quarantined` - kept raw, no event stored, finished, and listed for review.
 3. Raw evidence. Bytes are kept as they arrived, per page and per attempt, and decoded as strict UTF-8 only to parse: an answer that is not UTF-8 is `unreadable`, never repaired. Pages are never joined.
 4. Budget and schedule. The provider's day is checked for the requests the run plans (provider bill years and split names); every attempt to the provider, a retry included, then uses one, and the run stops when they are used. The Treasury is not the provider and is not counted. A final split sweep runs on 1 Jan 2027 at 02:41 UTC, after the bars collector's last December run.
+
+## The recheck (ChatGPT, 17 Dec), four more corrections
+
+5. Pages and budget: the day is checked for two pages a provider bill year plus one request a split name, so a year of 1,001 rows is approved and read whole. `next` is followed until it is empty; a year cut between pages by the budget keeps what arrived as a failed fetch and is read again.
+6. Raw evidence: every attempt carries its own address and its own time of arrival.
+7. Ambiguity: an entry that gives a recognised element twice (two daily yields, 1.18 and 9.99), pages that state different totals, and `next` links that do not match the pages given all keep no rate.
+8. The final sweep: on 1 Jan 2027 the run is `--part splits --write --final`; afterwards no name whose bars count may be left without a finished splits fetch, or the run fails. A reader never falls back to an older `ok` splits fetch when the latest finished one is quarantined or `no_data`.
 
 The provider's bill rates are a separate delivery channel of the same official Treasury data: a cross-check of delivery, not an independent measurement.
 

@@ -102,10 +102,12 @@ class FakeSource:
             body = b"<html>bad</html>" if v == "unreadable" else b""
             return {"status": v, "body": b"", "http": http, "url": url,
                     "attempts": [{"page": page, "attempt": 1, "http": http, "outcome": "error" if v != "unreadable"
-                                  else "rejected", "body": body}]}
+                                  else "rejected", "body": body, "url": url,
+                                  "received_at": f"2026-12-17T13:00:{len(self.calls):02d}Z"}]}
         raw = v.encode("utf-8") if isinstance(v, str) else v
         return {"status": "ok", "body": raw, "http": 200, "url": url,
-                "attempts": [{"page": page, "attempt": 1, "http": 200, "outcome": "accepted", "body": raw}]}
+                "attempts": [{"page": page, "attempt": 1, "http": 200, "outcome": "accepted", "body": raw, "url": url,
+                              "received_at": f"2026-12-17T13:00:{len(self.calls):02d}Z"}]}
 
     def provider_bills(self, year, offset, limit, page=0):
         self.calls.append(("provider", year))
@@ -306,7 +308,8 @@ def test_f5_every_attempt_is_kept_as_it_arrived_and_the_key_never_comes_back():
     assert ok["status"] == "ok" and ok["body"] == b'[{"date": "2020-08-31", "split": "4/1"}]'
     assert ok["url"] == "https://eodhd.com/api/splits/ZQA.US?from=1990-01-01&fmt=json"
     assert KEY in seen[-1] and KEY not in repr(ok)                             # sent, never returned
-    assert ok["attempts"] == [{"page": 0, "attempt": 1, "http": 200, "outcome": "accepted", "body": ok["body"]}]
+    assert ok["attempts"] == [{"page": 0, "attempt": 1, "http": 200, "outcome": "accepted", "body": ok["body"],
+                               "url": ok["url"], "received_at": ok["attempts"][0]["received_at"]}]
     nd = src.splits("ZQN", "1990-01-01")
     assert nd["status"] == "no_data" and nd["attempts"][0]["body"] == b'{"error":"nf"}' and len(nd["attempts"]) == 1
     wrong = src.splits("ZQW", "1990-01-01")
@@ -381,7 +384,9 @@ def test_f6_pages_are_kept_apart_and_hashed_apart(monkeypatch):
     go(st, monkeypatch, src, c=cfg(), part="bills", limit=1)
     f = [x for x in st.tables["research_reference_fetches"] if x["part"] == "bills_provider"][0]
     raw = [r for r in st.tables["research_reference_raw"] if r["part"] == "bills_provider"]
-    assert [r["page"] for r in raw] == [0, 1] and f["pages"] == 2
+    assert [r["page"] for r in raw] == [0, 1] and f["pages"] == 2 and f["status"] == "ok"
+    assert [r["source_url"] for r in raw] == ["https://p/bills?y=2024&p=0", "https://p/bills?y=2024&p=1"]
+    assert raw[0]["received_at"] != raw[1]["received_at"]                      # each attempt's own time
     digests = [hashlib.sha256(p.encode()).hexdigest() for p in pages]
     assert [r["body_sha256"] for r in raw] == digests
     assert f["answer_sha256"] == hashlib.sha256("".join(d + "\n" for d in digests).encode()).hexdigest()
@@ -493,7 +498,7 @@ def test_f9_the_budget_counts_every_provider_attempt(monkeypatch, capsys):
     c = cfg(budget_steps=[20, 10, 5])
     src = FakeSource()
     go(st, monkeypatch, src, c=c, part="all", budget=budget)
-    assert asked == [33, 20, 10]                                               # 3 provider years + 30 names
+    assert asked == [36, 20, 10]                                               # 2 pages x 3 provider years + 30 names
     provider_calls = [x for x in src.calls if x[0] != "treasury"]
     assert len(provider_calls) == 11                                           # 10 allowed, the 11th refused
     assert len([x for x in st.tables["research_reference_fetches"] if x["part"] != "bills_treasury"]) == 10
@@ -616,3 +621,92 @@ def test_f14_pin_workflow_and_append_only_source():
     assert "TFB_RESEARCH_REFERENCE: ${{ vars.TFB_RESEARCH_REFERENCE || 'on' }}" in wf
     minutes = doc["jobs"]["collect"]["timeout-minutes"]
     assert rf.load_config()[0]["capture"]["max_minutes"] + 30 <= minutes <= 360
+
+
+# --------------------------------------------------------------------------- F15 (ChatGPT, 17 Dec, recheck)
+def _two_pages(year=2024):
+    days = [(dt.date(year, 1, 1) + dt.timedelta(days=i)).isoformat() for i in range(250)]
+    data = [{"date": d, "tenor": t, "coupon": 4.2} for d in days for t in ("4WK", "8WK", "13WK", "26WK")]
+    last = [{"date": f"{year}-12-30", "tenor": "52WK", "coupon": 4.0}]
+    return [json.dumps({"meta": {"total": 1001}, "data": data, "links": {"next": "more"}}),
+            json.dumps({"meta": {"total": 1001}, "data": last, "links": {"next": None}})]
+
+
+def test_f15_a_year_of_two_pages_is_approved_and_read_whole(monkeypatch):
+    """1,001 rows and an unrestricted day: one request was allowed, page two deferred, page one's evidence lost."""
+    st = Store(bars=[])
+    src = FakeSource(provider={2024: _two_pages()})
+    go(st, monkeypatch, src, c=cfg(), part="bills", limit=1, budget=lambda p, s, t: (True, "ok"))
+    f = [x for x in st.tables["research_reference_fetches"] if x["part"] == "bills_provider"]
+    assert len(f) == 1 and f[0]["status"] == "ok" and f[0]["pages"] == 2 and f[0]["rows"] == 1001
+
+
+def test_f15_a_year_cut_between_pages_keeps_what_arrived(monkeypatch):
+    st = Store(bars=[])
+    src = FakeSource(provider={2024: _two_pages()})
+    go(st, monkeypatch, src, c=cfg(budget_steps=[1]), part="bills", limit=1,
+       budget=lambda p, s, t: (p <= 1, "one request"))
+    f = [x for x in st.tables["research_reference_fetches"] if x["part"] == "bills_provider"]
+    raw = [r for r in st.tables["research_reference_raw"] if r["part"] == "bills_provider"]
+    assert len(f) == 1 and f[0]["status"] == "failed" and f[0]["rows"] == 0 and f[0]["pages"] == 0
+    assert [r["page"] for r in raw] == [0] and raw[0]["outcome"] == "accepted"           # page one's evidence kept
+    assert not [b for b in st.tables["research_bill_rates"] if b["source"] == "provider"]
+
+
+@pytest.mark.parametrize("pages,why", [
+    (lambda p: [p[0], p[1].replace('"total": 1001', '"total": 1002')], "different totals"),
+    (lambda p: [p[0], p[1].replace('"next": null', '"next": "again"')], "next links do not match"),
+    (lambda p: [p[0].replace('"next": "more"', '"next": null'), p[1]], "next links do not match"),
+    (lambda p: [p[0].replace('"total": 1001', '"total": "many"'), p[1].replace('"total": 1001', '"total": "many"')],
+     "not a number"),
+])
+def test_f15_pages_that_disagree_keep_no_rate(pages, why):
+    rows, problems = rf.parse_provider_bills(pages(_two_pages()), 2024)
+    assert any(why in p for p in problems), problems
+
+
+def test_f15_an_element_given_twice_keeps_no_rate():
+    """Two daily-yield elements, 1.18 and 9.99, gave an accepted 9.99."""
+    twice = entry("2024-01-02", more='<d:ROUND_B1_YIELD_4WK_2 m:type="Edm.Double">9.99</d:ROUND_B1_YIELD_4WK_2>')
+    rows, problems = rf.parse_treasury_bills(feed(twice, entry("2024-01-03")), 2024)
+    assert any("one element twice" in p for p in problems)
+    dup_date = entry("2024-01-02", more='<d:INDEX_DATE m:type="Edm.DateTime">2024-01-09T00:00:00</d:INDEX_DATE>')
+    assert any("twice" in p for p in rf.parse_treasury_bills(feed(dup_date), 2024)[1])
+
+
+def test_f15_the_live_source_follows_next_until_it_is_empty():
+    pages = _two_pages()
+    calls = []
+
+    def opener(req, timeout):
+        calls.append(req.full_url)
+        return Resp(pages[len(calls) - 1].encode())
+
+    ticks = iter(range(100))
+    src = rf.LiveSource(KEY, cfg(), opener=opener, sleep=lambda s: None,
+                        now_fn=lambda: dt.datetime(2026, 12, 17, 13, 0, next(ticks), tzinfo=UTC))
+    ans = rf._provider_year(src, 2024)
+    assert ans["status"] == "ok" and len(ans["pages"]) == 2 and len(calls) == 2
+    assert [a["url"] for a in ans["attempts"]][1].endswith("page%5Boffset%5D=1000&fmt=json")
+    assert ans["attempts"][0]["received_at"] != ans["attempts"][1]["received_at"]
+    assert all(KEY not in a["url"] for a in ans["attempts"])
+
+
+def test_f15_the_final_sweep_is_splits_only_and_fails_if_anything_is_left(monkeypatch, capsys):
+    monkeypatch.setenv("TFB_RESEARCH_REFERENCE", "on")
+    assert rf.main(["--final", "--write"], source=FakeSource()) == 2                 # not --part splits
+    assert rf.main(["--final", "--part", "splits"], source=FakeSource()) == 2       # not --write
+    st = Store(bars=["ZQA.US", "ZQB.US"])
+    arc = st.make(monkeypatch)
+    monkeypatch.setattr(rf, "Archive", lambda *a, **k: arc)
+    src = FakeSource(splits={"ZQB": "failed"})
+    assert rf.main(["--part", "splits", "--write", "--final"], session=object(), source=src) == 1
+    assert "1 names still have no finished splits fetch" in capsys.readouterr().err
+    assert ("treasury", 2026) not in src.calls                                       # bills are not read
+    assert rf.main(["--part", "splits", "--write", "--final"], session=object(), source=FakeSource()) == 0
+    assert "every name whose bars count has a finished splits fetch" in capsys.readouterr().err
+
+
+def test_f15_the_january_run_is_the_final_sweep():
+    wf = (ROOT / ".github" / "workflows" / "research_reference.yml").read_text(encoding="utf-8")
+    assert '"$(date -u +%F)" == "2027-01-01" ]]; then\n            ARGS=(--part splits --write --final)' in wf
