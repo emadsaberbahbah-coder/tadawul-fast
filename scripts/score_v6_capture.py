@@ -1,9 +1,9 @@
 """scripts/score_v6_capture.py - the capture of the score v6 shadow protocol.
 
-VERSION 1.0.4 (2026-12-17)
+VERSION 1.0.8 (2026-12-17)
 
 WHAT IT IS
-config/score_v6_shadow_protocol_v1.json (frozen, v1.0.1) compares on paper a
+config/score_v6_shadow_protocol_v1.json (frozen, v1.0.2) compares on paper a
 target-free score (v6) with the live score (v5) over twelve windows. Each
 window starts from one formation: the inputs of every name as they stood after
 the formation close, captured once and never replaced. This script takes that
@@ -49,7 +49,7 @@ inconclusive: nothing is substituted, then or later.
 PRODUCTION'S SCORING RUN (option A's last condition; ChatGPT, 17 Dec)
 A seal qualifies only when production's own full monthly scoring run - pinned
 code, settings, switches and sources, on the formation's closing prices - is
-bound to the formation. That binding is the next build (protocol v1.0.2: a
+bound to the formation. That binding is the next build (protocol v1.0.3: a
 capture triggered by production's publication and bound to its run). Until it
 exists, run_binding() answers "not bound" and no seal qualifies: a seal is still
 locked and recorded, NOT qualified, never qualified on row times alone.
@@ -70,12 +70,36 @@ is caught. 430 calendar days of bars hold at least 290 sessions.
 1.0.4: the calendar, the paginated reader and the table check live in
 scripts/capture_safety.py, shared with january_test_seal; the code is moved
 unchanged and keeps its names here, so nothing this collector does changes.
+1.0.5: protocol 1.0.2 adopts research registry 1.0.3 - prices come from valid
+observations only, a bar with a close and a volume above zero (ChatGPT, 17 Dec:
+a zero-volume 999 at d-21 among valid 100s came back as px_d21 and
+px_high_252). A filler bar is never a price; a session without a valid one
+carries the last valid price; the windows and thresholds are unchanged.
+1.0.6: the raw answer is checked before it is converted (ChatGPT, 17 Dec,
+through the real chart parser): a timestamp that is not a whole number, a
+price or volume that is not a number (a boolean volume read as 1), an adjusted
+close list whose length differs from the timestamps (261 for 260 shifted a 999
+onto a session), or one trading date given twice makes the answer unreadable.
+Prices come only from verified NYSE sessions of the frozen table: a weekend or
+holiday bar (a Sunday 999 before a Monday without a trade) never becomes a
+price, and the observation that seeds a carried price must be a session too.
+1.0.7: the raw check is part of accepting an answer (ChatGPT, 17 Dec): the v6
+source (V6Source) accepts a chart answer inside the retry loop only when
+January's shape check and raw_chart_error both pass, so a malformed first answer
+is asked again rather than archived as ok and failed; bars_shape keeps the check
+as a safeguard. Metadata that is present but not an object is malformed.
+January's own source is unchanged.
+1.0.8: the v6 source accepts an answer only when it passes the raw check AND
+parses into a non-empty list of dated bars (ChatGPT, 17 Dec): an answer with no
+timestamps, or whose closes are all null, is asked again instead of being
+accepted and failing later; metadata that is not an object is refused even
+when there are no timestamps; bars_shape never lets a parser error escape.
 
 SEALING IS NOT ARMED (ChatGPT, 17 Dec)
 SEALING_ARMED is False. Inside an open window the collector takes only its
 daily dry run: no reservation, no lock, no seal, so window 1 cannot be consumed
 by a capture that cannot qualify. Arming is a reviewed change of this file, made
-only after protocol v1.0.2 binds production's scoring run (run, attempt, both
+only after protocol v1.0.3 binds production's scoring run (run, attempt, both
 source pages, the deployed scorer and its settings throughout the scoring) and
 an end-to-end dry run has shown at least 1,000 matched issuers, a verified
 common data vintage and every check passing.
@@ -139,6 +163,7 @@ import re
 import statistics
 import sys
 import time
+import urllib.parse
 import uuid
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
@@ -152,7 +177,7 @@ from capture_safety import (          # 1.0.4: one copy, shared with january_tes
     ny_moment, nyse_sessions, table_present)
 from capture_safety import is_nyse_session  # noqa: F401 - kept under this name for its tests
 
-__version__ = "1.0.4"
+__version__ = "1.0.8"
 
 TABLE_ATTEMPTS = "v6_capture_attempts"
 TABLE_RAW = "v6_capture_raw"
@@ -310,18 +335,120 @@ def sessions_from(bars: Sequence[Dict[str, Any]], today: str) -> List[str]:
     return sorted({b["date"] for b in bars if (number(b.get("close")) or 0) > 0 and b["date"] <= today})
 
 
+def verified_session(day: Any) -> bool:
+    """1.0.6: a day of the frozen NYSE table that is a session. A bar on any other day is never a price."""
+    if not isinstance(day, str) or not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day) or not (NYSE_TABLE_FROM <= day <= NYSE_TABLE_TO):
+        return False
+    try:
+        return is_nyse_session(day)
+    except ValueError:
+        return False
+
+
+def _real(v: Any) -> bool:
+    """A JSON number that is a number: not a boolean, finite."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and v == v and v not in (float("inf"), float("-inf"))
+
+
+def raw_chart_error(payload: Any) -> Optional[str]:
+    """1.0.6 (ChatGPT, 17 Dec): why a chart answer cannot be converted, else None. Checked before the parser
+    converts or de-duplicates anything: whole-number timestamps; every quote list and the adjusted-close list as
+    long as the timestamps; every value null or a real number; one bar a trading date."""
+    try:
+        r0 = payload["chart"]["result"][0]
+    except (KeyError, IndexError, TypeError):
+        return "the chart answer has no result"
+    if not isinstance(r0, dict):
+        return "the chart answer has no result"
+    if "meta" in r0 and not isinstance(r0["meta"], dict):
+        return "the chart answer's metadata is not an object"     # 1.0.7: before the parser reads it (1.0.8: always)
+    ts = r0.get("timestamp")
+    if ts in (None, []):
+        return None                                           # no session in the range: the shape check decides
+    if not isinstance(ts, list) or any(not isinstance(t, int) or isinstance(t, bool) for t in ts):
+        return "the chart answer's timestamps are not whole numbers"
+    meta = r0.get("meta") or {}
+    off = meta.get("gmtoffset", 0)
+    if off is None:
+        off = 0
+    if not isinstance(off, int) or isinstance(off, bool):
+        return "the chart answer's offset is not a whole number"
+    ind = r0.get("indicators")
+    try:
+        quote = ind["quote"][0]
+        adj = ind["adjclose"][0]["adjclose"]
+    except (KeyError, IndexError, TypeError):
+        return "the chart answer lacks its quote or adjusted-close list"
+    if not isinstance(quote, dict):
+        return "the chart answer lacks its quote or adjusted-close list"
+    for k, seq in [(k, quote.get(k)) for k in ("open", "high", "low", "close", "volume")] + [("adjclose", adj)]:
+        if not isinstance(seq, list) or len(seq) != len(ts):
+            return f"the chart answer's {k} list does not match its timestamps"
+        if any(v is not None and not _real(v) for v in seq):
+            return f"the chart answer's {k} list holds a value that is not a number"
+    try:
+        days = [_dt.datetime.fromtimestamp(t + off, tz=UTC).strftime("%Y-%m-%d") for t in ts]
+    except (OverflowError, OSError, ValueError):
+        return "the chart answer holds a timestamp that is not a date"
+    if len(set(days)) != len(days):
+        return "the chart answer gives one trading date twice"
+    return None
+
+
+def v6_chart_error(obj: Any) -> Optional[str]:
+    """1.0.7: what the v6 source accepts: January's shape check, then the raw check."""
+    return jt.chart_shape_error(obj) or raw_chart_error(obj)
+
+
+def v6_accepts(body: str, now_ts: int) -> bool:
+    """1.0.8 (ChatGPT, 17 Dec): an answer the v6 source accepts passes the raw check and parses into a non-empty
+    list of dated bars. Anything else - no timestamps, every close null, an error the parser would raise - is asked
+    again, and the name fails only when every answer is refused."""
+    try:
+        payload = json.loads(body)
+        if v6_chart_error(payload):
+            return False
+        bars = ams.parse_chart(payload, now_ts)
+    except (ValueError, TypeError, KeyError, AttributeError, IndexError):
+        return False
+    return bool(bars) and all(isinstance(b, dict) and isinstance(b.get("date"), str) for b in bars)
+
+
+class V6Source(jt.LiveSource):
+    """1.0.7 (ChatGPT, 17 Dec): January's reader with v6's acceptance. A chart answer is accepted inside the retry
+    loop only when v6_chart_error passes, so a malformed answer is asked again (and fails only if every attempt is
+    malformed) instead of being archived as ok after one attempt. Everything else is January's, unchanged."""
+
+    def bars(self, symbol: str) -> Dict[str, Any]:
+        now_ts = int(self.now_fn().timestamp())
+        p1, p2 = now_ts - self.days * 86400, now_ts + 86400
+        ysym = urllib.parse.quote(asd.yahoo_symbol(symbol), safe="")
+        path = ams.YAHOO_PATH.format(sym=ysym, p1=p1, p2=p2)
+        return self._read(["https://" + h + path for h in ams.YAHOO_HOSTS], "yahoo chart v8",
+                          {"interval": "1d", "period1": p1, "period2": p2, "events": "div,splits"},
+                          lambda body: v6_accepts(body, now_ts))
+
+
+def valid_observation(b: Dict[str, Any]) -> bool:
+    """Research registry 1.0.3 (protocol 1.0.2): a bar counts only with a close above zero and volume above zero.
+    A zero-volume bar - flat or with a range - and a bar whose volume is missing are not observations."""
+    return (number(b.get("close")) or 0) > 0 and (number(b.get("volume")) or 0) > 0
+
+
 def price_facts(bars: Sequence[Dict[str, Any]], sessions: Sequence[str], d: str) -> Dict[str, Any]:
-    """The price fields of a record. A session without a bar carries the last price (the registry's rule); T1
-    needs 253 session dates through d and T2 needs 252, so the name's first bar must be on or before the first of
-    them. The close is the traded close of d: a bar with a close and a volume above zero."""
-    good = sorted((b for b in bars if (number(b.get("close")) or 0) > 0), key=lambda b: b["date"])
+    """The price fields of a record, from valid observations only (registry 1.0.3, protocol 1.0.2). A session
+    without one carries the last valid price (the registry's rule); T1 needs 253 session dates through d and T2
+    needs 252, so the name's first valid observation must be on or before the first of them. The close is the
+    traded close of d. A filler bar the provider writes for a session without a trade never becomes a price.
+    1.0.6: only bars on verified NYSE sessions count, the one that seeds a carried price included."""
+    good = sorted((b for b in bars if verified_session(b.get("date")) and valid_observation(b)), key=lambda b: b["date"])
     by_day = {b["date"]: b for b in good}
     out = {"close": None, "px_d": None, "px_d21": None, "px_d252": None, "px_high_252": None, "dollar_volume_63": None}
     if d not in sessions:
         return out
     idx = sessions.index(d)
     today = by_day.get(d)
-    if today is not None and (number(today.get("volume")) or 0) > 0:
+    if today is not None:
         out["close"] = number(today.get("close"))
     first = good[0]["date"] if good else None
 
@@ -426,8 +553,8 @@ def run_binding(session: Any, project: str, dataset: str, location: str, *, clos
                 deadline: Optional[_dt.datetime]) -> Tuple[bool, str]:
     """Is production's full monthly scoring run bound to this formation? Option A's last condition (ChatGPT, 17
     Dec): pinned code, settings, switches and sources on the formation's closing prices, shown by the run itself,
-    not by row times. The binding is the next build (protocol v1.0.2); until then no seal qualifies."""
-    return False, "production's scoring run is not bound to the formation (the binding comes with protocol v1.0.2)"
+    not by row times. The binding is the next build (protocol v1.0.3); until then no seal qualifies."""
+    return False, "production's scoring run is not bound to the formation (the binding comes with protocol v1.0.3)"
 
 
 def row_time(v: Any) -> Optional[_dt.datetime]:
@@ -536,8 +663,15 @@ def parse_ts(text: Optional[str]) -> Optional[_dt.datetime]:
 
 
 def bars_shape(text: str, parse: Callable[[str, int], Any], now_ts: int) -> Optional[List[Dict[str, Any]]]:
-    """The bars of an answer, or None when the answer is not a list of dated bars."""
-    bars, _splits = parse(text, now_ts)
+    """The bars of an answer, or None when the answer is not a list of dated bars. 1.0.6: a chart answer is
+    checked raw first (raw_chart_error); one that fails is unreadable, never converted."""
+    payload = json.loads(text)
+    if isinstance(payload, dict) and "chart" in payload and raw_chart_error(payload):
+        return None
+    try:
+        bars, _splits = parse(text, now_ts)
+    except AttributeError:                                    # 1.0.8: a parser error is an unreadable answer
+        return None
     if not isinstance(bars, list) or not bars or any(not isinstance(b, dict) or not isinstance(b.get("date"), str) for b in bars):
         return None                                           # an error answer read as no bars is a failure, not a name without bars
     return bars
@@ -961,7 +1095,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         if not token:
             _out("EODHD_API_KEY is missing")
             return 2
-        source_for = lambda p: jt.LiveSource(token, p, now_fn=now_fn)  # noqa: E731
+        source_for = lambda p: V6Source(token, p, now_fn=now_fn)  # noqa: E731 - 1.0.7: v6's acceptance
         budget = lambda planned, share, today: asd.budget_check(  # noqa: E731
             token, planned, share, ams._default_opener, today=today)
     session = session if session is not None else ams.make_session()

@@ -1,4 +1,4 @@
-"""score_v6_shadow 1.0.0 - the calculation of the score v6 shadow protocol 1.0.1.
+"""score_v6_shadow 1.0.1 - the calculation of the score v6 shadow protocol 1.0.2.
 
 Every symbol here is invented (ZZ...). No real share, book or ranking appears.
 
@@ -85,8 +85,8 @@ def universe(n, seed=7):
 
 
 def test_c1_only_the_frozen_protocol(tmp_path):
-    assert PROTO["version"] == "1.0.1" and PROTO["_sha256"] == v6.PROTOCOL_SHA256
-    assert v6.PROTOCOL_SHA256 == "fa2c5d3eab7f0c82f2f69c6e78a6b75422e5860581dd6c384c43d7e46f906dbf"
+    assert PROTO["version"] == "1.0.2" and PROTO["_sha256"] == v6.PROTOCOL_SHA256
+    assert v6.PROTOCOL_SHA256 == "30846f37fa845d45f857595b4be0201cce0104236d3b269a0ee9b2d9fb398221"
     assert "_revision_rules" not in PROTO and "january" not in inspect.getsource(v6).lower()   # no other protocol is opened
     assert list(inspect.signature(v6.load_protocol).parameters) == ["path"]
     changed = tmp_path / "p.json"
@@ -434,7 +434,7 @@ def test_c18_the_seal_and_its_digest():
     assert a["digest"] == b["digest"] and len(a["digest"]) == 64
     c = v6.seal([dict(r, roa=r["roa"] + 0.001) if r["id"] == "ZZ0010.US" else r for r in rows], PROTO, DAY)
     assert c["digest"] != a["digest"]
-    assert (a["scorer_version"], a["protocol_version"], a["protocol_sha256"]) == ("1.0.0", "1.0.1", v6.PROTOCOL_SHA256)
+    assert (a["scorer_version"], a["protocol_version"], a["protocol_sha256"]) == ("1.0.1", "1.0.2", v6.PROTOCOL_SHA256)
     assert a["formation_day"] == a["capture_day"] == DAY and v6.seal(rows, PROTO, DAY, "2027-01-01")["capture_day"] == "2027-01-01"
     with pytest.raises(ValueError, match="its own id"):
         v6.score([rec(1), rec(1)], PROTO, DAY)
@@ -478,4 +478,4 @@ def test_c19_what_the_source_never_reads():
 def test_c20_the_ci_list():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_score_v6_shadow.py \\") == 1 and ci.count("scripts/score_v6_shadow.py") >= 1
-    assert v6.__version__ == "1.0.0" and "VERSION 1.0.0 (2026-12-17)" in (ROOT / "scripts" / "score_v6_shadow.py").read_text(encoding="utf-8")
+    assert v6.__version__ == "1.0.1" and "VERSION 1.0.1 (2026-12-17)" in (ROOT / "scripts" / "score_v6_shadow.py").read_text(encoding="utf-8")

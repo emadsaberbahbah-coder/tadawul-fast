@@ -1,8 +1,8 @@
 {
   "protocol": "TFB score v6 shadow protocol",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "frozen_on": "2026-12-17",
-  "status": "Frozen on 17 Dec 2026, before the first formation and before any v6 score, book or return was computed. Amended to 1.0.1 the same day, still before the first formation. The commit that carries this file is its timestamp; the SHA-256 of this file goes into every result.",
+  "status": "Frozen on 17 Dec 2026, before the first formation and before any v6 score, book or return was computed. Amended to 1.0.1 the same day, still before the first formation, and to 1.0.2 the same day, still before it. The commit that carries this file is its timestamp; the SHA-256 of this file goes into every result.",
   "amendments": [
     {
       "version": "1.0.1",
@@ -25,6 +25,20 @@
         "What a result must carry so that it can be tied to its records."
       ],
       "unchanged": "The four families and their weights, the universe's lines, the books and caps, the baseline, the calendar, the costs, the capital, the test, the vetoes, the verdicts, the checkpoints and the coverage floor."
+    },
+    {
+      "version": "1.0.2",
+      "date": "2026-12-17",
+      "replaces_sha256": "fa2c5d3eab7f0c82f2f69c6e78a6b75422e5860581dd6c384c43d7e46f906dbf",
+      "before": "No formation was sealed (sealing is not armed) and no v6 score, book or return had been computed.",
+      "why": "Research registry 1.0.3 (17 Dec 2026) defines a valid observation: a bar with a close above zero and volume above zero. The provider fills sessions without a trade with zero-volume bars, and the capture read a filler's price as a price: ChatGPT put a zero-volume price of 999 at d-21 among valid prices of 100 and px_d21 and px_high_252 both returned 999. ChatGPT ruled the same day that v6 adopts the registry's definition through its own dated amendment before the first formation, pinned to the registry's bytes, keeping v6's own session windows, eligibility thresholds and calendar, and applied alike to v6, the matched v5 and the pool comparator.",
+      "changes": [
+        "The protocol leans on research registry 1.0.3, pinned by its SHA-256.",
+        "Prices are read from valid observations only. px_d, px_d21, px_d252 and px_high_252 come from them; a session without one carries the last valid price; the first bar a name's session windows need is its first valid observation; the traded close of d is a valid observation on d.",
+        "The definition applies alike to the v6 book, the matched v5 book and the pool comparator: eligibility, missing bars, the exit clock, locked holdings and execution as research registry 1.0.3.",
+        "The binding of production's scoring run, announced as 1.0.2, comes with a later version."
+      ],
+      "unchanged": "The session windows of T1 and T2 (253 and 252 session dates), the eligibility thresholds, the calendar, the four families and their weights, the universe's lines, the books and caps, the baseline, the costs, the capital, the test, the vetoes, the verdicts, the checkpoints and the coverage floor."
     }
   ],
   "purpose": "One target-free score built from four families (v6) is compared on paper with the live score (v5) on the same names, the same book rules, the same execution and the same costs, over 240 sessions. Paper research only: no page, pick or order reads it. A pass buys nothing and cannot restart purchases: what follows a pass is the owner's decision.",
@@ -38,8 +52,8 @@
   "change_rule": "Before the first formation is sealed, a correction is a new version of this file with a new hash and a dated note of what changed and why. After the first seal this protocol cannot change: a changed rule is a new protocol with its own trial. Every result is published, the failures included.",
   "leaves_unchanged": {
     "research_registry": {
-      "version": "1.0.2",
-      "sha256": "a94b0c2cdfd5af6ad50f69d1228bd88e29087b2c11f0643eb5789d619858d5d2"
+      "version": "1.0.3",
+      "sha256": "6060fecc3d52a12abe944374892151e8c1ff875cef88eeff2ce8fb9ebb74d2b5"
     },
     "january_test": "The January test keeps its own protocol, its entry at the open and its own books.",
     "live_scorer": "This protocol changes nothing in core/scoring.py. A repair of its missing-data fault is prepared apart and is switched off by default; the baseline below stays the unrepaired 5.12.0 score."
@@ -129,7 +143,7 @@
           "T1": "P(d-21) / P(d-252) - 1, the score of registry rule B1.",
           "T2": "P(d) divided by the highest P of the 252 sessions ending at d, the score of registry rule B3."
         },
-        "prices": "The registry's adjusted return prices and its missing-bar rules; d is the formation date.",
+        "prices": "The registry's adjusted return prices, read from valid observations only (a close above zero and volume above zero, research registry 1.0.3), and its missing-bar rules; d is the formation date.",
         "sessions": "T1 needs 253 session dates through d, T2 needs 252 (d-251 through d). A name without them lacks the input."
       },
       "quality": {
@@ -405,7 +419,7 @@
     "netting": "Each security is netted once a rebalance.",
     "locked": "A holding that cannot be sold stays in the book at its value, finances nothing and is respected by the caps.",
     "first_and_last": "The entry charges are in the first return. The costs of liquidating every executable position are in the last. A claim that remains is valued under the exit policy.",
-    "conventions": "Executable price, missing bars, locked holdings and exits as research registry 1.0.2."
+    "conventions": "Executable price, missing bars, locked holdings and exits as research registry 1.0.3, for the v6 book, the matched v5 book and the pool comparator alike."
   },
   "cash": "The registry's bill series: the last quote on or before the prior month-end, its monthly proxy accrued evenly over that calendar month's sessions. A 20-session window does not earn a full month. The registry's exceptions for unpaid or provisional proceeds stand.",
   "costs": {
@@ -438,7 +452,7 @@
       "ADVERSE"
     ],
     "base": "D1",
-    "definitions": "As research registry 1.0.2."
+    "definitions": "As research registry 1.0.3."
   },
   "test": {
     "when": "Once, at session 240.",
