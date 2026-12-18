@@ -90,6 +90,13 @@ def unique_object(pairs):
     return result
 
 
+def target_hit(roi: float, target: float) -> bool | None:
+    """Match track_performance.canonical_performance_report for nonzero targets."""
+    if target == 0:
+        return None
+    return roi >= target if target > 0 else roi <= target
+
+
 def check_target(row, witness, roi):
     # Legacy targets may be fractions. Never infer their units from magnitude.
     meta = witness.get("target_schema")
@@ -102,7 +109,7 @@ def check_target(row, witness, roi):
     except (ValueError, TypeError, OverflowError):
         return None
     hit = witness.get("target_achieved_at_horizon")
-    return target if type(hit) is bool and hit == (roi >= target) else None
+    return target if type(hit) is bool and hit == target_hit(roi, target) else None
 
 
 def read_call(row, sym, day, yes):
@@ -129,10 +136,11 @@ def read_call(row, sym, day, yes):
         # belongs in this comparison. Never substitute the latest quote.
         end = date.fromisoformat(w["quote_session"])
         close = timestamp(w["target_session_close"])
-        due = timestamp(w["target_at"]).astimezone(RIYADH).date()
+        target_at = timestamp(w["target_at"])
+        due = target_at.astimezone(RIYADH).date()
         if (due != day + timedelta(days=30) or end < due or end.weekday() >= 5
                 or end != date.fromisoformat(w["target_session"])
-                or end != close.date() or timestamp(w["quote_asof"]) != close):
+                or end != close.date() or close < target_at or timestamp(w["quote_asof"]) != close):
             return "wrong_session"
         # Plausibility checks, not a substitute for a historical exchange calendar.
         # Set unusually long closures aside for independent verification.
@@ -198,7 +206,7 @@ def summarize(rows):
         "target_known": len(targets), "target_unverified": len(rows) - len(targets),
         "target_mean_pct": fmean(c.target for c in targets) if targets else None,
         "actual_same_target_rows_pct": fmean(c.roi for c in targets) if targets else None,
-        "target_met_at_end": sum(c.roi >= c.target for c in targets) if targets else None,
+        "target_met_at_end": sum(target_hit(c.roi, c.target) is True for c in targets) if targets else None,
     }
 
 
@@ -290,7 +298,7 @@ def analyze(records):
     primary, _ = compare(rows)
     origin, common = compare(rows, extra="origin")
     return {
-        "audit_version": "1.0.1",
+        "audit_version": "1.0.2",
         "scope": "Performance_Log / .US / 1M / matured / Entry Final Action INVEST",
         "status": ("insufficient_matched_data" if not primary["selected_matched"] else
                    "partial_selected_coverage" if excluded["YES"] else "descriptive_only"),
@@ -309,6 +317,7 @@ def analyze(records):
             "Units are % and percentage points. Each verified YES receives the mean of all verified NO calls on its Riyadh recording day and actual target quote session.",
             "Same-origin adds Origin Tab. The fixed-subset comparison uses those identical selected rows against all origins. Equal-day means first average gaps within each day.",
             "Unknown flags, insufficient witnesses and off-session prices are excluded and counted. Targets require explicit percentage-point units and a consistent end flag.",
+            "A positive target is met at or above it, a negative target at or below it. Zero targets have no directional verdict. Profitability is counted separately.",
         ],
         "limits": [
             "Logged calls overlap and symbols repeat. The recorded entry price may be stale or unavailable to trade. A selection flag is not a fill.",

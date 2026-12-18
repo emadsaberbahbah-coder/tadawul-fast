@@ -191,3 +191,37 @@ def test_confirmed_ledger_return_counts_as_adjusted_without_the_raw_price_check(
     assert result["selected"]["calls"] == 1 and result["selected"]["adjusted_rows"] == 1
     other = run(row(3, -3, roi_basis="restated", price=200), row(4, 1, yes=False))
     assert other["selected"]["calls"] == 0 and other["exclusions"]["YES"]["unknown_return_basis"] == 1
+
+
+@pytest.mark.parametrize("kind", ["source_quote", "regular_market", "historical_daily_close"])
+def test_summer_close_cannot_precede_the_target_instant(kind):
+    # 20:00 UTC is 23:00 in Riyadh. A later same-day target needs a later session.
+    end = "2024-07-15"
+    stamp = end + "T20:00:00Z"
+    common = dict(offset=166, quote_kind=kind, target_session=end, quote_session=end,
+                  target_session_close=stamp, quote_asof=stamp, hist_bar_date=end)
+    pick = row(1, target_at=end + "T23:00:00+03:00", **common)
+    early = row(2, yes=False, target_at=end + "T23:00:01+03:00", **common)
+    result = run(pick, early)
+    assert result["selected"]["calls"] == 1
+    assert result["exclusions"]["NO"]["wrong_session"] == 1
+    assert result["matched"]["selected_matched"] == 0
+
+
+@pytest.mark.parametrize("target,roi,hit,known,met", [
+    (-4, -5, True, 1, 1), (-4, -4, True, 1, 1), (-4, -3, False, 1, 0),
+    (-4, -5, False, 0, None), (-4, -3, True, 0, None),
+    (4, 4, True, 1, 1), (4, 2, False, 1, 0),
+    (0, 1, None, 0, None), (0, 1, True, 0, None), (0, -1, False, 0, None),
+])
+def test_directional_terminal_target_matches_tracker(target, roi, hit, known, met):
+    # See track_performance.canonical_performance_report. A downside hit is still a loss.
+    pick = row(1, roi, target_achieved_at_horizon=hit,
+               target_schema={"version": 2, "horizon": "1M",
+                              "roi_unit": "percent_points", "basis": "forecast_price"})
+    pick["Target ROI %"] = target
+    result = run(pick, row(2, 1, yes=False))
+    assert result["matched"]["selected_matched"] == 1
+    assert result["selected"]["positive"] == int(roi > 0)
+    assert result["selected"]["target_known"] == known
+    assert result["selected"]["target_met_at_end"] == met
