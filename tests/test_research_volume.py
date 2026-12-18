@@ -314,7 +314,8 @@ class Archive:
             st[e["status"]] = st.get(e["status"], 0) + 1
         dup = [e for e in self.eps if e["role"] == "duplicate"]
         return {"names": len(self.eps), "securities": len({e["security_id"] for e in self.eps}), "status": st,
-                "linked": {"duplicates": len(dup), "combined": sum(1 for e in dup if e.get("combined"))}, "complete": True}
+                "linked": {"duplicates": len(dup), "combined": sum(1 for e in dup if e.get("combined"))}, "complete": True,
+                "clear": st.get("quarantined", 0) == 0}
 
     def tier_of(self, sid):
         return next(e["tier"] for e in self.eps if e["security_id"] == sid and e["role"] in ("canonical", "sole"))
@@ -375,10 +376,11 @@ class Archive:
         if "CURRENT_TIMESTAMP()" in sql:
             return [{"at": AT}]
         if "WHERE r.complete ORDER BY r.decided_at DESC" in sql:
-            text = json.dumps(self.ireport())
+            rep_ = self.ireport()
+            text = json.dumps(rep_)
             return [{"identity_run": RUN, "list_id": LIST, "bound": json.dumps(self.bound), "report": text,
                      "report_sha256": hashlib.sha256(text.encode()).hexdigest(), "config_sha256": rv.ri.CONFIG_SHA256,
-                     "clear": True, "decided_at": "2026-12-18T06:40:00.000000Z"}]
+                     "clear": rep_.get("clear"), "decided_at": "2026-12-18T06:40:00.000000Z"}]
         if "COUNT(DISTINCT ls.symbol) AS n" in sql:
             return [{"n": len(self.eps)}]
         if "WHERE x.volume_run = '" in sql:                      # the read-back of the rows just loaded
@@ -399,9 +401,21 @@ class Archive:
             return [dict(e) for e in self.events]
         if "rw.body_b64" in sql:
             return [dict(r) for r in self.raw]
-        if "SELECT DISTINCT b.symbol" in sql:
-            return [dict(r, symbol=s) for s, rs in self.rows.items() if any(e["symbol"] == s for e in self.events)
-                    for r in rs if r["close"] > 0 and r["volume"] > 0]
+        if "SELECT DISTINCT ser.symbol" in sql:
+            # as the SQL: each valid observation's predecessor on the complete series, THEN the +/-40-day slices
+            out = []
+            for s_, rs in self.rows.items():
+                days = [dt.date.fromisoformat(e["date"]) for e in self.events if e["symbol"] == s_]
+                if not days:
+                    continue
+                valid = [r for r in sorted(rs, key=lambda r: r["date"]) if r["close"] > 0 and r["volume"] > 0]
+                for i, r in enumerate(valid):
+                    prev = valid[i - 1] if i else None
+                    if any(abs((dt.date.fromisoformat(r["date"]) - d).days) <= rv.NEAR_DAYS for d in days):
+                        out.append(dict(r, symbol=s_, prev_date=prev["date"] if prev else None,
+                                        prev_close=prev["close"] if prev else None,
+                                        prev_adj=prev["adj_close"] if prev else None))
+            return out
         if "FROM UNNEST([STRUCT(DATE" in sql:
             want = re.findall(r"DATE '(\d{4}-\d{2}-\d{2})' AS f, '([A-Za-z0-9]+)' AS security_id", sql)
             out = []
@@ -616,7 +630,7 @@ def test_v12_episode_dates_bound_the_observations(monkeypatch, tmp_path):
     assert windows[0]["n_valid"] == 53 and windows[0]["codes"] == ["ZQE.US"]
 
 
-@pytest.mark.parametrize("fault", ["report_sha", "config", "names", "incomplete", "list"])
+@pytest.mark.parametrize("fault", ["report_sha", "config", "names", "incomplete", "list", "clear_column", "clear_report"])
 def test_v12_the_identity_publication_is_verified(monkeypatch, tmp_path, capsys, fault):
     arc = world()
     old = arc.query
@@ -635,6 +649,13 @@ def test_v12_the_identity_publication_is_verified(monkeypatch, tmp_path, capsys,
                 r["report_sha256"] = hashlib.sha256(r["report"].encode()).hexdigest()
             elif fault == "list":
                 r["bound"] = json.dumps(dict(json.loads(r["bound"]), list_id="rl-20200101T000000Z-00000000"))
+            elif fault == "clear_column":                     # the run column says clear, the hashed report does not
+                r["clear"] = True
+            elif fault == "clear_report":                     # the report says clear while it counts a quarantine
+                rep_ = dict(json.loads(r["report"]), clear=True)
+                r["report"] = json.dumps(rep_)
+                r["report_sha256"] = hashlib.sha256(r["report"].encode()).hexdigest()
+                r["clear"] = True
             return [r]
         if fault == "names" and "COUNT(DISTINCT ls.symbol) AS n" in sql:
             return [{"n": len(arc.eps) + 1}]
@@ -680,6 +701,17 @@ def test_v12_a_verified_publication_is_marked_recorded(monkeypatch, tmp_path):
     assert runs[0]["eligibility_rows"] == 4 and runs[0]["splits_rows"] == 1
     assert runs[0]["eligibility_sha256"] == rv.rows_digest(arc.loads[1][1], rv.ELIG_FIELDS)
     assert runs[0]["bound_sha256"] == hashlib.sha256(runs[0]["bound"].encode()).hexdigest()
+
+
+def test_v12_a_jump_is_taken_on_the_complete_series():
+    """R3 (review of 7e57754f): each row carries its predecessor from the complete series; two slices never make a
+    jump, and the NVDA-like case confirms on its own date."""
+    sessions = weekdays(dt.date(2024, 1, 1), 200)
+    rows = [{"date": d, "close": 10.0, "adj_close": 10.0, "volume": 1.0, "prev_date": p, "prev_close": 20.0 if i == 0 else 10.0,
+             "prev_adj": 10.0} for i, (d, p) in enumerate(zip(sessions[150:160], [sessions[100]] + sessions[150:159]))]
+    assert rv.confirmed_dates(rows, [ev(sessions[150], "2/1")], sessions) == {sessions[150]}   # 20 -> 10 at 150
+    flat = [dict(r, prev_close=10.0) for r in rows]
+    assert rv.confirmed_dates(flat, [ev(sessions[150], "2/1")], sessions) == set()
 
 
 def test_v12_rest_text_reads_back_as_written():

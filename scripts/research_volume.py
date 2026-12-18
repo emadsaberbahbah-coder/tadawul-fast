@@ -299,6 +299,10 @@ def split_like(r: Fraction) -> bool:
     return min(r.numerator, r.denominator) <= SPLIT_LIKE_MAX
 
 
+def _no_constant(name: str) -> Any:
+    raise ValueError("a non-JSON constant: " + name)
+
+
 def _no_duplicate_keys(pairs: Sequence[Tuple[str, Any]]) -> Dict[str, Any]:
     keys = [k for k, _ in pairs]
     if len(keys) != len(set(keys)):
@@ -324,12 +328,12 @@ def strict_b64(text: Any) -> Optional[bytes]:
 
 
 def parse_split_body(body: Optional[bytes]) -> Optional[List[Tuple[str, str]]]:
-    """(date, split text) of a raw answer, in order; None unless it is a JSON list of objects with no duplicate key,
-    each with a date YYYY-MM-DD (nothing more) and a split given as text."""
+    """(date, split text) of a raw answer, in order; None unless it is a JSON list of objects with no duplicate key
+    and no non-JSON constant (NaN, Infinity), each with a date YYYY-MM-DD (nothing more) and a split given as text."""
     if body is None:
         return None
     try:
-        data = json.loads(body.decode("utf-8"), object_pairs_hook=_no_duplicate_keys)
+        data = json.loads(body.decode("utf-8"), object_pairs_hook=_no_duplicate_keys, parse_constant=_no_constant)
     except (ValueError, UnicodeDecodeError):
         return None
     if not isinstance(data, list):
@@ -644,14 +648,21 @@ def sql_raw(t: rr.Tables) -> str:
 
 
 def sql_event_rows(t: rr.Tables) -> str:
-    """Valid observations within NEAR_DAYS of each accepted event (date, close, adjusted close, volume), for the
-    price check and the diagnostic."""
-    return f"""WITH {_cov_cte(t)}
-SELECT DISTINCT b.symbol, CAST(b.date AS STRING) AS date, b.close, b.adj_close, b.volume
-FROM {t.ref(rh.TABLE_STOCK_BARS, 'b')} JOIN acc ON acc.symbol = b.symbol AND acc.f.fetch_id = b.fetch_id
-JOIN evs ON evs.symbol = b.symbol AND b.date BETWEEN DATE_SUB(evs.date, INTERVAL {NEAR_DAYS} DAY)
-                                                 AND DATE_ADD(evs.date, INTERVAL {NEAR_DAYS} DAY)
-WHERE b.close > 0 AND b.volume > 0 ORDER BY symbol, date"""
+    """Valid observations within NEAR_DAYS of each accepted event (date, close, adjusted close, volume), each with
+    its PRECEDING valid observation taken on the code's complete ordered series of the accepted fetch BEFORE the
+    date filter (R3, review of 7e57754f: two disjoint slices must never make a jump), for the price check and the
+    diagnostic."""
+    return f"""WITH {_cov_cte(t)},
+ser AS (SELECT b.symbol, b.date, b.close, b.adj_close, b.volume,
+               LAG(b.date) OVER w AS prev_date, LAG(b.close) OVER w AS prev_close, LAG(b.adj_close) OVER w AS prev_adj
+        FROM {t.ref(rh.TABLE_STOCK_BARS, 'b')} JOIN acc ON acc.symbol = b.symbol AND acc.f.fetch_id = b.fetch_id
+        WHERE b.close > 0 AND b.volume > 0 AND b.symbol IN (SELECT symbol FROM evs)
+        WINDOW w AS (PARTITION BY b.symbol, b.fetch_id ORDER BY b.date))
+SELECT DISTINCT ser.symbol, CAST(ser.date AS STRING) AS date, ser.close, ser.adj_close, ser.volume,
+       CAST(ser.prev_date AS STRING) AS prev_date, ser.prev_close, ser.prev_adj
+FROM ser JOIN evs ON evs.symbol = ser.symbol AND ser.date BETWEEN DATE_SUB(evs.date, INTERVAL {NEAR_DAYS} DAY)
+                                                            AND DATE_ADD(evs.date, INTERVAL {NEAR_DAYS} DAY)
+ORDER BY symbol, date"""
 
 
 def _exact_dv(close: str, volume: str) -> str:
@@ -752,6 +763,10 @@ def bind_inputs(query: Callable[[str], List[Dict[str, Any]]], project: str, data
         raise Stop("the identity publication's report or bound inputs cannot be read") from None
     if not ireport.get("complete"):
         raise Stop("the identity publication's report is not complete")
+    rclear, column = ireport.get("clear"), run.get("clear") in (True, "true")
+    quarantined_n = _int(((ireport.get("status") or {}).get("quarantined", 0)))
+    if not isinstance(rclear, bool) or rclear != column or quarantined_n is None or rclear != (quarantined_n == 0):
+        raise Stop("the identity publication's clearance disagrees with its report")
     list_id = _check_list_id(str(run.get("list_id") or ""))
     if str(ib.get("list_id") or "") != list_id:
         raise Stop("the identity publication's bound list is not its list")
@@ -774,18 +789,20 @@ def bind_inputs(query: Callable[[str], List[Dict[str, Any]]], project: str, data
     drift = [] if (iso.get("n"), iso.get("digest")) == (outcomes["n"], outcomes["digest"]) else ["split_outcomes"]
     bound = {"snapshot_at": at, "list_id": list_id, "names": names,
              "identity": {"run": identity_run, "decided_at": run.get("decided_at"), "report_sha256": run.get("report_sha256"),
-                          "config_sha256": ri.CONFIG_SHA256, "clear": run.get("clear") in (True, "true"),
-                          "report": {k: ireport.get(k) for k in ("names", "securities", "status", "linked")}},
+                          "config_sha256": ri.CONFIG_SHA256, "clear": rclear,
+                          "report": {k: ireport.get(k) for k in ("names", "securities", "status", "linked", "clear")}},
              "accepted_bars": {"n": int(now.get("n") or 0), "digest": str(now.get("digest"))},
              "calendar": {"fetch_id": str(cal.get("fetch_id")), "n": int(cal.get("n") or 0), "digest": str(cal.get("digest"))},
              "split_outcomes": outcomes, "drift": drift}
     return t, bound
 
 
-def check_episodes(eps: Sequence[Dict[str, Any]], bound: Dict[str, Any]) -> Tuple[Dict[str, int], Dict[str, str], Set[str]]:
+def check_episodes(eps: Sequence[Dict[str, Any]], bound: Dict[str, Any]) -> Tuple[Dict[str, int], Dict[str, str], Set[str],
+                                                                               Dict[str, Set[str]]]:
     """R2: the roster must be the identity publication's, one valid mapping a code, one canonical or sole code a
     security with a known tier, combined histories only across a verified link. Returns tier, label (the canonical or
-    sole code) and the quarantined securities."""
+    sole code), the quarantined securities and the codes each security may draw on (its canonical or sole code and
+    the duplicates combined across a verified bridge)."""
     if not eps:
         raise Stop("the identity publication has no episodes")
     syms = [str(e.get("symbol")) for e in eps]
@@ -807,6 +824,7 @@ def check_episodes(eps: Sequence[Dict[str, Any]], bound: Dict[str, Any]) -> Tupl
     tier: Dict[str, int] = {}
     label: Dict[str, str] = {}
     quarantined: Set[str] = set()
+    codes: Dict[str, Set[str]] = {}
     for e in eps:
         sid, role = str(e["security_id"]), str(e.get("role"))
         vf, vt = e.get("valid_from"), e.get("valid_to")
@@ -820,9 +838,12 @@ def check_episodes(eps: Sequence[Dict[str, Any]], bound: Dict[str, Any]) -> Tupl
             if t_ is None:
                 raise Stop("a security's tier is not known")
             tier[sid], label[sid] = t_, str(e["symbol"])
+            codes.setdefault(sid, set()).add(str(e["symbol"]))
         elif role == "duplicate":
             if str(e.get("status")) != "linked" and e.get("combined") in (True, "true"):
                 raise Stop("a combined duplicate is not linked")
+            if e.get("combined") in (True, "true"):
+                codes.setdefault(sid, set()).add(str(e["symbol"]))
         else:
             raise Stop("an episode has a role this script cannot read")
         if e.get("status") == "quarantined":
@@ -830,13 +851,13 @@ def check_episodes(eps: Sequence[Dict[str, Any]], bound: Dict[str, Any]) -> Tupl
     for e in eps:
         if str(e["security_id"]) not in label:
             raise Stop("a security has no canonical or sole code")
-    return tier, label, quarantined
+    return tier, label, quarantined, codes
 
 
 def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]],
            forms_override: Optional[Sequence[str]] = None) -> Dict[str, Any]:
     run, list_id = bound["identity"]["run"], bound["list_id"]
-    tier_of, label_of, quarantined = check_episodes(query(sql_episodes(t, run, list_id)), bound)
+    tier_of, label_of, quarantined, codes_of = check_episodes(query(sql_episodes(t, run, list_id)), bound)
     cov_rows = query(sql_coverage(t))
     coverage = {str(r["symbol"]): ("complete" if r.get("complete") in (True, "true") else "unknown") for r in cov_rows}
     if len(coverage) != len(cov_rows):
@@ -867,8 +888,10 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     rows: Dict[str, List[Dict[str, Any]]] = {}
     if events:
         for r in query(sql_event_rows(t)):
-            rows.setdefault(str(r["symbol"]), []).append({"date": str(r["date"]), "close": ri._num(r.get("close")),
-                                                         "adj_close": ri._num(r.get("adj_close")), "volume": ri._num(r.get("volume"))})
+            rows.setdefault(str(r["symbol"]), []).append({
+                "date": str(r["date"]), "close": ri._num(r.get("close")), "adj_close": ri._num(r.get("adj_close")),
+                "volume": ri._num(r.get("volume")), "prev_date": str(r["prev_date"]) if r.get("prev_date") else None,
+                "prev_close": ri._num(r.get("prev_close")), "prev_adj": ri._num(r.get("prev_adj"))})
     sessions = [str(r["date"]) for r in query(ri.sql_sessions(t))]
     if len(sessions) != int(bound["calendar"]["n"]) or ri.sessions_digest(sessions) != bound["calendar"]["digest"]:
         raise Stop("the exchange calendar read is not the bound one")
@@ -899,17 +922,19 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
         for r in query(sql_reason_counts(t, run, list_id, batch)):
             key = (str(r["reason"]), _int(r.get("tier")))
             reasons[str(r["f"])][key] = reasons[str(r["f"])].get(key, 0) + int(r["n"])
-        got: Dict[str, int] = {f: 0 for f in batch}
+        got: Dict[str, Dict[Any, int]] = {f: {} for f in batch}
         for r in query(sql_candidates(t, run, list_id, batch)):
             f, sid = str(r["f"]), str(r["security_id"])
             if f not in got:
                 raise Stop("a candidate row names a formation that was not asked")
-            got[f] += 1
             if sid not in tier_of:
                 raise Stop("a candidate is absent from the identity mappings")
             if _int(r.get("tier")) != tier_of[sid]:
                 raise Stop("a candidate's tier disagrees with its canonical code's")
             codes = read_codes(r.get("codes"))
+            if not set(codes) <= codes_of[sid]:
+                raise Stop("a candidate's codes are not its security's")
+            got[f][tier_of[sid]] = got[f].get(tier_of[sid], 0) + 1
             c = {"security_id": sid, "symbol": label_of[sid], "tier": tier_of[sid],
                  "naive": exact_decimal(r.get("naive")), "n_valid": int(r["n_valid"]), "codes": codes}
             state = window_state(codes, plans, str(r.get("first_d") or start_of[f]), start_of[f], f)
@@ -922,8 +947,9 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
                 need.append((f, sid))
             cands[f].append(c)
         for f in batch:
-            if got[f] != sum(n for (reason, _), n in reasons[f].items() if reason == "candidate"):
-                raise Stop("the candidate rows do not equal the independent count of candidates")
+            want = {tr: n for (reason, tr), n in reasons[f].items() if reason == "candidate" and n}
+            if {tr: n for tr, n in got[f].items() if n} != want:
+                raise Stop("the candidate rows do not equal the independent count of candidates, tier by tier")
     detail: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for i in range(0, len(need), DETAIL_BATCH):
         for r in query(sql_windows(t, run, list_id, need[i:i + DETAIL_BATCH])):
@@ -979,10 +1005,24 @@ def confirmed_dates(rows: Sequence[Dict[str, Any]], events: Sequence[Dict[str, A
     matched by a jump whose implied factor close(prev)/close(d) x adj(d)/adj(prev) lies within 2% of new/old and whose
     exchange session lies within three sessions of the event's, one to one, nearest first. R3: only a jump that no
     adjustment cannot explain (|ln implied| above the 2% band) can confirm, and only an event with a valid observation
-    before its session and one on or after it."""
+    before its session and one on or after it.
+    Review of 7e57754f: each row's predecessor is its preceding valid observation on the code's COMPLETE series
+    (prev_date, prev_close, prev_adj from the query); a list without those fields is taken as a complete series.
+    Observations count only on actual exchange sessions of the bound calendar - a Saturday bar never provides the
+    Monday side of a split. Only event dates roll forward to their session."""
+    pos = {d: i for i, d in enumerate(sessions)}
+    obs: List[Tuple[Optional[int], Any, Any, Optional[int], Any, Any]] = []
+    for i, x in enumerate(rows):
+        if "prev_date" in x:
+            pd, pc, pa = x.get("prev_date"), x.get("prev_close"), x.get("prev_adj")
+        elif i > 0:
+            pd, pc, pa = rows[i - 1].get("date"), rows[i - 1].get("close"), rows[i - 1].get("adj_close")
+        else:
+            pd = pc = pa = None
+        obs.append((pos.get(str(x["date"])), x.get("close"), x.get("adj_close"),
+                    pos.get(str(pd)) if pd is not None else None, pc, pa))
+    have = {k for k, *_ in obs if k is not None} | {pk for *_, pk, _pc, _pa in obs if pk is not None}
     evs = []
-    at = [ri._session_at(sessions, str(x["date"])) for x in rows]
-    have = [k for k in at if k is not None]
     for e in events:
         r = parse_ratio(e.get("split"), e.get("new_shares"), e.get("old_shares"))
         if r is None:
@@ -992,16 +1032,16 @@ def confirmed_dates(rows: Sequence[Dict[str, Any]], events: Sequence[Dict[str, A
             continue
         evs.append((str(e["date"])[:10], r, k))
     cand: List[Tuple[int, float, int, int]] = []
-    for i in range(1, len(rows)):
-        c0, c1 = rows[i - 1].get("close"), rows[i].get("close")
-        a0, a1 = rows[i - 1].get("adj_close"), rows[i].get("adj_close")
-        if not (c0 and c1 and a0 and a1 and c0 > 0 and c1 > 0 and a0 > 0 and a1 > 0) or at[i] is None:
+    for i, (k1, c1, a1, k0, c0, a0) in enumerate(obs):
+        if k1 is None or k0 is None or k0 >= k1:
+            continue
+        if not (c0 and c1 and a0 and a1 and c0 > 0 and c1 > 0 and a0 > 0 and a1 > 0):
             continue
         implied = (c0 / c1) * (a1 / a0)
         if abs(math.log(implied)) <= ri.FACTOR_LN:
             continue                                        # indistinguishable from no adjustment
         for j, (d, r, k) in enumerate(evs):
-            dist = abs(at[i] - k)
+            dist = abs(k1 - k)
             diff = abs(math.log(implied) - math.log(float(r)))
             if dist <= ri.LOCATE and diff <= ri.FACTOR_LN:
                 cand.append((dist, diff, j, i))
@@ -1154,12 +1194,36 @@ def rows_digest(rows: Sequence[Dict[str, Any]], fields: Sequence[str]) -> str:
     return sha_text("\n".join(lines))
 
 
+RUN_FIELDS = tuple(f["name"] for f in SCHEMA_RUNS if f["name"] != "volume_run")
+_TIMESTAMPS = ("decided_at", "snapshot_at")
+
+
 def sql_readback(project: str, dataset: str, table: str, run: str, fields: Sequence[str]) -> str:
     if not re.fullmatch(r"rv-\d{8}T\d{6}Z-[0-9a-f]{8}", run):
         raise Stop("the run id is not one this script makes")
-    cols = ", ".join(f"CAST(x.{k} AS STRING) AS {k}" if k in ("date", "bars_day", "formation_date") else f"x.{k}"
-                     for k in fields)
+
+    def col(k: str) -> str:
+        if k in ("date", "bars_day", "formation_date"):
+            return f"CAST(x.{k} AS STRING) AS {k}"
+        if k in _TIMESTAMPS:
+            return f"FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', x.{k}, 'UTC') AS {k}"
+        return f"x.{k}"
+    cols = ", ".join(col(k) for k in fields)
     return f"SELECT x.volume_run, {cols} FROM `{project}.{dataset}.{table}` AS x WHERE x.volume_run = '{run}'"
+
+
+def verify_run_row(back: Sequence[Dict[str, Any]], row: Dict[str, Any]) -> None:
+    """R5 (review of 7e57754f): the whole manifest read back - every field equal to the one written, and the bound
+    and report bodies hashing to their columns - or the publication is not valid."""
+    if len(back) != 1:
+        raise Stop("the run row read back is not the one written: the publication is not valid")
+    b = back[0]
+    for k in ("volume_run",) + RUN_FIELDS:
+        if _norm(b.get(k)) != _norm(row.get(k)):
+            raise Stop("the run row read back is not the one written: the publication is not valid")
+    if sha_text(str(b.get("bound"))) != str(b.get("bound_sha256")) or \
+            sha_text(str(b.get("report"))) != str(b.get("report_sha256")):
+        raise Stop("the run row read back does not hash to its own columns: the publication is not valid")
 
 
 def write(session: Any, project: str, dataset: str, location: str, res: Dict[str, Any], report: Dict[str, Any],
@@ -1202,9 +1266,7 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
            "code_commit": rh._env("GITHUB_SHA") or None, "run_id": run_id or None}
     asd.load(session, project, dataset, location, TABLE_RUNS, None, [row], run_id, schema=SCHEMA_RUNS,
              disposition="WRITE_APPEND")
-    back = rq(sql_readback(project, dataset, TABLE_RUNS, run, ("report_sha256", "splits_sha256", "eligibility_sha256")))
-    if len(back) != 1 or any(str(back[0].get(k)) != str(row[k]) for k in ("report_sha256", "splits_sha256", "eligibility_sha256")):
-        raise Stop("the run row read back is not the one written: the publication is not valid")
+    verify_run_row(rq(sql_readback(project, dataset, TABLE_RUNS, run, RUN_FIELDS)), row)
     _out(f"recorded run {run}: {len(srows)} split checks, {len(erows)} formation rows, read back and verified")
     return run
 

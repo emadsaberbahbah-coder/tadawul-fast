@@ -119,6 +119,29 @@ the event. A large name with a spin-off will therefore be a contender for every 
 withholds clearance. The way out is to bound such a name's median between its two treatments (factor applied or not) and
 treat it as a contender only when that interval straddles the cutoff. This was proposed to ChatGPT, not built.
 
+## ChatGPT's recheck of 7e57754f (HOLD: 9 of 10 new regressions failed)
+
+ChatGPT sent its zip `TFB_1299_7e57754f_review.zip` (SHA-256 07aea6c4...85ccdd28). It contains
+`tests/test_research_volume_review_7e57754f.py` (received with SHA-256 581c92fc...). Its README asks for one change if the event query
+starts computing predecessors in SQL: update the adapter in `test_disjoint_price_windows_cannot_create_a_jump`. That one adapter
+was updated as asked. It now asserts that the late event's row carries its true predecessor from the complete series. Every
+assertion is unchanged.
+
+| Ref | Defect | Fix |
+|---|---|---|
+| R2 | The candidate count matched in total while the tiers changed, e.g. (2, 2) became (1, 3). | Candidate rows must equal the independent count tier by tier, per formation. |
+| R2 | A security drew on another security's code, borrowing its split chain. | Every code of a candidate must be its security's own: canonical or sole, or a combined duplicate. |
+| R2 | The run column's `clear` could override the hashed report. | The report's `clear` must be a boolean equal to the column and to "no quarantined episode". Otherwise the run stops. |
+| R3 | Two disjoint ±40-day slices made a second 2:1 jump. | The event query takes each row's predecessor with `LAG` on the code's complete accepted series before the date filter. The matcher uses those predecessors and counts only observations on actual bound sessions, so a Saturday bar never confirms a Monday event. Checked live: NVDA's 2024-06-10 row has predecessor 2024-06-07 and implied factor 10.000000007. |
+| R3 | `NaN` was accepted in an extra JSON field. | `parse_constant` rejects NaN and ±Infinity. |
+| R5 | A changed `bound_sha256`, report body or `clear` flag still read back as recorded. | The whole run row is read back. Every field must equal the one written, and the bound and report bodies must hash to their columns. |
+
+Totals: 53 + 33 + 10 = 96 tests in this PR's three files.
+
+Spin-off intervals (ChatGPT agreed, as a separate prospective change): bound each uncertain factor between 1 and 1/r,
+take the 32nd of 63 at both ends, decide membership jointly (weakest selected lower bound against the strongest excluded
+upper bound, with the alphabetical tie-break), store both bounds, and carry the uncertainty into Track B's ties (B6).
+
 ## Not yet
 
 - Step 3 (`research_identity`) has not published yet, so this step stops with "an input table is not there yet" until it does.
