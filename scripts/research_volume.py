@@ -25,8 +25,9 @@ THE INPUTS ARE BOUND (ChatGPT, 18 Dec 2026, item 1)
 THE RECONSTRUCTION (items 2 and 3, as amended)
   coverage    a code's split list is complete only when its latest finished splits fetch is 'ok' and was fetched at or
               after its accepted bars. 'no_data', quarantined, failed, missing or stale: unknown (ChatGPT item C).
-  ratio       new/old as an exact fraction from the text the provider gave, equal to the stored numbers and to the
-              archived raw answer; anything else leaves the code unresolved.
+  ratio       new/old as an exact fraction from the text the provider gave, equal to the stored numbers. The stored
+              list must equal the archived raw answer exactly - an empty list an empty answer; a list that does not
+              makes the code's coverage unknown (Codex P2 on #1299: its stored dates cannot bound what is missing).
   chain       S(d) = the product of the ratios of the code's events dated after d and before the accepted bar
               fetch's UTC day. An event dated after that day is a future event: the stored volume cannot carry it,
               so it is left out. An event on that day is ambiguous: the sessions before it are unresolved.
@@ -44,7 +45,8 @@ ONE SECURITY A SESSION (item 4)
   verified bridge. One code a session; volumes are never summed. Price and volume come from the same code.
 
 ELIGIBILITY (item 5; registry 1.0.4, track_b)
-  formations  the last stored SPY session of each month, December 2004 to October 2026 (263).
+  formations  the last stored SPY session of each month, December 2004 to October 2026 (263); a calendar that does
+              not cover every one of those months never certifies (Codex P2 on #1299).
   universes   MAIN = tier 1, WIDE = tiers 1 and 2 (of the security's canonical or sole code).
   a name      needs a valid observation on the formation date, at least 253 valid observations up to it, a close as
               traded of 5.00 USD or more on it, a valid observation on at least 50 of the 63 sessions ending at it,
@@ -308,6 +310,16 @@ def formations(sessions: Sequence[str], first: str = FIRST_FORMATION, last: str 
     return [by[m] for m in sorted(by) if first <= m <= last]
 
 
+def expected_months(first: str = FIRST_FORMATION, last: str = LAST_FORMATION) -> List[str]:
+    """Every month the registry's formations must cover (Codex P2 on #1299: a truncated calendar must not certify)."""
+    y, m = int(first[:4]), int(first[5:7])
+    out = []
+    while f"{y:04d}-{m:02d}" <= last:
+        out.append(f"{y:04d}-{m:02d}")
+        y, m = (y + 1, 1) if m == 12 else (y, m + 1)
+    return out
+
+
 def median63(values: Sequence[Fraction], n_valid: int) -> Fraction:
     """The 32nd of the 63 window values in order, the 63 - n_valid sessions without a valid observation counting as 0."""
     zeros = WINDOW - n_valid
@@ -402,9 +414,11 @@ def sql_events(t: rr.Tables) -> str:
 
 
 def sql_raw(t: rr.Tables) -> str:
-    """The archived raw pages of the accepted splits fetches that hold events."""
+    """The archived raw pages of every complete code's accepted splits fetch - an empty list must be an empty raw
+    answer too (Codex P2 on #1299)."""
     return (f"WITH {_cov_cte(t)}\nSELECT rw.fetch_id, rw.page, rw.body_b64 FROM {t.ref(REF_RAW, 'rw')} "
-            "WHERE rw.outcome = 'accepted' AND rw.fetch_id IN (SELECT DISTINCT fetch_id FROM evs) ORDER BY rw.fetch_id, rw.page")
+            "WHERE rw.outcome = 'accepted' AND rw.fetch_id IN (SELECT split_fetch FROM cov WHERE complete) "
+            "ORDER BY rw.fetch_id, rw.page")
 
 
 def sql_event_rows(t: rr.Tables) -> str:
@@ -555,7 +569,15 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     if any(s not in fetch_of for s in events):
         raise Stop("an event belongs to a code whose split list is not complete")
     with_events = sorted(events)
-    raw_good = check_raw(events, {s: fetch_of[s] for s in with_events}, query(sql_raw(t))) if with_events else set()
+    # Codex P2 on #1299: the raw answer is checked for every complete code; a list that does not equal its raw
+    # answer makes the code's coverage unknown - its stored event dates cannot bound what is missing.
+    raw_good = check_raw(events, fetch_of, query(sql_raw(t))) if fetch_of else set()
+    raw_mismatch = 0
+    for sym in list(fetch_of):
+        if sym not in raw_good:
+            coverage[sym] = "unknown"
+            del fetch_of[sym]
+            raw_mismatch += 1
     rows: Dict[str, List[Dict[str, Any]]] = {}
     if with_events:
         for r in query(sql_event_rows(t)):
@@ -624,8 +646,10 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
             d = decide_formation(cands[f], tiers)
             d["counts"]["excluded"] = {k: v for k, v in sorted(reasons[f].items()) if k != "candidate"}
             out_f.append({"formation_date": f, "universe": uni, **d})
+    months = sorted({f[:7] for f in forms})
     return {"plans": plans, "split_rows": split_rows, "formations": out_f, "coverage": coverage,
-            "quarantined": len(quarantined)}
+            "quarantined": len(quarantined), "raw_mismatch": raw_mismatch,
+            "range_ok": months == expected_months()}
 
 
 def confirmed_dates(rows: Sequence[Dict[str, Any]], events: Sequence[Dict[str, Any]], sessions: Sequence[str]) -> Set[str]:
@@ -707,7 +731,9 @@ def make_report(res: Dict[str, Any], bound: Dict[str, Any]) -> Dict[str, Any]:
                           "naive_only_max": max((x["counts"]["naive_only"] for x in xs), default=0)}
                       for u, xs in by_uni.items()},
     }
-    rep["complete"] = (bool(forms) and len(forms) == len(UNIVERSES) * rep["formations"]
+    rep["formation_range"] = {"complete": bool(res.get("range_ok")), "expected": len(expected_months())}
+    rep["raw_mismatch_codes"] = int(res.get("raw_mismatch") or 0)
+    rep["complete"] = (bool(res.get("range_ok")) and bool(forms) and len(forms) == len(UNIVERSES) * rep["formations"]
                        and all(x["counts"]["members"] == min(TOP, x["counts"]["resolved"]) for x in forms)
                        and all(s["treatment"] in ("applied", "future", "same_day", "unconfirmed", "unreadable")
                                for s in res["split_rows"]))

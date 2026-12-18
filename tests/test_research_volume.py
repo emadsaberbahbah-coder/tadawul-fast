@@ -368,7 +368,8 @@ def world():
            for s in ("ZQA.US", "ZQB.US", "ZQD.US", "ZQE.US", "ZQF.US", "ZQG.US")] + \
           [{"symbol": "ZQC.US", "bars_day": "2026-12-17", "split_fetch": "sp-c", "split_status": "no_data", "complete": False}]
     events = [{"symbol": "ZQA.US", "date": split, "split": "2/1", "new_shares": 2.0, "old_shares": 1.0, "fetch_id": "sp-ZQA.US"}]
-    raw = [{"fetch_id": "sp-ZQA.US", "page": 0, "body_b64": b64([{"date": split, "split": "2/1"}])}]
+    raw = [{"fetch_id": "sp-ZQA.US", "page": 0, "body_b64": b64([{"date": split, "split": "2/1"}])}] + \
+          [{"fetch_id": "sp-" + s, "page": 0, "body_b64": b64([])} for s in ("ZQB.US", "ZQD.US", "ZQE.US", "ZQF.US", "ZQG.US")]
     gap = set(S[380:390])
     rows = {"ZQA.US": series(S, close=40.0, vol=50000.0, split_at=split),      # adjusted volume: pre-split doubled
             "ZQB.US": series(S, close=10.0, vol=90000.0),
@@ -388,6 +389,8 @@ def run(monkeypatch, arc, tmp_path, *args):
     monkeypatch.setattr(rv.asd, "ensure_table", lambda *a, **k: arc.ensured.append(a[3]) or False)
     monkeypatch.setattr(rv.asd, "load", lambda s, p, d, loc, table, day, rows, run_id, **k: arc.loads.append((table, rows)) or len(rows))
     monkeypatch.setattr(rv, "formations", lambda sessions, *a, **k: list(FORMS))
+    if not getattr(arc, "truncated", False):
+        monkeypatch.setattr(rv, "expected_months", lambda *a, **k: sorted({f[:7] for f in FORMS}))
     out = tmp_path / "r.json"
     rc = rv.main(["--out", str(out), *args], session=object())
     return rc, (json.loads(out.read_text()) if out.exists() else None)
@@ -442,12 +445,36 @@ def test_v10_missing_input_table_stops(monkeypatch, tmp_path, capsys):
 
 def test_v10_raw_mismatch_leaves_the_code_unresolved(monkeypatch, tmp_path):
     arc = world()
-    arc.raw = [{"fetch_id": "sp-ZQA.US", "page": 0, "body_b64": b64([{"date": SESSIONS[370], "split": "3/1"}])}]
+    arc.raw[0] = {"fetch_id": "sp-ZQA.US", "page": 0, "body_b64": b64([{"date": SESSIONS[370], "split": "3/1"}])}
     rc, rep = run(monkeypatch, arc, tmp_path, "--write")
     assert rc == 0 and rep["events"]["treatment"] == {"unreadable": 1}
     elig = {(r["formation_date"], r["universe"]): r for r in arc.loads[1][1]}
     assert "RSA" not in {m[0] for m in json.loads(elig[(FORMS[0], "MAIN")]["members"])}
     assert json.loads(elig[(FORMS[0], "MAIN")]["counts"])["contenders"] == 3
+    assert rep["coverage"] == {"complete": 5, "unknown": 2} and rep["raw_mismatch_codes"] == 1
+
+
+def test_v10_a_split_missing_from_the_stored_list_makes_the_code_unknown(monkeypatch, tmp_path):
+    """Codex P2 on #1299: a raw answer holding a split the stored list lacks (here: none stored) - the stored event
+    dates cannot bound what is missing, so the whole code is unknown."""
+    arc = world()
+    i = [r["fetch_id"] for r in arc.raw].index("sp-ZQB.US")
+    arc.raw[i] = {"fetch_id": "sp-ZQB.US", "page": 0, "body_b64": b64([{"date": "2020-01-02", "split": "10/1"}])}
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0 and rep["raw_mismatch_codes"] == 1
+    elig = {(r["formation_date"], r["universe"]): r for r in arc.loads[1][1]}
+    assert "RSB" not in {m[0] for m in json.loads(elig[(FORMS[1], "WIDE")]["members"])}
+    assert json.loads(elig[(FORMS[1], "WIDE")]["counts"])["contenders"] == 3
+
+
+def test_v10_a_truncated_formation_range_never_certifies(monkeypatch, tmp_path):
+    """Codex P2 on #1299: formations that do not cover December 2004 to October 2026 are not complete."""
+    arc = world()
+    arc.truncated = True
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0 and rep["formation_range"] == {"complete": False, "expected": 263}
+    assert rep["complete"] is False and rep["clear"] is False
+    assert rv.expected_months()[0] == "2004-12" and rv.expected_months()[-1] == "2026-10" and len(rv.expected_months()) == 263
 
 
 def test_v10_switch_off(monkeypatch, tmp_path):

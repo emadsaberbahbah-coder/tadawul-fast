@@ -86,6 +86,15 @@ A name whose window touches an unresolved session is a **contender**. It is neve
   - a raw mismatch;
 - the registry check, the pin, the workflow and CI.
 
+## Codex review of 0c4064fb
+
+Codex raised two findings, both rated P2. Both are now fixed:
+
+1. **A split list that disagrees with its archived raw answer.** The stored event dates cannot bound what is missing from the list, so in that case the code's split coverage becomes unknown. Every complete code is now checked against its raw answer, and an empty stored list must match an empty raw answer.
+2. **Formations that do not cover December 2004 to October 2026.** If the 263 formations are not all there, the run is reported neither complete nor clear.
+
+Both findings have their own tests; the suite is now 38 tests.
+
 ## Not yet
 
 - Step 3 (`research_identity`) has not published yet, so this step stops with "an input table is not there yet" until it does.
