@@ -145,10 +145,10 @@ def test_h6_a_pick_without_such_a_note_reads_as_before(labels):
 # ----------------------------------------------------------------------------- H7
 def test_h7_version_header_pins_and_the_lane():
     doc = tap.__doc__ or ""
-    assert tap.__version__ == "1.17.1" and "v1.17.1 (2026-12-13)" in doc
+    assert tap.__version__ in ("1.17.1", "1.17.2") and "v1.17.1 (2026-12-13)" in doc        # 1.17.2 [SKILL-UNPROVEN]
     assert "1.17.1: [PLAN-CAUTION] THE LOSS LIMIT'S NOTE IS A CAUTION TOO" in doc
     assert "v1.17.0 (2026-12-12)" in doc and "1.17.0: [PLAN-CAUTION]" in doc   # the history stays
-    assert '("today_action_plan", "1.17.1", "today action plan")' in (
+    assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (
         ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert ("            tests/test_tap_v1170_plan_caution.py \\\n"

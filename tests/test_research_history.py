@@ -1,4 +1,4 @@
-"""research_history 1.0.1 - the long price record that rules are tested on.
+"""research_history 1.0.2 - the long price record that rules are tested on.
 
 Every symbol here is invented (ZQ...). No real share appears, and nothing is ranked.
 
@@ -152,6 +152,20 @@ class Store:
         syms = [r for r in self.tables.get(rh.TABLE_SYMBOLS, []) if r["track"] == "stock"]
         done = sorted({(r["track"], r["symbol"]) for r in self.tables.get(rh.TABLE_FETCHES, [])
                        if r["status"] in ("ok", "no_data")})
+        if "status = 'unreadable'" in sql:
+            # Exercise the grouping and ordering rather than duplicating the policy in this fake.
+            import sqlite3
+            db = sqlite3.connect(":memory:")
+            db.row_factory = sqlite3.Row
+            try:
+                table = "`p.d.research_fetches`"
+                names = "track symbol fetch_id status answer_sha256 fetched_at".split()
+                db.execute(f"CREATE TABLE {table} (" + ",".join(names) + ")")
+                db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?,?,?)",
+                               [[r.get(n) for n in names] for r in self.tables.get(rh.TABLE_FETCHES, [])])
+                return [dict(row) for row in db.execute(sql.replace("COUNTIF(", "SUM("))]
+            finally:
+                db.close()
         if sql.startswith("SELECT COUNT(*) AS n FROM (SELECT DISTINCT track, symbol"):
             assert "status IN ('ok', 'no_data')" in sql and rh.TABLE_FETCHES in sql
             return [{"n": str(len(done))}]
@@ -586,7 +600,7 @@ def test_r19_the_log_names_no_symbol(store, capsys):
     store.go(write=True)
     store.go(c=cfg(max_minutes=1), clock=Clock(step=60.0), write=True, track="stocks")
     err = capsys.readouterr().err
-    assert err.count("[research_history v1.0.1]") >= 8
+    assert err.count("[research_history v1.0.2]") >= 8
     for code in ALL + TIER2 + ["ZQP", "ZQE", "ZQW"]:
         assert code not in err
 
@@ -627,9 +641,9 @@ def test_r20_the_switch_a_missing_key_and_the_limit(monkeypatch, capsys):
 
 # --------------------------------------------------------------------------- R21
 def test_r21_pin_workflow_and_append_only_source():
-    assert rh.__version__ == "1.0.1"
+    assert rh.__version__ == "1.0.2"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_history", "1.0.1",' in pins
+    assert '("research_history", "1.0.2",' in pins
     src = (ROOT / "scripts" / "research_history.py").read_text(encoding="utf-8")
     for word in ("WRITE_TRUNCATE", "DELETE FROM", "DROP TABLE", "TRUNCATE TABLE", "CREATE OR REPLACE", "MERGE INTO",
                  "UPDATE `"):
@@ -737,3 +751,29 @@ def test_r25_the_volume_is_described_as_the_provider_gives_it():
     assert vol == {"name": "volume", "type": "FLOAT", "mode": "NULLABLE",
                    "description": "Provider-reported volume; split-adjustment basis verified separately."}
     assert [f["description"] for f in rh.SCHEMA_BARS if f["name"] == "close"] == ["as traded"]
+
+
+# --------------------------------------------------------------------------- R22 (1.0.2)
+def test_r22_the_same_unusable_answer_twice_stays_outstanding(store, capsys, monkeypatch):
+    odd = lambda: FakeSource({"ZQA": '"NA"', "ZQB": '{"error": "x"}'})  # noqa: E731
+    assert store.go(odd(), write=True) == 0
+    assert store.go(odd(), write=True) == 0
+    capsys.readouterr()
+    monkeypatch.setattr(rh, "RETRY_NAMES_PER_RUN", 1)
+    third = odd()
+    assert store.go(third, write=True) == 0 and third.read() == ["ZQA"]
+    err = capsys.readouterr().err
+    assert "2 repeatedly unreadable" in err and "2 names left" in err
+    # Advance the last attempt for A and verify that B goes first.
+    fetches(store)[-1]["fetched_at"] = rh.stamp(NOW + dt.timedelta(minutes=1))
+    fourth = FakeSource()
+    assert store.go(fourth, write=True) == 0 and fourth.read() == ["ZQB"]
+    fifth = FakeSource()
+    assert store.go(fifth, write=True) == 0 and fifth.read() == ["ZQA"]
+
+
+def test_r22_an_answer_that_changes_is_read_again(store):
+    assert store.go(FakeSource({"ZQA": '"NA"'}), write=True) == 0
+    assert store.go(FakeSource({"ZQA": '"N/A"'}), write=True) == 0           # unreadable twice, different bytes
+    again = FakeSource({"ZQA": '"NA"'})
+    assert store.go(again, write=True) == 0 and again.read() == ["ZQA"]       # not settled: read again
