@@ -297,7 +297,8 @@ def test_r2_the_workflows_base64_credentials_are_read(monkeypatch, tmp_path):
             return "creds"
 
     import types
-    fake_gspread = types.SimpleNamespace(authorize=lambda c: types.SimpleNamespace(open_by_key=lambda k: ("book", k)))
+    # 1.2.1: the workbook may be opened with sheets_backoff's client (http_client=...), whichever gspread is loaded
+    fake_gspread = types.SimpleNamespace(authorize=lambda c, **kw: types.SimpleNamespace(open_by_key=lambda k: ("book", k)))
     sa = types.ModuleType("google.oauth2.service_account")
     sa.Credentials = Creds
     monkeypatch.setitem(sys.modules, "gspread", fake_gspread)

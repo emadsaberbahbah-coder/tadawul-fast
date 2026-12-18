@@ -103,8 +103,42 @@ def test_w6_apply_writes_the_repair_and_the_scorer_check_reads_clean(monkeypatch
 
 
 def test_w7_version_and_ci():
-    assert rca.SCRIPT_VERSION == "1.2.0"
+    assert rca.SCRIPT_VERSION == "1.2.1"
     src = (ROOT / "scripts/repair_corporate_actions.py").read_text(encoding="utf-8")
     assert "VERSION 1.2.0" in src and "TFB_CA_WITNESS_BASIS" in src
     wf = (ROOT / ".github/workflows/corporate_actions.yml").read_text(encoding="utf-8")
     assert "TFB_CA_WITNESS_BASIS: ${{ vars.TFB_CA_WITNESS_BASIS }}" in wf
+
+
+@pytest.mark.parametrize("switch,backoff", [("", True), ("off", False)])
+def test_w8_the_workbook_is_opened_with_the_quota_backoff_client(monkeypatch, tmp_path, switch, backoff):
+    """1.2.1 [SHEETS-BACKOFF]: run 50259207074 ended red on one HTTP 429 at its first read; the script now opens the
+    workbook with scripts/sheets_backoff's client (TFB_SHEETS_BACKOFF=off: the plain client, as 1.2.0)."""
+    import gspread
+    from google.oauth2 import service_account
+    from scripts import sheets_backoff
+    seen = {}
+
+    class Client:
+        def open_by_key(self, key):
+            seen["key"] = key
+            return "book"
+
+    def authorize(creds, **kw):
+        seen["kw"] = kw
+        return Client()
+
+    key = tmp_path / "sa.json"
+    key.write_text("{}", encoding="utf-8")
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(key))
+    monkeypatch.setenv("DEFAULT_SPREADSHEET_ID", "sheet-id-for-test")
+    monkeypatch.setenv("TFB_SHEETS_BACKOFF", switch)
+    monkeypatch.setattr(service_account.Credentials, "from_service_account_file", lambda *a, **k: object())
+    monkeypatch.setattr(gspread, "authorize", authorize)
+    assert rca._open_sheet(None) == "book" and seen["key"] == "sheet-id-for-test"
+    client = seen["kw"].get("http_client")
+    if backoff:
+        assert client is not None and client.__name__ == sheets_backoff.quota_http_client().__name__
+        assert issubclass(client, gspread.http_client.HTTPClient)
+    else:
+        assert seen["kw"] == {}

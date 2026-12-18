@@ -1,6 +1,17 @@
 """
 scripts/repair_corporate_actions.py — Performance_Log CA sweep & repair
 ========================================================================
+VERSION 1.2.1  (2026-12-18)  — EVERY SHEETS REQUEST WAITS OUT THE QUOTA [SHEETS-BACKOFF]
+  WHY: the scheduled run 50259207074 (18 Dec 08:42 UTC) ended red at its first read: "APIError [429]: Quota exceeded
+       for 'Read requests per minute per user'". It started in the same minute as eight hourly page jobs that share
+       the service account (after the 08:41 Exit Plan), and this script authorized gspread with the plain client, so
+       one quota answer ended the run.
+  WHAT: _open_sheet authorizes gspread with scripts/sheets_backoff.quota_http_client() - the client the 28 page jobs
+       already use: a quota answer (HTTP 429) is waited out (65 s, three times, plus jitter) on every request, and a
+       READ that meets a passing conflict or server fault is tried again; a write is never repeated on anything but
+       the quota answer, which Google refuses before carrying out. TFB_SHEETS_BACKOFF=off restores the plain client.
+       Nothing else changes: the planning core, the tags (idempotence reads ca.APPLIED_TAG, not the version) and the
+       workflow.
 VERSION 1.2.0  (2026-11-25)  — THE OUTCOME'S OWN RECEIPT NAMES ITS EXIT SESSION
 WHY (full audit of 25 Nov 2026): S-1 criterion 5 has read "CA UNREPAIRED" since
 Granite REIT's 3-for-1 split of 24 Nov, on ONE row: the 1W outcome of
@@ -108,7 +119,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core import corporate_actions as ca  # noqa: E402
 
-SCRIPT_VERSION = "1.2.0"
+SCRIPT_VERSION = "1.2.1"
 _RIYADH = timezone(timedelta(hours=3))
 PL_TAB = "Performance_Log"
 
@@ -400,7 +411,14 @@ def _open_sheet(cli: Optional[str]):
         raise SystemExit("::error::Google credentials missing.")
     creds = Credentials.from_service_account_file(
         path, scopes=["https://www.googleapis.com/auth/spreadsheets"])
-    return gspread.authorize(creds).open_by_key(_sheet_id(cli))
+    kw: Dict[str, Any] = {}
+    try:                                             # 1.2.1: every request waits out the Sheets quota (HTTP 429)
+        from scripts import sheets_backoff  # noqa: PLC0415
+        if sheets_backoff.backoff_on():
+            kw["http_client"] = sheets_backoff.quota_http_client()
+    except Exception:  # noqa: BLE001 - the plain client, exactly as in 1.2.0
+        kw = {}
+    return gspread.authorize(creds, **kw).open_by_key(_sheet_id(cli))
 
 
 def _col_letter(idx0: int) -> str:
