@@ -505,6 +505,20 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 1.0.3 -> 1.0.4 (ChatGPT's candidate patch on 2325d260: key echoes withheld, error bytes paired with their status,
     # retry receipts kept apart).
     ("research_daily_bulk", "1.0.4", "research daily bulk"),
+    # 2026-12-18 (new script, pinned on arrival): the formation sealer of trial SEL-Q4-LR-01 (C-4). It reads the
+    # Global_Markets page and its _Status row after each sync, keeps the read as read, and seals each formation's
+    # groups once between 07:30 New York and the next open (or MISSING / LATE). Private research tables only; it
+    # measures no return, and no page, gate, plan or order reads what it writes. Preflight until registration.
+    # 1.0.0 -> 1.0.1 (ChatGPT's HOLD on f5fcb4fc, R1-R7: exact run and attempt chronology, the page bound to the
+    # run's own write receipt, commit times proven before the open, every stored row checked against itself, trial
+    # activation disabled in this build, duplicates compared before exclusions, exact decimal order).
+    # 1.0.1 -> 1.0.2 (ChatGPT's HOLD on b712b538, R8-R12: the final writer of this run and attempt, capture rows
+    # read back once, impossible or unknown commit times stop the seal, discrepancies checked against their seal,
+    # the registration check before any table; --verify-all).
+    # 1.0.2 -> 1.0.3 (ChatGPT's candidate patch on 93c95f45, R13-R16: precise writer order inside the stamp's second
+    # and report interval, the seal's capture verified through its exact capture row, commit order bound into the
+    # seal, late-commit evidence digests checked against storage).
+    ("sel_q4_seal", "1.0.3", "SEL-Q4-LR-01 formation sealer"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks
@@ -657,7 +671,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("collector_catchup", "1.0.0", "collector catch-up"),
     # 2026-12-08 (new script, pinned on arrival): NEW scripts/chain_dispatch.py 1.0.0 [BOT-CHAIN] - a
     # collector run the workflow token started dispatches the steps that follow it (TFB_CHAIN_DISPATCH).
-    ("chain_dispatch", "1.1.0", "chain dispatch"),   # 2026-12-08: 1.1.0 [SYNC-CHAIN] a sync the watchdog started chains the plan and three audits
+    ("chain_dispatch", "1.1.1", "chain dispatch"),   # 2026-12-08: 1.1.0 [SYNC-CHAIN] a sync the watchdog started chains the plan and three audits; 2026-12-18: 1.1.1 table only - sel_q4_seal.yml left out on purpose
     # 2026-11-28 (pin only): 1.12.0 -> 1.13.0 (the upside arm goes through the plan's own cash and sector checks).
     # 2026-11-28 (pin only): 1.13.0 -> 1.14.0 (TFB_PLAN_HONEST enforce: the record holds what lost, the best third first).
     # 2026-12-13 (pin only): 1.35.0 -> 1.35.1 [FILL-NOTE] (a pick bought after its plan day's last run is noted in its own column).

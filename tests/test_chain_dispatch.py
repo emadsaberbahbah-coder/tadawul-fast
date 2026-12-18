@@ -186,9 +186,10 @@ def test_k5_no_dispatch_outside_bot_runs_and_failure_is_red(monkeypatch, capsys)
 
 def test_k6_selftest_version_pin():
     assert cd.selftest() == 0
-    assert cd.__version__ == cd.SCRIPT_VERSION == "1.1.0"
+    assert cd.__version__ == cd.SCRIPT_VERSION == "1.1.1"
     assert "v1.0.0 (2026-12-08) [BOT-CHAIN]" in (cd.__doc__ or "") and "v1.1.0 (2026-12-08) [SYNC-CHAIN]" in cd.__doc__
-    assert '("chain_dispatch", "1.1.0", "chain dispatch")' in (ROOT / "scripts" / "verify_deployment.py").read_text(
+    assert "v1.1.1 (2026-12-18) [SEL-Q4-NOT-CHAINED]" in cd.__doc__
+    assert '("chain_dispatch", "1.1.1", "chain dispatch")' in (ROOT / "scripts" / "verify_deployment.py").read_text(
         encoding="utf-8")
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_chain_dispatch.py" in ci
@@ -207,7 +208,7 @@ def test_k7_the_sync_chain_and_its_run_id(monkeypatch, capsys):
         ("full_refresh_coverage.yml", {"ref": "main"}),
         ("sync_outcome_audit.yml", {"ref": "main", "inputs": {"run_id": "48000000001"}})]
     assert cd.plan("daily_sync.yml", "7")[-1] == ("sync_outcome_audit.yml", {"run_id": "7"})
-    assert set(cd.NOT_CHAINED["daily_sync.yml"]) == {"bq_archive.yml", "release_after_sync.yml"}
+    assert set(cd.NOT_CHAINED["daily_sync.yml"]) == {"bq_archive.yml", "release_after_sync.yml", "sel_q4_seal.yml"}
     # no run id: nothing is started (an audit of an unknown run would read the wrong one)
     monkeypatch.delenv("GITHUB_RUN_ID")
     api = Api()

@@ -1,0 +1,476 @@
+{
+  "trial_id": "SEL-Q4-LR-01",
+  "version": "1.0.0",
+  "issued_on": "2026-12-18",
+  "status": "FINAL_FOR_PROSPECTIVE_REGISTRATION",
+  "supersedes_draft_sha256": "90e8803021cc5fc151ddbc7c7ba3d6df3da790f1cdcb222ff27cb494b8dc4af3",
+  "live_effect": "none",
+  "question": "On dates when Global_Markets issues INVEST calls, does the entire fourth overall-score quintile within the bottom two risk quintiles outperform both those calls and a low-risk control with the challenger's sector and risk-decile mix over the next 20 sessions?",
+  "interpretation": "Prospective signal screen only. Gross cohort differences cannot establish achievable account returns or authorize label changes, a deploy, a purchase or a change to the separate C-3 persistence trial. No inference about Q5 as a whole.",
+  "activation": {
+    "effect_of_this_file": "Specification only. Registration requires the attestation below. This document starts no job, makes no deployment and grants no live permission.",
+    "registration_event": "The first GitHub merge into emadsaberbahbah-coder/tadawul-fast main explicitly registering these exact bytes and a formation-readiness manifest. Use the server-reported merged_at instant in UTC, never a branch author or local commit time. Record the merge SHA, timestamp and protocol SHA-256 in a separate append-only receipt. An unarmed code-only or draft merge is not registration.",
+    "collector_default_on": false,
+    "scoring_changes": false,
+    "purchases_authorized": false,
+    "production_writes": false,
+    "separate_permissions": "No trial outcome or software switch can authorize a real-money purchase or change any standing owner restriction."
+  },
+  "source_review": {
+    "repository": "emadsaberbahbah-coder/tadawul-fast",
+    "reviewed_main": "2cbb5973a5d005537d6bd1cb047b22834eac638b",
+    "context_files": [
+      "config/portfolio_evidence_v1.json",
+      "config/score_v6_shadow_protocol_v1.json",
+      "sql/bigquery/50_v_universe.sql",
+      "sql/bigquery/84_v_trial_shadow_v2.sql",
+      "scripts/archive_to_bigquery.py",
+      "scripts/research_history.py",
+      ".github/workflows/research_history.yml",
+      "scripts/archive_coherent_snapshot.py",
+      ".github/workflows/bq_archive.yml",
+      "scripts/archive_symbol_deep.py",
+      "scripts/research_reference.py",
+      "config/research_history_v1.json"
+    ]
+  },
+  "exploration": "All observations available before registration, including periods A and B and their overlapping return dates, are exploratory. The supplied aggregate numbers have not been replicated from private tables.",
+  "freeze": {
+    "authority": "Before registration pin the formation implementation, cohort policy, fixtures, calendar, provider and field mapping, sealed-capture identity rules, statistical spec, scoring version and action-policy identifiers. Preserve the protocol digest outside these bytes. Later software must implement these fixed rules without access to performance for design decisions.",
+    "preflight": "Before registration prove a complete as-of capture can be locked before the next open. Verify access and entitlements for all three bulk datasets on completed historical sessions with schema, count, date and event checks only. No strategy return is required. Prove instrument mapping, raw archival and budget capacity. A launch timestamp or mutable daily snapshot alone is insufficient.",
+    "start_condition": "Only the first XNYS regular open strictly after the attested registration instant sets the first formation session. No retrospective decisions or later choice of time zero. A first missed capture consumes its slot like any other. If genuine pre-registration readiness cannot be shown, no trial starts. Register prospectively instead of retroactively certifying it.",
+    "version_policy": "Target the decisions as displayed on each day. Preserve the score, model and action-policy version with each seal. Operational releases with unchanged score and action semantics may continue. A change to the signal, gate definition, coverage policy, cutoff, comparison or inference rule ends this version as inconclusive. No combining versions or choosing a later starting date in light of performance.",
+    "containment": "Private append-only research tables. The only public output is aggregate data. No operational system consumes the result.",
+    "deferred_price_implementation": "Outcome software may follow registration. Pin its release, tests and provider receipts before linking any return to a cohort. Have the price collector operational and the dated backfill reconciled by the first H5 evidence cutoff, t1+15 sessions, to preserve all diagnostics. A missed diagnostic is missing permanently and cannot affect primary advancement. An operational feed for H20 is required by the first H20 close at t1+20. Failure of that implementation deadline ends this version as inconclusive. A missed individual primary price follows the unresolved rule. No diagnostic or primary outcome may use evidence obtained after its own cutoff.",
+    "blinding": "Prior to a scheduled look, permit capture checks, counts, pricing completeness, corporate-action reconciliation and synthetic QA. Prohibit return-based changes, unblinded aggregate performance, arm-specific performance inspection and changing eligibility in light of price availability. Freeze the inference implementation before any performance is released."
+  },
+  "calendar": {
+    "id": "XNYS",
+    "time_zone": "America/New_York",
+    "regular_open": "09:30",
+    "regular_close": "16:00",
+    "early_close": "13:00",
+    "exchange_calendar": "https://www.nyse.com/markets/hours-calendars",
+    "holidays": [
+      "2026-12-25",
+      "2027-01-01",
+      "2027-01-18",
+      "2027-02-15",
+      "2027-03-26",
+      "2027-05-31",
+      "2027-06-18",
+      "2027-07-05",
+      "2027-09-06",
+      "2027-11-25",
+      "2027-12-24",
+      "2028-01-17",
+      "2028-02-21",
+      "2028-04-14",
+      "2028-05-29",
+      "2028-06-19",
+      "2028-07-04",
+      "2028-09-04",
+      "2028-11-23",
+      "2028-12-25"
+    ],
+    "early_closes": [
+      "2026-12-24",
+      "2027-11-26",
+      "2028-07-03",
+      "2028-11-24"
+    ],
+    "formation_sessions": 240,
+    "dates": "Use the first 240 actual XNYS sessions from the start, including inactive and failed sessions. A documented exchange-wide closure is not a session. Respect official early closes. Preserve any calendar correction with its notice and recalculate affected dates mechanically. No replacement for missing, inactive or disappointing formations.",
+    "horizons_sessions": {
+      "primary": 20,
+      "descriptive": [
+        5,
+        10
+      ]
+    },
+    "index_rule": "For formation session t, entry is open(t+1), which counts as session one. The exit for H is close(t+H). Keep each day as a new hypothetical cohort. Positions in repeated calls are not additional independent observations.",
+    "coverage": [
+      "2026-12-18",
+      "2028-12-31"
+    ],
+    "first_formation_rule": "Let t1 be the session whose regular 09:30 America/New_York opening instant is the first strictly after activation.registration_event. The formation is at the close of t1, with the sealed publication cut below. Entry is at open(t1+1). A registration exactly at an open skips that session.",
+    "last_formation_index": 240,
+    "look_rule": "The prefix at look n includes exactly formations 1 through n in time order. Its last H20 exit is XNYS session n+20 counting t1 as 1. The decision time is after 18:00 New York on session n+30 and verified outcome lock. Missing outcomes do not postpone a fixed evidence cutoff. Do not use immature cohorts n+1 onward. If the calendar would expire, extend it prospectively only for official exchange notices and retain prior versions.",
+    "decision_sessions_from_start_one_based": [
+      90,
+      150,
+      210,
+      270
+    ],
+    "calendar_exceptions": "All dates below are illustrative only. Publish the mechanically determined session list and checksum at registration. Use actual regular sessions and documented exchange closures. Early closes are full sessions for this index.",
+    "illustrations_only": [
+      {
+        "formation": "2026-12-18",
+        "entry": "2026-12-21",
+        "h5_evidence_cut": "2027-01-12",
+        "h20_first_exit": "2027-01-20",
+        "looks": [
+          {
+            "n": 60,
+            "formation": "2027-03-17",
+            "h20_exit": "2027-04-15",
+            "cutoff": "2027-04-29"
+          },
+          {
+            "n": 120,
+            "formation": "2027-06-11",
+            "h20_exit": "2027-07-13",
+            "cutoff": "2027-07-27"
+          },
+          {
+            "n": 180,
+            "formation": "2027-09-08",
+            "h20_exit": "2027-10-06",
+            "cutoff": "2027-10-20"
+          },
+          {
+            "n": 240,
+            "formation": "2027-12-02",
+            "h20_exit": "2027-12-31",
+            "cutoff": "2028-01-14"
+          }
+        ]
+      },
+      {
+        "formation": "2026-12-21",
+        "entry": "2026-12-22",
+        "h5_evidence_cut": "2027-01-13",
+        "h20_first_exit": "2027-01-21",
+        "looks": [
+          {
+            "n": 60,
+            "formation": "2027-03-18",
+            "h20_exit": "2027-04-16",
+            "cutoff": "2027-04-30"
+          },
+          {
+            "n": 120,
+            "formation": "2027-06-14",
+            "h20_exit": "2027-07-14",
+            "cutoff": "2027-07-28"
+          },
+          {
+            "n": 180,
+            "formation": "2027-09-09",
+            "h20_exit": "2027-10-07",
+            "cutoff": "2027-10-21"
+          },
+          {
+            "n": 240,
+            "formation": "2027-12-03",
+            "h20_exit": "2028-01-03",
+            "cutoff": "2028-01-18"
+          }
+        ]
+      }
+    ]
+  },
+  "capture": {
+    "source": "Global_Markets only. Use the v_universe field definitions on the exact archived capture. Do not use Market_Leaders, investability_status, BUY, the weekly ledger or a live plan as a substitute.",
+    "cut": "Latest complete publication with capture begun at or after close(t) and publication and read completed strictly before 07:30 New York on t+1. Order by verified completion timestamp, then capture timestamp, then run ID, all descending. Lock the deterministic choice at cutoff. Seal the input, scores, groups and weights before the t+1 open. No substitute after the cutoff and no use of opening or future return data to construct membership.",
+    "completeness": "Match the publication ID, run ID, page, header, full expected source row count and read-back digest. Require no truncation and no unverified header join. A launch timestamp alone does not prove availability. Lock the page separately from any UTC-date partition that can be overwritten.",
+    "deduplication": "Normalize symbol, action, currency, asset class and sector with uppercase and trim. Use a unique security at formation, with verified effective-dated identifiers for changes. Collapse duplicate rows only when all trial inputs agree. Conflicting identities or trial inputs in the selected capture invalidate the day. No issuer substitution. Distinct share classes count as separate securities.",
+    "age": "Measure the as-displayed page. Keep stale and missing refresh timestamps counted separately by arm and day. Invalidate a capture with a row updated after its verified read cutoff. Do not replace older rows with subsequently refreshed values.",
+    "seal": "One valid or failed manifest per scheduled day. Store private row and membership hashes, raw receipt identifiers, times, counts at every filter, source versions, labels, scores, sectors, identifiers and arm weights. Record missing, invalid and verified empty separately. Log later discrepancies without overwriting a sealed publication.",
+    "receipt": "Use the page as published, joined on the exact capture ID, source run ID and header. Preserve the input rows, time of actual completed read, source count and digest, row count, run and policy identity, source job completion, admission result, arm weights and read-back digest in an immutable private seal. A verified coherent archive receipt plus rows can supply the inputs. If absent, use a dedicated append-only capture. Do not infer immutability from the ordinary UTC-date partition or require a live system change.",
+    "faults": "Record one scheduled status even on failure. A missing capture, ambiguous conflict or invalid capture consumes the date as invalid. Corruption of a committed seal or use of future information is a trial-level integrity failure. A late replacement cannot rescue a missed date."
+  },
+  "population": {
+    "raw": "All page securities with symbol suffix .US, asset_class EQUITY, currency USD and finite positive current_price. US listing, irrespective of domicile. No price floor above zero, liquidity, recommendation, analyst-target or label filter. Count every exclusion, including excluded INVEST rows.",
+    "universe": "U is the raw set having both overall_score and risk_score finite in [0,100]. Use published overall_score, never overall_score_raw. Require U nonempty and at least 95% of the raw set, all raw INVEST names scored and a verified action column. A genuinely empty list requires publication evidence. Unknown action values or an unavailable action feed cannot establish N=0.",
+    "unit": "Security-day for membership. Date for inference. Reconcile raw, scoreable, excluded, selected, newly selected and repeated counts, including distinct issuers.",
+    "rank": "Compute each score's ascending mid-percentile separately across U before inspecting returns. For score x use p=(2*count(score<x)+count(score=x))/(2*size(U)). Retain exact published decimal values and use integer cross-products at boundaries. Quintile=1+floor(5*p), decile=1+floor(10*p). Identical scores stay together. A low risk_score means less risk.",
+    "unknown_sector": "Group empty or missing sector as UNKNOWN. A missing sector is not an automatic exclusion.",
+    "asset_reconciliation": "Classify using the frozen security and asset class before joining outcome prices. Preserve the draft EQUITY-only raw scope. No automatic inclusion of ETFs, funds, ambiguous listings or unverified code changes. An explicit non-equity is out of scope even if INVEST. If an in-scope security has no history, retain its original weight and status. Never infer a fund or a non-fill from a missing stock-table join.",
+    "coverage_breakdown": "Report counts for all .US INVEST labels, excluded non-equities, ambiguous identities, eligible equities, duplicate conflicts, fully scored rows, valid receipts, priced pairs, unfilled and unresolved positions by arm, date, instrument type and horizon. Report the same breakdown for the parent universe, using aggregate disclosure only. Security mapping is as of the event date, never inferred from future price similarity."
+  },
+  "arms": {
+    "I": "Every member of U with normalized final_action exactly INVEST. Equal weights. N is the count before opening and pricing.",
+    "Q": "Every member of U with 0.60 <= p_overall < 0.80 and p_risk < 0.40. Equal weights. Do not rank within this band for the primary test.",
+    "L": "Every member of U with p_risk < 0.40. Equal weights, descriptive raw low-risk control.",
+    "M": "Group L by sector and risk decile on each formation date. Each group g receives Q's aggregate portfolio weight in g, divided equally over all L members of g, including Q members. For each member in g, weight = count(Q in g)/(count(Q)*count(L in g)). Other names receive zero. This is the expected low-risk return at the same exposure mix. Report the Q weight in groups without any non-Q peer. Include these groups at zero incremental effect.",
+    "common_support": "When N>0 but Q is empty or weights cannot be reconciled, record a strategy shortfall. No forced substitute or replacement date. A primary shortfall makes the screen inconclusive.",
+    "inactive": "A complete valid day with N=0 is inactive for both contrasts. Retain it in the calendar. Report Q and L on inactive dates separately. Never impute a zero INVEST return for the conditional comparison.",
+    "size_diagnostic": "On active days choose the first N Q names by overall_score descending, then normalized symbol ascending, then immutable security ID ascending. If fewer than N are available, flag insufficient capacity and omit only this diagnostic for that date. No topping up, reranking or replacement after pricing.",
+    "top_diagnostics": "Separately report Q5 overall, Q5 excluding INVEST, Q5 within L and INVEST versus other Q5 names. For a direct Q4 versus Q5 comparison use the sector by risk-decile cells with both Q and low-risk Q5 present, reweight both to the Q mix on those cells and report the excluded Q weight. Do not treat this comparison as a promotion path."
+  },
+  "collector_contract": {
+    "purpose": "Research-only full US daily prices and corporate actions. Generic infrastructure may collect other instruments but may never redefine this trial population.",
+    "enabled_by_default": false,
+    "isolation": "No scheduled or manual network reads, table initialization, writes or chargeable calls while disabled. With explicit enablement, a dry check may fetch under the guard, never publish. Writes require a separate affirmative setting. No writes to research_stock_bars, research_fund_bars, the live workbook, existing evidence streams or trading systems.",
+    "endpoint": "https://eodhd.com/api/eod-bulk-last-day/US",
+    "request": {
+      "fmt": "json",
+      "type": [
+        "eod",
+        "splits",
+        "dividends"
+      ],
+      "date": "requested XNYS session as YYYY-MM-DD",
+      "symbols": "omit the parameter",
+      "credential": "secret at request time only, never in receipts or logs"
+    },
+    "units": {
+      "per_whole_exchange_http_attempt": 100,
+      "first_pass_all_three": 300,
+      "twenty_session_first_pass": 6000,
+      "attempts_max_per_type_per_run": 3
+    },
+    "budget": "Charge the UTC request day, even on backfills. Reserve 100 units per dataset attempt before issuing it, including timeouts and retries. Plan all three initial requests together. Apply the existing configured research share and daily limit, reserve or serialize across concurrent jobs, check fresh usage on refills and UTC rollover and keep a local floor for unreflected attempts. Treat missing, invalid or future usage metadata as unavailable, never zero. Verify lazy reset explicitly. Respect Retry-After. No request when budget or permissions cannot be proved.",
+    "receipts": [
+      "research_bulk_fetches",
+      "research_bulk_bars",
+      "research_bulk_events"
+    ],
+    "raw": "Retain immutable private provider body bytes or a licensed immutable object reference with SHA-256 over the retained bytes. Record attempt ID, logical session, type, request date, byte count, HTTP status, parse status, times in UTC, observed dates, counts, schema and parser versions, quota accounting and normalized data digest. Redact credentials, sensitive request details and raw provider payloads from public output.",
+    "validation": "Require official completed XNYS session, HTTP success, authenticated entitlement, valid JSON array and expected schema. Reject any row for another date, provider error objects including nested ones, empty EOD, malformed events, nonfinite values, conflicting duplicates or truncated payloads. A valid empty event array is allowed only with proven entitlement, a valid same-date EOD receipt and its own successful dated receipt. Never infer no event from a failed request. Quarantine row-level unusable prices and retain counts and reasons.",
+    "identity": "Key bars by verified instrument and date. Use code and exchange_short_name for EOD and code and exchange for actions. US alone does not establish venue or asset type. Preserve raw exchange labels. Resolve ticker changes and reuse by effective dates. Preserve distinct cash distributions. Collapse only proven duplicate observations or retries. Ambiguous same-day events remain unresolved.",
+    "publish": "Write versioned immutable children first, verify row counts and canonical digests by read-back, then commit one complete session manifest in research_bulk_fetches referencing exactly one identified receipt per type. Use deterministic idempotency keys for load retries, verify existing bytes on retry, reject contested commits and ignore orphans. Preserve revisions as new linked cohorts. A failed or uncertain read cannot authorize a replacement. No consumer may combine uncommitted data.",
+    "freeze": "For each H and formation, use the latest complete validated session bundle for each needed day committed by the evidence cutoff, ordered by verified UTC completion then immutable bundle ID descending. Bind that ordered list and all mapping and event resolution evidence by digest. Conflicting contemporaneous data stay unresolved. Do not combine raw endpoints with adjusted closes from different vintages. Preserve revisions after each cutoff separately, with no restatement.",
+    "coverage": "Compare against both the current capture and the union of security IDs required by all still-open cohorts, including names subsequently removed or renamed. Publish expected, unique, received, validated, event-covered, missing, conflicting and zero-volume counts, and unresolved portfolio weights. Reconcile each cohort at both endpoints. A session manifest does not certify complete prices for every security.",
+    "merge_checks": [
+      "Default disabled causes no external calls or writes. Write controls are independent and fail closed.",
+      "One initial pass costs 300 units. One additional request costs 100. Test quota exhaustion, malformed counters, midnight rollover, contention and retries.",
+      "Reject stale returned dates, non-trading dates, mixed days, missing entitlement, HTTP 200 error envelopes, non-finite fields, duplicate conflicts, truncated arrays and empty price data. Distinguish valid empty event arrays.",
+      "Prove raw-body digest replay, normalized read-back, idempotent retry including lost response, immutable revisions, no orphan consumption and no writes to historic or live tables.",
+      "Test forward and reverse splits, cash ex-dates, events on entry and exit, multiple actions, foreign currencies, unresolved and terminal events, halt versus missing, code reuse, daily disappearance and weight reconciliation.",
+      "Test a later adjustment outside the holding period, common-vintage parity, deliberate mixed-vintage rejection, all evidence cutoffs and no restatement. Run a private aggregate-only entitlement and historical schema smoke check before activation."
+    ]
+  },
+  "outcomes": {
+    "source": "Use the registered EODHD raw EOD and dated splits and dividends bundles for every open roster. Preserve the draft adjusted-price estimand with the adjustment factors below. No stock-table precedence, changing between feeds, or selection based on which provider gives a better result.",
+    "evidence_deadline": "Lock at 18:00 America/New_York on the tenth XNYS session after exit, including only complete immutable receipts whose actual committed availability time is at or before that instant. Freeze each horizon independently. Backfill of past market records is allowed up to that cutoff. It cannot recreate missing decisions or seal information after the fact.",
+    "gross_pp": "For ordinary listed shares, e=t+1 and x=t+H. Start wealth factor W=C_e/O_e using the actual raw entry-day close and executable open. For each session d from e+1 through x use W <- W * S_d*C_d/(C_prev-D_d). Return 100*(W-1) percentage points. C_prev is the prior regular-session raw close in pre-event share units. C_d is the raw close after the event. S_d is new shares per old share, default 1. D_d is gross ex-date USD cash per pre-event share, default 0 only when absence is evidenced. Equivalent telescoped factor is C_x/O_e times the product of S_d*C_prev/(C_prev-D_d) on event dates only. Entry-day events have already affected the entry open and must be excluded. Include exit-day events.",
+    "events": "A verified untradeable entry is an unfilled slot with 0 pp and no reallocation. A missing entry bar alone cannot establish a non-fill. No delayed fill. Use verified effective-dated continuity and documented consideration for exits. For cash takeovers value actual cash with zero interim interest. For share or mixed consideration follow the documented ratio and mark successor shares at the scheduled exit close plus any cash. Use zero wealth only for documented cancellation with no recovery. Missing, conflicting, unverified or halted endpoints for an otherwise open position remain unresolved. Keep every original weight.",
+    "reference": "Maturity and evidence are evaluated independently of observed returns. Use 0 pp as an explicitly flagged accounting placeholder for an unresolved slot in the primary calculation. Never describe this placeholder as an observed return. Report results using priced observations alongside the fixed-weight series. No renormalization of the tested arms.",
+    "stress": "For each contrast separately use net formation weights w=weight_Q-weight_control. For each unresolved name set its return to -100 pp when w>0 and to max(100 pp, largest verified return in U that day for H) when w<0. When w=0 its contribution is zero. This is a stress convention, not a mathematical upper bound. It can only withhold advancement. Use 100 pp if no verified return exists. Apply at every look, preserving the same active dates.",
+    "median": "Daily universe median is the ordinary median of verified realized security returns in U, averaging the two central observations for an even count. Exclude unresolved and unfilled slots from that descriptive median and from the observed beat rate. Report priced, unfilled, unresolved and matched counts for each arm. Report strict wins, ties and losses separately and the midrank percentile p=(count below + 0.5*count equal)/priced universe count. For each tied group at the top quartile boundary, split the remaining winner credit evenly. For any empty denominator report missing. Daily excess equals arm return minus that same median. No redefinition of U.",
+    "cost_scope": "Gross signal screen. No trading-cost, turnover, investability, cash yield or risk-adjusted performance claim. Do not compound overlapping cohorts into account returns.",
+    "share_basis": "Parse split as numerator/denominator, new shares/old shares, both positive finite. For ordinary cash dividends use date as ex-date and unadjustedValue as the historic amount on a proven share basis, never a restated dividend field by default. Require verified USD amounts. Sum distinct verified same-day payments on the pre-event basis. If an event pays per new share on a split date, convert to old-share units only with evidence. A missing amount, foreign currency without documented USD equivalent, unclear sequence or basis, nonpositive denominator, unexplained extraordinary event, or missing required prior close makes the return unresolved. Do not guess.",
+    "price_validity": "Require positive finite raw entry open, entry close and exit close, verified active trading and positive volume at required trade endpoints, subject to documented terminal events. A zero-volume filler cannot establish a tradable price or a verified non-fill by itself. A missing or failed action dataset for a holding date leaves the affected interval unresolved until verified. An interior price without a trade need not be invented when the telescoped calculation is identified. Never skip an unverified action date.",
+    "parity": "A pure later split cancels from two adjusted endpoints in one vintage. Use a same-vintage per-instrument history for QA only. Compare with 100*(adj_close_x/(O_e*adj_close_e/C_e)-1) using consistent rounding and event units. Reconcile differences outside documented precision before counting the affected observation as resolved. Never use a frozen same-day adjusted close divided by a later vintage or add cash to an adjusted return. The alternative economic ex-close reinvestment chain (S_d*C_d+D_d)/C_prev is a distinct diagnostic and cannot change the verdict.",
+    "terminal_events": "Documented acquisition, exchange, cancellation or other terminal resolutions under events take precedence over an unavailable normal exit. Carry documented payouts only once. No separate dividend credit for a terminal payout that already represents consideration. Retain all original roster weights.",
+    "optimistic_futility_check": "For each contrast reverse the sign-based unresolved assignments in stress. Give unresolved positive net weights max(100 pp, largest verified return in U for the date and H) and unresolved negative net weights -100 pp. Use 100 pp when the verified set is empty. This is a policy sensitivity, not a mathematical bound. Use it solely to prevent an early futility stop driven by missing observations.",
+    "known_answers": [
+      {
+        "case": "Same-day entry event excluded",
+        "entry_open": 50,
+        "entry_close": 51,
+        "exit_close": 51,
+        "entry_split": 2,
+        "entry_dividend": 1,
+        "other_events": false,
+        "expected_pp": 2
+      },
+      {
+        "case": "2-for-1 split at exit",
+        "entry_open": 100,
+        "entry_close": 100,
+        "exit_close": 50,
+        "split": 2,
+        "expected_pp": 0
+      },
+      {
+        "case": "1-for-5 reverse split at exit",
+        "entry_open": 10,
+        "entry_close": 10,
+        "exit_close": 50,
+        "split": 0.2,
+        "expected_pp": 0
+      },
+      {
+        "case": "USD cash ex-date at exit",
+        "entry_open": 100,
+        "entry_close": 100,
+        "exit_close": 99,
+        "pre_share_cash": 2,
+        "expected_pp_fraction": "100/98",
+        "diagnostic_ex_close_reinvestment_pp": 1
+      },
+      {
+        "case": "Proven combined event at exit",
+        "entry_open": 100,
+        "entry_close": 100,
+        "exit_close": 49,
+        "split": 2,
+        "pre_share_cash": 2,
+        "expected_pp": 0
+      },
+      {
+        "case": "Unproven simultaneous split and dividend basis",
+        "expected": "unresolved"
+      }
+    ]
+  },
+  "primary": {
+    "horizon_sessions": 20,
+    "date_weighting": "On each valid active date form the equal-initial-weight gross return Q, INVEST return I, and weighted low-risk control M. Define D1=Q-I and D2=Q-M in percentage points. Subtracting the same daily universe median from each arm cancels in both contrasts. Average the paired gaps over active dates with equal date weights. Do not pool name-days or weight dates by N.",
+    "grid": "Register a 240-row calendar. At look n use exactly the first n rows (A,D1,D2). A=1 only on valid active dates and 0 otherwise. For arithmetic only store zero gaps when A=0. Record distinct inactive, invalid and missing reasons. For each contrast j, m_j=sum(A*D_j)/sum(A). Preserve the calendar spacing of all rows in resampling.",
+    "quality_floors": {
+      "valid_formations_min": 228,
+      "active_formations_min": 120,
+      "disjoint_active_windows_min": 10,
+      "disjoint_count": "From the active dates of the prefix take the earliest first. Next take the earliest active date whose entry is strictly after the last accepted exit. Repeat without choosing an offset. In indices accept a new formation exactly when its index is at least 20 greater than the previously taken one. Use all k accepted dates in chronological order for both contrasts. Non-overlap does not imply independence.",
+      "resolved_weight_min_per_primary_arm": 0.99,
+      "resolution": "For I, Q and M individually require average known weight over active dates of at least 99%. Resolved includes verified unfilled slots. Report filled, unfilled and unresolved weights separately. No exclusions of hard-to-price dates. Report median coverage even though the median cancels in the contrasts.",
+      "rationale": "These are proposed screening safeguards, not a statistical power calculation.",
+      "applies": "These are the terminal minima. For earlier prefixes use the exact corresponding minima in inference.looks. In addition, at each look each of I,Q,M must have average resolved weight at least 0.99 across the same active dates."
+    },
+    "inference": {
+      "design": "Four fixed looks for one conjunctive paper-screen claim. One-sided O'Brien-Fleming-shaped spending with a Bonferroni allocation across looks. No canonical joint-normal crossing assumption. Sample fractions are scheduled fractions, not estimates of effective information.",
+      "look": "Release the sealed prefix once, in order, after its last H20 evidence cutoff. Permit no additional efficacy or futility look. Continue prospective capture while pending and keep later formations blinded. A missed or ineligible look expires with its full allocation. Retry a failed calculation only on the identical frozen evidence. A decision to stop is absorbing. Preserve the unused tail privately and do not use it to reverse a result.",
+      "nominal_one_sided_alpha": 0.05,
+      "spending_rule": "For f=n/240 use A(f)=1-Phi(Phi_inverse(0.95)/sqrt(f)). Let b(0)=0. At each interim b(n)=floor(50000*A(f)). Set b(240)=2500 exactly. Local alpha is (b(n)-b(previous))/50000. The integers in looks are authoritative. No recycling for skipped looks or unused tests. The former 47500th terminal-only bound may be reported for comparison but cannot qualify.",
+      "method": "Paired circular stationary bootstrap of the masked date-mean ratios with a separate disjoint-window t requirement. Keep both contrasts on the same draws, active indicators and shared market shocks. Within a look every required efficacy condition must hold at that look.",
+      "replicates": 49999,
+      "seed": 20261218,
+      "bit_generator": "NumPy PCG64",
+      "reference_numpy": "2.3.5",
+      "reference_scipy": "1.17.0",
+      "mean_block_lengths_sessions": [
+        20,
+        40
+      ],
+      "stream": "For each (n,L) start PCG64 fresh with the seed. Use raw uint64 words in replicate, step, channel order. Consume exactly two per step. For each word u=(word >> 11)*2^-53. At step zero or if first_u < 1/L choose floor(n*second_u). Otherwise increment the previous zero-based index by one modulo n. Use n steps per replicate. Apply identical arrays to both contrasts.",
+      "index_sha256_format": "One uint8 per zero-based index, C row-major order, 49999 rows by n columns. Digest each (n,L) separately.",
+      "looks": [
+        {
+          "n": 60,
+          "min_valid": 57,
+          "min_active": 30,
+          "min_disjoint": 3,
+          "max_disjoint": 3,
+          "alpha_units": 25,
+          "local_alpha": 0.0005,
+          "cumulative_alpha_units": 25,
+          "lower_bound_order": 49975,
+          "max_exceedances": 24,
+          "t_critical_by_k": {
+            "3": 31.59905457644362
+          },
+          "futility_t_by_k": {
+            "3": 2.9199855803537256
+          },
+          "index_sha256": {
+            "20": "2730f4e1467832d1f0c1a3fb17dbee55800b6c49ff2d3e537b23d1e3678b5433",
+            "40": "88c020ecd61f6e2c84f2370733c20e24af3f3375f8ddf556232a2c7b21733e47"
+          }
+        },
+        {
+          "n": 120,
+          "min_valid": 114,
+          "min_active": 60,
+          "min_disjoint": 5,
+          "max_disjoint": 6,
+          "alpha_units": 475,
+          "local_alpha": 0.0095,
+          "cumulative_alpha_units": 500,
+          "lower_bound_order": 49525,
+          "max_exceedances": 474,
+          "t_critical_by_k": {
+            "5": 3.8063274215881293,
+            "6": 3.4121028663491306
+          },
+          "futility_t_by_k": {
+            "5": 2.131846786326651,
+            "6": 2.015048373333024
+          },
+          "index_sha256": {
+            "20": "e8ce48bebeeab705379ed858f2923ffe7cfec02af6c887348f1130c602e8f5f7",
+            "40": "8283c3d28bd1aeb3b71e3e11fe366ab52f2caf73e3e9e5accb7ca6b50066ffcd"
+          }
+        },
+        {
+          "n": 180,
+          "min_valid": 171,
+          "min_active": 90,
+          "min_disjoint": 8,
+          "max_disjoint": 9,
+          "alpha_units": 938,
+          "local_alpha": 0.01876,
+          "cumulative_alpha_units": 1438,
+          "lower_bound_order": 49062,
+          "max_exceedances": 937,
+          "t_critical_by_k": {
+            "8": 2.5605772139736924,
+            "9": 2.4900381748259246
+          },
+          "futility_t_by_k": {
+            "8": 1.8945786050900066,
+            "9": 1.859548037530898
+          },
+          "index_sha256": {
+            "20": "2dc540c187605dc41e9b8860a7f9c499abd18c38d6be0a31af827888a1949290",
+            "40": "99d0ca3a1920808e0016ef51e32b7d8810cbc9b780d9c8836b8133f41684301f"
+          }
+        },
+        {
+          "n": 240,
+          "min_valid": 228,
+          "min_active": 120,
+          "min_disjoint": 10,
+          "max_disjoint": 12,
+          "alpha_units": 1062,
+          "local_alpha": 0.02124,
+          "cumulative_alpha_units": 2500,
+          "lower_bound_order": 48938,
+          "max_exceedances": 1061,
+          "t_critical_by_k": {
+            "10": 2.361741191497715,
+            "11": 2.3240317936966206,
+            "12": 2.293971391242454
+          },
+          "futility_t_by_k": {},
+          "index_sha256": {
+            "20": "8b11e952e835ed35177c83d83fd6ba62d0577b68c504109753aa55479b26bb2a",
+            "40": "9f9a612b0a98c6681fd297c77c02ecc721ffd0fc527c6916f18340cc96df35f2"
+          }
+        }
+      ],
+      "bootstrap_ci": "For each contrast j and each length L recompute m*_j=sum(A*D_j)/sum(A) on sampled indices. Sort 49999 values of m*_j-m_j ascending. Write E(j,L,r) for the rth smallest, one based, no interpolation. The lower bound is m_j-E(j,L,lower_bound_order). Require strictly positive bounds for both contrasts at both lengths. Equivalently 1 plus the count of centred values >= m_j must not exceed alpha_units. Exact ties are adverse. The count rule is authoritative.",
+      "disjoint_t": "For each contrast j calculate T_j=sqrt(k)*mean(D_j on the k disjoint dates)/sample_sd(D_j on those dates), using sample variance divisor k-1. Require T_j strictly greater than t_critical_by_k[k] for both j. Critical values are the one-sided Student t quantiles at 1-local_alpha with k-1 degrees of freedom. The listed binary64 numbers govern ties. This additional requirement may only withhold advancement.",
+      "futility": "Binding at n=60,120,180 only, after passing the quality checks. Stop for futility if at least one single contrast j satisfies ALL of the following at this same look: m_j-E(j,20,2500)<0, m_j-E(j,40,2500)<0, T_j < -futility_t_by_k[k], and its optimistic missing-price mean is <0. The first two are nominal one-sided 95% upper bounds. The t threshold is the 95th percentile with k-1 degrees of freedom. Equality never stops. Futility means end this candidate, not prove harm or change the incumbent.",
+      "invalid": "A nonfinite statistic, zero variance of either contrast on all active or disjoint dates, insufficient support, or a replicate with no active dates makes the look ineligible. Do not redraw. Wrong stream digest, altered registered code, unblinding or seal corruption is an integrity failure subject to immediate reconciliation.",
+      "numeric": "In binary64 use stable summation, normalized security ID order for weighted arm returns, chronological order for date statistics and sampled order for replicates. Do not round for decisions. Record counts, full precision estimates, order statistics, t values, stress means, qualifying window indices, input digests and decision receipts privately.",
+      "multiplicity": "The claim requires both contrasts, both block lengths and the disjoint checks together. Look allocations sum to 0.05. A union bound across looks needs no independence between looks but presumes valid per-look tests. Under independent identically distributed Gaussian disjoint gaps with the same null mean as the target and non-informative availability, the t safeguard supports this argument. Selection, regime dependence, irregular activity and residual dependence can violate those assumptions. The bootstrap is approximate. No distribution-free 5% guarantee, no family-wide guarantee across other research, no standalone control-specific victory and no live inference."
+    },
+    "decision_in_order": [
+      "1. A stopped decision is final. An unrecoverable integrity failure, changed signal definition or breach of registration makes the version INCONCLUSIVE. A committed primary shortfall under arms.common_support also makes this version INCONCLUSIVE. Ordinary failed captures remain on the grid.",
+      "2. For this exact prefix enforce min_valid, min_active, min_disjoint, average resolved weight and defined inference. If ineligible, record SKIP and continue to the next look without reallocating alpha. If terminal, record INCONCLUSIVE.",
+      "3. At an eligible interim, if the binding futility condition holds, record STOP_FUTILITY. No further look may pass.",
+      "4. At any eligible look require the four strictly positive lower bounds and both disjoint t statistics above their critical values simultaneously. If met and both adverse gap means are strictly positive, record ADVANCE_TO_PAPER_ONLY and stop. A stress failure blocks that look and never rescues one.",
+      "5. Otherwise record CONTINUE at an interim. At the terminal look record INCONCLUSIVE if the statistical test cleared but stress failed, and DO_NOT_ADVANCE otherwise. No extension or substitution."
+    ]
+  },
+  "reports": {
+    "storage": "Dedicated private append-only session, membership, price and outcome tables plus reproducible statistical result records. A read-only aggregate BigQuery view is the display layer. Do not modify paper_recommendations or use queries that rebuild membership from mutable latest rows.",
+    "reconciliation": "In the private audit reconcile per session and horizon. In the shared report aggregate over sessions and show the scheduled count, missing or invalid captures, verified inactive days, active days, pending outcomes, final outcomes, raw-to-scored coverage, exclusions, eligible sizes, distinct securities and issuers, repeats, paired weight, concentration, dated conflict counts and priced universe share. Suppress name-level output.",
+    "terminal_diagnostics": "H=5,10,20. Use the primary set of valid active formations unless explicitly conditioning on another group. Report date-weighted mean returns, median-relative excess, beats, ties, misses, top-quartile share, mean percentile, selection coverage and number of selected winners divided by all top-quartile names. Compare lift against the actual priced universe share, using fractional attribution at a tied quartile boundary so that exactly 25% of the priced universe receives top-quartile credit. Also show both chronological halves split after formation n/2, repeat versus first-day results, gross Q by size, sector mix, N-matched diagnostics, and the raw low-risk group. None may rescue a failed test.",
+    "persistence": "For a descriptive kept versus dropped comparison require two consecutive valid captures within the evaluated prefix and an outcome deadline no later than the decision cutoff. Classify members of I(t) using I(t+1). Enter both groups at open(t+2) and exit at close(t+1+H). A missing second capture is unknown, never a drop. Do not use this result to alter the separate C-3 persistence trial.",
+    "next_stage": "A separate implementable portfolio comparison must fix eligibility, capacity, overlap, turnover, fills, real fee schedule, cost stress, drawdown and SPY before measuring portfolio returns. The owner retains the live decision.",
+    "release": "At each eligible look show the aggregate primary evidence, gate counts, missingness, uncertainty, spending, failure reasons and cutoff. Release secondary performance diagnostics only at an absorbing decision using the evaluated prefix. No live output or name-level release."
+  },
+  "validation_note": {
+    "scope": "Synthetic check only. These fixed simulations illustrate why a bootstrap-only early decision was rejected. Do not use them as expected trading results, a power estimate or a universal false-positive calibration.",
+    "setup": "NumPy 2.3.5 default_rng(101). Generate a (259,4000) standard-normal matrix in row-major order. Each column yields 240 rolling means of 20 consecutive shocks. Make the two gap columns identical within a path, with all dates active and resolved. Apply the registered sequences to every prefix. The bootstrap-only sensitivity ignores the disjoint gate and futility. The second sensitivity ignores futility only.",
+    "paths": 4000,
+    "bootstrap_only_ever_advance": 893,
+    "with_disjoint_ever_advance": 129,
+    "registered_ever_advance": 129,
+    "registered_stop_futility": 394,
+    "references": [
+      "https://eodhd.com/financial-apis/bulk-api-eod-splits-dividends",
+      "https://eodhd.com/financial-apis/api-limits",
+      "https://eodhd.com/help/methodology",
+      "https://eodhd.com/financial-apis/api-splits-dividends",
+      "https://eodhd.com/financial-academy/financial-faq/adjusted-close-and-close-whats-the-difference",
+      "https://keaven.github.io/gsDesign/reference/sfLDOF.html",
+      "https://doi.org/10.1198/jbes.2009.08046"
+    ]
+  }
+}

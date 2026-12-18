@@ -2,6 +2,18 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.191 (2026-12-18) -- EACH FORMATION OF TRIAL C-4 IS SEALED BEFORE THE OPEN
+#
+# v1.1.191: run tests/test_sel_q4_seal.py with the research suites (NEW
+# scripts/sel_q4_seal.py 1.0.0 and the workflow sel_q4_seal.yml: the formation
+# sealer of trial SEL-Q4-LR-01 - the Global_Markets publication read twice and
+# kept as read, each formation's raw set, universe, ranks and arms I, Q, L, M
+# sealed once between the cutoff and the open; preflight until registration;
+# both gates off by default). The protocol bytes (config/sel_q4_lr_01/) are
+# checked by SHA-256 on every run. 1.0.1 adds ChatGPT's review suite
+# tests/test_sel_q4_seal_review_f5fcb4fc.py (R1-R7); 1.0.2 adds
+# tests/test_sel_q4_seal_review_b712b538.py (R8-R12); 1.0.3 adds
+# tests/test_sel_q4_seal_review_93c95f45.py (R13-R16).
 # VERSION 1.1.190 (2026-12-18) -- THE US SESSIONS ARE KEPT GOING FORWARD
 #
 # v1.1.190: run tests/test_research_daily_bulk.py with the research history's
@@ -2072,6 +2084,10 @@ jobs:
             tests/test_research_daily_bulk_review_a21f893e.py \
             tests/test_research_daily_bulk_review_24633ad4.py \
             tests/test_research_daily_bulk_review_2325d260.py \
+            tests/test_sel_q4_seal.py \
+            tests/test_sel_q4_seal_review_f5fcb4fc.py \
+            tests/test_sel_q4_seal_review_b712b538.py \
+            tests/test_sel_q4_seal_review_93c95f45.py \
             tests/test_research_registry.py \
             tests/test_score_v6_protocol.py \
             tests/test_score_v6_shadow.py \
