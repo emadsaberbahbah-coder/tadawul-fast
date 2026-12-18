@@ -154,8 +154,13 @@ def test_t5_extension_venue_follows_the_same_three_verdicts():
         assert why.startswith("STALE_PRICE intraday")
         return
     passed, why, detail = _assess("AMXB.MX", prev_close - timedelta(seconds=30))
-    assert passed and detail["mode"] == "session_closed", (why, detail)
-    assert why.startswith("last close")
+    if detail["age_min"] is not None and detail["age_min"] <= ob._env_quote_max_age_min():
+        # just after the close, a quote stamped 30 s before it is still young enough to certify as live by age
+        # alone (the assessment's own clock decided, so the test never races it)
+        assert passed and detail["mode"] == "live", (why, detail)
+    else:
+        assert passed and detail["mode"] == "session_closed", (why, detail)
+        assert why.startswith("last close")
     passed, why, detail = _assess("AMXB.MX", prev_close - timedelta(hours=3))
     assert not passed and detail["mode"] == "session_closed"
     assert why.startswith("STALE_PRICE pre-close")
