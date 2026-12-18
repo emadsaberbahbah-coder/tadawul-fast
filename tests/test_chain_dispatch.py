@@ -72,7 +72,7 @@ def test_k2_steps_dispatchable_and_write():
             assert "workflow_dispatch" in on, f
             form = (on.get("workflow_dispatch") or {}).get("inputs") or {}
             for k, v in inp.items():
-                assert k in form and v == ("{run_id}" if k == "run_id" else "true"), (f, k)
+                assert k in form and v == {"run_id": "{run_id}", "run_attempt": "{run_attempt}"}.get(k, "true"), (f, k)
             if "dry_run" in form:
                 assert form["dry_run"].get("default") is False and "dry_run" not in inp, f
             if "write" in form:
@@ -186,10 +186,10 @@ def test_k5_no_dispatch_outside_bot_runs_and_failure_is_red(monkeypatch, capsys)
 
 def test_k6_selftest_version_pin():
     assert cd.selftest() == 0
-    assert cd.__version__ == cd.SCRIPT_VERSION == "1.1.1"
+    assert cd.__version__ == cd.SCRIPT_VERSION == "1.2.0"
     assert "v1.0.0 (2026-12-08) [BOT-CHAIN]" in (cd.__doc__ or "") and "v1.1.0 (2026-12-08) [SYNC-CHAIN]" in cd.__doc__
-    assert "v1.1.1 (2026-12-18) [SEL-Q4-NOT-CHAINED]" in cd.__doc__
-    assert '("chain_dispatch", "1.1.1", "chain dispatch")' in (ROOT / "scripts" / "verify_deployment.py").read_text(
+    assert "v1.1.1 (2026-12-18) [SEL-Q4-NOT-CHAINED]" in cd.__doc__ and "v1.2.0 (2026-12-18) [SEL-Q4-CHAIN]" in cd.__doc__
+    assert '("chain_dispatch", "1.2.0", "chain dispatch")' in (ROOT / "scripts" / "verify_deployment.py").read_text(
         encoding="utf-8")
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_chain_dispatch.py" in ci
@@ -197,18 +197,29 @@ def test_k6_selftest_version_pin():
 
 def test_k7_the_sync_chain_and_its_run_id(monkeypatch, capsys):
     """1.1.0 [SYNC-CHAIN]: a sync the watchdog started starts the plan and the three audits, the outcome audit with
-    this run's id; the archive and Release After Sync are left to their own slots."""
+    this run's id; the archive and Release After Sync are left to their own slots. 1.2.0 [SEL-Q4-CHAIN]: and the
+    trial sealer, as a writing run with this run's id and attempt (it waits for this exact run to complete)."""
     _env(monkeypatch)
     monkeypatch.setenv("GITHUB_RUN_ID", "48000000001")
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
     api = Api()
     assert cd.main(["--upstream", "daily_sync.yml"], api=api) == 0
     assert [(c[1].split("/workflows/")[1].split("/")[0], c[2]) for c in api.calls] == [
         ("daily_plan.yml", {"ref": "main", "inputs": {"post_sync": "true"}}),
         ("decision_surface_freshness.yml", {"ref": "main"}),
         ("full_refresh_coverage.yml", {"ref": "main"}),
-        ("sync_outcome_audit.yml", {"ref": "main", "inputs": {"run_id": "48000000001"}})]
-    assert cd.plan("daily_sync.yml", "7")[-1] == ("sync_outcome_audit.yml", {"run_id": "7"})
-    assert set(cd.NOT_CHAINED["daily_sync.yml"]) == {"bq_archive.yml", "release_after_sync.yml", "sel_q4_seal.yml"}
+        ("sync_outcome_audit.yml", {"ref": "main", "inputs": {"run_id": "48000000001"}}),
+        ("sel_q4_seal.yml", {"ref": "main", "inputs": {"write": "true", "run_id": "48000000001", "run_attempt": "2"}})]
+    assert cd.plan("daily_sync.yml", "7", "1")[-2:] == [("sync_outcome_audit.yml", {"run_id": "7"}),
+                                                        ("sel_q4_seal.yml", {"write": "true", "run_id": "7",
+                                                                             "run_attempt": "1"})]
+    assert set(cd.NOT_CHAINED["daily_sync.yml"]) == {"bq_archive.yml", "release_after_sync.yml"}
+    # no attempt: nothing is started (the sealer would wait for an attempt it cannot name)
+    monkeypatch.delenv("GITHUB_RUN_ATTEMPT")
+    api = Api()
+    assert cd.main(["--upstream", "daily_sync.yml"], api=api) == 1 and api.calls == []
+    assert "needs this run's id and attempt" in capsys.readouterr().out
+    monkeypatch.setenv("GITHUB_RUN_ATTEMPT", "2")
     # no run id: nothing is started (an audit of an unknown run would read the wrong one)
     monkeypatch.delenv("GITHUB_RUN_ID")
     api = Api()

@@ -57,6 +57,18 @@ ENV  DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_D
 EXIT 0 idle, a stored capture or seal, or an ordinary refused read; 1 an integrity failure, a MISSING or LATE seal,
      a late commit, or an error; 2 a usage error.
 
+VERSION 1.0.4 (2026-12-18) - ChatGPT's registration ruling on 369453f1 (R17), built for the preflight days:
+  R17 a sync the watchdog starts uses the workflow token, so it raises no workflow_run event; its chain job now starts
+      this sealer by dispatch (scripts/chain_dispatch.py 1.2.0) with that sync's run id and attempt. Such a run
+      first waits for that exact run and attempt to complete (--after-run/--after-attempt; it would otherwise
+      refuse its own triggering sync as still running). A later attempt, another workflow or a run still
+      incomplete after AFTER_RUN_WAIT_S refuses the capture (UPSTREAM_*); the seals that are due still run.
+      The weekday backstop gains a 10:47 UTC slot, before the 07:30 New York cutoff in both winter and summer.
+      ChatGPT's HOLD on f9ed2deb (tests/test_sel_q4_seal_review_f9ed2deb.py, 6 of 8 failed), applied as its candidate
+      patch sel_q4_seal_f9ed2deb_candidate.patch (SHA-256 e8c093c8...): it waits only while the capture window is
+      open, until the earlier of AFTER_RUN_WAIT_S and the cutoff; a completion read after that deadline (network time
+      counts) cannot authorize a read; a failed status request is UPSTREAM_UNAVAILABLE (exit 1) and never stops a due
+      seal; with the window closed the seals run first and the upstream is only reported afterwards.
 VERSION 1.0.3 (2026-12-18) - ChatGPT's HOLD on 93c95f45 (tests/test_sel_q4_seal_review_93c95f45.py, 16 of 23
   failed), applied as ChatGPT's candidate patch sel_q4_seal_93c95f45_candidate.patch (SHA-256 dbef64bf...), R13-R16:
   R13 the writer's precise end orders the writers (never rounded); the _Status stamp is whole seconds, so a writer
@@ -130,7 +142,7 @@ for _p in (str(ROOT), str(ROOT / "scripts")):
 
 from core.sheet_payload_digest import typed_payload_sha256  # noqa: E402
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 
 TRIAL_ID = "SEL-Q4-LR-01"
 CONFIG_DIR = ROOT / "config" / "sel_q4_lr_01"
@@ -885,6 +897,10 @@ def choose(caps: Sequence[Dict[str, Any]], t: str, cal: Calendar,
 
 
 # ------------------------------------------------------------------ the run
+AFTER_RUN_WAIT_S = 1800     # R17: how long a chained run waits for its triggering sync to complete
+AFTER_RUN_POLL_S = 20
+
+
 class Clock:
     def __init__(self, now_fn: Callable[[], _dt.datetime]) -> None:
         self.now_fn = now_fn
@@ -1289,8 +1305,45 @@ def due_formations(cal: Calendar, now: _dt.datetime, sealed: Iterable[str],
     return sorted(out)
 
 
+def upstream_status(info: Dict[str, Any], run_id: str, attempt: int) -> Optional[str]:
+    """Classify a single upstream response for a wait or a post-seal diagnostic."""
+    if str(info.get("id")) != str(run_id) or info.get("path") != SYNC_WORKFLOW:
+        return "UPSTREAM_NOT_THE_SYNC"
+    seen = info.get("run_attempt")
+    if not isinstance(seen, int) or isinstance(seen, bool) or seen < attempt:
+        return "UPSTREAM_ATTEMPT_UNKNOWN"
+    if seen > attempt:
+        return "UPSTREAM_ATTEMPT_SUPERSEDED"
+    if info.get("status") == "completed":
+        return None
+    return "UPSTREAM_NOT_COMPLETE"
+
+
+def await_upstream(source: Any, clock: Clock, run_id: str, attempt: int, sleep: Callable[[float], None] = time.sleep,
+                   wait_s: int = AFTER_RUN_WAIT_S, poll_s: int = AFTER_RUN_POLL_S,
+                   cutoff: Optional[_dt.datetime] = None) -> Optional[str]:
+    """R17: wait until the sync run that started this one by its chain job has completed, in the attempt that started
+    it. None when it has; otherwise the refusal code. Only the run's record is read (no page, no artifact)."""
+    deadline = clock.now() + _dt.timedelta(seconds=wait_s)
+    if cutoff is not None:
+        deadline = min(deadline, cutoff)
+    while clock.now() < deadline:
+        info = source.run_status(run_id)
+        # Network time counts. A response after the deadline cannot authorize a read.
+        if clock.now() > deadline:
+            return "UPSTREAM_NOT_COMPLETE"
+        reason = upstream_status(info, run_id, attempt)
+        if reason != "UPSTREAM_NOT_COMPLETE":
+            return reason
+        remaining = (deadline - clock.now()).total_seconds()
+        if remaining > 0:
+            sleep(min(poll_s, remaining))
+    return "UPSTREAM_NOT_COMPLETE"
+
+
 def run(store: Any, source: Any, *, proto: Dict[str, Any], clock: Clock, write: bool,
-        ids: Dict[str, str], registration_path: Path = REGISTRATION_PATH, verify_all: bool = False) -> int:
+        ids: Dict[str, str], registration_path: Path = REGISTRATION_PATH, verify_all: bool = False,
+        after: Optional[Tuple[str, int]] = None, sleep: Callable[[float], None] = time.sleep) -> int:
     cal = Calendar(proto)
     now = clock.now()
     reg = registration_state(store, source, cal, write, now, path=registration_path)   # R12: before any table
@@ -1301,9 +1354,22 @@ def run(store: Any, source: Any, *, proto: Dict[str, Any], clock: Clock, write: 
     if verify_all:
         _out(f"verify-all: {len(sealed)} seals, their membership and captured pages match their digests")
         return rc
-    # 1. a capture, while a formation window is open
+    # A closed capture window must never hold a due seal behind a poll.
+    now = clock.now()
     t = cal.latest_closed(now)
-    if t is not None and now < cal.cutoff_at(t):
+    window_open = t is not None and now < cal.cutoff_at(t)
+    held = None
+    if after is not None and window_open:
+        try:
+            held = await_upstream(source, clock, after[0], after[1], sleep=sleep, cutoff=cal.cutoff_at(t))
+        except Exception as exc:  # noqa: BLE001 - only the upstream poll; still seal if it crossed the cutoff
+            held = "UPSTREAM_UNAVAILABLE"
+            _out(f"upstream check failed ({type(exc).__name__})")
+            rc = 1
+        _out(f"upstream sync run {after[0]} attempt {after[1]}: " + (held or "completed"))
+    if held:
+        _out(f"capture: not attempted - {held}")
+    elif window_open and clock.now() < cal.cutoff_at(t):
         res = capture(store, source, clock, mode, write, ids)
         pub = res.get("publication") or {}
         if res["status"] == "complete":
@@ -1322,7 +1388,7 @@ def run(store: Any, source: Any, *, proto: Dict[str, Any], clock: Clock, write: 
                 rc = 1
     else:
         _out(f"capture: no formation window is open (mode {mode})")
-    # 2. the seals whose cutoff has passed
+    # Seal independently, including when the cutoff passed during the poll.
     for t, index in due_formations(cal, clock.now(), sealed, store.first_capture_at()):
         row = seal_day(store, cal, t, index, mode, clock, write, ids)
         counts = json.loads(row["manifest"]).get("counts") or {}
@@ -1333,6 +1399,11 @@ def run(store: Any, source: Any, *, proto: Dict[str, Any], clock: Clock, write: 
                f"L {counts.get('arm_L', '-')}" + ("" if write else " (dry run, nothing written)"))
         if write and (row["status"] in ("MISSING", "LATE") or row.get("committed_late")):
             rc = 1
+    if after is not None and not window_open:
+        # Preserve the chained-run diagnostic after sealing, with no sleep or capture.
+        info = source.run_status(after[0])
+        reason = upstream_status(info, *after)
+        _out(f"upstream sync run {after[0]} attempt {after[1]}: " + (reason or "completed"))
     return rc
 
 
@@ -1550,6 +1621,11 @@ class LiveSource:  # pragma: no cover - needs the workbook and GitHub
             _check_report_interval(writer, info)
         return info
 
+    def run_status(self, run_id: str) -> Dict[str, Any]:
+        """R17: the run's record only - its workflow, status and latest attempt."""
+        r = self._gh(f"/actions/runs/{int(run_id)}")
+        return {k: r.get(k) for k in ("id", "path", "status", "conclusion", "run_attempt")}
+
     def syncs_running(self) -> bool:
         """A sync that is running may be writing the page; a queued one has written nothing yet."""
         wf = urllib.parse.quote("daily_sync.yml")
@@ -1565,12 +1641,22 @@ def where(exc: BaseException) -> str:
 
 
 def main(argv: Optional[Sequence[str]] = None, store: Any = None, source: Any = None,
-         now_fn: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(UTC)) -> int:
+         now_fn: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(UTC),
+         sleep: Optional[Callable[[float], None]] = None) -> int:
     ap = argparse.ArgumentParser(description="The formation sealer of trial SEL-Q4-LR-01.")
     ap.add_argument("--write", action="store_true", help="append captures and seals to BigQuery")
     ap.add_argument("--verify-all", action="store_true",
                     help="read back every seal, its membership and its captured page, then stop (no capture, no seal)")
+    ap.add_argument("--after-run", default="", help="R17: the sync run whose chain job started this run")
+    ap.add_argument("--after-attempt", default="", help="R17: that run's attempt")
     args = ap.parse_args(argv)
+    after: Optional[Tuple[str, int]] = None
+    if args.after_run or args.after_attempt:
+        rid, att = str(args.after_run).strip(), str(args.after_attempt).strip()
+        if not (rid.isdigit() and att.isdigit() and int(att) >= 1) or args.verify_all:
+            _out("--after-run and --after-attempt need a run id and a positive attempt, and not --verify-all")
+            return 2
+        after = (rid, int(att))
     if not enabled():
         _out("TFB_SEL_Q4_SEAL is off: nothing was read")
         return 0
@@ -1587,7 +1673,8 @@ def main(argv: Optional[Sequence[str]] = None, store: Any = None, source: Any = 
                                        _env("TFB_BQ_DATASET", "tfb_archive"), _env("TFB_BQ_LOCATION", "US"))
             source = source or LiveSource(session, sid, repo, token)
         return run(store, source, proto=proto, clock=Clock(now_fn), write=args.write and not args.verify_all,
-                   ids={"commit": _env("GITHUB_SHA"), "run": _env("GITHUB_RUN_ID")}, verify_all=args.verify_all)
+                   ids={"commit": _env("GITHUB_SHA"), "run": _env("GITHUB_RUN_ID")}, verify_all=args.verify_all,
+                   after=after, **({"sleep": sleep} if sleep is not None else {}))
     except Exception as exc:  # noqa: BLE001 - a public log never carries a symbol
         _out("stopped: " + _SYMBOL.sub("<symbol>", f"{type(exc).__name__}: {exc}")[:300])
         _out("at " + where(exc))

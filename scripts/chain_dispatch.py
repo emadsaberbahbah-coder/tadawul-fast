@@ -5,6 +5,13 @@ scripts/chain_dispatch.py
 TFB CHAIN DISPATCH -- start the next steps after a collector run that a
 workflow (not a person, not a cron) started
 ================================================================================
+v1.2.0 (2026-12-18) [SEL-Q4-CHAIN]
+  WHY: ChatGPT's registration ruling on #1293 (18 Dec): a sync the watchdog starts raises no workflow_run event, so
+       the trial sealer would not capture after it and that evening's formation would be MISSING; its 11:47 UTC
+       backstop falls inside the morning sync. WHAT: daily_sync.yml's chain now also starts sel_q4_seal.yml, as a
+       writing run (still gated by its own variables) with this run's id and attempt - an input value
+       '{run_attempt}' is GITHUB_RUN_ATTEMPT - so the sealer waits for that exact run to complete before it
+       captures. It leaves NOT_CHAINED. The other dispatches are unchanged.
 v1.1.1 (2026-12-18) [SEL-Q4-NOT-CHAINED]
   WHY: scripts/sel_q4_seal.py (trial SEL-Q4-LR-01's formation sealer, off by default) follows the sync by
        workflow_run, and K1 holds every step that follows an upstream either in CHAIN or in NOT_CHAINED with a
@@ -67,7 +74,7 @@ import sys
 import urllib.request
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.1.1"
+__version__ = "1.2.0"
 SCRIPT_VERSION = __version__
 
 BOT = "github-actions[bot]"
@@ -109,6 +116,7 @@ CHAIN: Dict[str, Tuple[Tuple[str, Dict[str, str]], ...]] = {
         ("decision_surface_freshness.yml", NONE),
         ("full_refresh_coverage.yml", NONE),
         ("sync_outcome_audit.yml", {"run_id": "{run_id}"}),
+        ("sel_q4_seal.yml", {"write": "true", "run_id": "{run_id}", "run_attempt": "{run_attempt}"}),   # 1.2.0
     ),
 }
 
@@ -117,8 +125,6 @@ NOT_CHAINED: Dict[str, Dict[str, str]] = {
     "daily_sync.yml": {
         "bq_archive.yml": "its own cron and Collector Catch-up start it",
         "release_after_sync.yml": "no dispatch trigger; release_decision_feed.yml's own slots release the feed",
-        "sel_q4_seal.yml": "off until trial SEL-Q4-LR-01 is registered; its own weekday slots run it, and the "
-                           "registration decides whether a sync the watchdog starts starts it",
     },
 }
 
@@ -132,10 +138,11 @@ def mode() -> str:
     return v if v in ("off", "observe", "on") else "off"
 
 
-def plan(upstream: str, run_id: str = "") -> List[Tuple[str, Dict[str, str]]]:
+def plan(upstream: str, run_id: str = "", run_attempt: str = "") -> List[Tuple[str, Dict[str, str]]]:
     """PURE: the (workflow file, inputs) dispatches that follow `upstream`; [] for a file not in CHAIN. 1.1.0: an
-    input value '{run_id}' is this run's id."""
-    return [(f, {k: (run_id if v == "{run_id}" else v) for k, v in inp.items()})
+    input value '{run_id}' is this run's id; 1.2.0: '{run_attempt}' is this run's attempt."""
+    fill = {"{run_id}": run_id, "{run_attempt}": run_attempt}
+    return [(f, {k: fill.get(v, v) for k, v in inp.items()})
             for f, inp in CHAIN.get(os.path.basename(str(upstream or "").strip()), ())]
 
 
@@ -189,9 +196,9 @@ def main(argv: Optional[Sequence[str]] = None, *, api=_api) -> int:
     if m == "off":
         _out(f"off (TFB_CHAIN_DISPATCH) - nothing started after {up or 'the run'}")
         return 0
-    steps = plan(up, (os.getenv("GITHUB_RUN_ID") or "").strip())
+    steps = plan(up, (os.getenv("GITHUB_RUN_ID") or "").strip(), (os.getenv("GITHUB_RUN_ATTEMPT") or "").strip())
     if any(v == "" for _, inp in steps for v in inp.values()):
-        _out("ERROR: %s needs this run's id (GITHUB_RUN_ID) - nothing started" % up)
+        _out("ERROR: %s needs this run's id and attempt (GITHUB_RUN_ID, GITHUB_RUN_ATTEMPT) - nothing started" % up)
         return 1
     if not steps:
         _out(f"ERROR: {up or '(none)'} has no chain - nothing started")
