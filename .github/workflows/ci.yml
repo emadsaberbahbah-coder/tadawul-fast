@@ -2,9 +2,9 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.191 (2026-12-18) -- THE PAPER RECOMMENDATIONS 1.2.2
+# VERSION 1.1.193 (2026-12-18) -- THE PAPER RECOMMENDATIONS 1.2.2
 #
-# v1.1.191: run tests/test_paper_recommendations.py and ChatGPT's review suites
+# v1.1.193: run tests/test_paper_recommendations.py and ChatGPT's review suites
 # (tests/test_paper_recommendations_review.py, test_paper_lifecycle_45b.py,
 # test_paper_publication_45b4e3e6.py, test_paper_rank_review.py and the
 # 4b21f4ee and 8b4b15e3 rechecks) with the portfolio
@@ -12,6 +12,39 @@
 # paper_recommendations.yml: every buy the page gives held four weeks on the
 # portfolio-evidence calendar and measured against SPY and RSP; ChatGPT's P1
 # ruling of 18 Dec 2026. Read only; nothing live reads it).
+# VERSION 1.1.192 (2026-12-18) -- RESEARCH TRACK A AND REGISTRY 1.0.4
+#
+# v1.1.192: run tests/test_research_track_a.py with the research identity
+# suite (NEW scripts/research_track_a.py 1.0.0, the dated successor
+# config/research_registry_v1_0_4.json beside the byte-for-byte 1.0.3 file,
+# config/research_track_a_acceptance_v1.json, ChatGPT's review cases
+# tests/test_track_a_review_1286.py (and ChatGPT's later suites, up to
+# tests/test_track_a_recheck_f7906a4a.py) and the workflow research_track_a.yml: the fund-bar, bill and implementation checks, then
+# the one run of the four Protection rules of track A once a published check
+# report is accepted; ChatGPT's ruling of 18 Dec 2026).
+# VERSION 1.1.191 (2026-12-18) -- EACH FORMATION OF TRIAL C-4 IS SEALED BEFORE THE OPEN
+#
+# v1.1.191: run tests/test_sel_q4_seal.py with the research suites (NEW
+# scripts/sel_q4_seal.py 1.0.0 and the workflow sel_q4_seal.yml: the formation
+# sealer of trial SEL-Q4-LR-01 - the Global_Markets publication read twice and
+# kept as read, each formation's raw set, universe, ranks and arms I, Q, L, M
+# sealed once between the cutoff and the open; preflight until registration;
+# both gates off by default). The protocol bytes (config/sel_q4_lr_01/) are
+# checked by SHA-256 on every run. 1.0.1 adds ChatGPT's review suite
+# tests/test_sel_q4_seal_review_f5fcb4fc.py (R1-R7); 1.0.2 adds
+# tests/test_sel_q4_seal_review_b712b538.py (R8-R12); 1.0.3 adds
+# tests/test_sel_q4_seal_review_93c95f45.py (R13-R16); 1.0.4 (R17, with
+# chain_dispatch 1.2.0) adds tests/test_sel_q4_seal_review_f9ed2deb.py.
+# VERSION 1.1.190 (2026-12-18) -- THE US SESSIONS ARE KEPT GOING FORWARD
+#
+# v1.1.190: run tests/test_research_daily_bulk.py with the research history's
+# suites (NEW scripts/research_daily_bulk.py 1.0.0: the provider's bulk
+# end-of-day, splits and dividends for the whole US exchange, one session at
+# a time; data only, write gate off by default; 1.0.1 and 1.0.2 add ChatGPT's
+# review suites tests/test_research_daily_bulk_review_144d5039.py,
+# tests/test_research_daily_bulk_review_a21f893e.py,
+# tests/test_research_daily_bulk_review_24633ad4.py and, with 1.0.4,
+# tests/test_research_daily_bulk_review_2325d260.py).
 # VERSION 1.1.189 (2026-12-18) -- THE PLAN PAGE SAYS THE PICKS ARE UNPROVEN
 #
 # v1.1.189: run tests/test_tap_v1172_skill_unproven.py with the action plan's
@@ -2067,6 +2100,16 @@ jobs:
             tests/test_january_test_seal.py \
             tests/test_research_history.py \
             tests/test_history_settlement_review.py \
+            tests/test_research_daily_bulk.py \
+            tests/test_research_daily_bulk_review_144d5039.py \
+            tests/test_research_daily_bulk_review_a21f893e.py \
+            tests/test_research_daily_bulk_review_24633ad4.py \
+            tests/test_research_daily_bulk_review_2325d260.py \
+            tests/test_sel_q4_seal.py \
+            tests/test_sel_q4_seal_review_f5fcb4fc.py \
+            tests/test_sel_q4_seal_review_b712b538.py \
+            tests/test_sel_q4_seal_review_93c95f45.py \
+            tests/test_sel_q4_seal_review_f9ed2deb.py \
             tests/test_research_registry.py \
             tests/test_score_v6_protocol.py \
             tests/test_score_v6_shadow.py \
@@ -2085,6 +2128,12 @@ jobs:
             tests/test_paper_rank_consistency_4b21.py \
             tests/test_paper_halt_rotation_8b4b15e3.py \
             tests/test_restore_8b4.py \
+            tests/test_research_track_a.py \
+            tests/test_track_a_review_1286.py \
+            tests/test_track_a_signal_review.py \
+            tests/test_track_a_archive_review.py \
+            tests/test_track_a_recheck_f7906a4a.py \
+            tests/test_track_a_completion_c58.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
