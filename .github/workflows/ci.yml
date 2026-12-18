@@ -6,7 +6,8 @@
 #
 # v1.1.198: run tests/test_research_catalyst_detect.py with the research
 # suites (scripts/research_catalyst_detect.py 1.0.0: r, e, z, rv, r3 and the
-# four tiers of config/research_catalysts_v1.json 1.0.0, exact, pure).
+# four tiers of config/research_catalysts_v1.json 1.0.0, exact, pure) and
+# ChatGPT's review regressions of 66e904c2.
 # VERSION 1.1.197 (2026-12-18) -- PROSPECTIVE CONSENSUS ARCHIVING (CATALYST STEP 2)
 #
 # v1.1.197: run tests/test_research_consensus.py with the research suites
@@ -2157,6 +2158,7 @@ jobs:
             tests/test_research_volume_review_7e57754f.py \
             tests/test_research_consensus.py \
             tests/test_research_catalyst_detect.py \
+            tests/test_research_catalyst_detect_review_66e904c2.py \
             tests/test_research_consensus_review_f414424d.py \
             tests/test_research_volume_duplicates.py \
             tests/test_research_volume_review_68a46f81.py \

@@ -266,7 +266,7 @@ def test_t4_verified_split_makes_volumes_comparable():
     out = cd.screen(s[-1], s, bars, [split], flat(s))
     assert out["metrics"]["rv"] == "2.0000"
     out = cd.screen(s[-1], s, bars, [dict(split, verified=False, price_factor=None)], flat(s))
-    assert out["unavailable"]["rv"] == "unresolved split in the window"
+    assert out["unavailable"]["rv"] == "unresolved split or unknown action in the window"
     div = {"date": s[-6], "kind": "dividend", "price_factor": None, "verified": False}
     out = cd.screen(s[-1], s, bars, [div], flat(s))
     assert "rv" in out["metrics"]                                       # a dividend does not change a share
@@ -348,3 +348,38 @@ def test_t6_actions_are_checked(act):
     s = sessions(3)
     with pytest.raises(cd.Stop):
         cd.screen(s[2], s, flat(s), [act], flat(s))
+
+
+# --------------------------------------------------------------------------- T7 (review of 66e904c2)
+def test_t7_an_exact_fraction_factor_and_text_give_the_same_result():
+    s = sessions(2)
+    bars = {s[0]: {"close": "100"}, s[1]: {"close": "51"}}
+    a = cd.screen(s[1], s, bars, [{"date": s[1], "kind": "split", "price_factor": "0.5", "verified": True}], flat(s))
+    b = cd.screen(s[1], s, bars, [{"date": s[1], "kind": "split", "price_factor": Fraction(1, 2), "verified": True}],
+                  flat(s))
+    assert a == b
+
+
+@pytest.mark.parametrize("kind", ["Split", "spinoff", None, 3])
+def test_t7_an_unknown_kind_word_stops(kind):
+    s = sessions(3)
+    with pytest.raises(cd.Stop):
+        cd.screen(s[2], s, flat(s), [{"date": s[1], "kind": kind, "price_factor": None, "verified": False}], flat(s))
+
+
+@pytest.mark.parametrize("day", ["2025-02-29", "2025-13-01", "２０２５-01-07"])
+def test_t7_dates_must_be_real_ascii_days(day):
+    s = sessions(3)
+    with pytest.raises(cd.Stop):
+        cd.screen(s[2], s, flat(s), [{"date": day, "kind": "split", "price_factor": "0.5", "verified": True}], flat(s))
+    bad = [s[0], s[1], day]                                            # ordered as text, but not a real day
+    with pytest.raises(cd.Stop):
+        cd.screen(s[1], bad, flat(s), [], flat(s))
+
+
+def test_t7_a_verified_unknown_action_adjusts_the_price_but_withholds_rv():
+    s, bars = rv_world(["1000"] * 20, "6000")
+    act = {"date": s[-1], "kind": "unknown", "price_factor": "1", "verified": True}
+    out = cd.screen(s[-1], s, bars, [act], flat(s))
+    assert out["metrics"]["r"] == "0.000000" and out["unavailable"]["rv"] == "unresolved split or unknown action in the window"
+    assert "volume_anomaly" not in out["tiers"]

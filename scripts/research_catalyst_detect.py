@@ -33,8 +33,11 @@ EXACT: closes and volumes enter as decimal text and are held as fractions, so ev
   The values reported (r, e, z, rv, r3) are decimal text rounded for reading only; the tiers never use them.
 A VALID BAR: a close above zero (a traded close); for volume, a volume above zero as well (the research convention).
 CORPORATE ACTIONS: each is {date, kind, price_factor, verified}: price_factor multiplies every price BEFORE date to
-  make it comparable with prices on and after it (a 2-for-1 split: 1/2). An action dated in (a, b] lies between
-  sessions a and b. Volume uses only verified splits (volume x 1/price_factor before the split).
+  make it comparable with prices on and after it (a 2-for-1 split: 1/2; a 3-for-1 split: exactly Fraction(1, 3) -
+  decimal text, an int or an exact Fraction, never a float). An action dated in (a, b] lies between sessions a and b.
+  The kind is one of ACTION_KINDS (split, dividend, unknown); anything else stops. Volume uses only verified splits
+  (volume x 1/price_factor before the split); an unverified split or any unknown action in the window withholds rv.
+  Dates are ASCII YYYY-MM-DD naming a real day. Revised before merge on ChatGPT's review of 66e904c2 (D1, D2).
 DECIDES NOTHING: no score, rank, recommendation, order or holding reads this; no return is measured on a trigger.
   December 2026 fixtures are never part of its tests (conventions, "fixtures").
 Not a licensed financial adviser; the owner decides and executes every trade.
@@ -42,6 +45,7 @@ Not a licensed financial adviser; the owner decides and executes every trade.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import hashlib
 import math
 import re
@@ -63,8 +67,9 @@ R_CRITICAL, R_HIGH, R3_INVESTIGATE = Fraction(1, 10), Fraction(1, 20), Fraction(
 Z_CRITICAL, Z_HIGH, Z_HIGH_VOL = Fraction(4), Fraction(3), Fraction(5, 2)
 RV_HIGH, RV_ANOMALY = Fraction(2), Fraction(5)
 TIERS = ("critical", "high", "investigate", "volume_anomaly")
-VOLUME_KINDS = ("split", "unknown")     # the actions that change what a share is; dividends do not
-_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+ACTION_KINDS = ("split", "dividend", "unknown")   # D2: closed; "unknown" is an action whose nature is not established
+VOLUME_KINDS = ("split", "unknown")     # the actions that can change what a share is; dividends do not
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 _NUM = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 
 
@@ -83,12 +88,15 @@ def check_conventions(path: Path = CONVENTIONS_PATH) -> str:
 
 
 def exact(v: Any) -> Optional[Fraction]:
-    """Decimal text (or an int) as an exact fraction; None, a bool, a float or anything else is not accepted -
+    """Decimal text, an int or an exact Fraction (review of 66e904c2, D1: a verified 3-for-1 split is exactly 1/3,
+    which no decimal text can carry) as an exact fraction; None, a bool, a float or anything else is not accepted -
     a float has already lost the text it came from."""
     if v is None:
         return None
     if isinstance(v, bool) or isinstance(v, float):
         raise Stop("a price or volume must arrive as decimal text, never as a float")
+    if isinstance(v, Fraction):
+        return v
     if isinstance(v, int):
         return Fraction(v)
     if isinstance(v, (str, Decimal)) and _NUM.fullmatch(str(v).strip()):
@@ -111,12 +119,23 @@ def _volume(bar: Optional[Dict[str, Any]]) -> Optional[Fraction]:
     return v if v is not None and v > 0 else None
 
 
+def _real_day(v: Any) -> bool:
+    if not (isinstance(v, str) and _DAY.fullmatch(v)):
+        return False
+    try:
+        _dt.date.fromisoformat(v)
+    except ValueError:
+        return False
+    return True
+
+
 def check_actions(actions: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """D2: a closed vocabulary - an action whose kind is not one of ACTION_KINDS stops; a date must be a real day."""
     out = []
     for a in actions:
-        if not (isinstance(a.get("date"), str) and _DAY.fullmatch(a["date"])) or not isinstance(a.get("verified"), bool) \
-                or not isinstance(a.get("kind"), str):
-            raise Stop("a corporate action needs a date, a kind and a verified flag")
+        if not _real_day(a.get("date")) or not isinstance(a.get("verified"), bool) \
+                or a.get("kind") not in ACTION_KINDS:
+            raise Stop("a corporate action needs a real date, a known kind and a verified flag")
         f = exact(a.get("price_factor")) if a["verified"] else None
         if a["verified"] and (f is None or f <= 0):
             raise Stop("a verified corporate action needs a positive price factor")
@@ -162,7 +181,7 @@ def _text(x: Optional[Fraction], places: int = 6) -> Optional[str]:
 def screen(t: str, sessions: Sequence[str], bars: Dict[str, Dict[str, Any]], actions: Sequence[Dict[str, Any]],
            spy: Dict[str, Dict[str, Any]], spy_actions: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """One security on one session: {eligible, reason, metrics, unavailable, tiers, flags}."""
-    if not all(isinstance(s, str) and _DAY.fullmatch(s) for s in sessions) or list(sessions) != sorted(set(sessions)):
+    if not all(_real_day(s) for s in sessions) or list(sessions) != sorted(set(sessions)):
         raise Stop("the research sessions must be distinct, ordered dates")
     pos = {s: i for i, s in enumerate(sessions)}
     if t not in pos:
@@ -242,14 +261,14 @@ def screen(t: str, sessions: Sequence[str], bars: Dict[str, Dict[str, Any]], act
             for x in acts:
                 if not s < x["date"] <= t or x["kind"] not in VOLUME_KINDS:
                     continue
-                if not x["verified"]:
-                    broken = True                                # an unverified split (or an unknown action)
-                elif x["kind"] == "split":
-                    f *= x["factor"]
+                if not x["verified"] or x["kind"] == "unknown":
+                    broken = True              # an unverified split, or any unknown action: comparability unproven
+                else:
+                    f *= x["factor"]           # a verified split, exactly
             vols.append(v / f)                                   # before a 2-for-1 split: twice the shares
         out["observations"]["rv"] = len(vols)
         if broken:
-            un["rv"] = "unresolved split in the window"
+            un["rv"] = "unresolved split or unknown action in the window"
         elif len(vols) < RV_MIN:
             un["rv"] = "fewer than 15 valid bars in the window"
         else:

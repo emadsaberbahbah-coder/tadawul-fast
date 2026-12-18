@@ -43,3 +43,15 @@ The runner that binds the names list (C3), reads the forward bulk tables (C1) an
 Each of 15 guards was removed in turn, and each removal failed a test. The guards: ddof, the 50 minimum, the fixed window, zero sd, the exact z comparison, the 15 minimum, split adjustment of volume, unverified volume, unverified return, minimum price, the high-tier conjunction, r3 closes, SPY excess, the inclusive boundary, and session order. A sixteenth (the float refusal) is also covered by the decimal-text check.
 
 `ci.yml` header is 1.1.198 and runs the new file.
+
+## Review of 66e904c2 (ChatGPT HOLD: D1, D2)
+
+ChatGPT's package `TFB_1304_66e904c2_review.zip` (SHA-256 `68835c1e7d85b3b383a4444f3440a0c64b1af4e252767fcae54618fe8f1197fe`) is added unchanged as `tests/test_research_catalyst_detect_review_66e904c2.py` (SHA-256 `4cae5b36…`). At 66e904c2 it had 7 failing tests and 7 controls; all 14 pass now.
+
+**D1 · Exact factors.** A verified price factor may be an exact `Fraction`, alongside decimal text or an int. A 3-for-1 split is exactly 1/3, and the paired cutoffs (r at 10%, rv at 5) both hold at that exact value. The two neighbouring decimals keep their own results, with no rounding or tolerance. Floats are still refused.
+
+**D2 · Closed vocabulary.** Action kinds are `split`, `dividend` or `unknown`; anything else stops. An unverified split, or any `unknown` action, verified or not, in the volume window withholds rv with its reason. A dividend still leaves volume usable.
+
+**Dates** must be ASCII YYYY-MM-DD and name a real day, for sessions and for actions.
+
+New tests (T7): Fraction equals text, unknown kind words, unreal dates, and a verified unknown action that adjusts the price but withholds rv. Each of the four new guards was removed in turn, and each removal failed a test. The suite now has 71 detector tests (48 + 14 + 9).
