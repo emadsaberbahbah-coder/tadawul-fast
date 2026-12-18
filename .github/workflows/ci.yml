@@ -2,6 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.192 (2026-12-18) -- RESEARCH TRACK A AND REGISTRY 1.0.4
+#
+# v1.1.192: run tests/test_research_track_a.py with the research identity
+# suite (NEW scripts/research_track_a.py 1.0.0, the dated successor
+# config/research_registry_v1_0_4.json beside the byte-for-byte 1.0.3 file,
+# config/research_track_a_acceptance_v1.json, ChatGPT's review cases
+# tests/test_track_a_review_1286.py (and ChatGPT's later suites, up to
+# tests/test_track_a_recheck_f7906a4a.py) and the workflow research_track_a.yml: the fund-bar, bill and implementation checks, then
+# the one run of the four Protection rules of track A once a published check
+# report is accepted; ChatGPT's ruling of 18 Dec 2026).
 # VERSION 1.1.191 (2026-12-18) -- EACH FORMATION OF TRIAL C-4 IS SEALED BEFORE THE OPEN
 #
 # v1.1.191: run tests/test_sel_q4_seal.py with the research suites (NEW
@@ -2098,6 +2108,12 @@ jobs:
             tests/test_research_reference.py \
             tests/test_research_identity.py \
             tests/test_portfolio_evidence.py \
+            tests/test_research_track_a.py \
+            tests/test_track_a_review_1286.py \
+            tests/test_track_a_signal_review.py \
+            tests/test_track_a_archive_review.py \
+            tests/test_track_a_recheck_f7906a4a.py \
+            tests/test_track_a_completion_c58.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
