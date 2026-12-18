@@ -505,6 +505,11 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 1.0.3 -> 1.0.4 (ChatGPT's candidate patch on 2325d260: key echoes withheld, error bytes paired with their status,
     # retry receipts kept apart).
     ("research_daily_bulk", "1.0.4", "research daily bulk"),
+    # 2026-12-18 (new script, pinned on arrival): the formation sealer of trial SEL-Q4-LR-01 (C-4). It reads the
+    # Global_Markets page and its _Status row after each sync, keeps the read as read, and seals each formation's
+    # groups once between 07:30 New York and the next open (or MISSING / LATE). Private research tables only; it
+    # measures no return, and no page, gate, plan or order reads what it writes. Preflight until registration.
+    ("sel_q4_seal", "1.0.0", "SEL-Q4-LR-01 formation sealer"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks

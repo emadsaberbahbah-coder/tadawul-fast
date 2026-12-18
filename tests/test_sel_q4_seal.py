@@ -1,0 +1,676 @@
+"""sel_q4_seal 1.0.0 - the formation sealer of trial SEL-Q4-LR-01 (C-4).
+
+Offline: a fake workbook (the _Status row and the Global_Markets page), a fake GitHub record (the sync run, the
+registering pull request) and a fake append-only store that answers like BigQuery's REST reader (text values).
+Symbols are invented (QX...).
+"""
+from __future__ import annotations
+
+import copy
+import datetime as dt
+import io
+import json
+import re
+import sys
+from contextlib import redirect_stdout
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT))
+
+import sel_q4_seal as sq  # noqa: E402
+
+UTC = dt.timezone.utc
+PROTO = sq.load_protocol()
+CAL = sq.Calendar(PROTO)
+HEADER = ["Symbol", "Name", "Asset Class", "Currency", "Current Price", "Sector", "Overall Score",
+          "Overall Score (Raw)", "Risk Score", "Final Action", "Scoring Schema Version", "Last Updated (UTC)"]
+RUN_ID = "777001"
+RUN = {"id": int(RUN_ID), "path": sq.SYNC_WORKFLOW, "status": "completed", "conclusion": "success",
+       "run_started_at": "2026-12-22T03:23:13Z", "updated_at": "2026-12-22T04:25:00Z", "event": "workflow_dispatch"}
+STAMP = "2026-12-22T03:40:00.000000+00:00"
+
+
+def T(text: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(text.replace("Z", "+00:00")).astimezone(UTC)
+
+
+class FakeClock:
+    def __init__(self, t: str) -> None:
+        self.t = T(t)
+
+    def __call__(self) -> dt.datetime:
+        return self.t
+
+    def set(self, t: str) -> None:
+        self.t = T(t)
+
+
+def row(sym, overall, risk, action="WATCH", sector="Technology", price=10.5, cls="EQUITY", cur="USD",
+        stamp=STAMP, raw=None):
+    return [sym, "Name " + sym, cls, cur, price, sector, overall, raw if raw is not None else 99.0, risk, action,
+            "5.12.0", stamp]
+
+
+def universe(n=20, invest=(3,)):
+    """n US equities: overall rising over (1, 99), risk spread by a stride; indexes in `invest` are INVEST."""
+    rows = []
+    for i in range(n):
+        rows.append(row(f"QX{i:03d}.US", round(1 + i * (98 / n), 2), round(2 + ((i * 7) % n) * (95 / n), 2),
+                        "INVEST" if i in invest else "WATCH"))
+    return rows
+
+
+def page(rows, header=HEADER):
+    return [list(header)] + [list(r) for r in rows]
+
+
+def status_grid(n_rows, run=RUN_ID, updated="2026-12-21 23:25:00-05:00", status="SUCCESS", data="COMPLETE",
+                acq="COMPLETE", cols=len(HEADER), extra_rows=()):
+    msg = (f"[STATUS-STAMP v6.70] leg=success written={n_rows} failed=0 acquired={n_rows}/{n_rows} "
+           f"acquisition={acq} | data={data} policy_data=COMPLETE sha=abcd1234 run={run}")
+    return [["Page", "Last Updated", "Status", "Message", "Endpoint", "HTTP Code", "Rows", "Columns"],
+            ["Market_Leaders", updated, "SUCCESS", "x run=1", "", "", 5, cols],
+            [sq.PAGE, updated, status, msg, "backend", "", n_rows, cols], *extra_rows]
+
+
+class FakeSource:
+    def __init__(self, statuses, pages, run=None, running=(False, False), pull=None, blobs=None):
+        self.statuses, self.pages = list(statuses), list(pages)
+        self.run_info = dict(run or RUN)
+        self.running = list(running)
+        self.pull_info = pull
+        self.blobs = blobs or {}
+        self.reads = 0
+
+    def _next(self, seq):
+        return copy.deepcopy(seq.pop(0) if len(seq) > 1 else seq[0])
+
+    def read_status(self):
+        return self._next(self.statuses)
+
+    def read_page(self):
+        self.reads += 1
+        return self._next(self.pages)
+
+    def syncs_running(self):
+        return self.running.pop(0) if len(self.running) > 1 else self.running[0]
+
+    def run(self, run_id):
+        assert run_id == RUN_ID
+        return dict(self.run_info)
+
+    def pull(self, number):
+        return dict(self.pull_info)
+
+    def blob_sha(self, path, ref):
+        return self.blobs.get(path)
+
+
+def _text(v):
+    if v is None:
+        return None
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    return str(v)
+
+
+class FakeStore:
+    """Append-only; answers like the REST reader (every value text); each job id commits once."""
+
+    def __init__(self, clock):
+        self.clock = clock
+        self.t = {k: [] for k in sq.SCHEMAS}
+        self.jobs = {}
+        self.corrupt_rows = False
+        self.corrupt_members = False
+
+    def ensure_tables(self):
+        pass
+
+    def append(self, table, rows, base):
+        if base in self.jobs:
+            return
+        self.t[table].extend(copy.deepcopy(rows))
+        self.jobs[base] = self.clock()
+
+    def committed_at(self, base):
+        return self.jobs.get(base)
+
+    def registration(self):
+        return [{k: _text(v) for k, v in r.items()} for r in self.t[sq.TABLE_REGISTRATION]]
+
+    def captures(self, since, until=None):
+        until = until or since + dt.timedelta(days=30)
+        out = []
+        for r in self.t[sq.TABLE_CAPTURES]:
+            if not (since.isoformat() <= r["capture_date"] <= until.isoformat()):
+                continue
+            c = {k: _text(v) for k, v in r.items()}
+            c["pub_row_sha256"] = (json.loads(r["manifest"]).get("publication") or {}).get("row_sha256")
+            c["committed_at"] = self.jobs.get(f"selq4_cap_{sq._jid(r['capture_id'])}")
+            out.append(c)
+        return out
+
+    def capture_grid(self, capture_id, day):
+        rows = sorted((r for r in self.t[sq.TABLE_ROWS] if r["capture_id"] == capture_id), key=lambda r: r["row_num"])
+        grid = [json.loads(r["cells_json"]) for r in rows]
+        if self.corrupt_rows and len(grid) > 2:
+            grid[2][6] = 55.55
+        return grid
+
+    def members(self, seal_id, day):
+        rows = [{k: _text(v) for k, v in r.items()} for r in self.t[sq.TABLE_MEMBERS] if r["seal_id"] == seal_id]
+        if self.corrupt_members and rows:
+            rows[0]["in_q"] = "true" if rows[0]["in_q"] == "false" else "false"
+        return rows
+
+    def sealed(self, mode):
+        return sorted({r["formation_date"] for r in self.t[sq.TABLE_SEALS] if r["mode"] == mode})
+
+    def first_capture_at(self):
+        times = [T(r["read_started_at"]) for r in self.t[sq.TABLE_CAPTURES]]
+        return min(times) if times else None
+
+
+IDS = {"commit": "c0ffee", "run": "42"}
+
+
+def run_at(store, source, clock, when, write=True, reg_path=None):
+    clock.set(when)
+    out = io.StringIO()
+    with redirect_stdout(out):
+        rc = sq.run(store, source, proto=PROTO, clock=sq.Clock(clock), write=write, ids=IDS,
+                    registration_path=reg_path or (ROOT / "config" / "sel_q4_lr_01" / "absent.json"))
+    return rc, out.getvalue()
+
+
+def good(n=20, invest=(3,)):
+    rows = universe(n, invest)
+    return FakeSource([status_grid(len(rows))], [page(rows)])
+
+
+# ------------------------------------------------------------------ protocol and calendar
+def test_protocol_is_the_registered_bytes(tmp_path):
+    assert sq.sha((ROOT / "config/sel_q4_lr_01/TFB_SEL_Q4_LR_01_v1.0.0.json").read_bytes()) == sq.PROTOCOL_SHA256
+    bad = tmp_path / "p.json"
+    bad.write_bytes((ROOT / "config/sel_q4_lr_01/TFB_SEL_Q4_LR_01_v1.0.0.json").read_bytes() + b" ")
+    with pytest.raises(sq.IntegrityError):
+        sq.load_protocol(bad)
+
+
+def test_calendar_reproduces_the_registered_illustrations():
+    for case in PROTO["calendar"]["illustrations_only"]:
+        f = case["formation"]
+        assert CAL.step(f, 1) == case["entry"]
+        assert CAL.step(f, 15) == case["h5_evidence_cut"]
+        assert CAL.step(f, 20) == case["h20_first_exit"]
+        for look in case["looks"]:
+            assert CAL.step(f, look["n"] - 1) == look["formation"]
+            assert CAL.step(f, look["n"] + 19) == look["h20_exit"]
+            assert CAL.step(f, look["n"] + 29) == look["cutoff"]
+
+
+def test_calendar_agrees_with_the_frozen_nyse_table():
+    import capture_safety as cs
+    days = [dt.date(2026, 12, 18) + dt.timedelta(days=k) for k in range(0, 379)]
+    for d in days:
+        s = d.isoformat()
+        if s <= cs.NYSE_TABLE_TO:
+            assert CAL.is_session(s) == cs.is_nyse_session(s), s
+
+
+def test_t1_is_the_first_open_strictly_after_the_merge():
+    assert CAL.first_open_after(T("2026-12-18T14:29:59Z")) == "2026-12-18"
+    assert CAL.first_open_after(T("2026-12-18T14:30:00Z")) == "2026-12-21"   # exactly at the open skips it
+    assert CAL.first_open_after(T("2026-12-19T12:00:00Z")) == "2026-12-21"   # Saturday
+    assert CAL.first_open_after(T("2026-12-24T20:00:00Z")) == "2026-12-28"   # after the early close; 25th closed
+    assert len(CAL.formations("2026-12-21")) == 240
+
+
+def test_cutoff_deadline_and_early_close():
+    assert CAL.close_at("2026-12-24") == T("2026-12-24T18:00:00Z")
+    assert CAL.close_at("2026-12-23") == T("2026-12-23T21:00:00Z")
+    assert CAL.cutoff_at("2026-12-24") == T("2026-12-28T12:30:00Z")
+    assert CAL.deadline_at("2026-12-24") == T("2026-12-28T14:30:00Z")
+    assert CAL.cutoff_at("2027-03-12") == T("2027-03-15T11:30:00Z")          # daylight saving time begins
+    assert CAL.latest_closed(T("2026-12-19T15:00:00Z")) == "2026-12-18"
+
+
+# ------------------------------------------------------------------ the publication row
+def test_publication_reads_the_row_exactly():
+    pub = sq.publication(status_grid(20))
+    assert pub["run_id"] == RUN_ID and pub["rows"] == 20 and pub["columns"] == len(HEADER)
+    assert pub["updated_at"] == "2026-12-22T04:25:00.000000Z" and pub["sha8"] == "abcd1234"
+
+
+@pytest.mark.parametrize("kw,code", [
+    ({"data": "PARTIAL"}, "DATA_NOT_COMPLETE"),
+    ({"acq": "PARTIAL"}, "ACQUISITION_NOT_COMPLETE"),
+    ({"status": "PARTIAL_FRESH"}, "STATUS_NOT_GOOD"),
+    ({"run": "abc"}, "RUN_TOKEN"),
+    ({"updated": "2026-12-21 23:25:00"}, "STATUS_TIME"),
+])
+def test_publication_refusals(kw, code):
+    with pytest.raises(sq.Refusal) as e:
+        sq.publication(status_grid(20, **kw))
+    assert e.value.code == code
+
+
+def test_publication_policy_data_is_not_data_and_rows_must_match_denominator():
+    g = status_grid(20)
+    g[2][3] = g[2][3].replace("| data=COMPLETE ", "| ")
+    with pytest.raises(sq.Refusal) as e:
+        sq.publication(g)
+    assert e.value.code == "DATA_NOT_COMPLETE"
+    g = status_grid(20)
+    g[2][6] = 19
+    with pytest.raises(sq.Refusal) as e:
+        sq.publication(g)
+    assert e.value.code == "ACQUIRED_DENOMINATOR"
+    g = status_grid(20, extra_rows=[status_grid(20)[2]])
+    with pytest.raises(sq.Refusal) as e:
+        sq.publication(g)
+    assert e.value.code == "STATUS_ROW_COUNT"
+
+
+# ------------------------------------------------------------------ the page
+def _check(grid, n=None, at="2026-12-22T05:00:00Z"):
+    return sq.check_page(grid, sq.publication(status_grid(n if n is not None else len(grid) - 1)), T(at))
+
+
+def test_page_good_and_typed_digest():
+    res = _check(page(universe()))
+    assert res["symbol_rows"] == 20 and res["blank_rows"] == 0 and len(res["page_sha256"]) == 64
+    g = page(universe())
+    g[5][6] = str(g[5][6])                     # the same number as text is another payload
+    assert _check(g)["page_sha256"] != res["page_sha256"]
+
+
+@pytest.mark.parametrize("mutate,code", [
+    (lambda g: g.append(["", "orphan"] + [""] * 10), "ROW_WITHOUT_SYMBOL"),
+    (lambda g: g[3].append("x"), "ROW_GEOMETRY"),
+    (lambda g: g[0].__setitem__(8, "Risk"), "HEADER_FIELD"),
+    (lambda g: g[0].__setitem__(1, "Overall Score"), "HEADER_FIELD"),
+    (lambda g: g[4].__setitem__(11, "2026-12-22T06:00:00+00:00"), "ROW_STAMPED_AFTER_READ"),
+])
+def test_page_refusals(mutate, code):
+    g = page(universe())
+    mutate(g)
+    with pytest.raises(sq.Refusal) as e:
+        _check(g, n=20)
+    assert e.value.code == code
+
+
+def test_page_row_count_and_columns_must_match_the_status_row():
+    with pytest.raises(sq.Refusal) as e:
+        _check(page(universe()), n=21)
+    assert e.value.code == "ROW_COUNT_MISMATCH"
+    pub = sq.publication(status_grid(20, cols=13))
+    with pytest.raises(sq.Refusal) as e:
+        sq.check_page(page(universe()), pub, T("2026-12-22T05:00:00Z"))
+    assert e.value.code == "COLUMNS_MISMATCH"
+
+
+# ------------------------------------------------------------------ population, ranks, arms
+def _form(rows, started="2026-12-22T03:23:13Z"):
+    g = [[c for c in r] + [""] * (len(HEADER) - len(r)) for r in rows]
+    return sq.form(HEADER, g, T(started))
+
+
+def test_mid_percentile_ranks_ties_and_integer_boundaries():
+    # ten names: overall 10..100; p = (2*less + equal) / 20 -> 0.05, 0.15, ..., 0.95
+    rows = [row(f"QX{i:03d}.US", 10 * (i + 1), 10 * (i + 1)) for i in range(10)]
+    f = _form(rows)
+    m = {x["security_id"]: x for x in f["members"]}
+    assert [m[f"QX{i:03d}.US"]["p_overall_num"] for i in range(10)] == [1, 3, 5, 7, 9, 11, 13, 15, 17, 19]
+    assert all(x["p_den"] == 20 for x in m.values())
+    assert [m[f"QX{i:03d}.US"]["q_overall"] for i in range(10)] == [1, 1, 2, 2, 3, 3, 4, 4, 5, 5]
+    # two equal scores stay together
+    rows[3][6] = rows[4][6] = 45
+    m = {x["security_id"]: x for x in _form(rows)["members"]}
+    assert m["QX003.US"]["p_overall_num"] == m["QX004.US"]["p_overall_num"] == 8
+
+
+def test_q_is_the_closed_open_band_and_l_the_low_risk_two_fifths():
+    # five names: p = 0.1, 0.3, 0.5, 0.7, 0.9 -> only p_overall 0.7 is in [0.6, 0.8); p_risk 0.1 or 0.3 is < 0.4
+    rows = [row("QX001.US", 10, 50), row("QX002.US", 20, 40), row("QX003.US", 30, 30),
+            row("QX004.US", 40, 10), row("QX005.US", 50, 20, "INVEST")]
+    f = _form(rows)
+    m = {x["security_id"]: x for x in f["members"]}
+    assert [k for k in m if m[k]["in_q"]] == ["QX004.US"]
+    assert sorted(k for k in m if m[k]["in_l"]) == ["QX004.US", "QX005.US"]
+    assert f["status"] == "VALID_ACTIVE" and f["counts"]["arm_I"] == 1
+
+
+def test_exact_boundary_p_equal_point_six_is_in_q_and_point_eight_is_not():
+    # n=5 with ties: scores 1,1,2,2,3 -> p = 0.2,0.2,0.6,0.6,0.9 ; with risk all equal p_risk=0.5 (not low risk)
+    rows = [row("QX001.US", 1, 5), row("QX002.US", 1, 5), row("QX003.US", 2, 5), row("QX004.US", 2, 5),
+            row("QX005.US", 3, 5)]
+    m = {x["security_id"]: x for x in _form(rows)["members"]}
+    assert m["QX003.US"]["p_overall_num"] * 5 == 3 * m["QX003.US"]["p_den"]       # exactly 0.6
+    assert not m["QX003.US"]["in_q"]                                               # risk 0.5 is not < 0.4
+    rows = [row("QX001.US", 1, 9), row("QX002.US", 1, 9), row("QX003.US", 2, 1), row("QX004.US", 2, 9),
+            row("QX005.US", 3, 9)]
+    m = {x["security_id"]: x for x in _form(rows)["members"]}
+    assert m["QX003.US"]["in_q"] and not m["QX004.US"]["in_q"]                    # p 0.6 in; p_risk 0.1 vs 0.6
+    rows = [row(f"QX{i:03d}.US", s, 1 if i == 3 else 9) for i, s in enumerate([1, 2, 3, 4, 4], start=0)]
+    # p_overall for score 4 (two names): (2*3+2)/10 = 0.8 -> not in Q
+    m = {x["security_id"]: x for x in _form(rows)["members"]}
+    assert m["QX003.US"]["p_overall_num"] * 5 == 4 * m["QX003.US"]["p_den"] and not m["QX003.US"]["in_q"]
+
+
+def test_matched_weights_follow_the_formula_and_sum_to_one():
+    f = _form(universe(40, invest=(1, 2)))
+    q = [m for m in f["members"] if m["in_q"]]
+    assert q, "fixture must have Q members"
+    total = sum((m["m_weight"] for m in f["members"]), Fraction(0))
+    assert total == 1 and f["m_weight_sum"] == "1"
+    for m in f["members"]:
+        if not m["in_l"]:
+            assert m["m_weight"] == 0
+            continue
+        g = [x for x in f["members"] if x["in_l"] and (x["sector"], x["d_risk"]) == (m["sector"], m["d_risk"])]
+        assert m["m_weight"] == Fraction(sum(x["in_q"] for x in g), len(q) * len(g))
+
+
+def test_inactive_shortfall_and_size_diagnostic():
+    f = _form(universe(20, invest=()))
+    assert f["status"] == "VALID_INACTIVE" and f["counts"]["arm_I"] == 0
+    rows = [row("QX001.US", 10, 90, "INVEST"), row("QX002.US", 20, 80), row("QX003.US", 30, 70)]
+    assert _form(rows)["status"] == "SHORTFALL"
+    f = _form(universe(40, invest=(1, 2)))
+    picked = [m for m in f["members"] if m["size_diag"]]
+    q = sorted((m for m in f["members"] if m["in_q"]), key=lambda m: (-m["overall"], m["security_id"]))
+    assert [m["security_id"] for m in picked] == sorted(m["security_id"] for m in q[:2])
+    f = _form(universe(40, invest=tuple(range(0, 30))))
+    assert f["counts"]["size_diag_insufficient"] == 1 and f["counts"]["size_diag_selected"] == 0
+
+
+def test_raw_scope_counts_every_exclusion_including_invest():
+    rows = universe(20) + [row("QX900.L", 50, 10, "INVEST"), row("QX901.US", 50, 10, "INVEST", cls="ETF"),
+                           row("QX902.US", 50, 10, cur="EUR"), row("QX903.US", 50, 10, price=0),
+                           row("QX904.US", 50, 10, price="\u2014")]
+    c = _form(rows)["counts"]
+    assert (c["excluded_not_us"], c["excluded_not_equity"], c["excluded_not_usd"], c["excluded_price"]) == (1, 1, 1, 2)
+    assert c["invest_excluded_not_us"] == 1 and c["invest_excluded_not_equity"] == 1 and c["raw"] == 20
+
+
+@pytest.mark.parametrize("extra,reason", [
+    ([row("QX950.US", "", 10, "INVEST")], "INVEST_UNSCORED"),
+    ([row("QX951.US", 50, 10, "BUY")], "ACTION_UNVERIFIED"),
+    ([row("QX952.US", 50, 10, "")], "ACTION_UNVERIFIED"),
+    ([row("QX001.US", 51, 10)], "DUPLICATE_CONFLICT"),
+    ([row(f"QX96{i}.US", 50, 101) for i in range(2)], "UNIVERSE_BELOW_95PCT"),
+])
+def test_invalid_days(extra, reason):
+    f = _form(universe(20) + extra)
+    assert f["status"] == "INVALID" and reason in f["reasons"] and f["members"] == []
+
+
+def test_identical_duplicate_collapses_and_sector_defaults_and_raw_score_is_ignored():
+    rows = universe(20)
+    rows.append(list(rows[5]))
+    rows[7][5] = ""
+    rows[8][7] = -5000                                   # Overall Score (Raw) is never read
+    f = _form(rows)
+    assert f["counts"]["duplicates_collapsed"] == 1 and f["status"] != "INVALID"
+    m = {x["security_id"]: x for x in f["members"]}
+    assert m["QX007.US"]["sector"] == "UNKNOWN"
+
+
+def test_number_rules_follow_v_universe():
+    assert sq.f_num("\u221212.5") == sq.Decimal("-12.5")
+    assert sq.f_num("1,234.5%") == sq.Decimal("1234.5")
+    assert sq.f_num("+7") == sq.Decimal("7")
+    for bad in ("inf", "nan", "1_0", "abc", "", "\u2014", None):
+        assert sq.f_num(bad) is None
+    assert sq.f_num(46.12) == sq.Decimal("46.12")
+
+
+def test_stale_and_missing_stamps_are_counted_by_arm():
+    rows = universe(20, invest=(3,))
+    rows[3][11] = "2026-12-04T11:32:04.229042+00:00"
+    rows[4][11] = ""
+    c = _form(rows)["counts"]
+    assert c["stale_I"] == 1 and c["stale_U"] == 1 and c["stamp_missing_U"] == 1
+
+
+# ------------------------------------------------------------------ captures and seals end to end
+EVENING = "2026-12-22T04:30:00Z"     # 23:30 New York on Monday 21 Dec, after the evening sync
+SEAL_AT = "2026-12-22T12:40:00Z"     # 07:40 New York on Tuesday: after the cutoff, before the open
+
+
+def test_capture_then_seal_in_preflight():
+    clock = FakeClock(EVENING)
+    store, source = FakeStore(clock), good(40, invest=(1, 2))
+    rc, log = run_at(store, source, clock, EVENING)
+    assert rc == 0 and "complete" in log
+    cap = store.t[sq.TABLE_CAPTURES][0]
+    assert cap["status"] == "complete" and cap["readback_sha256"] == cap["page_sha256"]
+    assert len(store.t[sq.TABLE_ROWS]) == 41
+    rc, log = run_at(store, source, clock, SEAL_AT)
+    assert rc == 0, log
+    seals = store.t[sq.TABLE_SEALS]
+    assert len(seals) == 1 and seals[0]["formation_date"] == "2026-12-21" and seals[0]["status"] == "VALID_ACTIVE"
+    assert seals[0]["capture_id"] == cap["capture_id"] and seals[0]["membership_rows"] == 40
+    man = json.loads(seals[0]["manifest"])
+    assert man["membership_sha256"] == sq.membership_digest(store.t[sq.TABLE_MEMBERS])
+    # the seal is written once: a later run in the same window writes nothing
+    run_at(store, source, clock, "2026-12-22T13:10:00Z")
+    assert len(store.t[sq.TABLE_SEALS]) == 1 and len(store.t[sq.TABLE_MEMBERS]) == 40
+
+
+def test_the_same_publication_is_not_read_twice():
+    clock = FakeClock(EVENING)
+    store, source = FakeStore(clock), good()
+    run_at(store, source, clock, EVENING)
+    reads = source.reads
+    rc, log = run_at(store, source, clock, "2026-12-22T05:30:00Z")
+    assert source.reads == reads and "already stored" in log and len(store.t[sq.TABLE_CAPTURES]) == 1
+
+
+@pytest.mark.parametrize("make,code", [
+    (lambda: FakeSource([status_grid(20)], [page(universe()), page(universe()[:19] + [row("QX019.US", 1, 2)])]),
+     "PAGE_CHANGED_DURING_READ"),
+    (lambda: FakeSource([status_grid(20), status_grid(20, updated="2026-12-21 23:26:00-05:00")], [page(universe())]),
+     "STATUS_CHANGED_DURING_READ"),
+    (lambda: FakeSource([status_grid(20)], [page(universe())], running=(False, True)), "SYNC_IN_PROGRESS"),
+    (lambda: FakeSource([status_grid(20)], [page(universe())], run={**RUN, "path": ".github/workflows/x.yml"}),
+     "SOURCE_RUN_NOT_SYNC"),
+    (lambda: FakeSource([status_grid(20)], [page(universe())], run={**RUN, "status": "in_progress"}),
+     "SOURCE_RUN_NOT_COMPLETED"),
+    (lambda: FakeSource([status_grid(20)], [page(universe())], run={**RUN, "updated_at": "2026-12-22T04:31:00Z"}),
+     "SOURCE_RUN_NOT_COMPLETED"),
+])
+def test_refused_reads_are_recorded_and_never_used(make, code):
+    clock = FakeClock(EVENING)
+    store = FakeStore(clock)
+    rc, log = run_at(store, make(), clock, EVENING)
+    caps = store.t[sq.TABLE_CAPTURES]
+    assert rc == 0 and len(caps) == 1 and caps[0]["status"] == "refused" and caps[0]["reason"] == code
+    assert store.t[sq.TABLE_ROWS] == []
+    rc, log = run_at(store, make(), clock, SEAL_AT)
+    assert rc == 1 and store.t[sq.TABLE_SEALS][0]["status"] == "MISSING"
+
+
+def test_a_read_back_that_differs_refuses_the_capture_and_goes_red():
+    clock = FakeClock(EVENING)
+    store = FakeStore(clock)
+    store.corrupt_rows = True
+    rc, log = run_at(store, good(), clock, EVENING)
+    cap = store.t[sq.TABLE_CAPTURES][0]
+    assert rc == 1 and cap["status"] == "refused" and cap["reason"] == "READBACK_MISMATCH"
+
+
+def test_eligibility_and_order_at_the_cutoff():
+    def cap(cid, started="2026-12-22T03:23:13Z", done="2026-12-22T04:25:00Z", read="2026-12-22T04:30:00Z",
+            committed="2026-12-22T04:31:00Z", run="5", pub="2026-12-22T04:25:00Z"):
+        return {"capture_id": cid, "status": "complete", "source_started_at": started, "source_completed_at": done,
+                "read_completed_at": read, "committed_at": committed, "source_run_id": run,
+                "publication_updated_at": pub}
+    t = "2026-12-21"
+    assert sq.eligible(cap("a"), t, CAL)
+    assert not sq.eligible(cap("b", started="2026-12-21T19:22:00Z"), t, CAL)       # began before the close
+    assert not sq.eligible(cap("c", read="2026-12-22T12:30:00Z"), t, CAL)           # read at the cutoff
+    assert not sq.eligible(cap("d", committed="2026-12-22T12:31:00Z"), t, CAL)      # stored after it
+    assert not sq.eligible({**cap("e"), "status": "refused"}, t, CAL)
+    morning = cap("m", started="2026-12-22T11:14:00Z", done="2026-12-22T12:19:00Z", read="2026-12-22T12:21:00Z",
+                  committed="2026-12-22T12:22:00Z", run="6", pub="2026-12-22T12:19:00Z")
+    assert sq.choose([cap("a"), morning], t, CAL)["capture_id"] == "m"
+    late_morning = {**morning, "read_completed_at": "2026-12-22T12:31:00Z"}
+    assert sq.choose([cap("a"), late_morning], t, CAL)["capture_id"] == "a"
+    twin = cap("z", read="2026-12-22T05:30:00Z", committed="2026-12-22T05:31:00Z")
+    assert sq.choose([cap("a"), twin], t, CAL)["capture_id"] == "z"                  # same source, later read
+
+
+def test_a_capture_taken_before_the_close_is_never_a_formation_input():
+    clock = FakeClock("2026-12-21T20:30:00Z")          # 15:30 New York: the window of the 21st is not open
+    store = FakeStore(clock)
+    rc, log = run_at(store, good(), clock, "2026-12-21T20:30:00Z")
+    assert "no formation window" in log and store.t[sq.TABLE_CAPTURES] == []
+
+
+def test_late_and_missing_seals():
+    clock = FakeClock(EVENING)
+    store, source = FakeStore(clock), good()
+    run_at(store, source, clock, EVENING)
+    rc, log = run_at(store, source, clock, "2026-12-22T14:29:00Z")       # inside the two-minute margin
+    seal = store.t[sq.TABLE_SEALS][0]
+    assert rc == 1 and seal["status"] == "LATE" and store.t[sq.TABLE_MEMBERS] == []
+
+
+def test_preflight_does_not_seal_days_before_the_first_read():
+    clock = FakeClock(SEAL_AT)
+    store = FakeStore(clock)
+    rc, log = run_at(store, good(), clock, "2026-12-23T12:40:00Z")       # first ever run, Wednesday morning
+    assert store.t[sq.TABLE_SEALS] == []
+
+
+def test_a_stored_capture_that_no_longer_matches_stops_the_seal():
+    clock = FakeClock(EVENING)
+    store, source = FakeStore(clock), good()
+    run_at(store, source, clock, EVENING)
+    store.corrupt_rows = True
+    with pytest.raises(sq.IntegrityError):
+        run_at(store, source, clock, SEAL_AT)
+    assert store.t[sq.TABLE_SEALS] == [] and store.t[sq.TABLE_MEMBERS] == []
+
+
+def test_membership_that_does_not_read_back_writes_no_seal():
+    clock = FakeClock(EVENING)
+    store, source = FakeStore(clock), good(40, invest=(1,))
+    run_at(store, source, clock, EVENING)
+    store.corrupt_members = True
+    with pytest.raises(sq.IntegrityError):
+        run_at(store, source, clock, SEAL_AT)
+    assert store.t[sq.TABLE_SEALS] == []
+    # main() turns it into a red run with a plain message
+    out = io.StringIO()
+    with redirect_stdout(out):
+        import os
+        os.environ["TFB_SEL_Q4_SEAL"] = "on"
+        try:
+            assert sq.main(["--write"], store=store, source=source, now_fn=clock) == 1
+        finally:
+            os.environ.pop("TFB_SEL_Q4_SEAL", None)
+    assert "stopped: IntegrityError" in out.getvalue() and store.t[sq.TABLE_SEALS] == []
+
+
+def test_dry_run_writes_nothing_and_prints_counts_only():
+    clock = FakeClock(EVENING)
+    store = FakeStore(clock)
+    rc, log = run_at(store, good(40, invest=(1, 2)), clock, EVENING, write=False)
+    assert rc == 0 and all(v == [] for v in store.t.values()) and "dry-run groups" in log
+    assert not re.search(r"QX\d+", log)
+
+
+# ------------------------------------------------------------------ registration
+def _reg(tmp_path, pr=1300):
+    p = tmp_path / "registration.json"
+    p.write_text(json.dumps({"trial_id": sq.TRIAL_ID, "protocol_sha256": sq.PROTOCOL_SHA256, "registering_pr": pr}))
+    blobs = {"config/sel_q4_lr_01/registration.json": sq.git_blob_sha(p.read_bytes()),
+             "config/sel_q4_lr_01/TFB_SEL_Q4_LR_01_v1.0.0.json": sq.git_blob_sha(sq.PROTOCOL_PATH.read_bytes())}
+    return p, blobs
+
+
+def test_registration_receipt_fixes_t1_and_the_240_formations(tmp_path):
+    path, blobs = _reg(tmp_path)
+    pull = {"merged": True, "merged_at": "2026-12-21T15:00:00Z", "merge_sha": "f" * 40, "base": "main"}
+    clock = FakeClock("2026-12-21T16:00:00Z")
+    store = FakeStore(clock)
+    source = FakeSource([status_grid(20)], [page(universe())], pull=pull, blobs=blobs)
+    rc, log = run_at(store, source, clock, "2026-12-21T16:00:00Z", reg_path=path)
+    rec = store.t[sq.TABLE_REGISTRATION]
+    assert len(rec) == 1 and rec[0]["t1"] == "2026-12-22" and "t1 2026-12-22" in log
+    state = sq.registration_state(store, source, CAL, True, clock(), path=path)
+    assert state["mode"] == "trial" and len(state["formations"]) == 240 and state["formations"][0] == "2026-12-22"
+    assert len(store.t[sq.TABLE_REGISTRATION]) == 1                       # appended once
+
+
+def test_trial_seals_carry_their_index_and_miss_nothing(tmp_path):
+    path, blobs = _reg(tmp_path)
+    pull = {"merged": True, "merged_at": "2026-12-21T14:00:00Z", "merge_sha": "f" * 40, "base": "main"}
+    clock = FakeClock(EVENING)
+    store = FakeStore(clock)
+    rows = universe(40, invest=(1,))
+    source = FakeSource([status_grid(40)], [page(rows)], pull=pull, blobs=blobs)
+    run_at(store, source, clock, EVENING, reg_path=path)                   # t1 = 21 Dec; capture for it
+    rc, log = run_at(store, source, clock, SEAL_AT, reg_path=path)
+    seal = store.t[sq.TABLE_SEALS][0]
+    assert seal["mode"] == "trial" and seal["formation_index"] == 1 and seal["status"] == "VALID_ACTIVE"
+    # nothing was captured for 22 Dec: its seal on Wednesday morning is MISSING, never skipped
+    rc, log = run_at(store, source, clock, "2026-12-23T12:45:00Z", reg_path=path)
+    s2 = [s for s in store.t[sq.TABLE_SEALS] if s["formation_date"] == "2026-12-22"]
+    assert rc == 1 and len(s2) == 1 and s2[0]["status"] == "MISSING" and s2[0]["formation_index"] == 2
+
+
+@pytest.mark.parametrize("pull,blob_ok", [
+    ({"merged": False, "merged_at": None, "merge_sha": "f" * 40, "base": "main"}, True),
+    ({"merged": True, "merged_at": "2026-12-21T15:00:00Z", "merge_sha": "f" * 40, "base": "dev"}, True),
+    ({"merged": True, "merged_at": "2026-12-21T15:00:00Z", "merge_sha": "f" * 40, "base": "main"}, False),
+])
+def test_registration_needs_the_exact_merged_bytes(tmp_path, pull, blob_ok):
+    path, blobs = _reg(tmp_path)
+    if not blob_ok:
+        blobs["config/sel_q4_lr_01/registration.json"] = "0" * 40
+    clock = FakeClock("2026-12-21T16:00:00Z")
+    store = FakeStore(clock)
+    source = FakeSource([status_grid(20)], [page(universe())], pull=pull, blobs=blobs)
+    with pytest.raises(sq.IntegrityError):
+        sq.registration_state(store, source, CAL, True, clock(), path=path)
+    assert store.t[sq.TABLE_REGISTRATION] == []
+
+
+# ------------------------------------------------------------------ gate, privacy, workflow
+def test_gate_off_reads_nothing(monkeypatch):
+    monkeypatch.setenv("TFB_SEL_Q4_SEAL", "off")
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert sq.main([], store=object(), source=object()) == 0
+    assert "off" in out.getvalue()
+
+
+def test_main_log_carries_no_symbol(monkeypatch):
+    monkeypatch.setenv("TFB_SEL_Q4_SEAL", "on")
+    clock = FakeClock(EVENING)
+    store, source = FakeStore(clock), good(40, invest=(1, 2))
+    out = io.StringIO()
+    with redirect_stdout(out):
+        sq.main(["--write"], store=store, source=source, now_fn=clock)
+        clock.set(SEAL_AT)
+        sq.main(["--write"], store=store, source=source, now_fn=clock)
+    assert "VALID_ACTIVE" in out.getvalue() and not re.search(r"QX\d+", out.getvalue())
+
+
+def test_workflow_is_off_by_default_and_writes_only_when_asked():
+    wf = (ROOT / ".github" / "workflows" / "sel_q4_seal.yml").read_text()
+    assert "TFB_SEL_Q4_SEAL: ${{ vars.TFB_SEL_Q4_SEAL || 'off' }}" in wf
+    assert "vars.TFB_SEL_Q4_SEAL_WRITE == 'on'" in wf
+    assert "🏦 Tadawul Dashboard Advanced Sync" in wf and "cancel-in-progress: false" in wf
+    assert re.search(r"permissions:\s*\n\s*contents: read\s*\n\s*actions: read\s*\n\s*pull-requests: read", wf)
+    assert "workflow_dispatch" in wf and "contents: write" not in wf

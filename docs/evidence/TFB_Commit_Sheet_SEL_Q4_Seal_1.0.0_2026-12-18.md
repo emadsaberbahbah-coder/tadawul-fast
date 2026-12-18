@@ -1,0 +1,143 @@
+# Commit sheet — sel_q4_seal 1.0.0 (18 Dec 2026)
+
+## What this adds
+
+- `scripts/sel_q4_seal.py` 1.0.0: the formation sealer of trial SEL-Q4-LR-01 (C-4, "Q4 low-risk").
+- `.github/workflows/sel_q4_seal.yml` 1.0.0.
+- `config/sel_q4_lr_01/TFB_SEL_Q4_LR_01_v1.0.0.json`: the trial protocol, byte for byte as ChatGPT issued it.
+  - SHA-256 `d0d6972de70b7bacd5ae56ae6a76faf9f9f5c6765c5afa62b3bddc6a293b67a7`.
+  - The script checks this digest on every run.
+- `config/sel_q4_lr_01/verify_sel_q4_lr_01.py`: ChatGPT's offline numeric verifier, byte for byte.
+  - SHA-256 `04d4fd9a9fe40b40b6cba52f6f8d6fa060561a782d276c7715b13e3981507248`.
+  - It passes on the protocol: the calendar, the pricing examples, and all four looks' schedules and bootstrap hashes.
+- `tests/test_sel_q4_seal.py`: 57 tests, all offline with fakes.
+- CI 1.1.191 runs the new suite.
+- `verify_deployment` pins `sel_q4_seal` 1.0.0.
+
+**This merge does not register the trial.** It adds no `registration.json` and no formation-readiness manifest. Under the protocol (`activation.registration_event`), an unarmed code-only merge is not registration.
+
+## Why
+
+This is step 1b of ChatGPT's build order of 18 Dec: "a separate C-4 formation sealer".
+
+The trial compares three things over 20 sessions:
+- the INVEST calls;
+- the whole fourth overall-score quintile inside the two lowest risk quintiles (Q);
+- a low-risk control matched to Q's sector and risk-decile mix (M).
+
+That comparison means something only if each day's groups come from the page as published, are fixed before the next open, and are never rebuilt later.
+
+## How a formation is sealed
+
+### 1. Capture
+
+A capture runs while formation t's window is open: from close(t) to 07:30 New York on t+1. Each read follows this order: `_Status`, page, page, `_Status`.
+
+A read is kept only when all of these hold:
+- The `_Status` row for Global_Markets is a single row.
+- It has status OK or SUCCESS, `data=COMPLETE`, `acquisition=COMPLETE`, and a single numeric `run=` token.
+- Its time carries an offset.
+- Its rows, its acquired denominator and the page's symbol rows are equal.
+- Its columns equal the header width.
+- The run is a completed run of `daily_sync.yml` in GitHub's own record, and no sync was in progress before or after the read.
+- Both page reads match, and both status reads match.
+- The header holds each trial field exactly once.
+- No row is wider than the header.
+- No row without a symbol carries values.
+- No row was stamped after the read.
+
+A kept read is stored as it was read: every row as typed JSON. It is then read back and its digest compared. The manifest row is written last.
+
+A refused read is recorded with its reason code.
+
+### 2. Seal
+
+The seal runs after the 07:30 cutoff and at least two minutes before the open of t+1.
+
+**Choosing the capture.** It takes the latest eligible capture, following `capture.cut`:
+- The source run began at or after close(t).
+- The publication, the read and the storage all completed before the cutoff. "Storage completed" uses the load job's end time on BigQuery's clock.
+- Captures are ordered by source completion, then read time, then run id, all descending.
+
+**Forming the groups.** It recomputes the digest from the stored rows, then forms:
+- the raw set: `.US`, EQUITY, USD, price above 0, with every exclusion counted, INVEST rows included;
+- U: overall and risk scores in [0, 100];
+- mid-percentile ranks, using integer cross-products at the 0.6, 0.8 and 0.4 bounds;
+- arms I, Q and L;
+- the matched weights M, using exact fractions that sum to 1;
+- the size diagnostic.
+
+Stale and missing row stamps are counted by arm.
+
+**Invalid days.** A day is INVALID when any of these hold:
+- an unverified action label;
+- an INVEST row without a score;
+- U is below 95% of the raw set;
+- a duplicate security with conflicting inputs.
+
+**Writing.** It writes one membership row per member of U and reads them back. The seal row is written last, once per day, under a deterministic job id.
+
+**Day status.** Each day is one of:
+- VALID_ACTIVE;
+- VALID_INACTIVE (N = 0);
+- SHORTFALL (N > 0 and Q is empty);
+- INVALID;
+- MISSING (no eligible capture);
+- LATE (reached only after the open).
+
+Nothing is substituted, re-sealed or replaced.
+
+### Modes
+
+- **Preflight.** This applies while there is no `config/sel_q4_lr_01/registration.json`. Every seal is marked preflight and counts toward nothing. The protocol (`freeze.preflight`) asks for this readiness evidence before registration.
+- **Trial.** This starts once the registering pull request merges. GitHub's `merged_at` fixes t1, the first session whose 09:30 open is strictly after the merge. That fixes the 240 formations. The receipt is appended once and holds:
+  - the merge SHA;
+  - `merged_at`;
+  - the protocol SHA-256;
+  - t1;
+  - the SHA-256 of the session list.
+
+  The registering merge must hold these exact bytes. This is checked through the git blob SHAs at the merge commit.
+
+## Tables
+
+All tables are private, append only, and in the research dataset. No code path in this script truncates or deletes them.
+
+| Table | Contents |
+|---|---|
+| `selq4_captures` | one row per read, complete or refused |
+| `selq4_capture_rows` | a capture's rows as read |
+| `selq4_membership` | one row per member of U per sealed formation |
+| `selq4_seals` | one row per scheduled formation |
+| `selq4_registration` | the receipt |
+
+## What it never does
+
+- It writes nothing to the workbook, the archive tables, `research_stock_bars`, or any live system.
+- No page, gate, plan, order or count reads its tables.
+- It measures no return.
+- The public log prints counts, codes, times and digests, never a symbol.
+
+## Gates (both off by default)
+
+- Repository variable `TFB_SEL_Q4_SEAL=on` lets the sealer read.
+- `TFB_SEL_Q4_SEAL_WRITE=on` lets it write.
+- A manual dispatch writes only with `write=true` and the variable on.
+
+## Triggers
+
+- Every completed Advanced Sync: the capture.
+- Every Consistency Check, hourly from the dispatcher: the seal after 07:30.
+- A weekday cron backstop.
+
+The script decides what is due. Runs queue and never cancel.
+
+## Owner steps (after merge, when agreed)
+
+1. Set `TFB_SEL_Q4_SEAL=on`, then `TFB_SEL_Q4_SEAL_WRITE=on` after a clean dry run:
+   https://github.com/emadsaberbahbah-coder/tadawul-fast/settings/variables/actions
+2. Collect several preflight days. Then a separate pull request adds `registration.json` and the formation-readiness manifest. Its merge is the registration event.
+
+## Rollback
+
+Set `TFB_SEL_Q4_SEAL=off`, or revert this commit. Nothing else depends on it.
