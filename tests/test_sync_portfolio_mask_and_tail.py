@@ -743,7 +743,7 @@ def test_p1_a_block_that_got_shorter_leaves_a_second_row_and_enforce_clears_it(m
     assert "duplicate: QQBB.US | sheet rows 4" in private[0][5]
     meta = json.loads(private[0][9])
     assert (meta["duplicate"], meta["stale"], meta["clear_rows"], meta["cleared"], meta["remaining"]) == (
-        [BB], [], [4], 1, 0) and meta["version"] == "6.76.0"
+        [BB], [], [4], 1, 0) and meta["version"] == "6.76.1"
     assert BB not in public_log.getvalue() and "QQBB" not in json.dumps(result.to_dict())
 
 
@@ -1045,13 +1045,13 @@ NEW_NAMES = {"_holdings_mask_enabled", "_holdings_patterns", "_holdings_register
 
 
 def test_v1_version_head_and_names():
-    assert sync.SCRIPT_VERSION == "6.76.0"
+    assert sync.SCRIPT_VERSION == "6.76.1"
     head = SYNC_SRC[:3000]
-    assert "DASHBOARD SYNC RUNNER (v6.76.0)" in head
+    assert "DASHBOARD SYNC RUNNER (v6.76.1)" in head
     assert "v6.76.0 - the portfolio leg names no holding and leaves no old row (2026-12-11)" in head
     assert "# v6.76.0 (2026-12-11) - HOLDINGS-MASK + PF-TAIL [the portfolio leg]:" in SYNC_SRC
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("run_dashboard_sync", "6.76.0", "dashboard sync")' in vd
+    assert '("run_dashboard_sync", "6.76.1", "dashboard sync")' in vd
     tree = ast.parse(SYNC_SRC)
     top = [n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))]
     assert NEW_NAMES <= set(top) and len(top) == len(set(top))      # each defined once, at module level

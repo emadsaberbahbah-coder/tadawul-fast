@@ -20,6 +20,7 @@ K17 the frozen NYSE calendar: its closures, the last completed session, and a sp
 K18 the reservation: an interruption between reservation and lock leaves the window inconclusive, never replaced
 K19 an outage of BigQuery's table check stops the run; it is never read as "no lock"
 K20 sealing is not armed: inside an open window only the daily dry run is taken, nothing is reserved or locked
+K21 1.0.9: the real table helper creates the three tables from their four-part specs and accepts them again
 """
 import datetime as dt
 import json
@@ -604,7 +605,7 @@ def test_k11_workflow_and_ci():
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_score_v6_capture.py \\") == 1
-    assert cap.__version__ == "1.0.8" and "VERSION 1.0.8 (2026-12-17)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
+    assert cap.__version__ == "1.0.9" and "VERSION 1.0.9 (2026-12-18)" in (ROOT / "scripts" / "score_v6_capture.py").read_text(encoding="utf-8")
     import capture_safety as cs                                       # 1.0.4: one copy of the calendar, reader and table check
     assert cap.NYSE_CLOSURES is cs.NYSE_CLOSURES and cap.nyse_sessions is cs.nyse_sessions
     assert REAL_TABLE_PRESENT is cs.table_present and cap.last_completed_session is cs.last_completed_session
@@ -834,3 +835,48 @@ def test_k20_sealing_is_not_armed(store, monkeypatch, capsys):
     assert store.go("2027-01-01T10:17:00", write=True) == 0 and len(store.tables[cap.TABLE_ATTEMPTS]) == 1
     out = capsys.readouterr().out
     assert "window 1 is open but sealing is not armed: one dry run a day" in out and "RESERVED" not in out and "LOCKED" not in out
+
+
+class _Resp:
+    def __init__(self, code, body=None):
+        self.status_code, self._body = code, body or {}
+
+    def json(self):
+        return self._body
+
+
+class _Session:
+    """BigQuery's tables endpoint: 404 on the first look, then it records what is created."""
+
+    def __init__(self):
+        self.created = {}
+
+    def get(self, url, timeout=None):
+        name = url.rsplit("/", 1)[-1]
+        if name not in self.created:
+            return _Resp(404)
+        body = self.created[name]
+        return _Resp(200, {"schema": body["schema"], **({"timePartitioning": body["timePartitioning"]}
+                                                       if "timePartitioning" in body else {})})
+
+    def post(self, url, json=None, timeout=None):
+        self.created[json["tableReference"]["tableId"]] = json
+        return _Resp(200)
+
+
+def test_k21_the_real_table_helper_creates_every_table_and_accepts_it_again():
+    """1.0.9: the dry run of 17 Dec stopped in archive_symbol_deep.ensure_table, which unpacks four parts from a
+    spec; 1.0.8 gave two. The other tests replace ensure_table, so this one drives the real helper."""
+    for spec in cap.TABLES.values():
+        assert len(spec) == 4
+        schema, part, cluster, desc = spec
+        names = {f["name"] for f in schema}
+        assert part is None and cluster and set(cluster) <= names and desc.startswith("Score v6 shadow")
+    s = _Session()
+    cap.ensure_tables(s, "p", "d")                                   # created, with the asked clustering
+    assert set(s.created) == set(cap.TABLES)
+    for table, (schema, _part, cluster, _desc) in cap.TABLES.items():
+        assert s.created[table]["clustering"] == {"fields": cluster} and s.created[table]["schema"]["fields"] == schema
+        assert "timePartitioning" not in s.created[table]
+    cap.ensure_tables(s, "p", "d")                                   # found again with its own layout: no error
+    assert asd.ensure_table(s, "p", "d", cap.TABLE_NAMES, spec=cap.TABLES[cap.TABLE_NAMES]) is False

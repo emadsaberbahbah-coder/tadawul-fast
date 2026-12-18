@@ -1688,3 +1688,43 @@ def test_r10_a_name_dropped_for_cash_keeps_the_labels_it_earned():
     assert p["picks"] == [] and z["waiting"].startswith("cash: ") and "kept from the previous plan" in z["labels"]
     others = [c for c in p["pipeline"] if c["symbol"] != "ZTO.US"]
     assert others and all("kept from the previous plan" not in c["labels"] for c in others)
+
+
+def test_pending_cut_preserves_history_without_a_drop_or_a_new_ticket():
+    b = book()
+    assert dp.main([], book=b, now=NOW) == 0
+    saved = deepcopy(b.tabs["_Daily_Plan"].values)
+    midnight = NOW.replace(hour=21, minute=17)  # 00:17 Riyadh on the next day
+    assert dp.main([], book=b, now=midnight) == 0
+    page = b.tabs["Daily_Plan"].values
+    # The fake sheet discards blank rows.
+    assert "comparison pending" in page[2][0] and "dropped" not in page[2][0]
+    assert "History only" in page[3][0] and "2026-11-10" in page[3][0] and "ITRN.US (was " in page[3][0]
+    assert page[4][0] == "TODAY'S PICKS (0)" and not any(page[3][1:])
+    assert b.tabs["_Daily_Plan"].values == saved
+
+
+def test_completed_zero_pick_cut_records_real_drops_and_only_known_reasons():
+    row = dict.fromkeys(dp.LEDGER_HEADERS, "")
+    row.update({"Kind": "PIPELINE", "Symbol": "AAA.US", "Waiting For": "sector cap"})
+    page = dp.page_rows([row], ["AAA.US", "BBB.US"], {"previous_date": "2026-11-10"})
+    assert "0 kept, 0 new, 2 dropped" in page[3][0]
+    assert "AAA.US (pipeline · sector cap)" in page[4][0]
+    assert "BBB.US (absent from this cut · reason unrecorded)" in page[4][0]
+    assert page[5][0] == "TODAY'S PICKS (0)"
+    assert all(len(r) == dp.PAGE_WIDTH for r in page)
+    assert not dp.page_rows([], [], {})[4][0]
+
+
+def test_history_omits_invalidated_and_late_fills_even_with_annotations_off(monkeypatch):
+    monkeypatch.setenv("TFB_PLAN_FILL_NOTE", "off")
+    b = book()
+    assert dp.main([], book=b, now=NOW) == 0
+    for r in b.tabs["_Daily_Plan"].values[1:]:
+        if r[6] == "ITRN.US":
+            r[24] = "INVALIDATED"
+    b.tabs["_Portfolio_CostBasis"] = Sheet([["Symbol", "Buy Date", "Shares", "Buy Price", "Status"],
+                                           ["TEN.US", "2026-11-10", 3, 50, "OPEN"]])
+    assert dp.main([], book=b, now=NOW.replace(hour=21, minute=17)) == 0
+    history = next(r[0] for r in b.tabs["Daily_Plan"].values if r[0].startswith("History only"))
+    assert "NMM.US" in history and "ITRN.US" not in history and "TEN.US" not in history
