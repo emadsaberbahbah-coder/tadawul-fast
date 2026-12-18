@@ -236,3 +236,27 @@ The three suites are now in the repository as ChatGPT sent them, with byte-ident
 - The universe's eligibility treats same-snapshot conflicts the way the labels do. On the real archive the 30 Oct counts are unchanged: 3,685 eligible, 3,558 priced.
 
 Recording stays off.
+
+## 1.2.2: ChatGPT's recheck of 8b4b15e3
+
+ChatGPT's two suites found 10 failing checks, out of 11 at 8b4b15e3:
+- `tests/test_paper_halt_rotation_8b4b15e3.py`
+- `tests/test_restore_8b4.py`
+
+The two suites are now in the repository as ChatGPT sent them, with byte-identical sizes. ChatGPT's candidate patch is applied as written. All 11 checks pass, and 162 paper and portfolio tests pass.
+
+**Exit halts.** A known exit halt is kept even when no source has the entry. Before, a later backfill could close the position at a false gain and allow a second purchase.
+
+**Dated halt evidence by role.**
+- Halt evidence is kept for the stock, SPY and RSP separately, in the episode's private, digested flags (`halt_day_<role>_<date>`).
+- A halted endpoint stays unavailable after its source rotates out. A missing benchmark can still be filled.
+- These flags are not counted in the report.
+
+**Mark floor.** A carried mark passes the same halt test as a fresh one. A mark never rolls back to, or before, a date found halted (`mark_floor_<date>`). A later usable pair is valid.
+
+**Restore.**
+- A changed row count at the same capture time is flagged `capture_changed`.
+- The content key binds the private roster.
+- Every run marker's time must agree with its run id before the latest run is chosen.
+
+Note: the content key changed, so no earlier committed key exists to reconcile; nothing has been recorded yet. Recording stays off.

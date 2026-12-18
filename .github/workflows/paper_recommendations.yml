@@ -1,6 +1,9 @@
 # =============================================================================
 # 📌 Paper Recommendations — every buy the page gives, held four weeks
 # =============================================================================
+# VERSION 1.2.2 (2026-12-18) -- ChatGPT's recheck of 8b4b15e3 and its candidate
+#       patch: dated halt evidence per role, mark floors, roster bound into
+#       the content key, run markers checked before restore. Recording OFF.
 # VERSION 1.2.1 (2026-12-18) -- ChatGPT's recheck of 4b21f4ee: evidence of every
 #       source read first, halts and marks never reversed, empty weeks frozen,
 #       one run row on restore, ranks on the matched value. Recording OFF.

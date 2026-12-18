@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/paper_recommendations.py - every buy the page gives, held as a paper recommendation for four weeks.
 
-VERSION 1.2.1 (2026-12-18)
+VERSION 1.2.2 (2026-12-18)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: "if there is a recommendation to buy it will not disappear after one day; also we
@@ -64,6 +64,13 @@ stops. Restoring needs exactly one run row for the last run; a recorded run with
 too. A capture's unverified flag survives restoration. A pick is ranked on its matched universe value (exact ties), so
 it cannot beat itself. The universe's eligibility handles same-snapshot conflicts like the labels.
 
+1.2.2 - ChatGPT's recheck of 8b4b15e3 (tests/test_paper_halt_rotation_8b4b15e3.py, tests/test_restore_8b4.py; 10 of 11
+failed; its candidate patch applied): a known exit halt is kept when no source has the entry; dated halt evidence per
+role (the stock, SPY, RSP) is kept in the episode's private flags, so a halted endpoint stays unavailable after the
+source rotates; a carried mark passes the same halt test and never rolls back to a halted date (mark floor); a changed
+row count at the same capture time is capture_changed; the content key binds the private roster; every run marker's
+time must agree with its id before the latest is chosen.
+
 WHAT IT DOES (read only on the archive; research, nothing live reads it)
   1. Formations: the last NYSE session of each calendar week from 30 Oct 2026 (portfolio_evidence's calendar).
   2. The label at a final formation: the page's own INVESTABLE label (Global_Markets or Market_Leaders), US listings,
@@ -95,7 +102,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.2.1"
+__version__ = "1.2.2"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -279,21 +286,24 @@ def choose(sources: Sequence[Tuple[str, Optional["Bars"]]], entry: str, exit_day
     srcs = [(n, b) for n, b in sources if b is not None]
     flags: List[str] = []
     entry_st = {n: b.status(entry) for n, b in srcs}
+    due = exit_day is not None and exit_day <= last_day
+    exit_st = {n: b.status(exit_day) for n, b in srcs} if due else {}
+    if "halt" in exit_st.values() and "price" in exit_st.values():
+        flags.append("halt_conflict")
     if "halt" in entry_st.values():
-        if "price" in entry_st.values():
+        if "price" in entry_st.values() and "halt_conflict" not in flags:
             flags.append("halt_conflict")
         name = next(n for n, st in entry_st.items() if st == "halt")
         return name, {"state": "unfilled"}, flags
     filled = [(n, b) for n, b in srcs if entry_st[n] == "price"]
     if not filled:
+        if "halt" in exit_st.values():                 # 1.2.2: a known exit halt is kept even without the entry
+            flags.append("exit_halt")
         return "none", None, flags
     first_n, first_b = filled[0]
     e0 = first_b.open_at(entry)
-    if exit_day is not None and exit_day <= last_day:
-        exit_st = {n: b.status(exit_day) for n, b in srcs}
+    if due:
         if "halt" in exit_st.values():
-            if "price" in exit_st.values():
-                flags.append("halt_conflict")
             return first_n, {"state": "exit_unpriced", "exit_halt": True, "entry_px": e0}, flags
         pairs = [(n, b.open_at(entry), b.open_at(exit_day)) for n, b in filled if exit_st[n] == "price"]
         if not pairs:
@@ -416,7 +426,9 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
             continue
         if held is not None:
             stored = {pg: _ts(v["captured_at"]) for pg, v in (held.get("captures") or {}).items()}
-            if {pg: _iso(t) for pg, t in stored.items()} != {pg: _iso(t) for pg, t in chosen.items()}:
+            count_changed = any(t in captures.get(pg, {}) and
+                                captures[pg][t] != held["captures"][pg].get("rows") for pg, t in stored.items())
+            if count_changed or {pg: _iso(t) for pg, t in stored.items()} != {pg: _iso(t) for pg, t in chosen.items()}:
                 row["flags"].append("capture_changed")
             if any(t not in captures.get(pg, {}) for pg, t in stored.items()):
                 row["flags"].append("capture_missing")
@@ -534,6 +546,25 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
 
     def resolve(r: Dict[str, Any]) -> None:
         flags: set = set(r.get("flags") or [])
+        old = stored.get(r["episode_id"])
+        old_flags = _flags((old or {}).get("flags"))
+
+        # 1.2.2: dated halt evidence, kept in the episode's private, digested flags (halt_day_<role>_<date>). It can
+        # veto an endpoint, never supply a price, and is left out of the report's flag counts.
+        def sources(symbol: str, role: str) -> Tuple[list, set]:
+            current = [("deep", deep.get(symbol)), ("research", research.get(symbol))]
+            prefix = "halt_day_" + role + "_"
+            prior = Bars([])
+            prior.halts = {x[len(prefix):] for x in old_flags if x.startswith(prefix)}
+            end = min(last_day, r["exit"] or last_day)
+            for _n, bars in current:
+                if bars is not None:
+                    prior.halts.update(d for d in bars.halts if r["entry"] <= d <= end)
+            flags.update(prefix + d for d in prior.halts)
+            return current + [("halt_evidence", prior)], prior.halts
+
+        stock, stock_halts = sources(r["symbol"], "stock")
+        benchmarks = {b: sources(b, b.split(".")[0].lower())[0] for b in BENCHMARKS}
         for k in _RESULT:
             r.pop(k, None)
         r["source"] = "none"
@@ -541,9 +572,7 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
         if r["entry"] > last_day:
             r["state"] = "pending"
         else:
-            sym = r["symbol"]
-            name, got, fl = choose((("deep", deep.get(sym)), ("research", research.get(sym))),
-                                   r["entry"], r["exit"], last_day)
+            name, got, fl = choose(stock, r["entry"], r["exit"], last_day)
             flags.update(fl)
             r["source"] = name
             if got is None:
@@ -554,9 +583,7 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                     flags.add("exit_halt")
         if r.get("gross") is not None:
             r["net"] = (1.0 + r["gross"]) * (1.0 - cost) / (1.0 + cost) - 1.0
-        old = stored.get(r["episode_id"])
         if old is not None:
-            old_flags = _flags(old.get("flags"))
             flags.update(x for x in old_flags if x in HISTORY_FLAGS)
             fresh = {k: r.get(k) for k in _CARRY}
             old_state = old.get("state")
@@ -611,6 +638,20 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                         r.update(state="open", source=str(old.get("source") or "none"), entry_px=old_entry,
                                  mark_px=_num(old.get("mark_px")), marked_on=old_mark, gross=old_gross)
                         flags.add("carried")
+        # 1.2.2: a carried mark passes the same halt test as a fresh one; a later usable pair may replace it, but the
+        # mark never rolls back to or before a date found halted (mark_floor_<date>)
+        if r["state"] in ("open", "open_unpriced"):
+            floor = max((v[len("mark_floor_"):] for v in old_flags if v.startswith("mark_floor_")), default="")
+            mark = r.get("marked_on") or ""
+            if mark and mark in stock_halts:
+                flags.update(("stored_conflict", "halt_conflict"))
+                floor = max(floor, mark)
+            if floor and mark <= floor:
+                flags.add("mark_floor_" + floor)
+                for k in _RESULT:
+                    if k != "entry_px":
+                        r.pop(k, None)
+                r["state"] = "open_unpriced"
         if r["state"] in HOLDING:
             end = min(last_day, r["exit_formation"] or last_day)
             r["weeks_held"] = sum(1 for f in fdates if r["formation"] < f <= end)
@@ -623,8 +664,8 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
             for b in BENCHMARKS:
                 key = b.split(".")[0].lower()
                 if r.get(key) is None:                 # resolved on the episode's own dates, the stock aside
-                    v, src, conflict = bench_return((("deep", deep.get(b)), ("research", research.get(b))),
-                                                    r["entry"], r["marked_on"], end_is_close=not closed)
+                    v, src, conflict = bench_return(benchmarks[b], r["entry"], r["marked_on"],
+                                                    end_is_close=not closed)
                     if conflict:
                         flags.add("benchmark_conflict")
                     if v is not None:
@@ -827,7 +868,7 @@ def report(rows: Sequence[Dict[str, Any]], recs: Sequence[Dict[str, Any]], last_
         by_state[r.get("state", "?")] = by_state.get(r.get("state", "?"), 0) + 1
         origins[r.get("origin", "replay")] = origins.get(r.get("origin", "replay"), 0) + 1
         for x in r.get("flags", []):
-            if x != "carried":                        # provenance, kept on the episode: a re-run must give the same report
+            if x != "carried" and not x.startswith(("halt_day_", "mark_floor_")):   # provenance and private dated evidence
                 flags[x] = flags.get(x, 0) + 1
     for x in rows:
         for fl in x.get("flags", []):
@@ -1077,9 +1118,10 @@ def episodes_digest(rows: Sequence[Dict[str, Any]]) -> str:
     return _sha("\n".join(sorted(_canon_episode(r) for r in rows)))
 
 
-def content_key(report_text: str, rows: Sequence[Dict[str, Any]]) -> str:
-    """The run's content: the report and the episodes, without run ids or the carried mark (repeat-only provenance)."""
-    return _sha(_sha(report_text) + "\n" + "\n".join(sorted(_canon_episode(r, content=True) for r in rows)))
+def content_key(report_text: str, rows: Sequence[Dict[str, Any]], membership: str) -> str:
+    """The run's content: the private roster, the report and the episodes, without run ids or the carried mark."""
+    return _sha(_sha(report_text) + "\n" + _sha(membership) + "\n" +
+                "\n".join(sorted(_canon_episode(r, content=True) for r in rows)))
 
 
 def episode_rows(recs: Sequence[Dict[str, Any]], run: str) -> List[Dict[str, Any]]:
@@ -1108,7 +1150,7 @@ def verify_run(run: Dict[str, Any], eps: Sequence[Dict[str, Any]]) -> Optional[s
         return "the report does not match its SHA-256"
     if _sha(str(run.get("membership") or "")) != run.get("membership_sha256"):
         return "the membership does not match its SHA-256"
-    if content_key(report, eps) != run.get("content_sha256"):
+    if content_key(report, eps, str(run.get("membership"))) != run.get("content_sha256"):
         return "the content key does not match"
     try:
         json.loads(report)
@@ -1123,7 +1165,12 @@ def last_complete(query: Callable[[str], List[Dict[str, Any]]], p: str, d: str
     """(the latest committed run, its episodes). A run row is a commit: if the latest one no longer verifies - the
     report, the membership, the episodes, their ids or the content key - every later run stops for reconciliation
     rather than silently fall back. An episode row without a run row (a write that did not finish) is ignored."""
-    runs = sorted(query(sql_runs(p, d)), key=lambda r: (_ts(r["made_at"]), str(r["run"])), reverse=True)
+    runs = list(query(sql_runs(p, d)))
+    for marker in runs:
+        stamp = _ts(marker["made_at"])
+        if stamp.microsecond or not str(marker["run"]).startswith(stamp.strftime("pr-%Y%m%dT%H%M%SZ-")):
+            raise Stop("run id and publication time disagree: reconcile before selecting a run")
+    runs.sort(key=lambda r: (_ts(r["made_at"]), str(r["run"])), reverse=True)
     if not runs:
         return None, []
     run = runs[0]
@@ -1230,7 +1277,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         if not args.write:
             return 0
         probe = episode_rows(recs, "pr-00000000T000000Z-00000000")
-        key = content_key(text, probe)
+        key = content_key(text, probe, membership)
         if prior is not None and prior.get("report_sha256") == _sha(text) and prior.get("content_sha256") == key \
                 and prior.get("membership_sha256") == _sha(membership):
             _out(f"nothing new since run {prior['run']}: not written again")
