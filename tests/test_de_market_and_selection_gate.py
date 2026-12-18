@@ -226,7 +226,7 @@ def test_g4_no_label_never_holds(monkeypatch):
 @pytest.mark.parametrize("changes,reason,codes", [
     ({}, None, None),
     ({"target_mean_price": 115.0}, None, None),                                   # exactly 15% passes
-    ({"target_mean_price": 114.99}, "analyst upside 15.0% < 15%", "upside_lt15"),
+    ({"target_mean_price": 114.99}, "analyst upside 14.99% < 15%", "upside_lt15"),
     ({"target_mean_price": 110.0}, "analyst upside 10.0% < 15%", "upside_lt15"),
     ({"target_mean_price": 90.0}, "analyst upside -10.0% < 15%", "upside_lt15"),
     ({"target_mean_price": None}, "no analyst consensus price", "no_analyst_px"),
@@ -262,6 +262,28 @@ def test_g5_selection_rule(monkeypatch, changes, reason, codes):
         assert not any(bad in tag for bad in BANNED), tag
         assert obs["forecast_reliability_score"] == off["forecast_reliability_score"]
         assert apply(obs) == obs, "a repeat pass is byte-identical"
+
+
+def test_g5_conservative_gate_precision(monkeypatch):
+    monkeypatch.setenv("TFB_CONSERVATIVE_GATE_SCORE_FLOOR", "70")
+    monkeypatch.setenv("TFB_CONSERVATIVE_GATE_RISK_CAP", "45")
+    out = apply(investable_row(overall_score=69.51, risk_score=45.04))
+    assert verdict(out) == ("WATCHLIST", "WATCH")
+    assert out["block_reason"] == "Conservative gate: overall 69.51 < 70; risk 45.04 > 45"
+    assert verdict(apply(investable_row(overall_score=70, risk_score=45))) == ("INVESTABLE", "INVEST")
+    assert apply(investable_row(overall_score=None))["block_reason"] == "Conservative gate: overall missing"
+
+
+def test_g5_precision_with_fractional_limits(monkeypatch):
+    monkeypatch.setenv("TFB_SELECTION_GATE", "enforce")
+    monkeypatch.setenv("TFB_SELECTION_MAX_RISK", "30.125")
+    out = apply(investable_row(risk_score=30.126))
+    assert out["block_reason"] == "Selection gate: risk 30.126 >= 30.125"
+    monkeypatch.setenv("TFB_STRICT_INVEST_GATE", "1")
+    monkeypatch.setenv("TFB_STRICT_INVEST_DQ_MIN", "92.01")
+    monkeypatch.setenv("TFB_STRICT_INVEST_RELIABILITY_MIN", "66.49")
+    out = apply(investable_row(overall_score=None))
+    assert out["block_reason"] == "Strict gate: data quality 91.6 < 92.01; forecast reliability 66.4 < 66.49"
 
 
 def test_g5_selection_knobs(monkeypatch):
@@ -387,13 +409,13 @@ def test_g9_health_surface(monkeypatch):
 
 def test_g10_version_manifest_and_why():
     from core import data_engine_v2 as de
-    assert de.__version__ == "5.169.0"                                  # 5.162.0 [GATE-EVIDENCE] on top
+    assert de.__version__ == "5.169.1"                                  # 5.162.0 [GATE-EVIDENCE] on top
     assert (de._MARKET_HOLD_TAG, de._SELECTION_TAG) == ("market_hold_watch", "selection_watch")
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("core.data_engine_v2", "__version__", "5.169.0",' in vd
+    assert '("core.data_engine_v2", "__version__", "5.169.1",' in vd
     src = (_REPO / "core" / "data_engine_v2.py").read_text(encoding="utf-8")
     assert src.count("WHY v5.161.0 - NO NEW BUY IN A MARKET THAT IS NOT CALM;") == 1
-    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.0" in src
+    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.1" in src
     assert de._MARKET_GATE_KNOWN_MARKETS == tuple(mc.MARKETS)
 
 
