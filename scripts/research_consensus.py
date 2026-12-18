@@ -18,9 +18,14 @@ WHAT: one request a run to the provider's earnings calendar for a window of repo
       every field as the provider gave it: numbers as their exact JSON text, null as NULL, never converted;
     - research_consensus_runs: one row a run, written last and read back, carrying the row counts and digests of
       the other two as read back - including a run whose answer was refused, so collection failures are on record.
-  An answer is accepted only as a complete HTTP 200 (no Content-Range, a Content-Length equal to the bytes read),
-  UTF-8 JSON whose top level is an object with the window asked (from/to) and an earnings list of objects. A record
-  without a code or a YYYY-MM-DD report date is counted as malformed and kept only in the bytes.
+  An answer is accepted only as a complete HTTP 200 (no Content-Range; exactly one Content-Length equal to the bytes
+  read, or no length and exactly one Transfer-Encoding: chunked; nothing raised, the exit included), that does not
+  carry the credential in any form, and is UTF-8 JSON with no member named twice at any depth, whose top level is an
+  object with the window asked (from/to) and an earnings list of objects. A record without a code, with a padded
+  code, or without an ASCII YYYY-MM-DD report date naming a real day is counted as malformed and kept only in the
+  bytes. Revised before merge on ChatGPT's review of f414424d (R1 credential echoes, R2 framing, exits, timing,
+  repeated members and dates, R3 NULL kept apart from empty text, every field required, the run id checked, and
+  the bytes unpacked from the one checked read).
 NOT DONE HERE: nothing decides whether a snapshot preceded a release - that needs the release's own time (the EDGAR
   acceptance of the 8-K, the issuer's release) and is the event study's step under the C7 protocol. No basis (GAAP
   or adjusted), fiscal period or currency is inferred: the provider's fields are kept as they are. Nothing is ranked,
@@ -147,7 +152,7 @@ RUN_FIELDS = tuple(f["name"] for f in SCHEMA_RUNS if f["name"] != "consensus_run
 TIMESTAMPS = ("decided_at", "retrieved_at")
 DATES = ("window_from", "window_to")
 _RUN = re.compile(r"rc-\d{8}T\d{6}Z-[0-9a-f]{8}")
-_DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
+_DAY = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")     # ASCII digits only
 
 
 class Stop(RuntimeError):
@@ -199,10 +204,17 @@ def _stamp(t: _dt.datetime) -> str:
 
 def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetime],
           timeout: float = 120) -> Dict[str, Any]:
-    """One GET. Accepted only as a complete HTTP 200: no Content-Range, a Content-Length (if given) equal to the bytes
-    read, not over MAX_BYTES. The address is never returned: it carries the key."""
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
-    http, raw, ok = None, b"", False
+    """One GET. Accepted only as a complete HTTP 200 (review of f414424d, R2):
+      - framing: exactly one Content-Length equal to the bytes read; or, with no Content-Length at all, exactly one
+        Transfer-Encoding: chunked, whose framing http.client checks to the final zero-length chunk (a stream cut
+        short raises IncompleteRead); anything else - no framing header, two lengths, a length with chunked, a
+        Content-Range - is refused;
+      - nothing raised anywhere, the context's exit included;
+      - not over MAX_BYTES.
+    retrieved_at is sampled the moment the read returns. The address is never returned: it carries the key."""
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json",
+                                               "Accept-Encoding": "identity"})
+    http, raw, ok, at = None, b"", False, None
     try:
         with opener(req, timeout) as resp:
             http = getattr(resp, "status", None)
@@ -210,16 +222,44 @@ def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetim
                 http = resp.getcode()
             fields = [(k.lower(), str(v).strip()) for k, v in (getattr(resp, "headers", None) or {}).items()]
             lengths = [v for k, v in fields if k == "content-length"]
+            codings = [v.lower() for k, v in fields if k == "transfer-encoding"]
             partial = any(k == "content-range" for k, _ in fields)
             try:
                 raw = resp.read(MAX_BYTES + 1)
             except IncompleteRead as exc:
                 raw, partial = exc.partial, True
-            ok = http == 200 and not partial and len(raw) <= MAX_BYTES and (not lengths or lengths == [str(len(raw))])
+            at = _stamp(now_fn())                                  # the instant the last byte was read
+            framed = (lengths == [str(len(raw))] and not codings) or (not lengths and codings == ["chunked"])
+            ok = http == 200 and not partial and len(raw) <= MAX_BYTES and framed
     except Exception as exc:  # noqa: BLE001 - only the status code is kept (an error's text can carry the address)
-        http = getattr(exc, "code", None)
-        http = http if isinstance(http, int) else None
-    return {"http": http, "body": raw if ok else b"", "ok": ok, "retrieved_at": _stamp(now_fn())}
+        ok = False                                                 # an exception anywhere, the exit included
+        code = getattr(exc, "code", None)
+        http = code if isinstance(code, int) and not isinstance(code, bool) else http
+    return {"http": http, "body": raw if ok else b"", "ok": ok, "retrieved_at": at or _stamp(now_fn())}
+
+
+def carries_secret(body: bytes, token: str) -> bool:
+    """R1: the answer carries the credential - raw, URL-encoded, as an echoed api_token parameter, or (after JSON
+    decoding, which undoes escapes) inside any member name or string value. Such an answer is never stored."""
+    if not token:
+        return False
+    forms = {token, urllib.parse.quote(token, safe=""), urllib.parse.quote_plus(token)}
+    if any(f.encode("utf-8") in body for f in forms) or b"api_token" in body.lower():
+        return True
+    try:
+        doc = json.loads(body.decode("utf-8"), object_pairs_hook=lambda pairs: pairs)
+    except (UnicodeDecodeError, ValueError):
+        return False
+
+    def walk(x: Any) -> bool:
+        if isinstance(x, str):
+            return token in x or "api_token" in x.lower()
+        if isinstance(x, list):
+            if x and all(isinstance(e, tuple) and len(e) == 2 for e in x):      # an object's pairs
+                return any(walk(k) or walk(v) for k, v in x)
+            return any(walk(e) for e in x)
+        return False
+    return walk(doc)
 
 
 class Num(str):
@@ -235,11 +275,39 @@ def _text(v: Any) -> bool:
     return isinstance(v, str) and not isinstance(v, Num)
 
 
+class _Repeated(ValueError):
+    """A JSON object names a member twice."""
+
+
+def _pairs(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
+    """R2: an object that names a member twice is refused at every depth - the last value would silently win."""
+    out: Dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise _Repeated(k)
+        out[k] = v
+    return out
+
+
+def _calendar_day(v: Any) -> bool:
+    """ASCII YYYY-MM-DD that names a real day."""
+    if not (_text(v) and _DAY.fullmatch(v)):
+        return False
+    try:
+        _dt.date.fromisoformat(v)
+    except ValueError:
+        return False
+    return True
+
+
 def parse_answer(body: bytes, start: str, end: str) -> Dict[str, Any]:
     """The answer read: {records, us, counts} or a refusal {refused: reason}. Numbers stay their exact text."""
     try:
         text = body.decode("utf-8")
-        doc = json.loads(text, parse_float=Num, parse_int=Num, parse_constant=_reject_constant)
+        doc = json.loads(text, parse_float=Num, parse_int=Num, parse_constant=_reject_constant,
+                         object_pairs_hook=_pairs)
+    except _Repeated:
+        return {"refused": "a JSON object names a member twice"}
     except (UnicodeDecodeError, ValueError):
         return {"refused": "not UTF-8 JSON"}
     if not isinstance(doc, dict) or not isinstance(doc.get("earnings"), list):
@@ -256,12 +324,12 @@ def parse_answer(body: bytes, start: str, end: str) -> Dict[str, Any]:
         code, day = r.get("code"), r.get("report_date")
         if set(r) - set(FIELDS):
             counts["unknown_fields"] += 1
-        if not (_text(code) and code.strip()):
-            counts["malformed"] += 1                 # no code at all: unusable for any market
+        if not (_text(code) and code.strip()) or code != code.strip():
+            counts["malformed"] += 1                 # no code, or a padded one: checked before the market suffix
             continue
         if not code.endswith(".US"):
             continue                                 # another market: kept in the bytes only
-        if not (_text(day) and _DAY.fullmatch(day)) or code != code.strip() or len(code) <= 3:
+        if not _calendar_day(day) or len(code) <= 3:
             counts["malformed"] += 1
             continue
         counts["us"] += 1
@@ -315,6 +383,9 @@ def collect(token: str, start: str, end: str, opener: Callable[..., Any], sleep:
         if not got["ok"]:
             attempts.append({"http": got["http"], "outcome": "not a complete HTTP 200"})
             continue
+        if carries_secret(got["body"], token):
+            attempts.append({"http": got["http"], "outcome": "the answer carries the credential"})
+            continue                                     # never stored, never edited: retried within the limit
         read = parse_answer(got["body"], start, end)
         if "refused" in read:
             attempts.append({"http": got["http"], "outcome": read["refused"]})
@@ -334,16 +405,21 @@ def make_report(res: Dict[str, Any], start: str, end: str) -> Dict[str, Any]:
     return rep
 
 
-def _norm(v: Any) -> str:
+def _norm(v: Any) -> Optional[str]:
+    """R3: NULL stays NULL (distinct from empty text); a REST number or boolean is compared as its text."""
     if v is None:
-        return ""
+        return None
     if isinstance(v, bool):
         return "true" if v else "false"
     return str(v)
 
 
 def rows_digest(rows: Sequence[Dict[str, Any]], fields: Sequence[str]) -> str:
-    return sha_text("\n".join(sorted(json.dumps([_norm(r.get(k)) for k in fields], separators=(",", ":"))
+    """Every selected field must be present in every row (a missing field is not a NULL)."""
+    for r in rows:
+        if any(k not in r for k in fields):
+            raise Stop("a row lacks a selected field: nothing is published")
+    return sha_text("\n".join(sorted(json.dumps([_norm(r[k]) for k in fields], separators=(",", ":"))
                                      for r in rows)))
 
 
@@ -390,17 +466,19 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
         if rows:
             asd.load(session, project, dataset, location, TABLE_ROWS, None, rows, run_id, schema=SCHEMA_ROWS,
                      disposition="WRITE_APPEND")
-    checked = {}
+    checked, read_back = {}, {}
     for table, fields, mine in ((TABLE_SNAPS, SNAP_FIELDS, snaps), (TABLE_ROWS, ROW_FIELDS, rows)):
         back = rq(sql_readback(project, dataset, table, run, fields))
-        if len(back) != len(mine) or any(str(b.get("consensus_run")) != run for b in back) \
+        if len(back) != len(mine) or any(b.get("consensus_run") != run for b in back) \
                 or rows_digest(back, fields) != rows_digest(mine, fields):
             raise Stop(f"the rows written to {table} are not the rows kept: no run row is written")
-        checked[table] = (len(back), rows_digest(back, fields))
-    for b in rq(sql_readback(project, dataset, TABLE_SNAPS, run, ("body_sha256", "body_bytes", "body_gz_b64"))):
+        checked[table], read_back[table] = (len(back), rows_digest(back, fields)), back
+    # R3: the bytes are unpacked from the very rows whose count, run and digest were just checked - one read
+    for b, kept in zip(read_back[TABLE_SNAPS], snaps):
         again = unpack(str(b.get("body_gz_b64")))
-        if sha_bytes(again) != str(b.get("body_sha256")) or str(len(again)) != _norm(b.get("body_bytes")):
-            raise Stop("the snapshot read back does not hash to its own column: no run row is written")
+        if again != res["body"] or sha_bytes(again) != kept["body_sha256"] \
+                or b.get("body_sha256") != kept["body_sha256"] or _norm(b.get("body_bytes")) != str(len(again)):
+            raise Stop("the snapshot read back is not the answer kept: no run row is written")
     text = json.dumps(report, sort_keys=True, separators=(",", ":"))
     row = {"consensus_run": run, "decided_at": stamp, "window_from": start, "window_to": end,
            "outcome": "recorded" if "refused" not in res else report["outcome"],
@@ -412,7 +490,8 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
     asd.load(session, project, dataset, location, TABLE_RUNS, None, [row], run_id, schema=SCHEMA_RUNS,
              disposition="WRITE_APPEND")
     back = rq(sql_readback(project, dataset, TABLE_RUNS, run, RUN_FIELDS))
-    if len(back) != 1 or any(_norm(back[0].get(k)) != _norm(row.get(k)) for k in RUN_FIELDS) \
+    if len(back) != 1 or back[0].get("consensus_run") != run or any(k not in back[0] for k in RUN_FIELDS) \
+            or any(_norm(back[0][k]) != _norm(row.get(k)) for k in RUN_FIELDS) \
             or sha_text(str(back[0].get("report"))) != str(back[0].get("report_sha256")):
         raise Stop("the run row read back is not the one written: the publication is not valid")
     _out(f"recorded run {run}: {len(snaps)} snapshot, {len(rows)} US records, read back and verified")

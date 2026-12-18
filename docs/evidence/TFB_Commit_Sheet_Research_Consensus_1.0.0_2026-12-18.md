@@ -71,3 +71,34 @@ Records are counted, never repaired:
 - 50 new tests pass.
 - 818 pass across the research, flag, pin and workflow-audit suites. The workflow audit reports 0 errors and 0 warnings.
 - Every guard was removed in turn, and each removal failed a test. The 19 guards: window, Content-Length, Content-Range, status, NaN, number type, text type, malformed date, US filter, duplicates, outside-window count, read-back digest, stored-bytes check, run-row read-back, key-free address, New York date, retries, refused-run row, conventions pin.
+
+## Review of f414424d (ChatGPT HOLD: R1, R2, R3)
+
+ChatGPT's package `TFB_1303_f414424d_review.zip` (SHA-256 `df748a48dffed9e8a2ca982ec8d4eba15e4eb1512d4b21f57dce4c8743cbb34f`) is added unchanged as `tests/test_research_consensus_review_f414424d.py` (SHA-256 `0029b0b0…`). At f414424d it had 21 failing tests and 5 controls; all 26 pass now.
+
+**R1 · Credential echoes.** `carries_secret` checks every answer before it is parsed or kept. An answer is refused if it carries the key in any of these forms:
+- raw;
+- URL-encoded (quote or quote_plus);
+- an echoed `api_token` parameter;
+- after JSON decoding (which undoes escapes), inside any member name or string value.
+
+Such an answer is never stored and never edited. The attempt is recorded only as "the answer carries the credential" and retried within the three-attempt limit. A clean later answer is kept as it arrived.
+
+**R2 · Transport and parsing.**
+- Framing: exactly one Content-Length equal to the bytes read. Or, with no Content-Length, exactly one `Transfer-Encoding: chunked`; http.client checks that framing to the final zero-length chunk and raises IncompleteRead on a cut stream. Anything else is refused. The request asks for `Accept-Encoding: identity`.
+- Any exception, including on the context's exit, clears success.
+- `retrieved_at` is sampled the moment the read returns.
+- A JSON object that names a member twice, at any depth, refuses the answer.
+- Report dates must be ASCII YYYY-MM-DD and name a real day.
+- A padded code is malformed, and this is checked before the market suffix.
+
+**R3 · Publication.**
+- Digests keep NULL apart from empty text. A REST number is compared as its text.
+- Every selected field must be present in every row.
+- The run row's id is checked.
+- The bytes are unpacked from the same snapshot rows whose count, run and digest were checked: one read, compared with the answer kept.
+- A final read-back failure leaves the report at recorded=false.
+
+New tests (K6): framing (chunked, a length with chunked, two lengths, no framing, a cut chunked stream), the credential in each form, and NULL versus empty text in the digest. K5's corrupt-hash test now injects its fault in the single read.
+
+Every new guard was removed in turn, and each removal failed a test. Two guards are layered behind another check, so removing either alone fails nothing: the ASCII date shape (the calendar check also refuses it) and the byte comparison in the single read (the digest also catches it). The suite gives 87 consensus tests (50 + 26 + 11) and 917 across the research, flag and pin suites.
