@@ -130,3 +130,18 @@ One line was adapted, as the suite's own docstring invites. Its docstring says: 
   - After the manifest reads back, `research_bulk_commits` records `committed_at`. That is the time the run saw the manifest stored and verified, so it is never earlier than the commit.
   - If a manifest is found without a commit row, the next run writes one.
   - A trial's cutoff must read `committed_at`, not `made_at`.
+
+## 1.0.3: ChatGPT's HOLD on 24633ad4
+
+ChatGPT's third suite is `tests/test_research_daily_bulk_review_24633ad4.py`, byte-identical to the original (SHA-256 begins `93c179f11ce93fd3`). It has 12 tests, and 9 failed on 1.0.2. All 12 now pass. With the earlier suites, 101 tests pass in total.
+
+- **R8: date check.** The usage counter's date is now validated as a whole, with no truncation. A value such as `2026-12-17-garbage` is refused.
+- **R9: error evidence.** When the provider returns an HTTP error, the bytes that arrived are kept with the real status. When a read is cut off (`IncompleteRead`), the partial bytes are kept too. In both cases the body is evidence only, and the answer is refused. Statuses 400 to 404 are not retried.
+- **R10: number overflow.** Strict JSON parsing now also refuses a number that overflows to infinity, such as `1e309` (through `parse_float`).
+- **R12a: commit rows are checked in full.**
+  - A commit row carries its own `commit_sha256` and is read back in full.
+  - Each session may have exactly one commit row. It must match what was written, field by field, and must name the session's own manifest.
+  - Its `committed_at` must not fall before the manifest's `made_at`.
+  - Each run checks this, including look-only runs.
+  - A commit row that is backdated, doubled, conflicting or edited stops the run.
+- **R12b: verification first.** A manifest receives its first commit row only after `verify_session` passes on it, however old the manifest is.

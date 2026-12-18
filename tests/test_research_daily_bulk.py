@@ -1,4 +1,4 @@
-"""research_daily_bulk 1.0.2 - every US share's session, kept going forward.
+"""research_daily_bulk 1.0.3 - every US share's session, kept going forward.
 
 Every code here is invented (ZQ...). No real share appears, nothing is ranked and no return is measured.
 ChatGPT's review suite for 144d5039 (tests/test_research_daily_bulk_review_144d5039.py) imports the doubles below.
@@ -107,12 +107,8 @@ class FakeStore:
     def rows(self, table, day, fetch_ids):
         return [dict(r) for r in self.tables[table] if r["session"] == day and r["fetch_id"] in set(fetch_ids)]
 
-    def commits(self, first):
-        out = {}
-        for r in self.tables[rb.TABLE_COMMITS]:
-            if r["session"] >= first:
-                out.setdefault(r["session"], []).append(r["manifest_sha256"])
-        return out
+    def commit_rows(self, first):
+        return [dict(r) for r in self.tables[rb.TABLE_COMMITS] if r["session"] >= first]
 
     def attempts(self, first):
         out = {}
@@ -257,7 +253,7 @@ def test_b6_the_provider_request_retries_and_allowance():
         raise urllib.error.HTTPError(req.full_url, 503, "x", {}, None)
 
     ans = rb.LiveSource("K", opener=dead, sleep=lambda s: None).bulk("eod", "2026-12-17")
-    assert ans == {"status": "failed", "body": b"", "http": 503, "tries": 3}
+    assert ans == {"status": "http_error", "body": b"", "http": 503, "tries": 3}
     seen.clear()
     src = rb.LiveSource("K", opener=dead, sleep=lambda s: None)
     src.allow(250)                                                           # two attempts, not three
@@ -433,4 +429,4 @@ def test_b14_log_pin_workflow_and_append_only(capsys):
     assert "vars.TFB_RESEARCH_BULK || 'off'" in wf and "vars.TFB_RESEARCH_BULK || 'on'" not in wf
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_research_daily_bulk.py" in ci and "tests/test_research_daily_bulk_review_144d5039.py" in ci
-    assert "tests/test_research_daily_bulk_review_a21f893e.py" in ci
+    assert "tests/test_research_daily_bulk_review_a21f893e.py" in ci and "tests/test_research_daily_bulk_review_24633ad4.py" in ci

@@ -79,6 +79,14 @@ GATES (1.0.1: everything is OFF until switched on in words)
   R12 completion evidence: after the manifest reads back, a commit row (research_bulk_commits) records when the run
      saw it complete - never earlier than the commit itself - and a manifest found without one gets it on the next run.
      A trial's cutoff reads committed_at, not made_at.
+
+1.0.3 - ChatGPT's HOLD on 24633ad4 (tests/test_research_daily_bulk_review_24633ad4.py, 9 of 12 failed):
+  R8 the usage counter's date is validated whole (no truncation): "2026-12-17-garbage" refuses.
+  R9 an HTTP error answer and an interrupted read keep the bytes that did arrive, with the real status.
+  R10 strict JSON also refuses a number that overflows to infinity (1e309), through parse_float.
+  R12a a commit row carries its own digest (commit_sha256) and is read back in full: exactly one per session, equal
+     field by field to what was written, naming the session's manifest; a backdated, doubled or conflicting row stops.
+  R12b a manifest gets its first commit row only after verify_session passes on it, however old it is.
 """
 from __future__ import annotations
 
@@ -91,6 +99,8 @@ import re
 import sys
 import time
 import traceback
+import http.client as http_client
+import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
@@ -103,7 +113,7 @@ import archive_market_series as ams  # noqa: E402  same folder: the BigQuery ses
 import archive_symbol_deep as asd    # noqa: E402  same folder: table, load, query and budget helpers
 import capture_safety as cs          # noqa: E402  same folder: the frozen NYSE calendar
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 KINDS = ("eod", "splits", "dividends")
 UNITS_PER_REQUEST = 100            # the provider counts a bulk request as 100 calls
@@ -203,6 +213,7 @@ SCHEMA_COMMITS = [
     _f("committed_at", _T, "REQUIRED", "when the run saw the manifest stored and verified (never before the commit)"),
     _f("script_version", _S, "REQUIRED", "version of this script"),
     _f("run_id", _S, "NULLABLE", "the workflow run"),
+    _f("commit_sha256", _S, "REQUIRED", "SHA-256 of this row's other fields, canonical"),
 ]
 TABLES = {
     TABLE_BODIES: (SCHEMA_BODIES, None, ["session", "kind"],
@@ -428,13 +439,17 @@ class LiveSource:
                                          headers={"User-Agent": asd.EODHD_UA, "Accept": "application/json"})
             try:
                 with self.opener(req, 300) as resp:
-                    body = resp.read()
                     code = getattr(resp, "status", None)
                     if code is None and hasattr(resp, "getcode"):
                         code = resp.getcode()
                     headers = getattr(resp, "headers", None) or {}
                     announced = headers.get("Content-Length") if hasattr(headers, "get") else None
-                http = int(code) if code is not None else None
+                    http = int(code) if code is not None else None
+                    try:
+                        body = resp.read()
+                    except http_client.IncompleteRead as cut:   # R9: keep what arrived
+                        body, status = bytes(cut.partial or b""), "partial"
+                        break
                 if http != 200:                              # R9: 206 or anything but a whole answer
                     status = "partial" if http == 206 else "http_error"
                     break
@@ -445,6 +460,14 @@ class LiveSource:
                 break
             except Exception as exc:  # noqa: BLE001 - the error text can carry the request; only its code is kept
                 http = getattr(exc, "code", None)
+                if isinstance(exc, urllib.error.HTTPError):  # R9: an error answer's bytes are evidence too
+                    try:
+                        body = exc.read() or b""
+                    except Exception:  # noqa: BLE001
+                        body = b""
+                    status = "http_error"
+                    if http in (400, 401, 402, 403, 404):    # not worth another attempt
+                        break
             if attempt + 1 < self.attempts:
                 self.sleep(20.0 * (attempt + 1) if http == 429 else 2.0 * (attempt + 1))
         return {"status": status, "body": body, "http": http, "tries": tries}
@@ -461,12 +484,14 @@ def budget_check(token: str, planned: int, part: float, today: str,
     if not isinstance(user, dict):
         return False, "the provider's usage is unreadable"
     used, limit = _num(user.get("apiRequests")), _num(user.get("dailyRateLimit"))
-    dated = str(user.get("apiRequestsDate") or "").strip()[:10]
+    dated = str(user.get("apiRequestsDate") or "").strip()
     if used is None or used < 0:
         return False, "the provider's usage count is missing or negative"
     if limit is None or limit <= 0:
         return False, "the provider's daily limit is unknown"
     try:
+        if not (_DAY.match(dated) and _DAY.match(today or "")):
+            raise ValueError("not YYYY-MM-DD")
         when, now_day = _dt.date.fromisoformat(dated), _dt.date.fromisoformat(today)
     except (TypeError, ValueError):
         return False, f"the provider's usage counter is dated {dated or 'nothing'}, not a real date"
@@ -495,9 +520,17 @@ def _no_constant(name: str) -> Any:
     raise ValueError(f"{name} is not JSON")
 
 
+def _finite(text: str) -> float:
+    f = float(text)
+    if f != f or f in (float("inf"), float("-inf")):
+        raise ValueError("a number that is not finite")
+    return f
+
+
 def _rows_of(body: bytes) -> List[Any]:
     try:
-        payload = json.loads(body.decode("utf-8"), object_pairs_hook=_strict_pairs, parse_constant=_no_constant)
+        payload = json.loads(body.decode("utf-8"), object_pairs_hook=_strict_pairs, parse_constant=_no_constant,
+                             parse_float=_finite)
     except (UnicodeDecodeError, ValueError, RecursionError):
         raise Refused("unreadable", {}) from None
     if not isinstance(payload, list):
@@ -732,14 +765,10 @@ class LiveStore:
         return self._q(f"SELECT {self._cols(TABLE_MANIFEST)} FROM {self._t(TABLE_MANIFEST)} "
                        f"WHERE session >= DATE '{first}' ORDER BY session, made_at")
 
-    def commits(self, first: str) -> Dict[str, List[str]]:
-        """session -> the manifest digests its commit rows confirm."""
-        rows = self._q(f"SELECT CAST(session AS STRING) s, manifest_sha256 m FROM {self._t(TABLE_COMMITS)} "
+    def commit_rows(self, first: str) -> List[Dict[str, Any]]:
+        """Every commit row from `first`, in full."""
+        return self._q(f"SELECT {self._cols(TABLE_COMMITS)} FROM {self._t(TABLE_COMMITS)} "
                        f"WHERE session >= DATE '{first}'")
-        out: Dict[str, List[str]] = {}
-        for r in rows:
-            out.setdefault(str(r["s"]), []).append(str(r["m"]))
-        return out
 
     def rows(self, table: str, day: str, fetch_ids: Sequence[str]) -> List[Dict[str, Any]]:
         """Every stored row of `table` for the session and these fetch ids."""
@@ -877,24 +906,59 @@ def check_completed(store: Any, first: str) -> Dict[str, Dict[str, Any]]:
     return by
 
 
+_COMMIT_CORE = ("session", "manifest_sha256", "committed_at", "script_version", "run_id")
+_COMMIT_TYPES = {f["name"]: f["type"] for f in SCHEMA_COMMITS}
+
+
+def commit_digest(row: Dict[str, Any]) -> str:
+    return sha(canon({k: _norm(row.get(k), _COMMIT_TYPES[k]) for k in _COMMIT_CORE}).encode("utf-8"))
+
+
+def check_commits(store: Any, done: Dict[str, Dict[str, Any]], first: str,
+                  only: Optional[Set[str]] = None) -> Dict[str, Dict[str, Any]]:
+    """R12a: session -> its commit row. At most one a session; each names its session's manifest, carries its own
+    digest and is not dated before the manifest was made. Anything else stops the run. `only` limits the check to
+    those sessions (a session completed in this run)."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for c in store.commit_rows(first):
+        day = str(c["session"])
+        if only is not None and day not in only:
+            continue
+        if day in out:
+            raise Stop(f"{day}: more than one commit row: reconcile")
+        if commit_digest(c) != str(c.get("commit_sha256")):
+            raise Stop(f"{day}: a commit row does not match its own digest: reconcile")
+        m = done.get(day)
+        if m is None or str(c["manifest_sha256"]) != str(m["manifest_sha256"]):
+            raise Stop(f"{day}: a commit row names no manifest of that session: reconcile")
+        if _norm(c["committed_at"], _T) < _norm(m["made_at"], _T):
+            raise Stop(f"{day}: a commit row is dated before its manifest was made: reconcile")
+        out[day] = c
+    return out
+
+
 def confirm(store: Any, done: Dict[str, Dict[str, Any]], first: str, now_fn: Callable[[], _dt.datetime],
             run_id: str) -> int:
-    """R12: a commit row for every verified manifest that has none yet; committed_at is taken now, after the
-    manifest was read back, so it is never before the commit itself. Returns the rows written."""
-    have = store.commits(first)
-    rows = []
+    """R12: a commit row for every manifest that has none yet - only after verify_session passes on it, however old
+    (R12b). committed_at is taken now, after the read-back, so it is never before the commit itself. Each row is
+    read back in full: exactly one for its session, equal to what was written (R12a). Returns the rows written."""
+    have = check_commits(store, done, first, only=set(done))
+    written = 0
     for day, m in sorted(done.items()):
-        if str(m["manifest_sha256"]) in have.get(day, []):
+        if day in have:
             continue
-        rows.append({"session": day, "manifest_sha256": str(m["manifest_sha256"]),
-                     "committed_at": stamp(now_fn()), "script_version": __version__, "run_id": run_id or None})
-    for r in rows:
-        store.append(TABLE_COMMITS, [r])
-    after = store.commits(first)
-    missing = [r["session"] for r in rows if r["manifest_sha256"] not in after.get(r["session"], [])]
-    if missing:
-        raise Stop(f"{missing[0]}: the commit row does not read back")
-    return len(rows)
+        verify_session(store, m)
+        row = {"session": day, "manifest_sha256": str(m["manifest_sha256"]), "committed_at": stamp(now_fn()),
+               "script_version": __version__, "run_id": run_id or None}
+        row["commit_sha256"] = commit_digest(row)
+        store.append(TABLE_COMMITS, [row])
+        back = [c for c in store.commit_rows(day) if str(c["session"]) == day]
+        if len(back) != 1 or any(_norm(back[0].get(f["name"]), f["type"]) != _norm(row.get(f["name"]), f["type"])
+                                 for f in SCHEMA_COMMITS):
+            raise Stop(f"{day}: the commit row does not read back once, as written")
+        written += 1
+    check_commits(store, done, first, only=set(done))
+    return written
 
 
 # --------------------------------------------------------------------- one run
@@ -907,6 +971,8 @@ def run(store: Any, source: Any, *, write: bool, now_fn: Callable[[], _dt.dateti
         store.ensure()
     present = write or store.exists()                       # an outage stops here (R6), never "no table"
     done = check_completed(store, first) if present else {}
+    if present:
+        check_commits(store, done, first)                   # R12a: in a look too
     if write and done:
         confirm(store, done, first, now_fn, run_id)
     due = sessions_due(now, first, set(done))
