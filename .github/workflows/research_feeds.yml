@@ -1,0 +1,127 @@
+# =============================================================================
+# 📡 Research Feeds — the official T1 feeds (news programme N9 step 4)
+# =============================================================================
+# VERSION 1.0.0 (2026-12-19) -- config/research_news_sources_v1_1_0.json 1.1.0
+#       (frozen by ChatGPT, pinned in research_news.REGISTRY_HISTORY) approves
+#       thirteen official endpoints: the Federal Reserve Board (3), the BIS (3)
+#       and the BLS (7). Design P1-P8 frozen with amendments on 19 Dec 2026.
+# scripts/research_feeds.py v1.0.0 checks robots.txt once a host (RFC 9309),
+#       validates an endpoint before it is collected (and again every six
+#       days; a failed validation suspends it at once), keeps raw bodies only
+#       where the registry allows (raw_permitted) and metadata otherwise, and
+#       writes six append-only tables, each read back, the run row last.
+#       DATA ONLY: it matches no symbol, scores nothing and nothing live reads
+#       what it writes. The log, the summary and the report hold counts only.
+# USER-AGENT (P8): the repository Variable TFB_FEED_USER_AGENT, of the form
+#       "TFBFeed/1.0 (<name> <e-mail>)". Until it is set, scheduled runs are
+#       skipped and a dispatch stops before any network access.
+# SCHEDULE: every three hours at minute 17 (eight sweeps a day, about 136
+#       requests a day at one a second at most). Missed sweeps are counted by
+#       the next run.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User. No provider key.
+# GATE: on by default; kill with the repository Variable TFB_RESEARCH_FEEDS=off.
+# =============================================================================
+name: 📡 Research Feeds
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1}, validate={2})', github.workflow, inputs.write, inputs.validate) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "17 */3 * * *"
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Load into BigQuery? (default: no — reads and prints the counts)"
+        required: false
+        default: false
+        type: boolean
+      validate:
+        description: "Validate every approved endpoint and stop (P1)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: tfb-feeds
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  collect:
+    name: 📡 Collect the official feeds
+    if: ${{ vars.TFB_FEED_USER_AGENT != '' || github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 📡 Run the collector
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_FEED_USER_AGENT: ${{ vars.TFB_FEED_USER_AGENT }}
+          TFB_RESEARCH_FEEDS: ${{ vars.TFB_RESEARCH_FEEDS || 'on' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+          INPUT_VALIDATE: ${{ github.event.inputs.validate }}
+        run: |
+          ARGS=(--write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            ARGS=()
+            if [[ "${INPUT_WRITE}" == "true" ]]; then
+              ARGS+=(--write)
+            else
+              echo "No write — reading, recording no evidence."
+            fi
+            if [[ "${INPUT_VALIDATE}" == "true" ]]; then
+              ARGS+=(--validate)
+            fi
+          fi
+          set +e
+          python scripts/research_feeds.py "${ARGS[@]}" 2>&1 | tee research_feeds.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### 📡 Research Feeds"
+            echo ""
+            echo '```'
+            tail -n 40 research_feeds.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Upload the counts-only report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: research-feeds-${{ github.run_id }}
+          path: research_feeds.json
+          if-no-files-found: ignore
+          retention-days: 30
