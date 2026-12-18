@@ -56,7 +56,10 @@ WHAT IT READS OUT (pure; parser_version below)
               an unknown suffix gives no event), and the effective date must be the whole of its cell - the enclosing
               <td>/<th> with any line breaks, paragraphs or divisions inside it, else the enclosing paragraph (a
               condition, an alternative, a withdrawal or a correction there gives no event). A sentence saying the
-              change will not take place cancels it; one saying it is postponed, delayed or deferred withholds it.
+              change will not take place cancels it; one saying it is postponed, delayed, deferred or has not
+              (yet) taken place withholds it (no reading). Every such sentence is resolved against every symbol the
+              alert's blocks give - a block already set aside included - so it never falls onto another issue, and
+              all are weighed together (cancelled over withheld over proposed), whatever their order.
               revision_action (original, correction, cancellation) comes from the marker alone.
   SEC filing  ONE change statement: a sentence that names the new symbol (from 'Y' to 'X', or under the (new) ticker
               symbol 'X') and the old one in the same sentence, or in the next sentence when that sentence refers back
@@ -98,7 +101,8 @@ v1.0.0 (2026-12-18)  new, built to the frozen conventions (research_notices_v1.j
                      its recheck of 3bebb192 (own dates across qualifiers, a second switch, relative timing, the
                      informing date; back-referring state sentences; the whole effective-date cell; EDGAR field widths
                      and one FILENAME), its recheck of 475724fa (the whole enclosing cell; non-occurrence and
-                     postponement) and the review threads of PR #1300.
+                     postponement), its recheck of fb6c3d66 (statements weighed together against every symbol of the
+                     alert; "has not taken place" withholds) and the review threads of PR #1300.
 """
 from __future__ import annotations
 
@@ -380,10 +384,14 @@ _CUSIP = re.compile(r"[0-9A-Z]{8}[0-9]")
 _MARKER = re.compile(r"\(\s*((?:UPDATED|CORRECTED|CORRECTION|CANCELL?ED|RESCINDED|WITHDRAWN|REVISED|AMENDED)\b[^)]*)\)",
                      re.I)
 _CANCEL_WORDS = re.compile(r"\b(CANCELL?ED|CANCELLATION|RESCINDED|WITHDRAWN|WITHDRAWAL|ABANDONED|TERMINATED)\b|"
-                           r"\b(?:will|shall|did|does|has|have)\s+not\s+(?:take\s+place|occur|proceed|be\s+effective|"
+                           r"\b(?:will|shall)\s+not\s+(?:take\s+place|occur|proceed|be\s+effective|"
                            r"become\s+effective|be\s+implemented|happen)\b", re.I)
+# postponed, or not (yet) happened: the stated date does not hold - the change is WITHHELD (no reading), not cancelled
 _DEFERRED = re.compile(r"\b(postpone\w*|delay\w*|defer\w*|on\s+hold|until\s+further\s+notice|indefinitely|"
-                       r"rescheduled|suspended)\b", re.I)
+                       r"rescheduled|suspended)\b|"
+                       r"\b(?:has|have|had|did|does|do|is|was|were)\s+not\s+(?:yet\s+)?(?:take\s+place|taken\s+place|"
+                       r"occur(?:red)?|proceed(?:ed)?|be(?:en)?\s+effective|become\s+effective|be(?:en)?\s+implemented|"
+                       r"happen(?:ed)?|be(?:en)?\s+completed|complete[d]?)\b", re.I)
 _CORRECT_WORDS = re.compile(r"\b(CORRECT(?:ED|ION)|REVISED|AMENDED)\b", re.I)
 _CONDITIONAL = re.compile(r"\b(proposed|subject\s+to|pending|contingent|if\s+approved|upon\s+(?:shareholder\s+|"
                           r"stockholder\s+)?approval|has\s+not\s+(?:yet\s+)?been\s+approved)\b", re.I)
@@ -547,22 +555,37 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
                        "new_code": new[0], "old_cusip": c_old[0] if c_old else None,
                        "new_cusip": c_new[0] if c_new else None, "announcement_date": announced,
                        "effective_date": eff_date, "extract": extract, "status": "official"})
-    # a sentence of the alert's prose that withdraws a symbol change or makes it conditional decides the state of the
-    # change(s) whose symbols it names; one naming none decides it only when the alert has a single change - with
-    # several, it cannot be placed and no change of the alert is read
+    # a sentence of the alert's prose that withdraws a symbol change, postpones it or makes it conditional decides
+    # the change(s) whose symbols it names - resolved against EVERY symbol the alert's blocks give (a change already
+    # set aside included), so a sentence about one issue never falls onto another; a sentence naming no symbol decides
+    # only an alert with a single change block, and with several no change of the alert is read. All the sentences
+    # are weighed together: cancelled over withheld (postponed, not yet happened: no reading) over proposed.
+    known = {v[0] for blk in blocks for lab in _SYMBOL_LABELS for v in blk["fields"].get(lab, [])}
+    change_blocks = sum(1 for blk in blocks if "New Symbol" in blk["fields"])
+    rank = {"proposed": 1, "withheld": 2, "cancelled": 3}
+    decided: Dict[int, str] = {}
     for sent, toks in stated:
-        named = [e for e in events if {e["old_code"], e["new_code"]} & toks]
-        if not named and len(events) > 1:
-            events = []
+        named = toks & known
+        if named:
+            hit = [i for i, e in enumerate(events) if {e["old_code"], e["new_code"]} & named]
+        elif change_blocks > 1:
+            events, decided = [], {}
             break
-        hit = named or list(events)
-        if _DEFERRED.search(sent) and not _CANCEL_WORDS.search(sent):
-            events = [e for e in events if e not in hit]       # postponed: its date no longer holds - no reading
+        else:
+            hit = list(range(len(events)))
+        kind = ("cancelled" if _CANCEL_WORDS.search(sent) else "withheld" if _DEFERRED.search(sent) else "proposed")
+        for i in hit:
+            if rank[kind] > rank.get(decided.get(i, ""), 0):
+                decided[i] = kind
+    kept = []
+    for i, e in enumerate(events):
+        k = decided.get(i)
+        if k == "withheld" and e["event_state"] != "cancelled":
             continue
-        for e in hit:
-            if e["event_state"] == "cancelled":
-                continue
-            e["event_state"] = "cancelled" if _CANCEL_WORDS.search(sent) else "proposed"
+        if k and e["event_state"] != "cancelled":
+            e["event_state"] = k
+        kept.append(e)
+    events = kept
     for i, e in enumerate(events):
         e["event_index"] = i
     return {"document_id": f"ECA{t.group(1)}-{int(t.group(2))}", "published_at": published,

@@ -128,6 +128,17 @@ ChatGPT closed R1, R2 and R4 and agreed to resolve the P2 date thread (resolved)
 
 **Tests after round 4:** 159 in the five notice files (88 + 29 + 17 + 15 + 10); 743 across the research, pin, flag and workflow-audit suites.
 
+## Review round 5 — ChatGPT HOLD at fb6c3d66 (R3 only), fixed before merge
+
+Package `TFB_1300_fb6c3d66_review.zip` (SHA-256 `e4974d25…5be84a09`): 11 tests, 3 passed, 8 failed; added unchanged as `tests/test_research_notices_review_fb6c3d66.py`.
+
+| Finding | Fix |
+|---|---|
+| Postponing one change removed it before the later sentences were read, so a following withdrawal (or a "This action…" sentence) about it fell onto the other, unrelated change — also through storage and reuse. A withdrawal of a block already set aside by its cell did the same. | State sentences are resolved against every symbol the alert's blocks give (a block already set aside included) and weighed together before anything is removed: cancelled over withheld over proposed, whatever their order. A sentence naming no symbol decides only an alert with one change block. |
+| "has not taken place", "has not occurred", "has not been implemented" left the change confirmed. | Not (yet) happened — has / have / had / did / does / is / was not take(n) place, occur(red), proceed(ed), be(en) effective, be(en) implemented, happen(ed), be(en) completed — withholds the change; "will / shall not take place" cancels it. |
+
+**Tests after round 5:** 174 in the six notice files (92 + 29 + 17 + 15 + 10 + 11).
+
 ## Not yet
 
 - Identity consumption, cross-ISIN evidence and disjoint episodes of a reused ticker: a separate reviewed change.

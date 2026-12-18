@@ -637,7 +637,8 @@ def test_n10_workflow_pin_and_ci():
     assert runs and all("${{" not in r for r in runs)                            # inputs reach the script through env only
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     assert all(f"tests/test_research_notices{x}.py" in ci
-               for x in ("", "_review_b6ff8f75", "_review_11967889", "_review_3bebb192", "_review_475724fa"))
+               for x in ("", "_review_b6ff8f75", "_review_11967889", "_review_3bebb192", "_review_475724fa",
+                         "_review_fb6c3d66"))
     assert "research_identity_notices" not in rn.SPECS and set(rn.SPECS) == {rn.TABLE_DOCS, rn.TABLE_EVENTS, rn.TABLE_RUNS}
     # the artifact keeps the counts-only report and log; the private discovery file is never uploaded
     upload = wf.split("actions/upload-artifact")[1].split("path: |")[1].split("if-no-files-found")[0]
@@ -734,6 +735,29 @@ def test_n11_a_postponement_withholds_only_the_change_it_names():
     assert [(e["old_code"], e["event_state"]) for e in rn.parse_eca(body)["events"]] == [("ZQA", "confirmed")]
     gone = _alert(block=rows(BASE) + "<p>The symbol change from ZQA to ZQB will not take place.</p>")
     assert [e["event_state"] for e in rn.parse_eca(gone)["events"]] == ["cancelled"]
+
+
+def test_n11_statements_are_weighed_together_against_every_symbol():
+    rows = lambda f: "<table>" + "".join(f"<tr><th>{k}:</th><td>{v}</td></tr>" for k, v in f) + "</table>"  # noqa: E731
+    other = [(k, v.replace("ZQA", "ZQC").replace("ZQB", "ZQD").replace("98765X109", "30303M102")) for k, v in BASE]
+    set_aside = [(k, "March 3, 2025<br>(pending)" if k.startswith("Marketplace") else v) for k, v in other]
+    # the ZQC block is set aside by its cell; a sentence about ZQC never falls onto ZQA
+    body = _alert(block=rows(BASE) + "<p>The symbol change from ZQC to ZQD has been withdrawn.</p>" + rows(set_aside))
+    assert [(e["old_code"], e["event_state"]) for e in rn.parse_eca(body)["events"]] == [("ZQA", "confirmed")]
+    # order does not matter: a later "subject to" never undoes an earlier withdrawal
+    body = _alert(block=rows(BASE) + "<p>The symbol change from ZQA to ZQB has been withdrawn. The symbol change "
+                        "from ZQA to ZQB remains subject to approval.</p>")
+    assert [e["event_state"] for e in rn.parse_eca(body)["events"]] == ["cancelled"]
+
+
+@pytest.mark.parametrize("sentence,expect", [
+    ("The symbol change from ZQA to ZQB has not yet taken place.", []),          # not yet: no reading
+    ("The symbol change from ZQA to ZQB did not occur.", []),
+    ("The symbol change from ZQA to ZQB will not take place.", ["cancelled"]),   # never: cancelled
+])
+def test_n11_not_yet_is_withheld_never_is_cancelled(sentence, expect):
+    rows = "<table>" + "".join(f"<tr><th>{k}:</th><td>{v}</td></tr>" for k, v in BASE) + "</table>"
+    assert [e["event_state"] for e in rn.parse_eca(_alert(block=rows + f"<p>{sentence}</p>"))["events"]] == expect
 
 
 def test_n11_a_sentence_referring_back_carries_the_change_it_refers_to():
