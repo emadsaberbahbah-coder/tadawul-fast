@@ -24,9 +24,14 @@ _KEYS = ("TFB_PF_DD_EXIT", "TFB_PF_DD_DIV_BASIS", "TFB_PF_DD_EXIT_PCT", "TFB_PF_
 
 # 100 shares bought at 35.00 (cost 3,500 native = 13,125 SAR at 3.75); the price is now 28.70 after a special
 # dividend of 8.00 a share, of which 5.60 was kept after tax: 560 native = 2,100 SAR.
+# The holding is a recent one: bought 16 days before the day the suite runs, well inside the 45-day time budget.
+# (Until 18 Dec 2026 this was the fixed date 2026-11-02, which crossed the budget on that day and turned four
+# checks red with no code change.)
+from datetime import datetime, timedelta, timezone  # noqa: E402
+RECENT = (datetime.now(timezone.utc).date() - timedelta(days=16)).isoformat()
 COST, MV, DIV = 13125.0, 10762.5, 2100.0
 PAID = {"symbol": "PAID.US", "name": "Paid Out Inc.", "pnl_sar": MV - COST, "cost_sar": COST,
-        "market_value_sar": MV, "buy_date": "2026-11-02", "dd_div_sar": DIV}
+        "market_value_sar": MV, "buy_date": RECENT, "dd_div_sar": DIV}
 NO_DIV = dict(PAID, dd_div_sar=None)
 
 
@@ -158,7 +163,7 @@ def test_the_add_on_loser_veto_uses_the_same_basis(monkeypatch):
 
 
 ROW = {"Symbol": "PAID.US", "Name": "Paid Out Inc.", "Current Price": 28.70, "Currency": "USD", "Quantity": 100,
-       "Buy Price": 35.00, "Buy Date": "2026-11-02"}
+       "Buy Price": 35.00, "Buy Date": RECENT}
 
 
 @pytest.mark.parametrize("header", ["Dividends Recv", "dividends_recv", "DIVIDENDS RECV", "Dividends Received"])
