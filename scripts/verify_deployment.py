@@ -492,6 +492,19 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-17 (same day): 1.0.0 -> 1.0.1 (the volume column's description: shares as the provider gives them,
     # adjusted for later splits, not as traded; nothing collected changes).
     ("research_history", "1.0.2", "research history collector"),
+    # 2026-12-18 (new script, pinned on arrival): the research daily bulk - the provider's bulk end-of-day,
+    # splits and dividends for the whole US exchange, one session at a time, kept going forward after the
+    # one-off research history ends. Every row must carry the session's date; answers kept with their SHA-256;
+    # a manifest written last after read-back. Data only: it ranks nothing, measures no return, changes nothing live.
+    # 2026-12-18 (same day): 1.0.0 -> 1.0.1 (ChatGPT's HOLD R1-R7: off by default, run-wide budget, strict answers,
+    # recomputed digests, deterministic load ids, the latest session first).
+    # 1.0.1 -> 1.0.2 (ChatGPT's HOLD R8-R12: real counter dates and the UTC day, whole HTTP 200 answers, strict JSON,
+    # provenance and receipts in the manifest digest, a commit row as the cutoff evidence).
+    # 1.0.2 -> 1.0.3 (ChatGPT's HOLD on 24633ad4: whole counter dates, bytes kept on HTTP errors and cut reads,
+    # finite numbers only, commit rows with their own digest read back in full, verification before a first receipt).
+    # 1.0.3 -> 1.0.4 (ChatGPT's candidate patch on 2325d260: key echoes withheld, error bytes paired with their status,
+    # retry receipts kept apart).
+    ("research_daily_bulk", "1.0.4", "research daily bulk"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks
