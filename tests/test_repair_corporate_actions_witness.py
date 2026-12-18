@@ -113,9 +113,9 @@ def test_w7_version_and_ci():
 @pytest.mark.parametrize("switch,backoff", [("", True), ("off", False)])
 def test_w8_the_workbook_is_opened_with_the_quota_backoff_client(monkeypatch, tmp_path, switch, backoff):
     """1.2.1 [SHEETS-BACKOFF]: run 50259207074 ended red on one HTTP 429 at its first read; the script now opens the
-    workbook with scripts/sheets_backoff's client (TFB_SHEETS_BACKOFF=off: the plain client, as 1.2.0)."""
-    import gspread
-    from google.oauth2 import service_account
+    workbook with scripts/sheets_backoff's client (TFB_SHEETS_BACKOFF=off: the plain client, as 1.2.0). Offline: no
+    gspread or google-auth is needed (the lean CI job has neither)."""
+    import types
     from scripts import sheets_backoff
     seen = {}
 
@@ -128,17 +128,21 @@ def test_w8_the_workbook_is_opened_with_the_quota_backoff_client(monkeypatch, tm
         seen["kw"] = kw
         return Client()
 
+    class Creds:
+        @staticmethod
+        def from_service_account_file(path, scopes=None):
+            return object()
+
+    sa = types.ModuleType("google.oauth2.service_account")
+    sa.Credentials = Creds
+    monkeypatch.setitem(sys.modules, "gspread", types.SimpleNamespace(authorize=authorize))
+    monkeypatch.setitem(sys.modules, "google.oauth2.service_account", sa)
+    sentinel = type("QuotaBackOffHTTPClient", (), {})
+    monkeypatch.setattr(sheets_backoff, "quota_http_client", lambda: sentinel)
     key = tmp_path / "sa.json"
     key.write_text("{}", encoding="utf-8")
     monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(key))
     monkeypatch.setenv("DEFAULT_SPREADSHEET_ID", "sheet-id-for-test")
     monkeypatch.setenv("TFB_SHEETS_BACKOFF", switch)
-    monkeypatch.setattr(service_account.Credentials, "from_service_account_file", lambda *a, **k: object())
-    monkeypatch.setattr(gspread, "authorize", authorize)
     assert rca._open_sheet(None) == "book" and seen["key"] == "sheet-id-for-test"
-    client = seen["kw"].get("http_client")
-    if backoff:
-        assert client is not None and client.__name__ == sheets_backoff.quota_http_client().__name__
-        assert issubclass(client, gspread.http_client.HTTPClient)
-    else:
-        assert seen["kw"] == {}
+    assert seen["kw"] == ({"http_client": sentinel} if backoff else {})
