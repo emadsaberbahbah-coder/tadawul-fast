@@ -85,6 +85,18 @@ Always: the report (counts only) as JSON at --out; 'recorded' says whether a ver
 
 SWITCH: repository Variable TFB_RESEARCH_VOLUME=off reads nothing (default on).
 
+v1.1.0 (2026-12-18)  THE DUPLICATE SCREEN (build 2; config/research_duplicates_v1.json 1.0.0, SHA-256 pinned,
+                     ChatGPT's freeze of 18 Dec 2026, D1-D6, query sequence C). At each formation and separately for
+                     MAIN and WIDE, among the candidates: the pairs with the same close and stored volume on the
+                     formation date; both securities' picked observations over the 63 sessions joined by session
+                     first; shared, equal (all of open, high, low, close and stored volume, exact FLOAT64), mismatching
+                     and indeterminate (a value missing on either side, D1) sessions counted apart. A pair is an exact
+                     duplicate candidate with no mismatch, the formation date shared and at least 37 shared sessions
+                     (high priority from 50); with a missing value instead, an indeterminate candidate (review). Its
+                     connected component - built in the universe only (D2) - is quarantined (treatment A): no liquidity
+                     figure, never ranked, a contender, so the formation is not clear. Sensitivities B and C are counts
+                     only and never clear anything (D5). Nothing after the formation date is read (D3); holdings are
+                     untouched (D6). The picked observation now carries open, high and low.
 v1.0.0 (2026-12-18)  new, built to ChatGPT's rulings of 18 Dec 2026 on Claude's step 4 design; Codex's two P2s on
                      0c4064fb and ChatGPT's review of c6ae8865 (R1-R5, 31 regressions) applied before the first merge.
 """
@@ -111,12 +123,16 @@ import research_history as rh        # same folder: the collector's tables
 import research_identity as ri       # same folder: the identity publication and the split matching
 import research_reconcile as rr      # same folder: the snapshot reader
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 QUERY_LABEL = "research-volume"
 UTC = _dt.timezone.utc
 REGISTRY_PATH = Path(__file__).resolve().parents[1] / "config" / "research_registry_v1_0_4.json"
 REGISTRY_SHA256 = "139aac70f12331101d959a74050469af4280cc3f5c4605d4a832a128c707de84"   # 1.0.4, literal (R2)
+DUPLICATES_PATH = Path(__file__).resolve().parents[1] / "config" / "research_duplicates_v1.json"
+DUPLICATES_SHA256 = "915d076d499e24bed3c83ad611e674fae5f268d00c79432451ec22b8ed089977"   # 1.0.0, frozen, literal
+DUP_MIN_SHARED = 37            # an exact duplicate candidate shares at least 37 of the 63 sessions
+DUP_HIGH = 50                  # 50 to 63 shared: high priority; 37 to 49: review
 FORM_BATCH = 24               # formations a candidates query (each scans the bars once: ~4.3 GB)
 DETAIL_BATCH = 1500           # windows a detail query
 NEAR_DAYS = 40                # calendar days around an event read for its price check and diagnostic
@@ -229,6 +245,20 @@ def check_registry(path: Path = REGISTRY_PATH) -> str:
     unis = (reg.get("track_b") or {}).get("universes") or {}
     if "Tier 1" not in str(unis.get("MAIN")) or "Tiers 1 and 2" not in str(unis.get("WIDE")):
         raise Stop("the registry's universes are not the ones this script applies")
+    return sha
+
+
+def check_duplicates(path: Path = DUPLICATES_PATH) -> str:
+    """The duplicate screen's conventions are frozen: the file must be the pinned 1.0.0, and its numbers the ones
+    this script applies."""
+    raw = path.read_bytes()
+    sha = hashlib.sha256(raw).hexdigest()
+    if sha != DUPLICATES_SHA256:
+        raise Stop("the duplicate conventions are not the frozen research_duplicates 1.0.0")
+    scr = json.loads(raw.decode("utf-8")).get("screen") or {}
+    if "at least 37 sessions are shared" not in str(scr.get("exact_duplicate_candidate")) \
+            or "50 to 63" not in str((scr.get("priority") or {}).get("high")):
+        raise Stop("the duplicate conventions' numbers are not the ones this script applies")
     return sha
 
 
@@ -539,22 +569,28 @@ def rank(cands: Sequence[Dict[str, Any]], key: str = "median") -> List[Dict[str,
     return sorted(cands, key=lambda c: (-c[key], c["symbol"]))
 
 
-def decide_formation(cands: Sequence[Dict[str, Any]], tiers: Sequence[int], top: int = TOP) -> Dict[str, Any]:
+def decide_formation(cands: Sequence[Dict[str, Any]], tiers: Sequence[int], top: int = TOP,
+                     dup: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """One formation and universe. cands: securities that pass every rule but the volume rank, each {security_id,
     symbol (its canonical or sole code), tier, median (Fraction, or None when unresolved), naive (exact: close x
-    stored volume)}.
+    stored volume)}. dup: the duplicate screen of this formation and universe (screen_pairs), or None.
     members: the resolved names ranked by their median as traded, at most `top`.
-    contenders: unresolved names; any of them could displace a member, so the membership is clear only without one.
+    contenders: unresolved names, and every name of a duplicate component (treatment A: no liquidity figure, never
+    ranked); any of them could displace a member, so the membership is clear only without one.
     sensitivity (ChatGPT item 6): how many contenders the naive median would place at or above the cutoff - a guide
     to the size of the gap, never a bound.
     naive comparison (separate): the resolved names ranked by the naive median instead - how many names the naive
-    ranking would admit that the as-traded ranking does not, and the reverse."""
+    ranking would admit that the as-traded ranking does not, and the reverse.
+    duplicate sensitivities (D5, counts only, never membership, never clearance): B counts each component once by its
+    alphabetically first canonical code; C ranks every name as is and counts the extra seats a component takes."""
     ids = [c["security_id"] for c in cands]
     if len(ids) != len(set(ids)):
         raise Stop("a security appears twice among one formation's candidates")
+    dup = dup or {"components": [], "quarantined": set(), "counts": {}}
+    held = set(dup["quarantined"])
     pool = [c for c in cands if int(c["tier"]) in tiers]
-    resolved = [c for c in pool if c["median"] is not None]
-    contenders = [c for c in pool if c["median"] is None]
+    resolved = [c for c in pool if c["median"] is not None and c["security_id"] not in held]
+    contenders = [c for c in pool if c["median"] is None or c["security_id"] in held]
     members = rank(resolved)[:top]
     naive = rank([dict(c, naive_key=exact_decimal(c["naive"]) if not isinstance(c["naive"], float)
                        else stored_number(c["naive"])) for c in resolved], key="naive_key")[:top]
@@ -564,12 +600,26 @@ def decide_formation(cands: Sequence[Dict[str, Any]], tiers: Sequence[int], top:
     naive_cut = naive[-1]["naive_key"] if len(naive) == top else None
     nk = lambda c: exact_decimal(c["naive"]) if not isinstance(c["naive"], float) else stored_number(c["naive"])  # noqa: E731
     above = sum(1 for c in contenders if not full or naive_cut is None or nk(c) >= naive_cut)
-    return {"members": members, "contenders": len(contenders),
-            "counts": {"candidates": len(pool), "resolved": len(resolved), "members": len(members),
-                       "contenders": len(contenders), "contenders_at_or_above_naive_cutoff": above,
-                       "cutoff_median": frac_text(cut) if cut is not None else None,
-                       "naive_only": len(naive_ids - got), "as_traded_only": len(got - naive_ids)},
-            "clear": not contenders}
+    by_id = {c["security_id"]: c for c in pool}
+    dup_named = [by_id[x] for x in held if x in by_id]
+    could = sum(1 for c in dup_named if c["median"] is not None and (cut is None or c["median"] >= cut))
+    # B: each component once, by its alphabetically first canonical code, with that code's own median
+    reps = []
+    for comp in dup["components"]:
+        named = sorted((by_id[x] for x in comp if x in by_id), key=lambda c: c["symbol"])
+        if named and named[0]["median"] is not None:
+            reps.append(named[0])
+    b_ids = {c["security_id"] for c in rank(resolved + reps)[:top]}
+    # C: every name as is
+    c_sel = {c["security_id"] for c in rank([c for c in pool if c["median"] is not None])[:top]}
+    extra = sum(max(0, len(set(comp) & c_sel) - 1) for comp in dup["components"])
+    counts = {"candidates": len(pool), "resolved": len(resolved), "members": len(members),
+              "contenders": len(contenders), "contenders_at_or_above_naive_cutoff": above,
+              "cutoff_median": frac_text(cut) if cut is not None else None,
+              "naive_only": len(naive_ids - got), "as_traded_only": len(got - naive_ids),
+              "duplicates": dict(dup["counts"], quarantined=len(dup_named), could_displace=could,
+                                 sensitivity_b_changed=len(b_ids ^ got), sensitivity_c_extra_seats=extra)}
+    return {"members": members, "contenders": len(contenders), "counts": counts, "clear": not contenders}
 
 
 # --------------------------------------------------------------------- SQL (all at the snapshot)
@@ -682,7 +732,7 @@ ep AS (SELECT security_id, symbol, role, status, combined, valid_from, valid_to 
 stier AS (SELECT ep.security_id, ANY_VALUE(ls.tier) AS tier FROM ep JOIN {t.ref(rh.TABLE_SYMBOLS, 'ls')}
           ON ls.symbol = ep.symbol AND ls.track = 'stock' AND ls.list_id = '{_check_list_id(list_id)}'
           WHERE ep.role IN ('canonical', 'sole') GROUP BY ep.security_id),
-obs AS (SELECT ep.security_id, b.symbol, b.date, cal.k, b.close, b.volume,
+obs AS (SELECT ep.security_id, b.symbol, b.date, cal.k, b.open, b.high, b.low, b.close, b.volume,
                CASE WHEN ep.role IN ('canonical', 'sole') THEN 0 ELSE 1 END AS pref
         FROM {t.ref(rh.TABLE_STOCK_BARS, 'b')} JOIN acc ON acc.symbol = b.symbol AND acc.f.fetch_id = b.fetch_id
         JOIN ep ON ep.symbol = b.symbol JOIN cal ON cal.date = b.date
@@ -702,6 +752,7 @@ win AS (SELECT form.f, form.kf, pick.security_id, pick.symbol, pick.date, pick.k
         FROM form JOIN pick ON pick.k BETWEEN form.kf - {WINDOW - 1} AND form.kf),
 agg AS (SELECT f, security_id, COUNT(*) AS n_valid, ARRAY_AGG(DISTINCT symbol ORDER BY symbol) AS codes,
                LOGICAL_OR(k = kf) AS bar_f, MAX(IF(k = kf, close, NULL)) AS close_f, MAX(IF(k = kf, upto, NULL)) AS upto_f,
+               MAX(IF(k = kf, volume, NULL)) AS vol_f,
                ARRAY_AGG({_exact_dv('close', 'volume')} ORDER BY {_exact_dv('close', 'volume')}) AS dv,
                CAST(MIN(date) AS STRING) AS first_d
         FROM win GROUP BY f, security_id),
@@ -727,6 +778,93 @@ def sql_reason_counts(t: rr.Tables, run: str, list_id: str, forms: Sequence[str]
     how many are candidates (the independent count the candidate rows must equal)."""
     return f"""WITH {_agg_cte(t, run, list_id, forms)}
 SELECT CAST(f AS STRING) AS f, reason, tier, COUNT(*) AS n FROM dec GROUP BY f, reason, tier ORDER BY f, reason, tier"""
+
+
+def sql_dup_pairs(t: rr.Tables, run: str, list_id: str, forms: Sequence[str]) -> str:
+    """The duplicate screen (research_duplicates 1.0.0, query C): among each formation's candidates, the pairs with
+    the same close and stored volume on the formation date (security_id_1 < security_id_2) - the shortlist; then both
+    securities' picked observations over the 63 sessions, JOINED BY SESSION FIRST (a join on matching values would
+    hide mismatches), counted apart: shared, equal in all five values, mismatching in a value both sides give, and
+    indeterminate (a value missing on either side, nothing mismatching). Exact FLOAT64 equality, no tolerance."""
+    def miss(c: str) -> str:
+        return f"x.{c} IS NULL OR y.{c} IS NULL"
+
+    def diff(c: str) -> str:
+        return f"(x.{c} IS NOT NULL AND y.{c} IS NOT NULL AND x.{c} != y.{c})"
+    cols = ("open", "high", "low", "close", "volume")
+    return f"""WITH {_agg_cte(t, run, list_id, forms)},
+cand AS (SELECT f, security_id, close_f, vol_f FROM dec WHERE reason = 'candidate'),
+sl AS (SELECT a.f, a.security_id AS s1, b.security_id AS s2 FROM cand a JOIN cand b
+       ON a.f = b.f AND a.close_f = b.close_f AND a.vol_f = b.vol_f AND a.security_id < b.security_id),
+sw AS (SELECT sl.f, sl.s1, sl.s2, form.kf FROM sl JOIN form ON form.f = sl.f),
+sh AS (SELECT sw.f, sw.s1, sw.s2, x.k, sw.kf, ({' OR '.join(miss(c) for c in cols)}) AS gap,
+              ({' OR '.join(diff(c) for c in cols)}) AS diff
+       FROM sw JOIN pick x ON x.security_id = sw.s1 AND x.k BETWEEN sw.kf - {WINDOW - 1} AND sw.kf
+               JOIN pick y ON y.security_id = sw.s2 AND y.k = x.k)
+SELECT CAST(f AS STRING) AS f, s1, s2, COUNT(*) AS shared, COUNTIF(NOT diff AND NOT gap) AS equal,
+       COUNTIF(diff) AS mismatch, COUNTIF(NOT diff AND gap) AS indeterminate, LOGICAL_OR(k = kf) AS f_shared
+FROM sh GROUP BY f, s1, s2 ORDER BY f, s1, s2"""
+
+
+def screen_pairs(rows: Sequence[Dict[str, Any]], tier_of: Dict[str, int], tiers: Sequence[int]) -> Dict[str, Any]:
+    """One formation and universe (D2: only pairs whose two securities are both in the universe). A pair is an exact
+    duplicate candidate when it mismatches nowhere, shares the formation date and at least 37 sessions, and every
+    shared session is equal; an indeterminate candidate when, the rest holding, a value is missing on a shared
+    session (D1: review, clearance withheld). The candidates' connected components are quarantined (treatment A)."""
+    pairs, counts = [], {"shortlisted": 0, "mismatched": 0, "too_few_shared": 0, "exact": 0, "indeterminate": 0,
+                         "high": 0, "review": 0}
+    for r in rows:
+        s1, s2 = str(r["s1"]), str(r["s2"])
+        if tier_of.get(s1) not in tiers or tier_of.get(s2) not in tiers:
+            continue
+        counts["shortlisted"] += 1
+        shared, mism, ind = int(r["shared"]), int(r["mismatch"]), int(r["indeterminate"])
+        if mism:
+            counts["mismatched"] += 1
+            continue
+        if shared < DUP_MIN_SHARED or str(r.get("f_shared")).lower() not in ("true", "1"):
+            counts["too_few_shared"] += 1
+            continue
+        kind = "indeterminate" if ind else "exact"
+        prio = "high" if shared >= DUP_HIGH else "review"
+        counts[kind] += 1
+        counts[prio] += 1
+        pairs.append((s1, s2))
+    parent: Dict[str, str] = {}
+
+    def root(x: str) -> str:
+        while parent.setdefault(x, x) != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+    for a, b in pairs:
+        ra, rb = root(a), root(b)
+        if ra != rb:
+            parent[max(ra, rb)] = min(ra, rb)
+    comps: Dict[str, Set[str]] = {}
+    for x in list(parent):
+        comps.setdefault(root(x), set()).add(x)
+    components = sorted((sorted(c) for c in comps.values()), key=lambda c: c[0])
+    counts["components"] = len(components)
+    return {"components": components, "quarantined": {x for c in components for x in c}, "counts": counts}
+
+
+def check_dup_rows(rows: Sequence[Dict[str, Any]], cand_ids: Dict[str, Set[str]]) -> Dict[str, List[Dict[str, Any]]]:
+    """The pair rows must be pairs of one formation's candidates, each pair once, ordered, with counts that add up."""
+    by: Dict[str, List[Dict[str, Any]]] = {}
+    seen = set()
+    for r in rows:
+        f, s1, s2 = str(r["f"]), str(r["s1"]), str(r["s2"])
+        if f not in cand_ids or s1 not in cand_ids[f] or s2 not in cand_ids[f] or not s1 < s2:
+            raise Stop("a duplicate-screen pair is not two of its formation's candidates")
+        if (f, s1, s2) in seen:
+            raise Stop("a duplicate-screen pair appears twice")
+        seen.add((f, s1, s2))
+        n = [_int(r.get(k)) for k in ("shared", "equal", "mismatch", "indeterminate")]
+        if any(v is None or v < 0 for v in n) or n[0] != n[1] + n[2] + n[3] or n[0] > WINDOW:
+            raise Stop("a duplicate-screen pair's counts do not add up")
+        by.setdefault(f, []).append(r)
+    return by
 
 
 def sql_windows(t: rr.Tables, run: str, list_id: str, wanted: Sequence[Tuple[str, str]]) -> str:
@@ -917,6 +1055,7 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     cands: Dict[str, List[Dict[str, Any]]] = {f: [] for f in forms}
     reasons: Dict[str, Dict[Tuple[str, Any], int]] = {f: {} for f in forms}
     need: List[Tuple[str, str]] = []
+    dup_rows: Dict[str, List[Dict[str, Any]]] = {}
     for i in range(0, len(forms), FORM_BATCH):
         batch = forms[i:i + FORM_BATCH]
         for r in query(sql_reason_counts(t, run, list_id, batch)):
@@ -950,6 +1089,8 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
             want = {tr: n for (reason, tr), n in reasons[f].items() if reason == "candidate" and n}
             if {tr: n for tr, n in got[f].items() if n} != want:
                 raise Stop("the candidate rows do not equal the independent count of candidates, tier by tier")
+        ids_of = {f: {c["security_id"] for c in cands[f]} for f in batch}
+        dup_rows.update(check_dup_rows(query(sql_dup_pairs(t, run, list_id, batch)), ids_of))
     detail: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for i in range(0, len(need), DETAIL_BATCH):
         for r in query(sql_windows(t, run, list_id, need[i:i + DETAIL_BATCH])):
@@ -972,7 +1113,7 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     out_f = []
     for f in forms:
         for uni, tiers in UNIVERSES.items():
-            d = decide_formation(cands[f], tiers)
+            d = decide_formation(cands[f], tiers, dup=screen_pairs(dup_rows.get(f, []), tier_of, tiers))
             excl: Dict[str, int] = {}
             for (reason, tr), n in reasons[f].items():
                 if reason != "candidate" and tr in tiers:
@@ -1100,7 +1241,13 @@ def make_report(res: Dict[str, Any], bound: Dict[str, Any]) -> Dict[str, Any]:
                           "with_contenders": sum(1 for x in xs if x["contenders"]),
                           "members_mean": round(sum(x["counts"]["members"] for x in xs) / len(xs), 1) if xs else 0,
                           "naive_only_total": sum(x["counts"]["naive_only"] for x in xs),
-                          "naive_only_max": max((x["counts"]["naive_only"] for x in xs), default=0)}
+                          "naive_only_max": max((x["counts"]["naive_only"] for x in xs), default=0),
+                          "duplicates": {k: sum(int((x["counts"].get("duplicates") or {}).get(k) or 0) for x in xs)
+                                         for k in ("shortlisted", "mismatched", "too_few_shared", "exact",
+                                                   "indeterminate", "high", "review", "components", "quarantined",
+                                                   "could_displace", "sensitivity_b_changed",
+                                                   "sensitivity_c_extra_seats")},
+                          "with_duplicates": sum(1 for x in xs if (x["counts"].get("duplicates") or {}).get("quarantined"))}
                       for u, xs in by_uni.items()},
     }
     rep["formation_range"] = {"complete": bool(res.get("range_ok")), "expected": len(expected_months()),
@@ -1149,6 +1296,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
     location = rh._env("TFB_BQ_LOCATION", "US")
     try:
         reg_sha = check_registry()
+        dup_sha = check_duplicates()
         session = session if session is not None else ams.make_session()
         query = lambda sql: cs.query_all(session, project, location, sql, label=QUERY_LABEL)  # noqa: E731
         present = lambda table: cs.table_present(session, project, dataset, table)  # noqa: E731
@@ -1157,7 +1305,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         report = make_report(res, bound)
         decided = now_fn().astimezone(UTC)
         report.update({"decided_at": decided.strftime("%Y-%m-%dT%H:%M:%SZ"), "snapshot_at": bound["snapshot_at"],
-                       "registry_sha256": reg_sha, "script_version": __version__})
+                       "registry_sha256": reg_sha, "duplicates_sha256": dup_sha, "script_version": __version__})
         text = json.dumps(report, sort_keys=True, separators=(",", ":"))
         Path(args.out).write_text(json.dumps(dict(report, recorded=False), sort_keys=True) + "\n", encoding="utf-8")
         for line in summary(report):
