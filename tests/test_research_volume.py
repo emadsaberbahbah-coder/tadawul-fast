@@ -1,0 +1,477 @@
+"""scripts/research_volume.py 1.0.0 - step 4: dollar volume as traded and the monthly eligibility of MAIN and WIDE.
+
+V1  the ratio: exact fraction from the text, equal to the stored numbers; anything else is unreadable
+V2  the plan of a code: coverage unknown, applied, future, same day, unconfirmed, unreadable, several events
+V3  as traded: the NVDA-like case (10:1) and the AAPL-like case (4:1), a reverse split, exact arithmetic
+V4  the price check confirms a split, not a spin-off without a jump, not an event after the last bar
+V5  the volume diagnostic: genuine activity doubling at a 2:1 split, overlapping bands - and it never decides
+V6  the archived raw answer must equal the stored events
+V7  the window median (the 32nd of 63, zeros for missing sessions) and the window state
+V8  one formation: ranking, ties at the last place, contenders withhold clearance, the naive comparison apart
+V9  the formations: last stored session of each month, December 2004 to October 2026 (263)
+V10 the whole run against a fake archive: binding, coverage, quarantine, a split inside a window, write order
+V11 the registry, the pin, the workflow and CI
+"""
+from __future__ import annotations
+
+import base64
+import datetime as dt
+import hashlib
+import json
+import re
+import sys
+from fractions import Fraction
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import research_volume as rv  # noqa: E402
+
+F = Fraction
+
+
+# --------------------------------------------------------------------------- V1
+@pytest.mark.parametrize("text,new,old,want", [
+    ("10/1", 10, 1, F(10)), ("1/20", 1, 20, F(1, 20)), ("3/2", 3.0, 2.0, F(3, 2)), ("4/1", None, None, F(4)),
+    ("1.0526/1", 1.0526, 1, F(10526, 10000)), (" 2 / 1 ", 2, 1, F(2)),
+    ("2/1", 3, 1, None), ("0/1", 0, 1, None), ("1/0", 1, 0, None), ("2:1", 2, 1, None), ("", None, None, None),
+    ("-2/1", -2, 1, None), ("2/1/1", 2, 1, None)])
+def test_v1_ratio(text, new, old, want):
+    assert rv.parse_ratio(text, new, old) == want
+
+
+# --------------------------------------------------------------------------- V2
+def ev(date, split="2/1", raw_ok=True):
+    n, o = split.split("/")
+    return {"date": date, "split": split, "new_shares": float(n), "old_shares": float(o), "raw_ok": raw_ok}
+
+
+def test_v2_plan_coverage_unknown_is_unresolved_everywhere():
+    p = rv.plan_code([], "unknown", "2026-12-17", set())
+    assert p["unresolved_before"] == rv.UNRESOLVED_ALL and p["steps"] == []
+
+
+def test_v2_plan_complete_without_events_is_resolved():
+    p = rv.plan_code([], "complete", "2026-12-17", set())
+    assert p["unresolved_before"] == "" and p["steps"] == []
+
+
+def test_v2_plan_treatments():
+    evs = [ev("2010-01-04", "2/1"), ev("2015-06-01", "1/20"), ev("2018-03-01", "1.05/1"),
+           ev("2020-05-01", "3/2", raw_ok=False), ev("2026-12-17", "2/1"), ev("2027-01-15", "4/1")]
+    p = rv.plan_code(evs, "complete", "2026-12-17", confirmed={"2010-01-04", "2015-06-01", "2020-05-01"})
+    assert p["treatments"] == {"2010-01-04": "applied", "2015-06-01": "applied", "2018-03-01": "unconfirmed",
+                               "2020-05-01": "unreadable", "2026-12-17": "same_day", "2027-01-15": "future"}
+    assert p["steps"] == [("2010-01-04", F(2)), ("2015-06-01", F(1, 20))]
+    assert p["unresolved_before"] == "2026-12-17"          # the same-day event leaves everything before it open
+
+
+def test_v2_plan_unconfirmed_event_opens_only_the_sessions_before_it():
+    p = rv.plan_code([ev("2010-01-04", "2/1"), ev("2018-03-01", "1.05/1")], "complete", "2026-12-17",
+                     confirmed={"2010-01-04"})
+    assert p["unresolved_before"] == "2018-03-01"
+    assert rv.factor_at(p["steps"], "2019-01-02") == 1 and rv.factor_at(p["steps"], "2009-12-31") == 2
+
+
+# --------------------------------------------------------------------------- V3
+def test_v3_nvda_like_ten_for_one():
+    steps = [("2024-06-10", F(10))]
+    pre = rv.as_traded(1208.88, 412386000.0, rv.factor_at(steps, "2024-06-07"))
+    post = rv.as_traded(121.79, 313434100.0, rv.factor_at(steps, "2024-06-10"))
+    assert pre == F(1208.88) * F(412386000.0) / 10 and float(pre) == pytest.approx(1208.88 * 41238600, rel=1e-12)
+    assert post == F(121.79) * F(313434100.0)
+    naive = 1208.88 * 412386000.0
+    assert naive / float(pre) == pytest.approx(10.0)
+
+
+def test_v3_aapl_like_four_for_one_and_a_reverse_split():
+    steps = [("2020-08-31", F(4)), ("2023-02-01", F(1, 10))]
+    assert rv.factor_at(steps, "2020-08-28") == F(4, 10)       # both later events: 4 x 1/10
+    assert rv.factor_at(steps, "2021-01-04") == F(1, 10)
+    assert rv.factor_at(steps, "2023-02-01") == 1
+    assert rv.as_traded(2.0, 100.0, F(1, 10)) == 2000          # a reverse split: fewer shares were stored
+
+
+# --------------------------------------------------------------------------- V4
+def weekdays(start, n):
+    out, d = [], start
+    while len(out) < n:
+        if d.weekday() < 5:
+            out.append(d.isoformat())
+        d += dt.timedelta(days=1)
+    return out
+
+
+def bars(dates, split_at=None, ratio=2.0, base=100.0, vol=1000.0, adj_jump=False):
+    """Valid observations: raw closes that drop by ratio at split_at, adjusted closes continuous."""
+    out = []
+    for d in dates:
+        after = split_at is not None and d >= split_at
+        close = base / ratio if after else base
+        adj = base / ratio
+        if adj_jump and after:
+            adj = close
+        out.append({"date": d, "close": close, "adj_close": adj, "volume": vol})
+    return out
+
+
+def test_v4_price_check():
+    sessions = weekdays(dt.date(2020, 1, 1), 400)
+    rows = bars(sessions[:300], split_at=sessions[150])
+    assert rv.confirmed_dates(rows, [ev(sessions[150], "2/1")], sessions) == {sessions[150]}
+    assert rv.confirmed_dates(rows, [ev(sessions[152], "2/1")], sessions) == {sessions[152]}      # within 3 sessions
+    assert rv.confirmed_dates(rows, [ev(sessions[160], "2/1")], sessions) == set()                # too far
+    flat = bars(sessions[:300])                                                                     # a spin-off: no jump
+    assert rv.confirmed_dates(flat, [ev(sessions[150], "1.05/1")], sessions) == set()
+    assert rv.confirmed_dates(rows, [ev(sessions[350], "2/1")], sessions) == set()                # after the last bar
+
+
+def test_v4_two_events_are_matched_one_to_one():
+    sessions = weekdays(dt.date(2020, 1, 1), 400)
+    rows = bars(sessions[:300], split_at=sessions[150])
+    got = rv.confirmed_dates(rows, [ev(sessions[150], "2/1"), ev(sessions[151], "2/1")], sessions)
+    assert len(got) == 1                                       # one jump confirms one event, not both
+
+
+# --------------------------------------------------------------------------- V5
+def test_v5_volume_diagnostic_is_reported_and_never_decides():
+    sessions = weekdays(dt.date(2020, 1, 1), 60)
+    rows = [{"date": d, "close": 10.0, "volume": 100.0 if d < sessions[30] else 200.0} for d in sessions]
+    d = rv.volume_diagnostic(rows, sessions[30], F(2))
+    assert d["looks"] == "as_traded" and d["log_change"] == pytest.approx(0.693147, abs=1e-6)
+    # the same pattern from genuinely doubled activity in an adjusted series: the plan still applies the documented
+    # chain - the diagnostic is not a classifier (ChatGPT, 18 Dec, item B)
+    p = rv.plan_code([ev(sessions[30], "2/1")], "complete", "2026-12-17", confirmed={sessions[30]})
+    assert p["treatments"][sessions[30]] == "applied"
+    small = rv.volume_diagnostic(rows, sessions[30], F(5, 4))
+    assert small["looks"] in ("ambiguous", "as_traded", "adjusted")
+    both = rv.volume_diagnostic([{"date": d, "close": 1.0, "volume": 100.0} for d in sessions], sessions[30], F(5, 4))
+    assert both["looks"] == "ambiguous"                         # ln(1.25) < ln(1.5): the bands overlap
+    assert rv.volume_diagnostic(rows[:35], sessions[30], F(2))["looks"] == "insufficient"
+
+
+# --------------------------------------------------------------------------- V6
+def b64(obj):
+    return base64.b64encode(json.dumps(obj).encode()).decode()
+
+
+def test_v6_raw_answer_must_equal_the_stored_events():
+    events = {"ZQA.US": [{"date": "2024-06-10", "split": "10/1"}], "ZQB.US": [{"date": "2020-08-31", "split": "4/1"}]}
+    fetch = {"ZQA.US": "sp-a", "ZQB.US": "sp-b"}
+    raw = [{"fetch_id": "sp-a", "page": 0, "body_b64": b64([{"date": "2024-06-10", "split": "10/1"}])},
+           {"fetch_id": "sp-b", "page": 0, "body_b64": b64([{"date": "2020-08-31", "split": "4/1.000"}])}]
+    assert rv.check_raw(events, fetch, raw) == {"ZQA.US"}
+    assert rv.check_raw(events, fetch, raw[:1]) == {"ZQA.US"}                 # no raw page: not confirmed
+    assert rv.raw_events(base64.b64encode(b"{}").decode()) is None
+    assert rv.raw_events("@@") is None
+
+
+# --------------------------------------------------------------------------- V7
+def test_v7_median63():
+    vals = [F(i) for i in range(1, 64)]
+    assert rv.median63(vals, 63) == 32
+    assert rv.median63([F(i) for i in range(1, 51)], 50) == 19          # 13 zeros first: the 19th of the valid values
+    assert rv.median63([F(5)] * 31, 31) == 0                              # 32 zeros
+    with pytest.raises(rv.Stop):
+        rv.median63([F(1)] * 40, 41)
+
+
+def test_v7_window_state():
+    plans = {"A": {"unresolved_before": "", "steps": [("2024-06-10", F(10))]},
+             "B": {"unresolved_before": "2024-01-01", "steps": []},
+             "C": {"unresolved_before": rv.UNRESOLVED_ALL, "steps": []}}
+    assert rv.window_state(["A"], plans, "2024-03-01", "2024-03-01", "2024-05-31") == "constant"
+    assert rv.window_state(["A"], plans, "2024-04-01", "2024-04-01", "2024-06-28") == "detail"
+    assert rv.window_state(["B"], plans, "2023-11-01", "2023-11-01", "2024-01-31") == "unresolved"
+    assert rv.window_state(["B"], plans, "2024-01-02", "2023-11-01", "2024-01-31") == "constant"   # first obs after
+    assert rv.window_state(["C"], plans, "2024-01-02", "2024-01-02", "2024-03-29") == "unresolved"
+    assert rv.window_state(["A", "B"], plans, "2024-03-01", "2024-03-01", "2024-05-31") == "detail"
+    assert rv.window_state(["Z"], plans, "2024-03-01", "2024-03-01", "2024-05-31") == "unresolved"
+
+
+# --------------------------------------------------------------------------- V8
+def cand(sid, med, naive=None, tier=1, sym=None):
+    return {"security_id": sid, "symbol": sym or sid + ".US", "tier": tier,
+            "median": None if med is None else F(med), "naive": float(naive if naive is not None else (med or 0))}
+
+
+def test_v8_ranking_ties_and_contenders():
+    cs = [cand("RSB", 10), cand("RSA", 10), cand("RSC", 5), cand("RSD", 1, tier=2), cand("RSE", None, naive=50)]
+    main = rv.decide_formation(cs, (1,), top=2)
+    assert [m["security_id"] for m in main["members"]] == ["RSA", "RSB"]      # equal medians: the code decides
+    assert main["contenders"] == 1 and not main["clear"]
+    assert main["counts"]["contenders_at_or_above_naive_cutoff"] == 1
+    wide = rv.decide_formation(cs, (1, 2), top=10)
+    assert [m["security_id"] for m in wide["members"]] == ["RSA", "RSB", "RSC", "RSD"]
+    clear = rv.decide_formation([c for c in cs if c["median"] is not None], (1, 2), top=3)
+    assert clear["clear"] and clear["counts"]["contenders"] == 0
+
+
+def test_v8_naive_comparison_is_separate_from_contenders():
+    # a name that split later looks ten times bigger to the naive ranking
+    cs = [cand("RSA", 100, naive=1000), cand("RSB", 200, naive=200), cand("RSC", 150, naive=150)]
+    d = rv.decide_formation(cs, (1,), top=2)
+    assert [m["security_id"] for m in d["members"]] == ["RSB", "RSC"]
+    assert d["counts"]["naive_only"] == 1 and d["counts"]["as_traded_only"] == 1 and d["clear"]
+
+
+# --------------------------------------------------------------------------- V9
+def test_v9_formations():
+    sessions = weekdays(dt.date(2004, 11, 1), 5800)
+    f = rv.formations(sessions)
+    assert f[0] == "2004-12-31" and f[-1] == "2026-10-30" and len(f) == 263
+    assert all(f[i] < f[i + 1] for i in range(len(f) - 1))
+
+
+# --------------------------------------------------------------------------- V10 the whole run against a fake archive
+SESSIONS = weekdays(dt.date(2023, 1, 2), 420)
+AT = "2026-12-18 07:40:00.000000+00"
+RUN = "ri-20261218T063700Z-0000abcd"
+LIST = "rl-20261217T072551Z-0000abcd"
+CAL_DIGEST = hashlib.sha256("\n".join(SESSIONS).encode()).hexdigest()
+FORMS = [SESSIONS[300], SESSIONS[400]]
+
+
+class Archive:
+    """Answers each query from a small world, computing the per-formation windows the way the SQL does."""
+
+    def __init__(self, eps, cov, events, raw, rows, bound=None, tables=None):
+        self.eps, self.cov, self.events, self.raw, self.rows = eps, cov, events, raw, rows
+        self.bound = bound or {"accepted_bars": {"n": 9, "digest": "d1"},
+                               "calendar": {"fetch_id": "fb-spy", "n": len(SESSIONS), "digest": CAL_DIGEST}}
+        self.tables = tables if tables is not None else {"research_identity_runs", "research_security_episodes",
+                                                         "research_reference_fetches", "research_split_events",
+                                                         "research_reference_raw"}
+        self.sql, self.loads, self.ensured = [], [], []
+
+    def picks(self):
+        """One valid observation a security and session: canonical/sole first, else a combined duplicate."""
+        by = {}
+        roles = {e["symbol"]: e for e in self.eps}
+        for sym, rs in self.rows.items():
+            e = roles[sym]
+            if not (e["role"] in ("canonical", "sole") or e.get("combined")):
+                continue
+            pref = 0 if e["role"] in ("canonical", "sole") else 1
+            for r in rs:
+                if r["close"] > 0 and r["volume"] > 0:
+                    key = (e["security_id"], r["date"])
+                    if key not in by or (pref, sym) < by[key][0]:
+                        by[key] = ((pref, sym), dict(r, symbol=sym, security_id=e["security_id"]))
+        out = {}
+        for (sid, d), (_, r) in by.items():
+            out.setdefault(sid, []).append(r)
+        for sid in out:
+            out[sid].sort(key=lambda r: r["date"])
+        return out
+
+    def windows(self, f):
+        k = SESSIONS.index(f)
+        lo = SESSIONS[max(0, k - 62)]
+        res = []
+        for sid, rs in self.picks().items():
+            w = [r for r in rs if lo <= r["date"] <= f]
+            if not w:
+                continue
+            upto = sum(1 for r in rs if r["date"] <= f)
+            on = [r for r in w if r["date"] == f]
+            dv = sorted(r["close"] * r["volume"] for r in w)
+            n = len(w)
+            naive = 0.0 if 63 - n >= 32 else dv[31 - (63 - n)]
+            if not on:
+                reason = "no_bar"
+            elif upto < 253:
+                reason = "history"
+            elif on[0]["close"] < 5:
+                reason = "price"
+            elif n < 50:
+                reason = "traded"
+            else:
+                reason = "candidate"
+            res.append({"f": f, "security_id": sid, "codes": sorted({r["symbol"] for r in w}), "n_valid": n,
+                        "first_d": w[0]["date"], "close_f": on[0]["close"] if on else None, "upto_f": upto,
+                        "naive": naive, "reason": reason, "obs": w})
+        return res
+
+    def query(self, sql):
+        self.sql.append(sql)
+        if "CURRENT_TIMESTAMP()" in sql:
+            return [{"at": AT}]
+        if "WHERE r.complete ORDER BY r.decided_at DESC" in sql:
+            return [{"identity_run": RUN, "list_id": LIST, "bound": json.dumps(self.bound), "report_sha256": "r" * 64,
+                     "clear": True, "decided_at": "2026-12-18T06:40:00.000000Z"}]
+        if "STRING_AGG(CONCAT(acc.symbol, ' ', acc.f.fetch_id)" in sql:
+            return [{"n": 9, "digest": "d1"}]
+        if "AS fetch_id, COUNT(fb.date) AS n" in sql:
+            return [{"fetch_id": "fb-spy", "n": len(SESSIONS), "digest": CAL_DIGEST}]
+        if "sf.part = 'splits'" in sql and "by_status" in sql:
+            return [{"n": len(self.cov), "digest": "s" * 64, "by_status": "[]"}]
+        if "ep.role, ep.status, ep.combined, ls.tier" in sql:
+            return [dict(e) for e in self.eps]
+        if "SELECT symbol, bars_day, split_fetch, split_status, complete FROM cov" in sql:
+            return [dict(c) for c in self.cov]
+        if "FROM evs ORDER BY symbol, date" in sql:
+            return [dict(e) for e in self.events]
+        if "rw.body_b64" in sql:
+            return [dict(r) for r in self.raw]
+        if "SELECT DISTINCT b.symbol" in sql:
+            return [dict(r, symbol=s) for s, rs in self.rows.items() if any(e["symbol"] == s for e in self.events)
+                    for r in rs if r["close"] > 0 and r["volume"] > 0]
+        if "FROM UNNEST([STRUCT(DATE" in sql:
+            want = re.findall(r"DATE '(\d{4}-\d{2}-\d{2})' AS f, '([A-Za-z0-9]+)' AS security_id", sql)
+            out = []
+            for f, sid in want:
+                for w in self.windows(f):
+                    if w["security_id"] == sid:
+                        out += [{"f": f, "security_id": sid, "symbol": o["symbol"], "date": o["date"],
+                                 "close": o["close"], "volume": o["volume"]} for o in w["obs"]]
+            return out
+        if "FROM dec WHERE reason = 'candidate'" in sql or "reason, COUNT(*) AS n FROM dec" in sql:
+            forms = re.findall(r"DATE '(\d{4}-\d{2}-\d{2})'", sql.split("form AS")[1].split("win AS")[0])
+            ws = [w for f in forms for w in self.windows(f)]
+            if "reason, COUNT(*) AS n" in sql:
+                agg = {}
+                for w in ws:
+                    agg[(w["f"], w["reason"])] = agg.get((w["f"], w["reason"]), 0) + 1
+                return [{"f": f, "reason": r, "n": n} for (f, r), n in sorted(agg.items())]
+            return [{k: v for k, v in w.items() if k not in ("obs", "reason")} for w in ws if w["reason"] == "candidate"]
+        if "SELECT CAST(fb.date AS STRING) AS date FROM" in sql:
+            return [{"date": d} for d in SESSIONS]
+        raise AssertionError("an unexpected query: " + sql[:160])
+
+    def present(self, table):
+        return table in self.tables
+
+
+def series(dates, close=20.0, vol=100000.0, split_at=None, ratio=2.0, zero=()):
+    out = []
+    for d in dates:
+        after = split_at is not None and d >= split_at
+        out.append({"date": d, "close": close / ratio if after else close, "adj_close": close / ratio,
+                    "volume": 0.0 if d in zero else vol})
+    return out
+
+
+def world():
+    S = SESSIONS
+    split = S[370]                                             # inside the second formation's window
+    eps = [{"security_id": "RSA", "symbol": "ZQA.US", "role": "sole", "status": "single", "combined": None, "tier": 1},
+           {"security_id": "RSB", "symbol": "ZQB.US", "role": "sole", "status": "single", "combined": None, "tier": 2},
+           {"security_id": "RSC", "symbol": "ZQC.US", "role": "sole", "status": "single", "combined": None, "tier": 1},
+           {"security_id": "RSD", "symbol": "ZQD.US", "role": "sole", "status": "quarantined", "combined": None, "tier": 1},
+           {"security_id": "RSE", "symbol": "ZQE.US", "role": "canonical", "status": "linked", "combined": None, "tier": 1},
+           {"security_id": "RSE", "symbol": "ZQF.US", "role": "duplicate", "status": "linked", "combined": True, "tier": 1},
+           {"security_id": "RSG", "symbol": "ZQG.US", "role": "sole", "status": "single", "combined": None, "tier": 3}]
+    cov = [{"symbol": s, "bars_day": "2026-12-17", "split_fetch": "sp-" + s, "split_status": "ok", "complete": True}
+           for s in ("ZQA.US", "ZQB.US", "ZQD.US", "ZQE.US", "ZQF.US", "ZQG.US")] + \
+          [{"symbol": "ZQC.US", "bars_day": "2026-12-17", "split_fetch": "sp-c", "split_status": "no_data", "complete": False}]
+    events = [{"symbol": "ZQA.US", "date": split, "split": "2/1", "new_shares": 2.0, "old_shares": 1.0, "fetch_id": "sp-ZQA.US"}]
+    raw = [{"fetch_id": "sp-ZQA.US", "page": 0, "body_b64": b64([{"date": split, "split": "2/1"}])}]
+    gap = set(S[380:390])
+    rows = {"ZQA.US": series(S, close=40.0, vol=50000.0, split_at=split),      # adjusted volume: pre-split doubled
+            "ZQB.US": series(S, close=10.0, vol=90000.0),
+            "ZQC.US": series(S, close=30.0, vol=80000.0),
+            "ZQD.US": series(S, close=30.0, vol=70000.0),
+            "ZQE.US": [r for r in series(S, close=25.0, vol=60000.0) if r["date"] not in gap],
+            "ZQF.US": series(S, close=25.0, vol=60000.0),
+            "ZQG.US": series(S, close=50.0, vol=99999.0)}
+    return Archive(eps, cov, events, raw, rows)
+
+
+def run(monkeypatch, arc, tmp_path, *args):
+    monkeypatch.setenv("TFB_BQ_PROJECT", "p")
+    monkeypatch.setenv("TFB_BQ_DATASET", "d")
+    monkeypatch.setattr(rv.cs, "query_all", lambda session, project, location, sql, label=None: arc.query(sql))
+    monkeypatch.setattr(rv.cs, "table_present", lambda session, project, dataset, table: arc.present(table))
+    monkeypatch.setattr(rv.asd, "ensure_table", lambda *a, **k: arc.ensured.append(a[3]) or False)
+    monkeypatch.setattr(rv.asd, "load", lambda s, p, d, loc, table, day, rows, run_id, **k: arc.loads.append((table, rows)) or len(rows))
+    monkeypatch.setattr(rv, "formations", lambda sessions, *a, **k: list(FORMS))
+    out = tmp_path / "r.json"
+    rc = rv.main(["--out", str(out), *args], session=object())
+    return rc, (json.loads(out.read_text()) if out.exists() else None)
+
+
+def test_v10_whole_run(monkeypatch, tmp_path, capsys):
+    arc = world()
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0, capsys.readouterr().err
+    assert [t for t, _ in arc.loads] == [rv.TABLE_SPLITS, rv.TABLE_ELIG, rv.TABLE_RUNS]     # the run row last
+    elig = {(r["formation_date"], r["universe"]): r for r in arc.loads[1][1]}
+    assert len(elig) == 4
+    f1, f2 = FORMS
+    m1 = json.loads(elig[(f1, "MAIN")]["members"])
+    # f1: the split lies after the window, so ZQA's stored volume is twice what traded: 40 x 50000 / 2
+    assert [m[0] for m in m1] == ["RSE", "RSA"] and m1[1][2] == pytest.approx(40.0 * 50000.0 / 2)
+    c1 = json.loads(elig[(f1, "MAIN")]["counts"])
+    assert c1["contenders"] == 2 and not elig[(f1, "MAIN")]["clear"]           # ZQC (no_data) and ZQD (quarantined)
+    # f2: the split lies inside the window - each session at its own factor; the gap of ZQE is filled by ZQF
+    m2 = {m[0]: m[2] for m in json.loads(elig[(f2, "MAIN")]["members"])}
+    assert m2["RSA"] == pytest.approx(20.0 * 50000.0) and m2["RSE"] == pytest.approx(25.0 * 60000.0)
+    w2 = {m[0] for m in json.loads(elig[(f2, "WIDE")]["members"])}
+    assert "RSB" in w2 and "RSG" not in w2                                     # tier 2 in WIDE only; tier 3 nowhere
+    assert "RSB" not in {m[0] for m in json.loads(elig[(f2, "MAIN")]["members"])}
+    assert rep["coverage"] == {"complete": 6, "unknown": 1} and rep["events"]["treatment"] == {"applied": 1}
+    assert rep["identity_run"] == RUN and rep["clear"] is False and rep["complete"] is True
+    log = capsys.readouterr().err
+    assert "ZQ" not in log and "RS" not in log.replace("RS:", "")                 # no symbol, no id in the log
+    assert all(re.fullmatch(r"[0-9a-f]{64}", r["members_sha256"]) for r in arc.loads[1][1])
+
+
+def test_v10_no_write_writes_nothing(monkeypatch, tmp_path):
+    arc = world()
+    rc, rep = run(monkeypatch, arc, tmp_path)
+    assert rc == 0 and arc.loads == [] and rep["formations"] == 2
+
+
+def test_v10_changed_inputs_stop(monkeypatch, tmp_path, capsys):
+    arc = world()
+    arc.bound["accepted_bars"]["digest"] = "other"
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 1 and rep is None and arc.loads == []
+    assert "changed since the identity publication" in capsys.readouterr().err
+
+
+def test_v10_missing_input_table_stops(monkeypatch, tmp_path, capsys):
+    arc = world()
+    arc.tables.discard("research_reference_raw")
+    rc, _ = run(monkeypatch, arc, tmp_path)
+    assert rc == 1 and "not there yet" in capsys.readouterr().err
+
+
+def test_v10_raw_mismatch_leaves_the_code_unresolved(monkeypatch, tmp_path):
+    arc = world()
+    arc.raw = [{"fetch_id": "sp-ZQA.US", "page": 0, "body_b64": b64([{"date": SESSIONS[370], "split": "3/1"}])}]
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0 and rep["events"]["treatment"] == {"unreadable": 1}
+    elig = {(r["formation_date"], r["universe"]): r for r in arc.loads[1][1]}
+    assert "RSA" not in {m[0] for m in json.loads(elig[(FORMS[0], "MAIN")]["members"])}
+    assert json.loads(elig[(FORMS[0], "MAIN")]["counts"])["contenders"] == 3
+
+
+def test_v10_switch_off(monkeypatch, tmp_path):
+    monkeypatch.setenv("TFB_RESEARCH_VOLUME", "off")
+    arc = world()
+    rc, rep = run(monkeypatch, arc, tmp_path)
+    assert rc == 0 and arc.sql == [] and rep is None
+
+
+# --------------------------------------------------------------------------- V11
+def test_v11_registry_pin_workflow_and_ci():
+    assert re.fullmatch(r"[0-9a-f]{64}", rv.check_registry())
+    assert rv.__version__ == "1.0.0"
+    assert '("research_volume", "1.0.0", "research volume")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
+    wf = (ROOT / ".github" / "workflows" / "research_volume.yml").read_text()
+    assert "TFB_RESEARCH_VOLUME: ${{ vars.TFB_RESEARCH_VOLUME || 'on' }}" in wf
+    assert "vars.TFB_RESEARCH_VOLUME_WRITE == 'on'" in wf and "contents: read" in wf and "contents: write" not in wf
+    assert "tests/test_research_volume.py" in (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+
+
+def test_v11_registry_with_other_numbers_stops(tmp_path):
+    reg = json.loads((ROOT / "config" / "research_registry_v1_0_4.json").read_text())
+    reg["track_b"]["eligible_at_formation"] = [x.replace("1500", "1000") for x in reg["track_b"]["eligible_at_formation"]]
+    p = tmp_path / "reg.json"
+    p.write_text(json.dumps(reg))
+    with pytest.raises(rv.Stop):
+        rv.check_registry(p)

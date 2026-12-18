@@ -537,6 +537,10 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # it ranks nothing, measures no return, reads no live decision and changes none. 1.0.1 -> 1.0.2 (17 Dec):
     # ChatGPT's four further corrections (calendar coverage and binding, unproven switches, no regenerated id).
     ("research_identity", "1.0.2", "research identity"),
+    # 2026-12-18 (new script, pinned on arrival): step 4 of the research programme - dollar volume as traded through
+    # each code's confirmed split chain, and the monthly eligibility of MAIN and WIDE (registry 1.0.4, track_b),
+    # bound to the newest complete identity publication. Read only on the research tables; recording only when asked.
+    ("research_volume", "1.0.0", "research volume"),
     # 2026-12-17 (new script, pinned on arrival): F1/F2 - the recommendations held as portfolios (four weekly cohorts,
     # 10% slots, sector caps, costs, net dividends) against exposure-matched SPY books, and trial C-3, under the
     # frozen rules of config/portfolio_evidence_v1.json 1.0.1. Research only: the history replay is diagnostic and the

@@ -2,6 +2,13 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.194 (2026-12-18) -- DOLLAR VOLUME AS TRADED (RESEARCH STEP 4)
+#
+# v1.1.194: run tests/test_research_volume.py with the research identity suite
+# (NEW scripts/research_volume.py 1.0.0 and the workflow research_volume.yml:
+# the provider's split-adjusted volume rebuilt as traded through each code's
+# confirmed split chain, and the monthly eligibility of MAIN and WIDE; read
+# only, recording only when asked; ChatGPT's rulings of 18 Dec 2026).
 # VERSION 1.1.193 (2026-12-18) -- THE PAPER RECOMMENDATIONS 1.2.3
 #
 # v1.1.193: run tests/test_paper_recommendations.py and ChatGPT's review suites
@@ -2117,6 +2124,7 @@ jobs:
             tests/test_research_reconcile.py \
             tests/test_research_reference.py \
             tests/test_research_identity.py \
+            tests/test_research_volume.py \
             tests/test_portfolio_evidence.py \
             tests/test_paper_recommendations.py \
             tests/test_paper_recommendations_review.py \
