@@ -637,7 +637,7 @@ def test_n10_workflow_pin_and_ci():
     assert runs and all("${{" not in r for r in runs)                            # inputs reach the script through env only
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     assert all(f"tests/test_research_notices{x}.py" in ci
-               for x in ("", "_review_b6ff8f75", "_review_11967889", "_review_3bebb192"))
+               for x in ("", "_review_b6ff8f75", "_review_11967889", "_review_3bebb192", "_review_475724fa"))
     assert "research_identity_notices" not in rn.SPECS and set(rn.SPECS) == {rn.TABLE_DOCS, rn.TABLE_EVENTS, rn.TABLE_RUNS}
     # the artifact keeps the counts-only report and log; the private discovery file is never uploaded
     upload = wf.split("actions/upload-artifact")[1].split("path: |")[1].split("if-no-files-found")[0]
@@ -709,6 +709,31 @@ def test_n11_a_withdrawal_decides_only_the_change_it_names():
 @pytest.mark.parametrize("cell", ["March 3, 2025 (expected)", "March 3, 2025 or later", "on or about March 3, 2025"])
 def test_n11_the_effective_date_is_the_whole_cell(cell):
     assert rn.parse_eca(_block([(k, cell if k.startswith("Marketplace") else v) for k, v in BASE]))["events"] == []
+
+
+@pytest.mark.parametrize("inner,expect", [
+    ("<p>March 3, 2025</p>", [("ZQA", "confirmed")]),                      # formatting alone changes nothing
+    ("March 3, 2025<br/>(subject to shareholder approval)", []),
+    ("<div>March 3, 2025</div><div>WITHDRAWN</div>", []),
+])
+def test_n11_the_whole_enclosing_cell_is_read(inner, expect):
+    body = _block([(k, inner if k.startswith("Marketplace") else v) for k, v in BASE])
+    assert [(e["old_code"], e["event_state"]) for e in rn.parse_eca(body)["events"]] == expect
+
+
+def test_n11_a_paragraph_value_is_read_to_the_paragraphs_end():
+    body = _alert(block="Company Name: Zeta Corp. CUSIP#: 98765X109 Current Symbol: ZQA New Symbol: ZQB "
+                        "Effective Date: March 3, 2025<br/>(subject to approval)")
+    assert rn.parse_eca(body)["events"] == []
+
+
+def test_n11_a_postponement_withholds_only_the_change_it_names():
+    rows = lambda f: "<table>" + "".join(f"<tr><th>{k}:</th><td>{v}</td></tr>" for k, v in f) + "</table>"  # noqa: E731
+    other = [(k, v.replace("ZQA", "ZQC").replace("ZQB", "ZQD").replace("98765X109", "30303M102")) for k, v in BASE]
+    body = _alert(block=rows(BASE) + "<p>The change from ZQC to ZQD has been postponed.</p>" + rows(other))
+    assert [(e["old_code"], e["event_state"]) for e in rn.parse_eca(body)["events"]] == [("ZQA", "confirmed")]
+    gone = _alert(block=rows(BASE) + "<p>The symbol change from ZQA to ZQB will not take place.</p>")
+    assert [e["event_state"] for e in rn.parse_eca(gone)["events"]] == ["cancelled"]
 
 
 def test_n11_a_sentence_referring_back_carries_the_change_it_refers_to():

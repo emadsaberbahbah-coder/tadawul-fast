@@ -117,6 +117,17 @@ ChatGPT closed R1 (canon-1, table boundaries, first bytes and spans, fact checks
 
 **Tests after round 3:** 144 in the four notice files (83 + 29 + 17 + 15), every new guard checked to fail its own test when removed; 687 across `tests/test_research*.py`.
 
+## Review round 4 — ChatGPT HOLD at 475724fa (R3 only), fixed before merge
+
+ChatGPT closed R1, R2 and R4 and agreed to resolve the P2 date thread (resolved). Package `TFB_1300_475724fa_review.zip` (SHA-256 `6931da24…4c023e6b`): 10 tests, 2 passed, 8 failed; added unchanged as `tests/test_research_notices_review_475724fa.py`.
+
+| Finding | Fix |
+|---|---|
+| A `<br/>`, `<p>` or `<div>` inside the effective-date cell ended the "cell", so a condition, withdrawal, alternative or correction after it was lost — also on the two captured alerts modified at their own date. | The value is read to the end of its enclosing `<td>`/`<th>` (formatting inside it included), else to the end of the enclosing paragraph or division, never past the next label. |
+| "The symbol change will not take place." and "… has been postponed until further notice." left the change confirmed. | Non-occurrence (will / shall / did / has not take place, occur, proceed, become effective …; abandoned; terminated) cancels the change it names; postponement (postponed, delayed, deferred, on hold, until further notice, indefinitely, rescheduled, suspended) withholds it. |
+
+**Tests after round 4:** 159 in the five notice files (88 + 29 + 17 + 15 + 10); 743 across the research, pin, flag and workflow-audit suites.
+
 ## Not yet
 
 - Identity consumption, cross-ISIN evidence and disjoint episodes of a reused ticker: a separate reviewed change.

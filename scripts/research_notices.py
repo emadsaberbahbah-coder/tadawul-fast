@@ -53,8 +53,10 @@ WHAT IT READS OUT (pure; parser_version below)
               change, and with several no change of the alert is read; otherwise confirmed (the exchange executes it).
               A sentence without those words that refers back (This action, It ...) to a sentence about a symbol
               change carries that sentence's symbols. A symbol or CUSIP field must be exactly one value (a list or
-              an unknown suffix gives no event), and the effective date must be its whole cell (a condition, an
-              alternative or a correction inside the cell gives no event).
+              an unknown suffix gives no event), and the effective date must be the whole of its cell - the enclosing
+              <td>/<th> with any line breaks, paragraphs or divisions inside it, else the enclosing paragraph (a
+              condition, an alternative, a withdrawal or a correction there gives no event). A sentence saying the
+              change will not take place cancels it; one saying it is postponed, delayed or deferred withholds it.
               revision_action (original, correction, cancellation) comes from the marker alone.
   SEC filing  ONE change statement: a sentence that names the new symbol (from 'Y' to 'X', or under the (new) ticker
               symbol 'X') and the old one in the same sentence, or in the next sentence when that sentence refers back
@@ -95,7 +97,8 @@ v1.0.0 (2026-12-18)  new, built to the frozen conventions (research_notices_v1.j
                      changes they name, exact field values, the index's own directory, a wrapper behind blank lines),
                      its recheck of 3bebb192 (own dates across qualifiers, a second switch, relative timing, the
                      informing date; back-referring state sentences; the whole effective-date cell; EDGAR field widths
-                     and one FILENAME) and the review threads of PR #1300.
+                     and one FILENAME), its recheck of 475724fa (the whole enclosing cell; non-occurrence and
+                     postponement) and the review threads of PR #1300.
 """
 from __future__ import annotations
 
@@ -376,7 +379,11 @@ _SYM = re.compile(r"[A-Z]{1,6}(?:\.[A-Z]{1,2})?")
 _CUSIP = re.compile(r"[0-9A-Z]{8}[0-9]")
 _MARKER = re.compile(r"\(\s*((?:UPDATED|CORRECTED|CORRECTION|CANCELL?ED|RESCINDED|WITHDRAWN|REVISED|AMENDED)\b[^)]*)\)",
                      re.I)
-_CANCEL_WORDS = re.compile(r"\b(CANCELL?ED|CANCELLATION|RESCINDED|WITHDRAWN|WITHDRAWAL)\b", re.I)
+_CANCEL_WORDS = re.compile(r"\b(CANCELL?ED|CANCELLATION|RESCINDED|WITHDRAWN|WITHDRAWAL|ABANDONED|TERMINATED)\b|"
+                           r"\b(?:will|shall|did|does|has|have)\s+not\s+(?:take\s+place|occur|proceed|be\s+effective|"
+                           r"become\s+effective|be\s+implemented|happen)\b", re.I)
+_DEFERRED = re.compile(r"\b(postpone\w*|delay\w*|defer\w*|on\s+hold|until\s+further\s+notice|indefinitely|"
+                       r"rescheduled|suspended)\b", re.I)
 _CORRECT_WORDS = re.compile(r"\b(CORRECT(?:ED|ION)|REVISED|AMENDED)\b", re.I)
 _CONDITIONAL = re.compile(r"\b(proposed|subject\s+to|pending|contingent|if\s+approved|upon\s+(?:shareholder\s+|"
                           r"stockholder\s+)?approval|has\s+not\s+(?:yet\s+)?been\s+approved)\b", re.I)
@@ -477,7 +484,7 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
         for x, y in sentences(text, a, b):
             sent = text[x:y]
             about = re.search(r"\b(symbol|change)\b", sent, re.I)
-            if _CANCEL_WORDS.search(sent) or _CONDITIONAL.search(sent):
+            if _CANCEL_WORDS.search(sent) or _CONDITIONAL.search(sent) or _DEFERRED.search(sent):
                 if about:
                     stated.append((sent, _tokens(sent)))
                 elif prev is not None and _BACK_REF.match(sent) and re.search(r"\b(symbol|change)\b", prev, re.I):
@@ -503,7 +510,8 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
         if not _SYM.fullmatch(old[0]) or not _SYM.fullmatch(new[0]) or old[0] == new[0]:
             continue
         eff_date = parse_date(eff[0])
-        if not eff_date or _cell_text(raw, src[eff[1]]) != eff[0]:
+        nxt = next((ls for _, ls, _le in labels if ls >= eff[2]), stop)
+        if not eff_date or _cell_text(raw, src[eff[1]], src[nxt] if nxt < len(src) else len(raw)) != eff[0]:
             continue                                           # the date's cell says more (a condition, another date)
         c_old, ok1 = _one(d, "Current CUSIP")
         c_new, ok2 = _one(d, "New CUSIP")
@@ -547,7 +555,11 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
         if not named and len(events) > 1:
             events = []
             break
-        for e in named or events:
+        hit = named or list(events)
+        if _DEFERRED.search(sent) and not _CANCEL_WORDS.search(sent):
+            events = [e for e in events if e not in hit]       # postponed: its date no longer holds - no reading
+            continue
+        for e in hit:
             if e["event_state"] == "cancelled":
                 continue
             e["event_state"] = "cancelled" if _CANCEL_WORDS.search(sent) else "proposed"
@@ -576,13 +588,20 @@ def eca_content_sha(raw: str) -> str:
 
 
 _BACK_REF = re.compile(r"(?:It|This|That|These|Those|Such|The\s+(?:action|change|transaction|event|above))\b")
-_CELL_END = re.compile(r"<\s*/?\s*(?:td|th|tr|p|div|li|table|tbody)\b|<br\b", re.I)
+_CELL_OPEN = re.compile(r"<\s*(td|th)\b[^>]*>", re.I)
+_CELL_CLOSE = re.compile(r"<\s*/\s*(td|th)\s*>", re.I)
+_BLOCK_END = re.compile(r"<\s*/\s*(?:p|div|li|table|tbody|tr|body)\s*>", re.I)
 
 
-def _cell_text(raw: str, at: int) -> str:
-    """The text of the cell (or paragraph) a value starts in, from the value to the cell's end."""
-    m = _CELL_END.search(raw, at)
-    return plain_text(raw[at:m.start() if m else len(raw)])[0].strip()
+def _cell_text(raw: str, at: int, until: int) -> str:
+    """Everything a value's cell says from the value on: to the end of the enclosing <td>/<th> (line breaks,
+    paragraphs and divisions inside it included), else to the end of the enclosing paragraph or division - never past
+    the next label."""
+    opens = [m for m in _CELL_OPEN.finditer(raw, 0, at)]
+    inside = opens and not _CELL_CLOSE.search(raw, opens[-1].end(), at)
+    end_m = (_CELL_CLOSE if inside else _BLOCK_END).search(raw, at)
+    end = min(end_m.start() if end_m else len(raw), until)
+    return plain_text(raw[at:end])[0].strip()
 
 
 def _tokens(sent: str) -> set:
