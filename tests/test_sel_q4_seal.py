@@ -673,9 +673,12 @@ def test_the_final_writer_before_the_stamp_decides():
         return {"status": status, "end_utc": end, "rows_written": rows, "write_receipt": r}
     assert sq.final_writer({"writers": [w(other, "2026-12-22T04:00:00Z"), w(good_r, "2026-12-22T04:20:00Z")]},
                            pub, pg)["write_receipt"] is good_r
+    # the stamp is whole seconds, written right after the writer ended within the same second
+    assert sq.final_writer({"writers": [w(good_r, "2026-12-22T04:25:00.873000+00:00")]}, pub, pg)["write_receipt"] \
+        is good_r
     for writers, code in [
         ([w(good_r, "2026-12-22T04:00:00Z"), w(other, "2026-12-22T04:20:00Z")], "PAGE_NOT_THE_PUBLICATION"),
-        ([w(good_r, "2026-12-22T04:26:00Z")], "WRITER_AFTER_STAMP"),
+        ([w(good_r, "2026-12-22T04:25:01Z")], "WRITER_AFTER_STAMP"),
         ([w(good_r, "2026-12-22T04:20:00Z"), w(good_r, "2026-12-22T04:20:00Z")], "SOURCE_WRITER_AMBIGUOUS"),
         ([w(good_r, "2026-12-22T04:20:00Z", status="partial")], "SOURCE_WRITER_NOT_SUCCESS"),
         ([w(good_r, "2026-12-22T04:20:00Z", rows=19)], "PAGE_NOT_THE_PUBLICATION"),

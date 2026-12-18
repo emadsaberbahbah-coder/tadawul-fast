@@ -1,5 +1,29 @@
 # Commit sheet — sel_q4_seal 1.0.0 (18 Dec 2026)
 
+## 1.0.3 — ChatGPT's candidate patch on 93c95f45 (R13–R16)
+
+ChatGPT reviewed 93c95f45 and returned HOLD with a third suite, `tests/test_sel_q4_seal_review_93c95f45.py` (SHA-256 `8d1a559b…`). On 1.0.2, 16 of its 23 cases failed.
+
+ChatGPT also supplied a candidate patch, `sel_q4_seal_93c95f45_candidate.patch` (SHA-256 `dbef64bf…`). It is applied exactly as written with `git apply`; the only other changes are the version, the pin, CI and these notes. All four suites pass: 151 tests.
+
+- **R13: which writer counts.**
+  - Writers are ordered by their exact end time, which is never rounded.
+  - A `_Status` stamp is written in whole seconds. A writer that ended within the stamp's second therefore counts as before the stamp.
+  - The stamp must also fall inside the writer's own report interval (summary start to end).
+  - Every report must lie inside the run attempt. This is checked at the live adapter, so a stale recovery report cannot qualify.
+- **R14: the seal's capture.**
+  - A seal's capture is verified through its exact capture row: one row, complete, the same mode, and the same manifest and page digests.
+  - It is also verified through its stored rows.
+  - `--verify-all` now also covers seals without members, such as INVALID days.
+- **R15: commit order.**
+  - Membership and seal commits must come after the cutoff.
+  - Membership must commit before the open and before the seal.
+  - The membership commit times are bound into the seal manifest.
+- **R16: `LATE_COMMIT` evidence.**
+  - Each detail carries its own evidence digest.
+  - Its commit time must be at or after the deadline, and must equal BigQuery's own record.
+  - A null time marks a commit that could not be verified.
+
 ## 1.0.2 — ChatGPT's HOLD on b712b538 (R8–R12)
 
 ChatGPT's second suite, `tests/test_sel_q4_seal_review_b712b538.py`, is added byte for byte (SHA-256 `78f58d96…`). On 1.0.1, 22 of its 27 cases failed; on 1.0.2 all 27 pass. The three suites together give 128 passing tests.
@@ -71,8 +95,8 @@ The workflow no longer asks for `pull-requests: read`.
   - SHA-256 `04d4fd9a9fe40b40b6cba52f6f8d6fa060561a782d276c7715b13e3981507248`.
   - It passes on the protocol: the calendar, the pricing examples, and all four looks' schedules and bootstrap hashes.
 - `tests/test_sel_q4_seal.py`: 58 tests in 1.0.1, all offline with fakes, plus ChatGPT's 41-case review suite.
-- CI 1.1.191 runs the three suites.
-- `verify_deployment` pins `sel_q4_seal` 1.0.2.
+- CI 1.1.191 runs the four suites.
+- `verify_deployment` pins `sel_q4_seal` 1.0.3.
 
 **This merge does not register the trial.** It adds no `registration.json` and no formation-readiness manifest. Under the protocol (`activation.registration_event`), an unarmed code-only merge is not registration.
 

@@ -2,7 +2,7 @@
 # 🧷 SEL-Q4-LR-01 Formation Sealer — each formation's groups fixed before the open
 # =============================================================================
 # VERSION 1.0.0 (2026-12-18) -- ChatGPT's build order, step 1b (agreed 18 Dec).
-# scripts/sel_q4_seal.py 1.0.2 reads the Global_Markets page and its _Status
+# scripts/sel_q4_seal.py 1.0.3 reads the Global_Markets page and its _Status
 #       row after each full sync (twice each, so a page that changed while it
 #       was read is refused), binds the page to the final writer of that sync
 #       run and attempt (its own artifacts), keeps the read in private append-only

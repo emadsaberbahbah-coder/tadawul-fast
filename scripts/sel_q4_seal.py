@@ -22,7 +22,7 @@ WHAT ONE RUN DOES (the protocol's "capture", "population" and "arms" sections)
        - the run named by run= is that exact run (id) of .github/workflows/daily_sync.yml in GitHub's record,
          completed before the read began, with the publication time inside that attempt (started <= stamp <= end),
          and no sync was in progress before or after the read;
-       - the page is the payload of that run's final Global_Markets writer before the stamp (its artifacts, this
+       - the page is the payload of that run's final Global_Markets writer at the stamp (its artifacts, this
          attempt): its typed digest equals that writer's written_payload_sha256, with the same rows and width;
        - the two page reads and the two status reads are identical, the header holds each field the trial uses once,
          no row is wider than the header, no row without a symbol carries values, no row was stamped after the read;
@@ -57,11 +57,23 @@ ENV  DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_D
 EXIT 0 idle, a stored capture or seal, or an ordinary refused read; 1 an integrity failure, a MISSING or LATE seal,
      a late commit, or an error; 2 a usage error.
 
+VERSION 1.0.3 (2026-12-18) - ChatGPT's HOLD on 93c95f45 (tests/test_sel_q4_seal_review_93c95f45.py, 16 of 23
+  failed), applied as ChatGPT's candidate patch sel_q4_seal_93c95f45_candidate.patch (SHA-256 dbef64bf...), R13-R16:
+  R13 the writer's precise end orders the writers (never rounded); the _Status stamp is whole seconds, so a writer
+      ending inside the stamp's second is before it; the stamp must also fall inside the writer's enclosing report
+      (summary start..end), and every report must lie inside the run attempt (live adapter), so a stale recovery
+      report cannot qualify.
+  R14 a seal's capture is verified through its exact capture row (one row, complete, same mode, same manifest and
+      page digests) as well as its stored rows; --verify-all covers seals without members (INVALID) too.
+  R15 membership and seal commits must fall after the cutoff, membership before the open and before the seal; the
+      membership commit times are bound into the seal manifest.
+  R16 a LATE_COMMIT detail carries its own evidence digest; its commit time must be at or after the deadline and
+      equal BigQuery's record; a null time is an explicitly unverified commit.
 VERSION 1.0.2 (2026-12-18) - ChatGPT's HOLD on b712b538 (tests/test_sel_q4_seal_review_b712b538.py, 22 of 27
   failed), R8-R12:
   R8  the page is bound to the run's FINAL applicable Global_Markets writer: of the writer results this run and
       attempt reported (main artifact: sync_runner_<group>_<kind>_<run>_<attempt>.json; recovery artifact:
-      sync_runner_receipt.json), the latest that ended at or before the stamp; it must have succeeded and written
+      sync_runner_receipt.json), the latest consistent with the stamp second and report interval; it must have written
       the page's rows; a writer after the stamp, equal end times, an unknown attempt, an unreadable report, an
       artifact of another run or a short artifact listing refuse the read.
   R9  the capture row reads back exactly once, equal to what was written; a capture id twice stops the run.
@@ -118,7 +130,7 @@ for _p in (str(ROOT), str(ROOT / "scripts")):
 
 from core.sheet_payload_digest import typed_payload_sha256  # noqa: E402
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 TRIAL_ID = "SEL-Q4-LR-01"
 CONFIG_DIR = ROOT / "config" / "sel_q4_lr_01"
@@ -546,19 +558,35 @@ def writers_in_zip(data: bytes, run_id: str, attempt: int, recovery: bool, artif
                 raise Refusal("SOURCE_REPORT_UNREADABLE") from None
             if not isinstance(report, dict) or not isinstance(report.get("results"), list):
                 raise Refusal("SOURCE_REPORT_UNREADABLE")
+            summary = report.get("summary")
+            if not isinstance(summary, dict):
+                raise Refusal("SOURCE_REPORT_UNREADABLE")
             for res in report["results"]:
                 if isinstance(res, dict) and res.get("sheet_name") == PAGE:
                     out.append({"artifact": artifact, "source": name, "status": res.get("status"),
+                                "report_start": summary.get("start_utc"), "report_end": summary.get("end_utc"),
                                 "start_utc": res.get("start_utc"), "end_utc": res.get("end_utc"),
                                 "rows_written": res.get("rows_written"), "write_receipt": res.get("write_receipt")})
     return out
 
 
+def _check_report_interval(w: Dict[str, Any], run: Dict[str, Any]) -> None:
+    """Only the enclosing runner report spans the call that writes _Status."""
+    try:
+        low, high = parse_iso(w["report_start"]), parse_iso(w["report_end"])
+        start, end = parse_iso(w["start_utc"]), parse_iso(w["end_utc"])
+        run_low = parse_iso(run["run_started_at"])
+        run_high = parse_iso(run["updated_at"]) + _dt.timedelta(seconds=1)
+    except (KeyError, TypeError, ValueError):
+        raise Refusal("SOURCE_WRITER_TIME") from None
+    if not run_low <= low <= start <= end <= high < run_high:
+        raise Refusal("WRITER_OUTSIDE_ATTEMPT")
+
+
 def final_writer(run: Dict[str, Any], pub: Dict[str, Any], page: Dict[str, Any]) -> Dict[str, Any]:
     """R2/R8: the page must be the payload of the run's final applicable Global_Markets writer - the latest writer
-    result of this run and attempt that ended at or before the publication stamp. It must have succeeded, written
-    the page's rows, and carry a verified write receipt whose digest, rows and width are the page's. A writer that
-    ended after the stamp means the page changed after its publication; equal end times leave no final writer."""
+    result by precise end time. The producer samples end_utc, stamps _Status in whole seconds and only then
+    completes the runner report. The stamp's second must intersect that interval. Never round the ordering key."""
     writers = run.get("writers")
     if not isinstance(writers, list) or not writers:
         raise Refusal("SOURCE_RECEIPT_MISSING")
@@ -569,7 +597,7 @@ def final_writer(run: Dict[str, Any], pub: Dict[str, Any], page: Dict[str, Any])
             end = parse_iso(w.get("end_utc"))
         except (TypeError, ValueError):
             raise Refusal("SOURCE_WRITER_TIME") from None
-        if end > stamp:
+        if end >= stamp + _dt.timedelta(seconds=1):
             raise Refusal("WRITER_AFTER_STAMP")
         dated.append((end, w))
     last = max(e for e, _ in dated)
@@ -577,6 +605,8 @@ def final_writer(run: Dict[str, Any], pub: Dict[str, Any], page: Dict[str, Any])
     if len(finals) != 1:
         raise Refusal("SOURCE_WRITER_AMBIGUOUS")
     w = finals[0]
+    if "report_end" in w and parse_iso(w["report_end"]) < stamp:
+        raise Refusal("STAMP_OUTSIDE_WRITER_REPORT")
     if w.get("status") != "success":
         raise Refusal("SOURCE_WRITER_NOT_SUCCESS")
     r = w.get("write_receipt")
@@ -965,7 +995,9 @@ def capture(store: Any, source: Any, clock: Clock, mode: str, write: bool, ids: 
     if writer:
         receipt = writer["write_receipt"]
         manifest["bound_writer"] = {"artifact": writer.get("artifact"), "source": writer.get("source"),
-                                    "end_utc": writer.get("end_utc"), "rows_written": writer.get("rows_written")}
+                                    "report_start": writer.get("report_start"), "report_end": writer.get("report_end"),
+                                    "start_utc": writer.get("start_utc"), "end_utc": writer.get("end_utc"),
+                                    "rows_written": writer.get("rows_written")}
         manifest["bound_receipt"] = {k: receipt.get(k) for k in ("written_payload_sha256", "canonical_rows",
                                                                   "canonical_width", "canonical_method")}
     text = canonical(manifest).decode("utf-8")
@@ -1011,7 +1043,8 @@ def seal_day(store: Any, cal: Calendar, t: str, index: Optional[int], mode: str,
                                for k in ("source_run_id", "publication_updated_at", "source_started_at",
                                          "source_completed_at", "read_completed_at", "committed_at", "page_sha256")}
         manifest["capture"]["capture_date"] = str(chosen["capture_date"])[:10]
-        grid = verified_grid(store, chosen["capture_id"], manifest["capture"]["capture_date"], chosen["page_sha256"])
+        manifest["capture"]["manifest_sha256"] = chosen["manifest_sha256"]
+        grid = verified_capture(store, manifest)
         formed = form(grid[0], grid[1:], bq_time(chosen["source_started_at"]))
         status = formed["status"]
         reason = ",".join(formed["reasons"]) or None
@@ -1020,6 +1053,7 @@ def seal_day(store: Any, cal: Calendar, t: str, index: Optional[int], mode: str,
                         scoring_versions=formed.get("scoring_versions"))
         members = [member_row(m, seal_id, t, mode, chosen["capture_id"]) for m in formed["members"]]
     digest = membership_digest(members) if members else None
+    member_times: Dict[str, str] = {}
     if write and members:
         for k in range(0, len(members), MEMBER_CHUNK):
             base = f"selq4_mem_{_jid(seal_id)}_c{k // MEMBER_CHUNK}"
@@ -1031,6 +1065,10 @@ def seal_day(store: Any, cal: Calendar, t: str, index: Optional[int], mode: str,
         # R3: the membership's own commit (BigQuery's job end time) must precede the open
         for base in mem_bases:
             done = store.committed_at(base)
+            if done is not None and done < cut:
+                raise IntegrityError("membership committed before the formation cutoff")
+            if done is not None:
+                member_times[base] = iso(done)
             if done is None or done >= deadline:
                 manifest["late_membership"] = base
                 status, reason = "LATE", "MEMBERSHIP_COMMITTED_AFTER_OPEN"
@@ -1044,7 +1082,7 @@ def seal_day(store: Any, cal: Calendar, t: str, index: Optional[int], mode: str,
         "sealed_at": iso(clock.now()), "script_version": __version__, "code_commit": ids.get("commit") or None,
         "run_id": ids.get("run") or None}
     manifest.update(status=status, reason=reason, membership_rows=len(members), membership_sha256=digest,
-                    membership_jobs=mem_bases)
+                    membership_jobs=mem_bases, membership_commits=member_times)
     row = _seal_row(manifest)
     if write:
         base = f"selq4_seal_{_jid(seal_id)}"
@@ -1054,10 +1092,25 @@ def seal_day(store: Any, cal: Calendar, t: str, index: Optional[int], mode: str,
             raise IntegrityError("the seal did not read back as exactly one row equal to what was written")
         if status in SEALED_STATUSES:
             done = store.committed_at(base)
+            check_seal_order(manifest, done)
             if done is None or done >= deadline:
                 record_late_commit(store, row, done, ids, clock)
                 row = dict(row, committed_late=True)
     return row
+
+
+def check_seal_order(m: Dict[str, Any], done: Optional[_dt.datetime]) -> None:
+    """Publication order on the storage clock, with membership times bound into the seal."""
+    cut, deadline = bq_time(m["cutoff_at"]), bq_time(m["deadline_at"])
+    commits = m.get("membership_commits") or {}
+    if set(commits) != set(m["membership_jobs"]):
+        raise IntegrityError("membership commit evidence is incomplete")
+    if done is not None and done < cut:
+        raise IntegrityError("seal committed before the formation cutoff")
+    for timestamp in commits.values():
+        t = bq_time(timestamp)
+        if t < cut or t >= deadline or (done is not None and t > done):
+            raise IntegrityError("membership commit outside the sealing window or after the seal")
 
 
 def commit_chronology(caps: Sequence[Dict[str, Any]], t: str, cal: Calendar, mode: str) -> None:
@@ -1080,6 +1133,20 @@ def verified_grid(store: Any, capture_id: str, day: str, page_sha256: str) -> Li
     if not grid or digest_of(grid) != page_sha256:
         raise IntegrityError("a stored capture does not match its own digest")
     return grid
+
+
+def verified_capture(store: Any, manifest: Dict[str, Any]) -> List[List[Any]]:
+    """Verify the exact stored writer receipt as well as its separately stored grid."""
+    cid, c = manifest["capture_id"], manifest["capture"]
+    markers = store.capture_markers(cid, c["capture_date"])
+    if len(markers) != 1:
+        raise IntegrityError("the selected capture must have exactly one receipt")
+    r = checked_capture(markers[0])
+    if (r["capture_id"] != cid or r["status"] != "complete" or r["mode"] != manifest["mode"]
+            or r["manifest_sha256"] != c.get("manifest_sha256")
+            or r["page_sha256"] != c["page_sha256"] or r["readback_sha256"] != c["page_sha256"]):
+        raise IntegrityError("the selected capture receipt differs from the seal")
+    return verified_grid(store, cid, c["capture_date"], c["page_sha256"])
 
 
 def _detail(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -1111,6 +1178,21 @@ def checked_discrepancies(store: Any, mode: str, seals: Dict[str, Dict[str, Any]
                 or body.get("seal_manifest_sha256") != seal["row"]["manifest_sha256"]
                 or body.get("deadline_at") != m["deadline_at"]):
             raise IntegrityError("a discrepancy does not match the seal it names")
+        if m["status"] not in SEALED_STATUSES or "committed_at" not in body:
+            raise IntegrityError("unexpected or incomplete late commit evidence")
+        proof = {k: v for k, v in body.items() if k != "evidence_sha256"}
+        if sha(canonical(proof)) != body.get("evidence_sha256"):
+            raise IntegrityError("late commit evidence differs from its digest")
+        stamp = body["committed_at"]
+        # Null is an explicitly unverified commit. It remains withheld.
+        if stamp is not None:
+            try:
+                when = parse_iso(stamp)
+            except (TypeError, ValueError):
+                raise IntegrityError("unreadable late commit time") from None
+            authoritative = store.committed_at(f"selq4_seal_{_jid(sid)}")
+            if when < bq_time(m["deadline_at"]) or (authoritative is not None and when != authoritative):
+                raise IntegrityError("late commit time contradicts deadline or storage record")
         out[sid] = body
     return out
 
@@ -1120,16 +1202,19 @@ def record_late_commit(store: Any, seal: Dict[str, Any], done: Optional[_dt.date
     """A persisted LATE_COMMIT discrepancy (R3, R11): the seal stays as written and counts as LATE for every reader.
     The record must read back exactly once; a write that reports success without the row stops the run."""
     sid = seal["seal_id"]
-    detail = canonical({"committed_at": iso(done) if done else None, "deadline_at": iso(bq_time(seal["deadline_at"])),
-                        "seal_manifest_sha256": seal["manifest_sha256"]}).decode("utf-8")
+    proof = {"committed_at": iso(done) if done else None, "deadline_at": iso(bq_time(seal["deadline_at"])),
+             "seal_manifest_sha256": seal["manifest_sha256"]}
+    detail = canonical(dict(proof, evidence_sha256=sha(canonical(proof)))).decode("utf-8")
     row = {"discrepancy_id": f"{sid}-LATE_COMMIT", "seal_id": sid, "formation_date": str(seal["formation_date"])[:10],
            "mode": seal["mode"], "kind": "LATE_COMMIT", "detail": detail, "recorded_at": iso(clock.now()),
            "script_version": __version__, "run_id": ids.get("run") or None}
     store.append(TABLE_DISCREPANCIES, [row], f"selq4_disc_{_jid(sid)}_LATE_COMMIT")
     back = [d for d in store.discrepancies(seal["mode"]) if d.get("seal_id") == sid]
-    if len(back) != 1 or _detail(back[0]) != _detail(row) or back[0].get("kind") != "LATE_COMMIT":
+    fields = SCHEMAS[TABLE_DISCREPANCIES][0]
+    if len(back) != 1 or _typed(fields, back[0]) != _typed(fields, row):
         raise IntegrityError("the LATE_COMMIT record did not read back as exactly one row")
-    _out(f"seal {row['formation_date']}: committed at or after the open - recorded LATE_COMMIT (effective LATE)")
+    reason = "commit time unknown" if done is None else "committed at or after the open"
+    _out(f"seal {row['formation_date']}: {reason} - recorded LATE_COMMIT (effective LATE)")
 
 
 def _sealed(store: Any, mode: str) -> Dict[str, Dict[str, Any]]:
@@ -1160,6 +1245,7 @@ def audit(store: Any, mode: str, write: bool, ids: Dict[str, str], clock: Clock,
         sid = m["columns"]["seal_id"]
         if m["status"] in SEALED_STATUSES and sid not in late:
             done = store.committed_at(f"selq4_seal_{_jid(sid)}")
+            check_seal_order(m, done)
             if done is None or done >= bq_time(m["deadline_at"]):
                 if write:
                     record_late_commit(store, dict(m["columns"], manifest_sha256=item["row"]["manifest_sha256"]),
@@ -1174,9 +1260,9 @@ def audit(store: Any, mode: str, write: bool, ids: Dict[str, str], clock: Clock,
         back = store.members(m["columns"]["seal_id"], m["formation_date"])
         if len(back) != m["membership_rows"] or membership_digest(back) != m["membership_sha256"]:
             raise IntegrityError("a sealed formation's membership no longer matches its seal")
-    for item in (with_members if full else with_members[-PAYLOAD_AUDIT:]):
-        cap = item["manifest"].get("capture") or {}
-        verified_grid(store, item["manifest"]["capture_id"], cap.get("capture_date"), cap.get("page_sha256"))
+    captured = [x for x in ordered if x["manifest"].get("capture_id")]
+    for item in (captured if full else captured[-PAYLOAD_AUDIT:]):
+        verified_capture(store, item["manifest"])
     return [x["manifest"]["formation_date"] for x in ordered], rc
 
 
@@ -1459,6 +1545,9 @@ class LiveSource:  # pragma: no cover - needs the workbook and GitHub
         info = {k: r.get(k) for k in ("id", "path", "status", "conclusion", "run_started_at", "updated_at", "event",
                                       "run_attempt")}
         info["writers"] = self.writers(run_id, info.get("run_attempt")) if r.get("status") == "completed" else []
+        # Recovery filenames lack attempt numbers. Validate every report at the live adapter boundary.
+        for writer in info["writers"]:
+            _check_report_interval(writer, info)
         return info
 
     def syncs_running(self) -> bool:
