@@ -86,7 +86,7 @@ function battery(src, label) {
     const after = divRun(c, new Date(2026, 10, 11), '2026-11-10T14:30:00Z');
     assert.deepEqual(after.totals, {});
   });
-  test(label + 'P4 version', () => { assert.equal(c.PL_VERSION, '1.5.2'); });
+  test(label + 'P4 version', () => { assert.equal(c.PL_VERSION, '1.5.3'); });
 }
 
 battery(SRC, '');
@@ -107,6 +107,49 @@ for (const [name, from, to] of MUTANTS) {
   if (killed) { passed++; console.log('PASS mutant killed: ' + name); }
   else { failed++; console.log('FAIL mutant survived: ' + name); }
 }
+// Existing log, before v1.5.2 stopped new credits. All figures synthetic.
+function replay(rows) {
+  const c = load(SRC);
+  const sheet = { getLastRow: () => rows.length + 1, getRange: () => ({ getValues: () => rows }) };
+  const snapshot = JSON.stringify(rows);
+  const idx = c.plDivLogIndex_(sheet);
+  assert.equal(JSON.stringify(rows), snapshot);
+  return idx;
+}
+const day = '2026-06-12';
+const lotKey = 'AAA.US|' + day;
+const eventKey = lotKey + '|' + day;
+const old = ['', 'AUTO', 'AAA.US', new Date(2026, 5, 12), day, 0.2, 100, 20, 'USD', 'yahoo_chart events=div'];
+const later = old.slice(); later[4] = '2026-07-10';
+const reversal = old.slice(); reversal[1] = 'MANUAL'; reversal[7] = -20;
+test('P5 old same-day automatic credit is quarantined, key retained and replay stable', () => {
+  const idx = replay([old]);
+  assert.equal(idx.keys[eventKey], 1);
+  assert.equal(idx.totals[lotKey] || 0, 0);
+  assert.equal(idx.heldRows.join(','), '2');
+  assert.equal(replay([old]).totals[lotKey] || 0, 0);
+  const computed = load(SRC).plComputeActive_({sh:100, bpx:5, bfee:0, div:idx.totals[lotKey] || 0}, 4, 3.75);
+  assert.equal(computed.tot, -375);
+  assert.equal(computed.ret, -0.2);
+});
+test('P6 valid later auto credit and manual entries survive, prior same-key offset is not reversed twice', () => {
+  assert.equal(replay([old, later]).totals[lotKey], 20);
+  assert.equal(replay([reversal]).totals[lotKey], -20);
+  for (const rows of [[old, reversal], [reversal, old]]) {
+    const idx = replay(rows);
+    assert.equal(idx.totals[lotKey] || 0, 0);
+    assert.equal(idx.heldRows.length, 0);
+    assert.equal(idx.reviewRows.length, 1);
+  }
+});
+test('P7 same-day manual and non-US credits unaffected, malformed keys are not silently stripped', () => {
+  for (const [col, val, key] of [[1, 'MANUAL', lotKey], [2, 'AAA.SR', 'AAA.SR|' + day], [8, 'SAR', lotKey]]) {
+    const row = old.slice(); row[col] = val;
+    assert.equal(replay([row]).totals[key], 20);
+  }
+  const unknown = old.slice(); unknown[3] = unknown[4] = '';
+  assert.equal(replay([unknown]).totals['AAA.US|'], 20);
+});
 const total = passed + failed;
 console.log((failed ? 'FAIL ' : 'PASS ') + passed + '/' + total);
 process.exit(failed ? 1 : 0);
