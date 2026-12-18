@@ -200,3 +200,25 @@ long or zero-padded one stops the run before another request.
 **Tests.** 158 pass: the suite (87), the first review file (42) and the second (29). Mutation check: 94 guards
 removed one at a time, and all 94 were caught. One guard (text after `</SEC-DOCUMENT>`) was unreachable once a
 single envelope is required, and was removed.
+
+## Review of 40fa024c (ChatGPT: HOLD, four fixes; R2, R6, R7 closed) — what changed
+
+ChatGPT's third regression file `tests/test_research_catalyst_edgar_review_40fa024c.py` (SHA-256
+`776c4909954e90cf1f4e31fb0e37aa98e13d9620a82073d2a05bd2e10b478581`) is added unchanged; its 16 tests pass.
+ChatGPT also offered a tested patch (SHA-256 `9a4a01d5…`). It was not applied: the four fixes were written here from
+the review, and the regression file is the check.
+
+1. **R3 — Cross-date reconciliation.** An accession the daily index lists is checked against every date the
+   quarterly index gives it. A second date is a date conflict, and the forms listed on that date count for scope and
+   binding. Accessions absent from the daily index keep the day filter.
+2. **R4 — Incomplete inventories.** A verified revision holds its documents whether it is complete or incomplete. A
+   repeat attempt of the same revision (over-cap included) is recorded as its own filing row with `documents_run` set
+   to the holder, and appends no documents. A new revision, a revision that now fits, or a holder that no longer
+   verifies stores the documents again.
+3. **R5 — Receipt integrity.** Only an accepted (complete) quarterly index supplies a sighting. `retrieved_at` is
+   NULLABLE and stays NULL on a deferred row, where no request was made.
+4. **R1 — Colon sections.** A colon party block needs exactly one COMPANY DATA section and at most one FILING VALUES
+   section, the same rule as the tagged layout.
+
+**Tests.** 175 pass: the suite (88) and the three review files (42 + 29 + 16). Mutation check: 100 guards removed one
+at a time, and all 100 were caught.

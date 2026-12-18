@@ -841,3 +841,16 @@ def test_g2_a_never_attempted_day_goes_first_and_attempts_are_recorded(monkeypat
     gap = ["2027-01-13", "2027-01-14", "2027-01-15", "2027-01-19"]          # 18 Jan is a closure
     assert set(gap) <= set(res["days"]) and "2027-01-18" not in res["open_days"]
     assert all(res["open_tried"][d] == res["stamp"] for d in res["open_days"])
+
+
+# --------------------------------------------------------------------------- round 3 (40fa024c): guard proven alone
+def test_g3_a_second_date_alone_keeps_the_day_open(monkeypatch):
+    d, yday = DAY.strftime("%Y%m%d"), (DAY - dt.timedelta(days=1)).strftime("%Y%m%d")
+    a = ("999001", "FILER ONE INC", "8-K", d, ACC1)
+    w = World(daily={d: daily_index([a])}, full=full_index([a, (*a[:3], yday, ACC1)]), subs={ACC1: submission(ACC1)})
+    install(monkeypatch, w)
+    res = ce.run(object(), "p", "d", "US", UA, [DAY], write=False, opener=w.opener, sleep=lambda s: None,
+                 now_fn=lambda: NOW)
+    day = res["rows"][ce.TABLE_DAYS][0]
+    assert (day["missing_in_daily"], day["extra_in_daily"], day["binding_mismatches"]) == (0, 0, 0)
+    assert day["date_conflicts"] == 1 and day["collection_complete"] and not day["final"]

@@ -225,7 +225,7 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
                     _f("accepted_at", _T, "NULLABLE", "acceptance in UTC"),
                     _f("publicly_available_at", _T, "NULLABLE", "NULL in 1.0.0 (Q3)"),
                     _f("first_seen_at", _T, "REQUIRED", "the listing index's receipt, or an earlier verified sighting"),
-                    _f("retrieved_at", _T, "REQUIRED", "the submission's retrieval"),
+                    _f("retrieved_at", _T, "NULLABLE", "the submission's retrieval; NULL when deferred (no request)"),
                     _f("verified_at", _T, "NULLABLE", "when the header checks passed"),
                     _f("public_document_count", _I, "NULLABLE", "PUBLIC DOCUMENT COUNT"),
                     _f("documents", _I, "NULLABLE", "<DOCUMENT> blocks"),
@@ -519,7 +519,9 @@ def reconcile(daily: Dict[str, Dict[str, Any]], full: Optional[Dict[str, Dict[st
     """R3: the scope is decided across BOTH indexes first - an accession is in scope when either index lists it under
     a frozen form - and then every pair either index lists for it is kept (a companion form such as SC 13E3 listed by
     one index only is not lost). Returns (entries, only_full, only_daily, mismatched); `full` None = not covering."""
-    full_day = {a: e for a, e in (full or {}).items() if day in e["dates"]}
+    # an accession the daily index lists is checked against EVERY date the quarterly index gives it (a second date
+    # is a conflict, and its forms count for scope); others only when the quarterly index lists them on the day
+    full_day = {a: e for a, e in (full or {}).items() if day in e["dates"] or a in daily}
     scope = {a for a, e in daily.items() if e["forms"] & FORMS} | {a for a, e in full_day.items() if e["forms"] & FORMS}
     out: Dict[str, Dict[str, Any]] = {}
     for a in scope:
@@ -533,7 +535,7 @@ def reconcile(daily: Dict[str, Dict[str, Any]], full: Optional[Dict[str, Dict[st
     if full is None:
         return out, set(), set(), set()
     only_full = {a for a in scope if a not in daily}
-    only_daily = {a for a in scope if a not in full_day}
+    only_daily = {a for a in scope if a not in full_day or day not in full_day[a]["dates"]}
     mismatched = {a for a in scope if a in daily and a in full_day and daily[a]["pairs"] != full_day[a]["pairs"]}
     return out, only_full, only_daily, mismatched
 
@@ -610,6 +612,7 @@ def parse_header(header: str) -> Dict[str, Any]:
             if role is not None:                      # each value belongs to its own section (R1)
                 kv: Dict[Tuple[Optional[str], str], List[str]] = {}
                 section: Optional[str] = None
+                sections: List[str] = []
                 for ln in block:
                     depth = len(ln) - len(ln.lstrip("\t "))
                     k, sep, v = ln.strip().partition(":")
@@ -617,8 +620,11 @@ def parse_header(header: str) -> Dict[str, Any]:
                         raise ValueError("a party line that is not KEY: value")
                     if depth == 1 and not v.strip():
                         section = k.strip()
+                        sections.append(section)
                         continue
                     kv.setdefault((section, k.strip()), []).append(v.strip())
+                if sections.count("COMPANY DATA") != 1 or sections.count("FILING VALUES") > 1:
+                    raise ValueError("a party without one COMPANY DATA section")      # same rule as tagged (R1)
                 parties.append(_party(role, kv.get(("COMPANY DATA", "CENTRAL INDEX KEY"), []),
                                       kv.get(("COMPANY DATA", "COMPANY CONFORMED NAME"), []),
                                       kv.get(("FILING VALUES", "FORM TYPE"), [])))
@@ -1083,6 +1089,8 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
     todo = sorted(set(days) | set(carried))
     final_days: Set[str] = set()
     stored: Dict[str, List[Tuple[str, str, str, Optional[str], Optional[str]]]] = {}   # acc -> binding, run, docs
+    owners: Dict[Tuple[str, str], str] = {}         # (acc, revision) -> the verified run holding its documents (R4)
+    every: Dict[str, List[Tuple[str, str, str, Optional[str], Optional[str], str]]] = {}
     seen: Dict[str, str] = {}
     if write and todo:
         state = rq(sql_state(project, dataset, [d.isoformat() for d in todo]))
@@ -1091,12 +1099,20 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
                 acc = str(r.get("k"))
                 if r.get("seen"):                   # R5: the earliest verified sighting, any status
                     seen[acc] = min(seen.get(acc, str(r["seen"])), str(r["seen"]))
-                if r.get("status") == "complete":
-                    stored.setdefault(acc, []).append((str(r.get("pairs")), str(r.get("index_date")),
-                                                       str(r.get("run")), r.get("revision"), r.get("docs_run")))
-        for acc, lst in stored.items():             # R4: a revision whose documents live in another run counts only
-            stored[acc] = [s for s in lst if not s[4] or (trust(str(s[4])) and   # while that run verifies and holds it
-                                                          any(t[2] == s[4] and t[3] == s[3] for t in lst))]
+                every.setdefault(acc, []).append((str(r.get("pairs")), str(r.get("index_date")), str(r.get("run")),
+                                                  r.get("revision"), r.get("docs_run"), str(r.get("status"))))
+
+        def holds(acc: str, e: Tuple[str, str, str, Optional[str], Optional[str], str]) -> bool:
+            """R4: a row's documents are present - in its own run, or in a verified run that stored that revision."""
+            if not e[4]:
+                return True
+            return bool(trust(str(e[4]))) and any(t[2] == e[4] and t[3] == e[3] and not t[4]
+                                                  and t[5] in ("complete", "incomplete") for t in every[acc])
+        for acc, lst in every.items():
+            stored[acc] = [e[:5] for e in lst if e[5] == "complete" and holds(acc, e)]
+            for e in lst:
+                if e[3] and e[5] in ("complete", "incomplete") and holds(acc, e):
+                    owners.setdefault((acc, str(e[3])), str(e[4] or e[2]))
         for r in state:
             if r.get("kind") != "day" or not trust(str(r.get("run"))):
                 continue
@@ -1107,7 +1123,7 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
                 continue
             try:
                 origins = json.loads(r.get("origins") or "[]")
-                ok = all(trust(str(o[1])) and any(s[2] == o[1] and s[3] == o[2] for s in stored.get(str(o[0]), []))
+                ok = all(trust(str(o[1])) and any(e[2] == o[1] and e[3] == o[2] for e in every.get(str(o[0]), []))
                          for o in origins)
             except (ValueError, TypeError, IndexError, KeyError):
                 ok = False
@@ -1181,7 +1197,7 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
                                                      day.strftime("%Y%m%d"))
         for a, e in sel.items():                    # R5: the earliest receipt of any index that listed it
             receipts = [got["retrieved_at"]] if a in dgroups else []
-            if a in full["groups"]:
+            if a in full["groups"] and full.get("complete"):     # R5: only an accepted quarterly index
                 receipts.append(full["at"])
             e["seen"] = min(receipts)
         reconciled = covering and bool(idx["complete"])
@@ -1203,8 +1219,8 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
                 continue
             first = min(e["seen"], seen.get(acc, e["seen"]))   # R5: the earliest verified sighting survives
             if budget is not None and budget <= 0:  # R5: a deferred filing keeps its sighting as a row
-                frow, _ = filing_rows(acc, e, {"ok": False, "http": None, "body": b"", "retrieved_at": e["seen"]},
-                                      [], first, now_fn)
+                frow, _ = filing_rows(acc, e, {"ok": False, "http": None, "body": b"", "retrieved_at": None},
+                                      [], first, now_fn)       # no request was made: no retrieval time
                 filing_rows_.append(dict(frow, status="deferred", reason="deferred by --max-filings"))
                 done = False
                 continue
@@ -1214,12 +1230,11 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
             if budget is not None:
                 budget -= 1
             rev = frow.get("revision_id")
-            holder = next((s for s in stored.get(acc, []) if rev and s[3] == rev), None)
-            if frow["status"] == "complete" and holder is not None:
-                # R4: a new binding of a revision already stored: the binding is new evidence, the documents are not
-                docs_run = holder[4] or holder[2]
-                frow["documents_run"] = docs_run
-                origins.append([acc, docs_run, rev])
+            owner = owners.get((acc, rev)) if rev else None
+            if frow["status"] in ("complete", "incomplete") and owner is not None:
+                # R4: a revision already stored (complete or not) - this attempt is new evidence, its documents are not
+                frow["documents_run"] = owner
+                origins.append([acc, owner, rev])
                 docs = []
             elif rev and (acc, rev) in revisions_now:
                 docs = []                           # stored once in this run already
