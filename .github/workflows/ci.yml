@@ -2,7 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.206 (2026-12-19) -- PORTFOLIO EVIDENCE 1.0.2
+# VERSION 1.1.207 (2026-12-19) -- V6 PUBLICATION EVIDENCE (B1)
+#
+# v1.1.207: run tests/test_v6_bind_publication.py with the research suites:
+# scripts/v6_bind_publication.py 1.0.0 (B1 of the score v6 readiness work,
+# diagnostic only, off by default) records which production sync published
+# which market-page rows, with counts-only diagnostics.
 #
 # v1.1.206: also run tests/test_portfolio_evidence_v102.py and the outside
 # review's regression file tests/test_portfolio_evidence_review_8eea6f2d.py
@@ -2230,6 +2235,7 @@ jobs:
             tests/test_portfolio_evidence.py \
             tests/test_portfolio_evidence_v102.py \
             tests/test_portfolio_evidence_review_8eea6f2d.py \
+            tests/test_v6_bind_publication.py \
             tests/test_paper_recommendations.py \
             tests/test_paper_recommendations_review.py \
             tests/test_paper_lifecycle_45b.py \

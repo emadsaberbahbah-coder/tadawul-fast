@@ -1,0 +1,115 @@
+# =============================================================================
+# 🔏 v6 Publication Evidence (B1, diagnostic) — which sync published which rows
+# =============================================================================
+# VERSION 1.0.0 (2026-12-19) -- ChatGPT's rulings of 19 Dec on the score v6
+#       readiness check (owner's request of 19 Dec 00:28 Riyadh: review the
+#       full project to improve performance). Runs scripts/v6_bind_publication.py
+#       (see its header): for one completed production sync it proves the
+#       publication (run, attempt, both cockpit receipts, the four market
+#       pages' _Status lines, before and after two stable page reads) and keeps
+#       an immutable research copy of the published rows with counts-only
+#       diagnostics. DIAGNOSTIC ONLY: scorer_verified and common_vintage_verified
+#       stay NULL and bound FALSE until production emits scoring receipts; no
+#       v6 capture reads this yet.
+# TRIGGERS: after the production sync (workflow_run), a research catch-up for
+#       missed triggers (a watchdog-started sync raises no workflow_run event;
+#       chain_dispatch.py lists this workflow under NOT_CHAINED), and a dispatch
+#       naming one run and attempt.
+# GATE: automated runs need the repository Variable TFB_V6_BIND=on (default
+#       off, enabled only after review). A dispatch is read-only unless
+#       write=true. Nothing here writes the workbook, calls production, changes
+#       TFB_BQ_AFTER_SYNC or the shared archive. Its tables are append only.
+# The log carries counts and digests, never a symbol.
+# =============================================================================
+name: 🔏 v6 Publication Evidence
+run-name: ${{ github.event_name == 'workflow_run' && format('{0} (after {1})', github.workflow, github.event.workflow_run.id) || github.workflow }}
+on:
+  workflow_run:
+    workflows: ["🏦 Tadawul Dashboard Advanced Sync"]
+    types: [completed]
+  schedule:
+    # catch-up: 06:41 and 11:41 UTC daily, after the usual post-close sync and before the 07:30 New York deadline
+    - cron: "41 6,11 * * *"
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "The Advanced Sync run to bind (blank = catch-up over the last 30 hours)"
+        required: false
+        default: ""
+        type: string
+      run_attempt:
+        description: "That run's attempt (required with run_id)"
+        required: false
+        default: ""
+        type: string
+      write:
+        description: "Append to BigQuery? (default: read-only)"
+        required: false
+        default: false
+        type: boolean
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+jobs:
+  bind:
+    name: 🔏 Bind the publication evidence
+    if: >-
+      ${{ github.event_name == 'workflow_dispatch' || (
+        contains(fromJSON('["1", "true", "yes", "on"]'), vars.TFB_V6_BIND) && (
+          github.event_name == 'schedule' || (
+            github.event.workflow_run.conclusion == 'success' &&
+            github.event.workflow_run.head_branch == 'main' &&
+            github.event.workflow_run.head_repository.full_name == github.repository &&
+            contains(fromJSON('["schedule", "workflow_dispatch"]'), github.event.workflow_run.event)))) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install -r requirements.txt
+      - name: 🔏 Bind
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          TFB_V6_BIND: ${{ vars.TFB_V6_BIND || 'off' }}
+          DEFAULT_SPREADSHEET_ID: ${{ vars.DEFAULT_SPREADSHEET_ID }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          GITHUB_TOKEN: ${{ github.token }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          UPSTREAM_ID: ${{ github.event.workflow_run.id }}
+          UPSTREAM_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          INPUT_RUN_ID: ${{ github.event.inputs.run_id }}
+          INPUT_RUN_ATTEMPT: ${{ github.event.inputs.run_attempt }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+        run: |
+          ARGS=(--out v6_bind_publication.json)
+          case "$EVENT_NAME" in
+            workflow_run) ARGS+=(--trigger workflow_run --run-id "$UPSTREAM_ID" --run-attempt "$UPSTREAM_ATTEMPT" --write) ;;
+            schedule) ARGS+=(--trigger schedule --write) ;;
+            *)
+              ARGS+=(--trigger dispatch)
+              if [ -n "$INPUT_RUN_ID" ]; then ARGS+=(--run-id "$INPUT_RUN_ID" --run-attempt "$INPUT_RUN_ATTEMPT"); fi
+              if [ "$INPUT_WRITE" = "true" ]; then ARGS+=(--write); fi ;;
+          esac
+          python scripts/v6_bind_publication.py "${ARGS[@]}"

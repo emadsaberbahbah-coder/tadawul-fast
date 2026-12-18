@@ -563,6 +563,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # frozen rules of config/portfolio_evidence_v1.json 1.0.1. Research only: the history replay is diagnostic and the
     # forward record is held; nothing live reads it.
     ("portfolio_evidence", "1.0.2", "portfolio evidence"),
+    ("v6_bind_publication", "1.0.0", "v6 publication evidence (B1, diagnostic)"),
     # 2026-12-18 (new script, pinned on arrival): every buy the page gives held four weeks as a paper recommendation
     # (ChatGPT's P1 ruling: weekly formation, next open, no duplicate, no reset), measured net of costs against SPY
     # and RSP. Read only on the archive; nothing live reads it.
@@ -703,7 +704,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("collector_catchup", "1.0.0", "collector catch-up"),
     # 2026-12-08 (new script, pinned on arrival): NEW scripts/chain_dispatch.py 1.0.0 [BOT-CHAIN] - a
     # collector run the workflow token started dispatches the steps that follow it (TFB_CHAIN_DISPATCH).
-    ("chain_dispatch", "1.2.0", "chain dispatch"),   # 2026-12-08: 1.1.0 [SYNC-CHAIN] a sync the watchdog started chains the plan and three audits; 2026-12-18: 1.1.1 table only - sel_q4_seal.yml left out on purpose; 1.2.0 [SEL-Q4-CHAIN] it chains the trial sealer with the run's id and attempt
+    ("chain_dispatch", "1.2.1", "chain dispatch"),   # 2026-12-19: 1.2.1 table only - v6_bind_publication.yml left out on purpose; 2026-12-08: 1.1.0 [SYNC-CHAIN] a sync the watchdog started chains the plan and three audits; 2026-12-18: 1.1.1 table only - sel_q4_seal.yml left out on purpose; 1.2.0 [SEL-Q4-CHAIN] it chains the trial sealer with the run's id and attempt
     # 2026-11-28 (pin only): 1.12.0 -> 1.13.0 (the upside arm goes through the plan's own cash and sector checks).
     # 2026-11-28 (pin only): 1.13.0 -> 1.14.0 (TFB_PLAN_HONEST enforce: the record holds what lost, the best third first).
     # 2026-12-13 (pin only): 1.35.0 -> 1.35.1 [FILL-NOTE] (a pick bought after its plan day's last run is noted in its own column).
