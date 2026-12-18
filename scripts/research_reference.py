@@ -85,6 +85,8 @@ ENV: EODHD_API_KEY, GOOGLE_SHEETS_CREDENTIALS (the archive's service account), T
 TFB_BQ_DATASET, TFB_BQ_LOCATION, TFB_RESEARCH_REFERENCE, TFB_RESEARCH_EODHD_SHARE,
 TFB_RESEARCH_REFERENCE_MINUTES, GITHUB_RUN_ID, GITHUB_SHA.
 
+v1.0.1 (2026-12-18)  require a complete HTTP 200 before parsing a page. Log the actual status and
+                     preserve partial bytes in refused attempts. A partial [] cannot certify zero events.
 v1.0.0 (2026-12-17)  new. Before its first merge, ChatGPT's four corrections: year and layout checks
                      with the verified Treasury element names; split conflicts and malformed answers
                      quarantined; every page and attempt kept as original bytes; every provider attempt
@@ -96,6 +98,7 @@ import argparse
 import base64
 import datetime as _dt
 import hashlib
+from http.client import IncompleteRead
 import json
 import re
 import sys
@@ -112,7 +115,7 @@ import archive_symbol_deep as asd    # same folder: table, load and provider hel
 import capture_safety as cs          # same folder: a query read in full, the outage-proof table check
 import research_history as rh        # same folder: the bars' tables and small helpers
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "research_reference_v1.json"
@@ -270,12 +273,23 @@ class LiveSource:
                     return {"status": status, "body": b"", "http": http, "attempts": attempts, "budget_used": True}
                 return {"status": "deferred", "body": b"", "http": http, "attempts": [], "budget_used": True}
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
-            raw, outcome = b"", "error"
+            raw, outcome, http = b"", "error", None
             try:
                 with self.opener(req, timeout) as resp:
-                    raw = resp.read(self.max_bytes + 1)
-                http = 200
-                if len(raw) > self.max_bytes:
+                    http = getattr(resp, "status", None)
+                    if http is None and callable(getattr(resp, "getcode", None)):
+                        http = resp.getcode()
+                    headers = getattr(resp, "headers", None) or {}
+                    # HTTPMessage.items() also exposes duplicate length headers.
+                    fields = [(k.lower(), str(v).strip()) for k, v in headers.items()]
+                    lengths = [v for k, v in fields if k == "content-length"]
+                    partial = any(k == "content-range" for k, _ in fields)
+                    try:
+                        raw = resp.read(self.max_bytes + 1)
+                    except IncompleteRead as exc:
+                        raw, partial = exc.partial, True
+                if (http != 200 or partial or len(raw) > self.max_bytes
+                        or (lengths and lengths != [str(len(raw))])):
                     status, outcome = "unreadable", "rejected"
                 else:
                     try:

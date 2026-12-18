@@ -7,7 +7,7 @@
 #       C1 ruling, 17 Dec 2026: the Treasury's own feed is the primary bill
 #       source and the provider an independent cross-check; split events are
 #       kept as the provider gives them, apart from any derived factor).
-# scripts/research_reference.py v1.0.0 collects, from 2002, the Treasury's Daily
+# scripts/research_reference.py v1.0.1 collects, from 2002, the Treasury's Daily
 #       Treasury Bill Rates and the provider's bill rates, a year a request, and
 #       the provider's split events for every stock whose bars count, a name a
 #       request. Every attempt of every page is archived as the bytes that

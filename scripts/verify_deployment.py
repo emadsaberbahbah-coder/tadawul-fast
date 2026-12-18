@@ -530,7 +530,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # provider's, a cross-check) and the provider's split events, every answer archived as downloaded, in four
     # research tables (config/research_reference_v1.json). Data only: it ranks nothing, computes no factor or
     # return, reads no live decision and changes none.
-    ("research_reference", "1.0.0", "research reference collector"),
+    ("research_reference", "1.0.1", "research reference collector"),
     # 2026-12-17 (new script, pinned on arrival): step 3 - which provider codes are one security, by the frozen
     # conventions of config/research_identity_v1.json; every pair's verdict with its evidence and an episode for
     # every list name, bound to the reconcile publication and its exact inputs. Read only on the research tables;
