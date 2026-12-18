@@ -1,4 +1,4 @@
-"""research_reference 1.0.0 - the bill series and the split events beside the research history.
+"""research_reference 1.0.1 - the bill series and the split events beside the research history.
 
 Every symbol here is invented (ZQ...). No real share appears, nothing is ranked and no factor is computed.
 
@@ -287,6 +287,9 @@ def test_f4_conflicts_and_malformed_events_are_problems(text, why):
 
 # --------------------------------------------------------------------------- F5
 class Resp(io.BytesIO):
+    status = 200
+    headers = {}
+
     def __enter__(self):
         return self
 
@@ -607,9 +610,9 @@ def test_f13_limit_caps_each_part(monkeypatch):
 
 # --------------------------------------------------------------------------- F14
 def test_f14_pin_workflow_and_append_only_source():
-    assert rf.__version__ == "1.0.0"
+    assert rf.__version__ == "1.0.1"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_reference", "1.0.0",' in pins
+    assert '("research_reference", "1.0.1",' in pins
     src = (ROOT / "scripts" / "research_reference.py").read_text(encoding="utf-8")
     assert src.count("asd.load(") == 1 and src.count('disposition="WRITE_APPEND"') == 1
     for word in ("WRITE_TRUNCATE", "DELETE ", "TRUNCATE TABLE", "DROP TABLE", 'decode("utf-8", "replace")'):
@@ -828,3 +831,57 @@ def test_f16_treasury_entries_hold_one_properties_block_and_the_year_asked():
     assert problems == [] and len(rows) == 4
     with pytest.raises(ValueError):
         rf.parse_treasury_bills(feed(), 2024)
+
+
+@pytest.mark.parametrize("status,headers", [
+    (206, {"Content-Length": "2"}), (200, {"Content-Length": "7"}),
+    (200, {"Content-Length": "bad"}), (200, {"Content-Range": "bytes 0-1/20"}),
+    (None, {}), (503, {}), (204, {}),
+])
+def test_partial_or_unconfirmed_split_list_cannot_establish_no_events(status, headers):
+    def opener(req, timeout):
+        resp = Resp(b"[]")
+        resp.status, resp.headers = status, headers
+        return resp
+
+    src = rf.LiveSource(KEY, cfg(attempts=1), opener=opener)
+    ans = rf._one_page(src.splits("ZQA", "1990-01-01"))
+    assert ans["status"] in ("failed", "unreadable") and not ans["pages"]
+    assert ans["http"] == status and ans["attempts"][0]["http"] == status
+    assert ans["attempts"][0]["body"] == b"[]" and ans["attempts"][0]["outcome"] != "accepted"
+
+
+def test_incomplete_read_keeps_bytes_and_retries_only_the_failed_attempt():
+    import http.client
+
+    class Cut(Resp):
+        def read(self, n):
+            raise http.client.IncompleteRead(b"[]", 4)
+
+    complete = Resp(b"[]")
+    complete.headers = {"Content-Length": "2"}
+    responses = iter([Cut(), complete])
+    src = rf.LiveSource(KEY, cfg(attempts=2), opener=lambda *args: next(responses), sleep=lambda _: None)
+    src.gate = rf.Allowance(2)
+    ans = rf._one_page(src.splits("ZQA", "1990-01-01"))
+    assert ans["status"] == "ok" and ans["pages"] == [b"[]"] and src.gate.used == 2
+    assert [(a["http"], a["body"], a["outcome"]) for a in ans["attempts"]] == [
+        (200, b"[]", "rejected"), (200, b"[]", "accepted")]
+
+
+def test_partial_split_page_never_replaces_the_real_split_or_spends_ungranted_units():
+    full = b'[{"date":"2020-08-31","split":"4/1"}]'
+
+    def opener(req, timeout):
+        resp = Resp(b"[]" if src.gate.used == 1 else full)
+        resp.status = 206 if src.gate.used == 1 else 200
+        return resp
+
+    src = rf.LiveSource(KEY, cfg(attempts=2), opener=opener, sleep=lambda _: None)
+    src.gate = rf.Allowance(1)
+    ans = rf._one_page(src.splits("ZQA", "1990-01-01"))
+    assert src.gate.used == 1 and not ans["pages"] and ans.get("budget_used")
+    src.gate = rf.Allowance(2)
+    ans = rf._one_page(src.splits("ZQA", "1990-01-01"))
+    assert src.gate.used == 2 and ans["pages"] == [full]
+    assert [a["http"] for a in ans["attempts"]] == [206, 200]
