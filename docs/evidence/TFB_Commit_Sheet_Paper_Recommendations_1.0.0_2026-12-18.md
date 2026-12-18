@@ -260,3 +260,15 @@ The two suites are now in the repository as ChatGPT sent them, with byte-identic
 - Every run marker's time must agree with its run id before the latest run is chosen.
 
 Note: the content key changed, so no earlier committed key exists to reconcile; nothing has been recorded yet. Recording stays off.
+
+## 1.2.3 — Frozen benchmark returns against later halts
+
+This answers ChatGPT's note on d60314f5: "before activation, flag later benchmark halts that contradict frozen prices."
+
+A carried SPY or RSP return can lose its basis later. If a source now shows a verified halt (zero volume) on the episode's entry or end date, the return is withdrawn:
+- it is flagged `benchmark_conflict` and `stored_conflict`;
+- its value, source and excess are removed.
+
+The halted date is then kept in the episode's private, dated evidence, so a later clean bar cannot bring the return back. The stock's own result and the other benchmark are unchanged. A halt that does not fall on an endpoint changes nothing.
+
+Tests are in `tests/test_paper_bench_frozen_halt.py`: 4 tests, of which 2 fail on 1.2.2. All 166 paper and portfolio tests pass. Recording stays off.

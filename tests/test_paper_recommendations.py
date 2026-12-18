@@ -342,12 +342,12 @@ def test_pr10_workflow_pin_ci():
     run = wf.split("📌 Run", 1)[1]
     assert "ARGS=(--out paper_recommendations.json --universe)" in run       # no --write by default, scheduled or not
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("paper_recommendations", "1.2.2", "paper recommendations")' in pins and pr.__version__ == "1.2.2"
+    assert '("paper_recommendations", "1.2.3", "paper recommendations")' in pins and pr.__version__ == "1.2.3"
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_paper_recommendations.py \\") == 1
     for suite in ("test_paper_recommendations_review.py", "test_paper_lifecycle_45b.py",
                   "test_paper_publication_45b4e3e6.py", "test_paper_rank_review.py",
                   "test_paper_endpoint_evidence_4b21f4ee.py", "test_paper_freeze_4b21.py",
                   "test_paper_rank_consistency_4b21.py", "test_paper_halt_rotation_8b4b15e3.py",
-                  "test_restore_8b4.py"):
+                  "test_restore_8b4.py", "test_paper_bench_frozen_halt.py"):
         assert ci.count("tests/%s \\" % suite) == 1

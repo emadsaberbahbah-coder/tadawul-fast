@@ -1,6 +1,8 @@
 # =============================================================================
 # 📌 Paper Recommendations — every buy the page gives, held four weeks
 # =============================================================================
+# VERSION 1.2.3 (2026-12-18) -- a frozen benchmark return contradicted by a
+#       later verified halt is flagged and withdrawn. Recording OFF.
 # VERSION 1.2.2 (2026-12-18) -- ChatGPT's recheck of 8b4b15e3 and its candidate
 #       patch: dated halt evidence per role, mark floors, roster bound into
 #       the content key, run markers checked before restore. Recording OFF.
