@@ -803,3 +803,17 @@ def test_f12_publication_refuses_a_validation_that_is_not_unique(monkeypatch, tm
     vals.append(dict(vals[0]))
     code, _ = go(monkeypatch, tmp_path, w, "--write", now=NOW + dt.timedelta(hours=3))
     assert code == 1 and not w.table(rf.TABLE_RUNS)
+
+
+def test_f12_a_host_that_cools_during_collection_is_not_asked_again_that_sweep(monkeypatch, tmp_path):
+    w = World()
+    fed_urls = [e["url"] for e in rf.feed_registry(NOW)[1] if e["source_id"] == "federal_reserve_board"]
+    assert len(fed_urls) > 1
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0                   # validated: no reuse next sweep
+    for u in fed_urls:
+        w.special[u] = (429, b"", {"Retry-After": "600"})
+    w.urls.clear()
+    assert go(monkeypatch, tmp_path, w, "--write", now=NOW + dt.timedelta(hours=3))[0] == 0
+    asked = [u for u in w.urls if u in fed_urls]
+    assert len(asked) == 1                                                   # the first 429 cools the host
+    assert all(cov(w)[u]["status"] == "cooldown" for u in fed_urls)

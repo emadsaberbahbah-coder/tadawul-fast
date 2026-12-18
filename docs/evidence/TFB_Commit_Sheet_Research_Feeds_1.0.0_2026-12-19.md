@@ -161,6 +161,6 @@ The reviewer's second regression file `tests/test_research_feeds_review_a6851b26
 | R7, continuity | A predecessor revision's date is used only from a holder run that verifies. A vanished revision whose date cannot be proven makes the window `gap_possible`. |
 | R8, publication | <ul><li>A duplicated validation id is not a verified validation, so the endpoint is revalidated.</li><li>Before anything is published, every validation the run relies on must exist once, verify and, for a collected endpoint, have passed. Otherwise nothing is published.</li></ul> |
 
-- Five isolated F12 tests close the survivors: an unrepresentable wait, a UTC-overflow date, Atom rights, a duplicated id being revalidated, and publication refusing a non-unique validation.
-- One redundant branch (a cooldown check already made earlier in the same loop) was removed.
-- Feed tests: 138 pass (70 own and 68 review). Mutations of the new guards: 18 checked; all killed except the defensive "collected without a validation" check, which is unreachable and kept.
+- Six isolated F12 tests close the survivors: an unrepresentable wait, a UTC-overflow date, Atom rights, a duplicated id being revalidated, publication refusing a non-unique validation, and a host that cools during collection not being asked again in that sweep.
+- One redundant branch was removed: it repeated the cooldown check that the start of the same loop iteration already makes.
+- Feed tests: 139 pass (71 own and 68 review). Mutations of the new guards: 19 checked; all killed except the defensive "collected without a validation" check, which is unreachable and kept.
