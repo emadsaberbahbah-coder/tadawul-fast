@@ -1,6 +1,6 @@
 """scripts/score_v6_capture.py - the capture of the score v6 shadow protocol.
 
-VERSION 1.0.8 (2026-12-17)
+VERSION 1.0.9 (2026-12-18)
 
 WHAT IT IS
 config/score_v6_shadow_protocol_v1.json (frozen, v1.0.2) compares on paper a
@@ -94,6 +94,12 @@ parses into a non-empty list of dated bars (ChatGPT, 17 Dec): an answer with no
 timestamps, or whose closes are all null, is asked again instead of being
 accepted and failing later; metadata that is not an object is refused even
 when there are no timestamps; bars_shape never lets a parser error escape.
+1.0.9 (18 Dec): the three table specs carry the four parts that
+archive_symbol_deep.ensure_table unpacks (schema, partition field, clustering,
+description). 1.0.8 gave two, so the dry run of 17 Dec 16:33 UTC read every
+answer and then stopped before its first write ("not enough values to unpack").
+Window 1 forms on 31 Dec; without this its capture could not be stored. No rule,
+input or output changes.
 
 SEALING IS NOT ARMED (ChatGPT, 17 Dec)
 SEALING_ARMED is False. Inside an open window the collector takes only its
@@ -177,7 +183,7 @@ from capture_safety import (          # 1.0.4: one copy, shared with january_tes
     ny_moment, nyse_sessions, table_present)
 from capture_safety import is_nyse_session  # noqa: F401 - kept under this name for its tests
 
-__version__ = "1.0.8"
+__version__ = "1.0.9"
 
 TABLE_ATTEMPTS = "v6_capture_attempts"
 TABLE_RAW = "v6_capture_raw"
@@ -268,7 +274,16 @@ SCHEMA_NAMES = [
     _f("record", _S, "NULLABLE", "the record handed to the scorer (JSON)"),
     _f("detail", _S, "NULLABLE", "inputs, percentiles, families and peer paths from the scorer (JSON)"),
 ]
-TABLES = {TABLE_ATTEMPTS: (SCHEMA_ATTEMPTS, None), TABLE_RAW: (SCHEMA_RAW, None), TABLE_NAMES: (SCHEMA_NAMES, None)}
+# 1.0.9: (schema, partition field, clustering, description), the four parts archive_symbol_deep.ensure_table
+# unpacks. 1.0.8 gave two, and the first daily dry run that reached the write stopped on 17 Dec (run 50102314600).
+TABLES = {
+    TABLE_ATTEMPTS: (SCHEMA_ATTEMPTS, None, ["mode"],
+                     "Score v6 shadow: one row a capture (score_v6_capture.py); append-only"),
+    TABLE_RAW: (SCHEMA_RAW, None, ["capture_id", "grp"],
+                "Score v6 shadow: every provider answer as downloaded; append-only"),
+    TABLE_NAMES: (SCHEMA_NAMES, None, ["capture_id"],
+                  "Score v6 shadow: the funnel, inputs and books of every listed name; append-only"),
+}
 
 
 def _out(msg: str) -> None:

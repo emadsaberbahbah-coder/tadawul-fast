@@ -3,9 +3,11 @@
 """
 scripts/run_dashboard_sync.py
 ================================================================================
-TADAWUL FAST BRIDGE — DASHBOARD SYNC RUNNER (v6.76.0)
+TADAWUL FAST BRIDGE — DASHBOARD SYNC RUNNER (v6.76.1)
 ================================================================================
 PRODUCTION-HARDENED | ASYNC | NON-BLOCKING | COMPILEALL-SAFE | SCHEMA-FIRST
+
+v6.76.1 - preserve ISO time and offsets in Last Updated cells (2026-12-18)
 
 v6.76.0 - the portfolio leg names no holding and leaves no old row (2026-12-11)
 ================================================================================
@@ -2264,7 +2266,7 @@ except ModuleNotFoundError:  # direct ``python scripts/run_dashboard_sync.py``
 # Zero functions removed; additive only; every new behavior ENV-gated with
 # defaults preserving v6.44.1 byte-identically.
 # =============================================================================
-SCRIPT_VERSION = "6.76.0"
+SCRIPT_VERSION = "6.76.1"
 # v6.76.0 (2026-12-11) - HOLDINGS-MASK + PF-TAIL [the portfolio leg]:
 #   WHY: (1) the public run log named a holding in 6 of the last 29 syncs
 #   ("[OHLC-READBACK v6.41.0] My_Portfolio | ... | attr(1): <symbol>"), and
@@ -7709,12 +7711,7 @@ def _name_dedup_survivors(headers: list, rows_matrix: list, sym_i: int,
                 cur = str(row[cur_i] or "").strip().upper()
             ts = None
             if 0 <= stamp_i < len(row):
-                cell = row[stamp_i]
-                if isinstance(cell, str):
-                    cell = cell.strip().replace("T", " ")
-                ts = _parse_stamp_cell(cell)
-                if ts is not None and ts.tzinfo is not None:
-                    ts = ts.replace(tzinfo=None)
+                ts = _parse_stamp_cell(row[stamp_i], riyadh="riyadh" in hdr[stamp_i])
             ts = ts or datetime.min
             has_suffix = 1 if any(sym.endswith(suf) for suf in _SR_FAMILY_SUFFIXES) else 0
             nonblank = sum(1 for c in row if str(c or "").strip() != "")
@@ -13942,28 +13939,28 @@ def _col_idx_to_a1(idx0: int) -> str:
             return out
 
 
-def _parse_stamp_cell(v: Any) -> Optional[datetime]:
-    """One stamp cell -> naive datetime. Accepts Sheets date serials
-    (UNFORMATTED_VALUE numbers; epoch 1899-12-30) and 'YYYY-MM-DD[ HH:MM:SS]'
-    text prefixes. Anything else -> None; never raises."""
+def _parse_stamp_cell(v: Any, *, riyadh: bool = False) -> Optional[datetime]:
+    """Return naive UTC. Only unzoned values inherit the column's clock."""
+    from datetime import timedelta
+
     try:
         if isinstance(v, (int, float)) and not isinstance(v, bool):
-            f = float(v)
-            if 20000.0 < f < 80000.0:  # ~1954..2118: plausible date serial
-                base = datetime(1899, 12, 30)
-                from datetime import timedelta as _td
-                return base + _td(days=f)
-            return None
-        t = str(v or "").strip()
-        if len(t) >= 19:
-            try:
-                return datetime.strptime(t[:19], "%Y-%m-%d %H:%M:%S")
-            except Exception:
-                pass
-        if len(t) >= 10:
-            return datetime.strptime(t[:10], "%Y-%m-%d")
-        return None
-    except Exception:
+            if not 20000 < v < 80000:
+                return None
+            dt = datetime(1899, 12, 30) + timedelta(days=float(v))
+        else:
+            t = str(v or "").strip()
+            # An invalid timestamp must never degrade to a valid midnight.
+            if not re.fullmatch(
+                r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?"
+                r"(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?", t
+            ):
+                return None
+            dt = datetime.fromisoformat(t.replace("Z", "+00:00"))
+        if dt.tzinfo is not None:
+            return dt.astimezone(timezone.utc).replace(tzinfo=None)
+        return dt - timedelta(hours=3) if riyadh else dt
+    except (ValueError, TypeError, OverflowError):
         return None
 
 
@@ -13971,9 +13968,8 @@ def _page_newest_stamp_age_h(sheets: Any, spreadsheet_id: str,
                              sheet_name: str) -> Optional[float]:
     """v6.26.0: age in hours of the NEWEST data stamp on a page, read from
     its Last Updated column. Header row found by scanning the first 45 rows
-    for a row carrying both a Symbol column and a stamp header. Riyadh-
-    labeled stamps age against UTC+3, others against UTC (both naive; a
-    3h label error is immaterial vs a 30h threshold). Returns None on ANY
+    for a row carrying both a Symbol column and a stamp header. Explicit
+    offsets override the column clock. Returns None on ANY
     failure — an unreadable page must never escalate anything."""
     try:
         if sheets is None:
@@ -14004,14 +14000,12 @@ def _page_newest_stamp_age_h(sheets: Any, spreadsheet_id: str,
             return None
         newest: Optional[datetime] = None
         for r in vals:
-            dt = _parse_stamp_cell(r[0] if r else None)
+            dt = _parse_stamp_cell(r[0] if r else None, riyadh=riyadh)
             if dt is not None and (newest is None or dt > newest):
                 newest = dt
         if newest is None:
             return None
-        from datetime import timedelta as _td
-        now = _utc_now().replace(tzinfo=None) \
-            + (_td(hours=3) if riyadh else _td(0))
+        now = _utc_now().replace(tzinfo=None)
         return max(0.0, (now - newest).total_seconds() / 3600.0)
     except Exception:
         return None
@@ -14178,6 +14172,7 @@ def _page_symbol_stamps(sheets: Any, spreadsheet_id: str,
                     hdr_row = ri
                     sym_idx = low.index("symbol")
                     stamp_idx = ci
+                    riyadh = "riyadh" in cell
                     break
             if hdr_row >= 0:
                 break
@@ -14203,7 +14198,7 @@ def _page_symbol_stamps(sheets: Any, spreadsheet_id: str,
             if stamps and i < len(stamps) and stamps[i]:
                 cell = stamps[i][0]
             if sym not in out:
-                out[sym] = _parse_stamp_cell(cell)
+                out[sym] = _parse_stamp_cell(cell, riyadh=riyadh)
         return out or None
     except Exception:
         return None
