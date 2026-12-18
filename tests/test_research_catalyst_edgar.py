@@ -17,6 +17,7 @@ import base64
 import datetime as dt
 import gzip
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -128,6 +129,15 @@ class World:
                      "docs_run": r["documents_run"], "seen": r["first_seen_at"]}
                     for tb, rs in self.loads if tb == ce.TABLE_FILINGS for r in rs if r["edgar_run"] in runs]
             return out + list(self.state)
+        if "GROUP BY x.accession" in sql:              # earliest sighting per accession and run, any date
+            wanted = set(re.findall(r"'([0-9]{10}-[0-9]{2}-[0-9]{6})'", sql))
+            best = {}
+            for tb, rs in self.loads:
+                for r in rs:
+                    if tb == ce.TABLE_FILINGS and r["edgar_run"] in runs and r["accession"] in wanted:
+                        key = (r["accession"], r["edgar_run"])
+                        best[key] = min(best.get(key, r["first_seen_at"]), r["first_seen_at"])
+            return [{"k": a, "run": run, "seen": v} for (a, run), v in best.items()]
         if "run_trigger = 'schedule'" in sql:          # newest first, one page (LIMIT ... OFFSET ...)
             newest = sorted((r for r in runs_rows if r["run_trigger"] == "schedule"),
                             key=lambda r: (r["decided_at"], r["edgar_run"]), reverse=True)
@@ -524,6 +534,10 @@ def test_e7_the_reads_select_only_what_they_name():
         ce.sql_state("p", "d", ["2026-12-01' OR 1=1 --", "2026-12-17"])
     with pytest.raises(ce.Stop):
         ce.sql_state("p", "d", [])
+    with pytest.raises(ce.Stop):
+        ce.sql_sightings("p", "d", ["0009990001-26-000001' OR TRUE --"])
+    with pytest.raises(ce.Stop):
+        ce.sql_sightings("p", "d", [])
 
 
 # --------------------------------------------------------------------------- E8

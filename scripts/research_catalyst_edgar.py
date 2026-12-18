@@ -926,6 +926,18 @@ def sql_state(project: str, dataset: str, dates: Sequence[str]) -> str:
             f"WHERE x.index_date IN ({days})")
 
 
+def sql_sightings(project: str, dataset: str, accessions: Sequence[str]) -> str:
+    """R5: each run's earliest first_seen_at for these accessions on ANY filing date (failed and deferred rows
+    included); a sighting counts only through a run that verifies."""
+    if not accessions or any(not _ACC.fullmatch(a) for a in accessions):
+        raise Stop("a read this script does not make")
+    accs = ", ".join(f"'{a}'" for a in sorted(set(accessions)))
+    return (f"SELECT x.accession AS k, x.edgar_run AS run, "
+            f"FORMAT_TIMESTAMP({STAMP_SQL}, MIN(x.first_seen_at), 'UTC') AS seen "
+            f"FROM {_t(project, dataset, TABLE_FILINGS)} AS x JOIN {_t(project, dataset, TABLE_RUNS)} AS r "
+            f"USING (edgar_run) WHERE x.accession IN ({accs}) GROUP BY x.accession, x.edgar_run")
+
+
 def sql_recent_runs(project: str, dataset: str, offset: int = 0) -> str:
     """Scheduled runs, newest first, one page at a time: the newest that verifies is the forward checkpoint (R7)."""
     if not isinstance(offset, int) or offset < 0:
@@ -1177,6 +1189,7 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
     collected_now: Dict[str, Tuple[str, str]] = {}
     revisions_now: Dict[Tuple[str, str], bool] = {}
     attempted: Set[str] = set()
+    looked: Set[str] = set()
     budget = max_filings
     for day in todo:
         if day.isoformat() in final_days:
@@ -1195,11 +1208,20 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
         covering = bool(full.get("complete") and full.get("last_data") and full["last_data"] >= day.isoformat())
         sel, only_full, only_daily, mism = reconcile(dgroups, full["groups"] if covering else None,
                                                      day.strftime("%Y%m%d"))
+        fresh = sorted(a for a in sel if a not in looked)
+        if write and fresh:                         # R5: earlier verified sightings on any filing date
+            looked.update(fresh)
+            for i in range(0, len(fresh), 500):
+                for r in rq(sql_sightings(project, dataset, fresh[i:i + 500])):
+                    if r.get("seen") and trust(str(r.get("run"))):
+                        k = str(r.get("k"))
+                        seen[k] = min(seen.get(k, str(r["seen"])), str(r["seen"]))
         for a, e in sel.items():                    # R5: the earliest receipt of any index that listed it
             receipts = [got["retrieved_at"]] if a in dgroups else []
             if a in full["groups"] and full.get("complete"):     # R5: only an accepted quarterly index
                 receipts.append(full["at"])
             e["seen"] = min(receipts)
+            seen[a] = min(seen.get(a, e["seen"]), e["seen"])     # R5: every accepted listing, at once
         reconciled = covering and bool(idx["complete"])
         missing = len(only_full) if covering else None
         extra = len(only_daily) if covering else None

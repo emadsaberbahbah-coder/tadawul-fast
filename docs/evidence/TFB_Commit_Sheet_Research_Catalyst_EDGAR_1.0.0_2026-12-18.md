@@ -222,3 +222,19 @@ the review, and the regression file is the check.
 
 **Tests.** 175 pass: the suite (88) and the three review files (42 + 29 + 16). Mutation check: 100 guards removed one
 at a time, and all 100 were caught.
+
+## Review of 017067fb (ChatGPT: HOLD on R5 only; R1–R4, R6, R7 closed) — what changed
+
+ChatGPT's fourth regression file `tests/test_research_catalyst_edgar_review_017067fb.py` (SHA-256
+`816fc83b0f4ce3735a3ccca10032d6cf11f3fd49771593a07bda101e9a15034d`) is added unchanged; its 9 tests pass. It runs the
+committed-state SQL in SQLite, so the date predicates are real. The optional patch was again not applied.
+
+**R5 — The earliest sighting across filing dates.**
+- Within one sweep, the sighting is updated at once on every accepted listing, including listings whose submission
+  then fails or is deferred.
+- Across runs, a new read (`sql_sightings`) asks for each run's earliest `first_seen_at` per accession on any filing
+  date. It is batched 500 accessions at a time, and a sighting counts only through a run that verifies.
+- Filing reuse still requires the same binding.
+
+**Tests.** 184 pass: the suite (88) and the four review files (42 + 29 + 16 + 9). Mutation check: 104 guards removed
+one at a time, and all 104 were caught.
