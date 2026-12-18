@@ -348,13 +348,16 @@ def test_k5_the_read_back_selects_only_its_run():
 
 # --------------------------------------------------------------------------- K6 (review of f414424d)
 @pytest.mark.parametrize("headers,ok", [
-    ({"Transfer-Encoding": "chunked"}, True),                          # framed by http.client to the last chunk
+    ({"Transfer-Encoding": "chunked"}, False),                         # 1.0.0: Content-Length only (review 20d99556)
     ({"Transfer-Encoding": "chunked", "Content-Length": "5"}, False),  # two framings: ambiguous
     ({"Transfer-Encoding": "gzip, chunked"}, False),
+    ({"Transfer-Encoding": "identity", "Content-Length": None}, False),
     ({}, False),                                                        # no framing at all
 ])
 def test_k6_framing(headers, ok):
-    got = rc.fetch(rc.public_url(START, END), Opener(Resp(200, body([rec()]), headers)), lambda: NOW)
+    data = body([rec()])
+    headers = {k: (str(len(data)) if v is None else v) for k, v in headers.items()}      # None: the true length
+    got = rc.fetch(rc.public_url(START, END), Opener(Resp(200, data, headers)), lambda: NOW)
     assert got["ok"] is ok
 
 
@@ -367,7 +370,7 @@ def test_k6_two_lengths_are_refused():
     assert not got["ok"]
 
 
-def test_k6_a_chunked_stream_cut_short_is_refused():
+def test_k6_a_cut_stream_is_refused():
     from http.client import IncompleteRead
 
     class Cut(Resp):
@@ -386,15 +389,15 @@ def test_k6_the_credential_in_any_form_is_refused(form):
     elif form == "quoted":                                            # a key with characters a URL encodes
         special = "k+y/0=="
         data = body([rec(currency=urllib.parse.quote(special, safe=""))])
-        assert special.encode() not in data and rc.carries_secret(data, special)
+        assert special.encode() not in data and rc.carries_secret(data, special, rc.decode(data)[0])
         data = body([rec(currency=urllib.parse.quote(KEY, safe=""))])
     elif form == "parameter":
         data = body([rec(currency="see ?API_TOKEN=masked")])
     else:
         data = body([dict(rec(), **{KEY: 1})]).replace(KEY.encode(), ("\\u%04x" % ord(KEY[0]) + KEY[1:]).encode())
         assert KEY.encode() not in data
-    assert rc.carries_secret(data, KEY)
-    assert not rc.carries_secret(body([rec()]), KEY)
+    assert rc.carries_secret(data, KEY, rc.decode(data)[0])
+    assert not rc.carries_secret(body([rec()]), KEY, rc.decode(body([rec()]))[0])
 
 
 def test_k6_digest_keeps_null_apart_from_empty_and_requires_every_field():
