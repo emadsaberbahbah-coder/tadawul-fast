@@ -145,3 +145,17 @@ ChatGPT's third suite is `tests/test_research_daily_bulk_review_24633ad4.py`, by
   - Each run checks this, including look-only runs.
   - A commit row that is backdated, doubled, conflicting or edited stops the run.
 - **R12b: verification first.** A manifest receives its first commit row only after `verify_session` passes on it, however old the manifest is.
+
+## 1.0.4: ChatGPT's candidate patch on 2325d260
+
+ChatGPT's fourth review found one confidentiality issue and two problems with retry evidence. The tests were synthetic, and no real credential was exposed. ChatGPT also prepared the fix, which is applied exactly as written: `research_daily_bulk_2325d260_candidate.patch` (SHA-256 `eee4b9df952c1755…`).
+
+The suite `tests/test_research_daily_bulk_review_2325d260.py` (SHA-256 `c9c95b29249ccf7d…`) is added unchanged. 8 of its checks failed on 1.0.3. All 123 tests across the five suites now pass, matching ChatGPT's own count for the patch.
+
+- **Key echoes.** An answer that echoes the API key is withheld before it is parsed or stored. This covers the key written plain, URL-encoded or JSON-escaped, and any `api_token=` in the answer. The answer gets the status `credential_echo`, and only its size and SHA-256 are kept.
+- **Usage check.** The usage check no longer puts any provider or request text into the log.
+- **Cut-off errors.** When an HTTP error's read is cut off, the partial bytes are kept together with that error's status.
+- **Retry evidence.**
+  - Each attempt's bytes stay paired with that attempt's own status.
+  - Earlier attempts are kept as separate retry receipts (`<fetch_id>-try<n>`). They are evidence only and sit outside the manifest.
+  - Each charged attempt is counted once.

@@ -87,6 +87,14 @@ GATES (1.0.1: everything is OFF until switched on in words)
   R12a a commit row carries its own digest (commit_sha256) and is read back in full: exactly one per session, equal
      field by field to what was written, naming the session's manifest; a backdated, doubled or conflicting row stops.
   R12b a manifest gets its first commit row only after verify_session passes on it, however old it is.
+
+1.0.4 - ChatGPT's HOLD on 2325d260 and its candidate patch, applied as written
+  (tests/test_research_daily_bulk_review_2325d260.py; 8 failed on 1.0.3): an answer that echoes the API key - plain,
+  URL-encoded or JSON-escaped, or any "api_token=" - is withheld before it is parsed or stored (status
+  credential_echo; only its size and SHA-256 are kept); the usage check never puts provider text into the log; an
+  HTTP error whose read is cut keeps its partial bytes with its status; each attempt's bytes stay paired with that
+  attempt's own status, and earlier attempts are kept as separate retry receipts (<fetch_id>-try<n>) outside the
+  manifest, each charged attempt counted once.
 """
 from __future__ import annotations
 
@@ -113,7 +121,7 @@ import archive_market_series as ams  # noqa: E402  same folder: the BigQuery ses
 import archive_symbol_deep as asd    # noqa: E402  same folder: table, load, query and budget helpers
 import capture_safety as cs          # noqa: E402  same folder: the frozen NYSE calendar
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 
 KINDS = ("eod", "splits", "dividends")
 UNITS_PER_REQUEST = 100            # the provider counts a bulk request as 100 calls
@@ -426,51 +434,65 @@ class LiveSource:
             q["type"] = kind
         return f"{asd.EODHD_API}/eod-bulk-last-day/US?{urllib.parse.urlencode(q)}"
 
+    def _attempt(self, kind: str, day: str) -> Dict[str, Any]:
+        """One outcome. Keep response bytes paired with their own status, including partial errors."""
+        req = urllib.request.Request(self.url(kind, day),
+                                     headers={"User-Agent": asd.EODHD_UA, "Accept": "application/json"})
+        http, status, data = None, "failed", b""
+        try:
+            try:
+                response = self.opener(req, 300)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response as resp:
+                code = getattr(resp, "status", None)
+                if code is None and hasattr(resp, "getcode"):
+                    code = resp.getcode()
+                http = int(code) if code is not None else None
+                announced = (getattr(resp, "headers", None) or {}).get("Content-Length")
+                try:
+                    data = resp.read() or b""
+                except http_client.IncompleteRead as cut:
+                    data, status = bytes(cut.partial or b""), "partial"
+                else:
+                    if http == 206 or (announced is not None and
+                                       (not str(announced).strip().isdigit() or int(announced) != len(data))):
+                        status = "partial"
+                    else:
+                        status = "ok" if http == 200 else "http_error"
+        except Exception:  # noqa: BLE001 - transport details may include credentials
+            status = "failed"
+        # Apply before parsing, retry bookkeeping, text/base64 encoding or storage.
+        # The digest describes the withheld bytes, never an edited provider body.
+        if data:
+            forms = {self.token, urllib.parse.quote(self.token, safe=""), urllib.parse.quote_plus(self.token),
+                     json.dumps(self.token)[1:-1]}
+            if any(value and value.encode() in data for value in forms) or b"api_token=" in data.lower():
+                return {"status": "credential_echo", "http": http, "body": b"",
+                        "answer_bytes": len(data), "answer_sha256": sha(data)}
+        return {"status": status, "http": http, "body": data}
+
     def bulk(self, kind: str, day: str) -> Dict[str, Any]:
-        status, body, http, tries = "failed", b"", None, 0
+        answer: Dict[str, Any] = {"status": "budget", "http": None, "body": b"", "tries": 0}
+        earlier = []
         for attempt in range(self.attempts):
             if not self._may_call():
-                status = "budget" if tries == 0 else status
                 break
             if self.allowance is not None:
                 self.allowance -= UNITS_PER_REQUEST
-            tries += 1
-            req = urllib.request.Request(self.url(kind, day),
-                                         headers={"User-Agent": asd.EODHD_UA, "Accept": "application/json"})
-            try:
-                with self.opener(req, 300) as resp:
-                    code = getattr(resp, "status", None)
-                    if code is None and hasattr(resp, "getcode"):
-                        code = resp.getcode()
-                    headers = getattr(resp, "headers", None) or {}
-                    announced = headers.get("Content-Length") if hasattr(headers, "get") else None
-                    http = int(code) if code is not None else None
-                    try:
-                        body = resp.read()
-                    except http_client.IncompleteRead as cut:   # R9: keep what arrived
-                        body, status = bytes(cut.partial or b""), "partial"
-                        break
-                if http != 200:                              # R9: 206 or anything but a whole answer
-                    status = "partial" if http == 206 else "http_error"
-                    break
-                if announced is not None and str(announced).strip().isdigit() and int(announced) != len(body):
-                    status = "partial"
-                    break
-                status = "ok"
+            if answer["body"]:
+                earlier.append(answer)
+            answer = self._attempt(kind, day)
+            answer["tries"] = attempt + 1
+            if answer["status"] not in ("failed", "http_error") or answer["http"] in (400, 401, 402, 403, 404):
                 break
-            except Exception as exc:  # noqa: BLE001 - the error text can carry the request; only its code is kept
-                http = getattr(exc, "code", None)
-                if isinstance(exc, urllib.error.HTTPError):  # R9: an error answer's bytes are evidence too
-                    try:
-                        body = exc.read() or b""
-                    except Exception:  # noqa: BLE001
-                        body = b""
-                    status = "http_error"
-                    if http in (400, 401, 402, 403, 404):    # not worth another attempt
-                        break
+            if answer["body"]:
+                answer["received_at"] = stamp(self.clock())
             if attempt + 1 < self.attempts:
-                self.sleep(20.0 * (attempt + 1) if http == 429 else 2.0 * (attempt + 1))
-        return {"status": status, "body": body, "http": http, "tries": tries}
+                self.sleep((20.0 if answer["http"] == 429 else 2.0) * (attempt + 1))
+        if earlier:
+            answer["earlier"] = earlier
+        return answer
 
 
 def budget_check(token: str, planned: int, part: float, today: str,
@@ -479,8 +501,8 @@ def budget_check(token: str, planned: int, part: float, today: str,
     a counter dated after today, a missing or negative count or an unknown limit refuses."""
     try:
         user = asd.eodhd_get("user", {}, token, opener)
-    except Exception as exc:  # noqa: BLE001 - fail closed
-        return False, "the provider's usage is unreadable (" + asd._scrub(exc, token)[:100] + ")"
+    except Exception:  # noqa: BLE001 - never put provider or request text into the log
+        return False, "the provider's usage is unreadable"
     if not isinstance(user, dict):
         return False, "the provider's usage is unreadable"
     used, limit = _num(user.get("apiRequests")), _num(user.get("dailyRateLimit"))
@@ -494,9 +516,9 @@ def budget_check(token: str, planned: int, part: float, today: str,
             raise ValueError("not YYYY-MM-DD")
         when, now_day = _dt.date.fromisoformat(dated), _dt.date.fromisoformat(today)
     except (TypeError, ValueError):
-        return False, f"the provider's usage counter is dated {dated or 'nothing'}, not a real date"
+        return False, "the provider's usage date is invalid"
     if when > now_day:
-        return False, f"the provider's usage counter is dated {dated}, after today"
+        return False, "the provider's usage date is after today"
     note = ""
     if dated < today:
         used, note = 0.0, f"; counter dated {dated} not reset yet, not counted"
@@ -789,7 +811,24 @@ class LiveStore:
 def collect(source: Any, day: str, now_fn: Callable[[], _dt.datetime], run_id: str, commit: str,
             min_rows: int = MIN_EOD_ROWS) -> Dict[str, Any]:
     """Read the three answers of one session. Returns bodies (always), and rows when every answer is accepted."""
-    import base64
+    def receipt(answer: Dict[str, Any], fid: str, typ: str, result: str,
+                counts: Dict[str, int], attempts: int) -> Dict[str, Any]:
+        import base64
+        data = answer.get("body") or b""
+        try:
+            text = data.decode("utf-8") if data else None
+            b64 = None
+        except UnicodeDecodeError:
+            text, b64 = None, base64.b64encode(data).decode("ascii")
+        return {"fetch_id": fid, "session": day, "kind": typ, "status": result, "http": answer.get("http"),
+                "tries": attempts, "answer_bytes": answer.get("answer_bytes", len(data)),
+                "answer_sha256": sha(data) if data else answer.get("answer_sha256"), "body": text, "body_b64": b64,
+                "rows_in": counts.get("rows_in"), "rows_kept": counts.get("rows_kept"),
+                "rows_dropped": counts.get("rows_dropped"), "conflicts": counts.get("conflicts"),
+                "other_dates": counts.get("other_dates"), "fetched_at": answer.get("received_at") or stamp(now_fn()),
+                "script_version": __version__, "code_commit": commit or None, "run_id": run_id or None}
+
+    retries: List[Dict[str, Any]] = []
     bodies: List[Dict[str, Any]] = []
     rows: Dict[str, List[Dict[str, Any]]] = {}
     refused: Dict[str, str] = {}
@@ -812,19 +851,15 @@ def collect(source: Any, day: str, now_fn: Callable[[], _dt.datetime], run_id: s
         if status != "accepted":
             refused[kind] = status
         rows[kind] = kept
-        try:
-            text: Optional[str] = body.decode("utf-8") if body else None
-            b64 = None
-        except UnicodeDecodeError:
-            text, b64 = None, base64.b64encode(body).decode("ascii")
-        bodies.append({"fetch_id": fetch_id, "session": day, "kind": kind, "status": status, "http": ans.get("http"),
-                       "tries": int(ans.get("tries") or 0), "answer_bytes": len(body),
-                       "answer_sha256": sha(body) if body else None, "body": text, "body_b64": b64,
-                       "rows_in": counts.get("rows_in"), "rows_kept": counts.get("rows_kept"),
-                       "rows_dropped": counts.get("rows_dropped"), "conflicts": counts.get("conflicts"),
-                       "other_dates": counts.get("other_dates"), "fetched_at": stamp(now_fn()),
-                       "script_version": __version__, "code_commit": commit or None, "run_id": run_id or None})
-    return {"bodies": bodies, "rows": rows, "refused": refused, "tries": tries}
+        # Earlier error bodies are evidence only. Exactly three final receipts
+        # participate in the accepted manifest. Count each charged attempt once.
+        previous = 0
+        for prior in ans.get("earlier", []):
+            index = int(prior["tries"])
+            retries.append(receipt(prior, f"{fetch_id}-try{index}", kind, prior["status"], {}, index - previous))
+            previous = index
+        bodies.append(receipt(ans, fetch_id, kind, status, counts, int(ans.get("tries") or 0) - previous))
+    return {"bodies": bodies, "retry_bodies": retries, "rows": rows, "refused": refused, "tries": tries}
 
 
 CORE = ("session", "eod_fetch_id", "splits_fetch_id", "dividends_fetch_id", "eod_sha256", "splits_sha256",
@@ -1007,7 +1042,7 @@ def run(store: Any, source: Any, *, write: bool, now_fn: Callable[[], _dt.dateti
             refused += 1
         if not write:
             continue
-        store.append(TABLE_BODIES, got["bodies"])               # every answer is kept, refused ones too
+        store.append(TABLE_BODIES, got["bodies"] + got["retry_bodies"])
         if got["refused"]:
             _out(f"{day}: refused ({', '.join(f'{k} {v}' for k, v in sorted(got['refused'].items()))}); "
                  "no rows and no manifest written; the session stays due")

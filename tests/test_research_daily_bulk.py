@@ -1,4 +1,4 @@
-"""research_daily_bulk 1.0.3 - every US share's session, kept going forward.
+"""research_daily_bulk 1.0.4 - every US share's session, kept going forward.
 
 Every code here is invented (ZQ...). No real share appears, nothing is ranked and no return is measured.
 ChatGPT's review suite for 144d5039 (tests/test_research_daily_bulk_review_144d5039.py) imports the doubles below.
@@ -430,3 +430,4 @@ def test_b14_log_pin_workflow_and_append_only(capsys):
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_research_daily_bulk.py" in ci and "tests/test_research_daily_bulk_review_144d5039.py" in ci
     assert "tests/test_research_daily_bulk_review_a21f893e.py" in ci and "tests/test_research_daily_bulk_review_24633ad4.py" in ci
+    assert "tests/test_research_daily_bulk_review_2325d260.py" in ci

@@ -9,8 +9,9 @@
 # end-of-day, splits and dividends for the whole US exchange, one session at
 # a time; data only, write gate off by default; 1.0.1 and 1.0.2 add ChatGPT's
 # review suites tests/test_research_daily_bulk_review_144d5039.py,
-# tests/test_research_daily_bulk_review_a21f893e.py and, with 1.0.3,
-# tests/test_research_daily_bulk_review_24633ad4.py).
+# tests/test_research_daily_bulk_review_a21f893e.py,
+# tests/test_research_daily_bulk_review_24633ad4.py and, with 1.0.4,
+# tests/test_research_daily_bulk_review_2325d260.py).
 # VERSION 1.1.189 (2026-12-18) -- THE PLAN PAGE SAYS THE PICKS ARE UNPROVEN
 #
 # v1.1.189: run tests/test_tap_v1172_skill_unproven.py with the action plan's
@@ -2070,6 +2071,7 @@ jobs:
             tests/test_research_daily_bulk_review_144d5039.py \
             tests/test_research_daily_bulk_review_a21f893e.py \
             tests/test_research_daily_bulk_review_24633ad4.py \
+            tests/test_research_daily_bulk_review_2325d260.py \
             tests/test_research_registry.py \
             tests/test_score_v6_protocol.py \
             tests/test_score_v6_shadow.py \

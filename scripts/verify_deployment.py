@@ -502,7 +502,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # provenance and receipts in the manifest digest, a commit row as the cutoff evidence).
     # 1.0.2 -> 1.0.3 (ChatGPT's HOLD on 24633ad4: whole counter dates, bytes kept on HTTP errors and cut reads,
     # finite numbers only, commit rows with their own digest read back in full, verification before a first receipt).
-    ("research_daily_bulk", "1.0.3", "research daily bulk"),
+    # 1.0.3 -> 1.0.4 (ChatGPT's candidate patch on 2325d260: key echoes withheld, error bytes paired with their status,
+    # retry receipts kept apart).
+    ("research_daily_bulk", "1.0.4", "research daily bulk"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks
