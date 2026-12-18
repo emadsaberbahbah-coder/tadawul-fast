@@ -2,6 +2,10 @@
 """
 scripts/sheets_backoff.py - every request of a page job waits out the Sheets quota
 ==================================================================================
+VERSION 1.1.1 (2026-12-18) - optional strict_writes for Corporate Actions
+Only an actual HTTP 429 can retry a write in this mode. Error text cannot override the transport status.
+Other callers keep the existing policy.
+
 VERSION 1.1.0 (2026-12-06) - A READ IS TRIED AGAIN WHEN THE WORKBOOK IS BUSY [READ-RETRY]
 WHY (owner, Sun 6 Dec 2026 10:48 Riyadh: build the improvements of the morning's review). The Daily Plan run
 47608022196 (6 Dec 04:24 UTC) ended red at its first call: "ERROR: cannot open workbook: APIError [409]". Google
@@ -48,7 +52,7 @@ from typing import Any, Callable
 
 from scripts.sheets_quota import is_quota, is_server_transient
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 
 CLIENT_WAITS = (65.0, 65.0, 65.0)          # seconds before each further try; the quota is counted per minute
 CLIENT_JITTER = 20.0                       # plus up to this many seconds, so jobs that collided spread apart
@@ -96,7 +100,7 @@ def backoff_on() -> bool:
     return os.environ.get("TFB_SHEETS_BACKOFF", "").strip().lower() not in ("off", "0", "false", "no")
 
 
-def quota_http_client() -> Any:
+def quota_http_client(*, strict_writes: bool = False) -> Any:
     """A gspread HTTPClient subclass that waits out the per-minute quota (HTTP 429) on every request and tries
     again, at most len(CLIENT_WAITS) more times; 1.1.0: a READ (GET) that meets a passing conflict (409) or server
     fault (5xx) is tried again too, at most len(READ_WAITS) more times. Every other answer is raised at once."""
@@ -109,6 +113,10 @@ def quota_http_client() -> Any:
                 try:
                     return super().request(*args, **kwargs)
                 except Exception as e:  # noqa: BLE001 - re-raised unless it is a retried answer and tries remain
+                    if strict_writes and not is_read(args, kwargs):
+                        # gspread APIError.response is the response for this request.
+                        if getattr(getattr(e, "response", None), "status_code", None) != 429:
+                            raise
                     if is_quota(e):
                         if n >= len(CLIENT_WAITS):
                             raise
