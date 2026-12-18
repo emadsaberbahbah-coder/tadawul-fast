@@ -2,7 +2,10 @@
  * 32_Risk_Watch.gs
  * Emad Bahbah Financial Advisor - risk watch: an e-mail within minutes when a holding nears its stop or its target,
  * falls sharply, or sits exposed at the open
- * Version: 1.1.0 (2026-12-11)
+ * Version: 1.1.1 (2026-12-19)
+ *   1.1.1: [STOP-SIDE] the DROP alert names the stop's side of the price (backlog B7 of the 4 Dec audit). A stop above
+ *          the price read "-2.7% under the price"; it now reads "2.7% above the price: the stop is crossed". Text only.
+ *          Rollback: the 1.1.0 file.
  *   1.1.0: TWO THINGS THE WATCH DID NOT SAY (full review of 11 Dec 2026, item D4).
  *          [STOP-CHECK] A HOLDING WITH NO STOP AT THE BROKER. On 10 Dec a share bought in the session stood overnight
  *          with no stop order at the broker; the pages said so and no e-mail did. Before the open the watch skipped
@@ -88,7 +91,7 @@
  *          Rollback: TFB_RISK_WATCH = off, or tfbRemoveRiskWatchTrigger.
  * ES5 only; ASCII only.
  */
-var RW_VERSION = '1.1.0';   // lockstep with the header
+var RW_VERSION = '1.1.1';   // lockstep with the header
 
 var RW_ = {
   HANDLER: 'rwTick',
@@ -471,9 +474,18 @@ function rwEvaluateCore_(h, q, mkt, phase, lim, nowMs, hm) {
     var step = Math.floor(-chg / lim.drop_pct) * lim.drop_pct;
     out.push(rwAlert_('DROP' + rwF_(step, 0), sym, 1, tag + ' ' + rwPct_(chg) + ' today',
       sym + ': ' + rwPct_(chg) + ' today (' + rwF_(px) + ' now, ' + rwF_(q.prevClose) + ' at the last close)' + mktTxt + '.' +
-      (ref !== null && ref > 0 ? ' Its stop ' + rwF_(ref) + ' is ' + rwF_((1 - ref / px) * 100, 1) + '% under the price.' : ' No stop is known for it.')));
+      (ref !== null && ref > 0 ? ' Its stop ' + rwF_(ref) + rwStopSide_(ref, px) : ' No stop is known for it.')));
   }
   return out;
+}
+
+/* 1.1.1 [STOP-SIDE]: the DROP line said "is -2.7% under the price" when the stop was ABOVE the price (AX.US, 3 Dec
+ * 2026: stop 83.88, price 81.7). The direction word now follows the sign; a stop at or above the price says it is
+ * crossed and that the order has probably filled. */
+function rwStopSide_(ref, px) {
+  if (ref < px) return ' is ' + rwF_((1 - ref / px) * 100, 1) + '% under the price.';
+  if (ref === px) return ' is at the price: check the broker.';
+  return ' is ' + rwF_((ref / px - 1) * 100, 1) + '% above the price: the stop is crossed and the order has probably filled - check the broker.';
 }
 
 /* 1.1.0 [STOP-CHECK]: the Exit Plan's own word for the stop orders of one holding, when it is one of RW_STOP_WORDS_.

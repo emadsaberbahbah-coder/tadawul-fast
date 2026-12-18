@@ -49,7 +49,7 @@ def test_rw_v100_risk_watch_native_harness():
         pytest.skip("node is not installed")
     result = subprocess.run([node, str(HARNESS)], cwd=ROOT, capture_output=True, text=True, timeout=600)
     assert result.returncode == 0, result.stdout + result.stderr
-    assert result.stdout.rstrip().endswith("PASS 24/24"), result.stdout[-2000:]      # 19 of 1.0.0 and W19 to W23 of 1.1.0
+    assert result.stdout.rstrip().endswith("PASS 25/25"), result.stdout[-2000:]      # 19 of 1.0.0, W19 to W23 of 1.1.0, W24 of 1.1.1
 
 
 def _result(symbol, shares, entry, last, stop, target, atr_pct, broker, action="HOLD"):
@@ -184,7 +184,7 @@ def test_the_holiday_list_holds_the_repositorys_own():
 
 def test_source_says_what_it_does():
     src = SOURCE.read_text(encoding="utf-8")
-    assert " * Version: 1.1.0 (2026-12-11)" in src and "var RW_VERSION = '1.1.0';" in src      # moved by 1.1.0
+    assert " * Version: 1.1.1 (2026-12-19)" in src and "var RW_VERSION = '1.1.1';" in src      # moved by 1.1.0
     assert "everyMinutes(every)" in src and "EVERY_MIN: 5," in src
     # it sends e-mail and reads Yahoo; it calls nothing else
     assert src.count("UrlFetchApp.") == 1 and "UrlFetchApp.fetchAll(reqs)" in src
@@ -244,7 +244,7 @@ def test_v110_the_watch_reads_the_stop_check_word_the_exit_plan_writes():
 
 def test_v110_version_and_the_names_other_tests_hold():
     src = SOURCE.read_text(encoding="utf-8")
-    assert " * Version: 1.1.0 (2026-12-11)\n" in src and "var RW_VERSION = '1.1.0';" in src
+    assert " * Version: 1.1.1 (2026-12-19)\n" in src and "var RW_VERSION = '1.1.1';" in src
     assert "var RW_OFFER_RE_ = /the sale is the owner's manual decision/i;" in src      # tests/test_exit_plan_v1130_stop_check.py
     assert "/^HOLDINGS \\((\\d+)\\)/" in src                                          # tests/test_exit_plan.py
     assert "PROP_SKIP: 'TFB_RISK_WATCH_SKIP'" in src and "stale_runs: 3," in src and "stale_open_min: 15," in src
