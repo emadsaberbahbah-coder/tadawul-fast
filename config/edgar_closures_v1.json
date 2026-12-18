@@ -1,0 +1,37 @@
+{
+  "version": "edgar-closures-1.0.0",
+  "purpose": "Days on which EDGAR does not accept or disseminate filings. research_catalyst_edgar records these days as closed and never requests their daily index. A 404 is never read as a closure: an unlisted day without an index stays open and is retried.",
+  "covers": {"from": "2026-01-01", "through": "2027-12-31"},
+  "sources": {
+    "sec_calendar_2026": "https://www.sec.gov/submit-filings/filer-support-resources/edgar-calendar",
+    "sec_closure_2026_12_24": "https://www.sec.gov/submit-filings/edgar-news-announcements/edgar-will-be-closed-dec-24-2026-dec-25-2026",
+    "opm_2027": "https://www.opm.gov/policy-data-oversight/pay-leave/federal-holidays/"
+  },
+  "closed": {
+    "2026-01-01": ["New Year's Day", "sec_calendar_2026"],
+    "2026-01-19": ["Birthday of Martin Luther King, Jr.", "sec_calendar_2026"],
+    "2026-02-16": ["Washington's Birthday", "sec_calendar_2026"],
+    "2026-05-25": ["Memorial Day", "sec_calendar_2026"],
+    "2026-06-19": ["Juneteenth", "sec_calendar_2026"],
+    "2026-07-03": ["Independence Day (observed)", "sec_calendar_2026"],
+    "2026-09-07": ["Labor Day", "sec_calendar_2026"],
+    "2026-10-12": ["Columbus Day", "sec_calendar_2026"],
+    "2026-11-11": ["Veterans Day", "sec_calendar_2026"],
+    "2026-11-26": ["Thanksgiving Day", "sec_calendar_2026"],
+    "2026-12-24": ["Executive order closing federal agencies; EDGAR closed", "sec_closure_2026_12_24"],
+    "2026-12-25": ["Christmas Day", "sec_calendar_2026"],
+    "2027-01-01": ["New Year's Day", "opm_2027"],
+    "2027-01-18": ["Birthday of Martin Luther King, Jr.", "opm_2027"],
+    "2027-02-15": ["Washington's Birthday", "opm_2027"],
+    "2027-05-31": ["Memorial Day", "opm_2027"],
+    "2027-06-18": ["Juneteenth (observed)", "opm_2027"],
+    "2027-07-05": ["Independence Day (observed)", "opm_2027"],
+    "2027-09-06": ["Labor Day", "opm_2027"],
+    "2027-10-11": ["Columbus Day", "opm_2027"],
+    "2027-11-11": ["Veterans Day", "opm_2027"],
+    "2027-11-25": ["Thanksgiving Day", "opm_2027"],
+    "2027-12-24": ["Christmas Day (observed)", "opm_2027"],
+    "2027-12-31": ["New Year's Day 2028 (observed)", "opm_2027"]
+  },
+  "update_rule": "A new closure (a holiday year or an exceptional announcement) is a new version of this file and of its pin in research_catalyst_edgar.py; a day already recorded is never rewritten in place."
+}

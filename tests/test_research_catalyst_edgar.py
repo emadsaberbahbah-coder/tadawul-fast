@@ -111,19 +111,33 @@ class World:
         return Resp(200, body)
 
     def query(self, sql):
+        """The SQL this collector sends, answered from what was loaded: the committed state (final or closed days,
+        every filing row), the newest scheduled runs, and read-backs - documents with the payload hash BigQuery
+        would compute (LOWER(TO_HEX(SHA256(body_gz_b64))))."""
         self.sql.append(sql)
-        if "x.edgar_run = '" not in sql:
-            runs = {r["edgar_run"] for tb, rs in self.loads if tb == ce.TABLE_RUNS for r in rs}
-            out = [{"kind": "day", "k": r["index_date"], "run": r["edgar_run"]}
-                   for tb, rs in self.loads if tb == ce.TABLE_DAYS for r in rs if r["final"] and r["edgar_run"] in runs]
-            out += [{"kind": "filing", "k": r["accession"], "run": r["edgar_run"]}
-                    for tb, rs in self.loads if tb == ce.TABLE_FILINGS for r in rs
-                    if r["status"] == "complete" and r["edgar_run"] in runs]
+        runs_rows = [r for tb, rs in self.loads if tb == ce.TABLE_RUNS for r in rs]
+        runs = {r["edgar_run"] for r in runs_rows}
+        if "AS kind" in sql:
+            out = [{"kind": "day", "k": r["index_date"], "run": r["edgar_run"], "origins": r["filing_origins"],
+                    "final": r["final"], "closed": r["closed"], "cal": r["calendar_version"]}
+                   for tb, rs in self.loads if tb == ce.TABLE_DAYS for r in rs
+                   if (r["final"] or r["closed"]) and r["edgar_run"] in runs]
+            out += [{"kind": "filing", "k": r["accession"], "run": r["edgar_run"], "status": r["status"],
+                     "pairs": r["index_pairs"], "index_date": r["index_date"], "revision": r["revision_id"],
+                     "seen": r["first_seen_at"]}
+                    for tb, rs in self.loads if tb == ce.TABLE_FILINGS for r in rs if r["edgar_run"] in runs]
             return out + list(self.state)
+        if "run_trigger = 'schedule'" in sql:
+            newest = sorted((r for r in runs_rows if r["run_trigger"] == "schedule"), key=lambda r: r["decided_at"],
+                            reverse=True)
+            return [{"run": r["edgar_run"]} for r in newest[:ce.RECENT_RUNS]]
         run = sql.split("x.edgar_run = '")[1].split("'")[0]
         table = sql.split("`p.d.")[1].split("`")[0]
         out = [{k: (str(v) if isinstance(v, int) and not isinstance(v, bool) else v) for k, v in r.items()}
                for t, rows in self.loads if t == table for r in rows if r["edgar_run"] == run]
+        if ce.BODY_NOW in sql:
+            for r in out:
+                r[ce.BODY_NOW] = ce.rc.sha_text(r["body_gz_b64"]) if r.get("body_gz_b64") is not None else None
         return self.tamper(table, out) if self.tamper else out
 
     def load(self, s, p, d, loc, table, day, rows, run_id, **k):
@@ -313,8 +327,22 @@ def test_e4_parties_kept_apart():
 def test_e5_items_kept_and_priority_flagged():
     row, _ = ce.filing_rows(ACC1, entry(), ok(submission(ACC1, items=("1.01", "3.02", "9.01"))), LOG, "t",
                             lambda: NOW)
-    assert json.loads(row["items"]) == ["1.01", "3.02", "9.01"]
-    assert json.loads(row["priority_items"]) == ["1.01", "9.01"]
+    assert json.loads(row["items"]) == [{"item": "1.01", "text": None}, {"item": "3.02", "text": None},
+                                        {"item": "9.01", "text": None}]
+    assert json.loads(row["priority_items"]) == ["1.01", "9.01"] and row["header_layout"] == "tagged"
+
+
+@pytest.mark.parametrize("text, number", [
+    ("Results of Operations and Financial Condition", "2.02"),
+    ("Entry into a Material Definitive Agreement", "1.01"),
+    ("Departure of Directors or Certain Officers; Election of Directors; Appointment of Certain Officers: "
+     "Compensatory Arrangements of Certain Officers", "5.02"),
+    ("Temporary Suspension of Trading Under Registrant\u2019s Employee Benefit Plans", "5.04"),
+    ("Regulation FD Disclosure", "7.01"), ("Other Events", "8.01"), ("Financial Statements and Exhibits", "9.01"),
+    ("Something EDGAR has never published", None),
+])
+def test_e5_item_information_maps_to_official_numbers(text, number):
+    assert ce.item_number(text) == number
 
 
 def test_e6_timing_fields_apart():
@@ -397,12 +425,14 @@ def test_e7_a_filing_stored_on_an_open_day_is_not_read_again(monkeypatch, tmp_pa
     assert rows(w, ce.TABLE_DAYS)[-1]["final"]
 
 
-@pytest.mark.parametrize("damage", ["manifest", "documents", "duplicate"])
+@pytest.mark.parametrize("damage", ["manifest", "documents", "duplicate", "filing"])
 def test_e7_an_unverified_run_proves_nothing(monkeypatch, tmp_path, damage):
     w = standard_world()
     go(monkeypatch, tmp_path, w, "--write")
     if damage == "manifest":
         rows(w, ce.TABLE_RUNS)[0]["days"] = "[]"
+    elif damage == "filing":
+        rows(w, ce.TABLE_FILINGS)[0]["period"] = "19990101"
     elif damage == "documents":
         rows(w, ce.TABLE_DOCS)[0]["body_sha256"] = "0" * 64
     else:
@@ -488,7 +518,9 @@ def test_e7_the_reads_select_only_what_they_name():
     with pytest.raises(ce.Stop):
         ce.sql_readback("p", "d", ce.TABLE_DOCS, "ce-x' OR TRUE --")
     with pytest.raises(ce.Stop):
-        ce.sql_state("p", "d", "2026-12-01' OR 1=1 --", "2026-12-17")
+        ce.sql_state("p", "d", ["2026-12-01' OR 1=1 --", "2026-12-17"])
+    with pytest.raises(ce.Stop):
+        ce.sql_state("p", "d", [])
 
 
 # --------------------------------------------------------------------------- E8
@@ -508,3 +540,216 @@ def test_e8_completeness_is_proven():
     assert not fetch_with(Resp(200, z, {"Content-Encoding": "br"}))["ok"]
     assert not fetch_with(Resp(206, b"abc"))["ok"]
     assert not fetch_with(Resp(200, b"abc", {"Content-Length": "3", "Content-Range": "bytes 0-2/9"}))["ok"]
+
+
+# --------------------------------------------------------------------------- R1: genuine EDGAR headers (both layouts)
+FIX = ROOT / "tests" / "fixtures" / "edgar"
+GENUINE = {   # SEC Archives, 17 Dec 2026; headers only (company data) - see tests/fixtures/edgar/README.md
+    "0000939057-26-000326": ("8-K", "20261217", "20261216173234", {("FILER", "1010470", "8-K")}, ["5.04", "9.01"]),
+    "0001273348-26-000016": ("SCHEDULE 13D/A", "20261217", "20261217180212",
+                             {("SUBJECT-COMPANY", "733590", "SCHEDULE 13D/A"),
+                              ("FILED-BY", "1102238", "SCHEDULE 13D/A")}, []),
+}
+
+
+@pytest.mark.parametrize("acc", sorted(GENUINE))
+def test_r1_genuine_headers_read_the_same_in_both_layouts(acc):
+    form, filed, accepted, parties, items = GENUINE[acc]
+    txt = (FIX / f"{acc}.header.txt").read_text(encoding="latin-1")
+    sgml = (FIX / f"{acc}.hdr.sgml").read_text(encoding="latin-1")
+    a = ce.parse_header(txt[txt.index("<SEC-HEADER>"):])
+    b = ce.parse_header(sgml)
+    assert (a["layout"], b["layout"]) == ("colon", "tagged")
+    for h in (a, b):
+        f = h["fields"]
+        assert (f["ACCESSION-NUMBER"], f["TYPE"], f["FILING-DATE"], f["ACCEPTANCE-DATETIME"]) == \
+            ([acc], [form], [filed], [accepted])
+        assert {(p["role"], p["cik"], p["form"]) for p in h["parties"]} == parties
+        assert [ce.item_number(v) for v in f.get("ITEMS", [])] == items
+
+
+def genuine_submission(acc, docs):
+    """A genuine header followed by synthetic document blocks, PUBLIC DOCUMENT COUNT set to their number."""
+    txt = (FIX / f"{acc}.header.txt").read_text(encoding="latin-1")
+    txt = ce.re.sub(r"PUBLIC DOCUMENT COUNT:\t\t[0-9]+", f"PUBLIC DOCUMENT COUNT:\t\t{len(docs)}", txt)
+    body = "".join(f"<DOCUMENT>\n<TYPE>{t}\n<SEQUENCE>{q}\n<FILENAME>{fn}\n<TEXT>\n{x}\n</TEXT>\n</DOCUMENT>\n"
+                   for t, q, fn, x in docs)
+    return (txt + body + "</SEC-DOCUMENT>\n").encode("latin-1")
+
+
+def test_r1_genuine_8k_header_collects_end_to_end():
+    acc = "0000939057-26-000326"
+    body = genuine_submission(acc, [("8-K", "1", "form8k.htm", "<html><body>Blackout notice.</body></html>"),
+                                    ("EX-99.1", "2", "ex991.htm", "<p>Notice to directors.</p>")])
+    e = {"pairs": {("1010470", "8-K")}, "date": "20261217", "source": "daily"}
+    row, docs = ce.filing_rows(acc, e, ok(body), LOG, "2026-12-18T11:17:00.000000Z", lambda: NOW)
+    assert row["status"] == "complete", row["reason"]
+    assert row["header_layout"] == "colon" and json.loads(row["priority_items"]) == ["9.01"]
+    assert [i["item"] for i in json.loads(row["items"])] == ["5.04", "9.01"]
+    assert row["accepted_at"] == "2026-12-16T22:32:34.000000Z" and row["published_at"] == "2026-12-17"
+    assert [d["disposition"] for d in docs] == ["kept", "kept"]
+
+
+def test_r1_genuine_13d_header_binds_both_parties():
+    acc = "0001273348-26-000016"
+    body = genuine_submission(acc, [("SCHEDULE 13D/A", "1", "primary_doc.xml",
+                                     "<XML>\n<?xml version=\"1.0\"?><cover><amendmentNo>59</amendmentNo></cover>\n</XML>")])
+    e = {"pairs": {("733590", "SCHEDULE 13D/A"), ("1102238", "SCHEDULE 13D/A")}, "date": "20261217"}
+    row, docs = ce.filing_rows(acc, e, ok(body), LOG, "t", lambda: NOW)
+    assert row["status"] == "complete", row["reason"]
+    assert docs[0]["content_sha256"] != ce.rc.sha_text("raw|" + docs[0]["raw_sha256"])      # C14N, not raw
+    e["pairs"].add(("999999", "SCHEDULE 13D/A"))
+    assert ce.filing_rows(acc, e, ok(body), LOG, "t", lambda: NOW)[0]["status"] == "failed"
+
+
+def test_r1_combined_filing_pairs_follow_each_partys_form():
+    """A combined filing (SC TO-T with SC 13E3) is listed under two forms; each party's FILING VALUES names its own."""
+    head = ("<SEC-DOCUMENT>x\n<SEC-HEADER>x\n<ACCEPTANCE-DATETIME>20261021163745\n"
+            f"<ACCESSION-NUMBER>{ACC1}\n<TYPE>SC TO-T\n<PUBLIC-DOCUMENT-COUNT>1\n<FILING-DATE>20261217\n"
+            "<SUBJECT-COMPANY>\n<COMPANY-DATA>\n<CONFORMED-NAME>T\n<CIK>0000999002\n</COMPANY-DATA>\n"
+            "<FILING-VALUES>\n<FORM-TYPE>SC 13E3\n</FILING-VALUES>\n</SUBJECT-COMPANY>\n"
+            "<SUBJECT-COMPANY>\n<COMPANY-DATA>\n<CONFORMED-NAME>T\n<CIK>0000999002\n</COMPANY-DATA>\n"
+            "<FILING-VALUES>\n<FORM-TYPE>SC TO-T\n</FILING-VALUES>\n</SUBJECT-COMPANY>\n"
+            "<FILED-BY>\n<COMPANY-DATA>\n<CONFORMED-NAME>B\n<CIK>0000999001\n</COMPANY-DATA>\n"
+            "<FILING-VALUES>\n<FORM-TYPE>SC TO-T\n</FILING-VALUES>\n</FILED-BY>\n</SEC-HEADER>\n"
+            "<DOCUMENT>\n<TYPE>SC TO-T\n<SEQUENCE>1\n<FILENAME>to.htm\n<TEXT>\n<p>Offer</p>\n</TEXT>\n</DOCUMENT>\n"
+            "</SEC-DOCUMENT>\n")
+    rows = [("999002", "T", "SC 13E3", "20261217", ACC1), ("999002", "T", "SC TO-T", "20261217", ACC1),
+            ("999001", "B", "SC TO-T", "20261217", ACC1)]
+    e = dict(ce.selected(rows)[ACC1], source="daily")
+    assert e["form"] is None and e["forms"] == {"SC 13E3", "SC TO-T"}
+    row, _ = ce.filing_rows(ACC1, e, ok(head.encode()), LOG, "t", lambda: NOW)
+    assert row["status"] == "complete", row["reason"]
+    assert row["index_form"] == "SC 13E3|SC TO-T"
+
+
+# --------------------------------------------------------------------------- R7: the closure calendar
+def test_r7_calendar_is_pinned_and_names_the_announced_closure(tmp_path):
+    cal = ce.load_calendar()
+    assert {"2026-12-24", "2026-12-25", "2027-01-01"} <= cal["closed"] and cal["version"] == "edgar-closures-1.0.0"
+    bad = tmp_path / "c.json"
+    bad.write_bytes(ce.CALENDAR_PATH.read_bytes().replace(b"2026-12-24", b"2026-12-23"))
+    with pytest.raises(ce.Stop):
+        ce.load_calendar(bad)
+
+
+def test_r7_a_closed_day_is_never_requested_and_is_not_left_open(monkeypatch):
+    w = World()
+    install(monkeypatch, w)
+    closed = dt.date(2026, 12, 24)
+    res = ce.run(object(), "p", "d", "US", UA, [closed], write=True, opener=w.opener, sleep=lambda s: None,
+                 now_fn=lambda: NOW)
+    day = res["rows"][ce.TABLE_DAYS][0]
+    assert day["closed"] and day["outcome"] == "closed" and not day["final"] and not w.urls
+    assert res["open_days"] == []
+    w.urls.clear()
+    again = ce.run(object(), "p", "d", "US", UA, [closed], write=True, opener=w.opener, sleep=lambda s: None,
+                   now_fn=lambda: NOW)
+    assert again["rows"][ce.TABLE_DAYS] == []                  # recorded once under this calendar version
+
+
+def test_r7_a_404_is_absent_and_open_never_closed(monkeypatch):
+    w = World()
+    install(monkeypatch, w)
+    res = ce.run(object(), "p", "d", "US", UA, [DAY], write=True, opener=w.opener, sleep=lambda s: None,
+                 now_fn=lambda: NOW)
+    day = res["rows"][ce.TABLE_DAYS][0]
+    assert day["outcome"] == "absent" and not day["closed"] and res["open_days"] == [DAY.isoformat()]
+
+
+def test_r7_dispatch_backfill_is_never_carried(monkeypatch, tmp_path):
+    w = World()
+    install(monkeypatch, w)
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "workflow_dispatch")
+    ce.run(object(), "p", "d", "US", UA, [dt.date(2026, 12, 1)], write=True, opener=w.opener, sleep=lambda s: None,
+           now_fn=lambda: NOW)
+    assert rows(w, ce.TABLE_RUNS)[0]["run_trigger"] == "dispatch"
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    w.urls.clear()
+    go(monkeypatch, tmp_path, w, "--write")
+    assert not any("master.20261201" in u for u in w.urls)
+
+
+# --------------------------------------------------------------------------- R6: HTTP errors are statuses
+def test_r6_http_error_keeps_status_and_retry_after():
+    import io
+    import urllib.error
+    from email.message import Message
+
+    def op(req, timeout):
+        h = Message()
+        h["Retry-After"] = "30"
+        raise urllib.error.HTTPError(req.full_url, 429, "slow down", h, io.BytesIO(b""))
+    got = ce.fetch("https://www.sec.gov/x", UA, op, lambda: NOW)
+    assert got["http"] == 429 and got["retry_after"] == 30.0 and not got["ok"]
+
+
+def test_r6_a_429_without_retry_after_stops_before_the_next_request(monkeypatch):
+    import io
+    import urllib.error
+    from email.message import Message
+    w, calls = standard_world(), []
+
+    def op(req, timeout):
+        calls.append(req.full_url)
+        raise urllib.error.HTTPError(req.full_url, 429, "slow down", Message(), io.BytesIO(b""))
+    install(monkeypatch, w)
+    with pytest.raises(ce.Stop):
+        ce.run(object(), "p", "d", "US", UA, [DAY], write=False, opener=op, sleep=lambda s: None, now_fn=lambda: NOW)
+    assert len(calls) == 1
+
+
+# --------------------------------------------------------------------------- guards each proven by a failing case
+def test_g_gzip_member_checked_even_when_the_length_matches():
+    z = gzip.compress(b"hello", mtime=0)
+    for data in (z[:-2], z + b"x"):
+        assert not fetch_with(Resp(200, data, {"Content-Encoding": "gzip", "Content-Length": str(len(data))}))["ok"]
+
+
+def test_g_the_union_of_both_indexes_is_verified(monkeypatch):
+    d = DAY.strftime("%Y%m%d")
+    a, b = ("999001", "ONE", "8-K", d, ACC1), ("999002", "TWO", "8-K", d, ACC1)
+    w = World(daily={d: daily_index([a])}, full=full_index([a, b]), subs={ACC1: submission(ACC1)})
+    install(monkeypatch, w)
+    res = ce.run(object(), "p", "d", "US", UA, [DAY], write=False, opener=w.opener, sleep=lambda s: None,
+                 now_fn=lambda: NOW)
+    f = res["rows"][ce.TABLE_FILINGS][0]
+    assert json.loads(f["index_pairs"]) == [["999001", "8-K"], ["999002", "8-K"]] and f["status"] == "failed"
+
+
+def test_g_a_header_in_both_layouts_is_refused():
+    h = f"<SEC-HEADER>x\n<ACCESSION-NUMBER>{ACC1}\nACCESSION NUMBER:\t\t{ACC1}\n</SEC-HEADER>\n"
+    assert ce.parse_header(h)["why"] == "the header layout is not recognised"
+
+
+@pytest.mark.parametrize("change", [
+    (b"</SEC-DOCUMENT>\n", b"</SEC-DOCUMENT>\nmore\n</SEC-DOCUMENT>\n"),
+    (b"</TEXT>\n</DOCUMENT>\n<DOCUMENT>\n<TYPE>EX-99.1", b"</TEXT>\n<NOTE>x\n</DOCUMENT>\n<DOCUMENT>\n<TYPE>EX-99.1"),
+    (b"<FILENAME>ex991.htm", b"<FILENAME>main.htm"),
+    (b"</TEXT>\n</DOCUMENT>\n<DOCUMENT>\n<TYPE>EX-99.1", b"</TEXT>\n<DOCUMENT>\n<TYPE>EX-99.1"),
+], ids=["text-after-end", "junk-before-close", "same-filename", "missing-close"])
+def test_g_structure_faults_fail(change):
+    body = submission(ACC1)
+    assert body.count(change[0]) == 1
+    row, docs = ce.filing_rows(ACC1, entry(), ok(body.replace(*change)), LOG, "t", lambda: NOW)
+    assert row["status"] == "failed" and not docs
+
+
+def test_g_an_exception_in_a_submission_is_a_failed_row(monkeypatch):
+    def boom(body):
+        raise KeyError("x")
+    monkeypatch.setattr(ce, "parse_submission", boom)
+    row, docs = ce.filing_rows(ACC1, entry(), ok(submission(ACC1)), LOG, "t", lambda: NOW)
+    assert row["status"] == "failed" and "could not be read" in row["reason"] and not docs
+
+
+def test_g_xml_with_a_dtd_is_hashed_raw():
+    raw = b'<!DOCTYPE x [<!ENTITY e "v">]><x>&e;</x>'
+    assert ce.content_sha("a.xml", raw) == ("text", ce.rc.sha_text("raw|" + ce.rc.sha_bytes(raw)))
+
+
+def test_g_only_a_kept_document_has_a_body():
+    good = {"disposition": "kept", "body_sha256": "a", ce.BODY_NOW: "a"}
+    assert ce._bodies_match([good, {"disposition": "listed", "body_sha256": None, ce.BODY_NOW: None}])
+    assert not ce._bodies_match([{"disposition": "listed", "body_sha256": "a", ce.BODY_NOW: "a"}])
+    assert not ce._bodies_match([{"disposition": "kept", "body_sha256": "a"}])

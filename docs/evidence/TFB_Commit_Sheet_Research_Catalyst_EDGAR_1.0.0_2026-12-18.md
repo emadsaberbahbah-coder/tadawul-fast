@@ -84,3 +84,75 @@ no filer, accession or contact.
 `tests/test_research_catalyst_edgar.py` has 49 tests, all offline with invented filers and accessions. Mutation check:
 39 guards were removed one at a time, and 38 were caught. The survivor is the SQL join to run rows in the state
 read, which is layered behind run verification.
+
+## Review of 335ae6cc (ChatGPT: HOLD, R1–R7) — what changed
+
+ChatGPT's regression file `tests/test_research_catalyst_edgar_review_335ae6cc.py` (SHA-256
+`826aeba3458983b4c4543e7889c07cdc98937cd2762ac6ef4e0762bac3fc4fef`) is added unchanged; its 42 tests pass. The fake
+archive in `tests/test_research_catalyst_edgar.py` was taught the new reads (the state's new columns, the newest
+scheduled runs, and the payload hash BigQuery computes), as the file asks.
+
+**R1 — The real header.** The public `.txt` uses colon fields and indented party blocks, unlike `.hdr.sgml`. Both
+layouts are read. ITEM INFORMATION descriptions map to official item numbers, and the description is kept. FILER,
+FILED BY and SUBJECT COMPANY stay apart, each with its own FILING VALUES form type. Genuine headers of an 8-K and a
+SCHEDULE 13D/A are kept in both layouts under `tests/fixtures/edgar` (provenance and hashes in its README) and must
+read identically. Document bodies are not stored: one ran to 143 KB, and the other names private individuals with
+their telephone numbers.
+
+**Supersession of `index.json` (accepted by ChatGPT).** The frozen conventions say a filing is verified when
+"index.json lists it". This collector does not read `index.json`. The complete submission's own `<DOCUMENT>`
+inventory, checked against its own PUBLIC DOCUMENT COUNT and header, replaces that clause for path 1.
+`config/research_catalysts_v1.json` is not edited, and its pin is unchanged. The substitution is recorded in the
+script's docstring (E3), in this sheet, and in the review record.
+
+**R2 — Integrity.**
+- Structure checks:
+  - The first document must be a non-blank primary document of the submission's own type.
+  - Each block names exactly one TYPE, SEQUENCE and FILENAME, and all are unique.
+  - Blocks open and close in balance, with nothing after `</SEC-DOCUMENT>`.
+  - CRLF submissions read with their bytes unchanged.
+- Failed rows, not crashes: an impossible acceptance time, a non-ASCII digit count, or any unreadable submission
+  becomes a failed row, and the sweep continues.
+- Canonical content: HTML by its visible text, plain text with whitespace collapsed, XML by C14N 2.0 (the `<XML>`
+  wrapper removed, DTDs refused), and the raw block otherwise. A changed figure or attribute now changes the revision.
+
+**R3 — Bindings.**
+- An accession's binding is its filing date plus every (CIK, form) pair the index lists. Reconciliation compares
+  bindings, not accession sets.
+- No lexical choice of form: a combined filing (SC TO-T with SC 13E3, eight in Q4 2026) is verified pair by pair
+  against its parties.
+- A full index cannot certify a day if it has an impossible date or a row dated after its own Last Data Received.
+  The real Q4 index checked clean (246,747 rows, latest date equals Last Data Received).
+- A stored filing is reused only for the same binding.
+
+**R4 — Payload and dependencies.**
+- Document read-backs, at publication and at verification, select metadata plus
+  `LOWER(TO_HEX(SHA256(body_gz_b64)))`. No body crosses BigQuery's 20 MB result-row limit, and a replaced, removed
+  or injected body is caught, NULLs included.
+- A final day records `[accession, run, revision]` for every filing it reused. It is trusted only while those runs
+  verify.
+- The run row's `edgar_run` is compared at read-back.
+
+**R5 — Evidence of timing.**
+- `first_seen_at` is the receipt of the index that listed the accession: the full index for full-only accessions.
+- It is never later than the earliest verified sighting of an earlier run, failed downloads included.
+- Day rows keep the daily and the quarterly index attempt logs.
+
+**R6 — HTTP.**
+- `HTTPError` is a status, so a 404 is absent once and not retried.
+- A 429, or any Retry-After, pauses every later request. A 429 without one (the SEC's ten-minute block) or a pause
+  over 120 s stops the run.
+- gzip needs one whole member and either one matching Content-Length or a completed chunked transfer. Conflicting,
+  duplicated or unsupported framing is refused.
+
+**R7 — Calendar and carry-over.**
+- `config/edgar_closures_v1.json` (version `edgar-closures-1.0.0`, SHA-256 pinned) lists official closures, including
+  the SEC's announced closure of 24 December 2026. 2027 dates come from OPM until the SEC posts its calendar.
+- A closed day is recorded once per calendar version and never requested. A 404 is never read as a closure.
+- Each run records its open days and its trigger. Scheduled runs carry the open days of the latest verified scheduled
+  run, oldest first and at most 40 a run; the rest stay listed.
+- Dispatch backfills are never carried.
+
+**Tests.** The suite (79 tests) and the review file (42) pass together: 121 tests. Mutation check on the
+reworked collector: 76 guards removed one at a time, and all 76 were caught. Every survivor of the first pass was
+given a test that fails without its guard.
