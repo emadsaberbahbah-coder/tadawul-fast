@@ -1,9 +1,9 @@
 {
   "name": "research_duplicates",
   "version": "1.0.0",
-  "status": "proposed - to be frozen on ChatGPT's agreement, before any historical formation is processed",
+  "status": "frozen 2026-12-18 on ChatGPT's ruling of commit 74a9ff5b (amendments D1-D6 applied); no code consumes it yet",
   "registered": "2026-12-18",
-  "rulings": "ChatGPT, 18 Dec 2026: Q1 unlinked byte-identical duplicates - quarantine both sides of a sufficiently established overlapping duplicate candidate until resolved, propagated through verified links; B (count once, alphabetical) and C (as is) as separate sensitivities only; withhold clearance where the unresolved identity could change membership. Q2 the exact duplicate screen below, versioned prospectively.",
+  "rulings": "ChatGPT, 18 Dec 2026: Q1 unlinked byte-identical duplicates - quarantine both sides of a sufficiently established overlapping duplicate candidate until resolved, propagated through verified links; B (count once, alphabetical) and C (as is) as separate sensitivities only; withhold clearance where the unresolved identity could change membership. Q2 the exact duplicate screen below, versioned prospectively. Freeze ruling (18 Dec 2026, on 74a9ff5b): keep 63 sessions, 37 minimum, 50 high priority, exact FLOAT64 equality and treatment A; D1-D6 below; query sequence C.",
   "why": "Read-only screen of 18 Dec 2026 (tier 1, close >= 5, single-day dollar volume as a proxy): on 2008-06-30, 2014-06-30, 2019-06-28 and 2024-06-28, 29, 42, 24 and 11 groups of codes with byte-identical bars held two or more top-1500 seats (32, 45, 27 and 11 extra seats); identity's ISIN grouping covers only part of them (a code without ISIN, or two ISINs). One security counted twice takes two seats and double-weights itself in an equal-weight book.",
   "screen": {
     "when": "at each formation of research_volume (the last stored SPY session of each month, December 2004 to October 2026), separately for MAIN and WIDE",
@@ -14,19 +14,65 @@
     "compare": "raw open, high, low and close and the provider's stored volume, as exact stored numeric values (FLOAT64 equality; no tolerance)",
     "shared": "a session on which both securities have a valid observation",
     "exact_duplicate_candidate": "every shared observation is equal in all five values, the formation date is shared, and at least 37 sessions are shared",
-    "priority": {"high": "50 to 63 shared sessions", "review": "37 to 49 shared sessions (two names trading on at least 50 of the same 63 sessions can share as few as 37)"},
-    "not_a_candidate": ["one mismatching shared observation (it removes the exact-duplicate classification; it does not invalidate other identity evidence)", "fewer than 37 shared sessions", "an isolated matching day"]
+    "priority": {
+      "high": "50 to 63 shared sessions",
+      "review": "37 to 49 shared sessions (two names trading on at least 50 of the same 63 sessions can share as few as 37)"
+    },
+    "not_a_candidate": [
+      "one mismatching shared observation (it removes the exact-duplicate classification; it does not invalidate other identity evidence)",
+      "fewer than 37 shared sessions",
+      "an isolated matching day"
+    ],
+    "missing_fields": "D1: open, high and low are nullable in the archive. A shared session where a compared field is missing on either side and no other field mismatches is INDETERMINATE: it is counted apart, never silently discarded; a pair whose shared sessions all match or are indeterminate, with at least 37 shared sessions, is an indeterminate duplicate candidate - it requires review and withholds clearance",
+    "counts": "per pair: shared sessions, equal sessions, mismatching sessions and indeterminate sessions, counted separately"
   },
   "treatment": {
     "primary": "A (Q1): both securities of every exact duplicate candidate pair, and every security joined to them by such pairs at the same formation (the connected component), are quarantined at that formation: no liquidity figure, never ranked, never given zero; they are contenders, so the formation's membership is not clear while any remains.",
     "propagation": "through verified links: a quarantined security's linked codes are the same security and carry its state",
-    "resolution": "an identity publication that links the two (a verified ISIN match, or an official notice consumed by identity) makes them one security; until then the quarantine stands",
-    "never": ["listing status or delisting known later", "observations after the formation date", "a representative chosen by later information", "summing volumes"]
+    "resolution": "D4: verified identity links collapse the securities concerned, and the screen runs again on the result; proof of distinct issuers alone does not validate copied price histories",
+    "never": [
+      "listing status or delisting known later",
+      "observations after the formation date",
+      "a representative chosen by later information",
+      "summing volumes"
+    ],
+    "components": "D2: connected components are built independently for MAIN and WIDE from pairs whose two securities are both in that universe - a tier-2 intermediary cannot quarantine two MAIN securities",
+    "time": "D3: the quarantine applies at the affected formation; unresolved evidence is preserved across runs; a later mismatch cannot retrospectively clear an earlier formation (decisions at a formation use only observations up to it)",
+    "holdings": "D6: a quarantine never erases an existing holding, manufactures an exit, resets an exit clock or releases cash"
   },
   "sensitivities": {
     "B": "each component counted once, represented by its alphabetically first canonical code - reported apart, never published as membership",
-    "C": "as is (every code its own seat) with the number of extra seats - reported apart, never published as membership"
+    "C": "as is: each existing identity security counted once; extra seats = the sum over components of max(0, selected_in_component - 1) - reported apart, never published as membership (D5)",
+    "clearance": "B and C never grant clearance (D5)"
   },
-  "report": ["candidate pairs and components per formation and universe, by priority", "quarantined securities and the members they could displace", "the B and C sensitivities as counts", "no symbol or ISIN in logs"],
-  "tests_required": ["missing-ISIN pair", "conflicting-ISIN pair", "two otherwise eligible names with exactly 37 shared observations", "a one-day coincidence", "an isolated mismatch", "a chain A-B-C with an A-C mismatch", "an earlier alias retained by the vendor", "a gap longer than 60 days", "reuse of one ticker by a new issuer", "price-history continuity tested independently of legal identity"]
+  "report": [
+    "candidate pairs and components per formation and universe, by priority",
+    "quarantined securities and the members they could displace",
+    "the B and C sensitivities as counts",
+    "no symbol or ISIN in logs"
+  ],
+  "tests_required": [
+    "missing-ISIN pair",
+    "conflicting-ISIN pair",
+    "two otherwise eligible names with exactly 37 shared observations",
+    "a one-day coincidence",
+    "an isolated mismatch",
+    "a chain A-B-C with an A-C mismatch",
+    "an earlier alias retained by the vendor",
+    "a gap longer than 60 days",
+    "reuse of one ticker by a new issuer",
+    "price-history continuity tested independently of legal identity",
+    "49 and 50 shared sessions (the priority boundary)",
+    "nullable open, high or low (indeterminate)",
+    "a cross-tier component (MAIN untouched by a tier-2 intermediary)",
+    "historical decisions unchanged after future observations are appended",
+    "the shortlist agrees with the exhaustive comparison"
+  ],
+  "query": [
+    "select every candidate that passes the non-ranking eligibility at the formation",
+    "shortlist pairs with identical formation-date close and stored volume, security_id_1 < security_id_2",
+    "read both securities' picked observations over the 63 sessions",
+    "join by session first, then count shared sessions, mismatches and incomplete (indeterminate) comparisons separately - a matching-only join would hide mismatches",
+    "build components independently by universe and apply treatment A before ranking"
+  ]
 }
