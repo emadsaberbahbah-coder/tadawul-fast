@@ -540,10 +540,18 @@ def test_l3_the_report_masks_the_portfolio_results_own_warnings_and_error():
 
 # ============================================ R: the production leg and run =====
 def names(symbol: str, text: str) -> bool:
-    """True when `text` names `symbol` as a token - the masker's own rule (test_m1b): a code inside a longer number,
-    a decimal or another word is not that code. A bare substring check failed CI on 18 Dec 2026 (run 50226430345):
-    the report's unrounded "duration_ms": 16.336000007777 holds the digits 7777 by chance."""
-    return re.search(r"(?<![A-Za-z0-9_.])" + re.escape(symbol) + r"(?![A-Za-z0-9_]|\.\d)", text) is not None
+    """Check the synthetic holdings independently of the production masker.
+    A duration such as 16.336000007777 must not trip the numeric-code check.
+    """
+    # M1. A full exchange-qualified symbol can occur in a filename or in mixed case.
+    forms = [symbol] if "." in symbol else [s for s in THREE if s.startswith(symbol + ".")]
+    for full in forms:
+        if re.search(r"(?<![A-Za-z0-9])" + re.escape(full) + r"(?![A-Za-z0-9])", text, re.I):
+            return True
+    # M1b. A bare code stands alone, outside a date, decimal or other symbol.
+    return symbol.isalnum() and re.search(
+        r"(?<![A-Za-z0-9._-])" + re.escape(symbol) + r"(?![A-Za-z0-9_-]|\.[A-Za-z0-9])", text
+    ) is not None
 
 
 def test_r0_the_leak_check_matches_tokens_not_digits_inside_numbers():
@@ -551,6 +559,19 @@ def test_r0_the_leak_check_matches_tokens_not_digits_inside_numbers():
     assert names("QQAA", "no data for QQAA (provider)") and names("7777.SR", "x 7777.SR y")
     for text in ('"duration_ms": 16.336000007777,', "0.7777", "17777", "77770", "7777.5ms", "XQQAA", "QQAAX"):
         assert not names("7777", text) and not names("QQAA", text), text
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("report_QQAA.US.json", True), ("[qqaa.us]", True), ("QqBb.Us (open)", True),
+    ("price_7777.SR", True), ("requested=7777", True), ("[7777.SR]", True),
+    ("QQAA (provider)", True), ('"duration_ms": 16.336000007777', False),
+    ("0.7777", False), ("7777-12-11", False), ("2026-7777", False),
+    ("QQAA-B", False), ("QQAA.L", False), ("QQAA.USD", False), ("7777.SRX", False),
+    ("QQAA_ROWS", False), ("17777.SR", False), ("xQQAA.US", False), ("qqaa", False),
+])
+def test_r0b_public_check_obeys_m1_and_m1b(text, expected):
+    # Independent expected values. A broken production masker must not weaken this test.
+    assert any(names(s, text) for s in THREE + ["QQAA", "QQBB", "7777"]) == expected
 
 
 READBACK = {"TFB_SYNC_OHLC_PREWRITE": "1", "TFB_SYNC_OHLC_READBACK": "1"}
@@ -562,7 +583,7 @@ def test_r1_the_10_dec_line_names_no_holding(monkeypatch, public_log):
     assert result.status == "success" and book.symbols() == THREE
     line = next(l for l in public_log.getvalue().splitlines() if "[OHLC-READBACK v6.41.0] My_Portfolio" in l)
     assert line.endswith("status=MATCHED | attr(3): [holding], [holding], [holding]"), line
-    public = public_log.getvalue() + json.dumps(result.to_dict())
+    public = "\n".join((public_log.getvalue(), json.dumps(result.to_dict())))
     for symbol in THREE + ["QQAA", "QQBB", "7777"]:
         assert not names(symbol, public), symbol
     # the names stay where they are private: the workbook's _Run_Log row of the same read-back
@@ -648,7 +669,7 @@ def test_r3_the_portfolio_run_leaves_nothing_public_that_names_a_holding(tmp_pat
     assert "[HOLDINGS-MASK v6.76.0] on | scope=every line of this run" in log
     assert "attr(2): [holding], [holding]" in log and "cleared sheet rows 4; remaining=0" in log
     assert json.loads(report)["results"][0]["status"] == "success"
-    public = log + report + out.out + out.err
+    public = "\n".join((log, report, out.out, out.err))
     for symbol in THREE + ["QQAA", "QQBB", "7777"]:
         assert not names(symbol, public), symbol
     assert any(BB in str(row[5]) for row in book.runlog)             # the workbook's own log names what was cleared
