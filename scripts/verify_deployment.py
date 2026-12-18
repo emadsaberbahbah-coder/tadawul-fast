@@ -545,7 +545,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-18 (new script, pinned on arrival): every buy the page gives held four weeks as a paper recommendation
     # (ChatGPT's P1 ruling: weekly formation, next open, no duplicate, no reset), measured net of costs against SPY
     # and RSP. Read only on the archive; nothing live reads it.
-    ("paper_recommendations", "1.2.2", "paper recommendations"),
+    ("paper_recommendations", "1.2.3", "paper recommendations"),
     # 2026-12-18 (new script, pinned on arrival): track A of the research registry - the fund-bar, bill and
     # implementation checks (no return), then the one run of the four Protection rules (A1, A3, A5, A6) once a
     # published check report is accepted, under registry 1.0.4 (config/research_registry_v1_0_4.json, the dated

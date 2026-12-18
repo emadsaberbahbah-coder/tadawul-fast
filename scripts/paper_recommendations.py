@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/paper_recommendations.py - every buy the page gives, held as a paper recommendation for four weeks.
 
-VERSION 1.2.2 (2026-12-18)
+VERSION 1.2.3 (2026-12-18)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: "if there is a recommendation to buy it will not disappear after one day; also we
@@ -64,6 +64,10 @@ stops. Restoring needs exactly one run row for the last run; a recorded run with
 too. A capture's unverified flag survives restoration. A pick is ranked on its matched universe value (exact ties), so
 it cannot beat itself. The universe's eligibility handles same-snapshot conflicts like the labels.
 
+1.2.3 - ChatGPT's note on d60314f5 ("before activation, flag later benchmark halts that contradict frozen prices"):
+a carried SPY / RSP return whose entry or end date is later found halted in any source is flagged
+benchmark_conflict and stored_conflict and withdrawn; the halted endpoint then keeps it unavailable.
+
 1.2.2 - ChatGPT's recheck of 8b4b15e3 (tests/test_paper_halt_rotation_8b4b15e3.py, tests/test_restore_8b4.py; 10 of 11
 failed; its candidate patch applied): a known exit halt is kept when no source has the entry; dated halt evidence per
 role (the stock, SPY, RSP) is kept in the episode's private flags, so a halted endpoint stays unavailable after the
@@ -102,7 +106,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.2.2"
+__version__ = "1.2.3"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -564,7 +568,8 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
             return current + [("halt_evidence", prior)], prior.halts
 
         stock, stock_halts = sources(r["symbol"], "stock")
-        benchmarks = {b: sources(b, b.split(".")[0].lower())[0] for b in BENCHMARKS}
+        bench_ev = {b: sources(b, b.split(".")[0].lower()) for b in BENCHMARKS}
+        benchmarks = {b: ev[0] for b, ev in bench_ev.items()}
         for k in _RESULT:
             r.pop(k, None)
         r["source"] = "none"
@@ -663,6 +668,12 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
                 flags.add("stale_mark")
             for b in BENCHMARKS:
                 key = b.split(".")[0].lower()
+                # 1.2.3: a frozen (carried) benchmark return whose endpoint is now a verified halt in any source is
+                # contradicted evidence: flagged and withdrawn, never kept and never re-priced on that endpoint
+                if r.get(key) is not None and {r["entry"], r["marked_on"]} & bench_ev[b][1]:
+                    flags.update(("benchmark_conflict", "stored_conflict"))
+                    for k in (key, key + "_source", "excess_" + key):
+                        r.pop(k, None)
                 if r.get(key) is None:                 # resolved on the episode's own dates, the stock aside
                     v, src, conflict = bench_return(benchmarks[b], r["entry"], r["marked_on"],
                                                     end_is_close=not closed)

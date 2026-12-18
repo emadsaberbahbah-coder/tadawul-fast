@@ -2,13 +2,13 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.193 (2026-12-18) -- THE PAPER RECOMMENDATIONS 1.2.2
+# VERSION 1.1.193 (2026-12-18) -- THE PAPER RECOMMENDATIONS 1.2.3
 #
 # v1.1.193: run tests/test_paper_recommendations.py and ChatGPT's review suites
 # (tests/test_paper_recommendations_review.py, test_paper_lifecycle_45b.py,
 # test_paper_publication_45b4e3e6.py, test_paper_rank_review.py and the
 # 4b21f4ee and 8b4b15e3 rechecks) with the portfolio
-# evidence suite (NEW scripts/paper_recommendations.py 1.2.2 and the workflow
+# evidence suite (NEW scripts/paper_recommendations.py 1.2.3 and the workflow
 # paper_recommendations.yml: every buy the page gives held four weeks on the
 # portfolio-evidence calendar and measured against SPY and RSP; ChatGPT's P1
 # ruling of 18 Dec 2026. Read only; nothing live reads it).
@@ -2134,6 +2134,7 @@ jobs:
             tests/test_track_a_archive_review.py \
             tests/test_track_a_recheck_f7906a4a.py \
             tests/test_track_a_completion_c58.py \
+            tests/test_paper_bench_frozen_halt.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
