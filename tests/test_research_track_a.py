@@ -457,7 +457,7 @@ def test_ta16_workflow_pin_and_ci():
     assert "research_track_a_acceptance_v1.json" in wf
     assert not re.search(r"\b[A-Z]{1,5}\.US\b", wf)
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_track_a", "1.0.3", "research track A")' in pins and ta.__version__ == "1.0.3"
+    assert '("research_track_a", "1.0.4", "research track A")' in pins and ta.__version__ == "1.0.4"
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_research_track_a.py \\") == 1
 

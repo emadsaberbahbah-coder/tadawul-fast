@@ -2071,6 +2071,7 @@ jobs:
             tests/test_track_a_signal_review.py \
             tests/test_track_a_archive_review.py \
             tests/test_track_a_recheck_f7906a4a.py \
+            tests/test_track_a_completion_c58.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \

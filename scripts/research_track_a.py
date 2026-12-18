@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_track_a.py - track A of the research registry: the checks, then the four Protection rules.
 
-VERSION 1.0.3 (2026-12-18)
+VERSION 1.0.4 (2026-12-18)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: cut the time it takes the system to be live with a real, positive return.
@@ -83,6 +83,12 @@ read back before any measurement. Data: an executable bar (close and volume abov
 close fails its fund's check. C7: A5 compares the exact annualised variance with the squared target before any square
 root. C3: a bill yield whose monthly factor 1 + yield / 1200 is not above zero fails the check (ordinary negative
 yields stay valid). C6's wording now says what the code does: a rebalance at or below 1e-12 of wealth is not executed.
+
+1.0.4 (18 Dec 2026): ChatGPT's patch on c58b3c03 (tests/test_track_a_completion_c58.py). A completion record carrying
+another accepted-report hash had still read as complete. The reservation, the completion and the seven rows must now
+carry the same token, accepted report, registry hash, commit and workflow run, and the reservations hold exactly those
+two rows; the exclusivity check admits no row of any other kind. A retry from another workflow run or commit is still
+verified against the original evidence. ChatGPT cleared the merge for the checks only, with acceptance null.
 """
 from __future__ import annotations
 
@@ -99,7 +105,7 @@ import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = ROOT / "config" / "research_registry_v1.json"            # 1.0.3, byte-for-byte
@@ -747,7 +753,7 @@ def bill_digest(bills: Bills, upto: Optional[Date] = None) -> str:
 
 
 REVIEW_TESTS = ("test_track_a_review_1286.py", "test_track_a_signal_review.py", "test_track_a_archive_review.py",
-                "test_track_a_recheck_f7906a4a.py")
+                "test_track_a_recheck_f7906a4a.py", "test_track_a_completion_c58.py")
 
 
 def code_digests() -> Dict[str, str]:
@@ -1171,6 +1177,14 @@ def run_state(query: Callable[[str], List[Dict[str, Any]]], session: Any, projec
         return "partial"
     if len(completes) != 1 or completes[0].get("reservation") != owner or not completes[0].get("results_sha256"):
         return "results without a verified completion"
+    # 1.0.4 (ChatGPT's patch on c58b3c03): the completion and the seven rows are bound to the original reservation's
+    # evidence - token, accepted report, registry, commit and workflow run - whatever run retries it.
+    claim = reserves[0]
+    if len(res) != 2 or claim.get("kind") != "reserve" or claim.get("results_sha256"):
+        return "corrupted"
+    shared = ("reservation", "check_report_sha256", "registry_1_0_4_sha256", "code_commit", "run_id")
+    if any(_blank(row.get(k)) != _blank(claim.get(k)) for row in [completes[0], *out] for k in shared):
+        return "corrupted"
     if results_digest(out) != completes[0]["results_sha256"]:
         return "corrupted"
     return "complete"
@@ -1288,8 +1302,8 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         def exclusive() -> bool:
             """Exactly one reserve row under registry 1.0.4, by count, and it is ours, field by field: the accepted
             report's SHA-256, the registry hash, the token, the commit and the workflow run."""
-            held = [r for r in reservation_rows(query, project, dataset, next_sha) if _kind(r) == "reserve"]
-            if len(held) != 1:
+            held = reservation_rows(query, project, dataset, next_sha)
+            if len(held) != 1 or held[0].get("kind") != "reserve":      # 1.0.4: no other row of any kind
                 return False
             h = held[0]
             return (h.get("reservation") == reservation and h.get("check_report_sha256") == acc

@@ -184,3 +184,22 @@ ChatGPT's recheck added `tests/test_track_a_recheck_f7906a4a.py`. Nine of its el
 **Tests.** 61 pass:
 - `tests/test_research_track_a.py`: 20, with TA19 and TA20's doubles now carrying the registry hash and `kind`;
 - ChatGPT's four suites: 41.
+
+## 1.0.4: ChatGPT's patch on c58b3c03
+
+ChatGPT cleared #1286 to merge for the checks only, with acceptance null. Before any report is accepted, it asked for one more recovery correction, which it wrote and tested itself.
+
+**The defect.** A completion record that carried a different accepted-report hash still read as complete.
+
+**The fix.**
+- The reservation, the completion record and the seven result rows must carry the same evidence: the token, the accepted report, the registry hash, the commit and the workflow run.
+- The reservations table must hold exactly those two rows.
+- The exclusivity check admits no row of any other kind.
+- A retry from another workflow run or commit is still verified against the original evidence.
+
+**Tests.**
+- `tests/test_track_a_completion_c58.py` is in the repository as ChatGPT sent it. It is bound in `REVIEW_TESTS`, run in CI and run by the workflow.
+- The suite covers epoch-style timestamps and a new workflow id, and a completion record for another report.
+- All 63 Track A tests pass.
+
+**Before acceptance.** Any check report published before this change cannot be accepted, because the code digests differ. The next scheduled check publishes a report under 1.0.4. Its exact hash is reviewed before the dated acceptance commit.
