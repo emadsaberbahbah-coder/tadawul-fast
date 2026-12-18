@@ -550,6 +550,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # common stock of tier 1, every day, metadata only (config/research_news_v1.json 1.0.0 and
     # config/research_news_sources_v1.json 1.0.0, both frozen). Data only: no score, no page, no decision reads it.
     ("research_news", "1.0.0", "research news"),
+    # 2026-12-18 (new script, pinned on arrival): catalyst path 1 - EDGAR filings of every filer for the frozen forms
+    # (config/research_catalysts_v1.json 1.0.0, design E1-E9 as ruled). Data only: no score, page or decision reads it.
+    ("research_catalyst_edgar", "1.0.0", "research catalyst edgar"),
     # 2026-12-17 (new script, pinned on arrival): F1/F2 - the recommendations held as portfolios (four weekly cohorts,
     # 10% slots, sector caps, costs, net dividends) against exposure-matched SPY books, and trial C-3, under the
     # frozen rules of config/portfolio_evidence_v1.json 1.0.1. Research only: the history replay is diagnostic and the

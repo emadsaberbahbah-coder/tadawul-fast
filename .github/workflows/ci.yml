@@ -2,6 +2,28 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.204 (2026-12-18) -- THE EDGAR REVIEW OF 017067fb
+#
+# v1.1.204: also run tests/test_research_catalyst_edgar_review_017067fb.py (the
+# fourth outside review's regression file, unchanged).
+# VERSION 1.1.203 (2026-12-18) -- THE EDGAR REVIEW OF 40fa024c
+#
+# v1.1.203: also run tests/test_research_catalyst_edgar_review_40fa024c.py (the
+# third outside review's regression file, unchanged).
+# VERSION 1.1.202 (2026-12-18) -- THE EDGAR REVIEW OF 5418eba0
+#
+# v1.1.202: also run tests/test_research_catalyst_edgar_review_5418eba0.py (the
+# second outside review's regression file, unchanged).
+# VERSION 1.1.201 (2026-12-18) -- THE EDGAR REVIEW OF 335ae6cc
+#
+# v1.1.201: run tests/test_research_catalyst_edgar_review_335ae6cc.py (the outside
+# review's regression file, unchanged) with the EDGAR suite; the genuine headers in
+# tests/fixtures/edgar are read by tests/test_research_catalyst_edgar.py.
+# VERSION 1.1.200 (2026-12-18) -- EDGAR FILINGS OF EVERY FILER (CATALYST PATH 1)
+#
+# v1.1.200: run tests/test_research_catalyst_edgar.py with the research suites
+# (scripts/research_catalyst_edgar.py 1.0.0: the daily and full EDGAR indexes,
+# the complete submissions of the frozen forms, verified, kept append-only).
 # VERSION 1.1.199 (2026-12-18) -- NEWS FOR EVERY BOUND NAME (NEWS PROGRAMME N9 STEP 2)
 #
 # v1.1.199: run tests/test_research_news.py with the research suites
@@ -2171,6 +2193,11 @@ jobs:
             tests/test_research_news_review_2570e70b.py \
             tests/test_research_news_review_30e27797.py \
             tests/test_research_news_review_47b6fc8d.py \
+            tests/test_research_catalyst_edgar.py \
+            tests/test_research_catalyst_edgar_review_335ae6cc.py \
+            tests/test_research_catalyst_edgar_review_5418eba0.py \
+            tests/test_research_catalyst_edgar_review_40fa024c.py \
+            tests/test_research_catalyst_edgar_review_017067fb.py \
             tests/test_research_consensus_review_f414424d.py \
             tests/test_research_consensus_review_20d99556.py \
             tests/test_research_volume_duplicates.py \
