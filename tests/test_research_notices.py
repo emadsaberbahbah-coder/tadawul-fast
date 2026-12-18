@@ -175,6 +175,24 @@ def test_n6_sec_statement_must_be_one_unambiguous_change(body):
     assert rn.parse_sec(body.encode())["events"] == []
 
 
+@pytest.mark.parametrize("body,expect", [
+    ("Our Class A common stock will begin trading under the new ticker symbol 'ZQB' on March 10, 2025, after the "
+     "merger closes on March 3, 2025. It will replace the ticker symbol 'ZQA'.", [("2025-03-10", "proposed")]),
+    ("NEW YORK, March 1, 2025 \u2013 Our common stock will change its ticker symbol from 'ZQA' to 'ZQB' effective "
+     "March 10, 2025.", [("2025-03-10", "proposed")]),                    # a dateline is no part of the statement
+    ("Our common stock will change its ticker symbol from 'ZQA' to 'ZQB' effective March 10, 2025 through March 12, "
+     "2025.", []),
+    ("Our common stock and our warrants will trade under the new ticker symbol 'ZQB' on March 10, 2025. It will "
+     "replace the ticker symbol 'ZQA'.", []),
+    ("Our common stock changed its ticker symbol from 'ZQA' to 'ZQB' following the stock split that took place "
+     "last year and that was effective March 3, 2025.", []),       # the split's date, far from its noun
+    ("We changed our name and proposed that our common stock change its ticker symbol from 'ZQA' to 'ZQB' effective "
+     "March 10, 2025.", []),                                                   # a past act and a proposal: no tense
+])
+def test_n6_sec_every_date_is_placed(body, expect):
+    assert [(e["effective_date"], e["event_state"]) for e in rn.parse_sec(body.encode())["events"]] == expect
+
+
 def test_n6_sec_announcement_date_is_kept_apart():
     e, = rn.parse_sec(b"On March 3, 2025, we announced that our Class A common stock will change its ticker symbol "
                       b"from 'ZQA' to 'ZQB' effective March 10, 2025.")["events"]
@@ -529,6 +547,38 @@ def test_n9_a_stored_revision_is_reused_only_when_proven(monkeypatch, tmp_path, 
     assert (len(docs), len(evs), len(runs)) == (n_docs, n_evs, n_runs)               # nothing was written
 
 
+def _alter(monkeypatch, calls=None):
+    """read_eca whose events read differently (another state) from its second call on - the same content and bytes."""
+    real = rn.read_eca
+    seen = [] if calls is None else calls
+
+    def read(x, opener=None, sleep=None):
+        r = real(x, opener, sleep)
+        seen.append(x)
+        if len(seen) > 1 and r.get("ok"):
+            r["events"] = [dict(e, event_state="proposed") for e in r["events"]]
+        return r
+    monkeypatch.setattr(rn, "read_eca", read)
+
+
+def test_n9_a_revision_reused_only_with_the_same_facts(monkeypatch, tmp_path, capsys):
+    store = Store()
+    rc, _ = run_main(monkeypatch, tmp_path, store, "--eca", "ECA2022-125", "--write", opener=by_url())
+    assert rc == 0
+    _alter(monkeypatch, ["first"])
+    rc, rep = run_main(monkeypatch, tmp_path, store, "--eca", "ECA2022-125", "--write", opener=by_url())
+    err = capsys.readouterr().err
+    assert rc == 1 and "reads differently from the same content" in err and len(store.tables[rn.TABLE_RUNS]) == 1
+
+
+def test_n9_one_revision_twice_in_a_run_must_read_the_same(monkeypatch, tmp_path, capsys):
+    store = Store()
+    _alter(monkeypatch)
+    rc, rep = run_main(monkeypatch, tmp_path, store, "--eca", "ECA2022-125,ECA2022-125", "--write", opener=by_url())
+    assert rc == 1 and "retrieved twice in this run reads differently" in capsys.readouterr().err
+    assert not any(store.tables.values())
+
+
 def test_n9_a_parser_change_is_its_own_step(monkeypatch, tmp_path, capsys):
     store = _recorded(monkeypatch, tmp_path)
     monkeypatch.setattr(rn, "PARSER_VERSION", "notices-parser-9.9.9")
@@ -576,7 +626,7 @@ def test_n10_workflow_pin_and_ci():
     runs = [blk.split("\n      - name:")[0] for blk in wf.split("run: |")[1:]]
     assert runs and all("${{" not in r for r in runs)                            # inputs reach the script through env only
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    assert "tests/test_research_notices.py" in ci and "tests/test_research_notices_review_b6ff8f75.py" in ci
+    assert all(f"tests/test_research_notices{x}.py" in ci for x in ("", "_review_b6ff8f75", "_review_11967889"))
     assert "research_identity_notices" not in rn.SPECS and set(rn.SPECS) == {rn.TABLE_DOCS, rn.TABLE_EVENTS, rn.TABLE_RUNS}
     # the artifact keeps the counts-only report and log; the private discovery file is never uploaded
     upload = wf.split("actions/upload-artifact")[1].split("path: |")[1].split("if-no-files-found")[0]
@@ -635,9 +685,23 @@ def test_n11_marker_and_prose_decide_apart(title, prose, expect):
     assert (e["revision_action"], e["event_state"]) == expect
 
 
+def test_n11_a_withdrawal_decides_only_the_change_it_names():
+    other = [(k, v.replace("ZQA", "ZQC").replace("ZQB", "ZQD").replace("98765X109", "30303M102")) for k, v in BASE]
+    rows = lambda f: "<table>" + "".join(f"<tr><th>{k}:</th><td>{v}</td></tr>" for k, v in f) + "</table>"  # noqa: E731
+    body = _alert(block=rows(BASE) + "<p>The change from ZQA to ZQB has been withdrawn.</p>" + rows(other))
+    assert [(e["old_code"], e["event_state"]) for e in rn.parse_eca(body)["events"]] == [
+        ("ZQA", "cancelled"), ("ZQC", "confirmed")]
+    unnamed = _alert(block=rows(BASE) + "<p>The symbol change has been withdrawn.</p>" + rows(other))
+    assert rn.parse_eca(unnamed)["events"] == []                    # two changes, a withdrawal naming none: no reading
+
+
 def test_n11_the_content_ignores_the_page_around_the_alert():
     a = rn.parse_eca(_alert())["content_sha256"]
     b = rn.parse_eca(_alert().replace(b"<html><title>", b"<html><!-- served 12:00 --><nav>Market open</nav><title>"))
     assert a == b["content_sha256"]
     assert a != rn.parse_eca(_alert(block="Company Name: Zeta CUSIP#: 98765X109 Current Symbol: ZQA New Symbol: ZQB "
                                           "Effective Date: March 4, 2025"))["content_sha256"]
+    joined = _block(BASE)                                           # the same words, another table boundary
+    divided = joined.replace(b"<tr><th>New Symbol:", b"</table><table><tr><th>New Symbol:")
+    assert rn.plain_text(joined.decode())[0] == rn.plain_text(divided.decode())[0]
+    assert rn.parse_eca(joined)["content_sha256"] != rn.parse_eca(divided)["content_sha256"]

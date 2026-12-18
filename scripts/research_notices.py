@@ -17,7 +17,8 @@ WHAT IT READS (only what it is asked; nothing on a schedule in this version)
                                      the declared User-Agent TFB_SEC_USER_AGENT (required for SEC), at most 5 requests a
                                      second (SEC's published limit is 10). A document is accepted only when its FILING
                                      is verified: the document is listed in the accession's index.json, and the
-                                     accession's EDGAR header (<accession>.hdr.sgml) gives that accession, the asked
+                                     index names that accession's own directory, and the accession's EDGAR header
+                                     (<accession>.hdr.sgml) gives that accession, the asked
                                      CIK, the form, the filing date and the acceptance time. An empty answer or a refusal
                                      page is never a filing. Anything unverified is reported as failed and not stored.
   --efts "query" --forms --start --end   EDGAR full-text search (2001 onward) for DISCOVERY: the counts go to the
@@ -28,11 +29,13 @@ WHAT IT READS (only what it is asked; nothing on a schedule in this version)
                                      failed or truncated search never proves that no notice exists.
 A document is accepted only as a complete HTTP 200 (no Content-Range, Content-Length equal to the bytes read).
 
-A REVISION is a document's visible content, not its served bytes: SEC's CDN injects a per-request script into every
-HTML answer (two retrievals of the same exhibit on 18 Dec 2026: 5,139 and 4,776 bytes, the same visible text), so the
-revision id is SHA-256(source|document_id|content_sha256), content_sha256 being the SHA-256 of the visible text (the
-whole document for SEC; the alert from its dated line to its end for Nasdaq). The bytes of the first retrieval are
-kept; a later retrieval of the same content is the same revision and is not stored again.
+A REVISION is a document's canonical content (CANON below), not its served bytes: SEC's CDN injects a per-request
+script into every HTML answer (two retrievals of the same exhibit on 18 Dec 2026: 5,139 and 4,776 bytes, the same
+visible text), so the revision id is SHA-256(source|document_id|content_sha256). content_sha256 is the SHA-256 of the
+canonical content: the visible text of an SEC document; for a Nasdaq alert its visible text from its dated line to its
+end WITH every table boundary marked (the boundaries decide which fields form one issue). The bytes of the first
+retrieval are kept; a later retrieval of the same content is the same revision and is reused only when its event
+FACTS (everything but offsets and byte hashes) are the stored ones - in one run as across runs.
 
 WHAT IT READS OUT (pure; parser_version below)
   ECA alert   the alert number, its publication date (the dated line before the title - an UPDATED alert keeps its
@@ -44,18 +47,23 @@ WHAT IT READS OUT (pure; parser_version below)
               one new symbol and one effective date (Marketplace Effective Date [for Change], or Effective Date); its
               CUSIPs are read apart (Current CUSIP / New CUSIP; a single CUSIP is the same before and after). The
               sentence before the block that says "On <date>, ... announced" and names both symbols gives the
-              announcement date. States: cancelled when the marker or the block's own prose withdraws it; proposed
-              when that prose makes it conditional (proposed, subject to, pending approval, contingent); otherwise
-              confirmed (the exchange executes it). revision_action (original, correction, cancellation) comes from
-              the marker alone and never decides the state.
+              announcement date. States: cancelled when the marker withdraws it; a sentence of the alert's prose that
+              withdraws a symbol change or makes it conditional (proposed, subject to, pending, contingent) decides
+              the change(s) whose symbols it names - one naming none decides it only when the alert has a single
+              change, and with several no change of the alert is read; otherwise confirmed (the exchange executes it).
+              A symbol or CUSIP field must be exactly one value (a list or an unknown suffix gives no event).
+              revision_action (original, correction, cancellation) comes from the marker alone.
   SEC filing  ONE change statement: a sentence that names the new symbol (from 'Y' to 'X', or under the (new) ticker
               symbol 'X') and the old one in the same sentence, or in the next sentence when that sentence refers back
-              (It, This, Such ...). Both symbols, the class, the tense and the date must belong to that statement: a
-              second class named in it, a negation, a retained symbol, a cancellation or identical symbols give no
-              event. The effective date is the date written after "effective"; otherwise a date after on / beginning /
-              starting / as of / since that is not an announcement date ("On <date>, we announced ..."), which is kept
-              as announcement_date. Future tense (will, expects, intends) -> proposed; past tense (began trading,
-              replaced, changed) -> confirmed; both or neither -> no event. source_kind official.
+              (It, This, Such ...). Both symbols, the class, the instrument, the tense and the date must belong to
+              that statement: a second class or instrument (stock and warrants), a negation, a retained symbol, a
+              cancellation or identical symbols give no event. EVERY date in it must be placed: the change's own date
+              (after "effective", else after on / beginning / starting / as of / since), an announcement date (an
+              announcing verb or a release between it and the symbol - kept as announcement_date), another action's
+              date (a split, a merger, a name change ... next to it or between it and the symbol), or a dateline; an
+              alternative date ("or", "through"), a date that cannot be placed, or two dates of its own give no
+              event. Future tense (will, expects, intends, proposes) -> proposed; past tense (began trading,
+              replaced, changed) -> confirmed; both or neither -> no event. Abstaining is always allowed.
   offsets     every field keeps [start, end) character offsets into the document as decoded (UTF-8); span_text()
               reads a span back (entities decoded, spaces collapsed) so the reading can be checked against the bytes.
 
@@ -78,7 +86,10 @@ SWITCH: repository Variable TFB_RESEARCH_NOTICES=off reads nothing (default on).
 v1.0.0 (2026-12-18)  new, built to the frozen conventions (research_notices_v1.json 1.0.0, SHA-256 pinned) and
                      ChatGPT's SEC discovery ruling of 18 Dec 2026; revised before merge on ChatGPT's review of
                      b6ff8f75 (R1 publication integrity, R2 SEC statements, R3 alert issues and actions, R4 SEC
-                     provenance and private discovery) and the review threads of PR #1300.
+                     provenance and private discovery), its recheck of 11967889 (canonical alert content with table
+                     boundaries, facts compared before reuse, every SEC date placed, alert states bound to the
+                     changes they name, exact field values, the index's own directory, a wrapper behind blank lines)
+                     and the review threads of PR #1300.
 """
 from __future__ import annotations
 
@@ -106,6 +117,7 @@ import research_history as rh        # same folder: env and field helpers
 
 __version__ = "1.0.0"
 PARSER_VERSION = "notices-parser-1.0.0"
+CANON = "canon-1"    # the canonical content a revision is keyed on (see eca_content_sha, parse_sec)
 
 QUERY_LABEL = "research-notices"
 UTC = _dt.timezone.utc
@@ -145,7 +157,7 @@ SCHEMA_DOCS = [
     _f("revision_at", "DATE", "NULLABLE", "the update's own date, when the marker gives one"),
     _f("retrieved_at", "TIMESTAMP", "REQUIRED", "when the bytes kept arrived (UTC)"),
     _f("http", _I, "REQUIRED", "the HTTP status (200: only complete answers are kept)"),
-    _f("content_sha256", _S, "REQUIRED", "SHA-256 of the visible text: the revision (served bytes vary per request)"),
+    _f("content_sha256", _S, "REQUIRED", "SHA-256 of the canonical content (CANON): the revision (served bytes vary per request)"),
     _f("body_sha256", _S, "REQUIRED", "SHA-256 of the bytes kept"),
     _f("body_bytes", _I, "REQUIRED", "how many bytes"),
     _f("body_b64", _S, "REQUIRED", "the bytes as received (the first retrieval of this revision), Base64"),
@@ -200,6 +212,9 @@ RUN_FIELDS = tuple(f["name"] for f in SCHEMA_RUNS if f["name"] != "notice_run")
 # the fields a reused revision must give exactly as it was first stored (the bytes kept, their size and SHA-256 and the
 # time they arrived belong to the first retrieval; the content, the metadata and the reading must be the same)
 SAME_FIELDS = tuple(k for k in DOC_FIELDS if k not in ("retrieved_at", "http", "body_sha256", "body_bytes", "body_b64"))
+# an event's FACTS: everything but where it sits in the bytes (offsets) and which bytes (their SHA-256) - two retrievals
+# of one revision must give the same facts
+FACT_FIELDS = tuple(k for k in EVENT_FIELDS if k not in ("extract", "body_sha256"))
 TIMESTAMPS = ("decided_at", "retrieved_at", "accepted_at")
 DATES = ("published_at", "revision_at", "announcement_date", "effective_date")
 
@@ -369,10 +384,10 @@ def field_value(label: str, text: str, start: int, end: int) -> Optional[Tuple[s
     (none past 200 characters: that is prose, not a name). Returns (value, start, end) in the text, or None."""
     seg = text[start:end]
     lead = len(seg) - len(seg.lstrip())
-    if label in _SYMBOL_LABELS:
-        m = re.match(r"\s*([A-Z]{1,6}(?:\.[A-Z]{1,2})?)(?![A-Za-z0-9])", seg)
+    if label in _SYMBOL_LABELS:                      # the whole value or nothing: never a shorter symbol
+        m = re.fullmatch(r"\s*([A-Z]{1,6}(?:\.[A-Z]{1,2})?)\s*", seg)
     elif label in _CUSIP_LABELS:
-        m = re.match(r"\s*([0-9A-Z]{8}[0-9])(?![A-Za-z0-9])", seg)
+        m = re.fullmatch(r"\s*([0-9A-Z]{8}[0-9])\s*", seg)
     elif label in _DATE_LABELS:
         m = re.match(r"\s*(" + _DATE.pattern + ")", seg)
     elif label in _NAME_LABELS:
@@ -408,7 +423,6 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
     head = text[max(0, start - 60):start]
     dated = list(_DATE.finditer(head))
     published = parse_date(dated[-1].group(0)) if dated else None
-    content_from = max(0, start - 60) + dated[-1].start() if dated else start
     title_line = text[t.start():min(stop, t.start() + 400)]
     rev = _MARKER.search(title_line)
     marker = rev.group(1).strip() if rev else None
@@ -439,20 +453,36 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
             b["end"] = got[2]
         else:
             b["fields"].setdefault(lab, [])
+    covered: List[Tuple[int, int]] = []                       # label and value spans: what is not prose
+    for i, (lab, ls, le) in enumerate(labels):
+        vend = labels[i + 1][1] if i + 1 < len(labels) else stop
+        got = field_value(lab, text, le, vend)
+        covered.append((ls, got[2] if got and lab not in _NAME_LABELS else (vend if lab in _NAME_LABELS else le)))
+    prose_spans, cur = [], t.end()
+    for a, b in covered:
+        if a > cur:
+            prose_spans.append((cur, a))
+        cur = max(cur, b)
+    if cur < stop:
+        prose_spans.append((cur, stop))
+    stated = [(x, y) for a, b in prose_spans for x, y in sentences(text, a, b)
+              if re.search(r"\b(symbol|change)\b", text[x:y], re.I)
+              and (_CANCEL_WORDS.search(text[x:y]) or _CONDITIONAL.search(text[x:y]))]
     events = []
     prose_from = t.end()
     for bi, blk in enumerate(blocks):
-        prose = text[prose_from:blk["start"]]
         prose_at = prose_from
         prose_from = max(blk["end"], blk["start"])
         d = blk["fields"]
         new, ok_new = _one(d, "New Symbol")
-        cur, ok_cur = _one(d, "Current Symbol")
+        cur_sym, ok_cur = _one(d, "Current Symbol")
         bare, ok_bare = _one(d, "Symbol")
-        old = cur or (bare if new else None)
+        old = cur_sym or (bare if new else None)
         eff, ok_eff = _one(d, *_EFFECTIVE_LABELS)
-        if not (ok_new and ok_cur and ok_bare and ok_eff) or (cur and bare):
+        if not (ok_new and ok_cur and ok_bare and ok_eff) or (cur_sym and bare):
             continue                                           # a label given twice: the block is ambiguous
+        if any(lab in _SYMBOL_LABELS + _CUSIP_LABELS and not vals for lab, vals in d.items()):
+            continue                                           # a symbol or CUSIP label whose value is not one
         if not (old and new and eff):
             continue
         if not _SYM.fullmatch(old[0]) or not _SYM.fullmatch(new[0]) or old[0] == new[0]:
@@ -467,8 +497,6 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
             continue                                           # CUSIPs that do not say which is which
         if c_one:
             c_old = c_new = c_one
-        c_old = c_old if c_old and _CUSIP.fullmatch(c_old[0]) else None
-        c_new = c_new if c_new and _CUSIP.fullmatch(c_new[0]) else None
         issue, ok_issue = _one(d, "Company Name/Issue", "Current Company Name & Issue Type", "Current Company Name",
                                "Company Name", "Issuer")
         if not ok_issue:
@@ -487,25 +515,55 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
         for x, y in sentences(text, prose_at, blk["start"]):
             sent = text[x:y]
             m = _ANNOUNCED.search(sent)
-            toks = set(re.findall(r"(?<![A-Za-z0-9])[A-Z]{1,6}(?:\.[A-Z]{1,2})?(?![A-Za-z0-9])", sent))
-            if m and old[0] in toks and new[0] in toks:
+            if m and {old[0], new[0]} <= _tokens(sent):
                 announced = parse_date(m.group(1))
                 extract["announcement_date"] = _span(src, x + m.start(1), x + m.end(1), raw)
-        if action == "cancellation" or _CANCEL_WORDS.search(prose):
-            state = "cancelled"
-        elif _CONDITIONAL.search(prose):
-            state = "proposed"
-        else:
-            state = "confirmed"
         events.append({"event_index": len(events), "block": bi, "event": "symbol_change", "source_kind": "official",
-                       "event_state": state, "revision_action": action,
-                       "security_class": issue[0] if issue else None, "old_code": old[0], "new_code": new[0],
-                       "old_cusip": c_old[0] if c_old else None, "new_cusip": c_new[0] if c_new else None,
-                       "announcement_date": announced, "effective_date": eff_date, "extract": extract,
-                       "status": "official"})
+                       "event_state": "cancelled" if action == "cancellation" else "confirmed",
+                       "revision_action": action, "security_class": issue[0] if issue else None, "old_code": old[0],
+                       "new_code": new[0], "old_cusip": c_old[0] if c_old else None,
+                       "new_cusip": c_new[0] if c_new else None, "announcement_date": announced,
+                       "effective_date": eff_date, "extract": extract, "status": "official"})
+    # a sentence of the alert's prose that withdraws a symbol change or makes it conditional decides the state of the
+    # change(s) whose symbols it names; one naming none decides it only when the alert has a single change - with
+    # several, it cannot be placed and no change of the alert is read
+    for x, y in stated:
+        sent = text[x:y]
+        toks = _tokens(sent)
+        named = [e for e in events if {e["old_code"], e["new_code"]} & toks]
+        if not named and len(events) > 1:
+            events = []
+            break
+        for e in named or events:
+            if e["event_state"] == "cancelled":
+                continue
+            e["event_state"] = "cancelled" if _CANCEL_WORDS.search(sent) else "proposed"
+    for i, e in enumerate(events):
+        e["event_index"] = i
     return {"document_id": f"ECA{t.group(1)}-{int(t.group(2))}", "published_at": published,
             "revision_marker": marker, "revision_at": revision_at, "issuer_name": None, "events": events,
-            "blocks": len(blocks), "content_sha256": sha_text(text[content_from:stop])}
+            "blocks": len(blocks), "content_sha256": eca_content_sha(raw)}
+
+
+def eca_content_sha(raw: str) -> str:
+    """The canonical content of an alert (CANON): its visible text from its dated line to its end, with every table
+    boundary kept as a mark - the boundaries decide which fields form one issue, so two alerts with the same words
+    and other boundaries are two revisions."""
+    text = plain_text(_TABLE_EDGE.sub(" \u241e ", raw))[0]
+    titles = list(_ECA_TITLE.finditer(text))
+    if not titles:
+        return sha_text(CANON + "|" + text)
+    t = titles[-1]
+    stop = text.find("Email Alert Subscriptions", t.start())
+    stop = stop if stop > t.start() else len(text)
+    head = text[max(0, t.start() - 60):t.start()]
+    dated = list(_DATE.finditer(head))
+    start = max(0, t.start() - 60) + dated[-1].start() if dated else t.start()
+    return sha_text(CANON + "|" + text[start:stop])
+
+
+def _tokens(sent: str) -> set:
+    return set(re.findall(r"(?<![A-Za-z0-9])[A-Z]{1,6}(?:\.[A-Z]{1,2})?(?![A-Za-z0-9])", sent))
 
 
 # --------------------------------------------------------------------- an SEC document (pure)
@@ -517,7 +575,7 @@ _OLD = re.compile(r"(?:replace[sd]?\s+(?:the\s+)?(?:company's\s+|its\s+|our\s+)?
                   r"current\s+(?:ticker\s+|trading\s+)?symbol|formerly(?:\s+traded)?(?:\s+under)?(?:\s+the)?(?:\s+(?:ticker\s+)?symbol)?|"
                   r"previously(?:\s+traded)?(?:\s+under)?(?:\s+the)?(?:\s+(?:ticker\s+)?symbol)?|(?:ticker\s+)?symbol\s+from)\s+" + _TICK, re.I)
 _FROM_TO = re.compile(r"symbol\s+from\s+" + _TICK + r"\s+to\s+" + _TICK, re.I)
-_FUTURE = re.compile(r"\b(will|shall|expects?|is\s+expected|intends?|plans?\s+to|is\s+scheduled)\b", re.I)
+_FUTURE = re.compile(r"\b(will|shall|expects?|is\s+expected|intends?|plans?\s+to|is\s+scheduled|propos\w*)\b", re.I)
 _PAST = re.compile(r"\b(began\s+trading|replaced|changed|commenced\s+trading|has\s+traded|was\s+changed|"
                    r"became\s+effective|took\s+effect)\b", re.I)
 _NEGATION = re.compile(r"\b(not|never|neither|nor|no\s+longer)\b|n't\b", re.I)
@@ -529,8 +587,19 @@ _CLASS_A = re.compile(r"\bClass\s+[A-Z]\s+(?:common\s+stock|ordinary\s+shares|co
 _CLASS = re.compile(r"\b(?:common\s+stock|ordinary\s+shares|common\s+shares)\b", re.I)
 _EFFECTIVE_BEFORE = re.compile(r"\beffective(?:\s+as\s+of|\s+on)?\s*$", re.I)
 _ON_BEFORE = re.compile(r"\b(on|beginning|starting|as\s+of|since)\s*$", re.I)
-_ANNOUNCE_VERB = re.compile(r"\b(announc\w*|disclos\w*|report\w*|stated|filed|approv\w*|declar\w*|decided|determined|"
-                            r"issued)\b", re.I)
+_ANNOUNCE_VERB = re.compile(r"\b(announc\w*|disclos\w*|report\w*|stated|said|says|noted|filed|approv\w*|declar\w*|"
+                            r"decided|determined|issued|release[sd]?|letter)\b", re.I)
+_OTHER_ACTION = re.compile(r"\b(split|splits|merger|merge[sd]?|acquisition|acquired|dividend|distribution|spin-?offs?|"
+                           r"offering|reorganiz\w*|consolidat\w*|name|rebrand\w*|delist\w*|transfer\w*|conversion|"
+                           r"redemption|tender|exchange\s+offer|closing|completion)\b", re.I)
+_DATELINE_AFTER = re.compile(r"^\s*(?:[\u2013\u2014-]|/\s*[A-Za-z][A-Za-z .]*\s*/)")
+_ALTERNATIVE = re.compile(r"\b(or|and|to|through|until|between)\s*$", re.I)
+_INSTRUMENTS = {"common": re.compile(r"\b(?:common\s+stock|common\s+shares|ordinary\s+shares)\b", re.I),
+                "warrant": re.compile(r"\bwarrants?\b", re.I), "unit": re.compile(r"\bunits?\b", re.I),
+                "right": re.compile(r"\brights\b", re.I),
+                "preferred": re.compile(r"\bpreferred\s+(?:stock|shares)\b", re.I),
+                "note": re.compile(r"\b(?:notes|debentures)\b", re.I),
+                "depositary": re.compile(r"\b(?:depositary\s+shares|ADSs?)\b")}
 
 
 class _Grp:
@@ -596,22 +665,46 @@ def parse_sec(body: bytes) -> Dict[str, Any]:
             continue                                           # denied, retained or cancelled: no active change
         if len(set(_CLASS_NAMED.findall(clause))) > 1:
             continue                                           # two classes: the symbols may not be one security's
-        anchor = na + new.start()
-        when = []
+        if sum(1 for pat in _INSTRUMENTS.values() if pat.search(clause)) > 1:
+            continue                                           # two instruments (stock and warrants...): no one switch
+        # every date of the statement is placed: the change's own date (after "effective", else after on/beginning/
+        # starting/as of/since), an announcement date, another action's date (a split, a merger, a name change ...),
+        # or a dateline; a date that cannot be placed, or two dates for the change, make it ambiguous: no event
+        sym = re.compile(_Q + re.escape(new.group(1)) + r"[,.]?" + _Q)
+        anchors = [(m.start(), m.end()) for m in sym.finditer(text, a, b)]
+        placed = []
         for dm in _DATE.finditer(text, a, b):
             before = text[max(a, dm.start() - 30):dm.start()]
-            if _EFFECTIVE_BEFORE.search(before):
-                when.append((0, dm))
-            elif _ON_BEFORE.search(before) and not _ANNOUNCE_VERB.search(before):
-                announces = dm.end() <= anchor and _ANNOUNCE_VERB.search(text[dm.end():anchor])
-                when.append((2 if announces else 1, dm))
-        effective = sorted([w for w in when if w[0] < 2], key=lambda w: (w[0], w[1].start()))
-        if not effective:
+            after = text[dm.end():min(b, dm.end() + 40)]
+            if _DATELINE_AFTER.match(after) and not _ON_BEFORE.search(before) and not _EFFECTIVE_BEFORE.search(before):
+                continue                                       # a dateline: no part of the statement
+            gaps = [(dm.end(), x) for x, _ in anchors if x >= dm.end()] + [(y, dm.start()) for _, y in anchors
+                                                                            if y <= dm.start()]
+            gap = min((text[g0:g1] for g0, g1 in gaps), key=len, default=None)
+            if _OTHER_ACTION.search(before):
+                kind = "other"                                 # "after the merger closes on <date>"
+            elif gap is None:
+                kind = "unplaced"
+            elif _ALTERNATIVE.search(before) or _DATE.search(gap):
+                kind = "unplaced"                              # "March 3 or March 10", or a date beyond another
+            elif _OTHER_ACTION.search(gap):
+                kind = "other"
+            elif _ANNOUNCE_VERB.search(gap) or _ANNOUNCE_VERB.search(before):
+                kind = "announced"
+            elif _EFFECTIVE_BEFORE.search(before):
+                kind = "effective"
+            elif _ON_BEFORE.search(before):
+                kind = "on"
+            else:
+                kind = "unplaced"
+            placed.append((kind, dm))
+        if any(k == "unplaced" for k, _ in placed):
             continue
-        date = effective[0][1]
-        if len({parse_date(w[1].group(0)) for w in effective if w[0] == effective[0][0]}) > 1:
-            continue                                           # two different effective dates: ambiguous
-        announced = next((w[1] for w in when if w[0] == 2), None)
+        own = [dm for k, dm in placed if k == "effective"] or [dm for k, dm in placed if k == "on"]
+        if len({parse_date(dm.group(0)) for dm in own}) != 1:
+            continue                                           # no date of its own, or two
+        date = own[0]
+        announced = next((dm for k, dm in placed if k == "announced"), None)
         fut = any(_FUTURE.search(text[x:y]) for x, y in ctx)
         past = any(_PAST.search(text[x:y]) for x, y in ctx)
         if fut == past:
@@ -635,7 +728,7 @@ def parse_sec(body: bytes) -> Dict[str, Any]:
                        "new_code": new.group(1), "old_cusip": None, "new_cusip": None,
                        "announcement_date": parse_date(announced.group(0)) if announced else None,
                        "effective_date": key[2], "extract": extract, "status": "official"})
-    return {"events": events, "content_sha256": sha_text(text)}
+    return {"events": events, "content_sha256": sha_text(CANON + "|" + text)}
 
 
 # --------------------------------------------------------------------- fetching (complete answers only)
@@ -735,10 +828,13 @@ def verify_filing(cik: str, accession: str, file: str, body: bytes, index: Dict[
     if not (index.get("ok") and header.get("ok")):
         return None, "the filing's index or header could not be read"
     try:
-        items = json.loads(index["body"].decode("utf-8"))["directory"]["item"]
+        directory = json.loads(index["body"].decode("utf-8"))["directory"]
+        items, where = directory["item"], str(directory["name"])
         listed = {str(x["name"]) for x in items if isinstance(x, dict) and "name" in x}
     except (ValueError, KeyError, TypeError, AttributeError):
         return None, "the filing's index is not EDGAR's"
+    if where.rstrip("/") != f"/Archives/edgar/data/{cik}/{accession.replace('-', '')}":
+        return None, "the index is another filing's"
     if file not in listed:
         return None, "the document is not listed in its filing's index"
     h = edgar_header(header["body"])
@@ -755,8 +851,11 @@ def verify_filing(cik: str, accession: str, file: str, body: bytes, index: Dict[
         return None, "the filing's header gives no valid filing date and acceptance time"
     meta = {"form": form, "published_at": published, "accepted_at": at.strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
             "issuer_name": h["names"].get(cik), "document_type": None}
-    if body.startswith(b"<DOCUMENT>"):
-        wrap = edgar_header(body[:600])["tags"]
+    lead = body.lstrip(b"\xef\xbb\xbf \t\r\n")                # a BOM or blank lines never hide the wrapper
+    if lead.startswith(b"<DOCUMENT>") or b"<FILENAME>" in body[:2000]:
+        wrap = edgar_header(lead[:2000])["tags"]
+        if len(set(wrap.get("FILENAME", []))) != 1:
+            return None, "the served file names another document"
         if wrap.get("FILENAME", [None])[0] != file:
             return None, "the served file names another document"
         meta["document_type"] = wrap.get("TYPE", [None])[0]
@@ -991,6 +1090,8 @@ def prove_reuse(rq: Callable[[str], List[Dict[str, Any]]], project: str, dataset
         if any(str(e["notice_run"]) != str(row["notice_run"]) for e in have) \
                 or len(have) != len(expect) or rows_digest(have, EVENT_FIELDS) != rows_digest(expect, EVENT_FIELDS):
             raise Stop("a stored revision's events are not the events its bytes give: they need a reviewed recovery")
+        if rows_digest(have, FACT_FIELDS) != rows_digest(docs[dvid]["events"], FACT_FIELDS):
+            raise Stop("a stored revision reads differently from the same content just retrieved: it is not reused")
     return known
 
 
@@ -1005,7 +1106,9 @@ def write(session: Any, project: str, dataset: str, location: str, results: Sequ
     docs: Dict[str, Dict[str, Any]] = {}
     for d in results:
         if d.get("ok"):
-            docs.setdefault(d["document"]["document_version_id"], d)
+            first = docs.setdefault(d["document"]["document_version_id"], d)
+            if rows_digest(first["events"], FACT_FIELDS) != rows_digest(d["events"], FACT_FIELDS):
+                raise Stop("one revision retrieved twice in this run reads differently: nothing is written")
     reused = prove_reuse(rq, project, dataset, docs)
     drows, erows = [], []
     for dvid, d in docs.items():

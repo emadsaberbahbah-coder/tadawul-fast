@@ -92,6 +92,19 @@ ChatGPT's package `TFB_1300_b6ff8f75_review.zip` (SHA-256 `5395b2f6…d0bd631d`)
 
 **Tests after the round:** 94 in the two notice files (65 + 29), every guard checked to fail its own test when removed; 637 across `tests/test_research*.py`; 88 (+4 skipped) in the pin, flag and workflow-audit suites.
 
+## Review round 2 — ChatGPT HOLD at 11967889, fixed before merge
+
+ChatGPT accepted the adapted assertion and approved content-based revisions in principle; it found that the two exhibit captures become byte-identical at 4,657 bytes once their delivery scripts are removed (the index size). Package `TFB_1300_11967889_review.zip` (SHA-256 `42a7a993…339507f24`): 17 tests, 3 passed, 14 failed; added as `tests/test_research_notices_review_11967889.py`, unchanged. Threads: P1 retry and P2 discovery resolved on agreement; P2 announcement date kept open under R2.
+
+| Finding | Fix |
+|---|---|
+| **R1** Visible text alone is not a Nasdaq revision: the same words with other table boundaries give another reading, but the same id. | The canonical content (`CANON` = `canon-1`) marks every table boundary of an alert. Before reuse, the fresh event facts (all but offsets and byte hashes) must equal the stored ones, and one revision read twice in a run must read the same; otherwise Stop. The first bytes and their spans are kept. |
+| **R2** A split's date replaced the change's; a past name change confirmed a proposal; stock and warrants made one switch; alternative dates and a press-release date were accepted. | Every date of a statement must be placed: the change's own date, an announcement date, another action's date (split, merger, name change… next to it or between it and the symbol), or a dateline. An alternative date or an unplaced date gives no event. Two instruments give no event. "Propose" reads as future, so a past act plus a proposal has no tense. |
+| **R3** A withdrawal naming the first issue cancelled the next one; `ZQA, ZQC` and `ZQA-W` were shortened to `ZQA`. | A state sentence decides the change(s) whose symbols it names; one naming none decides only a single-change alert, and with several no change is read. A symbol or CUSIP field must be exactly one value. |
+| **R4** An index of another accession passed; a wrapper behind a blank line was not checked. | The index must name the accession's own directory. A BOM or blank lines are skipped before the wrapper is read; any wrapper must name the file. |
+
+**Tests after round 2:** 120 in the three notice files (74 + 29 + 17), every new guard checked to fail its own test when removed; 663 across `tests/test_research*.py`.
+
 ## Not yet
 
 - Identity consumption, cross-ISIN evidence and disjoint episodes of a reused ticker: a separate reviewed change.
