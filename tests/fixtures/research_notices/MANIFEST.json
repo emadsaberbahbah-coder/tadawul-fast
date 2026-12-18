@@ -1,0 +1,114 @@
+{
+  "note": "Fixtures for scripts/research_notices.py, captured 2026-12-18 by Claude through Emad's browser (a same-origin fetch of the page as served). Each file is either a whole document or a FRAGMENT: the exact bytes [byte_from, byte_from + bytes) of the page as received - the alert or section the reader needs. The page's own SHA-256 is given where it was taken.",
+  "files": {
+    "eca2022-125.frag.html": {
+      "source": "nasdaq_eca",
+      "document_id": "ECA2022-125",
+      "url": "https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2022-125",
+      "page_bytes": 59678,
+      "page_sha256": "2b4c1d4545c8b2a626280bd3d965593c4c2750f5f6fbd641a80b82114875ef82",
+      "byte_from": 50946,
+      "bytes": 3451,
+      "sha256": "a9ea92c290b6392bde6b70a052ebbb258b2c171501811c98d12b90354094f5b3"
+    },
+    "eca2026-89.frag.html": {
+      "source": "nasdaq_eca",
+      "document_id": "ECA2026-89",
+      "url": "https://www.nasdaqtrader.com/TraderNews.aspx?id=ECA2026-89",
+      "page_bytes": 75525,
+      "page_sha256": "dc6f29ac9d726e06b7c2d325d425ffa562abcfb93d6c6eb08410e5498084131e",
+      "byte_from": 60037,
+      "bytes": 10207,
+      "sha256": "4df98b5eedfcd75b439d13619d0281fae0d80265fdb382e6823fea15c7b2eedd"
+    },
+    "meta-8k-ex991.htm": {
+      "source": "sec_filing",
+      "document_id": "0001326801-22-000070:may312022-exhibit991.htm",
+      "parent": "0001326801-22-000070",
+      "cik": "1326801",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680122000070/may312022-exhibit991.htm",
+      "whole": true,
+      "bytes": 5139,
+      "sha256": "244a90f38a2f98fccf4f8ac82b65347a167d984696f98f862d56205a97eb120f"
+    },
+    "meta-8k-main.frag.htm": {
+      "source": "sec_filing",
+      "document_id": "0001326801-22-000070:fb-20220531.htm",
+      "parent": "0001326801-22-000070",
+      "cik": "1326801",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680122000070/fb-20220531.htm",
+      "page_bytes": 36370,
+      "byte_from": 27996,
+      "to": "end",
+      "bytes": 8374,
+      "sha256": "baa60e28c4b4373584999c789aa29c38a13406efa667729165325a50ebb17010"
+    },
+    "meta-10k-2022-item5.frag.htm": {
+      "source": "sec_filing",
+      "document_id": "0001326801-23-000013:meta-20221231.htm",
+      "parent": "0001326801-23-000013",
+      "cik": "1326801",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680123000013/meta-20221231.htm",
+      "page_bytes": 2881114,
+      "page_sha256": "815bf7e6f213090927cf24de1963deac8281f3676af4cc055483783672fa9739",
+      "byte_from": 645703,
+      "bytes": 1163,
+      "sha256": "ff43f8016ecddecfb1c516c20ee5f7e1f72b4fda4b9719e60848f10d8741b806"
+    },
+    "atrium-424b3-market.frag.htm": {
+      "source": "sec_filing",
+      "document_id": "0001193125-26-489691:d163655d424b3.htm",
+      "parent": "0001193125-26-489691",
+      "cik": "2093101",
+      "url": "https://www.sec.gov/Archives/edgar/data/2093101/000119312526489691/d163655d424b3.htm",
+      "page_bytes": 1759134,
+      "page_sha256": "9710d2a92af25d4bc931560dc57d72ca4bcd207c132414ec5c461b44c2c45234",
+      "byte_from": 575084,
+      "bytes": 843,
+      "sha256": "c183c622e74bf107d8663790e7d9b9ed315975a24b58e1a610bdf354d66742d8"
+    },
+    "meta-8k-ex991.retrieval2.htm": {
+      "source": "sec_filing",
+      "document_id": "0001326801-22-000070:may312022-exhibit991.htm",
+      "parent": "0001326801-22-000070",
+      "cik": "1326801",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680122000070/may312022-exhibit991.htm",
+      "whole": true,
+      "note": "a second retrieval of the same exhibit (18 Dec 2026, later): other bytes - SEC's CDN injects a per-request script - and the same visible text",
+      "bytes": 4776,
+      "sha256": "ca7ca92b776480042418f34b13f265fad31059194abd5994d5a0070727e5782b"
+    },
+    "meta-8k-2022.index.json": {
+      "source": "sec_index",
+      "accession": "0001326801-22-000070",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680122000070/index.json",
+      "whole": true,
+      "bytes": 2095,
+      "sha256": "fe1beb80541643108fafccceae83a3fde4c0d4fc264cc23e527eebd35711d8c6"
+    },
+    "meta-8k-2022.hdr.sgml": {
+      "source": "sec_header",
+      "accession": "0001326801-22-000070",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680122000070/0001326801-22-000070.hdr.sgml",
+      "whole": true,
+      "bytes": 882,
+      "sha256": "bc7881fc4cdb07e147a896e329626aaf6eba9a4cfc6f348224b288d52915d7bb"
+    },
+    "meta-10k-2022.index.json": {
+      "source": "sec_index",
+      "accession": "0001326801-23-000013",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680123000013/index.json",
+      "whole": true,
+      "bytes": 13984,
+      "sha256": "7d238f66828df2d899b99d3c9dd4ba6368474dfb614e1cbf4690b21f6416a400"
+    },
+    "meta-10k-2022.hdr.sgml": {
+      "source": "sec_header",
+      "accession": "0001326801-23-000013",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680123000013/0001326801-23-000013.hdr.sgml",
+      "whole": true,
+      "bytes": 861,
+      "sha256": "339ad8c1bc72765a8295e8003f8f85a3a85a79058716fa4ceaddc70c3c9d15e7"
+    }
+  }
+}

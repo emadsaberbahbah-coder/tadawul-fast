@@ -1,0 +1,152 @@
+# =============================================================================
+# 🧾 Research Notices — the official-notice intake (build 1)
+# =============================================================================
+# VERSION 1.0.0 (2026-12-18) -- reads the official documents that establish a
+#       symbol change (Nasdaq Equity Corporate Actions alerts, SEC EDGAR
+#       filings), keeps their bytes once per revision, and reads each
+#       symbol-change event out of them under the frozen conventions
+#       config/research_notices_v1.json 1.0.0 (ChatGPT, 18 Dec 2026).
+#       scripts/research_notices.py v1.0.0. It LINKS NOTHING: identity consumes
+#       notices only after a separate reviewed change, and nothing live reads
+#       what it writes. The log, the summary and the report hold counts only.
+#       Revised before merge on ChatGPT's review of b6ff8f75: an SEC document is
+#       kept only with its filing verified (index.json, EDGAR header); a
+#       revision is its visible content; a stored revision is reused only when
+#       proven; search hits are kept PRIVATELY (the run row with write=true, and
+#       a local file the artifact never includes).
+# WRITES (only when asked): research_notice_documents, research_notice_events,
+#       then research_notice_runs (written last, after the rows are read back)
+#       - all append only - and always the counts-only report as an artifact.
+# NO SCHEDULE in this version: it reads only what a dispatch asks for.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User. SEC reads need the repository Variable
+#       TFB_SEC_USER_AGENT (a name and a contact e-mail, SEC's fair-access rule).
+# GATES: reading is armed (TFB_RESEARCH_NOTICES defaults to on; kill with
+#       TFB_RESEARCH_NOTICES=off). Recording only with write=true.
+# =============================================================================
+name: 🧾 Research Notices
+run-name: ${{ format('{0} (write={1})', github.workflow, inputs.write) }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      eca:
+        description: "Nasdaq alert ids, comma-separated (e.g. ECA2022-125,ECA2026-89)"
+        required: false
+        default: ""
+        type: string
+      sec:
+        description: "SEC documents, comma-separated CIK/ACCESSION/FILE"
+        required: false
+        default: ""
+        type: string
+      efts:
+        description: "EDGAR full-text search for discovery (counts in the report; the hits are kept privately in the run row when write=true)"
+        required: false
+        default: ""
+        type: string
+      forms:
+        description: "Forms for the search, e.g. 8-K,10-K"
+        required: false
+        default: ""
+        type: string
+      start:
+        description: "Search from (YYYY-MM-DD)"
+        required: false
+        default: ""
+        type: string
+      end:
+        description: "Search to (YYYY-MM-DD)"
+        required: false
+        default: ""
+        type: string
+      write:
+        description: "Record the documents and events in BigQuery? (default: no — the report is kept as an artifact only)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  notices:
+    name: 🧾 Read the asked documents and their symbol-change events
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 🧾 Read
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_RESEARCH_NOTICES: ${{ vars.TFB_RESEARCH_NOTICES || 'on' }}
+          TFB_SEC_USER_AGENT: ${{ vars.TFB_SEC_USER_AGENT }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          INPUT_ECA: ${{ github.event.inputs.eca }}
+          INPUT_SEC: ${{ github.event.inputs.sec }}
+          INPUT_EFTS: ${{ github.event.inputs.efts }}
+          INPUT_FORMS: ${{ github.event.inputs.forms }}
+          INPUT_START: ${{ github.event.inputs.start }}
+          INPUT_END: ${{ github.event.inputs.end }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+        run: |
+          ARGS=(--out research_notices.json --eca "${INPUT_ECA}" --sec "${INPUT_SEC}" --efts "${INPUT_EFTS}"
+                --forms "${INPUT_FORMS}" --start "${INPUT_START}" --end "${INPUT_END}")
+          if [[ "${INPUT_WRITE}" == "true" ]]; then
+            ARGS+=(--write)
+          else
+            echo "No write — the report is kept as an artifact only (write=true records it)."
+          fi
+          set +e
+          python scripts/research_notices.py "${ARGS[@]}" 2>&1 | tee research_notices.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### 🧾 Research Notices"
+            echo ""
+            echo '```'
+            tail -n 40 research_notices.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Keep the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: research-notices-${{ github.run_id }}
+          path: |
+            research_notices.json
+            research_notices.log
+          if-no-files-found: ignore
+          retention-days: 90

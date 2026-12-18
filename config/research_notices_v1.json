@@ -1,0 +1,135 @@
+{
+  "name": "research_notices",
+  "version": "1.0.0",
+  "status": "frozen 2026-12-18 on ChatGPT's ruling of commit 74a9ff5b (amendments N1-N5 applied); no code consumes it yet",
+  "registered": "2026-12-18",
+  "rulings": "ChatGPT, 18 Dec 2026: Q3 official notices AGREE with three additions (announcement, effective, retrieval and revision dates kept apart; a proposed transaction distinguished from confirmed completion, corrections and cancellations preserved; fields matched within the same corporate-action event, one notice may describe several securities). Q4 an official notice may establish a switch or resolve overlapping duplicate histories; currency, country and class conflict safeguards are kept; identity confirmation does not establish an adjusted-price bridge; a gap over 60 days is evidence for investigation, not of ISIN reuse. Q5 exits after symbol changes. Freeze ruling (18 Dec 2026, on 74a9ff5b): N1 document and event identity fields; N2 three separate decisions; N3 no retrospective leakage; N4 identifiers; N5 stronger fixtures; B separate intake tables, identity consumption a separate reviewed change.",
+  "registry_rule": "exits.not_an_exit: two codes are one security only on a verified ISIN match with a compatible share class, currency and effective dates, or on an official corporate-action notice.",
+  "scope_v1": "symbol changes of US listings (one security trading under a new code from an effective date). Delisting, merger completion and other exit evidence (Form 25, completion 8-K, Form 15) follow in a later version.",
+  "sources": {
+    "official": {
+      "nasdaq_eca": {
+        "what": "Nasdaq Equity Corporate Actions Alerts, nasdaqtrader.com TraderNews.aspx?id=ECA{yyyy}-{nnn}",
+        "fields": [
+          "alert number and date",
+          "company name / issue",
+          "CUSIP",
+          "current symbol",
+          "new symbol",
+          "marketplace effective date",
+          "updates (UPDATED: ...)"
+        ]
+      },
+      "sec_filing": {
+        "what": "SEC EDGAR filings of the issuer (8-K, 6-K, 10-K, 10-Q, 425, S-4, 424B), by CIK and full-text search around the date",
+        "fields": [
+          "accession number",
+          "form",
+          "filing date",
+          "the text naming the old symbol, the new symbol and the effective date"
+        ]
+      },
+      "later": [
+        "NYSE corporate action notices",
+        "FINRA Daily List (OTC)"
+      ]
+    },
+    "candidate_only": {
+      "provider_symbol_change": "EODHD symbol-change history (from 2022-07-22): candidate evidence with status 'awaiting official confirmation'; it confirms nothing",
+      "switch_review": "identity pairs flagged switch_review",
+      "duplicate_candidates": "research_duplicates exact duplicate candidates"
+    }
+  },
+  "record": {
+    "tables": {
+      "research_notice_documents": "one row per document revision: raw bytes stored once, with their SHA-256 and length, the source, the URL, retrieved_at, published_at and revision_at as the document gives them; an exhibit is its own document, linked to its parent filing (N1)",
+      "research_notice_events": "one row per security event read from a document revision, bound to that revision through its body SHA-256",
+      "research_notice_runs": "one row per intake run, written last after its rows are read back and verified"
+    },
+    "separate_from_identity": "research_identity hashes research_identity_notices whenever that table exists, so the intake never writes it; identity consumes notices only after a separate reviewed change (ruling B)",
+    "document_fields": [
+      "document_version_id",
+      "source",
+      "document_id (ECA number, or accession plus exhibit sequence - an accession alone cannot identify an exhibit)",
+      "parent_document_id (an exhibit's filing)",
+      "document_url",
+      "issuer_cik",
+      "issuer_name",
+      "published_at (the document's own publication date; an updated Nasdaq alert keeps its original publication date)",
+      "revision_at (the update's own date, when the document gives one)",
+      "retrieved_at",
+      "body_sha256",
+      "body_bytes",
+      "body_b64 (the bytes as received)",
+      "parser_version"
+    ],
+    "event_fields": [
+      "event_id",
+      "document_version_id",
+      "body_sha256",
+      "event_index (the event's place inside its document; one notice may describe several securities)",
+      "event (symbol_change)",
+      "source_kind (candidate | official)",
+      "event_state (proposed | confirmed | cancelled)",
+      "revision_action (original | correction | cancellation)",
+      "supersedes_id (the event row this revision replaces)",
+      "security_class",
+      "old_code",
+      "new_code",
+      "old_cusip",
+      "new_cusip",
+      "announcement_date",
+      "effective_date",
+      "extract (each field read with its character offsets in the body)",
+      "status (awaiting official confirmation | official | rejected: reason | under review: conflicting official evidence)"
+    ],
+    "dates_apart": "announcement, effective, published, revision and retrieval dates are never merged into one"
+  },
+  "acceptance": {
+    "nasdaq_eca": "official when, within ONE corporate-action event of the alert: current symbol = the old code, new symbol = the new code, an explicit effective date, and the notice's CUSIP equal to characters 3-11 of the codes' shared, check-digit-valid US ISIN (automatic matching only then; N4)",
+    "sec_filing": "official when one document of the issuer names the old symbol and the new symbol as trading symbols of the same class and gives the effective date; an announcement of a proposed change is 'proposed' until a later document or the exchange confirms it took effect",
+    "corrections": "a later revision or cancellation of the same event is recorded as its own row; the latest state of the event decides; nothing is overwritten",
+    "different_or_missing_isin": "a pair without a shared valid US ISIN, or with two different ISINs, is linked only with independent official corroboration of the issuer, the security class and the effective dates (N4)"
+  },
+  "authority_in_identity": {
+    "may": [
+      "link a switch: the codes share no valid session, the old code's last valid session < effective date <= the new code's first valid session",
+      "resolve an overlapping duplicate history (research_duplicates)"
+    ],
+    "never": [
+      "override a currency, country or class conflict",
+      "establish an adjusted-price bridge (histories are combined only across a verified bridge)",
+      "treat a gap over 60 days as proof of anything but the need to investigate"
+    ],
+    "unproven": "the 99 non-overlapping ISIN pairs found on 18 Dec 2026 stay 'unproven' until supported"
+  },
+  "fixtures": {
+    "positive": {
+      "event": "Meta Platforms Class A: FB -> META effective 2022-06-09",
+      "evidence": [
+        "SEC 8-K filed 2022-05-31, accession 0001326801-22-000070: the filing and its Exhibit 99.1 as two documents (announcement, 2022-05-31)",
+        "Nasdaq ECA2022-125 published 2022-06-03: CUSIP 30303M102, current FB, new META, marketplace effective 2022-06-09 (exchange notice)",
+        "the effective change, 2022-06-09",
+        "Form 10-K for 2022, Item 5 (retrospective confirmation; never information available before its own filing)"
+      ]
+    },
+    "complex": {
+      "event": "Avidity Biosciences RNA -> RNAM effective 2026-02-26; merger with Novartis closed; RNA reassigned on 2026-02-27 to Atrium Therapeutics, another issuer",
+      "evidence": [
+        "Nasdaq ECA2026-89: published 2026-02-10 and later UPDATED (merger closed) while keeping its original publication date - revision timing is recorded apart from publication (N5)",
+        "the parent's CUSIP 05370A108 kept apart from Atrium's CUSIP 04965N104",
+        "Nasdaq gives 2026-02-27 as Atrium's EXPECTED first trade date (proposed); Atrium's later SEC filing that states its common stock began trading on Nasdaq on 2026-02-27 confirms it - the intake fetches, archives and records that filing's accession"
+      ],
+      "must": "keep each action attached to its own security and effective date - RNA before 2026-02-26 and RNA from 2026-02-27 are two different securities and two disjoint episodes of one reused ticker; no history is stitched across them"
+    }
+  },
+  "network": "the collector runs on GitHub runners: SEC requests carry a declared User-Agent with contact and stay under the SEC's published rate; nasdaqtrader.com is read at most one request a second; every document's bytes and SHA-256 are kept",
+  "decisions": {
+    "three_apart": "source_kind (candidate | official), event_state (proposed | confirmed | cancelled) and revision_action (original | correction | cancellation) are separate decisions (N2): a correction can amend a proposed event without confirming it",
+    "may_establish_identity": "only confirmed, effective, unsuperseded official evidence",
+    "precedence": "revisions are resolved by event and source chronology (published_at, revision_at, the source's own update markers), never by retrieval order (N3)",
+    "as_of": "retrospectively verified history and the information demonstrably available at a formation date are kept apart: an event confirmed later is used only as retrospective identity, never as information available before its own publication (N3)",
+    "conflict": "conflicting official evidence stays under review and establishes nothing"
+  },
+  "later_identity_change": "the separate identity change must handle cross-ISIN evidence and several disjoint episodes of a reused ticker (ruling B)"
+}
