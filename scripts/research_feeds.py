@@ -525,27 +525,40 @@ def _when(raw: Optional[str], kind: str) -> Tuple[Optional[str], str]:
     return (_stamp(t), "second") if t is not None else (None, "none")
 
 
-def _link(base: Optional[str], raw: Optional[str]) -> Optional[str]:
-    if not raw or base is None:
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.\-]*:")
+
+
+def _resolve(base: Optional[str], raw: Optional[str]) -> Optional[str]:
+    """R6: an address is checked BEFORE urljoin. One that states a scheme, or a network-path reference ("//x"),
+    must carry its own host; urljoin would otherwise lend it the base's host ("https:///x", "https:/x" or "///x"
+    on a BLS page would become a BLS address). The result must be HTTP(S) with a host. Anything else resolves
+    to nothing."""
+    if base is None or raw is None:
         return None
+    raw = raw.strip()
     try:
-        url = urllib.parse.urljoin(base, raw.strip())
-        ok = urllib.parse.urlsplit(url).scheme in ("http", "https") and len(url) <= 2000
-    except ValueError:                         # a malformed address stays local to its item: no link
+        if _SCHEME.match(raw) or raw.startswith("//"):     # absolute, or a network-path reference
+            if not urllib.parse.urlsplit(raw).hostname:
+                return None
+        out = urllib.parse.urljoin(base, raw)
+        parts = urllib.parse.urlsplit(out)
+        if parts.scheme.lower() not in ("http", "https") or not parts.hostname:
+            return None
+    except ValueError:                         # a malformed address stays local to its item
         return None
-    return url if ok else None
+    return out
+
+
+def _link(base: Optional[str], raw: Optional[str]) -> Optional[str]:
+    if not raw:
+        return None
+    url = _resolve(base, raw)
+    return url if url and len(url) <= 2000 else None
 
 
 def _base(base: Optional[str], rel: Optional[str]) -> Optional[str]:
     """An explicit xml:base that cannot be resolved leaves its links unresolved (None), never the inherited base."""
-    if base is None:
-        return None
-    try:
-        out = urllib.parse.urljoin(base, rel or "")
-        urllib.parse.urlsplit(out)
-        return out
-    except ValueError:
-        return None
+    return _resolve(base, rel or "")
 
 
 def _prescan(body: bytes) -> Optional[str]:
@@ -753,14 +766,23 @@ def third_party(r: Dict[str, Any]) -> bool:
 
 
 def body_restricted(body: bytes) -> bool:
-    """R1: the WHOLE response is screened (rejected entries and Atom rights included) before its bytes may be kept."""
-    for enc in ("utf-8", "utf-16"):
-        try:
-            if _THIRD_PARTY.search(body.decode(enc)):
-                return True
-        except UnicodeDecodeError:
-            continue
-    return bool(_THIRD_PARTY.search(body.decode("latin-1")))
+    """R1: the WHOLE response is screened before its bytes may be kept: every element's text and tail and every
+    attribute value of the DECODED tree (the document's own encoding, character references expanded), rejected
+    entries, Atom rights, comments and processing instructions included. A body that cannot be screened that way (refused by the pre-scan, or not
+    well-formed) is restricted: it is never kept."""
+    if len(body) > MAX_BODY or _prescan(body):
+        return True
+    try:                                       # comments and processing instructions are in the bytes too
+        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
+        parser.feed(body)
+        root = parser.close()
+    except (ET.ParseError, ValueError, LookupError):
+        return True
+    for el in root.iter():
+        parts = [el.text or "", el.tail or "", *(str(v) for v in el.attrib.values())]
+        if any(_THIRD_PARTY.search(x) for x in parts if x):
+            return True
+    return False
 
 
 # --------------------------------------------------------------------------- reads
@@ -853,20 +875,23 @@ def manifest_sha(row: Dict[str, Any]) -> str:
 
 # --------------------------------------------------------------------------- validation (P1)
 def latest_validations(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
-    """Per endpoint, its latest VERIFIED validation (row hash recomputed); a row that does not verify is ignored."""
-    best: Dict[str, Dict[str, Any]] = {}
+    """Per endpoint, its NEWEST validation row decides (R8, round 3). The newest is found first, over every row
+    with a readable time; only then is it checked. If it does not verify (row hash recomputed) or its id is not
+    unique, the endpoint has no usable validation and must be validated afresh: an older passing row is never
+    revived by a newer row that is failed, duplicated or tampered."""
     ids = collections.Counter(str(r.get("validation_id")) for r in rows)
+    newest: Dict[str, Tuple[_dt.datetime, str, Dict[str, Any]]] = {}
     for r in rows:
-        if validation_sha(r) != str(r.get("row_sha256")) or ids[str(r.get("validation_id"))] != 1:
-            continue                                      # R8: a duplicated id proves nothing
         t = _parse_stamp(r.get("validated_at"))
-        if t is None:
+        url = r.get("endpoint_url")
+        if t is None or not url:
             continue
-        cur = best.get(r["endpoint_url"])
-        if cur is None or t > _parse_stamp(cur["validated_at"]) or \
-                (t == _parse_stamp(cur["validated_at"]) and str(r["validation_id"]) > str(cur["validation_id"])):
-            best[r["endpoint_url"]] = r
-    return best
+        key = (t, str(r.get("validation_id")))
+        cur = newest.get(url)
+        if cur is None or key > cur[:2]:
+            newest[url] = (t, key[1], r)
+    return {url: r for url, (_t, vid, r) in newest.items()
+            if ids[vid] == 1 and validation_sha(r) == str(r.get("row_sha256"))}
 
 
 def eligibility(latest: Optional[Dict[str, Any]], started: _dt.datetime) -> Tuple[bool, bool, str]:
@@ -1219,21 +1244,21 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
 
 def _missing(dates: Dict[Tuple[str, str], List[Tuple[str, Optional[_dt.datetime]]]], prev: set,
              its: List[Dict[str, Any]], trusted: Callable[[str], bool]) -> bool:
-    """A rolling feed drops its OLDEST items: every revision the predecessor received, stated as no older than this
-    fetch's oldest stated item, must still be here (by item). One that is not (a pinned old item can keep an overlap
-    while newer items vanish) makes the window gap_possible. Revisions without a stated date decide nothing."""
+    """A rolling feed drops its OLDEST items. An item the predecessor received that is no longer here is an
+    ordinary roll-off ONLY when it is proven older than this fetch's oldest stated item. Anything else makes the
+    window gap_possible (R7): a vanished revision stated as no older (a pinned old item can keep an overlap while
+    newer items vanish), one whose date comes from no verified holder run, one with no stated date, or any
+    vanished item when this fetch states no date to compare with. When nothing vanished, nothing is compared."""
     now_ids = {i["item_id"] for i in its}
     stamps = [t for t in (_parse_stamp(i["published_at"]) for i in its) if t is not None]
-    if not stamps:
-        return False
-    oldest = min(stamps)
+    oldest = min(stamps) if stamps else None
     for iid, rid in prev:
         if iid in now_ids:
             continue
-        held = [t for run_, t in dates.get((iid, rid), []) if trusted(run_)]   # R7: only a verified holder's date
-        if not held:
-            return True                                    # a vanished revision whose date cannot be proven
-        if held[0] is not None and held[0] >= oldest:
+        if oldest is None:
+            return True                                    # nothing current to compare with
+        held = [t for run_, t in dates.get((iid, rid), []) if trusted(run_)]   # only a verified holder's date
+        if not held or any(t is None for t in held) or max(held) >= oldest:
             return True
     return False
 

@@ -164,3 +164,26 @@ The reviewer's second regression file `tests/test_research_feeds_review_a6851b26
 - Six isolated F12 tests close the survivors: an unrepresentable wait, a UTC-overflow date, Atom rights, a duplicated id being revalidated, publication refusing a non-unique validation, and a host that cools during collection not being asked again in that sweep.
 - One redundant branch was removed: it repeated the cooldown check that the start of the same loop iteration already makes.
 - Feed tests: 139 pass (71 own and 68 review). Mutations of the new guards: 19 checked; all killed except the defensive "collected without a validation" check, which is unreachable and kept.
+
+## Review of a2b1d346 (ChatGPT): HOLD R1, R6, R7, R8, fixed
+
+R2–R5 were cleared and Codex thread 4983621326 was resolved by agreement. The reviewer's third regression file `tests/test_research_feeds_review_a2b1d346.py` (SHA-256 `4715521c5ec16b00adf8cadc827401221c65ca50d411ecd98003b913c3d26832`) is added unchanged. It had 10 failing tests and 12 passing; all 22 now pass.
+
+| Ruling | Fix |
+|---|---|
+| R1, retention | The whole response is screened as a decoded XML tree, in the document's own encoding and with character references expanded. The screen covers every element's text and tail, every attribute value, comments and processing instructions. `&#169;` and `&#xA9;` in a rejected entry now keep the bytes out. A UTF-8 `é` no longer looks like a `©` byte. A body the pre-scan refuses, one over the size limit, or one that is not well-formed is never kept. |
+| R6, Atom identity | Before `urljoin`, an address that states a scheme, or a network-path reference (`//x`), must carry its own host. Without one it cannot borrow the base's host: `https:///x`, `https:/x`, `https://` and `///x` resolve to nothing, as an `xml:base` or an `href`. The result must be HTTP(S) with a host. |
+| R7, continuity | A vanished item is an ordinary roll-off only when a verified holder proves it older than this fetch's oldest stated item. Each of these makes the window `gap_possible`: a vanished revision without a stated date, one with no verified holder date, one no older than the oldest current item, and any vanished item when this fetch states no date at all. When nothing vanished, nothing is compared. |
+| R8, validation precedence | For each endpoint, the newest validation row is found first, over every row with a readable time. That row decides only if it verifies and its id is unique. Otherwise the endpoint is validated afresh, so a newer failed, duplicated or tampered row never revives an older pass. |
+
+Own F13 tests cover:
+- markers in comments, processing instructions and attributes;
+- clean UTF-8 and UTF-16 bodies;
+- a table of addresses, including `mailto:`, `ftp:`, a hostless base and an upper-case scheme;
+- a forged newer row;
+- a body the pre-scan refuses, and one over the size limit;
+- a direct test of every `_missing` case.
+
+Results:
+- Feed tests: 179 pass (89 own, 90 review).
+- 17 mutations of the round-3 guards were checked, and all are killed.

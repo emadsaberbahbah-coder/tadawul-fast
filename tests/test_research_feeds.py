@@ -817,3 +817,74 @@ def test_f12_a_host_that_cools_during_collection_is_not_asked_again_that_sweep(m
     asked = [u for u in w.urls if u in fed_urls]
     assert len(asked) == 1                                                   # the first 429 cools the host
     assert all(cov(w)[u]["status"] == "cooldown" for u in fed_urls)
+
+
+
+# --------------------------------------------------------------------------- F13 (review of a2b1d346)
+@pytest.mark.parametrize("extra", [
+    b"<!-- \xc2\xa9 2026 Example Press -->",                    # a comment is replayed with the bytes
+    b"<?note Copyright 2026 Example Press?>",
+    b'<entry xmlns:x="urn:x"><id>r</id><x:credit x:by="&#xA9; Example"/></entry>',
+])
+def test_f13_markers_anywhere_in_the_decoded_document_keep_the_bytes_out(extra):
+    body = bls_default().replace(b"</feed>", extra + b"</feed>")
+    assert rf.body_restricted(body)
+
+
+def test_f13_plain_utf8_and_utf16_documents_are_not_restricted():
+    body = fed([("R\u00e9union", "https://www.federalreserve.gov/r.htm", "Wed, 9 Dec 2026 10:00:00 GMT")])
+    assert not rf.body_restricted(body)
+    as16 = body.decode("utf-8-sig").replace('encoding="utf-8"', 'encoding="utf-16"').encode("utf-16")
+    assert not rf.body_restricted(as16)
+    assert rf.body_restricted(b"<rss><channel>not closed")           # cannot be screened: never kept
+
+
+@pytest.mark.parametrize("raw,expected", [
+    ("https://www.bls.gov/a.htm", "https://www.bls.gov/a.htm"),
+    ("/a.htm", "https://www.bls.gov/a.htm"),
+    ("//www.bls.gov/a.htm", "https://www.bls.gov/a.htm"),
+    ("https:///a.htm", None), ("https:/a.htm", None), ("https://", None), ("https://[bad/", None),
+    ("mailto:x@example.org", None), ("javascript:x", None), ("HTTPS://WWW.BLS.GOV/a.htm", "https://WWW.BLS.GOV/a.htm"),
+])
+def test_f13_an_address_that_states_a_scheme_needs_its_own_host(raw, expected):
+    assert rf._link("https://www.bls.gov/feed/cpi.rss", raw) == expected
+
+
+def test_f13_a_newer_row_that_does_not_verify_does_not_revive_an_older_pass(monkeypatch, tmp_path):
+    w = World()
+    assert go(monkeypatch, tmp_path, w, "--validate", "--write")[0] == 0
+    vals = next(rows for table, rows in w.loads if table == rf.TABLE_VALIDATION)
+    forged = dict(vals[0], validation_id="forged", passed=True,
+                  validated_at=rf._stamp(NOW + dt.timedelta(hours=1)))    # row hash no longer matches
+    vals.append(forged)
+    later = rf.latest_validations(vals)
+    assert vals[0]["endpoint_url"] not in later and len(later) == len(vals) - 2
+    code, view = go(monkeypatch, tmp_path, w, "--write", now=NOW + dt.timedelta(hours=3))
+    assert code == 0 and view["validated_now"] == 1 and view["statuses"]["collected"] == 13
+
+
+def test_f13_a_joined_address_without_a_host_is_no_link():
+    assert rf._link("https://www.bls.gov/feed/cpi.rss", "///a.htm") is None
+    assert rf._base("https://www.bls.gov/feed/cpi.rss", "///") is None
+    assert rf._link("https:///feed/", "a.htm") is None                     # a hostless base lends nothing
+    assert rf._link("https://www.bls.gov/feed/", "ftp://www.bls.gov/a.htm") is None
+
+
+def test_f13_a_body_the_prescan_refuses_is_never_kept_even_without_a_marker():
+    assert rf.body_restricted(b'<!DOCTYPE rss [<!ENTITY x "plain">]><rss><channel>&x;</channel></rss>')
+    assert rf.body_restricted(b"<rss>" + b"a" * rf.MAX_BODY + b"</rss>")      # well-formed, but over the limit
+
+
+def test_f13_missing_decides_each_case_directly():
+    stamp = lambda s: rf._parse_stamp(s)  # noqa: E731
+    cur = [{"item_id": "a", "published_at": "2026-12-10T09:00:00Z"}]
+    gone = {("b", "rb")}
+    trust = lambda run_: run_ == "ok"  # noqa: E731
+    assert rf._missing({}, gone, cur, trust)                                         # no holder date
+    assert rf._missing({("b", "rb"): [("bad", stamp("2026-12-01T00:00:00Z"))]}, gone, cur, trust)
+    assert rf._missing({("b", "rb"): [("ok", None)]}, gone, cur, trust)               # undated
+    assert rf._missing({("b", "rb"): [("ok", stamp("2026-12-11T00:00:00Z"))]}, gone, cur, trust)
+    assert not rf._missing({("b", "rb"): [("ok", stamp("2026-12-01T00:00:00Z"))]}, gone, cur, trust)
+    assert rf._missing({("b", "rb"): [("ok", stamp("2026-12-01T00:00:00Z"))]}, gone,
+                       [{"item_id": "a", "published_at": None}], trust)               # nothing to compare
+    assert not rf._missing({}, {("a", "ra")}, cur, trust)                             # nothing vanished
