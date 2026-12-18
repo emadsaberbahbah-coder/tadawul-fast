@@ -13,7 +13,8 @@
 # checked by SHA-256 on every run. 1.0.1 adds ChatGPT's review suite
 # tests/test_sel_q4_seal_review_f5fcb4fc.py (R1-R7); 1.0.2 adds
 # tests/test_sel_q4_seal_review_b712b538.py (R8-R12); 1.0.3 adds
-# tests/test_sel_q4_seal_review_93c95f45.py (R13-R16).
+# tests/test_sel_q4_seal_review_93c95f45.py (R13-R16). 1.0.4 (R17) and
+# chain_dispatch 1.2.0: no new file - both suites already run.
 # VERSION 1.1.190 (2026-12-18) -- THE US SESSIONS ARE KEPT GOING FORWARD
 #
 # v1.1.190: run tests/test_research_daily_bulk.py with the research history's
