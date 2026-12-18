@@ -27,7 +27,14 @@
   - The weekday backstop gains 10:47 UTC. That is 05:47 New York in winter and 06:47 in summer, before the 07:30 cutoff in both seasons; the old 11:47 slot is already past the cutoff in summer.
 - **Unchanged:** the cutoff, the deadlines and the protocol.
 
-**Tests.** Ten new R17 cases in `tests/test_sel_q4_seal.py`, and the updated `test_chain_dispatch` cases K2, K6 and K7. All sealer suites and the chain suite: 174 pass.
+**ChatGPT's HOLD on f9ed2deb.** It found two problems and sent a failing suite, `tests/test_sel_q4_seal_review_f9ed2deb.py` (`9c09082c…`); 6 of its 8 cases failed. Its candidate patch `sel_q4_seal_f9ed2deb_candidate.patch` (`e8c093c8…`) is applied unchanged:
+
+- **Due seals come first.** A chained run waits only while the capture window is open. Example: a chained run at 09:00 New York no longer waits until the open and records `LATE`.
+- **A GitHub outage cannot stop a seal.** A failed status request becomes `UPSTREAM_UNAVAILABLE`: the run exits 1, but the seals that are due still run.
+- **The wait has a hard deadline:** the earlier of 30 minutes and the cutoff. Network time counts: a "completed" answer that arrives after the deadline cannot authorize a capture.
+- **When the window is already closed,** the seals run first and the upstream run is only reported afterwards.
+
+**Tests.** Ten new R17 cases in `tests/test_sel_q4_seal.py`, the updated `test_chain_dispatch` cases K2, K6 and K7, and ChatGPT's suite, which is now in CI. All 182 tests pass.
 
 ## chain_dispatch 1.1.1 — table only
 

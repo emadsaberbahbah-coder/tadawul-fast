@@ -64,6 +64,11 @@ VERSION 1.0.4 (2026-12-18) - ChatGPT's registration ruling on 369453f1 (R17), bu
       refuse its own triggering sync as still running). A later attempt, another workflow or a run still
       incomplete after AFTER_RUN_WAIT_S refuses the capture (UPSTREAM_*); the seals that are due still run.
       The weekday backstop gains a 10:47 UTC slot, before the 07:30 New York cutoff in both winter and summer.
+      ChatGPT's HOLD on f9ed2deb (tests/test_sel_q4_seal_review_f9ed2deb.py, 6 of 8 failed), applied as its candidate
+      patch sel_q4_seal_f9ed2deb_candidate.patch (SHA-256 e8c093c8...): it waits only while the capture window is
+      open, until the earlier of AFTER_RUN_WAIT_S and the cutoff; a completion read after that deadline (network time
+      counts) cannot authorize a read; a failed status request is UPSTREAM_UNAVAILABLE (exit 1) and never stops a due
+      seal; with the window closed the seals run first and the upstream is only reported afterwards.
 VERSION 1.0.3 (2026-12-18) - ChatGPT's HOLD on 93c95f45 (tests/test_sel_q4_seal_review_93c95f45.py, 16 of 23
   failed), applied as ChatGPT's candidate patch sel_q4_seal_93c95f45_candidate.patch (SHA-256 dbef64bf...), R13-R16:
   R13 the writer's precise end orders the writers (never rounded); the _Status stamp is whole seconds, so a writer
@@ -1300,25 +1305,40 @@ def due_formations(cal: Calendar, now: _dt.datetime, sealed: Iterable[str],
     return sorted(out)
 
 
+def upstream_status(info: Dict[str, Any], run_id: str, attempt: int) -> Optional[str]:
+    """Classify a single upstream response for a wait or a post-seal diagnostic."""
+    if str(info.get("id")) != str(run_id) or info.get("path") != SYNC_WORKFLOW:
+        return "UPSTREAM_NOT_THE_SYNC"
+    seen = info.get("run_attempt")
+    if not isinstance(seen, int) or isinstance(seen, bool) or seen < attempt:
+        return "UPSTREAM_ATTEMPT_UNKNOWN"
+    if seen > attempt:
+        return "UPSTREAM_ATTEMPT_SUPERSEDED"
+    if info.get("status") == "completed":
+        return None
+    return "UPSTREAM_NOT_COMPLETE"
+
+
 def await_upstream(source: Any, clock: Clock, run_id: str, attempt: int, sleep: Callable[[float], None] = time.sleep,
-                   wait_s: int = AFTER_RUN_WAIT_S, poll_s: int = AFTER_RUN_POLL_S) -> Optional[str]:
+                   wait_s: int = AFTER_RUN_WAIT_S, poll_s: int = AFTER_RUN_POLL_S,
+                   cutoff: Optional[_dt.datetime] = None) -> Optional[str]:
     """R17: wait until the sync run that started this one by its chain job has completed, in the attempt that started
     it. None when it has; otherwise the refusal code. Only the run's record is read (no page, no artifact)."""
     deadline = clock.now() + _dt.timedelta(seconds=wait_s)
-    while True:
+    if cutoff is not None:
+        deadline = min(deadline, cutoff)
+    while clock.now() < deadline:
         info = source.run_status(run_id)
-        if str(info.get("id")) != str(run_id) or info.get("path") != SYNC_WORKFLOW:
-            return "UPSTREAM_NOT_THE_SYNC"
-        seen = info.get("run_attempt")
-        if not isinstance(seen, int) or isinstance(seen, bool) or seen < attempt:
-            return "UPSTREAM_ATTEMPT_UNKNOWN"
-        if seen > attempt:
-            return "UPSTREAM_ATTEMPT_SUPERSEDED"
-        if info.get("status") == "completed":
-            return None
-        if clock.now() >= deadline:
+        # Network time counts. A response after the deadline cannot authorize a read.
+        if clock.now() > deadline:
             return "UPSTREAM_NOT_COMPLETE"
-        sleep(poll_s)
+        reason = upstream_status(info, run_id, attempt)
+        if reason != "UPSTREAM_NOT_COMPLETE":
+            return reason
+        remaining = (deadline - clock.now()).total_seconds()
+        if remaining > 0:
+            sleep(min(poll_s, remaining))
+    return "UPSTREAM_NOT_COMPLETE"
 
 
 def run(store: Any, source: Any, *, proto: Dict[str, Any], clock: Clock, write: bool,
@@ -1334,16 +1354,22 @@ def run(store: Any, source: Any, *, proto: Dict[str, Any], clock: Clock, write: 
     if verify_all:
         _out(f"verify-all: {len(sealed)} seals, their membership and captured pages match their digests")
         return rc
-    # 1. a capture, while a formation window is open (R17: a chained run first waits for its own sync)
-    held = None
-    if after is not None:
-        held = await_upstream(source, clock, after[0], after[1], sleep=sleep)
-        _out(f"upstream sync run {after[0]} attempt {after[1]}: " + (held or "completed"))
+    # A closed capture window must never hold a due seal behind a poll.
     now = clock.now()
     t = cal.latest_closed(now)
+    window_open = t is not None and now < cal.cutoff_at(t)
+    held = None
+    if after is not None and window_open:
+        try:
+            held = await_upstream(source, clock, after[0], after[1], sleep=sleep, cutoff=cal.cutoff_at(t))
+        except Exception as exc:  # noqa: BLE001 - only the upstream poll; still seal if it crossed the cutoff
+            held = "UPSTREAM_UNAVAILABLE"
+            _out(f"upstream check failed ({type(exc).__name__})")
+            rc = 1
+        _out(f"upstream sync run {after[0]} attempt {after[1]}: " + (held or "completed"))
     if held:
         _out(f"capture: not attempted - {held}")
-    elif t is not None and now < cal.cutoff_at(t):
+    elif window_open and clock.now() < cal.cutoff_at(t):
         res = capture(store, source, clock, mode, write, ids)
         pub = res.get("publication") or {}
         if res["status"] == "complete":
@@ -1362,7 +1388,7 @@ def run(store: Any, source: Any, *, proto: Dict[str, Any], clock: Clock, write: 
                 rc = 1
     else:
         _out(f"capture: no formation window is open (mode {mode})")
-    # 2. the seals whose cutoff has passed
+    # Seal independently, including when the cutoff passed during the poll.
     for t, index in due_formations(cal, clock.now(), sealed, store.first_capture_at()):
         row = seal_day(store, cal, t, index, mode, clock, write, ids)
         counts = json.loads(row["manifest"]).get("counts") or {}
@@ -1373,6 +1399,11 @@ def run(store: Any, source: Any, *, proto: Dict[str, Any], clock: Clock, write: 
                f"L {counts.get('arm_L', '-')}" + ("" if write else " (dry run, nothing written)"))
         if write and (row["status"] in ("MISSING", "LATE") or row.get("committed_late")):
             rc = 1
+    if after is not None and not window_open:
+        # Preserve the chained-run diagnostic after sealing, with no sleep or capture.
+        info = source.run_status(after[0])
+        reason = upstream_status(info, *after)
+        _out(f"upstream sync run {after[0]} attempt {after[1]}: " + (reason or "completed"))
     return rc
 
 
