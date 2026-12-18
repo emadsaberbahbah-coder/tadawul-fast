@@ -2,9 +2,9 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.189 (2026-12-18) -- RESEARCH TRACK A AND REGISTRY 1.0.4
+# VERSION 1.1.190 (2026-12-18) -- RESEARCH TRACK A AND REGISTRY 1.0.4
 #
-# v1.1.189: run tests/test_research_track_a.py with the research identity
+# v1.1.190: run tests/test_research_track_a.py with the research identity
 # suite (NEW scripts/research_track_a.py 1.0.0, the dated successor
 # config/research_registry_v1_0_4.json beside the byte-for-byte 1.0.3 file,
 # config/research_track_a_acceptance_v1.json, ChatGPT's review cases
@@ -12,6 +12,14 @@
 # tests/test_track_a_recheck_f7906a4a.py) and the workflow research_track_a.yml: the fund-bar, bill and implementation checks, then
 # the one run of the four Protection rules of track A once a published check
 # report is accepted; ChatGPT's ruling of 18 Dec 2026).
+# VERSION 1.1.189 (2026-12-18) -- THE PLAN PAGE SAYS THE PICKS ARE UNPROVEN
+#
+# v1.1.189: run tests/test_tap_v1172_skill_unproven.py with the action plan's
+# suites (scripts/today_action_plan.py 1.17.2 [SKILL-UNPROVEN]: ChatGPT's P3
+# ruling of 18 Dec 2026 - the subtitle says "selection skill unproven:
+# historical and forward validation in progress"; wording only).
+# VERSION 1.1.188 (2026-12-17) -- THE PORTFOLIO EVIDENCE 1.0.1
+#
 # v1.1.188: run tests/test_portfolio_evidence.py with the research identity
 # suite (NEW scripts/portfolio_evidence.py 1.0.1, config
 # config/portfolio_evidence_v1.json 1.0.1 and the workflow
@@ -2058,6 +2066,7 @@ jobs:
             tests/test_bars_live_clock.py \
             tests/test_january_test_seal.py \
             tests/test_research_history.py \
+            tests/test_history_settlement_review.py \
             tests/test_research_registry.py \
             tests/test_score_v6_protocol.py \
             tests/test_score_v6_shadow.py \
@@ -2143,6 +2152,7 @@ jobs:
             tests/test_tap_v1160_exit_set.py \
             tests/test_tap_v1170_plan_caution.py \
             tests/test_tap_v1171_loss_limit_caution.py \
+            tests/test_tap_v1172_skill_unproven.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
