@@ -51,6 +51,7 @@ import email.utils
 import gzip
 import json
 import re
+import string
 import sys
 import time
 import urllib.error
@@ -59,6 +60,7 @@ import urllib.request
 import uuid
 import xml.etree.ElementTree as ET
 import zlib
+from xml.parsers import expat
 from http.client import IncompleteRead
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
@@ -87,15 +89,16 @@ CADENCE = _dt.timedelta(hours=3)        # P4: every three hours at minute 17
 SLOT_MINUTE = 17
 SPACING = 1.0                           # P4: at least a second between requests
 DEFAULT_COOLDOWN = 3600.0               # a 429 without Retry-After
-MAX_COOLDOWN = 7 * 86400.0
+MAX_COOLDOWN = 366 * 86400.0           # only a bound against overflow: a long Retry-After is honoured, never cut
 MAX_WIRE = 5_000_000                    # a feed or robots file over this is refused
 MAX_BODY = 20_000_000                   # after gzip
 MAX_ROBOTS = 512_000
-ORIGIN_TRIES = 5
 STATUSES = ("collected", "failed", "rights_blocked", "not_validated", "cooldown", "suspended")
 _RUN = re.compile(r"rf-\d{8}T\d{6}Z-[0-9a-f]{8}")
 _SHA = re.compile(r"[0-9a-f]{64}")
-_DTD = re.compile(rb"<!\s*(?:DOCTYPE|ENTITY)", re.I)
+_UNRESERVED = set(string.ascii_letters + string.digits + "-._~")
+_THIRD_PARTY = re.compile(r"(?i)\bcopyright\b|\u00a9|\ball rights reserved\b")
+_HTML = re.compile(r"(?i)<\s*(?:!doctype|html|head|body|title)\b")
 NS_RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 NS_RSS1 = "http://purl.org/rss/1.0/"
 NS_ATOM = "http://www.w3.org/2005/Atom"
@@ -104,6 +107,7 @@ NS_XML = "http://www.w3.org/XML/1998/namespace"
 
 TABLE_VALIDATION, TABLE_FETCHES, TABLE_ITEMS = "research_feed_validation", "research_feed_fetches", "research_feed_items"
 TABLE_RECEIPTS, TABLE_COVERAGE, TABLE_RUNS = "research_feed_receipts", "research_feed_coverage", "research_feed_runs"
+TABLE_COOLDOWNS = "research_feed_cooldowns"
 
 
 def _f(name: str, typ: str, mode: str, desc: str) -> Dict[str, str]:
@@ -183,6 +187,7 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
         _f("predecessor_run", _S, "NULLABLE", "the verified run compared"),
         _f("items", _I, "REQUIRED", "valid items"), _f("rejected", _I, "REQUIRED", "items refused"),
         _f("new_revisions", _I, "REQUIRED", "revisions stored by this run"),
+        _f("excluded", _I, "REQUIRED", "items naming a third party's copyright (raw_permitted sources), not kept"),
         _f("announcements", _I, "REQUIRED", "distinct resolved announcement keys"),
         _f("unresolved", _I, "REQUIRED", "items without an announcement key"),
         _f("validation_id", _S, "NULLABLE", "the validation relied on"), _DEC],
@@ -199,16 +204,23 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
         _f("digests", _S, "REQUIRED", "JSON: rows and digest of every other table, as read back"),
         _f("code_commit", _S, "NULLABLE", "commit"), _f("run_id", _S, "NULLABLE", "workflow run"),
         _f("manifest_sha256", _S, "REQUIRED", "SHA-256 of every other field of this row, feed_run included")],
+    TABLE_COOLDOWNS: [
+        _RUNF, _f("host", _S, "REQUIRED", "host asked to wait"), _f("url", _S, "REQUIRED", "the request answered 429"),
+        _f("kind", _S, "REQUIRED", "robots | validation | feed"), _f("http", _I, "REQUIRED", "429"),
+        _f("retry_after", _I, "NULLABLE", "seconds asked"),
+        _f("cooldown_until", _T, "REQUIRED", "no request to the host before this instant"),
+        _f("recorded_at", _T, "REQUIRED", "when the answer was read")],
 }
 PARTITION = {TABLE_VALIDATION: "validated_at", TABLE_FETCHES: "retrieved_at", TABLE_ITEMS: "first_seen_at",
-             TABLE_RECEIPTS: "retrieved_at", TABLE_COVERAGE: None, TABLE_RUNS: None}
+             TABLE_RECEIPTS: "retrieved_at", TABLE_COVERAGE: None, TABLE_RUNS: None, TABLE_COOLDOWNS: "recorded_at"}
 CLUSTER = {TABLE_VALIDATION: ["endpoint_url"], TABLE_FETCHES: ["host"], TABLE_ITEMS: ["item_id"],
-           TABLE_RECEIPTS: ["endpoint_url"], TABLE_COVERAGE: ["endpoint_url"], TABLE_RUNS: ["registry_sha256"]}
+           TABLE_RECEIPTS: ["endpoint_url"], TABLE_COVERAGE: ["endpoint_url"], TABLE_RUNS: ["registry_sha256"],
+           TABLE_COOLDOWNS: ["host"]}
 FIELDS = {t: tuple(f["name"] for f in s if f["name"] != "feed_run") for t, s in SCHEMAS.items()}
 VAL_ROW_FIELDS = tuple(k for k in FIELDS[TABLE_VALIDATION] if k != "row_sha256")
 TIMESTAMPS = ("decided_at", "retrieved_at", "first_seen_at", "verified_at", "started_at", "scheduled_for",
               "previous_run_started_at", "validated_at", "newest_published", "oldest_published", "published_at",
-              "cooldown_until")
+              "cooldown_until", "recorded_at")
 ORDER = (TABLE_FETCHES, TABLE_ITEMS, TABLE_RECEIPTS, TABLE_COVERAGE)
 MANIFEST_FIELDS = ("feed_run",) + tuple(k for k in FIELDS[TABLE_RUNS] if k != "manifest_sha256")
 
@@ -234,9 +246,9 @@ def _parse_stamp(v: Any) -> Optional[_dt.datetime]:
         return None
     try:
         t = _dt.datetime.fromisoformat(str(v).replace("Z", "+00:00"))
-    except ValueError:
+        return t.astimezone(UTC) if t.tzinfo else None
+    except (ValueError, OverflowError):        # a stated instant outside the representable range is not placed
         return None
-    return t.astimezone(UTC) if t.tzinfo else None
 
 
 def user_agent() -> str:
@@ -275,7 +287,8 @@ def feed_registry(started: _dt.datetime) -> Tuple[str, List[Dict[str, Any]], Lis
             if not url.startswith("https://"):
                 raise Stop("a registry endpoint that is not https")
             row = {"source_id": s["source_id"], "url": url, "retention_mode": s["retention_mode"],
-                   "host": urllib.parse.urlsplit(url).hostname or ""}
+                   "host": urllib.parse.urlsplit(url).hostname or "",
+                   "retained_fields": tuple(s.get("retained_fields") or ())}
             (suspended if reason else endpoints).append(dict(row, reason=reason) if reason else row)
     return rn.SOURCES_SHA256, endpoints, suspended
 
@@ -308,7 +321,13 @@ def parse_robots(text: str) -> List[Tuple[List[str], List[Tuple[bool, str]]]]:
 
 
 def _norm_path(s: str) -> str:
-    return urllib.parse.quote(urllib.parse.unquote(s), safe="/?=&;:@!$'()*+,~-._%")
+    """RFC 9309 2.2.2 / RFC 3986 6.2.2: percent-encodings of unreserved characters are decoded, every other one is
+    kept (hex upper-cased) - an encoded '/' is never a path separator - and raw non-ASCII or space is encoded."""
+    def one(m: "re.Match[str]") -> str:
+        c = chr(int(m.group(1), 16))
+        return c if c in _UNRESERVED else "%" + m.group(1).upper()
+    s = re.sub(r"%([0-9A-Fa-f]{2})", one, s)
+    return "".join(c if 32 < ord(c) < 127 else urllib.parse.quote(c, safe="") for c in s)
 
 
 def _rule_matches(pattern: str, path: str) -> bool:
@@ -350,6 +369,9 @@ def robots_policy(got: Dict[str, Any], token: str, url: str, now: _dt.datetime) 
             return dict(out, decision="block", rule="robots.txt is not UTF-8 (malformed)")
         if len(got["body"]) > MAX_ROBOTS:
             return dict(out, decision="block", rule="robots.txt over the parsed limit (malformed)")
+        text = text[1:] if text.startswith("\ufeff") else text          # a UTF-8 signature is not a record
+        if _HTML.search(text):
+            return dict(out, decision="block", rule="robots.txt is an HTML page (malformed)")
         allowed, rule = robots_decide(text, token, url)
         return dict(out, decision="allow" if allowed else "block", rule=rule)
     if http in (404, 410):
@@ -490,21 +512,54 @@ def _when(raw: Optional[str], kind: str) -> Tuple[Optional[str], str]:
 def _link(base: str, raw: Optional[str]) -> Optional[str]:
     if not raw:
         return None
-    url = urllib.parse.urljoin(base, raw.strip())
-    return url if urllib.parse.urlsplit(url).scheme in ("http", "https") and len(url) <= 2000 else None
+    try:
+        url = urllib.parse.urljoin(base, raw.strip())
+        ok = urllib.parse.urlsplit(url).scheme in ("http", "https") and len(url) <= 2000
+    except ValueError:                         # a malformed address stays local to its item: no link
+        return None
+    return url if ok else None
+
+
+def _base(base: str, rel: Optional[str]) -> str:
+    try:
+        return urllib.parse.urljoin(base, rel or "")
+    except ValueError:
+        return base
+
+
+def _prescan(body: bytes) -> Optional[str]:
+    """Expat reads the document in its own declared encoding (UTF-16 included) and refuses any document type
+    declaration, entity declaration or external reference before ElementTree sees it."""
+    p = expat.ParserCreate()
+    p.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
+
+    def refuse(*_a: Any) -> None:
+        raise ValueError("refused")
+    p.StartDoctypeDeclHandler = refuse
+    p.EntityDeclHandler = refuse
+    p.ExternalEntityRefHandler = refuse
+    try:
+        p.Parse(body, True)
+    except ValueError:
+        return "a DTD or entity declaration (refused)"
+    except (expat.ExpatError, LookupError, UnicodeError):
+        return "malformed XML or an unsupported encoding"
+    return None
 
 
 def parse_feed(body: bytes, base_url: str) -> Dict[str, Any]:
     """{format, items, rejected, error}. Bounded: over MAX_BODY, a DTD or entity declaration, malformed XML or an
     unsupported format is an error, never a guess."""
     out: Dict[str, Any] = {"format": None, "items": [], "rejected": 0, "error": None}
+    out["native_counts"] = collections.Counter()
     if len(body) > MAX_BODY:
         return dict(out, error="over the size limit")
-    if _DTD.search(body):
-        return dict(out, error="a DTD or entity declaration (refused)")
+    why = _prescan(body)
+    if why:
+        return dict(out, error=why)
     try:
         root = ET.fromstring(body)
-    except ET.ParseError:
+    except (ET.ParseError, LookupError, ValueError, UnicodeError):
         return dict(out, error="malformed XML")
     raw: List[Dict[str, Any]] = []
     if root.tag == "rss" and root.get("version") == "2.0" and root.find("channel") is not None:
@@ -519,8 +574,10 @@ def parse_feed(body: bytes, base_url: str) -> Dict[str, Any]:
         out["format"] = "rss1"
         for it in root.findall(f"{{{NS_RSS1}}}item"):
             pub = _text(it.find(f"{{{NS_DC}}}date"))
+            # cb: fields only outside the description (markup there is text, never metadata)
+            cb = [d for c in it if _local(c.tag) not in ("description", "encoded") for d in c.iter()]
             person = None
-            for p in it.iter():
+            for p in cb:
                 if _local(p.tag) == "person" and (p.get("type") or "").lower() == "speaker":
                     person = _text(_descendant(p, "nameAsWritten"))
                     break
@@ -529,32 +586,36 @@ def parse_feed(body: bytes, base_url: str) -> Dict[str, Any]:
                         "link": _link(base_url, _text(it.find(f"{{{NS_RSS1}}}link"))),
                         "published_raw": pub, "when": _when(pub, "iso"),
                         "description": _text(it.find(f"{{{NS_RSS1}}}description")), "categories": [],
-                        "issuing_institution": _text(_descendant(it, "institutionAbbrev")),
-                        "speaker": person, "occurrence_date": _text(_descendant(it, "occurrenceDate"))})
+                        "issuing_institution": _text(next((d for d in cb if _local(d.tag) == "institutionAbbrev"),
+                                                          None)),
+                        "speaker": person,
+                        "occurrence_date": _text(next((d for d in cb if _local(d.tag) == "occurrenceDate"), None))})
     elif root.tag == f"{{{NS_ATOM}}}feed":
         out["format"] = "atom"
-        base = urllib.parse.urljoin(base_url, root.get(f"{{{NS_XML}}}base") or "")
+        base = _base(base_url, root.get(f"{{{NS_XML}}}base"))
         for it in root.findall(f"{{{NS_ATOM}}}entry"):
-            href = None
+            href, entry_base = None, _base(base, it.get(f"{{{NS_XML}}}base"))
             for ln in it.findall(f"{{{NS_ATOM}}}link"):
                 if (ln.get("rel") or "alternate") == "alternate":
-                    href = ln.get("href")
+                    href = _link(_base(entry_base, ln.get(f"{{{NS_XML}}}base")), ln.get("href"))
                     break
-            pub = _text(it.find(f"{{{NS_ATOM}}}published")) or _text(it.find(f"{{{NS_ATOM}}}updated"))
+            pub = _text(it.find(f"{{{NS_ATOM}}}published"))       # updated is not publication
             raw.append({"native_id": _text(it.find(f"{{{NS_ATOM}}}id")), "basis": "atom_id",
                         "title": _text(it.find(f"{{{NS_ATOM}}}title")),
-                        "link": _link(urllib.parse.urljoin(base, it.get(f"{{{NS_XML}}}base") or ""), href),
+                        "link": href,
                         "published_raw": pub, "when": _when(pub, "iso"),
                         "description": _text(_first(it, f"{{{NS_ATOM}}}content", f"{{{NS_ATOM}}}summary")),
                         "categories": sorted({c.get("term").strip() for c in it.findall(f"{{{NS_ATOM}}}category")
                                               if (c.get("term") or "").strip()})})
     else:
         return dict(out, error="an unsupported feed format")
+    out["native_counts"] = collections.Counter(r["native_id"] for r in raw if r["native_id"])  # rejected ones too
     for r in raw:
         if not r["title"] or not (r["native_id"] or r["link"]):
             out["rejected"] += 1
             continue
         r["published_at"], r["published_precision"] = r.pop("when")
+        r["native_count"] = out["native_counts"][r["native_id"]] if r["native_id"] else 0
         out["items"].append(r)
     return out
 
@@ -562,7 +623,27 @@ def parse_feed(body: bytes, base_url: str) -> Dict[str, Any]:
 # --------------------------------------------------------------------------- identity (P5)
 _BLS_LINK = re.compile(r"https?://www\.bls\.gov/news\.release/archives/([a-z0-9]+)_([0-9]{2})([0-9]{2})([0-9]{4})\.htm")
 _BLS_ID = re.compile(r"([a-z0-9]+)-([0-9]{4})_([0-9]{2})_([0-9]{2})__[0-9_]+")
-_PERIOD = re.compile(r"\b([0-9]{4}-(?:[0-9]{2}|Q[1-4]|H[12]))\b")
+# a whole reference period: a day, a month, a quarter or a half - never a month cut out of a day
+_PERIOD = re.compile(r"(?<![0-9A-Za-z-])([0-9]{4}-(?:[0-9]{2}-[0-9]{2}|[0-9]{2}|Q[1-4]|H[12]))(?![0-9A-Za-z-])")
+# registry retained_fields -> the item fields they allow (R1)
+_FIELD_MAP = {"title": ("title",), "link": ("link",), "guid": ("native_id",),
+              "published_at": ("published_raw", "published_at", "published_precision"),
+              "category": ("categories",), "topic": ("categories",), "description": ("description",),
+              "issuing_institution": ("issuing_institution",), "speaker": ("speaker",),
+              "delivered_on": ("occurrence_date",)}
+_PROJECTED = ("link", "native_id", "published_raw", "published_at", "categories", "description",
+              "issuing_institution", "speaker", "occurrence_date")
+
+
+def _real_period(p: str) -> bool:
+    try:
+        if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", p):
+            _dt.date.fromisoformat(p)
+        elif re.fullmatch(r"[0-9]{4}-[0-9]{2}", p):
+            return 1 <= int(p[5:]) <= 12
+        return True
+    except ValueError:
+        return False
 
 
 def announcement_key(source_id: str, it: Dict[str, Any]) -> Optional[str]:
@@ -576,43 +657,76 @@ def announcement_key(source_id: str, it: Dict[str, Any]) -> Optional[str]:
     if source_id == "bis_cb_speeches":
         return f"{it.get('issuing_institution') or 'unknown'}|speech|{it['native_id']}"
     if source_id == "bis_statistics":
-        period = _PERIOD.findall(it["title"])
+        period = set(_PERIOD.findall(it["title"]))
         cats = it["categories"]
-        return f"bis|statistics|{cats[0]}|{period[0]}" if len(set(period)) == 1 and len(cats) == 1 else None
+        if len(period) == 1 and len(cats) == 1 and _real_period(next(iter(period))):
+            return f"bis|statistics|{cats[0]}|{next(iter(period))}"
+        return None
     if source_id == "bls":
         a = _BLS_LINK.fullmatch(it.get("link") or "")
         b = _BLS_ID.fullmatch(it.get("native_id") or "")
         if a and b and a.group(1) == b.group(1) and (a.group(4), a.group(2), a.group(3)) == b.group(2, 3, 4):
-            return f"bls|{a.group(1)}|{a.group(4)}-{a.group(2)}-{a.group(3)}"
+            day = f"{a.group(4)}-{a.group(2)}-{a.group(3)}"
+            return f"bls|{a.group(1)}|{day}" if _real_period(day) else None
     return None
 
 
-def identify(source_id: str, retention: str, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """item_id from a validated native id (present and unique in this fetch) or a release-specific fallback;
-    revision_id from the permitted substantive fields only (never a collection time)."""
-    counts = collections.Counter(r["native_id"] for r in items if r["native_id"])
+def registry_fields(source_id: str) -> Optional[Tuple[str, ...]]:
+    """The current registry's retained_fields for a source (the exact pinned bytes)."""
+    raw = rn.REGISTRY_HISTORY[rn.SOURCES_SHA256][1].read_bytes()
+    if rc.sha_bytes(raw) != rn.SOURCES_SHA256:
+        raise Stop("the current registry is not the pinned bytes")
+    for s_ in json.loads(raw.decode("utf-8"))["sources"]:
+        if s_.get("source_id") == source_id:
+            return tuple(s_.get("retained_fields") or ())
+    return None
+
+
+def identify(source_id: str, retention: str, items: List[Dict[str, Any]],
+             retained: Optional[Sequence[str]] = None,
+             native_counts: Optional[Dict[str, int]] = None) -> List[Dict[str, Any]]:
+    """item_id from a validated native id (present and unique in the WHOLE fetch, rejected entries included) or a
+    release-specific fallback. The registry's retained_fields are applied first (R1): a field it does not allow is
+    neither kept nor hashed. revision_id covers the kept substantive fields only (never a collection time)."""
+    retained = registry_fields(source_id) if retained is None else retained
+    allowed = {f for k in (retained or ()) for f in _FIELD_MAP.get(k, ())}
+    counts = native_counts if native_counts is not None else \
+        collections.Counter(r["native_id"] for r in items if r["native_id"])
     out = []
     for r in items:
-        native_ok = source_id not in FALLBACK_ONLY and r["native_id"] and counts[r["native_id"]] == 1
+        seen = counts[r["native_id"]] if native_counts is not None or "native_count" not in r else r["native_count"]
+        native_ok = source_id not in FALLBACK_ONLY and r["native_id"] and max(seen, counts[r["native_id"]]) == 1
         basis = r["basis"] if native_ok else "fallback"
         key = r["native_id"] if native_ok else json.dumps([r["native_id"] or "", r["link"] or "",
                                                             r["published_raw"] or "", r["title"]],
                                                            separators=(",", ":"))
-        keep_desc = r["description"] if retention == "raw_permitted" else None
-        it = {"source_id": source_id, "id_basis": basis, "native_id": r["native_id"], "link": r["link"],
-              "title": r["title"], "published_raw": r["published_raw"], "published_at": r["published_at"],
-              "published_precision": r["published_precision"], "description": keep_desc,
-              "categories": r["categories"], "issuing_institution": r.get("issuing_institution"),
-              "speaker": r.get("speaker"), "occurrence_date": r.get("occurrence_date"),
+        v = {k: r.get(k) for k in _PROJECTED}
+        v["published_precision"] = r["published_precision"]
+        for k in _PROJECTED + ("published_precision",):
+            if k not in allowed:
+                v[k] = [] if k == "categories" else ("none" if k == "published_precision" else None)
+        if retention != "raw_permitted":
+            v["description"] = None
+        it = {"source_id": source_id, "id_basis": basis, "native_id": v["native_id"], "link": v["link"],
+              "title": r["title"], "published_raw": v["published_raw"], "published_at": v["published_at"],
+              "published_precision": v["published_precision"], "description": v["description"],
+              "categories": v["categories"] or [], "issuing_institution": v["issuing_institution"],
+              "speaker": v["speaker"], "occurrence_date": v["occurrence_date"],
               "retention_mode": retention, "replayable": retention == "raw_permitted",
               "parser_version": PARSER_VERSION}
         it["item_id"] = rc.sha_text(f"{source_id}\n{basis}\n{key}")
         it["revision_id"] = rc.sha_text(json.dumps(
-            [it["title"], it["link"], it["published_raw"], it["categories"], keep_desc,
+            [it["title"], it["link"], it["published_raw"], it["categories"], it["description"],
              it["issuing_institution"], it["speaker"], it["occurrence_date"]], separators=(",", ":")))
-        it["announcement_key"] = announcement_key(source_id, it)
+        it["announcement_key"] = announcement_key(source_id, dict(it, native_id=r["native_id"], link=r["link"]))
         out.append(it)
     return out
+
+
+def third_party(r: Dict[str, Any]) -> bool:
+    """An item that names a third party's copyright is excluded from raw_permitted sources (P2 ruling on the
+    Board: its own information is public domain, identified third-party material is not)."""
+    return bool(_THIRD_PARTY.search(" ".join(str(r.get(k) or "") for k in ("title", "description"))))
 
 
 # --------------------------------------------------------------------------- reads
@@ -625,8 +739,20 @@ def sql_validations(project: str, dataset: str, sha: str) -> str:
 
 
 def sql_cooldowns(project: str, dataset: str) -> str:
+    """R2: host cooldowns are their own append-only record, independent of validation and of any run row."""
     return (f"SELECT x.host, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', MAX(x.cooldown_until), 'UTC') AS until "
-            f"FROM `{project}.{dataset}.{TABLE_FETCHES}` AS x WHERE x.cooldown_until IS NOT NULL GROUP BY x.host")
+            f"FROM `{project}.{dataset}.{TABLE_COOLDOWNS}` AS x GROUP BY x.host")
+
+
+_VID = re.compile(r"v-rf-\d{8}T\d{6}Z-[0-9a-f]{8}-[0-9a-f]{12}")
+
+
+def sql_validation_ids(project: str, dataset: str, ids: Sequence[str]) -> str:
+    if not ids or any(not _VID.fullmatch(i or "") for i in ids):
+        raise Stop("a read this script does not make")
+    cols = ", ".join(_col(k) for k in FIELDS[TABLE_VALIDATION])
+    return (f"SELECT x.feed_run, {cols} FROM `{project}.{dataset}.{TABLE_VALIDATION}` AS x "
+            f"WHERE x.validation_id IN ({', '.join(repr(i) for i in sorted(set(ids)))})")
 
 
 def sql_runs(project: str, dataset: str) -> str:
@@ -637,7 +763,7 @@ def sql_runs(project: str, dataset: str) -> str:
 def sql_predecessors(project: str, dataset: str) -> str:
     return (f"SELECT c.feed_run, c.endpoint_url, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.started_at, 'UTC') AS "
             f"started_at FROM `{project}.{dataset}.{TABLE_COVERAGE}` AS c JOIN `{project}.{dataset}.{TABLE_RUNS}` AS r "
-            f"ON r.feed_run = c.feed_run WHERE c.fetch_complete ORDER BY r.started_at DESC LIMIT 500")
+            f"ON r.feed_run = c.feed_run WHERE c.fetch_complete ORDER BY r.started_at DESC")
 
 
 def sql_known(project: str, dataset: str) -> str:
@@ -713,6 +839,8 @@ def eligibility(latest: Optional[Dict[str, Any]], started: _dt.datetime) -> Tupl
     if latest is None:
         return False, True, "no verified validation under this registry"
     age = started - _parse_stamp(latest["validated_at"])
+    if age < _dt.timedelta(0):
+        return False, True, "the latest validation is dated after this run"
     if str(latest.get("passed")).lower() != "true":
         return False, age >= _dt.timedelta(days=REVALIDATE_DAYS), "the latest validation failed"
     if age > _dt.timedelta(days=VALID_DAYS):
@@ -751,9 +879,18 @@ def validate_endpoint(ep: Dict[str, Any], robots: Dict[str, Any], got: Optional[
 
 
 # --------------------------------------------------------------------------- origin verification
+def authorized_endpoints(reg: Dict[str, Any]) -> set:
+    """(source_id, url) pairs a registry version approves for this collector."""
+    return {(s_["source_id"], str(e.get("url"))) for s_ in reg.get("sources", [])
+            if s_.get("source_id") in SOURCES and s_.get("status") == "approved"
+            and s_.get("retention_mode") in ("raw_permitted", "metadata_only") for e in s_.get("endpoints") or []}
+
+
 def verify_origin(rq: Callable[[str], List[Dict[str, Any]]], project: str, dataset: str, run: str) -> bool:
-    """One run row whose manifest and report hashes match, whose registry is a version in REGISTRY_HISTORY, and
-    whose digests equal every evidence table as read back now. A read that fails is raised; so is a pinned
+    """R8: one run row whose stored manifest and report hashes match; whose registry is a version in
+    REGISTRY_HISTORY that approved every endpoint the run recorded; whose digests equal every evidence table as
+    read back now (an empty one included); and whose every validation relied on exists once, verifies, names the
+    same endpoint and registry, and passed for a collected endpoint. A read that fails is raised; so is a pinned
     registry file that is missing or damaged."""
     if not _RUN.fullmatch(run or ""):
         return False
@@ -763,6 +900,10 @@ def verify_origin(rq: Callable[[str], List[Dict[str, Any]]], project: str, datas
     tables = {t: rq(sql_readback(project, dataset, t, run)) for t in ORDER}
     m = man[0]
     reg = rn.registry_at(str(m.get("registry_sha256")))
+    ids = sorted({str(c["validation_id"]) for c in tables[TABLE_COVERAGE] if c.get("validation_id")})
+    if ids and not all(_VID.fullmatch(i) for i in ids):
+        return False
+    vals = rq(sql_validation_ids(project, dataset, ids)) if ids else []
     try:
         if reg is None or manifest_sha(m) != str(m.get("manifest_sha256")):
             return False
@@ -773,6 +914,28 @@ def verify_origin(rq: Callable[[str], List[Dict[str, Any]]], project: str, datas
         for t in ORDER:
             d = digests.get(t) or {}
             if str(d.get("rows")) != str(len(tables[t])) or d.get("sha256") != digest(tables[t], FIELDS[t]):
+                return False
+        allowed = authorized_endpoints(reg)
+        recorded = {(c["source_id"], c["endpoint_url"]) for c in tables[TABLE_COVERAGE]} | \
+            {(r["source_id"], r["endpoint_url"]) for r in tables[TABLE_RECEIPTS]} | \
+            {(f["source_id"], f["url"]) for f in tables[TABLE_FETCHES] if f.get("kind") != "robots"}
+        if not recorded <= allowed:
+            return False
+        by_id = collections.defaultdict(list)
+        for v in vals:
+            by_id[str(v["validation_id"])].append(v)
+        for c in tables[TABLE_COVERAGE]:
+            vid = c.get("validation_id")
+            if not vid:
+                if c["status"] == "collected":
+                    return False
+                continue
+            got = by_id.get(str(vid), [])
+            if len(got) != 1 or validation_sha(got[0]) != str(got[0].get("row_sha256")) \
+                    or got[0]["endpoint_url"] != c["endpoint_url"] \
+                    or str(got[0]["registry_sha256"]) != str(m.get("registry_sha256")):
+                return False
+            if c["status"] == "collected" and str(got[0].get("passed")).lower() != "true":
                 return False
         return True
     except (Stop, ValueError, TypeError, KeyError, AttributeError):
@@ -790,17 +953,12 @@ def _gz64(b: bytes) -> str:
     return base64.b64encode(gzip.compress(b, mtime=0)).decode("ascii")
 
 
-def _host_cooldown(rows: Sequence[Dict[str, Any]], vals: Sequence[Dict[str, Any]]) -> Dict[str, _dt.datetime]:
+def _host_cooldown(rows: Sequence[Dict[str, Any]]) -> Dict[str, _dt.datetime]:
     out: Dict[str, _dt.datetime] = {}
     for r in rows:
         t = _parse_stamp(r.get("until"))
         if t is not None and r.get("host"):
             out[r["host"]] = max(t, out.get(r["host"], t))
-    for v in vals:
-        t = _parse_stamp(v.get("cooldown_until"))
-        host = urllib.parse.urlsplit(str(v.get("endpoint_url"))).hostname
-        if t is not None and host:
-            out[host] = max(t, out.get(host, t))
     return out
 
 
@@ -814,24 +972,31 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
     for table in SCHEMAS:
         asd.ensure_table(session, project, dataset, table,
                          spec=(SCHEMAS[table], PARTITION[table], CLUSTER[table], f"TFB research feeds: {table}"))
-    vals = rq(sql_validations(project, dataset, sha))
-    latest = latest_validations(vals)
-    cool = _host_cooldown(rq(sql_cooldowns(project, dataset)), vals)
+    latest = latest_validations(rq(sql_validations(project, dataset, sha)))
+    cool = _host_cooldown(rq(sql_cooldowns(project, dataset)))
     fetches: List[Dict[str, Any]] = []
+    cooldowns: List[Dict[str, Any]] = []
     robots_by_host: Dict[str, Dict[str, Any]] = {}
     clock = {"last": None}
 
-    def get(url: str, kind: str, source_id: Optional[str], keep: bool) -> Dict[str, Any]:
+    def cooling(host: str) -> bool:
+        return cool.get(host) is not None and cool[host] > started
+
+    def get(url: str, kind: str, source_id: Optional[str], keep: bool) -> Tuple[Dict[str, Any], int]:
         if clock["last"] is not None:
             sleep(SPACING)
         got = fetch(url, ua, opener, now_fn)
         clock["last"] = got["retrieved_at"]
         host = urllib.parse.urlsplit(url).hostname or ""
         until = None
-        if got["http"] == 429:
+        if got["http"] == 429:                              # R2: the host's own record, whatever the run does next
             wait = min(MAX_COOLDOWN, got["retry_after"] if got["retry_after"] is not None else DEFAULT_COOLDOWN)
-            until = _stamp(_parse_stamp(got["retrieved_at"]) + _dt.timedelta(seconds=wait))
-            cool[host] = max(_parse_stamp(until), cool.get(host, _parse_stamp(until)))
+            t = _parse_stamp(got["retrieved_at"]) + _dt.timedelta(seconds=wait)
+            until = _stamp(t)
+            cool[host] = max(t, cool.get(host, t))
+            cooldowns.append({"host": host, "url": url, "kind": kind, "http": 429,
+                              "retry_after": int(min(got["retry_after"], 1e9)) if got["retry_after"] is not None
+                              else None, "cooldown_until": until, "recorded_at": got["retrieved_at"]})
         fetches.append({"fetch_id": f"{kind}|{url}", "kind": kind, "host": host, "source_id": source_id, "url": url,
                         "final_url": got["final_url"], "http": got["http"], "ok": got["ok"],
                         "content_type": got["content_type"], "bytes": got["bytes"], "response_sha256": got["sha256"],
@@ -841,32 +1006,34 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
                         "items": None, "rejected": None,
                         "body_gz_b64": _gz64(got["body"]) if keep and got["ok"] else None,
                         "replayable": bool(keep and got["ok"])})
-        return got
+        return got, len(fetches) - 1
 
     def robots(ep: Dict[str, Any]) -> Dict[str, Any]:
         host = ep["host"]
         if host not in robots_by_host:
-            robots_by_host[host] = get(f"https://{host}/robots.txt", "robots", None, False)
-        pol = robots_policy(robots_by_host[host], UA_TOKEN, ep["url"], started)
-        if pol.get("cooldown_until"):
-            t = _parse_stamp(pol["cooldown_until"])
-            cool[host] = max(t, cool.get(host, t))
-        return pol
+            robots_by_host[host] = get(f"https://{host}/robots.txt", "robots", None, False)[0]
+        return robots_policy(robots_by_host[host], UA_TOKEN, ep["url"], started)
 
-    # P1: revalidation first (written and read back before anything is collected)
+    def save_cooldowns() -> None:
+        if write and cooldowns:
+            _write_rows(session, project, dataset, location, rq, TABLE_COOLDOWNS, run_id_,
+                        [dict(c, feed_run=run_id_) for c in cooldowns])
+
+    # P1: revalidation first (written and read back before anything is collected); its response is reused (R5)
     new_vals, coverage, chosen = [], [], []
+    reuse: Dict[str, Tuple[Dict[str, Any], int]] = {}
     for ep in endpoints:
-        host_cool = cool.get(ep["host"])
-        if host_cool is not None and host_cool > started:
+        if cooling(ep["host"]):
             coverage.append(_cov(ep, "cooldown", "the host asked to wait (Retry-After)", latest.get(ep["url"])))
             continue
         ok_now, due, why = eligibility(latest.get(ep["url"]), started)
         if due or validate_only:
             pol = robots(ep)
-            got = None
-            if pol["decision"] == "allow":
-                got = get(ep["url"], "validation", ep["source_id"], False)
-            if pol["decision"] == "suspend" or (got is not None and got["http"] == 429):
+            got, idx = None, None
+            if pol["decision"] == "allow" and not cooling(ep["host"]):
+                keep = not validate_only and ep["retention_mode"] == "raw_permitted"
+                got, idx = get(ep["url"], "validation" if validate_only else "feed", ep["source_id"], keep)
+            if pol["decision"] == "suspend" or cooling(ep["host"]):
                 # a host that asked to wait is not a failed validation: nothing is recorded against the endpoint
                 coverage.append(_cov(ep, "cooldown", "the host asked to wait (Retry-After)", latest.get(ep["url"])))
                 continue
@@ -874,6 +1041,8 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
             new_vals.append(row)
             ok_now, why = row["passed"], ("validated" if row["passed"] else f"validation failed: {row['failure_reason']}")
             latest[ep["url"]] = row
+            if row["passed"] and got is not None:
+                reuse[ep["url"]] = (got, idx)
         if not ok_now:
             coverage.append(_cov(ep, "not_validated", why, latest.get(ep["url"])))
             continue
@@ -883,6 +1052,7 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
     if write and new_vals:
         _write_rows(session, project, dataset, location, rq, TABLE_VALIDATION, run_id_, new_vals)
     if validate_only:
+        save_cooldowns()
         report = {"mode": "validate", "endpoints": len(endpoints), "validated": len(new_vals),
                   "passed": sum(1 for v in new_vals if v["passed"]), "suspended": len(suspended),
                   "script_version": __version__}
@@ -893,8 +1063,8 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
     for k in rq(sql_known(project, dataset)):
         known[(str(k["item_id"]), str(k["revision_id"]))].add(str(k["feed_run"]))
     preds: Dict[str, List[str]] = collections.defaultdict(list)
-    for p in rq(sql_predecessors(project, dataset)):
-        if len(preds[p["endpoint_url"]]) < ORIGIN_TRIES and p["feed_run"] not in preds[p["endpoint_url"]]:
+    for p in rq(sql_predecessors(project, dataset)):          # R7: every candidate, newest first, no cap
+        if p["feed_run"] not in preds[p["endpoint_url"]]:
             preds[p["endpoint_url"]].append(p["feed_run"])
     verified: Dict[str, bool] = {}
 
@@ -910,27 +1080,39 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
 
     items_out: Dict[Tuple[str, str], Dict[str, Any]] = {}
     receipts: List[Dict[str, Any]] = []
-    dates: Optional[Dict[str, Optional[_dt.datetime]]] = None
+    dates: Optional[Dict[Tuple[str, str], Optional[_dt.datetime]]] = None
     for ep in chosen:
         pol = robots(ep)
-        if pol["decision"] == "suspend" or (cool.get(ep["host"]) and cool[ep["host"]] > started):
+        if pol["decision"] == "suspend" or cooling(ep["host"]):
             coverage.append(_cov(ep, "cooldown", pol["rule"], latest.get(ep["url"])))
             continue
         if pol["decision"] != "allow":
             coverage.append(_cov(ep, "rights_blocked", pol["rule"], latest.get(ep["url"])))
             continue
-        got = get(ep["url"], "feed", ep["source_id"], ep["retention_mode"] == "raw_permitted")
-        parsed = parse_feed(got["body"], ep["url"]) if got["ok"] else {"format": None, "items": [], "rejected": 0,
-                                                                         "error": got["why"]}
-        fetches[-1].update({"format": parsed["format"], "parse_ok": got["ok"] and not parsed["error"],
-                            "items": len(parsed["items"]), "rejected": parsed["rejected"]})
-        if got["http"] == 429:
+        if ep["url"] in reuse:
+            got, idx = reuse[ep["url"]]                       # R5: one GET an endpoint a sweep
+        else:
+            got, idx = get(ep["url"], "feed", ep["source_id"], ep["retention_mode"] == "raw_permitted")
+        if got["http"] == 429 or cooling(ep["host"]):
             coverage.append(_cov(ep, "cooldown", "HTTP 429 (Retry-After)", latest.get(ep["url"])))
             continue
+        try:                                                  # R4: a bad answer stays local to its endpoint
+            parsed = parse_feed(got["body"], ep["url"]) if got["ok"] else \
+                {"format": None, "items": [], "rejected": 0, "error": got["why"], "native_counts": {}}
+            kept_raw = [r for r in parsed["items"] if not (ep["retention_mode"] == "raw_permitted" and third_party(r))]
+            excluded = len(parsed["items"]) - len(kept_raw)
+            its = identify(ep["source_id"], ep["retention_mode"], kept_raw, ep.get("retained_fields"),
+                           parsed["native_counts"]) if not parsed["error"] else []
+        except Exception as exc:  # noqa: BLE001 - only its type is kept
+            parsed, excluded, its = {"format": None, "items": [], "rejected": 0,
+                                     "error": f"processing failure ({type(exc).__name__})"}, 0, []
+        fetches[idx].update({"format": parsed["format"], "parse_ok": bool(got["ok"] and not parsed["error"]),
+                             "items": len(parsed["items"]), "rejected": parsed["rejected"]})
+        if excluded:                                          # R1: no replay of identified third-party material
+            fetches[idx].update({"body_gz_b64": None, "replayable": False})
         if not got["ok"] or parsed["error"]:
             coverage.append(_cov(ep, "failed", parsed["error"] or got["why"], latest.get(ep["url"])))
             continue
-        its = identify(ep["source_id"], ep["retention_mode"], parsed["items"])
         occ: Dict[str, int] = collections.Counter()
         new_here = 0
         for it in its:
@@ -946,22 +1128,24 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
                 continue                                        # stored by a run whose evidence verifies
             items_out[key] = dict(it, first_seen_at=got["retrieved_at"])
             new_here += 1
-        # P3: continuity against the predecessor's snapshot of this endpoint
+        # P3 / R7: continuity against the exact revisions the verified predecessor received at this endpoint
         pred = next((p for p in preds.get(ep["url"], []) if trusted(p)), None)
         overlap, status = None, "partial_no_predecessor"
         if pred is not None:
-            prev = [r for r in rq(sql_readback(project, dataset, TABLE_RECEIPTS, pred)) if r["endpoint_url"] == ep["url"]]
-            prev_ids = {r["item_id"] for r in prev}
+            prev = {(r["item_id"], r["revision_id"]) for r in rq(sql_readback(project, dataset, TABLE_RECEIPTS, pred))
+                    if r["endpoint_url"] == ep["url"]}
             now_ids = {i["item_id"] for i in its}
-            overlap = bool(prev_ids & now_ids)
+            overlap = bool({i for i, _ in prev} & now_ids)
             if dates is None:
-                dates = {r["item_id"]: _parse_stamp(r.get("published_at")) for r in rq(sql_known_dates(project, dataset))}
-            status = "unproven" if overlap and not _missing(dates, prev_ids, its) else "gap_possible"
+                dates = {(r["item_id"], r["revision_id"]): _parse_stamp(r.get("published_at"))
+                         for r in rq(sql_known_dates(project, dataset))}
+            status = "unproven" if overlap and not _missing(dates, prev, its) else "gap_possible"
         keys = {i["announcement_key"] for i in its if i["announcement_key"]}
         coverage.append(dict(_cov(ep, "collected", None, latest.get(ep["url"])), fetch_complete=True,
                              overlap_observed=overlap, window_status=status, predecessor_run=pred, items=len(its),
-                             rejected=parsed["rejected"], new_revisions=new_here, announcements=len(keys),
-                             unresolved=sum(1 for i in its if not i["announcement_key"])))
+                             rejected=parsed["rejected"], new_revisions=new_here, excluded=excluded,
+                             announcements=len(keys), unresolved=sum(1 for i in its if not i["announcement_key"])))
+    save_cooldowns()
 
     runs = rq(sql_runs(project, dataset))
     prev_start = max((t for t in (_parse_stamp(r.get("started_at")) for r in runs) if t is not None and t < started),
@@ -970,9 +1154,10 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
     if prev_start is not None:
         missed = max(0, int((slot(started) - slot(prev_start)) / CADENCE) - 1)
     report = {"mode": "collect", "endpoints": len(endpoints) + len(suspended),
-              "statuses": {s: sum(1 for c in coverage if c["status"] == s) for s in STATUSES},
+              "statuses": {s_: sum(1 for c in coverage if c["status"] == s_) for s_ in STATUSES},
               "validated_now": len(new_vals), "items": sum(c["items"] for c in coverage),
               "new_revisions": len(items_out), "receipts": len(receipts),
+              "excluded": sum(c["excluded"] for c in coverage),
               "announcements": len({i["announcement_key"] for i in items_out.values() if i["announcement_key"]}),
               "gap_possible": sum(1 for c in coverage if c["window_status"] == "gap_possible"),
               "missed_sweeps": missed, "requests": len(fetches), "script_version": __version__}
@@ -985,21 +1170,22 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
     return out
 
 
-def _missing(dates: Dict[str, Optional[_dt.datetime]], prev_ids: set, its: List[Dict[str, Any]]) -> bool:
-    """A rolling feed drops its OLDEST items: every item of the predecessor's snapshot stated as no older than this
-    fetch's oldest stated item must still be here. One that is not (a pinned old item can keep an overlap while newer
-    items vanish) makes the window gap_possible. Items without a stated date decide nothing."""
+def _missing(dates: Dict[Tuple[str, str], Optional[_dt.datetime]], prev: set, its: List[Dict[str, Any]]) -> bool:
+    """A rolling feed drops its OLDEST items: every revision the predecessor received, stated as no older than this
+    fetch's oldest stated item, must still be here (by item). One that is not (a pinned old item can keep an overlap
+    while newer items vanish) makes the window gap_possible. Revisions without a stated date decide nothing."""
     now_ids = {i["item_id"] for i in its}
     stamps = [t for t in (_parse_stamp(i["published_at"]) for i in its) if t is not None]
     if not stamps:
         return False
     oldest = min(stamps)
-    return any(t is not None and t >= oldest for i, t in dates.items() if i in prev_ids and i not in now_ids)
+    return any(iid not in now_ids and dates.get((iid, rid)) is not None and dates[(iid, rid)] >= oldest
+               for iid, rid in prev)
 
 
 def sql_known_dates(project: str, dataset: str) -> str:
-    return (f"SELECT DISTINCT x.item_id, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', x.published_at, 'UTC') AS "
-            f"published_at FROM `{project}.{dataset}.{TABLE_ITEMS}` AS x "
+    return (f"SELECT DISTINCT x.item_id, x.revision_id, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', x.published_at, "
+            f"'UTC') AS published_at FROM `{project}.{dataset}.{TABLE_ITEMS}` AS x "
             f"JOIN `{project}.{dataset}.{TABLE_RUNS}` AS r ON r.feed_run = x.feed_run")
 
 
@@ -1007,15 +1193,17 @@ def _cov(ep: Dict[str, Any], status: str, reason: Optional[str], val: Optional[D
     return {"source_id": ep["source_id"], "endpoint_url": ep["url"], "status": status, "reason": reason,
             "fetch_complete": False, "overlap_observed": None, "window_complete": False, "window_status": None,
             "continuity_rule": CONTINUITY_RULE, "predecessor_run": None, "items": 0, "rejected": 0,
-            "new_revisions": 0, "announcements": 0, "unresolved": 0,
+            "new_revisions": 0, "excluded": 0, "announcements": 0, "unresolved": 0,
             "validation_id": (val or {}).get("validation_id")}
 
 
 def _write_rows(session: Any, project: str, dataset: str, location: str, rq: Callable[[str], List[Dict[str, Any]]],
                 table: str, run_id_: str, rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """R8: loaded (when there is anything to load) and ALWAYS read back: an empty set must read back empty."""
     gh_run = rh._env("GITHUB_RUN_ID")
-    asd.load(session, project, dataset, location, table, None, rows, gh_run, schema=SCHEMAS[table],
-             disposition="WRITE_APPEND")
+    if rows:
+        asd.load(session, project, dataset, location, table, None, rows, gh_run, schema=SCHEMAS[table],
+                 disposition="WRITE_APPEND")
     back = rq(sql_readback(project, dataset, table, run_id_))
     if len(back) != len(rows) or any(b.get("feed_run") != run_id_ for b in back) \
             or digest(back, FIELDS[table]) != digest(rows, FIELDS[table]):
@@ -1035,10 +1223,7 @@ def publish(session: Any, project: str, dataset: str, location: str, rq: Callabl
         if t == TABLE_ITEMS:
             kept = [dict(r, verified_at=decided, categories=json.dumps(r["categories"], separators=(",", ":")))
                     for r in kept]
-        if kept:
-            digests[t] = _write_rows(session, project, dataset, location, rq, t, run_id_, kept)
-        else:
-            digests[t] = {"rows": 0, "sha256": digest([], FIELDS[t])}
+        digests[t] = _write_rows(session, project, dataset, location, rq, t, run_id_, kept)
     text = json.dumps(res["report"], sort_keys=True, separators=(",", ":"))
     row = {"feed_run": run_id_, "decided_at": decided, "started_at": _stamp(res["started"]),
            "scheduled_for": _stamp(slot(res["started"])), "event_name": rh._env("GITHUB_EVENT_NAME") or None,
@@ -1053,6 +1238,7 @@ def publish(session: Any, project: str, dataset: str, location: str, rq: Callabl
              schema=SCHEMAS[TABLE_RUNS], disposition="WRITE_APPEND")
     back = rq(sql_readback(project, dataset, TABLE_RUNS, run_id_))
     if len(back) != 1 or _canon(back[0], MANIFEST_FIELDS) != _canon(row, MANIFEST_FIELDS) \
+            or str(back[0].get("manifest_sha256")) != row["manifest_sha256"] \
             or manifest_sha(back[0]) != row["manifest_sha256"]:
         raise Stop("the run row read back is not the one written: the publication is not valid")
     return run_id_

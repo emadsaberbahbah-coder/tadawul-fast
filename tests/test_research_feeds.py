@@ -19,6 +19,7 @@ from __future__ import annotations
 import datetime as dt
 import email.message
 import json
+import re
 import sys
 import urllib.error
 from pathlib import Path
@@ -179,10 +180,13 @@ class World:
             return [cast(r) for r in self.table(rf.TABLE_VALIDATION) if r["registry_sha256"] == sha]
         if "MAX(x.cooldown_until)" in sql:
             per = {}
-            for r in self.table(rf.TABLE_FETCHES):
+            for r in self.table(sql.split("`p.d.")[1].split("`")[0]):
                 if r.get("cooldown_until"):
                     per[r["host"]] = max(per.get(r["host"], ""), r["cooldown_until"])
             return [{"host": h, "until": u} for h, u in per.items()]
+        if "x.validation_id IN (" in sql:
+            ids = set(re.findall(r"'([^']+)'", sql.split("IN (")[1]))
+            return [cast(r) for r in self.table(rf.TABLE_VALIDATION) if r["validation_id"] in ids]
         if "ORDER BY x.started_at DESC LIMIT 50" in sql:
             return [{"feed_run": r["feed_run"], "started_at": r["started_at"]} for r in self.table(rf.TABLE_RUNS)]
         if "WHERE c.fetch_complete" in sql:
@@ -193,8 +197,8 @@ class World:
         if "SELECT DISTINCT x.item_id, x.revision_id, x.feed_run" in sql:
             return [{"item_id": r["item_id"], "revision_id": r["revision_id"], "feed_run": r["feed_run"]}
                     for r in self.table(rf.TABLE_ITEMS) if r["feed_run"] in self.committed()]
-        if "SELECT DISTINCT x.item_id, FORMAT_TIMESTAMP" in sql:
-            return [{"item_id": r["item_id"], "published_at": r["published_at"]}
+        if "SELECT DISTINCT x.item_id, x.revision_id, FORMAT_TIMESTAMP" in sql:
+            return [{"item_id": r["item_id"], "revision_id": r["revision_id"], "published_at": r["published_at"]}
                     for r in self.table(rf.TABLE_ITEMS) if r["feed_run"] in self.committed()]
         run = sql.split("x.feed_run = '")[1].split("'")[0]
         table = sql.split("`p.d.")[1].split("`")[0]
@@ -685,3 +689,72 @@ def test_f10_off_reads_nothing(monkeypatch, tmp_path):
     monkeypatch.setenv("TFB_FEED_USER_AGENT", UA)
     assert rf.main(["--out", str(tmp_path / "x.json")], session=object(), opener=w.opener) == 0
     assert not w.urls
+
+
+# --------------------------------------------------------------------------- F11 (review of e7ddcf14, isolated)
+def _reseal_run(w, run, *tables):
+    man = next(r for r in w.table(rf.TABLE_RUNS) if r["feed_run"] == run)
+    d = json.loads(man["digests"])
+    for t in tables:
+        back = w.query(rf.sql_readback("p", "d", t, run))
+        d[t] = {"rows": len(back), "sha256": rf.digest(back, rf.FIELDS[t])}
+    man["digests"] = json.dumps(d, sort_keys=True, separators=(",", ":"))
+    man["manifest_sha256"] = rf.manifest_sha(man)
+    return man
+
+
+def test_f11_an_unexpected_processing_error_stays_local(monkeypatch, tmp_path):
+    w = World()
+    real = rf.identify
+
+    def boom(source_id, *a, **k):
+        if source_id == "bis_press":
+            raise RuntimeError("synthetic")
+        return real(source_id, *a, **k)
+    monkeypatch.setattr(rf, "identify", boom)
+    code, view = go(monkeypatch, tmp_path, w, "--write")
+    c = cov(w)
+    assert code == 0 and c[url_of("bis_press")]["status"] == "failed"
+    assert "RuntimeError" in c[url_of("bis_press")]["reason"] and view["statuses"]["collected"] == 12
+
+
+def test_f11_origin_needs_every_recorded_endpoint_approved_by_its_registry(monkeypatch, tmp_path):
+    w = World()
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0
+    run = last_run(w)
+    reg = json.loads(rf.rn.SOURCES_PATH.read_text(encoding="utf-8"))
+    same = tmp_path / "same.json"
+    same.write_text(json.dumps(reg), encoding="utf-8")                       # same decisions, other bytes
+    next(s_ for s_ in reg["sources"] if s_["source_id"] == "bis_press")["endpoints"] = []
+    fewer = tmp_path / "fewer.json"
+    fewer.write_text(json.dumps(reg), encoding="utf-8")
+    hist = dict(rf.rn.REGISTRY_HISTORY)
+    for path in (same, fewer):
+        hist[rf.rc.sha_bytes(path.read_bytes())] = ("t", path)
+    monkeypatch.setattr(rf.rn, "REGISTRY_HISTORY", hist)
+    for path, ok in ((same, True), (fewer, False)):
+        sha = rf.rc.sha_bytes(path.read_bytes())
+        for v in w.table(rf.TABLE_VALIDATION):
+            v["registry_sha256"] = sha
+            v["row_sha256"] = rf.validation_sha(v)
+        man = w.table(rf.TABLE_RUNS)[0]
+        man["registry_sha256"] = sha
+        man["manifest_sha256"] = rf.manifest_sha(man)
+        assert rf.verify_origin(w.query, "p", "d", run) is ok
+
+
+def test_f11_a_collected_endpoint_needs_a_passed_validation(monkeypatch, tmp_path):
+    w = World()
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0
+    run = last_run(w)
+    v = next(r for r in w.table(rf.TABLE_VALIDATION) if r["endpoint_url"] == url_of("bis_press"))
+    v["passed"] = False
+    v["row_sha256"] = rf.validation_sha(v)                                   # verifies, but did not pass
+    assert not rf.verify_origin(w.query, "p", "d", run)
+    v["passed"] = True
+    v["row_sha256"] = rf.validation_sha(v)
+    assert rf.verify_origin(w.query, "p", "d", run)
+    c = next(r for t, rs in w.loads if t == rf.TABLE_COVERAGE for r in rs if r["endpoint_url"] == url_of("bis_press"))
+    c["validation_id"] = None                                                 # collected without a validation
+    _reseal_run(w, run, rf.TABLE_COVERAGE)
+    assert not rf.verify_origin(w.query, "p", "d", run)

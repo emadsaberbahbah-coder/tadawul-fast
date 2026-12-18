@@ -127,3 +127,21 @@ Set the repository Variable `TFB_FEED_USER_AGENT` (Settings, Secrets and variabl
 - No symbol matching, scoring or prediction (P7).
 - No publisher feeds: they stay pending until each is approved under Q4.
 - No live-system change and no workflow dispatch.
+
+## Review of e7ddcf14 (ChatGPT): HOLD R1–R8, fixed
+
+The reviewer's regression file `tests/test_research_feeds_review_e7ddcf14.py` (SHA-256 `bd2717d0fd606cda50dc5d3611392cca9d34cde9948af78580149c17d7efc180`) is added unchanged. It had 34 failing tests and 7 passing controls; all 41 now pass.
+
+| Ruling | Fix |
+|---|---|
+| R1, retention | Each source's registry `retained_fields` is applied before persistence and before the revision hash: <ul><li>BIS press keeps no speech fields, and BLS keeps no categories;</li><li>`cb:` fields are read only outside the description, so markup there is never metadata;</li><li>an item naming a third party's copyright (raw_permitted sources) is excluded, and that fetch's body is not kept for replay. A new coverage column, `excluded`, counts such items.</li></ul> |
+| R2, cooldowns | 429s go to a new append-only table, `research_feed_cooldowns`, written in every mode (validate-only included). A long Retry-After is honoured; the only bound is 366 days, against overflow. |
+| R3, robots.txt | <ul><li>A UTF-8 signature is ignored.</li><li>An HTML page is malformed, so it blocks.</li><li>Percent-encodings of unreserved characters are decoded; every other encoding is kept, so an encoded `/` is never a separator.</li></ul> |
+| R4, XML and isolation | <ul><li>Expat pre-scans in the document's own encoding (UTF-16 included) and refuses any DOCTYPE, entity declaration or external reference.</li><li>Unknown encodings, malformed links and out-of-range instants stay local to their item or endpoint.</li><li>Any unexpected processing error fails only its endpoint.</li></ul> |
+| R5, timing and requests | <ul><li>A validation dated after the run does not qualify.</li><li>A response validated in the run is reused for collection, so each endpoint gets one GET a sweep: 17 requests with 4 hosts.</li></ul> |
+| R6, identity | <ul><li>Atom `updated` is never publication.</li><li>A link-level `xml:base` is honoured.</li><li>BLS keys require a real calendar day.</li><li>Native ids are counted over the whole fetch, rejected entries included.</li><li>BIS reference periods are whole and real: a day is never cut to a month, and `2026-13` is refused.</li></ul> |
+| R7, continuity | <ul><li>A gap is judged against the exact revisions the predecessor received.</li><li>Predecessors are searched without a row limit or a cap on origins.</li></ul> |
+| R8, integrity | <ul><li>The stored `manifest_sha256` is compared on read-back.</li><li>Every evidence table is read back even when empty.</li><li>An origin verifies only when its registry version approved every endpoint it recorded, and every validation it relied on exists once, verifies, matches the endpoint and registry, and passed for each collected endpoint. A collected endpoint without a validation fails.</li></ul> |
+
+- Three further isolated tests (F11) close the survivors of the new guards: an unexpected processing error, the registry authorising the endpoints, and a passed validation.
+- Feed tests: 106 pass (65 own and 41 review). Mutations of the new guards: 32 checked, all killed or equivalent. The one equivalent case is loading an empty table.
