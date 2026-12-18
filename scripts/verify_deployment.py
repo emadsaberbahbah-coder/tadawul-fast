@@ -509,7 +509,10 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # Global_Markets page and its _Status row after each sync, keeps the read as read, and seals each formation's
     # groups once between 07:30 New York and the next open (or MISSING / LATE). Private research tables only; it
     # measures no return, and no page, gate, plan or order reads what it writes. Preflight until registration.
-    ("sel_q4_seal", "1.0.0", "SEL-Q4-LR-01 formation sealer"),
+    # 1.0.0 -> 1.0.1 (ChatGPT's HOLD on f5fcb4fc, R1-R7: exact run and attempt chronology, the page bound to the
+    # run's own write receipt, commit times proven before the open, every stored row checked against itself, trial
+    # activation disabled in this build, duplicates compared before exclusions, exact decimal order).
+    ("sel_q4_seal", "1.0.1", "SEL-Q4-LR-01 formation sealer"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks

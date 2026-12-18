@@ -2,16 +2,17 @@
 # 🧷 SEL-Q4-LR-01 Formation Sealer — each formation's groups fixed before the open
 # =============================================================================
 # VERSION 1.0.0 (2026-12-18) -- ChatGPT's build order, step 1b (agreed 18 Dec).
-# scripts/sel_q4_seal.py 1.0.0 reads the Global_Markets page and its _Status
+# scripts/sel_q4_seal.py 1.0.1 reads the Global_Markets page and its _Status
 #       row after each full sync (twice each, so a page that changed while it
-#       was read is refused), keeps the read in private append-only BigQuery
-#       tables with its digest read back, and - between 07:30 New York and the
-#       open of the next session - seals the formation of the trial registered
-#       in config/sel_q4_lr_01/ (raw set, universe, mid-percentile ranks, arms
-#       I, Q, L and the matched weights M), or seals it MISSING or LATE.
-#       Without config/sel_q4_lr_01/registration.json every seal is marked
-#       preflight and counts toward nothing (the readiness evidence the
-#       protocol requires before registration).
+#       was read is refused), binds the page to the sync run's own write
+#       receipt (the run's artifact), keeps the read in private append-only
+#       BigQuery tables with its digest read back, and - between 07:30 New
+#       York and the open of the next session - seals the formation of trial
+#       SEL-Q4-LR-01 (config/sel_q4_lr_01/: raw set, universe, mid-percentile
+#       ranks, arms I, Q, L and the matched weights M), or seals it MISSING or
+#       LATE. Every seal is marked preflight and counts toward nothing (the
+#       readiness evidence the protocol requires before registration); trial
+#       activation is not part of this build.
 # NOTHING is written to the workbook; no page, gate, plan, order or count
 #       reads these tables. The log prints counts, codes, times and digests -
 #       never a symbol.
@@ -24,7 +25,7 @@
 #       only with write=true and TFB_SEL_Q4_SEAL_WRITE=on.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS: Sheets
 #       read-only, BigQuery Data Editor + Job User) and this run's GITHUB_TOKEN
-#       (read: the sync run's record, the registering pull request).
+#       (read: the sync run's record and its artifacts).
 # =============================================================================
 name: 🧷 SEL-Q4-LR-01 Formation Sealer
 run-name: ${{ github.event_name == 'workflow_run' && format('{0} (after {1})', github.workflow, github.event.workflow_run.name) || github.workflow }}
@@ -51,7 +52,6 @@ concurrency:
 permissions:
   contents: read
   actions: read
-  pull-requests: read
 
 defaults:
   run:

@@ -1,5 +1,39 @@
 # Commit sheet — sel_q4_seal 1.0.0 (18 Dec 2026)
 
+## 1.0.1 — ChatGPT's HOLD on f5fcb4fc (R1–R7)
+
+ChatGPT's review suite `tests/test_sel_q4_seal_review_f5fcb4fc.py` (byte for byte, SHA-256 `a4e6a660…`) had 38 of 41 cases failing on 1.0.0. On 1.0.1 all 41 pass, with the 58 cases of `tests/test_sel_q4_seal.py`.
+
+- **R1, publication identity.**
+  - The GitHub run record must be the exact run named by `run=` (its id).
+  - The `_Status` time must fall inside that attempt (run start ≤ stamp ≤ run end), and the run must have ended before the read began.
+  - The status must be exactly OK or SUCCESS.
+  - `data=` and `acquisition=` must be the whole token COMPLETE.
+  - An impossible date is a refusal.
+- **R2, the page is the run's own payload.**
+  - The page's typed digest must equal a `written_payload_sha256` of that run's own Global_Markets write receipt, with the same rows and width. The receipt is read from the sync's `--json-out` report in its artifact (`tadawul-sync-logs-<run>-global-markets` or `page-refresh-<run>-global-markets`).
+  - An unchanged stamp no longer skips a read.
+  - The same page again is kept as a `repeat` row, with no rows stored.
+  - A changed page under the same stamp is recorded as `PAGE_CHANGED_AFTER_CAPTURE`, and the first capture is never replaced.
+- **R3, commit times.**
+  - Commit times come from BigQuery's own job end times.
+  - If the membership committed at or after the open, the seal is LATE.
+  - A seal committed at or after the open gets a persisted `LATE_COMMIT` row in the new table `selq4_discrepancies`. This holds even when the acknowledgment was lost. Readers treat such a seal as LATE.
+- **R4, stored rows checked against themselves.**
+  - Every capture and seal row's columns are copied from its digest-checked manifest and compared on every read.
+  - The seal is read back as exactly one row equal to what was written.
+  - Every run audits all seal rows of the mode (one per seal id) and reads back the latest seals' membership. Any mismatch stops the run.
+- **R5, trial activation.**
+  - Trial activation is disabled in this build: a `registration.json` stops the run.
+  - Seals take only captures of their own mode.
+  - The registration receipt table is gone. The registering change will add trial mode together with the readiness manifest and the scoring and action-policy identity.
+- **R6, duplicate identities.** A US identity given twice is compared on every trial input before any exclusion: class, currency, price, scores, action, sector, refresh stamp and scoring version.
+- **R7, exact ordering and age counts.**
+  - The size diagnostic orders exact decimals without arithmetic, so no 28-digit rounding.
+  - Stale and missing stamps are now also counted for the matched control M.
+
+The workflow no longer asks for `pull-requests: read`.
+
 ## What this adds
 
 - `scripts/sel_q4_seal.py` 1.0.0: the formation sealer of trial SEL-Q4-LR-01 (C-4, "Q4 low-risk").
@@ -10,9 +44,9 @@
 - `config/sel_q4_lr_01/verify_sel_q4_lr_01.py`: ChatGPT's offline numeric verifier, byte for byte.
   - SHA-256 `04d4fd9a9fe40b40b6cba52f6f8d6fa060561a782d276c7715b13e3981507248`.
   - It passes on the protocol: the calendar, the pricing examples, and all four looks' schedules and bootstrap hashes.
-- `tests/test_sel_q4_seal.py`: 57 tests, all offline with fakes.
-- CI 1.1.191 runs the new suite.
-- `verify_deployment` pins `sel_q4_seal` 1.0.0.
+- `tests/test_sel_q4_seal.py`: 58 tests in 1.0.1, all offline with fakes, plus ChatGPT's 41-case review suite.
+- CI 1.1.191 runs both suites.
+- `verify_deployment` pins `sel_q4_seal` 1.0.1.
 
 **This merge does not register the trial.** It adds no `registration.json` and no formation-readiness manifest. Under the protocol (`activation.registration_event`), an unarmed code-only merge is not registration.
 
@@ -90,14 +124,11 @@ Nothing is substituted, re-sealed or replaced.
 ### Modes
 
 - **Preflight.** This applies while there is no `config/sel_q4_lr_01/registration.json`. Every seal is marked preflight and counts toward nothing. The protocol (`freeze.preflight`) asks for this readiness evidence before registration.
-- **Trial.** This starts once the registering pull request merges. GitHub's `merged_at` fixes t1, the first session whose 09:30 open is strictly after the merge. That fixes the 240 formations. The receipt is appended once and holds:
-  - the merge SHA;
-  - `merged_at`;
-  - the protocol SHA-256;
-  - t1;
-  - the SHA-256 of the session list.
-
-  The registering merge must hold these exact bytes. This is checked through the git blob SHAs at the merge commit.
+- **Trial.** Not part of this build (1.0.1, R5): a `registration.json` stops the run. A separate reviewed change adds trial mode. With it:
+  - the registering merge's `merged_at` fixes t1 (the first session whose 09:30 open is strictly after the merge) and the 240 formations;
+  - a receipt is appended once;
+  - the pinned readiness manifest and the scoring and action-policy identity are required;
+  - trial seals read only trial captures.
 
 ## Tables
 
@@ -109,7 +140,7 @@ All tables are private, append only, and in the research dataset. No code path i
 | `selq4_capture_rows` | a capture's rows as read |
 | `selq4_membership` | one row per member of U per sealed formation |
 | `selq4_seals` | one row per scheduled formation |
-| `selq4_registration` | the receipt |
+| `selq4_discrepancies` | later evidence about a seal (`LATE_COMMIT`), never a replacement (1.0.1) |
 
 ## What it never does
 

@@ -1,4 +1,4 @@
-"""sel_q4_seal 1.0.0 - the formation sealer of trial SEL-Q4-LR-01 (C-4).
+"""sel_q4_seal 1.0.1 - the formation sealer of trial SEL-Q4-LR-01 (C-4).
 
 Offline: a fake workbook (the _Status row and the Global_Markets page), a fake GitHub record (the sync run, the
 registering pull request) and a fake append-only store that answers like BigQuery's REST reader (text values).
@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT))
 
 import sel_q4_seal as sq  # noqa: E402
+from core.sheet_payload_digest import market_payload_evidence  # noqa: E402
 
 UTC = dt.timezone.utc
 PROTO = sq.load_protocol()
@@ -31,7 +32,8 @@ HEADER = ["Symbol", "Name", "Asset Class", "Currency", "Current Price", "Sector"
           "Overall Score (Raw)", "Risk Score", "Final Action", "Scoring Schema Version", "Last Updated (UTC)"]
 RUN_ID = "777001"
 RUN = {"id": int(RUN_ID), "path": sq.SYNC_WORKFLOW, "status": "completed", "conclusion": "success",
-       "run_started_at": "2026-12-22T03:23:13Z", "updated_at": "2026-12-22T04:25:00Z", "event": "workflow_dispatch"}
+       "run_started_at": "2026-12-22T03:23:13Z", "updated_at": "2026-12-22T04:25:00Z", "event": "workflow_dispatch",
+       "run_attempt": 1}
 STAMP = "2026-12-22T03:40:00.000000+00:00"
 
 
@@ -101,8 +103,15 @@ class FakeSource:
         return self.running.pop(0) if len(self.running) > 1 else self.running[0]
 
     def run(self, run_id):
+        """GitHub's record of the run; without an explicit receipt, the run's own write receipt of the first page."""
         assert run_id == RUN_ID
-        return dict(self.run_info)
+        info = dict(self.run_info)
+        if "write_receipt" not in info and "write_receipts" not in info:
+            grid = copy.deepcopy(self.pages[0])
+            width = len(grid[0])
+            rows = [list(r) + [""] * (width - len(r)) for r in grid[1:]]
+            info["write_receipt"] = market_payload_evidence(sq.PAGE, grid[0], rows)
+        return info
 
     def pull(self, number):
         return dict(self.pull_info)
@@ -141,17 +150,14 @@ class FakeStore:
     def committed_at(self, base):
         return self.jobs.get(base)
 
-    def registration(self):
-        return [{k: _text(v) for k, v in r.items()} for r in self.t[sq.TABLE_REGISTRATION]]
-
     def captures(self, since, until=None):
+        """Like LiveStore.captures: rows of the date range, each checked against its manifest, with commit times."""
         until = until or since + dt.timedelta(days=30)
         out = []
         for r in self.t[sq.TABLE_CAPTURES]:
             if not (since.isoformat() <= r["capture_date"] <= until.isoformat()):
                 continue
-            c = {k: _text(v) for k, v in r.items()}
-            c["pub_row_sha256"] = (json.loads(r["manifest"]).get("publication") or {}).get("row_sha256")
+            c = sq.checked_capture({k: _text(v) for k, v in r.items()})
             c["committed_at"] = self.jobs.get(f"selq4_cap_{sq._jid(r['capture_id'])}")
             out.append(c)
         return out
@@ -169,8 +175,16 @@ class FakeStore:
             rows[0]["in_q"] = "true" if rows[0]["in_q"] == "false" else "false"
         return rows
 
-    def sealed(self, mode):
-        return sorted({r["formation_date"] for r in self.t[sq.TABLE_SEALS] if r["mode"] == mode})
+    def seal_rows(self, seal_id, day, mode=None):
+        rows = [r for r in self.t[sq.TABLE_SEALS]
+                if (r["seal_id"] == seal_id if seal_id else r["mode"] == mode)]
+        return [{k: _text(v) for k, v in r.items()} for r in rows]
+
+    def registration(self):
+        return []                       # trial activation (and its receipt) is not part of this build
+
+    def discrepancies(self, mode):
+        return [{k: _text(v) for k, v in r.items()} for r in self.t[sq.TABLE_DISCREPANCIES] if r["mode"] == mode]
 
     def first_capture_at(self):
         times = [T(r["read_started_at"]) for r in self.t[sq.TABLE_CAPTURES]]
@@ -465,13 +479,15 @@ def test_capture_then_seal_in_preflight():
     assert len(store.t[sq.TABLE_SEALS]) == 1 and len(store.t[sq.TABLE_MEMBERS]) == 40
 
 
-def test_the_same_publication_is_not_read_twice():
+def test_the_same_publication_is_read_again_and_kept_as_a_repeat():
     clock = FakeClock(EVENING)
     store, source = FakeStore(clock), good()
     run_at(store, source, clock, EVENING)
-    reads = source.reads
+    reads, stored = source.reads, len(store.t[sq.TABLE_ROWS])
     rc, log = run_at(store, source, clock, "2026-12-22T05:30:00Z")
-    assert source.reads == reads and "already stored" in log and len(store.t[sq.TABLE_CAPTURES]) == 1
+    caps = store.t[sq.TABLE_CAPTURES]
+    assert rc == 0 and source.reads == reads + 2 and "kept as a repeat" in log
+    assert [c["status"] for c in caps] == ["complete", "repeat"] and len(store.t[sq.TABLE_ROWS]) == stored
 
 
 @pytest.mark.parametrize("make,code", [
@@ -510,7 +526,8 @@ def test_a_read_back_that_differs_refuses_the_capture_and_goes_red():
 def test_eligibility_and_order_at_the_cutoff():
     def cap(cid, started="2026-12-22T03:23:13Z", done="2026-12-22T04:25:00Z", read="2026-12-22T04:30:00Z",
             committed="2026-12-22T04:31:00Z", run="5", pub="2026-12-22T04:25:00Z"):
-        return {"capture_id": cid, "status": "complete", "source_started_at": started, "source_completed_at": done,
+        return {"capture_id": cid, "status": "complete", "mode": "preflight",
+                "source_started_at": started, "source_completed_at": done,
                 "read_completed_at": read, "committed_at": committed, "source_run_id": run,
                 "publication_updated_at": pub}
     t = "2026-12-21"
@@ -519,6 +536,9 @@ def test_eligibility_and_order_at_the_cutoff():
     assert not sq.eligible(cap("c", read="2026-12-22T12:30:00Z"), t, CAL)           # read at the cutoff
     assert not sq.eligible(cap("d", committed="2026-12-22T12:31:00Z"), t, CAL)      # stored after it
     assert not sq.eligible({**cap("e"), "status": "refused"}, t, CAL)
+    assert not sq.eligible({**cap("e"), "status": "repeat"}, t, CAL)
+    assert not sq.eligible(cap("f"), t, CAL, "trial")                             # another mode
+    assert not sq.eligible(cap("g", pub="2026-12-22T03:00:00Z"), t, CAL)            # stamped before its run began
     morning = cap("m", started="2026-12-22T11:14:00Z", done="2026-12-22T12:19:00Z", read="2026-12-22T12:21:00Z",
                   committed="2026-12-22T12:22:00Z", run="6", pub="2026-12-22T12:19:00Z")
     assert sq.choose([cap("a"), morning], t, CAL)["capture_id"] == "m"
@@ -589,61 +609,78 @@ def test_dry_run_writes_nothing_and_prints_counts_only():
     assert not re.search(r"QX\d+", log)
 
 
-# ------------------------------------------------------------------ registration
-def _reg(tmp_path, pr=1300):
-    p = tmp_path / "registration.json"
-    p.write_text(json.dumps({"trial_id": sq.TRIAL_ID, "protocol_sha256": sq.PROTOCOL_SHA256, "registering_pr": pr}))
-    blobs = {"config/sel_q4_lr_01/registration.json": sq.git_blob_sha(p.read_bytes()),
-             "config/sel_q4_lr_01/TFB_SEL_Q4_LR_01_v1.0.0.json": sq.git_blob_sha(sq.PROTOCOL_PATH.read_bytes())}
-    return p, blobs
-
-
-def test_registration_receipt_fixes_t1_and_the_240_formations(tmp_path):
-    path, blobs = _reg(tmp_path)
-    pull = {"merged": True, "merged_at": "2026-12-21T15:00:00Z", "merge_sha": "f" * 40, "base": "main"}
-    clock = FakeClock("2026-12-21T16:00:00Z")
-    store = FakeStore(clock)
-    source = FakeSource([status_grid(20)], [page(universe())], pull=pull, blobs=blobs)
-    rc, log = run_at(store, source, clock, "2026-12-21T16:00:00Z", reg_path=path)
-    rec = store.t[sq.TABLE_REGISTRATION]
-    assert len(rec) == 1 and rec[0]["t1"] == "2026-12-22" and "t1 2026-12-22" in log
-    state = sq.registration_state(store, source, CAL, True, clock(), path=path)
-    assert state["mode"] == "trial" and len(state["formations"]) == 240 and state["formations"][0] == "2026-12-22"
-    assert len(store.t[sq.TABLE_REGISTRATION]) == 1                       # appended once
-
-
-def test_trial_seals_carry_their_index_and_miss_nothing(tmp_path):
-    path, blobs = _reg(tmp_path)
-    pull = {"merged": True, "merged_at": "2026-12-21T14:00:00Z", "merge_sha": "f" * 40, "base": "main"}
+# ------------------------------------------------------------------ the run's own write receipt (R2) and audits
+def test_a_page_that_is_not_the_runs_written_payload_is_refused():
     clock = FakeClock(EVENING)
     store = FakeStore(clock)
-    rows = universe(40, invest=(1,))
-    source = FakeSource([status_grid(40)], [page(rows)], pull=pull, blobs=blobs)
-    run_at(store, source, clock, EVENING, reg_path=path)                   # t1 = 21 Dec; capture for it
-    rc, log = run_at(store, source, clock, SEAL_AT, reg_path=path)
-    seal = store.t[sq.TABLE_SEALS][0]
-    assert seal["mode"] == "trial" and seal["formation_index"] == 1 and seal["status"] == "VALID_ACTIVE"
-    # nothing was captured for 22 Dec: its seal on Wednesday morning is MISSING, never skipped
-    rc, log = run_at(store, source, clock, "2026-12-23T12:45:00Z", reg_path=path)
-    s2 = [s for s in store.t[sq.TABLE_SEALS] if s["formation_date"] == "2026-12-22"]
-    assert rc == 1 and len(s2) == 1 and s2[0]["status"] == "MISSING" and s2[0]["formation_index"] == 2
+    other = market_payload_evidence(sq.PAGE, HEADER, universe(invest=(9,)))
+    src = FakeSource([status_grid(20)], [page(universe())], run={**RUN, "write_receipts": [other]})
+    rc, log = run_at(store, src, clock, EVENING)
+    assert store.t[sq.TABLE_CAPTURES][0]["reason"] == "PAGE_NOT_THE_PUBLICATION"
+    store2 = FakeStore(clock)
+    src = FakeSource([status_grid(20)], [page(universe())], run={**RUN, "write_receipts": []})
+    run_at(store2, src, clock, EVENING)
+    assert store2.t[sq.TABLE_CAPTURES][0]["reason"] == "SOURCE_RECEIPT_MISSING"
+    store3 = FakeStore(clock)
+    mine = market_payload_evidence(sq.PAGE, HEADER, universe())
+    src = FakeSource([status_grid(20)], [page(universe())], run={**RUN, "write_receipts": [other, mine]})
+    run_at(store3, src, clock, EVENING)
+    cap = store3.t[sq.TABLE_CAPTURES][0]
+    assert cap["status"] == "complete"
+    assert json.loads(cap["manifest"])["bound_receipt"]["written_payload_sha256"] == cap["page_sha256"]
 
 
-@pytest.mark.parametrize("pull,blob_ok", [
-    ({"merged": False, "merged_at": None, "merge_sha": "f" * 40, "base": "main"}, True),
-    ({"merged": True, "merged_at": "2026-12-21T15:00:00Z", "merge_sha": "f" * 40, "base": "dev"}, True),
-    ({"merged": True, "merged_at": "2026-12-21T15:00:00Z", "merge_sha": "f" * 40, "base": "main"}, False),
-])
-def test_registration_needs_the_exact_merged_bytes(tmp_path, pull, blob_ok):
-    path, blobs = _reg(tmp_path)
-    if not blob_ok:
-        blobs["config/sel_q4_lr_01/registration.json"] = "0" * 40
-    clock = FakeClock("2026-12-21T16:00:00Z")
+def test_receipts_are_read_from_the_sync_report_in_its_artifact():
+    import zipfile
+    receipt = market_payload_evidence(sq.PAGE, HEADER, universe())
+    report = {"summary": {}, "results": [
+        {"sheet_name": "Market_Leaders", "write_receipt": {"written_payload_sha256": "x"}},
+        {"sheet_name": sq.PAGE, "status": "success", "write_receipt": receipt}]}
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("sync_runner_global-markets_market_777001_1.json", json.dumps(report))
+        zf.writestr("sync_execution.log", "not json")
+        zf.writestr("broken.json", "{")
+    assert sq.receipts_in_zip(buf.getvalue()) == [receipt]
+
+
+def test_a_late_commit_is_recorded_once_and_the_seal_is_never_rewritten():
+    clock = FakeClock(EVENING)
+    store, source = FakeStore(clock), good(40, invest=(1,))
+    run_at(store, source, clock, EVENING)
+    run_at(store, source, clock, SEAL_AT)
+    base = f"selq4_seal_{sq._jid('selq4-preflight-2026-12-21')}"
+    store.jobs[base] = T("2026-12-22T14:30:00Z")                         # BigQuery says: at the open
+    rc, log = run_at(store, source, clock, "2026-12-22T15:00:00Z")
+    assert rc == 1 and len(store.t[sq.TABLE_DISCREPANCIES]) == 1 and "LATE_COMMIT" in log
+    rc, log = run_at(store, source, clock, "2026-12-22T16:00:00Z")
+    assert rc == 0 and len(store.t[sq.TABLE_DISCREPANCIES]) == 1 and len(store.t[sq.TABLE_SEALS]) == 1
+
+
+# ------------------------------------------------------------------ registration (not in this build) and modes
+def test_a_registration_file_stops_the_run_and_writes_nothing(tmp_path):
+    path = tmp_path / "registration.json"
+    path.write_text(json.dumps({"trial_id": sq.TRIAL_ID, "protocol_sha256": sq.PROTOCOL_SHA256,
+                                "registering_pr": 1300}))
+    clock = FakeClock(EVENING)
     store = FakeStore(clock)
-    source = FakeSource([status_grid(20)], [page(universe())], pull=pull, blobs=blobs)
     with pytest.raises(sq.IntegrityError):
-        sq.registration_state(store, source, CAL, True, clock(), path=path)
-    assert store.t[sq.TABLE_REGISTRATION] == []
+        run_at(store, good(), clock, EVENING, reg_path=path)
+    assert all(v == [] for v in store.t.values())
+
+
+def test_t1_rule_is_ready_for_the_registering_change():
+    assert CAL.first_open_after(T("2026-12-21T14:00:00Z")) == "2026-12-21"
+    assert len(CAL.formations("2026-12-21")) == 240 and CAL.formations("2026-12-21")[1] == "2026-12-22"
+
+
+def test_a_seal_takes_only_captures_of_its_own_mode():
+    clock = FakeClock(EVENING)
+    store, source = FakeStore(clock), good(40, invest=(1,))
+    run_at(store, source, clock, EVENING)
+    clock.set(SEAL_AT)
+    row = sq.seal_day(store, CAL, "2026-12-21", 1, "trial", sq.Clock(clock), True, IDS)
+    assert row["status"] == "MISSING" and store.t[sq.TABLE_MEMBERS] == []
 
 
 # ------------------------------------------------------------------ gate, privacy, workflow
@@ -672,5 +709,5 @@ def test_workflow_is_off_by_default_and_writes_only_when_asked():
     assert "TFB_SEL_Q4_SEAL: ${{ vars.TFB_SEL_Q4_SEAL || 'off' }}" in wf
     assert "vars.TFB_SEL_Q4_SEAL_WRITE == 'on'" in wf
     assert "🏦 Tadawul Dashboard Advanced Sync" in wf and "cancel-in-progress: false" in wf
-    assert re.search(r"permissions:\s*\n\s*contents: read\s*\n\s*actions: read\s*\n\s*pull-requests: read", wf)
+    assert re.search(r"permissions:\s*\n\s*contents: read\s*\n\s*actions: read\s*\n\s*\n", wf)
     assert "workflow_dispatch" in wf and "contents: write" not in wf
