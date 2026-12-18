@@ -1,0 +1,130 @@
+# =============================================================================
+# 📌 Paper Recommendations — every buy the page gives, held four weeks
+# =============================================================================
+# VERSION 1.2.3 (2026-12-18) -- a frozen benchmark return contradicted by a
+#       later verified halt is flagged and withdrawn. Recording OFF.
+# VERSION 1.2.2 (2026-12-18) -- ChatGPT's recheck of 8b4b15e3 and its candidate
+#       patch: dated halt evidence per role, mark floors, roster bound into
+#       the content key, run markers checked before restore. Recording OFF.
+# VERSION 1.2.1 (2026-12-18) -- ChatGPT's recheck of 4b21f4ee: evidence of every
+#       source read first, halts and marks never reversed, empty weeks frozen,
+#       one run row on restore, ranks on the matched value. Recording OFF.
+# VERSION 1.2.0 (2026-12-18) -- ChatGPT's recheck of 45b4e3e6: the roster frozen in
+#       the run row (private), no release of an unknown outcome by elapsed
+#       time, halts verified across sources, benchmarks on the episode's own
+#       dates, ranks only for a matched name, every field verified on write and
+#       on restore. Recording stays OFF (TFB_PAPER_RECS_WRITE, default off).
+# VERSION 1.1.0 (2026-12-18) -- ChatGPT's review of 1.0.0: final weekly
+#       membership frozen at the entry open (provisional before it), fills
+#       resolved before a holding is counted, prices chosen by exact dates in
+#       one source, archived outcomes carried, paired reporting with its
+#       denominators, the eligible-universe rank (--universe), and the run row
+#       written only after the episodes read back. RECORDING IS OFF: no run
+#       writes unless the repository Variable TFB_PAPER_RECS_WRITE is 'on'
+#       (ChatGPT: keep scheduled writes disabled until the recheck passes).
+# VERSION 1.0.0 (2026-12-18) -- the owner (18 Dec 2026 00:58 Riyadh): a buy
+#       recommendation must not disappear after one day, and whether it earned
+#       must be measured. ChatGPT's P1 ruling: formation on the last US session
+#       of each week, entry at the next open, a four-week hold, no duplicate and
+#       no reset of the clock; daily labels kept apart.
+# READ ONLY on the archive (v_universe, symbol_bars_daily, research bars). It
+#       writes nothing to the workbook, changes no page, gate, plan or order,
+#       and nothing live reads what it writes. The log and the artifact hold
+#       counts only (no symbol, no membership digest).
+# WRITES (only when armed): one row a run to paper_rec_runs and the
+#       recommendations as they stood to paper_rec_episodes (both append only).
+# SCHEDULE: Tuesday to Saturday at 07:37 UTC, after the deep set's bars
+#       (06:02 UTC) have the previous session.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User.
+# GATES: TFB_PAPER_RECS=off stops it; TFB_PAPER_RECS_WRITE=on (default off)
+#       lets a scheduled run, or a dispatch with write=true, record the run.
+# =============================================================================
+name: 📌 Paper Recommendations
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "37 7 * * 2-6"
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Record the run in BigQuery? Only when TFB_PAPER_RECS_WRITE is on (default: no — the report is kept as an artifact only)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  paper:
+    name: 📌 Hold every buy four weeks and measure it
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 📌 Run
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_PAPER_RECS: ${{ vars.TFB_PAPER_RECS || 'on' }}
+          TFB_PAPER_RECS_WRITE: ${{ vars.TFB_PAPER_RECS_WRITE || 'off' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+        run: |
+          ARGS=(--out paper_recommendations.json --universe)
+          if [[ "${TFB_PAPER_RECS_WRITE}" == "on" ]]; then
+            if [[ "${EVENT_NAME}" == "schedule" || "${INPUT_WRITE}" == "true" ]]; then
+              ARGS+=(--write)
+            fi
+          elif [[ "${INPUT_WRITE}" == "true" ]]; then
+            echo "write=true asked, but TFB_PAPER_RECS_WRITE is not 'on': nothing is recorded"
+          fi
+          set +e
+          python scripts/paper_recommendations.py "${ARGS[@]}" 2>&1 | tee paper_recommendations.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          { echo "### 📌 Paper Recommendations"; echo ""; echo '```'; tail -n 30 paper_recommendations.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Keep the report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: paper-recommendations-${{ github.run_id }}
+          path: |
+            paper_recommendations.json
+            paper_recommendations.log
+          if-no-files-found: ignore
+          retention-days: 90

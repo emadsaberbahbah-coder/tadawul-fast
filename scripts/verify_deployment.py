@@ -492,6 +492,35 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-17 (same day): 1.0.0 -> 1.0.1 (the volume column's description: shares as the provider gives them,
     # adjusted for later splits, not as traded; nothing collected changes).
     ("research_history", "1.0.2", "research history collector"),
+    # 2026-12-18 (new script, pinned on arrival): the research daily bulk - the provider's bulk end-of-day,
+    # splits and dividends for the whole US exchange, one session at a time, kept going forward after the
+    # one-off research history ends. Every row must carry the session's date; answers kept with their SHA-256;
+    # a manifest written last after read-back. Data only: it ranks nothing, measures no return, changes nothing live.
+    # 2026-12-18 (same day): 1.0.0 -> 1.0.1 (ChatGPT's HOLD R1-R7: off by default, run-wide budget, strict answers,
+    # recomputed digests, deterministic load ids, the latest session first).
+    # 1.0.1 -> 1.0.2 (ChatGPT's HOLD R8-R12: real counter dates and the UTC day, whole HTTP 200 answers, strict JSON,
+    # provenance and receipts in the manifest digest, a commit row as the cutoff evidence).
+    # 1.0.2 -> 1.0.3 (ChatGPT's HOLD on 24633ad4: whole counter dates, bytes kept on HTTP errors and cut reads,
+    # finite numbers only, commit rows with their own digest read back in full, verification before a first receipt).
+    # 1.0.3 -> 1.0.4 (ChatGPT's candidate patch on 2325d260: key echoes withheld, error bytes paired with their status,
+    # retry receipts kept apart).
+    ("research_daily_bulk", "1.0.4", "research daily bulk"),
+    # 2026-12-18 (new script, pinned on arrival): the formation sealer of trial SEL-Q4-LR-01 (C-4). It reads the
+    # Global_Markets page and its _Status row after each sync, keeps the read as read, and seals each formation's
+    # groups once between 07:30 New York and the next open (or MISSING / LATE). Private research tables only; it
+    # measures no return, and no page, gate, plan or order reads what it writes. Preflight until registration.
+    # 1.0.0 -> 1.0.1 (ChatGPT's HOLD on f5fcb4fc, R1-R7: exact run and attempt chronology, the page bound to the
+    # run's own write receipt, commit times proven before the open, every stored row checked against itself, trial
+    # activation disabled in this build, duplicates compared before exclusions, exact decimal order).
+    # 1.0.1 -> 1.0.2 (ChatGPT's HOLD on b712b538, R8-R12: the final writer of this run and attempt, capture rows
+    # read back once, impossible or unknown commit times stop the seal, discrepancies checked against their seal,
+    # the registration check before any table; --verify-all).
+    # 1.0.2 -> 1.0.3 (ChatGPT's candidate patch on 93c95f45, R13-R16: precise writer order inside the stamp's second
+    # and report interval, the seal's capture verified through its exact capture row, commit order bound into the
+    # seal, late-commit evidence digests checked against storage).
+    # 1.0.3 -> 1.0.4 (R17, ChatGPT's registration ruling on 369453f1: a run the sync's chain job starts waits for that
+    # exact run and attempt to complete before it captures; the backstop gains 10:47 UTC).
+    ("sel_q4_seal", "1.0.4", "SEL-Q4-LR-01 formation sealer"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks
@@ -513,6 +542,15 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # frozen rules of config/portfolio_evidence_v1.json 1.0.1. Research only: the history replay is diagnostic and the
     # forward record is held; nothing live reads it.
     ("portfolio_evidence", "1.0.1", "portfolio evidence"),
+    # 2026-12-18 (new script, pinned on arrival): every buy the page gives held four weeks as a paper recommendation
+    # (ChatGPT's P1 ruling: weekly formation, next open, no duplicate, no reset), measured net of costs against SPY
+    # and RSP. Read only on the archive; nothing live reads it.
+    ("paper_recommendations", "1.2.3", "paper recommendations"),
+    # 2026-12-18 (new script, pinned on arrival): track A of the research registry - the fund-bar, bill and
+    # implementation checks (no return), then the one run of the four Protection rules (A1, A3, A5, A6) once a
+    # published check report is accepted, under registry 1.0.4 (config/research_registry_v1_0_4.json, the dated
+    # successor of the byte-for-byte 1.0.3). Research only; nothing live reads it.
+    ("research_track_a", "1.0.4", "research track A"),
     # 2026-10-31 (C8 Phase 3; pin only): NEW scripts/archive_symbol_deep.py -
     # two-year candles (Yahoo), analyst consensus and per-symbol news (EODHD,
     # behind a daily-budget guard) for the portfolio / Top-10 / symbol pages.
@@ -644,7 +682,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("collector_catchup", "1.0.0", "collector catch-up"),
     # 2026-12-08 (new script, pinned on arrival): NEW scripts/chain_dispatch.py 1.0.0 [BOT-CHAIN] - a
     # collector run the workflow token started dispatches the steps that follow it (TFB_CHAIN_DISPATCH).
-    ("chain_dispatch", "1.1.0", "chain dispatch"),   # 2026-12-08: 1.1.0 [SYNC-CHAIN] a sync the watchdog started chains the plan and three audits
+    ("chain_dispatch", "1.2.0", "chain dispatch"),   # 2026-12-08: 1.1.0 [SYNC-CHAIN] a sync the watchdog started chains the plan and three audits; 2026-12-18: 1.1.1 table only - sel_q4_seal.yml left out on purpose; 1.2.0 [SEL-Q4-CHAIN] it chains the trial sealer with the run's id and attempt
     # 2026-11-28 (pin only): 1.12.0 -> 1.13.0 (the upside arm goes through the plan's own cash and sector checks).
     # 2026-11-28 (pin only): 1.13.0 -> 1.14.0 (TFB_PLAN_HONEST enforce: the record holds what lost, the best third first).
     # 2026-12-13 (pin only): 1.35.0 -> 1.35.1 [FILL-NOTE] (a pick bought after its plan day's last run is noted in its own column).
