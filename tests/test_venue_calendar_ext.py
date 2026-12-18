@@ -122,7 +122,9 @@ def test_t4b_known_absent_suffixes_stay_uncertified(suffix):
     assert ob._venue_state("TEST." + suffix, datetime.now(timezone.utc)) is None
 
 
-def _row(symbol, asof):
+def _row(symbol, asof, acquired=None):
+    evidence = {"acquisition_acquired_at": acquired.isoformat(), "last_updated_utc": acquired.isoformat()} \
+        if acquired is not None else {}
     return {
         **observed_price_fields(), "symbol": symbol, "name": "Synthetic",
         "sector": "Energy", "market": "GLOBAL", "currency": "USD",
@@ -131,39 +133,56 @@ def _row(symbol, asof):
         "risk_bucket": "Low", "volatility_30d": 4.0, "avg_volume_30d": 2_500_000,
         "expected_roi_12m": 25.0, "recommendation_detailed": "BUY",
         "investability_status": "INVESTABLE",
-        "acquisition_quote_asof": asof.isoformat(),
+        "acquisition_quote_asof": asof.isoformat(), **evidence,
     }
 
 
-def _assess(symbol, asof):
+def _assess(symbol, asof, acquired=None):
     return ob._quote_freshness_assessment(ob.normalize_candidate(
-        _row(symbol, asof), {"USD": 3.75},
+        _row(symbol, asof, acquired), {"USD": 3.75},
         ob.make_criteria({"trust_gate_enabled": False})))
 
 
-def test_t5_extension_venue_follows_the_same_three_verdicts():
-    """Use the real XMEX calendar through the real assessment: an old quote
-    stamped at the venue's previous close certifies as 'last close'; a quote
-    before that close is STALE_PRICE pre-close; while the venue trades an old
-    quote is STALE_PRICE intraday."""
-    now = datetime.now(timezone.utc)
+class _Frozen(datetime):
+    """The assessment's clock, frozen at `at` (reviews of #1309: the verdict is decided by explicit instants on
+    both sides of the live limit, never by the wall clock or a rounded age)."""
+    at = None
+
+    @classmethod
+    def now(cls, tz=None):
+        return cls.at if tz is None else cls.at.astimezone(tz)
+
+
+# Friday 18 Dec 2026: XMEX closes at 15:00 in Mexico City (UTC-6, no daylight saving) = 21:00 UTC.
+_CLOSE = datetime(2026, 12, 18, 21, 0, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("now,quote,passed,mode,why", [
+    (datetime(2026, 12, 18, 18, 0, tzinfo=timezone.utc), timedelta(hours=-2), False, "session_open",
+     "STALE_PRICE intraday"),
+    (_CLOSE + timedelta(minutes=14, seconds=30), timedelta(seconds=-30), True, "live", "live"),   # age 15.000 min
+    (_CLOSE + timedelta(minutes=14, seconds=31), timedelta(seconds=-30), True, "session_closed", "last close"),
+    (_CLOSE + timedelta(minutes=14, seconds=32), timedelta(seconds=-30), True, "session_closed", "last close"),
+    (datetime(2026, 12, 19, 3, 0, tzinfo=timezone.utc), timedelta(seconds=-30), True, "session_closed",
+     "last close"),
+    (datetime(2026, 12, 19, 3, 0, tzinfo=timezone.utc), timedelta(hours=-3), False, "session_closed",
+     "STALE_PRICE"),
+])
+def test_t5_extension_venue_follows_the_same_three_verdicts(monkeypatch, now, quote, passed, mode, why):
+    """Use the real XMEX calendar through the real assessment, with its clock frozen and the 15-minute live limit
+    pinned: a quote inside the limit is live; just past it, a quote stamped at the venue's previous close
+    certifies as 'last close'; a quote before that close is STALE_PRICE; while the venue trades an old quote is
+    STALE_PRICE intraday."""
+    monkeypatch.setenv("TFB_TICKET_MAX_QUOTE_AGE_MIN", "15")
+    _Frozen.at = now
+    monkeypatch.setattr(ob, "datetime", _Frozen)
     is_open, prev_close = ob._venue_state("AMXB.MX", now)
-    if is_open:
-        passed, why, detail = _assess("AMXB.MX", now - timedelta(hours=2))
-        assert not passed and detail["mode"] == "session_open"
-        assert why.startswith("STALE_PRICE intraday")
-        return
-    passed, why, detail = _assess("AMXB.MX", prev_close - timedelta(seconds=30))
-    if detail["age_min"] is not None and detail["age_min"] <= ob._env_quote_max_age_min():
-        # just after the close, a quote stamped 30 s before it is still young enough to certify as live by age
-        # alone (the assessment's own clock decided, so the test never races it)
-        assert passed and detail["mode"] == "live", (why, detail)
-    else:
-        assert passed and detail["mode"] == "session_closed", (why, detail)
-        assert why.startswith("last close")
-    passed, why, detail = _assess("AMXB.MX", prev_close - timedelta(hours=3))
-    assert not passed and detail["mode"] == "session_closed"
-    assert why.startswith("STALE_PRICE pre-close")
+    assert is_open is (mode == "session_open")
+    if not is_open:
+        assert prev_close == _CLOSE
+    ok, reason, detail = _assess("AMXB.MX", (prev_close if not is_open else now) + quote, acquired=now)
+    assert ok is passed and detail["mode"] == mode, (reason, detail)
+    assert reason.startswith(why), reason
 
 
 def test_t5b_kill_switch_restores_calendar_unavailable_verdict(monkeypatch):
