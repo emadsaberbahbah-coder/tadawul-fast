@@ -1,0 +1,818 @@
+{
+ "name": "research_news_sources",
+ "version": "1.1.0",
+ "status": "proposed for freeze (rulings of 18 Dec 2026); used for new collections once frozen",
+ "registered": "2026-12-18",
+ "supersedes": {
+  "version": "1.0.0",
+  "file": "config/research_news_sources_v1.json",
+  "sha256": "ed08a50b3eefd538b3ec4b3145900bb294fcb061becd4db556ae5f535a242ddd",
+  "kept": "byte-identical; verifies runs recorded under 1.0.0 (REGISTRY_HISTORY)"
+ },
+ "rule": "A source is collected only as its entry allows. pending: not collected. hold: not collected. approved: collected under its retention mode. A change of status is a new version of this file, reviewed before use.",
+ "rule_1_1_0": "Each registry version is an immutable file pinned by SHA-256 in REGISTRY_HISTORY. New collections use only the current version; an earlier run verifies against the version it recorded, and an unknown hash fails. A permission that was later revoked never authorises new collection. An entry approved from 1.1.0 on carries endpoints, retained_fields, attribution, robots, review_by and evidence; past review_by, or when permission becomes uncertain, its collection is suspended.",
+ "not_collected": {
+  "manual_reading_only": [
+   "finviz",
+   "google_finance",
+   "tradingview",
+   "motley_fool",
+   "investopedia",
+   "nasdaq_com",
+   "msn_money",
+   "stock_analysis",
+   "yahoo_finance"
+  ],
+  "licence_required": [
+   "reuters",
+   "benzinga",
+   "zacks",
+   "seeking_alpha",
+   "trading_economics",
+   "financial_juice"
+  ],
+  "out_of_scope_saudi_excluded": [
+   "argaam",
+   "mubasher",
+   "asharq",
+   "al_arabiya",
+   "saudi_exchange",
+   "zawya"
+  ],
+  "out_of_scope_crypto": [
+   "coindesk"
+  ],
+  "note": "Not registry entries: never collected. Each needs its own entry and review before any use."
+ },
+ "sources": [
+  {
+   "source_id": "eodhd_news",
+   "name": "EODHD news API (provider)",
+   "tier": "T3",
+   "kind": "aggregator",
+   "status": "approved",
+   "retention_mode": "metadata_only",
+   "permissions": {
+    "automated_access": "permitted (subscription API)",
+    "storage": "permitted privately; full article content not stored",
+    "retention": "while the subscription permits; redistribution never",
+    "analytics": "permitted privately",
+    "external_ai": "title and permitted metadata only; never the article body",
+    "display": "private only"
+   },
+   "terms_url": "https://eodhd.com/financial-apis/terms-conditions",
+   "review_date": "2026-12-18",
+   "notes": "Permitted within the private personal subscription: private storage and analysis, no redistribution (terms; https://eodhd.com/help/storage). The content field carries the full article: received in memory only, discarded before persistence, logging or AI submission (N4). Publisher links are never followed."
+  },
+  {
+   "source_id": "eodhd_sentiment",
+   "name": "EODHD aggregate sentiment endpoint",
+   "tier": "T5",
+   "kind": "aggregator",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": "https://eodhd.com/financial-apis/terms-conditions",
+   "review_date": "2026-12-18",
+   "notes": "Combines news and social media; outside the article-level dataset and under the T5 restrictions (N6). Not collected in 1.0.0."
+  },
+  {
+   "source_id": "sec_edgar",
+   "name": "SEC EDGAR",
+   "tier": "T1",
+   "kind": "regulator filings",
+   "status": "approved",
+   "retention_mode": "raw_permitted",
+   "permissions": {
+    "automated_access": "permitted with declared User-Agent and rate limits",
+    "storage": "permitted",
+    "retention": "permitted",
+    "analytics": "permitted",
+    "external_ai": "permitted",
+    "display": "private only in research"
+   },
+   "terms_url": "https://www.sec.gov/os/accessing-edgar-data",
+   "review_date": "2026-12-18",
+   "notes": "Collected by the EDGAR collector under the rulings E1-E9 and SEC fair access (declared User-Agent, a shared 5 requests a second); not by the news collector."
+  },
+  {
+   "source_id": "bls",
+   "name": "US Bureau of Labor Statistics releases",
+   "tier": "T1",
+   "kind": "statistics agency",
+   "status": "approved",
+   "retention_mode": "raw_permitted",
+   "permissions": {
+    "automated_access": "permitted",
+    "storage": "permitted (public domain)",
+    "retention": "permitted",
+    "analytics": "permitted",
+    "external_ai": "permitted",
+    "display": "permitted with attribution"
+   },
+   "terms_url": "https://www.bls.gov/opub/copyright-information.htm",
+   "review_date": "2026-12-18",
+   "notes": "Public domain except previously copyrighted photographs and illustrations; cite BLS; do not modify or misrepresent content (https://www.bls.gov/bls/linksite.htm). Official feeds listed at https://www.bls.gov/feed/ (1.1.0).",
+   "endpoints": [
+    {
+     "url": "https://www.bls.gov/feed/bls_latest.rss",
+     "validated": false
+    },
+    {
+     "url": "https://www.bls.gov/feed/empsit.rss",
+     "validated": false
+    },
+    {
+     "url": "https://www.bls.gov/feed/cpi.rss",
+     "validated": false
+    },
+    {
+     "url": "https://www.bls.gov/feed/ppi.rss",
+     "validated": false
+    },
+    {
+     "url": "https://www.bls.gov/feed/jolts.rss",
+     "validated": false
+    },
+    {
+     "url": "https://www.bls.gov/feed/eci.rss",
+     "validated": false
+    },
+    {
+     "url": "https://www.bls.gov/feed/prod2.rss",
+     "validated": false
+    }
+   ],
+   "retained_fields": [
+    "title",
+    "link",
+    "guid",
+    "published_at",
+    "description"
+   ],
+   "attribution": "Source: US Bureau of Labor Statistics; original URL kept",
+   "robots": "Not yet fetched. Before activation the collector records, per endpoint, the HTTP status, content type and XML parse result, and per host the robots.txt status and the rule for its User-Agent.",
+   "review_by": "2027-06-18"
+  },
+  {
+   "source_id": "businesswire",
+   "name": "Business Wire",
+   "tier": "T2",
+   "kind": "newswire",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "RSS retrieval permitted while aggregation and storage are restricted (ChatGPT, 18 Dec): pending additional archival permission."
+  },
+  {
+   "source_id": "prnewswire",
+   "name": "PR Newswire",
+   "tier": "T2",
+   "kind": "newswire",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Restricts database storage, abstracts included (ChatGPT, 18 Dec): pending additional archival permission."
+  },
+  {
+   "source_id": "globenewswire",
+   "name": "GlobeNewswire",
+   "tier": "T2",
+   "kind": "newswire",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Feeds carry full releases; no blanket archival permission established: pending feed-specific archival permission."
+  },
+  {
+   "source_id": "accessnewswire",
+   "name": "ACCESS Newswire",
+   "tier": "T2",
+   "kind": "newswire",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "No blanket archival permission established: pending feed-specific archival permission."
+  },
+  {
+   "source_id": "issuer_ir",
+   "name": "Issuer investor-relations feeds",
+   "tier": "T2",
+   "kind": "issuer",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Each issuer's feed is reviewed and approved individually; none approved yet."
+  },
+  {
+   "source_id": "t5_publisher_rss",
+   "name": "Publisher-authorised RSS and Atom feeds",
+   "tier": "T5",
+   "kind": "publisher feeds",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Eligible after individual terms review; isolated from predictive tests until reviewed."
+  },
+  {
+   "source_id": "t5_podcast_metadata",
+   "name": "Licensed podcast metadata",
+   "tier": "T5",
+   "kind": "audio metadata",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Eligible for isolated collection once each licence is recorded."
+  },
+  {
+   "source_id": "t5_podcast_transcripts",
+   "name": "Licensed podcast transcripts",
+   "tier": "T5",
+   "kind": "audio transcripts",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Later, separately approved."
+  },
+  {
+   "source_id": "reddit",
+   "name": "Reddit",
+   "tier": "T5",
+   "kind": "social",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Hold pending explicit API approval."
+  },
+  {
+   "source_id": "x",
+   "name": "X",
+   "tier": "T5",
+   "kind": "social",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Hold pending compliant API access and deletion synchronisation."
+  },
+  {
+   "source_id": "stocktwits",
+   "name": "Stocktwits",
+   "tier": "T5",
+   "kind": "social",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Hold pending authorised API access."
+  },
+  {
+   "source_id": "youtube",
+   "name": "YouTube",
+   "tier": "T5",
+   "kind": "video",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Hold pending retention and refresh implementation."
+  },
+  {
+   "source_id": "bluesky",
+   "name": "Bluesky",
+   "tier": "T5",
+   "kind": "social",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Hold pending content-use and retention review."
+  },
+  {
+   "source_id": "federal_reserve_board",
+   "name": "Board of Governors of the Federal Reserve System RSS feeds",
+   "tier": "T1",
+   "kind": "central bank",
+   "status": "approved",
+   "retention_mode": "raw_permitted",
+   "permissions": {
+    "automated_access": "permitted: the Board publishes these RSS feeds for readers and aggregators",
+    "storage": "permitted (public domain unless otherwise indicated)",
+    "retention": "permitted, no limit while the information stays public domain",
+    "analytics": "permitted",
+    "external_ai": "permitted for Board information; any item identified as third-party copyrighted is excluded",
+    "display": "private only in research; the Board cited as the source"
+   },
+   "terms_url": "https://www.federalreserve.gov/disclaimer.htm",
+   "review_date": "2026-12-18",
+   "endpoints": [
+    {
+     "url": "https://www.federalreserve.gov/feeds/press_monetary.xml",
+     "validated": false
+    },
+    {
+     "url": "https://www.federalreserve.gov/feeds/press_enforcement.xml",
+     "validated": false
+    },
+    {
+     "url": "https://www.federalreserve.gov/feeds/speeches_and_testimony.xml",
+     "validated": false
+    }
+   ],
+   "retained_fields": [
+    "title",
+    "link",
+    "guid",
+    "published_at",
+    "category",
+    "description"
+   ],
+   "attribution": "Source: Board of Governors of the Federal Reserve System; original URL kept",
+   "robots": "Not yet fetched. Before activation the collector records, per endpoint, the HTTP status, content type and XML parse result, and per host the robots.txt status and the rule for its User-Agent.",
+   "review_by": "2027-06-18",
+   "evidence": {
+    "clause": "Unless otherwise indicated, information on Board's website is in the public domain and may be copied and distributed without permission. Please cite to the Board as the source of the information.",
+    "url": "https://www.federalreserve.gov/disclaimer.htm",
+    "read": "2026-12-18",
+    "feeds_page": "https://www.federalreserve.gov/feeds/feeds.htm"
+   },
+   "notes": "Board site notice: information on the Board's website is in the public domain unless otherwise indicated and may be copied and distributed without permission; cite the Board as the source. Third-party material that is copyrighted needs the owner's permission and is excluded. Feed items only in 1.1.0; linked pages are not fetched."
+  },
+  {
+   "source_id": "bis_press",
+   "name": "Bank for International Settlements media releases",
+   "tier": "T1",
+   "kind": "central bank organisation",
+   "status": "approved",
+   "retention_mode": "metadata_only",
+   "permissions": {
+    "automated_access": "permitted for private non-commercial research through the published RSS feeds",
+    "storage": "metadata only",
+    "retention": "metadata only, while the terms permit; reviewed by review_by",
+    "analytics": "permitted privately (non-commercial research)",
+    "external_ai": "disabled, including title, link and date",
+    "display": "private only; the BIS and the issuing institution cited, original link kept"
+   },
+   "terms_url": "https://www.bis.org/terms_conditions.htm",
+   "review_date": "2026-12-18",
+   "endpoints": [
+    {
+     "url": "https://www.bis.org/doclist/all_pressrels.rss",
+     "validated": false
+    }
+   ],
+   "retained_fields": [
+    "title",
+    "link",
+    "guid",
+    "published_at"
+   ],
+   "attribution": "Source: Bank for International Settlements; original URL kept",
+   "robots": "Not yet fetched. Before activation the collector records, per endpoint, the HTTP status, content type and XML parse result, and per host the robots.txt status and the rule for its User-Agent.",
+   "review_by": "2027-06-18",
+   "evidence": {
+    "clause": "Users may download, display, print out, photocopy or redistribute any BIS Material for non-commercial purposes.",
+    "url": "https://www.bis.org/terms_conditions.htm",
+    "read": "2026-12-18",
+    "feeds_page": "https://www.bis.org/rss/index.htm"
+   },
+   "notes": "Private non-commercial research use with attribution. Metadata only; external AI disabled."
+  },
+  {
+   "source_id": "bis_cb_speeches",
+   "name": "Central bankers' speeches (BIS collection)",
+   "tier": "T1",
+   "kind": "central bank speeches",
+   "status": "approved",
+   "retention_mode": "metadata_only",
+   "permissions": {
+    "automated_access": "permitted for private non-commercial research through the published RSS feeds",
+    "storage": "metadata only",
+    "retention": "metadata only, while the terms permit; reviewed by review_by",
+    "analytics": "permitted privately (non-commercial research)",
+    "external_ai": "disabled, including title, link and date",
+    "display": "private only; the BIS and the issuing institution cited, original link kept"
+   },
+   "terms_url": "https://www.bis.org/terms_conditions.htm",
+   "review_date": "2026-12-18",
+   "endpoints": [
+    {
+     "url": "https://www.bis.org/doclist/cbspeeches.rss",
+     "validated": false
+    }
+   ],
+   "retained_fields": [
+    "title",
+    "link",
+    "guid",
+    "published_at",
+    "issuing_institution",
+    "speaker",
+    "delivered_on"
+   ],
+   "attribution": "Issuing central bank and speaker; distributed by the Bank for International Settlements; original URL kept",
+   "robots": "Not yet fetched. Before activation the collector records, per endpoint, the HTTP status, content type and XML parse result, and per host the robots.txt status and the rule for its User-Agent.",
+   "review_by": "2027-06-18",
+   "evidence": {
+    "clause": "Users may download, display, print out, photocopy or redistribute any BIS Material for non-commercial purposes.",
+    "url": "https://www.bis.org/terms_conditions.htm",
+    "read": "2026-12-18",
+    "feeds_page": "https://www.bis.org/rss/index.htm"
+   },
+   "notes": "Private non-commercial research use with attribution. The issuing central bank is recorded separately from the BIS as distributor; the speech delivery date is kept separate from the BIS publication date. Metadata only; external AI disabled."
+  },
+  {
+   "source_id": "bis_statistics",
+   "name": "BIS Data Portal statistical release notifications",
+   "tier": "T1",
+   "kind": "statistics release calendar",
+   "status": "approved",
+   "retention_mode": "metadata_only",
+   "permissions": {
+    "automated_access": "permitted through the Data Portal's published RSS feed",
+    "storage": "metadata only (release notices, not the statistics)",
+    "retention": "metadata only, while the terms permit; reviewed by review_by",
+    "analytics": "permitted privately",
+    "external_ai": "disabled, including title, link and date",
+    "display": "private only; the BIS cited, original link kept"
+   },
+   "terms_url": "https://data.bis.org/help/legal",
+   "review_date": "2026-12-18",
+   "endpoints": [
+    {
+     "url": "https://data.bis.org/feed.xml",
+     "validated": false
+    }
+   ],
+   "retained_fields": [
+    "title",
+    "link",
+    "guid",
+    "published_at",
+    "topic"
+   ],
+   "attribution": "Source: Bank for International Settlements Data Portal; original URL kept",
+   "robots": "Not yet fetched. Before activation the collector records, per endpoint, the HTTP status, content type and XML parse result, and per host the robots.txt status and the rule for its User-Agent.",
+   "review_by": "2027-06-18",
+   "evidence": {
+    "clause": "The use of the statistics is unrestricted, provided that the conditions listed on the page are met (citation, no implied endorsement, no investment advice).",
+    "url": "https://data.bis.org/help/legal",
+    "read": "2026-12-18",
+    "feeds_page": "https://data.bis.org/help/tools"
+   },
+   "notes": "Governed by the separate Data Portal terms of permitted use of BIS statistics, not by the bis.org website terms. Release notices only; statistics themselves are not collected in 1.1.0."
+  },
+  {
+   "source_id": "us_treasury",
+   "name": "US Department of the Treasury press releases",
+   "tier": "T1",
+   "kind": "finance ministry",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "A US government work, but no current official RSS endpoint has been verified (the press page https://home.treasury.gov/news/press-releases offers a subscription link only). Not collected until an endpoint and its terms are reviewed."
+  },
+  {
+   "source_id": "imf",
+   "name": "International Monetary Fund news and publications",
+   "tier": "T1",
+   "kind": "international organisation",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "not permitted",
+    "storage": "not permitted",
+    "retention": "not permitted",
+    "analytics": "not permitted",
+    "external_ai": "not permitted",
+    "display": "not permitted"
+   },
+   "terms_url": "https://www.imf.org/en/about/copyright-and-terms",
+   "review_date": "2026-12-18",
+   "notes": "The terms allow only free non-systematic downloading for personal, non-commercial use without any right to compile, and forbid use for training language models. Daily collection is systematic: needs written permission."
+  },
+  {
+   "source_id": "fred",
+   "name": "FRED / ALFRED (Federal Reserve Bank of St. Louis)",
+   "tier": "T1",
+   "kind": "statistics aggregator",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "not permitted",
+    "storage": "not permitted",
+    "retention": "not permitted",
+    "analytics": "not permitted",
+    "external_ai": "not permitted",
+    "display": "not permitted"
+   },
+   "terms_url": "https://fred.stlouisfed.org/legal/",
+   "review_date": "2026-12-18",
+   "evidence": {
+    "url": "https://news.research.stlouisfed.org/2024/06/weve-updated-our-terms-of-use-action-requested/",
+    "read": "2026-12-18"
+   },
+   "notes": "The FRED Services terms (updated June 2024) prohibit incorporating FRED content in any database, compilation, archive or cache, and wholesale downloading through the API. A public-domain series filter does not resolve this. Needs express written permission covering archival use. No API key is requested. Direct official sources (Board H.15, Treasury rates, BLS) are reviewed instead, endpoint by endpoint."
+  },
+  {
+   "source_id": "cnbc",
+   "name": "CNBC RSS feeds",
+   "tier": "T3",
+   "kind": "publisher",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Feed directory https://www.cnbc.com/rss-feeds/. NBC-family RSS terms read 'personal, non-commercial' with attribution; CNBC's own feed terms not yet read. Pending the publisher's own terms (Q4): quoted permission with URL and date, separate decisions for automated access, retained fields, retention, analytics, external AI and display, robots check of the exact host and path, metadata only, external AI disabled, attribution kept."
+  },
+  {
+   "source_id": "marketwatch",
+   "name": "MarketWatch RSS feeds (Dow Jones)",
+   "tier": "T3",
+   "kind": "publisher",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Feeds at https://feeds.marketwatch.com/marketwatch/topstories are marked for personal, non-commercial use; content copyright Dow Jones. The Dow Jones terms page is not yet read. Pending the publisher's own terms (Q4): quoted permission with URL and date, separate decisions for automated access, retained fields, retention, analytics, external AI and display, robots check of the exact host and path, metadata only, external AI disabled, attribution kept."
+  },
+  {
+   "source_id": "fxstreet",
+   "name": "FXStreet RSS feeds",
+   "tier": "T3",
+   "kind": "publisher",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": "https://www.fxstreet.com/info/terms-conditions",
+   "review_date": "2026-12-18",
+   "notes": "Official RSS directory at https://www.fxstreet.com/rssdirectory; the distributor terms bar use of content to train AI. Pending the publisher's own terms (Q4): quoted permission with URL and date, separate decisions for automated access, retained fields, retention, analytics, external AI and display, robots check of the exact host and path, metadata only, external AI disabled, attribution kept."
+  },
+  {
+   "source_id": "morningstar",
+   "name": "Morningstar news",
+   "tier": "T3",
+   "kind": "publisher",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "No official feed or terms page identified yet. Pending the publisher's own terms (Q4): quoted permission with URL and date, separate decisions for automated access, retained fields, retention, analytics, external AI and display, robots check of the exact host and path, metadata only, external AI disabled, attribution kept."
+  },
+  {
+   "source_id": "thestreet",
+   "name": "TheStreet news",
+   "tier": "T3",
+   "kind": "publisher",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "No official feed or terms page identified yet. Pending the publisher's own terms (Q4): quoted permission with URL and date, separate decisions for automated access, retained fields, retention, analytics, external AI and display, robots check of the exact host and path, metadata only, external AI disabled, attribution kept."
+  },
+  {
+   "source_id": "investing_com",
+   "name": "Investing.com (Fusion Media)",
+   "tier": "T3",
+   "kind": "publisher",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "not permitted",
+    "storage": "not permitted",
+    "retention": "not permitted",
+    "analytics": "not permitted",
+    "external_ai": "not permitted",
+    "display": "not permitted"
+   },
+   "terms_url": "https://uk.investing.com/about-us/terms-and-conditions",
+   "review_date": "2026-12-18",
+   "notes": "The site states that using, storing or reproducing its data without explicit prior written permission is prohibited."
+  },
+  {
+   "source_id": "ap_news",
+   "name": "Associated Press (apnews.com)",
+   "tier": "T3",
+   "kind": "publisher",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "not permitted",
+    "storage": "not permitted",
+    "retention": "not permitted",
+    "analytics": "not permitted",
+    "external_ai": "not permitted",
+    "display": "not permitted"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "apnews.com RSS feeds stopped in 2024 and robots.txt disallows the .rss paths; no authorised feed."
+  },
+  {
+   "source_id": "oilprice",
+   "name": "OilPrice.com",
+   "tier": "T3",
+   "kind": "publisher",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "not permitted",
+    "storage": "not permitted",
+    "retention": "not permitted",
+    "analytics": "not permitted",
+    "external_ai": "not permitted",
+    "display": "not permitted"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Held on the reviewer's reading that the site terms restrict systematic database creation and automated gathering without consent; the terms page was not reachable from this session, so the clause is not yet quoted. An RSS endpoint or llms-full.txt does not grant archival rights."
+  },
+  {
+   "source_id": "barchart",
+   "name": "Barchart",
+   "tier": "T3",
+   "kind": "publisher",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "not permitted",
+    "storage": "not permitted",
+    "retention": "not permitted",
+    "analytics": "not permitted",
+    "external_ai": "not permitted",
+    "display": "not permitted"
+   },
+   "terms_url": "https://www.barchart.com/terms",
+   "review_date": "2026-12-18",
+   "notes": "Held on the reviewer's reading that the site terms prohibit automated data gathering and extraction; Barchart's cmdtyStats terms state that downloading and storing Information in a database is strictly prohibited (https://www.barchart.com/cmdty/data/stats/personal-account)."
+  }
+ ]
+}

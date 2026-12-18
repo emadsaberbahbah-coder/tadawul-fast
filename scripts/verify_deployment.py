@@ -547,9 +547,10 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 1.0.0, Q1). Data only: it ranks nothing, measures no return, reads no live decision and changes none.
     ("research_consensus", "1.0.0", "research consensus"),
     # 2026-12-18 (new script, pinned on arrival): news programme N9 step 2 - the provider's news for every bound US
-    # common stock of tier 1, every day, metadata only (config/research_news_v1.json 1.0.0 and
-    # config/research_news_sources_v1.json 1.0.0, both frozen). Data only: no score, no page, no decision reads it.
-    ("research_news", "1.0.0", "research news"),
+    # common stock of tier 1, every day, metadata only (config/research_news_v1.json 1.0.0 and the source
+    # registry, versioned: 1.0.0 then 1.1.0, each frozen and pinned in REGISTRY_HISTORY). Data only: no score, no
+    # page, no decision reads it.
+    ("research_news", "1.1.0", "research news"),
     # 2026-12-18 (new script, pinned on arrival): catalyst path 1 - EDGAR filings of every filer for the frozen forms
     # (config/research_catalysts_v1.json 1.0.0, design E1-E9 as ruled). Data only: no score, page or decision reads it.
     ("research_catalyst_edgar", "1.0.0", "research catalyst edgar"),
