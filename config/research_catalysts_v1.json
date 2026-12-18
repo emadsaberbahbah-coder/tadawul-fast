@@ -1,0 +1,155 @@
+{
+  "name": "research_catalysts",
+  "version": "1.0.0",
+  "status": "frozen on ChatGPT's confirmation of this SHA-256 (amended 18 Dec 2026 per its ruling FREEZE WITH AMENDMENTS on df9f8d20: Q1-Q4 and C1-C7); no code consumes it; no return may be measured under it",
+  "registered": "2026-12-18",
+  "why": "The owner's request of 18 Dec 2026: the largest December movers (an all-cash takeover, an SEC complaint followed by a rebound, an earnings beat with a larger buyback) were explained by news and official filings that the system did not collect - the archive's news covered 175 symbols in December and none of the three. ChatGPT approved the catalyst programme the same day: two discovery paths, frozen detection thresholds, an observe-only explanation panel first, and registered event hypotheses tested only after the research history is reconciled.",
+  "rulings": "ChatGPT, 18 Dec 2026: APPROVE the catalyst programme; start after notice-intake build 1 (merged as PR #1300) and run in parallel with Track B. Freeze ruling on df9f8d20: FREEZE WITH AMENDMENTS - the four detection thresholds, the three primary hypotheses and their horizons, the observe-only restriction and the December fixture exclusion unchanged; Q1 a provable pre-release consensus snapshot only; Q2 provider codes now, explicitly provisional; Q3 previous close to trigger close only (three sessions for three-session triggers); Q4 all 8-K items and exhibits collected; C1 forward bulk tables; C2 independently executable detection; C3 a frozen coverage denominator; C4 documents, economic events, triggers, links and runs kept apart; C5 timing kept apart; C6 prospective QA; C7 a separate analysis protocol before any outcome and promotion against the identical baseline.",
+  "scope_v1": "US listings of the research universe. Discovery and explanation only: nothing here changes a score, a rank, a recommendation, an order or a holding.",
+  "discovery": {
+    "path_1_official_events": {
+      "what": "official events collected whether or not the price moved",
+      "sources": [
+        "SEC EDGAR filings of the issuer: 8-K (ALL items, amendments included) and its exhibits - items 1.01, 2.01, 2.02 (earnings), 5.02, 7.01, 8.01 and 9.01 extracted first; 6-K and its exhibits; SC 13D / 13D-A under both the legacy and the current form identifiers (activist stakes, wave two); DEFM14A / PREM14A; SC TO-T / SC 14D9 (tender offers); S-4; 425; 10-Q / 10-K (retrospective). For ownership and acquisition filings the filing party and the subject issuer are recorded apart",
+        "SEC Litigation Releases and the complaints they link (sec.gov/enforcement-litigation/litigation-releases): a separate channel from EDGAR, with its own verification rules (the release page as served, its release number and date, the named defendant matched to the issuer, the linked complaint kept with its own bytes)",
+        "the issuer's own press releases where an 8-K or 6-K exhibit carries them"
+      ],
+      "intake": "the same rules as research_notices 1.0.0: a document is kept only as a complete HTTP 200 whose filing is verified (index.json lists it, the EDGAR header confirms accession, CIK, form, filing date and acceptance time); its first bytes and SHA-256 are kept; a revision is its canonical content; the declared User-Agent TFB_SEC_USER_AGENT and SEC's fair-access rate apply",
+      "collection_only": "collecting a document or an item authorises no test beyond the registered hypotheses"
+    },
+    "path_2_abnormal_movers": {
+      "what": "every session, every security of the universe whose move crosses a detection threshold (below), logged whether or not an explanation is found; an unexplained move stays in the log as unexplained",
+      "universe": "the bound eligible names list (C3, below) of US common stocks (funds excluded); until research_identity publishes, one security = one provider code, EXPLICITLY PROVISIONAL (Q2): discovery and QA may run now; the original code-level records are kept after identity publishes and are reconciled prospectively with versioned identity mappings; no security-level statistical conclusion before reconciliation",
+      "data": "C1: the FORWARD bulk tables of research_daily_bulk - research_bulk_manifest and research_bulk_commits for verified completion, research_bulk_bars and research_bulk_events bound to those manifests, committed_at for availability - and verified historical observations (research_stock_bars) only for the initial lookback; returns use traded closes and VERIFIED corporate actions (an independently captured daily adjusted close can go stale across later actions); SPY from the same sources"
+    },
+    "ai_assistance": {
+      "role": "Gemini, ChatGPT or any other model may PROPOSE candidate explanations, links and search terms for a logged trigger. A proposal is a lead, never evidence.",
+      "evidence": "an explanation is accepted only from a primary document retrieved and kept by the intake (filing, litigation release, issuer release) whose publication time precedes or brackets the move; every figure is read from that document, never from the model's text",
+      "freeze": "model name and version, prompt text and temperature are recorded with every proposal; a model's knowledge cutoff is recorded and a proposal about events after the cutoff is never treated as knowledge",
+      "privacy": "no holding of the owner and no secret is ever sent to an outside model"
+    }
+  },
+  "detection": {
+    "sessions": "the dates on which SPY has a bar as stored (the research calendar)",
+    "return": "r = close(t) / close(t-1) - 1 on two CONSECUTIVE research sessions, both with a valid traded close, adjusted only by verified corporate actions between them; otherwise r is unavailable",
+    "excess": "e = r - r_SPY on the same session",
+    "z": "z = (e(t) - mean) / sd over the FIXED preceding 63 research sessions (t-63 .. t-1), using the sessions in that window where both the security and SPY have r; sd is the SAMPLE standard deviation (ddof=1); at least 50 such observations, else z is unavailable; the window is never extended backwards to reach the minimum; a zero sd makes z unavailable",
+    "relative_volume": "rv = volume(t) / median(volume) over the FIXED preceding 20 research sessions (t-20 .. t-1) with a valid bar, at least 15 observations, volumes made comparable with VERIFIED splits; never extended backwards; a missing or zero median makes rv unavailable",
+    "three_session": "r3 = close(t) / close(t-3) - 1 over three consecutive research sessions with valid traded closes, adjusted only by verified corporate actions; otherwise unavailable",
+    "tiers": {
+      "critical": "|r| >= 10% or |z| >= 4",
+      "high": "(|r| >= 5% and |z| >= 3) or (|z| >= 2.5 and rv >= 2)",
+      "investigate": "|r3| >= 15%",
+      "volume_anomaly": "rv >= 5"
+    },
+    "eligibility": "a trigger needs a valid traded close on t and t-1 and close >= 1.00 USD on t-1; every name of the bound list failing this is recorded with its reason, never silently dropped",
+    "status": "initial thresholds, frozen with this file; any change is a new version registered before it is used",
+    "evaluation": "C2: each threshold is evaluated on its own with the metrics available - a 12% rise is critical even when z is unavailable; every applicable tier and flag is kept; each unavailable metric is recorded with its reason",
+    "coverage": "C3: the eligible names list is BOUND (stored with its SHA-256) before the session's bars are joined; the run records apart: names bound, bars missing, invalid observations, insufficient history, price exclusions, unresolved corporate actions and names screened - so a missing name never leaves both the numerator and the denominator"
+  },
+  "qa": {
+    "period": "C6: 20 CONSECUTIVE scheduled forward research sessions after the collector is operational, then 2 sessions for unresolved events to mature; failed sessions are included, never skipped",
+    "measures": [
+      "coverage against the bound denominator (C3)",
+      "latency: first_seen_at minus the session close",
+      "unresolved rates by tier after the maturation sessions",
+      "missed qualifying triggers: a move satisfying a registered detection predicate that the screen did not record (a 5% move satisfying none is not a miss)",
+      "collection failures of either path"
+    ],
+    "pass": "the QA report is reviewed jointly by Claude and ChatGPT; the panel stays off until that review passes"
+  },
+  "panel": {
+    "what": "an observe-only explanation panel: for each trigger, its tier, its move and its explanation status with links to the kept documents",
+    "effect": "zero effect on scores, ranks, recommendations, orders and holdings until an event hypothesis below is promoted and the owner agrees"
+  },
+  "event_study": {
+    "when": "after the research history is reconciled (research_reconcile, research_identity published) and this file is frozen",
+    "times_kept_apart": [
+      "published_at (the document's own time)",
+      "first_seen_at (when the intake or screen first saw it)",
+      "verified_at (when the document was verified)",
+      "decided_at (when a decision could first use it)",
+      "the first executable price after decided_at (next session's open, or a later session if decided after that open)"
+    ],
+    "horizons": "1, 5, 20 and 60 research sessions are reported descriptively; each hypothesis has ONE primary horizon",
+    "hypotheses": {
+      "E1": {
+        "event": "a positive earnings surprise: reported EPS above the point-in-time consensus on the same basis (GAAP vs adjusted) available before the release",
+        "primary_horizon": 20,
+        "use": "entry",
+        "notes": "buyback authorisations announced with results are recorded apart and tested in wave two; a surprise with no point-in-time consensus on the same basis is excluded, not imputed",
+        "consensus": "Q1: only a PROVABLE pre-release snapshot - our own archived snapshot captured before the earliest public earnings release, or an independently verifiable, immutable provider history proving what was available beforehand; a report-date estimate alone is insufficient; fiscal period, currency, GAAP/adjusted basis, EPS definition and split basis must match; missing or unverifiable consensus EXCLUDES the observation; consensus archiving starts now, prospectively"
+      },
+      "E2": {
+        "event": "a signed definitive agreement for an all-cash acquisition of the issuer (the target only)",
+        "primary_horizon": 20,
+        "use": "new-entry veto",
+        "notes": "completion, termination, repricing and payment are followed as their own events"
+      },
+      "E3": {
+        "event": "an SEC civil fraud complaint against the issuer (litigation release or filed complaint)",
+        "primary_horizon": 5,
+        "use": "new-entry veto",
+        "notes": "compared with similar price shocks without a complaint; the opportunity cost of missed rebounds is measured"
+      }
+    },
+    "wave_two": "buyback authorisations, activist stakes (13D), management changes (8-K item 5.02) and guidance revisions: collected from now, tested only after wave one",
+    "promotion": {
+      "measure": "the catalyst policy minus its identical baseline, net of costs",
+      "evidence": "at least 30 independent actionable episodes; signed t >= +2; one-sided Holm-adjusted p <= 0.05 across E1-E3; controlled for issuer and calendar dependence",
+      "costs": "a positive incremental benefit at both 30 and 60 basis points per side",
+      "use_tested_apart": "veto, sizing and entry each against the sealed Track B baseline",
+      "then": "forward paper verification and explicit owner approval; nothing reaches the live system without a passed registered test and the owner's word"
+    },
+    "protocol": "C7: before ANY event-study outcome is measured, a separate hash-pinned analysis protocol is frozen covering: exact sample dates; event deduplication, overlapping events and control matching; E1 entry funding and the E2/E3 veto durations; missing prices, acquisitions, terminations, exits and opportunity costs; multiplicity and issuer/calendar dependence",
+    "sample": "all qualifying official events, independently of whether path 2 triggered",
+    "clock": "the standalone event study may use the next executable open; a policy comparison keeps the frozen Track B execution clock, including its no-replacement and unfilled-order rules"
+  },
+  "fixtures": {
+    "december_2026": "the three December 2026 cases that started the programme (an all-cash takeover agreement, an SEC civil complaint followed by a rebound, an earnings beat with a larger buyback) are regression fixtures for detection and explanation only; they are never part of a test sample and never tune a threshold",
+    "how": "each fixture keeps the trigger it must produce from the stored bars and the official documents that must explain it, captured with their bytes and SHA-256"
+  },
+  "records": {
+    "C4": "distinct append-only records for: documents (the intake's), economic events (one per real-world event: several documents confirming one event are corroboration), triggers, event-to-trigger links, and completed runs (written last, read back)",
+    "ambiguity": "several plausible economic events for one trigger make it ambiguous; several documents of one event do not",
+    "tables": [
+      "research_catalyst_events",
+      "research_catalyst_triggers",
+      "research_catalyst_links",
+      "research_catalyst_runs"
+    ]
+  },
+  "trigger_log": {
+    "table": "research_catalyst_triggers (append only; see records)",
+    "fields": [
+      "trigger_id",
+      "session",
+      "security (provider code; identity security once published)",
+      "tier(s)",
+      "r",
+      "e",
+      "z",
+      "rv",
+      "r3",
+      "window observations",
+      "first_seen_at (UTC, when the screen first saw it)",
+      "screen_version",
+      "explanation_status (unexplained | candidate | explained | ambiguous)",
+      "explanation_document_version_id(s)"
+    ],
+    "explanation": "Q3: a trigger on session t is explained only by an economic event publicly available after the close of t-1 and by the close of t (for a three-session trigger: after the close of t-3); an announcement after the close of t belongs to session t+1; an older event may be shown as background context only and never explains the move; unknown intraday availability cannot establish a same-session explanation; a later discovery may add historical context without changing what the system knew at the original decision",
+    "public": "logs, summaries and artifacts carry counts only - no symbol, no accession"
+  },
+  "timing": {
+    "C5": "accepted_at (EDGAR acceptance), published_at (the document's own date), publicly_available_at (EDGAR's dissemination, which can be the next business day; a release's own time), first_seen_at, verified_at and decided_at are kept apart; none substitutes for another"
+  },
+  "order": [
+    "amend and freeze this file",
+    "official-event collection and prospective consensus archiving",
+    "the abnormal-mover screen and the append-only evidence records",
+    "20-session forward QA (C6)",
+    "the observe-only panel after the joint review",
+    "registered event studies once the research prerequisites hold (C7 protocol first)",
+    "recommendation changes tested against the sealed Track B baseline"
+  ]
+}
