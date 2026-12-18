@@ -68,8 +68,9 @@ def submission(acc, form="8-K", cik="999001", filed="20261217", accepted="202612
 
 
 class Resp:
-    def __init__(self, status, data, headers=None):
-        self.status, self._data = status, data
+    """A response; `chunked` says the HTTP layer itself decoded chunks (as http.client's attribute does)."""
+    def __init__(self, status, data, headers=None, chunked=False):
+        self.status, self._data, self.chunked = status, data, chunked
         self.headers = headers if headers is not None else {"Content-Length": str(len(data))}
 
     def read(self, n=-1):
@@ -124,13 +125,15 @@ class World:
                    if (r["final"] or r["closed"]) and r["edgar_run"] in runs]
             out += [{"kind": "filing", "k": r["accession"], "run": r["edgar_run"], "status": r["status"],
                      "pairs": r["index_pairs"], "index_date": r["index_date"], "revision": r["revision_id"],
-                     "seen": r["first_seen_at"]}
+                     "docs_run": r["documents_run"], "seen": r["first_seen_at"]}
                     for tb, rs in self.loads if tb == ce.TABLE_FILINGS for r in rs if r["edgar_run"] in runs]
             return out + list(self.state)
-        if "run_trigger = 'schedule'" in sql:
-            newest = sorted((r for r in runs_rows if r["run_trigger"] == "schedule"), key=lambda r: r["decided_at"],
-                            reverse=True)
-            return [{"run": r["edgar_run"]} for r in newest[:ce.RECENT_RUNS]]
+        if "run_trigger = 'schedule'" in sql:          # newest first, one page (LIMIT ... OFFSET ...)
+            newest = sorted((r for r in runs_rows if r["run_trigger"] == "schedule"),
+                            key=lambda r: (r["decided_at"], r["edgar_run"]), reverse=True)
+            limit = int(sql.split("LIMIT ")[1].split()[0])
+            offset = int(sql.split("OFFSET ")[1].split()[0]) if "OFFSET " in sql else 0
+            return [{"run": r["edgar_run"]} for r in newest[offset:offset + limit]]
         run = sql.split("x.edgar_run = '")[1].split("'")[0]
         table = sql.split("`p.d.")[1].split("`")[0]
         out = [{k: (str(v) if isinstance(v, int) and not isinstance(v, bool) else v) for k, v in r.items()}
@@ -532,7 +535,8 @@ def test_e8_completeness_is_proven():
     assert fetch_with(Resp(200, b"abc"))["body"] == b"abc"
     z = gzip.compress(b"hello", mtime=0)
     assert fetch_with(Resp(200, z, {"Content-Encoding": "gzip", "Content-Length": str(len(z))}))["body"] == b"hello"
-    assert fetch_with(Resp(200, z, {"Content-Encoding": "gzip", "Transfer-Encoding": "chunked"}))["ok"]
+    assert fetch_with(Resp(200, z, {"Content-Encoding": "gzip", "Transfer-Encoding": "chunked"}, chunked=True))["ok"]
+    assert not fetch_with(Resp(200, z, {"Content-Encoding": "gzip", "Transfer-Encoding": "chunked"}))["ok"]
     assert not fetch_with(Resp(200, b"abc", {"Transfer-Encoding": "chunked"}))["ok"]
     assert not fetch_with(Resp(200, b"abc", {"Content-Length": "4"}))["ok"]
     assert not fetch_with(Resp(200, z[:-2], {"Content-Encoding": "gzip"}))["ok"]
@@ -753,3 +757,87 @@ def test_g_only_a_kept_document_has_a_body():
     assert ce._bodies_match([good, {"disposition": "listed", "body_sha256": None, ce.BODY_NOW: None}])
     assert not ce._bodies_match([{"disposition": "listed", "body_sha256": "a", ce.BODY_NOW: "a"}])
     assert not ce._bodies_match([{"disposition": "kept", "body_sha256": "a"}])
+
+
+# --------------------------------------------------------------------------- round 2 (5418eba0): guards each proven
+def test_g2_an_empty_transfer_token_is_refused_even_when_chunks_were_decoded():
+    z = gzip.compress(b"hello", mtime=0)
+    assert not fetch_with(Resp(200, z, {"Content-Encoding": "gzip", "Transfer-Encoding": "chunked,"}, chunked=True))["ok"]
+
+
+@pytest.mark.parametrize("change, why", [
+    ((b"<SEC-HEADER>", b"</SEC-DOCUMENT>\n<SEC-DOCUMENT>x\n<SEC-HEADER>"), "not one EDGAR submission envelope"),
+    ((b"<SEC-HEADER>", b"stray line\n<SEC-HEADER>"), "the SEC header does not open the submission"),
+], ids=["envelope", "header-first"])
+def test_g2_each_structure_rule_names_its_reason(change, why):
+    body = submission(ACC1)
+    assert body.count(change[0]) == 1
+    assert ce.parse_submission(body.replace(*change))["why"] == why
+
+
+def test_g2_a_blank_primary_names_its_own_reason():
+    docs = [("8-K", "1", "main.htm", "FORM", "   "), ("EX-99.1", "2", "ex.htm", "X", "<p>x</p>")]
+    row, _ = ce.filing_rows(ACC1, entry(), ok(submission(ACC1, docs=docs)), LOG, "t", lambda: NOW)
+    assert row["reason"] == "the primary document is blank"
+
+
+def test_g2_a_day_reusing_another_runs_documents_falls_with_that_run(monkeypatch):
+    d = DAY.strftime("%Y%m%d")
+    a, b = ("999001", "ONE", "8-K", d, ACC1), ("999002", "TWO", "8-K", d, ACC1)
+    w = World(daily={d: daily_index([a])}, full=None, subs={ACC1: submission(ACC1, subject="999002")})
+    install(monkeypatch, w)
+    run = lambda now: ce.run(object(), "p", "d", "US", UA, [DAY], write=True, opener=w.opener,  # noqa: E731
+                             sleep=lambda s: None, now_fn=lambda: now)
+    run(NOW)
+    w.daily[d], w.full = daily_index([a, b]), full_index([a, b])
+    second = run(NOW + dt.timedelta(days=1))
+    assert second["rows"][ce.TABLE_DAYS][0]["final"] and not second["rows"][ce.TABLE_DOCS]
+    first_run = rows(w, ce.TABLE_RUNS)[0]
+    assert json.loads(second["rows"][ce.TABLE_DAYS][0]["filing_origins"]) == \
+        [[ACC1, first_run["edgar_run"], rows(w, ce.TABLE_FILINGS)[0]["revision_id"]]]
+    first_run["manifest_sha256"] = "0" * 64
+    w.urls.clear()
+    run(NOW + dt.timedelta(days=2))
+    assert any(u.endswith(".txt") for u in w.urls), "the documents' run no longer verifies"
+
+
+def scheduled_runs(monkeypatch, w, n, day):
+    monkeypatch.setenv("GITHUB_EVENT_NAME", "schedule")
+    install(monkeypatch, w)
+    start = dt.datetime(2027, 1, 13, 11, 17, tzinfo=dt.timezone.utc)
+    for i in range(n):
+        ce.run(object(), "p", "d", "US", UA, [day], write=True, carry=True, opener=w.opener,
+               sleep=lambda s: None, now_fn=lambda: start + dt.timedelta(days=i))
+    return start
+
+
+def test_g2_the_checkpoint_search_reads_past_the_first_page(monkeypatch):
+    w, old = World(), dt.date(2027, 1, 12)
+    start = scheduled_runs(monkeypatch, w, ce.RECENT_RUNS + 1, old)
+    for row in rows(w, ce.TABLE_RUNS)[1:]:
+        row["manifest_sha256"] = "0" * 64
+    res = ce.run(object(), "p", "d", "US", UA, [dt.date(2027, 2, 9)], write=True, carry=True, opener=w.opener,
+                 sleep=lambda s: None, now_fn=lambda: start + dt.timedelta(days=28))
+    assert old.isoformat() in res["open_days"] and res["forward_through"] == "2027-02-09"
+
+
+def test_g2_no_verified_checkpoint_stops_before_any_request(monkeypatch):
+    w, old = World(), dt.date(2027, 1, 12)
+    start = scheduled_runs(monkeypatch, w, 2, old)
+    for row in rows(w, ce.TABLE_RUNS):
+        row["manifest_sha256"] = "0" * 64
+    w.urls.clear()
+    with pytest.raises(ce.Stop):
+        ce.run(object(), "p", "d", "US", UA, [dt.date(2027, 2, 9)], write=True, carry=True, opener=w.opener,
+               sleep=lambda s: None, now_fn=lambda: start + dt.timedelta(days=28))
+    assert not w.urls and len(rows(w, ce.TABLE_RUNS)) == 2
+
+
+def test_g2_a_never_attempted_day_goes_first_and_attempts_are_recorded(monkeypatch):
+    w = World()
+    start = scheduled_runs(monkeypatch, w, 1, dt.date(2027, 1, 12))
+    res = ce.run(object(), "p", "d", "US", UA, [dt.date(2027, 1, 20)], write=True, carry=True, opener=w.opener,
+                 sleep=lambda s: None, now_fn=lambda: start + dt.timedelta(days=8))
+    gap = ["2027-01-13", "2027-01-14", "2027-01-15", "2027-01-19"]          # 18 Jan is a closure
+    assert set(gap) <= set(res["days"]) and "2027-01-18" not in res["open_days"]
+    assert all(res["open_tried"][d] == res["stamp"] for d in res["open_days"])

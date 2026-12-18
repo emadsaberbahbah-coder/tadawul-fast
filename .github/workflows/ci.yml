@@ -2,6 +2,10 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.202 (2026-12-18) -- THE EDGAR REVIEW OF 5418eba0
+#
+# v1.1.202: also run tests/test_research_catalyst_edgar_review_5418eba0.py (the
+# second outside review's regression file, unchanged).
 # VERSION 1.1.201 (2026-12-18) -- THE EDGAR REVIEW OF 335ae6cc
 #
 # v1.1.201: run tests/test_research_catalyst_edgar_review_335ae6cc.py (the outside
@@ -2183,6 +2187,7 @@ jobs:
             tests/test_research_news_review_47b6fc8d.py \
             tests/test_research_catalyst_edgar.py \
             tests/test_research_catalyst_edgar_review_335ae6cc.py \
+            tests/test_research_catalyst_edgar_review_5418eba0.py \
             tests/test_research_consensus_review_f414424d.py \
             tests/test_research_consensus_review_20d99556.py \
             tests/test_research_volume_duplicates.py \

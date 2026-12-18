@@ -117,7 +117,9 @@ MAX_BODY = 400_000_000            # bytes after decompression
 MAX_DOC = 25_000_000              # a kept document over this is over_cap (E3)
 DEFAULT_DAYS = 10                 # scheduled runs look back this many weekdays
 CARRY_MAX = 40                    # open forward days revisited per run (oldest first); the rest stay open
-RECENT_RUNS = 10                  # scheduled runs searched, newest first, for the latest verified open_days
+RECENT_RUNS = 10                  # scheduled runs read per page, newest first, for the latest verified checkpoint
+MAX_SEARCH = 200                  # scheduled runs searched in all before the run stops rather than reset (R7)
+MARKUP = ("<SEC-DOCUMENT>", "</SEC-DOCUMENT>", "<SEC-HEADER>", "</SEC-HEADER>", "<DOCUMENT>", "</DOCUMENT>", "<TEXT>")
 FORMS = frozenset({
     "8-K", "8-K/A", "6-K", "6-K/A", "SC 13D", "SC 13D/A", "SCHEDULE 13D", "SCHEDULE 13D/A", "SC TO-T", "SC TO-T/A",
     "SC 14D9", "SC 14D9/A", "DEFM14A", "PREM14A", "S-4", "S-4/A", "425"})
@@ -206,7 +208,7 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
                     _f("index_ciks", _S, "REQUIRED", "JSON: the CIKs the index lists it under"),
                     _f("index_pairs", _S, "REQUIRED", "JSON: every [CIK, form] the index lists (the binding)"),
                     _f("source", _S, "REQUIRED", "daily | full (found only by reconciliation)"),
-                    _f("status", _S, "REQUIRED", "complete | incomplete | failed"),
+                    _f("status", _S, "REQUIRED", "complete | incomplete | failed | deferred (not read this run)"),
                     _f("reason", _S, "NULLABLE", "why not complete"), _f("http", _I, "NULLABLE", "HTTP status"),
                     _f("attempts", _I, "REQUIRED", "requests made"),
                     _f("attempt_log", _S, "REQUIRED", "JSON: every attempt's status and retrieval time"),
@@ -232,6 +234,8 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
                     _f("submission_sha256", _S, "NULLABLE", "SHA-256 of the submission as decoded"),
                     _f("submission_bytes", _I, "NULLABLE", "its length"),
                     _f("header_gz_b64", _S, "NULLABLE", "the SEC-HEADER block, gzip then base64"),
+                    _f("documents_run", _S, "NULLABLE", "the earlier run holding this revision's documents (R4); "
+                                                         "NULL when this run stored them"),
                     _f("parser_version", _S, "REQUIRED", "parser"), _DEC],
     TABLE_DOCS: [_RUNF, _f("accession", _S, "REQUIRED", "accession"), _f("revision_id", _S, "REQUIRED", "filing revision"),
                  _f("sequence", _S, "NULLABLE", "SEQUENCE"), _f("filename", _S, "NULLABLE", "FILENAME"),
@@ -245,6 +249,8 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
                  _f("body_sha256", _S, "NULLABLE", "SHA-256 of body_gz_b64 as stored (kept only)"), _DEC],
     TABLE_RUNS: [_RUNF, _DEC, _f("days", _S, "REQUIRED", "JSON: the days asked, carried days included"),
                  _f("open_days", _S, "REQUIRED", "JSON: the days still open after this run (not final, not closed)"),
+                 _f("open_tried", _S, "REQUIRED", "JSON: each open day's last attempt (NULL = never attempted)"),
+                 _f("forward_through", _S, "NULLABLE", "the last day the forward schedule has covered (R7)"),
                  _f("run_trigger", _S, "REQUIRED", "schedule | dispatch | manual"),
                  _f("report", _S, "REQUIRED", "JSON: counts"), _f("report_sha256", _S, "REQUIRED", "SHA-256 of report"),
                  _f("digests", _S, "REQUIRED", "JSON: rows and digest of every other table, as read back"),
@@ -324,8 +330,9 @@ def _retry_after(values: Sequence[str], now_fn: Callable[[], _dt.datetime]) -> O
     if len(values) != 1:
         return None
     v = str(values[0]).strip()
-    if re.fullmatch(r"[0-9]{1,9}", v):
-        return float(int(v))
+    if re.fullmatch(r"[0-9]+", v):                      # R6: any length; leading zeros mean nothing
+        n = v.lstrip("0") or "0"
+        return float(int(n)) if len(n) <= 9 else 1e12
     try:
         when = email.utils.parsedate_to_datetime(v)
     except (TypeError, ValueError, IndexError):
@@ -336,7 +343,8 @@ def _retry_after(values: Sequence[str], now_fn: Callable[[], _dt.datetime]) -> O
 
 
 def _tokens(fields: Sequence[Tuple[str, str]], name: str) -> List[str]:
-    return [t.strip().lower() for k, v in fields if k == name for t in v.split(",") if t.strip()]
+    """Every coding of every header of that name; an empty token (\"chunked,\") is kept as \"\" and so refused."""
+    return [t.strip().lower() for k, v in fields if k == name for t in v.split(",")]
 
 
 def fetch(url: str, ua: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetime]) -> Dict[str, Any]:
@@ -363,7 +371,8 @@ def fetch(url: str, ua: str, opener: Callable[..., Any], now_fn: Callable[[], _d
                 raw, partial = b"", True
             at = rc._stamp(now_fn())
             by_length = lengths == [str(len(raw))] and not codings
-            by_chunks = codings == ["chunked"] and not lengths
+            # R6: the HTTP layer must itself have decoded the chunks (http.client sets .chunked only then)
+            by_chunks = codings == ["chunked"] and not lengths and getattr(resp, "chunked", None) is True
             if http == 200 and not partial and len(raw) <= MAX_WIRE:
                 if not encodings:
                     ok, body = by_length, raw
@@ -403,6 +412,9 @@ def quarter(day: _dt.date) -> int:
 
 
 def _ldr(text: str) -> Optional[str]:
+    """The index's one Last Data Received date; none when the line is missing, repeated or malformed (R3)."""
+    if len(re.findall(r"^Last Data Received:", text, re.M)) != 1:
+        return None
     m = re.search(r"^Last Data Received:\s+([A-Z][a-z]{2,8}) ([0-9]{1,2}), ([0-9]{4})\s*$", text, re.M)
     if not m or m.group(1) not in _MONTHS:
         return None
@@ -457,7 +469,11 @@ def parse_index(body: bytes, day: Optional[_dt.date]) -> Dict[str, Any]:
         if want is None and cutoff and date > cutoff:
             why = "a row dated after the index's Last Data Received"
             break
-        rows.append((p[0], p[1], p[2], date, m.group(2)))
+        form = p[2].strip()                         # R3: padding is removed explicitly; a blank form is no row
+        if not form:
+            why = "a row without a form"
+            break
+        rows.append((p[0], p[1], form, date, m.group(2)))
     complete = why is None and bool(rows) and last is not None and (day is None or last == day.isoformat())
     if why is None and not complete:
         why = "an empty index" if not rows else "the index does not name its day"
@@ -472,10 +488,8 @@ def pairs_json(pairs: Set[Tuple[str, str]]) -> str:
     return json.dumps(sorted([[c, f] for c, f in pairs], key=lambda x: (int(x[0]), x[1])), separators=(",", ":"))
 
 
-def selected(rows: Sequence[Tuple[str, str, str, str, str]], day: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
-    """accession -> {pairs, forms, ciks, dates, date, form} for every accession with at least one frozen form; every
-    row of the accession counts (several CIKs, several forms - a combined filing). With `day`, only accessions listed
-    on that day. No form is chosen for an accession listed under several: the header must confirm each pair (R3)."""
+def grouped(rows: Sequence[Tuple[str, str, str, str, str]]) -> Dict[str, Dict[str, Any]]:
+    """accession -> {pairs, forms, ciks, dates} over every row of the accession, whatever its form."""
     group: Dict[str, Dict[str, Any]] = {}
     for cik, _name, form, date, acc in rows:
         e = group.setdefault(acc, {"pairs": set(), "forms": set(), "ciks": set(), "dates": set()})
@@ -483,14 +497,45 @@ def selected(rows: Sequence[Tuple[str, str, str, str, str]], day: Optional[str] 
         e["forms"].add(form)
         e["ciks"].add(_cik(cik))
         e["dates"].add(date)
+    return group
+
+
+def _finish(e: Dict[str, Any], day: Optional[str]) -> Dict[str, Any]:
+    e["date"] = day if day is not None else min(e["dates"])
+    e["form"] = next(iter(e["forms"])) if len(e["forms"]) == 1 else None
+    return e
+
+
+def selected(rows: Sequence[Tuple[str, str, str, str, str]], day: Optional[str] = None) -> Dict[str, Dict[str, Any]]:
+    """accession -> {pairs, forms, ciks, dates, date, form} for every accession with at least one frozen form; every
+    row of the accession counts (several CIKs, several forms - a combined filing). With `day`, only accessions listed
+    on that day. No form is chosen for an accession listed under several: the header must confirm each pair (R3)."""
+    return {acc: _finish(e, day) for acc, e in grouped(rows).items()
+            if e["forms"] & FORMS and (day is None or day in e["dates"])}
+
+
+def reconcile(daily: Dict[str, Dict[str, Any]], full: Optional[Dict[str, Dict[str, Any]]],
+              day: str) -> Tuple[Dict[str, Dict[str, Any]], Set[str], Set[str], Set[str]]:
+    """R3: the scope is decided across BOTH indexes first - an accession is in scope when either index lists it under
+    a frozen form - and then every pair either index lists for it is kept (a companion form such as SC 13E3 listed by
+    one index only is not lost). Returns (entries, only_full, only_daily, mismatched); `full` None = not covering."""
+    full_day = {a: e for a, e in (full or {}).items() if day in e["dates"]}
+    scope = {a for a, e in daily.items() if e["forms"] & FORMS} | {a for a, e in full_day.items() if e["forms"] & FORMS}
     out: Dict[str, Dict[str, Any]] = {}
-    for acc, e in group.items():
-        if not e["forms"] & FORMS or (day is not None and day not in e["dates"]):
-            continue
-        e["date"] = day if day is not None else min(e["dates"])
-        e["form"] = next(iter(e["forms"])) if len(e["forms"]) == 1 else None
-        out[acc] = e
-    return out
+    for a in scope:
+        parts = [e for e in (daily.get(a), full_day.get(a)) if e is not None]
+        e = {"pairs": set(), "forms": set(), "ciks": set(), "dates": set()}
+        for p in parts:
+            for k in ("pairs", "forms", "ciks", "dates"):
+                e[k] |= p[k]
+        e["source"] = "daily" if a in daily else "full"
+        out[a] = _finish(e, day)
+    if full is None:
+        return out, set(), set(), set()
+    only_full = {a for a in scope if a not in daily}
+    only_daily = {a for a in scope if a not in full_day}
+    mismatched = {a for a in scope if a in daily and a in full_day and daily[a]["pairs"] != full_day[a]["pairs"]}
+    return out, only_full, only_daily, mismatched
 
 
 def _pairs(entry: Dict[str, Any]) -> Set[Tuple[str, str]]:
@@ -545,25 +590,38 @@ def parse_header(header: str) -> Dict[str, Any]:
         return {"why": "the header layout is not recognised"}
     try:
         if tagged:
+            if any(ln.strip() and not ln.startswith("<") for ln in lines):     # R1: no colon field in a tagged one
+                raise ValueError("a colon field in a tagged header")
             parties = []
             for m in re.finditer(r"<(FILER|FILED-BY|SUBJECT-COMPANY)>(.*?)</\1>", header, re.S):
-                t = _tagged_fields(m.group(2))
-                parties.append(_party(PARTY_ROLES[m.group(1)], t.get("CIK", []), t.get("CONFORMED-NAME", []),
-                                      t.get("FORM-TYPE", [])))
+                company = re.findall(r"<COMPANY-DATA>(.*?)</COMPANY-DATA>", m.group(2), re.S)
+                values = re.findall(r"<FILING-VALUES>(.*?)</FILING-VALUES>", m.group(2), re.S)
+                if len(company) != 1 or len(values) > 1:
+                    raise ValueError("a party without one COMPANY-DATA section")
+                c, v = _tagged_fields(company[0]), _tagged_fields(values[0]) if values else {}
+                parties.append(_party(PARTY_ROLES[m.group(1)], c.get("CIK", []), c.get("CONFORMED-NAME", []),
+                                      v.get("FORM-TYPE", [])))         # R1: a form only from FILING-VALUES
             top = re.sub(r"<([A-Z][A-Z0-9-]*)>\r?\n(?:(?!<\1>).)*?</\1>", "", header, flags=re.S)
             return {"layout": "tagged", "fields": _tagged_fields(top), "parties": parties}
         fields: Dict[str, List[str]] = {}
         parties, block, role = [], [], None
 
         def close() -> None:
-            if role is not None:
-                kv: Dict[str, List[str]] = {}
+            if role is not None:                      # each value belongs to its own section (R1)
+                kv: Dict[Tuple[Optional[str], str], List[str]] = {}
+                section: Optional[str] = None
                 for ln in block:
+                    depth = len(ln) - len(ln.lstrip("\t "))
                     k, sep, v = ln.strip().partition(":")
-                    if sep:
-                        kv.setdefault(k.strip(), []).append(v.strip())
-                parties.append(_party(role, kv.get("CENTRAL INDEX KEY", []), kv.get("COMPANY CONFORMED NAME", []),
-                                      kv.get("FORM TYPE", [])))
+                    if not sep:
+                        raise ValueError("a party line that is not KEY: value")
+                    if depth == 1 and not v.strip():
+                        section = k.strip()
+                        continue
+                    kv.setdefault((section, k.strip()), []).append(v.strip())
+                parties.append(_party(role, kv.get(("COMPANY DATA", "CENTRAL INDEX KEY"), []),
+                                      kv.get(("COMPANY DATA", "COMPANY CONFORMED NAME"), []),
+                                      kv.get(("FILING VALUES", "FORM TYPE"), [])))
         in_block = False
         for ln in lines:
             if not ln.strip():
@@ -575,6 +633,8 @@ def parse_header(header: str) -> Dict[str, Any]:
                 continue
             if ln.startswith("<"):
                 m = _TAGLINE.fullmatch(ln)
+                if m and m.group(1) not in ("SEC-HEADER", "ACCEPTANCE-DATETIME"):
+                    raise ValueError("a tagged field in a colon header")        # R1: no mixed semantic fields
                 if m:
                     fields.setdefault(m.group(1), []).append(m.group(2).strip())
                 continue
@@ -602,9 +662,7 @@ def _documents(text: str, pos: int) -> Tuple[Optional[List[Dict[str, Any]]], Opt
     ws = re.compile(r"[ \t\r\n]*")
     while True:
         pos = ws.match(text, pos).end()
-        if text.startswith("</SEC-DOCUMENT>", pos):
-            if text[pos + len("</SEC-DOCUMENT>"):].strip():
-                return None, "text after the submission's end"
+        if text.startswith("</SEC-DOCUMENT>", pos):     # the caller proved it is the last thing in the text
             return docs, None
         if not text.startswith("<DOCUMENT>", pos):
             return None, "a document block is not whole"
@@ -629,7 +687,10 @@ def _documents(text: str, pos: int) -> Tuple[Optional[List[Dict[str, Any]]], Opt
                 or len(meta.get("DESCRIPTION", [])) > 1:
             return None, "a document without exactly one TYPE, SEQUENCE and FILENAME"
         one = {k: (meta[k][0] if meta.get(k) else None) for k in ("TYPE", "SEQUENCE", "FILENAME", "DESCRIPTION")}
-        docs.append(dict(one, raw=text[t + len("<TEXT>"):e].encode("latin-1")))
+        body = text[t + len("<TEXT>"):e]
+        if any(mark in body for mark in MARKUP):                # R2: no nested document or envelope as text
+            return None, "a document's text holds submission markup"
+        docs.append(dict(one, raw=body.encode("latin-1")))
         pos = after.end()
 
 
@@ -640,11 +701,14 @@ def parse_submission(body: bytes) -> Dict[str, Any]:
     s = text.strip()
     if not (s.startswith("<SEC-DOCUMENT>") and s.endswith("</SEC-DOCUMENT>")):
         return {"why": "not a whole EDGAR submission"}
+    if text.count("<SEC-DOCUMENT>") != 1 or text.count("</SEC-DOCUMENT>") != 1:     # R2: one envelope only
+        return {"why": "not one EDGAR submission envelope"}
     if text.count("<SEC-HEADER>") != 1 or text.count("</SEC-HEADER>") != 1:
         return {"why": "no single SEC header"}
     h0, h1 = text.index("<SEC-HEADER>"), text.index("</SEC-HEADER>") + len("</SEC-HEADER>")
-    if h1 < h0:
-        return {"why": "no single SEC header"}
+    first = text.find("\n", text.index("<SEC-DOCUMENT>"))
+    if h1 < h0 or first < 0 or text[first:h0].strip():
+        return {"why": "the SEC header does not open the submission"}
     header = text[h0:h1]
     head = parse_header(header)
     if head.get("why"):
@@ -733,6 +797,8 @@ def verify(acc: str, entry: Dict[str, Any], sub: Dict[str, Any]) -> Optional[str
         return "the first document is not the primary document of the submission's type"
     if not docs[0]["raw"].strip():
         return "the primary document is blank"
+    if any(_kept_class(d["TYPE"], form, d["SEQUENCE"]) and not d["raw"].strip() for d in docs):
+        return "a substantive document is blank"
     return None
 
 
@@ -759,17 +825,22 @@ def filing_rows(acc: str, entry: Dict[str, Any], got: Dict[str, Any], log: List[
             "publicly_available_at": None, "first_seen_at": first_seen, "retrieved_at": got["retrieved_at"],
             "verified_at": None, "public_document_count": None, "documents": None, "kept": None, "listed_only": None,
             "over_cap": None, "submission_sha256": None, "submission_bytes": None, "header_gz_b64": None,
-            "parser_version": PARSER_VERSION}
+            "documents_run": None, "parser_version": PARSER_VERSION}
     if not got["ok"]:
         return dict(base, reason="not a complete HTTP 200"), []
-    try:
+    try:                                  # R2: parsing, verification, canonical forms and the inventory - all here
         sub = parse_submission(got["body"])
         why = sub.get("why") or verify(acc, entry, sub)
+        if not why:
+            return _read_rows(acc, base, sub, got, now_fn)
     except Exception as exc:  # noqa: BLE001 - one unreadable submission never stops the sweep
         why = f"the submission could not be read ({type(exc).__name__})"
-    if why:
-        return dict(base, reason=why, submission_sha256=rc.sha_bytes(got["body"]),
-                    submission_bytes=len(got["body"])), []
+    return dict(base, reason=why, submission_sha256=rc.sha_bytes(got["body"]),
+                submission_bytes=len(got["body"])), []
+
+
+def _read_rows(acc: str, base: Dict[str, Any], sub: Dict[str, Any], got: Dict[str, Any],
+               now_fn: Callable[[], _dt.datetime]) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     f = sub["fields"]
     form = f["TYPE"][0]
     docs, inventory, over = [], [], 0
@@ -827,8 +898,9 @@ def _t(project: str, dataset: str, name: str) -> str:
 
 
 def sql_state(project: str, dataset: str, dates: Sequence[str]) -> str:
-    """For exactly these days: final day rows (with the origins of the filings they reused) and every filing row
-    (status, binding, revision, first sighting), each with its run - all verified before they are trusted."""
+    """For exactly these days: final or closed day rows (with the origins of the filings they reused) and every filing
+    row (status, binding, revision, documents' run, first sighting), each with its run - all verified before they are
+    trusted."""
     if not dates or any(not _DATE.fullmatch(d) for d in dates):
         raise Stop("a read this script does not make")
     days = ", ".join(f"DATE '{d}'" for d in sorted(set(dates)))
@@ -836,20 +908,25 @@ def sql_state(project: str, dataset: str, dates: Sequence[str]) -> str:
     return (f"SELECT 'day' AS kind, CAST(x.index_date AS STRING) AS k, x.edgar_run AS run, "
             f"x.filing_origins AS origins, x.final AS final, x.closed AS closed, x.calendar_version AS cal, "
             f"CAST(NULL AS STRING) AS status, CAST(NULL AS STRING) AS pairs, "
-            f"CAST(NULL AS STRING) AS index_date, CAST(NULL AS STRING) AS revision, CAST(NULL AS STRING) AS seen "
+            f"CAST(NULL AS STRING) AS index_date, CAST(NULL AS STRING) AS revision, "
+            f"CAST(NULL AS STRING) AS docs_run, CAST(NULL AS STRING) AS seen "
             f"FROM {t(TABLE_DAYS)} AS x JOIN {t(TABLE_RUNS)} AS r USING (edgar_run) "
             f"WHERE x.index_date IN ({days}) AND (x.final OR x.closed) UNION ALL "
             f"SELECT 'filing', x.accession, x.edgar_run, CAST(NULL AS STRING), CAST(NULL AS BOOL), "
             f"CAST(NULL AS BOOL), CAST(NULL AS STRING), x.status, x.index_pairs, "
-            f"CAST(x.index_date AS STRING), x.revision_id, FORMAT_TIMESTAMP({STAMP_SQL}, x.first_seen_at, 'UTC') "
+            f"CAST(x.index_date AS STRING), x.revision_id, x.documents_run, "
+            f"FORMAT_TIMESTAMP({STAMP_SQL}, x.first_seen_at, 'UTC') "
             f"FROM {t(TABLE_FILINGS)} AS x JOIN {t(TABLE_RUNS)} AS r USING (edgar_run) "
             f"WHERE x.index_date IN ({days})")
 
 
-def sql_recent_runs(project: str, dataset: str) -> str:
-    """The newest scheduled runs, newest first: the latest one that verifies says which forward days are open."""
+def sql_recent_runs(project: str, dataset: str, offset: int = 0) -> str:
+    """Scheduled runs, newest first, one page at a time: the newest that verifies is the forward checkpoint (R7)."""
+    if not isinstance(offset, int) or offset < 0:
+        raise Stop("a read this script does not make")
     return (f"SELECT r.edgar_run AS run FROM {_t(project, dataset, TABLE_RUNS)} AS r "
-            f"WHERE r.run_trigger = 'schedule' ORDER BY r.decided_at DESC LIMIT {RECENT_RUNS}")
+            f"WHERE r.run_trigger = 'schedule' ORDER BY r.decided_at DESC, r.edgar_run DESC "
+            f"LIMIT {RECENT_RUNS} OFFSET {offset}")
 
 
 def sql_readback(project: str, dataset: str, table: str, run: str, fields: Optional[Sequence[str]] = None,
@@ -925,6 +1002,34 @@ def _trigger() -> str:
 
 
 # --------------------------------------------------------------------------- the run
+def _checkpoint(rq: Callable[[str], List[Dict[str, Any]]], project: str, dataset: str,
+                trust: Callable[[str], Optional[Dict[str, Any]]]) -> Optional[Dict[str, Any]]:
+    """R7: the newest scheduled run that verifies, searched page by page. None when no scheduled run exists yet. When
+    scheduled runs exist and none within MAX_SEARCH verifies, the run stops: an empty backlog is never assumed."""
+    offset, seen_any = 0, False
+    while offset < MAX_SEARCH:
+        page = rq(sql_recent_runs(project, dataset, offset))
+        if not page:
+            break
+        seen_any = True
+        for r in page:
+            man = trust(str(r.get("run")))
+            if man:
+                return man
+        offset += len(page)
+    if seen_any:
+        raise Stop("no scheduled run verifies within the search limit: the forward backlog is not assumed empty")
+    return None
+
+
+def _json_days(text: Any) -> List[_dt.date]:
+    try:
+        listed = json.loads(str(text)) if text is not None else []
+    except ValueError:
+        return []
+    return sorted({_dt.date.fromisoformat(d) for d in listed if isinstance(d, str) and _DATE.fullmatch(d)})
+
+
 def run(session: Any, project: str, dataset: str, location: str, ua: str, days: Sequence[_dt.date], *,
         opener: Callable[..., Any], sleep: Callable[[float], None], now_fn: Callable[[], _dt.datetime],
         write: bool, max_filings: Optional[int] = None, carry: bool = False) -> Dict[str, Any]:
@@ -946,33 +1051,52 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
                 raise Stop("the committed state cannot be read, so it is not verified: nothing is published") from exc
         return trusted[run_]
 
-    carried_all: List[_dt.date] = []
-    if write and carry:                             # R7: forward days still open never age out of the window
-        for r in rq(sql_recent_runs(project, dataset)):
-            man = trust(str(r.get("run")))
-            if man:
-                try:
-                    listed = json.loads(str(man.get("open_days")))
-                except ValueError:
-                    listed = []
-                carried_all = sorted({_dt.date.fromisoformat(d) for d in listed
-                                      if isinstance(d, str) and _DATE.fullmatch(d)} - set(days))
-                break
-    carried = carried_all[:CARRY_MAX]
+    days = sorted(set(days))
+    outstanding: List[_dt.date] = []
+    tried: Dict[str, Optional[str]] = {}
+    forward_through: Optional[str] = None
+    if write and carry:                             # R7: the forward backlog never ages out and is never reset
+        man = _checkpoint(rq, project, dataset, trust)
+        if man:
+            prev_open = _json_days(man.get("open_days"))
+            try:
+                tried = {k: (v if isinstance(v, str) else None)
+                         for k, v in json.loads(str(man.get("open_tried") or "{}")).items()}
+            except (ValueError, AttributeError):
+                tried = {}
+            gap: List[_dt.date] = []
+            through = man.get("forward_through")
+            if isinstance(through, str) and _DATE.fullmatch(through) and days:
+                d = _dt.date.fromisoformat(through) + _dt.timedelta(days=1)
+                while d <= days[-1]:               # every weekday the schedule has not covered yet
+                    if d.weekday() < 5:
+                        gap.append(d)
+                    d += _dt.timedelta(days=1)
+            outstanding = sorted(set(prev_open) | set(gap))
+        if days:
+            prev = man.get("forward_through") if man else None
+            forward_through = max([days[-1].isoformat()] + ([prev] if isinstance(prev, str) else []))
+    backlog = [d for d in outstanding if d not in set(days)]
+    # rotate by last attempt: never attempted first, then the least recently attempted, then the oldest day
+    backlog.sort(key=lambda d: (tried.get(d.isoformat()) is not None, tried.get(d.isoformat()) or "", d))
+    carried = backlog[:CARRY_MAX]
     todo = sorted(set(days) | set(carried))
     final_days: Set[str] = set()
-    stored: Dict[str, List[Tuple[str, str, Optional[str], Optional[str]]]] = {}   # acc -> (pairs, date, run, rev)
+    stored: Dict[str, List[Tuple[str, str, str, Optional[str], Optional[str]]]] = {}   # acc -> binding, run, docs
     seen: Dict[str, str] = {}
     if write and todo:
         state = rq(sql_state(project, dataset, [d.isoformat() for d in todo]))
         for r in state:
             if r.get("kind") == "filing" and trust(str(r.get("run"))):
                 acc = str(r.get("k"))
-                if r.get("seen"):
+                if r.get("seen"):                   # R5: the earliest verified sighting, any status
                     seen[acc] = min(seen.get(acc, str(r["seen"])), str(r["seen"]))
                 if r.get("status") == "complete":
                     stored.setdefault(acc, []).append((str(r.get("pairs")), str(r.get("index_date")),
-                                                       str(r.get("run")), r.get("revision")))
+                                                       str(r.get("run")), r.get("revision"), r.get("docs_run")))
+        for acc, lst in stored.items():             # R4: a revision whose documents live in another run counts only
+            stored[acc] = [s for s in lst if not s[4] or (trust(str(s[4])) and   # while that run verifies and holds it
+                                                          any(t[2] == s[4] and t[3] == s[3] for t in lst))]
         for r in state:
             if r.get("kind") != "day" or not trust(str(r.get("run"))):
                 continue
@@ -995,11 +1119,11 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
         nb = state_["not_before"]
         if nb is None:
             return
-        gap = (nb - now_fn().astimezone(UTC)).total_seconds()
-        if gap > MAX_WAIT:
+        gap_s = (nb - now_fn().astimezone(UTC)).total_seconds()
+        if gap_s > MAX_WAIT:
             raise Stop("the SEC asked for a pause longer than this run waits: nothing more is requested")
-        if gap > 0:
-            sleep(gap)
+        if gap_s > 0:
+            sleep(gap_s)
 
     def get(url: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
         got, log = {"ok": False, "http": None, "body": b"", "retrieved_at": rc._stamp(now_fn())}, []
@@ -1012,7 +1136,7 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
             if got["http"] == 429 and pause is None:
                 pause = COOLDOWN_429
             if pause is not None and not got["ok"]:  # R6: every later request waits, whatever its address
-                until = now_fn().astimezone(UTC) + _dt.timedelta(seconds=pause)
+                until = now_fn().astimezone(UTC) + _dt.timedelta(seconds=min(pause, 1e9))
                 state_["not_before"] = max(until, state_["not_before"] or until)
             sleep(PAUSE)
             if got["ok"] or got["http"] == 404:
@@ -1029,15 +1153,19 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
             parsed = parse_index(body, None) if body is not None else {"rows": [], "complete": False,
                                                                         "last_data": None, "why": "not read"}
             full_cache[key] = dict(parsed, sha=rc.sha_bytes(body) if body is not None else None,
-                                   at=got["retrieved_at"], log=json.dumps(log, separators=(",", ":")))
+                                   at=got["retrieved_at"], log=json.dumps(log, separators=(",", ":")),
+                                   groups=grouped(parsed["rows"]))
         return full_cache[key]
 
     day_rows, filing_rows_, doc_rows = [], [], []
     collected_now: Dict[str, Tuple[str, str]] = {}
+    revisions_now: Dict[Tuple[str, str], bool] = {}
+    attempted: Set[str] = set()
     budget = max_filings
     for day in todo:
         if day.isoformat() in final_days:
             continue
+        attempted.add(day.isoformat())
         url = DAILY_URL.format(y=day.year, q=quarter(day), d=day.strftime("%Y%m%d"))
         if day.isoformat() in calendar["closed"]:   # R7: an official closure, never requested
             day_rows.append(_day_row(day, url, None, "closed", rc._stamp(now_fn()), "[]", calendar, closed=True))
@@ -1046,27 +1174,21 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
         idx = parse_index(got["body"], day) if got["ok"] else {"rows": [], "complete": False, "last_data": None,
                                                                "why": "absent" if got["http"] == 404 else
                                                                "not a complete HTTP 200"}
-        sel = selected(idx["rows"]) if idx["complete"] else {}
-        for e in sel.values():
-            e["source"], e["seen"] = "daily", got["retrieved_at"]
+        dgroups = grouped(idx["rows"]) if idx["complete"] else {}
         full = full_index(day)
-        reconciled, missing, extra, mismatched = False, None, None, None
-        conflicts = sum(len(e["dates"]) > 1 for e in sel.values()) if idx["complete"] else None
-        if full.get("complete") and full.get("last_data") and full["last_data"] >= day.isoformat():
-            fsel = selected(full["rows"], day.strftime("%Y%m%d"))
-            missing_set, extra_set = set(fsel) - set(sel), set(sel) - set(fsel)
-            both = set(sel) & set(fsel)
-            mismatched = sum(fsel[a]["pairs"] != sel[a]["pairs"] for a in both)
-            conflicts = (conflicts or 0) + sum(len(fsel[a]["dates"]) > 1 for a in fsel)
-            reconciled = idx["complete"]
-            for a in both:                          # the union of what the two indexes claim is what is verified
-                sel[a]["pairs"] |= fsel[a]["pairs"]
-                sel[a]["forms"] |= fsel[a]["forms"]
-                sel[a]["ciks"] |= fsel[a]["ciks"]
-                sel[a]["form"] = next(iter(sel[a]["forms"])) if len(sel[a]["forms"]) == 1 else None
-            for a in missing_set:                   # R5: first seen = the receipt of the index that listed it
-                sel[a] = dict(fsel[a], source="full", seen=full["at"])
-            missing, extra = len(missing_set), len(extra_set)
+        covering = bool(full.get("complete") and full.get("last_data") and full["last_data"] >= day.isoformat())
+        sel, only_full, only_daily, mism = reconcile(dgroups, full["groups"] if covering else None,
+                                                     day.strftime("%Y%m%d"))
+        for a, e in sel.items():                    # R5: the earliest receipt of any index that listed it
+            receipts = [got["retrieved_at"]] if a in dgroups else []
+            if a in full["groups"]:
+                receipts.append(full["at"])
+            e["seen"] = min(receipts)
+        reconciled = covering and bool(idx["complete"])
+        missing = len(only_full) if covering else None
+        extra = len(only_daily) if covering else None
+        mismatched = len(mism) if covering else None
+        conflicts = sum(len(e["dates"]) > 1 for e in sel.values())     # dates of both indexes, joined
         done, origins = True, []
         for acc in sorted(sel):
             e = sel[acc]
@@ -1074,20 +1196,37 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
             if collected_now.get(acc) == binding:
                 continue
             prior = [s for s in stored.get(acc, []) if (s[0], s[1]) == binding]
-            if prior:                               # R3: reused only for the same binding; R4: its run is named
+            if prior:                               # R3: reused only for the same binding; R4: its runs are named
                 origins.append([acc, prior[0][2], prior[0][3]])
+                if prior[0][4]:
+                    origins.append([acc, prior[0][4], prior[0][3]])
                 continue
-            if budget is not None and budget <= 0:
+            first = min(e["seen"], seen.get(acc, e["seen"]))   # R5: the earliest verified sighting survives
+            if budget is not None and budget <= 0:  # R5: a deferred filing keeps its sighting as a row
+                frow, _ = filing_rows(acc, e, {"ok": False, "http": None, "body": b"", "retrieved_at": e["seen"]},
+                                      [], first, now_fn)
+                filing_rows_.append(dict(frow, status="deferred", reason="deferred by --max-filings"))
                 done = False
                 continue
             cik = sorted({c for c, _ in e["pairs"]}, key=int)[0]
             g, flog = get(SUB_URL.format(cik=cik, acc=acc.replace("-", ""), accession=acc))
-            first = min(e["seen"], seen.get(acc, e["seen"]))   # R5: the earliest verified sighting survives
             frow, docs = filing_rows(acc, e, g, flog, first, now_fn)
-            filing_rows_.append(frow)
-            doc_rows.extend(docs)
             if budget is not None:
                 budget -= 1
+            rev = frow.get("revision_id")
+            holder = next((s for s in stored.get(acc, []) if rev and s[3] == rev), None)
+            if frow["status"] == "complete" and holder is not None:
+                # R4: a new binding of a revision already stored: the binding is new evidence, the documents are not
+                docs_run = holder[4] or holder[2]
+                frow["documents_run"] = docs_run
+                origins.append([acc, docs_run, rev])
+                docs = []
+            elif rev and (acc, rev) in revisions_now:
+                docs = []                           # stored once in this run already
+            filing_rows_.append(frow)
+            doc_rows.extend(docs)
+            if rev and docs:
+                revisions_now[(acc, rev)] = True
             if frow["status"] == "complete":
                 collected_now[acc] = binding
             else:
@@ -1107,24 +1246,27 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, days: 
                              reconciled=reconciled, full_last_data=full.get("last_data"), full_sha256=full.get("sha"),
                              full_retrieved_at=full.get("at"), full_attempt_log=full.get("log"),
                              missing_in_daily=missing, extra_in_daily=extra, binding_mismatches=mismatched,
-                             date_conflicts=conflicts,
+                             date_conflicts=conflicts if idx["complete"] else None,
                              filing_origins=json.dumps(sorted(origins), separators=(",", ":")) if origins else None,
                              collection_complete=collected, final=final))
     decided = now_fn().astimezone(UTC)                     # after the evidence
     stamp = rc._stamp(decided)
     done_days = {r["index_date"] for r in day_rows if r["final"] or r["closed"]} | final_days
-    open_days = sorted(d.isoformat() for d in set(todo) | set(carried_all) if d.isoformat() not in done_days)
+    open_days = sorted(d.isoformat() for d in set(todo) | set(outstanding) if d.isoformat() not in done_days)
+    open_tried = {d: (stamp if d in attempted else tried.get(d)) for d in open_days}
     report = {"days": len(day_rows), "final": sum(r["final"] for r in day_rows),
               "closed": sum(r["closed"] for r in day_rows), "carried": len(carried),
               "open_after": len(open_days), "index_complete": sum(r["index_complete"] for r in day_rows),
-              "filings": {s: sum(f["status"] == s for f in filing_rows_) for s in ("complete", "incomplete", "failed")},
+              "filings": {s: sum(f["status"] == s for f in filing_rows_)
+                          for s in ("complete", "incomplete", "failed", "deferred")},
               "documents": {s: sum(d["disposition"] == s for d in doc_rows) for s in ("kept", "listed", "over_cap")},
               "requests": state_["calls"], "script_version": __version__}
     rows = {TABLE_DAYS: [dict(r, decided_at=stamp) for r in day_rows],
             TABLE_FILINGS: [dict(r, decided_at=stamp) for r in filing_rows_],
             TABLE_DOCS: [dict(r, decided_at=stamp) for r in doc_rows]}
     out = {"report": report, "rows": rows, "days": [d.isoformat() for d in todo], "open_days": open_days,
-           "decided": decided, "stamp": stamp, "started": started}
+           "open_tried": open_tried, "forward_through": forward_through, "decided": decided, "stamp": stamp,
+           "started": started}
     if write:
         out["edgar_run"] = publish(session, project, dataset, location, out)
     return out
@@ -1167,7 +1309,9 @@ def publish(session: Any, project: str, dataset: str, location: str, res: Dict[s
         digests[t] = {"rows": len(back), "sha256": rc.rows_digest(back, fields)}
     text = json.dumps(res["report"], sort_keys=True, separators=(",", ":"))
     row = {"edgar_run": run_id_, "decided_at": stamp, "days": json.dumps(res["days"]),
-           "open_days": json.dumps(res["open_days"]), "run_trigger": _trigger(), "report": text,
+           "open_days": json.dumps(res["open_days"]),
+           "open_tried": json.dumps(res["open_tried"], sort_keys=True, separators=(",", ":")),
+           "forward_through": res["forward_through"], "run_trigger": _trigger(), "report": text,
            "report_sha256": rc.sha_text(text), "digests": json.dumps(digests, sort_keys=True, separators=(",", ":")),
            "conventions_sha256": CONVENTIONS_SHA256, "calendar_sha256": CALENDAR_SHA256,
            "script_version": __version__, "code_commit": rh._env("GITHUB_SHA") or None, "run_id": gh_run or None}

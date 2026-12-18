@@ -156,3 +156,47 @@ script's docstring (E3), in this sheet, and in the review record.
 **Tests.** The suite (79 tests) and the review file (42) pass together: 121 tests. Mutation check on the
 reworked collector: 76 guards removed one at a time, and all 76 were caught. Every survivor of the first pass was
 given a test that fails without its guard.
+
+## Review of 5418eba0 (ChatGPT: HOLD, R1–R7; Q1–Q3 accepted) — what changed
+
+ChatGPT's second regression file `tests/test_research_catalyst_edgar_review_5418eba0.py` (SHA-256
+`487e092e4a07e0876086260e283e6e63ee92cb51b2dbe9560bb0f9d35cc7425f`) is added unchanged; its 29 tests pass. The fake
+archive now pages the checkpoint search (`LIMIT … OFFSET …`) and returns each filing's documents' run.
+
+**R1 — Field boundaries.** A tagged header with any colon line, or a colon header with any tagged field other than
+`<SEC-HEADER>` and `<ACCEPTANCE-DATETIME>`, is refused. CIK and name come only from COMPANY DATA. A party's form
+comes only from its FILING VALUES, never from an address block, in either layout.
+
+**R2 — Integrity.** Exactly one `<SEC-DOCUMENT>` envelope, whose first line is followed directly by the SEC header.
+No document text may hold submission markup (a nested document or envelope). Every substantive document must be
+non-blank. Canonical forms and the inventory are built inside the per-filing failure boundary, so an exception in a
+converter fails that filing only.
+
+**R3 — Index binding.**
+- Scope is decided across both indexes first. A companion form listed by one index only (SC 13E3 beside SC TO-T) is
+  kept in the binding and must be confirmed by the header.
+- A blank form makes the index incomplete, and a padded form is stripped explicitly.
+- An index with more than one Last Data Received line certifies nothing.
+
+**R4 — Revision uniqueness.** When a corrected binding re-reads a revision already stored, the new filing row is
+kept as binding evidence with `documents_run` naming the run that holds the documents. No document row is appended
+again. The day's origins name that run, and a filing whose documents' run no longer verifies is not reusable.
+
+**R5 — Sightings.** `first_seen_at` is the earliest receipt of any index listing the accession, the cached quarterly
+index included. A filing deferred by `--max-filings` is written as a `deferred` row carrying its sighting.
+
+**R6 — HTTP.** A chunked gzip response is accepted only when the HTTP layer itself decoded the chunks
+(`http.client`'s `.chunked`). Empty transfer-coding tokens are refused. A Retry-After of any length is read, and a
+long or zero-padded one stops the run before another request.
+
+**R7 — Durable forward coverage.**
+- Each scheduled run records `forward_through`, `open_days` and `open_tried`.
+- The next scheduled run takes every weekday after the checkpoint's `forward_through` as well. It rotates the backlog
+  by last attempt: never-attempted days first, then the least recently attempted. At most 40 a run.
+- The checkpoint is the newest scheduled run that verifies, searched page by page up to 200 runs. If scheduled runs
+  exist but none verifies, the run stops before any request instead of resetting the backlog.
+- Dispatch runs are never checkpoints.
+
+**Tests.** 158 pass: the suite (87), the first review file (42) and the second (29). Mutation check: 94 guards
+removed one at a time, and all 94 were caught. One guard (text after `</SEC-DOCUMENT>`) was unreachable once a
+single envelope is required, and was removed.
