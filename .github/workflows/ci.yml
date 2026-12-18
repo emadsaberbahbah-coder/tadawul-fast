@@ -8,7 +8,7 @@
 # (scripts/research_news.py 1.0.0: the provider's news for every bound US
 # common stock of tier 1, metadata only, six coverage statuses, seven
 # append-only tables read back, the run row last) and ChatGPT's review
-# regressions of 0ea24402, 2570e70b and 30e27797.
+# regressions of 0ea24402, 2570e70b, 30e27797 and 47b6fc8d.
 # VERSION 1.1.198 (2026-12-18) -- THE ABNORMAL-MOVER SCREEN'S CORE (CATALYST PATH 2)
 #
 # v1.1.198: run tests/test_research_catalyst_detect.py with the research
@@ -2170,6 +2170,7 @@ jobs:
             tests/test_research_news_review_0ea24402.py \
             tests/test_research_news_review_2570e70b.py \
             tests/test_research_news_review_30e27797.py \
+            tests/test_research_news_review_47b6fc8d.py \
             tests/test_research_consensus_review_f414424d.py \
             tests/test_research_consensus_review_20d99556.py \
             tests/test_research_volume_duplicates.py \

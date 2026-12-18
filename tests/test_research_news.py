@@ -514,6 +514,19 @@ def test_g8_an_origin_run_verifies_only_whole(monkeypatch, tmp_path):
     w.loads.pop()
     rows(w, rn.TABLE_COVERAGE)[0]["symbol"] = "ZQQ.US"                    # evidence no longer the bound list
     assert not check()
+    rows(w, rn.TABLE_COVERAGE)[0]["symbol"] = "ZQA.US"
+    assert check()
+    man = rows(w, rn.TABLE_RUNS)[0]
+    good = dict(man)
+    # each check on its own: the field changes and the manifest hash is made to agree with it
+    for field, value in (("report_sha256", "0" * 64), ("news_sha256", "1" * 64), ("bound_sha256", "2" * 64),
+                         ("bound_names", 7)):
+        man.update(good)
+        man[field] = value
+        man["manifest_sha256"] = rn.manifest_sha({k: (str(v) if isinstance(v, int) else v) for k, v in man.items()})
+        assert not check(), field
+    man.update(good)
+    assert check()
 
 
 def test_g9_a_second_run_spends_what_the_first_left(monkeypatch, tmp_path):

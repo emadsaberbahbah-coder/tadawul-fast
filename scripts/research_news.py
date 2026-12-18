@@ -192,7 +192,8 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
                  _f("news_sha256", _S, "REQUIRED", "SHA-256 of research_news_v1.json"),
                  _f("sources_sha256", _S, "REQUIRED", "SHA-256 of research_news_sources_v1.json"),
                  _f("script_version", _S, "REQUIRED", "version"), _f("code_commit", _S, "NULLABLE", "commit"),
-                 _f("run_id", _S, "NULLABLE", "workflow run")],
+                 _f("run_id", _S, "NULLABLE", "workflow run"),
+                 _f("manifest_sha256", _S, "REQUIRED", "SHA-256 of every other field of this row, news_run included")],
     TABLE_BUDGET: [_RUNF, _f("budget_date", _D, "REQUIRED", "the UTC day the calls count against"),
                    _f("entry", _S, "REQUIRED", "reserve | release"),
                    _f("calls", _I, "REQUIRED", "provider calls: + reserved, - released"),
@@ -208,6 +209,12 @@ FIELDS = {t: tuple(f["name"] for f in s if f["name"] != "news_run") for t, s in 
 TIMESTAMPS = ("decided_at", "retrieved_at", "first_seen_at", "verified_at", "started_at", "entered_at")
 DATES = ("collection_date", "window_from", "window_to", "budget_date")
 ORDER = (TABLE_SOURCES, TABLE_FETCHES, TABLE_ITEMS, TABLE_MATCHES, TABLE_CLUSTERS, TABLE_COVERAGE)
+MANIFEST_FIELDS = ("news_run",) + tuple(k for k in FIELDS[TABLE_RUNS] if k != "manifest_sha256")
+
+
+def manifest_sha(row: Dict[str, Any]) -> str:
+    """R4 of 47b6fc8d: one hash over every other run-row field, normalised as read back."""
+    return rc.sha_text(json.dumps([rc._norm(row.get(k)) for k in MANIFEST_FIELDS], separators=(",", ":")))
 
 
 class Stop(RuntimeError):
@@ -442,7 +449,8 @@ def _retry_after(v: Optional[str], now: _dt.datetime) -> Optional[int]:
         return None
     v = str(v).strip()
     if re.fullmatch(r"[0-9]+", v):
-        return int(v)
+        digits = v.lstrip("0") or "0"                 # never int() of an unbounded string (R3 of 47b6fc8d)
+        return int(digits) if len(digits) <= 5 else 10 ** 6
     try:
         t = email.utils.parsedate_to_datetime(v)
     except (TypeError, ValueError, IndexError):
@@ -664,31 +672,33 @@ def sql_known(project: str, dataset: str, day: str) -> str:
 
 
 def verify_origin(rq: Callable[[str], List[Dict[str, Any]]], project: str, dataset: str, run: str) -> bool:
-    """An origin run is proof of a commit only when it has ONE run row whose report matches its SHA-256, whose pins are
-    this version's, whose bound-list SHA-256 and count are those of its coverage rows, and whose digests equal every
-    evidence table of the run as read back now (R4 of 2570e70b and 30e27797)."""
+    """An origin run is proof of a commit only when it has ONE run row whose manifest hash and report hash match,
+    whose pins are this version's, whose bound-list SHA-256 and count are those of its coverage rows, and whose digests
+    equal every evidence table of the run as read back now (R4 of 2570e70b, 30e27797 and 47b6fc8d). A read that FAILS
+    is not evidence of damage: it is raised, so the run stops before publishing instead of recording a duplicate."""
+    if not _RUN.fullmatch(run or ""):
+        return False                                  # a stored run id this collector never writes
+    man = rq(sql_readback(project, dataset, TABLE_RUNS, run))
+    tables = {t: rq(sql_readback(project, dataset, t, run)) for t in ORDER} if len(man) == 1 else {}
     try:
-        man = rq(sql_readback(project, dataset, TABLE_RUNS, run))
         if len(man) != 1:
             return False
         m = man[0]
+        if manifest_sha(m) != str(m.get("manifest_sha256")):
+            return False
         report = m.get("report")
         if not isinstance(report, str) or rc.sha_text(report) != str(m.get("report_sha256")):
             return False
         if str(m.get("news_sha256")) != NEWS_SHA256 or str(m.get("sources_sha256")) != SOURCES_SHA256:
             return False
         digests = json.loads(str(m.get("digests")))
-        coverage: List[Dict[str, Any]] = []
         for t in ORDER:
-            back = rq(sql_readback(project, dataset, t, run))
             d = digests.get(t) or {}
-            if str(d.get("rows")) != str(len(back)) or d.get("sha256") != rc.rows_digest(back, FIELDS[t]):
+            if str(d.get("rows")) != str(len(tables[t])) or d.get("sha256") != rc.rows_digest(tables[t], FIELDS[t]):
                 return False
-            if t == TABLE_COVERAGE:
-                coverage = back
-        names = sorted(str(c.get("symbol")) for c in coverage)
+        names = sorted(str(c.get("symbol")) for c in tables[TABLE_COVERAGE])
         return rc.sha_text("\n".join(names)) == str(m.get("bound_sha256")) and str(m.get("bound_names")) == str(len(names))
-    except Exception:  # noqa: BLE001 - anything unreadable is no proof
+    except (Stop, ValueError, TypeError, KeyError, AttributeError):   # stored data that does not verify
         return False
 
 
@@ -825,7 +835,7 @@ def run(session: Any, project: str, dataset: str, location: str, token: str, reg
         others = open_reservations(rq(sql_ledger_runs(project, dataset, collection_date)), run_id_)
         fresh = plan_budget(user_fn(), len(names), collection_date)
         guard_room = fresh["guard"] - fresh["used_before"] - others
-        if total > budget["ceiling"] or budget["reserve"] > guard_room:
+        if total > min(budget["ceiling"], fresh["ceiling"]) or budget["reserve"] > guard_room:
             _ledger(session, project, dataset, location, run_id_,
                     [{"news_run": run_id_, "budget_date": collection_date, "entry": "release",
                       "calls": -budget["reserve"], "recorded": write, "entered_at": rc._stamp(now_fn())}], gh_run)
@@ -879,7 +889,13 @@ def run(session: Any, project: str, dataset: str, location: str, token: str, reg
     for key in chosen:
         for origin in sorted(known.get(key, ())):
             if origin not in verified:
-                verified[origin] = verify_origin(rq, project, dataset, origin)
+                try:
+                    verified[origin] = verify_origin(rq, project, dataset, origin)
+                except Stop:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - the archive could not be read: nothing is published
+                    raise Stop("the origin evidence cannot be read, so it is not verified: nothing is published "
+                               "(the calls already made stay charged)") from exc
             if verified[origin]:
                 trusted.add(key)
                 break
@@ -949,6 +965,7 @@ def publish(session: Any, project: str, dataset: str, location: str, res: Dict[s
            "report_sha256": rc.sha_text(text), "digests": json.dumps(digests, sort_keys=True, separators=(",", ":")),
            "news_sha256": NEWS_SHA256, "sources_sha256": SOURCES_SHA256, "script_version": __version__,
            "code_commit": rh._env("GITHUB_SHA") or None, "run_id": gh_run or None}
+    row["manifest_sha256"] = manifest_sha(row)
     asd.load(session, project, dataset, location, TABLE_RUNS, None, [row], gh_run, schema=SCHEMAS[TABLE_RUNS],
              disposition="WRITE_APPEND")
     back = rq(sql_readback(project, dataset, TABLE_RUNS, run_id_))
