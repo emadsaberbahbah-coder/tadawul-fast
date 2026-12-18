@@ -2,6 +2,16 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.193 (2026-12-18) -- THE PAPER RECOMMENDATIONS 1.2.2
+#
+# v1.1.193: run tests/test_paper_recommendations.py and ChatGPT's review suites
+# (tests/test_paper_recommendations_review.py, test_paper_lifecycle_45b.py,
+# test_paper_publication_45b4e3e6.py, test_paper_rank_review.py and the
+# 4b21f4ee and 8b4b15e3 rechecks) with the portfolio
+# evidence suite (NEW scripts/paper_recommendations.py 1.2.2 and the workflow
+# paper_recommendations.yml: every buy the page gives held four weeks on the
+# portfolio-evidence calendar and measured against SPY and RSP; ChatGPT's P1
+# ruling of 18 Dec 2026. Read only; nothing live reads it).
 # VERSION 1.1.192 (2026-12-18) -- RESEARCH TRACK A AND REGISTRY 1.0.4
 #
 # v1.1.192: run tests/test_research_track_a.py with the research identity
@@ -2108,6 +2118,16 @@ jobs:
             tests/test_research_reference.py \
             tests/test_research_identity.py \
             tests/test_portfolio_evidence.py \
+            tests/test_paper_recommendations.py \
+            tests/test_paper_recommendations_review.py \
+            tests/test_paper_lifecycle_45b.py \
+            tests/test_paper_publication_45b4e3e6.py \
+            tests/test_paper_rank_review.py \
+            tests/test_paper_endpoint_evidence_4b21f4ee.py \
+            tests/test_paper_freeze_4b21.py \
+            tests/test_paper_rank_consistency_4b21.py \
+            tests/test_paper_halt_rotation_8b4b15e3.py \
+            tests/test_restore_8b4.py \
             tests/test_research_track_a.py \
             tests/test_track_a_review_1286.py \
             tests/test_track_a_signal_review.py \
