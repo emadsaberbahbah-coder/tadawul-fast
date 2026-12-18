@@ -1,4 +1,4 @@
-"""scripts/research_volume.py 1.0.0 - step 4: dollar volume as traded and the monthly eligibility of MAIN and WIDE.
+"""scripts/research_volume.py 1.1.0 - step 4: dollar volume as traded and the monthly eligibility of MAIN and WIDE.
 
 V1  the ratio: exact fraction from the text, equal to the stored numbers; anything else is unreadable
 V2  the plan of a code: coverage unknown, applied, future, same day, unconfirmed, unreadable, several events
@@ -368,8 +368,48 @@ class Archive:
             res.append({"f": f, "security_id": sid, "tier": self.tier_of(sid), "codes": sorted({r["symbol"] for r in w}),
                         "n_valid": n,
                         "first_d": w[0]["date"], "close_f": on[0]["close"] if on else None, "upto_f": upto,
-                        "naive": naive, "reason": reason, "obs": w})
+                        "naive": naive, "reason": reason, "obs": w,
+                        "vol_f": on[0]["volume"] if on else None})
+        # as the SQL: DENSE_RANK over the candidates by formation close and stored volume
+        keys = sorted({(w["close_f"], w["vol_f"]) for w in res if w["reason"] == "candidate"})
+        for w in res:
+            w["dgroup"] = keys.index((w["close_f"], w["vol_f"])) + 1 if w["reason"] == "candidate" else None
         return res
+
+    def dup_pairs(self, f):
+        """Query C as the SQL does it: candidates with the same formation-date close and stored volume, then their
+        picked observations joined by session, counted apart."""
+        cands = [w for w in self.windows(f) if w["reason"] == "candidate"]
+        out = []
+        cols = ("open", "high", "low", "close", "volume")
+        for a in cands:
+            for b in cands:
+                if not a["security_id"] < b["security_id"]:
+                    continue
+                fa = [o for o in a["obs"] if o["date"] == f][0]
+                fb_ = [o for o in b["obs"] if o["date"] == f][0]
+                if (fa["close"], fa["volume"]) != (fb_["close"], fb_["volume"]):
+                    continue
+                by_b = {o["date"]: o for o in b["obs"]}
+                n = eq = mm = ind = 0
+                fs = False
+                for x in a["obs"]:
+                    y = by_b.get(x["date"])
+                    if y is None:
+                        continue
+                    n += 1
+                    fs = fs or x["date"] == f
+                    diff = any(x.get(c) is not None and y.get(c) is not None and x.get(c) != y.get(c) for c in cols)
+                    gap = any(x.get(c) is None or y.get(c) is None for c in cols)
+                    if diff:
+                        mm += 1
+                    elif gap:
+                        ind += 1
+                    else:
+                        eq += 1
+                out.append({"f": f, "s1": a["security_id"], "s2": b["security_id"], "shared": n, "equal": eq,
+                            "mismatch": mm, "indeterminate": ind, "f_shared": fs})
+        return out
 
     def query(self, sql):
         self.sql.append(sql)
@@ -425,6 +465,9 @@ class Archive:
                         out += [{"f": f, "security_id": sid, "symbol": o["symbol"], "date": o["date"],
                                  "close": o["close"], "volume": o["volume"]} for o in w["obs"]]
             return out
+        if "FROM sh GROUP BY f, s1, s2" in sql:                     # the duplicate screen (query C)
+            forms = re.findall(r"DATE '(\d{4}-\d{2}-\d{2})'", sql.split("form AS")[1].split("win AS")[0])
+            return [r for f in forms for r in self.dup_pairs(f)]
         if "FROM dec WHERE reason = 'candidate'" in sql or "reason, tier, COUNT(*) AS n FROM dec" in sql:
             forms = re.findall(r"DATE '(\d{4}-\d{2}-\d{2})'", sql.split("form AS")[1].split("win AS")[0])
             ws = [w for f in forms for w in self.windows(f)]
@@ -434,7 +477,8 @@ class Archive:
                     key = (w["f"], w["reason"], w["tier"])
                     agg[key] = agg.get(key, 0) + 1
                 return [{"f": f, "reason": r, "tier": t_, "n": n} for (f, r, t_), n in sorted(agg.items())]
-            return [{k: v for k, v in w.items() if k not in ("obs", "reason")} for w in ws if w["reason"] == "candidate"]
+            return [{k: v for k, v in w.items() if k not in ("obs", "reason", "vol_f")} for w in ws
+                    if w["reason"] == "candidate"]
         if "SELECT CAST(fb.date AS STRING) AS date FROM" in sql:
             return [{"date": d} for d in SESSIONS]
         raise AssertionError("an unexpected query: " + sql[:160])
@@ -598,12 +642,13 @@ def test_v10_switch_off(monkeypatch, tmp_path):
 # --------------------------------------------------------------------------- V11
 def test_v11_registry_pin_workflow_and_ci():
     assert re.fullmatch(r"[0-9a-f]{64}", rv.check_registry())
-    assert rv.__version__ == "1.0.0"
-    assert '("research_volume", "1.0.0", "research volume")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
+    assert rv.__version__ == "1.1.0"
+    assert '("research_volume", "1.1.0", "research volume")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
     wf = (ROOT / ".github" / "workflows" / "research_volume.yml").read_text()
     assert "TFB_RESEARCH_VOLUME: ${{ vars.TFB_RESEARCH_VOLUME || 'on' }}" in wf
     assert "vars.TFB_RESEARCH_VOLUME_WRITE == 'on'" in wf and "contents: read" in wf and "contents: write" not in wf
-    assert "tests/test_research_volume.py" in (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+    assert "tests/test_research_volume.py" in ci and "tests/test_research_volume_duplicates.py" in ci
 
 
 def test_v11_registry_with_other_numbers_stops(tmp_path):

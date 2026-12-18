@@ -12,6 +12,13 @@
 # v1.1.197: run tests/test_research_consensus.py with the research suites
 # (scripts/research_consensus.py 1.0.0: the provider's earnings calendar kept
 # as it arrived, under config/research_catalysts_v1.json 1.0.0, ruling Q1).
+# VERSION 1.1.196 (2026-12-18) -- THE DUPLICATE SCREEN (RESEARCH BUILD 2)
+#
+# v1.1.196: run tests/test_research_volume_duplicates.py with the research
+# suites (scripts/research_volume.py 1.1.0: the exact duplicate screen of
+# config/research_duplicates_v1.json 1.0.0, treatment A, sensitivities B and C),
+# and ChatGPT's review regressions of 68a46f81
+# (tests/test_research_volume_review_68a46f81.py).
 # VERSION 1.1.195 (2026-12-18) -- THE OFFICIAL-NOTICE INTAKE (BUILD 1)
 #
 # v1.1.195: run tests/test_research_notices.py with the research suites (NEW
@@ -2149,6 +2156,8 @@ jobs:
             tests/test_research_volume_review_7e57754f.py \
             tests/test_research_consensus.py \
             tests/test_research_catalyst_detect.py \
+            tests/test_research_volume_duplicates.py \
+            tests/test_research_volume_review_68a46f81.py \
             tests/test_research_notices.py \
             tests/test_research_notices_review_b6ff8f75.py \
             tests/test_research_notices_review_11967889.py \
