@@ -1,5 +1,34 @@
 # Commit sheet — sel_q4_seal 1.0.0 (18 Dec 2026)
 
+## 1.0.4 and chain_dispatch 1.2.0 — R17, chaining after watchdog syncs
+
+**Why.** ChatGPT ruled on registration (on 369453f1) that the sealer should be chained, with one correction. The problem it solves: a sync that the watchdog starts runs with the workflow token, so it raises no `workflow_run` event. Without a chain:
+- the sealer would not capture after that sync;
+- its 11:47 UTC backstop falls inside the morning sync, so it refuses too;
+- that evening's formation would be `MISSING`.
+
+**What changes.**
+
+- **chain_dispatch 1.2.0.** The `daily_sync.yml` chain now also dispatches `sel_q4_seal.yml` with:
+  - `write=true`, still gated by `TFB_SEL_Q4_SEAL` and `TFB_SEL_Q4_SEAL_WRITE`;
+  - this run's `run_id`;
+  - `run_attempt`. The new placeholder `{run_attempt}` is filled from `GITHUB_RUN_ATTEMPT`. Without an attempt, nothing is started.
+
+  The sealer leaves `NOT_CHAINED`. The other dispatches are unchanged.
+- **sel_q4_seal 1.0.4** adds `--after-run` and `--after-attempt`. A chained run first waits, up to `AFTER_RUN_WAIT_S` (30 min, polling every 20 s), for that exact run and attempt to complete. Only the run's record is read while it waits. It refuses the capture without reading the page when:
+  - a later attempt exists (`UPSTREAM_ATTEMPT_SUPERSEDED`);
+  - the run is another workflow (`UPSTREAM_NOT_THE_SYNC`);
+  - the attempt cannot be read (`UPSTREAM_ATTEMPT_UNKNOWN`);
+  - the run is still incomplete at the end of the wait (`UPSTREAM_NOT_COMPLETE`).
+
+  The seals that are due still run.
+- **Workflow 1.1.0.**
+  - It takes the dispatch inputs `run_id` and `run_attempt`. They reach the shell only through the environment.
+  - The weekday backstop gains 10:47 UTC. That is 05:47 New York in winter and 06:47 in summer, before the 07:30 cutoff in both seasons; the old 11:47 slot is already past the cutoff in summer.
+- **Unchanged:** the cutoff, the deadlines and the protocol.
+
+**Tests.** Ten new R17 cases in `tests/test_sel_q4_seal.py`, and the updated `test_chain_dispatch` cases K2, K6 and K7. All sealer suites and the chain suite: 174 pass.
+
 ## chain_dispatch 1.1.1 — table only
 
 CI's chain test K1 needs every workflow that follows an upstream by `workflow_run` to be listed. It must sit either in `CHAIN` or in `NOT_CHAINED`, with a reason.

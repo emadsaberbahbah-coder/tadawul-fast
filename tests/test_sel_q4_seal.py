@@ -772,3 +772,127 @@ def test_workflow_is_off_by_default_and_writes_only_when_asked():
     assert "🏦 Tadawul Dashboard Advanced Sync" in wf and "cancel-in-progress: false" in wf
     assert re.search(r"permissions:\s*\n\s*contents: read\s*\n\s*actions: read\s*\n\s*\n", wf)
     assert "workflow_dispatch" in wf and "contents: write" not in wf
+
+
+# ------------------------------------------------------------------ R17: a run the sync's chain job starts
+class ChainedSource(FakeSource):
+    """The sync run's record as the chain-started sealer sees it while it waits: `states` in order, the last repeated."""
+
+    def __init__(self, *a, states=(), **kw):
+        super().__init__(*a, **kw)
+        self.states = [dict(RUN, **s) for s in states]
+        self.status_reads = 0
+
+    def run_status(self, run_id):
+        self.status_reads += 1
+        s = self.states.pop(0) if len(self.states) > 1 else self.states[0]
+        return {k: s.get(k) for k in ("id", "path", "status", "conclusion", "run_attempt")}
+
+
+def chained(states, n=20):
+    rows = universe(n, (3,))
+    return ChainedSource([status_grid(len(rows))], [page(rows)], states=states)
+
+
+def run_chained(store, source, clock, when, after, slept):
+    def sleep(s):
+        slept.append(s)
+        clock.t = clock.t + dt.timedelta(seconds=s)
+    clock.set(when)
+    out = io.StringIO()
+    with redirect_stdout(out):
+        rc = sq.run(store, source, proto=PROTO, clock=sq.Clock(clock), write=True, ids=IDS,
+                    registration_path=ROOT / "config" / "sel_q4_lr_01" / "absent.json", after=after, sleep=sleep)
+    return rc, out.getvalue()
+
+
+def test_r17_chained_run_waits_for_its_own_sync_then_captures():
+    clock, slept = FakeClock(EVENING), []
+    store = FakeStore(clock)
+    source = chained([{"status": "in_progress"}, {"status": "in_progress"}, {"status": "completed"}])
+    rc, out = run_chained(store, source, clock, EVENING, (RUN_ID, 1), slept)
+    assert rc == 0 and slept == [sq.AFTER_RUN_POLL_S] * 2 and source.status_reads == 3
+    assert f"upstream sync run {RUN_ID} attempt 1: completed" in out and ": complete - " in out
+    assert len(store.t[sq.TABLE_CAPTURES]) == 1
+
+
+@pytest.mark.parametrize("state,code", [
+    ({"run_attempt": 2}, "UPSTREAM_ATTEMPT_SUPERSEDED"),
+    ({"path": ".github/workflows/other.yml"}, "UPSTREAM_NOT_THE_SYNC"),
+    ({"run_attempt": None}, "UPSTREAM_ATTEMPT_UNKNOWN"),
+    ({"run_attempt": True}, "UPSTREAM_ATTEMPT_UNKNOWN"),
+])
+def test_r17_wrong_upstream_refuses_the_capture_without_reading_the_page(state, code):
+    clock, slept = FakeClock(EVENING), []
+    store = FakeStore(clock)
+    source = chained([dict({"status": "completed"}, **state)])
+    rc, out = run_chained(store, source, clock, EVENING, (RUN_ID, 1), slept)
+    assert rc == 0 and f"capture: not attempted - {code}" in out
+    assert source.reads == 0 and store.t[sq.TABLE_CAPTURES] == [] and slept == []
+
+
+def test_r17_upstream_still_running_after_the_wait_refuses():
+    clock, slept = FakeClock(EVENING), []
+    store = FakeStore(clock)
+    source = chained([{"status": "in_progress"}])
+    rc, out = run_chained(store, source, clock, EVENING, (RUN_ID, 1), slept)
+    assert "capture: not attempted - UPSTREAM_NOT_COMPLETE" in out and source.reads == 0
+    assert sum(slept) >= sq.AFTER_RUN_WAIT_S and sum(slept) <= sq.AFTER_RUN_WAIT_S + sq.AFTER_RUN_POLL_S
+
+
+def test_r17_seals_that_are_due_still_run_when_the_capture_is_refused():
+    clock = FakeClock(EVENING)
+    store, source = FakeStore(clock), good(40, invest=(1, 2))
+    rc, _ = run_at(store, source, clock, EVENING)
+    assert rc == 0
+    slept = []
+    refused = chained([{"status": "completed", "run_attempt": 3}])
+    rc, out = run_chained(store, refused, clock, SEAL_AT, (RUN_ID, 1), slept)
+    assert "UPSTREAM_ATTEMPT_SUPERSEDED" in out and "VALID_ACTIVE" in out
+
+
+@pytest.mark.parametrize("argv", [["--after-run", "123"], ["--after-attempt", "1"], ["--after-run", "x1", "--after-attempt", "1"],
+                                  ["--after-run", "123", "--after-attempt", "0"],
+                                  ["--after-run", "123", "--after-attempt", "1", "--verify-all"]])
+def test_r17_after_arguments_are_checked(monkeypatch, argv):
+    monkeypatch.setenv("TFB_SEL_Q4_SEAL", "on")
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert sq.main(argv, store=object(), source=object()) == 2
+    assert "--after-run and --after-attempt" in out.getvalue()
+
+
+def test_r17_main_passes_the_upstream_to_the_run(monkeypatch):
+    monkeypatch.setenv("TFB_SEL_Q4_SEAL", "on")
+    clock = FakeClock(EVENING)
+    store = FakeStore(clock)
+    source = chained([{"status": "in_progress"}, {"status": "completed"}])
+    slept = []
+    out = io.StringIO()
+    with redirect_stdout(out):
+        rc = sq.main(["--write", "--after-run", RUN_ID, "--after-attempt", "1"], store=store, source=source,
+                     now_fn=clock, sleep=slept.append)
+    assert rc == 0 and slept == [sq.AFTER_RUN_POLL_S] and "attempt 1: completed" in out.getvalue()
+
+
+def test_r17_workflow_takes_the_chain_inputs_and_the_early_backstop():
+    import yaml
+    wf_text = (ROOT / ".github" / "workflows" / "sel_q4_seal.yml").read_text()
+    wf = yaml.safe_load(wf_text)
+    on = wf.get(True) or wf.get("on")
+    form = on["workflow_dispatch"]["inputs"]
+    assert form["run_id"]["type"] == form["run_attempt"]["type"] == "string"
+    assert form["run_id"]["default"] == form["run_attempt"]["default"] == ""
+    assert on["schedule"] == [{"cron": "47 10,11,12,13 * * 1-5"}]
+    assert 'INPUT_RUN_ID: ${{ github.event.inputs.run_id }}' in wf_text
+    assert 'ARGS+=(--after-run "${INPUT_RUN_ID}" --after-attempt "${INPUT_RUN_ATTEMPT}")' in wf_text
+    # the inputs reach the shell only through the environment, never as expressions in the script
+    script = [s for s in wf["jobs"]["seal"]["steps"] if "sel_q4_seal.py" in str(s.get("run", ""))][0]["run"]
+    assert "${{" not in script
+
+
+def test_r17_10_47_utc_is_before_the_cutoff_in_winter_and_summer():
+    cal = sq.Calendar(PROTO)
+    for day in ("2027-01-12", "2027-07-13"):      # a winter and a summer session, Tuesday
+        t = cal.latest_closed(T(f"{day}T10:47:00Z"))
+        assert t is not None and T(f"{day}T10:47:00Z") < cal.cutoff_at(t)
