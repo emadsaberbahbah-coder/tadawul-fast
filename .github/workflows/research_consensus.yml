@@ -1,0 +1,131 @@
+# =============================================================================
+# 🧮 Research Consensus — prospective consensus archiving (catalyst step 2)
+# =============================================================================
+# VERSION 1.0.0 (2026-12-18) -- config/research_catalysts_v1.json 1.0.0 (frozen;
+#       ChatGPT's ruling Q1): an earnings surprise counts only against a
+#       PROVABLE pre-release consensus, "our own archived snapshot captured
+#       before the earliest public earnings release". A day not archived is
+#       lost for good, so archiving starts now.
+# scripts/research_consensus.py v1.0.0 asks the provider's earnings calendar
+#       once a run for report dates from today (New York) to today + 21 days
+#       and keeps the answer as it arrived: its bytes (gzip, base64) with their
+#       SHA-256 and retrieved_at, every US record with its fields as given
+#       (numbers as their exact text), and a run row written last after both
+#       are read back - a refused answer leaves a run row and no snapshot, so
+#       collection failures are on record. DATA ONLY: it decides nothing about
+#       any release, ranks nothing, measures no return, and nothing live reads
+#       what it writes. The log, the summary and the report hold counts only.
+# WRITES: research_consensus_snapshots, research_consensus_rows, then
+#       research_consensus_runs (all append only) - on the schedule, and on a
+#       dispatch only with write=true.
+# SCHEDULE: 03:17 UTC (after the day's after-market releases, before the next
+#       day's before-market ones) and 19:17 UTC (before the same day's
+#       after-market releases), every day. One provider request a run.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User, and the provider's key (EODHD_API_KEY).
+# GATE: armed here (TFB_RESEARCH_CONSENSUS defaults to on); kill with the
+#       repository Variable TFB_RESEARCH_CONSENSUS=off.
+# =============================================================================
+name: 🧮 Research Consensus
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "17 3,19 * * *"
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Load into BigQuery? (default: no — reads the calendar and prints the counts)"
+        required: false
+        default: false
+        type: boolean
+      days:
+        description: "Report dates from today (New York) to today + days (1 to 45; empty = 21)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  archive:
+    name: 🧮 Archive the earnings calendar
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 🧮 Run the archiver
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          EODHD_API_KEY: ${{ secrets.EODHD_API_KEY }}
+          TFB_RESEARCH_CONSENSUS: ${{ vars.TFB_RESEARCH_CONSENSUS || 'on' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+          INPUT_DAYS: ${{ github.event.inputs.days }}
+        run: |
+          ARGS=(--write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            ARGS=()
+            if [[ "${INPUT_WRITE}" == "true" ]]; then
+              ARGS+=(--write)
+            else
+              echo "No write — reading the calendar, loading nothing (tick write=true to load)."
+            fi
+            if [[ -n "${INPUT_DAYS}" ]]; then
+              [[ "${INPUT_DAYS}" =~ ^[0-9]{1,2}$ ]] || { echo "::error::days must be a number"; exit 2; }
+              ARGS+=(--days "${INPUT_DAYS}")
+            fi
+          fi
+          set +e
+          python scripts/research_consensus.py "${ARGS[@]}" 2>&1 | tee research_consensus.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### 🧮 Research Consensus"
+            echo ""
+            echo '```'
+            tail -n 40 research_consensus.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Upload the counts-only report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: research-consensus-${{ github.run_id }}
+          path: research_consensus.json
+          if-no-files-found: ignore
+          retention-days: 30

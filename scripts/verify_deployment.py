@@ -542,6 +542,10 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # bound to the newest complete identity publication. Read only on the research tables; recording only when asked.
     ("research_volume", "1.1.0", "research volume"),
     ("research_notices", "1.0.0", "research notices"),
+    # 2026-12-18 (new script, pinned on arrival): catalyst programme step 2 - the provider's earnings calendar archived
+    # as it arrived, twice a day, so a pre-release consensus can be proven later (config/research_catalysts_v1.json
+    # 1.0.0, Q1). Data only: it ranks nothing, measures no return, reads no live decision and changes none.
+    ("research_consensus", "1.0.0", "research consensus"),
     # 2026-12-17 (new script, pinned on arrival): F1/F2 - the recommendations held as portfolios (four weekly cohorts,
     # 10% slots, sector caps, costs, net dividends) against exposure-matched SPY books, and trial C-3, under the
     # frozen rules of config/portfolio_evidence_v1.json 1.0.1. Research only: the history replay is diagnostic and the
