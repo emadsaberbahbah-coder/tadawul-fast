@@ -539,6 +539,20 @@ def test_l3_the_report_masks_the_portfolio_results_own_warnings_and_error():
 
 
 # ============================================ R: the production leg and run =====
+def names(symbol: str, text: str) -> bool:
+    """True when `text` names `symbol` as a token - the masker's own rule (test_m1b): a code inside a longer number,
+    a decimal or another word is not that code. A bare substring check failed CI on 18 Dec 2026 (run 50226430345):
+    the report's unrounded "duration_ms": 16.336000007777 holds the digits 7777 by chance."""
+    return re.search(r"(?<![A-Za-z0-9_.])" + re.escape(symbol) + r"(?![A-Za-z0-9_]|\.\d)", text) is not None
+
+
+def test_r0_the_leak_check_matches_tokens_not_digits_inside_numbers():
+    assert names("7777", "requested=7777") and names("7777", "[7777.SR]") and names("7777", "'7777',")
+    assert names("QQAA", "no data for QQAA (provider)") and names("7777.SR", "x 7777.SR y")
+    for text in ('"duration_ms": 16.336000007777,', "0.7777", "17777", "77770", "7777.5ms", "XQQAA", "QQAAX"):
+        assert not names("7777", text) and not names("QQAA", text), text
+
+
 READBACK = {"TFB_SYNC_OHLC_PREWRITE": "1", "TFB_SYNC_OHLC_READBACK": "1"}
 
 
@@ -550,7 +564,7 @@ def test_r1_the_10_dec_line_names_no_holding(monkeypatch, public_log):
     assert line.endswith("status=MATCHED | attr(3): [holding], [holding], [holding]"), line
     public = public_log.getvalue() + json.dumps(result.to_dict())
     for symbol in THREE + ["QQAA", "QQBB", "7777"]:
-        assert symbol not in public, symbol
+        assert not names(symbol, public), symbol
     # the names stay where they are private: the workbook's _Run_Log row of the same read-back
     private = [row for row in book.runlog if "[OHLC-READBACK v6.41.0] My_Portfolio" in str(row[5])]
     assert len(private) == 1 and sorted(json.loads(private[0][9])["open_diff_syms"]) == THREE
@@ -636,7 +650,7 @@ def test_r3_the_portfolio_run_leaves_nothing_public_that_names_a_holding(tmp_pat
     assert json.loads(report)["results"][0]["status"] == "success"
     public = log + report + out.out + out.err
     for symbol in THREE + ["QQAA", "QQBB", "7777"]:
-        assert symbol not in public, symbol
+        assert not names(symbol, public), symbol
     assert any(BB in str(row[5]) for row in book.runlog)             # the workbook's own log names what was cleared
     assert sync._HOLDINGS_STATE["whole_run"] is True and BB in sync._HOLDINGS_STATE["forms"]
 
