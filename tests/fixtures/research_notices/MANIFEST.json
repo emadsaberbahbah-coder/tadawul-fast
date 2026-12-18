@@ -66,6 +66,49 @@
       "byte_from": 575084,
       "bytes": 843,
       "sha256": "c183c622e74bf107d8663790e7d9b9ed315975a24b58e1a610bdf354d66742d8"
+    },
+    "meta-8k-ex991.retrieval2.htm": {
+      "source": "sec_filing",
+      "document_id": "0001326801-22-000070:may312022-exhibit991.htm",
+      "parent": "0001326801-22-000070",
+      "cik": "1326801",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680122000070/may312022-exhibit991.htm",
+      "whole": true,
+      "note": "a second retrieval of the same exhibit (18 Dec 2026, later): other bytes - SEC's CDN injects a per-request script - and the same visible text",
+      "bytes": 4776,
+      "sha256": "ca7ca92b776480042418f34b13f265fad31059194abd5994d5a0070727e5782b"
+    },
+    "meta-8k-2022.index.json": {
+      "source": "sec_index",
+      "accession": "0001326801-22-000070",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680122000070/index.json",
+      "whole": true,
+      "bytes": 2095,
+      "sha256": "fe1beb80541643108fafccceae83a3fde4c0d4fc264cc23e527eebd35711d8c6"
+    },
+    "meta-8k-2022.hdr.sgml": {
+      "source": "sec_header",
+      "accession": "0001326801-22-000070",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680122000070/0001326801-22-000070.hdr.sgml",
+      "whole": true,
+      "bytes": 882,
+      "sha256": "bc7881fc4cdb07e147a896e329626aaf6eba9a4cfc6f348224b288d52915d7bb"
+    },
+    "meta-10k-2022.index.json": {
+      "source": "sec_index",
+      "accession": "0001326801-23-000013",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680123000013/index.json",
+      "whole": true,
+      "bytes": 13984,
+      "sha256": "7d238f66828df2d899b99d3c9dd4ba6368474dfb614e1cbf4690b21f6416a400"
+    },
+    "meta-10k-2022.hdr.sgml": {
+      "source": "sec_header",
+      "accession": "0001326801-23-000013",
+      "url": "https://www.sec.gov/Archives/edgar/data/1326801/000132680123000013/0001326801-23-000013.hdr.sgml",
+      "whole": true,
+      "bytes": 861,
+      "sha256": "339ad8c1bc72765a8295e8003f8f85a3a85a79058716fa4ceaddc70c3c9d15e7"
     }
   }
 }

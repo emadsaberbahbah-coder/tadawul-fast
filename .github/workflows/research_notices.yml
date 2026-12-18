@@ -9,6 +9,11 @@
 #       scripts/research_notices.py v1.0.0. It LINKS NOTHING: identity consumes
 #       notices only after a separate reviewed change, and nothing live reads
 #       what it writes. The log, the summary and the report hold counts only.
+#       Revised before merge on ChatGPT's review of b6ff8f75: an SEC document is
+#       kept only with its filing verified (index.json, EDGAR header); a
+#       revision is its visible content; a stored revision is reused only when
+#       proven; search hits are kept PRIVATELY (the run row with write=true, and
+#       a local file the artifact never includes).
 # WRITES (only when asked): research_notice_documents, research_notice_events,
 #       then research_notice_runs (written last, after the rows are read back)
 #       - all append only - and always the counts-only report as an artifact.
@@ -36,7 +41,7 @@ on:
         default: ""
         type: string
       efts:
-        description: "EDGAR full-text search for discovery (hits are listed, not fetched)"
+        description: "EDGAR full-text search for discovery (counts in the report; the hits are kept privately in the run row when write=true)"
         required: false
         default: ""
         type: string

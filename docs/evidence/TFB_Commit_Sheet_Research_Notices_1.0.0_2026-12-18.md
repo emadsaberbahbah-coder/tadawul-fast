@@ -52,10 +52,11 @@ The run never writes `research_identity_notices`, and it links nothing.
 | File | Change |
 |---|---|
 | `.github/workflows/research_notices.yml` | New. Dispatch only, no schedule; recording only with `write=true`. Inputs reach the script through env only. |
-| `tests/fixtures/research_notices/` | Six captured documents and `MANIFEST.json` with their URLs, byte offsets and SHA-256. |
-| `tests/test_research_notices.py` | 23 tests. |
+| `tests/fixtures/research_notices/` | Eleven captured files and `MANIFEST.json` with their URLs, byte offsets and SHA-256: six documents, a second retrieval of the exhibit, and the two filings' `index.json` and EDGAR headers. |
+| `tests/test_research_notices.py` | 65 tests (23 at first, 42 added in review round 1). |
+| `tests/test_research_notices_review_b6ff8f75.py` | ChatGPT's 29 review regressions. |
 | `scripts/verify_deployment.py` | Pin `research_notices 1.0.0`. |
-| `ci.yml` | Header 1.1.195; runs the new test file. |
+| `ci.yml` | Header 1.1.195; runs both notice test files. |
 
 ## The fixtures (captured 18 Dec 2026 through Emad's browser)
 
@@ -73,6 +74,23 @@ The run never writes `research_identity_notices`, and it links nothing.
 - 23 in `tests/test_research_notices.py`.
 - 297 across the research, manifest-pin and workflow-flag suites.
 - 34 in the repository workflow audits.
+
+## Review round 1 — ChatGPT HOLD at b6ff8f75, fixed before merge
+
+ChatGPT's package `TFB_1300_b6ff8f75_review.zip` (SHA-256 `5395b2f6…d0bd631d`) held 29 tests: 2 passed, 27 failed. Its test file is in the repository as `tests/test_research_notices_review_b6ff8f75.py`, with one assertion adapted (below). The three review threads on PR #1300 (P1 retry, P2 announcement date, P2 discovery) fall inside R1, R2 and R4.
+
+| Finding | Fix |
+|---|---|
+| **R1** A retry after an interrupted write published orphan rows as complete; a stored revision was reused on its id alone; `retrieved_at` was not read back. | A stored revision is reused only when proven: stored once; its run row present and matching every row of its run (counts, digests, report); its bytes intact; read by this parser; its content the content just retrieved; its events exactly the events its own bytes give. Anything less stops before any write (a reviewed recovery). `retrieved_at` is in the read-back to the microsecond. The run row names the revisions it reused. |
+| **R2** One SEC window mixed two classes, missed negations, let an earlier name change confirm a later ticker change, took an announcement date as the effective date, ignored cancellations and identical symbols; the class had no span. | One change statement: both symbols in one sentence, or in the next sentence only when it refers back (It, This, Such…). Its class, tense and date must belong to it. A second class, a negation, a retained symbol, a cancellation or identical symbols give no event. The date after *effective* wins; an "On <date>, we announced" date is kept as `announcement_date`. Both tenses or none give no event. The class keeps its span. |
+| **R3** An alert pooled two issues' fields, kept one CUSIP for two, confirmed withdrawn and rescinded alerts, let a correction confirm a proposal, lost the update date and the 31 May announcement date. | A block is one issue: it starts at a company/issue label or a table boundary; a label given twice makes it ambiguous (no event). Current and New CUSIP are read apart with their spans. WITHDRAWN, RESCINDED, REVISED, AMENDED are read; the marker decides `revision_action` only; the block's own prose decides cancelled or proposed. An update's own date is `revision_at`. The announcement date is read from the sentence before the block that names both symbols. |
+| **R4** An empty answer or a refusal page passed as an SEC document; a filing was accepted without verified publication; an inexact EFTS total could read as complete; the hits were lost. | An SEC document is accepted only with its filing verified: listed in the accession's `index.json`, and the EDGAR header (`<accession>.hdr.sgml`) confirming the accession, the CIK, the form, the filing date (`published_at`) and the acceptance time (`accepted_at`, UTC). The served file's own wrapper, when present, must name the file (`document_type`). Empty, blank and refusal pages are rejected. A search is complete only on an exact total (`relation` eq). The hits are kept privately: the run row (`discovered`) and a local file the artifact never includes. |
+
+**Found while fixing (not in the review).** SEC's CDN adds a per-request script to every HTML answer. Two retrievals of Meta's Exhibit 99.1 on 18 Dec gave 5,139 and 4,776 bytes with the same visible text, and `index.json` lists each file 119 bytes shorter than served. A revision keyed on the served bytes would make every retrieval a new revision. The revision is therefore `SHA-256(source|document_id|content_sha256)`, where `content_sha256` is the SHA-256 of the visible text (the whole document for SEC; the alert from its dated line to its end for Nasdaq). The first retrieval's bytes are kept. The second retrieval is a fixture (`meta-8k-ex991.retrieval2.htm`), with the two filings' `index.json` and EDGAR headers.
+
+**The one adapted assertion.** `test_sec_recorded_class_has_exact_span` compared the raw slice of the class span with the decoded class. The fixture's bytes write `Class&#160;A common stock`, so no raw slice can equal `Class A common stock`. The adapted test checks both: the span covers exactly `Class&#160;A common stock`, and `span_text()` reads it back as the stored class.
+
+**Tests after the round:** 94 in the two notice files (65 + 29), every guard checked to fail its own test when removed; 637 across `tests/test_research*.py`; 88 (+4 skipped) in the pin, flag and workflow-audit suites.
 
 ## Not yet
 
