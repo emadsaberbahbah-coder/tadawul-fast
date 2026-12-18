@@ -85,7 +85,7 @@ ChatGPT's package `TFB_1303_f414424d_review.zip` (SHA-256 `df748a48dffed9e8a2ca9
 Such an answer is never stored and never edited. The attempt is recorded only as "the answer carries the credential" and retried within the three-attempt limit. A clean later answer is kept as it arrived.
 
 **R2 · Transport and parsing.**
-- Framing: exactly one Content-Length equal to the bytes read. Or, with no Content-Length, exactly one `Transfer-Encoding: chunked`; http.client checks that framing to the final zero-length chunk and raises IncompleteRead on a cut stream. Anything else is refused. The request asks for `Accept-Encoding: identity`.
+- Framing (as first revised): exactly one Content-Length, or chunked framing checked by http.client. The recheck below replaced this with Content-Length only. The request asks for `Accept-Encoding: identity`.
 - Any exception, including on the context's exit, clears success.
 - `retrieved_at` is sampled the moment the read returns.
 - A JSON object that names a member twice, at any depth, refuses the answer.
@@ -102,3 +102,21 @@ Such an answer is never stored and never edited. The attempt is recorded only as
 New tests (K6): framing (chunked, a length with chunked, two lengths, no framing, a cut chunked stream), the credential in each form, and NULL versus empty text in the digest. K5's corrupt-hash test now injects its fault in the single read.
 
 Every new guard was removed in turn, and each removal failed a test. Two guards are layered behind another check, so removing either alone fails nothing: the ASCII date shape (the calendar check also refuses it) and the byte comparison in the single read (the digest also catches it). The suite gives 87 consensus tests (50 + 26 + 11) and 917 across the research, flag and pin suites.
+
+## Recheck of 20d99556 (ChatGPT HOLD: R1, R2)
+
+ChatGPT's package `TFB_1303_20d99556_review.zip` (SHA-256 `53491d6e9ee0ff44f273ac4f75f16e36ba11c9c075708391c42cb57ba9769211`) is added unchanged as `tests/test_research_consensus_review_20d99556.py` (SHA-256 `e38281a1…`). At 20d99556 it had 9 failing tests and 7 controls; all 16 pass now. R3 was closed at that recheck.
+
+**R1 · One strict decode.**
+- `decode()` is the only JSON decode. It reads numbers as their exact text, so there is no integer conversion and no digit limit. NaN and Infinity are refused, as is any member named twice at any depth.
+- The credential scan and the projection use the same decoded document. A document that cannot be decoded is refused before any scan.
+- The scan checks the raw bytes and every decoded member name and string value, each as it stands and after one URL decode under both conventions (percent, and plus for space; any hex case).
+- The key is matched case-sensitively. The `api_token` parameter name is matched in any case.
+
+**R2 · Content-Length only for 1.0.0.** An answer needs exactly one Content-Length equal to the bytes read and no Transfer-Encoding header at all. A decoded body does not prove complete chunk framing, which ChatGPT's real-wire tests showed. If the provider turns out to answer chunked, every scheduled run will be refused, visibly, in the run table. Strictly verified chunked support would then be a reviewed 1.1.0.
+
+K6 now expects chunked answers to be refused. Two guards are layered behind another check, so removing either alone fails nothing:
+- The raw-byte scan: the decoded walk also sees everything decodable.
+- The early refusal of an undecodable answer: the parser refuses it too.
+
+The suite gives 104 consensus tests (50 + 26 + 16 + 12).

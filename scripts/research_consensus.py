@@ -19,13 +19,14 @@ WHAT: one request a run to the provider's earnings calendar for a window of repo
     - research_consensus_runs: one row a run, written last and read back, carrying the row counts and digests of
       the other two as read back - including a run whose answer was refused, so collection failures are on record.
   An answer is accepted only as a complete HTTP 200 (no Content-Range; exactly one Content-Length equal to the bytes
-  read, or no length and exactly one Transfer-Encoding: chunked; nothing raised, the exit included), that does not
-  carry the credential in any form, and is UTF-8 JSON with no member named twice at any depth, whose top level is an
+  read and no Transfer-Encoding; nothing raised, the exit included), that does not carry the credential in any form
+  (raw or URL-decoded, in the bytes or in the one strict decode ingestion uses), and is UTF-8 JSON with no member named twice at any depth, whose top level is an
   object with the window asked (from/to) and an earnings list of objects. A record without a code, with a padded
   code, or without an ASCII YYYY-MM-DD report date naming a real day is counted as malformed and kept only in the
-  bytes. Revised before merge on ChatGPT's review of f414424d (R1 credential echoes, R2 framing, exits, timing,
-  repeated members and dates, R3 NULL kept apart from empty text, every field required, the run id checked, and
-  the bytes unpacked from the one checked read).
+  bytes. Revised before merge on ChatGPT's reviews of f414424d and 20d99556 (R1 credential echoes in every form and
+  one strict decode shared by scan and projection, R2 Content-Length only, exits, timing, repeated members and dates,
+  R3 NULL kept apart from empty text, every field required, the run id checked, and the bytes unpacked from the one
+  checked read).
 NOT DONE HERE: nothing decides whether a snapshot preceded a release - that needs the release's own time (the EDGAR
   acceptance of the 8-K, the issuer's release) and is the event study's step under the C7 protocol. No basis (GAAP
   or adjusted), fiscal period or currency is inferred: the provider's fields are kept as they are. Nothing is ranked,
@@ -204,14 +205,11 @@ def _stamp(t: _dt.datetime) -> str:
 
 def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetime],
           timeout: float = 120) -> Dict[str, Any]:
-    """One GET. Accepted only as a complete HTTP 200 (review of f414424d, R2):
-      - framing: exactly one Content-Length equal to the bytes read; or, with no Content-Length at all, exactly one
-        Transfer-Encoding: chunked, whose framing http.client checks to the final zero-length chunk (a stream cut
-        short raises IncompleteRead); anything else - no framing header, two lengths, a length with chunked, a
-        Content-Range - is refused;
-      - nothing raised anywhere, the context's exit included;
-      - not over MAX_BYTES.
-    retrieved_at is sampled the moment the read returns. The address is never returned: it carries the key."""
+    """One GET. Accepted only as a complete HTTP 200 (reviews of f414424d and 20d99556, R2): exactly one Content-Length
+    equal to the bytes read and no Transfer-Encoding header at all (chunked framing is refused in 1.0.0: a decoded
+    body does not prove complete chunk framing); no Content-Range; nothing raised anywhere, the context's exit
+    included; not over MAX_BYTES. retrieved_at is sampled the moment the read returns. The address is never
+    returned: it carries the key."""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json",
                                                "Accept-Encoding": "identity"})
     http, raw, ok, at = None, b"", False, None
@@ -229,7 +227,7 @@ def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetim
             except IncompleteRead as exc:
                 raw, partial = exc.partial, True
             at = _stamp(now_fn())                                  # the instant the last byte was read
-            framed = (lengths == [str(len(raw))] and not codings) or (not lengths and codings == ["chunked"])
+            framed = lengths == [str(len(raw))] and not codings   # 1.0.0: one matching length, no transfer coding
             ok = http == 200 and not partial and len(raw) <= MAX_BYTES and framed
     except Exception as exc:  # noqa: BLE001 - only the status code is kept (an error's text can carry the address)
         ok = False                                                 # an exception anywhere, the exit included
@@ -238,25 +236,28 @@ def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetim
     return {"http": http, "body": raw if ok else b"", "ok": ok, "retrieved_at": at or _stamp(now_fn())}
 
 
-def carries_secret(body: bytes, token: str) -> bool:
-    """R1: the answer carries the credential - raw, URL-encoded, as an echoed api_token parameter, or (after JSON
-    decoding, which undoes escapes) inside any member name or string value. Such an answer is never stored."""
+def _forms(x: str) -> List[str]:
+    """A text as it stands and after one URL decode under each convention (percent, and plus for space)."""
+    return [x, urllib.parse.unquote(x), urllib.parse.unquote_plus(x)]
+
+
+def carries_secret(body: bytes, token: str, doc: Any) -> bool:
+    """R1 (reviews of f414424d and 20d99556): the answer carries the credential - in the raw bytes as they stand or
+    after one URL decode (either convention, any hex case), or as an echoed api_token parameter; or, in the ONE
+    strict decode that ingestion itself uses (`doc`, from decode()), inside any member name or string value as it
+    stands or after one URL decode. The key is matched case-sensitively; the parameter name in any case."""
     if not token:
         return False
-    forms = {token, urllib.parse.quote(token, safe=""), urllib.parse.quote_plus(token)}
-    if any(f.encode("utf-8") in body for f in forms) or b"api_token" in body.lower():
+    text = body.decode("utf-8", "replace")
+    if any(token in f or "api_token" in f.lower() for f in _forms(text)):
         return True
-    try:
-        doc = json.loads(body.decode("utf-8"), object_pairs_hook=lambda pairs: pairs)
-    except (UnicodeDecodeError, ValueError):
-        return False
 
     def walk(x: Any) -> bool:
         if isinstance(x, str):
-            return token in x or "api_token" in x.lower()
+            return any(token in f or "api_token" in f.lower() for f in _forms(x))
+        if isinstance(x, dict):
+            return any(walk(k) or walk(v) for k, v in x.items())
         if isinstance(x, list):
-            if x and all(isinstance(e, tuple) and len(e) == 2 for e in x):      # an object's pairs
-                return any(walk(k) or walk(v) for k, v in x)
             return any(walk(e) for e in x)
         return False
     return walk(doc)
@@ -300,16 +301,24 @@ def _calendar_day(v: Any) -> bool:
     return True
 
 
-def parse_answer(body: bytes, start: str, end: str) -> Dict[str, Any]:
-    """The answer read: {records, us, counts} or a refusal {refused: reason}. Numbers stay their exact text."""
+def decode(body: bytes) -> Tuple[Any, Optional[str]]:
+    """The one strict decode (R1): UTF-8, numbers as their exact text (no integer conversion, so no digit limit), no
+    NaN or Infinity, no member named twice at any depth. (document, None) or (None, reason)."""
     try:
         text = body.decode("utf-8")
-        doc = json.loads(text, parse_float=Num, parse_int=Num, parse_constant=_reject_constant,
-                         object_pairs_hook=_pairs)
+        return json.loads(text, parse_float=Num, parse_int=Num, parse_constant=_reject_constant,
+                          object_pairs_hook=_pairs), None
     except _Repeated:
-        return {"refused": "a JSON object names a member twice"}
-    except (UnicodeDecodeError, ValueError):
-        return {"refused": "not UTF-8 JSON"}
+        return None, "a JSON object names a member twice"
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        return None, "not UTF-8 JSON"
+
+
+def parse_answer(body: bytes, start: str, end: str) -> Dict[str, Any]:
+    """The answer read: {records, us, counts} or a refusal {refused: reason}. Numbers stay their exact text."""
+    doc, why = decode(body)
+    if why:
+        return {"refused": why}
     if not isinstance(doc, dict) or not isinstance(doc.get("earnings"), list):
         return {"refused": "not an object with an earnings list"}
     if doc.get("from") != start or doc.get("to") != end:
@@ -383,7 +392,11 @@ def collect(token: str, start: str, end: str, opener: Callable[..., Any], sleep:
         if not got["ok"]:
             attempts.append({"http": got["http"], "outcome": "not a complete HTTP 200"})
             continue
-        if carries_secret(got["body"], token):
+        doc, why = decode(got["body"])
+        if why:
+            attempts.append({"http": got["http"], "outcome": why})          # not fully inspectable: refused
+            continue
+        if carries_secret(got["body"], token, doc):
             attempts.append({"http": got["http"], "outcome": "the answer carries the credential"})
             continue                                     # never stored, never edited: retried within the limit
         read = parse_answer(got["body"], start, end)
