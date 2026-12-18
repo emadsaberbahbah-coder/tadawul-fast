@@ -2050,6 +2050,7 @@ jobs:
             tests/test_bars_live_clock.py \
             tests/test_january_test_seal.py \
             tests/test_research_history.py \
+            tests/test_history_settlement_review.py \
             tests/test_research_registry.py \
             tests/test_score_v6_protocol.py \
             tests/test_score_v6_shadow.py \

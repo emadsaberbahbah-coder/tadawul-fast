@@ -143,13 +143,6 @@ class Store:
         self.loads.append(table)
         return len(rows)
 
-    def _unreadable(self):
-        out = {}
-        for r in self.tables.get(rh.TABLE_FETCHES, []):
-            if r["status"] == "unreadable":
-                out.setdefault((r["track"], r["symbol"]), []).append(r.get("answer_sha256"))
-        return out
-
     def run_query(self, session, project, location, sql):
         self.queries.append(sql)
         if self.silent:
@@ -159,13 +152,20 @@ class Store:
         syms = [r for r in self.tables.get(rh.TABLE_SYMBOLS, []) if r["track"] == "stock"]
         done = sorted({(r["track"], r["symbol"]) for r in self.tables.get(rh.TABLE_FETCHES, [])
                        if r["status"] in ("ok", "no_data")})
-        settled = sorted(k for k, v in self._unreadable().items() if len(v) >= rh.SETTLE_UNREADABLE
-                         and len(set(v)) == 1 and None not in v and k not in set(done))
-        if "status = 'unreadable'" in sql:                                     # v1.0.2: the settled names
-            assert "GROUP BY track, symbol HAVING COUNT(*) >= 2" in sql and rh.TABLE_FETCHES in sql
-            if sql.startswith("SELECT COUNT(*) AS n FROM"):
-                return [{"n": str(len([k for k in settled]))}]
-            return cut([{"track": tr, "symbol": sy} for tr, sy in settled])
+        if "status = 'unreadable'" in sql:
+            # Exercise the grouping and ordering rather than duplicating the policy in this fake.
+            import sqlite3
+            db = sqlite3.connect(":memory:")
+            db.row_factory = sqlite3.Row
+            try:
+                table = "`p.d.research_fetches`"
+                names = "track symbol fetch_id status answer_sha256 fetched_at".split()
+                db.execute(f"CREATE TABLE {table} (" + ",".join(names) + ")")
+                db.executemany(f"INSERT INTO {table} VALUES (?,?,?,?,?,?)",
+                               [[r.get(n) for n in names] for r in self.tables.get(rh.TABLE_FETCHES, [])])
+                return [dict(row) for row in db.execute(sql.replace("COUNTIF(", "SUM("))]
+            finally:
+                db.close()
         if sql.startswith("SELECT COUNT(*) AS n FROM (SELECT DISTINCT track, symbol"):
             assert "status IN ('ok', 'no_data')" in sql and rh.TABLE_FETCHES in sql
             return [{"n": str(len(done))}]
@@ -754,18 +754,22 @@ def test_r25_the_volume_is_described_as_the_provider_gives_it():
 
 
 # --------------------------------------------------------------------------- R22 (1.0.2)
-def test_r22_the_same_unusable_answer_twice_settles_a_name(store, capsys):
-    odd = lambda: FakeSource({"ZQA": '"NA"', "ZQB": '{"error": "x"}'})   # noqa: E731
-    assert store.go(odd(), write=True) == 0                                    # once each: read again
-    second = odd()
-    assert store.go(second, write=True) == 0 and second.read() == ["ZQA", "ZQB"]
+def test_r22_the_same_unusable_answer_twice_stays_outstanding(store, capsys, monkeypatch):
+    odd = lambda: FakeSource({"ZQA": '"NA"', "ZQB": '{"error": "x"}'})  # noqa: E731
+    assert store.go(odd(), write=True) == 0
+    assert store.go(odd(), write=True) == 0
     capsys.readouterr()
+    monkeypatch.setattr(rh, "RETRY_NAMES_PER_RUN", 1)
     third = odd()
-    assert store.go(third, write=True) == 0 and third.read() == []             # twice, the same bytes: settled
+    assert store.go(third, write=True) == 0 and third.read() == ["ZQA"]
     err = capsys.readouterr().err
-    assert "2 names settled as unreadable (the same unusable answer at least 2 times): not read again" in err
-    assert "nothing left to read" in err and "ZQA" not in err and "ZQB" not in err
-    assert rh.settled_unreadable(None, "p", "d", "US") == {("stock", "ZQA.US"), ("stock", "ZQB.US")}
+    assert "2 repeatedly unreadable" in err and "2 names left" in err
+    # Advance the last attempt for A and verify that B goes first.
+    fetches(store)[-1]["fetched_at"] = rh.stamp(NOW + dt.timedelta(minutes=1))
+    fourth = FakeSource()
+    assert store.go(fourth, write=True) == 0 and fourth.read() == ["ZQB"]
+    fifth = FakeSource()
+    assert store.go(fifth, write=True) == 0 and fifth.read() == ["ZQA"]
 
 
 def test_r22_an_answer_that_changes_is_read_again(store):
