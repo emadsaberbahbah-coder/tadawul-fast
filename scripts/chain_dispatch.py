@@ -5,6 +5,12 @@ scripts/chain_dispatch.py
 TFB CHAIN DISPATCH -- start the next steps after a collector run that a
 workflow (not a person, not a cron) started
 ================================================================================
+v1.1.1 (2026-12-18) [SEL-Q4-NOT-CHAINED]
+  WHY: scripts/sel_q4_seal.py (trial SEL-Q4-LR-01's formation sealer, off by default) follows the sync by
+       workflow_run, and K1 holds every step that follows an upstream either in CHAIN or in NOT_CHAINED with a
+       reason. WHAT: table only - sel_q4_seal.yml is left out on purpose: it is off until the trial is
+       registered, and its own weekday slots run it; whether a sync the watchdog starts should start the sealer is
+       decided with the trial's registration. Nothing this script dispatches changes.
 v1.1.0 (2026-12-08) [SYNC-CHAIN]
   WHY: the gap 1.0.0 named: the sync watchdog (scripts/sync_watchdog.py) starts the full sync with the workflow
        token, so a sync it starts chains nothing either - no Daily Plan refresh, no surface or coverage audit, no
@@ -61,7 +67,7 @@ import sys
 import urllib.request
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 SCRIPT_VERSION = __version__
 
 BOT = "github-actions[bot]"
@@ -111,6 +117,8 @@ NOT_CHAINED: Dict[str, Dict[str, str]] = {
     "daily_sync.yml": {
         "bq_archive.yml": "its own cron and Collector Catch-up start it",
         "release_after_sync.yml": "no dispatch trigger; release_decision_feed.yml's own slots release the feed",
+        "sel_q4_seal.yml": "off until trial SEL-Q4-LR-01 is registered; its own weekday slots run it, and the "
+                           "registration decides whether a sync the watchdog starts starts it",
     },
 }
 

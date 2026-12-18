@@ -671,7 +671,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("collector_catchup", "1.0.0", "collector catch-up"),
     # 2026-12-08 (new script, pinned on arrival): NEW scripts/chain_dispatch.py 1.0.0 [BOT-CHAIN] - a
     # collector run the workflow token started dispatches the steps that follow it (TFB_CHAIN_DISPATCH).
-    ("chain_dispatch", "1.1.0", "chain dispatch"),   # 2026-12-08: 1.1.0 [SYNC-CHAIN] a sync the watchdog started chains the plan and three audits
+    ("chain_dispatch", "1.1.1", "chain dispatch"),   # 2026-12-08: 1.1.0 [SYNC-CHAIN] a sync the watchdog started chains the plan and three audits; 2026-12-18: 1.1.1 table only - sel_q4_seal.yml left out on purpose
     # 2026-11-28 (pin only): 1.12.0 -> 1.13.0 (the upside arm goes through the plan's own cash and sector checks).
     # 2026-11-28 (pin only): 1.13.0 -> 1.14.0 (TFB_PLAN_HONEST enforce: the record holds what lost, the best third first).
     # 2026-12-13 (pin only): 1.35.0 -> 1.35.1 [FILL-NOTE] (a pick bought after its plan day's last run is noted in its own column).

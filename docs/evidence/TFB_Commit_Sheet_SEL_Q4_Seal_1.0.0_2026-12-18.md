@@ -1,5 +1,16 @@
 # Commit sheet — sel_q4_seal 1.0.0 (18 Dec 2026)
 
+## chain_dispatch 1.1.1 — table only
+
+CI's chain test K1 needs every workflow that follows an upstream by `workflow_run` to be listed. It must sit either in `CHAIN` or in `NOT_CHAINED`, with a reason.
+
+`sel_q4_seal.yml` follows the sync, so it now sits in `NOT_CHAINED`:
+- it is off until the trial is registered;
+- its own weekday slots run it;
+- the registration PR decides whether a sync started by the watchdog should also start it.
+
+Nothing that `chain_dispatch` dispatches changes. The pin and the test move to 1.1.1.
+
 ## 1.0.3 — ChatGPT's candidate patch on 93c95f45 (R13–R16)
 
 ChatGPT reviewed 93c95f45 and returned HOLD with a third suite, `tests/test_sel_q4_seal_review_93c95f45.py` (SHA-256 `8d1a559b…`). On 1.0.2, 16 of its 23 cases failed.
