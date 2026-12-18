@@ -2,6 +2,11 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.197 (2026-12-18) -- PROSPECTIVE CONSENSUS ARCHIVING (CATALYST STEP 2)
+#
+# v1.1.197: run tests/test_research_consensus.py with the research suites
+# (scripts/research_consensus.py 1.0.0: the provider's earnings calendar kept
+# as it arrived, under config/research_catalysts_v1.json 1.0.0, ruling Q1).
 # VERSION 1.1.195 (2026-12-18) -- THE OFFICIAL-NOTICE INTAKE (BUILD 1)
 #
 # v1.1.195: run tests/test_research_notices.py with the research suites (NEW
@@ -2137,6 +2142,7 @@ jobs:
             tests/test_research_volume.py \
             tests/test_research_volume_review_c6ae8865.py \
             tests/test_research_volume_review_7e57754f.py \
+            tests/test_research_consensus.py \
             tests/test_research_notices.py \
             tests/test_research_notices_review_b6ff8f75.py \
             tests/test_research_notices_review_11967889.py \
