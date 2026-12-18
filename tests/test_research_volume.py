@@ -368,7 +368,12 @@ class Archive:
             res.append({"f": f, "security_id": sid, "tier": self.tier_of(sid), "codes": sorted({r["symbol"] for r in w}),
                         "n_valid": n,
                         "first_d": w[0]["date"], "close_f": on[0]["close"] if on else None, "upto_f": upto,
-                        "naive": naive, "reason": reason, "obs": w})
+                        "naive": naive, "reason": reason, "obs": w,
+                        "vol_f": on[0]["volume"] if on else None})
+        # as the SQL: DENSE_RANK over the candidates by formation close and stored volume
+        keys = sorted({(w["close_f"], w["vol_f"]) for w in res if w["reason"] == "candidate"})
+        for w in res:
+            w["dgroup"] = keys.index((w["close_f"], w["vol_f"])) + 1 if w["reason"] == "candidate" else None
         return res
 
     def dup_pairs(self, f):
@@ -472,7 +477,8 @@ class Archive:
                     key = (w["f"], w["reason"], w["tier"])
                     agg[key] = agg.get(key, 0) + 1
                 return [{"f": f, "reason": r, "tier": t_, "n": n} for (f, r, t_), n in sorted(agg.items())]
-            return [{k: v for k, v in w.items() if k not in ("obs", "reason")} for w in ws if w["reason"] == "candidate"]
+            return [{k: v for k, v in w.items() if k not in ("obs", "reason", "vol_f")} for w in ws
+                    if w["reason"] == "candidate"]
         if "SELECT CAST(fb.date AS STRING) AS date FROM" in sql:
             return [{"date": d} for d in SESSIONS]
         raise AssertionError("an unexpected query: " + sql[:160])

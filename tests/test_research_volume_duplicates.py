@@ -98,7 +98,8 @@ def test_d3_quarantined_names_are_contenders_never_ranked():
     du = d["counts"]["duplicates"]
     assert du["quarantined"] == 2 and du["could_displace"] == 2 and du["components"] == 1
     # B: the component once, by its alphabetically first canonical code, would take a seat: C would lose its seat
-    assert du["sensitivity_b_changed"] == 2
+    assert du["sensitivity_b_changed_names"] == 2                        # a substitution: two names
+    assert du["at_or_above_cutoff"] == 2
     # C: ranked as is, A and B take both seats - one extra seat for one security
     assert du["sensitivity_c_extra_seats"] == 1
     plain = rv.decide_formation(cands(), (1,), top=2)
@@ -114,21 +115,76 @@ def test_d3_a_quarantined_name_below_the_cutoff_cannot_displace():
 
 
 # --------------------------------------------------------------------------- D4
+def group(*names, g=1, n=63, f="2024-06-28", **more):
+    """The candidates of one formation with their server-side close-and-volume group and valid count."""
+    out = {k: {"security_id": k, "dgroup": g, "n_valid": n} for k in names}
+    for k, (g_, n_) in more.items():
+        out[k] = {"security_id": k, "dgroup": g_, "n_valid": n_}
+    return {f: out}
+
+
 @pytest.mark.parametrize("r", [
     row("A", "Z", 63),                                                  # Z is not a candidate of the formation
     row("B", "A", 63),                                                  # not ordered
     dict(row("A", "B", 63), equal=10),                                  # counts that do not add up
     dict(row("A", "B", 64), equal=64),                                  # more than 63 sessions
     row("A", "B", 63, f="2024-07-31"),                                  # a formation that was not asked
+    row("A", "B", 63, f_shared=False),                                  # both have a formation bar: must be shared
+    row("A", "B", 63, f_shared=None),
+    dict(row("A", "B", 63), shared="63.0"),                             # not a whole number
+    dict(row("A", "B", 63), shared=True),
+    row("A", "B", 62),                                                  # below n1 + n2 - 63 for two full windows
 ])
 def test_d4_pair_rows_are_checked(r):
     with pytest.raises(rv.Stop):
-        rv.check_dup_rows([r], {"2024-06-28": {"A", "B", "C"}})
+        rv.check_dup_rows([r], group("A", "B", C=(2, 63)))
 
 
 def test_d4_a_pair_twice_stops():
     with pytest.raises(rv.Stop):
-        rv.check_dup_rows([row("A", "B", 63), row("A", "B", 63)], {"2024-06-28": {"A", "B"}})
+        rv.check_dup_rows([row("A", "B", 63), row("A", "B", 63)], group("A", "B"))
+
+
+def test_d4_the_shortlist_is_bound_to_the_groups():
+    # three candidates in one group: all three pairs, no fewer
+    rows = [row("A", "B", 63), row("A", "C", 63), row("B", "C", 63)]
+    assert len(rv.check_dup_rows(rows, group("A", "B", "C"))["2024-06-28"]) == 3
+    with pytest.raises(rv.Stop):
+        rv.check_dup_rows(rows[:2], group("A", "B", "C"))
+    # two candidates in different groups cannot be a pair, and need none
+    with pytest.raises(rv.Stop):
+        rv.check_dup_rows([row("A", "B", 63)], group("A", B=(2, 63)))
+    assert rv.check_dup_rows([], group("A", B=(2, 63))) == {"2024-06-28": []}
+    # a group the server did not give stops
+    with pytest.raises(rv.Stop):
+        rv.check_dup_rows([row("A", "B", 63)], group("A", "B", g=None))
+
+
+@pytest.mark.parametrize("n1,n2,shared,ok", [
+    (63, 63, 63, True), (63, 63, 62, False), (50, 50, 37, True), (50, 50, 36, False), (63, 50, 50, True),
+    (63, 50, 51, False), (49, 63, 49, False), (60, 55, 52, True), (60, 55, 51, False),
+])
+def test_d4_overlap_bounds(n1, n2, shared, ok):
+    cs_ = group(A=(1, n1), B=(1, n2))
+    if ok:
+        rv.check_dup_rows([row("A", "B", shared)], cs_)
+    else:
+        with pytest.raises(rv.Stop):
+            rv.check_dup_rows([row("A", "B", shared)], cs_)
+
+
+def test_d4_component_priority_is_the_highest_edge():
+    rows = [row("A", "B", 63), row("B", "C", 40), row("D", "E", 40), row("F", "G", 40)]
+    c = rv.screen_pairs(rows, {k: 1 for k in "ABCDEFG"}, (1,))["counts"]
+    assert (c["high"], c["review"], c["components"], c["components_high"], c["components_review"]) == (1, 3, 3, 1, 2)
+
+
+def test_d4_the_evidence_keeps_every_pair_of_the_universe():
+    rows = [row("A", "B", 63), row("A", "C", 63, mismatch=1), row("B", "C", 30), row("A", "T2", 63)]
+    ev = rv.screen_pairs(rows, TIERS, (1,))["evidence"]
+    assert [(e["s1"], e["s2"], e["classification"], e["priority"], e["component"]) for e in ev] == [
+        ("A", "B", "exact", "high", "A"), ("A", "C", "mismatched", None, None),
+        ("B", "C", "too_few_shared", None, None)]                      # T2 is not in MAIN
 
 
 # --------------------------------------------------------------------------- D5 (the whole run, query C)
@@ -294,3 +350,60 @@ def test_d5_the_query_joins_by_session_first():
     assert "a.close_f = b.close_f AND a.vol_f = b.vol_f AND a.security_id < b.security_id" in sql
     assert all(f"x.{c} != y.{c}" in sql for c in ("open", "high", "low", "close", "volume"))
     assert "portfolio" not in sql.lower() and "holding" not in sql.lower()            # D6: holdings untouched
+
+
+# --------------------------------------------------------------------------- D6 (pair evidence, review of 68a46f81)
+def dup_world():
+    arc = tv.world()
+    ohlc(arc.rows["ZQC.US"])
+    add(arc, "RSH", "ZQH.US", clone(arc.rows["ZQC.US"]))
+    return arc
+
+
+def test_d6_the_pair_evidence_is_written_read_back_and_bound_to_the_run_row(monkeypatch, tmp_path, capsys):
+    arc = dup_world()
+    rc, rep = tv.run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0, capsys.readouterr().err
+    assert [t for t, _ in arc.loads] == [rv.TABLE_SPLITS, rv.TABLE_ELIG, rv.TABLE_DUPS, rv.TABLE_RUNS]
+    dups = arc.loads[2][1]
+    assert len(dups) == 4                                               # two formations x MAIN and WIDE
+    for r in dups:
+        assert (r["s1"], r["s2"], r["classification"], r["priority"], r["component"]) == (
+            "RSC", "RSH", "exact", "high", "RSC")
+        assert (r["shared"], r["equal"], r["mismatch"], r["indeterminate"], r["f_shared"]) == (63, 63, 0, 0, True)
+    run_row = arc.loads[3][1][0]
+    assert run_row["dup_pairs_rows"] == 4
+    assert run_row["dup_pairs_sha256"] == rv.rows_digest(dups, rv.DUP_FIELDS)
+    assert "RSH" not in json.dumps(rep) and "RSH" not in capsys.readouterr().err        # private: counts only
+    c = dupc(elig(arc), tv.FORMS[0], "MAIN")
+    assert (c["components_high"], c["components_review"]) == (1, 0)
+
+
+@pytest.mark.parametrize("fault", ["missing", "changed", "extra"])
+def test_d6_a_pair_row_that_does_not_read_back_leaves_no_run_row(monkeypatch, tmp_path, fault):
+    arc = dup_world()
+    original = arc.query
+
+    def query(sql):
+        rows = original(sql)
+        if rv.TABLE_DUPS in sql and "WHERE x.volume_run" in sql:
+            if fault == "missing":
+                rows = rows[1:]
+            elif fault == "changed":
+                rows[0] = dict(rows[0], priority="review")
+            else:
+                rows = rows + [dict(rows[0], s2="RSZ")]
+        return rows
+
+    arc.query = query
+    rc, _ = tv.run(monkeypatch, arc, tmp_path, "--write")
+    assert rc != 0
+    assert rv.TABLE_RUNS not in [t for t, _ in arc.loads]
+
+
+def test_d6_a_run_without_duplicates_records_zero_pair_rows(monkeypatch, tmp_path):
+    arc = tv.world()
+    rc, _ = tv.run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0 and rv.TABLE_DUPS not in [t for t, _ in arc.loads]
+    run_row = [rows for t, rows in arc.loads if t == rv.TABLE_RUNS][0][0]
+    assert run_row["dup_pairs_rows"] == 0 and run_row["dup_pairs_sha256"] == rv.rows_digest([], rv.DUP_FIELDS)

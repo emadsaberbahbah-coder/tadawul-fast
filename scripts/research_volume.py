@@ -140,6 +140,7 @@ NEAR_DAYS = 40                # calendar days around an event read for its price
 TABLE_RUNS = "research_volume_runs"
 TABLE_SPLITS = "research_volume_splits"
 TABLE_ELIG = "research_eligibility"
+TABLE_DUPS = "research_volume_dup_pairs"
 REF_RAW = "research_reference_raw"
 
 # the registry's numbers (track_b.eligible_at_formation; the file is pinned by its SHA-256)
@@ -184,6 +185,22 @@ SCHEMA_ELIG = [
     _f("clear", _B, "REQUIRED", "no contender: unresolved volume cannot change this membership"),
     _f("decided_at", "TIMESTAMP", "REQUIRED", "when the run decided (UTC)"),
 ]
+SCHEMA_DUPS = [
+    _f("volume_run", _S, "REQUIRED", "the run (research_volume_runs.volume_run)"),
+    _f("formation_date", "DATE", "REQUIRED", "the formation"),
+    _f("universe", _S, "REQUIRED", "MAIN or WIDE"),
+    _f("s1", _S, "REQUIRED", "the first security of the pair (s1 < s2) - private evidence"),
+    _f("s2", _S, "REQUIRED", "the second security of the pair"),
+    _f("shared", _I, "REQUIRED", "sessions on which both have a valid observation"),
+    _f("equal", _I, "REQUIRED", "shared sessions equal in all five values"),
+    _f("mismatch", _I, "REQUIRED", "shared sessions where a value both give differs"),
+    _f("indeterminate", _I, "REQUIRED", "shared sessions with a value missing on either side and no mismatch"),
+    _f("f_shared", _B, "REQUIRED", "the formation date is shared"),
+    _f("classification", _S, "REQUIRED", "exact, indeterminate, mismatched or too_few_shared"),
+    _f("priority", _S, "NULLABLE", "high or review (candidates only)"),
+    _f("component", _S, "NULLABLE", "the component's first security (candidates only)"),
+    _f("decided_at", "TIMESTAMP", "REQUIRED", "when the run decided (UTC)"),
+]
 SCHEMA_RUNS = [
     _f("volume_run", _S, "REQUIRED", "the run's id; its rows carry it"),
     _f("decided_at", "TIMESTAMP", "REQUIRED", "when the run decided (UTC)"),
@@ -197,6 +214,8 @@ SCHEMA_RUNS = [
     _f("splits_sha256", _S, "REQUIRED", "digest of those rows as read back (rows_digest)"),
     _f("eligibility_rows", _I, "REQUIRED", "research_eligibility rows of this run, as read back"),
     _f("eligibility_sha256", _S, "REQUIRED", "digest of those rows as read back (rows_digest)"),
+    _f("dup_pairs_rows", _I, "REQUIRED", "research_volume_dup_pairs rows of this run, as read back"),
+    _f("dup_pairs_sha256", _S, "REQUIRED", "digest of those rows as read back (rows_digest)"),
     _f("complete", _B, "REQUIRED", "every formation and universe decided once, the calendar and inputs complete"),
     _f("clear", _B, "REQUIRED", "the identity run is clear, no input drift and no formation has a contender"),
     _f("registry_sha256", _S, "REQUIRED", "SHA-256 of config/research_registry_v1_0_4.json"),
@@ -207,11 +226,14 @@ SCHEMA_RUNS = [
 SPECS = {
     TABLE_SPLITS: (SCHEMA_SPLITS, None, ["symbol"], "Research volume: every split event checked; append-only"),
     TABLE_ELIG: (SCHEMA_ELIG, None, ["universe"], "Research volume: the monthly eligibility of MAIN and WIDE; append-only"),
+    TABLE_DUPS: (SCHEMA_DUPS, None, ["universe"], "Research volume: the duplicate screen's pairs (private evidence); append-only"),
     TABLE_RUNS: (SCHEMA_RUNS, None, ["identity_run"], "Research volume: one row a run, written last; append-only"),
 }
 # the fields a read-back digest covers (decided_at and volume_run are checked apart)
 SPLIT_FIELDS = ("symbol", "date", "split", "ratio", "coverage", "treatment", "price_match", "bars_day", "diagnostic")
 ELIG_FIELDS = ("formation_date", "universe", "members", "members_sha256", "counts", "clear")
+DUP_FIELDS = ("formation_date", "universe", "s1", "s2", "shared", "equal", "mismatch", "indeterminate", "f_shared",
+              "classification", "priority", "component")
 
 
 class Stop(RuntimeError):
@@ -602,7 +624,7 @@ def decide_formation(cands: Sequence[Dict[str, Any]], tiers: Sequence[int], top:
     above = sum(1 for c in contenders if not full or naive_cut is None or nk(c) >= naive_cut)
     by_id = {c["security_id"]: c for c in pool}
     dup_named = [by_id[x] for x in held if x in by_id]
-    could = sum(1 for c in dup_named if c["median"] is not None and (cut is None or c["median"] >= cut))
+    at_or_above = sum(1 for c in dup_named if c["median"] is not None and (cut is None or c["median"] >= cut))
     # B: each component once, by its alphabetically first canonical code, with that code's own median
     reps = []
     for comp in dup["components"]:
@@ -617,8 +639,11 @@ def decide_formation(cands: Sequence[Dict[str, Any]], tiers: Sequence[int], top:
               "contenders": len(contenders), "contenders_at_or_above_naive_cutoff": above,
               "cutoff_median": frac_text(cut) if cut is not None else None,
               "naive_only": len(naive_ids - got), "as_traded_only": len(got - naive_ids),
-              "duplicates": dict(dup["counts"], quarantined=len(dup_named), could_displace=could,
-                                 sensitivity_b_changed=len(b_ids ^ got), sensitivity_c_extra_seats=extra)}
+              "duplicates": dict(dup["counts"], quarantined=len(dup_named),
+                                 could_displace=len(got - c_sel),           # members lost under C (V2)
+                                 at_or_above_cutoff=at_or_above,
+                                 sensitivity_b_changed_names=len(b_ids ^ got),   # a substitution counts two names
+                                 sensitivity_c_extra_seats=extra)}
     return {"members": members, "contenders": len(contenders), "counts": counts, "clear": not contenders}
 
 
@@ -768,6 +793,7 @@ def sql_candidates(t: rr.Tables, run: str, list_id: str, forms: Sequence[str]) -
     32nd of 63 with zeros)."""
     return f"""WITH {_agg_cte(t, run, list_id, forms)}
 SELECT CAST(f AS STRING) AS f, security_id, tier, TO_JSON_STRING(codes) AS codes, n_valid, first_d, close_f, upto_f,
+       DENSE_RANK() OVER (PARTITION BY f ORDER BY close_f, vol_f) AS dgroup,
        CAST(IF({WINDOW} - n_valid >= {MEDIAN_AT}, BIGNUMERIC '0', dv[OFFSET({MEDIAN_AT - 1} - ({WINDOW} - n_valid))])
             AS STRING) AS naive
 FROM dec WHERE reason = 'candidate' ORDER BY f, security_id"""
@@ -810,26 +836,34 @@ def screen_pairs(rows: Sequence[Dict[str, Any]], tier_of: Dict[str, int], tiers:
     """One formation and universe (D2: only pairs whose two securities are both in the universe). A pair is an exact
     duplicate candidate when it mismatches nowhere, shares the formation date and at least 37 sessions, and every
     shared session is equal; an indeterminate candidate when, the rest holding, a value is missing on a shared
-    session (D1: review, clearance withheld). The candidates' connected components are quarantined (treatment A)."""
-    pairs, counts = [], {"shortlisted": 0, "mismatched": 0, "too_few_shared": 0, "exact": 0, "indeterminate": 0,
-                         "high": 0, "review": 0}
+    session (D1: review, clearance withheld). The candidates' connected components are quarantined (treatment A).
+    evidence: every pair of the universe with its counts, classification, priority and component (private)."""
+    pairs, evidence = [], []
+    counts = {"shortlisted": 0, "mismatched": 0, "too_few_shared": 0, "exact": 0, "indeterminate": 0, "high": 0,
+              "review": 0}
     for r in rows:
         s1, s2 = str(r["s1"]), str(r["s2"])
         if tier_of.get(s1) not in tiers or tier_of.get(s2) not in tiers:
             continue
         counts["shortlisted"] += 1
         shared, mism, ind = int(r["shared"]), int(r["mismatch"]), int(r["indeterminate"])
+        ev = {"s1": s1, "s2": s2, "shared": shared, "equal": int(r["equal"]), "mismatch": mism, "indeterminate": ind,
+              "f_shared": _affirmative(r.get("f_shared")), "priority": None, "component": None}
+        evidence.append(ev)
         if mism:
             counts["mismatched"] += 1
+            ev["classification"] = "mismatched"
             continue
-        if shared < DUP_MIN_SHARED or str(r.get("f_shared")).lower() not in ("true", "1"):
+        if shared < DUP_MIN_SHARED or not ev["f_shared"]:
             counts["too_few_shared"] += 1
+            ev["classification"] = "too_few_shared"
             continue
         kind = "indeterminate" if ind else "exact"
         prio = "high" if shared >= DUP_HIGH else "review"
         counts[kind] += 1
         counts[prio] += 1
-        pairs.append((s1, s2))
+        ev.update(classification=kind, priority=prio)
+        pairs.append((s1, s2, prio))
     parent: Dict[str, str] = {}
 
     def root(x: str) -> str:
@@ -837,7 +871,7 @@ def screen_pairs(rows: Sequence[Dict[str, Any]], tier_of: Dict[str, int], tiers:
             parent[x] = parent[parent[x]]
             x = parent[x]
         return x
-    for a, b in pairs:
+    for a, b, _ in pairs:
         ra, rb = root(a), root(b)
         if ra != rb:
             parent[max(ra, rb)] = min(ra, rb)
@@ -845,25 +879,57 @@ def screen_pairs(rows: Sequence[Dict[str, Any]], tier_of: Dict[str, int], tiers:
     for x in list(parent):
         comps.setdefault(root(x), set()).add(x)
     components = sorted((sorted(c) for c in comps.values()), key=lambda c: c[0])
+    first = {x: c[0] for c in components for x in c}
+    high_comps = {first[a] for a, _, prio in pairs if prio == "high"}
+    for ev in evidence:
+        if ev["priority"]:
+            ev["component"] = first[ev["s1"]]
     counts["components"] = len(components)
-    return {"components": components, "quarantined": {x for c in components for x in c}, "counts": counts}
+    counts["components_high"] = len(high_comps)                  # a component's priority: its highest edge's
+    counts["components_review"] = len(components) - len(high_comps)
+    return {"components": components, "quarantined": set(first), "counts": counts, "evidence": evidence}
 
 
-def check_dup_rows(rows: Sequence[Dict[str, Any]], cand_ids: Dict[str, Set[str]]) -> Dict[str, List[Dict[str, Any]]]:
-    """The pair rows must be pairs of one formation's candidates, each pair once, ordered, with counts that add up."""
-    by: Dict[str, List[Dict[str, Any]]] = {}
+def _affirmative(v: Any) -> bool:
+    return v is True or (isinstance(v, str) and v.lower() == "true")
+
+
+def check_dup_rows(rows: Sequence[Dict[str, Any]], cands_of: Dict[str, Dict[str, Dict[str, Any]]]) -> Dict[str, List[Dict[str, Any]]]:
+    """Query C's result, checked before any classification (review of 68a46f81, V1): every row is two candidates of
+    its formation in the same server-side group of formation close and stored volume, once, ordered; the formation
+    date is affirmatively shared (both have a formation bar); the counts are integers that add up; the shared count
+    lies between n1 + n2 - 63 and min(n1, n2) with both n in [50, 63]; and each formation has exactly the sum of
+    n(n-1)/2 over its groups - so a lost or invented pair stops the run before anything is written."""
+    by: Dict[str, List[Dict[str, Any]]] = {f: [] for f in cands_of}
     seen = set()
     for r in rows:
-        f, s1, s2 = str(r["f"]), str(r["s1"]), str(r["s2"])
-        if f not in cand_ids or s1 not in cand_ids[f] or s2 not in cand_ids[f] or not s1 < s2:
+        f, s1, s2 = str(r.get("f")), str(r.get("s1")), str(r.get("s2"))
+        cs_ = cands_of.get(f)
+        if cs_ is None or s1 not in cs_ or s2 not in cs_ or not s1 < s2:
             raise Stop("a duplicate-screen pair is not two of its formation's candidates")
         if (f, s1, s2) in seen:
             raise Stop("a duplicate-screen pair appears twice")
         seen.add((f, s1, s2))
-        n = [_int(r.get(k)) for k in ("shared", "equal", "mismatch", "indeterminate")]
-        if any(v is None or v < 0 for v in n) or n[0] != n[1] + n[2] + n[3] or n[0] > WINDOW:
-            raise Stop("a duplicate-screen pair's counts do not add up")
-        by.setdefault(f, []).append(r)
+        a, b = cs_[s1], cs_[s2]
+        if a.get("dgroup") is None or a.get("dgroup") != b.get("dgroup"):
+            raise Stop("a duplicate-screen pair is not two candidates of one close-and-volume group")
+        if not _affirmative(r.get("f_shared")):
+            raise Stop("a duplicate-screen pair does not affirm its shared formation date")
+        raw = [r.get(k) for k in ("shared", "equal", "mismatch", "indeterminate")]
+        if any(isinstance(v, bool) or not re.fullmatch(r"\d+", str(v)) for v in raw):
+            raise Stop("a duplicate-screen pair's counts are not whole numbers")
+        n = [int(str(v)) for v in raw]
+        n1, n2 = int(a["n_valid"]), int(b["n_valid"])
+        if n[0] != n[1] + n[2] + n[3] or not (MIN_TRADED <= n1 <= WINDOW and MIN_TRADED <= n2 <= WINDOW) \
+                or not (n1 + n2 - WINDOW <= n[0] <= min(n1, n2)):
+            raise Stop("a duplicate-screen pair's counts are impossible for its two windows")
+        by[f].append(r)
+    for f, cs_ in cands_of.items():
+        sizes: Dict[Any, int] = {}
+        for c in cs_.values():
+            sizes[c.get("dgroup")] = sizes.get(c.get("dgroup"), 0) + 1
+        if len(by[f]) != sum(k * (k - 1) // 2 for k in sizes.values()):
+            raise Stop("the duplicate screen did not return every pair of its formation's shortlist")
     return by
 
 
@@ -1075,7 +1141,8 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
                 raise Stop("a candidate's codes are not its security's")
             got[f][tier_of[sid]] = got[f].get(tier_of[sid], 0) + 1
             c = {"security_id": sid, "symbol": label_of[sid], "tier": tier_of[sid],
-                 "naive": exact_decimal(r.get("naive")), "n_valid": int(r["n_valid"]), "codes": codes}
+                 "naive": exact_decimal(r.get("naive")), "n_valid": int(r["n_valid"]), "codes": codes,
+                 "dgroup": _int(r.get("dgroup"))}
             state = window_state(codes, plans, str(r.get("first_d") or start_of[f]), start_of[f], f)
             if sid in quarantined or state == "unresolved":
                 c["median"] = None
@@ -1089,8 +1156,8 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
             want = {tr: n for (reason, tr), n in reasons[f].items() if reason == "candidate" and n}
             if {tr: n for tr, n in got[f].items() if n} != want:
                 raise Stop("the candidate rows do not equal the independent count of candidates, tier by tier")
-        ids_of = {f: {c["security_id"] for c in cands[f]} for f in batch}
-        dup_rows.update(check_dup_rows(query(sql_dup_pairs(t, run, list_id, batch)), ids_of))
+        dup_rows.update(check_dup_rows(query(sql_dup_pairs(t, run, list_id, batch)),
+                                       {f: {c["security_id"]: c for c in cands[f]} for f in batch}))
     detail: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for i in range(0, len(need), DETAIL_BATCH):
         for r in query(sql_windows(t, run, list_id, need[i:i + DETAIL_BATCH])):
@@ -1113,7 +1180,9 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     out_f = []
     for f in forms:
         for uni, tiers in UNIVERSES.items():
-            d = decide_formation(cands[f], tiers, dup=screen_pairs(dup_rows.get(f, []), tier_of, tiers))
+            scr = screen_pairs(dup_rows.get(f, []), tier_of, tiers)
+            d = decide_formation(cands[f], tiers, dup=scr)
+            d["dup_evidence"] = scr["evidence"]
             excl: Dict[str, int] = {}
             for (reason, tr), n in reasons[f].items():
                 if reason != "candidate" and tr in tiers:
@@ -1244,9 +1313,10 @@ def make_report(res: Dict[str, Any], bound: Dict[str, Any]) -> Dict[str, Any]:
                           "naive_only_max": max((x["counts"]["naive_only"] for x in xs), default=0),
                           "duplicates": {k: sum(int((x["counts"].get("duplicates") or {}).get(k) or 0) for x in xs)
                                          for k in ("shortlisted", "mismatched", "too_few_shared", "exact",
-                                                   "indeterminate", "high", "review", "components", "quarantined",
-                                                   "could_displace", "sensitivity_b_changed",
-                                                   "sensitivity_c_extra_seats")},
+                                                   "indeterminate", "high", "review", "components",
+                                                   "components_high", "components_review", "quarantined",
+                                                   "could_displace", "at_or_above_cutoff",
+                                                   "sensitivity_b_changed_names", "sensitivity_c_extra_seats")},
                           "with_duplicates": sum(1 for x in xs if (x["counts"].get("duplicates") or {}).get("quarantined"))}
                       for u, xs in by_uni.items()},
     }
@@ -1397,8 +1467,14 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
                       "clear": bool(x["clear"]), "decided_at": stamp})
     asd.load(session, project, dataset, location, TABLE_ELIG, None, erows, run_id, schema=SCHEMA_ELIG,
              disposition="WRITE_APPEND")
+    drows = [dict(ev, volume_run=run, formation_date=x["formation_date"], universe=x["universe"], decided_at=stamp)
+             for x in res["formations"] for ev in x.get("dup_evidence", [])]
+    if drows:
+        asd.load(session, project, dataset, location, TABLE_DUPS, None, drows, run_id, schema=SCHEMA_DUPS,
+                 disposition="WRITE_APPEND")
     checked = {}
-    for table, fields, mine in ((TABLE_SPLITS, SPLIT_FIELDS, srows), (TABLE_ELIG, ELIG_FIELDS, erows)):
+    for table, fields, mine in ((TABLE_SPLITS, SPLIT_FIELDS, srows), (TABLE_ELIG, ELIG_FIELDS, erows),
+                                (TABLE_DUPS, DUP_FIELDS, drows)):
         back = rq(sql_readback(project, dataset, table, run, fields))
         if len(back) != len(mine) or any(str(b.get("volume_run")) != run for b in back) \
                 or rows_digest(back, fields) != rows_digest(mine, fields):
@@ -1409,13 +1485,15 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
            "identity_run": bound["identity"]["run"], "bound": btext, "bound_sha256": sha_text(btext), "report": text,
            "report_sha256": sha_text(text), "splits_rows": checked[TABLE_SPLITS][0],
            "splits_sha256": checked[TABLE_SPLITS][1], "eligibility_rows": checked[TABLE_ELIG][0],
-           "eligibility_sha256": checked[TABLE_ELIG][1], "complete": bool(report["complete"]),
+           "eligibility_sha256": checked[TABLE_ELIG][1], "dup_pairs_rows": checked[TABLE_DUPS][0],
+           "dup_pairs_sha256": checked[TABLE_DUPS][1], "complete": bool(report["complete"]),
            "clear": bool(report["clear"]), "registry_sha256": report["registry_sha256"], "script_version": __version__,
            "code_commit": rh._env("GITHUB_SHA") or None, "run_id": run_id or None}
     asd.load(session, project, dataset, location, TABLE_RUNS, None, [row], run_id, schema=SCHEMA_RUNS,
              disposition="WRITE_APPEND")
     verify_run_row(rq(sql_readback(project, dataset, TABLE_RUNS, run, RUN_FIELDS)), row)
-    _out(f"recorded run {run}: {len(srows)} split checks, {len(erows)} formation rows, read back and verified")
+    _out(f"recorded run {run}: {len(srows)} split checks, {len(erows)} formation rows, {len(drows)} duplicate-screen "
+         "pairs, read back and verified")
     return run
 
 
