@@ -95,6 +95,30 @@ Codex raised two findings, both rated P2. Both are now fixed:
 
 Both findings have their own tests; the suite is now 38 tests.
 
+## ChatGPT's review of c6ae8865 (HOLD: 31 of 33 regressions failed)
+
+ChatGPT sent its regression suite as `TFB_1299_c6ae8865_review.zip` (SHA-256 cefafbd5...a7cc4050). The suite is
+`tests/test_research_volume_review_c6ae8865.py` (SHA-256 f14a0fe3...), added unchanged, and CI now runs it. All
+33 cases pass. Each of the 8 cases that pass because the run stops does so for the fault the case tests, not
+because a fixture lacks a field.
+
+| Ref | What was wrong | Fix |
+|---|---|---|
+| R1 | REST nests every element of a repeated field. The window's codes became the inner objects, and two MAIN books lost their members. | The codes are sent as `TO_JSON_STRING(codes)`. They are decoded strictly: a non-empty list of distinct codes, or the run stops. The common reader is not changed. |
+| R2 | The registry was checked by substring, so "1253 bars" passed. The identity publication was not verified. A broken join could produce clear, empty universes. Changed split outcomes cleared against an old identity run. A candidate missing from the mappings became tier 0. | The registry SHA-256 is pinned. The identity report must hash to its `report_sha256`. Its `config_sha256` must equal `research_identity.CONFIG_SHA256`, its report must be complete, and its bound list must be its list. The episode roster must reconcile with the identity report (names, securities, statuses, duplicates, combined) and with the server's count of the names list. Each episode must have a valid interval. Each security must have exactly one canonical or sole code, with a known tier. A combined duplicate must be linked. If the split outcomes changed since the identity run, the run is diagnostic (`drift`) and never clear. A candidate absent from the mappings, or with a different tier, stops the run. The candidate rows must equal the independent per-tier count. |
+| R3 | A duplicated 2:1 event became 4:1. A flat series "confirmed" 101/100. A jump before the last bar confirmed a later event. Corrupt receipts passed. | Every complete code's list must be proved by its accepted pages and its fetch receipt. That means: one accepted page per page index; code, part and HTTP 200; length and SHA-256 per page; strict Base64; strict JSON (no duplicate key, `YYYY-MM-DD` dates only); no repeated date in either list; and the receipt's rows, pages, bytes and SHA-256. Any failure makes the code's coverage unknown. A jump confirms an event only if it can be told from no adjustment (\|ln factor\| above 2%) and the event has a valid observation on each side. A ratio that is not split-like (reduced p/q with min(p, q) > 10: 104/100, 1281/1000, which are spin-offs in the provider's split field) goes to `review` and is never applied. |
+| R4 | A float product could not be recovered as an exact tie, so the wrong security took seat 1,500. MAIN inherited WIDE's exclusions. A code that only filled a gap renamed the security. The calendar was checked by month labels only. Detail rows were not checked. | Dollar volume is exact, built from the shortest decimal text of each stored number: `CAST(CAST(x AS STRING) AS BIGNUMERIC)` in BigQuery and `repr` here (checked in BigQuery: `5.02 x 10,000,000 = 50200000`). Medians are kept and stored as `n/d`. Exclusions are counted per tier and per universe. A security is labelled by its canonical or sole code. Observations must fall inside episode dates. The calendar must hold 252 sessions before the first formation and a session after October 2026. Each formation must appear once in each universe. A window's detail must hold exactly its valid sessions, each once, inside its 63 sessions, from its own codes. |
+| R5 | The run row could follow lost or changed eligibility rows. | The split checks and the eligibility rows are read back by run id and compared by count and digest. Only then is the run row written, carrying those digests and `bound_sha256`. The run row is then read back as well. The artifact says `recorded: true` only after a verified publication. |
+
+The two original tests that change their expectations: V2 (`1.05/1` is now `review`) and V3 (exact decimal source).
+New tests: V2 spin-offs; V3 exact decimal; V6 receipts; and V12, which covers episode dates, five faults in the identity publication, the run-row read-back, the recorded flag, and REST text in the digest.
+Totals: 50 + 33 tests in this PR's two files; 352 across the research suites.
+
+Consequence to report: every split-field spin-off (for example 104/100 in 2019) leaves its code unresolved before
+the event. A large name with a spin-off will therefore be a contender for every formation before that date, which
+withholds clearance. The way out is to bound such a name's median between its two treatments (factor applied or not) and
+treat it as a contender only when that interval straddles the cutoff. This was proposed to ChatGPT, not built.
+
 ## Not yet
 
 - Step 3 (`research_identity`) has not published yet, so this step stops with "an input table is not there yet" until it does.

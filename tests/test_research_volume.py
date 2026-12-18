@@ -11,12 +11,14 @@ V8  one formation: ranking, ties at the last place, contenders withhold clearanc
 V9  the formations: last stored session of each month, December 2004 to October 2026 (263)
 V10 the whole run against a fake archive: binding, coverage, quarantine, a split inside a window, write order
 V11 the registry, the pin, the workflow and CI
+V12 ChatGPT's review of c6ae8865: episode dates, the identity publication verified, the read-back (R1-R5)
 """
 from __future__ import annotations
 
 import base64
 import datetime as dt
 import hashlib
+from decimal import Decimal
 import json
 import re
 import sys
@@ -62,17 +64,28 @@ def test_v2_plan_treatments():
     evs = [ev("2010-01-04", "2/1"), ev("2015-06-01", "1/20"), ev("2018-03-01", "1.05/1"),
            ev("2020-05-01", "3/2", raw_ok=False), ev("2026-12-17", "2/1"), ev("2027-01-15", "4/1")]
     p = rv.plan_code(evs, "complete", "2026-12-17", confirmed={"2010-01-04", "2015-06-01", "2020-05-01"})
-    assert p["treatments"] == {"2010-01-04": "applied", "2015-06-01": "applied", "2018-03-01": "unconfirmed",
+    assert p["treatments"] == {"2010-01-04": "applied", "2015-06-01": "applied", "2018-03-01": "review",
                                "2020-05-01": "unreadable", "2026-12-17": "same_day", "2027-01-15": "future"}
     assert p["steps"] == [("2010-01-04", F(2)), ("2015-06-01", F(1, 20))]
     assert p["unresolved_before"] == "2026-12-17"          # the same-day event leaves everything before it open
 
 
 def test_v2_plan_unconfirmed_event_opens_only_the_sessions_before_it():
-    p = rv.plan_code([ev("2010-01-04", "2/1"), ev("2018-03-01", "1.05/1")], "complete", "2026-12-17",
+    p = rv.plan_code([ev("2010-01-04", "2/1"), ev("2018-03-01", "3/2")], "complete", "2026-12-17",
                      confirmed={"2010-01-04"})
-    assert p["unresolved_before"] == "2018-03-01"
+    assert p["treatments"]["2018-03-01"] == "unconfirmed" and p["unresolved_before"] == "2018-03-01"
     assert rv.factor_at(p["steps"], "2019-01-02") == 1 and rv.factor_at(p["steps"], "2009-12-31") == 2
+
+
+def test_v2_spin_offs_in_the_split_field_go_to_review():
+    """R3: the provider's split field carries spin-offs as ratios (104/100, 1281/1000); their volume treatment is
+    not documented, so they are never applied - every session before them is unresolved."""
+    assert rv.split_like(F(2)) and rv.split_like(F(3, 2)) and rv.split_like(F(1, 20)) and rv.split_like(F(11, 10))
+    assert not rv.split_like(F(104, 100)) and not rv.split_like(F(1281, 1000)) and not rv.split_like(F(101, 100))
+    p = rv.plan_code([ev("2019-02-26", "104/100"), ev("2021-08-02", "1/8")], "complete", "2026-12-17",
+                     confirmed={"2019-02-26", "2021-08-02"})
+    assert p["treatments"] == {"2019-02-26": "review", "2021-08-02": "applied"}
+    assert p["unresolved_before"] == "2019-02-26" and p["steps"] == [("2021-08-02", F(1, 8))]
 
 
 # --------------------------------------------------------------------------- V3
@@ -80,8 +93,8 @@ def test_v3_nvda_like_ten_for_one():
     steps = [("2024-06-10", F(10))]
     pre = rv.as_traded(1208.88, 412386000.0, rv.factor_at(steps, "2024-06-07"))
     post = rv.as_traded(121.79, 313434100.0, rv.factor_at(steps, "2024-06-10"))
-    assert pre == F(1208.88) * F(412386000.0) / 10 and float(pre) == pytest.approx(1208.88 * 41238600, rel=1e-12)
-    assert post == F(121.79) * F(313434100.0)
+    assert pre == F("1208.88") * F("412386000") / 10 and float(pre) == pytest.approx(1208.88 * 41238600, rel=1e-12)
+    assert post == F("121.79") * F("313434100")
     naive = 1208.88 * 412386000.0
     assert naive / float(pre) == pytest.approx(10.0)
 
@@ -92,6 +105,17 @@ def test_v3_aapl_like_four_for_one_and_a_reverse_split():
     assert rv.factor_at(steps, "2021-01-04") == F(1, 10)
     assert rv.factor_at(steps, "2023-02-01") == 1
     assert rv.as_traded(2.0, 100.0, F(1, 10)) == 2000          # a reverse split: fewer shares were stored
+
+
+def test_v3_exact_decimal_source():
+    """R4: equal decimal products are equal - 5.02 x 10,000,000 and 50.20 x 1,000,000 - whatever binary noise the
+    floats carry, and a REST cell's 17-digit text names the same float."""
+    assert rv.as_traded(5.02, 10_000_000.0, F(1)) == rv.as_traded(50.2, 1_000_000.0, F(1)) == 50_200_000
+    assert rv.stored_number("5.0199999999999996") == F("5.02") == rv.stored_number(5.02)
+    assert rv.stored_number("1e+21") == 10 ** 21 and rv.exact_decimal("50200000.000") == 50_200_000
+    for bad in ("nan", "inf", None, True, "1,5"):
+        with pytest.raises(rv.Stop):
+            rv.stored_number(bad)
 
 
 # --------------------------------------------------------------------------- V4
@@ -157,15 +181,51 @@ def b64(obj):
     return base64.b64encode(json.dumps(obj).encode()).decode()
 
 
+def page_of(sym, fetch, obj, page=0, **over):
+    """An accepted archived page with its receipt fields, as research_reference 1.0.1 stores it."""
+    body = json.dumps(obj).encode()
+    row = {"fetch_id": fetch, "part": "splits", "key": sym, "page": page, "attempt": 1, "http": 200,
+           "outcome": "accepted", "body_b64": base64.b64encode(body).decode(), "body_bytes": len(body),
+           "body_sha256": hashlib.sha256(body).hexdigest()}
+    row.update(over)
+    return row
+
+
+def receipt_of(sym, pages_):
+    bodies = [base64.b64decode(p["body_b64"]) for p in pages_]
+    n = sum(len(json.loads(b)) for b in bodies)
+    return {"status": "ok", "part": "splits", "key": sym, "http": 200, "rows": n, "pages": len(bodies),
+            "answer_bytes": sum(len(b) for b in bodies), "answer_sha256": rv._answer_sha(bodies)}
+
+
 def test_v6_raw_answer_must_equal_the_stored_events():
     events = {"ZQA.US": [{"date": "2024-06-10", "split": "10/1"}], "ZQB.US": [{"date": "2020-08-31", "split": "4/1"}]}
     fetch = {"ZQA.US": "sp-a", "ZQB.US": "sp-b"}
-    raw = [{"fetch_id": "sp-a", "page": 0, "body_b64": b64([{"date": "2024-06-10", "split": "10/1"}])},
-           {"fetch_id": "sp-b", "page": 0, "body_b64": b64([{"date": "2020-08-31", "split": "4/1.000"}])}]
+    raw = [page_of("ZQA.US", "sp-a", [{"date": "2024-06-10", "split": "10/1"}]),
+           page_of("ZQB.US", "sp-b", [{"date": "2020-08-31", "split": "4/1.000"}])]
     assert rv.check_raw(events, fetch, raw) == {"ZQA.US"}
     assert rv.check_raw(events, fetch, raw[:1]) == {"ZQA.US"}                 # no raw page: not confirmed
     assert rv.raw_events(base64.b64encode(b"{}").decode()) is None
     assert rv.raw_events("@@") is None
+
+
+def test_v6_the_fetch_receipt_must_agree():
+    """R3: the fetch row's rows, pages, bytes and SHA-256 must be the pages'; a rejected attempt beside the accepted
+    page is not read; a second accepted page 0 or a missing page 1 fails."""
+    obj = [{"date": "2024-06-10", "split": "10/1"}]
+    good = page_of("ZQA.US", "sp-a", obj)
+    events = {"ZQA.US": obj}
+    rec = {"sp-a": receipt_of("ZQA.US", [good])}
+    rejected = dict(good, outcome="rejected", http=206, body_b64=b64([]), attempt=2)
+    assert rv.check_raw(events, {"ZQA.US": "sp-a"}, [good, rejected], rec) == {"ZQA.US"}
+    for field, value in (("rows", 2), ("pages", 2), ("answer_bytes", 1), ("answer_sha256", "0" * 64),
+                         ("status", "no_data"), ("key", "ZQB.US"), ("http", 206)):
+        bad = {"sp-a": dict(rec["sp-a"], **{field: value})}
+        assert rv.check_raw(events, {"ZQA.US": "sp-a"}, [good], bad) == set(), field
+    assert rv.check_raw(events, {"ZQA.US": "sp-a"}, [good], {}) == set()          # a receipt is required
+    two = [page_of("ZQA.US", "sp-a", obj), page_of("ZQA.US", "sp-a", [], page=1)]
+    assert rv.check_raw(events, {"ZQA.US": "sp-a"}, two, {"sp-a": receipt_of("ZQA.US", two)}) == {"ZQA.US"}
+    assert rv.check_raw(events, {"ZQA.US": "sp-a"}, two[1:], {"sp-a": receipt_of("ZQA.US", two[1:])}) == set()
 
 
 # --------------------------------------------------------------------------- V7
@@ -239,12 +299,25 @@ class Archive:
 
     def __init__(self, eps, cov, events, raw, rows, bound=None, tables=None):
         self.eps, self.cov, self.events, self.raw, self.rows = eps, cov, events, raw, rows
-        self.bound = bound or {"accepted_bars": {"n": 9, "digest": "d1"},
-                               "calendar": {"fetch_id": "fb-spy", "n": len(SESSIONS), "digest": CAL_DIGEST}}
+        self.bound = bound or {"list_id": LIST, "accepted_bars": {"n": 9, "digest": "d1"},
+                               "calendar": {"fetch_id": "fb-spy", "n": len(SESSIONS), "digest": CAL_DIGEST},
+                               "split_outcomes": {"n": len(cov), "digest": "s" * 64, "by_status": []}}
         self.tables = tables if tables is not None else {"research_identity_runs", "research_security_episodes",
                                                          "research_reference_fetches", "research_split_events",
                                                          "research_reference_raw"}
         self.sql, self.loads, self.ensured = [], [], []
+
+    def ireport(self):
+        """The identity report the fake publication carries, from the episodes as they stand."""
+        st = {}
+        for e in self.eps:
+            st[e["status"]] = st.get(e["status"], 0) + 1
+        dup = [e for e in self.eps if e["role"] == "duplicate"]
+        return {"names": len(self.eps), "securities": len({e["security_id"] for e in self.eps}), "status": st,
+                "linked": {"duplicates": len(dup), "combined": sum(1 for e in dup if e.get("combined"))}, "complete": True}
+
+    def tier_of(self, sid):
+        return next(e["tier"] for e in self.eps if e["security_id"] == sid and e["role"] in ("canonical", "sole"))
 
     def picks(self):
         """One valid observation a security and session: canonical/sole first, else a combined duplicate."""
@@ -255,8 +328,9 @@ class Archive:
             if not (e["role"] in ("canonical", "sole") or e.get("combined")):
                 continue
             pref = 0 if e["role"] in ("canonical", "sole") else 1
+            lo, hi = e.get("valid_from") or "0001-01-01", e.get("valid_to") or "9999-12-31"
             for r in rs:
-                if r["close"] > 0 and r["volume"] > 0:
+                if r["close"] > 0 and r["volume"] > 0 and lo <= r["date"] <= hi:
                     key = (e["security_id"], r["date"])
                     if key not in by or (pref, sym) < by[key][0]:
                         by[key] = ((pref, sym), dict(r, symbol=sym, security_id=e["security_id"]))
@@ -277,9 +351,9 @@ class Archive:
                 continue
             upto = sum(1 for r in rs if r["date"] <= f)
             on = [r for r in w if r["date"] == f]
-            dv = sorted(r["close"] * r["volume"] for r in w)
+            dv = sorted(Decimal(repr(r["close"])) * Decimal(repr(r["volume"])) for r in w)   # BIGNUMERIC, exact
             n = len(w)
-            naive = 0.0 if 63 - n >= 32 else dv[31 - (63 - n)]
+            naive = "0" if 63 - n >= 32 else str(dv[31 - (63 - n)])
             if not on:
                 reason = "no_bar"
             elif upto < 253:
@@ -290,7 +364,8 @@ class Archive:
                 reason = "traded"
             else:
                 reason = "candidate"
-            res.append({"f": f, "security_id": sid, "codes": sorted({r["symbol"] for r in w}), "n_valid": n,
+            res.append({"f": f, "security_id": sid, "tier": self.tier_of(sid), "codes": sorted({r["symbol"] for r in w}),
+                        "n_valid": n,
                         "first_d": w[0]["date"], "close_f": on[0]["close"] if on else None, "upto_f": upto,
                         "naive": naive, "reason": reason, "obs": w})
         return res
@@ -300,8 +375,16 @@ class Archive:
         if "CURRENT_TIMESTAMP()" in sql:
             return [{"at": AT}]
         if "WHERE r.complete ORDER BY r.decided_at DESC" in sql:
-            return [{"identity_run": RUN, "list_id": LIST, "bound": json.dumps(self.bound), "report_sha256": "r" * 64,
+            text = json.dumps(self.ireport())
+            return [{"identity_run": RUN, "list_id": LIST, "bound": json.dumps(self.bound), "report": text,
+                     "report_sha256": hashlib.sha256(text.encode()).hexdigest(), "config_sha256": rv.ri.CONFIG_SHA256,
                      "clear": True, "decided_at": "2026-12-18T06:40:00.000000Z"}]
+        if "COUNT(DISTINCT ls.symbol) AS n" in sql:
+            return [{"n": len(self.eps)}]
+        if "WHERE x.volume_run = '" in sql:                      # the read-back of the rows just loaded
+            run = re.search(r"volume_run = '([^']+)'", sql).group(1)
+            table = re.search(r"`p\.d\.(\w+)`", sql).group(1)
+            return [dict(r) for t_, rows in self.loads if t_ == table for r in rows if r["volume_run"] == run]
         if "STRING_AGG(CONCAT(acc.symbol, ' ', acc.f.fetch_id)" in sql:
             return [{"n": 9, "digest": "d1"}]
         if "AS fetch_id, COUNT(fb.date) AS n" in sql:
@@ -310,7 +393,7 @@ class Archive:
             return [{"n": len(self.cov), "digest": "s" * 64, "by_status": "[]"}]
         if "ep.role, ep.status, ep.combined, ls.tier" in sql:
             return [dict(e) for e in self.eps]
-        if "SELECT symbol, bars_day, split_fetch, split_status, complete FROM cov" in sql:
+        if "SELECT cov.symbol, cov.bars_day" in sql:
             return [dict(c) for c in self.cov]
         if "FROM evs ORDER BY symbol, date" in sql:
             return [dict(e) for e in self.events]
@@ -328,14 +411,15 @@ class Archive:
                         out += [{"f": f, "security_id": sid, "symbol": o["symbol"], "date": o["date"],
                                  "close": o["close"], "volume": o["volume"]} for o in w["obs"]]
             return out
-        if "FROM dec WHERE reason = 'candidate'" in sql or "reason, COUNT(*) AS n FROM dec" in sql:
+        if "FROM dec WHERE reason = 'candidate'" in sql or "reason, tier, COUNT(*) AS n FROM dec" in sql:
             forms = re.findall(r"DATE '(\d{4}-\d{2}-\d{2})'", sql.split("form AS")[1].split("win AS")[0])
             ws = [w for f in forms for w in self.windows(f)]
-            if "reason, COUNT(*) AS n" in sql:
+            if "reason, tier, COUNT(*) AS n" in sql:
                 agg = {}
                 for w in ws:
-                    agg[(w["f"], w["reason"])] = agg.get((w["f"], w["reason"]), 0) + 1
-                return [{"f": f, "reason": r, "n": n} for (f, r), n in sorted(agg.items())]
+                    key = (w["f"], w["reason"], w["tier"])
+                    agg[key] = agg.get(key, 0) + 1
+                return [{"f": f, "reason": r, "tier": t_, "n": n} for (f, r, t_), n in sorted(agg.items())]
             return [{k: v for k, v in w.items() if k not in ("obs", "reason")} for w in ws if w["reason"] == "candidate"]
         if "SELECT CAST(fb.date AS STRING) AS date FROM" in sql:
             return [{"date": d} for d in SESSIONS]
@@ -354,6 +438,13 @@ def series(dates, close=20.0, vol=100000.0, split_at=None, ratio=2.0, zero=()):
     return out
 
 
+def cov_receipt(rec):
+    """A fetch receipt as sql_coverage returns it beside the coverage row."""
+    names = {"status": "r_status", "part": "r_part", "key": "r_key", "http": "r_http", "rows": "r_rows",
+             "pages": "r_pages", "answer_bytes": "r_bytes", "answer_sha256": "r_sha"}
+    return {names[k]: v for k, v in rec.items()}
+
+
 def world():
     S = SESSIONS
     split = S[370]                                             # inside the second formation's window
@@ -364,12 +455,13 @@ def world():
            {"security_id": "RSE", "symbol": "ZQE.US", "role": "canonical", "status": "linked", "combined": None, "tier": 1},
            {"security_id": "RSE", "symbol": "ZQF.US", "role": "duplicate", "status": "linked", "combined": True, "tier": 1},
            {"security_id": "RSG", "symbol": "ZQG.US", "role": "sole", "status": "single", "combined": None, "tier": 3}]
-    cov = [{"symbol": s, "bars_day": "2026-12-17", "split_fetch": "sp-" + s, "split_status": "ok", "complete": True}
+    events = [{"symbol": "ZQA.US", "date": split, "split": "2/1", "new_shares": 2.0, "old_shares": 1.0, "fetch_id": "sp-ZQA.US"}]
+    raw = [page_of("ZQA.US", "sp-ZQA.US", [{"date": split, "split": "2/1"}])] + \
+          [page_of(s, "sp-" + s, []) for s in ("ZQB.US", "ZQD.US", "ZQE.US", "ZQF.US", "ZQG.US")]
+    cov = [dict({"symbol": s, "bars_day": "2026-12-17", "split_fetch": "sp-" + s, "split_status": "ok", "complete": True},
+                **cov_receipt(receipt_of(s, [r for r in raw if r["fetch_id"] == "sp-" + s])))
            for s in ("ZQA.US", "ZQB.US", "ZQD.US", "ZQE.US", "ZQF.US", "ZQG.US")] + \
           [{"symbol": "ZQC.US", "bars_day": "2026-12-17", "split_fetch": "sp-c", "split_status": "no_data", "complete": False}]
-    events = [{"symbol": "ZQA.US", "date": split, "split": "2/1", "new_shares": 2.0, "old_shares": 1.0, "fetch_id": "sp-ZQA.US"}]
-    raw = [{"fetch_id": "sp-ZQA.US", "page": 0, "body_b64": b64([{"date": split, "split": "2/1"}])}] + \
-          [{"fetch_id": "sp-" + s, "page": 0, "body_b64": b64([])} for s in ("ZQB.US", "ZQD.US", "ZQE.US", "ZQF.US", "ZQG.US")]
     gap = set(S[380:390])
     rows = {"ZQA.US": series(S, close=40.0, vol=50000.0, split_at=split),      # adjusted volume: pre-split doubled
             "ZQB.US": series(S, close=10.0, vol=90000.0),
@@ -378,6 +470,9 @@ def world():
             "ZQE.US": [r for r in series(S, close=25.0, vol=60000.0) if r["date"] not in gap],
             "ZQF.US": series(S, close=25.0, vol=60000.0),
             "ZQG.US": series(S, close=50.0, vol=99999.0)}
+    for e in eps:                                              # identity's episode dates: first and last valid session
+        valid = [r["date"] for r in rows[e["symbol"]] if r["close"] > 0 and r["volume"] > 0]
+        e.update(valid_from=valid[0], valid_to=valid[-1])
     return Archive(eps, cov, events, raw, rows)
 
 
@@ -406,12 +501,13 @@ def test_v10_whole_run(monkeypatch, tmp_path, capsys):
     f1, f2 = FORMS
     m1 = json.loads(elig[(f1, "MAIN")]["members"])
     # f1: the split lies after the window, so ZQA's stored volume is twice what traded: 40 x 50000 / 2
-    assert [m[0] for m in m1] == ["RSE", "RSA"] and m1[1][2] == pytest.approx(40.0 * 50000.0 / 2)
+    assert [m[0] for m in m1] == ["RSE", "RSA"] and F(m1[1][2]) == F(40) * 50000 / 2        # exact, as 'n/d' text
+    assert [m[1] for m in m1] == ["ZQE.US", "ZQA.US"]                          # labelled by the canonical code
     c1 = json.loads(elig[(f1, "MAIN")]["counts"])
     assert c1["contenders"] == 2 and not elig[(f1, "MAIN")]["clear"]           # ZQC (no_data) and ZQD (quarantined)
     # f2: the split lies inside the window - each session at its own factor; the gap of ZQE is filled by ZQF
-    m2 = {m[0]: m[2] for m in json.loads(elig[(f2, "MAIN")]["members"])}
-    assert m2["RSA"] == pytest.approx(20.0 * 50000.0) and m2["RSE"] == pytest.approx(25.0 * 60000.0)
+    m2 = {m[0]: F(m[2]) for m in json.loads(elig[(f2, "MAIN")]["members"])}
+    assert m2["RSA"] == 20 * 50000 and m2["RSE"] == 25 * 60000
     w2 = {m[0] for m in json.loads(elig[(f2, "WIDE")]["members"])}
     assert "RSB" in w2 and "RSG" not in w2                                     # tier 2 in WIDE only; tier 3 nowhere
     assert "RSB" not in {m[0] for m in json.loads(elig[(f2, "MAIN")]["members"])}
@@ -472,7 +568,8 @@ def test_v10_a_truncated_formation_range_never_certifies(monkeypatch, tmp_path):
     arc = world()
     arc.truncated = True
     rc, rep = run(monkeypatch, arc, tmp_path, "--write")
-    assert rc == 0 and rep["formation_range"] == {"complete": False, "expected": 263}
+    assert rc == 0 and rep["formation_range"]["complete"] is False and rep["formation_range"]["expected"] == 263
+    assert rep["formation_range"]["calendar"]["months"] is False
     assert rep["complete"] is False and rep["clear"] is False
     assert rv.expected_months()[0] == "2004-12" and rv.expected_months()[-1] == "2026-10" and len(rv.expected_months()) == 263
 
@@ -502,3 +599,93 @@ def test_v11_registry_with_other_numbers_stops(tmp_path):
     p.write_text(json.dumps(reg))
     with pytest.raises(rv.Stop):
         rv.check_registry(p)
+
+
+# --------------------------------------------------------------------------- V12 the review of c6ae8865 (R1-R5)
+def test_v12_episode_dates_bound_the_observations(monkeypatch, tmp_path):
+    """R2/R4: a code supplies sessions only inside its episode; ZQF ends before the gap of ZQE, so the gap is not
+    filled and RSE trades on fewer sessions."""
+    arc = world()
+    next(e for e in arc.eps if e["symbol"] == "ZQF.US")["valid_to"] = SESSIONS[379]
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0
+    elig = {(r["formation_date"], r["universe"]): r for r in arc.loads[1][1]}
+    rse = {m[0]: F(m[2]) for m in json.loads(elig[(FORMS[1], "MAIN")]["members"])}["RSE"]
+    assert rse == 25 * 60000                                                    # 53 sessions: the median is unchanged
+    windows = [w for w in arc.windows(FORMS[1]) if w["security_id"] == "RSE"]
+    assert windows[0]["n_valid"] == 53 and windows[0]["codes"] == ["ZQE.US"]
+
+
+@pytest.mark.parametrize("fault", ["report_sha", "config", "names", "incomplete", "list"])
+def test_v12_the_identity_publication_is_verified(monkeypatch, tmp_path, capsys, fault):
+    arc = world()
+    old = arc.query
+
+    def query(sql):
+        rows = old(sql)
+        if "WHERE r.complete ORDER BY r.decided_at DESC" in sql:
+            r = dict(rows[0])
+            if fault == "report_sha":
+                r["report_sha256"] = "0" * 64
+            elif fault == "config":
+                r["config_sha256"] = "0" * 64
+            elif fault == "incomplete":
+                rep_ = dict(json.loads(r["report"]), complete=False)
+                r["report"] = json.dumps(rep_)
+                r["report_sha256"] = hashlib.sha256(r["report"].encode()).hexdigest()
+            elif fault == "list":
+                r["bound"] = json.dumps(dict(json.loads(r["bound"]), list_id="rl-20200101T000000Z-00000000"))
+            return [r]
+        if fault == "names" and "COUNT(DISTINCT ls.symbol) AS n" in sql:
+            return [{"n": len(arc.eps) + 1}]
+        return rows
+
+    arc.query = query
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 1 and rep is None and arc.loads == []
+
+
+def test_v12_a_run_row_that_does_not_read_back_is_reported(monkeypatch, tmp_path, capsys):
+    """R5: the run row is read back; a run row that is not the one written fails the run and the artifact says the
+    publication is not recorded."""
+    arc = world()
+    old = arc.query
+
+    def query(sql):
+        rows = old(sql)
+        if "research_volume_runs" in sql and "WHERE x.volume_run" in sql:
+            return rows + rows                                                  # two rows with one id
+        return rows
+
+    arc.query = query
+    out = tmp_path / "r.json"
+    monkeypatch.setenv("TFB_BQ_PROJECT", "p")
+    monkeypatch.setenv("TFB_BQ_DATASET", "d")
+    monkeypatch.setattr(rv.cs, "query_all", lambda session, project, location, sql, label=None: arc.query(sql))
+    monkeypatch.setattr(rv.cs, "table_present", lambda session, project, dataset, table: arc.present(table))
+    monkeypatch.setattr(rv.asd, "ensure_table", lambda *a, **k: False)
+    monkeypatch.setattr(rv.asd, "load", lambda s, p, d, loc, table, day, rows, run_id, **k: arc.loads.append((table, rows)) or len(rows))
+    monkeypatch.setattr(rv, "formations", lambda sessions, *a, **k: list(FORMS))
+    monkeypatch.setattr(rv, "expected_months", lambda *a, **k: sorted({f[:7] for f in FORMS}))
+    assert rv.main(["--out", str(out), "--write"], session=object()) == 1
+    assert json.loads(out.read_text())["recorded"] is False
+    assert "read back is not the one written" in capsys.readouterr().err
+
+
+def test_v12_a_verified_publication_is_marked_recorded(monkeypatch, tmp_path):
+    arc = world()
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    runs = arc.loads[2][1]
+    assert rc == 0 and rep["recorded"] is True and rep["volume_run"] == runs[0]["volume_run"]
+    assert runs[0]["eligibility_rows"] == 4 and runs[0]["splits_rows"] == 1
+    assert runs[0]["eligibility_sha256"] == rv.rows_digest(arc.loads[1][1], rv.ELIG_FIELDS)
+    assert runs[0]["bound_sha256"] == hashlib.sha256(runs[0]["bound"].encode()).hexdigest()
+
+
+def test_v12_rest_text_reads_back_as_written():
+    """The read-back digest sees REST text: 'true' for True, '' for None."""
+    mine = [{"formation_date": "2024-01-31", "universe": "MAIN", "members": "[]", "members_sha256": "x", "counts": "{}",
+             "clear": True}]
+    back = [{k: ("true" if v is True else v) for k, v in mine[0].items()}]
+    assert rv.rows_digest(back, rv.ELIG_FIELDS) == rv.rows_digest(mine, rv.ELIG_FIELDS)
+    assert rv.rows_digest([dict(back[0], clear="false")], rv.ELIG_FIELDS) != rv.rows_digest(mine, rv.ELIG_FIELDS)
