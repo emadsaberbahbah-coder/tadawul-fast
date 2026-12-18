@@ -105,6 +105,18 @@ ChatGPT accepted the adapted assertion and approved content-based revisions in p
 
 **Tests after round 2:** 120 in the three notice files (74 + 29 + 17), every new guard checked to fail its own test when removed; 663 across `tests/test_research*.py`.
 
+## Review round 3 — ChatGPT HOLD at 3bebb192, fixed before merge
+
+ChatGPT closed R1 (canon-1, table boundaries, first bytes and spans, fact checks across runs and within a batch) and ruled that conservative abstention is preferred, with no general natural-language parser needed. Package `TFB_1300_3bebb192_review.zip` (SHA-256 `bcde189f…9cdeac8a`): 15 tests, 3 passed, 12 failed; added unchanged as `tests/test_research_notices_review_3bebb192.py`.
+
+| Finding | Fix |
+|---|---|
+| **R2** An "effective" date of a board resolution replaced the change's own "on" date; two switches could borrow each other's dates; a date of informing holders became the change date. | The change's own dates after "effective" and after "on" are counted together: two different ones give no event. A third symbol in the statement (a second switch) gives no event. Informing / notifying / advising / communicating are announcing verbs. Relative timing ("the following week", "next month") gives no event. Resolutions, authorizations, meetings, votes, agreements, amendments, charters and plans are other actions whose dates are theirs. |
+| **R3** "This action has been withdrawn." after a sentence naming the change was ignored (round 2 required "symbol" or "change" in the sentence itself); a condition, an alternative or a correction inside the effective-date cell was lost. | A state sentence that refers back (This action, It, Such …) to a sentence about a symbol change carries that sentence's symbols. The effective date must be the whole text of its cell (or paragraph); anything more gives no event. |
+| **R4** A seven-digit filing date and a thirteen-digit acceptance time were parsed into other dates; a repeated identical FILENAME passed. | The filing date must be exactly 8 digits and the acceptance time exactly 14 before any calendar parsing. The wrapper must carry FILENAME exactly once. |
+
+**Tests after round 3:** 144 in the four notice files (83 + 29 + 17 + 15), every new guard checked to fail its own test when removed; 687 across `tests/test_research*.py`.
+
 ## Not yet
 
 - Identity consumption, cross-ISIN evidence and disjoint episodes of a reused ticker: a separate reviewed change.

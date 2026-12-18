@@ -9,7 +9,7 @@
 # research_notices.yml: Nasdaq alerts and SEC documents read and kept once
 # per revision, symbol-change events read out under the frozen conventions
 # config/research_notices_v1.json 1.0.0; it links nothing) and ChatGPT's
-# review regressions of b6ff8f75 and 11967889 (tests/test_research_notices_review_*.py).
+# review regressions of b6ff8f75, 11967889 and 3bebb192 (tests/test_research_notices_review_*.py).
 # VERSION 1.1.194 (2026-12-18) -- DOLLAR VOLUME AS TRADED (RESEARCH STEP 4)
 #
 # v1.1.194: run tests/test_research_volume.py with the research identity suite
@@ -2139,6 +2139,7 @@ jobs:
             tests/test_research_notices.py \
             tests/test_research_notices_review_b6ff8f75.py \
             tests/test_research_notices_review_11967889.py \
+            tests/test_research_notices_review_3bebb192.py \
             tests/test_portfolio_evidence.py \
             tests/test_paper_recommendations.py \
             tests/test_paper_recommendations_review.py \

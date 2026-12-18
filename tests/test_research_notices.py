@@ -188,6 +188,16 @@ def test_n6_sec_statement_must_be_one_unambiguous_change(body):
      "last year and that was effective March 3, 2025.", []),       # the split's date, far from its noun
     ("We changed our name and proposed that our common stock change its ticker symbol from 'ZQA' to 'ZQB' effective "
      "March 10, 2025.", []),                                                   # a past act and a proposal: no tense
+    ("We changed our common stock ticker symbol from 'ZQA' to 'ZQB' on March 3, 2025, and from 'ZQB' to 'ZQC' on "
+     "March 3, 2025.", []),                                                    # a second switch: unresolved scope
+    ("On March 3, 2025, we changed our common stock ticker symbol from 'ZQA' to 'ZQB', effective the following "
+     "week.", []),                                                             # only relative timing for the change
+    ("Effective March 10, 2025, our common stock changed its ticker symbol from 'ZQA' to 'ZQB' on March 3, 2025.",
+     []),                                                                      # two own dates across qualifiers
+    ("On March 3, 2025, we informed our holders that our common stock will change its ticker symbol from 'ZQA' to "
+     "'ZQB'.", []),                                                            # the date of informing, not of the change
+    ("On March 3, 2025, our common stock changed its ticker symbol from 'ZQA' to 'ZQB' under a plan effective "
+     "February 24, 2025.", [("2025-03-03", "confirmed")]),                     # the plan's date is the plan's
 ])
 def test_n6_sec_every_date_is_placed(body, expect):
     assert [(e["effective_date"], e["event_state"]) for e in rn.parse_sec(body.encode())["events"]] == expect
@@ -626,7 +636,8 @@ def test_n10_workflow_pin_and_ci():
     runs = [blk.split("\n      - name:")[0] for blk in wf.split("run: |")[1:]]
     assert runs and all("${{" not in r for r in runs)                            # inputs reach the script through env only
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
-    assert all(f"tests/test_research_notices{x}.py" in ci for x in ("", "_review_b6ff8f75", "_review_11967889"))
+    assert all(f"tests/test_research_notices{x}.py" in ci
+               for x in ("", "_review_b6ff8f75", "_review_11967889", "_review_3bebb192"))
     assert "research_identity_notices" not in rn.SPECS and set(rn.SPECS) == {rn.TABLE_DOCS, rn.TABLE_EVENTS, rn.TABLE_RUNS}
     # the artifact keeps the counts-only report and log; the private discovery file is never uploaded
     upload = wf.split("actions/upload-artifact")[1].split("path: |")[1].split("if-no-files-found")[0]
@@ -693,6 +704,22 @@ def test_n11_a_withdrawal_decides_only_the_change_it_names():
         ("ZQA", "cancelled"), ("ZQC", "confirmed")]
     unnamed = _alert(block=rows(BASE) + "<p>The symbol change has been withdrawn.</p>" + rows(other))
     assert rn.parse_eca(unnamed)["events"] == []                    # two changes, a withdrawal naming none: no reading
+
+
+@pytest.mark.parametrize("cell", ["March 3, 2025 (expected)", "March 3, 2025 or later", "on or about March 3, 2025"])
+def test_n11_the_effective_date_is_the_whole_cell(cell):
+    assert rn.parse_eca(_block([(k, cell if k.startswith("Marketplace") else v) for k, v in BASE]))["events"] == []
+
+
+def test_n11_a_sentence_referring_back_carries_the_change_it_refers_to():
+    rows = lambda f: "<table>" + "".join(f"<tr><th>{k}:</th><td>{v}</td></tr>" for k, v in f) + "</table>"  # noqa: E731
+    other = [(k, v.replace("ZQA", "ZQC").replace("ZQB", "ZQD").replace("98765X109", "30303M102")) for k, v in BASE]
+    body = _alert(block="<p>The symbol change from ZQC to ZQD was announced. This action has been withdrawn.</p>"
+                        + rows(BASE) + rows(other))
+    assert [(e["old_code"], e["event_state"]) for e in rn.parse_eca(body)["events"]] == [
+        ("ZQA", "confirmed"), ("ZQC", "cancelled")]
+    loose = _alert(block="<p>Shareholders met today. Trading continues. This action has been withdrawn.</p>" + rows(BASE))
+    assert [e["event_state"] for e in rn.parse_eca(loose)["events"]] == ["confirmed"]   # refers to no change
 
 
 def test_n11_the_content_ignores_the_page_around_the_alert():

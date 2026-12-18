@@ -51,7 +51,10 @@ WHAT IT READS OUT (pure; parser_version below)
               withdraws a symbol change or makes it conditional (proposed, subject to, pending, contingent) decides
               the change(s) whose symbols it names - one naming none decides it only when the alert has a single
               change, and with several no change of the alert is read; otherwise confirmed (the exchange executes it).
-              A symbol or CUSIP field must be exactly one value (a list or an unknown suffix gives no event).
+              A sentence without those words that refers back (This action, It ...) to a sentence about a symbol
+              change carries that sentence's symbols. A symbol or CUSIP field must be exactly one value (a list or
+              an unknown suffix gives no event), and the effective date must be its whole cell (a condition, an
+              alternative or a correction inside the cell gives no event).
               revision_action (original, correction, cancellation) comes from the marker alone.
   SEC filing  ONE change statement: a sentence that names the new symbol (from 'Y' to 'X', or under the (new) ticker
               symbol 'X') and the old one in the same sentence, or in the next sentence when that sentence refers back
@@ -61,8 +64,9 @@ WHAT IT READS OUT (pure; parser_version below)
               (after "effective", else after on / beginning / starting / as of / since), an announcement date (an
               announcing verb or a release between it and the symbol - kept as announcement_date), another action's
               date (a split, a merger, a name change ... next to it or between it and the symbol), or a dateline; an
-              alternative date ("or", "through"), a date that cannot be placed, or two dates of its own give no
-              event. Future tense (will, expects, intends, proposes) -> proposed; past tense (began trading,
+              alternative date ("or", "through"), a date that cannot be placed, two different dates of its own
+              (after "effective" and after "on" counted together), a third symbol (a second switch), or only
+              relative timing ("the following week") give no event. Future tense (will, expects, intends, proposes) -> proposed; past tense (began trading,
               replaced, changed) -> confirmed; both or neither -> no event. Abstaining is always allowed.
   offsets     every field keeps [start, end) character offsets into the document as decoded (UTF-8); span_text()
               reads a span back (entities decoded, spaces collapsed) so the reading can be checked against the bytes.
@@ -88,8 +92,10 @@ v1.0.0 (2026-12-18)  new, built to the frozen conventions (research_notices_v1.j
                      b6ff8f75 (R1 publication integrity, R2 SEC statements, R3 alert issues and actions, R4 SEC
                      provenance and private discovery), its recheck of 11967889 (canonical alert content with table
                      boundaries, facts compared before reuse, every SEC date placed, alert states bound to the
-                     changes they name, exact field values, the index's own directory, a wrapper behind blank lines)
-                     and the review threads of PR #1300.
+                     changes they name, exact field values, the index's own directory, a wrapper behind blank lines),
+                     its recheck of 3bebb192 (own dates across qualifiers, a second switch, relative timing, the
+                     informing date; back-referring state sentences; the whole effective-date cell; EDGAR field widths
+                     and one FILENAME) and the review threads of PR #1300.
 """
 from __future__ import annotations
 
@@ -465,9 +471,18 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
         cur = max(cur, b)
     if cur < stop:
         prose_spans.append((cur, stop))
-    stated = [(x, y) for a, b in prose_spans for x, y in sentences(text, a, b)
-              if re.search(r"\b(symbol|change)\b", text[x:y], re.I)
-              and (_CANCEL_WORDS.search(text[x:y]) or _CONDITIONAL.search(text[x:y]))]
+    stated: List[Tuple[str, set]] = []                         # (sentence, the symbols it refers to)
+    for a, b in prose_spans:
+        prev = None
+        for x, y in sentences(text, a, b):
+            sent = text[x:y]
+            about = re.search(r"\b(symbol|change)\b", sent, re.I)
+            if _CANCEL_WORDS.search(sent) or _CONDITIONAL.search(sent):
+                if about:
+                    stated.append((sent, _tokens(sent)))
+                elif prev is not None and _BACK_REF.match(sent) and re.search(r"\b(symbol|change)\b", prev, re.I):
+                    stated.append((sent, _tokens(sent) | _tokens(prev)))   # "This action has been withdrawn."
+            prev = sent
     events = []
     prose_from = t.end()
     for bi, blk in enumerate(blocks):
@@ -488,8 +503,8 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
         if not _SYM.fullmatch(old[0]) or not _SYM.fullmatch(new[0]) or old[0] == new[0]:
             continue
         eff_date = parse_date(eff[0])
-        if not eff_date:
-            continue
+        if not eff_date or _cell_text(raw, src[eff[1]]) != eff[0]:
+            continue                                           # the date's cell says more (a condition, another date)
         c_old, ok1 = _one(d, "Current CUSIP")
         c_new, ok2 = _one(d, "New CUSIP")
         c_one, ok3 = _one(d, "CUSIP#", "CUSIP")
@@ -527,9 +542,7 @@ def parse_eca(body: bytes) -> Dict[str, Any]:
     # a sentence of the alert's prose that withdraws a symbol change or makes it conditional decides the state of the
     # change(s) whose symbols it names; one naming none decides it only when the alert has a single change - with
     # several, it cannot be placed and no change of the alert is read
-    for x, y in stated:
-        sent = text[x:y]
-        toks = _tokens(sent)
+    for sent, toks in stated:
         named = [e for e in events if {e["old_code"], e["new_code"]} & toks]
         if not named and len(events) > 1:
             events = []
@@ -562,6 +575,16 @@ def eca_content_sha(raw: str) -> str:
     return sha_text(CANON + "|" + text[start:stop])
 
 
+_BACK_REF = re.compile(r"(?:It|This|That|These|Those|Such|The\s+(?:action|change|transaction|event|above))\b")
+_CELL_END = re.compile(r"<\s*/?\s*(?:td|th|tr|p|div|li|table|tbody)\b|<br\b", re.I)
+
+
+def _cell_text(raw: str, at: int) -> str:
+    """The text of the cell (or paragraph) a value starts in, from the value to the cell's end."""
+    m = _CELL_END.search(raw, at)
+    return plain_text(raw[at:m.start() if m else len(raw)])[0].strip()
+
+
 def _tokens(sent: str) -> set:
     return set(re.findall(r"(?<![A-Za-z0-9])[A-Z]{1,6}(?:\.[A-Z]{1,2})?(?![A-Za-z0-9])", sent))
 
@@ -588,10 +611,14 @@ _CLASS = re.compile(r"\b(?:common\s+stock|ordinary\s+shares|common\s+shares)\b",
 _EFFECTIVE_BEFORE = re.compile(r"\beffective(?:\s+as\s+of|\s+on)?\s*$", re.I)
 _ON_BEFORE = re.compile(r"\b(on|beginning|starting|as\s+of|since)\s*$", re.I)
 _ANNOUNCE_VERB = re.compile(r"\b(announc\w*|disclos\w*|report\w*|stated|said|says|noted|filed|approv\w*|declar\w*|"
-                            r"decided|determined|issued|release[sd]?|letter)\b", re.I)
+                            r"decided|determined|issued|release[sd]?|letter|inform\w*|notif\w*|told|advis\w*|"
+                            r"communicat\w*|submitted)\b", re.I)
+_RELATIVE_TIME = re.compile(r"\b(?:the\s+)?(?:previous|prior|last|next|following|coming|same)\s+(?:day|week|month|quarter|"
+                            r"year|business\s+day|trading\s+day)\b|\b(?:yesterday|tomorrow)\b", re.I)
 _OTHER_ACTION = re.compile(r"\b(split|splits|merger|merge[sd]?|acquisition|acquired|dividend|distribution|spin-?offs?|"
                            r"offering|reorganiz\w*|consolidat\w*|name|rebrand\w*|delist\w*|transfer\w*|conversion|"
-                           r"redemption|tender|exchange\s+offer|closing|completion)\b", re.I)
+                           r"redemption|tender|exchange\s+offer|closing|completion|resolution|authoriz\w*|meeting|"
+                           r"vote|agreement|amendment|charter|plan)\b", re.I)
 _DATELINE_AFTER = re.compile(r"^\s*(?:[\u2013\u2014-]|/\s*[A-Za-z][A-Za-z .]*\s*/)")
 _ALTERNATIVE = re.compile(r"\b(or|and|to|through|until|between)\s*$", re.I)
 _INSTRUMENTS = {"common": re.compile(r"\b(?:common\s+stock|common\s+shares|ordinary\s+shares)\b", re.I),
@@ -667,6 +694,10 @@ def parse_sec(body: bytes) -> Dict[str, Any]:
             continue                                           # two classes: the symbols may not be one security's
         if sum(1 for pat in _INSTRUMENTS.values() if pat.search(clause)) > 1:
             continue                                           # two instruments (stock and warrants...): no one switch
+        if len(set(re.findall(_TICK, clause))) > 2:
+            continue                                           # a third symbol: a second switch of unresolved scope
+        if _RELATIVE_TIME.search(clause):
+            continue                                           # "the previous week", "next month": no absolute date
         # every date of the statement is placed: the change's own date (after "effective", else after on/beginning/
         # starting/as of/since), an announcement date, another action's date (a split, a merger, a name change ...),
         # or a dateline; a date that cannot be placed, or two dates for the change, make it ambiguous: no event
@@ -700,9 +731,9 @@ def parse_sec(body: bytes) -> Dict[str, Any]:
             placed.append((kind, dm))
         if any(k == "unplaced" for k, _ in placed):
             continue
-        own = [dm for k, dm in placed if k == "effective"] or [dm for k, dm in placed if k == "on"]
+        own = [dm for k, dm in placed if k in ("effective", "on")]
         if len({parse_date(dm.group(0)) for dm in own}) != 1:
-            continue                                           # no date of its own, or two
+            continue                                           # no date of its own, or two (across both qualifiers)
         date = own[0]
         announced = next((dm for k, dm in placed if k == "announced"), None)
         fut = any(_FUTURE.search(text[x:y]) for x, y in ctx)
@@ -844,6 +875,8 @@ def verify_filing(cik: str, accession: str, file: str, body: bytes, index: Dict[
     ciks = {c.lstrip("0") or "0" for c in tags.get("CIK", [])}
     if one("ACCESSION-NUMBER") != accession or cik not in ciks or not form:
         return None, "the filing's header does not confirm the accession, the issuer and the form"
+    if not (re.fullmatch(r"[0-9]{8}", filed or "") and re.fullmatch(r"[0-9]{14}", accepted or "")):
+        return None, "the filing's header gives no valid filing date and acceptance time"
     try:
         published = _dt.datetime.strptime(filed or "", "%Y%m%d").date().isoformat()
         at = _dt.datetime.strptime(accepted or "", "%Y%m%d%H%M%S").replace(tzinfo=EDGAR_TZ).astimezone(UTC)
@@ -854,7 +887,7 @@ def verify_filing(cik: str, accession: str, file: str, body: bytes, index: Dict[
     lead = body.lstrip(b"\xef\xbb\xbf \t\r\n")                # a BOM or blank lines never hide the wrapper
     if lead.startswith(b"<DOCUMENT>") or b"<FILENAME>" in body[:2000]:
         wrap = edgar_header(lead[:2000])["tags"]
-        if len(set(wrap.get("FILENAME", []))) != 1:
+        if len(wrap.get("FILENAME", [])) != 1:                # one FILENAME, once
             return None, "the served file names another document"
         if wrap.get("FILENAME", [None])[0] != file:
             return None, "the served file names another document"
