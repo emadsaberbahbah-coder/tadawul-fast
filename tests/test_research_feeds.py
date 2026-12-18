@@ -194,11 +194,12 @@ class World:
             rows = [{"feed_run": c["feed_run"], "endpoint_url": c["endpoint_url"], "started_at": starts[c["feed_run"]]}
                     for c in self.table(rf.TABLE_COVERAGE) if c["fetch_complete"] and c["feed_run"] in starts]
             return sorted(rows, key=lambda r: r["started_at"], reverse=True)
-        if "SELECT DISTINCT x.item_id, x.revision_id, x.feed_run" in sql:
+        if "SELECT DISTINCT x.item_id, x.revision_id, x.feed_run FROM" in sql:
             return [{"item_id": r["item_id"], "revision_id": r["revision_id"], "feed_run": r["feed_run"]}
                     for r in self.table(rf.TABLE_ITEMS) if r["feed_run"] in self.committed()]
-        if "SELECT DISTINCT x.item_id, x.revision_id, FORMAT_TIMESTAMP" in sql:
-            return [{"item_id": r["item_id"], "revision_id": r["revision_id"], "published_at": r["published_at"]}
+        if "SELECT DISTINCT x.item_id, x.revision_id, x.feed_run, FORMAT_TIMESTAMP" in sql:
+            return [{"item_id": r["item_id"], "revision_id": r["revision_id"], "feed_run": r["feed_run"],
+                     "published_at": r["published_at"]}
                     for r in self.table(rf.TABLE_ITEMS) if r["feed_run"] in self.committed()]
         run = sql.split("x.feed_run = '")[1].split("'")[0]
         table = sql.split("`p.d.")[1].split("`")[0]
@@ -758,3 +759,47 @@ def test_f11_a_collected_endpoint_needs_a_passed_validation(monkeypatch, tmp_pat
     c["validation_id"] = None                                                 # collected without a validation
     _reseal_run(w, run, rf.TABLE_COVERAGE)
     assert not rf.verify_origin(w.query, "p", "d", run)
+
+
+# --------------------------------------------------------------------------- F12 (review of a6851b26, isolated)
+def test_f12_an_unrepresentable_wait_is_the_last_instant_never_shorter(monkeypatch, tmp_path):
+    w = World()
+    w.robots["www.bls.gov"] = (429, b"", {"Retry-After": "999999999999"})
+    assert go(monkeypatch, tmp_path, w, "--validate", "--write")[0] == 0
+    row = [r for r in w.table(rf.TABLE_COOLDOWNS) if r["host"] == "www.bls.gov"][0]
+    assert rf._parse_stamp(row["cooldown_until"]).year == 9999
+
+
+def test_f12_an_rss_date_outside_utc_is_not_placed_and_the_item_stays():
+    body = fed([("Late", "https://www.federalreserve.gov/late.htm", "Fri, 31 Dec 9999 23:50:00 -0200")])
+    parsed = rf.parse_feed(body, "https://www.federalreserve.gov/")
+    assert not parsed["error"] and parsed["items"][0]["published_at"] is None
+
+
+def test_f12_an_atom_entry_with_third_party_rights_is_not_kept(monkeypatch, tmp_path):
+    w = World()
+    u = url_of("bls", "cpi.rss")
+    w.bodies[u] = w.bodies[u].replace(b"<entry>", b"<entry><rights>Copyright 2026 Example Press</rights>", 1)
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0
+    assert not [i for i in w.table(rf.TABLE_ITEMS) if i["native_id"] == "cpi-2026_12_10__08_00_44"]
+    assert cov(w)[u]["excluded"] == 1 and cov(w)[u]["status"] == "collected"
+
+
+def test_f12_a_duplicated_validation_id_is_revalidated_not_relied_on(monkeypatch, tmp_path):
+    w = World()
+    assert go(monkeypatch, tmp_path, w, "--validate", "--write")[0] == 0
+    vals = next(rows for table, rows in w.loads if table == rf.TABLE_VALIDATION)
+    vals.append(dict(vals[0]))
+    code, view = go(monkeypatch, tmp_path, w, "--write", now=NOW + dt.timedelta(hours=3))
+    assert code == 0 and view["validated_now"] == 1 and view["statuses"]["collected"] == 13
+    assert rf.verify_origin(w.query, "p", "d", last_run(w))
+
+
+def test_f12_publication_refuses_a_validation_that_is_not_unique(monkeypatch, tmp_path):
+    w = World()
+    monkeypatch.setattr(rf, "latest_validations", lambda rows: {r["endpoint_url"]: r for r in rows})  # a race
+    assert go(monkeypatch, tmp_path, w, "--validate", "--write")[0] == 0
+    vals = next(rows for table, rows in w.loads if table == rf.TABLE_VALIDATION)
+    vals.append(dict(vals[0]))
+    code, _ = go(monkeypatch, tmp_path, w, "--write", now=NOW + dt.timedelta(hours=3))
+    assert code == 1 and not w.table(rf.TABLE_RUNS)

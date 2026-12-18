@@ -89,7 +89,6 @@ CADENCE = _dt.timedelta(hours=3)        # P4: every three hours at minute 17
 SLOT_MINUTE = 17
 SPACING = 1.0                           # P4: at least a second between requests
 DEFAULT_COOLDOWN = 3600.0               # a 429 without Retry-After
-MAX_COOLDOWN = 366 * 86400.0           # only a bound against overflow: a long Retry-After is honoured, never cut
 MAX_WIRE = 5_000_000                    # a feed or robots file over this is refused
 MAX_BODY = 20_000_000                   # after gzip
 MAX_ROBOTS = 512_000
@@ -237,6 +236,14 @@ def enabled() -> bool:
     return rh._env("TFB_RESEARCH_FEEDS", "on").lower() not in ("off", "0", "false", "no")
 
 
+def _until(t: _dt.datetime, seconds: float) -> _dt.datetime:
+    """t + seconds, never shortened: past the representable range it is the last representable instant."""
+    try:
+        return t.astimezone(UTC) + _dt.timedelta(seconds=float(seconds))
+    except (OverflowError, ValueError):
+        return _dt.datetime.max.replace(tzinfo=UTC)
+
+
 def _stamp(t: _dt.datetime) -> str:
     return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -330,6 +337,12 @@ def _norm_path(s: str) -> str:
     return "".join(c if 32 < ord(c) < 127 else urllib.parse.quote(c, safe="") for c in s)
 
 
+def _norm_pattern(pattern: str) -> str:
+    end = pattern.endswith("$")
+    body = pattern[:-1] if end else pattern
+    return "*".join(_norm_path(part) for part in body.split("*")) + ("$" if end else "")
+
+
 def _rule_matches(pattern: str, path: str) -> bool:
     end = pattern.endswith("$")
     body = pattern[:-1] if end else pattern
@@ -350,7 +363,7 @@ def robots_decide(text: str, token: str, url: str) -> Tuple[bool, str]:
     for g in mine:
         for allow, pat in g[1]:
             if pat and _rule_matches(pat, path):
-                key = (len(pat.encode("utf-8")), allow)
+                key = (len(_norm_pattern(pat)), allow)          # R3: the octets actually matched
                 if best is None or key > best[0]:
                     best = (key, allow, pat)
     if best is None:
@@ -377,9 +390,9 @@ def robots_policy(got: Dict[str, Any], token: str, url: str, now: _dt.datetime) 
     if http in (404, 410):
         return dict(out, decision="allow", rule=f"robots.txt {http}: no published restrictions")
     if http == 429:
-        wait = min(MAX_COOLDOWN, got.get("retry_after") if got.get("retry_after") is not None else DEFAULT_COOLDOWN)
+        wait = got.get("retry_after") if got.get("retry_after") is not None else DEFAULT_COOLDOWN
         return dict(out, decision="suspend", rule="robots.txt 429: host suspended",
-                    cooldown_until=_stamp(now + _dt.timedelta(seconds=wait)))
+                    cooldown_until=_stamp(_until(now, wait)))
     if http in (401, 403):
         return dict(out, decision="block", rule=f"robots.txt {http}: blocked")
     if isinstance(http, int) and 400 <= http < 500:
@@ -498,7 +511,10 @@ def _when(raw: Optional[str], kind: str) -> Tuple[Optional[str], str]:
             return None, "none"
         if t is None or t.tzinfo is None:
             return None, "none"
-        return _stamp(t), "second"
+        try:
+            return _stamp(t), "second"
+        except (OverflowError, ValueError):        # representable locally, not in UTC
+            return None, "none"
     if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", v):
         try:
             d = _dt.date.fromisoformat(v)
@@ -509,8 +525,8 @@ def _when(raw: Optional[str], kind: str) -> Tuple[Optional[str], str]:
     return (_stamp(t), "second") if t is not None else (None, "none")
 
 
-def _link(base: str, raw: Optional[str]) -> Optional[str]:
-    if not raw:
+def _link(base: Optional[str], raw: Optional[str]) -> Optional[str]:
+    if not raw or base is None:
         return None
     try:
         url = urllib.parse.urljoin(base, raw.strip())
@@ -520,11 +536,16 @@ def _link(base: str, raw: Optional[str]) -> Optional[str]:
     return url if ok else None
 
 
-def _base(base: str, rel: Optional[str]) -> str:
+def _base(base: Optional[str], rel: Optional[str]) -> Optional[str]:
+    """An explicit xml:base that cannot be resolved leaves its links unresolved (None), never the inherited base."""
+    if base is None:
+        return None
     try:
-        return urllib.parse.urljoin(base, rel or "")
+        out = urllib.parse.urljoin(base, rel or "")
+        urllib.parse.urlsplit(out)
+        return out
     except ValueError:
-        return base
+        return None
 
 
 def _prescan(body: bytes) -> Optional[str]:
@@ -575,7 +596,8 @@ def parse_feed(body: bytes, base_url: str) -> Dict[str, Any]:
         for it in root.findall(f"{{{NS_RSS1}}}item"):
             pub = _text(it.find(f"{{{NS_DC}}}date"))
             # cb: fields only outside the description (markup there is text, never metadata)
-            cb = [d for c in it if _local(c.tag) not in ("description", "encoded") for d in c.iter()]
+            cb = [d for c in it if _local(c.tag) not in ("description", "encoded", "content", "summary")
+                  for d in c.iter()]
             person = None
             for p in cb:
                 if _local(p.tag) == "person" and (p.get("type") or "").lower() == "speaker":
@@ -605,6 +627,7 @@ def parse_feed(body: bytes, base_url: str) -> Dict[str, Any]:
                         "link": href,
                         "published_raw": pub, "when": _when(pub, "iso"),
                         "description": _text(_first(it, f"{{{NS_ATOM}}}content", f"{{{NS_ATOM}}}summary")),
+                        "rights": _text(it.find(f"{{{NS_ATOM}}}rights")),
                         "categories": sorted({c.get("term").strip() for c in it.findall(f"{{{NS_ATOM}}}category")
                                               if (c.get("term") or "").strip()})})
     else:
@@ -726,7 +749,18 @@ def identify(source_id: str, retention: str, items: List[Dict[str, Any]],
 def third_party(r: Dict[str, Any]) -> bool:
     """An item that names a third party's copyright is excluded from raw_permitted sources (P2 ruling on the
     Board: its own information is public domain, identified third-party material is not)."""
-    return bool(_THIRD_PARTY.search(" ".join(str(r.get(k) or "") for k in ("title", "description"))))
+    return bool(_THIRD_PARTY.search(" ".join(str(r.get(k) or "") for k in ("title", "description", "rights"))))
+
+
+def body_restricted(body: bytes) -> bool:
+    """R1: the WHOLE response is screened (rejected entries and Atom rights included) before its bytes may be kept."""
+    for enc in ("utf-8", "utf-16"):
+        try:
+            if _THIRD_PARTY.search(body.decode(enc)):
+                return True
+        except UnicodeDecodeError:
+            continue
+    return bool(_THIRD_PARTY.search(body.decode("latin-1")))
 
 
 # --------------------------------------------------------------------------- reads
@@ -821,9 +855,10 @@ def manifest_sha(row: Dict[str, Any]) -> str:
 def latest_validations(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
     """Per endpoint, its latest VERIFIED validation (row hash recomputed); a row that does not verify is ignored."""
     best: Dict[str, Dict[str, Any]] = {}
+    ids = collections.Counter(str(r.get("validation_id")) for r in rows)
     for r in rows:
-        if validation_sha(r) != str(r.get("row_sha256")):
-            continue
+        if validation_sha(r) != str(r.get("row_sha256")) or ids[str(r.get("validation_id"))] != 1:
+            continue                                      # R8: a duplicated id proves nothing
         t = _parse_stamp(r.get("validated_at"))
         if t is None:
             continue
@@ -850,7 +885,10 @@ def eligibility(latest: Optional[Dict[str, Any]], started: _dt.datetime) -> Tupl
 
 def validate_endpoint(ep: Dict[str, Any], robots: Dict[str, Any], got: Optional[Dict[str, Any]], sha: str,
                       started: _dt.datetime, run_id_: str) -> Dict[str, Any]:
-    parsed = parse_feed(got["body"], ep["url"]) if got and got["ok"] else None
+    try:
+        parsed = parse_feed(got["body"], ep["url"]) if got and got["ok"] else None
+    except Exception as exc:  # noqa: BLE001 - R4: local to the endpoint, only its type is kept
+        parsed = {"format": None, "items": [], "rejected": 0, "error": f"processing failure ({type(exc).__name__})"}
     items = parsed["items"] if parsed and not parsed["error"] else []
     stamps = sorted(t for t in (_parse_stamp(i["published_at"]) for i in items) if t is not None)
     reason = None
@@ -989,12 +1027,12 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
         clock["last"] = got["retrieved_at"]
         host = urllib.parse.urlsplit(url).hostname or ""
         until = None
-        if got["http"] == 429:                              # R2: the host's own record, whatever the run does next
-            wait = min(MAX_COOLDOWN, got["retry_after"] if got["retry_after"] is not None else DEFAULT_COOLDOWN)
-            t = _parse_stamp(got["retrieved_at"]) + _dt.timedelta(seconds=wait)
+        if got["http"] == 429:                              # R2: the host's own record, written at once
+            wait = got["retry_after"] if got["retry_after"] is not None else DEFAULT_COOLDOWN
+            t = _until(_parse_stamp(got["retrieved_at"]), wait)
             until = _stamp(t)
             cool[host] = max(t, cool.get(host, t))
-            cooldowns.append({"host": host, "url": url, "kind": kind, "http": 429,
+            persist_cooldown({"feed_run": run_id_, "host": host, "url": url, "kind": kind, "http": 429,
                               "retry_after": int(min(got["retry_after"], 1e9)) if got["retry_after"] is not None
                               else None, "cooldown_until": until, "recorded_at": got["retrieved_at"]})
         fetches.append({"fetch_id": f"{kind}|{url}", "kind": kind, "host": host, "source_id": source_id, "url": url,
@@ -1004,8 +1042,7 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
                         "retry_after": int(min(got["retry_after"], 1e9)) if got["retry_after"] is not None else None,
                         "cooldown_until": until, "failure_reason": got["why"], "format": None, "parse_ok": None,
                         "items": None, "rejected": None,
-                        "body_gz_b64": _gz64(got["body"]) if keep and got["ok"] else None,
-                        "replayable": bool(keep and got["ok"])})
+                        "body_gz_b64": None, "replayable": False})   # R1: a body is attached only once screened
         return got, len(fetches) - 1
 
     def robots(ep: Dict[str, Any]) -> Dict[str, Any]:
@@ -1014,10 +1051,15 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
             robots_by_host[host] = get(f"https://{host}/robots.txt", "robots", None, False)[0]
         return robots_policy(robots_by_host[host], UA_TOKEN, ep["url"], started)
 
-    def save_cooldowns() -> None:
-        if write and cooldowns:
-            _write_rows(session, project, dataset, location, rq, TABLE_COOLDOWNS, run_id_,
-                        [dict(c, feed_run=run_id_) for c in cooldowns])
+    def persist_cooldown(row: Dict[str, Any]) -> None:
+        """R2: operational, so written in EVERY mode (a dry run's 429 binds the next sweep too), at once and read
+        back - independent of validation, collection or publication failing later."""
+        cooldowns.append(row)
+        asd.load(session, project, dataset, location, TABLE_COOLDOWNS, None, [row], rh._env("GITHUB_RUN_ID"),
+                 schema=SCHEMAS[TABLE_COOLDOWNS], disposition="WRITE_APPEND")
+        back = rq(sql_readback(project, dataset, TABLE_COOLDOWNS, run_id_))
+        if digest(back, FIELDS[TABLE_COOLDOWNS]) != digest(cooldowns, FIELDS[TABLE_COOLDOWNS]):
+            raise Stop("a host cooldown read back is not the one written: nothing else is requested")
 
     # P1: revalidation first (written and read back before anything is collected); its response is reused (R5)
     new_vals, coverage, chosen = [], [], []
@@ -1031,8 +1073,7 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
             pol = robots(ep)
             got, idx = None, None
             if pol["decision"] == "allow" and not cooling(ep["host"]):
-                keep = not validate_only and ep["retention_mode"] == "raw_permitted"
-                got, idx = get(ep["url"], "validation" if validate_only else "feed", ep["source_id"], keep)
+                got, idx = get(ep["url"], "validation" if validate_only else "feed", ep["source_id"], False)
             if pol["decision"] == "suspend" or cooling(ep["host"]):
                 # a host that asked to wait is not a failed validation: nothing is recorded against the endpoint
                 coverage.append(_cov(ep, "cooldown", "the host asked to wait (Retry-After)", latest.get(ep["url"])))
@@ -1052,7 +1093,6 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
     if write and new_vals:
         _write_rows(session, project, dataset, location, rq, TABLE_VALIDATION, run_id_, new_vals)
     if validate_only:
-        save_cooldowns()
         report = {"mode": "validate", "endpoints": len(endpoints), "validated": len(new_vals),
                   "passed": sum(1 for v in new_vals if v["passed"]), "suspended": len(suspended),
                   "script_version": __version__}
@@ -1080,20 +1120,20 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
 
     items_out: Dict[Tuple[str, str], Dict[str, Any]] = {}
     receipts: List[Dict[str, Any]] = []
-    dates: Optional[Dict[Tuple[str, str], Optional[_dt.datetime]]] = None
+    dates: Optional[Dict[Tuple[str, str], List[Tuple[str, Optional[_dt.datetime]]]]] = None
     for ep in chosen:
         pol = robots(ep)
-        if pol["decision"] == "suspend" or cooling(ep["host"]):
+        if pol["decision"] == "suspend" or (cooling(ep["host"]) and ep["url"] not in reuse):
             coverage.append(_cov(ep, "cooldown", pol["rule"], latest.get(ep["url"])))
             continue
         if pol["decision"] != "allow":
             coverage.append(_cov(ep, "rights_blocked", pol["rule"], latest.get(ep["url"])))
             continue
         if ep["url"] in reuse:
-            got, idx = reuse[ep["url"]]                       # R5: one GET an endpoint a sweep
+            got, idx = reuse[ep["url"]]                       # R5: one GET an endpoint a sweep (already in hand)
         else:
-            got, idx = get(ep["url"], "feed", ep["source_id"], ep["retention_mode"] == "raw_permitted")
-        if got["http"] == 429 or cooling(ep["host"]):
+            got, idx = get(ep["url"], "feed", ep["source_id"], False)
+        if got["http"] == 429:
             coverage.append(_cov(ep, "cooldown", "HTTP 429 (Retry-After)", latest.get(ep["url"])))
             continue
         try:                                                  # R4: a bad answer stays local to its endpoint
@@ -1108,8 +1148,11 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
                                      "error": f"processing failure ({type(exc).__name__})"}, 0, []
         fetches[idx].update({"format": parsed["format"], "parse_ok": bool(got["ok"] and not parsed["error"]),
                              "items": len(parsed["items"]), "rejected": parsed["rejected"]})
-        if excluded:                                          # R1: no replay of identified third-party material
-            fetches[idx].update({"body_gz_b64": None, "replayable": False})
+        # R1: the bytes are kept only for raw_permitted sources whose WHOLE response is clear of third-party notices
+        replay = bool(ep["retention_mode"] == "raw_permitted" and got["ok"] and not parsed["error"]
+                      and not excluded and not body_restricted(got["body"]))
+        fetches[idx].update({"body_gz_b64": _gz64(got["body"]) if replay else None, "replayable": replay})
+        its = [dict(i, replayable=replay) for i in its]
         if not got["ok"] or parsed["error"]:
             coverage.append(_cov(ep, "failed", parsed["error"] or got["why"], latest.get(ep["url"])))
             continue
@@ -1137,15 +1180,19 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
             now_ids = {i["item_id"] for i in its}
             overlap = bool({i for i, _ in prev} & now_ids)
             if dates is None:
-                dates = {(r["item_id"], r["revision_id"]): _parse_stamp(r.get("published_at"))
-                         for r in rq(sql_known_dates(project, dataset))}
-            status = "unproven" if overlap and not _missing(dates, prev, its) else "gap_possible"
+                dates = collections.defaultdict(list)
+                for r in rq(sql_known_dates(project, dataset)):
+                    dates[(r["item_id"], r["revision_id"])].append((str(r["feed_run"]), _parse_stamp(r.get("published_at"))))
+            status = "unproven" if overlap and not _missing(dates, prev, its, trusted) else "gap_possible"
         keys = {i["announcement_key"] for i in its if i["announcement_key"]}
         coverage.append(dict(_cov(ep, "collected", None, latest.get(ep["url"])), fetch_complete=True,
                              overlap_observed=overlap, window_status=status, predecessor_run=pred, items=len(its),
                              rejected=parsed["rejected"], new_revisions=new_here, excluded=excluded,
                              announcements=len(keys), unresolved=sum(1 for i in its if not i["announcement_key"])))
-    save_cooldowns()
+    for it in items_out.values():                           # R5: the earliest receipt of the revision, wherever
+        it["first_seen_at"] = min((r["retrieved_at"] for r in receipts
+                                   if (r["item_id"], r["revision_id"]) == (it["item_id"], it["revision_id"])),
+                                  key=lambda v: _parse_stamp(v))
 
     runs = rq(sql_runs(project, dataset))
     prev_start = max((t for t in (_parse_stamp(r.get("started_at")) for r in runs) if t is not None and t < started),
@@ -1170,7 +1217,8 @@ def run(session: Any, project: str, dataset: str, location: str, ua: str, *, ope
     return out
 
 
-def _missing(dates: Dict[Tuple[str, str], Optional[_dt.datetime]], prev: set, its: List[Dict[str, Any]]) -> bool:
+def _missing(dates: Dict[Tuple[str, str], List[Tuple[str, Optional[_dt.datetime]]]], prev: set,
+             its: List[Dict[str, Any]], trusted: Callable[[str], bool]) -> bool:
     """A rolling feed drops its OLDEST items: every revision the predecessor received, stated as no older than this
     fetch's oldest stated item, must still be here (by item). One that is not (a pinned old item can keep an overlap
     while newer items vanish) makes the window gap_possible. Revisions without a stated date decide nothing."""
@@ -1179,13 +1227,20 @@ def _missing(dates: Dict[Tuple[str, str], Optional[_dt.datetime]], prev: set, it
     if not stamps:
         return False
     oldest = min(stamps)
-    return any(iid not in now_ids and dates.get((iid, rid)) is not None and dates[(iid, rid)] >= oldest
-               for iid, rid in prev)
+    for iid, rid in prev:
+        if iid in now_ids:
+            continue
+        held = [t for run_, t in dates.get((iid, rid), []) if trusted(run_)]   # R7: only a verified holder's date
+        if not held:
+            return True                                    # a vanished revision whose date cannot be proven
+        if held[0] is not None and held[0] >= oldest:
+            return True
+    return False
 
 
 def sql_known_dates(project: str, dataset: str) -> str:
-    return (f"SELECT DISTINCT x.item_id, x.revision_id, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', x.published_at, "
-            f"'UTC') AS published_at FROM `{project}.{dataset}.{TABLE_ITEMS}` AS x "
+    return (f"SELECT DISTINCT x.item_id, x.revision_id, x.feed_run, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', "
+            f"x.published_at, 'UTC') AS published_at FROM `{project}.{dataset}.{TABLE_ITEMS}` AS x "
             f"JOIN `{project}.{dataset}.{TABLE_RUNS}` AS r ON r.feed_run = x.feed_run")
 
 
@@ -1216,6 +1271,20 @@ def publish(session: Any, project: str, dataset: str, location: str, rq: Callabl
     """Every table loaded, read back and compared with what was kept; only then the run row, read back too.
     decided_at is sampled after collection, never before the run's instant."""
     run_id_ = res["run_id"]
+    # R8: the proof a later run will require is checked BEFORE anything is published
+    ids = sorted({str(c["validation_id"]) for c in res["rows"][TABLE_COVERAGE] if c.get("validation_id")})
+    vals = rq(sql_validation_ids(project, dataset, ids)) if ids else []
+    count = collections.Counter(str(v["validation_id"]) for v in vals)
+    for c in res["rows"][TABLE_COVERAGE]:
+        vid = c.get("validation_id")
+        if c["status"] == "collected" and not vid:
+            raise Stop("a collected endpoint without a validation: nothing is published")
+        if not vid:
+            continue
+        v = next((v for v in vals if str(v["validation_id"]) == str(vid)), None)
+        if count[str(vid)] != 1 or v is None or validation_sha(v) != str(v.get("row_sha256")) \
+                or (c["status"] == "collected" and str(v.get("passed")).lower() != "true"):
+            raise Stop("a validation relied on is not unique and verified: nothing is published")
     decided = _stamp(max(now_fn().astimezone(UTC), res["started"]))
     digests = {}
     for t in ORDER:

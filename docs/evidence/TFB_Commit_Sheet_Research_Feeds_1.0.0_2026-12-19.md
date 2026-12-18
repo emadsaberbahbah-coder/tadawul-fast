@@ -145,3 +145,22 @@ The reviewer's regression file `tests/test_research_feeds_review_e7ddcf14.py` (S
 
 - Three further isolated tests (F11) close the survivors of the new guards: an unexpected processing error, the registry authorising the endpoints, and a passed validation.
 - Feed tests: 106 pass (65 own and 41 review). Mutations of the new guards: 32 checked, all killed or equivalent. The one equivalent case is loading an empty table.
+
+## Review of a6851b26 (ChatGPT): HOLD R1–R8, fixed
+
+The reviewer's second regression file `tests/test_research_feeds_review_a6851b26.py` (SHA-256 `d8dc52db8bd4b43ac6ec493f901c4210c5f9c8a3ef23c8484f54a9574c407d98`) is added unchanged. It had 18 failing tests and 9 passing; all 27 now pass.
+
+| Ruling | Fix |
+|---|---|
+| R1, retention | <ul><li>A body is attached only after the WHOLE response is screened (rejected entries and Atom `rights` included), and only when nothing was excluded.</li><li>A response fetched before a later host cooldown is still screened before its bytes may be kept.</li><li>Every item from a fetch whose bytes are not kept has `replayable=false`.</li><li>An Atom entry with third-party `rights` is excluded.</li><li>`cb:` fields ignore `content` and `summary` as well.</li></ul> |
+| R2, cooldowns | <ul><li>Each 429 is written to `research_feed_cooldowns` at once and read back. This happens in every mode, dry runs included, because the table is operational. A later validation, collection or publication failure cannot lose it.</li><li>The deadline is never shortened: past the representable range it is the last representable instant.</li></ul> |
+| R3, robots specificity | Specificity is measured on the normalised pattern, the same octets that are matched. |
+| R4, isolation | <ul><li>Validation isolates its own processing failures.</li><li>An RSS date representable locally but not in UTC is not placed in time, and the item stays.</li></ul> |
+| R5, first-seen | `first_seen_at` is the earliest receipt of the revision anywhere in the run. |
+| R6, Atom base | An explicit `xml:base` that cannot be resolved leaves its links unresolved, never inheriting the outer base. |
+| R7, continuity | A predecessor revision's date is used only from a holder run that verifies. A vanished revision whose date cannot be proven makes the window `gap_possible`. |
+| R8, publication | <ul><li>A duplicated validation id is not a verified validation, so the endpoint is revalidated.</li><li>Before anything is published, every validation the run relies on must exist once, verify and, for a collected endpoint, have passed. Otherwise nothing is published.</li></ul> |
+
+- Five isolated F12 tests close the survivors: an unrepresentable wait, a UTC-overflow date, Atom rights, a duplicated id being revalidated, and publication refusing a non-unique validation.
+- One redundant branch (a cooldown check already made earlier in the same loop) was removed.
+- Feed tests: 138 pass (70 own and 68 review). Mutations of the new guards: 18 checked; all killed except the defensive "collected without a validation" check, which is unreachable and kept.
