@@ -2,11 +2,15 @@
 # scripts/research_news.py
 """
 ================================================================================
-TFB Research News - v1.0.0 (news programme, N9 step 2: the all-name provider news collector)
+TFB Research News - v1.1.0 (news programme, N9 step 2: the all-name provider news collector)
 ================================================================================
 WHY: config/research_news_v1.json 1.0.0 and config/research_news_sources_v1.json 1.0.0 (both frozen by ChatGPT on 18
   Dec 2026; SHA-256 pinned below) - the owner's request for news on every symbol, every day. The measured baseline
   was about 100-114 names a day from 4-7 domains.
+1.1.0: the source registry is versioned (ruling of 18 Dec 2026 on registry 1.1.0). Each registry version is an
+  immutable file pinned in REGISTRY_HISTORY; new runs bind only the current version (1.1.0), and an earlier run
+  verifies against the version it recorded. An unknown hash does not verify; a missing or damaged pinned file stops
+  the run; a permission that was later withdrawn never authorises new collection. Collection itself is unchanged.
 WHAT, one run a day:
   - binds the eligible list BEFORE collecting (N2): the newest research names list, US common stocks of tier 1 that
     are not delisted - provisional provider codes under catalyst Q2, a first stage (Q1: tier 2 stays a coverage gap,
@@ -70,7 +74,7 @@ import capture_safety as cs          # same folder: a query read in full
 import research_consensus as rc      # same folder: the reviewed fetch, strict decode, credential scan and digests
 import research_history as rh        # same folder: env and field helpers
 
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 PARSER_VERSION = "news-parser-1.0.0"
 MATCHER_VERSION = "provider-tag-1"
 CLUSTER_VERSION = "title-2"
@@ -78,8 +82,15 @@ CLUSTER_VERSION = "title-2"
 ROOT = Path(__file__).resolve().parents[1]
 NEWS_PATH = ROOT / "config" / "research_news_v1.json"
 NEWS_SHA256 = "f30916a85ef038095e896d3b391ed21910d902c03df139254548ba0cd42dc56f"
-SOURCES_PATH = ROOT / "config" / "research_news_sources_v1.json"
-SOURCES_SHA256 = "ed08a50b3eefd538b3ec4b3145900bb294fcb061becd4db556ae5f535a242ddd"
+SOURCES_PATH = ROOT / "config" / "research_news_sources_v1_1_0.json"
+SOURCES_SHA256 = "d0466fc0088713e0e364ca8001687d03b74f09e40c396f7b903feca1533248dd"
+# Every registry version a run may have recorded: SHA-256 -> (version, immutable file). Never edited in place: a new
+# version is a new file and a new line, reviewed before use.
+REGISTRY_HISTORY: Dict[str, Tuple[str, Path]] = {
+    "ed08a50b3eefd538b3ec4b3145900bb294fcb061becd4db556ae5f535a242ddd":
+        ("1.0.0", ROOT / "config" / "research_news_sources_v1.json"),
+    SOURCES_SHA256: ("1.1.0", SOURCES_PATH),
+}
 SOURCE_ID = "eodhd_news"
 NEWS_URL = "https://eodhd.com/api/news"
 USER_URL = "https://eodhd.com/api/user"
@@ -190,7 +201,7 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
                  _f("report_sha256", _S, "REQUIRED", "SHA-256 of the report"),
                  _f("digests", _S, "REQUIRED", "JSON: rows and digest of every other table, as read back"),
                  _f("news_sha256", _S, "REQUIRED", "SHA-256 of research_news_v1.json"),
-                 _f("sources_sha256", _S, "REQUIRED", "SHA-256 of research_news_sources_v1.json"),
+                 _f("sources_sha256", _S, "REQUIRED", "SHA-256 of the source registry version bound (REGISTRY_HISTORY)"),
                  _f("script_version", _S, "REQUIRED", "version"), _f("code_commit", _S, "NULLABLE", "commit"),
                  _f("run_id", _S, "NULLABLE", "workflow run"),
                  _f("manifest_sha256", _S, "REQUIRED", "SHA-256 of every other field of this row, news_run included")],
@@ -209,6 +220,7 @@ FIELDS = {t: tuple(f["name"] for f in s if f["name"] != "news_run") for t, s in 
 TIMESTAMPS = ("decided_at", "retrieved_at", "first_seen_at", "verified_at", "started_at", "entered_at")
 DATES = ("collection_date", "window_from", "window_to", "budget_date")
 ORDER = (TABLE_SOURCES, TABLE_FETCHES, TABLE_ITEMS, TABLE_MATCHES, TABLE_CLUSTERS, TABLE_COVERAGE)
+REG_FIELDS = ("source_id", "tier", "status", "retention_mode", "registry_sha256")
 MANIFEST_FIELDS = ("news_run",) + tuple(k for k in FIELDS[TABLE_RUNS] if k != "manifest_sha256")
 
 
@@ -229,19 +241,65 @@ def enabled() -> bool:
     return rh._env("TFB_RESEARCH_NEWS", "on").lower() not in ("off", "0", "false", "no")
 
 
-def check_conventions(news: Path = NEWS_PATH, sources: Path = SOURCES_PATH) -> Dict[str, Any]:
-    """Both frozen files by SHA-256, and the provider's registry entry as the collector needs it."""
+def _approves_provider(reg: Dict[str, Any]) -> bool:
+    entry = [s for s in reg.get("sources", []) if isinstance(s, dict) and s.get("source_id") == SOURCE_ID]
+    return len(entry) == 1 and entry[0].get("status") == "approved" and entry[0].get("retention_mode") == "metadata_only"
+
+
+def registry_at(sha: str, history: Optional[Dict[str, Tuple[str, Path]]] = None) -> Optional[Dict[str, Any]]:
+    """The registry version a run recorded, read from its pinned file. None for a hash that is not in the history
+    (stored data that does not verify); a pinned file that is missing or not its hash stops the run."""
+    history = REGISTRY_HISTORY if history is None else history
+    if sha not in history:
+        return None
+    version, path = history[sha]
+    try:
+        got = rc.sha_bytes(path.read_bytes())
+    except OSError:
+        raise Stop(f"{path.name} (registry {version}) is missing") from None
+    if got != sha:
+        raise Stop(f"{path.name} is not the pinned registry {version}")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def source_rows(reg: Dict[str, Any], sha: str) -> List[Dict[str, Any]]:
+    """The registry as a run binds it: one row a source, with the registry version's SHA-256."""
+    return [{"source_id": s["source_id"], "tier": s["tier"], "status": s["status"],
+             "retention_mode": s["retention_mode"], "registry_sha256": sha} for s in reg["sources"]]
+
+
+def check_conventions(news: Optional[Path] = None, sources: Optional[Path] = None,
+                      history: Optional[Dict[str, Tuple[str, Path]]] = None,
+                      today: Optional[_dt.date] = None) -> Dict[str, Any]:
+    """The frozen conventions, every pinned registry version, and the CURRENT registry's provider entry as the
+    collector needs it: only the current version authorises collection (a later withdrawal is never overridden), and
+    an entry past its review_by is suspended for new collection (earlier runs still verify against their version)."""
+    news = NEWS_PATH if news is None else news
+    sources = SOURCES_PATH if sources is None else sources
+    history = REGISTRY_HISTORY if history is None else history
     for path, want in ((news, NEWS_SHA256), (sources, SOURCES_SHA256)):
         try:
             got = rc.sha_bytes(path.read_bytes())
         except OSError:
             raise Stop(f"{path.name} is missing") from None
         if got != want:
-            raise Stop(f"{path.name} is not the frozen 1.0.0")
+            raise Stop(f"{path.name} is not the frozen {'conventions' if path == news else 'current registry'}")
+    if SOURCES_SHA256 not in history:
+        raise Stop("the current registry is not in the registry history")
+    for sha in history:
+        registry_at(sha, history)
     reg = json.loads(sources.read_text(encoding="utf-8"))
-    entry = [s for s in reg["sources"] if s["source_id"] == SOURCE_ID]
-    if len(entry) != 1 or entry[0]["status"] != "approved" or entry[0]["retention_mode"] != "metadata_only":
+    if not _approves_provider(reg):
         raise Stop("the registry does not approve the provider's news as metadata_only")
+    review_by = next(s for s in reg["sources"] if s.get("source_id") == SOURCE_ID).get("review_by")
+    if review_by is not None:
+        today = _dt.datetime.now(UTC).date() if today is None else today
+        try:
+            due = _dt.date.fromisoformat(str(review_by))
+        except ValueError:
+            raise Stop("the provider's review_by is not a date: collection is suspended") from None
+        if today > due:
+            raise Stop("the provider's registry entry is past its review_by: collection is suspended")
     return reg
 
 
@@ -673,23 +731,32 @@ def sql_known(project: str, dataset: str, day: str) -> str:
 
 def verify_origin(rq: Callable[[str], List[Dict[str, Any]]], project: str, dataset: str, run: str) -> bool:
     """An origin run is proof of a commit only when it has ONE run row whose manifest hash and report hash match,
-    whose pins are this version's, whose bound-list SHA-256 and count are those of its coverage rows, and whose digests
-    equal every evidence table of the run as read back now (R4 of 2570e70b, 30e27797 and 47b6fc8d). A read that FAILS
-    is not evidence of damage: it is raised, so the run stops before publishing instead of recording a duplicate."""
+    whose conventions pin is this version's, whose registry hash is a version in REGISTRY_HISTORY that approved the
+    provider and whose source rows are that version's, whose bound-list SHA-256 and count are those of its coverage
+    rows, and whose digests equal every evidence table of the run as read back now (R4 of 2570e70b, 30e27797 and
+    47b6fc8d). A read that FAILS is not evidence of damage: it is raised, so the run stops before publishing instead
+    of recording a duplicate; so is a pinned registry file that is missing or damaged."""
     if not _RUN.fullmatch(run or ""):
         return False                                  # a stored run id this collector never writes
     man = rq(sql_readback(project, dataset, TABLE_RUNS, run))
-    tables = {t: rq(sql_readback(project, dataset, t, run)) for t in ORDER} if len(man) == 1 else {}
+    if len(man) != 1:
+        return False
+    tables = {t: rq(sql_readback(project, dataset, t, run)) for t in ORDER}
+    m = man[0]
+    sha = str(m.get("sources_sha256"))
+    reg = registry_at(sha)        # the version the run recorded: outside the try, a damaged pinned file stops the run
     try:
-        if len(man) != 1:
-            return False
-        m = man[0]
         if manifest_sha(m) != str(m.get("manifest_sha256")):
             return False
         report = m.get("report")
         if not isinstance(report, str) or rc.sha_text(report) != str(m.get("report_sha256")):
             return False
-        if str(m.get("news_sha256")) != NEWS_SHA256 or str(m.get("sources_sha256")) != SOURCES_SHA256:
+        if str(m.get("news_sha256")) != NEWS_SHA256:
+            return False
+        if reg is None or not _approves_provider(reg):     # a hash outside the history does not verify
+            return False
+        want = sorted(tuple(str(r[k]) for k in REG_FIELDS) for r in source_rows(reg, sha))
+        if sorted(tuple(str(r.get(k)) for k in REG_FIELDS) for r in tables[TABLE_SOURCES]) != want:
             return False
         digests = json.loads(str(m.get("digests")))
         for t in ORDER:
@@ -919,8 +986,7 @@ def run(session: Any, project: str, dataset: str, location: str, token: str, reg
         coverage.append({"collection_date": collection_date, "symbol": sym, "source_id": SOURCE_ID,
                          "status": r["status"], "reason": r["reason"], "items": r["items"], "rejected": r["rejected"],
                          "new_items": new_by.get(sym, 0), "pages": r["pages"], "attempts": len(r["attempts"])})
-    sources = [{"source_id": s["source_id"], "tier": s["tier"], "status": s["status"],
-                "retention_mode": s["retention_mode"], "registry_sha256": SOURCES_SHA256} for s in reg["sources"]]
+    sources = source_rows(reg, SOURCES_SHA256)
     card = scorecard(coverage, items, receipts, len(chosen), fetches)
     try:
         gap = int(str(rq(sql_gap(project, dataset, list_id))[0]["n"]))
@@ -999,7 +1065,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, opener: Call
     dataset = rh._env("TFB_BQ_DATASET", "tfb_archive")
     location = rh._env("TFB_BQ_LOCATION", "US")
     try:
-        reg = check_conventions()
+        reg = check_conventions(today=now_fn().date())
         token = rh._env("EODHD_API_KEY")
         if not token:
             raise Stop("EODHD_API_KEY is missing")

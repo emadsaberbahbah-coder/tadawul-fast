@@ -1,6 +1,9 @@
-"""scripts/research_news.py 1.0.0 - the all-name provider news collector (research_news_v1.json 1.0.0, N9 step 2).
+"""scripts/research_news.py 1.1.0 - the all-name provider news collector (research_news_v1.json 1.0.0, N9 step 2).
 
 W0  both frozen files pinned; the registry must approve the provider's news as metadata_only
+W0b the source registry is versioned (1.1.0): immutable files pinned in REGISTRY_HISTORY; new runs bind the current
+    version; an earlier run verifies against the version it recorded; unknown hashes, mismatched source rows and a
+    withdrawn permission do not verify; a missing or damaged pinned file stops the run
 W1  items: the article body never kept; permitted fields only; ids, revisions, canonical URL, clusters, matches
 W2  pages and statuses: found, none_found, partial, failed, budget_skipped - never silent
 W3  budget: 10% of the verified allowance, the provider guard, a counter of another day, extra-budget retries
@@ -163,18 +166,174 @@ def test_w0_each_pin_and_the_registry_entry_on_its_own(tmp_path, monkeypatch):
         next(x for x in reg["sources"] if x["source_id"] == "eodhd_news")[field] = value
         bad = tmp_path / "b.json"
         bad.write_text(json.dumps(reg), encoding="utf-8")
-        monkeypatch.setattr(rn, "SOURCES_SHA256", rn.rc.sha_bytes(bad.read_bytes()))
+        sha = rn.rc.sha_bytes(bad.read_bytes())
+        monkeypatch.setattr(rn, "SOURCES_SHA256", sha)
         with pytest.raises(rn.Stop, match="metadata_only"):
-            rn.check_conventions(sources=bad)
+            rn.check_conventions(sources=bad, history={**rn.REGISTRY_HISTORY, sha: ("t", bad)})
 
 
 def test_w0_pins_and_ci():
-    assert rn.__version__ == "1.0.0"
-    assert '("research_news", "1.0.0", "research news")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
+    assert rn.__version__ == "1.1.0"
+    assert '("research_news", "1.1.0", "research news")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
     assert "tests/test_research_news.py" in (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     wf = (ROOT / ".github" / "workflows" / "research_news.yml").read_text()
     assert "TFB_RESEARCH_NEWS: ${{ vars.TFB_RESEARCH_NEWS || 'on' }}" in wf
     assert "contents: read" in wf and "contents: write" not in wf
+
+
+# --------------------------------------------------------------------------- W0b
+V100 = "ed08a50b3eefd538b3ec4b3145900bb294fcb061becd4db556ae5f535a242ddd"
+V110 = "d0466fc0088713e0e364ca8001687d03b74f09e40c396f7b903feca1533248dd"
+
+
+def test_w0b_the_history_pins_every_version_as_an_immutable_file():
+    assert set(rn.REGISTRY_HISTORY) == {V100, V110} and rn.SOURCES_SHA256 == V110
+    for sha, (version, path) in rn.REGISTRY_HISTORY.items():
+        assert rn.rc.sha_bytes(path.read_bytes()) == sha
+        assert json.loads(path.read_text(encoding="utf-8"))["version"] == version
+    assert rn.REGISTRY_HISTORY[V100][1] == ROOT / "config" / "research_news_sources_v1.json"
+    cur = json.loads(rn.SOURCES_PATH.read_text(encoding="utf-8"))
+    assert cur["supersedes"]["sha256"] == V100 and cur["supersedes"]["file"] == "config/research_news_sources_v1.json"
+    old = json.loads(rn.REGISTRY_HISTORY[V100][1].read_text(encoding="utf-8"))
+    same = {s["source_id"]: s for s in cur["sources"]}
+    added = ("endpoints", "retained_fields", "attribution", "robots", "review_by")
+    for s in old["sources"]:                       # 1.1.0 keeps every 1.0.0 decision; bls only gains its endpoints
+        mine = dict(same[s["source_id"]])
+        if s["source_id"] == "bls":
+            assert all(mine.pop(k) for k in added) and mine["notes"].startswith(s["notes"])
+            mine["notes"] = s["notes"]
+        assert mine == s, s["source_id"]
+    assert rn._approves_provider(cur) and rn._approves_provider(old)
+
+
+def test_w0b_a_missing_or_damaged_pinned_registry_stops(tmp_path):
+    damaged = tmp_path / "old.json"
+    damaged.write_bytes(rn.REGISTRY_HISTORY[V100][1].read_bytes() + b" ")
+    with pytest.raises(rn.Stop, match="not the pinned registry 1.0.0"):
+        rn.check_conventions(history={**rn.REGISTRY_HISTORY, V100: ("1.0.0", damaged)})
+    with pytest.raises(rn.Stop, match="registry 1.0.0. is missing"):
+        rn.check_conventions(history={**rn.REGISTRY_HISTORY, V100: ("1.0.0", tmp_path / "gone.json")})
+    with pytest.raises(rn.Stop, match="not in the registry history"):
+        rn.check_conventions(history={V100: rn.REGISTRY_HISTORY[V100]})
+    assert rn.registry_at("4" * 64) is None                                  # unknown: does not verify, no stop
+
+
+def test_w0b_a_withdrawn_provider_permission_is_never_overridden_by_history(tmp_path, monkeypatch):
+    reg = json.loads(rn.SOURCES_PATH.read_text(encoding="utf-8"))
+    next(x for x in reg["sources"] if x["source_id"] == "eodhd_news")["status"] = "hold"
+    now = tmp_path / "now.json"
+    now.write_text(json.dumps(reg), encoding="utf-8")
+    sha = rn.rc.sha_bytes(now.read_bytes())
+    monkeypatch.setattr(rn, "SOURCES_SHA256", sha)
+    history = {**rn.REGISTRY_HISTORY, sha: ("1.2.0", now)}                    # earlier versions still approve
+    assert rn._approves_provider(rn.registry_at(V100, history))
+    with pytest.raises(rn.Stop, match="metadata_only"):
+        rn.check_conventions(sources=now, history=history)
+
+
+def _reseal(w, run, table=None):
+    """The run row made to agree with its evidence again, so that one check alone decides."""
+    man = rows(w, rn.TABLE_RUNS)[0]
+    if table:
+        back = w.query(rn.sql_readback("p", "d", table, run))
+        d = json.loads(man["digests"])
+        d[table] = {"rows": len(back), "sha256": rn.rc.rows_digest(back, rn.FIELDS[table])}
+        man["digests"] = json.dumps(d, sort_keys=True, separators=(",", ":"))
+    man["manifest_sha256"] = rn.manifest_sha({k: (str(v) if isinstance(v, int) and not isinstance(v, bool) else v)
+                                              for k, v in man.items()})
+    return man
+
+
+def test_w0b_a_run_recorded_under_1_0_0_still_verifies_and_reuse_holds(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]})
+    monkeypatch.setattr(rn, "SOURCES_PATH", rn.REGISTRY_HISTORY[V100][1])
+    monkeypatch.setattr(rn, "SOURCES_SHA256", V100)
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0
+    run = rows(w, rn.TABLE_RUNS)[0]
+    assert run["sources_sha256"] == V100 and len(rows(w, rn.TABLE_SOURCES)) == 17
+    monkeypatch.setattr(rn, "SOURCES_PATH", rn.REGISTRY_HISTORY[V110][1])
+    monkeypatch.setattr(rn, "SOURCES_SHA256", V110)
+    assert rn.verify_origin(w.query, "p", "d", run["news_run"])
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0                   # the current version, same item
+    second = rows(w, rn.TABLE_RUNS)[1]
+    assert second["sources_sha256"] == V110
+    assert len([r for r in rows(w, rn.TABLE_SOURCES) if r["news_run"] == second["news_run"]]) == 33
+    assert len(rows(w, rn.TABLE_ITEMS)) == 1                                 # verified 1.0.0 origin: not stored again
+
+
+def test_w0b_unknown_hash_mismatched_rows_and_withdrawn_permission_do_not_verify(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]})
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0
+    run = rows(w, rn.TABLE_RUNS)[0]["news_run"]
+    check = lambda: rn.verify_origin(w.query, "p", "d", run)  # noqa: E731
+    assert check()
+    man = rows(w, rn.TABLE_RUNS)[0]
+    good = dict(man)
+    man["sources_sha256"] = "5" * 64                                          # a hash outside the history
+    _reseal(w, run)
+    assert not check()
+    man["sources_sha256"] = V100                                              # in the history, but 1.1.0's rows
+    _reseal(w, run)
+    assert not check()
+    man.update(good)
+    assert check()
+    src = rows(w, rn.TABLE_SOURCES)
+    keep = dict(src[0])
+    src[0]["tier"] = "T9"                                                     # one source row no longer the registry's
+    _reseal(w, run, rn.TABLE_SOURCES)
+    assert not check()
+    src[0].update(keep)
+    _reseal(w, run, rn.TABLE_SOURCES)
+    assert check()
+    reg = json.loads(rn.SOURCES_PATH.read_text(encoding="utf-8"))           # a version that withdrew the provider
+    next(x for x in reg["sources"] if x["source_id"] == "eodhd_news")["status"] = "hold"
+    withdrawn = tmp_path / "w.json"
+    withdrawn.write_text(json.dumps(reg), encoding="utf-8")
+    sha = rn.rc.sha_bytes(withdrawn.read_bytes())
+    monkeypatch.setattr(rn, "REGISTRY_HISTORY", {**rn.REGISTRY_HISTORY, sha: ("t", withdrawn)})
+    for r in src:
+        r["registry_sha256"] = sha
+        if r["source_id"] == "eodhd_news":
+            r["status"] = "hold"
+    man["sources_sha256"] = sha
+    _reseal(w, run, rn.TABLE_SOURCES)
+    assert not check()
+
+
+def test_w0b_past_review_by_suspends_new_collection_but_not_verification(monkeypatch, tmp_path):
+    reg = json.loads(rn.SOURCES_PATH.read_text(encoding="utf-8"))
+    next(x for x in reg["sources"] if x["source_id"] == "eodhd_news")["review_by"] = NOW.date().isoformat()
+    path = tmp_path / "dated.json"
+    path.write_text(json.dumps(reg), encoding="utf-8")
+    sha = rn.rc.sha_bytes(path.read_bytes())
+    monkeypatch.setattr(rn, "SOURCES_PATH", path)
+    monkeypatch.setattr(rn, "SOURCES_SHA256", sha)
+    monkeypatch.setattr(rn, "REGISTRY_HISTORY", {**rn.REGISTRY_HISTORY, sha: ("t", path)})
+    w = World(news={"ZQA.US": [[item(1)]]})
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0                   # on its review day: still collected
+    run = rows(w, rn.TABLE_RUNS)[0]["news_run"]
+    later = NOW.date() + dt.timedelta(days=1)
+    with pytest.raises(rn.Stop, match="past its review_by"):
+        rn.check_conventions(today=later)
+    assert rn.verify_origin(w.query, "p", "d", run)                          # the run it recorded still verifies
+    next(x for x in reg["sources"] if x["source_id"] == "eodhd_news")["review_by"] = "soon"
+    odd = tmp_path / "odd.json"
+    odd.write_text(json.dumps(reg), encoding="utf-8")
+    sha2 = rn.rc.sha_bytes(odd.read_bytes())
+    monkeypatch.setattr(rn, "SOURCES_SHA256", sha2)
+    with pytest.raises(rn.Stop, match="not a date"):
+        rn.check_conventions(sources=odd, history={**rn.REGISTRY_HISTORY, sha2: ("t", odd)}, today=NOW.date())
+
+
+def test_w0b_a_damaged_pinned_file_during_verification_stops(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]})
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0
+    run = rows(w, rn.TABLE_RUNS)[0]["news_run"]
+    damaged = tmp_path / "cur.json"
+    damaged.write_bytes(rn.SOURCES_PATH.read_bytes() + b" ")
+    monkeypatch.setattr(rn, "REGISTRY_HISTORY", {**rn.REGISTRY_HISTORY, V110: ("1.1.0", damaged)})
+    with pytest.raises(rn.Stop, match="not the pinned registry 1.1.0"):
+        rn.verify_origin(w.query, "p", "d", run)
 
 
 # --------------------------------------------------------------------------- W1
@@ -338,7 +497,7 @@ def test_w5_whole_run(monkeypatch, tmp_path, capsys):
         "ZQA.US": ("found", 2, 2), "ZQB.US": ("found", 1, 0), "ZQC.US": ("none_found", 0, 0)}
     m = {(r["symbol"], r["in_bound"]) for r in rows(w, rn.TABLE_MATCHES)}
     assert ("ZQZ.US", False) in m and ("ZQB.US", True) in m
-    assert len(rows(w, rn.TABLE_SOURCES)) == 17 and len(rows(w, rn.TABLE_FETCHES)) == 3
+    assert len(rows(w, rn.TABLE_SOURCES)) == 33 and len(rows(w, rn.TABLE_FETCHES)) == 3
     run_row = rows(w, rn.TABLE_RUNS)[0]
     digests = json.loads(run_row["digests"])
     assert digests[rn.TABLE_ITEMS]["rows"] == 2

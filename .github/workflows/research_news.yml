@@ -2,7 +2,10 @@
 # 📰 Research News — the provider's news for every bound name (news programme N9 step 2)
 # =============================================================================
 # VERSION 1.0.0 (2026-12-18) -- config/research_news_v1.json 1.0.0 and
-#       config/research_news_sources_v1.json 1.0.0 (both frozen by ChatGPT):
+#       config/research_news_sources_v1.json 1.0.0 (both frozen by ChatGPT;
+#       since script 1.1.0 the registry is versioned: new runs bind
+#       config/research_news_sources_v1_1_0.json, earlier runs verify
+#       against the version they recorded):
 #       the all-name sweep comes before any general-feed polling (N8), news
 #       is kept as metadata only for the provider (registry: eodhd_news,
 #       metadata_only), and every bound name ends the run with one of six
