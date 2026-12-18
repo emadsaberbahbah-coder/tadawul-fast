@@ -475,7 +475,7 @@ def test_p9_workflow_ci_and_pin():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_portfolio_evidence.py \\") == 1
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("portfolio_evidence", "1.0.1", "portfolio evidence")' in pins
+    assert f'("portfolio_evidence", "{pe.__version__}", "portfolio evidence")' in pins
 
 
 # --------------------------------------------------------------------------- P10 ChatGPT's recheck of #1279

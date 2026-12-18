@@ -2,7 +2,13 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.205 (2026-12-19) -- THE OFFICIAL FEED COLLECTOR
+# VERSION 1.1.206 (2026-12-19) -- PORTFOLIO EVIDENCE 1.0.2
+#
+# v1.1.206: also run tests/test_portfolio_evidence_v102.py and the outside
+# review's regression file tests/test_portfolio_evidence_review_8eea6f2d.py
+# (unchanged) with the research suites: scripts/portfolio_evidence.py 1.0.2
+# counts C-3 persistence by verified issuer and freezes every qualification
+# input at the terminal cutoff (ChatGPT's full-project review, 19 Dec 2026).
 #
 # v1.1.205: run tests/test_research_feeds.py and the outside review's regression
 # files tests/test_research_feeds_review_e7ddcf14.py, _a6851b26.py, _a2b1d346.py and
@@ -2222,6 +2228,8 @@ jobs:
             tests/test_research_notices_review_fb6c3d66.py \
             tests/test_research_notices_review_9e5a9d93.py \
             tests/test_portfolio_evidence.py \
+            tests/test_portfolio_evidence_v102.py \
+            tests/test_portfolio_evidence_review_8eea6f2d.py \
             tests/test_paper_recommendations.py \
             tests/test_paper_recommendations_review.py \
             tests/test_paper_lifecycle_45b.py \

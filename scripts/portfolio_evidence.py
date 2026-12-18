@@ -31,6 +31,13 @@ Always: the report (counts and statistics only) as JSON at --out. Symbols never 
 
 SWITCH: repository Variable TFB_PORTFOLIO_EVIDENCE=off reads nothing (default on).
 
+v1.0.2 (2026-12-19)  ChatGPT's full-project review (19 Dec), P0 before any forward activation:
+                     R1/R2 C-3 persistence counts the session's verified, effective-dated issuer (a renamed code keeps
+                     it; a reassigned code never inherits another issuer's appearances); R3 once the fixed 104-week
+                     window is complete every qualification input (drawdowns, the matched minimum, matched trades
+                     still queued) stops at its terminal cutoff, so a later week cannot change the reading. The
+                     report shows ew_universe as EW_RECOMMENDED_CALLS (stored identifier kept). The C-3 definition,
+                     the arms, the portfolio rules and the promotion thresholds are unchanged.
 v1.0.1 (2026-12-17)  ChatGPT's ten corrections before the first forward week: the exchange calendar with early
                      closes; C-2 ranked per session from that session's own records; all five C-3 sessions frozen
                      with sector, issuer and regime; the registry's exit lifecycle in place of the vanished-name
@@ -61,7 +68,7 @@ import archive_symbol_deep as asd    # same folder: table and load helpers
 import capture_safety as cs          # same folder: a query read in full
 import research_history as rh        # same folder: schema helper, env, where()
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "portfolio_evidence_v1.json"
@@ -100,6 +107,10 @@ FREEZE_FROM = "2027-01-04"
 FORWARD_FROM = "2027-01-08"
 SINCE = "2026-08-20"
 REC_ARMS = ("champion", "c2", "c3", "c2_calm", "c3_calm", "ew_universe")
+# 1.0.2 (ChatGPT, 19 Dec): what the report shows for an arm whose stored identifier would mislead. "ew_universe" is
+# equal weight over the unheld US one-month BUY / STRONG BUY / ACCUMULATE calls (the recommendation engine's list,
+# whole shares and minimum fees), not the eligible universe; the stored identifier is kept.
+ARM_DISPLAY = {"ew_universe": "EW_RECOMMENDED_CALLS"}
 ARMS = REC_ARMS + ("spy_bh",)
 SPY = "SPY.US"
 DRAWS = 49999
@@ -382,6 +393,17 @@ def _present(mem: Dict[str, Dict[str, Any]], s: str) -> bool:
     return int((mem.get(s) or {}).get("captures") or 0) > 0
 
 
+def issuer_key(sym: str, v: Dict[str, Any]) -> Tuple[str, str]:
+    """The identity C-3 persistence counts (1.0.2, R1/R2 of ChatGPT's 19 Dec review): the session's verified,
+    effective-dated issuer, or the code itself where only a code-level identity exists (the history, or a forward
+    name without a verified episode). A verified issuer keeps its persistence across a renamed code; a reassigned
+    code never inherits another issuer's appearances; a code-level name never matches a verified one."""
+    basis = str(v.get("issuer_basis") or "code-level")
+    if basis == "security_id" and v.get("issuer"):
+        return ("security_id", str(v["issuer"]))
+    return ("code-level", str(sym).upper())
+
+
 def candidates(arm: str, f: str, sessions: Sequence[str], mem: Dict[str, Dict[str, Any]],
                regime: Dict[str, str]) -> Optional[List[str]]:
     """The arm's ordered list at formation f, or None when the formation is inconclusive."""
@@ -403,7 +425,8 @@ def candidates(arm: str, f: str, sessions: Sequence[str], mem: Dict[str, Dict[st
         five = list(sessions)[max(0, i - C3_SESSIONS + 1): i + 1]
         if len(five) < C3_SESSIONS or not all(_present(mem, s) for s in five):
             return None
-        return [s for s in c2 if sum(1 for d in five if s in mem[d]["names"]) >= C3_MIN]
+        seen = [{issuer_key(sym, v) for sym, v in mem[d]["names"].items()} for d in five]
+        return [s for s in c2 if sum(1 for keys in seen if issuer_key(s, names[s]) in keys) >= C3_MIN]
     raise ValueError(arm)
 
 
@@ -529,7 +552,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
     order = [f for f, _ in forms]
     entry_forms = set(order) if entry_forms is None else entry_forms
     exec_of = {e: f for f, e in forms if e}
-    res: Dict[str, Any] = {"daily": [], "trades": [], "at_formation": {}, "meta": {f: {"inconclusive": False, "new": 0,
+    res: Dict[str, Any] = {"daily": [], "trades": [], "at_formation": {}, "queued_at": {}, "meta": {f: {"inconclusive": False, "new": 0,
                                                                                     "matched_inconclusive": False} for f in order},
                            "flags": {"failed_exits": 0, "unfilled": 0, "dropped": 0, "provisional": 0, "restored": 0,
                                      "final": 0, "final_withheld": 0, "corporate_actions": 0, "matched_inconclusive": 0, "max_financing": 0.0,
@@ -741,6 +764,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
         # 5) a formation close: record the wealth and freeze the next execution's picks (the simulated pre-open cutoff)
         if d in meta:
             res["at_formation"][d] = (w, mw if mw is not None else w)
+            res["queued_at"][d] = len(m_queue)                                 # matched trades still waiting (R3)
             ex = forms[order.index(d)][1]
             if ex is None or arm == "spy_bh":
                 continue
@@ -1191,6 +1215,7 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
                  "winners": sum(1 for x in t if (x.get("result") or 0) > 0),
                  "fees_pct_of_capital": 100 * sum((x.get("entry_fee") or 0) + (x.get("exit_fee") or 0) for x in t) / CAPITAL,
                  "net_dividends_pct_of_capital": 100 * sum(x.get("dividends") or 0 for x in t) / CAPITAL,
+                 # the mean share of WEALTH invested across sessions, not the share of sessions with money invested
                  "average_invested_pct": 100 * sum(d["invested"] / d["wealth"] for d in base["daily"] if d["wealth"] > 0) / len(base["daily"]),
                  "inconclusive_formations": sum(1 for f, _ in forms if base["meta"].get(f, {}).get("inconclusive")),
                  "ended_at_open": bool(last["at_open"]), "flags": dict(base["flags"]),
@@ -1204,21 +1229,30 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
                 a["matched_max_drawdown_pct"] = 100 * max_drawdown([d["matched_wealth"] for d in base["daily"]])
                 if spy_end is not None:
                     a["exposure_timing_pp"] = 100 * (last["matched_wealth"] - spy_end) / CAPITAL
+            if arm in ARM_DISPLAY:
+                a["display_name"] = ARM_DISPLAY[arm]
             arms[arm] = a
         b3 = sims["c3"]["base"]
         p: Dict[str, Any] = {"formations": len(forms), "arms": arms}
         weeks = wk["c3"]["base"][:PROMOTION["forward_weeks"]]
         within = {w["opened_by"] for w in weeks}
         last_day = weeks[-1]["formation"] if weeks else ""
+        # R3 (1.0.2): once the fixed window is complete, EVERY qualification input stops at its terminal cutoff, the
+        # formation close that ends the last window week; nothing observed later can change the reading.
+        cutoff = last_day if len(weeks) >= PROMOTION["forward_weeks"] else None
+        days3 = [d for d in b3["daily"] if cutoff is None or str(d["date"]) <= cutoff]
         completed = {x["issuer"] for x in b3["trades"] if x["status"] == "closed" and x["formation"] in within
                      and str(x.get("exit_date") or "") <= last_day}
         differ = sum(1 for f in within if b3["meta"].get(f, {}).get("differs") and not b3["meta"][f].get("inconclusive"))
-        matched = [d["matched_wealth"] for d in b3["daily"] if d["matched_wealth"] is not None]
+        matched = [d["matched_wealth"] for d in days3 if d["matched_wealth"] is not None]
+        queued = b3["flags"].get("matched_unresolved_at_end", 0) if cutoff is None else \
+            b3.get("queued_at", {}).get(cutoff, b3["flags"].get("matched_unresolved_at_end", 0))
         p["c3_vs_c2"] = reading({"base": wk["c3"]["base"], "stress": wk["c3"]["stress"]},
                                 {"base": wk["c2"]["base"], "stress": wk["c2"]["stress"]}, len(completed), differ,
-                                max_drawdown([d["wealth"] for d in b3["daily"]]), max_drawdown(matched),
+                                max_drawdown([d["wealth"] for d in days3]), max_drawdown(matched),
                                 bootstrap=bootstrap and period == "forward", matched_min=min(matched) if matched else CAPITAL,
-                                unresolved_at_end=b3["flags"].get("matched_unresolved_at_end", 0))
+                                unresolved_at_end=queued)
+        p["c3_vs_c2"]["terminal_cutoff"] = cutoff
         p["c3_vs_c2"]["empty_book_differences"] = pr["empty_book_differences"]
         p["scenarios"] = {arm: {sc: 100 * (v["daily"][-1]["wealth"] / CAPITAL - 1) for sc, v in sc_.items() if v["daily"]}
                           for arm, sc_ in pr["scenarios"].items()}
