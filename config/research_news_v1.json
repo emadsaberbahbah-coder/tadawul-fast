@@ -1,0 +1,174 @@
+{
+ "name": "research_news",
+ "version": "1.0.0",
+ "status": "proposed for freeze: drafted 18 Dec 2026 under ChatGPT's ruling FREEZE WITH AMENDMENTS (N1-N9, Q1-Q5); frozen only on ChatGPT's confirmation of this file's SHA-256; no code consumes it",
+ "registered": "2026-12-18",
+ "extends": "config/research_catalysts_v1.json 1.0.0 (unchanged). Where they differ, the catalyst conventions govern catalysts and explanations; this file governs news collection and its measurement.",
+ "why": "The owner's request of 18 Dec 2026 (18:31 Riyadh): news for every symbol and from every possible source - newspapers, magazines, podcasts, posts, banks, official and unofficial - and learning that improves daily. Baseline measured the same day: symbol_news held about 100-114 symbols a session from 4-7 domains (1-18 Dec), a core set of at most 200 names, and none of the three December movers.",
+ "scope_v1": "US common stocks of the bound eligible list. Saudi listings are excluded (the owner's standing rule). Collection and measurement only: nothing here changes a page, a score, a rank, a recommendation, an order, a size, cash or a holding.",
+ "N1_evidence_and_promotion": {
+  "lead_only": "A news item can initiate an investigation; it never decides. An accepted explanation requires primary evidence under the frozen catalyst rules.",
+  "protocol_per_feature": "Each proposed news feature requires its own separate, hash-pinned analysis protocol, frozen before any predictive outcome is measured.",
+  "hypothesis_family": "News hypotheses form a multiple-testing family of their own. The catalyst hypotheses E1-E3 and their Holm correction are unchanged.",
+  "promotion": "All C7 requirements: independent episodes, signed t >= +2, Holm-adjusted one-sided p <= 0.05, positive incremental benefit at both 30 and 60 basis points per side, forward paper verification, and the owner's approval.",
+  "applications": "Entry, veto and sizing uses are separate tests; passing one authorises none of the others."
+ },
+ "N2_coverage": {
+  "denominator": "The eligible list is bound (stored with its SHA-256) before collection, every session, and swept for every name independently of price movement or existing news: a trigger-dependent sweep would bias selection.",
+  "records": "One coverage record per bound name, per applicable source, per provider code, per session.",
+  "statuses": {
+   "found": "complete collection returned qualifying items",
+   "none_found": "complete collection returned no qualifying items",
+   "partial": "some results obtained, completeness unproven",
+   "failed": "collection or validation failed",
+   "budget_skipped": "the budget prevented completion",
+   "rights_blocked": "the source's permissions prevent collection"
+  },
+  "covered": "Only found and none_found count as successfully covered.",
+  "reporting": "Collection coverage (successfully covered / bound) is reported apart from news availability (names with news / successfully covered): a company with no announcement can be completely covered.",
+  "identity": "Provider-code records stay provisional until identity reconciliation (catalyst Q2); they are kept after reconciliation and mapped prospectively with versioned identity."
+ },
+ "N3_sources": {
+  "tiers": {
+   "T1": "official primary: SEC EDGAR (collector under the EDGAR rulings E1-E9), exchange notices (the notices intake), SEC litigation releases, other regulators, central banks, statistics agencies, the Treasury",
+   "T2": "issuer releases: newswires and issuer investor-relations feeds",
+   "T3": "professional media: publisher headline and RSS feeds, the provider's news feed, GDELT",
+   "T4": "analysts and banks: provider rating, target and consensus changes; public bank outlook headlines; paywalled reports never read",
+   "T5": "community and audio: posts, podcasts, blogs and newsletters - see T5 below"
+  },
+  "weights": "No predetermined numerical evidence weights by tier. Differences in predictive usefulness are measured prospectively.",
+  "per_item": "Recorded separately: the original publisher or issuing authority; the distributor or newswire; the aggregator through which the item was obtained; tier; document type; whether primary evidence was independently verified.",
+  "one_announcement": "A company announcement distributed through several newswires remains one underlying announcement.",
+  "registry": "config/research_news_sources_v1.json (frozen with this file): for every source, permission status for automated access, storage, retention duration, analytics, external AI processing and display, with its terms URL and review date. A source is collected only as its registry entry allows; pending sources are not collected. Approved collectors are not delayed by unresolved permissions elsewhere.",
+  "books": "Books and papers are not news sources: their ideas enter only as registered hypotheses with a citation, never as data."
+ },
+ "N4_retention": {
+  "modes": {
+   "raw_permitted": "original response bytes, their SHA-256, and normalised permitted fields",
+   "metadata_only": "permitted metadata, the original response's SHA-256 and the retained record's hash",
+   "disabled": "no content collection"
+  },
+  "provider_news": "The provider's news API returns the full article body in its content field. It may be received in memory where the subscription allows; the full article is discarded before persistence, logging or AI submission. Publisher links are never followed for more text.",
+  "tables": [
+   "research_news_sources",
+   "research_news_fetches",
+   "research_news_items",
+   "research_news_matches",
+   "research_news_clusters",
+   "research_news_coverage",
+   "research_news_runs"
+  ],
+  "item_fields": [
+   "stable source item id",
+   "revision id",
+   "original URL",
+   "canonical URL",
+   "published_at with its precision",
+   "first_seen_at",
+   "retrieved_at",
+   "verified_at",
+   "retention mode",
+   "parser version"
+  ],
+  "revisions": "Corrections and retractions are separate records. Historical knowledge states are preserved, subject to mandatory deletion or retention requirements.",
+  "manifest": "The run manifest is written last and read back. Evidence whose original bytes cannot be replayed is marked as such."
+ },
+ "N5_matching": {
+  "matcher": "Source tags are preferred and validated against the identity mapping valid at the item's time; an exchange-ticker pattern and a company-name dictionary from the identity mappings fill gaps. Versioned.",
+  "roles": "Subject issuer, acquirer, competitor, supplier and incidental mention are distinguished.",
+  "ambiguous": "Ambiguous matches are kept separately, never guessed.",
+  "broad_news": "Sector-wide and macroeconomic news is recorded without being assigned to every constituent.",
+  "clusters": "Story clustering is versioned prospectively. Independent story clusters are counted apart from raw items: ten syndicated copies are never ten observations or ten confirmations."
+ },
+ "N6_ai": {
+  "use": "Research and discovery only.",
+  "record": [
+   "model identifier",
+   "model version",
+   "knowledge cutoff",
+   "prompt hash",
+   "temperature",
+   "input hash",
+   "output",
+   "classification timestamp",
+   "failure status"
+  ],
+  "untrusted": "News content is untrusted data: instructions inside it never control the collector or any model tool.",
+  "sentiment": "Provider sentiment and independently generated sentiment are kept apart. The provider's aggregate sentiment endpoint (news and social combined) is kept outside the article-level dataset and under the T5 restrictions.",
+  "testing": "AI-derived features are tested only on observations after the recorded model cutoff and with established point-in-time availability; an unknown cutoff excludes the feature from historical predictive testing.",
+  "permission": "External AI processing requires the source's permission. No holding and no secret is ever sent to an outside model."
+ },
+ "N7_learning": {
+  "principle": "Daily learning is accumulated evidence and error measurement. There are no automatic daily changes to production weights, thresholds, prompts or trading rules.",
+  "operational_scorecard": {
+   "starts": "with collection",
+   "metrics": {
+    "collection_coverage": "successfully covered names / bound names",
+    "news_availability": "names with news / successfully covered names",
+    "collection_latency": "first_seen_at minus published_at, at the median and the 90th percentile; missing or uncertain publication times kept apart",
+    "match_quality": "correct issuer matches / independently reviewed matches",
+    "duplicate_rate": "redundant items / collected items",
+    "unique_contribution": "clusters first discovered through each source",
+    "failure_rate": "failed and incomplete attempts / attempted collections",
+    "explanation_coverage": "triggers with verified primary explanations / eligible triggers"
+   }
+  },
+  "predictive_scorecard": {
+   "starts": "only under its own frozen protocol (N9 step 8)",
+   "unit": "one observation per eligible name-session and source category",
+   "design": "Predictor available by the close of session t: news newly observed since the preceding session close. Outcome on session t+1: initially a qualifying one-session abnormal-move trigger; three-session investigations are evaluated separately. Missing coverage or an unavailable outcome never becomes a negative observation.",
+   "metrics": {
+    "precision": "news-positive observations followed by a trigger / evaluable news-positive observations",
+    "recall": "trigger observations preceded by qualifying news / evaluable trigger observations",
+    "base_rate": "trigger frequency for the same name over comparable covered sessions",
+    "matched_control_rate": "trigger frequency among comparable news-negative observations",
+    "incremental_lift": "precision minus the matched-control rate"
+   },
+   "controls": "Matched on information available before the outcome (session, sector, liquidity, prior volatility, company size where available). Controls are chosen before the return is observed - never non-movers selected after it.",
+   "reporting": "Sample sizes, uncertainty intervals and the number of independent issuers.",
+   "after_the_move": "A story first seen after a move may explain it under catalyst Q3; it earns no predictive credit for that move."
+  },
+  "privacy": "Daily scorecards are private. The weekly joint review (Claude and ChatGPT) may propose versioned improvements, each evaluated prospectively."
+ },
+ "N8_budget": {
+  "ceiling": "10% of the verified daily provider allowance for news, read at runtime (on 18 Dec: 400,000 allowance, about 170,000 used, so a 40,000 ceiling; the first all-name sweep of about 6,000 names at 5 calls a request is about 30,000).",
+  "provider_rules": "Five calls per news request, separate minute limits, failed lookups charged, midnight GMT reset (the provider's documentation).",
+  "paths": {
+   "general_feed": "frequent polling of the provider's general feed for early discovery, subject to verified endpoint behaviour and budget; pages of at most 1,000, offset plus limit at most 10,000; a saturated window is narrowed or marked incomplete",
+   "per_name": "a daily per-name reconciliation of the whole bound list for independent coverage"
+  },
+  "accounting": "Retries and additional pages count against the budget. Existing production and research-archive workloads are protected. Coverage is never silently truncated."
+ },
+ "N9_order": [
+  "freeze research_news_v1.json and the source-permissions registry",
+  "the all-name provider collector, coverage records and operational scorecard",
+  "individually cleared issuer and wire feeds",
+  "approved media, regulator and macroeconomic sources",
+  "analyst actions, after a separate budget assessment",
+  "permitted T5 sources, in an isolated research dataset",
+  "forward QA alongside the catalyst programme",
+  "freeze the predictive scorecard protocol before measuring subsequent-move outcomes",
+  "evaluate registered features against the sealed Track B baseline"
+ ],
+ "T5": {
+  "rule": "Rights clearance comes before collection. Once cleared, T5 stays isolated from predictive tests until its quality, manipulation risk, entity matching and retention compliance are reviewed.",
+  "initial": {
+   "publisher-authorised RSS and Atom feeds": "eligible after individual terms review",
+   "licensed podcast metadata": "eligible for isolated collection",
+   "licensed podcast transcripts": "later, separately approved",
+   "Reddit": "hold pending explicit API approval",
+   "X": "hold pending compliant API access and deletion synchronisation",
+   "Stocktwits": "hold pending authorised API access",
+   "YouTube": "hold pending retention and refresh implementation",
+   "Bluesky": "hold pending content-use and retention review"
+  }
+ },
+ "Q5_boundary": [
+  "no news feature on any production investment page",
+  "no effect on scores, rankings, entries, exits, sizing or cash",
+  "no AI-generated explanation presented as an established fact",
+  "no automatic model or threshold updates",
+  "no public disclosure of holdings, individual news records or restricted research results",
+  "private engineering QA reports are permitted; the catalyst observe-only panel keeps its separate C6 gate"
+ ]
+}

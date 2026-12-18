@@ -1,0 +1,332 @@
+{
+ "name": "research_news_sources",
+ "version": "1.0.0",
+ "status": "proposed for freeze together with config/research_news_v1.json 1.0.0 (N3 registry)",
+ "registered": "2026-12-18",
+ "rule": "A source is collected only as its entry allows. pending: not collected. hold: not collected. approved: collected under its retention mode. A change of status is a new version of this file, reviewed before use.",
+ "sources": [
+  {
+   "source_id": "eodhd_news",
+   "name": "EODHD news API (provider)",
+   "tier": "T3",
+   "kind": "aggregator",
+   "status": "approved",
+   "retention_mode": "metadata_only",
+   "permissions": {
+    "automated_access": "permitted (subscription API)",
+    "storage": "permitted privately; full article content not stored",
+    "retention": "while the subscription permits; redistribution never",
+    "analytics": "permitted privately",
+    "external_ai": "title and permitted metadata only; never the article body",
+    "display": "private only"
+   },
+   "terms_url": "https://eodhd.com/financial-apis/terms-conditions",
+   "review_date": "2026-12-18",
+   "notes": "Permitted within the private personal subscription: private storage and analysis, no redistribution (terms; https://eodhd.com/help/storage). The content field carries the full article: received in memory only, discarded before persistence, logging or AI submission (N4). Publisher links are never followed."
+  },
+  {
+   "source_id": "eodhd_sentiment",
+   "name": "EODHD aggregate sentiment endpoint",
+   "tier": "T5",
+   "kind": "aggregator",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": "https://eodhd.com/financial-apis/terms-conditions",
+   "review_date": "2026-12-18",
+   "notes": "Combines news and social media; outside the article-level dataset and under the T5 restrictions (N6). Not collected in 1.0.0."
+  },
+  {
+   "source_id": "sec_edgar",
+   "name": "SEC EDGAR",
+   "tier": "T1",
+   "kind": "regulator filings",
+   "status": "approved",
+   "retention_mode": "raw_permitted",
+   "permissions": {
+    "automated_access": "permitted with declared User-Agent and rate limits",
+    "storage": "permitted",
+    "retention": "permitted",
+    "analytics": "permitted",
+    "external_ai": "permitted",
+    "display": "private only in research"
+   },
+   "terms_url": "https://www.sec.gov/os/accessing-edgar-data",
+   "review_date": "2026-12-18",
+   "notes": "Collected by the EDGAR collector under the rulings E1-E9 and SEC fair access (declared User-Agent, a shared 5 requests a second); not by the news collector."
+  },
+  {
+   "source_id": "bls",
+   "name": "US Bureau of Labor Statistics releases",
+   "tier": "T1",
+   "kind": "statistics agency",
+   "status": "approved",
+   "retention_mode": "raw_permitted",
+   "permissions": {
+    "automated_access": "permitted",
+    "storage": "permitted (public domain)",
+    "retention": "permitted",
+    "analytics": "permitted",
+    "external_ai": "permitted",
+    "display": "permitted with attribution"
+   },
+   "terms_url": "https://www.bls.gov/opub/copyright-information.htm",
+   "review_date": "2026-12-18",
+   "notes": "Public domain except previously copyrighted photographs and illustrations; cite BLS; do not modify or misrepresent content (https://www.bls.gov/bls/linksite.htm)."
+  },
+  {
+   "source_id": "businesswire",
+   "name": "Business Wire",
+   "tier": "T2",
+   "kind": "newswire",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "RSS retrieval permitted while aggregation and storage are restricted (ChatGPT, 18 Dec): pending additional archival permission."
+  },
+  {
+   "source_id": "prnewswire",
+   "name": "PR Newswire",
+   "tier": "T2",
+   "kind": "newswire",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Restricts database storage, abstracts included (ChatGPT, 18 Dec): pending additional archival permission."
+  },
+  {
+   "source_id": "globenewswire",
+   "name": "GlobeNewswire",
+   "tier": "T2",
+   "kind": "newswire",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Feeds carry full releases; no blanket archival permission established: pending feed-specific archival permission."
+  },
+  {
+   "source_id": "accessnewswire",
+   "name": "ACCESS Newswire",
+   "tier": "T2",
+   "kind": "newswire",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "No blanket archival permission established: pending feed-specific archival permission."
+  },
+  {
+   "source_id": "issuer_ir",
+   "name": "Issuer investor-relations feeds",
+   "tier": "T2",
+   "kind": "issuer",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Each issuer's feed is reviewed and approved individually; none approved yet."
+  },
+  {
+   "source_id": "t5_publisher_rss",
+   "name": "Publisher-authorised RSS and Atom feeds",
+   "tier": "T5",
+   "kind": "publisher feeds",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Eligible after individual terms review; isolated from predictive tests until reviewed."
+  },
+  {
+   "source_id": "t5_podcast_metadata",
+   "name": "Licensed podcast metadata",
+   "tier": "T5",
+   "kind": "audio metadata",
+   "status": "pending",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Eligible for isolated collection once each licence is recorded."
+  },
+  {
+   "source_id": "t5_podcast_transcripts",
+   "name": "Licensed podcast transcripts",
+   "tier": "T5",
+   "kind": "audio transcripts",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Later, separately approved."
+  },
+  {
+   "source_id": "reddit",
+   "name": "Reddit",
+   "tier": "T5",
+   "kind": "social",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Hold pending explicit API approval."
+  },
+  {
+   "source_id": "x",
+   "name": "X",
+   "tier": "T5",
+   "kind": "social",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Hold pending compliant API access and deletion synchronisation."
+  },
+  {
+   "source_id": "stocktwits",
+   "name": "Stocktwits",
+   "tier": "T5",
+   "kind": "social",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Hold pending authorised API access."
+  },
+  {
+   "source_id": "youtube",
+   "name": "YouTube",
+   "tier": "T5",
+   "kind": "video",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Hold pending retention and refresh implementation."
+  },
+  {
+   "source_id": "bluesky",
+   "name": "Bluesky",
+   "tier": "T5",
+   "kind": "social",
+   "status": "hold",
+   "retention_mode": "disabled",
+   "permissions": {
+    "automated_access": "pending",
+    "storage": "pending",
+    "retention": "pending",
+    "analytics": "pending",
+    "external_ai": "pending",
+    "display": "pending"
+   },
+   "terms_url": null,
+   "review_date": "2026-12-18",
+   "notes": "Hold pending content-use and retention review."
+  }
+ ]
+}
