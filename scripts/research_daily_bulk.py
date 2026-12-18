@@ -45,10 +45,27 @@ the same-day adjusted close, which a later split would leave stale.
 DATA ONLY. Nothing here ranks a name, measures a return or tests a rule; no page, gate, plan, order or count reads
 these tables. The log prints counts and dates only - never a symbol or the key.
 
-GATES
-  TFB_RESEARCH_BULK        on (default) | off   off = nothing is read
-  --write                  without it a run reads the sessions due, prints the counts and loads nothing
+GATES (1.0.1: everything is OFF until switched on in words)
+  TFB_RESEARCH_BULK        "on" reads; anything else (unset, a typo) reads nothing and makes no call at all
+  --write                  without it a run reads the latest due session, prints the counts and loads nothing
   TFB_RESEARCH_BULK_SHARE  the most of the provider's day a run may use (default 0.10, never above MAX_SHARE)
+
+1.0.1 - ChatGPT's HOLD on 144d5039 (tests/test_research_daily_bulk_review_144d5039.py, 36 of 39 failed), R1-R7:
+  R1 off by default in the script and the workflow; no external call before an explicit "on".
+  R2 the provider's day: the usage counter must be present, not negative and not dated after today; the calls a run
+     is allowed are a run-wide total, reserved before each attempt (retries included), never refilled.
+  R3 an answer is refused on: a date that is not exactly the session, a row of another exchange (exchange_short_name
+     for prices, exchange for splits and dividends), an error anywhere inside a row, a split or dividend row that is
+     not a valid one (a price list sent as splits is refused, never "no splits"), and any code given twice with
+     different numbers. A refusal keeps its counts; bytes that are not UTF-8 are kept losslessly (body_b64).
+  R4 the read-back recomputes: each body's SHA-256 from the stored bytes, and a digest of the bars and of the
+     events (fetch id included) from the stored rows, against what was written; the manifest carries both digests.
+  R5 every load has a deterministic BigQuery job id (a retried or late load is never applied twice; the manifest's
+     id is fixed by the session); the manifest is read back field by field and must be there exactly once; every
+     run re-checks every manifest's digest and re-verifies the latest completed sessions' rows before reading on.
+  R6 reads use capture_safety.query_all (waits, every page, the row count) and table_present (an outage stops).
+  R7 the latest due session is always read first; a backlog date that failed goes after the ones never tried, the
+     least recently tried first; any refusal, in a look or a write, makes the run's status a failure.
 """
 from __future__ import annotations
 
@@ -73,7 +90,7 @@ import archive_market_series as ams  # noqa: E402  same folder: the BigQuery ses
 import archive_symbol_deep as asd    # noqa: E402  same folder: table, load, query and budget helpers
 import capture_safety as cs          # noqa: E402  same folder: the frozen NYSE calendar
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 KINDS = ("eod", "splits", "dividends")
 UNITS_PER_REQUEST = 100            # the provider counts a bulk request as 100 calls
@@ -85,6 +102,9 @@ MIN_EOD_ROWS = 4000                # an eod answer with fewer kept rows is a par
 DEFAULT_SHARE = 0.10
 MAX_SHARE = 0.30
 ATTEMPTS = 3
+VERIFY_RECENT = 5                  # completed sessions whose rows every run re-verifies in full
+JOB_WAIT_S = 900.0                 # how long a run waits for an earlier load of the same id
+EXCHANGE = "US"
 UTC = _dt.timezone.utc
 
 TABLE_BODIES = "research_bulk_bodies"
@@ -108,7 +128,8 @@ SCHEMA_BODIES = [
     _f("tries", _I, "REQUIRED", "requests made"),
     _f("answer_bytes", _I, "REQUIRED", "size of the answer as downloaded"),
     _f("answer_sha256", _S, "NULLABLE", "SHA-256 of the answer as downloaded"),
-    _f("body", _S, "NULLABLE", "the answer as downloaded (UTF-8)"),
+    _f("body", _S, "NULLABLE", "the answer as downloaded, when it is UTF-8"),
+    _f("body_b64", _S, "NULLABLE", "the answer as downloaded, base64, when it is not UTF-8 (lossless)"),
     _f("rows_in", _I, "NULLABLE", "rows in the answer"),
     _f("rows_kept", _I, "NULLABLE", "rows kept"),
     _f("rows_dropped", _I, "NULLABLE", "rows dropped (no code, no close, bad ratio or value)"),
@@ -153,6 +174,8 @@ SCHEMA_MANIFEST = [
     _f("bars", _I, "REQUIRED", "bars written and read back"),
     _f("splits", _I, "REQUIRED", "splits written and read back"),
     _f("dividends", _I, "REQUIRED", "dividends written and read back"),
+    _f("bars_sha256", _S, "REQUIRED", "digest of the session's bars (rows_digest), recomputed from the stored rows"),
+    _f("events_sha256", _S, "REQUIRED", "digest of the session's splits and dividends, fetch id included"),
     _f("manifest_sha256", _S, "REQUIRED", "SHA-256 of this row's other fields, canonical JSON"),
     _f("made_at", _T, "REQUIRED", "when the row was written (UTC)"),
     _f("script_version", _S, "REQUIRED", "version of this script"),
@@ -174,10 +197,20 @@ TABLES = {
 }
 
 _SAFE = re.compile(r"^[A-Za-z0-9_-]+$")
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+ON_WORDS = ("on", "1", "true", "yes")
 
 
 class Stop(RuntimeError):
     """A run that must not go on."""
+
+
+class Refused(Exception):
+    """An answer that is not kept: its reason and the counts made before it was refused."""
+
+    def __init__(self, reason: str, counts: Dict[str, int]):
+        super().__init__(reason)
+        self.reason, self.counts = reason, counts
 
 
 # --------------------------------------------------------------------- small things
@@ -190,7 +223,8 @@ def _env(name: str, default: str = "") -> str:
 
 
 def enabled() -> bool:
-    return _env("TFB_RESEARCH_BULK", "on").lower() not in ("off", "0", "false", "no")
+    """R1: only an explicit "on" reads; unset or a typo reads nothing."""
+    return _env("TFB_RESEARCH_BULK").lower() in ON_WORDS
 
 
 def share() -> float:
@@ -198,7 +232,7 @@ def share() -> float:
         v = float(_env("TFB_RESEARCH_BULK_SHARE") or DEFAULT_SHARE)
     except ValueError:
         v = DEFAULT_SHARE
-    return min(max(v, 0.0), MAX_SHARE)
+    return min(max(v, 0.0), MAX_SHARE) if v == v else DEFAULT_SHARE
 
 
 def stamp(t: _dt.datetime) -> str:
@@ -229,8 +263,63 @@ def _code(v: Any) -> Optional[str]:
     return s if s and len(s) <= 20 and not any(c.isspace() for c in s) else None
 
 
-def canon(row: Dict[str, Any]) -> str:
+def canon(row: Any) -> str:
     return json.dumps(row, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def _has_error(v: Any, depth: int = 0) -> bool:
+    """An error object anywhere inside a row (a key named error or errors)."""
+    if depth > 8:
+        return True
+    if isinstance(v, dict):
+        return any(str(k).lower() in ("error", "errors") or _has_error(x, depth + 1) for k, x in v.items())
+    if isinstance(v, list):
+        return any(_has_error(x, depth + 1) for x in v)
+    return False
+
+
+# --------------------------------------------------------------------- digests (R4)
+def _norm(v: Any, typ: str) -> str:
+    """One stored value as text, the same whether it comes from this run or from BigQuery's answer."""
+    if v is None:
+        return "~"
+    if typ == _F:
+        f = float(v)
+        return repr(f)
+    if typ == _I:
+        return str(int(float(v)))
+    return str(v)
+
+
+def rows_digest(table: str, rows: Sequence[Dict[str, Any]]) -> str:
+    """SHA-256 of the rows of a table, every field by its schema type, order free."""
+    fields = [(f["name"], f["type"]) for f in TABLES[table][0]]
+    lines = sorted("\x1f".join(_norm(r.get(n), t) for n, t in fields) for r in rows)
+    return sha("\x1e".join(lines).encode("utf-8"))
+
+
+def body_bytes(rec: Dict[str, Any]) -> Optional[bytes]:
+    """The answer's bytes as stored (body or body_b64); None when neither is there."""
+    import base64
+    if rec.get("body_b64"):
+        return base64.b64decode(str(rec["body_b64"]))
+    if rec.get("body") is not None:
+        return str(rec["body"]).encode("utf-8")
+    return None
+
+
+def job_base(table: str, rows: Sequence[Dict[str, Any]]) -> str:
+    """R5: the deterministic BigQuery job id of a load. The manifest's is fixed by its session alone, so a late or
+    retried manifest load can never be applied twice; the others by their fetch ids."""
+    if table == TABLE_MANIFEST:
+        days = {str(r["session"]) for r in rows}
+        if len(days) != 1:
+            raise Stop("a manifest load carries one session")
+        return "tfb_bulk_manifest_" + days.pop().replace("-", "")
+    ids = sorted({str(r["fetch_id"]) for r in rows})
+    if not ids or not all(_SAFE.match(i) for i in ids):
+        raise Stop(f"a {table} load needs plain fetch ids")
+    return f"tfb_bulk_{table.replace('research_bulk_', '')}_" + sha(",".join(ids).encode())[:24]
 
 
 # --------------------------------------------------------------------- sessions
@@ -238,24 +327,40 @@ def sessions_due(now: _dt.datetime, first: str, done: Set[str], lag_hours: float
     """NYSE sessions from `first` whose close plus the lag has passed and that have no manifest, oldest first."""
     out, d = [], _dt.date.fromisoformat(first)
     last = now.astimezone(cs.NY).date()
+    if last.isoformat() > cs.NYSE_TABLE_TO:
+        raise Stop(f"the NYSE calendar ends on {cs.NYSE_TABLE_TO}: extend it before reading later sessions")
     while d <= last:
         day = d.isoformat()
         if cs.NYSE_TABLE_FROM <= day <= cs.NYSE_TABLE_TO and cs.is_nyse_session(day) and day not in done \
                 and cs.ny_moment(day, 16, 0) + _dt.timedelta(hours=lag_hours) <= now:
             out.append(day)
         d += _dt.timedelta(days=1)
-    if last.isoformat() > cs.NYSE_TABLE_TO:
-        raise Stop(f"the NYSE calendar ends on {cs.NYSE_TABLE_TO}: extend it before reading later sessions")
     return out
+
+
+def plan(due: List[str], tried: Dict[str, str], n: int) -> List[str]:
+    """R7: the latest due session first, then the backlog - never-tried oldest first, then the ones that failed,
+    the least recently tried first. A backlog that keeps failing never starves the newest session."""
+    if not due or n < 1:
+        return []
+    latest, rest = due[-1], due[:-1]
+    fresh = [d for d in rest if d not in tried]
+    again = sorted((d for d in rest if d in tried), key=lambda d: (tried[d], d))
+    return [latest] + (fresh + again)[:n - 1]
 
 
 # --------------------------------------------------------------------- the provider
 class LiveSource:
-    """The provider. An answer is {status, body (bytes), http, tries}; the key never comes back."""
+    """The provider. An answer is {status, body (bytes), http, tries}; the key never comes back. R2: with an
+    allowance set, every attempt (retries included) reserves its calls first; none is made past it."""
 
     def __init__(self, token: str, opener: Callable[..., Any] = ams._default_opener,
                  sleep: Callable[[float], None] = time.sleep, attempts: int = ATTEMPTS) -> None:
         self.token, self.opener, self.sleep, self.attempts = token, opener, sleep, max(1, attempts)
+        self.allowance: Optional[int] = None
+
+    def allow(self, units: int) -> None:
+        self.allowance = max(0, int(units))
 
     def url(self, kind: str, day: str) -> str:
         q = {"api_token": self.token, "fmt": "json", "date": day}
@@ -266,6 +371,11 @@ class LiveSource:
     def bulk(self, kind: str, day: str) -> Dict[str, Any]:
         status, body, http, tries = "failed", b"", None, 0
         for attempt in range(self.attempts):
+            if self.allowance is not None:
+                if self.allowance < UNITS_PER_REQUEST:
+                    status = "budget" if tries == 0 else status
+                    break
+                self.allowance -= UNITS_PER_REQUEST
             tries += 1
             req = urllib.request.Request(self.url(kind, day),
                                          headers={"User-Agent": asd.EODHD_UA, "Accept": "application/json"})
@@ -281,30 +391,79 @@ class LiveSource:
         return {"status": status, "body": body, "http": http, "tries": tries}
 
 
-# --------------------------------------------------------------------- reading an answer
+def budget_check(token: str, planned: int, part: float, today: str,
+                 opener: Callable[..., Any] = ams._default_opener) -> Tuple[bool, str]:
+    """R2: (ok, why). The usage counter must be present and not negative, dated today or (not reset yet) before;
+    a counter dated after today, a missing or negative count or an unknown limit refuses."""
+    try:
+        user = asd.eodhd_get("user", {}, token, opener)
+    except Exception as exc:  # noqa: BLE001 - fail closed
+        return False, "the provider's usage is unreadable (" + asd._scrub(exc, token)[:100] + ")"
+    if not isinstance(user, dict):
+        return False, "the provider's usage is unreadable"
+    used, limit = _num(user.get("apiRequests")), _num(user.get("dailyRateLimit"))
+    dated = str(user.get("apiRequestsDate") or "").strip()[:10]
+    if used is None or used < 0:
+        return False, "the provider's usage count is missing or negative"
+    if limit is None or limit <= 0:
+        return False, "the provider's daily limit is unknown"
+    if not (_DAY.match(dated) and _DAY.match(today or "")) or dated > today:
+        return False, f"the provider's usage counter is dated {dated or 'nothing'}, not today or before"
+    note = ""
+    if dated < today:
+        used, note = 0.0, f"; counter dated {dated} not reset yet, not counted"
+    ceiling = int(part * limit)
+    if used + planned > ceiling:
+        return False, f"{int(used)} + {planned} planned > {ceiling} ({part:.0%} of {int(limit)}){note}"
+    return True, f"{int(used)} + {planned} planned <= {ceiling} ({part:.0%} of {int(limit)}){note}"
+
+
+# --------------------------------------------------------------------- reading an answer (R3)
 def _rows_of(body: bytes) -> List[Any]:
     try:
         payload = json.loads(body.decode("utf-8"))
     except (UnicodeDecodeError, ValueError):
-        raise Stop("unreadable") from None
+        raise Refused("unreadable", {}) from None
     if not isinstance(payload, list):
-        raise Stop("unreadable")
+        raise Refused("unreadable", {})
     return payload
 
 
-def _dated(payload: List[Any], day: str) -> int:
-    """Rows dated other than `day` (a row without a date counts)."""
-    return sum(1 for it in payload if not (isinstance(it, dict) and str(it.get("date") or "")[:10] == day))
+def _check_rows(payload: List[Any], day: str, exchange_field: str) -> Dict[str, int]:
+    """Counts; Refused on a row that is not an object, a date that is not exactly the session, another exchange or
+    an error inside a row. The counts are kept on the refusal."""
+    counts = {"rows_in": len(payload), "other_dates": 0, "rows_dropped": 0, "conflicts": 0, "rows_kept": 0}
+    bad_shape = other_ex = errors = 0
+    for it in payload:
+        if not isinstance(it, dict):
+            bad_shape += 1
+            continue
+        if str(it.get("date")) != day:
+            counts["other_dates"] += 1
+        if str(it.get(exchange_field) or "").strip().upper() != EXCHANGE:
+            other_ex += 1
+        if _has_error(it):
+            errors += 1
+    if bad_shape:
+        raise Refused("malformed", counts)
+    if counts["other_dates"]:
+        raise Refused("date_mismatch", counts)
+    if other_ex:
+        raise Refused("other_exchange", counts)
+    if errors:
+        raise Refused("provider_error", counts)
+    return counts
 
 
 def parse_eod(body: bytes, day: str, fetch_id: str, min_rows: int = MIN_EOD_ROWS) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
-    """(bars, counts). Stop(reason) refuses the whole answer: unreadable, date_mismatch or thin."""
+    """(bars, counts). Refused: unreadable, malformed, date_mismatch, other_exchange, provider_error, conflict, thin.
+    A row without a code or a close above zero is dropped and counted (a code with no trade)."""
     payload = _rows_of(body)
-    counts = {"rows_in": len(payload), "other_dates": _dated(payload, day), "rows_dropped": 0, "conflicts": 0}
-    if counts["other_dates"]:
-        raise Stop("date_mismatch")
-    seen: Dict[str, Optional[Dict[str, Any]]] = {}
+    counts = _check_rows(payload, day, "exchange_short_name")
+    seen: Dict[str, Dict[str, Any]] = {}
     for it in payload:
+        if "split" in it or "dividend" in it:
+            raise Refused("wrong_kind", counts)
         code, close = _code(it.get("code")), _pos(it.get("close"))
         if code is None or close is None:
             counts["rows_dropped"] += 1
@@ -314,16 +473,17 @@ def parse_eod(body: bytes, day: str, fetch_id: str, min_rows: int = MIN_EOD_ROWS
                "low": _pos(it.get("low")), "close": close, "adj_close": _pos(it.get("adjusted_close")),
                "volume": vol if vol is not None and vol >= 0 else None, "fetch_id": fetch_id}
         if code in seen:
-            if seen[code] is not None and canon(seen[code]) != canon(row):
+            if canon(seen[code]) != canon(row):
                 counts["conflicts"] += 1
-                seen[code] = None                    # both dropped: two prices for one code is no price
             continue
         seen[code] = row
-    bars = [r for r in seen.values() if r is not None]
+    if counts["conflicts"]:
+        raise Refused("conflict", counts)                    # two prices for one code: the day is not trusted
+    bars = sorted(seen.values(), key=lambda r: r["symbol"])
     counts["rows_kept"] = len(bars)
     if len(bars) < min_rows:
-        raise Stop("thin")
-    return sorted(bars, key=lambda r: r["symbol"]), counts
+        raise Refused("thin", counts)
+    return bars, counts
 
 
 def _ratio(v: Any) -> Optional[Tuple[float, float]]:
@@ -335,12 +495,14 @@ def _ratio(v: Any) -> Optional[Tuple[float, float]]:
 
 
 def parse_events(body: bytes, day: str, fetch_id: str, kind: str) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
-    """(events, counts) of a splits or dividends answer; an empty list is a day without events."""
+    """(events, counts) of a splits or dividends answer; an empty list is a day without events. Every row must be a
+    valid event of its kind - one that is not refuses the answer (a price list sent as splits is never "no splits").
+    A code given twice: the same event is one row, two different splits refuse; two different dividends are two."""
     payload = _rows_of(body)
-    counts = {"rows_in": len(payload), "other_dates": _dated(payload, day), "rows_dropped": 0, "conflicts": 0}
-    if counts["other_dates"]:
-        raise Stop("date_mismatch")
+    counts = _check_rows(payload, day, "exchange")
     out: List[Dict[str, Any]] = []
+    split_of: Dict[str, Tuple[float, float]] = {}
+    seen: Set[str] = set()
     for it in payload:
         code = _code(it.get("code"))
         row: Dict[str, Any] = {"symbol": (code or "") + ".US", "session": day, "split_new": None, "split_old": None,
@@ -348,18 +510,26 @@ def parse_events(body: bytes, day: str, fetch_id: str, kind: str) -> Tuple[List[
                                "fetch_id": fetch_id}
         if kind == "splits":
             ratio = _ratio(it.get("split"))
-            if code is None or ratio is None:
-                counts["rows_dropped"] += 1
+            if code is None or ratio is None or "close" in it:
+                raise Refused("malformed", counts)
+            if code in split_of:
+                if split_of[code] != ratio:
+                    counts["conflicts"] += 1
+                    raise Refused("conflict", counts)
                 continue
+            split_of[code] = ratio
             row.update(kind="split", split_new=ratio[0], split_old=ratio[1])
         else:
-            value = _pos(it.get("dividend") if it.get("dividend") is not None else it.get("value"))
-            if code is None or value is None:
-                counts["rows_dropped"] += 1
-                continue
+            raw_value = it.get("dividend") if it.get("dividend") is not None else it.get("value")
+            value = _pos(raw_value)
+            if code is None or value is None or "close" in it:
+                raise Refused("malformed", counts)
             cur = str(it.get("currency") or "").strip().upper()
             row.update(kind="dividend", value=value, unadjusted_value=_pos(it.get("unadjustedValue")),
                        currency=cur or None)
+        if row["raw"] in seen:                                # the same event twice is one event
+            continue
+        seen.add(row["raw"])
         out.append(row)
     counts["rows_kept"] = len(out)
     return sorted(out, key=lambda r: (r["symbol"], r["raw"])), counts
@@ -367,60 +537,134 @@ def parse_events(body: bytes, day: str, fetch_id: str, kind: str) -> Tuple[List[
 
 # --------------------------------------------------------------------- the archive
 class LiveStore:
-    """The four tables in BigQuery: create, append, and read back."""
+    """The four tables in BigQuery: create, append once (deterministic job ids), and read back (R5, R6)."""
 
-    def __init__(self, session: Any, project: str, dataset: str, location: str, run_id: str) -> None:
+    def __init__(self, session: Any, project: str, dataset: str, location: str, run_id: str,
+                 sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> None:
         for n in (project, dataset):
             if not _SAFE.match(n or ""):
                 raise ValueError("a project or dataset name is not plain")
         self.session, self.project, self.dataset, self.location, self.run_id = session, project, dataset, location, run_id
+        self.sleep, self.clock = sleep, clock
 
     def _t(self, table: str) -> str:
         return f"`{self.project}.{self.dataset}.{table}`"
 
     def exists(self) -> bool:
-        return asd.table_exists(self.session, self.project, self.dataset, TABLE_MANIFEST)
+        return cs.table_present(self.session, self.project, self.dataset, TABLE_MANIFEST)
 
     def ensure(self) -> None:
         for table, spec in TABLES.items():
             asd.ensure_table(self.session, self.project, self.dataset, table, spec=spec)
 
+    # -- loads, each applied at most once
+    def _job_get(self, job_id: str) -> Optional[Dict[str, Any]]:
+        resp = self.session.get(f"{asd.BQ_API}/projects/{self.project}/jobs/{job_id}",
+                                params={"location": self.location}, timeout=60)
+        code = getattr(resp, "status_code", None)
+        if code == 404:
+            return None
+        if code != 200:
+            raise RuntimeError(f"job check: {ams._err(resp)}")
+        return resp.json() or {}
+
+    def _job_wait(self, job_id: str) -> Dict[str, Any]:
+        deadline = self.clock() + JOB_WAIT_S
+        while True:
+            job = self._job_get(job_id)
+            if job is None:
+                raise RuntimeError(f"the load {job_id} disappeared")
+            if (job.get("status") or {}).get("state") == "DONE":
+                return job
+            if self.clock() > deadline:
+                raise RuntimeError(f"an earlier load ({job_id}) is still running; nothing more is written")
+            self.sleep(5.0)
+
+    def _load_job(self, table: str, rows: List[Dict[str, Any]], job_id: str) -> Dict[str, Any]:
+        data = ams.ndjson(rows)
+        config = {
+            "jobReference": {"projectId": self.project, "jobId": job_id, "location": self.location},
+            "configuration": {"load": {
+                "destinationTable": {"projectId": self.project, "datasetId": self.dataset, "tableId": table},
+                "sourceFormat": "NEWLINE_DELIMITED_JSON", "writeDisposition": "WRITE_APPEND",
+                "createDisposition": "CREATE_NEVER", "schema": {"fields": TABLES[table][0]}, "maxBadRecords": 0,
+            }, "labels": {"tfb": "research-daily-bulk"}},
+        }
+        start = self.session.post(f"{asd.BQ_UPLOAD}/projects/{self.project}/jobs?uploadType=resumable",
+                                  json=config, timeout=60,
+                                  headers={"X-Upload-Content-Type": "application/octet-stream",
+                                           "X-Upload-Content-Length": str(len(data))})
+        if start.status_code == 409:
+            return self._job_wait(job_id)
+        if start.status_code not in (200, 201):
+            raise RuntimeError(f"load {table}: start {ams._err(start)}")
+        headers = getattr(start, "headers", {}) or {}
+        url = headers.get("Location") or headers.get("location")
+        if not url:
+            raise RuntimeError(f"load {table}: no upload session")
+        put = self.session.put(url, data=data, timeout=600, headers={"Content-Type": "application/octet-stream"})
+        if put.status_code not in (200, 201, 409):
+            raise RuntimeError(f"load {table}: upload {ams._err(put)}")
+        return self._job_wait(job_id)
+
     def append(self, table: str, rows: List[Dict[str, Any]]) -> int:
+        """Append `rows` exactly once under the chain base, base_r1, ...: a job of the chain that succeeded means the
+        rows are stored and nothing is written again (0); the next id is used only after every earlier one failed."""
         if not rows:
             return 0
-        return asd.load(self.session, self.project, self.dataset, self.location, table, None, rows, self.run_id,
-                        schema=TABLES[table][0], disposition="WRITE_APPEND")
+        base, k = job_base(table, rows), 0
+        while True:
+            job_id = base if k == 0 else f"{base}_r{k}"
+            job = self._job_get(job_id)
+            if job is None:
+                job = self._load_job(table, rows, job_id)
+                status = job.get("status") or {}
+                if status.get("errorResult"):
+                    raise RuntimeError(f"load {table}: " + str(status["errorResult"].get("message", "failed"))[:300])
+                return int(((job.get("statistics") or {}).get("load") or {}).get("outputRows") or len(rows))
+            if (job.get("status") or {}).get("state") != "DONE":
+                job = self._job_wait(job_id)
+            if not (job.get("status") or {}).get("errorResult"):
+                return 0
+            k += 1
 
+    # -- reads, complete or a stop
     def _q(self, sql: str) -> List[Dict[str, Any]]:
-        return asd.run_query(self.session, self.project, self.location, sql)
+        return cs.query_all(self.session, self.project, self.location, sql, label="research-daily-bulk")
 
     def manifests(self, first: str) -> Dict[str, int]:
-        """session -> manifest rows (a session with two is an error the caller stops on)."""
+        """session -> manifest rows."""
         rows = self._q(f"SELECT CAST(session AS STRING) s, COUNT(*) n FROM {self._t(TABLE_MANIFEST)} "
                        f"WHERE session >= DATE '{first}' GROUP BY 1")
         return {str(r["s"]): int(r["n"]) for r in rows}
 
-    def readback(self, day: str, ids: Dict[str, str]) -> Dict[str, Any]:
-        """What BigQuery holds for these fetch ids: row counts and each body's SHA-256."""
-        for v in ids.values():
-            if not _SAFE.match(v):
-                raise ValueError("a fetch id is not plain")
-        id_list = ", ".join(f"'{v}'" for v in ids.values())
-        bars = self._q(f"SELECT COUNT(*) n, COUNT(DISTINCT symbol) d FROM {self._t(TABLE_BARS)} "
-                       f"WHERE session = DATE '{day}' AND fetch_id = '{ids['eod']}'")[0]
-        ev = self._q(f"SELECT kind, COUNT(*) n FROM {self._t(TABLE_EVENTS)} WHERE session = DATE '{day}' "
-                     f"AND fetch_id IN ({id_list}) GROUP BY 1")
-        bodies = self._q(f"SELECT fetch_id, answer_sha256 s, COUNT(*) n FROM {self._t(TABLE_BODIES)} "
-                         f"WHERE session = DATE '{day}' AND fetch_id IN ({id_list}) GROUP BY 1, 2")
-        return {"bars": int(bars["n"]), "bar_symbols": int(bars["d"]),
-                "events": {str(r["kind"]): int(r["n"]) for r in ev},
-                "bodies": {str(r["fetch_id"]): (str(r["s"]), int(r["n"])) for r in bodies}}
+    def manifest_rows(self, first: str) -> List[Dict[str, Any]]:
+        cols = ", ".join(f["name"] if f["name"] != "session" else "CAST(session AS STRING) session"
+                         for f in SCHEMA_MANIFEST)
+        return self._q(f"SELECT {cols} FROM {self._t(TABLE_MANIFEST)} WHERE session >= DATE '{first}' "
+                       "ORDER BY session, made_at")
+
+    def rows(self, table: str, day: str, fetch_ids: Sequence[str]) -> List[Dict[str, Any]]:
+        """Every stored row of `table` for the session and these fetch ids."""
+        if not _DAY.match(day) or not all(_SAFE.match(str(i)) for i in fetch_ids):
+            raise ValueError("a session or fetch id is not plain")
+        cols = ", ".join(f"CAST({f['name']} AS STRING) {f['name']}" if f["type"] in (_D, _T) else f["name"]
+                         for f in TABLES[table][0])
+        ids = ", ".join(f"'{i}'" for i in fetch_ids)
+        return self._q(f"SELECT {cols} FROM {self._t(table)} WHERE session = DATE '{day}' AND fetch_id IN ({ids})")
+
+    def attempts(self, first: str) -> Dict[str, str]:
+        """session -> the last time an answer for it was refused (sessions never refused are absent)."""
+        rows = self._q(f"SELECT CAST(session AS STRING) s, CAST(MAX(fetched_at) AS STRING) t FROM "
+                       f"{self._t(TABLE_BODIES)} WHERE session >= DATE '{first}' AND status != 'accepted' GROUP BY 1")
+        return {str(r["s"]): str(r["t"]) for r in rows}
 
 
 # --------------------------------------------------------------------- one session
 def collect(source: Any, day: str, now_fn: Callable[[], _dt.datetime], run_id: str, commit: str,
             min_rows: int = MIN_EOD_ROWS) -> Dict[str, Any]:
     """Read the three answers of one session. Returns bodies (always), and rows when every answer is accepted."""
+    import base64
     bodies: List[Dict[str, Any]] = []
     rows: Dict[str, List[Dict[str, Any]]] = {}
     refused: Dict[str, str] = {}
@@ -438,18 +682,19 @@ def collect(source: Any, day: str, now_fn: Callable[[], _dt.datetime], run_id: s
                 else:
                     kept, counts = parse_events(body, day, fetch_id, kind)
                 status = "accepted"
-            except Stop as why:
-                status = str(why)
+            except Refused as why:
+                status, counts, kept = why.reason, why.counts, []
         if status != "accepted":
             refused[kind] = status
         rows[kind] = kept
         try:
-            text = body.decode("utf-8") if body else None
+            text: Optional[str] = body.decode("utf-8") if body else None
+            b64 = None
         except UnicodeDecodeError:
-            text = None
+            text, b64 = None, base64.b64encode(body).decode("ascii")
         bodies.append({"fetch_id": fetch_id, "session": day, "kind": kind, "status": status, "http": ans.get("http"),
                        "tries": int(ans.get("tries") or 0), "answer_bytes": len(body),
-                       "answer_sha256": sha(body) if body else None, "body": text,
+                       "answer_sha256": sha(body) if body else None, "body": text, "body_b64": b64,
                        "rows_in": counts.get("rows_in"), "rows_kept": counts.get("rows_kept"),
                        "rows_dropped": counts.get("rows_dropped"), "conflicts": counts.get("conflicts"),
                        "other_dates": counts.get("other_dates"), "fetched_at": stamp(now_fn()),
@@ -457,32 +702,73 @@ def collect(source: Any, day: str, now_fn: Callable[[], _dt.datetime], run_id: s
     return {"bodies": bodies, "rows": rows, "refused": refused, "tries": tries}
 
 
-def manifest_row(day: str, bodies: List[Dict[str, Any]], back: Dict[str, Any], made_at: str,
-                 run_id: str, commit: str) -> Dict[str, Any]:
-    by = {b["kind"]: b for b in bodies}
-    core = {"session": day,
-            "eod_fetch_id": by["eod"]["fetch_id"], "splits_fetch_id": by["splits"]["fetch_id"],
-            "dividends_fetch_id": by["dividends"]["fetch_id"],
-            "eod_sha256": by["eod"]["answer_sha256"], "splits_sha256": by["splits"]["answer_sha256"],
-            "dividends_sha256": by["dividends"]["answer_sha256"],
-            "bars": back["bars"], "splits": back["events"].get("split", 0),
-            "dividends": back["events"].get("dividend", 0)}
-    return dict(core, manifest_sha256=sha(canon(core).encode("utf-8")), made_at=made_at,
-                script_version=__version__, code_commit=commit or None, run_id=run_id or None)
+CORE = ("session", "eod_fetch_id", "splits_fetch_id", "dividends_fetch_id", "eod_sha256", "splits_sha256",
+        "dividends_sha256", "bars", "splits", "dividends", "bars_sha256", "events_sha256")
 
 
-def verify(day: str, got: Dict[str, Any], back: Dict[str, Any]) -> None:
-    """Stop unless BigQuery holds exactly what this run wrote for the session."""
-    rows = got["rows"]
-    if back["bars"] != len(rows["eod"]) or back["bar_symbols"] != len(rows["eod"]):
-        raise Stop(f"{day}: bars read back {back['bars']} ({back['bar_symbols']} codes), written {len(rows['eod'])}")
-    want = {"split": len(rows["splits"]), "dividend": len(rows["dividends"])}
-    have = {k: back["events"].get(k, 0) for k in want}
-    if have != want or set(back["events"]) - set(want):
-        raise Stop(f"{day}: events read back {back['events']}, written {want}")
-    for b in got["bodies"]:
-        if back["bodies"].get(b["fetch_id"]) != (b["answer_sha256"], 1):
-            raise Stop(f"{day}: the {b['kind']} answer does not read back once with its SHA-256")
+def manifest_digest(row: Dict[str, Any]) -> str:
+    core = {k: (int(float(row[k])) if k in ("bars", "splits", "dividends") else str(row[k])) for k in CORE}
+    return sha(canon(core).encode("utf-8"))
+
+
+def manifest_row(day: str, got: Dict[str, Any], made_at: str, run_id: str, commit: str) -> Dict[str, Any]:
+    by = {b["kind"]: b for b in got["bodies"]}
+    events = got["rows"]["splits"] + got["rows"]["dividends"]
+    row = {"session": day,
+           "eod_fetch_id": by["eod"]["fetch_id"], "splits_fetch_id": by["splits"]["fetch_id"],
+           "dividends_fetch_id": by["dividends"]["fetch_id"],
+           "eod_sha256": by["eod"]["answer_sha256"], "splits_sha256": by["splits"]["answer_sha256"],
+           "dividends_sha256": by["dividends"]["answer_sha256"],
+           "bars": len(got["rows"]["eod"]), "splits": len(got["rows"]["splits"]),
+           "dividends": len(got["rows"]["dividends"]),
+           "bars_sha256": rows_digest(TABLE_BARS, got["rows"]["eod"]),
+           "events_sha256": rows_digest(TABLE_EVENTS, events)}
+    return dict(row, manifest_sha256=manifest_digest(row), made_at=made_at, script_version=__version__,
+                code_commit=commit or None, run_id=run_id or None)
+
+
+def verify_session(store: Any, m: Dict[str, Any]) -> None:
+    """R4: Stop unless what BigQuery holds for this manifest is exactly what it names - every body's bytes hash to the
+    manifest's SHA-256 (one row each), and the bars and events stored under its fetch ids give its digests."""
+    day = str(m["session"])
+    if manifest_digest(m) != str(m.get("manifest_sha256")):
+        raise Stop(f"{day}: the manifest does not match its own digest")
+    ids = {k: str(m[f"{k}_fetch_id"]) for k in KINDS}
+    bodies = store.rows(TABLE_BODIES, day, list(ids.values()))
+    for kind, fid in ids.items():
+        mine = [b for b in bodies if str(b["fetch_id"]) == fid]
+        if len(mine) != 1:
+            raise Stop(f"{day}: the {kind} answer is stored {len(mine)} times, not once")
+        data = body_bytes(mine[0])
+        want = str(m[f"{kind}_sha256"])
+        if data is None or sha(data) != want or str(mine[0].get("answer_sha256")) != want \
+                or str(mine[0].get("status")) != "accepted":
+            raise Stop(f"{day}: the stored {kind} answer does not hash to the manifest's SHA-256")
+    bars = store.rows(TABLE_BARS, day, [ids["eod"]])
+    events = store.rows(TABLE_EVENTS, day, [ids["splits"], ids["dividends"]])
+    n_split = sum(1 for e in events if e["kind"] == "split" and str(e["fetch_id"]) == ids["splits"])
+    n_div = sum(1 for e in events if e["kind"] == "dividend" and str(e["fetch_id"]) == ids["dividends"])
+    if len(bars) != int(float(m["bars"])) or rows_digest(TABLE_BARS, bars) != str(m["bars_sha256"]):
+        raise Stop(f"{day}: the stored bars do not give the manifest's digest")
+    if (n_split, n_div) != (int(float(m["splits"])), int(float(m["dividends"]))) or n_split + n_div != len(events) \
+            or rows_digest(TABLE_EVENTS, events) != str(m["events_sha256"]):
+        raise Stop(f"{day}: the stored splits and dividends do not give the manifest's digest")
+
+
+def check_completed(store: Any, first: str) -> Dict[str, Dict[str, Any]]:
+    """R5: every manifest's own digest, one manifest a session, and the latest completed sessions' rows in full."""
+    rows = store.manifest_rows(first)
+    by: Dict[str, Dict[str, Any]] = {}
+    for m in rows:
+        day = str(m["session"])
+        if day in by:
+            raise Stop(f"{day}: more than one manifest: reconcile")
+        if manifest_digest(m) != str(m.get("manifest_sha256")):
+            raise Stop(f"{day}: a manifest does not match its own digest: reconcile")
+        by[day] = m
+    for day in sorted(by)[-VERIFY_RECENT:]:
+        verify_session(store, by[day])
+    return by
 
 
 # --------------------------------------------------------------------- one run
@@ -493,28 +779,29 @@ def run(store: Any, source: Any, *, write: bool, now_fn: Callable[[], _dt.dateti
     now = now_fn()
     if write:
         store.ensure()
-    have = store.manifests(first) if (write or store.exists()) else {}
-    doubled = sorted(d for d, n in have.items() if n > 1)
-    if doubled:
-        raise Stop(f"{len(doubled)} session(s) carry more than one manifest (first {doubled[0]}): reconcile")
-    due = sessions_due(now, first, set(have))
+    present = write or store.exists()                       # an outage stops here (R6), never "no table"
+    done = check_completed(store, first) if present else {}
+    due = sessions_due(now, first, set(done))
     if not due:
-        _out(f"nothing due: {len(have)} session(s) complete since {first}")
+        _out(f"nothing due: {len(done)} session(s) complete since {first}")
         return 0
-    todo = due[:max_sessions] if write else due[-1:]          # a look reads the latest session only
+    tried = store.attempts(first) if present else {}
+    todo = plan(due, tried, max_sessions) if write else due[-1:]
     if budget is not None:
         while todo:
-            ok, why = budget(len(todo) * len(KINDS) * UNITS_PER_REQUEST + RETRY_RESERVE, share(),
-                             now.strftime("%Y-%m-%d"))
+            units = len(todo) * len(KINDS) * UNITS_PER_REQUEST + RETRY_RESERVE
+            ok, why = budget(units, share(), now.strftime("%Y-%m-%d"))
             if ok:
                 _out(f"provider budget: {why}")
+                if hasattr(source, "allow"):
+                    source.allow(units)                     # a run-wide total; retries draw on it too (R2)
                 break
             todo = todo[:-1]
-            if not todo:
-                _out(f"provider budget: nothing read today ({why})")
-                return 0
-    _out(f"{len(due)} session(s) due from {due[0]}; reading {len(todo)}: {todo[0]} to {todo[-1]}")
-    done = refused = 0
+        if not todo:
+            _out(f"provider budget: nothing read today ({why})")
+            return 0
+    _out(f"{len(due)} session(s) due from {due[0]}; reading {len(todo)}: {', '.join(todo)}")
+    completed = refused = 0
     for day in todo:
         got = collect(source, day, now_fn, run_id, commit, min_rows)
         sizes = ", ".join(f"{b['kind']} {b['status']} {b['rows_kept'] if b['rows_kept'] is not None else '-'}"
@@ -522,35 +809,43 @@ def run(store: Any, source: Any, *, write: bool, now_fn: Callable[[], _dt.dateti
                           f"{b['other_dates'] or 0} other-dated, {b['conflicts'] or 0} conflicting)"
                           for b in got["bodies"])
         _out(f"{day}: {sizes}")
+        if got["refused"]:
+            refused += 1
         if not write:
             continue
         store.append(TABLE_BODIES, got["bodies"])               # every answer is kept, refused ones too
         if got["refused"]:
-            refused += 1
             _out(f"{day}: refused ({', '.join(f'{k} {v}' for k, v in sorted(got['refused'].items()))}); "
                  "no rows and no manifest written; the session stays due")
             continue
         store.append(TABLE_BARS, got["rows"]["eod"])
         store.append(TABLE_EVENTS, got["rows"]["splits"] + got["rows"]["dividends"])
-        ids = {b["kind"]: b["fetch_id"] for b in got["bodies"]}
-        back = store.readback(day, ids)
-        verify(day, got, back)
-        if store.manifests(day).get(day):                     # another run completed it meanwhile
-            raise Stop(f"{day}: a manifest appeared while this run was writing: reconcile")
-        store.append(TABLE_MANIFEST, [manifest_row(day, got["bodies"], back, stamp(now_fn()), run_id, commit)])
-        done += 1
-        _out(f"{day}: complete - {back['bars']} bars, {back['events'].get('split', 0)} splits, "
-             f"{back['events'].get('dividend', 0)} dividends read back; manifest written")
+        mine = manifest_row(day, got, stamp(now_fn()), run_id, commit)
+        verify_session(store, mine)                             # the rows read back before the manifest exists
+        store.append(TABLE_MANIFEST, [mine])                    # deterministic id: at most once a session (R5)
+        there = [m for m in store.manifest_rows(day) if str(m["session"]) == day]
+        if len(there) != 1:
+            raise Stop(f"{day}: the manifest reads back {len(there)} times, not once")
+        if manifest_digest(there[0]) != str(there[0].get("manifest_sha256")) or \
+                any(str(there[0][k]) != str(mine[k]) for k in CORE):
+            verify_session(store, there[0])                     # an earlier run's manifest: it must verify in full
+            _out(f"{day}: an earlier run's manifest completed this session; this run's rows are unreferenced")
+        else:
+            verify_session(store, there[0])
+        completed += 1
+        _out(f"{day}: complete - {mine['bars']} bars, {mine['splits']} splits, {mine['dividends']} dividends "
+             "read back; manifest written and read back")
     if not write:
-        _out("without --write nothing was created or loaded")
-        return 0
-    _out(f"{done} session(s) completed, {refused} refused, {len(due) - done} still due")
-    return 1 if refused and not done else 0
+        _out("without --write nothing was created or loaded" + (f"; {refused} session refused" if refused else ""))
+        return 1 if refused else 0
+    _out(f"{completed} session(s) completed, {refused} refused, {len(due) - completed} still due")
+    return 1 if refused else 0
 
 
 def where(exc: BaseException) -> str:
     tb = traceback.extract_tb(exc.__traceback__)
-    mine = [f for f in tb if Path(f.filename).name in ("research_daily_bulk.py", "archive_symbol_deep.py")]
+    mine = [f for f in tb if Path(f.filename).name in ("research_daily_bulk.py", "archive_symbol_deep.py",
+                                                        "capture_safety.py")]
     f = (mine or tb or [None])[-1]
     return f"{Path(f.filename).name}:{f.lineno} {f.name}" if f else "?"
 
@@ -563,7 +858,7 @@ def main(argv: Optional[Sequence[str]] = None, store: Any = None, source: Any = 
     ap.add_argument("--max-sessions", type=int, default=MAX_SESSIONS_PER_RUN)
     args = ap.parse_args(argv)
     if not enabled():
-        _out("TFB_RESEARCH_BULK is off: nothing was read")
+        _out('TFB_RESEARCH_BULK is not "on": nothing was read')
         return 0
     try:
         first = _dt.date.fromisoformat(args.first).isoformat()
@@ -580,8 +875,7 @@ def main(argv: Optional[Sequence[str]] = None, store: Any = None, source: Any = 
             _out("EODHD_API_KEY is missing")
             return 2
         source = LiveSource(token)
-        budget = lambda planned, part, today: asd.budget_check(  # noqa: E731
-            token, planned, part, ams._default_opener, today=today)
+        budget = lambda planned, part, today: budget_check(token, planned, part, today)  # noqa: E731
     run_id, commit = _env("GITHUB_RUN_ID"), _env("GITHUB_SHA")
     try:
         if store is None:

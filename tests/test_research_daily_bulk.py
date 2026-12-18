@@ -1,20 +1,24 @@
-"""research_daily_bulk 1.0.0 - every US share's session, kept going forward.
+"""research_daily_bulk 1.0.1 - every US share's session, kept going forward.
 
 Every code here is invented (ZQ...). No real share appears, nothing is ranked and no return is measured.
+ChatGPT's review suite for 144d5039 (tests/test_research_daily_bulk_review_144d5039.py) imports the doubles below.
 
 B1   sessions: NYSE sessions only, after the close plus the lag, without a manifest, oldest first; the calendar's end stops
-B2   eod: every row must carry the session's date - one other date refuses the answer
-B3   eod: a code and a close above zero; a code twice with the same numbers is one row, with different numbers none
+B2   eod: a date that is not exactly the session refuses the answer, and the refusal keeps its counts
+B3   eod: a code and a close above zero (else dropped and counted); a code twice with the same numbers is one row,
+     with different numbers the answer is refused
 B4   eod: fewer rows than the floor is a partial day - refused
-B5   splits and dividends: a positive ratio or value; an empty answer is a day without events; other dates refuse
-B6   the provider: date and type in the request, a retry that waits longer on 429, the key never comes back
-B7   run(): bodies first, then bars and events, then the read-back, then the manifest - last, with its digest
-B8   run(): a read-back that differs stops the run before the manifest is written
+B5   splits and dividends: every row a valid event of its kind and of the US exchange, else the answer is refused;
+     an empty answer is a day without events
+B6   the provider: date and type in the request, a retry that waits longer on 429, the key never comes back, and a
+     run-wide allowance reserved before each attempt
+B7   run(): bodies first, then bars and events, then the read-back, then the manifest - last, with its digests
+B8   run(): stored rows that differ from what was written stop the run before the manifest is written
 B9   run(): a refused answer keeps every body, writes no rows and no manifest, and the session stays due
 B10  run(): a completed session is never read again; two manifests for one session stop the run
-B11  run(): without --write nothing is created or loaded, and only the latest due session is read
-B12  run(): the provider's day - fewer sessions are tried, and "no" reads nothing
-B13  main(): the switch, a missing key, the arguments; a stop names no key
+B11  run(): without --write nothing is created or loaded, only the latest due session is read, a refusal fails
+B12  run(): the provider's day - fewer sessions are tried, and "no" reads nothing; the latest session goes first
+B13  main(): the switch is off unless "on", a missing key, the arguments; a stop names no key; the usage counter
 B14  the log names no code; the pin, the workflow and the append-only source
 """
 import datetime as dt
@@ -66,10 +70,12 @@ class FakeSource:
 
 
 class FakeStore:
+    """The archive as LiveStore uses it. A load is applied at most once per deterministic job id (rb.job_base), as
+    BigQuery refuses a second job with an id that succeeded; every read returns what is stored."""
+
     def __init__(self, exists=True):
         self.tables = {t: [] for t in rb.TABLES}
-        self.created, self.appends, self._exists = False, [], exists
-        self.corrupt = None
+        self.created, self.appends, self._exists, self.jobs = False, [], exists, set()
 
     def exists(self):
         return self._exists or self.created
@@ -78,9 +84,14 @@ class FakeStore:
         self.created = True
 
     def append(self, table, rows):
-        if rows:
-            self.appends.append(table)
-            self.tables[table].extend(json.loads(json.dumps(rows)))
+        if not rows:
+            return 0
+        job = rb.job_base(table, rows)
+        if job in self.jobs:
+            return 0
+        self.jobs.add(job)
+        self.appends.append(table)
+        self.tables[table].extend(json.loads(json.dumps(rows)))
         return len(rows)
 
     def manifests(self, first):
@@ -90,21 +101,18 @@ class FakeStore:
                 out[r["session"]] = out.get(r["session"], 0) + 1
         return out
 
-    def readback(self, day, ids):
-        bars = [r for r in self.tables[rb.TABLE_BARS] if r["session"] == day and r["fetch_id"] == ids["eod"]]
-        ev = {}
-        for r in self.tables[rb.TABLE_EVENTS]:
-            if r["session"] == day and r["fetch_id"] in ids.values():
-                ev[r["kind"]] = ev.get(r["kind"], 0) + 1
-        bodies = {}
+    def manifest_rows(self, first):
+        return [dict(r) for r in self.tables[rb.TABLE_MANIFEST] if r["session"] >= first]
+
+    def rows(self, table, day, fetch_ids):
+        return [dict(r) for r in self.tables[table] if r["session"] == day and r["fetch_id"] in set(fetch_ids)]
+
+    def attempts(self, first):
+        out = {}
         for r in self.tables[rb.TABLE_BODIES]:
-            if r["session"] == day and r["fetch_id"] in ids.values():
-                k = r["fetch_id"]
-                bodies[k] = (r["answer_sha256"], bodies.get(k, (None, 0))[1] + 1)
-        back = {"bars": len(bars), "bar_symbols": len({r["symbol"] for r in bars}), "events": ev, "bodies": bodies}
-        if self.corrupt:
-            self.corrupt(back)
-        return back
+            if r["session"] >= first and r["status"] != "accepted":
+                out[r["session"]] = max(out.get(r["session"], ""), r["fetched_at"])
+        return out
 
 
 def go(store=None, source=None, write=True, now=NOW, budget=None, first="2026-12-15", **kw):
@@ -127,17 +135,23 @@ def test_b1_sessions_due():
 
 
 # B2 ------------------------------------------------------------------------------------------------
-def test_b2_one_row_of_another_date_refuses_the_answer():
-    rows = eod_rows("2026-12-17", 5)
-    rows[3]["date"] = "2026-12-16"
-    with pytest.raises(rb.Stop, match="date_mismatch"):
-        rb.parse_eod(body(rows), "2026-12-17", "f", min_rows=1)
-    rows[3].pop("date")
-    with pytest.raises(rb.Stop, match="date_mismatch"):
-        rb.parse_eod(body(rows), "2026-12-17", "f", min_rows=1)
+def test_b2_a_date_that_is_not_exactly_the_session_refuses_the_answer():
+    for bad in ("2026-12-16", "2026-12-17-x", None):
+        rows = eod_rows("2026-12-17", 5)
+        rows[3]["date"] = bad
+        with pytest.raises(rb.Refused) as why:
+            rb.parse_eod(body(rows), "2026-12-17", "f", min_rows=1)
+        assert why.value.reason == "date_mismatch" and why.value.counts["other_dates"] == 1
+        assert why.value.counts["rows_in"] == 5
     for bad in (b"{}", b"not json", b'{"a": 1}', b"\xff\xfe"):
-        with pytest.raises(rb.Stop, match="unreadable"):
+        with pytest.raises(rb.Refused, match="unreadable"):
             rb.parse_eod(bad, "2026-12-17", "f", min_rows=1)
+    with pytest.raises(rb.Refused, match="malformed"):
+        rb.parse_eod(body(eod_rows("2026-12-17", 3) + ["x"]), "2026-12-17", "f", min_rows=1)
+    with pytest.raises(rb.Refused, match="other_exchange"):
+        rb.parse_eod(body(eod_rows("2026-12-17", 3, exchange_short_name="LSE")), "2026-12-17", "f", min_rows=1)
+    with pytest.raises(rb.Refused, match="provider_error"):
+        rb.parse_eod(body(eod_rows("2026-12-17", 3, meta={"errors": ["x"]})), "2026-12-17", "f", min_rows=1)
 
 
 # B3 ------------------------------------------------------------------------------------------------
@@ -145,22 +159,24 @@ def test_b3_codes_closes_and_duplicates():
     day = "2026-12-17"
     rows = eod_rows(day, 4)
     rows.append(dict(rows[0]))                                               # same numbers: one row
-    rows.append(dict(rows[1], close=99.0))                                   # other numbers: neither row
-    rows.append(dict(rows[2], code=""))                                      # no code
-    rows.append(dict(rows[2], code="ZQBAD", close=0))                        # no close
+    rows.append(dict(rows[2], code=""))                                      # no code: dropped
+    rows.append(dict(rows[2], code="ZQBAD", close=0))                        # no close: dropped
     rows.append(dict(rows[2], code="ZQVOL", volume=-5, open=None))           # a negative volume is no volume
     bars, counts = rb.parse_eod(body(rows), day, "fid", min_rows=1)
-    syms = [b["symbol"] for b in bars]
-    assert syms == ["ZQ000.US", "ZQ002.US", "ZQ003.US", "ZQVOL.US"]
-    assert counts == {"rows_in": 9, "other_dates": 0, "rows_dropped": 2, "conflicts": 1, "rows_kept": 4}
+    assert [b["symbol"] for b in bars] == ["ZQ000.US", "ZQ001.US", "ZQ002.US", "ZQ003.US", "ZQVOL.US"]
+    assert counts == {"rows_in": 8, "other_dates": 0, "rows_dropped": 2, "conflicts": 0, "rows_kept": 5}
     vol = bars[-1]
     assert vol["volume"] is None and vol["open"] is None and vol["fetch_id"] == "fid" and vol["session"] == day
-    assert bars[0]["adj_close"] == 10.5 and bars[0]["close"] == 10.5
+    with pytest.raises(rb.Refused) as why:                                   # two prices for one code: refused
+        rb.parse_eod(body(rows + [dict(rows[1], close=99.0)]), day, "fid", min_rows=1)
+    assert why.value.reason == "conflict" and why.value.counts["conflicts"] == 1
+    with pytest.raises(rb.Refused, match="wrong_kind"):
+        rb.parse_eod(body(eod_rows(day, 3, split="2/1")), day, "fid", min_rows=1)
 
 
 # B4 ------------------------------------------------------------------------------------------------
 def test_b4_a_partial_day_is_refused():
-    with pytest.raises(rb.Stop, match="thin"):
+    with pytest.raises(rb.Refused, match="thin"):
         rb.parse_eod(body(eod_rows("2026-12-17", 3)), "2026-12-17", "f", min_rows=4)
     assert rb.parse_eod(body(eod_rows("2026-12-17", 4)), "2026-12-17", "f", min_rows=4)[1]["rows_kept"] == 4
     assert rb.MIN_EOD_ROWS >= 4000
@@ -171,20 +187,32 @@ def test_b5_splits_and_dividends():
     day = "2026-12-17"
     splits = [{"code": "ZQA", "exchange": "US", "date": day, "split": "2.000000/1.000000"},
               {"code": "ZQB", "exchange": "US", "date": day, "split": "1/10"},
-              {"code": "ZQC", "exchange": "US", "date": day, "split": "0/1"},
-              {"code": "ZQD", "exchange": "US", "date": day, "split": "garbage"}]
+              {"code": "ZQA", "exchange": "US", "date": day, "split": "2.000000/1.000000"}]   # the same event again
     ev, counts = rb.parse_events(body(splits), day, "s", "splits")
     assert [(e["symbol"], e["kind"], e["split_new"], e["split_old"]) for e in ev] == \
         [("ZQA.US", "split", 2.0, 1.0), ("ZQB.US", "split", 1.0, 10.0)]
-    assert counts["rows_dropped"] == 2 and json.loads(ev[0]["raw"])["split"] == "2.000000/1.000000"
-    divs = [{"code": "ZQA", "date": day, "dividend": "0.25", "unadjustedValue": 0.5, "currency": "usd"},
-            {"code": "ZQB", "date": day, "dividend": 0}]
+    assert counts["rows_kept"] == 2 and json.loads(ev[0]["raw"])["split"] == "2.000000/1.000000"
+    for bad in ("0/1", "garbage", "1/0", None):
+        with pytest.raises(rb.Refused, match="malformed"):
+            rb.parse_events(body([dict(splits[0], split=bad)]), day, "s", "splits")
+    with pytest.raises(rb.Refused, match="conflict"):
+        rb.parse_events(body([splits[0], dict(splits[0], split="3/1")]), day, "s", "splits")
+    divs = [{"code": "ZQA", "exchange": "US", "date": day, "dividend": "0.25", "unadjustedValue": 0.5,
+             "currency": "usd"},
+            {"code": "ZQA", "exchange": "US", "date": day, "dividend": "0.10", "type": "special"}]
     ev, counts = rb.parse_events(body(divs), day, "d", "dividends")
-    assert [(e["symbol"], e["value"], e["unadjusted_value"], e["currency"]) for e in ev] == [("ZQA.US", .25, .5, "USD")]
-    assert counts["rows_dropped"] == 1
+    assert [(e["symbol"], e["value"], e["unadjusted_value"], e["currency"]) for e in ev] == \
+        [("ZQA.US", .25, .5, "USD"), ("ZQA.US", .1, None, None)]
+    for bad in (0, "NaN", None, "x"):
+        with pytest.raises(rb.Refused, match="malformed"):
+            rb.parse_events(body([dict(divs[0], dividend=bad)]), day, "d", "dividends")
+    with pytest.raises(rb.Refused, match="other_exchange"):
+        rb.parse_events(body([dict(divs[0], exchange="LSE")]), day, "d", "dividends")
+    with pytest.raises(rb.Refused, match="other_exchange"):                  # a price list sent as splits
+        rb.parse_events(body(eod_rows(day, 3)), day, "s", "splits")
     assert rb.parse_events(b"[]", day, "x", "dividends") == ([], {"rows_in": 0, "other_dates": 0, "rows_dropped": 0,
                                                                   "conflicts": 0, "rows_kept": 0})
-    with pytest.raises(rb.Stop, match="date_mismatch"):
+    with pytest.raises(rb.Refused, match="date_mismatch"):
         rb.parse_events(body([dict(splits[0], date="2026-12-16")]), day, "s", "splits")
 
 
@@ -197,7 +225,7 @@ class _Resp(io.BytesIO):
         return False
 
 
-def test_b6_the_provider_request_and_retries():
+def test_b6_the_provider_request_retries_and_allowance():
     seen, waits = [], []
 
     def opener(req, timeout):
@@ -215,16 +243,22 @@ def test_b6_the_provider_request_and_retries():
     assert "type=" not in rb.LiveSource("K").url("eod", "2026-12-17")
 
     def dead(req, timeout):
+        seen.append(1)
         raise urllib.error.HTTPError(req.full_url, 503, "x", {}, None)
 
     ans = rb.LiveSource("K", opener=dead, sleep=lambda s: None).bulk("eod", "2026-12-17")
     assert ans == {"status": "failed", "body": b"", "http": 503, "tries": 3}
+    seen.clear()
+    src = rb.LiveSource("K", opener=dead, sleep=lambda s: None)
+    src.allow(250)                                                           # two attempts, not three
+    assert src.bulk("eod", "2026-12-17")["tries"] == 2 and len(seen) == 2
+    assert src.bulk("splits", "2026-12-17") == {"status": "budget", "body": b"", "http": None, "tries": 0}
 
 
 # B7 ------------------------------------------------------------------------------------------------
 def test_b7_write_order_and_the_manifest_last():
-    src = FakeSource({"splits": [{"code": "ZQ001", "date": "2026-12-17", "split": "3/1"}],
-                      "dividends": [{"code": "ZQ002", "date": "2026-12-17", "dividend": 0.1}]})
+    src = FakeSource({"splits": [{"code": "ZQ001", "exchange": "US", "date": "2026-12-17", "split": "3/1"}],
+                      "dividends": [{"code": "ZQ002", "exchange": "US", "date": "2026-12-17", "dividend": 0.1}]})
     rc, store, _ = go(source=src, first="2026-12-17")
     assert rc == 0 and store.created
     assert store.appends == [rb.TABLE_BODIES, rb.TABLE_BARS, rb.TABLE_EVENTS, rb.TABLE_MANIFEST]
@@ -233,29 +267,34 @@ def test_b7_write_order_and_the_manifest_last():
     assert (m["session"], m["bars"], m["splits"], m["dividends"]) == ("2026-12-17", 6, 1, 1)
     assert m["eod_fetch_id"] == bodies["eod"]["fetch_id"] and m["eod_sha256"] == bodies["eod"]["answer_sha256"]
     assert all(b["status"] == "accepted" and b["body"] and len(b["answer_sha256"]) == 64 for b in bodies.values())
-    core = {k: m[k] for k in ("session", "eod_fetch_id", "splits_fetch_id", "dividends_fetch_id", "eod_sha256",
-                               "splits_sha256", "dividends_sha256", "bars", "splits", "dividends")}
-    assert m["manifest_sha256"] == rb.sha(rb.canon(core).encode())
+    assert m["manifest_sha256"] == rb.manifest_digest(m)
+    assert m["bars_sha256"] == rb.rows_digest(rb.TABLE_BARS, store.tables[rb.TABLE_BARS])
+    assert m["events_sha256"] == rb.rows_digest(rb.TABLE_EVENTS, store.tables[rb.TABLE_EVENTS])
     assert {r["fetch_id"] for r in store.tables[rb.TABLE_BARS]} == {m["eod_fetch_id"]}
+    assert rb.job_base(rb.TABLE_MANIFEST, [m]) == "tfb_bulk_manifest_20261217"
 
 
 # B8 ------------------------------------------------------------------------------------------------
-@pytest.mark.parametrize("damage", ["bars", "events", "body"])
-def test_b8_a_readback_that_differs_stops_before_the_manifest(damage):
-    store = FakeStore()
+@pytest.mark.parametrize("damage", ["bars", "events", "body", "extra-bar"])
+def test_b8_stored_rows_that_differ_stop_before_the_manifest(damage):
+    class Damaged(FakeStore):
+        def append(self, table, rows):
+            n = super().append(table, rows)
+            saved = self.tables[table]
+            if table == rb.TABLE_BARS and damage == "bars":
+                saved[1]["volume"] = 1.0
+            if table == rb.TABLE_EVENTS and damage == "events":
+                saved[0]["value"] = 9.0
+            if table == rb.TABLE_BODIES and damage == "body":
+                saved[0]["body"] = saved[0]["body"] + " "
+            if table == rb.TABLE_BARS and damage == "extra-bar":
+                saved.append(dict(saved[0], symbol="ZQXTRA.US"))
+            return n
 
-    def corrupt(back):
-        if damage == "bars":
-            back["bars"] -= 1
-        elif damage == "events":
-            back["events"]["split"] = 1
-        else:
-            k = next(iter(back["bodies"]))
-            back["bodies"][k] = (back["bodies"][k][0], 2)
-
-    store.corrupt = corrupt
+    store = Damaged()
+    src = FakeSource({"dividends": [{"code": "ZQ002", "exchange": "US", "date": "2026-12-17", "dividend": 0.1}]})
     with pytest.raises(rb.Stop):
-        go(store=store, first="2026-12-17")
+        go(store=store, source=src, first="2026-12-17")
     assert store.tables[rb.TABLE_MANIFEST] == []
 
 
@@ -269,6 +308,7 @@ def test_b9_a_refused_answer_writes_bodies_only_and_the_session_stays_due(answer
     assert store.appends == [rb.TABLE_BODIES] and len(store.tables[rb.TABLE_BODIES]) == 3
     status = {b["kind"]: b["status"] for b in store.tables[rb.TABLE_BODIES]}
     assert status["eod"] in ("failed", "unreadable", "date_mismatch") and status["splits"] == "accepted"
+    assert store.attempts("2026-12-01") == {"2026-12-17": store.tables[rb.TABLE_BODIES][0]["fetched_at"]}
     rc, store, src = go(store=store, first="2026-12-17")                     # the next run reads it again
     assert rc == 0 and len(store.tables[rb.TABLE_MANIFEST]) == 1 and src.calls[0] == ("eod", "2026-12-17")
 
@@ -276,8 +316,8 @@ def test_b9_a_refused_answer_writes_bodies_only_and_the_session_stays_due(answer
 # B10 -----------------------------------------------------------------------------------------------
 def test_b10_complete_sessions_are_not_read_again_and_two_manifests_stop():
     rc, store, src = go(first="2026-12-15")
-    assert rc == 0 and [m["session"] for m in store.tables[rb.TABLE_MANIFEST]] == ["2026-12-15", "2026-12-16",
-                                                                                   "2026-12-17"]
+    assert rc == 0 and sorted(m["session"] for m in store.tables[rb.TABLE_MANIFEST]) == ["2026-12-15", "2026-12-16",
+                                                                                         "2026-12-17"]
     rc, store, src = go(store=store, first="2026-12-15")
     assert rc == 0 and src.calls == []
     store.tables[rb.TABLE_MANIFEST].append(dict(store.tables[rb.TABLE_MANIFEST][0]))
@@ -285,17 +325,21 @@ def test_b10_complete_sessions_are_not_read_again_and_two_manifests_stop():
         go(store=store, first="2026-12-15")
 
 
-def test_b10_max_sessions_bounds_a_backlog():
-    rc, store, src = go(first="2026-12-01", max_sessions=2)
-    assert [m["session"] for m in store.tables[rb.TABLE_MANIFEST]] == ["2026-12-01", "2026-12-02"]
+def test_b10_max_sessions_bounds_a_backlog_and_the_latest_goes_first():
+    rc, store, src = go(first="2026-12-01", max_sessions=3)
+    assert [m["session"] for m in store.tables[rb.TABLE_MANIFEST]] == ["2026-12-17", "2026-12-01", "2026-12-02"]
+    assert rb.plan(["a", "b", "c", "d"], {"a": "2026-12-18T01", "b": "2026-12-17T01"}, 3) == ["d", "c", "b"]
+    assert rb.plan([], {}, 3) == [] and rb.plan(["a"], {}, 0) == []
 
 
 # B11 -----------------------------------------------------------------------------------------------
-def test_b11_a_look_writes_nothing_and_reads_the_latest_session():
+def test_b11_a_look_writes_nothing_reads_the_latest_session_and_a_refusal_fails():
     store = FakeStore(exists=False)
     rc, store, src = go(store=store, write=False, first="2026-12-01")
     assert rc == 0 and not store.created and store.appends == []
     assert {d for _k, d in src.calls} == {"2026-12-17"} and len(src.calls) == 3
+    rc, _store, _src = go(store=FakeStore(exists=False), write=False, source=FakeSource({"eod": b"x"}))
+    assert rc == 1
 
 
 # B12 -----------------------------------------------------------------------------------------------
@@ -307,16 +351,22 @@ def test_b12_the_providers_day():
         return planned <= 700, f"{planned}"
 
     rc, store, src = go(first="2026-12-15", budget=budget)
-    assert asked == [1000, 700] and [m["session"] for m in store.tables[rb.TABLE_MANIFEST]] == ["2026-12-15",
-                                                                                              "2026-12-16"]
+    assert asked == [1000, 700]
+    assert [m["session"] for m in store.tables[rb.TABLE_MANIFEST]] == ["2026-12-17", "2026-12-15"]
     rc, store, src = go(first="2026-12-15", budget=lambda p, s, t: (False, "no"))
     assert rc == 0 and src.calls == [] and store.tables[rb.TABLE_BODIES] == []
 
 
 # B13 -----------------------------------------------------------------------------------------------
 def test_b13_main(monkeypatch, capsys):
-    monkeypatch.setenv("TFB_RESEARCH_BULK", "off")
-    assert rb.main([]) == 0 and "off" in capsys.readouterr().err
+    for off in (None, "off", "typo", ""):
+        if off is None:
+            monkeypatch.delenv("TFB_RESEARCH_BULK", raising=False)
+        else:
+            monkeypatch.setenv("TFB_RESEARCH_BULK", off)
+        src = FakeSource()
+        assert rb.main(["--write"], store=FakeStore(), source=src) == 0 and src.calls == []
+    assert 'not "on"' in capsys.readouterr().err
     monkeypatch.setenv("TFB_RESEARCH_BULK", "on")
     monkeypatch.delenv("EODHD_API_KEY", raising=False)
     assert rb.main([]) == 2 and "EODHD_API_KEY is missing" in capsys.readouterr().err
@@ -324,7 +374,7 @@ def test_b13_main(monkeypatch, capsys):
     assert rb.main(["--max-sessions", "0"], store=FakeStore(), source=FakeSource()) == 2
 
     class Boom(FakeStore):
-        def manifests(self, first):
+        def manifest_rows(self, first):
             raise RuntimeError("query failed for KEY123 https://eodhd.com/api?api_token=KEY123")
 
     monkeypatch.setenv("EODHD_API_KEY", "KEY123")
@@ -337,18 +387,35 @@ def test_b13_main(monkeypatch, capsys):
     assert rb.share() == rb.DEFAULT_SHARE
 
 
+@pytest.mark.parametrize("user,ok", [
+    ({"apiRequests": 1000, "dailyRateLimit": 100000, "apiRequestsDate": "2026-12-18"}, True),
+    ({"apiRequests": 99000, "dailyRateLimit": 100000, "apiRequestsDate": "2026-12-17"}, True),   # not reset yet
+    ({"apiRequests": 9800, "dailyRateLimit": 100000, "apiRequestsDate": "2026-12-18"}, False),   # over 10%
+    ({"apiRequests": 0, "dailyRateLimit": 100000, "apiRequestsDate": "2026-12-19"}, False),      # dated after today
+    ({"dailyRateLimit": 100000, "apiRequestsDate": "2026-12-18"}, False),                        # no count
+    ({"apiRequests": -1, "dailyRateLimit": 100000, "apiRequestsDate": "2026-12-18"}, False),     # negative
+    ({"apiRequests": 0, "apiRequestsDate": "2026-12-18"}, False),                                # no limit
+    ({"apiRequests": 0, "dailyRateLimit": 100000}, False),                                       # no date
+])
+def test_b13_the_usage_counter(monkeypatch, user, ok):
+    monkeypatch.setattr(rb.asd, "eodhd_get", lambda *a, **k: user)
+    assert rb.budget_check("K", 400, 0.10, "2026-12-18")[0] is ok
+
+
 # B14 -----------------------------------------------------------------------------------------------
 def test_b14_log_pin_workflow_and_append_only(capsys):
     go(first="2026-12-16")
     err = capsys.readouterr().err
     assert "ZQ" not in err and "complete" in err
     src = (ROOT / "scripts" / "research_daily_bulk.py").read_text(encoding="utf-8")
-    assert "WRITE_TRUNCATE" not in src and not re.search(r"\b(DELETE|TRUNCATE|MERGE|UPDATE)\s", src.split('"""', 2)[2])
-    assert "research_stock_bars" not in src.split('"""', 2)[2]
+    code = src.split('"""', 2)[2]
+    assert "WRITE_TRUNCATE" not in src and not re.search(r"\b(DELETE|TRUNCATE|MERGE|UPDATE)\s", code)
+    assert "research_stock_bars" not in code
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
     assert '("research_daily_bulk", "%s", "research daily bulk")' % rb.__version__ in pins
     wf = (ROOT / ".github" / "workflows" / "research_daily_bulk.yml").read_text(encoding="utf-8")
     assert "scripts/research_daily_bulk.py" in wf and "TFB_RESEARCH_BULK_WRITE" in wf and "EODHD_API_KEY" in wf
     assert "--write" in wf and "secrets.EODHD_API_KEY" in wf
+    assert "vars.TFB_RESEARCH_BULK || 'off'" in wf and "vars.TFB_RESEARCH_BULK || 'on'" not in wf
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
-    assert "tests/test_research_daily_bulk.py" in ci
+    assert "tests/test_research_daily_bulk.py" in ci and "tests/test_research_daily_bulk_review_144d5039.py" in ci

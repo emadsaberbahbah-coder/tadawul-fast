@@ -76,3 +76,34 @@ CI moves to 1.1.190, with the new suite added to the research history step.
 When you choose to start keeping the data, set this repository Variable: https://github.com/emadsaberbahbah-coder/tadawul-fast/settings/variables/actions — key `TFB_RESEARCH_BULK_WRITE`, value `on`.
 
 Until then, the scheduled runs only read the latest session and print counts. That run is the integration check.
+
+## 1.0.1: ChatGPT's HOLD on 144d5039
+
+ChatGPT's suite `tests/test_research_daily_bulk_review_144d5039.py` (39 tests) failed 36 times against 1.0.0. The suite is now in the repository and in CI, byte-identical to the file ChatGPT sent (SHA-256 starts `dfc44e49eb7a779e`). All 39 tests pass, plus 28 of mine.
+
+- **R1 (off by default).** `TFB_RESEARCH_BULK` must be `on`. If it is unset or misspelled, nothing is read and no provider call is made. The workflow default is `off`.
+- **R2 (budget).**
+  - The usage counter must be present, not negative and dated no later than today.
+  - The calls a run may make are a single run-wide total, reserved before each attempt, retries included. A run whose answers keep failing therefore makes no more calls than it was allowed.
+- **R3 (answers).** An answer is refused if any of these holds:
+  - a row's date is not exactly the session;
+  - a row belongs to another exchange (`exchange_short_name` for prices, `exchange` for splits and dividends);
+  - a row contains an error at any depth;
+  - a split or dividend row is invalid (a price list sent as splits is refused, never read as "no splits");
+  - a code appears twice with different numbers.
+
+  A refusal keeps its counts. Bytes that are not UTF-8 are kept losslessly in `body_b64`.
+- **R4 (read-back).** The read-back recomputes each body's SHA-256 from the stored bytes. It also recomputes the digests of the bars and of the events (fetch id included) from the stored rows. The manifest carries both digests.
+- **R5 (one manifest per session).**
+  - Every load has a deterministic BigQuery job id (the chain base, base_r1, and so on). A retried or late load can never be applied twice, and the manifest's id is fixed by its session.
+  - The manifest is read back field by field and must be present exactly once.
+  - Every run re-checks the digest of every manifest and re-verifies the rows of the five latest completed sessions before it reads on.
+- **R6 (reads).** Reads use `capture_safety.query_all`, which waits, follows every page and checks the row count, and `table_present`, so an outage stops the run.
+- **R7 (backlog).**
+  - The latest due session is always read first.
+  - The backlog goes next, never-tried sessions first, then failed ones with the least recently tried first.
+  - Any refusal, in a look or a write, makes the run fail.
+
+**Owner step:** two repository Variables, at https://github.com/emadsaberbahbah-coder/tadawul-fast/settings/variables/actions.
+- `TFB_RESEARCH_BULK` = `on` starts the reads.
+- `TFB_RESEARCH_BULK_WRITE` = `on` starts the loading, after a clean read.

@@ -7,7 +7,8 @@
 # v1.1.190: run tests/test_research_daily_bulk.py with the research history's
 # suites (NEW scripts/research_daily_bulk.py 1.0.0: the provider's bulk
 # end-of-day, splits and dividends for the whole US exchange, one session at
-# a time; data only, write gate off by default).
+# a time; data only, write gate off by default; 1.0.1 adds ChatGPT's review
+# suite tests/test_research_daily_bulk_review_144d5039.py).
 # VERSION 1.1.189 (2026-12-18) -- THE PLAN PAGE SAYS THE PICKS ARE UNPROVEN
 #
 # v1.1.189: run tests/test_tap_v1172_skill_unproven.py with the action plan's
@@ -2064,6 +2065,7 @@ jobs:
             tests/test_research_history.py \
             tests/test_history_settlement_review.py \
             tests/test_research_daily_bulk.py \
+            tests/test_research_daily_bulk_review_144d5039.py \
             tests/test_research_registry.py \
             tests/test_score_v6_protocol.py \
             tests/test_score_v6_shadow.py \

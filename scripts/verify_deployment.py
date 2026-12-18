@@ -496,7 +496,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # splits and dividends for the whole US exchange, one session at a time, kept going forward after the
     # one-off research history ends. Every row must carry the session's date; answers kept with their SHA-256;
     # a manifest written last after read-back. Data only: it ranks nothing, measures no return, changes nothing live.
-    ("research_daily_bulk", "1.0.0", "research daily bulk"),
+    # 2026-12-18 (same day): 1.0.0 -> 1.0.1 (ChatGPT's HOLD R1-R7: off by default, run-wide budget, strict answers,
+    # recomputed digests, deterministic load ids, the latest session first).
+    ("research_daily_bulk", "1.0.1", "research daily bulk"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks
