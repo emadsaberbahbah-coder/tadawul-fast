@@ -139,6 +139,12 @@ Package `TFB_1300_fb6c3d66_review.zip` (SHA-256 `e4974d25…5be84a09`): 11 tests
 
 **Tests after round 5:** 174 in the six notice files (92 + 29 + 17 + 15 + 10 + 11).
 
+## Review round 6 — ChatGPT HOLD at 9e5a9d93 (R3.2 only), fixed before merge
+
+R3.1 closed. "The symbol change was not implemented / was not effective / was not yet effective on <date>" still confirmed the denied date. ChatGPT's tested correction is applied: is / are / was / were not (yet) effective or implemented withholds the change. Package `TFB_1300_9e5a9d93_review.zip` (SHA-256 `b65ff2da…6dafb816`): 9 tests, added unchanged as `tests/test_research_notices_review_9e5a9d93.py`.
+
+**Tests after round 6:** 184 in the seven notice files (93 + 29 + 17 + 15 + 10 + 11 + 9).
+
 ## Not yet
 
 - Identity consumption, cross-ISIN evidence and disjoint episodes of a reused ticker: a separate reviewed change.

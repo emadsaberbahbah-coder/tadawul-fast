@@ -56,8 +56,8 @@ WHAT IT READS OUT (pure; parser_version below)
               an unknown suffix gives no event), and the effective date must be the whole of its cell - the enclosing
               <td>/<th> with any line breaks, paragraphs or divisions inside it, else the enclosing paragraph (a
               condition, an alternative, a withdrawal or a correction there gives no event). A sentence saying the
-              change will not take place cancels it; one saying it is postponed, delayed, deferred or has not
-              (yet) taken place withholds it (no reading). Every such sentence is resolved against every symbol the
+              change will not take place cancels it; one saying it is postponed, delayed, deferred, has not (yet)
+              taken place, or was not (yet) effective or implemented withholds it (no reading). Every such sentence is resolved against every symbol the
               alert's blocks give - a block already set aside included - so it never falls onto another issue, and
               all are weighed together (cancelled over withheld over proposed), whatever their order.
               revision_action (original, correction, cancellation) comes from the marker alone.
@@ -391,7 +391,8 @@ _DEFERRED = re.compile(r"\b(postpone\w*|delay\w*|defer\w*|on\s+hold|until\s+furt
                        r"rescheduled|suspended)\b|"
                        r"\b(?:has|have|had|did|does|do|is|was|were)\s+not\s+(?:yet\s+)?(?:take\s+place|taken\s+place|"
                        r"occur(?:red)?|proceed(?:ed)?|be(?:en)?\s+effective|become\s+effective|be(?:en)?\s+implemented|"
-                       r"happen(?:ed)?|be(?:en)?\s+completed|complete[d]?)\b", re.I)
+                       r"happen(?:ed)?|be(?:en)?\s+completed|complete[d]?)\b|"
+                       r"\b(?:is|are|was|were)\s+not\s+(?:yet\s+)?(?:effective|implemented)\b", re.I)
 _CORRECT_WORDS = re.compile(r"\b(CORRECT(?:ED|ION)|REVISED|AMENDED)\b", re.I)
 _CONDITIONAL = re.compile(r"\b(proposed|subject\s+to|pending|contingent|if\s+approved|upon\s+(?:shareholder\s+|"
                           r"stockholder\s+)?approval|has\s+not\s+(?:yet\s+)?been\s+approved)\b", re.I)

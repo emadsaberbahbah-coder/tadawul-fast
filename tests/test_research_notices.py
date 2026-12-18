@@ -638,7 +638,7 @@ def test_n10_workflow_pin_and_ci():
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     assert all(f"tests/test_research_notices{x}.py" in ci
                for x in ("", "_review_b6ff8f75", "_review_11967889", "_review_3bebb192", "_review_475724fa",
-                         "_review_fb6c3d66"))
+                         "_review_fb6c3d66", "_review_9e5a9d93"))
     assert "research_identity_notices" not in rn.SPECS and set(rn.SPECS) == {rn.TABLE_DOCS, rn.TABLE_EVENTS, rn.TABLE_RUNS}
     # the artifact keeps the counts-only report and log; the private discovery file is never uploaded
     upload = wf.split("actions/upload-artifact")[1].split("path: |")[1].split("if-no-files-found")[0]
@@ -753,6 +753,7 @@ def test_n11_statements_are_weighed_together_against_every_symbol():
 @pytest.mark.parametrize("sentence,expect", [
     ("The symbol change from ZQA to ZQB has not yet taken place.", []),          # not yet: no reading
     ("The symbol change from ZQA to ZQB did not occur.", []),
+    ("The symbol change from ZQA to ZQB is not yet effective.", []),
     ("The symbol change from ZQA to ZQB will not take place.", ["cancelled"]),   # never: cancelled
 ])
 def test_n11_not_yet_is_withheld_never_is_cancelled(sentence, expect):
