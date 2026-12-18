@@ -187,3 +187,13 @@ Own F13 tests cover:
 Results:
 - Feed tests: 179 pass (89 own, 90 review).
 - 17 mutations of the round-3 guards were checked, and all are killed.
+
+## Review of 6b6cdff1 (ChatGPT): HOLD on R1, fixed
+
+R6, R7 and R8 were cleared. The reviewer's fourth regression file `tests/test_research_feeds_review_6b6cdff1.py` (SHA-256 `16959a709d473ef542df5fa1c4c8a8488a09d44d59aa0f833a431a9a7cf3e5ab`) is added unchanged. It had 8 failing tests and 8 passing; all 16 now pass.
+
+R1 needed one more fix. A comment or processing instruction placed before or after the root element is not part of the tree, so the screen missed it. `body_restricted()` now reads every comment and PI in the document as `ET.iterparse` events, whether it sits before, inside or after the root. It then screens the decoded tree as before.
+
+Results:
+- Feed tests: 195 pass (89 own and 106 review).
+- Mutations of the new screen were checked. One defensive branch could never be reached, so it was removed; every other mutation is killed.

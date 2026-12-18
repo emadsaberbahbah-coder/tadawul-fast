@@ -49,6 +49,7 @@ import collections
 import datetime as _dt
 import email.utils
 import gzip
+import io
 import json
 import re
 import string
@@ -768,14 +769,17 @@ def third_party(r: Dict[str, Any]) -> bool:
 def body_restricted(body: bytes) -> bool:
     """R1: the WHOLE response is screened before its bytes may be kept: every element's text and tail and every
     attribute value of the DECODED tree (the document's own encoding, character references expanded), rejected
-    entries, Atom rights, comments and processing instructions included. A body that cannot be screened that way (refused by the pre-scan, or not
+    entries, Atom rights, and every comment and processing instruction in the document (before and after the root
+    element as well as inside it, read as parser events). A body that cannot be screened that way (refused by the pre-scan, or not
     well-formed) is restricted: it is never kept."""
     if len(body) > MAX_BODY or _prescan(body):
         return True
-    try:                                       # comments and processing instructions are in the bytes too
-        parser = ET.XMLParser(target=ET.TreeBuilder(insert_comments=True, insert_pis=True))
-        parser.feed(body)
-        root = parser.close()
+    try:                                       # document-wide: comments and PIs before or after the root too
+        events = ET.iterparse(io.BytesIO(body), events=("comment", "pi"))
+        for _event, node in events:
+            if node.text and _THIRD_PARTY.search(node.text):       # a PI's text holds its target and data
+                return True
+        root = events.root                     # set once the document parses: a well-formed one has a root
     except (ET.ParseError, ValueError, LookupError):
         return True
     for el in root.iter():

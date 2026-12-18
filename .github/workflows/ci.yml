@@ -5,8 +5,8 @@
 # VERSION 1.1.205 (2026-12-19) -- THE OFFICIAL FEED COLLECTOR
 #
 # v1.1.205: run tests/test_research_feeds.py and the outside review's regression
-# files tests/test_research_feeds_review_e7ddcf14.py, _a6851b26.py and _a2b1d346.py
-# (unchanged) with the research suites
+# files tests/test_research_feeds_review_e7ddcf14.py, _a6851b26.py, _a2b1d346.py and
+# _6b6cdff1.py (unchanged) with the research suites
 # (scripts/research_feeds.py 1.0.0: the Federal Reserve Board, BIS and BLS feeds
 # approved by registry 1.1.0; design frozen by ChatGPT on 19 Dec 2026).
 # VERSION 1.1.204 (2026-12-18) -- THE EDGAR REVIEW OF 017067fb
@@ -2209,6 +2209,7 @@ jobs:
             tests/test_research_feeds_review_e7ddcf14.py \
             tests/test_research_feeds_review_a6851b26.py \
             tests/test_research_feeds_review_a2b1d346.py \
+            tests/test_research_feeds_review_6b6cdff1.py \
             tests/test_research_consensus_review_f414424d.py \
             tests/test_research_consensus_review_20d99556.py \
             tests/test_research_volume_duplicates.py \
