@@ -11,7 +11,8 @@
 # sealed once between the cutoff and the open; preflight until registration;
 # both gates off by default). The protocol bytes (config/sel_q4_lr_01/) are
 # checked by SHA-256 on every run. 1.0.1 adds ChatGPT's review suite
-# tests/test_sel_q4_seal_review_f5fcb4fc.py (R1-R7).
+# tests/test_sel_q4_seal_review_f5fcb4fc.py (R1-R7); 1.0.2 adds
+# tests/test_sel_q4_seal_review_b712b538.py (R8-R12).
 # VERSION 1.1.190 (2026-12-18) -- THE US SESSIONS ARE KEPT GOING FORWARD
 #
 # v1.1.190: run tests/test_research_daily_bulk.py with the research history's
@@ -2084,6 +2085,7 @@ jobs:
             tests/test_research_daily_bulk_review_2325d260.py \
             tests/test_sel_q4_seal.py \
             tests/test_sel_q4_seal_review_f5fcb4fc.py \
+            tests/test_sel_q4_seal_review_b712b538.py \
             tests/test_research_registry.py \
             tests/test_score_v6_protocol.py \
             tests/test_score_v6_shadow.py \

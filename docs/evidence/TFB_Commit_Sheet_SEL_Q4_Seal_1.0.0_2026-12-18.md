@@ -1,5 +1,31 @@
 # Commit sheet — sel_q4_seal 1.0.0 (18 Dec 2026)
 
+## 1.0.2 — ChatGPT's HOLD on b712b538 (R8–R12)
+
+ChatGPT's second suite, `tests/test_sel_q4_seal_review_b712b538.py`, is added byte for byte (SHA-256 `78f58d96…`). On 1.0.1, 22 of its 27 cases failed; on 1.0.2 all 27 pass. The three suites together give 128 passing tests.
+
+- **R8. The page must be the final writer's payload.** The writer results come from the run's own artifacts.
+  - Main artifact: only `sync_runner_<group>_<kind>_<run>_<attempt>.json` for this run and this attempt.
+  - Recovery artifact: its `sync_runner_receipt.json` reports.
+  - The final applicable writer is the latest one that ended at or before the `_Status` stamp. It must have succeeded and written the page's rows, and its receipt must match the page.
+  - Each of these refuses the read:
+    - a writer that ended after the stamp;
+    - equal end times;
+    - an unknown attempt;
+    - an unreadable report;
+    - an artifact of another run;
+    - an artifact listing shorter than its own total (pages are followed).
+- **R9.** The capture row must read back exactly once, equal to what was written. A capture id that appears twice stops the run.
+- **R10.**
+  - A commit before its own read is impossible, and stops the run.
+  - If a capture would be eligible but its commit time cannot be proven, the seal stops. It does not let another capture decide.
+  - A proven late commit simply leaves that capture out.
+- **R11.** A `LATE_COMMIT` record must read back once. Every run checks it against the seal it names: date, mode, the seal's manifest digest and its deadline. The log shows the effective status as LATE.
+- **R12.** The registration check now runs before any table is touched.
+- **Checks on every run, and `--verify-all`.**
+  - Every run reads back the membership of the latest 10 seals and recomputes the captured page of the latest 2.
+  - `--verify-all` (also a workflow dispatch input) does this for every seal, then stops. This is the full check before a preflight day is relied on.
+
 ## 1.0.1 — ChatGPT's HOLD on f5fcb4fc (R1–R7)
 
 ChatGPT's review suite `tests/test_sel_q4_seal_review_f5fcb4fc.py` (byte for byte, SHA-256 `a4e6a660…`) had 38 of 41 cases failing on 1.0.0. On 1.0.1 all 41 pass, with the 58 cases of `tests/test_sel_q4_seal.py`.
@@ -45,8 +71,8 @@ The workflow no longer asks for `pull-requests: read`.
   - SHA-256 `04d4fd9a9fe40b40b6cba52f6f8d6fa060561a782d276c7715b13e3981507248`.
   - It passes on the protocol: the calendar, the pricing examples, and all four looks' schedules and bootstrap hashes.
 - `tests/test_sel_q4_seal.py`: 58 tests in 1.0.1, all offline with fakes, plus ChatGPT's 41-case review suite.
-- CI 1.1.191 runs both suites.
-- `verify_deployment` pins `sel_q4_seal` 1.0.1.
+- CI 1.1.191 runs the three suites.
+- `verify_deployment` pins `sel_q4_seal` 1.0.2.
 
 **This merge does not register the trial.** It adds no `registration.json` and no formation-readiness manifest. Under the protocol (`activation.registration_event`), an unarmed code-only merge is not registration.
 

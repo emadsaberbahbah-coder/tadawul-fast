@@ -103,14 +103,26 @@ class FakeSource:
         return self.running.pop(0) if len(self.running) > 1 else self.running[0]
 
     def run(self, run_id):
-        """GitHub's record of the run; without an explicit receipt, the run's own write receipt of the first page."""
+        """GitHub's record of the run with its Global_Markets writer results. Without explicit writers, a single
+        successful writer of the first page (or of `write_receipt`, or one writer per `write_receipts`, in order),
+        each ending after the run began and before the publication stamp."""
         assert run_id == RUN_ID
         info = dict(self.run_info)
-        if "write_receipt" not in info and "write_receipts" not in info:
-            grid = copy.deepcopy(self.pages[0])
-            width = len(grid[0])
-            rows = [list(r) + [""] * (width - len(r)) for r in grid[1:]]
-            info["write_receipt"] = market_payload_evidence(sq.PAGE, grid[0], rows)
+        if "writers" not in info:
+            if "write_receipts" in info:
+                receipts = list(info.pop("write_receipts"))
+            elif "write_receipt" in info:
+                receipts = [info.pop("write_receipt")]
+            else:
+                grid = copy.deepcopy(self.pages[0])
+                width = len(grid[0])
+                rows = [list(r) + [""] * (width - len(r)) for r in grid[1:]]
+                receipts = [market_payload_evidence(sq.PAGE, grid[0], rows)]
+            began = T(info["run_started_at"])
+            n = sum(1 for r in self.pages[0][1:] if any(c != "" for c in r))
+            info["writers"] = [{"artifact": "fake", "source": f"fake-{i}", "status": "success",
+                                "end_utc": sq.iso(began + dt.timedelta(seconds=i + 1)), "rows_written": n,
+                                "write_receipt": r} for i, r in enumerate(receipts)]
         return info
 
     def pull(self, number):
@@ -153,14 +165,12 @@ class FakeStore:
     def captures(self, since, until=None):
         """Like LiveStore.captures: rows of the date range, each checked against its manifest, with commit times."""
         until = until or since + dt.timedelta(days=30)
-        out = []
-        for r in self.t[sq.TABLE_CAPTURES]:
-            if not (since.isoformat() <= r["capture_date"] <= until.isoformat()):
-                continue
-            c = sq.checked_capture({k: _text(v) for k, v in r.items()})
-            c["committed_at"] = self.jobs.get(f"selq4_cap_{sq._jid(r['capture_id'])}")
-            out.append(c)
-        return out
+        rows = [{k: _text(v) for k, v in r.items()} for r in self.t[sq.TABLE_CAPTURES]
+                if since.isoformat() <= r["capture_date"] <= until.isoformat()]
+        return sq.checked_captures(rows, self.committed_at)
+
+    def capture_markers(self, capture_id, day):
+        return [{k: _text(v) for k, v in r.items()} for r in self.t[sq.TABLE_CAPTURES] if r["capture_id"] == capture_id]
 
     def capture_grid(self, capture_id, day):
         rows = sorted((r for r in self.t[sq.TABLE_ROWS] if r["capture_id"] == capture_id), key=lambda r: r["row_num"])
@@ -630,18 +640,66 @@ def test_a_page_that_is_not_the_runs_written_payload_is_refused():
     assert json.loads(cap["manifest"])["bound_receipt"]["written_payload_sha256"] == cap["page_sha256"]
 
 
-def test_receipts_are_read_from_the_sync_report_in_its_artifact():
+def test_writers_are_read_from_this_runs_reports_only():
     import zipfile
     receipt = market_payload_evidence(sq.PAGE, HEADER, universe())
-    report = {"summary": {}, "results": [
-        {"sheet_name": "Market_Leaders", "write_receipt": {"written_payload_sha256": "x"}},
-        {"sheet_name": sq.PAGE, "status": "success", "write_receipt": receipt}]}
+    gm = {"sheet_name": sq.PAGE, "status": "success", "end_utc": "2026-12-22T04:10:00Z", "rows_written": 20,
+          "write_receipt": receipt}
+    report = {"summary": {}, "results": [{"sheet_name": "Market_Leaders", "write_receipt": {}}, gm]}
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
         zf.writestr("sync_runner_global-markets_market_777001_1.json", json.dumps(report))
+        zf.writestr("sync_runner_global-markets_market_777001_2.json", json.dumps(report))     # another attempt
+        zf.writestr("sync_runner_global-markets_market_777009_1.json", json.dumps(report))     # another run
+        zf.writestr("sync_summary.json", json.dumps(report))                                  # not a runner report
         zf.writestr("sync_execution.log", "not json")
-        zf.writestr("broken.json", "{")
-    assert sq.receipts_in_zip(buf.getvalue()) == [receipt]
+    found = sq.writers_in_zip(buf.getvalue(), "777001", 1, False, "tadawul-sync-logs-777001-global-markets")
+    assert [w["source"] for w in found] == ["sync_runner_global-markets_market_777001_1.json"]
+    assert found[0]["write_receipt"] == receipt and found[0]["end_utc"] == gm["end_utc"]
+    bad = io.BytesIO()
+    with zipfile.ZipFile(bad, "w") as zf:
+        zf.writestr("sync_runner_global-markets_market_777001_1.json", "{")
+    with pytest.raises(sq.Refusal):
+        sq.writers_in_zip(bad.getvalue(), "777001", 1, False, "x")
+
+
+def test_the_final_writer_before_the_stamp_decides():
+    pub = sq.publication(status_grid(20))                       # stamped 04:25:00Z
+    pg = sq.check_page(page(universe()), pub, T(EVENING))
+    good_r = market_payload_evidence(sq.PAGE, HEADER, universe())
+    other = market_payload_evidence(sq.PAGE, HEADER, universe(invest=(9,)))
+
+    def w(r, end, status="success", rows=20):
+        return {"status": status, "end_utc": end, "rows_written": rows, "write_receipt": r}
+    assert sq.final_writer({"writers": [w(other, "2026-12-22T04:00:00Z"), w(good_r, "2026-12-22T04:20:00Z")]},
+                           pub, pg)["write_receipt"] is good_r
+    for writers, code in [
+        ([w(good_r, "2026-12-22T04:00:00Z"), w(other, "2026-12-22T04:20:00Z")], "PAGE_NOT_THE_PUBLICATION"),
+        ([w(good_r, "2026-12-22T04:26:00Z")], "WRITER_AFTER_STAMP"),
+        ([w(good_r, "2026-12-22T04:20:00Z"), w(good_r, "2026-12-22T04:20:00Z")], "SOURCE_WRITER_AMBIGUOUS"),
+        ([w(good_r, "2026-12-22T04:20:00Z", status="partial")], "SOURCE_WRITER_NOT_SUCCESS"),
+        ([w(good_r, "2026-12-22T04:20:00Z", rows=19)], "PAGE_NOT_THE_PUBLICATION"),
+        ([w(good_r, "")], "SOURCE_WRITER_TIME"),
+        ([], "SOURCE_RECEIPT_MISSING"),
+    ]:
+        with pytest.raises(sq.Refusal) as e:
+            sq.final_writer({"writers": writers}, pub, pg)
+        assert e.value.code == code
+
+
+def test_verify_all_reads_every_seal_back(monkeypatch):
+    clock = FakeClock(EVENING)
+    store, source = FakeStore(clock), good(40, invest=(1,))
+    run_at(store, source, clock, EVENING)
+    run_at(store, source, clock, SEAL_AT)
+    monkeypatch.setenv("TFB_SEL_Q4_SEAL", "on")
+    out = io.StringIO()
+    with redirect_stdout(out):
+        assert sq.main(["--verify-all"], store=store, source=source, now_fn=clock) == 0
+    assert "verify-all: 1 seals" in out.getvalue()
+    store.t[sq.TABLE_ROWS][5]["cells_json"] = json.dumps(["x"] * len(HEADER))
+    with redirect_stdout(io.StringIO()):
+        assert sq.main(["--verify-all"], store=store, source=source, now_fn=clock) == 1
 
 
 def test_a_late_commit_is_recorded_once_and_the_seal_is_never_rewritten():

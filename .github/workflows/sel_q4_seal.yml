@@ -2,10 +2,10 @@
 # 🧷 SEL-Q4-LR-01 Formation Sealer — each formation's groups fixed before the open
 # =============================================================================
 # VERSION 1.0.0 (2026-12-18) -- ChatGPT's build order, step 1b (agreed 18 Dec).
-# scripts/sel_q4_seal.py 1.0.1 reads the Global_Markets page and its _Status
+# scripts/sel_q4_seal.py 1.0.2 reads the Global_Markets page and its _Status
 #       row after each full sync (twice each, so a page that changed while it
-#       was read is refused), binds the page to the sync run's own write
-#       receipt (the run's artifact), keeps the read in private append-only
+#       was read is refused), binds the page to the final writer of that sync
+#       run and attempt (its own artifacts), keeps the read in private append-only
 #       BigQuery tables with its digest read back, and - between 07:30 New
 #       York and the open of the next session - seals the formation of trial
 #       SEL-Q4-LR-01 (config/sel_q4_lr_01/: raw set, universe, mid-percentile
@@ -41,6 +41,11 @@ on:
     inputs:
       write:
         description: "Append to BigQuery? (also needs the variable TFB_SEL_Q4_SEAL_WRITE=on)"
+        required: false
+        default: false
+        type: boolean
+      verify_all:
+        description: "Only read back every seal, its membership and its captured page (no capture, no seal)"
         required: false
         default: false
         type: boolean
@@ -111,9 +116,12 @@ jobs:
           TFB_BQ_LOCATION: "US"
           EVENT_NAME: ${{ github.event_name }}
           INPUT_WRITE: ${{ github.event.inputs.write }}
+          INPUT_VERIFY_ALL: ${{ github.event.inputs.verify_all }}
         run: |
           ARGS=()
-          if [[ "${WRITE_ARMED}" == "true" ]]; then
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" && "${INPUT_VERIFY_ALL}" == "true" ]]; then
+            ARGS+=(--verify-all)
+          elif [[ "${WRITE_ARMED}" == "true" ]]; then
             if [[ "${EVENT_NAME}" != "workflow_dispatch" || "${INPUT_WRITE}" == "true" ]]; then
               ARGS+=(--write)
             fi

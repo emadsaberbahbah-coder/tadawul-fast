@@ -512,7 +512,10 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 1.0.0 -> 1.0.1 (ChatGPT's HOLD on f5fcb4fc, R1-R7: exact run and attempt chronology, the page bound to the
     # run's own write receipt, commit times proven before the open, every stored row checked against itself, trial
     # activation disabled in this build, duplicates compared before exclusions, exact decimal order).
-    ("sel_q4_seal", "1.0.1", "SEL-Q4-LR-01 formation sealer"),
+    # 1.0.1 -> 1.0.2 (ChatGPT's HOLD on b712b538, R8-R12: the final writer of this run and attempt, capture rows
+    # read back once, impossible or unknown commit times stop the seal, discrepancies checked against their seal,
+    # the registration check before any table; --verify-all).
+    ("sel_q4_seal", "1.0.2", "SEL-Q4-LR-01 formation sealer"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks

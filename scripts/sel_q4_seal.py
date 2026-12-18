@@ -10,9 +10,10 @@ and never rebuilt later. This script does that and nothing else: it measures no 
 
 WHAT ONE RUN DOES (the protocol's "capture", "population" and "arms" sections)
   0. AUDIT - every seal row of the mode is read and checked against its own digest and columns, one row a seal id;
-     the latest seals' membership is read back against its digest and count, and a seal whose commit is not proven
-     before its open (BigQuery's own job end time) gets a persisted LATE_COMMIT discrepancy. Any other mismatch stops
-     the run (an integrity failure is a trial-level failure, never repaired here).
+     every discrepancy is checked against the seal it names; the latest seals' membership and captured page are read
+     back against their digests, and a seal whose commit is not proven before its open (BigQuery's own job end time)
+     gets a persisted LATE_COMMIT discrepancy. Any other mismatch stops the run (an integrity failure is a trial-level
+     failure, never repaired here). --verify-all does the same for every seal and stops.
   1. CAPTURE - while a formation's window is open (close of t to 07:30 New York on the next session), it reads the
      Global_Markets page and its _Status row twice each (status, page, page, status). It keeps the read only when:
        - the _Status row is one row, status exactly OK or SUCCESS, data=COMPLETE and acquisition=COMPLETE as whole
@@ -21,8 +22,8 @@ WHAT ONE RUN DOES (the protocol's "capture", "population" and "arms" sections)
        - the run named by run= is that exact run (id) of .github/workflows/daily_sync.yml in GitHub's record,
          completed before the read began, with the publication time inside that attempt (started <= stamp <= end),
          and no sync was in progress before or after the read;
-       - the page is the payload that run wrote: its typed digest equals a written_payload_sha256 of the run's own
-         Global_Markets write receipt (sync artifact), with the same rows and width;
+       - the page is the payload of that run's final Global_Markets writer before the stamp (its artifacts, this
+         attempt): its typed digest equals that writer's written_payload_sha256, with the same rows and width;
        - the two page reads and the two status reads are identical, the header holds each field the trial uses once,
          no row is wider than the header, no row without a symbol carries values, no row was stamped after the read;
        - an earlier complete capture of the same publication and mode, if any, holds the same page (a page that
@@ -56,6 +57,22 @@ ENV  DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_D
 EXIT 0 idle, a stored capture or seal, or an ordinary refused read; 1 an integrity failure, a MISSING or LATE seal,
      a late commit, or an error; 2 a usage error.
 
+VERSION 1.0.2 (2026-12-18) - ChatGPT's HOLD on b712b538 (tests/test_sel_q4_seal_review_b712b538.py, 22 of 27
+  failed), R8-R12:
+  R8  the page is bound to the run's FINAL applicable Global_Markets writer: of the writer results this run and
+      attempt reported (main artifact: sync_runner_<group>_<kind>_<run>_<attempt>.json; recovery artifact:
+      sync_runner_receipt.json), the latest that ended at or before the stamp; it must have succeeded and written
+      the page's rows; a writer after the stamp, equal end times, an unknown attempt, an unreadable report, an
+      artifact of another run or a short artifact listing refuse the read.
+  R9  the capture row reads back exactly once, equal to what was written; a capture id twice stops the run.
+  R10 a commit before its own read is impossible and stops the run; an eligible capture whose commit time cannot
+      be proven stops the seal instead of letting another capture decide.
+  R11 a LATE_COMMIT record must read back once and is checked on every run against the seal it names (date, mode,
+      the seal's manifest digest and deadline); the log shows the effective status LATE.
+  R12 the registration check runs before any table is touched.
+  Every run reads back the membership of the latest 10 seals and recomputes the captured page of the latest 2;
+  --verify-all reads back every seal, its membership and its captured page (the check before a preflight day is
+  relied on).
 VERSION 1.0.1 (2026-12-18) - ChatGPT's HOLD on f5fcb4fc (tests/test_sel_q4_seal_review_f5fcb4fc.py, 38 of 41
   failed), R1-R7:
   R1 the run record must be the exact run (id) and the publication inside its attempt; status exactly OK/SUCCESS;
@@ -101,7 +118,7 @@ for _p in (str(ROOT), str(ROOT / "scripts")):
 
 from core.sheet_payload_digest import typed_payload_sha256  # noqa: E402
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 TRIAL_ID = "SEL-Q4-LR-01"
 CONFIG_DIR = ROOT / "config" / "sel_q4_lr_01"
@@ -122,8 +139,9 @@ REQUIRED_FIELDS = (F_SYMBOL, F_CLASS, F_CURRENCY, F_PRICE, F_SECTOR, F_OVERALL, 
 FORMATIONS = 240
 SEAL_MARGIN_S = 120             # no seal is started later than this before the t+1 open
 PREFLIGHT_LOOKBACK_DAYS = 4     # preflight seals only the sessions whose cutoff passed this recently
-AUDIT_RECENT = 3                # the latest seals whose membership every run reads back
-COMMIT_RECENT = 5               # the latest seals whose commit time every run checks
+MEMBER_AUDIT = 10               # the latest seals whose membership every run reads back (all with --verify-all)
+PAYLOAD_AUDIT = 2               # the latest seals whose captured page every run recomputes (all with --verify-all)
+COMMIT_RECENT = 5               # the latest seals whose commit time every run checks (all with --verify-all)
 ROW_CHUNK = 1500                # capture rows per load job
 MEMBER_CHUNK = 2000             # membership rows per load job
 
@@ -495,48 +513,80 @@ def check_page(grid: Sequence[Sequence[Any]], pub: Dict[str, Any],
             "page_sha256": digest, "latest_row_stamp": iso(latest) if latest else None}
 
 
-def digest_of(grid: Sequence[Sequence[Any]]) -> str:
-    """The typed digest of a stored grid (header first), recomputed the way check_page computes it."""
-    return typed_payload_sha256(list(grid[0]), [list(r) for r in grid[1:]])
+def digest_of(grid: Sequence[Sequence[Any]]) -> Optional[str]:
+    """The typed digest of a stored grid (header first), recomputed the way check_page computes it; None when the
+    stored rows no longer form a canonical page (a row of another width, a value of another type)."""
+    try:
+        return typed_payload_sha256(list(grid[0]), [list(r) for r in grid[1:]])
+    except Exception:  # noqa: BLE001 - any failure to recompute is a mismatch, never a digest
+        return None
 
 
-def receipts_of(run: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """The run's own Global_Markets write receipts (the sync's written_payload_sha256 evidence)."""
-    found = run.get("write_receipts")
-    if found is None:
-        found = [run["write_receipt"]] if isinstance(run.get("write_receipt"), dict) else []
-    return [r for r in found if isinstance(r, dict)]
+_RUNNER_REPORT = re.compile(r"(?:^|/)sync_runner_[A-Za-z0-9-]+_(?:market|portfolio)_([0-9]+)_([0-9]+)\.json$")
+_RECOVERY_REPORT = re.compile(r"(?:^|/)sync_runner_receipt\.json$")
 
 
-def receipts_in_zip(data: bytes) -> List[Dict[str, Any]]:
-    """Global_Markets write receipts inside a sync artifact: every --json-out report (sync_runner_*.json) lists its
-    page results, and a market page's result carries write_receipt (run_dashboard_sync TaskResult.to_dict)."""
+def writers_in_zip(data: bytes, run_id: str, attempt: int, recovery: bool, artifact: str) -> List[Dict[str, Any]]:
+    """The Global_Markets writer results inside one sync artifact (R8). A main artifact counts only its --json-out
+    reports named for this run and this attempt (sync_runner_<group>_<kind>_<run>_<attempt>.json); a recovery
+    artifact counts its sync_runner_receipt.json reports. A report that cannot be read refuses the read."""
     out: List[Dict[str, Any]] = []
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
         for name in sorted(zf.namelist()):
-            if not name.endswith(".json"):
-                continue
+            if recovery:
+                if not _RECOVERY_REPORT.search(name):
+                    continue
+            else:
+                m = _RUNNER_REPORT.search(name)
+                if not m or m.group(1) != str(run_id) or int(m.group(2)) != attempt:
+                    continue
             try:
                 report = json.loads(zf.read(name).decode("utf-8"))
             except ValueError:
-                continue
-            for res in (report.get("results") or []) if isinstance(report, dict) else []:
-                if isinstance(res, dict) and res.get("sheet_name") == PAGE and isinstance(res.get("write_receipt"), dict):
-                    out.append(res["write_receipt"])
+                raise Refusal("SOURCE_REPORT_UNREADABLE") from None
+            if not isinstance(report, dict) or not isinstance(report.get("results"), list):
+                raise Refusal("SOURCE_REPORT_UNREADABLE")
+            for res in report["results"]:
+                if isinstance(res, dict) and res.get("sheet_name") == PAGE:
+                    out.append({"artifact": artifact, "source": name, "status": res.get("status"),
+                                "start_utc": res.get("start_utc"), "end_utc": res.get("end_utc"),
+                                "rows_written": res.get("rows_written"), "write_receipt": res.get("write_receipt")})
     return out
 
 
-def bound_receipt(run: Dict[str, Any], page: Dict[str, Any]) -> Dict[str, Any]:
-    """The write receipt whose payload is this page (digest, rows, width), or a Refusal (R2)."""
-    receipts = [r for r in receipts_of(run) if r.get("canonical_verified") is True
-                and isinstance(r.get("written_payload_sha256"), str)]
-    if not receipts:
+def final_writer(run: Dict[str, Any], pub: Dict[str, Any], page: Dict[str, Any]) -> Dict[str, Any]:
+    """R2/R8: the page must be the payload of the run's final applicable Global_Markets writer - the latest writer
+    result of this run and attempt that ended at or before the publication stamp. It must have succeeded, written
+    the page's rows, and carry a verified write receipt whose digest, rows and width are the page's. A writer that
+    ended after the stamp means the page changed after its publication; equal end times leave no final writer."""
+    writers = run.get("writers")
+    if not isinstance(writers, list) or not writers:
         raise Refusal("SOURCE_RECEIPT_MISSING")
-    for r in receipts:
-        if (r["written_payload_sha256"] == page["page_sha256"] and r.get("canonical_rows") == len(page["rows"])
-                and r.get("canonical_width") == page["width"]):
-            return r
-    raise Refusal("PAGE_NOT_THE_PUBLICATION")
+    stamp = parse_iso(pub["updated_at"])
+    dated = []
+    for w in writers:
+        try:
+            end = parse_iso(w.get("end_utc"))
+        except (TypeError, ValueError):
+            raise Refusal("SOURCE_WRITER_TIME") from None
+        if end > stamp:
+            raise Refusal("WRITER_AFTER_STAMP")
+        dated.append((end, w))
+    last = max(e for e, _ in dated)
+    finals = [w for e, w in dated if e == last]
+    if len(finals) != 1:
+        raise Refusal("SOURCE_WRITER_AMBIGUOUS")
+    w = finals[0]
+    if w.get("status") != "success":
+        raise Refusal("SOURCE_WRITER_NOT_SUCCESS")
+    r = w.get("write_receipt")
+    if not isinstance(r, dict) or r.get("canonical_verified") is not True or not isinstance(
+            r.get("written_payload_sha256"), str):
+        raise Refusal("SOURCE_RECEIPT_MISSING")
+    if (r["written_payload_sha256"] != page["page_sha256"] or r.get("canonical_rows") != len(page["rows"])
+            or r.get("canonical_width") != page["width"] or w.get("rows_written") != page["symbol_rows"]):
+        raise Refusal("PAGE_NOT_THE_PUBLICATION")
+    return w
 
 
 # ------------------------------------------------------------------ population, ranks and arms
@@ -759,6 +809,21 @@ def checked_capture(row: Dict[str, Any]) -> Dict[str, Any]:
     return out
 
 
+def checked_captures(rows: Iterable[Dict[str, Any]], commit_of: Callable[[str], Optional[_dt.datetime]]
+                     ) -> List[Dict[str, Any]]:
+    """Capture rows as read back: each checked against its manifest, one row a capture id, with the storage commit
+    time BigQuery recorded for its load (None when it cannot be proven)."""
+    out, seen = [], set()
+    for r in rows:
+        c = checked_capture(r)
+        if c["capture_id"] in seen:
+            raise IntegrityError("a capture id has more than one capture row")
+        seen.add(c["capture_id"])
+        c["committed_at"] = commit_of(f"selq4_cap_{_jid(c['capture_id'])}")
+        out.append(c)
+    return out
+
+
 def checked_seal(row: Dict[str, Any]) -> Dict[str, Any]:
     manifest = _manifest_of(row, "seal")
     _columns_agree(SEAL_FIELDS, row, manifest.get("columns") or {}, "seal")
@@ -815,7 +880,7 @@ def git_blob_sha(data: bytes) -> str:
 def capture(store: Any, source: Any, clock: Clock, mode: str, write: bool, ids: Dict[str, str]) -> Dict[str, Any]:
     """One read of the publication; stored as the protocol says when --write. Returns the capture's manifest."""
     started = clock.now()
-    reason, pub, page, run, receipt, repeat_of = None, None, None, None, None, None
+    reason, pub, page, run, writer, repeat_of = None, None, None, None, None, None
     try:
         if source.syncs_running():
             raise Refusal("SYNC_IN_PROGRESS")
@@ -836,6 +901,9 @@ def capture(store: Any, source: Any, clock: Clock, mode: str, write: bool, ids: 
             raise Refusal("SOURCE_RUN_MISMATCH")
         if run.get("path") != SYNC_WORKFLOW:
             raise Refusal("SOURCE_RUN_NOT_SYNC")
+        if not isinstance(run.get("run_attempt"), int) or isinstance(run.get("run_attempt"), bool) \
+                or run["run_attempt"] < 1:
+            raise Refusal("SOURCE_ATTEMPT_UNKNOWN")
         if run.get("status") != "completed" or not run.get("updated_at") or not run.get("run_started_at"):
             raise Refusal("SOURCE_RUN_NOT_COMPLETED")
         run_started, run_done = parse_iso(run["run_started_at"]), parse_iso(run["updated_at"])
@@ -843,7 +911,7 @@ def capture(store: Any, source: Any, clock: Clock, mode: str, write: bool, ids: 
             raise Refusal("SOURCE_RUN_NOT_COMPLETED")
         if not run_started <= parse_iso(pub["updated_at"]) <= run_done:
             raise Refusal("PUBLICATION_CHRONOLOGY")
-        receipt = bound_receipt(run, page)
+        writer = final_writer(run, pub, page)
         for prior in store.captures(started.date() - _dt.timedelta(days=4), until=started.date()):
             if (prior.get("status") == "complete" and prior.get("mode") == mode
                     and prior.get("publication_row_sha256") == pub["row_sha256"]):
@@ -893,14 +961,22 @@ def capture(store: Any, source: Any, clock: Clock, mode: str, write: bool, ids: 
     if run:
         manifest["source_run"] = {k: run.get(k) for k in ("id", "path", "status", "conclusion", "run_started_at",
                                                            "updated_at", "event", "run_attempt")}
-        manifest["source_receipts"] = len(receipts_of(run))
-    if receipt:
+        manifest["source_writers"] = len(run.get("writers") or [])
+    if writer:
+        receipt = writer["write_receipt"]
+        manifest["bound_writer"] = {"artifact": writer.get("artifact"), "source": writer.get("source"),
+                                    "end_utc": writer.get("end_utc"), "rows_written": writer.get("rows_written")}
         manifest["bound_receipt"] = {k: receipt.get(k) for k in ("written_payload_sha256", "canonical_rows",
                                                                   "canonical_width", "canonical_method")}
     text = canonical(manifest).decode("utf-8")
     row = dict(columns, manifest=text, manifest_sha256=sha(text.encode("utf-8")))
     if write:
         store.append(TABLE_CAPTURES, [row], f"selq4_cap_{_jid(capture_id)}")
+        # R9: the capture row must read back exactly once, equal to what was written
+        back = store.capture_markers(capture_id, columns["capture_date"])
+        if len(back) != 1 or _typed(CAPTURE_FIELDS, back[0]) != _typed(CAPTURE_FIELDS, row):
+            raise IntegrityError("the capture row did not read back as exactly one row equal to what was written")
+        checked_capture(back[0])
     return {"status": status, "reason": reason, "capture_id": capture_id, "manifest": manifest, "row": row,
             "page": page, "publication": pub, "repeat_of": repeat_of}
 
@@ -916,6 +992,7 @@ def seal_day(store: Any, cal: Calendar, t: str, index: Optional[int], mode: str,
     cut, deadline = cal.cutoff_at(t), cal.deadline_at(t)
     seal_id = f"selq4-{mode}-{t}"
     caps = store.captures(_dt.date.fromisoformat(t) - _dt.timedelta(days=1), until=cut.date() + _dt.timedelta(days=1))
+    commit_chronology(caps, t, cal, mode)
     chosen = choose(caps, t, cal, mode)
     now = clock.now()
     manifest: Dict[str, Any] = {"trial_id": TRIAL_ID, "protocol_sha256": PROTOCOL_SHA256, "script_version": __version__,
@@ -933,10 +1010,8 @@ def seal_day(store: Any, cal: Calendar, t: str, index: Optional[int], mode: str,
         manifest["capture"] = {k: (iso(bq_time(chosen[k])) if k.endswith("_at") else chosen.get(k))
                                for k in ("source_run_id", "publication_updated_at", "source_started_at",
                                          "source_completed_at", "read_completed_at", "committed_at", "page_sha256")}
-        grid = store.capture_grid(chosen["capture_id"], str(chosen["capture_date"])[:10])
-        if (not grid or digest_of(grid) != chosen["page_sha256"] or chosen.get("readback_sha256") != chosen["page_sha256"]
-                or len(grid) - 1 < int(chosen["row_count"])):
-            raise IntegrityError("a stored capture does not match its own digest")
+        manifest["capture"]["capture_date"] = str(chosen["capture_date"])[:10]
+        grid = verified_grid(store, chosen["capture_id"], manifest["capture"]["capture_date"], chosen["page_sha256"])
         formed = form(grid[0], grid[1:], bq_time(chosen["source_started_at"]))
         status = formed["status"]
         reason = ",".join(formed["reasons"]) or None
@@ -985,25 +1060,81 @@ def seal_day(store: Any, cal: Calendar, t: str, index: Optional[int], mode: str,
     return row
 
 
+def commit_chronology(caps: Sequence[Dict[str, Any]], t: str, cal: Calendar, mode: str) -> None:
+    """R10: a stored capture's commit can never precede its own read, and a capture that would be eligible but whose
+    commit time cannot be proven leaves the choice open: the run stops rather than seal another capture."""
+    for c in caps:
+        if c.get("mode") != mode or c.get("status") not in ("complete", "repeat"):
+            continue
+        done = c.get("committed_at")
+        if done is not None and bq_time(done) < bq_time(c["read_completed_at"]):
+            raise IntegrityError("a capture was committed before its read completed")
+        if done is None and c.get("status") == "complete" and eligible(
+                dict(c, committed_at=c["read_completed_at"]), t, cal, mode):
+            raise IntegrityError("a capture that could decide this formation has no provable commit time")
+
+
+def verified_grid(store: Any, capture_id: str, day: str, page_sha256: str) -> List[List[Any]]:
+    """A stored capture's rows, recomputed to the digest it was sealed with (R4); anything else stops the run."""
+    grid = store.capture_grid(capture_id, day)
+    if not grid or digest_of(grid) != page_sha256:
+        raise IntegrityError("a stored capture does not match its own digest")
+    return grid
+
+
+def _detail(row: Dict[str, Any]) -> Dict[str, Any]:
+    try:
+        body = json.loads(str(row.get("detail") or ""))
+    except ValueError:
+        raise IntegrityError("a discrepancy carries a detail that cannot be read") from None
+    if not isinstance(body, dict):
+        raise IntegrityError("a discrepancy carries a detail that cannot be read")
+    return body
+
+
+def checked_discrepancies(store: Any, mode: str, seals: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """R11: every discrepancy once, of a known kind, about a seal that exists, on its date and mode, naming that
+    seal's exact manifest digest and deadline. Returns {seal_id: detail} of the LATE_COMMIT records."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for d in store.discrepancies(mode):
+        sid, kind = d.get("seal_id"), d.get("kind")
+        if kind != "LATE_COMMIT" or d.get("discrepancy_id") != f"{sid}-{kind}":
+            raise IntegrityError("a discrepancy of an unknown kind or identity")
+        if sid in out:
+            raise IntegrityError("a seal has more than one LATE_COMMIT record")
+        seal = seals.get(sid)
+        if seal is None:
+            raise IntegrityError("a discrepancy names a seal that does not exist")
+        m = seal["manifest"]
+        body = _detail(d)
+        if (str(d.get("formation_date"))[:10] != m["formation_date"] or d.get("mode") != mode
+                or body.get("seal_manifest_sha256") != seal["row"]["manifest_sha256"]
+                or body.get("deadline_at") != m["deadline_at"]):
+            raise IntegrityError("a discrepancy does not match the seal it names")
+        out[sid] = body
+    return out
+
+
 def record_late_commit(store: Any, seal: Dict[str, Any], done: Optional[_dt.datetime], ids: Dict[str, str],
                        clock: Clock) -> None:
-    """A persisted LATE_COMMIT discrepancy (R3): the seal stays as written and counts as LATE for every reader."""
+    """A persisted LATE_COMMIT discrepancy (R3, R11): the seal stays as written and counts as LATE for every reader.
+    The record must read back exactly once; a write that reports success without the row stops the run."""
+    sid = seal["seal_id"]
     detail = canonical({"committed_at": iso(done) if done else None, "deadline_at": iso(bq_time(seal["deadline_at"])),
                         "seal_manifest_sha256": seal["manifest_sha256"]}).decode("utf-8")
-    store.append(TABLE_DISCREPANCIES, [{
-        "discrepancy_id": f"{seal['seal_id']}-LATE_COMMIT", "seal_id": seal["seal_id"],
-        "formation_date": str(seal["formation_date"])[:10], "mode": seal["mode"], "kind": "LATE_COMMIT",
-        "detail": detail, "recorded_at": iso(clock.now()), "script_version": __version__,
-        "run_id": ids.get("run") or None}], f"selq4_disc_{_jid(seal['seal_id'])}_LATE_COMMIT")
-    _out(f"seal {str(seal['formation_date'])[:10]}: committed at or after the open - recorded LATE_COMMIT")
+    row = {"discrepancy_id": f"{sid}-LATE_COMMIT", "seal_id": sid, "formation_date": str(seal["formation_date"])[:10],
+           "mode": seal["mode"], "kind": "LATE_COMMIT", "detail": detail, "recorded_at": iso(clock.now()),
+           "script_version": __version__, "run_id": ids.get("run") or None}
+    store.append(TABLE_DISCREPANCIES, [row], f"selq4_disc_{_jid(sid)}_LATE_COMMIT")
+    back = [d for d in store.discrepancies(seal["mode"]) if d.get("seal_id") == sid]
+    if len(back) != 1 or _detail(back[0]) != _detail(row) or back[0].get("kind") != "LATE_COMMIT":
+        raise IntegrityError("the LATE_COMMIT record did not read back as exactly one row")
+    _out(f"seal {row['formation_date']}: committed at or after the open - recorded LATE_COMMIT (effective LATE)")
 
 
-def audit(store: Any, mode: str, write: bool, ids: Dict[str, str], clock: Clock) -> Tuple[List[str], int]:
-    """R4: every seal row once and equal to itself; the latest seals' membership read back; late commits recorded.
-    Returns the formation dates already sealed and an exit code (1 when a late commit was found this run)."""
-    rows = store.seal_rows(None, None, mode=mode)
+def _sealed(store: Any, mode: str) -> Dict[str, Dict[str, Any]]:
     by_id: Dict[str, Dict[str, Any]] = {}
-    for r in rows:
+    for r in store.seal_rows(None, None, mode=mode):
         manifest = checked_seal(r)
         sid = manifest["columns"]["seal_id"]
         if sid in by_id:
@@ -1011,24 +1142,41 @@ def audit(store: Any, mode: str, write: bool, ids: Dict[str, str], clock: Clock)
         if manifest.get("mode") != mode:
             raise IntegrityError("a seal row carries another mode")
         by_id[sid] = {"row": r, "manifest": manifest}
+    return by_id
+
+
+def audit(store: Any, mode: str, write: bool, ids: Dict[str, str], clock: Clock,
+          full: bool = False) -> Tuple[List[str], int]:
+    """R4, R11: every seal row once and equal to itself; every discrepancy checked against its seal; the latest
+    seals' commit times proven or recorded LATE_COMMIT; the latest seals' membership and captured page read back
+    (all of them with full=True - the check before a preflight day is relied on). Returns the sealed dates and an
+    exit code (1 when a late commit was found)."""
+    by_id = _sealed(store, mode)
+    late = checked_discrepancies(store, mode, by_id)
     ordered = sorted(by_id.values(), key=lambda x: x["manifest"]["formation_date"])
-    late = {d["seal_id"] for d in store.discrepancies(mode) if d.get("kind") == "LATE_COMMIT"}
     rc = 0
-    for item in ordered[-COMMIT_RECENT:]:
+    for item in (ordered if full else ordered[-COMMIT_RECENT:]):
         m = item["manifest"]
-        if m["status"] in SEALED_STATUSES and m["columns"]["seal_id"] not in late:
-            done = store.committed_at(f"selq4_seal_{_jid(m['columns']['seal_id'])}")
+        sid = m["columns"]["seal_id"]
+        if m["status"] in SEALED_STATUSES and sid not in late:
+            done = store.committed_at(f"selq4_seal_{_jid(sid)}")
             if done is None or done >= bq_time(m["deadline_at"]):
                 if write:
                     record_late_commit(store, dict(m["columns"], manifest_sha256=item["row"]["manifest_sha256"]),
                                        done, ids, clock)
+                else:
+                    _out(f"seal {m['formation_date']}: committed at or after the open (effective LATE; not recorded "
+                         "in a dry run)")
                 rc = 1
     with_members = [x for x in ordered if x["manifest"].get("membership_rows")]
-    for item in with_members[-AUDIT_RECENT:]:
+    for item in (with_members if full else with_members[-MEMBER_AUDIT:]):
         m = item["manifest"]
         back = store.members(m["columns"]["seal_id"], m["formation_date"])
         if len(back) != m["membership_rows"] or membership_digest(back) != m["membership_sha256"]:
             raise IntegrityError("a sealed formation's membership no longer matches its seal")
+    for item in (with_members if full else with_members[-PAYLOAD_AUDIT:]):
+        cap = item["manifest"].get("capture") or {}
+        verified_grid(store, item["manifest"]["capture_id"], cap.get("capture_date"), cap.get("page_sha256"))
     return [x["manifest"]["formation_date"] for x in ordered], rc
 
 
@@ -1056,14 +1204,17 @@ def due_formations(cal: Calendar, now: _dt.datetime, sealed: Iterable[str],
 
 
 def run(store: Any, source: Any, *, proto: Dict[str, Any], clock: Clock, write: bool,
-        ids: Dict[str, str], registration_path: Path = REGISTRATION_PATH) -> int:
+        ids: Dict[str, str], registration_path: Path = REGISTRATION_PATH, verify_all: bool = False) -> int:
     cal = Calendar(proto)
     now = clock.now()
+    reg = registration_state(store, source, cal, write, now, path=registration_path)   # R12: before any table
+    mode = reg["mode"]
     if write:
         store.ensure_tables()
-    reg = registration_state(store, source, cal, write, now, path=registration_path)
-    mode = reg["mode"]
-    sealed, rc = audit(store, mode, write, ids, clock)
+    sealed, rc = audit(store, mode, write, ids, clock, full=verify_all)
+    if verify_all:
+        _out(f"verify-all: {len(sealed)} seals, their membership and captured pages match their digests")
+        return rc
     # 1. a capture, while a formation window is open
     t = cal.latest_closed(now)
     if t is not None and now < cal.cutoff_at(t):
@@ -1089,7 +1240,9 @@ def run(store: Any, source: Any, *, proto: Dict[str, Any], clock: Clock, write: 
     for t, index in due_formations(cal, clock.now(), sealed, store.first_capture_at()):
         row = seal_day(store, cal, t, index, mode, clock, write, ids)
         counts = json.loads(row["manifest"]).get("counts") or {}
-        _out(f"seal {t} ({mode}): {row['status']}" + (f" [{row['reason']}]" if row["reason"] else "")
+        shown = ("LATE", f"LATE_COMMIT; sealed {row['status']}") if row.get("committed_late") else (row["status"],
+                                                                                                    row["reason"])
+        _out(f"seal {t} ({mode}): {shown[0]}" + (f" [{shown[1]}]" if shown[1] else "")
              + f" - U {counts.get('universe', '-')}, I {counts.get('arm_I', '-')}, Q {counts.get('arm_Q', '-')}, "
                f"L {counts.get('arm_L', '-')}" + ("" if write else " (dry run, nothing written)"))
         if write and (row["status"] in ("MISSING", "LATE") or row.get("committed_late")):
@@ -1123,12 +1276,11 @@ class LiveStore:  # pragma: no cover - needs BigQuery
         until = until or (since + _dt.timedelta(days=30))
         rows = self._q(f"SELECT * FROM {self._t(TABLE_CAPTURES)} WHERE capture_date BETWEEN DATE '{since}' "
                        f"AND DATE '{until}' ORDER BY read_started_at")
-        out = []
-        for r in rows:
-            c = checked_capture(r)
-            c["committed_at"] = self.committed_at(f"selq4_cap_{_jid(c['capture_id'])}")
-            out.append(c)
-        return out
+        return checked_captures(rows, self.committed_at)
+
+    def capture_markers(self, capture_id: str, day: str) -> List[Dict[str, Any]]:
+        return self._q(f"SELECT * FROM {self._t(TABLE_CAPTURES)} WHERE capture_date = DATE '{str(day)[:10]}' "
+                       f"AND capture_id = '{capture_id}'")
 
     def capture_grid(self, capture_id: str, day: str) -> List[List[Any]]:
         rows = self._q(f"SELECT row_num, cells_json FROM {self._t(TABLE_ROWS)} WHERE capture_date = DATE '{day}' "
@@ -1152,7 +1304,7 @@ class LiveStore:  # pragma: no cover - needs BigQuery
     def discrepancies(self, mode: str) -> List[Dict[str, Any]]:
         if not self.cs.table_present(self.s, self.p, self.d, TABLE_DISCREPANCIES):
             return []
-        return self._q(f"SELECT seal_id, kind FROM {self._t(TABLE_DISCREPANCIES)} WHERE mode = '{mode}'")
+        return self._q(f"SELECT * FROM {self._t(TABLE_DISCREPANCIES)} WHERE mode = '{mode}'")
 
     def first_capture_at(self) -> Optional[_dt.datetime]:
         if not self.cs.table_present(self.s, self.p, self.d, TABLE_CAPTURES):
@@ -1266,22 +1418,47 @@ class LiveSource:  # pragma: no cover - needs the workbook and GitHub
             raise RuntimeError(f"artifact download answered HTTP {code}")
         return body
 
-    def receipts(self, run_id: str) -> List[Dict[str, Any]]:
-        """The Global_Markets write receipts the run reported in its own artifacts (--json-out reports)."""
-        names = {f"tadawul-sync-logs-{run_id}-global-markets", f"page-refresh-{run_id}-global-markets"}
+    def artifacts(self, run_id: str) -> List[Dict[str, Any]]:
+        """Every artifact of the run (R8): pages followed until the listing's own total is reached; a short listing
+        cannot prove which writer was the final one, so it refuses the read."""
+        found: List[Dict[str, Any]] = []
+        page = 1
+        while True:
+            body = self._gh(f"/actions/runs/{int(run_id)}/artifacts?per_page=100&page={page}")
+            total = int(body.get("total_count") or 0)
+            got = body.get("artifacts") or []
+            found.extend(got)
+            if len(found) >= total:
+                break
+            if not got or page >= 20:
+                raise Refusal("ARTIFACT_LISTING_INCOMPLETE")
+            page += 1
+        if len(found) != total:
+            raise Refusal("ARTIFACT_LISTING_INCOMPLETE")
+        return found
+
+    def writers(self, run_id: str, attempt: Optional[int]) -> List[Dict[str, Any]]:
+        """The Global_Markets writer results this run and attempt reported in its own artifacts."""
+        if not isinstance(attempt, int) or attempt < 1:
+            return []
+        main_name = f"tadawul-sync-logs-{run_id}-global-markets"
+        recovery_name = f"page-refresh-{run_id}-global-markets"
         out: List[Dict[str, Any]] = []
-        listing = self._gh(f"/actions/runs/{int(run_id)}/artifacts?per_page=100")
-        for art in listing.get("artifacts") or []:
-            if art.get("name") not in names or art.get("expired"):
+        for art in self.artifacts(run_id):
+            name = art.get("name")
+            if name not in (main_name, recovery_name) or art.get("expired"):
                 continue
-            out.extend(receipts_in_zip(self._artifact(art["archive_download_url"])))
+            if str((art.get("workflow_run") or {}).get("id")) != str(run_id):
+                raise Refusal("ARTIFACT_OF_ANOTHER_RUN")
+            out.extend(writers_in_zip(self._artifact(art["archive_download_url"]), run_id, attempt,
+                                      name == recovery_name, name))
         return out
 
     def run(self, run_id: str) -> Dict[str, Any]:
         r = self._gh(f"/actions/runs/{int(run_id)}")
         info = {k: r.get(k) for k in ("id", "path", "status", "conclusion", "run_started_at", "updated_at", "event",
                                       "run_attempt")}
-        info["write_receipts"] = self.receipts(run_id) if r.get("status") == "completed" else []
+        info["writers"] = self.writers(run_id, info.get("run_attempt")) if r.get("status") == "completed" else []
         return info
 
     def syncs_running(self) -> bool:
@@ -1302,6 +1479,8 @@ def main(argv: Optional[Sequence[str]] = None, store: Any = None, source: Any = 
          now_fn: Callable[[], _dt.datetime] = lambda: _dt.datetime.now(UTC)) -> int:
     ap = argparse.ArgumentParser(description="The formation sealer of trial SEL-Q4-LR-01.")
     ap.add_argument("--write", action="store_true", help="append captures and seals to BigQuery")
+    ap.add_argument("--verify-all", action="store_true",
+                    help="read back every seal, its membership and its captured page, then stop (no capture, no seal)")
     args = ap.parse_args(argv)
     if not enabled():
         _out("TFB_SEL_Q4_SEAL is off: nothing was read")
@@ -1318,8 +1497,8 @@ def main(argv: Optional[Sequence[str]] = None, store: Any = None, source: Any = 
             store = store or LiveStore(session, _env("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36"),
                                        _env("TFB_BQ_DATASET", "tfb_archive"), _env("TFB_BQ_LOCATION", "US"))
             source = source or LiveSource(session, sid, repo, token)
-        return run(store, source, proto=proto, clock=Clock(now_fn), write=args.write,
-                   ids={"commit": _env("GITHUB_SHA"), "run": _env("GITHUB_RUN_ID")})
+        return run(store, source, proto=proto, clock=Clock(now_fn), write=args.write and not args.verify_all,
+                   ids={"commit": _env("GITHUB_SHA"), "run": _env("GITHUB_RUN_ID")}, verify_all=args.verify_all)
     except Exception as exc:  # noqa: BLE001 - a public log never carries a symbol
         _out("stopped: " + _SYMBOL.sub("<symbol>", f"{type(exc).__name__}: {exc}")[:300])
         _out("at " + where(exc))
