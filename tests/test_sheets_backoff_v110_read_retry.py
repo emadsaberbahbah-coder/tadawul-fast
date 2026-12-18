@@ -137,10 +137,10 @@ def _resp(code):
 
 
 def test_r8_version_manifest_and_ci():
-    assert sb.__version__ == "1.1.0" and "VERSION 1.1.0 (2026-12-06)" in (sb.__doc__ or "")
+    assert sb.__version__ == "1.1.1" and "VERSION 1.1.0 (2026-12-06)" in (sb.__doc__ or "")
     assert "TFB_SHEETS_READ_RETRY = on (default) | off (= 1.0.0)" in (sb.__doc__ or "")
     man = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    assert '("sheets_backoff", "1.1.0", "sheets backoff")' in man
+    assert '("sheets_backoff", "1.1.1", "sheets backoff")' in man
     assert "tests/test_sheets_backoff_v110_read_retry.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
 
 

@@ -1,5 +1,6 @@
 # =============================================================================
-# 🧾 Corporate Actions - repair_corporate_actions.py 1.2.0
+# 🧾 Corporate Actions - repair_corporate_actions.py 1.2.1
+# VERSION 1.0.1 (2026-12-18) - pass both Sheets retry controls to the repair job
 # VERSION 1.0.0 (2026-11-14) - NEW WORKFLOW
 # WHY: the _Corporate_Actions register was header-only, so splits were never
 #   repaired: MBRX's 1-for-20 reverse split (20 Oct) left matured outcomes
@@ -42,6 +43,8 @@ defaults:
 env:
   PYTHON_VERSION: "3.11"
   PYTHONUNBUFFERED: 1
+  TFB_SHEETS_BACKOFF: ${{ vars.TFB_SHEETS_BACKOFF || 'on' }}
+  TFB_SHEETS_READ_RETRY: ${{ vars.TFB_SHEETS_READ_RETRY || 'on' }}
   TZ: Asia/Riyadh
   PIP_DISABLE_PIP_VERSION_CHECK: "1"
 
