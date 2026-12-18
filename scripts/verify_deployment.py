@@ -498,7 +498,9 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # a manifest written last after read-back. Data only: it ranks nothing, measures no return, changes nothing live.
     # 2026-12-18 (same day): 1.0.0 -> 1.0.1 (ChatGPT's HOLD R1-R7: off by default, run-wide budget, strict answers,
     # recomputed digests, deterministic load ids, the latest session first).
-    ("research_daily_bulk", "1.0.1", "research daily bulk"),
+    # 1.0.1 -> 1.0.2 (ChatGPT's HOLD R8-R12: real counter dates and the UTC day, whole HTTP 200 answers, strict JSON,
+    # provenance and receipts in the manifest digest, a commit row as the cutoff evidence).
+    ("research_daily_bulk", "1.0.2", "research daily bulk"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks

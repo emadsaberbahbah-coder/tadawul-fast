@@ -1,6 +1,10 @@
 # =============================================================================
 # 📈 Research Daily Bulk — every US share's session, kept going forward
 # =============================================================================
+# VERSION 1.0.2 (2026-12-18) -- ChatGPT's HOLD on a21f893e: real counter dates and
+#       the UTC day, whole HTTP 200 answers, strict JSON, provenance in the
+#       manifest digest, and a commit row (research_bulk_commits) as the
+#       cutoff evidence (scripts/research_daily_bulk.py 1.0.2).
 # VERSION 1.0.1 (2026-12-18) -- ChatGPT's HOLD on 144d5039: off by default
 #       (TFB_RESEARCH_BULK must be "on"), a run-wide provider allowance,
 #       stricter answers, recomputed read-back digests, deterministic load ids,

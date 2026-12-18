@@ -1,4 +1,4 @@
-"""research_daily_bulk 1.0.1 - every US share's session, kept going forward.
+"""research_daily_bulk 1.0.2 - every US share's session, kept going forward.
 
 Every code here is invented (ZQ...). No real share appears, nothing is ranked and no return is measured.
 ChatGPT's review suite for 144d5039 (tests/test_research_daily_bulk_review_144d5039.py) imports the doubles below.
@@ -106,6 +106,13 @@ class FakeStore:
 
     def rows(self, table, day, fetch_ids):
         return [dict(r) for r in self.tables[table] if r["session"] == day and r["fetch_id"] in set(fetch_ids)]
+
+    def commits(self, first):
+        out = {}
+        for r in self.tables[rb.TABLE_COMMITS]:
+            if r["session"] >= first:
+                out.setdefault(r["session"], []).append(r["manifest_sha256"])
+        return out
 
     def attempts(self, first):
         out = {}
@@ -218,6 +225,9 @@ def test_b5_splits_and_dividends():
 
 # B6 ------------------------------------------------------------------------------------------------
 class _Resp(io.BytesIO):
+    status = 200
+    headers = {}
+
     def __enter__(self):
         return self
 
@@ -261,8 +271,11 @@ def test_b7_write_order_and_the_manifest_last():
                       "dividends": [{"code": "ZQ002", "exchange": "US", "date": "2026-12-17", "dividend": 0.1}]})
     rc, store, _ = go(source=src, first="2026-12-17")
     assert rc == 0 and store.created
-    assert store.appends == [rb.TABLE_BODIES, rb.TABLE_BARS, rb.TABLE_EVENTS, rb.TABLE_MANIFEST]
+    assert store.appends == [rb.TABLE_BODIES, rb.TABLE_BARS, rb.TABLE_EVENTS, rb.TABLE_MANIFEST, rb.TABLE_COMMITS]
     m, = store.tables[rb.TABLE_MANIFEST]
+    c, = store.tables[rb.TABLE_COMMITS]
+    assert c["manifest_sha256"] == m["manifest_sha256"] and c["committed_at"] >= m["made_at"]
+    assert m["receipts_sha256"] == rb.rows_digest(rb.TABLE_BODIES, store.tables[rb.TABLE_BODIES])
     bodies = {b["kind"]: b for b in store.tables[rb.TABLE_BODIES]}
     assert (m["session"], m["bars"], m["splits"], m["dividends"]) == ("2026-12-17", 6, 1, 1)
     assert m["eod_fetch_id"] == bodies["eod"]["fetch_id"] and m["eod_sha256"] == bodies["eod"]["answer_sha256"]
@@ -396,6 +409,7 @@ def test_b13_main(monkeypatch, capsys):
     ({"apiRequests": -1, "dailyRateLimit": 100000, "apiRequestsDate": "2026-12-18"}, False),     # negative
     ({"apiRequests": 0, "apiRequestsDate": "2026-12-18"}, False),                                # no limit
     ({"apiRequests": 0, "dailyRateLimit": 100000}, False),                                       # no date
+    ({"apiRequests": 99990, "dailyRateLimit": 100000, "apiRequestsDate": "2026-02-31"}, False),  # not a real date
 ])
 def test_b13_the_usage_counter(monkeypatch, user, ok):
     monkeypatch.setattr(rb.asd, "eodhd_get", lambda *a, **k: user)
@@ -419,3 +433,4 @@ def test_b14_log_pin_workflow_and_append_only(capsys):
     assert "vars.TFB_RESEARCH_BULK || 'off'" in wf and "vars.TFB_RESEARCH_BULK || 'on'" not in wf
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_research_daily_bulk.py" in ci and "tests/test_research_daily_bulk_review_144d5039.py" in ci
+    assert "tests/test_research_daily_bulk_review_a21f893e.py" in ci

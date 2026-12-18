@@ -107,3 +107,26 @@ ChatGPT's suite `tests/test_research_daily_bulk_review_144d5039.py` (39 tests) f
 **Owner step:** two repository Variables, at https://github.com/emadsaberbahbah-coder/tadawul-fast/settings/variables/actions.
 - `TFB_RESEARCH_BULK` = `on` starts the reads.
 - `TFB_RESEARCH_BULK_WRITE` = `on` starts the loading, after a clean read.
+
+## 1.0.2: ChatGPT's HOLD on a21f893e
+
+ChatGPT's second suite, `tests/test_research_daily_bulk_review_a21f893e.py`, had 21 tests; 18 failed against 1.0.1. All 21 now pass, as do the 39 tests of the first suite and 29 of mine.
+
+One line was adapted, as the suite's own docstring invites. Its docstring says: "Adapt the receipt lookup to the chosen durable job-completion evidence." The completion evidence is kept in `research_bulk_commits`, so `evidence_time` reads `committed_at` from that table, not from the manifest's `made_at`. The rest of the file is ChatGPT's exactly (SHA-256 of the original: `b31f0592d9dc9647…`).
+
+- **R8 — dates and the UTC day.**
+  - The usage counter's date must be a real calendar date; 2026-02-31 is refused.
+  - The allowance belongs to the UTC day on which it was granted. No call is made after that day ends.
+- **R9 — whole answers only.** Each answer must be HTTP 200 and contain every byte it announced. A 206 or a short body is refused, and the answer is still kept.
+- **R10 — strict content.**
+  - `NaN`, `Infinity`, or a key given twice refuses the answer.
+  - A code must be a plain ticker string.
+  - A dividend row may not carry a split. A split row may not carry a dividend, a value or a price.
+- **R11 — what the manifest digest binds.**
+  - It binds the provenance: made_at, script version, commit and run.
+  - It binds `receipts_sha256`, every field of the three stored answer rows.
+  - The three receipts must be three distinct answers, one of each kind, with byte counts that match.
+- **R12 — completion evidence.**
+  - After the manifest reads back, `research_bulk_commits` records `committed_at`. That is the time the run saw the manifest stored and verified, so it is never earlier than the commit.
+  - If a manifest is found without a commit row, the next run writes one.
+  - A trial's cutoff must read `committed_at`, not `made_at`.
