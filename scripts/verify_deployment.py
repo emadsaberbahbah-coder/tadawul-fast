@@ -525,7 +525,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks
     # nothing, measures no return, reads no live decision and changes none.
-    ("research_reconcile", "1.0.0", "research reconciliation"),
+    ("research_reconcile", "1.0.1", "research reconciliation"),
     # 2026-12-17 (new script, pinned on arrival): the bill series (the Treasury's own feed, primary, and the
     # provider's, a cross-check) and the provider's split events, every answer archived as downloaded, in four
     # research tables (config/research_reference_v1.json). Data only: it ranks nothing, computes no factor or

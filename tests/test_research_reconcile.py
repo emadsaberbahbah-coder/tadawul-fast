@@ -383,9 +383,9 @@ def test_c9_a_missing_field_stops_the_run(arc, kind, field):
 
 # --------------------------------------------------------------------------- C10
 def test_c10_pin_workflow_and_read_only_source():
-    assert rr.__version__ == "1.0.0"
+    assert rr.__version__ == "1.0.1"
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("research_reconcile", "1.0.0",' in pins
+    assert '("research_reconcile", "1.0.1",' in pins
     src = (ROOT / "scripts" / "research_reconcile.py").read_text(encoding="utf-8")
     assert src.count("asd.load(") == 2 and src.count('disposition="WRITE_APPEND"') == 2
     for word in ("WRITE_TRUNCATE", "DELETE ", "TRUNCATE TABLE", "DROP TABLE", "requests.delete"):
@@ -569,3 +569,13 @@ def test_c14_an_off_list_name_with_bars_is_counted(arc):
 def test_c14_a_null_or_broken_count_is_refused(arc, kind, field, bad):
     arc.answers[kind][0][field] = bad
     assert arc.go() == 1 and not arc.out.exists()
+
+
+# --------------------------------------------------------------------------- 1.0.1
+def test_snapshot_alias_is_quoted_because_at_is_a_bigquery_reserved_keyword():
+    """18 Dec 2026 11:38Z: 'Syntax error: Unexpected keyword AT at [1:82]'. AT is reserved in BigQuery
+    GoogleSQL, so a bare 'AS at' alias fails before any read; research_identity and research_volume
+    share this query."""
+    sql = rr.sql_snapshot()
+    assert sql.endswith("AS `at`")
+    assert not re.search(r"\bAS\s+at\b", sql, flags=re.IGNORECASE)
