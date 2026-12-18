@@ -1,0 +1,97 @@
+{
+  "name": "research_catalysts",
+  "version": "1.0.0",
+  "status": "proposed 2026-12-18 for ChatGPT's freeze ruling; no code consumes it; no return may be measured before it is frozen",
+  "registered": "2026-12-18",
+  "why": "The owner's request of 18 Dec 2026: the largest December movers (an all-cash takeover, an SEC complaint followed by a rebound, an earnings beat with a larger buyback) were explained by news and official filings that the system did not collect - the archive's news covered 175 symbols in December and none of the three. ChatGPT approved the catalyst programme the same day: two discovery paths, frozen detection thresholds, an observe-only explanation panel first, and registered event hypotheses tested only after the research history is reconciled.",
+  "rulings": "ChatGPT, 18 Dec 2026: APPROVE the catalyst programme; start after notice-intake build 1 (merged as PR #1300) and run in parallel with Track B; freeze this file before any return is measured; the three December cases are regression fixtures only.",
+  "scope_v1": "US listings of the research universe. Discovery and explanation only: nothing here changes a score, a rank, a recommendation, an order or a holding.",
+
+  "discovery": {
+    "path_1_official_events": {
+      "what": "official events collected whether or not the price moved",
+      "sources": [
+        "SEC EDGAR filings of the issuer: 8-K (all items) and its exhibits, 6-K and its exhibits, SC 13D / 13D-A (activist stakes, collected for wave two), DEFM14A / PREM14A, SC TO-T / SC 14D9 (tender offers), S-4, 425, 10-Q / 10-K (retrospective)",
+        "SEC Litigation Releases and the complaints they link (sec.gov/enforcement-litigation/litigation-releases)",
+        "the issuer's own press releases where an 8-K or 6-K exhibit carries them"
+      ],
+      "intake": "the same rules as research_notices 1.0.0: a document is kept only as a complete HTTP 200 whose filing is verified (index.json lists it, the EDGAR header confirms accession, CIK, form, filing date and acceptance time); its first bytes and SHA-256 are kept; a revision is its canonical content; the declared User-Agent TFB_SEC_USER_AGENT and SEC's fair-access rate apply"
+    },
+    "path_2_abnormal_movers": {
+      "what": "every session, every security of the universe whose move crosses a detection threshold (below), logged whether or not an explanation is found; an unexplained move stays in the log as unexplained",
+      "universe": "the latest published research_symbols list with bars in research_stock_bars for the session (US common stocks; funds excluded); until research_identity publishes, one security = one provider code and the screen says so in its report",
+      "data": "research_stock_bars as stored (raw close as traded; the provider's adjusted close for returns across splits and dividends; volume as stored); SPY from research_fund_bars"
+    },
+    "ai_assistance": {
+      "role": "Gemini, ChatGPT or any other model may PROPOSE candidate explanations, links and search terms for a logged trigger. A proposal is a lead, never evidence.",
+      "evidence": "an explanation is accepted only from a primary document retrieved and kept by the intake (filing, litigation release, issuer release) whose publication time precedes or brackets the move; every figure is read from that document, never from the model's text",
+      "freeze": "model name and version, prompt text and temperature are recorded with every proposal; a model's knowledge cutoff is recorded and a proposal about events after the cutoff is never treated as knowledge",
+      "privacy": "no holding of the owner and no secret is ever sent to an outside model"
+    }
+  },
+
+  "detection": {
+    "sessions": "the dates on which SPY has a bar as stored (the research calendar)",
+    "return": "r = adjusted_close(t) / adjusted_close(t-1) - 1 on consecutive research sessions on which the security has a valid bar",
+    "excess": "e = r - r_SPY on the same session",
+    "z": "z = (e - mean(e over the prior 63 sessions)) / sd(e over the prior 63 sessions), using only sessions with both bars, at least 50 paired observations; today is excluded from the window",
+    "relative_volume": "rv = volume(t) / median(volume over the prior 20 sessions with a valid bar), at least 15 observations, volume made split-comparable with the provider's split factors; today excluded",
+    "three_session": "r3 = adjusted_close(t) / adjusted_close(t-3) - 1 over three consecutive research sessions",
+    "tiers": {
+      "critical": "|r| >= 10% or |z| >= 4",
+      "high": "(|r| >= 5% and |z| >= 3) or (|z| >= 2.5 and rv >= 2)",
+      "investigate": "|r3| >= 15%",
+      "volume_anomaly": "rv >= 5"
+    },
+    "eligibility": "a trigger needs a valid bar on t and t-1, close as traded >= 1.00 USD on t-1, and the window minimums above; a security failing a minimum is logged as 'insufficient history', never silently dropped",
+    "status": "initial thresholds, frozen with this file; any change is a new version registered before it is used"
+  },
+
+  "trigger_log": {
+    "table": "research_catalyst_triggers (append only)",
+    "fields": ["trigger_id", "session", "security (provider code; identity security once published)", "tier(s)", "r", "e", "z", "rv", "r3", "window observations", "first_seen_at (UTC, when the screen first saw it)", "screen_version", "explanation_status (unexplained | candidate | explained | ambiguous)", "explanation_document_version_id(s)"],
+    "explanation": "an explanation links a trigger to one or more intake documents of the same issuer whose own publication time (EDGAR acceptance, release time) falls between the prior session's close and the trigger session's close, or is the latest such document before it; several candidate documents leave the trigger 'ambiguous'; a document published after the move never explains it",
+    "public": "logs, summaries and artifacts carry counts only - no symbol, no accession"
+  },
+
+  "qa": {
+    "period": "20 forward research sessions of detection QA before any panel is shown",
+    "measures": ["coverage: securities screened / securities eligible", "latency: first_seen_at minus the session close", "unresolved: triggers still unexplained after 2 sessions, by tier", "failures: screens or intakes that did not complete", "missed announcements: official events of path 1 with |r| >= 5% on their session that path 2 did not trigger, and path-2 triggers whose official event path 1 did not collect"],
+    "pass": "the QA report is reviewed by Claude and ChatGPT before the panel; a failure keeps the panel off"
+  },
+
+  "panel": {
+    "what": "an observe-only explanation panel: for each trigger, its tier, its move and its explanation status with links to the kept documents",
+    "effect": "zero effect on scores, ranks, recommendations, orders and holdings until an event hypothesis below is promoted and the owner agrees"
+  },
+
+  "event_study": {
+    "when": "after the research history is reconciled (research_reconcile, research_identity published) and this file is frozen",
+    "times_kept_apart": ["published_at (the document's own time)", "first_seen_at (when the intake or screen first saw it)", "verified_at (when the document was verified)", "decided_at (when a decision could first use it)", "the first executable price after decided_at (next session's open, or a later session if decided after that open)"],
+    "horizons": "1, 5, 20 and 60 research sessions are reported descriptively; each hypothesis has ONE primary horizon",
+    "hypotheses": {
+      "E1": {"event": "a positive earnings surprise: reported EPS above the point-in-time consensus on the same basis (GAAP vs adjusted) available before the release", "primary_horizon": 20, "use": "entry", "notes": "buyback authorisations announced with results are recorded apart and tested in wave two; a surprise with no point-in-time consensus on the same basis is excluded, not imputed"},
+      "E2": {"event": "a signed definitive agreement for an all-cash acquisition of the issuer (the target only)", "primary_horizon": 20, "use": "new-entry veto", "notes": "completion, termination, repricing and payment are followed as their own events"},
+      "E3": {"event": "an SEC civil fraud complaint against the issuer (litigation release or filed complaint)", "primary_horizon": 5, "use": "new-entry veto", "notes": "compared with similar price shocks without a complaint; the opportunity cost of missed rebounds is measured"}
+    },
+    "wave_two": "buyback authorisations, activist stakes (13D), management changes (8-K item 5.02) and guidance revisions: collected from now, tested only after wave one",
+    "promotion": {
+      "evidence": "at least 30 independent episodes and |t| >= 2 at the primary horizon, adjusted for multiplicity across the registered hypotheses and controlled for issuer and calendar clustering",
+      "costs": "30 and 60 basis points per side",
+      "use_tested_apart": "veto, sizing and entry are each tested against the sealed Track B baseline, then verified forward on paper before any live use",
+      "owner": "nothing reaches the live system without a passed registered test and the owner's word"
+    }
+  },
+
+  "fixtures": {
+    "december_2026": "the three December 2026 cases that started the programme (an all-cash takeover agreement, an SEC civil complaint followed by a rebound, an earnings beat with a larger buyback) are regression fixtures for detection and explanation only; they are never part of a test sample and never tune a threshold",
+    "how": "each fixture keeps the trigger it must produce from the stored bars and the official documents that must explain it, captured with their bytes and SHA-256"
+  },
+
+  "open_questions_for_freeze": [
+    "Q1 E1's point-in-time consensus: which source is acceptable (the provider's estimate stored at the report date, or only an archive snapshot taken before the release)?",
+    "Q2 path 2 before research_identity publishes: run on provider codes now and say so, or wait?",
+    "Q3 the explanation window: previous close to trigger close, or also the session after (late-evening filings)?",
+    "Q4 wave two collected from now: all 8-K items, or only items 1.01, 2.01, 5.02, 7.01, 8.01 and their exhibits?"
+  ]
+}
