@@ -2,8 +2,13 @@
 # core/data_engine_v2.py
 """
 ================================================================================
-Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.0
+Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.1
 ================================================================================
+
+WHY v5.169.1 - SHOW THE VALUES USED BY THE GATE
+Gate reasons rounded both sides of a comparison, so a score of 69.51
+could appear as 70 < 70. Show the values compared and identify a missing
+overall score. Gate thresholds, verdicts and observation tags stay unchanged.
 
 WHY v5.169.0 - THE FUNDAMENTALS CACHE DOES NOT COME DUE ALL AT ONCE
 [FUND-SPREAD] (TFB_EODHD_FUND_CACHE_SPREAD_PCT = 0 (default, off) to 90; read
@@ -4814,7 +4819,7 @@ from core.financial_units import (
 #   TFB_MARKET_GATE / TFB_SELECTION_GATE default off = byte-identical.
 #   Tests: tests/test_de_market_and_selection_gate.py,
 #   tests/test_market_condition.py.
-__version__ = "5.169.0"
+__version__ = "5.169.1"
 
 from core.sheet_presentation import present_instrument_row
 from core.eps_basis import FIELDS as _EPS_FIELDS, KEY as _EPS_BASIS_KEY, copy_basis as _copy_eps_basis
@@ -8352,6 +8357,11 @@ def _selection_applies(row: Dict[str, Any]) -> bool:
                 or industry in _GATE_FUNDAMENTALS_EXEMPT_INDUSTRIES)
 
 
+def _gate_number(value: float) -> str:
+    """Render the exact comparison input. Rounded values can show 70 < 70 or 45 > 45."""
+    return str(float(value)).removesuffix(".0")
+
+
 def _selection_check(row: Dict[str, Any], price: Optional[float]) -> Tuple[List[str], List[str]]:
     """v5.161.0: (reasons, tag codes) for a share that fails the selection
     rule: no analyst consensus price (target_mean_price, else the projected
@@ -8372,11 +8382,11 @@ def _selection_check(row: Dict[str, Any], price: Optional[float]) -> Tuple[List[
     else:
         up = round((tgt / price - 1.0) * 100.0, 4)
         if up < min_up:
-            fails.append("analyst upside %.1f%% < %g%%" % (up, min_up))
+            fails.append(f"analyst upside {up}% < {_gate_number(min_up)}%")
             codes.append("upside_lt%g" % min_up)
     rk = _as_float(row.get("risk_score"))
     if rk is not None and rk >= max_rk:
-        fails.append("risk %.0f >= %g" % (rk, max_rk))
+        fails.append(f"risk {_gate_number(rk)} >= {_gate_number(max_rk)}")
         codes.append("risk_ge%g" % max_rk)
     elif rk is None and _selection_risk_required():                  # v5.168.0 [RISK-REQUIRED]
         fails.append("no risk score")
@@ -9491,9 +9501,9 @@ def _apply_investability_gate(row: Dict[str, Any]) -> None:
         rel_floor = _strict_invest_reliability_min()
         strict_fails: List[str] = []
         if dq < dq_floor:
-            strict_fails.append("data quality %.0f < %.0f" % (dq, dq_floor))
+            strict_fails.append(f"data quality {_gate_number(dq)} < {_gate_number(dq_floor)}")
         if rel < rel_floor:
-            strict_fails.append("forecast reliability %.0f < %.0f" % (rel, rel_floor))
+            strict_fails.append(f"forecast reliability {_gate_number(rel)} < {_gate_number(rel_floor)}")
         if risk_bucket == "HIGH":
             strict_fails.append("risk bucket HIGH")
         # No "conflict reviewed" field exists in the schema, so a live conflict is
@@ -9520,9 +9530,9 @@ def _apply_investability_gate(row: Dict[str, Any]) -> None:
         rk = _as_float(row.get("risk_score"))
         cons_fails: List[str] = []
         if ov is None or ov < os_floor:
-            cons_fails.append("overall %.0f < %.0f" % (ov if ov is not None else 0.0, os_floor))
+            cons_fails.append("overall missing" if ov is None else f"overall {_gate_number(ov)} < {_gate_number(os_floor)}")
         if rk is not None and rk > risk_cap:
-            cons_fails.append("risk %.0f > %.0f" % (rk, risk_cap))
+            cons_fails.append(f"risk {_gate_number(rk)} > {_gate_number(risk_cap)}")
         if cons_fails:
             status, action = "WATCHLIST", "WATCH"
             reason = "Conservative gate: " + "; ".join(cons_fails)
