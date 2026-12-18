@@ -202,3 +202,37 @@ ChatGPT sent three suites: `tests/test_paper_lifecycle_45b.py`, `tests/test_pape
 - a read-only integration check of the real SQL;
 - an isolated test write before scheduled writes are enabled;
 - for any forward use, proof that the page read completed before the open.
+
+## 1.2.1: ChatGPT's recheck of 4b21f4ee
+
+ChatGPT accepted the no_bars blocking rule. Its three new suites found 11 failing checks, out of 14 at 4b21f4ee:
+- `tests/test_paper_endpoint_evidence_4b21f4ee.py`
+- `tests/test_paper_freeze_4b21.py`
+- `tests/test_paper_rank_consistency_4b21.py`
+
+The three suites are now in the repository as ChatGPT sent them, with byte-identical sizes. All 14 checks pass. Every paper suite and the portfolio suite pass: 151 tests.
+
+**Endpoint evidence.**
+- Every source's evidence at every needed date is read before a complete pair is chosen.
+- A zero-volume exit in a source that lacks the entry still halts the exit. Before, such an episode could close at a gain and open a second position.
+- A mark never falls on a day that another source shows without volume (`halt_conflict`).
+
+**Immutable evidence.**
+- A verified exit halt is carried like a final outcome.
+- A confirmed entry that the same source later restates is flagged `stored_conflict`. So is a fresh basis that disagrees over the stored span.
+- An open mark never goes back to an older one.
+
+**Freeze.**
+- Empty weeks (`no_capture`) are frozen too. A capture backfilled later cannot add a formation behind committed episodes, and that case is flagged.
+- A run that would drop a committed episode stops.
+- `capture_unverified` survives restoration.
+
+**Recovery.**
+- Restoring needs exactly one run row for the last run.
+- If runs are recorded but the episode table is missing, the run stops, a dry read included.
+
+**Ranks.**
+- A pick is ranked on its own matched universe value, with exact ties, so it cannot beat itself.
+- The universe's eligibility treats same-snapshot conflicts the way the labels do. On the real archive the 30 Oct counts are unchanged: 3,685 eligible, 3,558 priced.
+
+Recording stays off.

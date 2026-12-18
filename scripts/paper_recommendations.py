@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/paper_recommendations.py - every buy the page gives, held as a paper recommendation for four weeks.
 
-VERSION 1.2.0 (2026-12-18)
+VERSION 1.2.1 (2026-12-18)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: "if there is a recommendation to buy it will not disappear after one day; also we
@@ -53,6 +53,17 @@ tests/test_paper_rank_review.py; 21 of 25 failed) and its ruling on missing entr
                and the ranked episodes' mean gross, the universe median, mean percentile, above-median and top-quartile
                counts with the universe's coverage.
 
+1.2.1 - ChatGPT's recheck of 4b21f4ee (tests/test_paper_endpoint_evidence_4b21f4ee.py, tests/test_paper_freeze_4b21.py,
+tests/test_paper_rank_consistency_4b21.py; 11 of 14 failed): every source's evidence at every needed date is read
+before a complete pair is chosen, so a zero-volume exit in a source without the entry still halts the exit, and a mark
+never falls on a day another source shows without volume; a verified exit halt is carried like a final outcome; a
+confirmed entry that a source restates, or a fresh basis that disagrees over the stored span, is flagged
+stored_conflict; an open mark never goes back to an older one. Empty weeks (no_capture) are frozen too, so a
+backfilled capture cannot add a formation behind committed episodes, and a new run that would drop a committed episode
+stops. Restoring needs exactly one run row for the last run; a recorded run without its episode table stops a dry read
+too. A capture's unverified flag survives restoration. A pick is ranked on its matched universe value (exact ties), so
+it cannot beat itself. The universe's eligibility handles same-snapshot conflicts like the labels.
+
 WHAT IT DOES (read only on the archive; research, nothing live reads it)
   1. Formations: the last NYSE session of each calendar week from 30 Oct 2026 (portfolio_evidence's calendar).
   2. The label at a final formation: the page's own INVESTABLE label (Global_Markets or Market_Leaders), US listings,
@@ -84,7 +95,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -259,43 +270,59 @@ def resolve_one(src: "Bars", entry: str, exit_day: Optional[str], last_day: str)
 
 def choose(sources: Sequence[Tuple[str, Optional["Bars"]]], entry: str, exit_day: Optional[str],
            last_day: str) -> Tuple[str, Optional[Dict[str, Any]], List[str]]:
-    """(source, its result, flags). A day without volume in any source at the entry (or the due exit) is a verified
-    halt and decides, whatever another source says (halt_conflict when one prices it). A due exit: the first source
-    that has both opens; else the first with the entry (exit_unpriced). An open episode: the source with the latest
-    complete pair (entry open and a close). Two sources that decide the same endpoints differently: source_conflict."""
-    said = [(n, resolve_one(b, entry, exit_day, last_day)) for n, b in sources if b is not None]
-    said = [(n, r) for n, r in said if r is not None]
-    if not said:
-        return "none", None, []
+    """(source, its result, flags). 1.2.1: every source's evidence at every needed date is read before any complete
+    pair is chosen. A day without volume in ANY source - with or without an entry of its own - is a verified halt:
+    at the entry the episode is unfilled; at a due exit it is exit_unpriced (exit_halt); a mark never falls on such a
+    day (halt_conflict whenever another source prices a halted date). A due exit: the first source with both opens
+    (source_conflict when another gives a different return); else the first with the entry (exit_unpriced). An open
+    episode: the source with the latest usable close (not halted anywhere), ties to the first."""
+    srcs = [(n, b) for n, b in sources if b is not None]
     flags: List[str] = []
-    halted = [(n, r) for n, r in said if r["state"] == "unfilled"]
-    if halted:
-        if any(r["state"] != "unfilled" for _n, r in said):
+    entry_st = {n: b.status(entry) for n, b in srcs}
+    if "halt" in entry_st.values():
+        if "price" in entry_st.values():
             flags.append("halt_conflict")
-        return halted[0][0], halted[0][1], flags
-    due = exit_day is not None and exit_day <= last_day
-    if due:
-        xh = [(n, r) for n, r in said if r["state"] == "exit_unpriced" and r.get("exit_halt")]
-        closed = [(n, r) for n, r in said if r["state"] == "closed"]
-        if xh:
-            if closed:
+        name = next(n for n, st in entry_st.items() if st == "halt")
+        return name, {"state": "unfilled"}, flags
+    filled = [(n, b) for n, b in srcs if entry_st[n] == "price"]
+    if not filled:
+        return "none", None, flags
+    first_n, first_b = filled[0]
+    e0 = first_b.open_at(entry)
+    if exit_day is not None and exit_day <= last_day:
+        exit_st = {n: b.status(exit_day) for n, b in srcs}
+        if "halt" in exit_st.values():
+            if "price" in exit_st.values():
                 flags.append("halt_conflict")
-            return xh[0][0], xh[0][1], flags
-        if closed:
-            name, pick = closed[0]
-            if any(abs(r["gross"] - pick["gross"]) > CONFLICT_TOLERANCE for _n, r in closed[1:]):
-                flags.append("source_conflict")
-            return name, pick, flags
-        return said[0][0], said[0][1], flags
-    opens = [(n, r) for n, r in said if r["state"] == "open"]
-    if opens:
-        latest = max(r["marked_on"] for _n, r in opens)
-        best = [(n, r) for n, r in opens if r["marked_on"] == latest]
-        name, pick = best[0]
-        if any(abs(r["gross"] - pick["gross"]) > CONFLICT_TOLERANCE for _n, r in best[1:]):
+            return first_n, {"state": "exit_unpriced", "exit_halt": True, "entry_px": e0}, flags
+        pairs = [(n, b.open_at(entry), b.open_at(exit_day)) for n, b in filled if exit_st[n] == "price"]
+        if not pairs:
+            return first_n, {"state": "exit_unpriced", "exit_halt": False, "entry_px": e0}, flags
+        n0, p0, p1 = pairs[0]
+        g = p1 / p0 - 1.0
+        if any(abs((y / x - 1.0) - g) > CONFLICT_TOLERANCE for _n, x, y in pairs[1:]):
             flags.append("source_conflict")
-        return name, pick, flags
-    return said[0][0], said[0][1], flags
+        return n0, {"state": "closed", "entry_px": p0, "exit_px": p1, "marked_on": exit_day, "gross": g}, flags
+    halted = set()
+    for _n, b in srcs:
+        halted |= {d for d in b.halts if entry <= d <= last_day}
+    marks = []
+    for n, b in filled:
+        usable = [d for d in b.dates if entry <= d <= last_day and d not in halted]
+        if usable:
+            marks.append((n, usable[-1], b.open_at(entry), b.close_at(usable[-1])))
+    priced_halts = [d for d in halted if any(b.close_at(d) is not None for _n, b in srcs)]
+    if priced_halts:
+        flags.append("halt_conflict")
+    if not marks:
+        return first_n, {"state": "open_unpriced", "entry_px": e0}, flags
+    latest = max(m[1] for m in marks)
+    best = [m for m in marks if m[1] == latest]
+    n0, d0, p0, c0 = best[0]
+    g = c0 / p0 - 1.0
+    if any(abs((c / x - 1.0) - g) > CONFLICT_TOLERANCE for _n, _d, x, c in best[1:]):
+        flags.append("source_conflict")
+    return n0, {"state": "open", "entry_px": p0, "mark_px": c0, "marked_on": d0, "gross": g}, flags
 
 
 def bench_return(sources: Sequence[Tuple[str, Optional["Bars"]]], start: str, end: str,
@@ -380,6 +407,13 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
             if t is not None:
                 chosen[pg] = t
         held = frozen.get(f)
+        if held is not None and held.get("status") == "no_capture":
+            # 1.2.1: an empty week is frozen too - a capture backfilled later cannot add a formation behind
+            # committed episodes; it is flagged instead
+            row["status"] = "no_capture"
+            if PAGES[0] in chosen:
+                row["flags"].append("capture_changed")
+            continue
         if held is not None:
             stored = {pg: _ts(v["captured_at"]) for pg, v in (held.get("captures") or {}).items()}
             if {pg: _iso(t) for pg, t in stored.items()} != {pg: _iso(t) for pg, t in chosen.items()}:
@@ -392,6 +426,8 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
                 row["flags"].append("membership_changed")
             row.update(status="final", names=[(s, p) for s, p in names],
                        captures=held.get("captures") or {}, digest=held.get("digest"))
+            if any((v or {}).get("rows") is None for v in row["captures"].values()):
+                row["flags"].append("capture_unverified")
             row["labelled"] = len(names)
             continue
         if now < deadline:
@@ -420,6 +456,9 @@ def frozen_membership(rows: Sequence[Dict[str, Any]], pinned: Optional[Dict[str,
     pinned = pinned or {}
     out: Dict[str, Dict[str, Any]] = {}
     for x in rows:
+        if x.get("status") == "no_capture":
+            out[x["formation"]] = {"status": "no_capture"}
+            continue
         if x.get("status") != "final":
             continue
         rec = {"captures": x["captures"], "names": [list(n) for n in x["names"]], "digest": x.get("digest")}
@@ -517,41 +556,65 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
             r["net"] = (1.0 + r["gross"]) * (1.0 - cost) / (1.0 + cost) - 1.0
         old = stored.get(r["episode_id"])
         if old is not None:
-            flags.update(x for x in _flags(old.get("flags")) if x in HISTORY_FLAGS)
+            old_flags = _flags(old.get("flags"))
+            flags.update(x for x in old_flags if x in HISTORY_FLAGS)
             fresh = {k: r.get(k) for k in _CARRY}
-            if old.get("state") in FINAL:
+            old_state = old.get("state")
+            old_entry = _num(old.get("entry_px"))
+            settled_halt = old_state == "exit_unpriced" and "exit_halt" in old_flags
+            if old_state in FINAL or settled_halt:
+                # a final outcome - or a verified halt at the exit - stands; a recomputation that differs is flagged
                 old_net = _num(old.get("net"))
-                if fresh["state"] in DECIDED and (
-                        fresh["state"] != old["state"] or
+                if (settled_halt and fresh["state"] != "exit_unpriced") or (not settled_halt and fresh["state"] in DECIDED and (
+                        fresh["state"] != old_state or
                         (old_net is not None and fresh.get("net") is not None
-                         and abs(fresh["net"] - old_net) > CONFLICT_TOLERANCE)):
+                         and abs(fresh["net"] - old_net) > CONFLICT_TOLERANCE))):
                     flags.add("stored_conflict")
                 for k in _CARRY:
                     r.pop(k, None)
                     v = _typed(k, old.get(k))
                     if v is not None:
                         r[k] = v
+                if settled_halt:
+                    flags.add("exit_halt")
                 flags.add("carried")
-            elif old.get("state") in HOLDING and _num(old.get("entry_px")) is not None and (
-                    got is None or r["state"] not in HOLDING):
-                # a confirmed entry is immutable evidence: a rotated-out source cannot undo the fill
-                if r["state"] == "unfilled":
-                    flags.add("stored_conflict")
-                for k in _RESULT:
-                    r.pop(k, None)
-                r["entry_px"], r["source"] = _num(old["entry_px"]), str(old.get("source") or "none")
-                if r["exit"] is not None and r["exit"] <= last_day:
-                    r["state"] = "exit_unpriced"
-                elif _num(old.get("mark_px")) is not None and _day(old.get("marked_on")):
-                    r.update(state="open", mark_px=_num(old["mark_px"]), marked_on=_day(old["marked_on"]),
-                             gross=_num(old.get("gross")))
+            elif old_state in HOLDING and old_entry is not None:
+                if got is None or r["state"] not in HOLDING:
+                    # a confirmed entry is immutable evidence: a rotated-out source cannot undo the fill
+                    if r["state"] == "unfilled":
+                        flags.add("stored_conflict")
+                    for k in _RESULT:
+                        r.pop(k, None)
+                    r["entry_px"], r["source"] = old_entry, str(old.get("source") or "none")
+                    if r["exit"] is not None and r["exit"] <= last_day:
+                        r["state"] = "exit_unpriced"
+                    elif _num(old.get("mark_px")) is not None and _day(old.get("marked_on")):
+                        r.update(state="open", mark_px=_num(old["mark_px"]), marked_on=_day(old["marked_on"]),
+                                 gross=_num(old.get("gross")))
+                    else:
+                        r["state"] = "open_unpriced"
+                    flags.update(("entry_carried", "carried"))
                 else:
-                    r["state"] = "open_unpriced"
-                flags.update(("entry_carried", "carried"))
+                    # the fresh single-source result must agree with the stored evidence where the two overlap
+                    src = {"deep": deep, "research": research}.get(r["source"], {}).get(r["symbol"])
+                    old_mark, old_gross = _day(old.get("marked_on")), _num(old.get("gross"))
+                    if r["source"] == old.get("source") and abs(r["entry_px"] / old_entry - 1.0) > CONFLICT_TOLERANCE:
+                        flags.add("stored_conflict")       # the same source restated the entry
+                    elif src is not None and old_mark and old_gross is not None and src.close_at(old_mark) is not None \
+                            and abs((src.close_at(old_mark) / r["entry_px"] - 1.0) - old_gross) > CONFLICT_TOLERANCE:
+                        flags.add("stored_conflict")       # a different basis over the stored span
+                    if old_state == "open" and old_mark and r["state"] in ("open", "open_unpriced") and \
+                            (r.get("marked_on") is None or r["marked_on"] < old_mark):
+                        # a mark never goes back: the stored pair (one source, one basis) stands
+                        for k in _RESULT:
+                            r.pop(k, None)
+                        r.update(state="open", source=str(old.get("source") or "none"), entry_px=old_entry,
+                                 mark_px=_num(old.get("mark_px")), marked_on=old_mark, gross=old_gross)
+                        flags.add("carried")
         if r["state"] in HOLDING:
             end = min(last_day, r["exit_formation"] or last_day)
             r["weeks_held"] = sum(1 for f in fdates if r["formation"] < f <= end)
-        if r.get("gross") is not None and r.get("net") is None:
+        if r.get("gross") is not None and not (r["state"] in FINAL and "carried" in flags and r.get("net") is not None):
             r["net"] = (1.0 + r["gross"]) * (1.0 - cost) / (1.0 + cost) - 1.0
         if r.get("net") is not None and r.get("marked_on"):
             closed = r["state"] == "closed"
@@ -618,9 +681,9 @@ def universe_rank(recs: Sequence[Dict[str, Any]], returns: Dict[str, Dict[str, O
             reasons[why] = reasons.get(why, 0) + 1
             continue
         vals = [v for v in pool.values() if v is not None]
-        g = r["gross"]
-        below = sum(1 for v in vals if v < g - 1e-12)
-        same = sum(1 for v in vals if abs(v - g) <= 1e-12)
+        g = pool[r["symbol"]]                          # the matched value itself: a pick can never beat its own entry
+        below = sum(1 for v in vals if v < g)
+        same = sum(1 for v in vals if v == g)
         p = (below + 0.5 * same) / len(vals)
         med = statistics.median(vals)
         r.update(universe_status="ranked", universe_percentile=p, universe_excess=g - med, universe_median=med)
@@ -660,10 +723,15 @@ v AS (
   FROM `{p}.{d}.v_universe` v
   WHERE v.source_page IN ('Global_Markets', 'Market_Leaders') AND v.snapshot_date >= DATE '{FIRST_FORMATION}'
     AND ENDS_WITH(v.symbol, '.US')
-  QUALIFY ROW_NUMBER() OVER (PARTITION BY v.source_page, v.symbol, v.captured_at ORDER BY v.snapshot_date DESC) = 1),
+  QUALIFY RANK() OVER (PARTITION BY v.source_page, v.symbol, v.captured_at ORDER BY v.snapshot_date DESC) = 1),
+vv AS (
+  SELECT source_page, symbol, captured_at,
+    COUNT(DISTINCT FORMAT('%s|%t|%t', asset_class, current_price, avg_volume_30d)) > 1 AS conflict,
+    LOGICAL_AND(asset_class = 'EQUITY' AND current_price > 0 AND avg_volume_30d * current_price >= {LIQUIDITY_USD:.0f}) AS ok
+  FROM v GROUP BY source_page, symbol, captured_at),
 u AS (
-  SELECT DISTINCT f.formation, f.entry, f.exit_day, v.symbol FROM f JOIN v ON v.source_page = f.page AND v.captured_at = f.captured_at
-  WHERE v.asset_class = 'EQUITY' AND v.current_price > 0 AND v.avg_volume_30d * v.current_price >= {LIQUIDITY_USD:.0f}),
+  SELECT DISTINCT f.formation, f.entry, f.exit_day, vv.symbol FROM f JOIN vv ON vv.source_page = f.page AND vv.captured_at = f.captured_at
+  WHERE vv.ok AND NOT vv.conflict),
 deep AS (
   SELECT symbol, date, open, close, adj_close, volume FROM `{p}.{d}.symbol_bars_daily` WHERE date IN ({days})
   QUALIFY ROW_NUMBER() OVER (PARTITION BY symbol, date ORDER BY captured_at DESC) = 1),
@@ -1059,6 +1127,8 @@ def last_complete(query: Callable[[str], List[Dict[str, Any]]], p: str, d: str
     if not runs:
         return None, []
     run = runs[0]
+    if sum(1 for r in runs if str(r.get("run")) == str(run["run"])) != 1:
+        raise Stop("the last recorded run has more than one run row: reconcile it; nothing is measured on top of it")
     eps = [e for e in query(sql_run_episodes(p, d, str(run["run"]))) if str(e.get("run")) == str(run["run"])]
     why = verify_run(run, eps)
     if why is not None:
@@ -1097,7 +1167,9 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             for table, spec in ((TABLE_RUNS, SPEC_RUNS), (TABLE_EPISODES, SPEC_EPISODES)):
                 asd.ensure_table(session, project, dataset, table, spec=spec)
             prior, prior_eps = last_complete(query, project, dataset)
-        elif cs.table_present(session, project, dataset, TABLE_RUNS) and cs.table_present(session, project, dataset, TABLE_EPISODES):
+        elif cs.table_present(session, project, dataset, TABLE_RUNS):
+            if not cs.table_present(session, project, dataset, TABLE_EPISODES):
+                raise Stop("runs are recorded but the episode table is missing: reconcile it")
             prior, prior_eps = last_complete(query, project, dataset)
         else:
             prior, prior_eps = None, []
@@ -1124,6 +1196,9 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         ids = [r["episode_id"] for r in recs]
         if len(ids) != len(set(ids)):
             raise Stop("duplicate episode ids")
+        gone = set(stored) - set(ids)
+        if gone:                                                   # a new run never drops a committed episode silently
+            raise Stop(f"{len(gone)} committed episode(s) would disappear from the ledger: reconcile; nothing is written")
         pinned = {f: v["eligible"] for f, v in frozen.items() if v.get("eligible")}
         universe = None
         if args.universe:
