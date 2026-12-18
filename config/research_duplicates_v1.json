@@ -1,0 +1,32 @@
+{
+  "name": "research_duplicates",
+  "version": "1.0.0",
+  "status": "proposed - to be frozen on ChatGPT's agreement, before any historical formation is processed",
+  "registered": "2026-12-18",
+  "rulings": "ChatGPT, 18 Dec 2026: Q1 unlinked byte-identical duplicates - quarantine both sides of a sufficiently established overlapping duplicate candidate until resolved, propagated through verified links; B (count once, alphabetical) and C (as is) as separate sensitivities only; withhold clearance where the unresolved identity could change membership. Q2 the exact duplicate screen below, versioned prospectively.",
+  "why": "Read-only screen of 18 Dec 2026 (tier 1, close >= 5, single-day dollar volume as a proxy): on 2008-06-30, 2014-06-30, 2019-06-28 and 2024-06-28, 29, 42, 24 and 11 groups of codes with byte-identical bars held two or more top-1500 seats (32, 45, 27 and 11 extra seats); identity's ISIN grouping covers only part of them (a code without ISIN, or two ISINs). One security counted twice takes two seats and double-weights itself in an equal-weight book.",
+  "screen": {
+    "when": "at each formation of research_volume (the last stored SPY session of each month, December 2004 to October 2026), separately for MAIN and WIDE",
+    "pairs": "two different securities of the identity publication (never two codes already one security)",
+    "eligible": "both securities individually pass every non-ranking eligibility rule of registry 1.0.4 track_b at the formation: a valid observation on the formation date, at least 253 valid observations up to it, close as traded >= 5.00 USD on it, a valid observation on at least 50 of the 63 sessions ending at it",
+    "window": "the 63 stored SPY sessions ending at the formation date",
+    "observation": "each security's observation of a session as research_volume picks it (its canonical or sole code, else a duplicate combined across a verified bridge, inside the episode dates)",
+    "compare": "raw open, high, low and close and the provider's stored volume, as exact stored numeric values (FLOAT64 equality; no tolerance)",
+    "shared": "a session on which both securities have a valid observation",
+    "exact_duplicate_candidate": "every shared observation is equal in all five values, the formation date is shared, and at least 37 sessions are shared",
+    "priority": {"high": "50 to 63 shared sessions", "review": "37 to 49 shared sessions (two names trading on at least 50 of the same 63 sessions can share as few as 37)"},
+    "not_a_candidate": ["one mismatching shared observation (it removes the exact-duplicate classification; it does not invalidate other identity evidence)", "fewer than 37 shared sessions", "an isolated matching day"]
+  },
+  "treatment": {
+    "primary": "A (Q1): both securities of every exact duplicate candidate pair, and every security joined to them by such pairs at the same formation (the connected component), are quarantined at that formation: no liquidity figure, never ranked, never given zero; they are contenders, so the formation's membership is not clear while any remains.",
+    "propagation": "through verified links: a quarantined security's linked codes are the same security and carry its state",
+    "resolution": "an identity publication that links the two (a verified ISIN match, or an official notice consumed by identity) makes them one security; until then the quarantine stands",
+    "never": ["listing status or delisting known later", "observations after the formation date", "a representative chosen by later information", "summing volumes"]
+  },
+  "sensitivities": {
+    "B": "each component counted once, represented by its alphabetically first canonical code - reported apart, never published as membership",
+    "C": "as is (every code its own seat) with the number of extra seats - reported apart, never published as membership"
+  },
+  "report": ["candidate pairs and components per formation and universe, by priority", "quarantined securities and the members they could displace", "the B and C sensitivities as counts", "no symbol or ISIN in logs"],
+  "tests_required": ["missing-ISIN pair", "conflicting-ISIN pair", "two otherwise eligible names with exactly 37 shared observations", "a one-day coincidence", "an isolated mismatch", "a chain A-B-C with an A-C mismatch", "an earlier alias retained by the vendor", "a gap longer than 60 days", "reuse of one ticker by a new issuer", "price-history continuity tested independently of legal identity"]
+}
