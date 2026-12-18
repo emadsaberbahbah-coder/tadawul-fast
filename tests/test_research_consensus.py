@@ -311,9 +311,10 @@ def test_k5_a_read_back_that_differs(monkeypatch, tmp_path, table, fault):
 
 
 def test_k5_bytes_whose_digest_column_disagrees(monkeypatch, tmp_path):
+    # review of f414424d, R3: the bytes are unpacked from the single checked read, so the fault is injected there
     arc = Archive()
     arc.tamper = lambda t, rows: [dict(r, body_sha256="0" * 64) for r in rows] \
-        if t == rc.TABLE_SNAPS and rows and "body_gz_b64" in rows[0] and len(arc.sql) > 2 else rows
+        if t == rc.TABLE_SNAPS and rows and len(arc.sql) == 1 else rows
     code, _, arc = run(monkeypatch, tmp_path, Opener(Resp(200, body([rec()]))), "--write", arc=arc)
     assert code == 1 and rc.TABLE_RUNS not in [t for t, _ in arc.loads]
 
@@ -343,3 +344,62 @@ def test_k5_the_read_back_selects_only_its_run():
     assert "WHERE x.consensus_run = 'rc-20261219T031705Z-0123abcd'" in sql
     assert "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', x.retrieved_at, 'UTC')" in sql
     assert "CAST(x.window_from AS STRING)" in sql
+
+
+# --------------------------------------------------------------------------- K6 (review of f414424d)
+@pytest.mark.parametrize("headers,ok", [
+    ({"Transfer-Encoding": "chunked"}, True),                          # framed by http.client to the last chunk
+    ({"Transfer-Encoding": "chunked", "Content-Length": "5"}, False),  # two framings: ambiguous
+    ({"Transfer-Encoding": "gzip, chunked"}, False),
+    ({}, False),                                                        # no framing at all
+])
+def test_k6_framing(headers, ok):
+    got = rc.fetch(rc.public_url(START, END), Opener(Resp(200, body([rec()]), headers)), lambda: NOW)
+    assert got["ok"] is ok
+
+
+def test_k6_two_lengths_are_refused():
+    class Twice(dict):
+        def items(self):
+            n = str(len(body([rec()])))
+            return [("Content-Length", n), ("Content-Length", n)]
+    got = rc.fetch(rc.public_url(START, END), Opener(Resp(200, body([rec()]), Twice())), lambda: NOW)
+    assert not got["ok"]
+
+
+def test_k6_a_chunked_stream_cut_short_is_refused():
+    from http.client import IncompleteRead
+
+    class Cut(Resp):
+        def read(self, n=-1):
+            raise IncompleteRead(self._data[:10])
+    got = rc.fetch(rc.public_url(START, END), Opener(Cut(200, body([rec()]), {"Transfer-Encoding": "chunked"})),
+                   lambda: NOW)
+    assert not got["ok"] and got["body"] == b""
+
+
+@pytest.mark.parametrize("form", ["raw", "quoted", "parameter", "escaped_key"])
+def test_k6_the_credential_in_any_form_is_refused(form):
+    import urllib.parse
+    if form == "raw":
+        data = body([rec(currency=KEY)])
+    elif form == "quoted":                                            # a key with characters a URL encodes
+        special = "k+y/0=="
+        data = body([rec(currency=urllib.parse.quote(special, safe=""))])
+        assert special.encode() not in data and rc.carries_secret(data, special)
+        data = body([rec(currency=urllib.parse.quote(KEY, safe=""))])
+    elif form == "parameter":
+        data = body([rec(currency="see ?API_TOKEN=masked")])
+    else:
+        data = body([dict(rec(), **{KEY: 1})]).replace(KEY.encode(), ("\\u%04x" % ord(KEY[0]) + KEY[1:]).encode())
+        assert KEY.encode() not in data
+    assert rc.carries_secret(data, KEY)
+    assert not rc.carries_secret(body([rec()]), KEY)
+
+
+def test_k6_digest_keeps_null_apart_from_empty_and_requires_every_field():
+    a = rc.rows_digest([{"x": None}], ("x",))
+    assert a != rc.rows_digest([{"x": ""}], ("x",)) and a == rc.rows_digest([{"x": None}], ("x",))
+    assert rc.rows_digest([{"x": 7}], ("x",)) == rc.rows_digest([{"x": "7"}], ("x",))     # a REST number
+    with pytest.raises(rc.Stop):
+        rc.rows_digest([{}], ("x",))
