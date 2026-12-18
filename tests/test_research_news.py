@@ -84,7 +84,11 @@ class World:
         if "research_symbols" in sql:
             return [{"list_id": LIST, "symbol": s} for s in self.symbols]
         if "SELECT DISTINCT x.item_id, x.revision_id" in sql:
-            return [dict(k) for k in self.known]
+            return [dict(k, news_run="rn2-known") for k in self.known]
+        if "SELECT r.news_run, r.report, r.report_sha256" in sql:
+            runs = [{k: r[k] for k in ("news_run", "report", "report_sha256")}
+                    for t, rs in self.loads if t == rn.TABLE_RUNS for r in rs]
+            return runs + [{"news_run": "rn2-known", "report": "{}", "report_sha256": rn.rc.sha_text("{}")}]
         if "SUM(x.calls)" in sql:
             day = sql.split("DATE '")[1].split("'")[0]
             return [{"reserved": str(sum(r["calls"] for t, rs in self.loads if t == rn.TABLE_BUDGET for r in rs
@@ -461,7 +465,8 @@ def test_g5_a_long_retry_after_ends_the_name_without_waiting():
     def opener(req, timeout):
         return Resp(429, b"busy", {"Retry-After": "3600", "Content-Length": "4"})
     r = rn.collect_name("ZQA.US", KEY, "2026-12-18", "2026-12-19", opener, slept.append, lambda: NOW, rn.Extra(100))
-    assert r["status"] == "failed" and len(r["attempts"]) == 1 and not slept and "Retry-After" in r["reason"]
+    assert r["status"] == "failed" and len(r["attempts"]) == 1 and not slept and "pause" in r["reason"]
+    assert r["attempts"][0]["retry_after_s"] == 3600
 
 
 def test_g6_the_throttle_spaces_requests_and_honours_a_hold():
@@ -476,3 +481,34 @@ def test_g6_the_throttle_spaces_requests_and_honours_a_hold():
     t2.hold(37)
     t2.wait()
     assert slept == [37.0]
+
+
+def test_g7_no_column_is_a_reserved_word_of_googlesql():
+    reserved = {"all", "and", "any", "array", "as", "asc", "assert_rows_modified", "at", "between", "by", "case",
+                "cast", "collate", "contains", "create", "cross", "cube", "current", "default", "define", "desc",
+                "distinct", "else", "end", "enum", "escape", "except", "exclude", "exists", "extract", "false",
+                "fetch", "following", "for", "from", "full", "group", "grouping", "groups", "hash", "having", "if",
+                "ignore", "in", "inner", "intersect", "interval", "into", "is", "join", "lateral", "left", "like",
+                "limit", "lookup", "merge", "natural", "new", "no", "not", "null", "nulls", "of", "on", "or", "order",
+                "outer", "over", "partition", "preceding", "proto", "qualify", "range", "recursive", "respect",
+                "right", "rollup", "rows", "select", "set", "some", "struct", "tablesample", "then", "to", "treat",
+                "true", "unbounded", "union", "unnest", "using", "when", "where", "window", "with", "within"}
+    assert not [f["name"] for s in rn.SCHEMAS.values() for f in s if f["name"].lower() in reserved]
+
+
+def test_g8_a_duplicated_or_unverified_manifest_is_no_proof():
+    good = {"news_run": "rn2-a", "report": "{}", "report_sha256": rn.rc.sha_text("{}")}
+    assert rn.valid_runs([good]) == {"rn2-a"}
+    assert rn.valid_runs([good, dict(good)]) == set()
+    assert rn.valid_runs([dict(good, report_sha256="0" * 64)]) == set()
+
+
+def test_g9_a_second_run_spends_what_the_first_left(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]}, symbols=("ZQA.US", "ZQB.US"),
+              user={"dailyRateLimit": 200, "apiRequests": 0, "apiRequestsDate": "2026-12-19"})
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0                   # ceiling 20: reserves 20, spends 10
+    assert sum(r["calls"] for r in rows(w, rn.TABLE_BUDGET)) == 10
+    w.user = {"dailyRateLimit": 200, "apiRequests": 10, "apiRequestsDate": "2026-12-19"}
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0                   # the remaining 10: two more names
+    assert sum(u.startswith(rn.NEWS_URL) for u in w.urls) == 4
+    assert sum(r["calls"] for r in rows(w, rn.TABLE_BUDGET)) == 20

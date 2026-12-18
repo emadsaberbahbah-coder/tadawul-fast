@@ -128,7 +128,8 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
                     _f("attempt", _I, "REQUIRED", "1-based attempt"),
                     _f("url", _S, "REQUIRED", "the address, no key"), _f("http", _I, "NULLABLE", "HTTP status"),
                     _f("outcome", _S, "REQUIRED", "accepted or why not"),
-                    _f("retry_after", _S, "NULLABLE", "the provider's Retry-After, as given"),
+                    _f("retry_after_s", _I, "NULLABLE", "the provider's Retry-After as validated seconds (never its text)"),
+                    _f("complete", _B, "REQUIRED", "accepted, nothing rejected, within the limit and not a replay"),
                     _f("response_bytes", _I, "NULLABLE", "length of the accepted answer"),
                     _f("response_sha256", _S, "NULLABLE", "SHA-256 of the accepted answer (its bytes are not kept)"),
                     _f("returned", _I, "NULLABLE", "entries in the accepted answer"),
@@ -196,7 +197,7 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
                    _f("entry", _S, "REQUIRED", "reserve | release"),
                    _f("calls", _I, "REQUIRED", "provider calls: + reserved, - released"),
                    _f("recorded", _B, "REQUIRED", "the run was asked to record its evidence"),
-                   _f("at", _T, "REQUIRED", "when the entry was written")],
+                   _f("entered_at", _T, "REQUIRED", "when the entry was written")],
 }
 PARTITION = {TABLE_SOURCES: None, TABLE_FETCHES: "retrieved_at", TABLE_ITEMS: "first_seen_at", TABLE_MATCHES: None,
              TABLE_CLUSTERS: None, TABLE_COVERAGE: "collection_date", TABLE_RUNS: None, TABLE_BUDGET: "budget_date"}
@@ -204,7 +205,7 @@ CLUSTER = {TABLE_SOURCES: ["source_id"], TABLE_FETCHES: ["symbol"], TABLE_ITEMS:
            TABLE_CLUSTERS: ["cluster_id"], TABLE_COVERAGE: ["symbol"], TABLE_RUNS: ["list_id"],
            TABLE_BUDGET: ["news_run"]}
 FIELDS = {t: tuple(f["name"] for f in s if f["name"] != "news_run") for t, s in SCHEMAS.items()}
-TIMESTAMPS = ("decided_at", "retrieved_at", "first_seen_at", "verified_at", "started_at", "at")
+TIMESTAMPS = ("decided_at", "retrieved_at", "first_seen_at", "verified_at", "started_at", "entered_at")
 DATES = ("collection_date", "window_from", "window_to", "budget_date")
 ORDER = (TABLE_SOURCES, TABLE_FETCHES, TABLE_ITEMS, TABLE_MATCHES, TABLE_CLUSTERS, TABLE_COVERAGE)
 
@@ -256,7 +257,14 @@ def norm_title(title: str) -> str:
 
 
 def _text(v: Any) -> bool:
-    return isinstance(v, str) and not isinstance(v, rc.Num)
+    """A JSON string (not a number's text) that is valid Unicode (no unpaired surrogate)."""
+    if not isinstance(v, str) or isinstance(v, rc.Num):
+        return False
+    try:
+        v.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _link_ok(link: Any) -> Optional[str]:
@@ -278,15 +286,19 @@ def _link_ok(link: Any) -> Optional[str]:
 def _date_ok(v: Any, start: str, end: str) -> Optional[str]:
     """'second' or 'unknown' for a calendar-valid date inside the window, else None. A stamp with an offset is
     placed by its UTC date or its date as written (either inside the window keeps it)."""
-    if not (_text(v) and _STAMP.fullmatch(v)):
+    m = _STAMP.fullmatch(v) if _text(v) else None
+    if not m:
         return None
+    off = m.group(2)
+    if off and off != "Z" and (int(off[1:3]) > 14 or int(off[-2:]) > 59):
+        return None                                       # no real offset (R5 of 2570e70b)
     try:
         t = _dt.datetime.fromisoformat(v.replace("Z", "+00:00"))
-    except ValueError:
+        days = {v[:10]}
+        if t.tzinfo is not None:
+            days.add(t.astimezone(UTC).date().isoformat())
+    except (ValueError, OverflowError):
         return None
-    days = {v[:10]}
-    if t.tzinfo is not None:
-        days.add(t.astimezone(UTC).date().isoformat())
     if not any(start <= d <= end for d in days):
         return None
     return "second" if _PRECISE.fullmatch(v) else "unknown"
@@ -382,15 +394,23 @@ class Throttle:
         self.now_fn, self.sleep, self.per_minute = now_fn, sleep, per_minute
         self.times: deque = deque()
         self.until: Optional[_dt.datetime] = None
+        self.suspended = False
         self._lock = threading.Lock()
+
+    def suspend(self) -> None:
+        """A provider cooldown longer than this run waits: no further request from any name (R3 of 2570e70b)."""
+        with self._lock:
+            self.suspended = True
 
     def hold(self, seconds: float) -> None:
         with self._lock:
             t = self.now_fn() + _dt.timedelta(seconds=seconds)
             self.until = t if self.until is None or t > self.until else self.until
 
-    def wait(self) -> None:
+    def wait(self) -> bool:
         with self._lock:
+            if self.suspended:
+                return False
             now = self.now_fn()
             pause = 0.0
             if self.until is not None and now < self.until:
@@ -402,21 +422,28 @@ class Throttle:
             if pause > 0:
                 self.sleep(pause)
             self.times.append(self.now_fn())
+            return True
 
 
-def _retry_after(v: Optional[str], now: _dt.datetime) -> Optional[float]:
+def _retry_after(v: Optional[str], now: _dt.datetime) -> Optional[int]:
+    """Validated seconds (0 to 86,400) from delta-seconds or an HTTP date, else None. The header's text itself is
+    never kept (R2 of 2570e70b)."""
     if v is None:
         return None
     v = str(v).strip()
-    if v.isdigit():
-        return float(v)
-    try:
-        t = email.utils.parsedate_to_datetime(v)
-    except (TypeError, ValueError):
-        return None
-    if t.tzinfo is None:
-        t = t.replace(tzinfo=UTC)
-    return max(0.0, (t - now).total_seconds())
+    if re.fullmatch(r"[0-9]{1,6}", v):
+        secs = int(v)
+    else:
+        if not re.fullmatch(r"[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", v):
+            return None
+        try:
+            t = email.utils.parsedate_to_datetime(v)
+        except (TypeError, ValueError, IndexError):
+            return None
+        if t.tzinfo is None:
+            t = t.replace(tzinfo=UTC)
+        secs = max(0, math.ceil((t - now).total_seconds()))
+    return secs if 0 <= secs <= 86400 else None
 
 
 def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetime]) -> Dict[str, Any]:
@@ -458,7 +485,9 @@ def collect_name(symbol: str, token: str, start: str, end: str, opener: Callable
     """Every page of one name: {status, reason, attempts: [...], pages}. Coverage only for a complete, valid answer:
     a valid empty list is none_found, valid items found; an answer with no valid entry failed; valid with rejected
     entries, a page failed after the first, a full page that adds nothing, or more than MAX_PAGES full pages partial
-    (R5). Every attempt is kept (R7)."""
+    (R5). Every attempt is kept, and marked complete only when accepted, with nothing rejected, within the limit and
+    not a replay (R7, R6 of 2570e70b). The throttle is passed BEFORE the meter is charged, so a request never goes
+    out on a day its charge does not belong to (R3 of 2570e70b)."""
     attempts: List[Dict[str, Any]] = []
     seen: set = set()
     kept = rejected = pages = 0
@@ -467,36 +496,42 @@ def collect_name(symbol: str, token: str, start: str, end: str, opener: Callable
         return {"status": status, "reason": reason, "attempts": attempts, "pages": pages, "items": kept,
                 "rejected": rejected}
 
+    paused = "the provider asked this collector to pause longer than it waits"
     for page in range(MAX_PAGES):
         accepted = None
         why = "no attempt"
         for n in range(ATTEMPTS):
-            if not extra.take(first=(page == 0 and n == 0)):
-                if page == 0 and n == 0:
+            first = page == 0 and n == 0
+            if throttle is not None and not throttle.wait():
+                if first:
+                    return end_("failed", paused)
+                why += "; " + paused
+                break
+            if not extra.take(first=first):
+                if first:
                     return end_("budget_skipped", "the news budget for the day cannot reach this name")
                 why += "; no budget for another request"
                 break
             if n == 0:
                 pages += 1
-            if throttle is not None:
-                throttle.wait()
             got = fetch(news_url(token, symbol, start, end, page), opener, now_fn)
             rec = {"symbol": symbol, "page": page, "attempt": n + 1, "url": news_url(None, symbol, start, end, page),
-                   "http": got["http"], "outcome": "", "retry_after": got.get("retry_after"), "response_bytes": None,
-                   "response_sha256": None, "returned": None, "kept": None, "rejected": None, "revisions": None,
-                   "retrieved_at": got["retrieved_at"], "parsed": []}
+                   "http": got["http"], "outcome": "", "retry_after_s": _retry_after(got.get("retry_after"), now_fn()),
+                   "complete": False, "response_bytes": None, "response_sha256": None, "returned": None, "kept": None,
+                   "rejected": None, "revisions": None, "retrieved_at": got["retrieved_at"], "parsed": []}
             attempts.append(rec)
             if got["http"] == 429:
-                wait = _retry_after(got.get("retry_after"), now_fn())
+                wait = rec["retry_after_s"] if rec["retry_after_s"] is not None else 60
                 rec["outcome"] = why = "rate limited (HTTP 429)"
-                if wait is None:
-                    wait = 60.0
                 if wait > MAX_RETRY_AFTER:
-                    why += "; the provider's Retry-After is longer than this run waits"
+                    if throttle is not None:
+                        throttle.suspend()
+                    why += "; " + paused
                     break
                 if throttle is not None:
-                    throttle.hold(wait)
-                sleep(wait)
+                    throttle.hold(wait)                     # every name waits, this one included
+                else:
+                    sleep(wait)
                 continue
             if not got["ok"]:
                 rec["outcome"] = why = "not a complete HTTP 200"
@@ -506,6 +541,8 @@ def collect_name(symbol: str, token: str, start: str, end: str, opener: Callable
                     rec["outcome"] = why = bad
                 elif rc.carries_secret(got["body"], token, doc):
                     rec["outcome"] = why = "the answer carries the credential"
+                elif isinstance(doc, list) and len(doc) > PAGE:
+                    rec["outcome"] = why = "more entries than the limit asked: not the page asked for"
                 else:
                     read = parse_news(doc, symbol, start, end)
                     if "refused" in read:
@@ -513,7 +550,8 @@ def collect_name(symbol: str, token: str, start: str, end: str, opener: Callable
                     else:
                         rec.update(outcome="accepted", response_bytes=len(got["body"]),
                                    response_sha256=rc.sha_bytes(got["body"]), returned=read["returned"],
-                                   kept=len(read["items"]), rejected=read["rejected"], parsed=read["items"])
+                                   kept=len(read["items"]), rejected=read["rejected"], parsed=read["items"],
+                                   complete=read["rejected"] == 0)
                         accepted = rec
                         break
             if n + 1 < ATTEMPTS:
@@ -527,7 +565,10 @@ def collect_name(symbol: str, token: str, start: str, end: str, opener: Callable
         seen |= ids
         if accepted["returned"] < PAGE:
             break
+        if not accepted["kept"]:
+            break                                   # a full page with nothing valid: no further page proves more
         if not fresh:
+            accepted["complete"] = False
             return end_("partial", f"page {page + 1} repeated earlier items: paging made no progress")
     else:
         return end_("partial", f"more than {MAX_PAGES} full pages")
@@ -594,13 +635,32 @@ def sql_gap(project: str, dataset: str, list_id: str) -> str:
 
 
 def sql_known(project: str, dataset: str, day: str) -> str:
-    """R1: every revision stored by a COMMITTED run (its run row exists) up to and including `day` - durable, not a
-    window: a revision first stored long ago is still known, and an orphan of an interrupted run is not."""
+    """R1: every revision stored by a run that has a run row, up to and including `day` - durable, not a window: a
+    revision first stored long ago is still known, and an orphan of an interrupted run is not. Each row names its
+    run, so only runs whose manifest verifies (valid_runs) are trusted (R4 of 2570e70b)."""
     if not _DAY.fullmatch(day or ""):
         raise Stop("a read this script does not make")
-    return (f"SELECT DISTINCT x.item_id, x.revision_id FROM `{project}.{dataset}.{TABLE_ITEMS}` AS x "
+    return (f"SELECT DISTINCT x.item_id, x.revision_id, x.news_run FROM `{project}.{dataset}.{TABLE_ITEMS}` AS x "
             f"JOIN `{project}.{dataset}.{TABLE_RUNS}` AS r ON r.news_run = x.news_run "
             f"WHERE DATE(x.first_seen_at) <= DATE '{day}'")
+
+
+def sql_manifests(project: str, dataset: str) -> str:
+    return f"SELECT r.news_run, r.report, r.report_sha256 FROM `{project}.{dataset}.{TABLE_RUNS}` AS r"
+
+
+def valid_runs(rows: Sequence[Dict[str, Any]]) -> set:
+    """Runs with exactly ONE run row whose report matches its own SHA-256: a manifest rejected on read-back, or a
+    duplicated one, is no proof of a commit (R4 of 2570e70b)."""
+    seen: Dict[str, int] = {}
+    good = set()
+    for r in rows:
+        run = str(r.get("news_run"))
+        seen[run] = seen.get(run, 0) + 1
+        report = r.get("report")
+        if isinstance(report, str) and rc.sha_text(report) == str(r.get("report_sha256")):
+            good.add(run)
+    return {run for run in good if seen[run] == 1}
 
 
 def sql_reserved(project: str, dataset: str, day: str) -> str:
@@ -657,7 +717,7 @@ def scorecard(coverage: Sequence[Dict[str, Any]], new_items: Sequence[Dict[str, 
             "items_returned": receipts, "distinct_revisions": distinct, "new_revisions": len(new_items),
             "duplicate_rate": round(1 - distinct / receipts, 6) if receipts else None,
             "rejected_entries": sum(c.get("rejected", 0) for c in coverage),
-            "attempts": n, "failure_rate": round(sum(a["outcome"] != "accepted" for a in attempts) / n, 6) if n else None,
+            "attempts": n, "failure_rate": round(sum(not a["complete"] for a in attempts) / n, 6) if n else None,
             "unavailable": list(UNAVAILABLE)}
 
 
@@ -708,13 +768,24 @@ def run(session: Any, project: str, dataset: str, location: str, token: str, reg
         asd.ensure_table(session, project, dataset, table, spec=_spec(table))
     reserved = int(str(rq(sql_reserved(project, dataset, collection_date))[0]["reserved"]))
     budget = plan_budget(user, len(names), collection_date, reserved)
-    if budget["planned_names"] == 0:
-        raise Stop("the news budget for today is already reserved or spent: nothing is collected")
-    _ledger(session, project, dataset, location, run_id_,
-            [{"news_run": run_id_, "budget_date": collection_date, "entry": "reserve", "calls": budget["reserve"],
-              "recorded": write, "at": rc._stamp(now_fn())}], gh_run)
-    known = {(str(r["item_id"]), str(r["revision_id"])) for r in rq(sql_known(project, dataset, collection_date))} \
-        if write else set()
+    if budget["reserve"] > 0:
+        _ledger(session, project, dataset, location, run_id_,
+                [{"news_run": run_id_, "budget_date": collection_date, "entry": "reserve", "calls": budget["reserve"],
+                  "recorded": write, "entered_at": rc._stamp(now_fn())}], gh_run)
+        # R3 of 2570e70b: another invocation may have reserved between the read and this append. The day's total is
+        # read again AFTER the append; above the ceiling, this run gives its reservation back and spends nothing.
+        total = int(str(rq(sql_reserved(project, dataset, collection_date))[0]["reserved"]))
+        if total > budget["ceiling"]:
+            _ledger(session, project, dataset, location, run_id_,
+                    [{"news_run": run_id_, "budget_date": collection_date, "entry": "release",
+                      "calls": -budget["reserve"], "recorded": write, "entered_at": rc._stamp(now_fn())}], gh_run)
+            raise Stop("concurrent reservations passed the day's news ceiling: this run released its reservation "
+                       "and spent nothing")
+    known = set()
+    if write:
+        trusted = valid_runs(rq(sql_manifests(project, dataset)))
+        known = {(str(r["item_id"]), str(r["revision_id"])) for r in rq(sql_known(project, dataset, collection_date))
+                 if str(r.get("news_run")) in trusted}
     asked = names[:budget["planned_names"]]
     meter = Extra(budget["extra_calls"], first=budget["first_calls"], day=collection_date, now_fn=now_fn)
     throttle = Throttle(now_fn, sleep)
@@ -727,7 +798,7 @@ def run(session: Any, project: str, dataset: str, location: str, token: str, reg
     if unspent > 0:
         _ledger(session, project, dataset, location, run_id_,
                 [{"news_run": run_id_, "budget_date": collection_date, "entry": "release", "calls": -unspent,
-                  "recorded": write, "at": rc._stamp(now_fn())}], gh_run)
+                  "recorded": write, "entered_at": rc._stamp(now_fn())}], gh_run)
     budget.update(spent=meter.spent, released=max(0, unspent))
     decided = now_fn().astimezone(UTC)                                              # R6: after the evidence
     stamp = rc._stamp(decided)
@@ -746,7 +817,8 @@ def run(session: Any, project: str, dataset: str, location: str, token: str, reg
                 if key not in chosen or rank < chosen[key][0]:
                     chosen[key] = (rank, sym, built)
             fetches.append({"fetch_id": fid, "symbol": sym, "page": a["page"], "attempt": a["attempt"], "url": a["url"],
-                            "http": a["http"], "outcome": a["outcome"], "retry_after": a["retry_after"],
+                            "http": a["http"], "outcome": a["outcome"], "retry_after_s": a["retry_after_s"],
+                            "complete": bool(a["complete"]),
                             "response_bytes": a["response_bytes"], "response_sha256": a["response_sha256"],
                             "returned": a["returned"], "kept": a["kept"], "rejected": a["rejected"],
                             "revisions": json.dumps(revs, separators=(",", ":")) if a["outcome"] == "accepted" else None,
