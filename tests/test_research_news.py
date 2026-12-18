@@ -84,11 +84,18 @@ class World:
         if "research_symbols" in sql:
             return [{"list_id": LIST, "symbol": s} for s in self.symbols]
         if "SELECT DISTINCT x.item_id, x.revision_id" in sql:
-            return [dict(k, news_run="rn2-known") for k in self.known]
-        if "SELECT r.news_run, r.report, r.report_sha256" in sql:
-            runs = [{k: r[k] for k in ("news_run", "report", "report_sha256")}
-                    for t, rs in self.loads if t == rn.TABLE_RUNS for r in rs]
-            return runs + [{"news_run": "rn2-known", "report": "{}", "report_sha256": rn.rc.sha_text("{}")}]
+            committed = {r["news_run"] for t, rs in self.loads if t == rn.TABLE_RUNS for r in rs}
+            return [{"item_id": r["item_id"], "revision_id": r["revision_id"], "news_run": r["news_run"]}
+                    for t, rs in self.loads if t == rn.TABLE_ITEMS for r in rs if r["news_run"] in committed]
+        if "SUM(CASE WHEN x.entry" in sql:
+            day = sql.split("DATE '")[1].split("'")[0]
+            per = {}
+            for t, rs in self.loads:
+                for r in rs if t == rn.TABLE_BUDGET else ():
+                    if r["budget_date"] == day:
+                        e = per.setdefault(r["news_run"], {"news_run": r["news_run"], "reserved": 0, "closes": 0})
+                        e["reserved" if r["entry"] == "reserve" else "closes"] += r["calls"] if r["entry"] == "reserve" else 1
+            return [{k: str(v) for k, v in e.items()} for e in per.values()]
         if "SUM(x.calls)" in sql:
             day = sql.split("DATE '")[1].split("'")[0]
             return [{"reserved": str(sum(r["calls"] for t, rs in self.loads if t == rn.TABLE_BUDGET for r in rs
@@ -346,13 +353,13 @@ def test_w5_whole_run(monkeypatch, tmp_path, capsys):
 
 
 def test_w5_known_revisions_are_not_written_again(monkeypatch, tmp_path):
-    w = World(news={"ZQA.US": [[item(1), item(2)]]})
-    built = rn.item_rows(rn.parse_news(rn.rc.decode(json.dumps([item(1)]).encode())[0], "ZQA.US", "2026-12-18", "2026-12-19")["items"][0],
-                         frozenset(), "s", "t")
-    w.known = [{"item_id": built["item"]["item_id"], "revision_id": built["item"]["revision_id"]}]
-    go(monkeypatch, tmp_path, w, "--write")
-    assert [r["title"] for r in rows(w, rn.TABLE_ITEMS)] == ["Headline 2"]
-    cov = {c["symbol"]: (c["items"], c["new_items"]) for c in rows(w, rn.TABLE_COVERAGE)}
+    w = World(news={"ZQA.US": [[item(1)]]})
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0
+    w.news = {"ZQA.US": [[item(1), item(2)]]}
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0
+    assert [r["title"] for r in rows(w, rn.TABLE_ITEMS)] == ["Headline 1", "Headline 2"]
+    second = rows(w, rn.TABLE_RUNS)[-1]["news_run"]
+    cov = {c["symbol"]: (c["items"], c["new_items"]) for c in rows(w, rn.TABLE_COVERAGE) if c["news_run"] == second}
     assert cov["ZQA.US"] == (2, 1)
 
 
@@ -496,11 +503,17 @@ def test_g7_no_column_is_a_reserved_word_of_googlesql():
     assert not [f["name"] for s in rn.SCHEMAS.values() for f in s if f["name"].lower() in reserved]
 
 
-def test_g8_a_duplicated_or_unverified_manifest_is_no_proof():
-    good = {"news_run": "rn2-a", "report": "{}", "report_sha256": rn.rc.sha_text("{}")}
-    assert rn.valid_runs([good]) == {"rn2-a"}
-    assert rn.valid_runs([good, dict(good)]) == set()
-    assert rn.valid_runs([dict(good, report_sha256="0" * 64)]) == set()
+def test_g8_an_origin_run_verifies_only_whole(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]})
+    go(monkeypatch, tmp_path, w, "--write")
+    run = rows(w, rn.TABLE_RUNS)[0]["news_run"]
+    check = lambda: rn.verify_origin(w.query, "p", "d", run)  # noqa: E731
+    assert check()
+    w.loads.append((rn.TABLE_RUNS, [dict(rows(w, rn.TABLE_RUNS)[0])]))     # a duplicated manifest
+    assert not check()
+    w.loads.pop()
+    rows(w, rn.TABLE_COVERAGE)[0]["symbol"] = "ZQQ.US"                    # evidence no longer the bound list
+    assert not check()
 
 
 def test_g9_a_second_run_spends_what_the_first_left(monkeypatch, tmp_path):
@@ -512,3 +525,35 @@ def test_g9_a_second_run_spends_what_the_first_left(monkeypatch, tmp_path):
     assert go(monkeypatch, tmp_path, w, "--write")[0] == 0                   # the remaining 10: two more names
     assert sum(u.startswith(rn.NEWS_URL) for u in w.urls) == 4
     assert sum(r["calls"] for r in rows(w, rn.TABLE_BUDGET)) == 20
+
+
+def test_g10_an_open_reservation_of_another_run_counts_against_the_guard(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]}, symbols=("ZQA.US", "ZQB.US", "ZQC.US", "ZQD.US"),
+              user={"dailyRateLimit": 1000, "apiRequests": 870, "apiRequestsDate": "2026-12-19"})
+    w.loads.append((rn.TABLE_BUDGET, [{"news_run": "rn2-20261219T200000Z-00000000", "budget_date": "2026-12-19",
+                                       "entry": "reserve", "calls": 10, "recorded": True,
+                                       "entered_at": "2026-12-19T20:00:00.000000Z"}]))
+    assert go(monkeypatch, tmp_path, w, "--write")[0] == 0                   # guard 900 - 870 - 10 open = 20
+    assert sum(u.startswith(rn.NEWS_URL) for u in w.urls) == 4
+
+
+def test_g11_an_open_reservation_that_appears_after_planning_is_counted(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]}, symbols=("ZQA.US", "ZQB.US"),
+              user={"dailyRateLimit": 1000, "apiRequests": 880, "apiRequestsDate": "2026-12-19"})
+    real = w.load
+
+    def load(s, p, d, loc, table, day, rows_, run_id, **k):
+        n = real(s, p, d, loc, table, day, rows_, run_id, **k)
+        if table == rn.TABLE_BUDGET and rows_[0]["entry"] == "reserve" and len(w.loads) == 1:
+            w.loads.append((rn.TABLE_BUDGET, [dict(rows_[0], news_run="rn2-20261219T231000Z-11111111", calls=10)]))
+        return n
+    w.load = load
+    code, _ = go(monkeypatch, tmp_path, w, "--write")
+    assert code == 1 and not any(u.startswith(rn.NEWS_URL) for u in w.urls)
+
+
+def test_g12_a_run_is_closed_even_when_it_spent_its_whole_reservation(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]}, user={"dailyRateLimit": 100, "apiRequests": 0,
+                                                     "apiRequestsDate": "2026-12-19"})
+    go(monkeypatch, tmp_path, w, "--write")
+    assert [(r["entry"], r["calls"]) for r in rows(w, rn.TABLE_BUDGET)] == [("reserve", 10), ("release", 0)]

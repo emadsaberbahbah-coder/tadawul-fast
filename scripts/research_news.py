@@ -407,43 +407,55 @@ class Throttle:
             t = self.now_fn() + _dt.timedelta(seconds=seconds)
             self.until = t if self.until is None or t > self.until else self.until
 
+    def _pause(self, now: _dt.datetime) -> float:
+        pause = 0.0
+        if self.until is not None and now < self.until:
+            pause = (self.until - now).total_seconds()
+        while self.times and (now - self.times[0]).total_seconds() >= 60:
+            self.times.popleft()
+        if len(self.times) >= self.per_minute:
+            pause = max(pause, 60 - (now - self.times[0]).total_seconds())
+        return pause
+
     def wait(self) -> bool:
-        with self._lock:
-            if self.suspended:
-                return False
-            now = self.now_fn()
-            pause = 0.0
-            if self.until is not None and now < self.until:
-                pause = (self.until - now).total_seconds()
-            while self.times and (now - self.times[0]).total_seconds() >= 60:
-                self.times.popleft()
-            if len(self.times) >= self.per_minute:
-                pause = max(pause, 60 - (now - self.times[0]).total_seconds())
-            if pause > 0:
-                self.sleep(pause)
-            self.times.append(self.now_fn())
-            return True
+        """Admit one request, or False once suspended. The lock is never held while sleeping, and suspension and
+        timing are checked again after every wake (R3 of 30e27797). A clock that did not move across a sleep (a test's
+        frozen clock) is taken as the wait having been served."""
+        last: Optional[_dt.datetime] = None
+        while True:
+            with self._lock:
+                if self.suspended:
+                    return False
+                now = self.now_fn()
+                pause = self._pause(now)
+                if pause <= 0 or (last is not None and now <= last):
+                    self.times.append(now)
+                    return True
+            last = now
+            self.sleep(pause)
 
 
 def _retry_after(v: Optional[str], now: _dt.datetime) -> Optional[int]:
-    """Validated seconds (0 to 86,400) from delta-seconds or an HTTP date, else None. The header's text itself is
-    never kept (R2 of 2570e70b)."""
+    """The provider's delay in whole seconds - delta-seconds of any length, or an HTTP date - else None. The header's
+    text itself is never kept (R2 of 2570e70b); storage keeps the value only up to a day (_stored)."""
     if v is None:
         return None
     v = str(v).strip()
-    if re.fullmatch(r"[0-9]{1,6}", v):
-        secs = int(v)
-    else:
-        if not re.fullmatch(r"[A-Za-z]{3}, [0-9]{2} [A-Za-z]{3} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT", v):
-            return None
-        try:
-            t = email.utils.parsedate_to_datetime(v)
-        except (TypeError, ValueError, IndexError):
-            return None
-        if t.tzinfo is None:
-            t = t.replace(tzinfo=UTC)
-        secs = max(0, math.ceil((t - now).total_seconds()))
-    return secs if 0 <= secs <= 86400 else None
+    if re.fullmatch(r"[0-9]+", v):
+        return int(v)
+    try:
+        t = email.utils.parsedate_to_datetime(v)
+    except (TypeError, ValueError, IndexError):
+        return None
+    if t is None:
+        return None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=UTC)
+    return max(0, math.ceil((t - now).total_seconds()))
+
+
+def _stored(secs: Optional[int]) -> Optional[int]:
+    return secs if secs is not None and 0 <= secs <= 86400 else None
 
 
 def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetime]) -> Dict[str, Any]:
@@ -516,12 +528,14 @@ def collect_name(symbol: str, token: str, start: str, end: str, opener: Callable
                 pages += 1
             got = fetch(news_url(token, symbol, start, end, page), opener, now_fn)
             rec = {"symbol": symbol, "page": page, "attempt": n + 1, "url": news_url(None, symbol, start, end, page),
-                   "http": got["http"], "outcome": "", "retry_after_s": _retry_after(got.get("retry_after"), now_fn()),
+                   "http": got["http"], "outcome": "", "retry_after_s": None,
                    "complete": False, "response_bytes": None, "response_sha256": None, "returned": None, "kept": None,
                    "rejected": None, "revisions": None, "retrieved_at": got["retrieved_at"], "parsed": []}
             attempts.append(rec)
+            delay = _retry_after(got.get("retry_after"), now_fn())
+            rec["retry_after_s"] = _stored(delay)
             if got["http"] == 429:
-                wait = rec["retry_after_s"] if rec["retry_after_s"] is not None else 60
+                wait = delay if delay is not None else 60   # a long delay is never shortened (R3 of 30e27797)
                 rec["outcome"] = why = "rate limited (HTTP 429)"
                 if wait > MAX_RETRY_AFTER:
                     if throttle is not None:
@@ -579,10 +593,13 @@ def collect_name(symbol: str, token: str, start: str, end: str, opener: Callable
     return end_("found" if kept else "none_found", None)
 
 
-def plan_budget(user: Dict[str, Any], names: int, today: str, reserved: int = 0) -> Dict[str, Any]:
-    """N8 and R3: the news ceiling is BUDGET_SHARE of a VERIFIED allowance per UTC day, less what earlier runs of
-    the day reserved; the provider's total never passes PROVIDER_GUARD. Only a valid counter of an earlier day is
-    reset; a missing, impossible or future date, or a negative number, authorizes nothing."""
+def plan_budget(user: Dict[str, Any], names: int, today: str, reserved: int = 0,
+                outstanding: int = 0) -> Dict[str, Any]:
+    """N8 and R3: the news ceiling is BUDGET_SHARE of a VERIFIED allowance per UTC day, less what runs of the day
+    reserved; the provider's total never passes PROVIDER_GUARD, counting the reservations of runs still open
+    (`outstanding`, not yet in the provider's counter; a closed run's spend is in the counter and not counted again).
+    Only a valid counter of an earlier day is reset; a missing, impossible or future date, or a negative number,
+    authorizes nothing."""
     try:
         limit = int(str(user.get("dailyRateLimit")))
         used = int(str(user.get("apiRequests")))
@@ -600,12 +617,13 @@ def plan_budget(user: Dict[str, Any], names: int, today: str, reserved: int = 0)
     if counted < today:
         used = 0                                   # a verified counter of an earlier day is spent
     ceiling = int(limit * BUDGET_SHARE)
-    room = max(0, min(ceiling - max(0, reserved), int(limit * PROVIDER_GUARD) - used))
+    room = max(0, min(ceiling - max(0, reserved), int(limit * PROVIDER_GUARD) - used - max(0, outstanding)))
     planned = min(names, room // CALLS_PER_REQUEST)
     first = planned * CALLS_PER_REQUEST
     extra = min(room - first, max(EXTRA_MIN, first // 4))
     return {"allowance": limit, "used_before": used, "counter_day": counted, "ceiling": ceiling,
-            "reserved_before": reserved, "room": room, "planned_names": planned, "reserve": first + extra,
+            "reserved_before": reserved, "outstanding": outstanding, "guard": int(limit * PROVIDER_GUARD),
+            "room": room, "planned_names": planned, "reserve": first + extra,
             "first_calls": first, "extra_calls": extra, "calls_per_request": CALLS_PER_REQUEST}
 
 
@@ -645,22 +663,48 @@ def sql_known(project: str, dataset: str, day: str) -> str:
             f"WHERE DATE(x.first_seen_at) <= DATE '{day}'")
 
 
-def sql_manifests(project: str, dataset: str) -> str:
-    return f"SELECT r.news_run, r.report, r.report_sha256 FROM `{project}.{dataset}.{TABLE_RUNS}` AS r"
+def verify_origin(rq: Callable[[str], List[Dict[str, Any]]], project: str, dataset: str, run: str) -> bool:
+    """An origin run is proof of a commit only when it has ONE run row whose report matches its SHA-256, whose pins are
+    this version's, whose bound-list SHA-256 and count are those of its coverage rows, and whose digests equal every
+    evidence table of the run as read back now (R4 of 2570e70b and 30e27797)."""
+    try:
+        man = rq(sql_readback(project, dataset, TABLE_RUNS, run))
+        if len(man) != 1:
+            return False
+        m = man[0]
+        report = m.get("report")
+        if not isinstance(report, str) or rc.sha_text(report) != str(m.get("report_sha256")):
+            return False
+        if str(m.get("news_sha256")) != NEWS_SHA256 or str(m.get("sources_sha256")) != SOURCES_SHA256:
+            return False
+        digests = json.loads(str(m.get("digests")))
+        coverage: List[Dict[str, Any]] = []
+        for t in ORDER:
+            back = rq(sql_readback(project, dataset, t, run))
+            d = digests.get(t) or {}
+            if str(d.get("rows")) != str(len(back)) or d.get("sha256") != rc.rows_digest(back, FIELDS[t]):
+                return False
+            if t == TABLE_COVERAGE:
+                coverage = back
+        names = sorted(str(c.get("symbol")) for c in coverage)
+        return rc.sha_text("\n".join(names)) == str(m.get("bound_sha256")) and str(m.get("bound_names")) == str(len(names))
+    except Exception:  # noqa: BLE001 - anything unreadable is no proof
+        return False
 
 
-def valid_runs(rows: Sequence[Dict[str, Any]]) -> set:
-    """Runs with exactly ONE run row whose report matches its own SHA-256: a manifest rejected on read-back, or a
-    duplicated one, is no proof of a commit (R4 of 2570e70b)."""
-    seen: Dict[str, int] = {}
-    good = set()
-    for r in rows:
-        run = str(r.get("news_run"))
-        seen[run] = seen.get(run, 0) + 1
-        report = r.get("report")
-        if isinstance(report, str) and rc.sha_text(report) == str(r.get("report_sha256")):
-            good.add(run)
-    return {run for run in good if seen[run] == 1}
+def sql_ledger_runs(project: str, dataset: str, day: str) -> str:
+    if not _DAY.fullmatch(day or ""):
+        raise Stop("a read this script does not make")
+    return (f"SELECT x.news_run, SUM(CASE WHEN x.entry = 'reserve' THEN x.calls ELSE 0 END) AS reserved, "
+            f"SUM(CASE WHEN x.entry = 'release' THEN 1 ELSE 0 END) AS closes "
+            f"FROM `{project}.{dataset}.{TABLE_BUDGET}` AS x WHERE x.budget_date = DATE '{day}' GROUP BY x.news_run")
+
+
+def open_reservations(rows: Sequence[Dict[str, Any]], own: str) -> int:
+    """Calls reserved by OTHER runs of the day that have not closed (no release entry yet): not in the provider's
+    counter yet, so they count against the provider guard."""
+    return sum(int(str(r.get("reserved") or 0)) for r in rows
+               if str(r.get("news_run")) != own and int(str(r.get("closes") or 0)) == 0)
 
 
 def sql_reserved(project: str, dataset: str, day: str) -> str:
@@ -767,25 +811,30 @@ def run(session: Any, project: str, dataset: str, location: str, token: str, reg
     for table in (ORDER + (TABLE_RUNS, TABLE_BUDGET)) if write else (TABLE_BUDGET,):
         asd.ensure_table(session, project, dataset, table, spec=_spec(table))
     reserved = int(str(rq(sql_reserved(project, dataset, collection_date))[0]["reserved"]))
-    budget = plan_budget(user, len(names), collection_date, reserved)
+    budget = plan_budget(user, len(names), collection_date, reserved,
+                         open_reservations(rq(sql_ledger_runs(project, dataset, collection_date)), run_id_))
     if budget["reserve"] > 0:
         _ledger(session, project, dataset, location, run_id_,
                 [{"news_run": run_id_, "budget_date": collection_date, "entry": "reserve", "calls": budget["reserve"],
                   "recorded": write, "entered_at": rc._stamp(now_fn())}], gh_run)
-        # R3 of 2570e70b: another invocation may have reserved between the read and this append. The day's total is
-        # read again AFTER the append; above the ceiling, this run gives its reservation back and spends nothing.
+        # R3 of 2570e70b and 30e27797: another invocation may have reserved or spent between the reads and this
+        # append. AFTER the append, the day's ledger and a FRESH provider counter are read again: if the news total
+        # passes the ceiling, or this reservation plus the other open ones passes the provider guard, this run gives
+        # its whole reservation back and spends nothing.
         total = int(str(rq(sql_reserved(project, dataset, collection_date))[0]["reserved"]))
-        if total > budget["ceiling"]:
+        others = open_reservations(rq(sql_ledger_runs(project, dataset, collection_date)), run_id_)
+        fresh = plan_budget(user_fn(), len(names), collection_date)
+        guard_room = fresh["guard"] - fresh["used_before"] - others
+        if total > budget["ceiling"] or budget["reserve"] > guard_room:
             _ledger(session, project, dataset, location, run_id_,
                     [{"news_run": run_id_, "budget_date": collection_date, "entry": "release",
                       "calls": -budget["reserve"], "recorded": write, "entered_at": rc._stamp(now_fn())}], gh_run)
-            raise Stop("concurrent reservations passed the day's news ceiling: this run released its reservation "
-                       "and spent nothing")
-    known = set()
+            raise Stop("concurrent reservations passed the day's news ceiling or the provider guard: this run "
+                       "released its reservation and spent nothing")
+    known: Dict[Tuple[str, str], set] = {}
     if write:
-        trusted = valid_runs(rq(sql_manifests(project, dataset)))
-        known = {(str(r["item_id"]), str(r["revision_id"])) for r in rq(sql_known(project, dataset, collection_date))
-                 if str(r.get("news_run")) in trusted}
+        for r in rq(sql_known(project, dataset, collection_date)):
+            known.setdefault((str(r["item_id"]), str(r["revision_id"])), set()).add(str(r.get("news_run")))
     asked = names[:budget["planned_names"]]
     meter = Extra(budget["extra_calls"], first=budget["first_calls"], day=collection_date, now_fn=now_fn)
     throttle = Throttle(now_fn, sleep)
@@ -795,7 +844,7 @@ def run(session: Any, project: str, dataset: str, location: str, token: str, reg
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         results = dict(pool.map(one, asked))
     unspent = budget["reserve"] - meter.spent
-    if unspent > 0:
+    if budget["reserve"] > 0:                       # the run is closed: its spend is now in the provider's counter
         _ledger(session, project, dataset, location, run_id_,
                 [{"news_run": run_id_, "budget_date": collection_date, "entry": "release", "calls": -unspent,
                   "recorded": write, "entered_at": rc._stamp(now_fn())}], gh_run)
@@ -823,10 +872,21 @@ def run(session: Any, project: str, dataset: str, location: str, token: str, reg
                             "returned": a["returned"], "kept": a["kept"], "rejected": a["rejected"],
                             "revisions": json.dumps(revs, separators=(",", ":")) if a["outcome"] == "accepted" else None,
                             "retrieved_at": a["retrieved_at"]})
+    # R4 of 2570e70b and 30e27797: a known revision suppresses storage only when one of its origin runs verifies
+    # whole (manifest, pins, bound list and every evidence digest); otherwise it is stored again (recovered).
+    verified: Dict[str, bool] = {}
+    trusted = set()
+    for key in chosen:
+        for origin in sorted(known.get(key, ())):
+            if origin not in verified:
+                verified[origin] = verify_origin(rq, project, dataset, origin)
+            if verified[origin]:
+                trusted.add(key)
+                break
     items, matches, clusters, new_by = [], [], [], {}
     for key in sorted(chosen):
         _rank, sym, built = chosen[key]
-        if key in known:
+        if key in trusted:
             continue
         items.append(built["item"])
         matches.extend(built["matches"])

@@ -15,7 +15,9 @@ Review history: first head `0ea24402`. ChatGPT answered HOLD with R1–R7 and Q1
 added unchanged). Codex raised three findings, which are covered by R1, R4 and R5. Second head `2570e70b`: HOLD with
 R1–R6 and the regression file `tests/test_research_news_review_2570e70b.py` (SHA-256
 `4d119b26da2a076fef6d1bd715a07d2dd9098655dab00418f695667562e80857`, added unchanged). The ledger was approved as an eighth
-operational table, and metering dry runs was approved.
+operational table, and metering dry runs was approved. Third head `30e27797`: HOLD on R3 and R4, with the regression file
+`tests/test_research_news_review_30e27797.py` (SHA-256 `53d3aa3b614cc803c71cbcc024d7313ea90ea0baa24d1c90f0e8b3ff66a486b6`,
+added unchanged).
 
 ## What it does
 
@@ -34,13 +36,19 @@ operational table, and metering dry runs was approved.
      collection. An interrupted run keeps its reservation.
    - Dry runs are metered too.
    - Nothing is spent after UTC midnight.
-   - After its reservation, a run reads the day's total again. If concurrent reservations pass the ceiling, it gives
-     its reservation back and spends nothing.
+   - The provider guard also counts the reservations of other runs still open, which are not yet in the provider's
+     counter. A closed run's spend is already in the counter, so it is not counted again. Every run that reserved
+     writes a closing entry, even with nothing unspent.
+   - After its reservation, a run reads the day's ledger and a fresh provider counter again. If the news total passes
+     the ceiling, or its reservation plus the other open ones passes the provider guard, it gives its reservation
+     back and spends nothing.
    - With no headroom, a write run still records every bound name as `budget_skipped`.
    - Requests share a 600-per-minute throttle. The throttle is passed before the meter is charged, so a request never
      goes out after the day its charge belongs to.
-   - A provider `Retry-After` pauses every name, up to 120 s. A longer one suspends all further requests of the run.
-   - Only validated seconds are stored, never the header's text.
+   - A provider `Retry-After` (delta-seconds of any length, or an HTTP date) pauses every name, up to 120 s. A longer
+     one suspends all further requests of the run and is never shortened.
+   - The throttle never holds its lock while sleeping, and it checks suspension and timing again after every wake.
+   - Only validated seconds (up to a day) are stored, never the header's text.
 4. **Collection.** Each name is asked for the window from D−1 to D (UTC dates; a collection date is not a trading
    session). The request uses `direction=1` and offset paging. A full page of 100 is followed, up to 5 pages. Every
    attempt is its own fetch row.
@@ -67,8 +75,10 @@ operational table, and metering dry runs was approved.
    - A revision stored by a committed run (one whose run row exists) is never stored again, so its `first_seen_at`
      stays its first. The lookup is durable, not a time window.
    - Orphans of an interrupted run are not trusted.
-   - A manifest counts only as one run row whose report matches its own SHA-256. A rejected or duplicated manifest is
-     no proof of a commit.
+   - A known revision suppresses storage only when one of its origin runs verifies whole: one run row, its report
+     hash, this version's pins, a bound-list SHA-256 and count equal to its coverage rows, and every evidence digest
+     equal to the tables as read back now. Otherwise the revision is stored again (recovered). Only origin runs of
+     revisions met in the current sweep are verified.
    - `decided_at` is sampled after collection.
    - Clusters use a Unicode-aware normalised title (`title-2`).
 8. **Publication.** The order is sources, fetches, items, matches, clusters, coverage. Each table is read back and
@@ -99,12 +109,12 @@ symbol, title, link or key.
 
 ## Tests
 
-- `tests/test_research_news.py`: 49 tests.
+- `tests/test_research_news.py`: 52 tests.
 - `tests/test_research_news_review_0ea24402.py`: 37 tests from ChatGPT.
 - `tests/test_research_news_review_2570e70b.py`: 22 tests from ChatGPT.
+- `tests/test_research_news_review_30e27797.py`: 18 tests from ChatGPT.
 
-All 108 are offline. Mutation check: 55 guards were removed one at a time, and 54 were caught. The survivor is the SQL
-join to run rows in the known-revision read, which is layered behind the manifest check in Python.
+All 129 are offline. Mutation check: 68 guards were removed one at a time, and all 68 were caught.
 
 ## Rulings applied
 
