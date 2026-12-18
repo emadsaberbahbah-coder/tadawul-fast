@@ -10,8 +10,8 @@ VERSION 1.2.1  (2026-12-18)  — EVERY SHEETS REQUEST WAITS OUT THE QUOTA [SHEET
        already use: a quota answer (HTTP 429) is waited out (65 s, three times, plus jitter) on every request, and a
        READ that meets a passing conflict or server fault is tried again; a write is never repeated on anything but
        the quota answer, which Google refuses before carrying out. TFB_SHEETS_BACKOFF=off restores the plain client.
-       Nothing else changes: the planning core, the tags (idempotence reads ca.APPLIED_TAG, not the version) and the
-       workflow.
+       Each price repair and its ca_adjusted tag go in the same batch. Scan never creates a tab.
+       A register read error stops the run. Only a confirmed missing tab may be created in apply mode.
 VERSION 1.2.0  (2026-11-25)  — THE OUTCOME'S OWN RECEIPT NAMES ITS EXIT SESSION
 WHY (full audit of 25 Nov 2026): S-1 criterion 5 has read "CA UNREPAIRED" since
 Granite REIT's 3-for-1 split of 24 Nov, on ONE row: the 1W outcome of
@@ -411,13 +411,10 @@ def _open_sheet(cli: Optional[str]):
         raise SystemExit("::error::Google credentials missing.")
     creds = Credentials.from_service_account_file(
         path, scopes=["https://www.googleapis.com/auth/spreadsheets"])
+    from scripts import sheets_backoff  # noqa: PLC0415
     kw: Dict[str, Any] = {}
-    try:                                             # 1.2.1: every request waits out the Sheets quota (HTTP 429)
-        from scripts import sheets_backoff  # noqa: PLC0415
-        if sheets_backoff.backoff_on():
-            kw["http_client"] = sheets_backoff.quota_http_client()
-    except Exception:  # noqa: BLE001 - the plain client, exactly as in 1.2.0
-        kw = {}
+    if sheets_backoff.backoff_on():
+        kw["http_client"] = sheets_backoff.quota_http_client(strict_writes=True)
     return gspread.authorize(creds, **kw).open_by_key(_sheet_id(cli))
 
 
@@ -459,14 +456,15 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     sh = _open_sheet(args.sheet_id)
 
-    # actions tab (create with header if missing)
+    # Never turn a failed metadata read into a write, even after all retries.
     try:
         ws_a = sh.worksheet(ca.TAB_ACTIONS)
-    except Exception:
-        ws_a = sh.add_worksheet(title=ca.TAB_ACTIONS, rows=200,
-                                cols=len(ca.ACTIONS_HEADER))
-        ws_a.update(values=[ca.ACTIONS_HEADER], range_name="A1")
-    register = ws_a.get_all_values()
+    except Exception as exc:
+        from gspread.exceptions import WorksheetNotFound  # noqa: PLC0415
+        if not isinstance(exc, WorksheetNotFound):
+            raise
+        ws_a = None
+    register = ws_a.get_all_values() if ws_a is not None else [ca.ACTIONS_HEADER]
     today = datetime.now(timezone.utc).astimezone(_RIYADH).date()
     new_rows, held = seed_rows(seed, register, today, _now_utc())
     for h in held:
@@ -504,10 +502,24 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"  PROPOSAL {pr[0]:<10} {pr[1]} ratio={pr[3]}")
 
     if args.apply:
+        if (plan or retags) and cols.get("Notes") is None:
+            print("::error::Performance_Log is missing Notes. Cannot mark repairs safely.")
+            return 2
+        if ws_a is None:
+            ws_a = sh.add_worksheet(title=ca.TAB_ACTIONS, rows=200, cols=len(ca.ACTIONS_HEADER))
+            ws_a.update(values=[ca.ACTIONS_HEADER], range_name="A1")
         if new_rows:                                                  # 1.1.0: the register first
             ws_a.append_rows(new_rows, value_input_option="RAW")
-        updates = []
+        # One row's changes must commit together, including its idempotency tag.
+        batches: List[List[Dict[str, Any]]] = [[]]
+
+        def queue_row(cells):
+            if len(batches[-1]) + len(cells) > 50:
+                batches.append([])
+            batches[-1].extend(cells)
+
         for p in plan:
+            updates = []
             r = p["sheet_row"]
             updates.append({"range": f"{_col_letter(cols['Entry Price'])}{r}",
                             "values": [[p["entry_new"]]]})
@@ -523,12 +535,13 @@ def main(argv: Optional[List[str]] = None) -> int:
                 updates.append({"range": f"{_col_letter(cols['Notes'])}{r}",
                                 "values": [[_tag_notes(p["notes_old"],
                                                        f"{ca.APPLIED_TAG}:v{SCRIPT_VERSION}:f={p['factor']:g}")]]})
-        if cols.get("Notes") is not None:
-            for t in retags:                                          # 1.1.1: the tag 1.1.0 cut off
-                updates.append({"range": f"{_col_letter(cols['Notes'])}{t['sheet_row']}",
-                                "values": [[t["notes_new"]]]})
-        for i in range(0, len(updates), 50):
-            ws_pl.batch_update(updates[i:i + 50])
+            queue_row(updates)
+        for t in retags:
+            queue_row([{"range": f"{_col_letter(cols['Notes'])}{t['sheet_row']}",
+                        "values": [[t["notes_new"]]]}])
+        for batch in batches:
+            if batch:
+                ws_pl.batch_update(batch)
         if proposals:
             ws_a.append_rows(proposals, value_input_option="RAW")
         try:
@@ -541,7 +554,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         except Exception:
             pass
         print(f"[CA-REPAIR v{SCRIPT_VERSION}] APPLIED cells="
-              f"{len(updates)} proposal_rows={len(proposals)}")
+              f"{sum(map(len, batches))} proposal_rows={len(proposals)}")
     elif proposals or new_rows or plan or retags:
         print("  (dry-run: nothing written; re-run with --apply)")
     return 0

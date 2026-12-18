@@ -288,6 +288,7 @@ def test_t4_the_shipped_retag_file_is_the_five_mbrx_rows():
 
 def test_r2_the_workflows_base64_credentials_are_read(monkeypatch, tmp_path):
     import base64
+    monkeypatch.setenv("TFB_SHEETS_BACKOFF", "off")  # isolate credentials from the W8 transport test
     seen = {}
 
     class Creds:
@@ -320,6 +321,8 @@ def test_w1_workflow_and_ci():
     steps = [s for j in wf["jobs"].values() for s in j["steps"]]
     run = [s for s in steps if "repair_corporate_actions.py" in str(s.get("run", ""))]
     assert run and "--selftest" in str([s.get("run") for s in steps])
+    for key in ("TFB_SHEETS_BACKOFF", "TFB_SHEETS_READ_RETRY"):
+        assert wf["env"][key] == "${{ vars." + key + " || 'on' }}"
     env = run[-1]["env"]
     assert env["TFB_CA_REPAIR"] == "${{ github.event_name == 'workflow_dispatch' && inputs.mode || vars.TFB_CA_REPAIR || 'apply' }}"
     assert "tests/test_repair_corporate_actions_seed.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")

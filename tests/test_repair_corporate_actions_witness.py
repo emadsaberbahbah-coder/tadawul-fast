@@ -110,39 +110,150 @@ def test_w7_version_and_ci():
     assert "TFB_CA_WITNESS_BASIS: ${{ vars.TFB_CA_WITNESS_BASIS }}" in wf
 
 
-@pytest.mark.parametrize("switch,backoff", [("", True), ("off", False)])
-def test_w8_the_workbook_is_opened_with_the_quota_backoff_client(monkeypatch, tmp_path, switch, backoff):
-    """1.2.1 [SHEETS-BACKOFF]: run 50259207074 ended red on one HTTP 429 at its first read; the script now opens the
-    workbook with scripts/sheets_backoff's client (TFB_SHEETS_BACKOFF=off: the plain client, as 1.2.0). Offline: no
-    gspread or google-auth is needed (the lean CI job has neither)."""
-    import types
+@pytest.fixture
+def sheet_transport(monkeypatch, tmp_path):
+    """Exercise the real retry class even in lean CI. Only the network boundary is fake."""
+    from types import SimpleNamespace
     from scripts import sheets_backoff
-    seen = {}
+
+    seen = {"calls": [], "waits": [], "answers": []}
+
+    class HTTPClient:
+        def request(self, method, endpoint):
+            seen["calls"].append(method)
+            if seen["answers"]:
+                raise seen["answers"].pop(0)
+            return "book"
 
     class Client:
         def open_by_key(self, key):
             seen["key"] = key
-            return "book"
+            return seen["http"].request("get", key)
 
     def authorize(creds, **kw):
         seen["kw"] = kw
+        seen["http"] = kw.get("http_client", HTTPClient)()
         return Client()
 
-    class Creds:
-        @staticmethod
-        def from_service_account_file(path, scopes=None):
-            return object()
-
-    sa = types.ModuleType("google.oauth2.service_account")
-    sa.Credentials = Creds
-    monkeypatch.setitem(sys.modules, "gspread", types.SimpleNamespace(authorize=authorize))
-    monkeypatch.setitem(sys.modules, "google.oauth2.service_account", sa)
-    sentinel = type("QuotaBackOffHTTPClient", (), {})
-    monkeypatch.setattr(sheets_backoff, "quota_http_client", lambda: sentinel)
-    key = tmp_path / "sa.json"
-    key.write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(key))
+    http = SimpleNamespace(HTTPClient=HTTPClient)
+    creds = SimpleNamespace(from_service_account_file=lambda *a, **k: object())
+    monkeypatch.setitem(sys.modules, "gspread", SimpleNamespace(authorize=authorize, http_client=http))
+    monkeypatch.setitem(sys.modules, "gspread.http_client", http)
+    monkeypatch.setitem(sys.modules, "google.oauth2.service_account", SimpleNamespace(Credentials=creds))
+    monkeypatch.setattr(sheets_backoff, "_SLEEP", seen["waits"].append)
+    monkeypatch.setattr(sheets_backoff, "_RANDOM", lambda: 0.0)
+    monkeypatch.setenv("GOOGLE_APPLICATION_CREDENTIALS", str(tmp_path / "fake.json"))
     monkeypatch.setenv("DEFAULT_SPREADSHEET_ID", "sheet-id-for-test")
+    for key in ("TARGET_SHEET_ID", "TRACK_SHEET_ID", "TFB_SHEETS_BACKOFF", "TFB_SHEETS_READ_RETRY"):
+        monkeypatch.delenv(key, raising=False)
+    return seen
+
+
+def _fault(status, message="busy"):
+    from types import SimpleNamespace
+    err = RuntimeError(message)
+    if status is not None:
+        err.response = SimpleNamespace(status_code=status)
+    return err
+
+
+@pytest.mark.parametrize("switch", ["on", "off"])
+def test_w8_the_workbook_is_opened_with_the_quota_backoff_client(monkeypatch, sheet_transport, switch):
+    seen = sheet_transport
     monkeypatch.setenv("TFB_SHEETS_BACKOFF", switch)
-    assert rca._open_sheet(None) == "book" and seen["key"] == "sheet-id-for-test"
-    assert seen["kw"] == ({"http_client": sentinel} if backoff else {})
+    seen["answers"].append(_fault(429))
+    if switch == "on":
+        assert rca._open_sheet(None) == "book"
+        assert seen["calls"] == ["get", "get"] and seen["waits"] == [65]
+    else:
+        with pytest.raises(RuntimeError, match="busy"):
+            rca._open_sheet(None)
+        assert seen["kw"] == {} and seen["calls"] == ["get"] and not seen["waits"]
+    assert seen["key"] == "sheet-id-for-test"
+
+
+@pytest.mark.parametrize("code", [None, 409, 503, 429])
+def test_w9_only_a_proven_429_retries_a_write(sheet_transport, code):
+    seen = sheet_transport
+    rca._open_sheet(None)
+    seen["answers"].append(_fault(code, "upstream RESOURCE_EXHAUSTED"))
+    if code == 429:
+        assert seen["http"].request("post", "append") == "book"
+        assert seen["calls"] == ["get", "post", "post"] and seen["waits"] == [65]
+    else:
+        with pytest.raises(RuntimeError, match="RESOURCE_EXHAUSTED"):
+            seen["http"].request("post", "append")
+        assert seen["calls"] == ["get", "post"] and not seen["waits"]
+
+
+@pytest.mark.parametrize("mode,missing", [("--scan", True), ("--scan", False), ("--apply", False)])
+def test_w10_no_tab_creation_on_scan_or_failed_read(monkeypatch, mode, missing):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    class Missing(Exception):
+        pass
+
+    monkeypatch.setitem(sys.modules, "gspread.exceptions", SimpleNamespace(WorksheetNotFound=Missing))
+    book = _book([HDR])
+    original = book.worksheet
+
+    def worksheet(name):
+        if name == ca.TAB_ACTIONS:
+            raise Missing() if missing else _fault(429)
+        return original(name)
+
+    book.worksheet = worksheet
+    book.add_worksheet = Mock(side_effect=AssertionError("attempted to write"))
+    monkeypatch.setattr(rca, "_open_sheet", lambda cli: book)
+    if missing:
+        assert rca.main([mode]) == 0
+    else:
+        with pytest.raises(RuntimeError, match="busy"):
+            rca.main([mode])
+    book.add_worksheet.assert_not_called()
+
+
+def _nine_repairs():
+    return _book([HDR] + [rec(str(i), "RVS.US", "2026-09-24", "0.40", "0.50", "matured", "6.5",
+                              "1525.0", "WIN", "2026-10-24 21:00:00") for i in range(9)],
+                 [ca.ACTIONS_HEADER, ["RVS.US", "REVERSE_SPLIT", "2026-10-20", "20", "", "", "issuer", "", ""]])
+
+
+@pytest.mark.parametrize("lost_ack", [False, True])
+def test_w11_interrupted_batches_never_rebase_a_price_twice(monkeypatch, lost_ack):
+    import re
+    book = _nine_repairs()
+    log = book.tabs["Performance_Log"]
+    calls = []
+    cols = {rca._col_letter(i): i for i in range(len(HDR))}
+
+    def batch(cells):
+        assert 0 < len(cells) <= 50
+        calls.append(len(cells))
+        if len(calls) == 2 and not lost_ack:
+            raise TimeoutError("before commit")
+        for cell in cells:
+            col, row_no = re.fullmatch(r"([A-Z]+)([0-9]+)", cell["range"]).groups()
+            log.values[int(row_no)-1][cols[col]] = cell["values"][0][0]
+        if len(calls) == 2:
+            raise TimeoutError("lost acknowledgment")
+
+    log.batch_update = batch
+    monkeypatch.setattr(rca, "_open_sheet", lambda cli: book)
+    args = ["--apply", "--seed", "", "--retag", ""]
+    with pytest.raises(TimeoutError):
+        rca.main(args)
+    assert rca.main(args) == 0
+    assert [r[HDR.index("Entry Price")] for r in log.values[1:]] == [8.0] * 9
+    assert all(r[HDR.index("Notes")].count(ca.APPLIED_TAG) == 1 for r in log.values[1:])
+    assert len(calls) == (2 if lost_ack else 3)
+
+
+def test_w12_no_repairs_without_a_notes_column(monkeypatch):
+    book = _nine_repairs()
+    log = book.tabs["Performance_Log"]
+    log.values[0][-1] = "Other"
+    monkeypatch.setattr(rca, "_open_sheet", lambda cli: book)
+    assert rca.main(["--apply", "--seed", "", "--retag", ""]) != 0
+    assert not log.batches
