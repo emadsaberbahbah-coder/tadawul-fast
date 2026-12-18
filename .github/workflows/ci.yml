@@ -2,6 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.189 (2026-12-18) -- THE PLAN PAGE SAYS THE PICKS ARE UNPROVEN
+#
+# v1.1.189: run tests/test_tap_v1172_skill_unproven.py with the action plan's
+# suites (scripts/today_action_plan.py 1.17.2 [SKILL-UNPROVEN]: ChatGPT's P3
+# ruling of 18 Dec 2026 - the subtitle says "selection skill unproven:
+# historical and forward validation in progress"; wording only).
 # VERSION 1.1.188 (2026-12-17) -- THE PORTFOLIO EVIDENCE 1.0.1
 #
 # v1.1.188: run tests/test_portfolio_evidence.py with the research identity
@@ -2130,6 +2136,7 @@ jobs:
             tests/test_tap_v1160_exit_set.py \
             tests/test_tap_v1170_plan_caution.py \
             tests/test_tap_v1171_loss_limit_caution.py \
+            tests/test_tap_v1172_skill_unproven.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
