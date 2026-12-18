@@ -2,6 +2,11 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.200 (2026-12-18) -- EDGAR FILINGS OF EVERY FILER (CATALYST PATH 1)
+#
+# v1.1.200: run tests/test_research_catalyst_edgar.py with the research suites
+# (scripts/research_catalyst_edgar.py 1.0.0: the daily and full EDGAR indexes,
+# the complete submissions of the frozen forms, verified, kept append-only).
 # VERSION 1.1.199 (2026-12-18) -- NEWS FOR EVERY BOUND NAME (NEWS PROGRAMME N9 STEP 2)
 #
 # v1.1.199: run tests/test_research_news.py with the research suites
@@ -2171,6 +2176,7 @@ jobs:
             tests/test_research_news_review_2570e70b.py \
             tests/test_research_news_review_30e27797.py \
             tests/test_research_news_review_47b6fc8d.py \
+            tests/test_research_catalyst_edgar.py \
             tests/test_research_consensus_review_f414424d.py \
             tests/test_research_consensus_review_20d99556.py \
             tests/test_research_volume_duplicates.py \

@@ -1,0 +1,142 @@
+# =============================================================================
+# 🏛️ Research Catalyst EDGAR — official filings of every filer (catalyst path 1)
+# =============================================================================
+# VERSION 1.0.0 (2026-12-18) -- config/research_catalysts_v1.json 1.0.0
+#       (frozen), path 1, design E1-E9 as ruled by ChatGPT (APPROVED WITH
+#       AMENDMENTS): the daily master index of every business day not yet
+#       final, reconciled against the quarter's full index; for the frozen
+#       forms (8-K, 6-K, 13D, tender offers, merger proxies, S-4, 425) the
+#       complete submission of every accession - its <DOCUMENT> blocks are the
+#       inventory, the primary document and substantive exhibits kept (gzip),
+#       XBRL technical files and graphics listed. The header confirms the
+#       listing; FILER, FILED-BY and SUBJECT-COMPANY are kept apart; every
+#       ITEMS value is kept; acceptance, filing date, first seen and verified
+#       times are kept apart. DATA ONLY: it scores nothing and nothing live
+#       reads what it writes. The log and the report hold counts only.
+# WRITES: research_catalyst_index_days, research_catalyst_filings,
+#       research_catalyst_documents, then research_catalyst_runs (append
+#       only) - on the schedule, and on a dispatch only with write=true.
+# SCHEDULE: 11:17 UTC on weekdays (06:17 New York): the last 10 weekdays not
+#       yet final. A dispatch with since=YYYY-MM-DD backfills (dispatch only;
+#       the December backfill is never part of the C6 qualification).
+# RATE: SEC fair access - one request at a time, 0.2 s apart, with the
+#       declared contact (TFB_SEC_USER_AGENT); the concurrency group tfb-sec
+#       keeps SEC readers from running together.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User.
+# GATE: armed here (TFB_RESEARCH_EDGAR defaults to on); kill with the
+#       repository Variable TFB_RESEARCH_EDGAR=off.
+# =============================================================================
+name: 🏛️ Research Catalyst EDGAR
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "17 11 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Load into BigQuery? (default: no — reads and prints the counts)"
+        required: false
+        default: false
+        type: boolean
+      since:
+        description: "Backfill from this day (YYYY-MM-DD, within 120 days; empty = the last 10 weekdays)"
+        required: false
+        default: ""
+        type: string
+      max_filings:
+        description: "Read at most this many submissions (empty = all)"
+        required: false
+        default: ""
+        type: string
+
+concurrency:
+  group: tfb-sec
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  collect:
+    name: 🏛️ Collect EDGAR filings
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - name: ⬇️ Checkout
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1"
+
+      - name: 🏛️ Run the collector
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_SEC_USER_AGENT: ${{ secrets.TFB_SEC_USER_AGENT || vars.TFB_SEC_USER_AGENT }}
+          TFB_RESEARCH_EDGAR: ${{ vars.TFB_RESEARCH_EDGAR || 'on' }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+          INPUT_SINCE: ${{ github.event.inputs.since }}
+          INPUT_MAX: ${{ github.event.inputs.max_filings }}
+        run: |
+          ARGS=(--write)
+          if [[ "${EVENT_NAME}" == "workflow_dispatch" ]]; then
+            ARGS=()
+            if [[ "${INPUT_WRITE}" == "true" ]]; then
+              ARGS+=(--write)
+            else
+              echo "No write — reading, loading nothing (tick write=true to load)."
+            fi
+            if [[ -n "${INPUT_SINCE}" ]]; then
+              [[ "${INPUT_SINCE}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || { echo "::error::since must be YYYY-MM-DD"; exit 2; }
+              ARGS+=(--since "${INPUT_SINCE}")
+            fi
+            if [[ -n "${INPUT_MAX}" ]]; then
+              [[ "${INPUT_MAX}" =~ ^[0-9]{1,6}$ ]] || { echo "::error::max_filings must be a number"; exit 2; }
+              ARGS+=(--max-filings "${INPUT_MAX}")
+            fi
+          fi
+          set +e
+          python scripts/research_catalyst_edgar.py "${ARGS[@]}" 2>&1 | tee research_catalyst_edgar.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          {
+            echo "### 🏛️ Research Catalyst EDGAR"
+            echo ""
+            echo '```'
+            tail -n 40 research_catalyst_edgar.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Upload the counts-only report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: research-catalyst-edgar-${{ github.run_id }}
+          path: research_catalyst_edgar.json
+          if-no-files-found: ignore
+          retention-days: 30

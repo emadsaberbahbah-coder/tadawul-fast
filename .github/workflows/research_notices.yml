@@ -67,7 +67,7 @@ on:
         type: boolean
 
 concurrency:
-  group: ${{ github.workflow }}
+  group: tfb-sec          # shared with every SEC reader (5 requests a second in all)
   cancel-in-progress: false
 
 permissions:
