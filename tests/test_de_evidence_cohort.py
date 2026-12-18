@@ -163,14 +163,14 @@ def test_e6_demote_only_and_floor_first(monkeypatch):
     blocked = apply(investable_row(current_price=None))
     assert verdict(blocked) == ("BLOCKED", "DO_NOT_INVEST")
     assert blocked["block_reason"] == "Missing current price"
-    # the v5.81.0 floor knob is the second lever: 69.5 is INVESTABLE at 68 and WATCHLIST at 70
+    # the v5.81.0 floor knob is the second lever: 69.75 is INVESTABLE at 68 and WATCHLIST at 70
     monkeypatch.setenv("TFB_EVIDENCE_GATE", "off")
     us = investable_row(symbol="MBIN.US", forecast_confidence=.6641, overall_score=69.75)
     assert verdict(apply(us)) == ("INVESTABLE", "INVEST")
     monkeypatch.setenv("TFB_CONSERVATIVE_GATE_SCORE_FLOOR", "70")
     floor70 = apply(us)
     assert verdict(floor70) == ("WATCHLIST", "WATCH")
-    assert floor70["block_reason"].startswith("Conservative gate: overall 70 < 70")
+    assert floor70["block_reason"].startswith("Conservative gate: overall 69.75 < 70")
     # a floor-demoted Tadawul HIGH row keeps the conservative reason under enforce
     monkeypatch.setenv("TFB_EVIDENCE_GATE", "enforce")
     sr = apply(investable_row(overall_score=69.37))
@@ -192,13 +192,13 @@ def test_e7_health_surface(monkeypatch):
 def test_e8_version_and_manifest_pin():
     from core import data_engine_v2 as de
     # 2026-11-21: 5.161.0 (MARKET-HOLD + SELECTION, default off); 2026-11-23: 5.162.0 (GATE-EVIDENCE).
-    assert de.__version__ == "5.169.0"
+    assert de.__version__ == "5.169.1"
     assert de._EVIDENCE_OBSERVE_TAG == "evidence_cohort_watch"
     vd = (_REPO / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("core.data_engine_v2", "__version__", "5.169.0",' in vd
+    assert '("core.data_engine_v2", "__version__", "5.169.1",' in vd
     src = (_REPO / "core" / "data_engine_v2.py").read_text(encoding="utf-8")
     assert src.count("WHY v5.160.0 - A COHORT THAT LOSES ON MATURED RECORDS IS NOT INVESTABLE") == 1
-    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.0" in src
+    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.1" in src
 
 
 if __name__ == "__main__":

@@ -283,7 +283,7 @@ MODULES: List[Tuple[str, str, str, str]] = [
     # unit: provider unit tags carried for landed fields, fund-LKG stamp; TFB_DIVIDEND_UNITS default off).
     # 2026-12-10 (manifest pin only): 5.168.0 -> 5.169.0 ([FUND-SPREAD] the fundamentals cache window is spread
     # over the symbols so they do not all come due in one sync; TFB_EODHD_FUND_CACHE_SPREAD_PCT default 0 = off).
-    ("core.data_engine_v2", "__version__", "5.169.0", "data engine"),
+    ("core.data_engine_v2", "__version__", "5.169.1", "data engine"),
     # 2026-11-21 (manifest pin only): NEW 1.0.0 - the live condition of the
     # US / Saudi / European / Japanese / Hong Kong markets, read only by the
     # engine's [MARKET-HOLD] tier (stdlib only; reads nothing at import).
