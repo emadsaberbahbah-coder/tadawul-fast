@@ -16,11 +16,14 @@
 #       nothing, measures no return, and nothing live reads what it writes.
 #       The log, the summary and the report hold counts only - no symbol, no
 #       title, no link, no key.
-# BUDGET: 10% of the provider's verified daily allowance (read from its own
-#       counter first), and never past 90% of the allowance in total; names
-#       past the budget are recorded as budget_skipped.
-# SCHEDULE: 23:17 UTC every day (after the US close and the evening's
-#       releases). About 29,000 provider calls a run for about 5,800 names.
+# BUDGET: 10% of the provider's verified daily allowance per UTC day ACROSS
+#       runs, kept in the ledger research_news_budget (reserved and read back
+#       before the first request; dry runs are metered too), never past 90% of
+#       the allowance in total, and nothing spent after UTC midnight; names
+#       past the budget are recorded as budget_skipped. Requests share a
+#       minute throttle and honour the provider's Retry-After.
+# SCHEDULE: 21:37 UTC every day (after the US close, well before UTC
+#       midnight). About 29,000 provider calls a run for about 5,800 names.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User, and the provider's key (EODHD_API_KEY).
 # GATE: armed here (TFB_RESEARCH_NEWS defaults to on); kill with the
@@ -31,7 +34,7 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch,
 
 on:
   schedule:
-    - cron: "17 23 * * *"
+    - cron: "37 21 * * *"
   workflow_dispatch:
     inputs:
       write:
@@ -40,7 +43,7 @@ on:
         default: false
         type: boolean
       limit:
-        description: "Collect at most this many bound names (empty = all)"
+        description: "Dry runs only: collect at most this many bound names (empty = all)"
         required: false
         default: ""
         type: string
@@ -101,10 +104,11 @@ jobs:
             if [[ "${INPUT_WRITE}" == "true" ]]; then
               ARGS+=(--write)
             else
-              echo "No write — collecting, loading nothing (tick write=true to load)."
+              echo "No write — collecting, recording no evidence (the budget ledger is still charged)."
             fi
             if [[ -n "${INPUT_LIMIT}" ]]; then
               [[ "${INPUT_LIMIT}" =~ ^[0-9]{1,5}$ ]] || { echo "::error::limit must be a number"; exit 2; }
+              [[ "${INPUT_WRITE}" != "true" ]] || { echo "::error::limit is for dry runs only (a limited write would certify a subset)"; exit 2; }
               ARGS+=(--limit "${INPUT_LIMIT}")
             fi
           fi

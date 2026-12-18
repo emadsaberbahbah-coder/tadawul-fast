@@ -79,10 +79,16 @@ class World:
 
     def query(self, sql):
         self.sql.append(sql)
+        if "research_symbols" in sql and "COUNT(*)" in sql:
+            return [{"n": "0"}]
         if "research_symbols" in sql:
             return [{"list_id": LIST, "symbol": s} for s in self.symbols]
         if "SELECT DISTINCT x.item_id, x.revision_id" in sql:
             return [dict(k) for k in self.known]
+        if "SUM(x.calls)" in sql:
+            day = sql.split("DATE '")[1].split("'")[0]
+            return [{"reserved": str(sum(r["calls"] for t, rs in self.loads if t == rn.TABLE_BUDGET for r in rs
+                                         if r["budget_date"] == day))}]
         run = sql.split("x.news_run = '")[1].split("'")[0]
         table = sql.split("`p.d.")[1].split("`")[0]
         out = [{k: (str(v) if isinstance(v, int) and not isinstance(v, bool) else v) for k, v in r.items()}
@@ -163,7 +169,7 @@ def test_w0_pins_and_ci():
 # --------------------------------------------------------------------------- W1
 def test_w1_the_article_body_is_never_kept():
     doc = rn.rc.decode(json.dumps([item(1)]).encode())[0]
-    read = rn.parse_news(b"", doc)
+    read = rn.parse_news(doc, "ZQA.US", "2026-12-18", "2026-12-19")
     assert read["items"] and all("content" not in it for it in read["items"])
     built = rn.item_rows(read["items"][0], frozenset({"ZQA.US"}), "s" * 64, "2026-12-19T23:17:05.250000Z")
     assert ARTICLE not in json.dumps(built)
@@ -196,25 +202,26 @@ def test_w1_clusters_by_normalised_title():
 ])
 def test_w1_malformed_items_are_counted_not_kept(bad):
     doc = rn.rc.decode(json.dumps([dict(item(1), **bad), item(2)]).encode())[0]
-    read = rn.parse_news(b"", doc)
-    assert read["malformed"] == 1 and [it["title"] for it in read["items"]] == ["Headline 2"]
+    read = rn.parse_news(doc, "ZQA.US", "2026-12-18", "2026-12-19")
+    assert read["rejected"] == 1 and [it["title"] for it in read["items"]] == ["Headline 2"]
 
 
 def test_w1_sentiment_kept_apart_and_only_as_numbers():
     doc = rn.rc.decode(json.dumps([item(1, sentiment={"polarity": "high"})]).encode())[0]
-    assert rn.parse_news(b"", doc)["items"][0]["sentiment"] is None
+    assert rn.parse_news(doc, "ZQA.US", "2026-12-18", "2026-12-19")["items"][0]["sentiment"] is None
     doc = rn.rc.decode(json.dumps([item(1)]).encode())[0]
-    assert rn.parse_news(b"", doc)["items"][0]["sentiment"] == {"neg": "0.1", "neu": "0.8", "polarity": "0.5", "pos": "0.1"}
+    assert rn.parse_news(doc, "ZQA.US", "2026-12-18", "2026-12-19")["items"][0]["sentiment"] == {"neg": "0.1", "neu": "0.8", "polarity": "0.5",
+                                                                  "pos": "0.1"}
 
 
 def test_w1_not_a_list_is_refused():
-    assert "refused" in rn.parse_news(b"", {"items": []})
+    assert "refused" in rn.parse_news({"items": []}, "ZQA.US", "2026-12-18", "2026-12-19")
 
 
 # --------------------------------------------------------------------------- W2
 def collect(world, sym, extra=10**6):
     return rn.collect_name(sym, KEY, "2026-12-18", "2026-12-19", world.opener, lambda s: None, lambda: NOW,
-                           rn.Extra(extra))
+                           rn.Extra(extra, first=rn.CALLS_PER_REQUEST))
 
 
 def test_w2_found_and_none_found():
@@ -227,17 +234,18 @@ def test_w2_full_pages_are_followed_then_partial():
     full = [item(i) for i in range(rn.PAGE)]
     w = World(news={"ZQA.US": [full, [item(500)]]})
     r = collect(w, "ZQA.US")
-    assert r["status"] == "found" and len(r["pages"]) == 2
-    w = World(news={"ZQA.US": [full] * (rn.MAX_PAGES + 1)})
+    assert r["status"] == "found" and r["pages"] == 2 and r["items"] == rn.PAGE + 1
+    w = World(news={"ZQA.US": [[item(p * 1000 + i) for i in range(rn.PAGE)] for p in range(rn.MAX_PAGES + 1)]})
     r = collect(w, "ZQA.US")
-    assert r["status"] == "partial" and len(r["pages"]) == rn.MAX_PAGES
+    assert r["status"] == "partial" and r["pages"] == rn.MAX_PAGES and "more than" in r["reason"]
 
 
 def test_w2_a_failed_page_fails_the_name_and_a_retry_recovers():
     w = World(news={"ZQA.US": [[item(1)]]})
     w.fail[("ZQA.US", 0)] = 1
     r = collect(w, "ZQA.US")
-    assert r["status"] == "found" and r["pages"][0]["attempts"] == 2
+    assert r["status"] == "found" and len(r["attempts"]) == 2
+    assert [a["outcome"] for a in r["attempts"]] == ["not a complete HTTP 200", "accepted"]
     w.fail[("ZQA.US", 0)] = 5
     r = collect(w, "ZQA.US")
     assert r["status"] == "failed" and r["reason"] == "not a complete HTTP 200"
@@ -250,7 +258,7 @@ def test_w2_no_extra_budget_means_no_retry_and_no_further_page():
     w = World(news={"ZQA.US": [[item(1)]]})
     w.fail[("ZQA.US", 0)] = 1
     r = collect(w, "ZQA.US", extra=0)
-    assert r["status"] == "failed" and r["pages"][0]["attempts"] == 1
+    assert r["status"] == "failed" and len(r["attempts"]) == 1 and "budget" in r["reason"]
 
 
 def test_w2_an_answer_carrying_the_key_is_refused():
@@ -281,7 +289,8 @@ def test_w3_names_past_the_budget_are_budget_skipped(monkeypatch, tmp_path):
     assert code == 0
     cov = {c["symbol"]: c["status"] for c in rows(w, rn.TABLE_COVERAGE)}
     assert cov == {"ZQA.US": "found", "ZQB.US": "none_found", "ZQC.US": "budget_skipped"}
-    assert rep["budget"]["spent"] == 10
+    assert json.loads(rows(w, rn.TABLE_RUNS)[0]["budget"])["spent"] == 10
+    assert sum(r["calls"] for r in rows(w, rn.TABLE_BUDGET)) == 10                # the day's ledger
 
 
 # --------------------------------------------------------------------------- W4
@@ -310,7 +319,8 @@ def test_w5_whole_run(monkeypatch, tmp_path, capsys):
     w = World(news={"ZQA.US": [[item(1), shared]], "ZQB.US": [[shared]]})
     code, rep = go(monkeypatch, tmp_path, w, "--write")
     assert code == 0 and rep["recorded"] and rep["news_run"].startswith("rn2-20261219T231705Z-")
-    assert [t for t, _ in w.loads] == list(rn.ORDER) + [rn.TABLE_RUNS]
+    assert [t for t, _ in w.loads if t != rn.TABLE_BUDGET] == list(rn.ORDER) + [rn.TABLE_RUNS]
+    assert w.loads[0][0] == rn.TABLE_BUDGET and w.loads[0][1][0]["entry"] == "reserve"   # metered before
     items = rows(w, rn.TABLE_ITEMS)
     assert len(items) == 2                                                    # the shared story once
     assert {c["symbol"]: (c["status"], c["items"], c["new_items"]) for c in rows(w, rn.TABLE_COVERAGE)} == {
@@ -333,7 +343,7 @@ def test_w5_whole_run(monkeypatch, tmp_path, capsys):
 
 def test_w5_known_revisions_are_not_written_again(monkeypatch, tmp_path):
     w = World(news={"ZQA.US": [[item(1), item(2)]]})
-    built = rn.item_rows(rn.parse_news(b"", rn.rc.decode(json.dumps([item(1)]).encode())[0])["items"][0],
+    built = rn.item_rows(rn.parse_news(rn.rc.decode(json.dumps([item(1)]).encode())[0], "ZQA.US", "2026-12-18", "2026-12-19")["items"][0],
                          frozenset(), "s", "t")
     w.known = [{"item_id": built["item"]["item_id"], "revision_id": built["item"]["revision_id"]}]
     go(monkeypatch, tmp_path, w, "--write")
@@ -357,10 +367,12 @@ def test_w5_a_read_back_that_differs_leaves_no_run_row(monkeypatch, tmp_path, ta
         assert rn.TABLE_RUNS not in [t for t, _ in w.loads]
 
 
-def test_w5_without_write_nothing_is_loaded(monkeypatch, tmp_path):
+def test_w5_without_write_only_the_ledger_is_charged(monkeypatch, tmp_path):
     w = World(news={"ZQA.US": [[item(1)]]})
     code, rep = go(monkeypatch, tmp_path, w)
-    assert code == 0 and not rep["recorded"] and w.loads == []
+    assert code == 0 and not rep["recorded"]
+    assert {t for t, _ in w.loads} == {rn.TABLE_BUDGET}
+    assert sum(r["calls"] for r in rows(w, rn.TABLE_BUDGET)) == 15               # three names, one request each
 
 
 def test_w5_off_reads_nothing(monkeypatch, tmp_path):
@@ -374,3 +386,93 @@ def test_w5_the_read_back_selects_only_its_run():
         rn.sql_readback("p", "d", rn.TABLE_ITEMS, "rn2-x' OR TRUE --")
     with pytest.raises(rn.Stop):
         rn.sql_known("p", "d", "2026-12-16' OR 1=1 --")
+
+
+# --------------------------------------------------------------------------- review of 0ea24402 (Codex)
+def test_r1_a_returned_item_not_kept_is_never_coverage():
+    w = World(news={"ZQA.US": [[dict(item(1), tags=None)]], "ZQB.US": [[item(2, syms=("ZQB.US",)),
+                                                                        dict(item(3, syms=("ZQB.US",)), link="ftp://x")]]})
+    a, b = collect(w, "ZQA.US"), collect(w, "ZQB.US")
+    assert (a["status"], b["status"]) == ("failed", "partial")
+    assert "rejected" in a["reason"] and "rejected" in b["reason"]
+
+
+def test_r2_the_first_run_creates_the_tables_before_reading_them(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]})
+    events = []
+    real = w.query
+
+    def query(sql):
+        events.append(("read", rn.TABLE_ITEMS if rn.TABLE_ITEMS in sql else "other"))
+        return real(sql)
+    w.query = query
+    for k, v in (("TFB_BQ_PROJECT", "p"), ("TFB_BQ_DATASET", "d"), ("EODHD_API_KEY", KEY), ("TFB_RESEARCH_NEWS", "on")):
+        monkeypatch.setenv(k, v)
+    monkeypatch.setattr(rn.cs, "query_all", lambda session, project, location, sql, label=None: w.query(sql))
+    monkeypatch.setattr(rn.asd, "ensure_table", lambda s, p, d, t, spec=None: events.append(("ensure", t)))
+    monkeypatch.setattr(rn.asd, "load", w.load)
+    code = rn.main(["--out", str(tmp_path / "n.json"), "--write"], session=object(), opener=w.opener,
+                   sleep=lambda s: None, now_fn=lambda: NOW)
+    assert code == 0
+    first_items_read = events.index(("read", rn.TABLE_ITEMS))
+    assert ("ensure", rn.TABLE_ITEMS) in events[:first_items_read]
+
+
+def test_r3_a_limited_sweep_is_a_dry_run_only(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]})
+    code, rep = go(monkeypatch, tmp_path, w, "--write", "--limit", "2")
+    assert code == 1 and rep is None and not w.urls and not w.loads
+    code, rep = go(monkeypatch, tmp_path, w, "--limit", "2")
+    assert code == 0 and rep["bound"] == 2 and not rep["recorded"]
+    assert sum(u.startswith(rn.NEWS_URL) for u in w.urls) == 2
+
+
+# --------------------------------------------------------------------------- review of 0ea24402 (ChatGPT): guards
+def test_g1_a_name_reached_after_midnight_is_budget_skipped_without_a_request():
+    w = World(news={"ZQA.US": [[item(1)]]})
+    meter = rn.Extra(100, first=rn.CALLS_PER_REQUEST, day="2026-12-18", now_fn=lambda: NOW)
+    r = rn.collect_name("ZQA.US", KEY, "2026-12-18", "2026-12-19", w.opener, lambda s: None, lambda: NOW, meter)
+    assert r["status"] == "budget_skipped" and not r["attempts"] and not w.urls
+
+
+def test_g2_a_future_counter_stops_even_with_room():
+    with pytest.raises(rn.Stop, match="verified counter"):
+        rn.plan_budget({"dailyRateLimit": 400000, "apiRequests": 0, "apiRequestsDate": "2026-12-20"}, 3, "2026-12-19")
+
+
+def test_g3_a_ledger_that_does_not_read_back_stops_before_any_news_request(monkeypatch, tmp_path):
+    w = World(news={"ZQA.US": [[item(1)]]})
+    w.tamper = lambda t, out: [] if t == rn.TABLE_BUDGET else out
+    code, _ = go(monkeypatch, tmp_path, w, "--write")
+    assert code == 1 and not any(u.startswith(rn.NEWS_URL) for u in w.urls)
+
+
+def test_g4_unicode_titles_cluster_by_their_letters():
+    a = rn.item_rows({"title": "رفع التوزيعات!", "link": "https://a.example/1", "date": "x", "symbols": [],
+                      "tags": [], "sentiment": None}, frozenset(), "s", "t")
+    b = rn.item_rows({"title": "رفع  التوزيعات", "link": "https://b.example/2", "date": "x", "symbols": [],
+                      "tags": [], "sentiment": None}, frozenset(), "s", "t")
+    assert a["cluster"]["cluster_id"] == b["cluster"]["cluster_id"]
+
+
+def test_g5_a_long_retry_after_ends_the_name_without_waiting():
+    slept = []
+
+    def opener(req, timeout):
+        return Resp(429, b"busy", {"Retry-After": "3600", "Content-Length": "4"})
+    r = rn.collect_name("ZQA.US", KEY, "2026-12-18", "2026-12-19", opener, slept.append, lambda: NOW, rn.Extra(100))
+    assert r["status"] == "failed" and len(r["attempts"]) == 1 and not slept and "Retry-After" in r["reason"]
+
+
+def test_g6_the_throttle_spaces_requests_and_honours_a_hold():
+    slept = []
+    t = rn.Throttle(lambda: NOW, slept.append, per_minute=2)
+    t.wait(), t.wait()
+    assert slept == []
+    t.wait()
+    assert slept == [60.0]
+    slept.clear()
+    t2 = rn.Throttle(lambda: NOW, slept.append)
+    t2.hold(37)
+    t2.wait()
+    assert slept == [37.0]
