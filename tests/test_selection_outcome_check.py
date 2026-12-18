@@ -173,3 +173,21 @@ def test_formula_ambiguity_and_error_redaction(tmp_path, capsys):
     assert main([str(path)]) == 2
     output = capsys.readouterr()
     assert not output.out and str(path) not in output.err and "ZZTEST" not in output.err
+
+
+def test_regular_market_quote_at_the_exact_close_is_kept_and_after_close_is_not():
+    kept = run(row(1, 5, quote_kind="regular_market"), row(2, 1, yes=False))
+    assert kept["selected"]["calls"] == 1 and kept["selected"]["quote_types"] == {"regular_market": 1}
+    late = row(3, 5, quote_kind="regular_market")
+    w = json.loads(late["Notes"].split(MARKER)[1])
+    w["quote_asof"] = w["quote_asof"].replace("T21:00:00", "T21:10:00")    # inside the tracker's slack, not the close
+    late["Notes"] = "prefix | " + MARKER + " " + json.dumps(w)
+    result = run(late, row(4, 1, yes=False))
+    assert result["selected"]["calls"] == 0 and result["exclusions"]["YES"]["wrong_session"] == 1
+
+
+def test_confirmed_ledger_return_counts_as_adjusted_without_the_raw_price_check():
+    result = run(row(1, -3, roi_basis="ledger", price=200), row(2, 1, yes=False))
+    assert result["selected"]["calls"] == 1 and result["selected"]["adjusted_rows"] == 1
+    other = run(row(3, -3, roi_basis="restated", price=200), row(4, 1, yes=False))
+    assert other["selected"]["calls"] == 0 and other["exclusions"]["YES"]["unknown_return_basis"] == 1

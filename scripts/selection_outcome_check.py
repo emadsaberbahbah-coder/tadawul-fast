@@ -120,7 +120,10 @@ def read_call(row, sym, day, yes):
                 or w.get("calendar") != "XNYS" or number(w["intended_horizon_days"]) != 30):
             return "wrong_window"
         kind = w["quote_kind"]
-        if kind not in ("historical_daily_close", "source_quote"):
+        # The tracker writes regular_market for a provider quote stamped with
+        # its regularMarketTime. It is accepted only at the exact target close
+        # (checked below), never in the tracker's after-close slack.
+        if kind not in ("historical_daily_close", "source_quote", "regular_market"):
             return "unknown_quote_kind"
         # Processing date may lag. Only the quote tied to the intended close
         # belongs in this comparison. Never substitute the latest quote.
@@ -147,13 +150,14 @@ def read_call(row, sym, day, yes):
         if abs(number(w["realized_roi_pp"]) - roi) > TOLERANCE_PP:
             return "inconsistent_return"
         basis = w["roi_basis"]
-        if basis not in ("ok", "adjust"):
+        # ledger: a confirmed corporate-action ledger re-based the return.
+        if basis not in ("ok", "adjust", "ledger"):
             return "unknown_return_basis"
         # Corporate-action adjustments can legitimately differ from prints.
         if basis == "ok" and abs(100 * (price / entry - 1) - roi) > TOLERANCE_PP:
             return "inconsistent_price"
         return Call(sym, day, end, text(row["Origin Tab"]).casefold(), yes,
-                    entry, roi, kind, basis == "adjust", check_target(row, w, roi))
+                    entry, roi, kind, basis in ("adjust", "ledger"), check_target(row, w, roi))
     except (ValueError, TypeError, KeyError, OverflowError, RecursionError):
         return "invalid_witness_or_value"
 
@@ -286,7 +290,7 @@ def analyze(records):
     primary, _ = compare(rows)
     origin, common = compare(rows, extra="origin")
     return {
-        "audit_version": "1.0.0",
+        "audit_version": "1.0.1",
         "scope": "Performance_Log / .US / 1M / matured / Entry Final Action INVEST",
         "status": ("insufficient_matched_data" if not primary["selected_matched"] else
                    "partial_selected_coverage" if excluded["YES"] else "descriptive_only"),
