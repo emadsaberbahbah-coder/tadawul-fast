@@ -72,6 +72,14 @@ TFB_BQ_PROJECT, TFB_BQ_DATASET, TFB_BQ_LOCATION, TFB_RESEARCH_HISTORY,
 TFB_RESEARCH_EODHD_SHARE, TFB_RESEARCH_MAX_MINUTES, GITHUB_RUN_ID, GITHUB_SHA.
 
 v1.0.0 (2026-12-16)  new.
+v1.0.2 (2026-12-18)  two distinct unreadable fetches with stable bytes move a name to a bounded,
+                     oldest-first retry queue. A repeated error is never proof of absent history.
+                     (Run 50177819593, 17 Dec 22:55 UTC: the last 58 names were all unreadable and every
+                     run read 50 of them and stopped with exit 1. ChatGPT's review of the first fix, which
+                     settled such names for good: two identical temporary provider errors would then have
+                     hidden a recovered answer, and one receipt copied twice counted as two.) A run reads
+                     every other outstanding name first, then at most RETRY_NAMES_PER_RUN repeated ones,
+                     the longest-unattempted first; they stay outstanding until an answer can be kept.
 v1.0.1 (2026-12-17)  the volume column's description said "shares, as traded". It is the volume as the
                      provider reports it: documented as adjusted for later splits, but one documented
                      reverse split was found where it was not. The description is now ChatGPT's wording:
@@ -99,7 +107,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 import archive_market_series as ams  # same folder: the BigQuery session
 import archive_symbol_deep as asd    # same folder: table, load and provider helpers
 
-__version__ = "1.0.1"
+__version__ = "1.0.2"
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "research_history_v1.json"
 TABLE_SYMBOLS = "research_symbols"
@@ -110,6 +118,8 @@ BARS_TABLE = {"fund": TABLE_FUND_BARS, "stock": TABLE_STOCK_BARS}
 PAGE = 5000                       # rows a query page returns
 MAX_SHARE = 0.8                   # the most of the provider's day research may ever be allowed
 DONE = ("ok", "no_data")          # a fetch with one of these is not read again
+REPEAT_UNREADABLE = 2             # v1.0.2: distinct unreadable fetches, all the same bytes, that queue a name
+RETRY_NAMES_PER_RUN = 10          # v1.0.2: repeated names a run reads, after the others; scheduling only
 UTC = _dt.timezone.utc
 
 _S, _I, _B, _F = "STRING", "INTEGER", "BOOLEAN", "FLOAT"
@@ -506,6 +516,25 @@ def done_symbols(session: Any, project: str, dataset: str, location: str) -> Set
     return {(str(r["track"]), str(r["symbol"])) for r in rows}
 
 
+def repeat_unreadable(session: Any, project: str, dataset: str, location: str) -> List[Tuple[str, str]]:
+    """v1.0.2, scheduling only: (track, symbol) of every name with at least REPEAT_UNREADABLE distinct unreadable fetches
+    (by fetch_id), all with one answer SHA-256 and none missing, ordered by its latest attempt of any kind (oldest
+    first), then track and symbol. Such a name stays outstanding; it is only read after the others."""
+    _ident(project, dataset)
+    inner = (f"SELECT track, symbol, MAX(fetched_at) AS last_attempt FROM `{project}.{dataset}.{TABLE_FETCHES}` "
+             "GROUP BY track, symbol "
+             "HAVING COUNT(DISTINCT CASE WHEN status = 'unreadable' THEN fetch_id END) "
+             f">= {int(REPEAT_UNREADABLE)} "
+             "AND COUNT(DISTINCT CASE WHEN status = 'unreadable' THEN answer_sha256 END) = 1 "
+             "AND COUNTIF(status = 'unreadable' AND (answer_sha256 IS NULL OR answer_sha256 = '')) = 0")
+    n = _count(session, project, location, f"SELECT COUNT(*) AS n FROM ({inner})")
+    rows = _pages(session, project, location, inner + " ORDER BY last_attempt, track, symbol") if n else []
+    keys = [(str(r["track"]), str(r["symbol"])) for r in rows]
+    if len(keys) != n or len(set(keys)) != n:
+        raise RuntimeError("the repeated unreadable query did not return the counted set")
+    return keys
+
+
 def _append(session: Any, project: str, dataset: str, location: str, table: str,
             rows: List[Dict[str, Any]], run_id: str) -> int:
     return asd.load(session, project, dataset, location, table, None, rows, run_id,
@@ -579,8 +608,19 @@ def run(session: Any, source: Any, *, cfg: Dict[str, Any], cfg_sha: str, project
     # 2. what is left
     names = (_fund_names(cfg) if track in ("all", "funds") else []) + (stocks if track in ("all", "stocks") else [])
     done = done_symbols(session, project, dataset, location) if stored else set()
-    todo = [n for n in names if (n["track"], n["symbol"]) not in done]
-    left_before = len(todo)
+    repeated = repeat_unreadable(session, project, dataset, location) if stored else []
+    order = {key: i for i, key in enumerate(repeated)}
+    fresh, retry = [], []
+    for name in names:
+        key = (name["track"], name["symbol"])
+        if key not in done:
+            (retry if key in order else fresh).append(name)
+    retry.sort(key=lambda name: order[(name["track"], name["symbol"])])
+    left_before = len(fresh) + len(retry)
+    todo = fresh + retry[:RETRY_NAMES_PER_RUN]
+    if retry:
+        _out(f"{len(retry)} repeatedly unreadable and still outstanding, "
+             f"up to {min(len(retry), RETRY_NAMES_PER_RUN)} scheduled oldest first after {len(fresh)} other names")
     if not todo:
         _out(f"nothing left to read: {len(names)} names done")
         return 0
