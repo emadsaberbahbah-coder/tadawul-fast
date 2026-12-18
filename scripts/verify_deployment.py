@@ -491,7 +491,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # reads no live decision and changes none.
     # 2026-12-17 (same day): 1.0.0 -> 1.0.1 (the volume column's description: shares as the provider gives them,
     # adjusted for later splits, not as traded; nothing collected changes).
-    ("research_history", "1.0.1", "research history collector"),
+    ("research_history", "1.0.2", "research history collector"),
     # 2026-12-17 (new script, pinned on arrival): the reconciliation the research registry asks for before any
     # return - coverage, fetch integrity, dropped rows, bar checks, identities and split candidates, in counts,
     # with one dated row appended to research_reconciliations. Read only on the research tables; it ranks
@@ -686,7 +686,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-11 (pin only): 1.16.0 -> 1.16.1 [COVER-CONFIRMED] (an unconfirmed stop still counts as an order left on a closed position).
     # 2026-12-12 (pin only): 1.16.1 -> 1.17.0 [PLAN-CAUTION] (a buy line says what the plan's checks under test say).
     # 2026-12-13 (pin only): 1.17.0 -> 1.17.1 [PLAN-CAUTION] (the loss limit's note is a caution too).
-    ("today_action_plan", "1.17.1", "today action plan"),
+    ("today_action_plan", "1.17.2", "today action plan"),
     ("plan_archive", "1.1.1", "plan archive"),
     # 2026-12-11 (pin only): 1.4.1 -> 1.5.0 [COVER-CONFIRMED] (a stop order is cover only when its row confirms a working order with shares left).
     # 2026-12-17 (pin only): 1.5.0 -> 1.5.1 [PENDING-NOT-COVER] (a stop the broker has not yet accepted is not cover).

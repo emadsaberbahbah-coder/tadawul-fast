@@ -4,6 +4,15 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.17.2 (2026-12-18)
+  1.17.2: [SKILL-UNPROVEN] THE PAGE SAYS THE PICKS ARE NOT YET PROVEN (ChatGPT's P3 ruling, 18 Dec 2026, after the
+    owner asked at 00:58 Riyadh whether the buys earn the best return). The audit of 31 Oct-17 Dec found the buy label
+    lasts a median of two sessions and, held four weeks from each weekly formation, the 108 new buys of the three
+    closed formations ranked at a mean percentile of 0.50, 0.44 and 0.29 in their own eligible universe over the
+    same opens (14 of 108 in the top quartile). Until the registered historical and forward checks say otherwise,
+    the subtitle under the title carries one more clause: "selection skill unproven: historical and forward
+    validation in progress". Wording only: no step, tile, pick, check, gate or order changes.
+    Tests: tests/test_tap_v1172_skill_unproven.py.
 v1.17.1 (2026-12-13)
   1.17.1: [PLAN-CAUTION] THE LOSS LIMIT'S NOTE IS A CAUTION TOO (owner's review of the workbook, 13 Dec 2026).
     The first pick to carry cautions on the live page showed four of its five. The plan's loss limit under test
@@ -579,9 +588,10 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.17.1"
+__version__ = "1.17.2"
 
 UTC = _dt.timezone.utc
+SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
 TAB = "Today_Action_Plan"
 PREVIEW_TAB = "Today_Action_Plan_Preview"                    # written instead of TAB when TFB_TAP_PREVIEW is true
@@ -2973,8 +2983,8 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
     pg = _Page()
     pg.full("TODAY ACTION PLAN - %s" % day, "title", 44)
     pg.full("Built %s Riyadh · today_action_plan %s · copied from Exit_Plan, Daily_Plan, Evidence_Board and "
-            "Consistency_Check · not an order: nothing here places, changes or cancels a trade" % (stamp, __version__),
-            "sub")
+            "Consistency_Check · not an order: nothing here places, changes or cancels a trade · %s" % (
+                stamp, __version__, SKILL_UNPROVEN), "sub")
     line, alert = summary_line(d)
     pg.full(line, "alert" if alert else "summary", 30)
     if d.get("aligned"):                                            # 1.3.0: five tiles - the day at a glance
