@@ -3420,11 +3420,13 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
     if requested_symbols and page not in {_INSIGHTS_PAGE, _DICTIONARY_PAGE}:
         if engine is not None:
             # v4.3.1 [FIX-4]: now returns (results, diagnostic) tuple
-            data_map, engine_diag = await _fetch_analysis_rows(
-                engine, requested_symbols,
-                mode=(mode or ""), settings=settings, schema=spec,
-                page=page, body=merged_body,
-            )
+            data_map, engine_diag = await _receipt_candidate(
+                _producer_receipt is not None and _producer_receipt.current() is not None, "instrument",
+                _fetch_analysis_rows(
+                    engine, requested_symbols,
+                    mode=(mode or ""), settings=settings, schema=spec,
+                    page=page, body=merged_body,
+                ))
             normalized_rows: List[Dict[str, Any]] = []
             errors = 0
             for sym in requested_symbols:
@@ -3588,11 +3590,18 @@ def _receipt_query_bytes(request: Any) -> bytes:
 
 
 async def _receipt_client_gone(request: Any) -> bool:
-    """[V6-RECEIPT] Whether the ASGI server has reported the client's disconnection (never blocks)."""
+    """[V6-RECEIPT] Whether the ASGI server has reported the client's disconnection (never blocks). An explicit
+    disconnect error counts as gone; a request object without a receive channel (in-process calls) does not."""
     try:
         return bool(await request.is_disconnected())
-    except Exception:
-        return False
+    except Exception as exc:
+        try:
+            from starlette.requests import ClientDisconnect
+            if isinstance(exc, ClientDisconnect):
+                return True
+        except Exception:  # pragma: no cover - starlette ships with FastAPI
+            pass
+        return isinstance(exc, (ConnectionError, OSError))
 
 
 def _receipt_query_items(request: Any) -> List[Tuple[str, str]]:

@@ -475,7 +475,7 @@ def test_i3_scoring_is_identical_with_the_collector_and_the_stamp(clean_env, set
 def test_i3_the_captured_input_replays_to_the_recorded_output(clean_env):
     out, collector = _run_scoring(clean_env, _scored_row(), collect=True, stamp=False)
     event = collector.events[0]
-    record = json.loads(collector.inputs[event["input_sha256"]])
+    record = json.loads(collector.record("inputs", event["input_sha256"]))
     replay = scoring.compute_scores(record)
     assert pr.replay_digest(pr.encode_value(dict(replay))) == event["output_replay_sha256"]
     assert event["summary"]["overall_score"] == out["overall_score"]
@@ -1225,9 +1225,14 @@ def test_counters_record_classes_only(receipts_on, monkeypatch):
     run_golden("G1_root", "Market_Leaders", receipts_on, opt_in(ctx))
     after = pr.counters()
     assert after.get("status:ok", 0) == before.get("status:ok", 0) + 1
+    # counter names are a kind and a class, never content; the run's own new names are checked (other tests'
+    # counters, such as refused stamps, may already be present in either order)
+    new_names = set(after) - set(before)
     assert all(":" not in name or name.split(":", 1)[0] in ("status", "open_failed", "reset_failed",
                                                              "status_failed", "stamp_failed",
-                                                             "stamp_capture_failed") for name in after)
+                                                             "stamp_capture_failed", "stamp_refused")
+               for name in new_names)
+    assert all(len(name) <= 80 and "\n" not in name for name in after)
 
 
 # =============================================================================================================
@@ -1300,21 +1305,21 @@ def test_s6_equal_scores_never_borrow_another_entrys_stamp(provenance_on, monkey
     key_a = de._make_cache_key("ZQS6.US", "Global_Markets", "profile-a")
     key_b = de._make_cache_key("ZQS6.US", "Global_Markets", "profile-b")
     assert key_a != key_b and pr.scored_fields(a_row) == pr.scored_fields(b_row)
+    clock = [1000.0]
+    monkeypatch.setattr(pr, "_mono", lambda: clock[0])         # frozen before both writes
     if order == "b_then_a":
         _write(cache, key_b, b_row, stamped=True)
         _write(cache, key_a, a_row, stamped=False)
     else:
         _write(cache, key_a, a_row, stamped=False)
         _write(cache, key_b, b_row, stamped=True)
-    clock = [1000.0]
-    monkeypatch.setattr(pr, "_mono", lambda: clock[0])
+    assert pr.lookup_stamp(key_b, cache._gen[key_b]) is not None    # B has a live stamp of its own
     if order in ("a_then_b", "b_then_a", "a_while_b_live"):
         ca, a_served = _hit_alone(cache, key_a)
         assert _classify_last(ca, a_served) == "cached_unstamped" and ca.events[0]["stamp"] is None
         cb, b_served = _hit_alone(cache, key_b)
-        if order == "a_while_b_live":
-            # B's stamp is live (written before the clock seam froze), but it belongs to B's generation only
-            assert _classify_last(cb, b_served) in ("cached_stamped", "cached_unstamped")
+        # B's live stamp belongs to B's generation only, and resolves B
+        assert _classify_last(cb, b_served) == "cached_stamped"
         ca2, a_again = _hit_alone(cache, key_a)
         assert _classify_last(ca2, a_again) == "cached_unstamped"
         # A and B served in ONE request: two serves with different evidence never resolve

@@ -13459,7 +13459,11 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             elif _PR_STAMP_ON:
                 _pr_in = _producer_receipt.capture_for_stamp(row)
             patch = _scoring_compute_scores(row)
-            _pr_seq = _pr_c.scoring(row, "canonical", patch, _pr_in) if _pr_c is not None else 0
+            # v5.170.0 [V6-RECEIPT]: the proof of this scoring, computed once from the actual input (the row
+            # before the patch is written) and shared by the receipt event and the stamp.
+            _pr_proof = (_producer_receipt.scoring_proof(row, patch, _pr_in)
+                         if (_pr_c is not None or (_PR_STAMP_ON and _pr_in is not None)) else None)
+            _pr_seq = _pr_c.scoring(row, "canonical", patch, _pr_in, proof=_pr_proof) if _pr_c is not None else 0
             if isinstance(patch, Mapping) and patch:
                 _f7_reject_scoring_patch_failures(row, patch)
                 if row.get("_f7_settlement_active") and _as_float(patch.get("overall_score")) is None:
@@ -13491,7 +13495,7 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
                 if _pr_c is not None:
                     _pr_c.written(_pr_seq, row)
                 if _PR_STAMP_ON and _pr_in is not None:
-                    _producer_receipt.stamp(row, patch, _pr_in)
+                    _producer_receipt.stamp(row, patch, _pr_in, proof=_pr_proof)
                 return
             if row.get("_f7_settlement_active"):
                 raise RuntimeError("canonical scoring returned no score patch")
@@ -21984,12 +21988,12 @@ class DataEngineV5:
                 _aq_append_warning(merged, "provider_route:" + route_reason)
 
             _pr_gen_w = await self._cache.set(cache_key, merged)
+            await self._store_sheet_snapshot(page_ctx, [merged])
             # v5.170.0 [V6-RECEIPT]: this request's own fetch served this exact object (its evidence is the
-            # scoring the object carries, by lineage).
+            # scoring the object carries, by lineage); recorded last, once nothing can discard it here.
             _pr_cf = _PR_CURRENT()
             if _pr_cf is not None:
                 _pr_cf.served_fresh(merged, cache_key, _pr_gen_w)
-            await self._store_sheet_snapshot(page_ctx, [merged])
             return merged
 
         return await self._single_flight.do(cache_key, factory)
@@ -22518,14 +22522,23 @@ class DataEngineV5:
                 symbols = _extract_symbols_from_rows(ext_rows, limit=limit)
                 quote_rows: List[Dict[str, Any]] = []
                 if symbols:
+                    # v5.170.0 [V6-RECEIPT]: an opted-in request marks this fetch as one attempt; when its result
+                    # is discarded below, nothing it served can be evidence for the merged rows.
+                    _pr_ca = _PR_CURRENT()
+                    _pr_at = _producer_receipt.begin_attempt() if _pr_ca is not None else None
                     try:
                         quote_rows = await self.get_enriched_quotes(symbols, target_sheet)
                     except Exception as exc:
+                        if _pr_at is not None:
+                            _pr_ca.discard_attempt(_pr_at[1])
                         logger.debug(
                             "[engine_v2 v%s] external-rows quote merge failed for %s: %s: %s",
                             __version__, target_sheet, exc.__class__.__name__, exc,
                         )
                         quote_rows = []
+                    finally:
+                        if _pr_at is not None:
+                            _producer_receipt.end_attempt(_pr_at[0])
                 quote_map: Dict[str, Dict[str, Any]] = {}
                 for q in quote_rows:
                     if not isinstance(q, dict):
