@@ -181,6 +181,9 @@ def test_discrepancies_known_during_the_window_survive_replay(dividend, shock, v
     seen = _compute(second, saved=saved, dividend=dividend, shock=shock)
     # Provider later shows the old series again. No verified resolution arrived.
     saved = _save(seen, second, saved)
+    # ADAPTED (input-only, approved at 25c90b1f): the store is kept current to the session before the terminal one,
+    # so earlier evidence is on record by the terminal formation close
+    saved = _save(_compute("2029-01-04", saved=saved, dividend=dividend), "2029-01-04", saved)
     final = _report(_compute(END, saved=saved, dividend=dividend))
     assert final["weeks"] == 104
     assert final["checks"]["corporate_actions_resolved"] is (not veto)
@@ -189,10 +192,12 @@ def test_discrepancies_known_during_the_window_survive_replay(dividend, shock, v
 
 @pytest.mark.parametrize("shock", [None, "factor", "prefix"])
 def test_no_late_discovery_can_change_the_locked_decision(shock):
-    first = _compute(END)
+    # ADAPTED (input-only, approved at 25c90b1f): the store is kept current to the session before the terminal one
+    early = _save(_compute("2029-01-04"), "2029-01-04")
+    first = _compute(END, saved=early)
     locked = _report(first)
     assert _good(locked) and locked["terminal_cutoff"] < END
-    saved = _save(first, END)
+    saved = _save(first, END, early)
     later = _compute("2029-01-10", saved=saved, shock=shock)
     new = _report(later)
     # Only the locked decision and its inputs are compared. Audit details may change.

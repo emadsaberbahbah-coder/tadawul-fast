@@ -381,8 +381,8 @@ def test_every_restated_frozen_session_is_its_own_dispute():
     assert pe.find_disputes(frozen, {}, [], {}) == []                          # nothing reported: nothing disputed
 
 
-@pytest.mark.parametrize("live,fields", [(dict(open=0.0), ["open"]), (dict(volume=0.0), ["open", "close"]),
-                                         (dict(close=0.0), ["open", "close"]), (dict(volume=5.0), [])])
+@pytest.mark.parametrize("live,fields", [(dict(open=0.0), ["open_valid"]), (dict(volume=0.0), ["open_valid", "close_valid"]),
+                                         (dict(close=0.0), ["open_valid", "close_valid"]), (dict(volume=5.0), [])])
 def test_a_bar_whose_validity_changes_is_disputed(live, fields):
     frozen = _fz("ZQA.US", "2027-01-20", 10.0, 10.0)
     got = pe.find_disputes(frozen, {}, [dict(tp.bar("ZQA.US", "2027-01-20", 10.0, 10.0), **live)], {})
@@ -540,9 +540,12 @@ def test_disputes_merge_by_aspect_in_any_order(order):
         [{"symbol": "ZQA.US", "date": "2027-01-21", "kind": "event"},
          {"symbol": "ZQA.US", "date": "2027-01-22", "kind": "bar", "field": "close"},
          {"symbol": "ZQA.US", "date": "2027-01-22", "kind": "bar", "field": "open_minor", "value": 9.5}]
+    rows.append({"symbol": "ZQA.US", "date": "2027-01-22", "kind": "bar", "field": "open_minor", "value": 9.4})
+    rows.append({"symbol": "ZQA.US", "date": "2027-01-22", "kind": "bar", "field": "open_minor", "value": 9.5})
     m = pe.dispute_map(rows)["ZQA.US"]
-    assert m["2027-01-20"]["aspects"] == {"open", "close", "event"} and m["2027-01-21"]["aspects"] == {"event"}
-    assert m["2027-01-22"] == {"aspects": {"close", "open_minor"}, "open": 9.5}
+    assert m["2027-01-20"]["aspects"] == {"open", "close", "open_valid", "close_valid", "event"}
+    assert m["2027-01-21"]["aspects"] == {"event"}
+    assert m["2027-01-22"] == {"aspects": {"close", "open_minor"}, "opens": (9.4, 9.5)}      # every revision kept
 
 
 def test_a_known_dispute_is_never_frozen_twice():
@@ -612,8 +615,10 @@ def test_an_exit_that_failed_at_a_disputed_open_is_marked():
     t = base["trades"][0]
     rows = [dict(r, open=None) if r["symbol"] == "ZQA.US" and r["date"] == t["exit_date"] else r
             for r in tp.flat(["SPY.US", "ZQA.US"], days)]
-    _d, _f, sim = _run_aspect({"open"}, lambda days, forms: t["exit_date"], rows=rows)
+    _d, _f, sim = _run_aspect({"open_valid"}, lambda days, forms: t["exit_date"], rows=rows)
     assert {"date": t["exit_date"], "symbol": "ZQA.US", "kind": "holding", "basis": "discrepancy"} in sim["ca_events"]
+    _d, _f, sim = _run_aspect({"open"}, lambda days, forms: t["exit_date"], rows=rows)
+    assert not [e for e in sim["ca_events"] if e["date"] == t["exit_date"]]   # a price no exit could use
 
 
 def test_an_unfunded_pick_at_a_disputed_open_is_marked():
@@ -621,7 +626,7 @@ def test_an_unfunded_pick_at_a_disputed_open_is_marked():
     forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
     rows = [dict(r, open=None) if r["symbol"] == "ZQA.US" and r["date"] == forms[0][1] else r
             for r in tp.flat(["SPY.US", "ZQA.US"], days)]
-    _d, _f, sim = _run_aspect({"open"}, lambda days, forms: forms[0][1], rows=rows)
+    _d, _f, sim = _run_aspect({"open_valid"}, lambda days, forms: forms[0][1], rows=rows)
     assert {"date": forms[0][1], "symbol": "ZQA.US", "kind": "holding", "basis": "discrepancy"} in sim["ca_events"]
     _d, _f, sim = _run_aspect({"close"}, lambda days, forms: forms[0][1], rows=rows)
     assert not [e for e in sim["ca_events"] if e["date"] == forms[0][1]]       # a close never decided the entry
@@ -671,11 +676,11 @@ def test_the_venue_and_the_list_clock_are_frozen_and_bound():
     with pytest.raises(pe.Stop, match="does not match its member rows"):
         pe.read_frozen(fz["sessions"], moved)                                  # the digest binds the venue
     assert "venue" in pe.FROZEN_COLS[pe.T_MEMBERS] and "recorded_on" in pe.FROZEN_COLS[pe.T_SESSIONS]
-    dec = pe.freeze_rows(dict(res, new_decision={"cutoff": "2029-01-05", "evidence_cutoff": STAMP}), "pe-r", STAMP,
-                         "pre_open_snapshot")["decisions"]
-    assert dec == [{"cutoff": "2029-01-05", "evidence_cutoff": STAMP, "recorded_run": "pe-r", "recorded_on": STAMP}]
-    assert pe.T_DECISIONS in pe.SPECS and [f["name"] for f in pe.SCHEMA_DECISIONS] == [
-        "cutoff", "evidence_cutoff", "recorded_run", "recorded_on"]
+    dec = pe.freeze_rows(dict(res, new_decision={"cutoff": "2029-01-05", "evidence_cutoff": STAMP, "lists": 1}), "pe-r",
+                         STAMP, "pre_open_snapshot")["decisions"]
+    want = {"cutoff": "2029-01-05", "evidence_cutoff": STAMP, "lists": 1, "recorded_run": "pe-r", "recorded_on": STAMP}
+    assert dec == [dict(want, record_sha256=pe.decision_seal(want))]
+    assert pe.T_DECISIONS in pe.SPECS and [f["name"] for f in pe.SCHEMA_DECISIONS] == list(pe.DECISION_FIELDS) + ["record_sha256"]
 
 
 def test_the_decision_record_is_made_once_and_then_binds_the_window():
@@ -732,7 +737,7 @@ def test_a_deferred_matched_purchase_at_a_disputed_open_is_marked():
 def test_an_open_that_becomes_executable_is_disputed():
     frozen = _fz("ZQA.US", "2027-01-20", None, 10.0)
     got = pe.find_disputes(frozen, {}, [tp.bar("ZQA.US", "2027-01-20", 10.0, 10.0)], {})
-    assert [(x["field"], x["detail"]) for x in got] == [("open", "execution validity changed")]
+    assert [(x["field"], x["detail"]) for x in got] == [("open_valid", "execution validity changed")]
 
 
 def test_new_lists_freeze_the_venue_of_the_run_that_froze_them():
@@ -762,3 +767,206 @@ def test_clockless_frozen_decision_evidence_stops_a_locked_run():
             x._compute("2029-01-10", saved=dict(saved, sessions=sessions))
     finally:
         monkey.undo()
+
+
+# --------------------------------------------------------------------------- review of 25c90b1f (own)
+LOCK = dt.datetime(2029, 1, 5, 21, 0, tzinfo=UTC)
+NOW = dt.datetime(2029, 1, 10, 22, 0, tzinfo=UTC)
+
+
+def _record(**over):
+    row = {"cutoff": "2029-01-05", "evidence_cutoff": "2029-01-05T21:00:00.000000Z", "lists": 3, "lists_sha256": "a",
+           "bars": 9, "bars_sha256": "b", "events": 0, "events_sha256": "c", "discrepancies": 0, "discrepancies_sha256": "d",
+           "recorded_run": "pe-20290109T220000Z-0123abcd", "recorded_on": "2029-01-09T22:00:00.000000Z"}
+    row = dict(row, record_sha256=pe.decision_seal(row))
+    return dict(row, **over)
+
+
+@pytest.mark.parametrize("change,stops", [
+    ({}, None), ({"cutoff": "2029-01-06"}, "does not complete"), ({"evidence_cutoff": "2029-01-08T14:30:00.000000Z"}, "evidence cutoff"),
+    ({"recorded_on": "2099-01-01T00:00:00.000000Z"}, "not credible"), ({"recorded_on": "2029-01-05T20:00:00.000000Z"}, "not credible"),
+    ({"recorded_run": "pe-20290109T220001Z-0123abcd"}, "not credible"), ({"recorded_run": "pe-x"}, "not credible"),
+    ({"recorded_run": "pe-20290109T220000Z-abcdef98"}, "own seal"), ({"bars": 10}, "own seal"),
+    ({"recorded_on": None}, "no readable clock")])
+def test_the_decision_record_is_verified_before_it_binds(change, stops):
+    rows = [_record(**change)]
+    if stops is None:
+        got = pe.check_decision_record(rows, "2029-01-05", LOCK, NOW)
+        assert got["recorded_on"] == "2029-01-09T22:00:00.000000Z" and got["bars"] == 9
+    else:
+        with pytest.raises(pe.Stop, match=stops):
+            pe.check_decision_record(rows, "2029-01-05", LOCK, NOW)
+
+
+def test_one_record_for_one_completed_window_only():
+    assert pe.check_decision_record([], "2029-01-05", LOCK, NOW) is None
+    with pytest.raises(pe.Stop, match="recorded twice"):
+        pe.check_decision_record([_record(), _record()], "2029-01-05", LOCK, NOW)
+    with pytest.raises(pe.Stop, match="does not complete"):
+        pe.check_decision_record([_record()], None, None, NOW)                 # a window not yet complete
+
+
+def test_the_decision_inputs_bind_every_list_price_event_and_dispute():
+    names = {"ZQA.US": {"eligible": True, "c2_keep": True, "c2_rank": 1, "upside": 30.0, "sector": "S", "issuer": "I",
+                        "issuer_basis": "security_id", "record_id": "r", "recorded_at": dt.datetime(2027, 1, 4, tzinfo=UTC),
+                        "known_at": None, "venue": "NYSE"}}
+    lists = [("2027-01-05", {"captures": 1, "names": names})]
+    bars = [tp.bar("ZQA.US", "2027-01-05", 10.0, 10.0)]
+    events = [{"symbol": "ZQA.US", "date": "2027-01-05", "kind": "dividend", "gross": 0.1, "factor": None}]
+    disp = [{"symbol": "ZQA.US", "date": "2027-01-05", "kind": "bar", "field": "close", "value": None}]
+    base = pe.decision_inputs(lists, bars, events, disp)
+    assert base == pe.decision_inputs(lists, [dict(bars[0], adj_close=1.0)], events, disp)   # only what is frozen
+    for other in (pe.decision_inputs([("2027-01-05", {"captures": 1, "names": {"ZQA.US": dict(names["ZQA.US"], venue="NASDAQ")}})],
+                                     bars, events, disp),
+                  pe.decision_inputs(lists, [dict(bars[0], open=10.000001)], events, disp),
+                  pe.decision_inputs(lists, bars, [dict(events[0], gross=0.11)], disp),
+                  pe.decision_inputs(lists, bars, events, []),
+                  pe.decision_inputs([], bars, events, disp)):
+        assert other != base
+
+
+def test_every_distinct_minor_revision_has_its_own_key():
+    a = {"symbol": "zqa.us", "date": "2027-01-11", "kind": "bar", "field": "open_minor", "value": 2490.2395}
+    assert pe.dispute_key(a) != pe.dispute_key(dict(a, value=2490.241))
+    assert pe.dispute_key(dict(a, field="close", value=1.0)) == pe.dispute_key(dict(a, field="close", value=2.0))
+
+
+@pytest.mark.parametrize("back,ok", [("same", True), ("none", False), ("two", False), ("altered", False), ("unsealed", False)])
+def test_the_decision_record_is_read_back_after_writing(monkeypatch, back, ok):
+    row = _record()
+    rows = {"same": [dict(row)], "none": [], "two": [dict(row), dict(row)], "altered": [dict(row, bars=10)],
+            "unsealed": [dict(row, record_sha256="x")]}[back]
+    monkeypatch.setattr(pe.cs, "query_all", lambda *a, **k: rows)
+    if ok:
+        pe.verify_published_decision(object(), "p", "d", "us", row["recorded_run"], row)
+    else:
+        with pytest.raises(pe.Stop, match="read back differs"):
+            pe.verify_published_decision(object(), "p", "d", "us", row["recorded_run"], row)
+    with pytest.raises(pe.Stop, match="well-formed run id"):
+        pe.verify_published_decision(object(), "p", "d", "us", "pe-x' OR TRUE", row)
+
+
+def _halted(open_on=None, missing=pe.MISSING_PROVISIONAL, asp=frozenset({"open_valid"})):
+    days = tp.sess("2026-09-04", "2026-12-31")
+    forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
+    mem = tp.mem_of({d: ({"ZQA.US": 1} if d <= forms[0][0] else {"ZQX.US": None}) for d in days})
+    i = days.index(forms[0][1])
+    gone = set(days[i + 1:i + 1 + missing])
+    back = days[i + 1 + missing]
+    rows = [r for r in tp.flat(["SPY.US", "ZQA.US"], days) if not (r["symbol"] == "ZQA.US" and r["date"] in gone)]
+    sim = pe.simulate("c2", forms, days, mem, pe.Bars(rows, {}, {"ZQA.US": {back: {"aspects": asp}}}), {}, {}, {}, {},
+                      "base", days[-1], {forms[0][0]})
+    return forms, back, sim
+
+
+def test_open_validity_decides_restoration_on_any_session():
+    forms, back, sim = _halted()
+    assert sim["flags"]["provisional"] == 1 and back not in {e for _, e in forms}
+    assert {"date": back, "symbol": "ZQA.US", "kind": "holding", "basis": "discrepancy"} in sim["ca_events"]
+    _f, back2, sim2 = _halted(asp=frozenset({"open"}))                         # a price, not its validity
+    assert not [e for e in sim2["ca_events"] if e["date"] == back2]
+    _f, back3, sim3 = _halted(missing=2)                                       # locked, restored by its close alone
+    assert sim3["flags"]["provisional"] == 0 and back3 not in {e for _, e in _f}
+    assert not [e for e in sim3["ca_events"] if e["date"] == back3]
+
+
+def test_a_forward_holding_keeps_its_own_formations_venue():
+    days = tp.sess("2026-09-04", "2026-12-31")
+    forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
+    mem = tp.mem_of({d: ({"ZQA.US": 1} if d <= forms[0][0] else {"ZQX.US": None}) for d in days})
+    for d in mem:
+        for v in mem[d]["names"].values():
+            v["venue"] = "NYSE" if d <= forms[0][0] else "NASDAQ"
+    i = days.index(forms[0][1])
+    rows = [r for r in tp.flat(["SPY.US", "ZQA.US"], days)
+            if not (r["symbol"] == "ZQA.US" and r["date"] in set(days[i + 1:i + 1 + pe.MISSING_PROVISIONAL]))]
+
+    def mark(venues):
+        sim = pe.simulate("c2", forms, days, mem, pe.Bars(rows), {}, {}, {}, venues, "base", days[-1], {forms[0][0]})
+        return [d["wealth"] for d in sim["daily"]]
+    assert mark({}) == mark({"ZQA.US": "NASDAQ"}) == mark({"ZQA.US": "OTC"})  # a later lookup never reprices it
+
+
+def _sealed(run, clock, **over):
+    row = dict(_record(), recorded_run=run, recorded_on=clock, **over)
+    row.pop("record_sha256")
+    return dict(row, record_sha256=pe.decision_seal(row))
+
+
+def test_a_clock_after_now_or_before_the_close_is_never_credible():
+    future = _sealed("pe-20990101T000000Z-0123abcd", "2099-01-01T00:00:00.000000Z")
+    with pytest.raises(pe.Stop, match="not credible"):
+        pe.check_decision_record([future], "2029-01-05", LOCK, NOW)
+    early = _sealed("pe-20290105T200000Z-0123abcd", "2029-01-05T20:00:00.000000Z")
+    with pytest.raises(pe.Stop, match="not credible"):
+        pe.check_decision_record([early], "2029-01-05", LOCK, NOW)
+    fine = _sealed("pe-20290106T120000Z-0123abcd", "2029-01-06T12:00:00.000000Z")
+    assert pe.check_decision_record([fine], "2029-01-05", LOCK, NOW)["recorded_run"] == fine["recorded_run"]
+
+
+@pytest.mark.parametrize("served", ["written", "altered"])
+def test_a_written_decision_record_is_read_back_before_the_books(monkeypatch, tmp_path, served):
+    cfg, sha_ = pe.load_config()
+    on = dict(cfg, periods=dict(cfg["periods"], forward_enabled=True))
+    monkeypatch.setattr(pe, "load_config", lambda: (on, sha_))
+    monkeypatch.setattr(pe, "check_forward_calendar", lambda cal, enabled: None)
+    original = pe.freeze_rows
+
+    def with_decision(res, run, stamp, vintage):
+        return original(dict(res, new_decision={k: v for k, v in _record().items()
+                                                if k not in ("recorded_run", "recorded_on", "record_sha256")}), run, stamp, vintage)
+    monkeypatch.setattr(pe, "freeze_rows", with_decision)
+    days, calls = tp.world()
+    calls = [dict(c, after_known_at=c["after_at"], before_known_at=c["before_at"]) for c in calls]
+
+    class Serving(tp.Archive):
+        def query(self, sql):
+            for table in (pe.T_OWNER_RUNS, pe.T_OWNERS, pe.T_DECISIONS):
+                if f".{table}`" in sql and "WHERE recorded_run" in sql:
+                    self.sql.append(sql)
+                    rows = [dict(r) for t, rs in self.loads if t == table for r in rs]
+                    if table == pe.T_DECISIONS and served == "altered":
+                        rows = [dict(r, bars=int(r["bars"]) + 1) for r in rows]
+                    return rows
+            return super().query(sql)
+    arc = Serving(days, calls)
+    rc, _out = tp.run(monkeypatch, arc, tmp_path, "--write")
+    order = [t for t, _ in arc.loads]
+    assert pe.T_DECISIONS in order and any(f".{pe.T_DECISIONS}`" in q and "WHERE recorded_run" in q for q in arc.sql)
+    if served == "written":
+        assert rc == 0 and order.index(pe.T_DECISIONS) < order.index(pe.T_DAILY)
+    else:
+        assert rc != 0 and pe.T_DAILY not in order                             # nothing depends on an unverified record
+
+
+def test_the_terminal_closing_price_may_be_recorded_after_the_close():
+    import test_portfolio_evidence_review_573aa119 as x
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(pe, "stationary_bootstrap_lower", lambda data, block, **kw: 1e-4 if data else None)
+    try:
+        early = x._save(x._compute("2029-01-04"), "2029-01-04")
+        on_cut = x._save(x._compute("2029-01-05", saved=early), "2029-01-05", early)   # after the close, same day
+        assert all(r["recorded_on"] > "2029-01-05T21:00:00" for r in on_cut["bars"] if r["date"] == "2029-01-05")
+        first = x._compute(x.END, saved=on_cut)
+        assert first["late_discoveries"]["bars"] == 0                          # the cutoff's own prices count
+        assert first["new_decision"]["bars"] == sum(1 for r in on_cut["bars"]) + sum(
+            1 for r in first["new_bars"] if r["date"] >= "2029-01-05")
+    finally:
+        monkey.undo()
+
+
+def test_a_forward_holding_is_haircut_at_its_own_frozen_venue():
+    days = tp.sess("2026-09-04", "2026-12-31")
+    forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
+    i = days.index(forms[0][1])
+    rows = [r for r in tp.flat(["SPY.US", "ZQA.US"], days)
+            if not (r["symbol"] == "ZQA.US" and r["date"] in set(days[i + 1:i + 1 + pe.MISSING_PROVISIONAL]))]
+
+    def run(venue):
+        mem = tp.mem_of({d: ({"ZQA.US": 1} if d <= forms[0][0] else {"ZQX.US": None}) for d in days})
+        for d in mem:
+            for v in mem[d]["names"].values():
+                v["venue"] = venue
+        sim = pe.simulate("c2", forms, days, mem, pe.Bars(rows), {}, {}, {}, {}, "base", days[-1], {forms[0][0]})
+        return min(d["wealth"] for d in sim["daily"])
+    assert run("NYSE") > run("NASDAQ") == run("")                              # 30% against 55% (unknown is 55%)

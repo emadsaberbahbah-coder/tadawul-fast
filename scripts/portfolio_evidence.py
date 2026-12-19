@@ -48,8 +48,14 @@ v1.0.4 (2026-12-19)  The registered vetoes, as ChatGPT ruled on 19 Dec and the c
                      corporate-action evidence counts only by the terminal formation close; a withdrawn event on a
                      complete price pair is disputed; a dispute marks only what it can affect - an execution at a
                      disputed open (an unfunded pick and a whole-share change included), a valuation at a disputed
-                     close, an event carried into its session, the matched units bought, sold, queued or held. The
-                     forward record stays held.
+                     close, an event carried into its session, the matched units bought, sold, queued or held. Review
+                     of 25c90b1f: evidence about sessions before the terminal one must be on record by the terminal
+                     formation close (the terminal session's own prices by the decision record); the decision record
+                     is bound to the counts and digests of the lists, prices, events and discrepancies it used, sealed,
+                     verified on every later run and read back when written; a holding is haircut at its own
+                     formation's frozen venue; a withdrawal needs the actual predecessor session; every distinct minor
+                     open revision is kept; open validity decides restoration on any session. The forward record stays
+                     held.
 v1.0.3 (2026-12-19)  Before any forward activation (the scope ChatGPT approved on 19 Dec; the record stays held):
                      (1) at a complete window the matched queue must be on record AT the terminal cutoff - a missing
                      record withholds qualification instead of falling back to the end-of-run state; (2) one C-2
@@ -240,9 +246,18 @@ SCHEMA_DISPUTES = [_f("symbol", _S, "REQUIRED", "the code"), _f("date", _D, "REQ
 # 1.0.4 (R1 of the review of 86899234): the first run that saw the fixed window complete records when; every later
 # run decides that window from the evidence on record by then, absences included
 SCHEMA_DECISIONS = [_f("cutoff", _D, "REQUIRED", "the terminal formation close of the window"),
-                    _f("evidence_cutoff", _T, "REQUIRED", "corporate-action evidence after this never decides it"),
+                    _f("evidence_cutoff", _T, "REQUIRED", "evidence about earlier sessions after this never decides it"),
+                    _f("lists", _I, "REQUIRED", "frozen lists the decision used"),
+                    _f("lists_sha256", _S, "REQUIRED", "SHA-256 of their member lines"),
+                    _f("bars", _I, "REQUIRED", "frozen prices the decision used"),
+                    _f("bars_sha256", _S, "REQUIRED", "SHA-256 of those prices"),
+                    _f("events", _I, "REQUIRED", "corporate-action events the decision used"),
+                    _f("events_sha256", _S, "REQUIRED", "SHA-256 of those events"),
+                    _f("discrepancies", _I, "REQUIRED", "discrepancies the decision used"),
+                    _f("discrepancies_sha256", _S, "REQUIRED", "SHA-256 of those discrepancies"),
                     _f("recorded_run", _S, "REQUIRED", "the run that first saw the window complete"),
-                    _f("recorded_on", _T, "REQUIRED", "when frozen: the decision record's clock")]
+                    _f("recorded_on", _T, "REQUIRED", "when frozen: the decision record's clock"),
+                    _f("record_sha256", _S, "REQUIRED", "SHA-256 of every field above")]
 SCHEMA_DAILY = [_f("run", _S, "REQUIRED", "the run"), _f("period", _S, "REQUIRED", "history or forward"),
                 _f("arm", _S, "REQUIRED", "the arm"), _f("cost_level", _S, "REQUIRED", "base, stress or gross"),
                 _f("date", _D, "REQUIRED", "the session"), _f("wealth", _F, "REQUIRED", "cash plus holdings"),
@@ -662,10 +677,10 @@ class Bars:
         self.disputes: Dict[str, Dict[str, Dict[str, Any]]] = {}
         for sym, ds in (disputes or {}).items():
             for d, v in ds.items():
-                at = v if isinstance(v, dict) else {"aspects": ASPECTS.get(v, frozenset({v})) if isinstance(v, str) else frozenset(v),
-                                                     "open": None}
+                at = v if isinstance(v, dict) else {"aspects": ASPECTS.get(v, frozenset({v})) if isinstance(v, str) else frozenset(v)}
+                opens = tuple(at.get("opens") or ()) + ((at["open"],) if at.get("open") else ())
                 self.disputes.setdefault(str(sym).upper(), {})[str(d)[:10]] = {"aspects": frozenset(at.get("aspects") or ()),
-                                                                               "open": at.get("open")}
+                                                                               "opens": opens}
 
     def open(self, sym: str, d: str) -> Optional[float]:
         v = (self.by.get(sym) or {}).get(d)
@@ -679,12 +694,12 @@ class Bars:
         return (self.events.get(sym) or {}).get(d)
 
     def dispute(self, sym: str, d: str) -> frozenset:
-        """1.0.4: what is in dispute on the session - open, close, event, open_minor - empty when nothing is."""
+        """1.0.4: what is in dispute on the session - open, close, open_valid, close_valid, event, open_minor."""
         return ((self.disputes.get(sym) or {}).get(d) or {}).get("aspects") or frozenset()
 
-    def minor_open(self, sym: str, d: str) -> Optional[float]:
-        """1.0.4: the provider's restated open when it changed within the noise tolerance."""
-        return ((self.disputes.get(sym) or {}).get(d) or {}).get("open")
+    def minor_opens(self, sym: str, d: str) -> Tuple[float, ...]:
+        """1.0.4: every restated open the provider gave within the noise tolerance."""
+        return tuple(((self.disputes.get(sym) or {}).get(d) or {}).get("opens") or ())
 
 
 def detect_events(live_rows: Iterable[Dict[str, Any]], first: str) -> Dict[str, Dict[str, Tuple[str, float]]]:
@@ -721,17 +736,18 @@ def _differs(a: Any, b: Any) -> bool:
 
 
 def find_disputes(frozen_bars: Mapping[Tuple[str, str], Dict[str, Any]], frozen_events: Mapping[Tuple[str, str], Dict[str, Any]],
-                  live_bars: Iterable[Dict[str, Any]], live_events: Mapping[str, Mapping[str, Tuple[str, float]]]
-                  ) -> List[Dict[str, Any]]:
-    """1.0.4 (R2 of the review of 573aa119, R3/R4 of the review of 86899234): every disagreement between the
+                  live_bars: Iterable[Dict[str, Any]], live_events: Mapping[str, Mapping[str, Tuple[str, float]]],
+                  sessions: Sequence[str] = ()) -> List[Dict[str, Any]]:
+    """1.0.4 (R2 of the review of 573aa119, R3/R4 of 86899234, R4/R5/R6 of 25c90b1f): every disagreement between the
     provider's current view and frozen evidence, one row per (code, session, kind), each restated session on its own:
-    - bar (field open / close): a frozen open or close the provider now reports differently beyond float noise, or a bar whose
-      validity changed (an open that became or stopped being executable; a valuation bar that lost or gained its
-      close or volume: both kinds);
+    - bar (field open / close): a frozen open or close the provider now reports differently beyond float noise;
+    - bar (field open_valid / close_valid): a bar whose validity changed - an open that became or stopped being
+      executable (open_valid), or a valuation bar that lost or gained its close or volume (both fields);
     - bar (field open_minor): an open changed within the noise tolerance, with the restated open, so a replay can test whether it
       crosses a whole-share boundary;
     - event: a frozen dividend or corporate action the provider now reports with another kind or amount, or withdraws
-      on a complete price pair (a frozen dividend never hides a later split, nor survives its own withdrawal).
+      on a complete price pair - the event session and its actual predecessor session, each with a close and an
+      adjusted close (a frozen dividend never hides a later split, nor survives its own withdrawal).
     A session the provider no longer reports is unavailable evidence, never a dispute. Nothing here changes a price or
     a cash flow."""
     live: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -761,13 +777,13 @@ def find_disputes(frozen_bars: Mapping[Tuple[str, str], Dict[str, Any]], frozen_
             continue                                         # unavailable, never a dispute
         (fv, fx), (lv_, lx) = valid(r), valid(lv)
         if fv != lv_:
-            add(key, "open", "valuation validity changed")
-            add(key, "close", "valuation validity changed")
+            add(key, "open_valid", "valuation validity changed")
+            add(key, "close_valid", "valuation validity changed")
             continue
         if not fv:
             continue
         if fx != lx:
-            add(key, "open", "execution validity changed")
+            add(key, "open_valid", "execution validity changed")
         elif fx and _differs(r.get("open"), lv.get("open")):
             add(key, "open", "frozen open restated")
         elif fx and _num(r.get("open")) != _num(lv.get("open")):
@@ -779,8 +795,14 @@ def find_disputes(frozen_bars: Mapping[Tuple[str, str], Dict[str, Any]], frozen_
         kind = str(e.get("kind"))
         now_ = (live_events.get(key[0]) or {}).get(key[1])
         if now_ is None:
-            ds = pairs.get(key[0], [])
-            if key[1] in ds and ds.index(key[1]) > 0:        # a complete pair now implies no event: withdrawn
+            ds = set(pairs.get(key[0], []))
+            if sessions:
+                before = [x for x in sessions if x < key[1]]
+                pred = before[-1] if before else None
+            else:                                            # no calendar given: the provider's own previous bar
+                earlier = sorted(x for x in ds if x < key[1])
+                pred = earlier[-1] if earlier else None
+            if key[1] in ds and pred in ds:                  # a complete pair now implies no event: withdrawn
                 add(key, "event", f"frozen {kind} withdrawn on a complete price pair")
             continue
         amount = e.get("gross") if kind == "dividend" else e.get("factor")
@@ -789,22 +811,93 @@ def find_disputes(frozen_bars: Mapping[Tuple[str, str], Dict[str, Any]], frozen_
     return out
 
 
-ASPECTS = {"bar": frozenset({"open", "close"}), "event": frozenset({"event"}), "open": frozenset({"open"}),
-           "close": frozenset({"close"}), "open_minor": frozenset({"open_minor"})}
+ASPECTS = {"bar": frozenset({"open", "close", "open_valid", "close_valid"}), "event": frozenset({"event"})}
 
 
 def dispute_map(rows: Iterable[Dict[str, Any]]) -> Dict[str, Dict[str, Dict[str, Any]]]:
-    """code -> session -> {"aspects": what is in dispute, "open": the restated open of an open_minor}; rows merge in any
-    order (a bar without a field is both price aspects)."""
+    """code -> session -> {"aspects": what is in dispute, "opens": every restated open of an open_minor (R5 of the
+    review of 25c90b1f: each revision is kept)}; rows merge in any order (a bar without a field is every bar aspect)."""
     out: Dict[str, Dict[str, Dict[str, Any]]] = {}
     for x in rows:
-        at = out.setdefault(str(x["symbol"]).upper(), {}).setdefault(str(x["date"])[:10], {"aspects": frozenset(), "open": None})
+        at = out.setdefault(str(x["symbol"]).upper(), {}).setdefault(str(x["date"])[:10], {"aspects": frozenset(), "opens": ()})
         kind, field = str(x["kind"]), x.get("field")
-        at["aspects"] = at["aspects"] | (ASPECTS.get(str(field), frozenset({str(field)})) if kind == "bar" and field
-                                         else ASPECTS.get(kind, frozenset({kind})))
+        at["aspects"] = at["aspects"] | (frozenset({str(field)}) if kind == "bar" and field else ASPECTS.get(kind, frozenset({kind})))
         if field == "open_minor" and _num(x.get("value")):
-            at["open"] = _num(x.get("value"))
+            at["opens"] = tuple(sorted(set(at["opens"]) | {_num(x.get("value"))}))
     return out
+
+
+def dispute_key(r: Mapping[str, Any]) -> Tuple[str, str, str, str, str]:
+    """One frozen row per distinct dispute; every distinct open_minor revision is its own (R5 of the review of
+    25c90b1f), so a later correction that crosses a boundary is never hidden by an earlier one."""
+    field = str(r.get("field") or "")
+    value = repr(_num(r.get("value"))) if field == "open_minor" else ""
+    return (str(r["symbol"]).upper(), str(r["date"])[:10], str(r["kind"]), field, value)
+
+
+def _f6(v: Any) -> str:
+    x = _num(v)
+    return "" if x is None else repr(float(x))
+
+
+def decision_inputs(lists: Sequence[Tuple[str, Dict[str, Any]]], bars: Sequence[Dict[str, Any]],
+                    events: Sequence[Dict[str, Any]], disputes: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """1.0.4 (R2 of the review of 25c90b1f): counts and SHA-256 digests of the evidence a decision used - its lists
+    (every member line, venue included), its frozen prices, its corporate-action events and its discrepancies."""
+    lines = sorted(member_line(dict(v, session_date=s, symbol=sym, target_upside_pp=v.get("upside")))
+                   for s, m in lists for sym, v in m["names"].items())
+    lines += sorted(f"{s}|captures={int(m.get('captures') or 0)}|names={len(m['names'])}" for s, m in lists)
+    px = sorted("|".join([str(r["symbol"]).upper(), str(r["date"])[:10], _f6(r.get("open")), _f6(r.get("close")),
+                          _f6(r.get("volume"))]) for r in bars)
+    ev = sorted("|".join([str(e["symbol"]).upper(), str(e["date"])[:10], str(e.get("kind")), _f6(e.get("gross")),
+                          _f6(e.get("factor"))]) for e in events)
+    ds = sorted("|".join(dispute_key(x)) for x in disputes)
+    return {"lists": len(lists), "lists_sha256": sha_text("\n".join(lines)), "bars": len(px), "bars_sha256": sha_text("\n".join(px)),
+            "events": len(ev), "events_sha256": sha_text("\n".join(ev)), "discrepancies": len(ds),
+            "discrepancies_sha256": sha_text("\n".join(ds))}
+
+
+DECISION_FIELDS = ("cutoff", "evidence_cutoff", "lists", "lists_sha256", "bars", "bars_sha256", "events", "events_sha256",
+                   "discrepancies", "discrepancies_sha256", "recorded_run", "recorded_on")
+
+
+def decision_seal(row: Mapping[str, Any]) -> str:
+    """The record's own digest over every field, clocks as UTC microseconds."""
+    vals = []
+    for k in DECISION_FIELDS:
+        v = row.get(k)
+        if k in ("evidence_cutoff", "recorded_on"):
+            v = _clock(v) or ""
+        elif k == "cutoff":
+            v = str(v)[:10]
+        vals.append(f"{k}={'' if v is None else v}")
+    return sha_text("|".join(vals))
+
+
+def check_decision_record(rows: Sequence[Dict[str, Any]], cutoff: Optional[str], lock: Optional[_dt.datetime],
+                          now: _dt.datetime) -> Optional[Dict[str, Any]]:
+    """1.0.4 (R2 of the review of 25c90b1f): the decision record, verified - one row, for the window this calendar
+    completes, made by a well-formed run whose clock it carries, after the window closed and not after now, its
+    evidence cutoff the registered one, its own seal intact. Any discrepancy stops; None when none exists yet."""
+    if not rows:
+        return None
+    if cutoff is None or any(str(r.get("cutoff"))[:10] != cutoff for r in rows):
+        raise Stop("a decision record names a window this calendar does not complete")
+    if len(rows) != 1:
+        raise Stop("the decision was recorded twice")
+    r = rows[0]
+    run, clock, ev = str(r.get("recorded_run") or ""), _clock(r.get("recorded_on")), _clock(r.get("evidence_cutoff"))
+    if clock is None:
+        raise Stop("the decision record has no readable clock")
+    if lock is None or ev != _iso(lock):
+        raise Stop("the decision record's evidence cutoff is not the terminal formation close")
+    t = _ts(clock)
+    m = re.fullmatch(r"pe-([0-9]{8}T[0-9]{6}Z)-[0-9a-f]{8}", run)
+    if not m or m.group(1) != t.strftime("%Y%m%dT%H%M%SZ") or not (lock < t <= now):
+        raise Stop("the decision record's run or clock is not credible")
+    if str(r.get("record_sha256") or "") != decision_seal(r):
+        raise Stop("the decision record does not match its own seal")
+    return dict(r, recorded_on=clock)
 
 
 def decision_lock(forms: Sequence[Tuple[str, Optional[str]]], cal: "Calendar") -> Optional[_dt.datetime]:
@@ -843,7 +936,9 @@ def readjusted(frozen: Iterable[Dict[str, Any]], live: Iterable[Dict[str, Any]])
 
 
 # --------------------------------------------------------------------- the portfolio
-_HIDDEN = ("exit_exec", "missing", "mark", "last_px", "state", "m_units", "units", "val_px", "withheld", "documented", "ca_px")
+EXECUTION = frozenset({"open", "open_valid"})     # 1.0.4: what decides a trade at an open
+VALUATION = frozenset({"close", "close_valid"})  # 1.0.4: what decides a valuation at a close
+_HIDDEN = ("venue", "exit_exec", "missing", "mark", "last_px", "state", "m_units", "units", "val_px", "withheld", "documented", "ca_px")
 
 
 def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Sequence[str], mem: Dict[str, Dict[str, Any]],
@@ -926,7 +1021,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
         for sym, budget in picks:
             iss, sec, px = iss_m.get(sym, sym), sec_m.get(sym, "Unknown"), bars.open(sym, d)
             if px is None:
-                if "open" in bars.dispute(sym, d):                               # 1.0.4: its executability is in dispute
+                if "open_valid" in bars.dispute(sym, d):                         # 1.0.4: its executability is in dispute
                     disputed(sym, d, "holding")
                 continue
             if not continuous(sym, iss, d):                 # the code changed hands since the formation chose it
@@ -936,8 +1031,9 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
             if iss in held or sym in codes or (arm != "ew_universe" and (len(held) >= MAX_HOLDINGS or secs.count(sec) >= SECTOR_CAP)):
                 continue
             n = whole_shares(min(budget, cash_left), px, mult)
-            alt = bars.minor_open(sym, d)                    # 1.0.4: affordability and whole shares, whatever the tolerance
-            if "open" in bars.dispute(sym, d) or (alt and whole_shares(min(budget, cash_left), alt, mult) != n):
+            # 1.0.4: affordability and whole shares under every restated open, whatever the tolerance
+            if EXECUTION & bars.dispute(sym, d) or any(whole_shares(min(budget, cash_left), alt, mult) != n
+                                                       for alt in bars.minor_opens(sym, d)):
                 disputed(sym, d, "holding")
             if n < 1:
                 continue
@@ -992,7 +1088,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                 bh["dividends"] += net
         # 2) matched trades that waited for an SPY open
         if spy_open and m_queue:
-            if "open" in bars.dispute(SPY, d):                                   # 1.0.4: deferred fills at a disputed open
+            if EXECUTION & bars.dispute(SPY, d):                                 # 1.0.4: deferred fills at a disputed open
                 disputed(SPY, d, "benchmark")
             for kind, iss, amount, ef in m_queue:
                 if kind == "sell":
@@ -1038,9 +1134,9 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                     continue
                 ef = fee(p["shares"], px, mult)
                 cash += p["shares"] * px - ef
-                if "open" in bars.dispute(p["symbol"], d):                        # 1.0.4: sold at a disputed open
+                if EXECUTION & bars.dispute(p["symbol"], d):                      # 1.0.4: sold at a disputed open
                     disputed(p["symbol"], d, "holding")
-                if spy_open and p["m_units"] > 0 and "open" in bars.dispute(SPY, d):
+                if spy_open and p["m_units"] > 0 and EXECUTION & bars.dispute(SPY, d):
                     disputed(SPY, d, "benchmark")
                 m_sell(iss, p["m_units"], ef, spy_open, f)
                 closed(p, d, px, ef, "scheduled" if p["exit_exec"] == d else "late")
@@ -1072,22 +1168,27 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                         m_cash -= n * px + ef
                     else:
                         m_queue.append(("buy", iss, n * px, ef))
+                    # 1.0.4 (R3 of the review of 25c90b1f): the venue its own formation's frozen list recorded
+                    venue = ((mem.get(f) or {}).get("names") or {}).get(sym, {}).get("venue")
                     pos[iss] = {"arm": arm, "symbol": sym, "issuer": iss, "sector": sec_f.get(sym, "Unknown"), "formation": f,
                                 "entry_date": d, "entry_price": px, "shares": n, "entry_fee": ef, "dividends": 0.0,
                                 "exit_exec": exit_exec, "missing": 0, "state": "normal", "last_px": px, "mark": None,
-                                "m_units": units, "val_px": px}
-                    if spy_open and "open" in bars.dispute(SPY, d):                    # 1.0.4: matched at a disputed open
+                                "m_units": units, "val_px": px, "venue": venue}
+                    if spy_open and EXECUTION & bars.dispute(SPY, d):                  # 1.0.4: matched at a disputed open
                         disputed(SPY, d, "benchmark")
                     meta[f]["new"] += 1
-        # 1.0.4: what is still held at this close is valued at it; an exit due at this open that did not execute
-        # depended on its executability
+        # 1.0.4: what is still held at this close is valued at it; a held position whose open validity is in dispute
+        # depended on it - a provisional or locked holding restores only at an executable open, on any session (R6 of
+        # the review of 25c90b1f), and an exit due at this open did not execute
         for p in pos.values():
             if p["state"] == "identity":
                 continue
             asp = bars.dispute(p["symbol"], d)
-            if "close" in asp or ("open" in asp and d in exec_of and p["exit_exec"] is not None and p["exit_exec"] <= d):
+            due = d in exec_of and p["exit_exec"] is not None and p["exit_exec"] <= d
+            restores = p["state"] == "provisional" or (p["state"] == "locked" and d in exec_of)
+            if VALUATION & asp or ("open_valid" in asp and (restores or due)):
                 disputed(p["symbol"], d, "holding")
-        if "close" in bars.dispute(SPY, d) and (any(p["m_units"] > 0 for p in pos.values()) or queued() > 0):
+        if VALUATION & bars.dispute(SPY, d) and (any(p["m_units"] > 0 for p in pos.values()) or queued() > 0):
             disputed(SPY, d, "benchmark")
         if terminal and d == end:
             # the history's terminal execution open: everything valued at this open (marks where there is none)
@@ -1122,7 +1223,8 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                 p["missing"] += 1
                 if p["missing"] == MISSING_PROVISIONAL:
                     p["state"] = "provisional"
-                    cut = {"D0": 0.0, "D2": 1.0}.get(scenario, HAIRCUT.get(str(venues.get(p["symbol"], "")).upper(), HAIRCUT_UNKNOWN))
+                    where = p["venue"] if p.get("venue") is not None else venues.get(p["symbol"], "")
+                    cut = {"D0": 0.0, "D2": 1.0}.get(scenario, HAIRCUT.get(str(where).upper(), HAIRCUT_UNKNOWN))
                     p["mark"] = p["last_px"] * (1.0 - cut)
                     fl["provisional"] += 1
                 elif p["state"] != "provisional":
@@ -1483,7 +1585,8 @@ FROZEN_COLS = {
     T_DISPUTES: "symbol, CAST(date AS STRING) AS date, kind, field, detail, value, recorded_run, "
                 "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on",
     T_DECISIONS: "CAST(cutoff AS STRING) AS cutoff, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', evidence_cutoff, 'UTC') AS evidence_cutoff, "
-                 "recorded_run, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on"}
+                 "lists, lists_sha256, bars, bars_sha256, events, events_sha256, discrepancies, discrepancies_sha256, "
+                 "recorded_run, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on, record_sha256"}
 
 
 def sql_frozen(p: str, d: str, table: str) -> str:
@@ -1659,31 +1762,30 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
     lock = decision_lock(formations(sessions, FORWARD_FROM), cal) if forward_enabled else None
     done_ = [f for f, e in formations(sessions, FORWARD_FROM) if e is not None] if forward_enabled else []
     cutoff_ = done_[PROMOTION["forward_weeks"]] if len(done_) > PROMOTION["forward_weeks"] else None
-    first_ = sorted((r for r in frozen_decisions if str(r.get("cutoff"))[:10] == cutoff_),
-                    key=lambda r: str(r.get("recorded_on") or "")) if cutoff_ else []
+    record = check_decision_record(frozen_decisions, cutoff_, lock, now)   # R2 of the review of 25c90b1f
     new_decision = None
     decision_at: Optional[_dt.datetime] = None
-    if cutoff_ and first_:
-        c_ = _clock(first_[0].get("recorded_on"))
-        if c_ is None:
-            raise Stop("the decision record has no readable clock")
-        decision_at = _ts(c_)
+    if record is not None:
+        decision_at = _ts(record["recorded_on"])
     elif cutoff_:
         decision_at, new_decision = now, {"cutoff": cutoff_, "evidence_cutoff": _iso(lock) if lock else None}
     late = {"sessions": 0, "bars": 0, "events": 0, "discrepancies": 0}
 
-    def decided(row: Optional[Dict[str, Any]], clock: Any = None) -> bool:
-        """On record by the decision record's clock: a row of this run counts only in the run that makes the record."""
+    def decided(row: Optional[Dict[str, Any]], clock: Any, day: str) -> bool:
+        """On record in time to decide the window (R1 of the review of 25c90b1f): evidence about a session before the
+        terminal one by the terminal formation close; the terminal session and after (its delayed closing price
+        included) by the decision record's clock. A row of this run counts only in the run that makes the record."""
         if decision_at is None:
             return True
         when = now if row is None else _clock(clock)
         if when is None:
             raise Stop("frozen decision evidence without a readable clock")
-        return (when if isinstance(when, _dt.datetime) else _ts(when)) <= decision_at
+        bound = lock if lock is not None and str(day)[:10] < str(cutoff_) else decision_at
+        return (when if isinstance(when, _dt.datetime) else _ts(when)) <= bound
     if decision_at is not None:
         kept_ = {}
         for s, m in mem.items():
-            if s < FREEZE_FROM or decided(None if s in new_frozen else m, m.get("recorded_on")):
+            if s < FREEZE_FROM or decided(None if s in new_frozen else m, m.get("recorded_on"), s):
                 kept_[s] = m
             else:
                 late["sessions"] += 1
@@ -1713,18 +1815,14 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
                   for sym in sorted(owner_codes) if (sym, d) not in fz_own]
     identity = {(str(r["symbol"]).upper(), str(r["date"])[:10]): str(r["issuer"]) for r in list(fz_own.values()) + new_owners}
     fwd_rows = [r for r in live_bars if str(r["date"])[:10] < FREEZE_FROM]
+    used_bars: List[Dict[str, Any]] = []
     for r, row in [(r, r) for r in fz_bars.values()] + [(r, None) for r in new_bars]:
-        if decided(row, None if row is None else row.get("recorded_on")):
+        if decided(row, None if row is None else row.get("recorded_on"), str(r["date"])[:10]):
             fwd_rows.append(r)
+            used_bars.append(r)
         else:
             late["bars"] += 1
-    # 1.0.4 (R1 of the review of 86899234): each code's venue as the decision's lists froze it, never a later lookup
-    venues_fwd: Dict[str, str] = {}
-    for s in sorted(mem):
-        if s >= FREEZE_FROM:
-            for sym, v in mem[s]["names"].items():
-                if v.get("venue"):
-                    venues_fwd[sym] = str(v["venue"])
+
     live_events = detect_events(live_bars, SINCE)
     fz_ev = first_seen(frozen_events)
     new_events: List[Dict[str, Any]] = []
@@ -1739,10 +1837,9 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
     # 1.0.4 (R2 of the review of 573aa119): disagreements with frozen evidence, kept apart from the economic events
     fz_disp: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
     for r in sorted(frozen_disputes, key=lambda r: str(r.get("recorded_on") or "")):
-        fz_disp.setdefault((str(r["symbol"]).upper(), str(r["date"])[:10], str(r["kind"]), str(r.get("field") or "")), r)
-    new_disputes = [x for x in (find_disputes(fz_bars, fz_ev, live_bars, live_events) if forward_enabled else [])
-                    if x["symbol"] in universe and x["date"] >= FREEZE_FROM
-                    and (x["symbol"], x["date"], x["kind"], str(x.get("field") or "")) not in fz_disp]
+        fz_disp.setdefault(dispute_key(r), r)
+    new_disputes = [x for x in (find_disputes(fz_bars, fz_ev, live_bars, live_events, sessions) if forward_enabled else [])
+                    if x["symbol"] in universe and x["date"] >= FREEZE_FROM and dispute_key(x) not in fz_disp]
     # 1.0.4 (R3 of 573aa119, R2 of 86899234): corporate-action evidence decides the window only when on record by the
     # terminal formation close; a later discovery is counted in the audit record and never changes the verdict
 
@@ -1755,10 +1852,13 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
         return (when if isinstance(when, _dt.datetime) else _ts(when)) <= lock
     fwd_ev: Dict[str, Dict[str, Tuple[str, float]]] = {sym: {d: v for d, v in ds.items() if d < FREEZE_FROM}
                                                         for sym, ds in live_events.items()}
+    used_events: List[Dict[str, Any]] = []
     for e, row in [(e, e) for e in fz_ev.values()] + [(e, None) for e in new_events]:
         if not on_record(row):
             late["events"] += 1
             continue
+        if str(e["date"])[:10] >= FREEZE_FROM:
+            used_events.append(e)
         fwd_ev.setdefault(str(e["symbol"]).upper(), {})[str(e["date"])[:10]] = (
             str(e["kind"]), float((e.get("gross") if e["kind"] == "dividend" else e.get("factor")) or 0.0))
     kept = []
@@ -1768,6 +1868,14 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
             continue
         kept.append(x)
     disputes = dispute_map(kept)
+    # 1.0.4 (R2 of the review of 25c90b1f): the decision is bound to the evidence it used - counts and digests that
+    # any later run must reproduce exactly, or stop
+    inputs_ = decision_inputs([(s, m) for s, m in mem.items() if s >= FREEZE_FROM],
+                              [r for r in used_bars if str(r["date"])[:10] >= FREEZE_FROM], used_events, kept) if cutoff_ else None
+    if record is not None and any(str(record.get(k)) != str(v) for k, v in inputs_.items()):
+        raise Stop("the evidence on record no longer matches the decision record (lost, altered or late rows)")
+    if new_decision is not None:
+        new_decision.update(inputs_)
     bars_by = {"history": Bars(live_bars, live_events), "forward": Bars(fwd_rows, fwd_ev, disputes)}
     result: Dict[str, Any] = {
         "sessions": len(sessions), "records_outside_windows": unused, "new_frozen": new_frozen,
@@ -1792,7 +1900,7 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
         sec = sec_hist if period == "history" else sec_fwd
         iss = {} if period == "history" else iss_fwd
         reg = reg_hist if period == "history" else reg_fwd
-        ven = venues if period == "history" else venues_fwd
+        ven = venues if period == "history" else {}   # 1.0.4: forward holdings carry their formation's frozen venue
         eps = list(episodes) if period == "forward" else []
         ident = identity if period == "forward" else {}
         sims = {arm: {lv: simulate(arm, forms, sessions, mem, bars_by[period], sec, iss, reg, ven, lv, p_end, entry, terminal,
@@ -2054,7 +2162,10 @@ def freeze_rows(res: Dict[str, Any], run: str, stamp: str, vintage: str) -> Dict
     receipts = [owner_receipt(owners, run, stamp)] if owners else []
     events = [dict(e, recorded_run=run, recorded_on=stamp) for e in res["new_events"]]
     disputes = [dict(x, recorded_run=run, recorded_on=stamp) for x in res.get("new_disputes", [])]
-    decisions = [dict(res["new_decision"], recorded_run=run, recorded_on=stamp)] if res.get("new_decision") else []
+    decisions = []
+    if res.get("new_decision"):
+        row = dict(res["new_decision"], recorded_run=run, recorded_on=stamp)
+        decisions = [dict(row, record_sha256=decision_seal(row))]
     return {"members": members, "sessions": sessions, "bars": bars, "events": events, "owners": owners,
             "owner_receipts": receipts, "discrepancies": disputes, "decisions": decisions}
 
@@ -2191,6 +2302,22 @@ def verify_published_owners(session: Any, project: str, dataset: str, location: 
         raise Stop("the ownership clock read back differs from the one written (publication not verified)")
 
 
+def verify_published_decision(session: Any, project: str, dataset: str, location: str, run: str,
+                              row: Dict[str, Any]) -> None:
+    """1.0.4 (R2 of the review of 25c90b1f): this run's decision record, read back by run, must be exactly the one
+    written - one row, every field and its seal - or the run stops before anything depends on it."""
+    if not re.fullmatch(r"pe-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}", run):
+        raise Stop("a decision record needs a well-formed run id")
+    try:
+        back = cs.query_all(session, project, location, sql_frozen(project, dataset, T_DECISIONS) + f" WHERE recorded_run = '{run}'",
+                            label=QUERY_LABEL)
+    except Exception as exc:  # noqa: BLE001 - the type only; its text is not printed
+        raise Stop(f"the decision record could not be read back ({type(exc).__name__})") from None
+    if len(back) != 1 or decision_seal(back[0]) != row["record_sha256"] or str(back[0].get("record_sha256")) != row["record_sha256"] \
+            or any(str(back[0].get(k)) != str(row[k]) for k in ("lists", "bars", "events", "discrepancies", "recorded_run")):
+        raise Stop("the decision record read back differs from the one written (publication not verified)")
+
+
 def write(session: Any, project: str, dataset: str, location: str, res: Dict[str, Any], text: str,
           inputs: Dict[str, Any], now: _dt.datetime, cfg_sha: str, vintage: str) -> None:
     """Owners and their receipt first; members before their session rows; frozen bars and events; the books; the run
@@ -2219,6 +2346,8 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
     load(T_EVENTS, fz["events"], SCHEMA_EVENTS)
     load(T_DISPUTES, fz["discrepancies"], SCHEMA_DISPUTES)
     load(T_DECISIONS, fz["decisions"], SCHEMA_DECISIONS)       # 1.0.4: after the evidence it fixes
+    if fz["decisions"]:                                       # R2 (25c90b1f): read back and verified before the books
+        verify_published_decision(session, project, dataset, location, run, fz["decisions"][0])
     rows = rows_for(res, run)
     load(T_DAILY, rows["daily"], SCHEMA_DAILY)
     load(T_TRADES, rows["trades"], SCHEMA_TRADES)

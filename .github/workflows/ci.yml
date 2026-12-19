@@ -7,7 +7,8 @@
 # v1.1.210: run tests/test_portfolio_evidence_v104.py and the outside review's
 # regression files tests/test_portfolio_evidence_review_573aa119.py (its adapter
 # passes the frozen discrepancies and decision records, under the reviewer's
-# permission) and tests/test_portfolio_evidence_review_86899234.py with the research suites
+# permission), tests/test_portfolio_evidence_review_86899234.py and
+# tests/test_portfolio_evidence_review_25c90b1f.py with the research suites
 # (scripts/portfolio_evidence.py 1.0.4: the registered scenario vetoes and the
 # corporate-action veto under the config's dated 1.0.2 amendment; the forward
 # record stays held).
@@ -2273,6 +2274,7 @@ jobs:
             tests/test_portfolio_evidence_v104.py \
             tests/test_portfolio_evidence_review_573aa119.py \
             tests/test_portfolio_evidence_review_86899234.py \
+            tests/test_portfolio_evidence_review_25c90b1f.py \
             tests/test_v6_bind_publication.py \
             tests/test_v6_bind_publication_review_d0b4c415.py \
             tests/test_v6_bind_publication_review_e3543e8d.py \

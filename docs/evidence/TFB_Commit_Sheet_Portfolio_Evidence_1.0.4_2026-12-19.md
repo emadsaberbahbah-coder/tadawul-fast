@@ -115,6 +115,42 @@ Mutation checks on this round: 30 guards mutated, 23 killed at once. The seven s
 - an open that becomes executable;
 - the matched sale, the deferred fill, the matched valuation and the matched purchase at a disputed price.
 
+## Review of 25c90b1f (ChatGPT): HOLD, six corrections, fixed
+
+The reviewer's file `tests/test_portfolio_evidence_review_25c90b1f.py` (SHA-256 `b0ac71cb9845b98d32e6c9faffc246553e6fc4e1400f9ae344722ec7d121805e` as delivered) had 14 failures and 8 passes. All 22 now pass. The earlier review files also all pass: 573aa119 26/26 and 86899234 20/20.
+
+Input-only adaptations, as approved:
+- Two 573aa119 tests supplied every input at the first complete run. Under the new rule that evidence about earlier sessions must be on record by the terminal formation close, they now keep the store current with a run on 2029-01-04 first.
+- The 573aa119 adapter passes `frozen_decisions`.
+
+No assertion is changed.
+
+| Ruling | Fix |
+|---|---|
+| 1. The gap before the first record | `decided()` binds each row by the session it is about. Lists and prices about a session before the terminal one count only if on record by the terminal formation close. The terminal session's own prices and lists (the delayed closing price) and anything later count by the decision record's clock. Backfills that arrive after the close never enter the decision |
+| 2. Decision integrity | The record now carries counts and SHA-256 digests of the lists (every member line, venue included), prices, events and discrepancies the decision used, plus `record_sha256` over every field. `check_decision_record()` stops on any of these: a record for a window the calendar does not complete, more than one record, an evidence cutoff other than the terminal formation close, a run id that is malformed or does not carry the record's clock, a clock at or before the close or after now, a broken seal. Every later run recomputes the digests from the evidence on record and stops on any difference (lost or changed rows). `verify_published_decision()` reads the record back by run after writing and stops before any book is written |
+| 3. Effective-dated venue | Each holding carries the venue frozen in its own formation's list. The forward replays never consult a live venue map |
+| 4. Withdrawal | A withdrawal needs the event session and its actual predecessor exchange session, each with a close and an adjusted close. An older bar never substitutes |
+| 5. Minor revisions | Every distinct `open_minor` value is its own frozen row (`dispute_key()`), and every one is tested against the whole-share boundary |
+| 6. Restoration | Bar disputes now split price from validity: `open` / `close` for a restated price, `open_valid` / `close_valid` for a validity change. A provisional holding, on any session, and a locked one at an execution open, is marked when its open validity is in dispute. A restated price of a still-valid open is not marked, because no restoration depends on it |
+
+New own tests: 25, for 99 in `tests/test_portfolio_evidence_v104.py`.
+
+All evidence suites: 384 passed locally.
+
+Mutation checks on this round: 31 guards mutated, 23 killed at once. Five survivors are now killed by new tests:
+- the cutoff session's own prices after the close;
+- a future clock;
+- a clock before the close;
+- the read-back in `write()`;
+- the holding's own venue.
+
+Four survivors are equivalent:
+- a record while the window is incomplete (the same stop through the cutoff comparison);
+- the read-back field comparison (the seal already covers every field);
+- the live venue map in forward replays (forward holdings always carry a frozen venue);
+- an unexecutable pick under a price dispute (a price dispute needs two valid opens).
+
 ## Not changed
 
 - No forward activation; the calendar guard still refuses until the 2029 NYSE calendar is published.
