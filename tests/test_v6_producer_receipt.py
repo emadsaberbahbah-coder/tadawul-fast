@@ -1144,9 +1144,11 @@ def test_fixture_a_worker_change_inside_a_batch_breaks_continuity(receipts_on, m
 
 
 @heavy
-@pytest.mark.parametrize("delay, expect_rows", [(0.05, 25), (1.5, None)])
+@pytest.mark.parametrize("delay, expect_rows", [(0.03, 25), (1.5, None)])
 def test_fixture_near_deadline_decisions_are_identical_on_and_off(receipts_on, monkeypatch, delay, expect_rows):
-    """A batch whose provider time sits under, then over, the route's proxy timeout: same decision on and off."""
+    """A batch whose provider time sits under, then over, the route's proxy timeout: same decision on and off.
+    (0.03 s a call keeps the batch clearly under the 1 s timeout on a slow runner: 0.05 s put the legacy run
+    itself at about 1.0 s, so either side could time out.)"""
     page = "Global_Markets"
     body = {"page": page, "symbols": engine_symbols(page), "limit": 25}
     monkeypatch.setenv("TFB_ANALYSIS_PROXY_TIMEOUT_SEC", "1.0")
@@ -1943,3 +1945,41 @@ def test_a7_a_client_disconnect_before_the_body_builds_nothing(receipts_on, monk
         pass                                                          # the framework's own disconnect handling
     assert sessions == [] and built == []
     assert not any(pr.META_RECEIPT.encode() in m.get("body", b"") for m in sent if m.get("type") == "http.response.body")
+
+
+# --------------------------------------------------------------------------
+# M1: the streamed canonical form is the canonical form
+# --------------------------------------------------------------------------
+def test_streamed_canonical_form_is_byte_identical():
+    """digest() and the evidence records stream the canonical form in parts (large strings in slices, large
+    containers member by member); joined, the parts are canonical_bytes exactly, for any JSON value."""
+    import random
+
+    rng = random.Random(20261219)
+    pieces = ["a", "Z9 ", '"', "\\", "\n", "\t", "/", "\u0641\u0645\u062b", "\u6771\u4eac", "\U0001F600", "\x01",
+              "\u00e9", "\ud800"]
+
+    def text(n):
+        unit = "".join(rng.choice(pieces) for _ in range(8))
+        return (unit * (n // len(unit) + 1))[:n]
+
+    def value(depth):
+        k = rng.random()
+        if depth >= 3 or k < 0.35:
+            return rng.choice([None, True, False, rng.randint(-10 ** 15, 10 ** 15), rng.random() * 1e6,
+                               -0.0, 1e-300, text(rng.randint(0, 30))])
+        if k < 0.5:
+            return text(rng.choice([5, 33_000, 70_000, 140_001]))
+        if k < 0.75:
+            return [value(depth + 1) for _ in range(rng.randint(0, 6))]
+        return {text(rng.randint(1, 6)): value(depth + 1) for _ in range(rng.randint(0, 6))}
+
+    cases = [value(0) for _ in range(80)]
+    cases.append({"rows": [{"k%d" % j: "\u0641" * 3000 for j in range(12)} for _ in range(30)],
+                  "tuple": ("a", 1, 2.5), "empty": {}, "list": []})
+    cases.append({"note": "x" * 3_100_000, "n": 1})
+    for case in cases:
+        assert b"".join(pr._canonical_iter(case)) == pr.canonical_bytes(case)
+        assert pr.digest(case) == pr.sha256_hex(pr.canonical_bytes(case))
+    key, data, size = pr._digest_and_bytes(cases[-1], pr.MAX_RECORD_RAW_BYTES)
+    assert data is None and size == len(pr.canonical_bytes(cases[-1])) and key == pr.digest(cases[-1])

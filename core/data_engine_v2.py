@@ -5105,6 +5105,19 @@ except Exception:  # pragma: no cover - the module ships with this engine
     def _PR_CURRENT() -> Any:  # type: ignore
         return None
 
+
+def _pr_safe(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """v5.170.0 [V6-RECEIPT]: one receipt or provenance call. An exception is the instrumentation's own: it
+    never reaches the scorer's exception handler and never changes a business result (None, counted)."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception:
+        try:
+            _producer_receipt._count("instrumentation_error")
+        except Exception:  # pragma: no cover - the counter itself failed
+            pass
+        return None
+
 # v5.158.0 [F7-CONF-RECOMPUTE] (Codex review on #818): the confidence-provenance
 # predicate uses core.scoring's OWN alias precedence (_get: the first key whose
 # value is not None) and numeric parser (_safe_float), so it can never disagree
@@ -11662,13 +11675,26 @@ def _f7_shadow_tag(mode: str, shadow: Optional[F7SettlementResult], base_tagged:
     return _f7_settle_tag(mode, None, shadow.passes_run, list(shadow.first_diff))
 
 
+def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged: Any, sym: str) -> None:
+    """v5.170.0 [V6-RECEIPT]: the external-rows merge kept this attempt's result; the published score is
+    evidence only when the served quote actually supplied it (a missing, partial or scoreless quote leaves
+    the snapshot's score, which nothing this attempt served can authenticate)."""
+    q_fields = _producer_receipt.scored_fields(quote) if isinstance(quote, dict) else {}
+    if q_fields.get("overall_score") is not None and _producer_receipt.scored_fields(merged) == q_fields:
+        return
+    for form in {sym, _producer_receipt._row_symbol(ext), _producer_receipt._row_symbol(quote),
+                 _producer_receipt._row_symbol(merged)}:
+        if form:
+            collector.discard_symbol(attempt, form)
+
+
 def _pr_settle_choice(collector: Any, obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
     """v5.170.0 [V6-RECEIPT]: settlement's actual publication choice, for an opted-in request's collector and,
     with TFB_PRODUCER_PROVENANCE on, for the stamp of the published object (so reuse keeps it). Never raises."""
     if collector is not None:
-        collector.settle_choice(obj, choice, run_pass)
+        _pr_safe(collector.settle_choice, obj, choice, run_pass)
     if _PR_STAMP_ON:
-        _producer_receipt.stamp_choice(obj, choice, run_pass)
+        _pr_safe(_producer_receipt.stamp_choice, obj, choice, run_pass)
 
 
 def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
@@ -13410,7 +13436,7 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
     _pr_in = None
     if _f7_settle_failed(row):
         if _pr_c is not None:
-            _pr_c.scoring(row, "holdback")
+            _pr_safe(_pr_c.scoring, row, "holdback")
         _f7_settle_holdback(row)
         return
 
@@ -13453,17 +13479,27 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             _conf_derives = (not row.get("_f7_settlement_active")
                              and _f7_settle_mode() != "off" and _f7_conf_scorer_derives(row))
             _label_truth_percent_tags(row)   # v5.163.0: off -> no-op
-            # v5.170.0 [V6-RECEIPT]: the input exactly as the scorer receives it (receipt or stamp only).
+            # v5.170.0 [V6-RECEIPT]: the input exactly as the scorer receives it (receipt or stamp only). Every
+            # receipt call below goes through _pr_safe: its failure refuses the evidence, never the score.
             if _pr_c is not None:
-                _pr_in = _pr_c.capture(row)
+                _pr_in = _pr_safe(_pr_c.capture, row)
             elif _PR_STAMP_ON:
-                _pr_in = _producer_receipt.capture_for_stamp(row)
+                _pr_in = _pr_safe(_producer_receipt.capture_for_stamp, row)
             patch = _scoring_compute_scores(row)
             # v5.170.0 [V6-RECEIPT]: the proof of this scoring, computed once from the actual input (the row
-            # before the patch is written) and shared by the receipt event and the stamp.
-            _pr_proof = (_producer_receipt.scoring_proof(row, patch, _pr_in)
-                         if (_pr_c is not None or (_PR_STAMP_ON and _pr_in is not None)) else None)
-            _pr_seq = _pr_c.scoring(row, "canonical", patch, _pr_in, proof=_pr_proof) if _pr_c is not None else 0
+            # before the patch is written) and shared by the receipt event and the stamp. A failed proof is a
+            # marker that is never complete (no evidence, no stamp).
+            _pr_proof = None
+            if _pr_c is not None or (_PR_STAMP_ON and _pr_in is not None):
+                _pr_proof = _pr_safe(_producer_receipt.scoring_proof, row, patch, _pr_in)
+                if not isinstance(_pr_proof, dict):
+                    _pr_proof = {"failed": "proof"}
+            _pr_seq = 0
+            if _pr_c is not None:
+                _pr_seq = _pr_safe(_pr_c.scoring, row, "canonical", patch, _pr_in, proof=_pr_proof)
+                if not _pr_seq:
+                    _pr_seq = 0
+                    _pr_proof["records_ok"] = False      # no complete event: the stamp is refused too
             if isinstance(patch, Mapping) and patch:
                 _f7_reject_scoring_patch_failures(row, patch)
                 if row.get("_f7_settlement_active") and _as_float(patch.get("overall_score")) is None:
@@ -13493,15 +13529,15 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
                 # score against them); TFB_PRODUCER_PROVENANCE on -> a stamp held for this task until the row
                 # is cached, then bound to that cache entry's generation. Nothing is written into the row.
                 if _pr_c is not None:
-                    _pr_c.written(_pr_seq, row)
+                    _pr_safe(_pr_c.written, _pr_seq, row)
                 if _PR_STAMP_ON and _pr_in is not None:
-                    _producer_receipt.stamp(row, patch, _pr_in, proof=_pr_proof)
+                    _pr_safe(_producer_receipt.stamp, row, patch, _pr_in, proof=_pr_proof)
                 return
             if row.get("_f7_settlement_active"):
                 raise RuntimeError("canonical scoring returned no score patch")
         except Exception as exc:
             if _pr_c is not None:
-                _pr_c.scoring(row, "canonical_failed", captured=_pr_in, error=exc)
+                _pr_safe(_pr_c.scoring, row, "canonical_failed", captured=_pr_in, error=exc)
             logger.debug(
                 "[engine_v2 v%s] canonical scoring failed for %s: %s: %s",
                 __version__,
@@ -13520,9 +13556,10 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
     if row.get("_f7_settlement_active"):
         raise RuntimeError("canonical scoring unavailable during settlement")
     if _pr_c is not None:   # v5.170.0 [V6-RECEIPT]: the substitute scorer, never scorer-verifiable
-        _pr_seq_fb = _pr_c.scoring(row, "local_fallback", captured=_pr_c.capture(row))
+        _pr_seq_fb = _pr_safe(lambda: _pr_c.scoring(row, "local_fallback", captured=_pr_c.capture(row)))
         _compute_scores_local_fallback(row)
-        _pr_c.written(_pr_seq_fb, row)
+        if _pr_seq_fb:
+            _pr_safe(_pr_c.written, _pr_seq_fb, row)
         return
     _compute_scores_local_fallback(row)
 
@@ -22521,16 +22558,17 @@ class DataEngineV5:
                 # for every symbol in the external rowset.
                 symbols = _extract_symbols_from_rows(ext_rows, limit=limit)
                 quote_rows: List[Dict[str, Any]] = []
+                # v5.170.0 [V6-RECEIPT]: an opted-in request marks this fetch as one attempt; when its result is
+                # discarded below (whole, or for a symbol whose published score it did not supply), nothing it
+                # served can be evidence for that merged row.
+                _pr_ca = _PR_CURRENT() if symbols else None
+                _pr_at = _pr_safe(_producer_receipt.begin_attempt) if _pr_ca is not None else None
                 if symbols:
-                    # v5.170.0 [V6-RECEIPT]: an opted-in request marks this fetch as one attempt; when its result
-                    # is discarded below, nothing it served can be evidence for the merged rows.
-                    _pr_ca = _PR_CURRENT()
-                    _pr_at = _producer_receipt.begin_attempt() if _pr_ca is not None else None
                     try:
                         quote_rows = await self.get_enriched_quotes(symbols, target_sheet)
                     except Exception as exc:
                         if _pr_at is not None:
-                            _pr_ca.discard_attempt(_pr_at[1])
+                            _pr_safe(_pr_ca.discard_attempt, _pr_at[1])
                         logger.debug(
                             "[engine_v2 v%s] external-rows quote merge failed for %s: %s: %s",
                             __version__, target_sheet, exc.__class__.__name__, exc,
@@ -22538,7 +22576,7 @@ class DataEngineV5:
                         quote_rows = []
                     finally:
                         if _pr_at is not None:
-                            _producer_receipt.end_attempt(_pr_at[0])
+                            _pr_safe(_producer_receipt.end_attempt, _pr_at[0])
                 quote_map: Dict[str, Dict[str, Any]] = {}
                 for q in quote_rows:
                     if not isinstance(q, dict):
@@ -22581,6 +22619,9 @@ class DataEngineV5:
                     # whitelist, so they're preserved from the sheet.
                     if sym and sym in quote_map:
                         merged = _overwrite_live_fields(merged, quote_map[sym])
+                    if _pr_at is not None:
+                        _pr_safe(_pr_supply_check, _pr_ca, _pr_at[1], ext, quote_map.get(sym) if sym else None,
+                                 merged, sym)
 
                     merged = _apply_page_row_backfill(target_sheet, merged)
                     rows.append(merged)

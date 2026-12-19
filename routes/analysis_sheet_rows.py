@@ -2758,6 +2758,52 @@ async def _call_engine(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return await _maybe_await(fn(*args, **kwargs))
 
 
+def _receipt_attempt_collector() -> Any:
+    """[V6-RECEIPT] The opted-in request's collector, or None (a legacy request: nothing below runs)."""
+    if _producer_receipt is None:
+        return None
+    try:
+        return _producer_receipt.current()
+    except Exception:
+        return None
+
+
+async def _receipt_engine_call(collector: Any, attempts: List[int], fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """[V6-RECEIPT] One engine call of the instrument fetch as one attempt (its events name it). A call that
+    raises (a signature retry included) is discarded at once; a call whose result is then not used is
+    discarded by the caller. Off: exactly _call_engine."""
+    if collector is None:
+        return await _call_engine(fn, *args, **kwargs)
+    try:
+        token, attempt = _producer_receipt.begin_attempt()
+    except Exception:
+        return await _call_engine(fn, *args, **kwargs)
+    try:
+        result = await _call_engine(fn, *args, **kwargs)
+        attempts.append(attempt)
+        return result
+    except BaseException:
+        _receipt_discard(collector, [attempt])
+        raise
+    finally:
+        try:
+            _producer_receipt.end_attempt(token)
+        except Exception:  # pragma: no cover - a token from another context
+            pass
+
+
+def _receipt_discard(collector: Any, attempts: List[int]) -> None:
+    """[V6-RECEIPT] Nothing these attempts served can be evidence for the published rows."""
+    if collector is None:
+        return
+    for attempt in attempts:
+        try:
+            collector.discard_attempt(attempt)
+        except Exception:
+            pass
+    attempts.clear()
+
+
 def _dict_is_symbol_map(d: Dict[str, Any], symbols: Sequence[str]) -> bool:
     if not isinstance(d, dict) or not symbols:
         return False
@@ -2802,6 +2848,10 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
         "get_analysis_rows_batch", "get_analysis_quotes_batch", "get_enriched_quotes_batch",
         "get_quotes_batch", "quotes_batch", "get_enriched_quotes", "get_quotes",
     ]
+    # [V6-RECEIPT] an opted-in request: every engine call below is one attempt; only the call whose rows are
+    # returned keeps its events as evidence (a raise, a signature retry, an empty or unused result discards).
+    _rc = _receipt_attempt_collector()
+    _rc_attempts: List[int] = []
     kwarg_candidates = (
         {"mode": mode, "schema": schema, "page": page, "body": body},
         {"mode": mode, "schema": schema, "page": page},
@@ -2826,7 +2876,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
             for kwargs in kwarg_candidates:
                 kw = {k: v for k, v in kwargs.items() if v not in (None, "")}
                 try:
-                    res = await _call_engine(fn, symbols, **kw)
+                    res = await _receipt_engine_call(_rc, _rc_attempts, fn, symbols, **kw)
                     matched_signature = True
                     break
                 except TypeError:
@@ -2888,6 +2938,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
             except Exception:
                 pass
 
+        _receipt_discard(_rc, _rc_attempts)   # [V6-RECEIPT] this method's result is not used
         entry = {"method": method, "outcome": method_outcome}
         if method_error_class:
             entry["error_class"] = method_error_class
@@ -2909,7 +2960,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 for kwargs in kwarg_candidates:
                     kw = {k: v for k, v in kwargs.items() if v not in (None, "")}
                     try:
-                        out[s] = await _call_engine(per_dict_fn, s, **kw)
+                        out[s] = await _receipt_engine_call(_rc, _rc_attempts, per_dict_fn, s, **kw)
                         row_set = True
                         break
                     except TypeError:
@@ -2923,7 +2974,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 for kwargs in kwarg_candidates:
                     kw = {k: v for k, v in kwargs.items() if v not in (None, "")}
                     try:
-                        out[s] = await _call_engine(per_fn, s, **kw)
+                        out[s] = await _receipt_engine_call(_rc, _rc_attempts, per_fn, s, **kw)
                         row_set = True
                         break
                     except TypeError:

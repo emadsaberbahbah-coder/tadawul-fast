@@ -56,6 +56,8 @@ def _load(kind):
         # 2026-12-19 [V6-RECEIPT]: the handler body moved verbatim to _analysis_sheet_rows_serve; the wrapper
         # reads the opt-in header (absent here, so the redaction paths below are the v4.9.0 ones).
         names.update({"_analysis_sheet_rows_serve", "_receipt_ask", "_receipt_context", "_request_method"})
+        # [V6-RECEIPT] the instrument fetch's attempt helpers (no opted-in request here: plain engine calls).
+        names.update({"_receipt_attempt_collector", "_receipt_engine_call", "_receipt_discard"})
     nodes = [n for n in tree.body
         if isinstance(n, ast.ImportFrom) and n.module == "core.secret_redaction"]
     nodes.extend(n for n in tree.body

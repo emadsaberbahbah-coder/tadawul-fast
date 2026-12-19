@@ -135,8 +135,19 @@ def test_winning_configuration_independent_of_read_order(receipts_on, order):
     assert rc["coverage"]["scorer_verifiable"] == (order == "a")
 
 
+def settle_control(mp, mode):
+    """The same request on a separate cold engine, receipts and provenance off, settlement in `mode`."""
+    with pytest.MonkeyPatch.context() as sub:
+        sub.setenv("TFB_SCORING_SETTLE", mode)
+        sub.setattr(de, "_PR_STAMP_ON", False)
+        t.wire_engine_route(sub, t.make_engine(t.Counting()))
+        return t.engine_call(batch())["row_objects"][0]["overall_score"]
+
+
 def test_config_restored_before_receipt(receipts_on):
     mp = receipts_on
+    enforce = settle_control(mp, "enforce")
+    assert enforce != settle_control(mp, "off")
     prepare(mp)
     real = route._proxy_callable
 
@@ -150,7 +161,7 @@ def test_config_restored_before_receipt(receipts_on):
     mp.setattr(route, "_proxy_callable", proxy)
     out = call(batch())
     rc = signed(out)
-    assert out["row_objects"][0]["overall_score"] == 67.73
+    assert out["row_objects"][0]["overall_score"] == enforce
     assert rc["coverage"]["scorer_verifiable"] is False
 
 
