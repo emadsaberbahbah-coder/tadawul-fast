@@ -88,3 +88,9 @@ The reviewer's regression file `tests/test_v6_bind_publication_review_e3543e8d.p
 | R4, manifest | The manifest now holds the publication evidence digest, the verified writer interval of each leg and both cockpit render times. A different feed line, page message or writer interval gives a different manifest; identical evidence and clocks give an identical one. |
 
 Own tests have grown to 79 test cases. Each round-3 guard was mutated and every mutation is killed.
+
+## Recheck of 86074c47 (ChatGPT): HOLD, one item, fixed
+
+A cockpit's render time could change between the sweeps, or on the final read, and publication was still verified, so the manifest could hold a time that was never stable. The reviewer's file `tests/test_v6_bind_publication_review_86074c47.py` (SHA-256 `feb50c05a4c656567156c40834c7742ab38528e46a5aa14669e06a285199aeff`) is added unchanged. At 86074c47 it had 16 failures and 2 passes; all 18 now pass.
+
+Fix: `_same()` now also requires `cockpit_at` to be identical on all three observations, as the review asked. In addition, each cockpit's run and raw render text are part of the compared evidence digest, so a change to an unparseable value is also caught. The two cockpits may differ from each other; each must stay the same. Own tests add one case for each cockpit, between the sweeps and on the final read (83 own test cases in all).

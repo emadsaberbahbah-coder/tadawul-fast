@@ -340,8 +340,10 @@ def publication(source: str, grids: Dict[str, Any]) -> Dict[str, Any]:
     out = {"receipts": verdict.get("reason"), "feeds": feeds, "messages": msgs, "state": "wait",
            "cockpit_at": {t: parse_time(c.get("run_riyadh"), ZoneInfo("Asia/Riyadh")) for t, c in cockpits.items()},
            "reason": "receipts_pending",
+           # round 3 recheck: both cockpit receipts (run and render clock) are part of the compared evidence
            "evidence": sha([[f.get("text") for _p, f in sorted(feeds.items())],
-                            [m.get("text") for _p, m in sorted(msgs.items())]])}
+                            [m.get("text") for _p, m in sorted(msgs.items())],
+                            [[t, str(c.get("consumed_run")), str(c.get("run_riyadh"))] for t, c in sorted(cockpits.items())]])}
     newer = [p for p, f in feeds.items() if f["run"] is not None and int(f["run"]) > int(source)]
     if verdict.get("state") == "stop" or newer:
         out.update(state="superseded", reason="a newer run is published")
@@ -547,13 +549,13 @@ def bind(source: str, attempt: Optional[int], *, trigger: str, provenance: Calla
 
 
 def _same(source: str, before: Dict[str, Any], read: Callable[[str], list], inflight: Callable[[], Any]) -> Dict[str, Any]:
-    """R3/R4: no writer, still published, and the WHOLE evidence (feed lines and page rows) unchanged."""
+    """R3/R4: no writer, still published, and the WHOLE evidence (feed lines, page rows, cockpit receipts) unchanged."""
     if _busy(inflight):
         raise NotBound("writer_active", "a production writer started during the reads")
     now_ = publication(source, {t: read(t) for t in COCKPITS})
     if now_["state"] != "published":
         raise NotBound("superseded" if now_["state"] == "superseded" else "unpublished", now_["reason"])
-    if now_["evidence"] != before["evidence"]:
+    if now_["evidence"] != before["evidence"] or now_["cockpit_at"] != before["cockpit_at"]:
         raise NotBound("unstable", "the publication evidence changed during the reads")
     return now_
 

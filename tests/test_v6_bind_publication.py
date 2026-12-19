@@ -668,3 +668,19 @@ def test_on_a_rerun_an_earlier_cockpit_render_is_ambiguous_not_unpublished():
     w.grids["Top_10_Investments"] = ar.surface("TOP 10 INVESTMENTS - DECISION",
                                                "Last run 2026-12-17 07:26:00 | status: ok", ar.verified(SRC))
     assert bind(w, attempt=2)["reason"] == "ambiguous_attempt"
+
+
+@pytest.mark.parametrize("tab,head", [("Portfolio_Decision", "MY PORTFOLIO - DECISION"),
+                                      ("Top_10_Investments", "TOP 10 INVESTMENTS - DECISION")])
+@pytest.mark.parametrize("at_read", [2, 3])                              # between the sweeps; on the final read
+def test_a_cockpit_clock_that_moves_during_the_reads_is_unstable(tab, head, at_read):
+    w = World()
+    seen = {"n": 0}
+
+    def move(world, read_tab):
+        if read_tab == tab:
+            seen["n"] += 1
+            if seen["n"] == at_read:
+                world.grids[tab] = ar.surface(head, "Last run 2026-12-18 07:40:00 | status: ok", ar.verified(SRC))
+    w.on_read = move
+    assert bind(w)["reason"] == "unstable"
