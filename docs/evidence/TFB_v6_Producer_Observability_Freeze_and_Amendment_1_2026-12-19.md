@@ -20,7 +20,7 @@ From this point:
 
 ## B. Amendment 1: numerical latency and memory budgets (DRAFT)
 
-**Revised 19 Dec 2026 after ChatGPT's HOLD at `a6c0e2f9`** (R1: how the budgets are measured; R4: the receipt acceptance matrix). The numerical limits are unchanged. ChatGPT approved Part A.
+**Revised 19 Dec 2026 after ChatGPT's HOLD at `a6c0e2f9`** (R1: how the budgets are measured; R4: the receipt acceptance matrix). **Revised again after the second HOLD at `fc7775db`** (Q1: M1 on every request and strictly under 1 MiB in total, demonstrably matched cache states, no pair excluded; Q4: no decision difference allowed inside the overhead margin). The numerical limits are unchanged; the original M1 total limit (strictly under 1 MiB) is restored. ChatGPT approved Part A, the T2 timing method and the M3 byte measurement.
 
 ### Measured production baseline (read on 19 Dec 2026, Render service `tadawul-fast-bridge`, one instance, 2 CPU, 4 GiB)
 
@@ -41,21 +41,24 @@ Render returns no `http_latency` series for this service, so the latency figures
 |---|---|---|---|
 | T1 | No opt-in header | No added work beyond one header lookup; the HTTP response body is byte-identical | I1 against the 45 canonical and the 45 HTTP-byte golden digests; a micro-benchmark of the off path under 0.1 ms per request |
 | T2 | Receipts on: added time per 25-symbol batch | Mean at most 150 ms; p95 at most 250 ms | The measurement protocol below: paired complete requests, through receipt attachment and serialization. Also a CI micro-benchmark of build, canonical form and signature on the synthetic page with 125 scoring events: p95 at most 60 ms |
-| T3 | Receipts on: a full market sync | At most 90 s added over the about 260 market requests; no timeout or partial-publication decision changes | Rehearsal: paired syncs, the sync's own timings and decisions; the near-deadline boundaries of identity-test amendment A8 |
-| M1 | Receipts on: memory per request | Peak extra traced allocation at most 8 MiB per request; retained after the response at most 64 KiB **per request**, and at most 1 MiB **in total** over 300 consecutive complete opt-in requests | CI: tracemalloc snapshots around each of the first 20 requests (each at most 64 KiB) and around the whole 300-request run (at most 1 MiB), after the warm-up of the protocol below |
+| T3 | Receipts on: a full market sync | At most 90 s added over the about 260 market requests; no continue or stop, timeout or partial-publication decision changes, including inside the overhead margin | Rehearsal: paired syncs, the sync's own timings and decisions, where any decision difference fails; the deterministic-clock test of identity-test amendment A8 (both sides of the 5,400-second boundary and the boundary itself, at all three checkpoints), with receipt-neutral budget accounting (Q4) |
+| M1 | Receipts on: memory per request | Peak extra traced allocation at most 8 MiB per request; retained after the response at most 64 KiB **for each** of 300 consecutive complete opt-in requests, and **strictly less than 1 MiB in total** over the 300 | CI: traced memory taken before and after **every one** of the 300 requests (each difference at most 64 KiB) and across the whole run (total strictly under 1 MiB), after the warm-up of the protocol below, on a cache shown unchanged across the run (Q1) |
 | M2 | Provenance stamping on (separate research flag) | At most 2 KiB per stamp; RSS growth at most 16 MiB over a full sync | CI: the largest stamp; rehearsal: Render `memory_usage` |
 | M3 | Receipt size | The receipt adds at most 512 KiB of **encoded response body** per 25-row batch: opted-in response bytes minus legacy response bytes for the same request | CI on the synthetic page at its largest (125 scoring events); rehearsal: counters. (A legacy golden response is already up to 841,303 bytes; M3 limits only what the receipt adds) |
 | C1 | Provider activity | Unchanged: no extra provider call, retry, cache miss or quota use | Identity test I5, with identity-test amendment A6 (retries and quota accounting) |
 
-### Measurement protocol for T2, M1 and M3 (R1)
+### Measurement protocol for T2, M1 and M3 (R1, revised for Q1)
 
 - **What is timed.** A complete request: from the moment the handler is called to the moment the response body bytes exist. That covers the core, compaction, receipt construction and attachment, and serialization. The router's own `meta.duration_ms` is not used, because it is taken before compaction and before the receipt.
 - **Pairing.** Each sample is a pair: the same request once without the opt-in and once with it. The order alternates between pairs. The added time is opted-in minus legacy.
-- **Cache conditions.** Matched within a pair. In CI, each pair runs against the same warm synthetic state: candidates are deterministic, and for engine-backed runs the engine cache holds the same rows for both requests of the pair. In the rehearsal, pairs are sent one after the other within the 30-second cache window, and a pair that crosses a cache expiry is dropped and counted.
+- **Cache conditions (Q1).** Matched within a pair, and shown to be matched, never assumed from timing.
+  - *CI.* The clock is deterministic, so no entry expires during a run. Before each request of a pair, the test restores the engine cache to the same saved state and records a digest of it (keys, entry generations, timestamps). A pair counts as matched only when the two digests are equal. For M1, the cache digest is the same before and after the 300-request run.
+  - *Rehearsal.* Each measured pair is bracketed by two opted-in probe requests for the same batch, which are not timed: probe, the pair (in alternating order), probe. Each probe's receipt records, for every symbol, whether its row came from the cache and the generation of the entry returned. The pair counts as matched only when both probes show every symbol served from the cache with identical generations. A cache miss inside the pair would have written a new generation, so equal generations show that both measured requests were served by the same warm entries.
+  - *No exclusion.* No pair is ever dropped. A pair that is not shown matched (an expiry, a concurrent writer, a cold entry) stays in the sample, and its added time is taken at an upper bound: the opted-in request's whole duration. So an unmatched pair can only make the mean and the p95 worse, and slow observations are never removed. The count of unmatched pairs is reported.
 - **Warm-up and samples.** 5 pairs are discarded first. Then 50 pairs in CI; in the rehearsal, every batch of one sync is paired.
 - **Statistics.** Arithmetic mean, and p95 by the nearest-rank method over the added times.
 - **M3.** Opted-in response bytes minus legacy response bytes for the same request, as served.
-- **M1.** tracemalloc, measured after the warm-up.
+- **M1.** tracemalloc traced memory, after the warm-up and a garbage collection, before and after every one of the 300 requests: each difference at most 64 KiB, and the whole run's difference strictly under 1 MiB.
 
 The completion-interval measurements in the table above stay as approximate planning estimates only.
 

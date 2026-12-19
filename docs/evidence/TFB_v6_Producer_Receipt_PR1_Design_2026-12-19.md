@@ -181,3 +181,40 @@ As a check, the event records whether those weights and the patch's component sc
 ### 7.4 Emergency fallback (R4)
 
 The emergency fallback gets no receipt and no evidence. Its status reads `not_qualifying:emergency_fallback`.
+
+## 8. Revision after ChatGPT's round-2 review (19 Dec 2026, HOLD at `fc7775db`)
+
+ChatGPT closed R4 and R5 and accepted A3, A6, A7, the T2 timing method and the M3 byte measurement. Five findings remained (Q1 to Q5). Where this section changes sections 2 to 7, this section governs.
+
+### 8.1 Stamps bound to the cache-entry generation (Q2, replaces the key of 7.2)
+
+**The finding.** ChatGPT reproduced a collision on the engine's cache-hit path with the 7.2 lookup rule. Two entries had identical values in all five scored fields, but different provider profiles and input prices. Entry A was unstamped and entry B stamped, and retrieving A matched B's stamp. Equal values do not mean the same scoring.
+
+**The change.**
+- The scored-row cache gives each write a generation number. The number is held in the cache's own entry record, beside the value and never inside it.
+- A cache hit reports to the active collector the key and the generation of the entry it actually returned.
+- The side table stores a stamp under the cache key and that generation. A hit resolves only to the stamp of its own generation.
+- A single-flight leader records the stamp of the result it shares; a joiner resolves only to that.
+- Missing original evidence stays unverifiable (`cached_unstamped`): no stamp was written, the stamp was evicted by TTL or by the cap, the key was rewritten by a newer entry, or the provenance flag was off at write time. Nothing is ever filled in by matching values.
+
+The side table's bounds stay: entries expire after twice the cache window, and there are at most 60,000. Registered case S6 covers the collision and both kinds of eviction.
+
+### 8.2 The publication choice is captured directly (Q3, replaces the selector of 7.1)
+
+**The finding.** The `f7_settle` tag does not show the published pass. In observe mode, and in enforce mode outside the configured pages, the engine publishes pass 1 while the tag describes the v2 shadow's final pass. ChatGPT's synthetic transition published 71.75 under a tag reading 81.00.
+
+**The change.** The settlement function records its actual choice at each place where it returns the row: pass 1, the settled pass `k`, a holdback, or an unresolved publication. Only this recorded choice selects among the symbol's scoring events. The selected event's output patch must then still match the published scored fields. The shadow result is kept in the receipt as a diagnostic and never selects. Registered case S7 covers observe, enforce outside scope, enforce inside scope, and an unchanged settlement with no tag.
+
+### 8.3 The complete effective request (Q5, extends ruling (a))
+
+The receipt binds the merged request after query values fill the body, as the route merges them, together with the `mode` and `include_matrix` arguments and the response shape. All keys and values are bound, with a digest over them, beside digests of the body and of the query string as received. Credentials are never bound or echoed. Requests outside the registered allowlist, with a credential inside the body, with a repeated scalar query key, or with a value that has no canonical JSON form, get status only (`not_qualifying`). Identity-test amendment A11 lists the allowlist and the registered same-body, different-query test.
+
+### 8.4 Matched cache states (Q1)
+
+In CI the clock is deterministic, the cache is restored to one saved state before each request of a pair, and its digest is compared. In the rehearsal, each pair is bracketed by two opted-in probes, and equal entry generations in both probes show that the pair was served by the same warm entries (this uses 8.1's generations). No pair is ever excluded: an unmatched pair is scored at an upper bound, the opted-in request's whole duration.
+
+M1 is checked on every one of the 300 requests (each at most 64 KiB retained) and in total (strictly under 1 MiB).
+
+### 8.5 Receipt-neutral budget accounting (Q4, PR2)
+
+Receipts must not change any continue or stop, timeout or partial-publication decision, including inside the overhead margin. In opt-in mode the sync deducts the receipt's own measured time before each budget decision. That time is the server's measured receipt time, which PR1 reports in the status, plus the sync's own receipt handling and the transfer time of the receipt's bytes. The wall clock may then pass the 5,400-second budget by at most T3 (90 s), inside the job's 6,900-second timeout. The deterministic-clock test of amendment A8 covers both sides of the boundary and the boundary itself at all three checkpoints; any difference fails.
