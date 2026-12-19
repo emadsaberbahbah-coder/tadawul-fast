@@ -125,8 +125,8 @@ def test_k0_conventions_pinned(tmp_path):
 
 
 def test_k0_version_pin_and_ci():
-    assert rc.__version__ == "1.0.0"
-    assert '("research_consensus", "1.0.0", "research consensus")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
+    assert rc.__version__ == "1.0.1"
+    assert '("research_consensus", "1.0.1", "research consensus")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
     assert "tests/test_research_consensus.py" in (ROOT / ".github" / "workflows" / "ci.yml").read_text()
     wf = (ROOT / ".github" / "workflows" / "research_consensus.yml").read_text()
     assert "TFB_RESEARCH_CONSENSUS: ${{ vars.TFB_RESEARCH_CONSENSUS || 'on' }}" in wf
@@ -348,7 +348,7 @@ def test_k5_the_read_back_selects_only_its_run():
 
 # --------------------------------------------------------------------------- K6 (review of f414424d)
 @pytest.mark.parametrize("headers,ok", [
-    ({"Transfer-Encoding": "chunked"}, False),                         # 1.0.0: Content-Length only (review 20d99556)
+    ({"Transfer-Encoding": "chunked"}, False),                         # not decoded by the HTTP layer (no .chunked)
     ({"Transfer-Encoding": "chunked", "Content-Length": "5"}, False),  # two framings: ambiguous
     ({"Transfer-Encoding": "gzip, chunked"}, False),
     ({"Transfer-Encoding": "identity", "Content-Length": None}, False),
