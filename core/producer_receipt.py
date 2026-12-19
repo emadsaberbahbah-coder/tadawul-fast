@@ -1321,6 +1321,22 @@ def check_before_compaction(session: Optional[Session], result: Any) -> None:
         session.pre_compaction = {"checked": False, "consistent": False, "error": _fail_class(exc)}
 
 
+def abandon(session: Optional[Session]) -> None:
+    """The request failed before its response (an exception, a cancelled task, a client disconnect): no
+    receipt is built and the collector holds nothing afterwards (identity-test amendment A7, PR1's part)."""
+    if session is None:
+        return
+    session.ready = False
+    collector = session.collector
+    if collector is not None:
+        with collector._lock:
+            collector.closed = True
+            collector.events.clear()
+            collector.inputs.clear()
+            collector.outputs.clear()
+            collector.evidence_bytes = 0
+
+
 def mark_emergency_fallback(session: Optional[Session]) -> None:
     """The route's emergency fallback served this request: no receipt, no evidence, never qualifying (A1)."""
     if session is None:

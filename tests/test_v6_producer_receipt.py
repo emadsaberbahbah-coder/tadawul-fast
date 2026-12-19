@@ -1687,3 +1687,217 @@ def test_a5_s5_a_stamp_after_the_rows_score_changed_never_resolves(provenance_on
     served = _hit(collector, cache, key)
     cls = _classify_last(collector, served)
     assert cls in ("unresolved", "cached_unstamped") and cls != "cached_stamped"
+
+
+# --- A6: I5 with a fake HTTP transport beneath the real provider modules --------------------------------------
+def _a6_symbol_index(sym: str) -> int:
+    digits = "".join(c for c in sym if c.isdigit())
+    return int(digits or "0")
+
+
+class _A6Transport:
+    """Scripted EODHD answers beneath the real provider: a transient 429 on the first attempt of every fifth
+    symbol and a transient 503 on the first attempt of every seventh, so the provider's own retries run."""
+
+    def __init__(self) -> None:
+        self.attempts: Dict[str, int] = {}
+
+    def __call__(self, request: Any) -> Any:
+        import httpx
+        path = request.url.path
+        endpoint, _, sym = path.rpartition("/")
+        endpoint = endpoint.rsplit("/", 1)[-1]
+        key = "%s:%s" % (endpoint, sym)
+        n = self.attempts.get(key, 0) + 1
+        self.attempts[key] = n
+        i = _a6_symbol_index(sym)
+        if n == 1 and i % 5 == 0:
+            return httpx.Response(429, json={"message": "rate limit"})
+        if n == 1 and i % 7 == 0:
+            return httpx.Response(503, text="unavailable")
+        price = 100.0 + (i % 40)
+        return httpx.Response(200, json={
+            "code": sym, "timestamp": 1766145600, "gmtoffset": 0, "open": price - 0.5, "high": price + 1.0,
+            "low": price - 1.0, "close": price, "volume": 1000000, "previousClose": price - 1.0, "change": 1.0,
+            "change_p": round(100.0 / (price - 1.0), 4)})
+
+
+def _a6_engine(monkeypatch, counter: Counting, transport: _A6Transport):
+    """make_engine with the REAL EODHD provider module and httpx beneath a mock transport."""
+    import httpx
+    from core.providers import eodhd_provider as ep
+    engine = make_engine(counter)
+    engine._fetch_patch = de.DataEngineV5._fetch_patch.__get__(engine)          # the real provider call
+    real_client = getattr(httpx.AsyncClient, "_a6_real", httpx.AsyncClient)   # never a factory of a prior run
+    mock = httpx.MockTransport(transport)
+
+    def client_factory(*args, **kwargs):
+        kwargs.pop("http2", None)
+        kwargs["transport"] = mock
+        return real_client(*args, **kwargs)
+
+    client_factory._a6_real = real_client
+
+    clients: List[Any] = []
+    real_init = ep.EODHDClient.__init__
+
+    def counting_init(self, *a, **k):
+        real_init(self, *a, **k)
+        clients.append(self)
+
+    monkeypatch.setattr(ep.httpx, "AsyncClient", client_factory)
+    monkeypatch.setattr(ep.EODHDClient, "__init__", counting_init)
+    monkeypatch.setattr(ep, "_HEALTH", None)
+    monkeypatch.setattr(ep, "_INSTANCE", None)
+    monkeypatch.setattr(ep, "_INSTANCE_LOOP", None)
+    real_sleep = asyncio.sleep
+
+    async def no_wait(delay=0, *a, **k):
+        await real_sleep(0)
+
+    monkeypatch.setattr(ep.asyncio, "sleep", no_wait)
+    monkeypatch.setattr(ep.random, "uniform", lambda a, b: 0.0)
+    return engine, clients, ep
+
+
+def _a6_sync(monkeypatch, opted_in: bool) -> Dict[str, Any]:
+    monkeypatch.setenv("EODHD_API_KEY", "synthetic-eodhd-key-for-a6-tests")
+    monkeypatch.setenv("EODHD_RATE_LIMIT_RPS", "0")
+    monkeypatch.setenv("EODHD_RETRY_BASE_DELAY", "0")
+    monkeypatch.setenv("TFB_EODHD_DAILY_BUDGET", "1000000000")
+    monkeypatch.setenv("TFB_EODHD_ENGINE_PATCH_BIND", "1")
+    counter = Counting()
+    transport = _A6Transport()
+    engine, clients, ep = _a6_engine(monkeypatch, counter, transport)
+    wire_engine_route(monkeypatch, engine)
+    for sweep in ("cold", "warm"):
+        for ordinal, page in enumerate(MARKET_PAGES):
+            body = {"page": page, "symbols": engine_symbols(page), "limit": 25}
+            headers = opt_in(context(body, batch_ordinal=ordinal, client_nonce="nonce-a6-%s-%s-0123456789" % (
+                sweep, ordinal))) if opted_in else None
+            result = engine_call(body, headers)
+            assert result["count"] == 25
+            if opted_in:
+                assert result["meta"][pr.META_STATUS] == pr.STATUS_OK
+    stats = asyncio.run(ep.get_provider_stats())
+    breaker = {k: stats.get(k) for k in ("circuit_state", "consecutive_auth_errors", "consecutive_ip_blocks",
+                                         "last_failure_class", "session_stats")}
+    attempts = dict(transport.attempts)
+    return {
+        "http_attempts": attempts,
+        "retries": sum(n - 1 for n in attempts.values()),
+        "quota_units": sum(float(getattr(c, "_budget_used", 0.0)) for c in clients),
+        "breaker": breaker,
+        "engine": dict(counter.counts),
+    }
+
+
+@heavy
+def test_i5_a6_retries_quota_breaker_and_cache_are_identical_on_and_off(receipts_on):
+    """Identity-test amendment A6: beneath the real EODHD provider, scripted transient 429 and 503 answers;
+    over a four-page sync, cold then warm: HTTP attempts per endpoint and symbol, retries, the provider's own
+    quota accounting, circuit-breaker state, cache hits, misses and writes, and single-flight leads and joins
+    are identical on and off."""
+    off = _a6_sync(receipts_on, opted_in=False)
+    on = _a6_sync(receipts_on, opted_in=True)
+    assert off["retries"] > 0 and off["quota_units"] >= len(off["http_attempts"])
+    assert any(k.startswith("real-time:") for k in off["http_attempts"])
+    assert on == off
+
+
+# --- A7 (PR1's part): a request that fails before its response builds no receipt; its collector is empty -----
+def _capture_sessions(monkeypatch) -> Tuple[List[Any], List[int]]:
+    sessions: List[Any] = []
+    built: List[int] = []
+    real_open, real_build = pr.open_session, pr.build_receipt
+
+    def opening(**kw):
+        s = real_open(**kw)
+        sessions.append(s)
+        return s
+
+    def building(*a, **k):
+        built.append(1)
+        return real_build(*a, **k)
+
+    monkeypatch.setattr(pr, "open_session", opening)
+    monkeypatch.setattr(pr, "build_receipt", building)
+    return sessions, built
+
+
+def test_a7_a_cancelled_request_builds_no_receipt_and_leaves_an_empty_collector(receipts_on, monkeypatch):
+    page = "Global_Markets"
+    body = {"page": page, "symbols": engine_symbols(page, 5), "limit": 5}
+    engine = make_engine(Counting(), delay=0.2)
+    wire_engine_route(monkeypatch, engine)
+    sessions, built = _capture_sessions(monkeypatch)
+
+    async def run():
+        task = asyncio.ensure_future(route_call(body, opt_in(context(body))))
+        await asyncio.sleep(0.05)                                  # inside the providers' fetch
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return pr.current()
+
+    assert asyncio.run(run()) is None
+    assert len(sessions) == 1 and sessions[0].ready is False and built == []
+    collector = sessions[0].collector
+    assert collector.closed and not collector.events and not collector.inputs and not collector.outputs
+
+
+def test_a7_an_exception_builds_no_receipt_and_leaves_an_empty_collector(receipts_on, monkeypatch):
+    page = "Global_Markets"
+    body = {"page": page, "symbols": engine_symbols(page, 3), "limit": 3}
+    engine = make_engine(Counting())
+    wire_engine_route(monkeypatch, engine)
+    sessions, built = _capture_sessions(monkeypatch)
+    real_serve = route._analysis_sheet_rows_serve
+
+    async def serve_then_fail(**kwargs):
+        await real_serve(**kwargs)                                  # scoring events are recorded first
+        raise KeyboardInterrupt("synthetic interruption")            # not an Exception: past the fallback
+
+    monkeypatch.setattr(route, "_analysis_sheet_rows_serve", serve_then_fail)
+    with pytest.raises(KeyboardInterrupt):
+        engine_call(body, opt_in(context(body)))
+    assert built == [] and sessions[0].ready is False
+    assert not sessions[0].collector.events and not sessions[0].collector.inputs
+    assert pr.current() is None
+
+
+def test_a7_a_client_disconnect_before_the_body_builds_nothing(receipts_on, monkeypatch):
+    """Through the ASGI endpoint: the client disconnects before sending its body. The request never reaches
+    the handler, so no session is opened, no receipt is built and nothing is recorded."""
+    from fastapi import FastAPI
+    body, _rid = golden.prepare_case("G1_root", "Market_Leaders", monkeypatch)
+    sessions, built = _capture_sessions(monkeypatch)
+    app = FastAPI()
+    app.include_router(route.router)
+    headers = [(k.lower().encode(), v.encode()) for k, v in opt_in(context(body)).items()]
+    headers.append((b"content-type", b"application/json"))
+    sent: List[Dict[str, Any]] = []
+
+    async def receive():
+        return {"type": "http.disconnect"}
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "method": "POST", "path": "/v1/analysis/sheet-rows", "raw_path": b"/v1/analysis/sheet-rows",
+             "query_string": b"", "headers": headers, "http_version": "1.1", "scheme": "http",
+             "server": ("test", 80), "client": ("test", 1), "root_path": ""}
+    async def receive_body():
+        return {"type": "http.request", "body": json.dumps(body).encode(), "more_body": False}
+
+    asyncio.run(app(scope, receive_body, send))                    # the same request with its body is served
+    assert len(sessions) == 1 and sessions[0].ready and built == [1]
+    sessions.clear()
+    built.clear()
+    sent.clear()
+    try:
+        asyncio.run(app(scope, receive, send))
+    except Exception:
+        pass                                                          # the framework's own disconnect handling
+    assert sessions == [] and built == []
+    assert not any(pr.META_RECEIPT.encode() in m.get("body", b"") for m in sent if m.get("type") == "http.response.body")

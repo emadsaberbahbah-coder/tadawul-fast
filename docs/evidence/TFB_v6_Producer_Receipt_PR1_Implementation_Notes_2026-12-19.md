@@ -14,7 +14,7 @@ No threshold was chosen or changed on the basis of results.
 | File | Change |
 |---|---|
 | `core/producer_receipt.py` (new, 1.0.0) | Flags, key handling, E1 and E2 identity, the configuration allowlist and source manifest, the request collector, the unique score resolution, the provenance side table, the effective-request binding, the receipt builder and the reference verifier. Standard library only |
-| `routes/analysis_sheet_rows.py` | The handler body moved verbatim into `_analysis_sheet_rows_serve`. Without the opt-in header the old body runs exactly as before (one header read). With it: decoded query checked, effective request bound, session opened, collector set, served (the legacy envelope checked before the compact cut; the emergency fallback marked), collector reset, receipt or status attached. **The version string stays 4.9.0** (section 3.1) |
+| `routes/analysis_sheet_rows.py` | The handler body moved verbatim into `_analysis_sheet_rows_serve`. Without the opt-in header the old body runs exactly as before (one header read). With it: decoded query checked, effective request bound, session opened, collector set, served (the legacy envelope checked before the compact cut; the emergency fallback marked), collector reset, receipt or status attached; any failure before the response abandons the session (A7). **The version string stays 4.9.0** (section 3.1) |
 | `core/data_engine_v2.py` (5.169.1 → 5.170.0) | The hooks of section 2 |
 | `core/secret_redaction.py` | `TFB_PRODUCER_RECEIPT_KEY` added to the credential names |
 | `scripts/verify_deployment.py` | Pins engine 5.170.0 and the new module 1.0.0 |
@@ -71,19 +71,17 @@ An opted-in response with a receipt carries `meta.producer_receipt_elapsed_us`, 
 | Status-only opt-ins | 20 cases: flag off, missing or short key, missing or bad key id, unsupported version, every kind of bad context |
 | I3 | `test_i3_*`: scoring, holdback and settlement identical with the collector unset or set and provenance off or on; nothing written into a row; the written fields recorded; the captured input replays; the effective weights sum to 1 and reproduce `overall_score_raw` within 0.01 |
 | I4 | `test_i4_*`: publication identical off and opted in on all five pages |
-| I5 | `test_i5_*`: four pages × 25 symbols, cold then warm, every counter identical on and off (the generation-aware cache read counted as a read) |
+| I5, A6 | `test_i5_*`: four pages × 25 symbols, cold then warm, every counter identical on and off (the generation-aware cache read counted as a read). `test_i5_a6_*`: the **real** EODHD provider module beneath an `httpx` mock transport, with scripted transient 429 and 503 answers so the provider's own retries run. HTTP attempts per endpoint and symbol, retries, the provider's own quota units (`_budget_used`, charged per attempt), circuit-breaker state, cache hits, misses and writes, and single-flight leads and joins are identical on and off |
 | I6, A5 | `test_i6_*`; `test_a5_s1_to_s4_*` on the real `get_sheet_rows` external-rows merge path (S1 to S3 `unresolved` with the old score published; S4 `scored_here`; rows identical on and off); `test_a5_s5_*`; `test_s6_*` (six orders, including TTL and cap eviction and a rewritten key); `test_s7_*` (observe, enforce outside scope, enforce inside scope, unchanged settlement in both modes); `test_a5_no_provenance_field_on_any_surface` (sheet-rows legacy and compact, both enriched-quote interfaces, cache entries, snapshots) |
 | A11 | `test_a11_*`: same body with two query strings; a body value the query cannot override; a header-authenticated request with an unused query token; the six unsupported forms |
 | Ruling (a) | `test_ruling_a_*`: a compact receipt records the pre-compaction check; an inconsistent legacy envelope makes the compact receipt inconsistent |
-| I7 | `test_i7_*`: signing exception, failing build, oversize, credential in the receipt, failing session open, HTTP error with the collector reset |
+| I7, A7 | `test_i7_*`: signing exception, failing build, oversize, credential in the receipt, failing session open, HTTP error with the collector reset. `test_a7_*`: a cancelled request, an interruption past the fallback, and a client disconnect through the ASGI endpoint: no receipt is built and the collector holds nothing afterwards (`abandon()`) |
 | I8 | `test_i8_*`: altered cell, altered matrix, duplicated receipt, replayed nonce, swapped pages and batches, missing row, wrong key id or key, wrong request digest, altered coverage and evidence |
 | I9 | T1 off path; T2 CI micro-benchmark (p95 at most 60 ms); **T2 paired complete requests** (5 + 50 pairs, alternating, the cache restored and its digest compared before every request, no pair dropped); M1 peak; **M1 on every one of 300 complete requests** (each at most 64 KiB, total strictly under 1 MiB, cache digest unchanged); M2 stamp size; **M3** as served bytes opted-in minus legacy |
 | I10 | `test_i10_*` |
 | Fixtures | recovery path, mixed workers, worker change inside a batch, near-deadline batch |
 
 The M1 run takes about 4 s a request under tracemalloc (the route's own schema normalization dominates), so it runs as a separate CI step.
-
-Still to come in this PR before it is marked ready: I5 with a fake HTTP transport under the real provider modules (A6), and the PR1 part of A7 for a cancelled task and a client disconnect.
 
 ## 5. Measured while building (two-core runner)
 

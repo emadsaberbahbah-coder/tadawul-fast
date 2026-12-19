@@ -3643,6 +3643,10 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
     collector_token = _producer_receipt.activate(session)
     try:
         result = await _analysis_sheet_rows_serve(**serve, receipt_session=session)
+    except BaseException:
+        # an HTTP error, a cancelled task or a client disconnect: no receipt, an empty collector (A7)
+        _producer_receipt.abandon(session)
+        raise
     finally:
         _producer_receipt.deactivate(collector_token)
     return _producer_receipt.finish(result, session)
