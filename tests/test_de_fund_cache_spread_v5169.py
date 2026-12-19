@@ -45,7 +45,7 @@ def _arm(monkeypatch, ttl_h, spread, lkg_h=240):
 
 
 def test_version_is_5_169_1():
-    assert de.__version__ == "5.169.1"
+    assert de.__version__ == "5.170.0"
 
 
 @pytest.mark.parametrize("raw,want", [
@@ -251,10 +251,10 @@ def test_shipped_with_its_pins():
     from pathlib import Path
     root = Path(__file__).resolve().parents[1]
     src = (root / "core" / "data_engine_v2.py").read_text(encoding="utf-8")
-    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.1" in src
+    assert "Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.170.0" in src
     assert "WHY v5.169.0 - THE FUNDAMENTALS CACHE DOES NOT COME DUE ALL AT ONCE" in src
     vd = (root / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("core.data_engine_v2", "__version__", "5.169.1", "data engine")' in vd
+    assert '("core.data_engine_v2", "__version__", "5.170.0", "data engine")' in vd
     ci = (root / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_de_fund_cache_spread_v5169.py \\" in ci
     assert ("VERSION 1.1.156 (2026-12-10) -- THE FUNDAMENTALS CACHE IS SPREAD OVER THE SYMBOLS" in ci

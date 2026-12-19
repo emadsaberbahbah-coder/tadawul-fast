@@ -1,0 +1,2108 @@
+#!/usr/bin/env python3
+# core/producer_receipt.py
+"""
+================================================================================
+TFB Producer Receipt - v1.0.0 (score v6 producer observability, PR1, default off)
+================================================================================
+v1.0.0 (19 Dec 2026) - NEW. WHY: the frozen acceptance contract
+docs/evidence/TFB_v6_Producer_Observability_Acceptance_Contract_v1_2026-12-19.md
+(SHA-256 0942755a...; owner approval 19 Dec 2026 13:38 Riyadh) asks every
+published market-page row to be provable for research: which worker scored it,
+with which code and settings, on which inputs, and what the route delivered.
+This module is the producer side of that evidence (contract sections 2, 3, 5
+and 7). It decides nothing: no row, score, rank, page or trade depends on it.
+
+WHAT. A caller of POST /v1/analysis/sheet-rows may opt in with two request
+headers:
+    X-TFB-Producer-Receipt: v1
+    X-TFB-Receipt-Context: base64url(canonical JSON), at most 4 KiB, carrying
+        v, run_id, run_attempt, workflow_head, writer_leg, recovery_cycle, page,
+        request_sha256 (SHA-256 of the canonical request body), batch_ordinal,
+        transport_attempt, client_nonce, client_time_utc.
+With TFB_PRODUCER_RECEIPTS=on, a signing key (TFB_PRODUCER_RECEIPT_KEY, at
+least 32 bytes, created by the owner; never logged, never returned) and a key
+id (TFB_PRODUCER_RECEIPT_KEY_ID), the route returns its usual response plus
+meta.producer_receipt (the signed receipt) and meta.producer_receipt_status.
+An opt-in without a usable flag, key or context gets only the status
+(disabled, no_key, unsupported_version, context_invalid); a failure while the
+receipt is built gets failed:<class> or oversize. A caller without the header
+gets the response byte for byte as before: the route reads one header and
+takes its old path.
+
+The receipt (schema tfb.v6.producer_receipt.v1) holds, under one HMAC-SHA256
+signature over its canonical form:
+    context     the caller's context as received and verified
+    request     the server's own request digest, page, request id, shape
+    batch       UTC start and finish (microseconds)
+    e1          worker identity: RENDER_* deployment ids, pid, boot time, a
+                per-process random worker token, continuity over the batch
+    e2          the scorer as loaded (version, SHA-256, git blob id, baseline
+                flag against 5.12.0 / 167307a7), the effective configuration
+                (an explicit allowlist of non-secret settings with their raw
+                values and the scorer's and engine's own resolved readings) and
+                the source manifest (SHA-256 of each module on the path)
+    selection   dispatch, best_source, preferred_order, status (from meta)
+    output      digests of the delivered envelope, headers, keys, rows_matrix
+                and row_objects (or the compact contract and rows), the row
+                count, and whether every row object agrees with its matrix row
+    rows        each published row: ordinal, symbol, digest of its cells, E3 as
+                published, its scoring and cache events, a classification
+    events      every scoring, cache-hit, single-flight join and snapshot event
+                the engine reported for this request, in order
+    evidence    zlib+base64 of the canonical map of scorer input records and
+                scorer output patches, keyed by their digests (replayable)
+    coverage    counts per classification; scorer_verifiable is TRUE only when
+                every published row is scored_here or cached_stamped by the
+                registered scorer and configuration, with no conflict
+The producer never sets scorer_verified: B1.1 (PR3) decides it from stored
+receipts. common_vintage_verified is not computed here (PR1b / B2).
+
+ENGINE HOOKS (core/data_engine_v2.py) read current(), one ContextVar read; it
+is set only for an opted-in request and reset when the request ends. Each
+published row's score is resolved uniquely (identity-test amendment A5): its
+scored fields must equal exactly one item of authenticated evidence, either a
+scoring event of this request (the fields as written after scoring, selected
+by settlement's recorded publication choice) or, for a cached or joined row,
+the provenance stamp bound to the cache-entry generation actually returned.
+The optional stamps (TFB_PRODUCER_PROVENANCE=on, separate research flag,
+default off) live in a bounded side table keyed by cache key and generation
+(at most 60,000 entries, twice the cache window); nothing is ever written into
+a row. The receipt binds the complete effective request (A11); a credential in
+the query string or body, or a key outside the allowlist, gets status only.
+
+FAILURE never reaches the route: every entry point catches, counts the failure
+class in a module counter and logs the class only (never content, never the
+key, never the context). Research qualification fails closed on a missing,
+failed or unverifiable receipt.
+
+verify() is the reference verifier used by the registered tests, and later by
+the sync transport (PR2) and B1.1 (PR3).
+
+Nothing in this module runs unless a request opts in or the provenance flag is
+on: no work at import beyond constants.
+================================================================================
+"""
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import contextvars
+import hashlib
+import hmac
+import importlib.util
+import itertools
+import json
+import logging
+import math
+import os
+import re
+import secrets
+import sys
+import threading
+import time
+import weakref
+import zlib
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from dataclasses import replace as _dc_replace
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from enum import Enum
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+
+__version__ = "1.0.0"
+PRODUCER_RECEIPT_VERSION = __version__
+
+logger = logging.getLogger("core.producer_receipt")
+
+# --------------------------------------------------------------------------
+# Constants
+# --------------------------------------------------------------------------
+RECEIPT_SCHEMA = "tfb.v6.producer_receipt.v1"
+STAMP_SCHEMA = 1
+CONTEXT_VERSION = "1"
+
+ASK_HEADER = "x-tfb-producer-receipt"
+ASK_VALUE = "v1"
+WITNESS_VALUE = "witness"                       # the T2 rehearsal's cache witness (registered; served later)
+CONTEXT_HEADER = "x-tfb-receipt-context"
+
+FLAG_ENV = "TFB_PRODUCER_RECEIPTS"
+KEY_ENV = "TFB_PRODUCER_RECEIPT_KEY"            # secret: read per request, never stored in a receipt or a log
+KEY_ID_ENV = "TFB_PRODUCER_RECEIPT_KEY_ID"
+PROVENANCE_ENV = "TFB_PRODUCER_PROVENANCE"
+
+STATUS_OK = "ok"
+STATUS_DISABLED = "disabled"
+STATUS_NO_KEY = "no_key"
+STATUS_UNSUPPORTED = "unsupported_version"
+STATUS_CONTEXT_INVALID = "context_invalid"
+STATUS_OVERSIZE = "oversize"
+# Not qualifying: status only, business payload unchanged (identity-test amendment A1 and A11).
+STATUS_EMERGENCY_FALLBACK = "not_qualifying:emergency_fallback"
+STATUS_CREDENTIAL_IN_QUERY = "not_qualifying:credential_in_query"
+STATUS_QUERY_KEY = "not_qualifying:unsupported_query_key"
+STATUS_QUERY_REPEATED = "not_qualifying:repeated_query_key"
+STATUS_REQUEST_KEY = "not_qualifying:unsupported_request_key"
+STATUS_CREDENTIAL_IN_BODY = "not_qualifying:credential_in_body"
+STATUS_REQUEST_VALUE = "not_qualifying:unrepresentable_request_value"
+
+META_RECEIPT = "producer_receipt"
+META_STATUS = "producer_receipt_status"
+
+MIN_KEY_BYTES = 32
+MAX_CONTEXT_BYTES = 4096
+MAX_RECEIPT_BYTES = 512 * 1024                  # amendment 1, M3
+MAX_STAMP_BYTES = 2048                          # amendment 1, M2
+MAX_EVENTS = 4000
+MAX_EVIDENCE_RAW_BYTES = 6 * 1024 * 1024        # uncompressed scorer inputs + outputs per batch
+MAX_EVIDENCE_DECODED_BYTES = 16 * 1024 * 1024   # verifier's decompression ceiling
+MAX_ENCODE_DEPTH = 16
+MAX_WARNING_PARTS = 40
+MAX_TEXT = 400
+
+BASELINE_SCORER_VERSION = "5.12.0"
+BASELINE_SCORER_COMMIT = "167307a7bf9a14ecbd9296a7e38221f14d6bde80"
+BASELINE_SCORER_SHA256 = "e16cd6ebaa348e56fe88c12d898f3226ed00bb57dd70abd73569e6dd7f6e5b35"
+BASELINE_SCORER_GIT_BLOB = "58733799161a9a9a48c5378194750ff3110f6170"
+# The registered monthly weights (contract section 3), as core.scoring's factor map names them; any other factor
+# in the map (technical, flow) must weigh 0.
+REGISTERED_MONTHLY_WEIGHTS = {"valuation_score": 0.30, "momentum_score": 0.20, "quality_score": 0.20,
+                              "growth_score": 0.15, "opportunity_score": 0.15}
+# Patch fields the scorer stamps with the wall clock: kept in the evidence, left out of the replay digest.
+OUTPUT_CLOCK_FIELDS = ("scoring_updated_utc", "scoring_updated_riyadh")
+
+CLASSIFICATIONS = ("scored_here", "cached_stamped", "cached_unstamped", "substitute_scorer", "fallback_row",
+                   "unresolved", "unscored", "no_event")
+# The published fields a row's score is resolved by (identity-test amendment A5).
+SCORED_FIELDS: Tuple[str, ...] = ("overall_score", "overall_score_raw", "overall_penalty_factor",
+                                  "scoring_schema_version", "scoring_recommendation_source")
+# The published fields that bind a row to the candidate its evidence scored (A5): a published row whose
+# price differs from the price its evidence recorded was not produced by that evidence.
+IDENTITY_FIELDS: Tuple[str, ...] = ("current_price",)
+# Settlement publication choices, recorded where the engine's settlement returns the row (A5, S7).
+CHOICE_PASS1 = "pass1"
+CHOICE_SETTLED = "settled"
+CHOICE_HOLDBACK = "holdback"
+CHOICE_UNRESOLVED = "unresolved_publish"
+# Provenance side table (design 8.1): entries live twice the scored-row cache window, at most this many.
+MAX_SIDE_TABLE_ENTRIES = 60_000
+MAX_PENDING_STAMPS_PER_TASK = 256
+FALLBACK_DISPATCHES = frozenset({
+    "analysis_wrapper_fail_soft", "analysis_wrapper_fail_soft_nonempty",
+    "analysis_sheet_rows_emergency_fallback", "schema_only",
+})
+FALLBACK_PROVIDERS = frozenset({"fallback_error", "placeholder_no_live_data"})
+
+# The effective request (identity-test amendment A11): every key the route or the sync uses. A merged key or a
+# decoded query key outside this list makes the request not qualifying; a new key needs an approved amendment.
+REQUEST_ALLOWLIST = frozenset({
+    # page aliases
+    "sheet", "page", "sheet_name", "sheetName", "page_name", "pageName", "worksheet", "name", "tab",
+    # symbol aliases
+    "symbols", "tickers", "tickers_list", "selected_symbols", "selected_tickers", "direct_symbols", "symbol",
+    "ticker", "code", "requested_symbol",
+    # keys the sync sends today
+    "refresh", "include_meta", "request_id",
+    # paging, criteria and shape
+    "limit", "offset", "top_n", "include_matrix", "risk_level", "risk_profile", "confidence_level",
+    "investment_period_days", "horizon_days", "min_expected_roi", "min_roi", "min_confidence", "schema_only",
+    "headers_only", "mode", "response_shape",
+})
+# Credential names: never bound, hashed or echoed. In the query string or the body they disqualify the request.
+CREDENTIAL_KEYS = frozenset({"token", "x_app_token", "x_api_key", "authorization", "api_key", "app_token"})
+# Query keys the route reads as one scalar (a repeated one is ambiguous). Symbol lists may repeat.
+_REPEATABLE_QUERY_KEYS = frozenset({"symbols", "tickers", "tickers_list", "selected_symbols", "selected_tickers",
+                                    "direct_symbols", "symbol", "ticker", "code", "requested_symbol"})
+
+# The non-secret settings that shape scoring, settlement and caching (contract section 3, "Frozen
+# configuration"). A name outside this list never enters a receipt. The signing key is never listed.
+CONFIG_ALLOWLIST: Tuple[str, ...] = (
+    # core/scoring.py 5.12.0
+    "SCORING_ASSET_CLASS_AWARE", "SCORING_CONFIDENCE_HIGH", "SCORING_CONFIDENCE_MODERATE",
+    "SCORING_CONFIDENCE_NEUTRAL", "SCORING_CONFIDENCE_PENALTY", "SCORING_DAY_THRESHOLD",
+    "SCORING_MONTH_THRESHOLD", "SCORING_RECO_ACCUM_FLOOR", "SCORING_RECO_HOLD_FLOOR", "SCORING_RISK_HIGH",
+    "SCORING_RISK_LOW", "SCORING_RISK_NEUTRAL", "SCORING_RISK_PENALTY", "SCORING_SCORE_ONLY_FALLBACK",
+    "SCORING_WEEK_THRESHOLD", "SCORING_W_GROWTH", "SCORING_W_MOMENTUM", "SCORING_W_OPPORTUNITY",
+    "SCORING_W_QUALITY", "SCORING_W_TECHNICAL", "SCORING_W_VALUATION",
+    "TFB_CANDLE_STRUCTURE_MOMENTUM", "TFB_CANDLE_STRUCTURE_MOMENTUM_WEIGHT", "TFB_FLOW_SCORE",
+    "TFB_FLOW_SCORE_WEIGHT", "TFB_LABEL_TRUTH", "TFB_SCORE_ROI_SOFTCAP", "TFB_SCORING_NULLABLE_OVERALL",
+    "TFB_SCORING_REASON_FORMAT", "TFB_SCORING_ROI_PARSE_LEGACY", "TFB_SCORING_STRICT_BUCKET_LOGS",
+    # core/analysis/insights_builder.py (called by the scorer for top_factors)
+    "TFB_INSIGHTS_COMMODITIES_FX", "TFB_INSIGHTS_DECISION_MAX_SYMBOLS", "TFB_INSIGHTS_DECISION_SCOPE",
+    "TFB_INSIGHTS_EQUITY_MAX_SYMBOLS", "TFB_INSIGHTS_EQUITY_PAGES", "TFB_INSIGHTS_EQUITY_UNIVERSE",
+    "TFB_INSIGHTS_FLOW", "TFB_INSIGHTS_INDICES", "TFB_INSIGHTS_STRUCTURE",
+    # core/data_engine_v2.py: scorer inputs, settlement and the scored-row cache
+    "TFB_FC_TUPLE_COHERENT", "TFB_SANITIZE_PRIMARY_PATH", "TFB_SANITIZE_SIGN_AWARE", "TFB_SCORING_SETTLE",
+    "TFB_SCORING_SETTLE_MAX_PASSES", "TFB_SCORING_SETTLE_PAGES", "TFB_SETTLE_UNRESOLVED",
+    "ENGINE_CACHE_TTL_SECONDS",
+    # this module (the key id is public; the key is not listed)
+    "TFB_PRODUCER_RECEIPTS", "TFB_PRODUCER_PROVENANCE", "TFB_PRODUCER_RECEIPT_KEY_ID",
+)
+
+# Readers whose results are the effective (resolved) values: (label, module, attribute, call).
+_EFFECTIVE_READERS: Tuple[Tuple[str, str, str, bool], ...] = (
+    ("scoring.version", "core.scoring", "__version__", False),
+    ("scoring.recommendation_source_tag", "core.scoring", "RECOMMENDATION_SOURCE_TAG", False),
+    ("scoring.schema_version", "core.scoring", "SCORING_SCHEMA_VERSION", False),
+    ("scoring.nullable_overall", "core.scoring", "_nullable_overall_enabled", True),
+    ("scoring.structured_reason", "core.scoring", "_structured_reason_enabled", True),
+    ("scoring.asset_class_aware", "core.scoring", "_asset_class_aware_scoring_enabled", True),
+    ("scoring.strict_bucket_logs", "core.scoring", "_strict_bucket_logs_enabled", True),
+    ("scoring.score_only_fallback", "core.scoring", "_score_only_fallback_mode", True),
+    ("scoring.roi_softcap", "core.scoring", "_roi_softcap_enabled", True),
+    ("scoring.label_truth_enforced", "core.scoring", "_label_truth_enforced", True),
+    ("scoring.candle_structure_momentum", "core.scoring", "_candle_structure_momentum_enabled", True),
+    ("scoring.candle_structure_momentum_weight", "core.scoring", "_candle_structure_momentum_weight", True),
+    ("scoring.flow_score", "core.scoring", "_flow_score_enabled", True),
+    ("scoring.flow_score_weight", "core.scoring", "_flow_score_weight", True),
+    ("scoring.reco_hold_floor", "core.scoring", "_RECO_HOLD_FLOOR", False),
+    ("scoring.reco_accum_floor", "core.scoring", "_RECO_ACCUM_FLOOR", False),
+    ("scoring.risk_bucket_thresholds", "core.scoring", "RISK_BUCKET_THRESHOLDS", False),
+    ("scoring.confidence_bucket_thresholds", "core.scoring", "CONFIDENCE_BUCKET_THRESHOLDS", False),
+    # resolved once at import (an environment restored later does not undo them)
+    ("scoring.resolved_config", "core.scoring", "_CONFIG", False),
+    ("scoring.horizon_days_cutoffs", "core.scoring", "_HORIZON_DAYS_CUTOFFS", False),
+    ("engine.version", "core.data_engine_v2", "__version__", False),
+    ("engine.fc_tuple_mode", "core.data_engine_v2", "_fc_tuple_mode", True),
+    ("engine.sanitize_primary_path", "core.data_engine_v2", "_sanitize_primary_path_enabled", True),
+    ("engine.settle_mode", "core.data_engine_v2", "_f7_settle_mode", True),
+    ("engine.settle_max_passes", "core.data_engine_v2", "_f7_settle_max_passes", True),
+    ("engine.settle_pages", "core.data_engine_v2", "_f7_settle_pages", True),
+    ("engine.settle_unresolved", "core.data_engine_v2", "_f7_unresolved_mode", True),
+    ("engine.label_truth_mode", "core.data_engine_v2", "_label_truth_mode", True),
+    ("engine.candle_structure_momentum", "core.data_engine_v2", "_candle_structure_momentum_enabled", True),
+    ("engine.flow_score", "core.data_engine_v2", "_flow_score_enabled", True),
+)
+
+# The modules on the publication path (contract section 3, "source manifest").
+SOURCE_MODULES: Tuple[str, ...] = (
+    "core.scoring", "core.data_engine_v2", "core.data_engine", "routes.analysis_sheet_rows",
+    "routes.advanced_analysis", "routes.advanced_sheet_rows", "core.analysis.insights_builder",
+    "core.producer_receipt",
+)
+
+# E3 as published: the row fields the receipt copies for each published row (when the page has them).
+E3_FIELDS: Tuple[str, ...] = (
+    "horizon_days", "invest_period_label", "top_factors", "overall_score", "overall_score_raw",
+    "overall_penalty_factor", "recommendation", "scoring_recommendation_source", "scoring_schema_version",
+    "opportunity_source", "forecast_source", "data_provider", "provider_secondary", "last_updated_utc",
+    "row_source",
+)
+# The scorer patch fields an event summarizes (the full patch is in the evidence block).
+PATCH_SUMMARY_FIELDS: Tuple[str, ...] = (
+    "overall_score", "overall_score_raw", "overall_penalty_factor", "horizon_label", "horizon_days_effective",
+    "invest_period_label", "recommendation_source", "scoring_schema_version", "opportunity_source",
+    "valuation_score", "momentum_score", "quality_score", "growth_score", "opportunity_score",
+    "technical_score", "risk_score", "confidence_score",
+)
+
+_CONTEXT_FIELDS: Dict[str, str] = {
+    "v": "str", "run_id": "id", "run_attempt": "pos", "workflow_head": "sha40", "writer_leg": "id",
+    "recovery_cycle": "nonneg", "page": "id", "request_sha256": "sha64", "batch_ordinal": "nonneg",
+    "transport_attempt": "pos", "client_nonce": "nonce", "client_time_utc": "time",
+}
+_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:/@+=-]{0,199}$")
+_NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{16,128}$")
+_SHA40_RE = re.compile(r"^[0-9a-f]{40}$")
+_SHA64_RE = re.compile(r"^[0-9a-f]{64}$")
+_KEY_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
+_TIME_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$")
+_TRUTHY = frozenset({"on", "1", "true", "yes", "enabled", "enable"})
+
+# --------------------------------------------------------------------------
+# Test seams (monkeypatched by the registered tests; production uses the defaults)
+# --------------------------------------------------------------------------
+_now_ns = time.time_ns
+_mono_ns = time.monotonic_ns
+_token_hex = secrets.token_hex
+
+# Module counters: statuses and failure classes (never content).
+_COUNTERS: Dict[str, int] = {}
+_COUNTER_LOCK = threading.Lock()
+
+
+def _count(name: str) -> None:
+    with _COUNTER_LOCK:
+        _COUNTERS[name] = _COUNTERS.get(name, 0) + 1
+
+
+def counters() -> Dict[str, int]:
+    """A copy of the status and failure counters of this process."""
+    with _COUNTER_LOCK:
+        return dict(_COUNTERS)
+
+
+def _fail_class(exc: BaseException) -> str:
+    return type(exc).__name__[:60] or "Exception"
+
+
+# --------------------------------------------------------------------------
+# Canonical form and digests
+# --------------------------------------------------------------------------
+def canonical_bytes(value: Any) -> bytes:
+    """THE canonical serialization: sorted keys, compact separators, ASCII, no NaN or infinity.
+
+    Used for every digest and for the signature. Raises on a value JSON cannot carry exactly."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
+                      allow_nan=False).encode("ascii")
+
+
+def sha256_hex(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def digest(value: Any) -> str:
+    return sha256_hex(canonical_bytes(value))
+
+
+def _git_blob_id(data: bytes) -> str:
+    return hashlib.sha1(b"blob %d\x00" % len(data) + data).hexdigest()
+
+
+def _utc_iso_ns(ns: int) -> str:
+    seconds, rem = divmod(int(ns), 1_000_000_000)
+    return datetime.fromtimestamp(seconds, timezone.utc).replace(
+        microsecond=rem // 1000).isoformat(timespec="microseconds").replace("+00:00", "Z")
+
+
+def _encode_scalar_float(v: float) -> Any:
+    if math.isnan(v):
+        return {"$float": "nan"}
+    if math.isinf(v):
+        return {"$float": "inf" if v > 0 else "-inf"}
+    return v
+
+
+def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$", _depth: int = 0) -> Any:
+    """A replayable JSON form of a scorer input: JSON values as they are, other types tagged.
+
+    NaN and infinity -> {"$float": "nan" | "inf" | "-inf"}; datetime -> {"$datetime": iso}; date ->
+    {"$date": iso}; Decimal -> {"$decimal": text}; Enum -> {"$enum": [type, value]}; bytes -> {"$bytes": b64};
+    set -> {"$set": [sorted canonical members]}; tuple -> {"$tuple": [...]}. A dict key that is not a string,
+    a value of another type, or nesting deeper than MAX_ENCODE_DEPTH is written as {"$unrepresentable": type}
+    and its path is added to issues (the record is then not replayable)."""
+    if value is None or isinstance(value, (bool, str)):
+        return value
+    if isinstance(value, int):
+        return value
+    if isinstance(value, float):
+        return _encode_scalar_float(value)
+    if _depth >= MAX_ENCODE_DEPTH:
+        if issues is not None:
+            issues.append(_path + ":depth")
+        return {"$unrepresentable": "depth"}
+    if isinstance(value, Mapping):
+        out: Dict[str, Any] = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                if issues is not None:
+                    issues.append(_path + ":key:" + type(k).__name__)
+                k = "$key:" + type(k).__name__ + ":" + str(k)
+            out[k] = encode_value(v, issues, _path + "." + k[:40], _depth + 1)
+        return out
+    if isinstance(value, list):
+        return [encode_value(v, issues, _path + "[]", _depth + 1) for v in value]
+    if isinstance(value, tuple):
+        return {"$tuple": [encode_value(v, issues, _path + "()", _depth + 1) for v in value]}
+    if isinstance(value, (set, frozenset)):
+        members = [encode_value(v, issues, _path + "{}", _depth + 1) for v in value]
+        try:
+            members.sort(key=lambda m: canonical_bytes(m))
+        except Exception:
+            if issues is not None:
+                issues.append(_path + ":set_order")
+        return {"$set": members}
+    if isinstance(value, datetime):
+        return {"$datetime": value.isoformat()}
+    if isinstance(value, date):
+        return {"$date": value.isoformat()}
+    if isinstance(value, Decimal):
+        return {"$decimal": str(value)}
+    if isinstance(value, Enum):
+        return {"$enum": [type(value).__name__, encode_value(value.value, issues, _path, _depth + 1)]}
+    if isinstance(value, (bytes, bytearray)):
+        return {"$bytes": base64.b64encode(bytes(value)).decode("ascii")}
+    # numpy scalars keep their type name and value (a replayer rebuilds them; their arithmetic is the float's)
+    if type(value).__module__.startswith("numpy"):
+        try:
+            item = value.item()
+            if isinstance(item, (bool, int, float)):
+                return {"$numpy": [type(value).__name__, _encode_scalar_float(float(item))
+                                   if isinstance(item, float) else item]}
+        except Exception:
+            pass
+    if issues is not None:
+        issues.append(_path + ":" + type(value).__name__)
+    return {"$unrepresentable": type(value).__name__[:60]}
+
+
+# --------------------------------------------------------------------------
+# Flags and key
+# --------------------------------------------------------------------------
+def _env_truthy(name: str) -> bool:
+    return (os.getenv(name) or "").strip().lower() in _TRUTHY
+
+
+def receipts_enabled() -> bool:
+    return _env_truthy(FLAG_ENV)
+
+
+_STAMPING: List[Optional[bool]] = [None]          # cached TFB_PRODUCER_PROVENANCE reading
+
+
+def stamping_enabled() -> bool:
+    """TFB_PRODUCER_PROVENANCE, read once per process (Render restarts the service on any env change)."""
+    v = _STAMPING[0]
+    if v is None:
+        v = _env_truthy(PROVENANCE_ENV)
+        _STAMPING[0] = v
+    return v
+
+
+def _signing_key() -> Tuple[Optional[bytes], Optional[str]]:
+    raw = os.getenv(KEY_ENV)
+    key_id = (os.getenv(KEY_ID_ENV) or "").strip()
+    if not raw or not key_id or not _KEY_ID_RE.match(key_id):
+        return None, None
+    key = raw.encode("utf-8")
+    if len(key) < MIN_KEY_BYTES:
+        return None, None
+    return key, key_id
+
+
+def sign(body: Mapping[str, Any], key: bytes) -> str:
+    return hmac.new(key, canonical_bytes(body), hashlib.sha256).hexdigest()
+
+
+# --------------------------------------------------------------------------
+# E1 - worker identity (per process; a pid change re-mints the token)
+# --------------------------------------------------------------------------
+_WORKER_LOCK = threading.Lock()
+_WORKER: Dict[str, Any] = {}
+
+
+def worker_identity() -> Dict[str, Any]:
+    pid = os.getpid()
+    with _WORKER_LOCK:
+        if _WORKER.get("pid") != pid:
+            boot = None
+            main_mod = sys.modules.get("main")
+            if main_mod is not None:
+                boot = getattr(main_mod, "_PROCESS_BOOT_UTC", None)
+            _WORKER.clear()
+            _WORKER.update({
+                "pid": pid,
+                "worker_token": _token_hex(16),
+                "worker_boot_utc": str(boot) if boot else _utc_iso_ns(_now_ns()),
+                "worker_boot_source": "main._PROCESS_BOOT_UTC" if boot else "first_use",
+            })
+        ident = dict(_WORKER)
+    for name in ("RENDER_INSTANCE_ID", "RENDER_SERVICE_ID", "RENDER_GIT_COMMIT", "RENDER_GIT_BRANCH"):
+        ident[name.lower()] = os.getenv(name) or None
+    return ident
+
+
+# --------------------------------------------------------------------------
+# E2 - scorer as loaded, configuration, source manifest
+# --------------------------------------------------------------------------
+_FILE_DIGESTS: Dict[str, Dict[str, Any]] = {}
+_FILE_LOCK = threading.Lock()
+
+
+def _module_file(name: str) -> Optional[str]:
+    mod = sys.modules.get(name)
+    path = getattr(mod, "__file__", None) if mod is not None else None
+    if not path:
+        try:
+            spec = importlib.util.find_spec(name)
+            path = getattr(spec, "origin", None) if spec is not None else None
+        except Exception:
+            path = None
+    if path and str(path).endswith(".py"):
+        return str(path)
+    return None
+
+
+def _file_record(name: str) -> Dict[str, Any]:
+    """SHA-256 and git blob id of a module's file, read once per process."""
+    with _FILE_LOCK:
+        cached = _FILE_DIGESTS.get(name)
+        if cached is not None:
+            return dict(cached)
+    path = _module_file(name)
+    rec: Dict[str, Any] = {"module": name, "loaded": name in sys.modules}
+    if path is None:
+        rec.update({"sha256": None, "git_blob": None, "bytes": None, "status": "not_found"})
+    else:
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+            rec.update({"sha256": sha256_hex(data), "git_blob": _git_blob_id(data), "bytes": len(data),
+                        "status": "read"})
+        except Exception as exc:
+            rec.update({"sha256": None, "git_blob": None, "bytes": None, "status": "error:" + _fail_class(exc)})
+    with _FILE_LOCK:
+        _FILE_DIGESTS[name] = dict(rec)
+    return rec
+
+
+def scorer_identity() -> Dict[str, Any]:
+    rec = _file_record("core.scoring")
+    mod = sys.modules.get("core.scoring")
+    version = getattr(mod, "__version__", None) if mod is not None else None
+    matches = (rec.get("sha256") == BASELINE_SCORER_SHA256 and rec.get("git_blob") == BASELINE_SCORER_GIT_BLOB
+               and version == BASELINE_SCORER_VERSION)
+    return {
+        "version": version,
+        "sha256": rec.get("sha256"),
+        "git_blob": rec.get("git_blob"),
+        "loaded": bool(mod is not None),
+        "baseline": {"version": BASELINE_SCORER_VERSION, "commit": BASELINE_SCORER_COMMIT,
+                     "sha256": BASELINE_SCORER_SHA256, "git_blob": BASELINE_SCORER_GIT_BLOB},
+        "matches_baseline": bool(matches),
+    }
+
+
+def _plain(value: Any) -> Any:
+    if isinstance(value, Enum):
+        return value.value
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return [_plain(v) for v in value]
+    if isinstance(value, Mapping):
+        return {str(k): _plain(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+    fields_of = getattr(value, "__dataclass_fields__", None)
+    if isinstance(fields_of, Mapping):
+        # a dataclass (the scorer's resolved ScoringConfig): its fields as resolved at import
+        return {str(name): _plain(getattr(value, name, None)) for name in sorted(fields_of)}
+    if isinstance(value, float) and not math.isfinite(value):
+        return {"$float": str(value)}
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    return str(value)[:MAX_TEXT]
+
+
+def _effective_readings() -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for label, module, attr, call in _EFFECTIVE_READERS:
+        mod = sys.modules.get(module)
+        if mod is None:
+            out[label] = {"status": "not_loaded"}
+            continue
+        try:
+            obj = getattr(mod, attr)
+            out[label] = {"value": _plain(obj() if call else obj)}
+        except Exception as exc:
+            out[label] = {"status": "error:" + _fail_class(exc)}
+    weights = None
+    try:
+        scoring = sys.modules.get("core.scoring")
+        if scoring is not None:
+            w = scoring.get_weights_for_horizon(scoring.Horizon.MONTH).as_factor_weights_map()
+            weights = {str(k): float(v) for k, v in dict(w).items()}
+    except Exception as exc:
+        out["scoring.monthly_weights"] = {"status": "error:" + _fail_class(exc)}
+    if weights is not None:
+        reg_ok = all(abs(weights.get(k, -1.0) - v) < 1e-9 for k, v in REGISTERED_MONTHLY_WEIGHTS.items()) and \
+            all(abs(v) < 1e-12 for k, v in weights.items() if k not in REGISTERED_MONTHLY_WEIGHTS)
+        out["scoring.monthly_weights"] = {"value": weights, "matches_registered": bool(reg_ok)}
+    return out
+
+
+def configuration_manifest() -> Dict[str, Any]:
+    """The allowlisted settings (raw value or null) and the resolved readings, with their digest."""
+    names = {name: (os.getenv(name) if os.getenv(name) is not None else None) for name in CONFIG_ALLOWLIST}
+    body = {"allowlist": list(CONFIG_ALLOWLIST), "env": names, "effective": _effective_readings()}
+    body_digest = digest(body)
+    return {**body, "sha256": body_digest}
+
+
+_CONFIG_CACHE: List[Optional[str]] = [None]
+
+
+def _config_digest_cached() -> str:
+    v = _CONFIG_CACHE[0]
+    if v is None:
+        v = configuration_manifest()["sha256"]
+        _CONFIG_CACHE[0] = v
+    return v
+
+
+def source_manifest() -> Dict[str, Any]:
+    files = {name: _file_record(name) for name in SOURCE_MODULES}
+    return {"files": files, "sha256": digest(files)}
+
+
+def _reset_caches() -> None:
+    """Tests only: forget the per-process readings (worker, files, flags, configuration)."""
+    with _WORKER_LOCK:
+        _WORKER.clear()
+    with _FILE_LOCK:
+        _FILE_DIGESTS.clear()
+    _STAMPING[0] = None
+    _CONFIG_CACHE[0] = None
+
+
+# --------------------------------------------------------------------------
+# The collector (one per opted-in request; the engine reports into it)
+# --------------------------------------------------------------------------
+_COLLECTOR: "contextvars.ContextVar[Optional[Collector]]" = contextvars.ContextVar(
+    "tfb_producer_receipt_collector", default=None)
+
+current = _COLLECTOR.get        # the engine's hook: one ContextVar read; None unless a request opted in
+
+# The route candidate (root_proxy, advanced_proxy, adapter) being fetched, set by the route only for an
+# opted-in request. Child tasks inherit it, so every event names the candidate it served; only the selected
+# candidate's events can be evidence for a published row (A5).
+_CANDIDATE: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("tfb_producer_receipt_candidate",
+                                                                             default=None)
+
+
+def set_candidate(label: Optional[str]) -> Any:
+    return _CANDIDATE.set(label)
+
+
+def reset_candidate(token: Any) -> None:
+    try:
+        _CANDIDATE.reset(token)
+    except Exception:  # pragma: no cover - a token from another context
+        _CANDIDATE.set(None)
+
+
+_SCORER_CHECK: Dict[Tuple[int, int], bool] = {}
+
+
+def executing_scorer_is_baseline() -> bool:
+    """Whether the callable the engine actually invokes for scoring is core.scoring.compute_scores as defined
+    in the loaded core/scoring.py (whose file the baseline check hashes); a substitute never is (E2)."""
+    eng = sys.modules.get("core.data_engine_v2")
+    scoring = sys.modules.get("core.scoring")
+    fn = getattr(eng, "_scoring_compute_scores", None) if eng is not None else None
+    base = getattr(scoring, "compute_scores", None) if scoring is not None else None
+    key = (id(fn), id(base))
+    hit = _SCORER_CHECK.get(key)
+    if hit is not None:
+        return hit
+    ok = False
+    try:
+        code = getattr(fn, "__code__", None)
+        ok = bool(fn is not None and fn is base and code is not None
+                  and getattr(fn, "__module__", None) == "core.scoring"
+                  and os.path.abspath(code.co_filename) == os.path.abspath(getattr(scoring, "__file__", "") or ""))
+    except Exception:
+        ok = False
+    if len(_SCORER_CHECK) > 64:
+        _SCORER_CHECK.clear()
+    _SCORER_CHECK[key] = ok
+    return ok
+
+
+def identity_fields(row: Any) -> Dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {}
+    return {k: _plain(row.get(k)) for k in IDENTITY_FIELDS if row.get(k) is not None}
+
+
+def _row_symbol(row: Any) -> str:
+    if not isinstance(row, Mapping):
+        return ""
+    for key in ("symbol", "requested_symbol", "ticker"):
+        v = row.get(key)
+        if v:
+            return str(v).strip().upper()[:64]
+    return ""
+
+
+def _patch_summary(patch: Any) -> Dict[str, Any]:
+    if not isinstance(patch, Mapping):
+        return {}
+    out: Dict[str, Any] = {}
+    for key in PATCH_SUMMARY_FIELDS:
+        if key in patch:
+            v = patch.get(key)
+            out[key] = _plain(v.value if isinstance(v, Enum) else v)
+    return out
+
+
+def _weights_for(patch: Any, captured_row: Optional[Mapping[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The weights core.scoring actually used for this patch (design 7.3): the horizon preset (settings=None,
+    as the engine calls it), with the flow weight when the scorer's own flow conditions hold and a flow read
+    exists, then only the factors with a positive weight and a non-blank component score, renormalized to sum
+    to 1. Also whether those weights and the patch's component scores reproduce overall_score_raw within its
+    0.01 rounding."""
+    scoring = sys.modules.get("core.scoring")
+    if scoring is None or not isinstance(patch, Mapping):
+        return None
+    try:
+        label = patch.get("horizon_label")
+        label = label.value if isinstance(label, Enum) else label
+        horizon = scoring.Horizon(label) if label is not None else scoring.Horizon.MONTH
+        weights = scoring.get_weights_for_horizon(horizon)
+        flow_score: Optional[float] = None
+        flow_conditions = False
+        try:
+            flow_conditions = bool(scoring._flow_score_enabled() and captured_row is not None
+                                   and scoring._is_decision_symbol_row(captured_row))
+            if flow_conditions:
+                flow_score = scoring.compute_flow_score(captured_row)
+        except Exception:
+            flow_conditions, flow_score = False, None
+        if flow_score is not None and float(weights.w_flow) <= 0.0:
+            weights = _dc_replace(weights, w_flow=scoring._flow_score_weight()).normalize()
+        preset = {str(k): float(v) for k, v in dict(weights.as_factor_weights_map()).items()}
+        components: Dict[str, Optional[float]] = {}
+        for name in preset:
+            if name == "flow_score":
+                components[name] = flow_score
+            else:
+                v = patch.get(name)
+                components[name] = float(v) if isinstance(v, (int, float)) and not isinstance(v, bool) \
+                    and math.isfinite(float(v)) else None
+        used = {k: w for k, w in preset.items() if w > 0 and components.get(k) is not None}
+        total = sum(used.values())
+        insufficient = ("insufficient_scoring_inputs" in str(patch.get("scoring_errors") or "")
+                        or not (used and (len(used) >= 2 or total >= 0.40)))
+        if insufficient:
+            # the scorer's own insufficient-input fallback: recorded as such, never as contributing weights
+            return {"horizon": horizon.value, "status": "insufficient_inputs", "flow_conditions": flow_conditions,
+                    "preset": preset, "contributing": {}, "overall_score_raw": _plain(patch.get("overall_score_raw")),
+                    "reproduced_raw": None, "reproduces_raw": None}
+        normalized = {k: (w / total) for k, w in used.items()} if total > 0 else {}
+        reproduced: Optional[float] = None
+        raw = patch.get("overall_score_raw")
+        check: Any = None
+        if normalized:
+            base01 = sum(normalized[k] * float(components[k] or 0.0) / 100.0 for k in normalized)
+            reproduced = round(100.0 * min(1.0, max(0.0, base01)), 2)
+            if isinstance(raw, (int, float)) and not isinstance(raw, bool):
+                check = abs(float(raw) - reproduced) <= 0.01 + 1e-9
+        return {"horizon": horizon.value, "status": "computed", "flow_conditions": flow_conditions,
+                "flow_score": _plain(flow_score), "preset": preset,
+                "contributing": {k: {"score": components[k], "weight": normalized[k]} for k in sorted(normalized)},
+                "overall_score_raw": _plain(raw), "reproduced_raw": reproduced, "reproduces_raw": check,
+                "risk_penalty_strength": float(weights.risk_penalty_strength),
+                "confidence_penalty_strength": float(weights.confidence_penalty_strength),
+                "risk_penalty_neutral": float(weights.risk_penalty_neutral),
+                "confidence_penalty_neutral": float(weights.confidence_penalty_neutral)}
+    except Exception as exc:
+        return {"status": "error:" + _fail_class(exc)}
+
+
+def scored_fields(row: Any) -> Dict[str, Any]:
+    """The published scored fields of a row (A5), as plain JSON values; a field the row lacks is absent."""
+    out: Dict[str, Any] = {}
+    if not isinstance(row, Mapping):
+        return out
+    for key in SCORED_FIELDS:
+        if key in row:
+            v = row.get(key)
+            out[key] = _plain(v.value if isinstance(v, Enum) else v)
+    return out
+
+
+def _same_identity(published: Mapping[str, Any], recorded: Any) -> bool:
+    """The published row's identity fields (its price) equal what the evidence recorded for its candidate."""
+    if not published:
+        return True
+    if not isinstance(recorded, Mapping):
+        return False
+    for key, value in published.items():
+        if key not in recorded:
+            return False
+        a, b = value, recorded.get(key)
+        try:
+            if float(a) != float(b):
+                return False
+        except (TypeError, ValueError):
+            if a != b:
+                return False
+    return True
+
+
+def _same_scored(published: Mapping[str, Any], recorded: Any) -> bool:
+    """Every scored field the published row has equals the recorded value (missing on either side: no match)."""
+    if not isinstance(recorded, Mapping) or not published:
+        return False
+    for key, value in published.items():
+        if key not in recorded:
+            return False
+        a, b = value, recorded.get(key)
+        if isinstance(a, float) or isinstance(b, float):
+            try:
+                if a is None or b is None or float(a) != float(b):
+                    return False
+            except (TypeError, ValueError):
+                return False
+        elif a != b:
+            return False
+    return True
+
+
+def _current_task() -> Any:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:
+        return None
+
+
+class Collector:
+    """Scoring, settlement and cache events of one request. Thread-safe; closed once the receipt is built."""
+
+    def __init__(self, started_ns: int) -> None:
+        self._lock = threading.Lock()
+        self.started_ns = int(started_ns)
+        self.closed = False
+        self.events: List[Dict[str, Any]] = []
+        self.inputs: Dict[str, bytes] = {}       # input digest -> canonical bytes of the encoded scorer input
+        self.outputs: Dict[str, bytes] = {}      # output digest -> canonical bytes of the encoded scorer patch
+        self.evidence_bytes = 0
+        self.dropped_events = 0
+        self.dropped_records = 0
+        self.unreplayable: List[str] = []
+        self.errors: Dict[str, int] = {}
+        self._seq = 0
+        self._settle_index: Dict[str, int] = {}
+        self._run_seq = 0
+        self._runs: Dict[str, Tuple[int, str, int]] = {}   # symbol -> (run id, role, scorings so far)
+
+    # -- internal -----------------------------------------------------------
+    def _err(self, where: str, exc: BaseException) -> None:
+        name = where + ":" + _fail_class(exc)
+        with self._lock:
+            if self.closed:
+                return
+            self.errors[name] = self.errors.get(name, 0) + 1
+
+    def _offset_us(self) -> int:
+        return max(0, (_now_ns() - self.started_ns) // 1000)
+
+    def _append(self, event: Dict[str, Any]) -> int:
+        candidate = _CANDIDATE.get()
+        if candidate is not None:
+            event["candidate"] = candidate
+        with self._lock:
+            if self.closed:
+                return 0
+            if len(self.events) >= MAX_EVENTS:
+                self.dropped_events += 1
+                return 0
+            self._seq += 1
+            event["seq"] = self._seq
+            self.events.append(event)
+            return self._seq
+
+    def _keep_record(self, store: Dict[str, bytes], key: str, data: bytes) -> bool:
+        with self._lock:
+            if self.closed:
+                return False
+            if key in store:
+                return True
+            if self.evidence_bytes + len(data) > MAX_EVIDENCE_RAW_BYTES:
+                self.dropped_records += 1
+                return False
+            store[key] = data
+            self.evidence_bytes += len(data)
+            return True
+
+    # -- capture ------------------------------------------------------------
+    def capture(self, row: Any) -> Optional[Tuple[str, Any]]:
+        """The scorer input exactly as received: (digest, decoded-safe copy). None on failure (counted) or once
+        the collector is closed (a late child task of an abandoned request writes nothing)."""
+        try:
+            if self.closed:
+                return None
+            issues: List[str] = []
+            encoded = encode_value(row, issues)
+            data = canonical_bytes(encoded)
+            key = sha256_hex(data)
+            if issues:
+                with self._lock:
+                    if not self.closed and len(self.unreplayable) < 50:
+                        self.unreplayable.append(key[:16] + ":" + ";".join(issues[:5])[:200])
+            self._keep_record(self.inputs, key, data)
+            return key, (encoded if isinstance(encoded, dict) else None)
+        except Exception as exc:
+            self._err("capture", exc)
+            return None
+
+    def scoring(self, row: Any, path: str, patch: Any = None, captured: Optional[Tuple[str, Any]] = None,
+                error: Optional[BaseException] = None) -> int:
+        """One scorer call (path canonical | canonical_failed | local_fallback | holdback). Returns its seq."""
+        try:
+            if self.closed:
+                return 0
+            sym = _row_symbol(row)
+            settling = bool(isinstance(row, Mapping) and row.get("_f7_settlement_active"))
+            run: Optional[Tuple[int, str, int]] = None
+            with self._lock:
+                if settling:
+                    self._settle_index[sym] = self._settle_index.get(sym, 0) + 1
+                    settle_index = self._settle_index[sym]
+                    cur = self._runs.get(sym)
+                    if cur is not None:
+                        run = (cur[0], cur[1], cur[2] + 1)
+                        self._runs[sym] = run
+                else:
+                    if path in ("canonical", "local_fallback"):
+                        self._settle_index[sym] = 0
+                    settle_index = 0
+            event: Dict[str, Any] = {"kind": "score", "symbol": sym, "path": path,
+                                     "settlement_active": settling, "settle_index": settle_index,
+                                     "t_us": self._offset_us()}
+            if run is not None:
+                # pass 1 is the row as it entered settlement; a run's n-th scoring is pass n + 1
+                event["run"] = run[0]
+                event["run_role"] = run[1]
+                event["run_pass"] = run[2] + 1
+            if captured is not None:
+                event["input_sha256"] = captured[0]
+            event["identity"] = identity_fields(row)
+            if path in ("canonical", "canonical_failed"):
+                event["scorer_callable_ok"] = executing_scorer_is_baseline()
+            if path == "canonical" and isinstance(patch, Mapping):
+                try:
+                    encoded_patch = encode_value(dict(patch))
+                    pdata = canonical_bytes(encoded_patch)
+                    pkey = sha256_hex(pdata)
+                    self._keep_record(self.outputs, pkey, pdata)
+                    event["output_sha256"] = pkey
+                    event["output_replay_sha256"] = replay_digest(encoded_patch)
+                except Exception as exc:
+                    self._err("patch", exc)
+                    event["output_sha256"] = None
+                    event["output_replay_sha256"] = None
+                event["summary"] = _patch_summary(patch)
+                event["weights"] = _weights_for(patch, captured[1] if captured is not None else None)
+            elif path == "canonical":
+                event["output_sha256"] = None
+                event["summary"] = {"patch": "empty"}
+            if error is not None:
+                event["error_class"] = _fail_class(error)
+            return self._append(event)
+        except Exception as exc:
+            self._err("scoring", exc)
+            return 0
+
+    def written(self, seq: int, row: Any) -> None:
+        """The scored fields as the engine wrote them into the row after scoring event `seq` (A5 evidence)."""
+        try:
+            if not seq:
+                return
+            fields = scored_fields(row)
+            with self._lock:
+                if self.closed:
+                    return
+                for e in reversed(self.events):
+                    if e.get("seq") == seq:
+                        e["written"] = fields
+                        return
+        except Exception as exc:
+            self._err("written", exc)
+
+    def settle_run(self, row: Any, role: Optional[str]) -> None:
+        """Settlement starts (role "published" or "shadow") or ends (None) a trajectory for this row's symbol."""
+        try:
+            sym = _row_symbol(row)
+            with self._lock:
+                if role is None:
+                    self._runs.pop(sym, None)
+                    return
+                self._run_seq += 1
+                self._runs[sym] = (self._run_seq, str(role), 0)
+                run_id = self._run_seq
+            self._append({"kind": "settle_run", "symbol": sym, "run": run_id, "role": str(role),
+                          "t_us": self._offset_us()})
+        except Exception as exc:
+            self._err("settle_run", exc)
+
+    def settle_choice(self, row: Any, choice: str, run_pass: Optional[int] = None) -> None:
+        """What settlement actually published for this symbol (A5, S7): pass1, settled (pass k of the
+        published run), holdback or unresolved_publish. Recorded where the settlement returns the row."""
+        try:
+            sym = _row_symbol(row)
+            event: Dict[str, Any] = {"kind": "settle_choice", "symbol": sym, "choice": str(choice),
+                                     "t_us": self._offset_us()}
+            if choice == CHOICE_SETTLED:
+                event["run_pass"] = int(run_pass) if run_pass is not None else None
+            # the published run: the last "published" settle_run of this symbol
+            with self._lock:
+                for e in reversed(self.events):
+                    if e.get("kind") == "settle_run" and e.get("symbol") == sym and e.get("role") == "published":
+                        event["run"] = e.get("run")
+                        break
+            self._append(event)
+        except Exception as exc:
+            self._err("settle_choice", exc)
+
+    def cache_event(self, kind: str, row: Any, cache_key: Optional[str] = None,
+                    generation: Optional[int] = None) -> None:
+        """A row served without scoring in this call: cache_hit | join. The stamp is the one bound to the
+        cache-entry generation actually returned (design 8.1); never one found by the row's values."""
+        try:
+            if self.closed:
+                return
+            event: Dict[str, Any] = {"kind": kind, "symbol": _row_symbol(row), "t_us": self._offset_us(),
+                                     "cache_key_sha256": sha256_hex(str(cache_key).encode("utf-8"))
+                                     if cache_key is not None else None,
+                                     "generation": int(generation) if generation is not None else None,
+                                     "served": scored_fields(row)}
+            st = lookup_stamp(cache_key, generation) if cache_key is not None and generation is not None else None
+            event["stamp"] = st
+            self._append(event)
+        except Exception as exc:
+            self._err("cache_event", exc)
+
+
+def replay_digest(encoded_patch: Any) -> str:
+    """The digest a replay of the scorer reproduces: the encoded patch without the scorer's clock fields."""
+    if isinstance(encoded_patch, Mapping):
+        encoded_patch = {k: v for k, v in encoded_patch.items() if k not in OUTPUT_CLOCK_FIELDS}
+    return digest(encoded_patch)
+
+
+# --------------------------------------------------------------------------
+# Provenance stamps (TFB_PRODUCER_PROVENANCE): a bounded side table bound to the cache-entry generation
+# (design 8.1). Nothing is ever written into a row.
+# --------------------------------------------------------------------------
+_GENERATIONS = itertools.count(1)
+_SIDE_LOCK = threading.Lock()
+_SIDE: "OrderedDict[Tuple[str, int], Tuple[float, Dict[str, Any]]]" = OrderedDict()
+_PENDING: "weakref.WeakKeyDictionary[Any, Dict[int, Tuple[Any, Dict[str, Any]]]]" = weakref.WeakKeyDictionary()
+_FLIGHTS: "weakref.WeakKeyDictionary[Any, Tuple[str, int]]" = weakref.WeakKeyDictionary()
+_PENDING_LOCK = threading.Lock()
+_mono = time.monotonic          # test seam
+
+
+def _side_ttl_seconds() -> float:
+    try:
+        ttl = float(os.getenv("ENGINE_CACHE_TTL_SECONDS") or 30)
+    except ValueError:
+        ttl = 30.0
+    return 2.0 * max(1.0, ttl)
+
+
+def capture_for_stamp(row: Any) -> Optional[Tuple[str, Any]]:
+    """The input digest for a provenance stamp when no request collector is active."""
+    try:
+        issues: List[str] = []
+        encoded = encode_value(row, issues)
+        return sha256_hex(canonical_bytes(encoded)), None
+    except Exception as exc:
+        _count("stamp_capture_failed:" + _fail_class(exc))
+        return None
+
+
+def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]]) -> None:
+    """A canonically scored row's provenance, held for the task that scored it until the row is cached (then
+    bound to that cache entry's generation). Nothing is written into the row. Never raises."""
+    try:
+        if not isinstance(row, dict) or captured is None:
+            return
+        task = _current_task()
+        if task is None:
+            _count("stamp_no_task")
+            return
+        try:
+            out_digest = replay_digest(encode_value(dict(patch))) if isinstance(patch, Mapping) else None
+        except Exception:
+            out_digest = None
+        ident = worker_identity()
+        st = {
+            "v": STAMP_SCHEMA,
+            "worker_token": ident.get("worker_token"),
+            "pid": ident.get("pid"),
+            "scorer_sha256": scorer_identity().get("sha256"),
+            "config_sha256": _config_digest_cached(),
+            "symbol": _row_symbol(row),
+            "input_sha256": captured[0],
+            "output_replay_sha256": out_digest,
+            "settlement_active": bool(row.get("_f7_settlement_active")),
+            "scored": scored_fields(row),
+            "identity": identity_fields(row),
+            "scorer_callable_ok": executing_scorer_is_baseline(),
+            "scored_utc": _utc_iso_ns(_now_ns()),
+        }
+        if len(canonical_bytes(st)) > MAX_STAMP_BYTES:
+            _count("stamp_oversize")
+            return
+        with _PENDING_LOCK:
+            pending = _PENDING.get(task)
+            if pending is None:
+                pending = {}
+                _PENDING[task] = pending
+            pending.pop(id(row), None)
+            while len(pending) >= MAX_PENDING_STAMPS_PER_TASK:
+                pending.pop(next(iter(pending)))
+                _count("stamp_pending_evicted")
+            pending[id(row)] = (row, st)
+    except Exception as exc:
+        _count("stamp_failed:" + _fail_class(exc))
+
+
+def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
+    """Settlement's publication choice for this object, kept in the stamp the scoring task holds for it, so a
+    later cache hit or join carries the original choice, pass and conflicts (S7). For every leader, opted in
+    or not. Never raises."""
+    try:
+        task = _current_task()
+        if task is None or not isinstance(obj, dict):
+            return
+        with _PENDING_LOCK:
+            pending = _PENDING.get(task)
+            item = pending.get(id(obj)) if pending else None
+            if item is None or item[0] is not obj:
+                return
+            st = item[1]
+            st["settle_choice"] = str(choice)
+            if run_pass is not None:
+                st["settle_pass"] = int(run_pass)
+            if choice == CHOICE_UNRESOLVED:
+                st["conflicts"] = sorted(set(st.get("conflicts") or []) | {"settlement_unresolved"})
+    except Exception as exc:
+        _count("stamp_choice_failed:" + _fail_class(exc))
+
+
+def carry_stamp(old: Any, new: Any) -> None:
+    """The engine replaced the scored row object with a copy before caching it: the stamp this task holds for
+    the old object now belongs to the copy (cache_written still requires equal scored fields). Never raises."""
+    try:
+        if old is new or not isinstance(new, dict):
+            return
+        task = _current_task()
+        if task is None:
+            return
+        with _PENDING_LOCK:
+            pending = _PENDING.get(task)
+            item = pending.pop(id(old), None) if pending else None
+            if item is not None and item[0] is old:
+                pending[id(new)] = (new, item[1])
+    except Exception as exc:
+        _count("carry_stamp_failed:" + _fail_class(exc))
+
+
+def _prune_side(now: float) -> None:
+    while _SIDE:
+        key, (expires, _) = next(iter(_SIDE.items()))
+        if expires > now and len(_SIDE) <= MAX_SIDE_TABLE_ENTRIES:
+            break
+        _SIDE.pop(key, None)
+
+
+def cache_written(cache_key: str, value: Any) -> Optional[int]:
+    """The engine's scored-row cache wrote `value` under `cache_key`: a new generation. When the task that
+    wrote it holds a stamp for this exact object, and the stamp's scored fields still equal the object's,
+    the stamp is bound to (cache_key, generation). The flight (this task) remembers the generation it shared.
+    Never raises; None on failure."""
+    try:
+        generation = next(_GENERATIONS)
+        task = _current_task()
+        st = None
+        if task is not None:
+            with _PENDING_LOCK:
+                pending = _PENDING.get(task)
+                item = pending.pop(id(value), None) if pending else None
+            if item is not None and item[0] is value:
+                st = item[1]
+                if st.get("scored") != scored_fields(value):
+                    _count("stamp_stale_at_write")
+                    st = None
+            with _PENDING_LOCK:
+                _FLIGHTS[task] = (str(cache_key), generation)
+        if st is not None:
+            now = _mono()
+            with _SIDE_LOCK:
+                _SIDE[(str(cache_key), generation)] = (now + _side_ttl_seconds(), dict(st))
+                _SIDE.move_to_end((str(cache_key), generation))
+                _prune_side(now)
+        return generation
+    except Exception as exc:
+        _count("cache_written_failed:" + _fail_class(exc))
+        return None
+
+
+def lookup_stamp(cache_key: Any, generation: Any) -> Optional[Dict[str, Any]]:
+    """The stamp bound to exactly this cache key and generation, while it lives; else None (unverifiable)."""
+    try:
+        if cache_key is None or generation is None:
+            return None
+        now = _mono()
+        with _SIDE_LOCK:
+            item = _SIDE.get((str(cache_key), int(generation)))
+            if item is None:
+                return None
+            if item[0] <= now:
+                _SIDE.pop((str(cache_key), int(generation)), None)
+                return None
+            return dict(item[1])
+    except Exception as exc:
+        _count("lookup_stamp_failed:" + _fail_class(exc))
+        return None
+
+
+def flight_result(task: Any) -> Optional[Tuple[str, int]]:
+    """The (cache key, generation) a single-flight leader's task cached and shared, if any."""
+    try:
+        with _PENDING_LOCK:
+            return _FLIGHTS.get(task)
+    except Exception:
+        return None
+
+
+def _reset_side_table() -> None:
+    """Tests only."""
+    with _SIDE_LOCK:
+        _SIDE.clear()
+    with _PENDING_LOCK:
+        _PENDING.clear()
+        _FLIGHTS.clear()
+
+
+# --------------------------------------------------------------------------
+# Sessions (route side)
+# --------------------------------------------------------------------------
+@dataclass
+class Session:
+    status: str
+    ready: bool = False
+    key: Optional[bytes] = field(default=None, repr=False)
+    key_id: Optional[str] = None
+    context: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    request: Optional[Dict[str, Any]] = None
+    started_ns: int = 0
+    e1: Optional[Dict[str, Any]] = None
+    e2_start: Optional[Dict[str, Any]] = None
+    collector: Optional[Collector] = field(default=None, repr=False)
+    receipt_bytes: int = 0
+    added_response_bytes: int = 0
+    pre_compaction: Optional[Dict[str, Any]] = None
+    finish_started_ns: int = 0
+
+
+_B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+={0,2}$")
+
+
+def _b64url_decode(text: str) -> bytes:
+    """Strict base64url: any character outside the alphabet is an error (the stdlib decoder drops them)."""
+    if not _B64URL_RE.match(text):
+        raise ValueError("base64url")
+    text = text.rstrip("=")
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def encode_context(context: Mapping[str, Any]) -> str:
+    """The header value a caller sends: base64url (no padding) of the canonical JSON context."""
+    return base64.urlsafe_b64encode(canonical_bytes(dict(context))).decode("ascii").rstrip("=")
+
+
+def request_digest(body: Any) -> str:
+    """The ordered request digest: SHA-256 of the canonical request body as the route received it."""
+    return digest(body if body is not None else {})
+
+
+def _is_credential_name(name: Any) -> bool:
+    return str(name or "").strip().lower().replace("-", "_") in CREDENTIAL_KEYS
+
+
+def check_query(items: Sequence[Tuple[str, str]]) -> Optional[str]:
+    """The decoded query string, checked on its own before anything is hashed (A11): a credential-named key
+    first, then keys outside the allowlist, then a repeated scalar key. None when it qualifies."""
+    keys = [str(k) for k, _ in items]
+    if any(_is_credential_name(k) for k in keys):
+        return STATUS_CREDENTIAL_IN_QUERY
+    seen: Dict[str, int] = {}
+    for k in keys:
+        if k not in REQUEST_ALLOWLIST:
+            return STATUS_QUERY_KEY
+        seen[k] = seen.get(k, 0) + 1
+    if any(n > 1 and k not in _REPEATABLE_QUERY_KEYS for k, n in seen.items()):
+        return STATUS_QUERY_REPEATED
+    return None
+
+
+def _supported_value(value: Any, depth: int = 0) -> bool:
+    """A request value the receipt can bind (A11): a scalar (text, number, boolean, null) or a flat list of
+    scalars. Mappings and nested lists are never bound: a credential could hide in them."""
+    if value is None or isinstance(value, (bool, str)):
+        return True
+    if isinstance(value, (int, float)):
+        return not (isinstance(value, float) and not math.isfinite(value))
+    if isinstance(value, (list, tuple)) and depth == 0:
+        return all(_supported_value(v, depth + 1) for v in value)
+    return False
+
+
+def effective_request(merged_body: Any, *, mode: Any, include_matrix_q: Any,
+                      response_shape: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The complete effective request (A11): the merged request after query values fill the body (the route's
+    own merge rule), with the mode and include_matrix arguments and the response shape. (request, None), or
+    (None, not-qualifying status) for a credential-named key, a key outside the allowlist, or a value with no
+    canonical JSON form. Also used by the verifier and, in PR2, by the sync."""
+    merged = dict(merged_body) if isinstance(merged_body, Mapping) else {}
+    if any(_is_credential_name(k) for k in merged):
+        return None, STATUS_CREDENTIAL_IN_BODY
+    if any(str(k) not in REQUEST_ALLOWLIST for k in merged):
+        return None, STATUS_REQUEST_KEY
+    # validated recursively before anything is hashed: no mapping or nested structure anywhere
+    if not all(_supported_value(v) for v in merged.values()):
+        return None, STATUS_REQUEST_VALUE
+    eff = {"merged": {str(k): merged[k] for k in sorted(merged, key=str)},
+           "mode": "" if mode is None else str(mode),
+           "include_matrix_query": include_matrix_q if isinstance(include_matrix_q, bool) else None,
+           "response_shape": str(response_shape or "legacy")}
+    try:
+        canonical_bytes(eff)
+    except (TypeError, ValueError):
+        return None, STATUS_REQUEST_VALUE
+    return eff, None
+
+
+def query_digest(raw_query: Any) -> str:
+    """The digest of the query string's original bytes as received (computed only after check_query), so two
+    encodings of the same values never share a digest."""
+    raw = raw_query if isinstance(raw_query, (bytes, bytearray)) else str(raw_query or "").encode("latin-1")
+    return sha256_hex(bytes(raw))
+
+
+def _valid_context_value(kind: str, value: Any) -> bool:
+    if kind == "str":
+        return isinstance(value, str) and value == CONTEXT_VERSION
+    if kind == "id":
+        return isinstance(value, str) and bool(_ID_RE.match(value))
+    if kind in ("pos", "nonneg"):
+        if isinstance(value, bool) or not isinstance(value, int):
+            return False
+        return value >= (1 if kind == "pos" else 0) and value < 10 ** 9
+    if kind == "sha40":
+        return isinstance(value, str) and bool(_SHA40_RE.match(value))
+    if kind == "sha64":
+        return isinstance(value, str) and bool(_SHA64_RE.match(value))
+    if kind == "nonce":
+        return isinstance(value, str) and bool(_NONCE_RE.match(value))
+    if kind == "time":
+        return isinstance(value, str) and len(value) <= 40 and bool(_TIME_RE.match(value))
+    return False
+
+
+def parse_context(header_value: Any, *, page: str, body_digest: str) -> Optional[Dict[str, Any]]:
+    """The verified context, or None when the header is absent, too large, malformed, incomplete, carries an
+    unknown field, or disagrees with the page served or the server's own request digest."""
+    if not isinstance(header_value, str) or not header_value.strip():
+        return None
+    text = header_value.strip()
+    if len(text) > (MAX_CONTEXT_BYTES * 4) // 3 + 4:
+        return None
+    try:
+        raw = _b64url_decode(text)
+    except (binascii.Error, ValueError):
+        return None
+    if len(raw) > MAX_CONTEXT_BYTES:
+        return None
+    try:
+        ctx = json.loads(raw.decode("utf-8"))
+    except Exception:
+        return None
+    if not isinstance(ctx, dict) or set(ctx.keys()) != set(_CONTEXT_FIELDS.keys()):
+        return None
+    for name, kind in _CONTEXT_FIELDS.items():
+        if not _valid_context_value(kind, ctx.get(name)):
+            return None
+    if ctx["page"] != page or ctx["request_sha256"] != body_digest:
+        return None
+    return {name: ctx[name] for name in _CONTEXT_FIELDS}
+
+
+def open_session(*, ask: str, context_header: Any, raw_body: Any, page: str, compact: bool, mode: str,
+                 include_matrix_q: Optional[bool], method: str, merged_body: Any = None,
+                 query_items: Sequence[Tuple[str, str]] = (), query_bytes: bytes = b"") -> Session:
+    """Decide whether this opted-in request gets a receipt. Never raises; reads the key, never logs it. A
+    credential-bearing or unsupported query string is refused before anything is hashed (A11)."""
+    try:
+        if str(ask).strip().lower() != ASK_VALUE:
+            return Session(status=STATUS_UNSUPPORTED)
+        if not receipts_enabled():
+            return Session(status=STATUS_DISABLED)
+        key, key_id = _signing_key()
+        if key is None:
+            return Session(status=STATUS_NO_KEY)
+        items = [(str(k), str(v)) for k, v in (query_items or ())]
+        refused = check_query(items)
+        if refused is not None:
+            return Session(status=refused)
+        shape = "market-objects.v1" if compact else "legacy"
+        eff, refused = effective_request(merged_body if merged_body is not None else raw_body, mode=mode,
+                                         include_matrix_q=include_matrix_q, response_shape=shape)
+        if eff is None:
+            return Session(status=refused or STATUS_REQUEST_KEY)
+        body_digest = request_digest(raw_body)
+        ctx = parse_context(context_header, page=page, body_digest=body_digest)
+        if ctx is None:
+            return Session(status=STATUS_CONTEXT_INVALID)
+        started = _now_ns()
+        return Session(
+            status=STATUS_OK, ready=True, key=key, key_id=key_id, context=ctx,
+            request={"sha256": body_digest, "page": page, "method": str(method or "")[:10],
+                     "mode": str(mode or "")[:60], "include_matrix_query": include_matrix_q,
+                     "response_shape": shape, "query_sha256": query_digest(query_bytes),
+                     "effective": eff, "effective_sha256": digest(eff)},
+            started_ns=started, e1=worker_identity(),
+            e2_start={"scorer": scorer_identity(), "configuration_sha256": configuration_manifest()["sha256"]},
+            collector=Collector(started),
+        )
+    except Exception as exc:
+        _count("open_failed:" + _fail_class(exc))
+        return Session(status="failed:" + _fail_class(exc))
+
+
+def check_before_compaction(session: Optional[Session], result: Any) -> None:
+    """Ruling (a): before the compact cut, every legacy row object must agree with its rows_matrix row."""
+    if session is None or not session.ready:
+        return
+    try:
+        if not isinstance(result, Mapping):
+            raise TypeError("envelope")
+        reasons = _legacy_inconsistencies(result)
+        session.pre_compaction = {"checked": True, "consistent": not reasons, "inconsistencies": reasons[:50],
+                                  "envelope_sha256": digest(result)}
+    except Exception as exc:
+        session.pre_compaction = {"checked": False, "consistent": False, "error": _fail_class(exc)}
+
+
+def abandon(session: Optional[Session]) -> None:
+    """The request failed before its response (an exception, a cancelled task, a client disconnect): no
+    receipt is built and the collector holds nothing afterwards (identity-test amendment A7, PR1's part)."""
+    if session is None:
+        return
+    session.ready = False
+    collector = session.collector
+    if collector is not None:
+        with collector._lock:
+            collector.closed = True
+            collector.events.clear()
+            collector.inputs.clear()
+            collector.outputs.clear()
+            collector.evidence_bytes = 0
+
+
+def mark_emergency_fallback(session: Optional[Session]) -> None:
+    """The route's emergency fallback served this request: no receipt, no evidence, never qualifying (A1)."""
+    if session is None:
+        return
+    session.ready = False
+    session.status = STATUS_EMERGENCY_FALLBACK
+    collector = session.collector
+    if collector is not None:
+        with collector._lock:
+            collector.closed = True
+            collector.events.clear()
+            collector.inputs.clear()
+            collector.outputs.clear()
+
+
+def activate(session: Session) -> Any:
+    return _COLLECTOR.set(session.collector)
+
+
+def deactivate(token: Any) -> None:
+    try:
+        _COLLECTOR.reset(token)
+    except Exception as exc:  # pragma: no cover - a token from another context
+        _count("reset_failed:" + _fail_class(exc))
+        _COLLECTOR.set(None)
+
+
+def _with_meta(result: Any, extra: Mapping[str, Any]) -> Any:
+    if not isinstance(result, dict):
+        return result
+    out = dict(result)
+    meta = out.get("meta")
+    meta = dict(meta) if isinstance(meta, Mapping) else {}
+    meta.update(extra)
+    out["meta"] = meta
+    return out
+
+
+def with_status(result: Any, status: str) -> Any:
+    """The response unchanged except meta.producer_receipt_status (an opted-in request without a receipt)."""
+    _count("status:" + str(status).split(":", 1)[0])
+    try:
+        return _with_meta(result, {META_STATUS: status})
+    except Exception as exc:  # pragma: no cover - result is a plain dict in every route path
+        _count("status_failed:" + _fail_class(exc))
+        return result
+
+
+class SecretInReceipt(Exception):
+    """A configured credential value was found in the receipt or its evidence (the message never carries it)."""
+
+
+def _secret_values() -> Tuple[bytes, ...]:
+    values = set()
+    try:
+        from core.secret_redaction import configured_secret_values
+        values.update(v for v in configured_secret_values() if isinstance(v, str))
+    except Exception:
+        pass
+    raw_key = os.getenv(KEY_ENV)
+    if raw_key:
+        values.add(raw_key)
+    out = set()
+    for value in values:
+        value = value.strip()
+        if len(value) >= 8:
+            out.add(value.encode("utf-8"))
+            out.add(json.dumps(value, ensure_ascii=True)[1:-1].encode("ascii"))
+    return tuple(out)
+
+
+def _guard_secrets(*blobs: bytes) -> None:
+    secret_values = _secret_values()
+    for blob in blobs:
+        for value in secret_values:
+            if value in blob:
+                raise SecretInReceipt("credential")
+
+
+def finish(result: Any, session: Session) -> Any:
+    """Build and attach the signed receipt. On any failure: the status only. Never raises."""
+    collector = session.collector
+    if collector is not None:
+        with collector._lock:
+            collector.closed = True
+    if not session.ready:
+        return with_status(result, session.status)
+    session.finish_started_ns = _mono_ns()
+    try:
+        receipt = build_receipt(result, session)
+        if session.added_response_bytes > MAX_RECEIPT_BYTES:
+            return with_status(result, STATUS_OVERSIZE)
+        _count("status:ok")
+        return _with_meta(result, {META_RECEIPT: receipt, META_STATUS: STATUS_OK})
+    except Exception as exc:
+        cls = _fail_class(exc)
+        try:
+            logger.warning("[producer_receipt v%s] receipt not built: %s", __version__, cls)
+        except Exception:  # pragma: no cover
+            pass
+        return with_status(result, "failed:" + cls)
+
+
+# --------------------------------------------------------------------------
+# Building the receipt
+# --------------------------------------------------------------------------
+def _parse_settlement(scoring_errors: Any) -> Optional[Dict[str, Any]]:
+    if not isinstance(scoring_errors, str) or "scoring_settlement:" not in scoring_errors:
+        return None
+    start = scoring_errors.index("scoring_settlement:") + len("scoring_settlement:")
+    try:
+        obj, _end = json.JSONDecoder().raw_decode(scoring_errors[start:].lstrip())
+        return {"parsed": _plain_json(obj)}
+    except Exception:
+        return {"parse_error": True}
+
+
+def _plain_json(obj: Any) -> Any:
+    try:
+        canonical_bytes(obj)
+        return obj
+    except Exception:
+        return str(obj)[:MAX_TEXT]
+
+
+def _warning_parts(value: Any) -> List[str]:
+    if not isinstance(value, str) or not value.strip():
+        return []
+    parts = [p.strip()[:200] for p in value.split(";") if p.strip()]
+    return parts[:MAX_WARNING_PARTS]
+
+
+def _e3(row: Mapping[str, Any]) -> Dict[str, Any]:
+    out: Dict[str, Any] = {}
+    for key in E3_FIELDS:
+        if key in row:
+            out[key] = _plain_json(row.get(key))
+    if "scoring_errors" in row:
+        out["scoring_errors"] = _plain_json(row.get("scoring_errors"))
+        settlement = _parse_settlement(row.get("scoring_errors"))
+        if settlement is not None:
+            out["scoring_settlement"] = settlement
+    if "warnings" in row:
+        out["warning_parts"] = _warning_parts(row.get("warnings"))
+    return out
+
+
+def _legacy_inconsistencies(result: Mapping[str, Any]) -> List[str]:
+    """Where a legacy envelope disagrees with itself: row objects against rows_matrix, and the alias lists."""
+    reasons: List[str] = []
+    keys = [str(k) for k in (result.get("keys") or [])]
+    matrix = list(result.get("rows_matrix") or [])
+    rows = list(result.get("row_objects") or [])
+    if len(matrix) != len(rows):
+        reasons.append("matrix_rows:%d!=%d" % (len(matrix), len(rows)))
+    # The aliases are copies of the same lists (the envelope digest binds their exact bytes).
+    for alias in ("rows", "matrix"):
+        if list(result.get(alias) or []) != matrix:
+            reasons.append("alias:" + alias)
+    for alias in ("items", "records", "data", "quotes"):
+        if list(result.get(alias) or []) != rows:
+            reasons.append("alias:" + alias)
+    for i, r in enumerate(rows):
+        projected = [r.get(k) for k in keys] if isinstance(r, Mapping) else None
+        matrix_row = matrix[i] if i < len(matrix) else None
+        matrix_bytes = canonical_bytes(matrix_row) if matrix_row is not None else b"null"
+        if projected is None or canonical_bytes(projected) != matrix_bytes:
+            reasons.append("row:%d" % i)
+    return reasons
+
+
+def _output_section(result: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[Mapping[str, Any]], List[str],
+                                                         List[bytes]]:
+    """Digests of what the route delivers, the published row objects, the keys, and each row's cell bytes."""
+    compact = result.get("response_shape") == "market-objects.v1"
+    reasons: List[str] = []
+    if compact:
+        contract = result.get("contract") if isinstance(result.get("contract"), Mapping) else {}
+        keys = [str(k) for k in (contract.get("keys") or [])]
+        headers = list(contract.get("headers") or [])
+        rows = [r for r in (result.get("rows") or [])]
+        cells = []
+        for i, r in enumerate(rows):
+            if not isinstance(r, Mapping) or list(r.keys()) != keys:
+                reasons.append("row_keys:%d" % i)
+            cells.append(canonical_bytes([r.get(k) if isinstance(r, Mapping) else None for k in keys]))
+        section = {
+            "shape": "market-objects.v1",
+            "headers_sha256": digest(headers),
+            "keys_sha256": digest(keys),
+            "rows_sha256": digest(rows),
+            "row_count": len(rows),
+        }
+    else:
+        keys = [str(k) for k in (result.get("keys") or [])]
+        headers = list(result.get("headers") or [])
+        matrix = list(result.get("rows_matrix") or [])
+        rows = list(result.get("row_objects") or [])
+        reasons.extend(_legacy_inconsistencies(result))
+        cells = [canonical_bytes(matrix[i]) if i < len(matrix) and matrix[i] is not None else b"null"
+                 for i in range(len(rows))]
+        section = {
+            "shape": "legacy",
+            "headers_sha256": digest(headers),
+            "keys_sha256": digest(keys),
+            "rows_matrix_sha256": digest(matrix),
+            "row_objects_sha256": digest(rows),
+            "row_count": len(rows),
+        }
+    section["envelope_sha256"] = digest(result)
+    section["consistent"] = not reasons
+    section["inconsistencies"] = reasons[:50]
+    return section, [r if isinstance(r, Mapping) else {} for r in rows], keys, cells
+
+
+def _selection(result: Mapping[str, Any]) -> Dict[str, Any]:
+    meta = result.get("meta") if isinstance(result.get("meta"), Mapping) else {}
+    return {
+        "status": _plain_json(result.get("status")),
+        "count": _plain_json(result.get("count")),
+        "page": _plain_json(result.get("page")),
+        "route_version": _plain_json(result.get("version")),
+        "request_id": _plain_json(result.get("request_id")),
+        "dispatch": _plain_json(meta.get("dispatch")),
+        "best_source": _plain_json(meta.get("best_source")),
+        "preferred_order": _plain_json(meta.get("preferred_order")),
+        "best_status": _plain_json(meta.get("best_status")),
+        "best_has_rows": _plain_json(meta.get("best_has_rows")),
+    }
+
+
+def _evidence_identity(kind: str, e: Mapping[str, Any]) -> str:
+    """Two items are the same evidence only when they record the same scorer input and the same output."""
+    if kind == "stamp":
+        st = e.get("stamp") if isinstance(e.get("stamp"), Mapping) else {}
+        return "io:%s:%s" % (st.get("input_sha256"), st.get("output_replay_sha256"))
+    if e.get("input_sha256") and e.get("output_replay_sha256"):
+        return "io:%s:%s" % (e.get("input_sha256"), e.get("output_replay_sha256"))
+    return "seq:%s" % e.get("seq")
+
+
+def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[str, Any]], scorer_sha: Any,
+              config_sha: Any) -> Tuple[str, List[str], List[int], Optional[int]]:
+    """(classification, conflicts, event seqs, seq of the evidence it resolved to) for one published row: the winning score resolves uniquely
+    (identity-test amendment A5). Event presence alone never classifies a row."""
+    seqs = [int(e.get("seq") or 0) for e in events]
+    conflicts: List[str] = []
+    provider = str(row.get("data_provider") or "").strip().lower()
+    if str(dispatch or "") in FALLBACK_DISPATCHES or provider in FALLBACK_PROVIDERS:
+        return "fallback_row", conflicts, seqs, None
+    if not _row_symbol(row):
+        return "no_event", conflicts, seqs, None
+    overall = row.get("overall_score")
+    if overall is None or (isinstance(overall, str) and not overall.strip()):
+        return "unscored", conflicts, seqs, None
+    published = scored_fields(row)
+    scores = [e for e in events if e.get("kind") == "score" and e.get("path") in ("canonical", "local_fallback")]
+    choices = [e for e in events if e.get("kind") == "settle_choice"]
+    choice = choices[-1] if choices else None
+    if choice is not None:
+        c = choice.get("choice")
+        if c == CHOICE_HOLDBACK:
+            # settlement withheld this symbol's scores, yet a score was published: no pass explains it
+            return "unresolved", ["settlement_withheld"], seqs, None
+        if c == CHOICE_SETTLED:
+            candidates = [e for e in scores if e.get("run") == choice.get("run")
+                          and e.get("run_pass") == choice.get("run_pass")]
+        else:
+            before = [e for e in scores if not e.get("settlement_active")
+                      and int(e.get("seq") or 0) < int(choice.get("seq") or 0)]
+            candidates = before[-1:]
+            if c == CHOICE_UNRESOLVED:
+                conflicts.append("settlement_unresolved")
+    else:
+        candidates = [e for e in scores if not e.get("settlement_active")]
+    cached = [e for e in events if e.get("kind") in ("cache_hit", "join")]
+    identity = identity_fields(row)
+    matches: List[Tuple[str, str, Mapping[str, Any]]] = []
+    for e in candidates:
+        if _same_scored(published, e.get("written")) and _same_identity(identity, e.get("identity")):
+            matches.append(("score", _evidence_identity("score", e), e))
+    for e in cached:
+        st = e.get("stamp")
+        if isinstance(st, Mapping) and _same_scored(published, st.get("scored")) \
+                and _same_identity(identity, st.get("identity")):
+            matches.append(("stamp", _evidence_identity("stamp", e), e))
+    distinct = {m[1] for m in matches}
+    if len(distinct) > 1:
+        return "unresolved", conflicts + ["ambiguous_evidence"], seqs, None
+    if not distinct:
+        if candidates:
+            return "unresolved", conflicts + ["no_matching_scoring"], seqs, None
+        if cached:
+            if any(isinstance(e.get("stamp"), Mapping) for e in cached):
+                return "unresolved", conflicts + ["stamp_does_not_match"], seqs, None
+            return "cached_unstamped", conflicts, seqs, None
+        return "unresolved", conflicts + ["no_evidence"], seqs, None
+    kind, _, ev = matches[-1]
+    if kind == "score":
+        if ev.get("path") == "local_fallback":
+            return "substitute_scorer", conflicts, seqs, int(ev.get("seq") or 0)
+        if ev.get("output_sha256") is None:
+            conflicts.append("no_output_digest")
+        if ev.get("input_sha256") is None:
+            conflicts.append("no_input_record")
+        if ev.get("scorer_callable_ok") is not True:
+            conflicts.append("scorer_callable_not_baseline")
+        weights = ev.get("weights") if isinstance(ev.get("weights"), Mapping) else {}
+        if weights.get("reproduces_raw") is False or str(weights.get("status") or "").startswith("error"):
+            conflicts.append("weights_contradict_raw")
+        return "scored_here", conflicts, seqs, int(ev.get("seq") or 0)
+    st = ev.get("stamp") if isinstance(ev.get("stamp"), Mapping) else {}
+    if st.get("scorer_sha256") != scorer_sha:
+        conflicts.append("stamp_scorer_differs")
+    if st.get("config_sha256") != config_sha:
+        conflicts.append("stamp_configuration_differs")
+    if str(st.get("symbol") or "") != _row_symbol(row):
+        conflicts.append("stamp_symbol_differs")
+    if st.get("scorer_callable_ok") is not True:
+        conflicts.append("scorer_callable_not_baseline")
+    if st.get("settle_choice") == CHOICE_HOLDBACK:
+        return "unresolved", conflicts + ["settlement_withheld"], seqs, None
+    for c in st.get("conflicts") or []:
+        conflicts.append(str(c))
+    return "cached_stamped", conflicts, seqs, int(ev.get("seq") or 0)
+
+
+def _evidence_block(collector: Collector, secret_values: Sequence[bytes] = ()) -> Dict[str, Any]:
+    """The evidence map, streamed record by record into SHA-256 and zlib (amendment 1, M1: the uncompressed
+    map is never held whole). Each record is checked for a configured credential before it is fed."""
+    with collector._lock:
+        inputs = dict(collector.inputs)
+        outputs = dict(collector.outputs)
+    h = hashlib.sha256()
+    comp = zlib.compressobj(6)
+    packed: List[bytes] = []
+    size = 0
+
+    def feed(chunk: bytes) -> None:
+        nonlocal size
+        h.update(chunk)
+        size += len(chunk)
+        out = comp.compress(chunk)
+        if out:
+            packed.append(out)
+
+    for label, store, lead in ((b"inputs", inputs, b'{"'), (b"outputs", outputs, b'},"')):
+        feed(lead + label + b'":{')
+        for i, k in enumerate(sorted(store)):
+            record = store[k]
+            for value in secret_values:
+                if value in record:
+                    raise SecretInReceipt("credential")
+            feed((b"," if i else b"") + b'"' + k.encode("ascii") + b'":')
+            feed(record)
+    feed(b"}}")
+    packed.append(comp.flush())
+    data = base64.b64encode(b"".join(packed)).decode("ascii")
+    return {"encoding": "zlib+base64", "sha256": h.hexdigest(), "raw_bytes": size,
+            "inputs": len(inputs), "outputs": len(outputs), "data": data}
+
+
+def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
+    """The signed receipt for a finished envelope. Raises on failure (finish() catches)."""
+    if not isinstance(result, Mapping):
+        raise TypeError("envelope")
+    collector = session.collector or Collector(session.started_ns)
+    output, rows, keys, cells = _output_section(result)
+    # ruling (a): the legacy envelope was checked before the compact cut; a compact receipt requires it
+    if session.pre_compaction is not None:
+        output["pre_compaction"] = dict(session.pre_compaction)
+    if output.get("shape") == "market-objects.v1" and not (session.pre_compaction or {}).get("consistent"):
+        output["consistent"] = False
+        output["inconsistencies"] = list(output.get("inconsistencies") or []) + ["pre_compaction"]
+    selection = _selection(result)
+    scorer = scorer_identity()
+    config = configuration_manifest()
+    sources = source_manifest()
+    with collector._lock:
+        events = [dict(e) for e in collector.events]
+        dropped_events = collector.dropped_events
+        dropped_records = collector.dropped_records
+        unreplayable = list(collector.unreplayable)
+        errors = dict(collector.errors)
+    # only events of the selected candidate (or outside any candidate) can be evidence for a published row
+    best = selection.get("best_source")
+    by_symbol: Dict[str, List[Dict[str, Any]]] = {}
+    for e in events:
+        if e.get("candidate") not in (None, best):
+            continue
+        by_symbol.setdefault(str(e.get("symbol") or ""), []).append(e)
+    counts = {c: 0 for c in CLASSIFICATIONS}
+    conflict_rows = 0
+    row_entries: List[Dict[str, Any]] = []
+    for i, row in enumerate(rows):
+        sym = _row_symbol(row)
+        cls, conflicts, seqs, evidence_seq = _classify(row, selection.get("dispatch"), by_symbol.get(sym, []),
+                                                       scorer.get("sha256"), config.get("sha256"))
+        counts[cls] += 1
+        if conflicts:
+            conflict_rows += 1
+        row_entries.append({"ordinal": i, "symbol": sym, "cells_sha256": sha256_hex(cells[i]) if i < len(cells)
+                            else None, "e3": _e3(row), "classification": cls, "conflicts": conflicts,
+                            "events": seqs, "evidence_seq": evidence_seq})
+    secret_values = _secret_values()
+    evidence = _evidence_block(collector, secret_values)
+    e1_end = worker_identity()
+    continuity = all(session.e1.get(k) == e1_end.get(k) for k in ("pid", "worker_token", "worker_boot_utc")) \
+        if session.e1 else False
+    config_stable = (session.e2_start or {}).get("configuration_sha256") == config.get("sha256")
+    scorer_stable = ((session.e2_start or {}).get("scorer") or {}).get("sha256") == scorer.get("sha256")
+    reasons: List[str] = []
+    if not rows:
+        reasons.append("no_rows")
+    if any(counts[c] for c in CLASSIFICATIONS if c not in ("scored_here", "cached_stamped")):
+        reasons.append("rows_not_covered")
+    if conflict_rows:
+        reasons.append("conflicts")
+    if not output.get("consistent"):
+        reasons.append("output_inconsistent")
+    if not scorer.get("matches_baseline"):
+        reasons.append("scorer_not_baseline")
+    weights = (config.get("effective") or {}).get("scoring.monthly_weights") or {}
+    if weights.get("matches_registered") is not True:
+        reasons.append("weights_not_registered")
+    if not config_stable:
+        reasons.append("configuration_changed")
+    if not scorer_stable:
+        reasons.append("scorer_changed")
+    if not continuity:
+        reasons.append("worker_continuity")
+    if dropped_events or dropped_records:
+        reasons.append("truncated")
+    if unreplayable:
+        reasons.append("unreplayable_inputs")
+    if errors:
+        reasons.append("collector_errors")
+    finished = _now_ns()
+    body: Dict[str, Any] = {
+        "schema": RECEIPT_SCHEMA,
+        "module_version": __version__,
+        "receipt_id": _token_hex(16),
+        "key_id": session.key_id,
+        "server_nonce": _token_hex(16),
+        "context": dict(session.context or {}),
+        "request": dict(session.request or {}),
+        "batch": {"started_utc": _utc_iso_ns(session.started_ns), "finished_utc": _utc_iso_ns(finished),
+                  "duration_us": max(0, (finished - session.started_ns) // 1000)},
+        "e1": {**(session.e1 or {}), "continuity": bool(continuity)},
+        "e2": {"scorer": scorer, "scorer_stable": bool(scorer_stable), "configuration": config,
+               "configuration_stable": bool(config_stable), "sources": sources},
+        "selection": selection,
+        "output": output,
+        "rows": row_entries,
+        "events": events,
+        "evidence": evidence,
+        "coverage": {"rows": len(rows), **counts, "conflict_rows": conflict_rows,
+                     "scorer_verifiable": not reasons, "reasons": reasons},
+        "limits": {"events_dropped": dropped_events, "records_dropped": dropped_records,
+                   "unreplayable": unreplayable, "collector_errors": errors},
+    }
+    # The server's measured receipt time (amendment A8: PR2's diagnostic), signed with the rest: from the start
+    # of finish() to the canonical form below. Serialization of the response is measured by the caller.
+    body["timing"] = {"receipt_build_us": max(0, (_mono_ns() - (session.finish_started_ns or _mono_ns())) // 1000)}
+    body_bytes = canonical_bytes(body)
+    # A configured credential must never travel in a receipt: refuse the receipt rather than redact (a redacted
+    # input would no longer replay).
+    for value in secret_values:
+        if value in body_bytes:
+            raise SecretInReceipt("credential")
+    signature = {"alg": "HMAC-SHA256",
+                 "value": hmac.new(session.key or b"", body_bytes, hashlib.sha256).hexdigest()}
+    body["signature"] = signature
+    # the canonical size of the signed receipt: the body plus ',"signature":{...}'
+    session.receipt_bytes = len(body_bytes) + len(b',"signature":') + len(canonical_bytes(signature))
+    # M3: what the receipt adds to the served response, encoded as the route's JSON response encodes it (the
+    # two meta entries and their separating comma).
+    session.added_response_bytes = served_json_length({META_RECEIPT: body, META_STATUS: STATUS_OK}) - 2 + 1
+    return body
+
+
+def served_json_length(value: Any) -> int:
+    """The byte length of a value as FastAPI's JSONResponse renders it (UTF-8, compact separators)."""
+    return len(json.dumps(value, ensure_ascii=False, allow_nan=False, indent=None,
+                          separators=(",", ":")).encode("utf-8"))
+
+
+# --------------------------------------------------------------------------
+# The reference verifier (registered tests; PR2 transport; PR3 B1.1)
+# --------------------------------------------------------------------------
+@dataclass
+class Verification:
+    ok: bool
+    reasons: List[str]
+
+
+def strip_receipt(response: Mapping[str, Any]) -> Dict[str, Any]:
+    """The response as the receipt describes it: meta.producer_receipt and meta.producer_receipt_status out."""
+    out = dict(response)
+    meta = out.get("meta")
+    if isinstance(meta, Mapping):
+        out["meta"] = {k: v for k, v in meta.items() if k not in (META_RECEIPT, META_STATUS)}
+    return out
+
+
+def decode_evidence(evidence: Mapping[str, Any]) -> Dict[str, Any]:
+    if evidence.get("encoding") != "zlib+base64":
+        raise ValueError("encoding")
+    packed = base64.b64decode(str(evidence.get("data") or ""), validate=True)
+    d = zlib.decompressobj()
+    raw = d.decompress(packed, MAX_EVIDENCE_DECODED_BYTES)
+    if d.unconsumed_tail:
+        raise ValueError("evidence_too_large")
+    if sha256_hex(raw) != evidence.get("sha256"):
+        raise ValueError("evidence_digest")
+    obj = json.loads(raw.decode("ascii"))
+    if not isinstance(obj, dict) or set(obj.keys()) != {"inputs", "outputs"}:
+        raise ValueError("evidence_shape")
+    return obj
+
+
+def verify(receipt: Any, keys: Mapping[str, bytes], *, response: Optional[Mapping[str, Any]] = None,
+           expected: Optional[Mapping[str, Any]] = None, seen: Optional[set] = None,
+           expected_request: Optional[Mapping[str, Any]] = None) -> Verification:
+    """Check a receipt. keys: key id -> key bytes. response: the delivered response (with or without the
+    receipt keys). expected: context fields the caller sent. seen: receipt ids and nonces already accepted
+    (updated when the receipt passes). expected_request: the caller's own request digests (A11): any of
+    effective_sha256, query_sha256 and sha256."""
+    reasons: List[str] = []
+    if not isinstance(receipt, Mapping):
+        return Verification(False, ["not_a_receipt"])
+    if receipt.get("schema") != RECEIPT_SCHEMA:
+        reasons.append("schema")
+    sig = receipt.get("signature")
+    key = keys.get(str(receipt.get("key_id") or ""))
+    if key is None:
+        reasons.append("unknown_key_id")
+    elif not isinstance(sig, Mapping) or sig.get("alg") != "HMAC-SHA256":
+        reasons.append("signature_missing")
+    else:
+        body = {k: v for k, v in receipt.items() if k != "signature"}
+        try:
+            good = hmac.compare_digest(sign(body, key), str(sig.get("value") or ""))
+        except Exception:
+            good = False
+        if not good:
+            reasons.append("signature_invalid")
+    ctx = receipt.get("context") if isinstance(receipt.get("context"), Mapping) else {}
+    if expected:
+        for name, value in expected.items():
+            if ctx.get(name) != value:
+                reasons.append("context:" + str(name))
+    request = receipt.get("request") if isinstance(receipt.get("request"), Mapping) else {}
+    if request.get("sha256") != ctx.get("request_sha256"):
+        reasons.append("request_digest")
+    if request.get("page") != ctx.get("page"):
+        reasons.append("request_page")
+    if expected_request:
+        for name in ("effective_sha256", "query_sha256", "sha256"):
+            if name in expected_request and request.get(name) != expected_request.get(name):
+                reasons.append("request:" + name)
+    if seen is not None:
+        for tag, value in (("receipt_id", receipt.get("receipt_id")), ("client_nonce", ctx.get("client_nonce")),
+                           ("server_nonce", receipt.get("server_nonce"))):
+            if (tag, value) in seen:
+                reasons.append("replayed:" + tag)
+    try:
+        evidence = decode_evidence(receipt.get("evidence") or {})
+        for e in receipt.get("events") or []:
+            for field_name, store in (("input_sha256", "inputs"), ("output_sha256", "outputs")):
+                ref = e.get(field_name) if isinstance(e, Mapping) else None
+                if ref is not None:
+                    rec = evidence[store].get(ref)
+                    if rec is None:
+                        reasons.append("evidence_missing:" + field_name)
+                        break
+                    if digest(rec) != ref:
+                        reasons.append("evidence_record_digest")
+                        break
+    except Exception as exc:
+        reasons.append("evidence:" + (str(exc) if isinstance(exc, ValueError) else _fail_class(exc))[:60])
+    if response is not None:
+        try:
+            delivered = strip_receipt(response)
+            out, rows, _keys, cells = _output_section(delivered)
+            claimed = receipt.get("output") if isinstance(receipt.get("output"), Mapping) else {}
+            if out.get("shape") == "market-objects.v1":
+                pre = claimed.get("pre_compaction") if isinstance(claimed.get("pre_compaction"), Mapping) else {}
+                out["consistent"] = bool(out.get("consistent") and pre.get("consistent"))
+            for name, value in out.items():
+                if name in ("inconsistencies",):
+                    continue
+                if claimed.get(name) != value:
+                    reasons.append("output:" + name)
+            listed = receipt.get("rows") or []
+            if len(listed) != len(rows):
+                reasons.append("rows:count")
+            else:
+                for i, entry in enumerate(listed):
+                    if not isinstance(entry, Mapping) or entry.get("cells_sha256") != sha256_hex(cells[i]) \
+                            or entry.get("symbol") != _row_symbol(rows[i]):
+                        reasons.append("rows:%d" % i)
+                        break
+        except Exception as exc:
+            reasons.append("response:" + _fail_class(exc))
+    ok = not reasons
+    if ok and seen is not None:
+        seen.add(("receipt_id", receipt.get("receipt_id")))
+        seen.add(("client_nonce", ctx.get("client_nonce")))
+        seen.add(("server_nonce", receipt.get("server_nonce")))
+    return Verification(ok, reasons)
+
+
+__all__ = [
+    "__version__", "PRODUCER_RECEIPT_VERSION", "RECEIPT_SCHEMA", "ASK_HEADER", "ASK_VALUE", "CONTEXT_HEADER",
+    "FLAG_ENV", "KEY_ENV", "KEY_ID_ENV", "PROVENANCE_ENV", "CONFIG_ALLOWLIST", "SOURCE_MODULES",
+    "Collector", "Session", "Verification", "canonical_bytes", "digest", "encode_value", "encode_context",
+    "request_digest", "parse_context", "open_session", "activate", "deactivate", "finish", "with_status",
+    "build_receipt", "verify", "strip_receipt", "decode_evidence", "replay_digest", "current", "stamping_enabled",
+    "capture_for_stamp", "stamp", "worker_identity", "scorer_identity", "configuration_manifest",
+    "source_manifest", "counters",
+]
