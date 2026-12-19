@@ -174,11 +174,16 @@ def test_duplicate_settlement_pass_is_not_chosen_by_read_order(receipts_on, orde
     async def write(profile):
         engine = engines[profile]
         engine._provider_profile_key = lambda: profile
-        row = dict(t.SOURCE, symbol=sym, current_price=101., data_provider="eodhd",
-                   _f7_settlement_active=True)
-        de._compute_scores_canonical_first(row)
+        base = dict(t.SOURCE, symbol=sym, current_price=101., data_provider="eodhd")
+        k = 3 if profile == "a" else 4
+        de._compute_scores_canonical_first(dict(base))
+        pr.trajectory_run(base, "published")
+        for _ in range(2, k + 1):
+            row = dict(base, _f7_settlement_active=True)
+            de._compute_scores_canonical_first(row)
+        pr.trajectory_run(base, None)
         row.pop("_f7_settlement_active", None)
-        pr.stamp_choice(row, "settled", 3 if profile == "a" else 4)
+        pr.stamp_choice(row, "settled", k)
         day = 17 if profile == "a" else 18
         row["last_updated_utc"] = f"2026-12-{day}T11:00:00Z"
         await engine._cache.set(de._make_cache_key(sym, PAGE, profile), row)

@@ -3810,7 +3810,6 @@ Design goals
 from __future__ import annotations
 
 import asyncio
-import functools
 import inspect
 import logging
 import math
@@ -11677,25 +11676,21 @@ def _f7_shadow_tag(mode: str, shadow: Optional[F7SettlementResult], base_tagged:
     return _f7_settle_tag(mode, None, shadow.passes_run, list(shadow.first_diff))
 
 
-def _pr_attempt_boundary(fn: Any) -> Any:
-    """v5.170.0 [V6-RECEIPT]: an engine entry point as one attempt of an opted-in request: when it raises (a
-    caller's signature retry included), nothing it served is evidence. Without a receipt: the call, as is."""
-    @functools.wraps(fn)
-    async def wrapper(*args: Any, **kwargs: Any) -> Any:
-        collector = _PR_CURRENT()
-        if collector is None:
-            return await fn(*args, **kwargs)
-        token = _pr_safe(_producer_receipt.begin_attempt)
-        if token is None:
-            return await fn(*args, **kwargs)
-        try:
-            return await fn(*args, **kwargs)
-        except BaseException:
-            _pr_safe(collector.discard_attempt, token[1])
-            raise
-        finally:
-            _pr_safe(_producer_receipt.end_attempt, token[0])
-    return wrapper
+async def _pr_attempt_call(call: Any) -> Any:
+    """v5.170.0 [V6-RECEIPT]: await one engine entry point's body as one attempt of an opted-in request: when
+    it raises (a caller's signature retry included), nothing it served is evidence. The public methods keep
+    their explicit signatures and call this only with a collector present."""
+    collector = _PR_CURRENT()
+    token = _pr_safe(_producer_receipt.begin_attempt) if collector is not None else None
+    if token is None:
+        return await call
+    try:
+        return await call
+    except BaseException:
+        _pr_safe(collector.discard_attempt, token[1])
+        raise
+    finally:
+        _pr_safe(_producer_receipt.end_attempt, token[0])
 
 
 def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged: Any, sym: str) -> None:
@@ -22085,8 +22080,13 @@ class DataEngineV5:
         from core.reviewed_instrument_classes import reviewed_quote_rows
         return reviewed_quote_rows(_canonicalize_sheet_name(page), [row])[0] if row else row
 
-    @_pr_attempt_boundary
     async def get_enriched_quotes(self, symbols: Sequence[str], page: str = "") -> List[Dict[str, Any]]:
+        # v5.170.0 [V6-RECEIPT]: an opted-in request's call is one attempt; otherwise the body, as before.
+        if _PR_CURRENT() is None:
+            return await self._get_enriched_quotes_body(symbols, page)
+        return await _pr_attempt_call(self._get_enriched_quotes_body(symbols, page))
+
+    async def _get_enriched_quotes_body(self, symbols: Sequence[str], page: str = "") -> List[Dict[str, Any]]:
         # v5.77.7: per-symbol failure isolation. v5.77.6 used
         # `return_exceptions=False`, so a single bad symbol raised out of
         # asyncio.gather and dropped the whole page refresh on the floor.
@@ -22470,8 +22470,24 @@ class DataEngineV5:
             **rows_data,
         }
 
-    @_pr_attempt_boundary
     async def get_sheet_rows(
+        self,
+        sheet: str,
+        *,
+        limit: int = 2000,
+        offset: int = 0,
+        body: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
+        """Build full rows payload for a sheet (see _get_sheet_rows_body).
+
+        v5.170.0 [V6-RECEIPT]: an opted-in request's call is one attempt; otherwise the body, as before."""
+        if _PR_CURRENT() is None:
+            return await self._get_sheet_rows_body(sheet, limit=limit, offset=offset, body=body, **kwargs)
+        return await _pr_attempt_call(self._get_sheet_rows_body(sheet, limit=limit, offset=offset, body=body,
+                                                                **kwargs))
+
+    async def _get_sheet_rows_body(
         self,
         sheet: str,
         *,

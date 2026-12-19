@@ -1184,6 +1184,48 @@ def test_fixture_near_deadline_decisions_are_identical_on_and_off(receipts_on, m
     assert outcomes[0] == outcomes[1]                  # and the same publication decision on and off
 
 
+@heavy
+@pytest.mark.parametrize("wait, expect", [(0.95, "ok"), (1.05, "timeout")])
+def test_fixture_warm_batch_at_the_deadline_is_identical_on_and_off(receipts_on, monkeypatch, wait, expect):
+    """A warmed 25-symbol batch whose proxy answers 0.95 s or 1.05 s after it is called, against the 1 s
+    deadline: the same branch, dispatch, publication and scores on and off."""
+    page = "Global_Markets"
+    body = {"page": page, "symbols": engine_symbols(page), "limit": 25}
+    monkeypatch.setenv("TFB_ANALYSIS_PROXY_TIMEOUT_SEC", "1.0")
+    assert route._analysis_proxy_timeout_sec() == 1.0
+    outcomes = []
+    for headers in (None, opt_in(context(body))):
+        engine = make_engine(Counting())
+        asyncio.run(engine.get_enriched_quotes(list(body["symbols"]), page))          # warm
+        wire_engine_route(monkeypatch, engine)
+        seen: List[str] = []
+
+        async def proxy(engine=engine, seen=seen, **kwargs):
+            name = kwargs.get("module_names", ("",))[0]
+            if name != "routes.advanced_analysis":
+                return None, {"proxy_call_outcome": "empty"}
+
+            async def answer():
+                await asyncio.sleep(wait)
+                return await engine.get_enriched_quotes(list(body["symbols"]), page)
+            try:
+                rows = await asyncio.wait_for(answer(), timeout=route._analysis_proxy_timeout_sec())
+            except asyncio.TimeoutError:
+                seen.append("timeout")
+                return None, {"proxy_call_outcome": "timeout"}
+            seen.append("ok")
+            return {"status": "success", "page": page, "row_objects": rows}, {"proxy_call_outcome": "ok"}
+
+        monkeypatch.setattr(route, "_proxy_callable", proxy)
+        result = pr.strip_receipt(engine_call(body, headers))
+        outcomes.append((tuple(seen), result["meta"].get("dispatch"), result["status"], result["count"],
+                         [(r.get("symbol"), r.get("overall_score"), r.get("recommendation"))
+                          for r in result["row_objects"]]))
+    assert outcomes[0][0] == (expect,), outcomes[0][:4]
+    assert (outcomes[0][1] == "external_proxy") == (expect == "ok")
+    assert outcomes[0] == outcomes[1]
+
+
 # =============================================================================================================
 # Unit tests of the module
 # =============================================================================================================
@@ -1991,3 +2033,15 @@ def test_streamed_canonical_form_is_byte_identical():
         assert pr.digest(case) == pr.sha256_hex(pr.canonical_bytes(case))
     key, data, size = pr._digest_and_bytes(cases[-1], pr.MAX_RECORD_RAW_BYTES)
     assert data is None and size == len(pr.canonical_bytes(cases[-1])) and key == pr.digest(cases[-1])
+    # the scorer input is encoded while streamed: the same bytes as encode_value, the same unreplayable verdict
+    from decimal import Decimal
+
+    inputs = cases[:20] + [
+        {"history": [{"close": i} for i in range(45_000)], "n": float("nan"), 5: "k", "s": {1, 2},
+         "t": tuple(range(3_000)), "d": Decimal("1.5"), "when": __import__("datetime").date(2026, 1, 1)},
+        {"deep": [[[{"a": (1, 2.5, float("inf"))}] * 3_000]]},
+    ]
+    for case in inputs:
+        whole, streamed = [], []
+        assert b"".join(pr._encoded_iter(case, streamed)) == pr.canonical_bytes(pr.encode_value(case, whole))
+        assert sorted(streamed) == sorted(whole)

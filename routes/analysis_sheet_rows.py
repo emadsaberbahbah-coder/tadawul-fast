@@ -2766,6 +2766,43 @@ def _receipt_poison(collector: Any = None) -> None:
         pass
 
 
+def _receipt_withdraw(session: Any, emergency: bool = False) -> None:
+    """[V6-RECEIPT] A1 and A7 enforced directly, whatever the convenience hooks did: the session is no longer
+    ready (no receipt can be built; an emergency fallback keeps only its status) and its collector is closed
+    and emptied."""
+    try:
+        session.ready = False
+    except Exception:
+        pass
+    if emergency:
+        try:
+            session.status = _producer_receipt.STATUS_EMERGENCY_FALLBACK
+        except Exception:
+            pass
+    collector = getattr(session, "collector", None)
+    if collector is None:
+        return
+    try:
+        collector.closed = True
+    except Exception:
+        pass
+    for name, empty in (("events", list), ("inputs", dict), ("outputs", dict), ("unreplayable", list),
+                        ("errors", dict), ("_settle_index", dict), ("_runs", dict), ("_lineage", dict),
+                        ("_choices", dict)):
+        try:
+            setattr(collector, name, empty())
+        except Exception:
+            pass
+
+
+def _receipt_unbind() -> None:
+    """[V6-RECEIPT] No collector stays bound to this context (an activation or deactivation that failed)."""
+    try:
+        _producer_receipt._COLLECTOR.set(None)
+    except Exception:
+        pass
+
+
 def _receipt_guard(collector: Any, fn: Any, *args: Any, **kwargs: Any) -> Any:
     """[V6-RECEIPT] One instrumentation call; its exception invalidates the evidence, never the response."""
     try:
@@ -2775,18 +2812,33 @@ def _receipt_guard(collector: Any, fn: Any, *args: Any, **kwargs: Any) -> Any:
         return None
 
 
-def _receipt_symbol_forms(rows: Any) -> List[str]:
-    """[V6-RECEIPT] The symbols a fetch result supplied: its keys and each row's own symbol."""
+def _receipt_symbol_forms(rows: Any, raw: Any = None) -> List[str]:
+    """[V6-RECEIPT] The symbols a fetch result unambiguously supplied: a key whose row names only that symbol
+    (symbol, requested_symbol and ticker, where present, all equal to it) and which appears once in the raw
+    result. A conflicting alias or a duplicate row for a symbol supplies nothing (never verifiable)."""
+    counts: Dict[str, int] = {}
+    try:
+        for row in (raw if isinstance(raw, list) else []):
+            if isinstance(row, dict):
+                for name in {str(row.get(f) or "").strip().upper() for f in ("symbol", "requested_symbol", "ticker")}:
+                    if name:
+                        counts[name] = counts.get(name, 0) + 1
+    except Exception:
+        return []
     forms: List[str] = []
     try:
         for key, row in (rows.items() if isinstance(rows, dict) else []):
-            forms.append(str(key))
-            if isinstance(row, dict):
-                for field in ("symbol", "requested_symbol", "ticker"):
-                    if row.get(field):
-                        forms.append(str(row.get(field)))
+            want = str(key or "").strip().upper()
+            if not want or counts.get(want, 0) > 1:
+                continue
+            names = {str(row.get(f) or "").strip().upper() for f in ("symbol", "requested_symbol", "ticker")} \
+                if isinstance(row, dict) else set()
+            names.discard("")
+            if names and names != {want}:
+                continue
+            forms.append(want)
     except Exception:
-        pass
+        return []
     return forms
 
 
@@ -2941,6 +2993,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                     return data, diagnostic
                 if isinstance(data, list):
                     out, _unpaired = _pair_rows_to_symbols(symbols, data)
+                    _rc_raw = data
                     if _unpaired:
                         logger.warning(
                             "[analysis_sheet_rows v%s] TRANSPOSITION FIREWALL: engine.%s returned %d row(s) for %d symbol(s); %d requested symbol(s) had no self-declared row and fall to per-symbol/persistence: %r",
@@ -2949,11 +3002,12 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                     if out:
                         diagnostic["engine_method_used"] = method
                         diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_nested_list"})
-                        _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(out))
+                        _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(out, _rc_raw))
                         return out, diagnostic
                 method_outcome = "empty_or_unrecognized_dict"
             elif isinstance(res, list):
                 out, _unpaired = _pair_rows_to_symbols(symbols, res)
+                _rc_raw = res
                 if _unpaired:
                     logger.warning(
                         "[analysis_sheet_rows v%s] TRANSPOSITION FIREWALL: engine.%s returned %d row(s) for %d symbol(s); %d requested symbol(s) had no self-declared row and fall to per-symbol/persistence: %r",
@@ -2962,7 +3016,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 if out:
                     diagnostic["engine_method_used"] = method
                     diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_list"})
-                    _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(out))
+                    _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(out, _rc_raw))
                     return out, diagnostic
                 method_outcome = "empty_list"
             elif res is None:
@@ -3760,6 +3814,7 @@ async def _analysis_sheet_rows_serve(*, request: Request, body: Dict[str, Any], 
         if receipt_session is not None:
             _receipt_guard(getattr(receipt_session, "collector", None), _producer_receipt.mark_emergency_fallback,
                            receipt_session)
+            _receipt_withdraw(receipt_session, emergency=True)
         headers, keys, _spec, schema_source = _resolve_contract(fallback_page)
         fallback = _payload_envelope(
             page=fallback_page,
@@ -3824,6 +3879,8 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
     try:
         collector_token = _producer_receipt.activate(session)
     except Exception:
+        _receipt_unbind()
+        _receipt_withdraw(session)
         result = await _analysis_sheet_rows_serve(**serve, auth_checked=True)
         return _receipt_guard(None, _producer_receipt.with_status, result, "failed:instrumentation") or result
     try:
@@ -3831,18 +3888,26 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
         # A7: a client that has gone away gets no receipt built (the response is not delivered anyway).
         if await _receipt_client_gone(request):
             _receipt_guard(None, _producer_receipt.abandon, session)
+            _receipt_withdraw(session)
             return result
     except BaseException:
         # an HTTP error, a cancelled task (also while checking the connection) or a client disconnect: no
         # receipt, an empty collector (A7)
         _receipt_guard(None, _producer_receipt.abandon, session)
+        _receipt_withdraw(session)
         raise
     finally:
-        _receipt_guard(None, _producer_receipt.deactivate, collector_token)
+        try:
+            _producer_receipt.deactivate(collector_token)
+        except Exception:
+            # still bound: unbind it, and nothing it holds may verify
+            _receipt_unbind()
+            _receipt_poison(getattr(session, "collector", None))
     try:
         return _producer_receipt.finish(result, session)
     except Exception:
         _receipt_guard(None, _producer_receipt.abandon, session)
+        _receipt_withdraw(session)
         return _receipt_guard(None, _producer_receipt.with_status, result, "failed:instrumentation") or result
 
 

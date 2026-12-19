@@ -58,7 +58,8 @@ def _load(kind):
         names.update({"_analysis_sheet_rows_serve", "_receipt_ask", "_receipt_context", "_request_method"})
         # [V6-RECEIPT] the instrument fetch's attempt helpers (no opted-in request here: plain engine calls).
         names.update({"_receipt_attempt_collector", "_receipt_engine_call", "_receipt_discard",
-                      "_receipt_supplied", "_receipt_symbol_forms", "_receipt_guard", "_receipt_poison"})
+                      "_receipt_supplied", "_receipt_symbol_forms", "_receipt_guard", "_receipt_poison",
+                      "_receipt_withdraw", "_receipt_unbind"})
     nodes = [n for n in tree.body
         if isinstance(n, ast.ImportFrom) and n.module == "core.secret_redaction"]
     nodes.extend(n for n in tree.body

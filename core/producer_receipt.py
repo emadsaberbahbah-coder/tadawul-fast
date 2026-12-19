@@ -466,10 +466,61 @@ def _canonical_iter(value: Any, depth: int = 0, memo: Optional[Dict[int, bool]] 
 def _digest_and_bytes(value: Any, cap: int) -> Tuple[str, Optional[bytearray], int]:
     """The canonical digest of value, its canonical bytes when they are at most `cap` long (else None), and
     their length; never holds more than `cap` bytes of it, in one buffer (M1)."""
+    return _digest_parts(_canonical_iter(value), cap)
+
+
+def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0) -> Any:
+    """canonical_bytes(encode_value(value)) in parts, without materializing a large encoded copy (M1): a value
+    estimated small is encoded in one call; a large dict, list or tuple is encoded member by member (a list
+    in slices). The bytes are identical; `issues` gets every unreplayable path (for a large container, in
+    key order rather than insertion order)."""
+    big = isinstance(value, (Mapping, list, tuple)) and depth < MAX_ENCODE_DEPTH and not _fits(value)
+    if not big:
+        yield from _canonical_iter(encode_value(value, issues, path, depth))
+        return
+    if isinstance(value, Mapping):
+        members: Dict[str, Any] = {}
+        for k, v in value.items():
+            if not isinstance(k, str):
+                issues.append(path + ":key:" + type(k).__name__)
+                k = "$key:" + type(k).__name__ + ":" + str(k)
+            members[k] = v
+        yield b"{"
+        first = True
+        for k in sorted(members):
+            yield (b"" if first else b",") + canonical_bytes(k) + b":"
+            first = False
+            yield from _encoded_iter(members[k], issues, path + "." + k[:40], depth + 1)
+        yield b"}"
+        return
+    tagged = isinstance(value, tuple)
+    sub = path + ("()" if tagged else "[]")
+    if tagged:
+        yield b'{"$tuple":'
+    yield b"["
+    for start in range(0, len(value), _LIST_SLICE):
+        part = list(value[start:start + _LIST_SLICE])
+        if start:
+            yield b","
+        if _fits(part):
+            yield canonical_bytes([encode_value(v, issues, sub, depth + 1) for v in part])[1:-1]
+            continue
+        for i, item in enumerate(part):
+            if i:
+                yield b","
+            yield from _encoded_iter(item, issues, sub, depth + 1)
+    yield b"]"
+    if tagged:
+        yield b"}"
+
+
+def _digest_parts(parts: Any, cap: int) -> Tuple[str, Optional[bytearray], int]:
+    """The digest of a canonical form given in parts, its bytes in one buffer when at most `cap` long (else
+    None), and its length (M1)."""
     h = hashlib.sha256()
     buf: Optional[bytearray] = bytearray()
     size = 0
-    for part in _canonical_iter(value):
+    for part in parts:
         h.update(part)
         size += len(part)
         if buf is not None:
@@ -1175,9 +1226,9 @@ class Collector:
             if self.closed:
                 return None
             issues: List[str] = []
-            encoded = encode_value(row, issues)
-            key, data, _size = _digest_and_bytes(encoded, 0 if self.evidence_oversize else MAX_RECORD_RAW_BYTES)
-            if data is None and not self.evidence_oversize:
+            key, data, size = _digest_parts(_encoded_iter(row, issues),
+                                            0 if self.evidence_oversize else MAX_RECORD_RAW_BYTES)
+            if size > MAX_RECORD_RAW_BYTES:
                 with self._lock:
                     self.failed_records.add(key)       # over the record limit: never kept, never stampable
             if issues:
@@ -1192,7 +1243,7 @@ class Collector:
                     with self._lock:
                         self.failed_records.add(key)
             data = None
-            return key, (encoded if isinstance(encoded, dict) else None), bool(issues)
+            return key, None, bool(issues)
         except Exception as exc:
             self._err("capture", exc)
             return None
@@ -1534,23 +1585,32 @@ def trajectory_run(row: Any, role: Optional[str]) -> None:
             t["current"] = len(t["runs"]) - 1
 
 
-def _contributing_ok(task: Any, sym: str, choice: str, run_pass: Optional[int], decision: Any) -> bool:
-    """Every pass the published values depend on, as recorded in this task (the engine scores and settles a
-    row in one task), was scored under the decision's configuration with a complete proof: pass 1, plus the
-    published run's scorings up to the settled pass (and any settlement scoring outside a run). Shadow runs
-    are diagnostic and never count. The caller holds _PENDING_LOCK."""
+def _contributing_recs(task: Any, sym: str, choice: str, run_pass: Optional[int]) -> Optional[List[Any]]:
+    """The (configuration, proof complete) record of every pass the publication depends on, from this task's
+    trajectory (the engine scores and settles a row in one task); None when any is missing. Pass 1 always;
+    for a settled publication the published run's scorings up to the settled pass; for any other choice the
+    whole published run, if one ran (its stability decided what was published). Shadow runs never count.
+    The caller holds _PENDING_LOCK."""
     per = _TRAJ.get(task)
     t = per.get(sym) if per is not None else None
-    if t is None:
-        return True
-    recs = [t["pass1"]] if t.get("pass1") is not None else []
+    if t is None or t.get("pass1") is None or t.get("orphans"):
+        return None
+    published = [r for r in t["runs"] if r["role"] == "published"]
     if choice == CHOICE_SETTLED:
-        published = [r for r in t["runs"] if r["role"] == "published"]
-        if published:
-            need = max(0, int(run_pass) - 1) if run_pass is not None else len(published[-1]["passes"])
-            recs.extend(published[-1]["passes"][:need])
-        recs.extend(t.get("orphans") or [])
-    return all(complete and cfg == decision for cfg, complete in recs)
+        need = max(0, int(run_pass) - 1) if run_pass is not None else None
+        if not published or need is None or len(published[-1]["passes"]) < need:
+            return None
+        return [t["pass1"]] + published[-1]["passes"][:need]
+    return [t["pass1"]] + (published[-1]["passes"] if published else [])
+
+
+def contributing_digest(recs: Optional[Sequence[Any]]) -> Optional[str]:
+    """The identity of a publication's contributing passes: their configurations and proof completeness."""
+    if recs is None:
+        return None
+    return digest([[cfg, bool(complete)] for cfg, complete in recs])
+
+
 _mono = time.monotonic          # test seam
 
 
@@ -1567,11 +1627,10 @@ def capture_for_stamp(row: Any) -> Optional[Tuple[str, Any]]:
     cannot be replayed exactly (such a scoring is never stamped)."""
     try:
         issues: List[str] = []
-        encoded = encode_value(row, issues)
+        key, _data, size = _digest_parts(_encoded_iter(row, issues), 0)
         if issues:
             _count("stamp_refused:unreplayable")
             return None
-        key, _data, size = _digest_and_bytes(encoded, 0)
         if size > MAX_RECORD_RAW_BYTES:
             # the same record limit as a receipt's: such an input is never stampable, whoever scored it
             _count("stamp_refused")
@@ -1619,6 +1678,8 @@ def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]],
             "identity": identity_fields(row),
             "scorer_callable_ok": proof.get("scorer_callable_ok"),
             "scored_utc": _utc_iso_ns(_now_ns()),
+            # this scoring alone, until a publication choice binds the passes it depends on
+            "contributing_sha256": contributing_digest([(proof.get("config_sha256"), True)]),
         }
         if len(canonical_bytes(st)) > MAX_STAMP_BYTES:
             _count("stamp_oversize")
@@ -1659,7 +1720,9 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
             except Exception:
                 st["decision_config_sha256"] = "unavailable"
             # every pass the published values depend on must be bound too (S7)
-            if not _contributing_ok(task, _row_symbol(obj), str(choice), run_pass, st["decision_config_sha256"]):
+            recs = _contributing_recs(task, _row_symbol(obj), str(choice), run_pass)
+            st["contributing_sha256"] = contributing_digest(recs)
+            if recs is None or not all(complete and cfg == st["decision_config_sha256"] for cfg, complete in recs):
                 st["conflicts"] = sorted(set(st.get("conflicts") or []) | {"contributing_pass_unverified"})
             if choice == CHOICE_UNRESOLVED:
                 st["conflicts"] = sorted(set(st.get("conflicts") or []) | {"settlement_unresolved"})
@@ -2232,7 +2295,8 @@ def _selection(result: Mapping[str, Any]) -> Dict[str, Any]:
     }
 
 
-def _evidence_identity(kind: str, ev: Mapping[str, Any], serve: Optional[Mapping[str, Any]] = None) -> str:
+def _evidence_identity(kind: str, ev: Mapping[str, Any], serve: Optional[Mapping[str, Any]] = None,
+                       contributing: Optional[str] = None) -> str:
     """Two serves name the same evidence only when they record the same scorer input and output AND the same
     provenance: configuration at scoring time, executing callable, a complete proof, and the same settlement
     outcome and conflicts. A fresh scoring and the stamp written from it compare equal; anything else differs,
@@ -2241,7 +2305,7 @@ def _evidence_identity(kind: str, ev: Mapping[str, Any], serve: Optional[Mapping
         st = ev.get("stamp") if isinstance(ev.get("stamp"), Mapping) else {}
         return digest([st.get("input_sha256"), st.get("output_replay_sha256"), st.get("config_sha256"),
                        st.get("scorer_callable_ok"), True, st.get("settle_choice"), st.get("settle_pass"),
-                       st.get("decision_config_sha256"),
+                       st.get("decision_config_sha256"), st.get("contributing_sha256"),
                        sorted(str(c) for c in (st.get("conflicts") or []))])
     if not (ev.get("input_sha256") and ev.get("output_replay_sha256")):
         return "seq:%s" % ev.get("seq")
@@ -2250,7 +2314,7 @@ def _evidence_identity(kind: str, ev: Mapping[str, Any], serve: Optional[Mapping
     conflicts = ["settlement_unresolved"] if choice == CHOICE_UNRESOLVED else []
     return digest([ev.get("input_sha256"), ev.get("output_replay_sha256"), ev.get("config_sha256"),
                    ev.get("scorer_callable_ok"), bool(ev.get("proof_complete")), choice, serve.get("settle_pass"),
-                   serve.get("decision_config_sha256"), conflicts])
+                   serve.get("decision_config_sha256"), contributing, conflicts])
 
 
 def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[str, Any]], scorer_sha: Any,
@@ -2284,7 +2348,14 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
     for e in serves:
         if e.get("kind") == "fresh":
             ev = by_seq.get(int(e.get("evidence_seq") or 0)) if e.get("evidence_seq") is not None else None
-            items.append(("score", _evidence_identity("score", ev, e), ev, e) if ev is not None else None)
+            if ev is None:
+                items.append(None)
+                continue
+            # every contributing trajectory is part of the evidence's identity, before duplicates collapse
+            contrib = _contributing_events(events, ev, e)
+            cdigest = contributing_digest([(c.get("config_sha256"), c.get("proof_complete") is True)
+                                           for c in contrib]) if contrib is not None else None
+            items.append(("score", _evidence_identity("score", ev, e, cdigest), ev, e))
         else:
             st = e.get("stamp")
             items.append(("stamp", _evidence_identity("stamp", e), e, e) if isinstance(st, Mapping) else None)
@@ -2354,14 +2425,24 @@ def _contributing_events(events: Sequence[Mapping[str, Any]], ev: Mapping[str, A
     """The scoring events the published values depend on (S7): the evidence itself, and for a settled
     publication pass 1 (the scoring the row entered settlement with) plus the published run's scorings up to
     the settled pass. Shadow runs are diagnostic and never count. None when that trajectory is incomplete."""
-    if serve.get("settle_choice") != CHOICE_SETTLED:
+    chosen = serve.get("settle_choice")
+    if chosen is None:
         return [ev]
     seq = int(ev.get("seq") or 0)
     choice = None
     for e in events:
-        if e.get("kind") == "settle_choice" and e.get("choice") == CHOICE_SETTLED and e.get("evidence_seq") == seq:
+        if e.get("kind") == "settle_choice" and e.get("choice") == chosen and e.get("evidence_seq") == seq:
             choice = e
-    if choice is None or choice.get("run") is None:
+    if choice is None:
+        return None
+    if chosen != CHOICE_SETTLED:
+        # pass 1 published: the published run, if one ran after it, decided that (its stability)
+        if choice.get("run") is None:
+            return [ev]
+        run = [e for e in events if e.get("kind") == "score" and e.get("run") == choice.get("run")
+               and e.get("run_role") == "published" and int(e.get("seq") or 0) > seq]
+        return [ev] + run
+    if choice.get("run") is None:
         return None
     k = serve.get("settle_pass")
     if k is None:
