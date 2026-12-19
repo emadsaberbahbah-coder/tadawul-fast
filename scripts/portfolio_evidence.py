@@ -68,11 +68,13 @@ v1.0.4 (2026-12-19)  The registered vetoes, as ChatGPT ruled on 19 Dec and the c
                      unparseable report all stop, in any row order, and the claims query reads every run row with the
                      reported value as JSON and a parse flag; an event is frozen only from a calendar-adjacent price
                      pair, so a missing adjusted close never re-dates and pays a frozen dividend again. Review of
-                     55420bee: those pairs are built from exchange-session rows only (a holiday or zero-volume row is
-                     ignored), and the same session-pair reading decides both freezing and the dispute checks. Review
-                     of 11520c98: the forward record reads prices on exchange sessions only - a holiday or zero-volume
-                     row is never frozen, never compared with a frozen price (restatements included) and, if an older
-                     archive holds one, never evidence for the decision. The forward record stays held.
+                     55420bee: those pairs are built from exchange-session rows only (a row dated off the calendar,
+                     such as a holiday copy, is ignored), and the same session-pair reading decides both freezing and
+                     the dispute checks. Review of 11520c98: the forward record reads prices on exchange sessions
+                     only - a row dated off the calendar is never frozen, never compared with a frozen price
+                     (restatements included) and, if an older archive holds one, never evidence for the decision. A
+                     zero-volume bar on a real exchange session is still frozen for audit; it never executes a trade
+                     or values a holding. The forward record stays held.
 v1.0.3 (2026-12-19)  Before any forward activation (the scope ChatGPT approved on 19 Dec; the record stays held):
                      (1) at a complete window the matched queue must be on record AT the terminal cutoff - a missing
                      record withholds qualification instead of falling back to the end-of-run state; (2) one C-2
@@ -728,7 +730,7 @@ def detect_events(live_rows: Iterable[Dict[str, Any]], first: str,
     close0 x (1 - f) above DIV_EPS is a gross dividend on the ex-date. With the exchange sessions given (R4 of the
     review of 4006fb6b), only calendar-adjacent pairs count: a bar missing its adjusted close, or missing altogether,
     never lets an older bar bridge to a later session and re-date an event; and (R4 of the review of 55420bee) a row on
-    a date that is not an exchange session (a holiday or zero-volume row) is never part of a pair."""
+    a date that is not an exchange session (such as a holiday copy, often with zero volume) is never part of a pair."""
     prev = {b: a for a, b in zip(sessions, sessions[1:])} if sessions is not None else None
     sess = set(sessions) if sessions is not None else None
     by: Dict[str, List[Tuple[str, float, float]]] = {}
@@ -1906,8 +1908,9 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
                 sec_fwd[sym] = v.get("sector") or "Unknown"
                 iss_fwd[sym] = v.get("issuer") or sym
     # bars: live for the history; frozen at first sight for the forward period
-    # R4 (review of 11520c98): the forward record reads prices on exchange sessions only - a holiday or zero-volume
-    # row is never frozen, never compared with a frozen price and never read back from the archive
+    # R4 (review of 11520c98): the forward record reads prices on exchange sessions only - a row dated off the calendar
+    # (such as a holiday copy) is never frozen, never compared with a frozen price and never read back from the
+    # archive. A zero-volume bar on a real session is still frozen for audit; it never executes or values a holding
     on_calendar = set(sessions)
     fwd_live = [r for r in live_bars if str(r["date"])[:10] in on_calendar]
     fz_bars = first_seen(r for r in frozen_bars if str(r["date"])[:10] in on_calendar)
