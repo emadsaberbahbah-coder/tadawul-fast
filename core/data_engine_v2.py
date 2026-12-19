@@ -11713,20 +11713,27 @@ def _f7_shadow_tag(mode: str, shadow: Optional[F7SettlementResult], base_tagged:
     return _f7_settle_tag(mode, None, shadow.passes_run, list(shadow.first_diff))
 
 
-async def _pr_attempt_call(call: Any) -> Any:
+async def _pr_attempt_call(call: Any, derive: bool = False) -> Any:
     """v5.170.0 [V6-RECEIPT]: await one engine entry point's body as one attempt of an opted-in request: when
     it raises (a caller's signature retry included), nothing it served is evidence. The public methods keep
-    their explicit signatures and call this only with a collector present."""
+    their explicit signatures and call this only with a collector present. `derive`: the rows the body returns
+    are built from the quotes it checked, so each is held with those quotes' lineage (none without one)."""
     collector = _PR_CURRENT()
     token = _pr_safe(_producer_receipt.begin_attempt) if collector is not None else None
     if token is None:
         return await call
+    scope = _pr_safe(_producer_receipt.derive_begin) if derive else None
     try:
-        return await call
+        result = await call
+        if scope is not None:
+            _pr_safe(collector.note_derived, result, scope[1])
+        return result
     except BaseException:
         _pr_safe(collector.discard_attempt, token[1])
         raise
     finally:
+        if scope is not None:
+            _pr_safe(_producer_receipt.derive_end, scope[0])
         _pr_safe(_producer_receipt.end_attempt, token[0])
 
 
@@ -13585,6 +13592,10 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             _label_truth_percent_tags(row)   # v5.163.0: off -> no-op
             # v5.170.0 [V6-RECEIPT]: the input exactly as the scorer receives it (receipt or stamp only). Every
             # receipt call below goes through _pr_safe: its failure refuses the evidence, never the score.
+            _pr_cfg0 = None
+            if _pr_c is not None or _PR_STAMP_ON:
+                # the configuration right before the scorer runs; the proof compares it with the one after
+                _pr_cfg0 = _pr_safe(_producer_receipt.configuration_digest)
             if _pr_c is not None:
                 _pr_in = _pr_safe(_pr_c.capture, row)
             elif _PR_STAMP_ON:
@@ -13597,7 +13608,7 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             if _pr_c is not None or (_PR_STAMP_ON and _pr_in is not None):
                 _pr_proof = _pr_safe(_producer_receipt.scoring_proof, row, patch, _pr_in,
                                      {"settle_mode": _conf_mode} if _conf_mode is not None else None,
-                                     bool(_pr_safe(_pr_pipeline_active)))
+                                     bool(_pr_safe(_pr_pipeline_active)), _pr_cfg0 or "unavailable")
                 if not isinstance(_pr_proof, dict):
                     _pr_proof = {"failed": "proof"}
             _pr_seq = 0
@@ -22567,16 +22578,13 @@ class DataEngineV5:
     ) -> Dict[str, Any]:
         """Build full rows payload for a sheet (see _get_sheet_rows_body).
 
-        v5.170.0 [V6-RECEIPT]: an opted-in request's call is one attempt, and the rows it returns are noted as
-        derived from the quotes it checked; otherwise the body, as before."""
-        _pr_c = _PR_CURRENT()
-        if _pr_c is None:
+        v5.170.0 [V6-RECEIPT]: an opted-in request's call is one attempt, and each row it returns is held with
+        the lineage of the quote of its symbol that it checked (none: not held); otherwise the body, as
+        before."""
+        if _PR_CURRENT() is None:
             return await self._get_sheet_rows_body(sheet, limit=limit, offset=offset, body=body, **kwargs)
-        result = await _pr_attempt_call(self._get_sheet_rows_body(sheet, limit=limit, offset=offset, body=body,
-                                                                  **kwargs))
-        # the rows it built from the quotes it checked: a consumer may publish their content
-        _pr_safe(_pr_c.note_supplied_rows, result)
-        return result
+        return await _pr_attempt_call(self._get_sheet_rows_body(sheet, limit=limit, offset=offset, body=body,
+                                                                **kwargs), derive=True)
 
     async def _get_sheet_rows_body(
         self,

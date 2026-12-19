@@ -2800,7 +2800,7 @@ def _receipt_withdraw(session: Any, emergency: bool = False) -> None:
                         ("errors", dict), ("_settle_index", dict), ("_runs", dict), ("_lineage", dict),
                         ("_choices", dict), ("discarded", set), ("discarded_symbols", set),
                         ("attempt_symbols", dict), ("failed_records", set), ("ambiguous", set),
-                        ("_supplied", dict), ("unsupplied", set)):
+                        ("_supplied", dict), ("unsupplied", set), ("published_lineage", dict)):
         try:
             setattr(collector, name, empty())
         except Exception:
@@ -2881,9 +2881,14 @@ def _receipt_mark_maps(collector: Any, payload: Any) -> None:
 
 
 def _receipt_check_supply(collector: Any, rows: Any) -> None:
-    """[V6-RECEIPT] Rows received from a source that can substitute them must carry a served row's content,
-    or their symbol is unsupplied (never verifiable). Opted-in requests only, through _receipt_guard."""
-    collector.check_supplied(list(rows.values()) if isinstance(rows, Mapping) else rows)
+    """[V6-RECEIPT] The rows this route publishes, as received from a source that can substitute them: each
+    must be a row the engine served (or derived from checked rows) for its symbol, and its lineage becomes the
+    publication's; a keyed result is bound by key and row together. Opted-in requests only, through
+    _receipt_guard."""
+    if isinstance(rows, Mapping):
+        collector.check_keyed(rows, final=True)
+    else:
+        collector.check_supplied(rows, final=True)
 
 
 def _receipt_attempt_collector() -> Any:

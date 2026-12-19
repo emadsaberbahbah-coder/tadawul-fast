@@ -3244,6 +3244,12 @@ def _receipt_guarded(collector: Any, fn: Any, *args: Any) -> None:
         _receipt_poison(collector)
 
 
+def _receipt_bind_rows(collector: Any, rows: Any, lineage: Dict[str, Any]) -> None:
+    """[V6-RECEIPT] The rows received: each must be a row the engine served or derived (unsupplied
+    otherwise); their lineage by symbol is kept for the rows this route derives from them."""
+    lineage.update(collector.check_supplied(rows))
+
+
 def _receipt_mark_rows(collector: Any, rows: Any) -> None:
     """[V6-RECEIPT] Every symbol of these rows no served evidence can be bound to (named by several rows, or
     a row naming several), recorded before a projection or slice keeps one of them."""
@@ -3290,9 +3296,10 @@ def _normalize_external_payload(
     # [V6-RECEIPT] opted-in requests only: the rows as received, before the projection and the slice below can
     # discard which row named what (a failure invalidates the evidence, never the rows)
     _rc = _receipt_collector()
+    _rc_lineage: Dict[str, Any] = {}
     if _rc is not None:
         _receipt_guarded(_rc, _receipt_mark_rows, _rc, rows)
-        _receipt_guarded(_rc, _rc.check_supplied, rows)
+        _receipt_guarded(_rc, _receipt_bind_rows, _rc, rows, _rc_lineage)
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
     if page == _TOP10_PAGE:
         # v4.6.0 [ORDER-FIX]: preserve selector ordering on the selector_real
@@ -3326,8 +3333,8 @@ def _normalize_external_payload(
         provider_health=provider_health,
         lifted_warnings=lifted or None,
     )
-    if _rc is not None:      # [V6-RECEIPT] rows derived only from the rows checked above
-        _receipt_guarded(_rc, _rc.note_supplied_rows, payload)
+    if _rc is not None:      # [V6-RECEIPT] rows derived only from the rows checked above, with their lineage
+        _receipt_guarded(_rc, _rc.note_derived, payload, _rc_lineage)
     return payload
 
 async def _build_special_page_payload(

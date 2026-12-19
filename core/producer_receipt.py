@@ -959,6 +959,15 @@ def _effective_readings() -> Dict[str, Any]:
     return out
 
 
+def configuration_unreadable(manifest: Any) -> bool:
+    """Whether a resolved reading of this manifest failed (its configuration is then not fully known)."""
+    effective = manifest.get("effective") if isinstance(manifest, Mapping) else None
+    if not isinstance(effective, Mapping):
+        return True
+    return any(isinstance(v, Mapping) and str(v.get("status") or "").startswith("error")
+               for v in effective.values())
+
+
 def configuration_manifest() -> Dict[str, Any]:
     """The allowlisted settings (raw value or null) and the resolved readings, with their digest."""
     names = {name: (os.getenv(name) if os.getenv(name) is not None else None) for name in CONFIG_ALLOWLIST}
@@ -1165,13 +1174,17 @@ def _weights_for(patch: Any, captured_row: Optional[Mapping[str, Any]]) -> Optio
 
 
 def scoring_proof(row: Any, patch: Any, captured: Any, consumed: Optional[Mapping[str, Any]] = None,
-                  choice_required: bool = False) -> Dict[str, Any]:
+                  choice_required: bool = False, config_before: Optional[str] = None) -> Dict[str, Any]:
     """The proof of one canonical scoring, computed ONCE from the actual scorer input (the row object as the
     scorer received it, before the patch is written) and shared by the receipt event and the provenance
-    stamp, so a fresh check and a later reuse can never disagree. `consumed`: settings the scoring path read
-    before the scorer ran, as it read them; each must equal its reading in the very manifest whose digest
-    this proof records (one read of the configuration), or the proof is incomplete. `choice_required`: the engine's pipeline scored this row and a publication choice
-    must follow before the scoring can be evidence. Never raises."""
+    stamp, so a fresh check and a later reuse can never disagree.
+
+    `consumed`: settings the scoring path read before the scorer ran, as it read them; each must equal its
+    reading in the very manifest whose digest this proof records (one read of the configuration), or the
+    proof is incomplete. `config_before`: the configuration digest read right before the scorer ran; a
+    different digest after it (a setting changed while it ran) makes the proof incomplete, and so does any
+    resolved reading the manifest could not read. `choice_required`: the engine's pipeline scored this row
+    and a publication choice must follow before the scoring can be evidence. Never raises."""
     proof: Dict[str, Any] = {"input_sha256": captured[0] if captured else None,
                              "unreplayable": bool(captured[2]) if captured and len(captured) > 2 else False,
                              "scorer_callable_ok": executing_scorer_is_baseline(),
@@ -1181,6 +1194,10 @@ def scoring_proof(row: Any, patch: Any, captured: Any, consumed: Optional[Mappin
     try:
         manifest = configuration_manifest()
         proof["config_sha256"] = manifest["sha256"]
+        if configuration_unreadable(manifest):
+            proof["config_unreadable"] = True
+        if config_before is not None and config_before != manifest["sha256"]:
+            proof["config_changed"] = True
     except Exception as exc:
         proof["config_error"] = _fail_class(exc)
     if consumed is not None:
@@ -1232,6 +1249,8 @@ def proof_complete(proof: Any) -> bool:
         return False
     if proof.get("consumed_ok") is False:
         return False            # a setting the scoring path read differs from the configuration it records
+    if proof.get("config_changed") or proof.get("config_unreadable"):
+        return False            # the configuration moved while the scorer ran, or a reading of it failed
     weights = proof.get("weights")
     if not isinstance(weights, Mapping):
         return False
@@ -1307,8 +1326,8 @@ _SCALARS = (str, int, float, bool, type(None))
 
 
 def _is_symbol_field(name: Any) -> bool:
-    if not isinstance(name, str):
-        return False
+    if not isinstance(name, str) or len(name) > 64:
+        return False                # no alias is that long: never normalized, never cached (M1)
     hit = _SYMBOL_FIELD_NAMES.get(name)
     if hit is None:
         hit = re.sub(r"[^a-z0-9]+", "", name.lower()) in _SYMBOL_FIELDS
@@ -1329,10 +1348,22 @@ def row_symbols(row: Any, _depth: int = 0) -> set:
                     names |= row_symbols(value, _depth + 1)
                 continue
             if _is_symbol_field(field_name):
-                text = str(value or "").strip().upper()
+                text = _symbol_text(value)
                 if text:
                     names.add(text)
     return names
+
+
+def _symbol_text(value: Any) -> str:
+    """A symbol field's value as a name, bounded (M1): text and scalars by their first 128 characters; any
+    other value by its type (a name no real symbol has, so it can only make the row ambiguous)."""
+    if value is None or value == "":
+        return ""
+    if isinstance(value, str):
+        return value[:128].strip().upper()
+    if isinstance(value, (int, float, bool)):
+        return str(value)[:128].strip().upper()
+    return "<" + type(value).__name__[:40].upper() + ">"
 
 
 _ROW_LIST_KEYS = ("row_objects", "rows", "data", "items", "records", "quotes", "results")
@@ -1419,28 +1450,67 @@ def ambiguous_maps(payload: Any, is_meta: Any, is_token: Any, _depth: int = 0) -
 
 
 _SUPPLY_EXEMPT = frozenset({"last_updated_utc", "last_updated_riyadh"})
-_EMPTY_VALUES = (None, "")
+_ABSENT = object()
 
 
-def _same_supply(row: Mapping[str, Any], snap: Mapping[str, Any]) -> bool:
-    """Whether a received row carries a supplied row's content: every field it has (timestamps aside) is the
-    supplied row's value, and a field the supplied row lacks is empty."""
+def _empty(v: Any) -> bool:
+    return v is _ABSENT or v is None or (isinstance(v, str) and v == "")
+
+
+def _same_content(row: Mapping[str, Any], held: Mapping[str, Any]) -> bool:
+    """Whether a received row is a held row: the same value in every field (timestamps aside; a missing field
+    equals an empty one). Symmetric, so a row reduced to a few matching fields is not the held row."""
     try:
-        for k, v in row.items():
-            if k in _SUPPLY_EXEMPT:
-                continue
-            if k in snap:
-                w = snap[k]
-                if v is w or v == w:
+        for a, b in ((row, held), (held, row)):
+            for k, v in a.items():
+                if k in _SUPPLY_EXEMPT:
                     continue
-                if isinstance(v, float) and isinstance(w, float) and v != v and w != w:
+                w = b.get(k, _ABSENT)
+                if v is w or (_empty(v) and _empty(w)):
                     continue
-                return False
-            if not (v is None or (isinstance(v, str) and v == "")):
-                return False
+                if w is _ABSENT or not (v == w):
+                    if isinstance(v, float) and isinstance(w, float) and v != v and w != w:
+                        continue
+                    return False
         return True
     except Exception:
         return False
+
+
+def _plain_row(obj: Any) -> Optional[Mapping[str, Any]]:
+    """A row as a mapping: itself, or a model object's own dump; None when it cannot be read as one."""
+    if isinstance(obj, Mapping):
+        return obj
+    for name in ("model_dump", "dict"):
+        fn = getattr(obj, name, None)
+        if callable(fn):
+            try:
+                out = fn()
+                if isinstance(out, Mapping):
+                    return out
+            except Exception:
+                return None
+    return None
+
+
+# Publication lineage (round 10): rows a consumer receives are bound to the serve events whose rows they are.
+# A derive scope collects, for one engine call, the lineage of the rows it checked by symbol, so the rows that
+# call builds from them are held with that lineage and nothing else.
+_DERIVE_SCOPE: "contextvars.ContextVar[Optional[Dict[str, frozenset]]]" = contextvars.ContextVar(
+    "tfb_producer_receipt_derive_scope", default=None)
+
+
+def derive_begin() -> Tuple[Any, Dict[str, frozenset]]:
+    """Open a derive scope for one engine call: (token, the scope's lineage by symbol)."""
+    scope: Dict[str, frozenset] = {}
+    return _DERIVE_SCOPE.set(scope), scope
+
+
+def derive_end(token: Any) -> None:
+    try:
+        _DERIVE_SCOPE.reset(token)
+    except Exception:  # pragma: no cover - a token from another context
+        _DERIVE_SCOPE.set(None)
 
 
 def _current_task() -> Any:
@@ -1481,11 +1551,14 @@ class Collector:
         self.packed_bytes = 0                   # compressed evidence held
         self.evidence_oversize = False          # the evidence cannot fit any receipt: none is held or built
         self.ambiguous: set = set()             # symbols several candidate rows named before a reduction
-        # supply (round 9): what the engine served, and rows derived only from served rows, by symbol; a row
-        # a consumer receives must carry one of them, or its symbol is unsupplied (never verifiable)
-        self._supplied: Dict[str, List[Dict[str, Any]]] = {}
+        # publication lineage (round 10): every row the engine served, held with its serve's seq, and every row
+        # an engine call or route derived from checked rows, held with the lineage of those rows; a row a
+        # consumer receives must be one of them (unsupplied otherwise), and the rows the route publishes keep
+        # the lineage of the held rows they are (published_lineage), which must name an admissible serve
+        self._supplied: Dict[str, List[Tuple[Dict[str, Any], frozenset]]] = {}
         self._supplied_n = 0
         self.unsupplied: set = set()
+        self.published_lineage: Dict[str, frozenset] = {}
 
     # -- internal -----------------------------------------------------------
     def _err(self, where: str, exc: BaseException) -> None:
@@ -1723,47 +1796,92 @@ class Collector:
             if not self.closed:
                 self.ambiguous.update(forms)
 
-    def note_supplied(self, row: Any) -> None:
-        """A row the engine served (fresh, cache hit, join) or derived only from served rows: a consumer may
-        publish its content for its symbol. Held by reference to a shallow copy, never serialized."""
-        if not isinstance(row, Mapping):
-            return
+    def _hold(self, row: Mapping[str, Any], lineage: frozenset) -> None:
         names = row_symbols(row)
-        if not names:
+        if len(names) != 1 or not lineage:
             return
+        name = next(iter(names))
         snap = dict(row)
         with self._lock:
             if self.closed:
                 return
-            for name in names:
-                held = self._supplied.setdefault(name, [])
-                if len(held) >= MAX_SUPPLY_PER_SYMBOL or self._supplied_n >= MAX_SUPPLY_SNAPSHOTS:
-                    continue                # not held: a row only it would match is unsupplied (conservative)
-                held.append(snap)
-                self._supplied_n += 1
+            held = self._supplied.setdefault(name, [])
+            if len(held) >= MAX_SUPPLY_PER_SYMBOL or self._supplied_n >= MAX_SUPPLY_SNAPSHOTS:
+                return                      # not held: a row only it would match is unsupplied (conservative)
+            held.append((snap, lineage))
+            self._supplied_n += 1
 
-    def note_supplied_rows(self, rows: Any) -> None:
-        """note_supplied for each row of a list, or of the row lists an envelope carries."""
-        for row in _rows_of(rows):
-            self.note_supplied(row)
+    def note_served(self, row: Any, seq: int) -> None:
+        """The engine served this row in serve event `seq`: the root of its lineage."""
+        if seq and isinstance(row, Mapping):
+            self._hold(row, frozenset((int(seq),)))
 
-    def check_supplied(self, rows: Any) -> None:
-        """Rows a consumer received from a source that can substitute them: each must carry the content of a
-        row the engine served (or derived from served rows) for its symbol, or that symbol is unsupplied, so
-        evidence from a read the consumer did not use can never authenticate it."""
+    def note_derived(self, rows: Any, lineage: Mapping[str, frozenset]) -> None:
+        """Rows one engine call or route built from the rows it checked: each is held with the lineage of the
+        checked rows of its symbol, and not at all when none was checked (a retained historical score)."""
         for row in _rows_of(rows):
             names = row_symbols(row)
-            if len(names) != 1:
-                continue                    # none: nothing to bind; several: ambiguous already
+            if len(names) == 1:
+                lin = lineage.get(next(iter(names)))
+                if lin:
+                    self._hold(row, frozenset(lin))
+
+    def _bind(self, entries: Any, final: bool) -> Dict[str, frozenset]:
+        found: Dict[str, frozenset] = {}
+        for row, names in entries:
+            if len(names) > 1:
+                self.mark_ambiguous(names)          # several identities: never verifiable, whichever is kept
+                continue
+            if not names:
+                continue
             name = next(iter(names))
             with self._lock:
                 if self.closed:
-                    return
+                    return found
                 held = list(self._supplied.get(name, ()))
-            if not any(_same_supply(row, snap) for snap in held):
+            lin: frozenset = frozenset()
+            if row is not None:
+                for snap, snap_lin in held:
+                    if _same_content(row, snap):
+                        lin = lin | snap_lin
+            if not lin:
                 with self._lock:
                     if not self.closed:
                         self.unsupplied.add(name[:64])
+            found[name] = found.get(name, frozenset()) | lin
+        scope = _DERIVE_SCOPE.get()
+        if scope is not None:
+            for name, lin in found.items():
+                if lin:
+                    scope[name] = scope.get(name, frozenset()) | lin
+        if final:
+            with self._lock:
+                if not self.closed:
+                    for name, lin in found.items():
+                        self.published_lineage[name[:64]] = lin
+        return found
+
+    def check_supplied(self, rows: Any, final: bool = False) -> Dict[str, frozenset]:
+        """Rows a consumer received from a source that can substitute them. Each must be a held row of its
+        symbol (served, or derived from checked rows); a row naming several symbols is ambiguous; otherwise its
+        symbol is unsupplied. Returns the lineage by symbol (added to the open derive scope). `final`: these
+        are the rows the route publishes, and their lineage is the publication's."""
+        return self._bind(((row, row_symbols(row)) for row in _rows_of(rows)), final)
+
+    def check_keyed(self, result: Any, final: bool = False) -> Dict[str, frozenset]:
+        """check_supplied for a keyed result (symbol -> row): the key and the row's own identity together (a
+        row whose identity is only its key is bound by its key); a model object by its own dump, and one that
+        cannot be read as a row is unsupplied."""
+        entries = []
+        if isinstance(result, Mapping):
+            for key, row in result.items():
+                plain = _plain_row(row)
+                names = row_symbols(plain) if plain is not None else set()
+                text = _symbol_text(key)
+                if text:
+                    names = names | {text}
+                entries.append((plain, names))
+        return self._bind(entries, final)
 
     def discard_symbol(self, attempt: int, symbol: Any) -> None:
         """The attempt's result was kept, but not for this symbol: the published row did not take its score
@@ -1795,6 +1913,7 @@ class Collector:
             self._supplied.clear()
             self._supplied_n = 0
             self.unsupplied.clear()
+            self.published_lineage.clear()
             self.packed_bytes = 0
 
     def carry(self, old: Any, new: Any) -> None:
@@ -1819,8 +1938,7 @@ class Collector:
                     return
                 seq = self._lineage.get(id(obj))
                 choice = self._choices.get(id(obj))
-            self.note_supplied(obj)
-            self._append({"kind": "fresh", "symbol": _row_symbol(obj), "t_us": self._offset_us(),
+            seq_serve = self._append({"kind": "fresh", "symbol": _row_symbol(obj), "t_us": self._offset_us(),
                           "evidence_seq": seq, "settle_choice": choice[0] if choice else None,
                           "settle_pass": choice[1] if choice else None,
                           "decision_config_sha256": choice[2] if choice and len(choice) > 2 else None,
@@ -1828,6 +1946,7 @@ class Collector:
                           "cache_key_sha256": sha256_hex(str(cache_key).encode("utf-8"))
                           if cache_key is not None else None,
                           "generation": int(generation) if generation is not None else None})
+            self.note_served(obj, seq_serve)
         except Exception as exc:
             self._err("served_fresh", exc)
 
@@ -1896,8 +2015,7 @@ class Collector:
                                      "served": scored_fields(row)}
             st = lookup_stamp(cache_key, generation) if cache_key is not None and generation is not None else None
             event["stamp"] = st
-            self.note_supplied(row)
-            self._append(event)
+            self.note_served(row, self._append(event))
         except Exception as exc:
             self._err("cache_event", exc)
 
@@ -3093,6 +3211,8 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     with collector._lock:
         ambiguous_symbols = set(collector.ambiguous)
         unsupplied_symbols = set(collector.unsupplied)
+        published_lineage = dict(collector.published_lineage)
+    config_unreadable = configuration_unreadable(config)
     published_counts: Dict[str, int] = {}
     for row in rows:
         published_counts[_row_symbol(row)] = published_counts.get(_row_symbol(row), 0) + 1
@@ -3102,15 +3222,23 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         cls, conflicts, seqs, evidence_seq = _classify(row, selection.get("dispatch"), by_symbol.get(sym, []),
                                                        scorer.get("sha256"), config.get("sha256"),
                                                        config.get("effective"))
+        if config_unreadable and cls in ("scored_here", "cached_stamped"):
+            cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["configuration_unreadable"], None
         if collector.instrumentation_failed and cls in ("scored_here", "cached_stamped"):
             # an instrumentation call failed during this request: no row may verify
             cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["instrumentation_error"], None
         if sym in ambiguous_symbols and cls in ("scored_here", "cached_stamped"):
             # several candidate rows named this symbol before a reduction kept one
             cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["ambiguous_publication"], None
-        if sym in unsupplied_symbols and cls in ("scored_here", "cached_stamped"):
-            # a row received for this symbol carried no served row's content: evidence cannot bind to it
-            cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["row_not_supplied"], None
+        if cls in ("scored_here", "cached_stamped"):
+            # publication lineage: the published row must be a held row whose lineage names a serve of this
+            # symbol that is admissible here (selected candidate, attempt not discarded), and no row received
+            # for the symbol may have been unsupplied
+            lineage = published_lineage.get(sym, frozenset())
+            admissible_serves = {int(e.get("seq") or 0) for e in by_symbol.get(sym, [])
+                                 if e.get("kind") in ("fresh", "cache_hit", "join")}
+            if sym in unsupplied_symbols or not (lineage & admissible_serves):
+                cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["row_not_supplied"], None
         counts[cls] += 1
         if conflicts:
             conflict_rows += 1

@@ -248,3 +248,30 @@ ChatGPT closed round-8 findings 1 (isolation), 4 (required publication choice) a
 | 6 | P1: M1 above 8 MiB for large set members (14.89 MiB), merged sort runs (9.73 MiB) and escaped mapping keys (9.16 MiB) | Both encoders now share three set rules, applied before any sort key is built. A set with a member estimated over `MAX_SET_MEMBER_BYTES` (256 KiB) is `{"$unrepresentable":"set_member"}`. A set whose members' canonical bytes total more than `MAX_RECORD_RAW_BYTES` is `{"$unrepresentable":"set_size"}`; the streamed encoder stops building runs as soon as the total passes it, so the merge never holds more than that in keys. Mapping keys are counted by their escaped cost and streamed in slices like any text. Bytes stay identical to `encode_value` on every probe. Capture peaks with ChatGPT's inputs on the pinned stack: mapping key 1.51 / 0.57 MiB (receipt / stamp only), merge 0.37 / 0.00, binary 1.22 / 0.16, set member 0.37 / 0.00, small 0.41 / 0.14 |
 
 The identity and map scans were made cheaper so that the opt-in overhead stays small: a type fast path for scalars, a cached field-name test, and one scan per reduction point. On the paired T2 run the mean added time is about 33 ms. `routes/advanced_analysis.py` keeps version 4.20.0. No merge, deployment or activation follows from this revision.
+
+## 16. Revision after ChatGPT's tenth review (HOLD at `9ba8cdbd`)
+
+ChatGPT accepted the external-merge ambiguity, proxy-map extraction, projection-alias and settlement-mode corrections. All 20 of its extra encoder and boundary probes passed, and CI was fully green at `9ba8cdbd`. Its tenth regression file is added unchanged as `tests/test_v6_receipt_review_9ba8cdbd.py` (SHA-256 `177bf70a…1c60`, 68 tests, final newline kept). All ten review files pass. ChatGPT asked for findings 1 to 4 to be solved by one publication-lineage mechanism; that mechanism replaces the pooled supply copies of round 9.
+
+### Publication lineage (findings 1 to 4)
+
+- **Roots.** Every row the engine serves (fresh, cache hit or join) is held with the seq of its own serve event (`note_served`).
+- **Derived rows.** A derived row is held with the lineage of the checked rows it was built from, and is not held at all when none was checked (`note_derived`).
+  - The engine's `get_sheet_rows` runs inside a derive scope (`_pr_attempt_call(..., derive=True)`, `derive_begin` / `derive_end`). The quote checks inside it (external-rows merge and engine-only path) record lineage by symbol, and each returned row takes the lineage of its symbol's checked quote. A historical score kept after a failed refresh has no checked quote, so it certifies nothing.
+  - `routes/advanced_analysis.py` keeps the lineage of the rows it checked before projection, and holds its published envelope with it.
+- **Checks.** Every receive point binds rows to held rows (`check_supplied`, `check_keyed`):
+  - A row must equal a held row of its symbol in every field. Equality is symmetric (timestamps are exempt, and a missing field equals an empty one), so a reduced row is not a held row.
+  - A row naming several symbols is marked ambiguous at the check itself, including on the engine-only path.
+  - A row that matches no held row is unsupplied.
+  - A keyed result is bound by key and row together: a row whose identity is only its key is bound by that key, and a model object is bound by its own dump.
+- **Publication.** The route's own checks are final: the analysis route's external payload before projection, and the instrument fetch result. Their lineage becomes the publication's (`published_lineage`).
+- **Build.** A published row verifies only if its lineage names a serve of its symbol that is admissible: the same candidate and attempt filters as scoring events. Otherwise it is `unresolved` (`row_not_supplied`).
+
+Held copies are bounded (16 per symbol, 4,096 per request), never serialized, and cleared by `clear()` and `_receipt_withdraw`.
+
+### Findings 5 and 6
+
+- **Configuration across the scorer (finding 5).** The engine reads the configuration digest right before the scorer runs (`config_before`). The proof records the manifest read after it; if the two differ, a setting changed while the scorer ran and the proof is incomplete (`config_changed`). The proof is also incomplete when any resolved reading of that manifest failed (`config_unreadable`). At build time, a receipt whose own manifest has a failed reading verifies no row (`configuration_unreadable`).
+- **Memory while recording supply (finding 6).** `_is_symbol_field` rejects names longer than 64 characters without normalizing or caching them, and `_symbol_text` reads at most 128 characters of a symbol value; any other value counts as its type name. Recording a serve whose row carries the 800,000-character Arabic key now peaks at 0.005 MiB (fresh) and 0.002 MiB (cache hit).
+
+No merge, deployment or activation follows from this revision.
