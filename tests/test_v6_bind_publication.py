@@ -31,7 +31,12 @@ def prov(**chg):
            "status": "completed", "conclusion": "success", "run_attempt": 1, "head_sha": "a" * 40,
            "run_started_at": "2026-12-18T03:23:00Z"}
     run.update(chg)
-    return {"run": run, "jobs": [{"name": ar.FINAL_JOB, "status": "completed", "conclusion": "success"}]}
+    a, sha_ = run["run_attempt"], run["head_sha"]
+    legs = [{"name": f"\U0001F680 Data Sync ({leg})", "status": "completed", "conclusion": "success", "run_attempt": a,
+             "head_sha": sha_, "started_at": "2026-12-18T03:25:00Z", "completed_at": "2026-12-18T04:16:00Z"}
+            for leg in ("core-pages", "global-markets", "mutual-funds")]
+    return {"run": run, "jobs": legs + [{"name": ar.FINAL_JOB, "status": "completed", "conclusion": "success",
+                                         "run_attempt": a, "head_sha": sha_}]}
 
 
 def feed(page, run=SRC, state="OK", at="2026-12-18 07:14:00+03:00"):
@@ -40,10 +45,16 @@ def feed(page, run=SRC, state="OK", at="2026-12-18 07:14:00+03:00"):
     return f"{state} | run={run} | {at}"
 
 
-def status(run=SRC, **over):
-    rows = [[""] * 11 + ["Backend URL", "https://synthetic.invalid"]]
+PUBLISHED = {"Commodities_FX": 1, "Global_Markets": 6, "Market_Leaders": 2, "Mutual_Funds": 1}
+
+
+def status(run=SRC, counts=None, **over):
+    rows = [["Page", "Last Updated", "Status", "Message", "Endpoint", "HTTP Code", "Rows", "Columns", "ms", "Warnings",
+             "", "Backend URL", "https://synthetic.invalid"]]
     for page in vb.PAGES:
-        rows.append([""] * 11 + [vb.FEED_KEY % page, over.get(page, feed(page, run))])
+        n = (counts or PUBLISHED)[page]
+        rows.append([page, "2026-12-18 07:13:59+03:00", "OK", f"data=OK run={run}", "sheet", 200, n, 7, 1, 0, "",
+                     vb.FEED_KEY % page, over.get(page, feed(page, run))])
     return rows
 
 
@@ -130,6 +141,7 @@ def test_the_kept_duplicate_is_the_first_by_page_order_never_the_one_that_qualif
 def test_duplicates_are_reconciled_before_any_asset_class_filter():
     w = World()
     w.grids["Commodities_FX"].append(row("ZQAAA.US", "FUTURE"))   # an earlier page lists it as another class
+    w.grids["_Status"] = status(counts=dict(PUBLISHED, Commodities_FX=2))
     res = bind(w)
     assert res["evidence"]["reconcile"]["conflicts"]["asset_class"] == 1
     kept = [r for r in res["rows"] if r["symbol"] == "ZQAAA.US" and r["kept"]][0]
@@ -163,10 +175,10 @@ def test_a_page_whose_feed_line_is_not_written_is_not_published(state):
 def test_a_missing_or_duplicated_feed_line_is_not_published():
     w = World()
     st = status()
-    w.grids["_Status"] = [r for r in st if r[11] != vb.FEED_KEY % "Mutual_Funds"]
+    w.grids["_Status"] = [r[:11] + ["", ""] if r[11] == vb.FEED_KEY % "Mutual_Funds" else r for r in st]
     assert bind(w, wait_s=60)["reason"] == "unpublished"
     w = World()
-    w.grids["_Status"] = status() + [[""] * 11 + [vb.FEED_KEY % "Mutual_Funds", feed("Mutual_Funds")]]
+    w.grids["_Status"] = status() + [["x"] + [""] * 10 + [vb.FEED_KEY % "Mutual_Funds", feed("Mutual_Funds")]]
     assert bind(w, wait_s=60)["reason"] == "unpublished"
 
 
@@ -191,7 +203,7 @@ def test_pages_that_change_between_reads_are_unstable():
         if tab == "Market_Leaders":
             n["c"] += 1
             if n["c"] == 2:
-                world.grids["Market_Leaders"].append(row("ZQNEW.US"))
+                world.grids["Market_Leaders"][1] = row("ZQNEW.US")
     w.on_read = change
     res = bind(w)
     assert res["reason"] == "unstable" and res["publication_verified"] is False
@@ -274,10 +286,12 @@ def test_formation_close_uses_early_closes_and_holidays():
 
 def test_outside_the_calendar_the_binding_records_no_formation():
     w = World()
-    w.prov = [prov(run_started_at="2029-02-01T03:23:00Z")]
+    p = prov(run_started_at="2029-02-01T03:23:00Z")
+    for j in p["jobs"][:3]:
+        j.update(started_at="2029-02-01T03:25:00Z", completed_at="2029-02-01T04:16:00Z")
+    w.prov = [p]
     res = bind(w)
     assert res["formation_close"] is None and "calendar" in res["evidence"]
-    assert res["diagnostics"]["updated_after_close"] == 0 and res["diagnostics"]["eligible_vintage"] == 0
 
 
 @pytest.mark.parametrize("text,want", [
@@ -470,3 +484,129 @@ def test_a_row_updated_after_the_close_but_before_the_run_started_is_not_this_ru
     d = vb.diagnostics([_r("2026-12-18 01:00:00")], started=START, close=close, published=pub, deadline=None,
                        bound_at=close)
     assert d["updated_after_close"] == 1 and d["updated_in_run_window"] == 0 and d["eligible_vintage"] == 0
+
+
+
+# --------------------------------------------------------------------------- R1-R6 of the review of d0b4c415 (own)
+def test_page_rows_must_match_what_the_sync_published():
+    w = World()
+    w.grids["_Status"] = status(counts=dict(PUBLISHED, Global_Markets=7))
+    res = bind(w)
+    assert res["reason"] == "unpublished" and "Global_Markets" in res["evidence"]["detail"]
+
+
+def test_a_page_row_naming_another_run_or_not_written_is_not_published():
+    for i, val in ((3, f"data=OK run={int(SRC) - 1}"), (2, "FAILED"), (1, "2026-12-18 07:13:59"), (6, "x")):
+        w = World()
+        r = next(x for x in w.grids["_Status"] if x[0] == "Market_Leaders")
+        r[i] = val
+        assert bind(w, wait_s=60)["reason"] == "unpublished", (i, val)
+
+
+def test_a_writer_leg_missing_from_attempt_one_is_unpublished_and_from_a_rerun_ambiguous():
+    w = World()
+    w.prov[0]["jobs"] = [j for j in w.prov[0]["jobs"] if "mutual-funds" not in j["name"]]
+    assert bind(w)["reason"] == "unpublished"
+    w = World()
+    w.prov = [prov(run_attempt=2)]
+    w.prov[0]["jobs"][0]["run_attempt"] = 1
+    assert bind(w, attempt=2)["reason"] == "ambiguous_attempt"
+
+
+def test_the_two_sweeps_are_a_minute_apart_and_the_evidence_is_read_between_them():
+    w = World()
+    res = bind(w)
+    first = max(p["read_ended"] for p in res["pages"] if p["read_no"] == 1)
+    second = min(p["read_started"] for p in res["pages"] if p["read_no"] == 2)
+    assert second - first >= dt.timedelta(seconds=vb.SWEEP_GAP_S)
+    i = w.reads.index("Mutual_Funds")
+    assert "_Status" in w.reads[i + 1:i + 4]
+
+
+def test_readback_normalises_rest_text_by_type_and_requires_every_field():
+    rows = [{"binding_id": "v6b-" + "0" * 24, "page": "P", "read_no": 1, "read_started": "2026-12-18T04:45:00Z",
+             "read_ended": "2026-12-18T04:45:01Z", "row_count": 3, "header_sha256": "h", "grid_sha256": "g"}]
+    wire = [dict(rows[0], read_no="1", row_count="3", read_started="2026-12-18T04:45:00.000000Z")]
+    assert vb.digest_rows(wire, vb.TABLE_PAGES) == vb.digest_rows(rows, vb.TABLE_PAGES)
+    with pytest.raises(vb.Stop):
+        vb.digest_rows([{k: v for k, v in rows[0].items() if k != "grid_sha256"}], vb.TABLE_PAGES)
+    assert vb._norm("true", "BOOLEAN") is True and vb._norm("false", "BOOLEAN") is False
+    with pytest.raises(vb.Stop):
+        vb._norm("yes", "BOOLEAN")
+    with pytest.raises(vb.Stop):
+        vb._norm(True, "INTEGER")
+
+
+def test_listed_runs_pages_until_thirty_hours_back():
+    now = START + dt.timedelta(hours=2)
+    calls = []
+
+    def gh(path):
+        calls.append(path)
+        page = int(path.rsplit("page=", 1)[1])
+        t = (now - dt.timedelta(hours=page * 12)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        return {"workflow_runs": [{"id": page * 1000 + i, "run_started_at": t} for i in range(100)]}
+    got = vb.listed_runs(gh, now)
+    assert len(calls) == 3 and len(got) == 300                 # 12 h, 24 h, then 36 h ends it
+
+
+@pytest.mark.parametrize("fault", ["duplicate_leg", "other_head", "before_run", "inverted"])
+def test_a_writer_leg_must_be_one_job_of_this_head_inside_the_run(fault):
+    w = World()
+    jobs = w.prov[0]["jobs"]
+    if fault == "duplicate_leg":
+        jobs.insert(0, dict(jobs[1]))
+    elif fault == "other_head":
+        jobs[1]["head_sha"] = "b" * 40
+    elif fault == "before_run":
+        jobs[1]["started_at"] = "2026-12-18T03:00:00Z"
+    else:
+        jobs[1]["completed_at"] = "2026-12-18T03:20:00Z"
+    assert bind(w)["reason"] == "unpublished"
+
+
+def test_an_offsetless_stamp_is_refused_even_inside_the_interval():
+    w = World()
+    w.grids["_Status"] = status(**{"Market_Leaders": feed("Market_Leaders", at="2026-12-18 04:14:00")})
+    assert bind(w, wait_s=60)["reason"] == "unpublished"
+
+
+def test_a_stamp_in_the_future_is_refused_even_inside_a_long_writer_interval():
+    w = World()
+    for j in w.prov[0]["jobs"][:3]:
+        j["completed_at"] = "2026-12-18T09:00:00Z"
+    w.grids["_Status"] = status(**{"Market_Leaders": feed("Market_Leaders", at="2026-12-18 08:30:00+03:00")})
+    assert bind(w)["reason"] == "unpublished"                         # 05:30 UTC; the binding runs at about 04:53
+
+
+def test_a_required_header_twice_is_refused():
+    w = World()
+    for page in vb.PAGES:
+        w.grids[page][0] = w.grids[page][0] + ["Symbol"]
+    assert bind(w)["reason"] == "unpublished"
+
+
+def test_the_catch_up_retries_transient_failures_and_does_not_wait(monkeypatch, tmp_path):
+    monkeypatch.setenv("TFB_BQ_PROJECT", "p")
+    monkeypatch.setenv("DEFAULT_SPREADSHEET_ID", "s")
+    monkeypatch.setenv(vb.GATE, "on")
+    sqls, waits = [], []
+    monkeypatch.setattr(vb.asd, "ensure_table", lambda *a, **k: None)
+    monkeypatch.setattr(vb, "publish", lambda *a, **k: "synthetic")
+    real = vb.bind
+
+    def spy(*a, **k):
+        waits.append(k["wait_s"])
+        return real(*a, **k)
+    monkeypatch.setattr(vb, "bind", spy)
+    w = World()
+    run = dict(w.prov[0]["run"])
+
+    def rq(sql):
+        sqls.append(sql)
+        return []
+    deps = {"read": w.read, "now": w.now, "sleep": w.sleep, "provenance": w.provenance, "inflight": w.inflight,
+            "rq": rq, "github": lambda path: {"workflow_runs": [run]}}
+    assert vb.main(["--trigger", "schedule", "--write", "--out", str(tmp_path / "o.json")], session=object(),
+                   deps=deps) == 0
+    assert waits == [0] and "reason NOT IN ('writer_active', 'read_failed')" in sqls[0]

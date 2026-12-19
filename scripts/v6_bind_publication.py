@@ -71,6 +71,14 @@ GATE = "TFB_V6_BIND"
 PAGES = ("Commodities_FX", "Global_Markets", "Market_Leaders", "Mutual_Funds")   # the universe view's page order
 FEED_KEY = "TFB Feed %s"
 WRITTEN = ("OK", "PARTIAL_FRESH")          # the sync wrote the page (PARTIAL_FRESH: refresh coverage under its min)
+# R2 (review of d0b4c415): the writer leg of each market page (daily_sync.yml's matrix)
+WRITER_OF = {"Commodities_FX": "core-pages", "Market_Leaders": "core-pages", "Global_Markets": "global-markets",
+             "Mutual_Funds": "mutual-funds"}
+REQUIRED_HEADERS = ("Symbol", "Asset Class")
+STRICT_STAMP = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}")
+ANY_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}")
+SWEEP_GAP_S = 60
+CATCHUP_BUDGET_S = 45 * 60
 COCKPITS = ("_Status", "Portfolio_Decision", "Top_10_Investments")
 PINNED_V5 = "5.12.0"
 FULL_RUN_STATUS = "success"
@@ -91,7 +99,7 @@ SCHEMAS: Dict[str, List[Dict[str, str]]] = {
                  _F("recorded_at", "TIMESTAMP", "REQUIRED")],
     TABLE_PAGES: [_F("binding_id", "STRING", "REQUIRED"), _F("page", "STRING", "REQUIRED"),
                   _F("read_no", "INTEGER", "REQUIRED"), _F("read_started", "TIMESTAMP", "REQUIRED"),
-                  _F("read_ended", "TIMESTAMP", "REQUIRED"), _F("rows", "INTEGER", "REQUIRED"),
+                  _F("read_ended", "TIMESTAMP", "REQUIRED"), _F("row_count", "INTEGER", "REQUIRED"),
                   _F("header_sha256", "STRING", "REQUIRED"), _F("grid_sha256", "STRING", "REQUIRED"),
                   _F("recorded_at", "TIMESTAMP", "REQUIRED")],
     TABLE_RUNS: [_F("binding_id", "STRING", "REQUIRED"), _F("source_run_id", "STRING", "REQUIRED"),
@@ -220,8 +228,39 @@ def identity(source: str, attempt: Optional[int], data: Any) -> Dict[str, Any]:
     started = parse_time(run.get("run_started_at"))
     if started is None:
         raise NotBound("identity_refused", "run_started_at")
+    writers = writer_intervals(data.get("jobs") or [], proof["run_attempt"], proof["head_sha"], started)
     return {"run_id": source, "attempt": proof["run_attempt"], "head_sha": proof["head_sha"],
-            "event": run.get("event"), "started_at": started}
+            "event": run.get("event"), "started_at": started, "writers": writers}
+
+
+def writer_intervals(jobs: Sequence[Any], attempt: int, head_sha: str,
+                     started: _dt.datetime) -> Dict[str, Tuple[_dt.datetime, _dt.datetime]]:
+    """PURE (R2). Each writer leg of THIS attempt: exactly one completed, successful job of the attempt and head,
+    with a valid execution interval inside the run. A rerun that did not write a leg (only the final job, a leg
+    from an earlier attempt, a skipped leg) cannot be attributed: ambiguous_attempt (unpublished on attempt 1)."""
+    why = "ambiguous_attempt" if attempt > 1 else "unpublished"
+    out: Dict[str, Tuple[_dt.datetime, _dt.datetime]] = {}
+    for leg in sorted(set(WRITER_OF.values())):
+        hits = [j for j in jobs if isinstance(j, dict) and str(j.get("name") or "").strip().endswith(f"Data Sync ({leg})")]
+        if len(hits) != 1:
+            raise NotBound(why, f"writer {leg}: {len(hits)} jobs in this attempt")
+        j = hits[0]
+        a, b = parse_time(j.get("started_at")), parse_time(j.get("completed_at"))
+        if j.get("status") != "completed" or j.get("conclusion") != "success" or j.get("run_attempt") != attempt \
+                or j.get("head_sha") != head_sha or a is None or b is None or not (started <= a <= b):
+            raise NotBound(why, f"writer {leg} is not this attempt's successful write")
+        out[leg] = (a, b)
+    return out
+
+
+def github_attempt_provenance(source: str, http_get: Callable[[str], Any]) -> Dict[str, Any]:
+    """The run and the jobs of its CURRENT attempt (the attempt-specific endpoint, R2)."""
+    run = http_get("/repos/{repo}/actions/runs/%s" % source)
+    attempt = run.get("run_attempt") if isinstance(run, dict) else None
+    if type(attempt) is not int or attempt < 1:
+        return {"run": run, "jobs": None}
+    jobs = http_get("/repos/{repo}/actions/runs/%s/attempts/%d/jobs?per_page=100" % (source, attempt))
+    return {"run": run, "jobs": jobs.get("jobs") if isinstance(jobs, dict) else None}
 
 
 # --------------------------------------------------------------------- 2. publication
@@ -235,9 +274,32 @@ def feed_lines(key_grid: Any) -> Dict[str, Dict[str, Any]]:
             out[page] = {"state": None, "run": None, "at": None, "why": "missing" if not hits else "duplicated"}
             continue
         parts = [p.strip() for p in hits[0].split("|")]
-        at = parse_time(parts[-1], ZoneInfo("Asia/Riyadh")) if len(parts) >= 3 else None   # the stamp is last
+        stamps = [p for p in parts if ANY_STAMP.search(p)]
+        strict = len(parts) >= 3 and len(stamps) == 1 and STRICT_STAMP.fullmatch(parts[-1]) is not None
+        at = parse_time(parts[-1]) if strict else None             # R3: one explicit-offset stamp, last
         out[page] = {"state": parts[0].upper() if parts else None, "run": release._single_run(hits[0]),
-                     "at": at, "why": None}
+                     "at": at, "why": None if strict else "stamp", "text": hits[0]}
+    return out
+
+
+def page_messages(status_grid: Any) -> Dict[str, Dict[str, Any]]:
+    """PURE (R3). _Status A:J: each market page's own publication row - its status, message run, stamp and the
+    rows it published. A page without exactly one such row has none."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for page in PAGES:
+        hits = [r for r in (status_grid or []) if isinstance(r, list) and r and str(r[0]).strip() == page]
+        if len(hits) != 1 or len(hits[0]) < 7:
+            out[page] = {"ok": False, "why": "page row missing or duplicated"}
+            continue
+        r = hits[0]
+        stamp_text = str(r[1]).strip()
+        try:
+            rows = int(str(r[6]).strip())
+        except ValueError:
+            rows = None
+        out[page] = {"ok": True, "status": str(r[2]).strip().upper(), "run": release._single_run(str(r[3])),
+                     "at": parse_time(stamp_text) if STRICT_STAMP.fullmatch(stamp_text) else None, "rows": rows,
+                     "text": encoded([str(c) for c in r[:10]]).decode()}
     return out
 
 
@@ -248,14 +310,25 @@ def publication(source: str, grids: Dict[str, Any]) -> Dict[str, Any]:
     verdict = awaiter.evaluate_wait(source, key, cs_slice(grids["Portfolio_Decision"], 1, 2, 3),
                                     cs_slice(grids["Top_10_Investments"], 1, 2, 3))
     feeds = feed_lines(key)
-    out = {"receipts": verdict.get("reason"), "feeds": feeds, "state": "wait", "reason": "receipts_pending"}
+    msgs = page_messages(grids["_Status"])
+    cockpit_ok = all(awaiter.surface_receipt(grids[t]).get("state") == "OK" for t in ("Portfolio_Decision",
+                                                                                     "Top_10_Investments"))
+    out = {"receipts": verdict.get("reason"), "feeds": feeds, "messages": msgs, "state": "wait",
+           "reason": "receipts_pending",
+           "evidence": sha([[f.get("text") for _p, f in sorted(feeds.items())],
+                            [m.get("text") for _p, m in sorted(msgs.items())]])}
     newer = [p for p, f in feeds.items() if f["run"] is not None and int(f["run"]) > int(source)]
     if verdict.get("state") == "stop" or newer:
         out.update(state="superseded", reason="a newer run is published")
         return out
     bad = [p for p, f in feeds.items() if f["state"] not in WRITTEN or f["run"] != source or f["at"] is None]
-    if verdict.get("state") == "consumed" and not bad:
-        out.update(state="published", reason="both receipts and all four feed lines name this run")
+    bad += [p for p, m in msgs.items() if not m["ok"] or m["status"] not in WRITTEN or m["run"] != source
+            or m["at"] is None or not m["rows"] or m["rows"] < 1]
+    bad = sorted(set(bad))
+    if not cockpit_ok:
+        out["reason"] = "a cockpit's embedded status is not OK"
+    elif verdict.get("state") == "consumed" and not bad:
+        out.update(state="published", reason="both receipts, the four feed lines and the four page rows name this run")
     elif bad:
         out["reason"] = "feed lines pending: " + ",".join(sorted(bad))
     return out
@@ -398,36 +471,34 @@ def bind(source: str, attempt: Optional[int], *, trigger: str, provenance: Calla
             sleep(POLL_S)
         if before["state"] == "superseded":
             raise NotBound("superseded", before["reason"])
-        # 3. the pages, read twice
+        in_attempt(before, ident, now())
+        # 3. the pages, two complete sweeps SWEEP_GAP_S apart; the evidence re-read between and after them
         reads: List[Dict[str, Tuple[list, _dt.datetime, _dt.datetime]]] = []
-        for _n in (1, 2):
+        for n in (1, 2):
+            if n == 2:
+                sleep(SWEEP_GAP_S)
+                _same(source, before, read, inflight)
             got = {}
             for page in PAGES:
                 a = now()
                 grid = read(page)
                 got[page] = (grid, a, now())
             reads.append(got)
-        # 2 again, after the reads
-        if _busy(inflight):
-            raise NotBound("writer_active", "a production writer started during the reads")
-        after = publication(source, {t: read(t) for t in COCKPITS})
-        if after["state"] != "published":
-            raise NotBound("superseded" if after["state"] == "superseded" else "unpublished", after["reason"])
-        if _feed_view(after["feeds"]) != _feed_view(before["feeds"]):
-            raise NotBound("unstable", "the feed lines changed during the reads")
+        after = _same(source, before, read, inflight)
         if prov_attempt(provenance, source) != ident["attempt"]:
             raise NotBound("ambiguous_attempt", "the run was re-attempted during the binding")
         for n, got in enumerate(reads, 1):
             for page in PAGES:
                 grid, a, b = got[page]
                 res["pages"].append({"page": page, "read_no": n, "read_started": a, "read_ended": b,
-                                     "rows": len(grid), "header_sha256": sha(grid[0] if grid else []),
+                                     "row_count": len(grid), "header_sha256": sha(grid[0] if grid else []),
                                      "grid_sha256": sha(grid)})
         unstable = [p for p in PAGES if sha(reads[0][p][0]) != sha(reads[1][p][0])]
         if unstable:
             raise NotBound("unstable", "pages changed between the two reads: " + ",".join(unstable))
         rows: List[Dict[str, Any]] = []
         for i, page in enumerate(PAGES, 1):
+            complete(page, reads[0][page][0], after["messages"][page]["rows"])
             rows += page_rows(page, reads[0][page][0], i)
         rec = reconcile(rows)
         published = {p: after["feeds"][p]["at"] for p in PAGES}
@@ -445,6 +516,42 @@ def bind(source: str, attempt: Optional[int], *, trigger: str, provenance: Calla
         res["reason"], res["evidence"]["detail"] = "read_failed", type(exc).__name__
         res["publication_verified"] = None
     return res
+
+
+def _same(source: str, before: Dict[str, Any], read: Callable[[str], list], inflight: Callable[[], Any]) -> Dict[str, Any]:
+    """R3/R4: no writer, still published, and the WHOLE evidence (feed lines and page rows) unchanged."""
+    if _busy(inflight):
+        raise NotBound("writer_active", "a production writer started during the reads")
+    now_ = publication(source, {t: read(t) for t in COCKPITS})
+    if now_["state"] != "published":
+        raise NotBound("superseded" if now_["state"] == "superseded" else "unpublished", now_["reason"])
+    if now_["evidence"] != before["evidence"]:
+        raise NotBound("unstable", "the publication evidence changed during the reads")
+    return now_
+
+
+def in_attempt(pub: Dict[str, Any], ident: Dict[str, Any], now_: _dt.datetime) -> None:
+    """R3: every page's stamps (feed line and page row) fall inside its writer leg of this attempt, never later
+    than now."""
+    for page in PAGES:
+        a, b = ident["writers"][WRITER_OF[page]]
+        for t in (pub["feeds"][page]["at"], pub["messages"][page]["at"]):
+            if t is None or not (a <= t <= b) or t > now_:
+                raise NotBound("unpublished", f"{page}: a stamp outside its writer's interval")
+
+
+def complete(page: str, grid: Sequence[Sequence[Any]], published: Optional[int]) -> None:
+    """R4: a page is complete only with each required header exactly once and as many data rows as _Status says
+    the sync published. Two identical incomplete reads prove nothing."""
+    if not grid:
+        raise NotBound("unpublished", f"{page}: empty")
+    header = [str(c).strip() for c in grid[0]]
+    for h in REQUIRED_HEADERS:
+        if header.count(h) != 1:
+            raise NotBound("unpublished", f"{page}: header {h!r} is not there exactly once")
+    data = sum(1 for r in grid[1:] if any(str(c).strip() for c in r))
+    if not published or data != published:
+        raise NotBound("unpublished", f"{page}: {data} data rows, the sync published {published}")
 
 
 def _busy(inflight: Callable[[], Any]) -> bool:
@@ -505,22 +612,52 @@ def rows_of(res: Dict[str, Any], *, code_sha: str, recorded: _dt.datetime) -> Di
     return {TABLE_ROWS: rows, TABLE_PAGES: pages, TABLE_RUNS: runs}
 
 
-def digest_rows(rows: Sequence[Dict[str, Any]], fields: Sequence[str]) -> str:
-    def norm(v: Any) -> Any:
-        if isinstance(v, bool) or v is None:
+def _norm(v: Any, typ: str) -> Any:
+    """R1: one canonical value per schema type, whether it is Python's or BigQuery's REST text."""
+    if v is None:
+        return None
+    if typ == "BOOLEAN":
+        if isinstance(v, bool):
             return v
-        if isinstance(v, (int, float)):
-            return str(int(v)) if float(v).is_integer() else str(v)
-        t = parse_time(v) if isinstance(v, str) and re.match(r"\d{4}-\d{2}-\d{2}[T ]\d", v) else None
-        return stamp(t) if t else str(v)
-    return sha(sorted(encoded([norm(r.get(f)) for f in fields]).decode() for r in rows))
+        if str(v).lower() in ("true", "false"):
+            return str(v).lower() == "true"
+        raise Stop("a boolean read back as something else")
+    if typ == "INTEGER":
+        if isinstance(v, bool):
+            raise Stop("an integer read back as a boolean")
+        return int(str(v))
+    if typ == "TIMESTAMP":
+        t = parse_time(v)
+        if t is None:
+            raise Stop("a timestamp did not read back")
+        return stamp(t)
+    if typ == "DATE":
+        return str(v)[:10]
+    return str(v)
+
+
+def digest_rows(rows: Sequence[Dict[str, Any]], table: str) -> str:
+    """Every selected field must be PRESENT (a missing nullable field is not a NULL), normalised by its type."""
+    types = {f["name"]: f["type"] for f in SCHEMAS[table]}
+    out = []
+    for r in rows:
+        missing = [f for f in FIELDS[table] if f not in r]
+        if missing:
+            raise Stop(f"{table}: a field did not read back")
+        out.append(encoded([_norm(r[f], types[f]) for f in FIELDS[table]]).decode())
+    return sha(sorted(out))
 
 
 def sql_readback(project: str, dataset: str, table: str, bid: str) -> str:
     if not re.fullmatch(r"v6b-[0-9a-f]{24}", bid) or table not in SCHEMAS:
         raise Stop("a read this script does not make")
-    cols = ", ".join(f"CAST({f} AS STRING) AS {f}" if s["type"] in ("TIMESTAMP", "DATE") else f
-                     for s in SCHEMAS[table] for f in [s["name"]] if f != "recorded_at")
+    def col(f: str, typ: str) -> str:
+        if typ == "TIMESTAMP":
+            return f"FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', `{f}`, 'UTC') AS `{f}`"
+        if typ == "DATE":
+            return f"CAST(`{f}` AS STRING) AS `{f}`"
+        return f"`{f}`"
+    cols = ", ".join(col(x["name"], x["type"]) for x in SCHEMAS[table] if x["name"] != "recorded_at")
     return f"SELECT {cols} FROM `{project}.{dataset}.{table}` WHERE binding_id = '{bid}'"
 
 
@@ -528,20 +665,43 @@ def publish(session: Any, project: str, dataset: str, location: str, tables: Dic
             rq: Callable[[str], List[Dict[str, Any]]], load: Callable[..., Any]) -> str:
     """Rows and pages loaded and read back first; the run row last, read back too. Append only."""
     bid = tables[TABLE_RUNS][0]["binding_id"]
-    if rq(sql_readback(project, dataset, TABLE_RUNS, bid)):
-        return bid                                                   # the same content was bound before
+    existing = rq(sql_readback(project, dataset, TABLE_RUNS, bid))
+    if existing:                                                     # R5: reuse only a whole, intact binding
+        run = existing[0]
+        if len(existing) != 1 or hashlib.sha256(str(run.get("manifest") or "").encode()).hexdigest() \
+                != run.get("manifest_sha256") or "v6b-" + str(run.get("manifest_sha256"))[:24] != bid:
+            raise Stop("the existing binding is not intact")
+        for table in (TABLE_ROWS, TABLE_PAGES, TABLE_RUNS):
+            back = rq(sql_readback(project, dataset, table, bid)) if table != TABLE_RUNS else existing
+            if len(back) != len(tables[table]) or digest_rows(back, table) != digest_rows(tables[table], table):
+                raise Stop(f"the existing binding's {table} is not the evidence")
+        return bid
     for table in (TABLE_ROWS, TABLE_PAGES, TABLE_RUNS):
         rows = tables[table]
         if rows:
             load(session, project, dataset, location, table, None, rows, os.getenv("GITHUB_RUN_ID") or "local",
                  schema=SCHEMAS[table], disposition="WRITE_APPEND")
         back = rq(sql_readback(project, dataset, table, bid))
-        if len(back) != len(rows) or digest_rows(back, FIELDS[table]) != digest_rows(rows, FIELDS[table]):
+        if len(back) != len(rows) or digest_rows(back, table) != digest_rows(rows, table):
             raise Stop(f"{table} did not read back as written")
     return bid
 
 
 # --------------------------------------------------------------------- the catch-up and main
+def listed_runs(gh: Callable[[str], Any], now: _dt.datetime, hours: int = 30, max_pages: int = 10) -> List[Dict[str, Any]]:
+    """R6: every page of the sync's completed runs back to `hours` ago (CI runs can fill a page)."""
+    out: List[Dict[str, Any]] = []
+    for page in range(1, max_pages + 1):
+        got = (gh("/repos/{repo}/actions/workflows/daily_sync.yml/runs?status=completed&per_page=100&page=%d" % page)
+               or {}).get("workflow_runs") or []
+        out += got
+        oldest = min((parse_time(r.get("run_started_at")) for r in got if parse_time(r.get("run_started_at"))),
+                     default=None)
+        if len(got) < 100 or oldest is None or now - oldest > _dt.timedelta(hours=hours):
+            break
+    return out
+
+
 def missed_runs(list_runs: Callable[[], List[Dict[str, Any]]], bound: set, now: _dt.datetime,
                 hours: int = 30) -> List[Tuple[str, int]]:
     """PURE over its inputs: successful production syncs of the last `hours` without a binding row."""
@@ -591,20 +751,25 @@ def main(argv: Optional[Sequence[str]] = None, *, session: Any = None, deps: Opt
     else:
         done = {(str(r["source_run_id"]), int(r["source_attempt"])) for r in
                 rq(f"SELECT source_run_id, source_attempt FROM `{project}.{dataset}.{TABLE_RUNS}` "
-                   "WHERE source_attempt IS NOT NULL AND recorded_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 DAY)")} \
+                   "WHERE source_attempt IS NOT NULL AND reason NOT IN ('writer_active', 'read_failed') "
+                   "AND recorded_at >= TIMESTAMP_SUB(CURRENT_TIMESTAMP(), INTERVAL 3 DAY)")} \
             if args.write else set()
-        listing = lambda: (gh("/repos/{repo}/actions/workflows/daily_sync.yml/runs?status=completed&per_page=10")  # noqa: E731
-                           or {}).get("workflow_runs") or []
-        targets = [(a, b) for a, b in missed_runs(listing, done, now())]
+        targets = [(a, b) for a, b in missed_runs(lambda: listed_runs(gh, now()), done, now())]
     if not targets:
         _out("no completed sync to bind")
         return 0
     report = []
+    started = now()
     for source, attempt in targets:
+        spent = (now() - started).total_seconds()
+        if spent >= CATCHUP_BUDGET_S:                                   # R6: the whole run fits its job
+            _out("the run's time budget is spent; the rest waits for the next slot")
+            break
+        wait = 0 if args.trigger == "schedule" else int(min(WAIT_MAX_S, CATCHUP_BUDGET_S - spent))
         res = bind(source, attempt, trigger=args.trigger,
-                   provenance=deps.get("provenance") or (lambda s: release.github_provenance(s, http_get=gh)),
+                   provenance=deps.get("provenance") or (lambda s: github_attempt_provenance(s, gh)),
                    inflight=deps.get("inflight") or (lambda: release.github_inflight(http_get=gh)),
-                   read=read, now=now, sleep=deps.get("sleep") or time.sleep)
+                   read=read, now=now, sleep=deps.get("sleep") or time.sleep, wait_s=wait)
         tables = rows_of(res, code_sha=os.getenv("GITHUB_SHA") or "local", recorded=now())
         line = {"published": res["publication_verified"], "reason": res["reason"],
                 "rows": len(tables[TABLE_ROWS]), "binding_id": tables[TABLE_RUNS][0]["binding_id"],
@@ -631,4 +796,7 @@ if __name__ == "__main__":  # pragma: no cover
         sys.exit(main())
     except Stop as exc:
         _out("stopped: " + str(exc))
+        sys.exit(1)
+    except Exception as exc:  # noqa: BLE001 - R6: an API's text can carry row values; only its type is logged
+        _out("stopped: " + type(exc).__name__)
         sys.exit(1)

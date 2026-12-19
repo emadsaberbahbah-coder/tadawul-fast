@@ -60,3 +60,18 @@ Automated runs need the repository Variable `TFB_V6_BIND=on`, which defaults to 
 - the gate, a named run needing its attempt, a read-only main, and the catch-up selection.
 
 All 31 mutations of the guards are killed.
+
+## Review of d0b4c415 (ChatGPT): HOLD R1–R6, fixed
+
+The reviewer's regression file `tests/test_v6_bind_publication_review_d0b4c415.py` (SHA-256 `1e3315c98ec34a3a8271156dda8df8efb3b5da18ccb5993b28e84caa4d507fc9`) is added unchanged. It had 30 failures and 4 passes; all 34 now pass.
+
+| Ruling | Fix |
+|---|---|
+| R1, read-back | The page count column is renamed `row_count` (ROWS is reserved), and every read-back column is quoted. Timestamps are read back as `FORMAT_TIMESTAMP` in UTC. Each value is normalised by its schema type, so the REST strings `"true"`, `"false"` and `"3"` compare equal to Python's values. Every selected field must be present; an absent nullable field does not count as NULL. |
+| R2, attempt identity | The run and the jobs of its current attempt are read from `/actions/runs/{id}/attempts/{n}/jobs`. Each writer leg must be exactly one completed, successful job of this attempt and head, and must run inside the run: core-pages (Commodities_FX and Market_Leaders), global-markets and mutual-funds. Otherwise the result is `ambiguous_attempt`, or `unpublished` on a first attempt. |
+| R3, receipts | Every feed line needs exactly one stamp: the last field, with an explicit offset. Both cockpits' embedded status must be OK. Each page's own `_Status` row must exist exactly once, say OK or PARTIAL_FRESH, name exactly this run, carry an explicit-offset stamp and give the published row count. Every stamp, from the feed line and from the page row, must fall inside its writer leg's interval and never after now. The **whole** evidence (feed-line and page-row text) must stay identical before, between and after the sweeps. |
+| R4, completeness | Each required header (Symbol, Asset Class) must appear exactly once. Data rows must equal the count `_Status` says the sync published. The two complete sweeps are 60 s apart, and the evidence and the writer check are re-read between them. |
+| R5, existing binding | A binding is reused only when exactly one run row exists, its manifest hashes to its `manifest_sha256` and binding id, and the run, page and row tables read back equal to the evidence. Otherwise the run Stops. |
+| R6, operations | The listing pages back 30 hours, at most 10 pages of 100. `writer_active` and `read_failed` stay eligible for retry. Catch-up bindings do not wait, and the whole run keeps a 45-minute budget inside its 60-minute job. An unexpected exception logs only its type. |
+
+Own tests have grown to 62 test cases. Mutations of the round-2 guards were checked: all are killed except `a <= b` on a writer interval, which the stamp-in-interval check already covers.
