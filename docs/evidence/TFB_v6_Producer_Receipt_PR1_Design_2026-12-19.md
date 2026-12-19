@@ -1,0 +1,139 @@
+# Score v6 producer observability: PR1 design (backend receipt, default off)
+
+**Status:** DRAFT for ChatGPT's design review, 19 Dec 2026. No code yet.
+
+This design implements sections 2, 3, 5 (the producer side) and 7 of the frozen contract (`TFB_v6_Producer_Observability_Acceptance_Contract_v1_2026-12-19.md`, SHA-256 `0942755a…`), within the budgets of amendment 1. Every statement about the current code was read at `main` `82b0d404`.
+
+## 1. Where the published rows are made (as read)
+
+- **Route.** `POST /v1/analysis/sheet-rows` is served by `routes/analysis_sheet_rows.py` 4.9.0. `_analysis_sheet_rows_impl` wraps `_analysis_sheet_rows_impl_core`, then applies the opt-in compact shape. Its emergency fallback builds a schema-shaped envelope.
+- **Candidates.** `_impl_core` asks three candidates in turn:
+  - `routes.advanced_analysis._run_advanced_sheet_rows_impl` (root);
+  - `routes.advanced_sheet_rows._run_advanced_sheet_rows_impl` (advanced);
+  - the core adapter.
+
+  `_pick_best_payload` keeps the best of them by `_payload_quality_score`. If none is usable, the route falls back to the engine's instrument mode, and then to fail-soft rows. The envelope's `meta` records `best_source`, `preferred_order` and `dispatch`.
+- **Envelope.** `_payload_envelope` and `_normalize_external_payload` project every row to the page contract (115 keys on the market pages) and then build `row_objects`, `rows_matrix`, the display copies and `meta`. The sync consumes `headers` and `rows_matrix`.
+- **The scorer.** It is called at one place: `core/data_engine_v2.py` `_compute_scores_canonical_first(row)` calls `core.scoring.compute_scores(row)`. If that is unavailable or fails, `_compute_scores_local_fallback(row)` runs, which is a substitute scorer. The F-7 settlement (`_f7_settle_pass`) calls `_compute_scores_canonical_first` again for each pass, with `_f7_settlement_active` set.
+- **Caches.** Scored rows are cached per symbol for 30 s (`MultiLevelCache`; the cache hit returns the same dict) behind a single-flight factory. They are also copied into page and symbol snapshots, which later paths may restore. Within one request, the three candidates usually share the scoring of the first one through that cache.
+
+## 2. What PR1 adds
+
+### 2.1 New module `core/producer_receipt.py`
+
+Nothing in this module runs unless a request opts in, apart from the constants computed at import.
+
+- **Flags.**
+  - `TFB_PRODUCER_RECEIPTS` (off | on, default off).
+  - The key, from `TFB_PRODUCER_RECEIPT_KEY` (secret, at least 32 bytes; the owner sets it later).
+  - The key id, from `TFB_PRODUCER_RECEIPT_KEY_ID` (not secret).
+  - `TFB_PRODUCER_PROVENANCE` (off | on, default off), for the cache stamps in 2.3.
+- **E1, worker identity.**
+  - `RENDER_INSTANCE_ID`, `RENDER_SERVICE_ID`, `RENDER_GIT_COMMIT`, `RENDER_GIT_BRANCH`.
+  - The worker pid.
+  - The worker boot time (the same import-time stamp `main.py` already keeps).
+  - A per-process random worker token, so two workers can never be confused.
+- **E2, the scorer.**
+  - `core.scoring.__version__`.
+  - The SHA-256 and the git blob id of `core/scoring.py`'s bytes as loaded, read once at import from the module's own file.
+  - A flag for whether they equal the registered baseline: 5.12.0, commit `167307a7…`, its blob id pinned in the module.
+- **Effective configuration.** An explicit allowlist of non-secret settings, each with its resolved value or default, and its SHA-256:
+  - the `SCORING_*` names `core/scoring.py` reads;
+  - `TFB_SCORING_*`, `TFB_SCORE_ROI_SOFTCAP`, `TFB_LABEL_TRUTH`;
+  - `TFB_FLOW_SCORE[_WEIGHT]`, `TFB_CANDLE_STRUCTURE_MOMENTUM[_WEIGHT]`;
+  - the settlement names `TFB_SCORING_SETTLE` and `TFB_SETTLE_UNRESOLVED`;
+  - the engine names that change scoring inputs (forecast tuple, sanitize-primary, label truth).
+
+  The list is pinned in code and in a test. A name outside it never enters a receipt.
+- **Source manifest.** The SHA-256 of each module's bytes as loaded: the scorer, the engine, the analysis route, the two candidate routes, the core adapter, the insights builder and `core/producer_receipt.py` itself. The manifest has its own digest.
+- **Collector.** A `ContextVar`. It is set only for an opted-in request and reset in `finally`. Every hook below reads it first, and does nothing when it is unset.
+- **Canonical form.** JSON with sorted keys, compact separators, `ensure_ascii=True`, no NaN or infinity (after the route's own `_json_safe`), and integers and floats as Python writes them. One function makes it, and the receipt and every digest use it.
+- **Signing.** HMAC-SHA256 over the canonical bytes of the whole receipt except the signature field, with the key id named. The signed content is exactly the E4 set of the contract.
+- **Builder.** It takes the final envelope (after compaction, when asked) and the collector, and returns the receipt or a failure code. It never raises into the route.
+
+### 2.2 Route (`routes/analysis_sheet_rows.py`)
+
+- **Opt-in.** Request header `X-TFB-Producer-Receipt: v1`, plus `X-TFB-Receipt-Context`: base64url of canonical JSON, at most 4 KiB. The context carries:
+  - run id, run attempt, workflow head;
+  - writer leg, recovery cycle;
+  - page;
+  - the ordered request digest (the SHA-256 of the canonical request body);
+  - batch ordinal, transport attempt;
+  - client nonce, client time.
+
+  The server recomputes the request digest. If the header is absent, or the flag is off, or there is no key, nothing at all changes. The opt-in header without a usable flag, key or context gives only `meta.producer_receipt_status` (`disabled`, `no_key` or `context_invalid`), and the response is otherwise unchanged.
+- **The only route change.** In `_analysis_sheet_rows_impl`:
+  1. Set the collector, then record the batch start time in UTC microseconds.
+  2. Call the existing core, unchanged.
+  3. Apply the existing compaction.
+  4. Build the receipt from that final envelope, and record the finish time.
+  5. Add `meta.producer_receipt` and `meta.producer_receipt_status`.
+
+  The emergency fallback is covered the same way. No candidate, selection, tie-break, fallback, timeout or projection code changes.
+
+### 2.3 Engine hooks (`core/data_engine_v2.py`)
+
+Each hook is guarded by the collector or by the provenance flag. When both are unset, each is one context-variable read.
+
+1. **In `_compute_scores_canonical_first`.**
+   - If a collector is set, the hook first captures a JSON-safe copy of the row exactly as the scorer receives it, with its digest. After the call it records:
+     - the scorer path: canonical, local fallback, or failed;
+     - the output patch digest;
+     - the settlement state (`_f7_settlement_active` and its pass);
+     - the horizon and the effective weights the scorer used (`detect_horizon`, `get_weights_for_horizon`, with the same settings);
+     - the time.
+   - If the provenance flag is on, the hook also stamps the row with `_meta_scoring_provenance`. The stamp holds the worker token, scorer digest, configuration digest, input digest, pass and time, in about 1 KiB. The `_meta_` prefix is one the route already strips, and projection drops it anyway.
+2. **The cache-hit return in `_get_enriched_quote_impl`.** If a collector is set, it records a cache hit for the symbol, with the row's stamp or `unstamped`.
+3. **The snapshot restore paths.** The same: a restore event, with the restored row's stamp or `unstamped`.
+
+### 2.4 Receipt content (the E4 set)
+
+| Part | Content |
+|---|---|
+| Header | Receipt version, receipt id (uuid4), key id, server nonce, the client context as received and verified, and the batch start and finish times |
+| E1 | As 2.1, for the whole batch |
+| E2 | The scorer version, digest, blob id and baseline flag; the configuration manifest and its digest; the source manifest and its digest |
+| Selection | `dispatch`, `best_source`, `preferred_order` and status, all read from the final envelope's `meta` |
+| Output | Digests of `headers`, `keys`, `rows_matrix` (the typed cells, as returned) and `row_objects`; row count; and `consistent`: each `row_objects` row projected to `keys` equals its `rows_matrix` row. A mismatch is recorded, and qualification fails |
+| Rows | For each published row: its ordinal, symbol, the digest of its own cells, and E3 as published (`horizon_days`, `invest_period_label`, `top_factors`, `overall_score_raw`, `overall_penalty_factor`, recommendation and scoring sources, `scoring_schema_version`, `opportunity_source`, `forecast_source`, `data_provider`, `provider_secondary`, `last_updated_utc`, `row_source`, the parsed `scoring_settlement` from `scoring_errors`, and the acquisition and settlement tags in `warnings`) |
+| Row provenance | The row's scoring events in this request, its cache hit or restore with its stamp, and a classification: `scored_here`, `cached_stamped`, `cached_unstamped`, `substitute_scorer`, `fallback_row` or `no_event` |
+| Inputs | Each input digest with its canonical input record: the replayable record for the rows scored in this request. A cached row names its stamp's input digest, which must be found in an earlier stored receipt |
+| Coverage | Counts for each classification. `scorer_verifiable` is TRUE only if every published row is `scored_here` or `cached_stamped` by the registered scorer and configuration, with no conflict |
+| Signature | HMAC-SHA256 |
+
+The producer never sets `scorer_verified`. B1.1 (PR3) decides that from stored receipts, against all four pages, before duplicate reconciliation, as section 6 of the contract requires.
+
+### 2.5 Common-vintage scope in PR1
+
+PR1 keeps, for each row:
+- the scorer's actual input record, which is replayable through the pinned scorer;
+- the acquisition fields the engine already holds: provider, secondary provider, `last_updated_utc`, and the acquisition and cache tags.
+
+It does not yet keep the original acquisition and availability time for each input group (price, fundamentals, estimates, targets), nor fiscal period, units and adjustment basis for each group. These are written as explicitly `unavailable`.
+
+Recording them takes provider-level changes, so I propose a separate **PR1b** after PR1 and before B2. `common_vintage_verified` stays NULL until then, as the contract already requires.
+
+## 3. Failure behaviour
+
+- Any receipt error is caught. The response goes out without a receipt and with `producer_receipt_status = failed:<class>`. Nothing else changes, and no content is logged.
+- A receipt larger than 512 KiB is not sent; its status reads `oversize`.
+- A missing receipt, a failed signature or an invalid context means the sync records an unsuccessful transport (PR2), and qualification fails closed.
+
+## 4. Out of scope for PR1
+
+- The sync transport and the private tables (PR2).
+- B1.1 verification (PR3).
+- PR1b.
+- The B2 protocol.
+- Any flag turned on, any secret, any deploy.
+
+## 5. Tests
+
+PR1 must pass the registered identity tests (`TFB_v6_Producer_Observability_Identity_Tests_v1_2026-12-19.md`). These are the golden responses recorded from `main` before PR1, plus the engine identity checks. It must also pass its own unit tests and a mutation check of every guard.
+
+## 6. Questions for the reviewer
+
+1. Is attaching the receipt in `_analysis_sheet_rows_impl`, after compaction, the right place for "the actual selected result after normalization and projection"?
+2. Is the cache-and-restore treatment acceptable, given the 30 s cache, single flight and snapshots? Unstamped means unverifiable. The provenance stamp is a separate research flag, internal and stripped, at about 1 KiB a row.
+3. Is it acceptable to defer the per-group acquisition times to PR1b, with `common_vintage_verified` NULL until then?
+4. Is the opt-in-without-flag behaviour right: only a status key, response otherwise unchanged?
