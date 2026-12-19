@@ -4,10 +4,12 @@
 # ============================================================================
 # VERSION 1.1.211 (2026-12-19) -- SCORE V6 PRODUCER OBSERVABILITY: IDENTITY BASELINE
 #
-# v1.1.211: run tests/test_v6_receipt_identity_golden.py with the research suites
-# (the registered identity baseline of the frozen producer-observability contract:
-# 45 golden responses of routes/analysis_sheet_rows.py recorded before PR1, every
-# dispatch path on the four market pages and Top 10; no production code changes).
+# v1.1.211: run tests/test_v6_receipt_identity_golden.py in the route lane, after
+# tests/test_analysis_compact_shape.py (the registered identity baseline of the
+# frozen producer-observability contract: 45 golden responses of
+# routes/analysis_sheet_rows.py recorded before PR1, every dispatch path on the
+# four market pages and Top 10; it needs FastAPI, which the lean lane does not
+# install). It is also collected by the whole-suite job. No production code changes.
 # v1.1.210: run tests/test_portfolio_evidence_v104.py and the outside review's
 # regression files tests/test_portfolio_evidence_review_573aa119.py (its adapter
 # passes the frozen discrepancies and decision records, under the reviewer's
@@ -2291,7 +2293,6 @@ jobs:
             tests/test_v6_bind_publication_review_d0b4c415.py \
             tests/test_v6_bind_publication_review_e3543e8d.py \
             tests/test_v6_bind_publication_review_86074c47.py \
-            tests/test_v6_receipt_identity_golden.py \
             tests/test_paper_recommendations.py \
             tests/test_paper_recommendations_review.py \
             tests/test_paper_lifecycle_45b.py \
@@ -2699,6 +2700,7 @@ jobs:
             tests/test_margin_unit_cache_contract.py \
             tests/test_analysis_fallback_publication.py \
             tests/test_analysis_compact_shape.py \
+            tests/test_v6_receipt_identity_golden.py \
             tests/test_refresh_v1200_failed_ledger.py \
             tests/test_refresh_v1210_reformat_resume.py \
             tests/test_reviewed_instrument_classes.py \

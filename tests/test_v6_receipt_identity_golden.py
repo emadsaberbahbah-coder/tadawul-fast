@@ -171,6 +171,9 @@ def run_case(case: str, page: str, monkeypatch: Any, extra_body: Optional[Dict[s
         return (Engine(), "synthetic-offline") if engine_present else (None, "none")
 
     clock = _Clock()
+    # The route's CORE_ENGINE_SOURCE is a module global the real _get_engine rewrites (other tests in the whole
+    # suite call it); the emergency fallback writes it into meta, so it is pinned to its import-time value.
+    monkeypatch.setattr(route, "CORE_ENGINE_SOURCE", "unresolved")
     monkeypatch.setattr(route, "_proxy_callable", proxy)
     monkeypatch.setattr(route, "_call_core_sheet_rows_best_effort", adapter_call)
     monkeypatch.setattr(route, "_get_engine", engine_binding)

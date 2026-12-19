@@ -22,7 +22,7 @@ Before PR1, a harness records golden responses from `main` at `82b0d404`. It cal
 
 Each case is run on the four market pages and Top 10, with a 25-symbol batch built from the production batch shape: 115 columns, mixed asset classes, a settlement tag, a fallback row and a duplicate symbol.
 
-The golden responses are pinned as the SHA-256 of each canonical response (sorted keys, compact separators, ASCII) in `tests/test_v6_receipt_identity_golden.py`: 45 digests, one for each case on each page. The harness is stable across hash seeds and test orders. A golden response is up to about 0.8 MB, so the responses themselves are not committed. PR1 may not change the harness or the digests.
+The golden responses are pinned as the SHA-256 of each canonical response (sorted keys, compact separators, ASCII) in `tests/test_v6_receipt_identity_golden.py`: 45 digests, one for each case on each page. The harness is stable across hash seeds and test orders, including the whole suite (it pins the route's `CORE_ENGINE_SOURCE` module global, which other tests rewrite and the emergency fallback writes into `meta`). A golden response is up to about 0.8 MB, so the responses themselves are not committed. PR1 may not change the harness or the digests.
 
 ## The tests
 
