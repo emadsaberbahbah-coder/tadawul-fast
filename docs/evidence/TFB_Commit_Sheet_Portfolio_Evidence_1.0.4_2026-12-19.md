@@ -151,6 +151,24 @@ Four survivors are equivalent:
 - the live venue map in forward replays (forward holdings always carry a frozen venue);
 - an unexecutable pick under a price dispute (a price dispute needs two valid opens).
 
+## Review of a1859e8b (ChatGPT, HOLD with five items)
+
+The reviewer's file `tests/test_portfolio_evidence_review_a1859e8b.py` (SHA-256 `510ccefa9ef4fa05a43d7267c3e3d0010fd1588ba1dff2e1f1164654eb8f3eb7` as delivered) had 9 failures and 8 passes. All 17 now pass, unmodified: no adapter was needed. The earlier review files also all pass: 573aa119 26/26, 86899234 20/20 and 25c90b1f 22/22.
+
+| Item | Fix |
+|---|---|
+| 1. Ownership bound to the decision | A decided window reads ownership as it was on record by the terminal formation close. An owner row first frozen later never decides the window, whatever session it is about, the terminal ones included; each code keeps its last owner on record. A later ownership change is counted in `late_discoveries["owners"]` for the audit. The owners on record by the close, each with its issuer and clock, are bound to the decision record as `owners` and `owners_sha256`. A lost, altered or re-timed owner row, or a whole batch with its receipt, stops every later run |
+| 2. The decision and its originating run | `check_decision_origin()` runs in `main()` before anything is computed. A committed run that reported a decision needs that record, so a lost row or table never lets a later run decide again. A record needs its originating run row, made at the record's clock and reporting it, so an orphan stops. Any committed run reporting another decision clock also stops. The claims come from `sql_decision_claims()`, which projects the reported clock from each run's report |
+| 3. Restoration at an execution open | Open validity is checked before an execution open restores a provisional or locked holding to normal, so the dispute is no longer lost to the reset |
+| 4. Revised events | A revision of kind or amount, like a withdrawal, needs the actual aligned predecessor pair: the event session and its predecessor exchange session, each with a close and an adjusted close. A live event computed against an older bar is unavailable evidence, never a revision |
+| 5. Ineligible purchases | An unexecutable pick is disputed only where an executable open could have filled it. Its code must still belong to the formation's issuer. Nothing that does not depend on the open may exclude it: an issuer or code already held, a full book, or a full sector (for example after a failed exit) |
+
+New own tests: 26, for 125 in `tests/test_portfolio_evidence_v104.py`. Three existing own tests now supply a complete live price pair or the new record fields, because of items 1 and 4.
+
+All evidence suites: 427 passed locally. CI-reading suites: 2844 passed, 6 skipped.
+
+Mutation checks on this round: 28 guards mutated, 27 killed. One survivor is equivalent: for a code first owned after the lock, the view uses its own frozen rows rather than leaving the code out. Leaving it out falls back to the same run's episodes, which wrote those rows. Such a code is first listed at the terminal formation, whose purchases execute after the window.
+
 ## Not changed
 
 - No forward activation; the calendar guard still refuses until the 2029 NYSE calendar is published.
