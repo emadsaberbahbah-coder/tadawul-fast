@@ -54,7 +54,11 @@ v1.0.3 (2026-12-19)  Before any forward activation (the scope ChatGPT approved o
                      every forward session is frozen at first sight in its own append-only table
                      (portfolio_evidence_ownership), priced session or not, and continuity reads that session's frozen
                      owner before any current episode - a later bar never decides an earlier owner, and an owner row
-                     without an issuer stops the run;
+                     without an issuer stops the run. Review of 4616d91d: owners are verified before anything else
+                     (each batch against its run's receipt in portfolio_evidence_ownership_runs: count, digest,
+                     coverage; the complete rectangle of codes over the frozen sessions; every frozen member agreeing
+                     with its session's owner), published with their receipt before any dependent frozen record, and a
+                     session frozen now takes its issuers from the frozen owners;
                      R2 the membership digest authenticates recorded_at and known_at (UTC microseconds); R3 each period
                      records its session calendar and the window needs exactly those daily dates at both cost levels;
                      R4 the C-2 shadow selection has no side effects; an unavailable stress result is reported as
@@ -114,6 +118,7 @@ T_SESSIONS = "portfolio_evidence_sessions"
 T_BARS = "portfolio_evidence_bars"
 T_EVENTS = "portfolio_evidence_events"
 T_OWNERS = "portfolio_evidence_ownership"
+T_OWNER_RUNS = "portfolio_evidence_ownership_runs"
 T_DAILY = "portfolio_evidence_daily"
 T_TRADES = "portfolio_evidence_trades"
 T_WEEKLY = "portfolio_evidence_weekly"
@@ -181,6 +186,15 @@ SCHEMA_OWNERS = [_f("symbol", _S, "REQUIRED", "the code"), _f("date", _D, "REQUI
                  _f("issuer", _S, "REQUIRED", "the issuer the code belonged to on that session"),
                  _f("issuer_basis", _S, "REQUIRED", "security_id or code-level"),
                  _f("recorded_run", _S, "REQUIRED", "the run"), _f("recorded_on", _T, "REQUIRED", "when frozen")]
+# 1.0.3 (R2 of the review of 4616d91d): one receipt a run that froze owners, written after its owner rows and before
+# any membership, session, bar or event row; a reader verifies every batch against its receipt
+SCHEMA_OWNER_RUNS = [_f("recorded_run", _S, "REQUIRED", "the run that froze the owners"),
+                     _f("owners", _I, "REQUIRED", "owner rows of that run"),
+                     _f("owners_sha256", _S, "REQUIRED", "SHA-256 of those rows"),
+                     _f("coverage_from", _D, "REQUIRED", "the first session covered"),
+                     _f("coverage_to", _D, "REQUIRED", "the last session covered"),
+                     _f("codes", _I, "REQUIRED", "codes covered"),
+                     _f("recorded_on", _T, "REQUIRED", "when frozen")]
 SCHEMA_EVENTS = [_f("symbol", _S, "REQUIRED", "the code"), _f("date", _D, "REQUIRED", "the ex-date or event date"),
                  _f("kind", _S, "REQUIRED", "dividend or corporate_action"), _f("gross", _F, "NULLABLE", "gross dividend a share"),
                  _f("factor", _F, "NULLABLE", "the implied factor that marked a corporate action"),
@@ -225,6 +239,7 @@ SPECS = {
     T_BARS: (SCHEMA_BARS, None, ["symbol", "date"], "Portfolio evidence: forward bars frozen at first sight; append-only"),
     T_EVENTS: (SCHEMA_EVENTS, None, ["symbol", "date"], "Portfolio evidence: dividend and corporate-action events frozen at first sight; append-only"),
     T_OWNERS: (SCHEMA_OWNERS, None, ["symbol", "date"], "Portfolio evidence: each code's owner on each forward session, frozen at first sight; append-only"),
+    T_OWNER_RUNS: (SCHEMA_OWNER_RUNS, None, ["recorded_run"], "Portfolio evidence: one receipt a run that froze owners (count, digest, coverage); append-only"),
     T_DAILY: (SCHEMA_DAILY, None, ["run", "arm"], "Portfolio evidence: daily wealth by run, period, arm and cost level; append-only"),
     T_TRADES: (SCHEMA_TRADES, None, ["run", "arm"], "Portfolio evidence: holdings by run, period and arm; append-only"),
     T_WEEKLY: (SCHEMA_WEEKLY, None, ["run", "arm"], "Portfolio evidence: weekly returns by run, period and arm; append-only"),
@@ -1221,8 +1236,11 @@ FROZEN_COLS = {
                 "target_upside_pp, sector, record_id, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_at, 'UTC') AS recorded_at, "
                 "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', known_at, 'UTC') AS known_at, recorded_run"),
     T_BARS: "symbol, CAST(date AS STRING) AS date, open, close, volume, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on",
-    T_OWNERS: "symbol, CAST(date AS STRING) AS date, issuer, issuer_basis, "
+    T_OWNERS: "symbol, CAST(date AS STRING) AS date, issuer, issuer_basis, recorded_run, "
               "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on",
+    T_OWNER_RUNS: "recorded_run, owners, owners_sha256, CAST(coverage_from AS STRING) AS coverage_from, "
+                  "CAST(coverage_to AS STRING) AS coverage_to, codes, "
+                  "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on",
     T_EVENTS: "symbol, CAST(date AS STRING) AS date, kind, gross, factor, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on"}
 
 
@@ -1242,6 +1260,61 @@ def member_line(m: Dict[str, Any]) -> str:
 
 def members_digest(rows: Iterable[Dict[str, Any]]) -> str:
     return sha_text("\n".join(sorted(member_line(r) for r in rows)))
+
+
+def owners_digest(rows: Iterable[Dict[str, Any]]) -> str:
+    return sha_text("\n".join(sorted("|".join([str(r["symbol"]).upper(), str(r["date"])[:10], str(r.get("issuer")),
+                                               str(r.get("issuer_basis"))]) for r in rows)))
+
+
+def owner_receipt(rows: Sequence[Dict[str, Any]], run: str, stamp: str) -> Dict[str, Any]:
+    days = sorted(str(r["date"])[:10] for r in rows)
+    return {"recorded_run": run, "owners": len(rows), "owners_sha256": owners_digest(rows), "coverage_from": days[0],
+            "coverage_to": days[-1], "codes": len({str(r["symbol"]).upper() for r in rows}), "recorded_on": stamp}
+
+
+def verify_owners(rows: Sequence[Dict[str, Any]], receipts: Sequence[Dict[str, Any]], sessions: Sequence[str],
+                  frozen: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Dict[str, Any]]:
+    """1.0.3 (R2 of the review of 4616d91d): the frozen owners, verified - every batch matches its run's receipt
+    (count, digest, coverage), no batch lacks one, no (code, session) is frozen twice, the owners form the complete
+    rectangle of their codes over every forward session up to the last one covered (a missing, altered or
+    interrupted publication stops), and every frozen member's issuer agrees with that session's owner."""
+    by_run: Dict[str, List[Dict[str, Any]]] = {}
+    for r in rows:
+        if r.get("issuer") in (None, "") or r.get("issuer_basis") in (None, ""):
+            raise Stop("the frozen ownership evidence is incomplete (an owner without an issuer)")
+        by_run.setdefault(str(r.get("recorded_run")), []).append(r)
+    seen_runs: Set[str] = set()
+    for rc in receipts:
+        run = str(rc["recorded_run"])
+        if run in seen_runs:
+            raise Stop("an ownership receipt was written twice")
+        seen_runs.add(run)
+        got = by_run.get(run, [])
+        if len(got) != int(rc["owners"]) or owners_digest(got) != str(rc["owners_sha256"]) or (got and (
+                min(str(r["date"])[:10] for r in got) != str(rc["coverage_from"])[:10]
+                or max(str(r["date"])[:10] for r in got) != str(rc["coverage_to"])[:10])):
+            raise Stop("a frozen ownership batch does not match its receipt (interrupted or altered publication)")
+    if set(by_run) - seen_runs:
+        raise Stop("frozen ownership rows without a receipt (interrupted publication)")
+    out: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for r in rows:
+        key = (str(r["symbol"]).upper(), str(r["date"])[:10])
+        if key in out:
+            raise Stop("a code's owner was frozen twice for one session")
+        out[key] = r
+    if out:
+        last = max(d for _c, d in out)
+        days = [d for d in sessions if FREEZE_FROM <= d <= last]
+        codes = {c for c, _d in out}
+        if any((c, d) not in out for c in codes for d in days):
+            raise Stop("the frozen ownership evidence is missing for a frozen interval")
+    for s_, m in frozen.items():
+        for sym, v in m["names"].items():
+            o = out.get((sym, s_))
+            if o is None or (str(o["issuer"]), str(o["issuer_basis"])) != (str(v.get("issuer")), str(v.get("issuer_basis"))):
+                raise Stop("a frozen member's issuer conflicts with, or lacks, that session's frozen owner")
+    return out
 
 
 def read_frozen(sess_rows: Sequence[Dict[str, Any]], mem_rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
@@ -1292,7 +1365,7 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
             sectors: Dict[str, str], regime_live: Dict[str, str], venues: Dict[str, str], episodes: Sequence[Dict[str, Any]],
             frozen: Dict[str, Dict[str, Any]], frozen_bars: Sequence[Dict[str, Any]], frozen_events: Sequence[Dict[str, Any]],
             cal: Calendar, vintage: str, now: _dt.datetime, forward_enabled: bool = False,
-            frozen_owners: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
+            frozen_owners: Sequence[Dict[str, Any]] = (), owner_receipts: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """Everything one run decides, from its inputs. Pure: no I/O. With the forward record switched off (the config;
     it needs the pre-open research capture and the event archive) nothing is frozen and only the history is kept."""
     spy_dates = [str(r["date"])[:10] for r in live_bars if str(r["symbol"]).upper() == SPY and (_num(r.get("close")) or 0) > 0]
@@ -1303,13 +1376,17 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
     if vintage != HISTORY_VINTAGE:                       # 1.0.3 (R4): the history is never re-read under the forward rule
         hist, _ = assign(records, sessions, cal, snaps_ts, HISTORY_VINTAGE)
         live = {s: v for s, v in live.items() if s >= FREEZE_FROM} | {s: v for s, v in hist.items() if s < FREEZE_FROM}
+    # 1.0.3 (R1/R2 of the review of 4616d91d): the frozen owners are verified first, and a session frozen now takes
+    # each code's issuer from that session's frozen owner where one exists - ownership before membership and ranking
+    fz_own = verify_owners(frozen_owners, owner_receipts, sessions, {s: m for s, m in frozen.items() if s >= FREEZE_FROM})
     # the lists: live before FREEZE_FROM (the history); frozen rows from it, frozen now once a window has closed
     new_frozen: Dict[str, Dict[str, Any]] = {}
     for s in sessions:
         if forward_enabled and s >= FREEZE_FROM and s in win and win[s][1] <= now and s not in frozen and s in live:
             names = {}
             for sym, v in live[s]["names"].items():
-                iss, basis = issuer_of(sym, s, episodes)
+                o = fz_own.get((sym, s))
+                iss, basis = (str(o["issuer"]), str(o["issuer_basis"])) if o else issuer_of(sym, s, episodes)
                 names[sym] = dict(v, sector=sectors.get(sym) or "Unknown", issuer=iss, issuer_basis=basis)
             latest_per_issuer(names)                           # 1.0.3 (R1): each issuer as its latest capture says
             rank_c2(names)                                     # 1.0.3: C-2 again, now one place per verified issuer
@@ -1333,9 +1410,6 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
                 and FREEZE_FROM <= str(r["date"])[:10] <= sessions[-1] and (str(r["symbol"]).upper(), str(r["date"])[:10]) not in fz_bars]
     # 1.0.3 (R1 of the reviews of ed5ef6d9 and e28b567d): every code's owner on every forward session is frozen at
     # first sight, independently of prices; a replay reads that evidence and never re-derives it from a later mapping
-    fz_own = first_seen(frozen_owners)
-    if any(r.get("issuer") in (None, "") or r.get("issuer_basis") in (None, "") for r in fz_own.values()):
-        raise Stop("the frozen ownership evidence is incomplete (an owner without an issuer)")
     new_owners = [{"symbol": sym, "date": d, **dict(zip(("issuer", "issuer_basis"), issuer_of(sym, d, episodes)))}
                   for d in sessions if forward_enabled and d >= FREEZE_FROM
                   for sym in sorted(universe - {SPY}) if (sym, d) not in fz_own]
@@ -1577,8 +1651,10 @@ def freeze_rows(res: Dict[str, Any], run: str, stamp: str, vintage: str) -> Dict
              "close": _num(r.get("close")), "volume": _num(r.get("volume")), "recorded_run": run, "recorded_on": stamp}
             for r in res["new_bars"]]
     owners = [dict(o, recorded_run=run, recorded_on=stamp) for o in res.get("new_owners", [])]
+    receipts = [owner_receipt(owners, run, stamp)] if owners else []
     events = [dict(e, recorded_run=run, recorded_on=stamp) for e in res["new_events"]]
-    return {"members": members, "sessions": sessions, "bars": bars, "events": events, "owners": owners}
+    return {"members": members, "sessions": sessions, "bars": bars, "events": events, "owners": owners,
+            "owner_receipts": receipts}
 
 
 # --------------------------------------------------------------------- the run
@@ -1641,6 +1717,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
             frozen = read_frozen(query(sql_frozen(project, dataset, T_SESSIONS)), query(sql_frozen(project, dataset, T_MEMBERS)))
         frozen_bars = query(sql_frozen(project, dataset, T_BARS)) if present(T_BARS) else []
         frozen_owners = query(sql_frozen(project, dataset, T_OWNERS)) if present(T_OWNERS) else []
+        owner_receipts = query(sql_frozen(project, dataset, T_OWNER_RUNS)) if present(T_OWNER_RUNS) else []
         frozen_events = query(sql_frozen(project, dataset, T_EVENTS)) if present(T_EVENTS) else []
         symbols = sorted({str(r["symbol"]).upper() for r in records} | {s for m in frozen.values() for s in m["names"]})
         live_bars = query(sql_bars(project, dataset, "2026-07-01", symbols))
@@ -1651,7 +1728,8 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         episodes = query(sql_issuers(project, dataset)) if present("research_security_episodes") else []
         now = now_fn().astimezone(UTC)
         res = compute(records, snapshots, live_bars, sectors, regime, venues, episodes, frozen, frozen_bars,
-                      frozen_events, cal, vintage, now, forward_enabled, frozen_owners=frozen_owners)
+                      frozen_events, cal, vintage, now, forward_enabled, frozen_owners=frozen_owners,
+                      owner_receipts=owner_receipts)
         rep = report_of(res)
         rep.update({"decided_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "config_sha256": cfg_sha, "script_version": __version__,
                     "vintage": vintage})
@@ -1680,13 +1758,14 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
 
 def write(session: Any, project: str, dataset: str, location: str, res: Dict[str, Any], text: str,
           inputs: Dict[str, Any], now: _dt.datetime, cfg_sha: str, vintage: str) -> None:
-    """Members before their session rows; frozen bars and events; the books; the run row last."""
+    """Owners and their receipt first; members before their session rows; frozen bars and events; the books; the run
+    row last."""
     run = "pe-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     stamp = _iso(now)
     run_id = rh._env("GITHUB_RUN_ID")
     fz = freeze_rows(res, run, stamp, vintage)
     for table, spec in SPECS.items():
-        if table in (T_MEMBERS, T_SESSIONS, T_BARS, T_EVENTS, T_OWNERS) and "forward" not in res["periods"]:
+        if table in (T_MEMBERS, T_SESSIONS, T_BARS, T_EVENTS, T_OWNERS, T_OWNER_RUNS) and "forward" not in res["periods"]:
             continue                                                     # nothing is frozen while the forward record is held
         asd.ensure_table(session, project, dataset, table, spec=spec)
 
@@ -1694,11 +1773,12 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
         if rows:
             asd.load(session, project, dataset, location, table, None, rows, run_id, schema=schema, disposition="WRITE_APPEND")
 
+    load(T_OWNERS, fz["owners"], SCHEMA_OWNERS)               # 1.0.3 (R2): ownership and its receipt come first
+    load(T_OWNER_RUNS, fz["owner_receipts"], SCHEMA_OWNER_RUNS)
     load(T_MEMBERS, fz["members"], SCHEMA_MEMBERS)
     load(T_SESSIONS, fz["sessions"], SCHEMA_SESSIONS)
     load(T_BARS, fz["bars"], SCHEMA_BARS)
     load(T_EVENTS, fz["events"], SCHEMA_EVENTS)
-    load(T_OWNERS, fz["owners"], SCHEMA_OWNERS)
     rows = rows_for(res, run)
     load(T_DAILY, rows["daily"], SCHEMA_DAILY)
     load(T_TRADES, rows["trades"], SCHEMA_TRADES)

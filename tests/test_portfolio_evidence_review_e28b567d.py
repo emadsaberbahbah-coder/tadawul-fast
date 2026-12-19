@@ -42,7 +42,9 @@ def _run(*, end=PRIOR, changed=True, calls_after=True, mapping="original",
                       mem, saved["bars"] if saved else [], saved["events"] if saved else [],
                       tp.CAL, "pre_open_snapshot", now, forward_enabled=True,
                       # ADAPTED by Claude at 1.0.3 under the reviewer's permission: the separate ownership store
-                      frozen_owners=saved["owners"] if saved else [])
+                      # and its receipts (passed through, never resealed)
+                      frozen_owners=saved["owners"] if saved else [],
+                      owner_receipts=saved["owner_receipts"] if saved else [])
 
 
 def _save(res):

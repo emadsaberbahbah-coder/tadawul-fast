@@ -76,12 +76,23 @@ The reviewer approved one plumbing adaptation, which is made in three places: it
 | R1, ownership without look-ahead | Bars no longer carry identity. A new append-only table, `portfolio_evidence_ownership` (symbol, date, issuer, issuer_basis; not yet created), freezes at first sight the owner of every code of the forward universe on every forward session, whether or not that session has a price. Continuity reads exactly that session's frozen owner, with no carry-over and no dependence on any later bar. The current episodes are read only for sessions not yet frozen. A frozen owner row without an issuer stops the run. Missing-price sessions stay missing in the price series, and an unchanged issuer still gets the registered missing-price haircut |
 | R2, summary | `summary()` shows an unavailable stress result as "unavailable" instead of failing to format it |
 
+## Review of 4616d91d (ChatGPT): HOLD R1–R2, fixed
+
+The reviewer's file `tests/test_portfolio_evidence_review_4616d91d.py` (SHA-256 `278c876d09d7929b7e97428d5e8ff391b08cc0071d68015658d1cf3ac1dc6466`) is added unchanged. It had 10 failures and 5 passes; all 15 now pass.
+
+As approved, plumbing alone carries the new receipts through the earlier adapters, never resealing: the e28b567d `_run()`, the 1570df7b `_compute()` (optional `receipts`), the ed5ef6d9 replay, and the frozen replays in 1570df7b, 98d98010 and the original suite. All assertions are unchanged.
+
+| Ruling | Fix |
+|---|---|
+| R1, ownership before membership | `verify_owners()` runs first in `compute()`. A session frozen now takes each code's issuer from that session's frozen owner where one exists, so a later mapping cannot re-own a code whose owner was frozen before its membership. Ranking follows |
+| R2, ownership publication | `write()` loads the owners and then their receipt (`portfolio_evidence_ownership_runs`: run, count, digest, coverage, codes) before any membership, session, bar or event row. A reader stops on any of the following: a batch that differs from its receipt; rows without a receipt; a receipt written twice; a code frozen twice for a session; a gap in the rectangle of codes over every forward session up to the last one covered; or a frozen member whose issuer lacks, or conflicts with, its session's owner. New sessions and newly introduced codes still extend the coverage |
+
 ## Item 5: ruled on 19 Dec, built in 1.0.4
 
 ChatGPT defined two vetoes on 19 Dec: the scenario matrix (Primary D1/D1, Optimistic D0/D0, Pessimistic D2/D2, and Adverse veto C-3 D2 against C-2 D0, each against C-3's matched book) and the material corporate-action discrepancy. Each scenario is a full independent replay that must meet the primary thresholds; the doubled-cost tests apply to D1 only. Both vetoes are to be recorded in a dated, hash-pinned config amendment before 8 Jan 2027. That work is a separate version, 1.0.4, so that this one stays reviewable.
 
 ## Tests
 
-- **`tests/test_portfolio_evidence_v103.py`** (new, 38 tests) covers each item: C-2 places and selection slots by issuer, the frozen-session re-rank, the calendar guard (unit and main), the look-ahead invariance, target capture times (unit, SQL and both vintages), the session maps, and the queue at the cutoff.
+- **`tests/test_portfolio_evidence_v103.py`** (new, 41 tests) covers each item: C-2 places and selection slots by issuer, the frozen-session re-rank, the calendar guard (unit and main), the look-ahead invariance, target capture times (unit, SQL and both vintages), the session maps, and the queue at the cutoff.
 - **Mutations:** every guard was mutated, and all mutations are killed.
-- **Existing suites:** all pass, including the five reviewer files.
+- **Existing suites:** all pass, including the six reviewer files.

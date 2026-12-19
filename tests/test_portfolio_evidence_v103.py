@@ -201,7 +201,8 @@ def test_a_later_sessions_sector_never_reaches_an_earlier_entry():
         if s >= "2027-01-19":
             back[s]["names"]["ZQA.US"]["sector"] = "Retail"         # later it shares ZQB's sector
     res2 = pe.compute(calls, snaps, bars, secs, {d: "calm" for d in days}, {}, [], back, fz["bars"], [], tp.CAL,
-                      "pre_open_snapshot", now, forward_enabled=True)
+                      "pre_open_snapshot", now, forward_enabled=True, frozen_owners=fz["owners"],
+                      owner_receipts=fz["owner_receipts"])
     trades = [t for arm in pe.ARMS for t in res2["periods"]["forward"]["sims"][arm]["base"]["trades"]
               if t["symbol"] == "ZQA.US"]
     early = [t for t in trades if t["formation"] < "2027-01-19"]
@@ -421,7 +422,7 @@ def test_ownership_is_frozen_for_every_forward_session_priced_or_not():
     assert len(fz["owners"]) == len(res["new_owners"]) and all(o["recorded_run"] == "pe-x" for o in fz["owners"])
     res2 = pe.compute(calls, snaps, bars, {}, {d: "calm" for d in days}, {}, [], {}, [], [], tp.CAL,
                       "pre_open_snapshot", dt.datetime(2027, 1, 30, tzinfo=UTC), forward_enabled=True,
-                      frozen_owners=fz["owners"])
+                      frozen_owners=fz["owners"], owner_receipts=fz["owner_receipts"])
     assert res2["new_owners"] == []                                              # nothing frozen twice
 
 
@@ -460,7 +461,11 @@ def test_a_forward_write_publishes_the_owners_and_the_next_run_reads_them(monkey
     assert rc == 0
     owners = dict(arc.loads).get(pe.T_OWNERS)
     assert owners and {o["symbol"] for o in owners} >= {"ZQA.US", "ZQB.US", "ZQC.US"}
-    frozen = {pe.T_OWNERS: owners}
+    order = [t for t, _ in arc.loads]
+    assert order.index(pe.T_OWNERS) < order.index(pe.T_OWNER_RUNS) < order.index(pe.T_MEMBERS)   # ownership first
+    frozen = {pe.T_OWNERS: owners, pe.T_OWNER_RUNS: dict(arc.loads)[pe.T_OWNER_RUNS],
+              pe.T_MEMBERS: dict(arc.loads)[pe.T_MEMBERS], pe.T_SESSIONS: dict(arc.loads)[pe.T_SESSIONS],
+              pe.T_BARS: dict(arc.loads)[pe.T_BARS]}
 
     class Again(tp.Archive):
         def query(self, sql):
@@ -470,6 +475,57 @@ def test_a_forward_write_publishes_the_owners_and_the_next_run_reads_them(monkey
                     return [dict(r) for r in rows]
             return super().query(sql)
     arc2 = Again(days, _captured(calls))
-    rc2, _ = tp.run(monkeypatch, arc2, tmp_path, "--write", tables=(pe.T_OWNERS,))
+    rc2, _ = tp.run(monkeypatch, arc2, tmp_path, "--write", tables=tuple(frozen))
     assert rc2 == 0 and any(f".{pe.T_OWNERS}`" in q for q in arc2.sql)
     assert not dict(arc2.loads).get(pe.T_OWNERS)                                 # everything already frozen
+
+
+# --------------------------------------------------------------------------- review of 4616d91d (own)
+SESS = ["2027-01-04", "2027-01-05", "2027-01-06"]
+
+
+def _owners(run="pe-a", codes=("ZQA.US", "ZQB.US"), days=SESS, issuer=lambda c, d: "S-" + c):
+    return [{"symbol": c, "date": d, "issuer": issuer(c, d), "issuer_basis": "security_id", "recorded_run": run,
+             "recorded_on": "2027-01-07T00:00:00.000000Z"} for c in codes for d in days]
+
+
+def test_verified_owners_pass_and_every_tamper_stops():
+    rows = _owners()
+    rc_ = [pe.owner_receipt(rows, "pe-a", "2027-01-07T00:00:00.000000Z")]
+    assert len(pe.verify_owners(rows, rc_, SESS, {})) == 6
+    assert pe.verify_owners([], [], SESS, {}) == {}
+    cases = {
+        "no receipt": (rows, []),
+        "receipt twice": (rows, rc_ + rc_),
+        "row missing": (rows[1:], rc_),
+        "altered": ([dict(rows[0], issuer="S-X")] + rows[1:], rc_),
+        "coverage": (rows, [dict(rc_[0], coverage_to="2027-01-05")]),
+        "batch missing": ([], rc_),
+    }
+    for name, (rs, rcs) in cases.items():
+        with pytest.raises(pe.Stop):
+            pe.verify_owners(rs, rcs, SESS, {})
+        assert name
+
+
+def test_a_gap_or_a_double_inside_the_frozen_rectangle_stops():
+    a = _owners(days=SESS[:2])
+    b = _owners(run="pe-b", codes=("ZQA.US",), days=SESS[2:])                    # ZQB.US lacks 2027-01-06
+    rcs = [pe.owner_receipt(a, "pe-a", "x"), pe.owner_receipt(b, "pe-b", "y")]
+    with pytest.raises(pe.Stop, match="missing for a frozen interval"):
+        pe.verify_owners(a + b, rcs, SESS, {})
+    dup = _owners(run="pe-b", codes=("ZQA.US",), days=SESS[:1])
+    rcs = [pe.owner_receipt(a, "pe-a", "x"), pe.owner_receipt(dup, "pe-b", "y")]
+    with pytest.raises(pe.Stop, match="frozen twice"):
+        pe.verify_owners(a + dup, rcs, SESS, {})
+
+
+def test_a_frozen_member_must_agree_with_its_sessions_owner():
+    rows = _owners()
+    rcs = [pe.owner_receipt(rows, "pe-a", "x")]
+    good = {"2027-01-05": {"names": {"ZQA.US": {"issuer": "S-ZQA.US", "issuer_basis": "security_id"}}}}
+    assert pe.verify_owners(rows, rcs, SESS, good)
+    for bad in ({"2027-01-05": {"names": {"ZQA.US": {"issuer": "S-OTHER", "issuer_basis": "security_id"}}}},
+                {"2027-01-05": {"names": {"ZQC.US": {"issuer": "ZQC.US", "issuer_basis": "code-level"}}}}):
+        with pytest.raises(pe.Stop, match="conflicts with, or lacks"):
+            pe.verify_owners(rows, rcs, SESS, bad)

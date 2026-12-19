@@ -37,7 +37,8 @@ def test_one_latest_representative_and_one_budget_share_per_issuer(arm, reloaded
     if reloaded:
         saved = pe.freeze_rows(res, "pe-offline", tp.iso(t.NOW), "pre_open_snapshot")
         mem = pe.read_frozen(saved["sessions"], saved["members"])
-        res = t._compute(days, calls, episodes, frozen=mem, bars=saved["bars"])
+        res = t._compute(days, calls, episodes, frozen=mem, bars=saved["bars"],
+                         owners=saved["owners"], receipts=saved["owner_receipts"])  # ADAPTED (plumbing, approved)
     trades = res["periods"]["forward"]["sims"][arm]["base"]["trades"]
     entries = {x["symbol"]: x for x in trades if x["formation"] == F}
     if arm == "ew_universe":

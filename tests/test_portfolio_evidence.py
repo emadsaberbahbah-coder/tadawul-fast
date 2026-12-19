@@ -460,7 +460,7 @@ def test_p8_frozen_publication_is_verified():
     with pytest.raises(pe.Stop, match="frozen twice"):
         pe.read_frozen(fz["sessions"] + fz["sessions"][:1], fz["members"])
     res2 = pe.compute(calls, snaps, bars, {}, {}, {}, [], back, fz["bars"], [], CAL, "pre_open_snapshot", now,
-                      forward_enabled=True)
+                      forward_enabled=True, frozen_owners=fz["owners"], owner_receipts=fz["owner_receipts"])
     assert res2["new_frozen"] == {} and res2["new_bars"] == []                                 # nothing frozen twice
     assert pe.report_of(res, bootstrap=False)["periods"]["forward"]["c3_vs_c2"]["reading"].startswith("collecting")
 

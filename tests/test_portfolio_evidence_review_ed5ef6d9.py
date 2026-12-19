@@ -55,7 +55,7 @@ def test_frozen_reassignment_cannot_be_undone_by_latest_mapping(later_calls, cur
     latest = {"original": episodes, "empty": [], "contradiction": [t._episode(A, "S1")]}[current]
     try:
         replay = t._compute(days, calls, latest, frozen=mem, bars=saved["bars"], live=bars,
-                            owners=saved["owners"])  # ADAPTED (plumbing, approved): the ownership store
+                            owners=saved["owners"], receipts=saved["owner_receipts"])  # ADAPTED (plumbing, approved)
     except pe.Stop as exc:
         assert current != "original"
         assert re.search(r"issu|ident|episode|mapping|continu|owner|frozen|conflict|replay", str(exc), re.I)
