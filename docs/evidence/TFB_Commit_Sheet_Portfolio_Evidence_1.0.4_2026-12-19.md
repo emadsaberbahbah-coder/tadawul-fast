@@ -41,6 +41,51 @@ The script's `check_config()` now refuses a config whose matrix differs from the
   - The entry-date comparison `<` against `<=` for the benchmark event: events are read before the day's executions, so no position entered that day exists yet.
   - The `spy_bh` exclusion: only C-3 and C-2 books are counted.
 
+## Review of 573aa119 (ChatGPT): HOLD R1–R4, fixed
+
+The reviewer's file `tests/test_portfolio_evidence_review_573aa119.py` (SHA-256 `3ff2df8f590d62c787bea8366c34c404844b8a079c08695c29ca9d37c5b6e37d` as delivered) had 15 failures and 11 passes. All 26 now pass.
+
+Two adaptations are made, both approved:
+- The file's `_compute` adapter now passes `frozen_discrepancies` through, as its header allows.
+- The shared synthetic fixture in `tests/test_portfolio_evidence_review_8eea6f2d.py` now supplies an explicit empty action record (`ca_events=[]`) and the four veto replays. This is amendment B, approved at 573aa119. The `ed5ef6d9` probe gives those replays the same extra session it gives the primary books.
+
+No assertion is changed in either file.
+
+| Ruling | Fix |
+|---|---|
+| R1, missing veto evidence | In the forward record, all four veto replays are required. A missing one withholds: `with_vetoes(required=True)` and no `KeyError`. A required book without its `ca_events` record makes the count unknown (`None`), and that is never clean |
+| R2, discrepancies survive replay | New: `find_disputes()` compares the provider's current view with frozen evidence. A restated frozen open or close is a `bar` dispute on that session itself; it is never moved to the session after. A frozen event the provider now reports with another kind or amount is an `event` dispute, so a frozen dividend can no longer hide a later split. Disputes are frozen at first sight in the new append-only table `portfolio_evidence_discrepancies`, apart from the economic events. They change no price or cash flow. In `simulate()` they mark every holding carried into the session (its exit open included), a holding bought at a disputed open, and matched units held, queued or bought. A session with both kinds counts as a `bar` dispute |
+| R3, the locked verdict | `decision_lock()`: once the window is complete, only evidence on record by the open of the session after the terminal cutoff (events, discrepancies and readjustment marks, by `recorded_on`, or now for new ones) decides it. A later discovery is counted in the forward period's `audit` record (`decision_lock`, `late_discoveries`) and never changes the verdict. Frozen evidence without a readable clock stops a locked run |
+| R4, registered exposures | Counted: C-3 and C-2 holdings at base and stress and in the four replays, and C-3's matched benchmark. Gross books and C-2's matched book are diagnostic. The reading also shows `unresolved_corporate_actions` |
+
+Dispute tolerance: the registered veto has no monetary de minimis, so a price or amount counts as restated beyond a relative 1e-6. That figure only absorbs float noise.
+
+New own tests (17, for 48 in `tests/test_portfolio_evidence_v104.py`):
+- required vetoes;
+- per-session bar disputes and float noise;
+- event kind and amount;
+- the dispute map;
+- the lock;
+- exposure on the carry, the exit open, the entry open and the benchmark;
+- the withheld holding;
+- freezing once;
+- the clockless stop and the audit record;
+- registered exposures only.
+
+All evidence suites: 295 passed locally.
+
+Mutation checks on this round: 34 guards mutated, 31 killed.
+
+Three survivors are first killed now by new tests:
+- the event kind;
+- the bar-over-event merge;
+- re-freezing a known dispute.
+
+Three survivors are equivalent:
+- reading `ca_events` after the presence guard;
+- `<` vs `<=` on the carry, because no position entered that day exists yet at the event step;
+- the `spy_bh` exclusion for a benchmark dispute, because only C-3/C-2 books are counted.
+
 ## Not changed
 
 - No forward activation; the calendar guard still refuses until the 2029 NYSE calendar is published.

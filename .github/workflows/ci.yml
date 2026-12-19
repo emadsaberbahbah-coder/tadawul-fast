@@ -4,7 +4,9 @@
 # ============================================================================
 # VERSION 1.1.210 (2026-12-19) -- PORTFOLIO EVIDENCE 1.0.4
 #
-# v1.1.210: run tests/test_portfolio_evidence_v104.py with the research suites
+# v1.1.210: run tests/test_portfolio_evidence_v104.py and the outside review's
+# regression file tests/test_portfolio_evidence_review_573aa119.py (its adapter
+# passes the frozen discrepancies, under the reviewer's permission) with the research suites
 # (scripts/portfolio_evidence.py 1.0.4: the registered scenario vetoes and the
 # corporate-action veto under the config's dated 1.0.2 amendment; the forward
 # record stays held).
@@ -2268,6 +2270,7 @@ jobs:
             tests/test_portfolio_evidence_review_4616d91d.py \
             tests/test_portfolio_evidence_review_6740c651.py \
             tests/test_portfolio_evidence_v104.py \
+            tests/test_portfolio_evidence_review_573aa119.py \
             tests/test_v6_bind_publication.py \
             tests/test_v6_bind_publication_review_d0b4c415.py \
             tests/test_v6_bind_publication_review_e3543e8d.py \

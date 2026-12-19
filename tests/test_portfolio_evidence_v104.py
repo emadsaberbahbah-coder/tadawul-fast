@@ -244,14 +244,15 @@ def test_a_holdings_unresolved_corporate_action_is_recorded():
     on = lambda days, forms: {"ZQA.US": {days[days.index(forms[0][1]) + 3]: ("corporate_action", 0.5)}}  # noqa: E731
     days, forms, sim = _flat_run(on)
     want = days[days.index(forms[0][1]) + 3]
-    assert sim["ca_events"] == [{"date": want, "symbol": "ZQA.US", "kind": "holding"}]
+    assert sim["ca_events"] == [{"date": want, "symbol": "ZQA.US", "kind": "holding", "basis": "event"}]
     assert sim["flags"]["corporate_actions"] == 1
 
 
 def test_a_benchmark_corporate_action_counts_only_while_matched_units_are_held():
     held = lambda days, forms: {"SPY.US": {days[days.index(forms[0][1]) + 3]: ("corporate_action", 0.5)}}  # noqa: E731
     days, forms, sim = _flat_run(held)
-    assert sim["ca_events"] == [{"date": days[days.index(forms[0][1]) + 3], "symbol": "SPY.US", "kind": "benchmark"}]
+    assert sim["ca_events"] == [{"date": days[days.index(forms[0][1]) + 3], "symbol": "SPY.US", "kind": "benchmark",
+                                 "basis": "event"}]
     before = lambda days, forms: {"SPY.US": {days[1]: ("corporate_action", 0.5)}}   # noqa: E731 - nothing held yet
     _d, _f, sim = _flat_run(before)
     assert sim["ca_events"] == []
@@ -270,7 +271,7 @@ def test_a_benchmark_corporate_action_counts_while_matched_units_are_queued():
     sim = pe.simulate("c2", forms, days, one, pe.Bars(rows, {"SPY.US": {nxt: ("corporate_action", 0.5)}}), {}, {}, {}, {},
                       "base", days[-1], {forms[0][0]})
     assert sim["trades"] and sim["trades"][0]["exit_date"] == ex                 # the stock left; its matched sale waited
-    assert {"date": nxt, "symbol": "SPY.US", "kind": "benchmark"} in sim["ca_events"]
+    assert {"date": nxt, "symbol": "SPY.US", "kind": "benchmark", "basis": "event"} in sim["ca_events"]
 
 
 def test_the_report_passes_every_unresolved_action_through_the_cutoff(monkeypatch):
@@ -286,9 +287,9 @@ def test_the_report_passes_every_unresolved_action_through_the_cutoff(monkeypatc
     fw = res["periods"]["forward"]
     assert set(fw["veto_sims"]) == {"c3", "c2"} and all(set(v) == {"D0", "D2"} for v in fw["veto_sims"].values())
     assert "veto_sims" not in res["periods"].get("history", {}) or not res["periods"]["history"]["veto_sims"]
-    books = [fw["sims"][a][lv] for a in ("c3", "c2") for lv in pe.FEE_MULT] + \
-        [v for a in fw["veto_sims"].values() for v in a.values()]
-    total = sum(len(b["ca_events"]) for b in books)
+    books = [(a, fw["sims"][a][lv]) for a in ("c3", "c2") for lv in ("base", "stress")] + \
+        [(a, v) for a, by in fw["veto_sims"].items() for v in by.values()]    # gross books are diagnostic (R4)
+    total = sum(1 for a, b in books for e in b["ca_events"] if e["kind"] != "benchmark" or a == "c3")
     assert total >= 1
     seen = []
     real = pe.reading
@@ -347,3 +348,200 @@ def test_the_read_back_checks_the_clock(monkeypatch, where):
     else:
         with pytest.raises(pe.Stop, match="clock read back differs"):
             pe.verify_published_owners(object(), "p", "d", "us", run, rows, receipt)
+
+
+# --------------------------------------------------------------------------- review of 573aa119 (own)
+def test_with_required_vetoes_none_or_some_withholds():
+    assert pe.with_vetoes(_primary(), {}, required=True)["reading"] == "not met"
+    some = {k: _veto(k) for k in list(pe.SCENARIO_VETOES)[:2]}
+    out = pe.with_vetoes(_primary(), some, required=True)
+    assert out["reading"] == "not met" and not out["checks"]["scenario_vetoes"]
+    every = {k: _veto(k) for k in pe.SCENARIO_VETOES}
+    assert pe.with_vetoes(_primary(), every, required=True)["reading"].startswith("all thresholds met")
+
+
+def _fz(sym, d, o, c):
+    return {(sym, d): {"symbol": sym, "date": d, "open": o, "close": c}}
+
+
+def test_every_restated_frozen_session_is_its_own_dispute():
+    frozen = {**_fz("ZQA.US", "2027-01-19", 10.0, 10.0), **_fz("ZQA.US", "2027-01-20", 10.0, 10.0),
+              **_fz("ZQA.US", "2027-01-21", 10.0, 10.0), **_fz("ZQA.US", "2027-01-22", 10.0, 10.0)}
+    live = [tp.bar("ZQA.US", "2027-01-19", 10.0, 10.0), tp.bar("ZQA.US", "2027-01-20", 5.0, 5.0),
+            tp.bar("ZQA.US", "2027-01-21", 10.0, 10.0), tp.bar("ZQA.US", "2027-01-22", 9.99, 10.0)]
+    got = pe.find_disputes(frozen, {}, live, {})
+    assert [(x["date"], x["kind"]) for x in got] == [("2027-01-20", "bar"), ("2027-01-22", "bar")]
+    assert "open and close" in got[0]["detail"] and got[1]["detail"] == "frozen open restated"
+    noise = [dict(r, close=r["close"] * (1 + 1e-9), open=r["open"] * (1 - 1e-9)) for r in
+             [tp.bar("ZQA.US", d, 10.0, 10.0) for d in ("2027-01-19", "2027-01-20", "2027-01-21", "2027-01-22")]]
+    assert pe.find_disputes(frozen, {}, noise, {}) == []                       # float noise is no restatement
+    assert pe.find_disputes(frozen, {}, [], {}) == []                          # nothing reported: nothing disputed
+
+
+@pytest.mark.parametrize("live,want", [(("corporate_action", 0.5), True), (("dividend", 0.05), True),
+                                       (("dividend", 0.1), False), (None, False)])
+def test_a_frozen_dividend_never_hides_a_later_report(live, want):
+    frozen = {("ZQA.US", "2027-01-20"): {"symbol": "ZQA.US", "date": "2027-01-20", "kind": "dividend", "gross": 0.1,
+                                         "factor": None}}
+    got = pe.find_disputes({}, frozen, [], {"ZQA.US": {"2027-01-20": live}} if live else {})
+    assert bool(got) is want
+    if want:
+        assert got[0]["kind"] == "event" and got[0]["detail"].startswith("frozen dividend, now reported as")
+
+
+def test_the_decision_lock_is_the_open_after_the_cutoff():
+    cal = pe.Calendar(tp.CAL.holidays | {"2029-01-01"}, tp.CAL.early, tp.CAL.first, "2029-02-02")
+    days = cal.sessions("2027-01-04", "2029-01-12")
+    forms = pe.formations(days, pe.FORWARD_FROM)
+    done = [(f, e) for f, e in forms if e]
+    assert len(done) > 104
+    assert pe.decision_lock(forms, cal) == cal.open_at(done[104][1]) and done[104][0] == "2029-01-05"
+    assert pe.decision_lock(done[:104], cal) is None                          # an incomplete window locks nothing
+    assert pe.decision_lock(done[:104] + [(done[104][0], None)], cal) is None  # its execution open not yet known
+
+
+def _dispute_run(disputes, mem=None, arm="c2", rows=None):
+    days = tp.sess("2026-09-04", "2026-11-27")
+    forms = [(f, e) for f, e in pe.formations(days, "2026-09-04") if e]
+    mem = mem or tp.mem_of({d: {"ZQA.US": 1, "ZQX.US": None} for d in days})
+    rows = rows or tp.flat(["SPY.US", "ZQA.US"], days)
+    sim = pe.simulate(arm, forms, days, mem, pe.Bars(rows, {}, disputes(days, forms)), {}, {}, {}, {}, "base",
+                      days[-1], {forms[0][0]})
+    return days, forms, sim
+
+
+def test_a_dispute_marks_a_holding_carried_into_its_session_and_its_exit_open():
+    days, forms, sim = _dispute_run(lambda days, forms: {})
+    t = sim["trades"][0]
+    assert sim["ca_events"] == [] and t["entry_date"] == forms[0][1] and t["exit_date"]
+
+    def marks(d):
+        _d, _f, s2 = _dispute_run(lambda days, forms: {"ZQA.US": {d: "event"}})
+        assert s2["trades"] == sim["trades"] and s2["daily"] == sim["daily"]   # a dispute moves no price or cash
+        return [e for e in s2["ca_events"] if e["date"] == d and e["symbol"] == "ZQA.US"]
+    for d in (days[days.index(t["entry_date"]) + 2], t["exit_date"]):          # held overnight; the exit open itself
+        assert marks(d) == [{"date": d, "symbol": "ZQA.US", "kind": "holding", "basis": "discrepancy"}]
+    after = days[days.index(t["exit_date"]) + 1]
+    carried = any(x["entry_date"] < after <= (x["exit_date"] or "9999") for x in sim["trades"] if x["symbol"] == "ZQA.US")
+    assert bool(marks(after)) is carried                                       # only a later holding of the code
+
+def test_a_bar_dispute_on_the_entry_open_marks_it_and_an_event_dispute_does_not():
+    _d, forms, sim = _dispute_run(lambda days, forms: {"ZQA.US": {forms[0][1]: "bar"}})
+    assert {"date": forms[0][1], "symbol": "ZQA.US", "kind": "holding", "basis": "discrepancy"} in sim["ca_events"]
+    _d, forms, sim = _dispute_run(lambda days, forms: {"ZQA.US": {forms[0][1]: "event"}})
+    assert not [e for e in sim["ca_events"] if e["date"] == forms[0][1]]       # bought after the ex-open
+    _d, forms, sim = _dispute_run(lambda days, forms: {"SPY.US": {forms[0][1]: "bar"}})
+    assert {"date": forms[0][1], "symbol": "SPY.US", "kind": "benchmark", "basis": "discrepancy"} in sim["ca_events"]
+
+
+def test_a_benchmark_dispute_counts_while_matched_units_are_held_and_never_for_the_index_book():
+    held = lambda days, forms: {"SPY.US": {days[days.index(forms[0][1]) + 2]: "event"}}  # noqa: E731
+    days, forms, sim = _dispute_run(held)
+    d = days[days.index(forms[0][1]) + 2]
+    assert sim["ca_events"] == [{"date": d, "symbol": "SPY.US", "kind": "benchmark", "basis": "discrepancy"}]
+    _d, _f, sim = _dispute_run(lambda days, forms: {"SPY.US": {days[1]: "event"}})
+    assert sim["ca_events"] == []                                              # nothing matched held yet
+    _d, _f, sim = _dispute_run(held, arm="spy_bh")
+    assert sim["ca_events"] == []
+
+
+def test_a_dispute_never_touches_a_holding_withheld_under_another_owner():
+    days, calls = tp.world()
+    calls = [dict(c, after_known_at=c["after_at"], before_known_at=c["before_at"]) for c in calls]
+    snaps = [(tp.CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for d in days]
+    bars = tp.Archive(days, calls).query("symbol_bars_daily")
+    eps = [{"symbol": "ZQA.US", "security_id": "S1", "status": "verified", "valid_from": None, "valid_to": "2027-01-14"},
+           {"symbol": "ZQA.US", "security_id": "S2", "status": "verified", "valid_from": "2027-01-15", "valid_to": None}]
+    dispute = [{"symbol": "ZQA.US", "date": "2027-01-20", "kind": "bar", "detail": "x", "recorded_run": "pe-x",
+                "recorded_on": "2027-01-21T00:00:00.000000Z"}]
+    res = pe.compute(calls, snaps, bars, {}, {d: "calm" for d in days}, {}, eps, {}, [], [], tp.CAL,
+                     "pre_open_snapshot", dt.datetime(2027, 1, 30, tzinfo=UTC), forward_enabled=True,
+                     frozen_disputes=dispute)
+    sim = res["periods"]["forward"]["sims"]["c3"]["base"]
+    held = [t for t in sim["trades"] if t["symbol"] == "ZQA.US" and t["issuer"] == "S1"]
+    assert len(held) == 1 and held[0]["status"] == "identity"
+    new_owner = any(x["symbol"] == "ZQA.US" and x["issuer"] == "S2" and x["entry_date"] < "2027-01-20" <= (x["exit_date"] or "9999")
+                    for x in sim["trades"])
+    marks = [e for e in sim["ca_events"] if e["symbol"] == "ZQA.US" and e["date"] == "2027-01-20"]
+    assert bool(marks) is new_owner                                            # the withheld holding is never marked
+
+def test_disputes_are_frozen_once_and_carried_to_the_next_run():
+    res = {"new_frozen": {}, "new_bars": [], "new_events": [], "new_owners": [], "windows": {},
+           "new_disputes": [{"symbol": "ZQA.US", "date": "2027-01-20", "kind": "bar", "detail": "frozen close restated"}]}
+    fz = pe.freeze_rows(res, "pe-r", STAMP, "pre_open_snapshot")
+    assert fz["discrepancies"] == [dict(res["new_disputes"][0], recorded_run="pe-r", recorded_on=STAMP)]
+    assert pe.T_DISPUTES in pe.SPECS and pe.T_DISPUTES in pe.FROZEN_COLS
+    names = [f["name"] for f in pe.SCHEMA_DISPUTES]
+    assert names == ["symbol", "date", "kind", "detail", "recorded_run", "recorded_on"]
+    assert "recorded_on" in pe.FROZEN_COLS[pe.T_DISPUTES] and "kind" in pe.FROZEN_COLS[pe.T_DISPUTES]
+
+
+def test_a_frozen_dispute_without_a_clock_stops_once_the_window_is_locked(monkeypatch):
+    monkeypatch.setattr(pe, "decision_lock", lambda forms, cal: dt.datetime(2027, 1, 25, 14, 30, tzinfo=UTC))
+    days, calls = tp.world()
+    calls = [dict(c, after_known_at=c["after_at"], before_known_at=c["before_at"]) for c in calls]
+    snaps = [(tp.CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for d in days]
+    bars = tp.Archive(days, calls).query("symbol_bars_daily")
+    args = (calls, snaps, bars, {}, {d: "calm" for d in days}, {}, [], {}, [], [], tp.CAL, "pre_open_snapshot",
+            dt.datetime(2027, 1, 30, tzinfo=UTC))
+    bad = [{"symbol": "ZQA.US", "date": "2027-01-20", "kind": "bar", "detail": "x", "recorded_run": "pe-x", "recorded_on": None}]
+    with pytest.raises(pe.Stop, match="without a readable clock"):
+        pe.compute(*args, forward_enabled=True, frozen_disputes=bad)
+    early = [dict(bad[0], recorded_on="2027-01-21T00:00:00.000000Z")]
+    late = [dict(bad[0], recorded_on="2027-01-26T00:00:00.000000Z")]
+    a = pe.compute(*args, forward_enabled=True, frozen_disputes=early)
+    b = pe.compute(*args, forward_enabled=True, frozen_disputes=late)
+    assert a["late_discoveries"] == {"events": a["late_discoveries"]["events"], "discrepancies": 0}
+    assert b["late_discoveries"]["discrepancies"] == 1                         # after the lock: audit record only
+    assert a["decision_lock"] == "2027-01-25T14:30:00.000000Z"
+    rep = pe.report_of(b, bootstrap=False)["periods"]["forward"]
+    assert rep["audit"]["late_discoveries"]["discrepancies"] == 1
+
+
+@pytest.mark.parametrize("level,arm,kind,counted", [("gross", "c3", "holding", False), ("base", "c2", "benchmark", False),
+                                                    ("stress", "c3", "benchmark", True), ("base", "c2", "holding", True)])
+def test_only_registered_exposures_count(fast_boot, level, arm, kind, counted):
+    def books(forms, a, sc):
+        return r8._book(forms, a == "c3", None)
+    dates = [dt.date(2027, 1, 8) + dt.timedelta(weeks=i) for i in range(105)]
+    forms = [(d.isoformat(), (d + dt.timedelta(days=3)).isoformat()) for d in dates]
+    sims = {a: {lv: r8._book(forms, a == "c3", None) for lv in pe.FEE_MULT} for a in pe.ARMS}
+    sims[arm][level]["ca_events"] = [{"date": forms[10][0], "symbol": "ZQZ.US", "kind": kind, "basis": "event"}]
+    pr = dict(forms=forms, sims=sims, scenarios={}, empty_book_differences=0,
+              veto_sims={a: {sc: books(forms, a, sc) for sc in ("D0", "D2")} for a in ("c3", "c2")})
+    res = dict(sessions=len(forms), new_frozen={}, new_bars=[], new_events=[], records_outside_windows=0, late_records=0,
+               history_late_records=0, code_level_issuers=0, periods={"forward": pr})
+    out = pe.report_of(res, bootstrap=True)["periods"]["forward"]["c3_vs_c2"]
+    assert out["unresolved_corporate_actions"] == (1 if counted else 0)
+    assert out["checks"]["corporate_actions_resolved"] is (not counted)
+
+
+def test_a_frozen_event_reported_as_another_kind_is_disputed_even_at_the_same_amount():
+    frozen = {("ZQA.US", "2027-01-20"): {"symbol": "ZQA.US", "date": "2027-01-20", "kind": "dividend", "gross": 0.5,
+                                         "factor": None}}
+    got = pe.find_disputes({}, frozen, [], {"ZQA.US": {"2027-01-20": ("corporate_action", 0.5)}})
+    assert [x["kind"] for x in got] == ["event"]
+
+
+@pytest.mark.parametrize("order", [("bar", "event"), ("event", "bar")])
+def test_a_session_with_both_disputes_is_a_bar_dispute_in_any_order(order):
+    rows = [{"symbol": "zqa.us", "date": "2027-01-20", "kind": k} for k in order] + \
+        [{"symbol": "ZQA.US", "date": "2027-01-21", "kind": "event"}]
+    assert pe.dispute_map(rows) == {"ZQA.US": {"2027-01-20": "bar", "2027-01-21": "event"}}
+
+
+def test_a_known_dispute_is_never_frozen_twice():
+    days, calls = tp.world()
+    calls = [dict(c, after_known_at=c["after_at"], before_known_at=c["before_at"]) for c in calls]
+    snaps = [(tp.CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for d in days]
+    bars = tp.Archive(days, calls).query("symbol_bars_daily")
+    live = next(b for b in bars if b["symbol"] == "ZQA.US" and b["date"] >= "2027-01-11")
+    frozen_bar = [{"symbol": "ZQA.US", "date": live["date"], "open": live["open"], "close": live["close"] * 1.5,
+                   "volume": live["volume"], "recorded_run": "pe-x", "recorded_on": "2027-01-12T00:00:00.000000Z"}]
+    args = (calls, snaps, bars, {}, {d: "calm" for d in days}, {}, [], {}, frozen_bar, [], tp.CAL, "pre_open_snapshot",
+            dt.datetime(2027, 1, 30, tzinfo=UTC))
+    first = pe.compute(*args, forward_enabled=True)
+    assert [(x["symbol"], x["date"], x["kind"]) for x in first["new_disputes"]] == [("ZQA.US", live["date"], "bar")]
+    seen = [dict(first["new_disputes"][0], recorded_run="pe-y", recorded_on="2027-01-30T00:00:00.000000Z")]
+    again = pe.compute(*args, forward_enabled=True, frozen_disputes=seen)
+    assert again["new_disputes"] == []

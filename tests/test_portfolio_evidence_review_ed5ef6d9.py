@@ -112,7 +112,8 @@ def _reading(monkeypatch, level, fault):
         dates.insert(20, middle)
         period["session_dates"] = dates
         res["sessions"] = len(dates)
-        for arm in period["sims"].values():
+        # ADAPTED (amendment B, approved at 573aa119): the veto replays get the same inter-formation day
+        for arm in list(period["sims"].values()) + list(period.get("veto_sims", {}).values()):
             for sim in arm.values():
                 daily = sim["daily"]
                 daily.insert(20, dict(daily[19], date=middle))
