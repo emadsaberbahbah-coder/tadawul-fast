@@ -205,6 +205,24 @@ All evidence suites: 464 passed locally. CI-reading suites: 2844 passed, 6 skipp
 
 Mutation checks on this round: 3 guards mutated, 3 killed. These were the session filter, the dispute map and the freezing map.
 
+## Review of 11520c98 (ChatGPT, HOLD on the remaining R4 path)
+
+ChatGPT confirmed the session-pair event map. R1, R2, R3 and R5 stay closed, and Codex thread 4985951062 stays approved for resolution.
+
+The remaining path: holiday bars were still frozen, and `readjusted()` still compared them. Its file `tests/test_portfolio_evidence_review_11520c98.py` (SHA-256 `fbeb5dbaab870168d88a69d49685bfa6e1fde65b420b493379f26252fd8b824a` as delivered) had 4 failures and 4 passes. All 8 now pass, unmodified. Without the fix it gives 4 failures and 4 passes, reproduced locally.
+
+| Item | Fix |
+|---|---|
+| R4. Off-calendar prices | `compute()` restricts the forward record's prices to exchange sessions: `fwd_live` holds the live rows on a session, and `fz_bars` holds the frozen rows on a session. New bars are frozen only from `fwd_live`. Both sides of `readjusted()` and of `find_disputes()` use only session rows. A holiday or zero-volume row is therefore never frozen and never compared, restatements included. If an older archive holds one, it is never decision evidence. A genuine exchange-session restatement still withholds |
+
+New own tests: 3, for 143 in `tests/test_portfolio_evidence_v104.py`:
+- a holiday row is never frozen or compared, whether its close is restated or not;
+- a frozen off-calendar row leaves the decision's price count, digest and late counts unchanged.
+
+Mutation checks on this round: 2 guards mutated, 2 killed. These were the live session filter and the frozen session filter.
+
+All evidence suites: 475 passed locally. CI-reading suites: 2844 passed, 6 skipped.
+
 ## Not changed
 
 - No forward activation; the calendar guard still refuses until the 2029 NYSE calendar is published.

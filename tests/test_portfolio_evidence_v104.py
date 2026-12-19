@@ -1182,3 +1182,52 @@ def test_a_row_off_the_exchange_calendar_never_joins_an_event_pair():
                                          "gross": None, "factor": 0.5}}
     adjacent = pe.detect_events(rows + [holiday], "2027-01-01", days)
     assert pe.find_disputes({}, frozen, rows + [holiday], adjacent, days) == []   # the same pair: nothing withdrawn
+
+
+# --------------------------------------------------------------------- review of 11520c98
+@pytest.mark.parametrize("close", [None, 7.0])
+def test_a_holiday_row_is_never_frozen_or_compared(close):
+    import test_portfolio_evidence_review_a1859e8b as r5
+    q = r5.q
+    holiday = "2027-01-18"
+    assert holiday not in q.cal.sessions("2027-01-15", "2027-01-19")
+
+    def feed(restated):
+        def edit(a):
+            friday = next(r for r in a[2] if (r["symbol"], r["date"]) == (q.CODE, "2027-01-15"))
+            row = dict(friday, date=holiday, volume=0)
+            a[2] = a[2] + [dict(row, close=restated, adj_close=restated) if restated else row]
+        return r5._feed(edit)
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(pe, "stationary_bootstrap_lower", lambda data, block, **kw: 1e-4 if data else None)
+    try:
+        with feed(None):
+            first = q._run(q.EARLY)
+        assert not [b for b in first["new_bars"] if b["date"] == holiday]       # never frozen
+        prior = q.x._save(first, q.EARLY)
+        prior["bars"] = prior["bars"] + [dict(b, date=holiday) for b in prior["bars"]
+                                         if (b["symbol"], b["date"]) == (q.CODE, "2027-01-15")]   # an older archive's row
+        with feed(close):
+            seen = q._run(q.OBSERVED, prior)
+    finally:
+        monkey.undo()
+    assert not [e for e in seen["new_events"] if e["symbol"] == q.CODE and e["date"] in (holiday, "2027-01-19")]
+    assert not [d for d in seen["new_disputes"] if d["date"] in (holiday, "2027-01-19")]
+    assert q.x._holding(seen)["exit_date"] == q.x._holding(first)["exit_date"]
+
+
+def test_a_frozen_row_off_the_calendar_is_not_evidence_for_the_decision():
+    import test_portfolio_evidence_review_573aa119 as x
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(pe, "stationary_bootstrap_lower", lambda data, block, **kw: 1e-4 if data else None)
+    try:
+        early = x._save(x._compute("2029-01-04"), "2029-01-04")
+        assert "2028-12-25" not in x.CAL.sessions("2028-12-22", "2028-12-26")
+        stray = copy.deepcopy(early)
+        stray["bars"] += [dict(b, date="2028-12-25") for b in early["bars"] if b["date"] == "2028-12-22"]
+        plain, odd = x._compute(x.END, saved=early), x._compute(x.END, saved=stray)
+    finally:
+        monkey.undo()
+    for k in ("bars", "bars_sha256"):
+        assert plain["new_decision"][k] == odd["new_decision"][k]
+    assert plain["late_discoveries"] == odd["late_discoveries"]
