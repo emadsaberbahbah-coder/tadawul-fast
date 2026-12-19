@@ -61,8 +61,14 @@ v1.0.4 (2026-12-19)  The registered vetoes, as ChatGPT ruled on 19 Dec and the c
                      must agree before anything is computed (a lost record is never replaced, an orphan stops); open
                      validity is checked before an execution open restores a holding; an event's revision, like its
                      withdrawal, needs the actual predecessor pair; an unexecutable pick is disputed only where an
-                     executable open could have filled it (its issuer unchanged, nothing else excluding it). The
-                     forward record stays held.
+                     executable open could have filled it (its issuer unchanged, nothing else excluding it). Review
+                     of 4006fb6b: every member of a list that decides the window about a session before the terminal
+                     one needs its owner on record by the terminal formation close (else the run stops); duplicate
+                     committed run rows with different contents, a blank or non-string reported decision clock, and an
+                     unparseable report all stop, in any row order, and the claims query reads every run row with the
+                     reported value as JSON and a parse flag; an event is frozen only from a calendar-adjacent price
+                     pair, so a missing adjusted close never re-dates and pays a frozen dividend again. The forward
+                     record stays held.
 v1.0.3 (2026-12-19)  Before any forward activation (the scope ChatGPT approved on 19 Dec; the record stays held):
                      (1) at a complete window the matched queue must be on record AT the terminal cutoff - a missing
                      record withholds qualification instead of falling back to the end-of-run state; (2) one C-2
@@ -711,10 +717,14 @@ class Bars:
         return tuple(((self.disputes.get(sym) or {}).get(d) or {}).get("opens") or ())
 
 
-def detect_events(live_rows: Iterable[Dict[str, Any]], first: str) -> Dict[str, Dict[str, Tuple[str, float]]]:
+def detect_events(live_rows: Iterable[Dict[str, Any]], first: str,
+                  sessions: Optional[Sequence[str]] = None) -> Dict[str, Dict[str, Tuple[str, float]]]:
     """Dividend and corporate-action events from one vintage of bars (each pair of consecutive bars of a code):
     the implied factor f = (close1/close0) / (adj1/adj0). |f - 1| beyond CA_FACTOR is a corporate action; otherwise
-    close0 x (1 - f) above DIV_EPS is a gross dividend on the ex-date."""
+    close0 x (1 - f) above DIV_EPS is a gross dividend on the ex-date. With the exchange sessions given (R4 of the
+    review of 4006fb6b), only calendar-adjacent pairs count: a bar missing its adjusted close, or missing altogether,
+    never lets an older bar bridge to a later session and re-date an event."""
+    prev = {b: a for a, b in zip(sessions, sessions[1:])} if sessions is not None else None
     by: Dict[str, List[Tuple[str, float, float]]] = {}
     for r in live_rows:
         c, a = _num(r.get("close")), _num(r.get("adj_close"))
@@ -723,8 +733,8 @@ def detect_events(live_rows: Iterable[Dict[str, Any]], first: str) -> Dict[str, 
     out: Dict[str, Dict[str, Tuple[str, float]]] = {}
     for sym, xs in by.items():
         xs.sort()
-        for (_d0, c0, a0), (d1, c1, a1) in zip(xs, xs[1:]):
-            if d1 < first:
+        for (d0, c0, a0), (d1, c1, a1) in zip(xs, xs[1:]):
+            if d1 < first or (prev is not None and prev.get(d1) != d0):
                 continue
             f = (c1 / c0) / (a1 / a0)
             if abs(f - 1.0) > CA_FACTOR:
@@ -918,19 +928,24 @@ CLAIM_PATH = "$.periods.forward.audit.decision_recorded_at"
 
 
 def _claimed(run_row: Mapping[str, Any]) -> Optional[str]:
-    """The decision clock a committed run reported, as UTC microseconds, or None when it reported none. The archive
-    query projects it from the report; a row carrying the whole report is read the same way."""
-    if "decision_recorded_at" in run_row:
-        v = run_row.get("decision_recorded_at")
-    else:
-        try:
-            v = (((json.loads(str(run_row.get("report") or "{}")).get("periods") or {}).get("forward") or {})
-                 .get("audit") or {}).get("decision_recorded_at")
-        except (ValueError, AttributeError):
-            raise Stop("a committed run's report is unreadable") from None
-    if v in (None, ""):
+    """The decision clock a committed run reported, as UTC microseconds, or None when it reported none (JSON null or
+    no forward audit). The archive query projects the reported value as JSON text and flags an unparseable report; a
+    row carrying the whole report is read the same way. An unreadable report, or a reported value that is blank, not
+    a string or not a clock, stops (R2 of the review of 4006fb6b)."""
+    try:
+        if "report" in run_row:
+            audit = (((json.loads(str(run_row.get("report"))).get("periods") or {}).get("forward") or {}).get("audit") or {})
+            v = audit.get("decision_recorded_at")
+        elif run_row.get("report_unreadable") in (False, None, "false", "False", 0):
+            raw = run_row.get("decision_claim_json")
+            v = None if raw is None else json.loads(str(raw))
+        else:
+            raise ValueError("unreadable")
+    except (ValueError, AttributeError):
+        raise Stop("a committed run's report is unreadable") from None
+    if v is None:
         return None
-    clock = _clock(v)
+    clock = _clock(v) if isinstance(v, str) and v.strip() else None
     if clock is None:
         raise Stop("a committed run reported a decision without a readable clock")
     return clock
@@ -942,10 +957,14 @@ def check_decision_origin(decisions: Sequence[Dict[str, Any]], runs: Sequence[Di
     record needs its originating run row, made at the record's clock and reporting it; an orphan or a disagreement
     stops before anything is computed."""
     claims: Dict[str, Tuple[str, Optional[str]]] = {}
+    seen_: Dict[str, Tuple[Optional[str], Optional[str]]] = {}
     for r in runs:
-        at = _claimed(r)
+        run_, at = str(r.get("run") or ""), _claimed(r)
+        entry = (at, _clock(r.get("decided_at")))
+        if seen_.setdefault(run_, entry) != entry:   # R2 (4006fb6b): checked before any row is kept, in any order
+            raise Stop("a committed run was recorded twice with different contents")
         if at is not None:
-            claims[str(r.get("run") or "")] = (at, _clock(r.get("decided_at")))
+            claims[run_] = (at, entry[1])
     if not decisions:
         if claims:
             raise Stop("a committed run reported a decision whose record is missing (a lost decision is never replaced)")
@@ -961,10 +980,12 @@ def check_decision_origin(decisions: Sequence[Dict[str, Any]], runs: Sequence[Di
 
 
 def sql_decision_claims(p: str, d: str) -> str:
-    """The committed runs that reported a decision, with the clock each reported (R2 of the review of a1859e8b)."""
+    """Every committed run with the decision value its report carries, as JSON text so a blank or non-string value is
+    seen as such, and whether the report itself parses (R2 of the reviews of a1859e8b and 4006fb6b). Every row, so a
+    duplicate run of any content is seen."""
     return (f"SELECT run, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', decided_at, 'UTC') AS decided_at, "
-            f"JSON_VALUE(report, '{CLAIM_PATH}') AS decision_recorded_at FROM `{p}.{d}.{T_RUNS}` "
-            f"WHERE JSON_VALUE(report, '{CLAIM_PATH}') IS NOT NULL")
+            f"JSON_QUERY(report, '{CLAIM_PATH}') AS decision_claim_json, "
+            f"SAFE.PARSE_JSON(report) IS NULL AS report_unreadable FROM `{p}.{d}.{T_RUNS}`")
 
 
 def decision_lock(forms: Sequence[Tuple[str, Optional[str]]], cal: "Calendar") -> Optional[_dt.datetime]:
@@ -1901,6 +1922,11 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
             if _ts(str(_clock(r.get("recorded_on")))) <= lock:
                 timely[key_] = str(r["issuer"])
                 owners_on_record.append(r)
+        # R1 (4006fb6b): every member of a list that decides the window about a session before the terminal one was
+        # published with its owner, so that owner must be on record by the close too - otherwise the archive is
+        # inconsistent and nothing is decided
+        if any((sym, s) not in timely for s, m in mem.items() if FREEZE_FROM <= s < str(cutoff_) for sym in m["names"]):
+            raise Stop("a list on record by the terminal formation close lacks its owner on record by then")
         by_code: Dict[str, List[str]] = {}
         for c_, d_ in identity:
             by_code.setdefault(c_, []).append(d_)
@@ -1928,7 +1954,8 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
     live_events = detect_events(live_bars, SINCE)
     fz_ev = first_seen(frozen_events)
     new_events: List[Dict[str, Any]] = []
-    for sym, ds in live_events.items():
+    # R4 (4006fb6b): an event is frozen only from a calendar-adjacent pair, so a frozen one is never paid again later
+    for sym, ds in detect_events(live_bars, SINCE, sessions).items():
         for d, (kind, v) in ds.items():
             if forward_enabled and sym in universe and d >= FREEZE_FROM and (sym, d) not in fz_ev:
                 new_events.append({"symbol": sym, "date": d, "kind": kind, "gross": v if kind == "dividend" else None,

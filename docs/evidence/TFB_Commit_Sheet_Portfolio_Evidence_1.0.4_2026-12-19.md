@@ -169,6 +169,26 @@ All evidence suites: 427 passed locally. CI-reading suites: 2844 passed, 6 skipp
 
 Mutation checks on this round: 28 guards mutated, 27 killed. One survivor is equivalent: for a code first owned after the lock, the view uses its own frozen rows rather than leaving the code out. Leaving it out falls back to the same run's episodes, which wrote those rows. Such a code is first listed at the terminal formation, whose purchases execute after the window.
 
+## Review of 4006fb6b (ChatGPT, HOLD on R1, R2 and R4)
+
+ChatGPT confirmed R3 and R5 as closed. It also confirmed Codex P2 thread 4985951062 as closed and approved resolving it.
+
+Its independent file `tests/test_portfolio_evidence_review_4006fb6b.py` (SHA-256 `635e1c44059b544081b90c4c64264b30e1442afbdf46e8c7e3eb4070bf290eab` as delivered) had 7 failures and 7 passes. All 14 now pass, unmodified. Every earlier review file also passes.
+
+| Item | Fix |
+|---|---|
+| R1. Ownership integrity | Every member of a list that decides the window about a session before the terminal one must have its owner on record by the terminal formation close. Owners and members are published together, so a gap means an inconsistent archive, and the run stops instead of deciding |
+| R2. Decision origin | `check_decision_origin()` now builds each run's entry (claimed clock and run clock) and rejects a second row of the same run with different contents before keeping any row, so row order no longer matters. A blank, whitespace or non-string reported clock stops. An unparseable report stops. `sql_decision_claims()` now reads every run row, with no filter, so duplicates of any content are seen. It returns the reported value as JSON text (`JSON_QUERY`) and a parse flag (`SAFE.PARSE_JSON(report) IS NULL`), so the archive path detects malformed reports exactly as the in-memory path does. My test fixture for the projected row follows the new projection |
+| R4. Dividend duplication | `detect_events()` takes the exchange sessions. New forward events are frozen only from calendar-adjacent pairs, so a missing adjusted close, or a missing row, never lets an older bar bridge to the next session and re-date a frozen dividend. The history keeps its own reading |
+
+R5 clarification (non-blocking): a material open restatement (field `open`) stores no restated value, only the dispute. The replay therefore cannot prove that a pick unaffordable at the frozen open would also be unaffordable at the restated one, so the veto stays fail-closed. Within-tolerance revisions (`open_minor`) carry their value, and each is tested against the whole-share boundary.
+
+New own tests: 14, for 139 in `tests/test_portfolio_evidence_v104.py`.
+
+All evidence suites: 455 passed locally. CI-reading suites: 2844 passed, 6 skipped.
+
+Mutation checks on this round: 11 guards mutated, 11 killed.
+
 ## Not changed
 
 - No forward activation; the calendar guard still refuses until the 2029 NYSE calendar is published.

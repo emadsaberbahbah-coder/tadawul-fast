@@ -1040,8 +1040,8 @@ def test_a_revised_event_needs_the_actual_predecessor_pair():
 
 def _claim(run="pe-20290109T220000Z-0123abcd", at="2029-01-09T22:00:00.000000Z", decided="2029-01-09T22:00:00.000000Z",
            projected=True):
-    if projected:
-        return {"run": run, "decided_at": decided, "decision_recorded_at": at}
+    if projected:                                                              # the archive query's projection
+        return {"run": run, "decided_at": decided, "decision_claim_json": json.dumps(at), "report_unreadable": False}
     audit = {"periods": {"forward": {"audit": {"decision_recorded_at": at}}}}
     return {"run": run, "decided_at": decided, "report": json.dumps(audit)}
 
@@ -1061,6 +1061,16 @@ LATER_RUN = dict(run="pe-20290110T220000Z-0123abce", decided="2029-01-10T22:00:0
     ([_record(recorded_on=None)], [_claim()], "no agreeing committed run"),
     ([_record()], [_claim(), _claim(at="2029-01-10T22:00:00.000000Z", **LATER_RUN)], "other than the one on record"),
     ([], [{"run": "r", "report": "{not json"}], "unreadable"), ([], [_claim(at="never")], "readable clock"),
+    ([], [{"run": "r", "decided_at": "x", "decision_claim_json": None, "report_unreadable": True}], "unreadable"),
+    ([], [{"run": "r", "decided_at": "x", "decision_claim_json": None, "report_unreadable": False}], None),
+    ([], [{"run": "r", "decided_at": "x", "decision_claim_json": "{", "report_unreadable": False}], "unreadable"),
+    ([], [_claim(at="")], "readable clock"), ([], [_claim(at=" ", projected=False)], "readable clock"),
+    ([], [_claim(at=5)], "readable clock"), ([], [_claim(at={"t": 1}, projected=False)], "readable clock"),
+    ([_record()], [_claim(), _claim()], None),                                 # the same row twice says nothing new
+    ([_record()], [_claim(), _claim(decided="2029-01-09T22:00:01.000000Z")], "recorded twice"),
+    ([_record()], [_claim(decided="2029-01-09T22:00:01.000000Z"), _claim()], "recorded twice"),
+    ([_record()], [_claim(at=None), _claim()], "recorded twice"),
+    ([_record()], [_claim(), _claim(at=None)], "recorded twice"),
 ])
 def test_a_decision_record_and_its_originating_run_must_agree(decisions, runs, stops):
     if stops is None:
@@ -1072,8 +1082,9 @@ def test_a_decision_record_and_its_originating_run_must_agree(decisions, runs, s
 
 def test_the_decision_claims_are_read_from_the_committed_reports():
     sql = pe.sql_decision_claims("p", "d")
-    assert f"`p.d.{pe.T_RUNS}`" in sql and sql.count(f"JSON_VALUE(report, '{pe.CLAIM_PATH}')") == 2
-    assert "IS NOT NULL" in sql and "decided_at" in sql
+    assert f"`p.d.{pe.T_RUNS}`" in sql and f"JSON_QUERY(report, '{pe.CLAIM_PATH}') AS decision_claim_json" in sql
+    assert "SAFE.PARSE_JSON(report) IS NULL AS report_unreadable" in sql and "decided_at" in sql
+    assert "WHERE" not in sql                                                  # every run row, duplicates included
     assert pe.CLAIM_PATH == "$.periods.forward.audit.decision_recorded_at"
 
 
@@ -1125,5 +1136,34 @@ def test_the_owners_bound_to_a_decision_include_their_issuers_and_clocks(what):
         else:
             with pytest.raises(pe.Stop, match="no longer matches the decision record"):
                 x._compute("2029-01-10", saved=saved)
+    finally:
+        monkey.undo()
+
+
+# --------------------------------------------------------------------- review of 4006fb6b
+def test_events_are_detected_only_on_calendar_adjacent_pairs():
+    days = ["2027-01-15", "2027-01-19", "2027-01-20", "2027-01-21"]
+    rows = [tp.bar("ZQA.US", "2027-01-15", 10.0, 10.0, 9.0), tp.bar("ZQA.US", "2027-01-19", 10.0, 10.0, 9.0),
+            tp.bar("ZQA.US", "2027-01-20", 9.9, 9.9, 9.0), tp.bar("ZQA.US", "2027-01-21", 9.9, 9.9, 9.0)]
+    assert set(pe.detect_events(rows, "2027-01-01", days)["ZQA.US"]) == {"2027-01-20"}
+    gap = [dict(r, adj_close=None) if r["date"] == "2027-01-20" else r for r in rows]
+    assert pe.detect_events(gap, "2027-01-01", days) == {}                    # no bridge from the 19th to the 21st
+    assert set(pe.detect_events(gap, "2027-01-01")["ZQA.US"]) == {"2027-01-21"}   # the history's own reading
+    assert pe.detect_events([r for r in rows if r["date"] != "2027-01-20"], "2027-01-01", days) == {}
+
+
+def test_a_retained_list_without_its_owner_on_record_stops_the_decision():
+    import test_portfolio_evidence_review_a1859e8b as r5
+    q = r5.q
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(pe, "stationary_bootstrap_lower", lambda data, block, **kw: 1e-4 if data else None)
+    try:
+        with r5._terminal():
+            prior = q.x._save(q._run("2029-01-03"), "2029-01-03")
+        late = "2029-01-05T21:01:00.000000Z"                                   # one minute after the lock
+        for k in ("owners", "owner_receipts"):
+            prior[k] = [dict(row, recorded_on=late) for row in prior[k]]
+        with r5._terminal(), pytest.raises(pe.Stop, match="lacks its owner on record"):
+            q._run(q.x.END, prior)
     finally:
         monkey.undo()
