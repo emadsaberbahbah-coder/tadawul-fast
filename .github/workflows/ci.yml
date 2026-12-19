@@ -2,8 +2,13 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.207 (2026-12-19) -- V6 PUBLICATION EVIDENCE (B1)
+# VERSION 1.1.208 (2026-12-19) -- RESEARCH CONSENSUS 1.0.1 (CHUNKED FRAMING)
 #
+# v1.1.208: run tests/test_research_consensus_v101.py and the outside review's
+# regression file tests/test_research_consensus_review_51c65812.py (unchanged)
+# with the research suites (scripts/research_consensus.py 1.0.1: a chunked
+# answer is accepted only when its framing is proven on the wire bytes; each
+# refused attempt records why).
 # v1.1.207: run tests/test_v6_bind_publication.py and the outside review's
 # regression file tests/test_v6_bind_publication_review_d0b4c415.py (unchanged)
 # and, from round 3, tests/test_v6_bind_publication_review_e3543e8d.py (unchanged)
@@ -2227,6 +2232,8 @@ jobs:
             tests/test_research_feeds_review_6b6cdff1.py \
             tests/test_research_consensus_review_f414424d.py \
             tests/test_research_consensus_review_20d99556.py \
+            tests/test_research_consensus_v101.py \
+            tests/test_research_consensus_review_51c65812.py \
             tests/test_research_volume_duplicates.py \
             tests/test_research_volume_review_68a46f81.py \
             tests/test_research_notices.py \
