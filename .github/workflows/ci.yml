@@ -2,8 +2,18 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.208 (2026-12-19) -- RESEARCH CONSENSUS 1.0.1 (CHUNKED FRAMING)
+# VERSION 1.1.209 (2026-12-19) -- PORTFOLIO EVIDENCE 1.0.3
 #
+# v1.1.209: run tests/test_portfolio_evidence_v103.py and the outside review's
+# regression files tests/test_portfolio_evidence_review_1570df7b.py,
+# tests/test_portfolio_evidence_review_98d98010.py,
+# tests/test_portfolio_evidence_review_ed5ef6d9.py,
+# tests/test_portfolio_evidence_review_e28b567d.py,
+# tests/test_portfolio_evidence_review_4616d91d.py and
+# tests/test_portfolio_evidence_review_6740c651.py (adapters adapted under
+# the reviewer's permission; assertions unchanged) with
+# the research suites (scripts/portfolio_evidence.py 1.0.3; the forward record
+# stays held).
 # v1.1.208: run tests/test_research_consensus_v101.py and the outside review's
 # regression file tests/test_research_consensus_review_51c65812.py (unchanged)
 # with the research suites (scripts/research_consensus.py 1.0.1: a chunked
@@ -2246,6 +2256,13 @@ jobs:
             tests/test_portfolio_evidence.py \
             tests/test_portfolio_evidence_v102.py \
             tests/test_portfolio_evidence_review_8eea6f2d.py \
+            tests/test_portfolio_evidence_v103.py \
+            tests/test_portfolio_evidence_review_1570df7b.py \
+            tests/test_portfolio_evidence_review_98d98010.py \
+            tests/test_portfolio_evidence_review_ed5ef6d9.py \
+            tests/test_portfolio_evidence_review_e28b567d.py \
+            tests/test_portfolio_evidence_review_4616d91d.py \
+            tests/test_portfolio_evidence_review_6740c651.py \
             tests/test_v6_bind_publication.py \
             tests/test_v6_bind_publication_review_d0b4c415.py \
             tests/test_v6_bind_publication_review_e3543e8d.py \
