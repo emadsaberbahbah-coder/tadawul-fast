@@ -54,12 +54,23 @@ The reviewer's file `tests/test_portfolio_evidence_review_98d98010.py` (SHA-256 
 | R3, every arm | `issuer_aliases()` gives one representative per verified issuer: the latest capture, then the higher upside, then the code. The champion and equal-weight lists use it, including after a frozen reload, so an alias neither takes a place nor a budget share |
 | R4, the window | The terminal cutoff is the fixed formation calendar's 105th close, never the marks that happen to be present, and each arm's weeks stop there. C-3 must hold every mark of the window, with a complete, finite and positive matched wealth, at each cost level, and C-2 must hold every mark at both levels. Otherwise the comparisons that lean on the gap are withheld and the new check `evidence_complete` fails. A gap in the matched record after the cutoff changes nothing |
 
+## Review of ed5ef6d9 (ChatGPT): HOLD R1–R4, fixed
+
+The reviewer's file `tests/test_portfolio_evidence_review_ed5ef6d9.py` (SHA-256 `289bff57c30767daf09e50874edfb8b5c3a842c544aaac059a49d1dbb74b3bae`) is added unchanged. It had 15 failures and 9 passes; all 24 now pass, and no fixture adaptation was needed.
+
+| Ruling | Fix |
+|---|---|
+| R1, frozen identity | Every frozen forward bar carries the issuer its code belonged to that day (`issuer`, `issuer_basis`; new columns of `portfolio_evidence_bars`, which is not yet created). Continuity reads that evidence first: the bar's own date, or the last frozen bar before it for a session without one, within the code's frozen record. The current episodes are read only beyond it. A missing or contradictory current mapping therefore cannot undo a frozen reassignment |
+| R2, membership clocks | `member_line()` adds `recorded_at` and `known_at` in UTC microseconds, so the same instant in another offset verifies and a one-microsecond change stops the read |
+| R3, every day | Each period records `session_dates`: the exchange sessions from its first formation close to its end. At a complete window, C-3 at each cost level must value exactly those sessions through the cutoff, in order and once each; otherwise `evidence_complete` fails and the dependent comparisons are withheld. An empty cost path is reported as missing, never a crash |
+| R4, shadow | The C-2 shadow selection calls `fund(count=False)` and never touches the book's counters |
+
 ## Item 5: ruled on 19 Dec, built in 1.0.4
 
 ChatGPT defined two vetoes on 19 Dec: the scenario matrix (Primary D1/D1, Optimistic D0/D0, Pessimistic D2/D2, and Adverse veto C-3 D2 against C-2 D0, each against C-3's matched book) and the material corporate-action discrepancy. Each scenario is a full independent replay that must meet the primary thresholds; the doubled-cost tests apply to D1 only. Both vetoes are to be recorded in a dated, hash-pinned config amendment before 8 Jan 2027. That work is a separate version, 1.0.4, so that this one stays reviewable.
 
 ## Tests
 
-- **`tests/test_portfolio_evidence_v103.py`** (new, 34 tests) covers each item: C-2 places and selection slots by issuer, the frozen-session re-rank, the calendar guard (unit and main), the look-ahead invariance, target capture times (unit, SQL and both vintages), the session maps, and the queue at the cutoff.
+- **`tests/test_portfolio_evidence_v103.py`** (new, 37 tests) covers each item: C-2 places and selection slots by issuer, the frozen-session re-rank, the calendar guard (unit and main), the look-ahead invariance, target capture times (unit, SQL and both vintages), the session maps, and the queue at the cutoff.
 - **Mutations:** every guard was mutated, and all mutations are killed.
-- **Existing suites:** all pass, including the three reviewer files.
+- **Existing suites:** all pass, including the four reviewer files.

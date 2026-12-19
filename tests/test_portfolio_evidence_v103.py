@@ -400,3 +400,32 @@ def test_a_corporate_action_on_the_new_owners_code_never_touches_the_withheld_ho
     sim = res["periods"]["forward"]["sims"]["c3"]["base"]
     held = [t for t in sim["trades"] if t["symbol"] == "ZQA.US" and t["issuer"] == "S1"]
     assert len(held) == 1 and held[0]["status"] == "identity" and sim["flags"]["corporate_actions"] == 0
+
+
+# --------------------------------------------------------------------------- review of ed5ef6d9 (own)
+def test_frozen_identity_carries_over_a_session_without_a_bar_and_stops_at_the_record():
+    ix = pe.identity_index({("ZQA.US", "2027-01-11"): "S1", ("ZQA.US", "2027-01-13"): "S1", ("ZQA.US", "2027-01-15"): "S2"})
+    assert pe.frozen_owner(ix, "ZQA.US", "2027-01-12") == "S1"            # no bar that day: the last frozen owner
+    assert pe.frozen_owner(ix, "ZQA.US", "2027-01-15") == "S2"
+    assert pe.frozen_owner(ix, "ZQA.US", "2027-01-18") is None            # beyond the frozen record: no evidence
+    assert pe.frozen_owner(ix, "ZQA.US", "2027-01-10") is None and pe.frozen_owner(ix, "ZQB.US", "2027-01-12") is None
+
+
+def test_frozen_bars_carry_their_identity_and_the_read_selects_it():
+    names = [f["name"] for f in pe.SCHEMA_BARS]
+    assert "issuer" in names and "issuer_basis" in names
+    sql = pe.sql_frozen("p", "d", pe.T_BARS)
+    assert "issuer, issuer_basis" in sql
+
+
+def test_each_period_records_the_sessions_its_books_value():
+    days, calls = tp.world()
+    calls = _captured(calls)
+    snaps = [(tp.CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for d in days]
+    bars = tp.Archive(days, calls).query("symbol_bars_daily")
+    res = pe.compute(calls, snaps, bars, {}, {d: "calm" for d in days}, {}, [], {}, [], [], tp.CAL,
+                     "pre_open_snapshot", dt.datetime(2027, 1, 30, tzinfo=UTC), forward_enabled=True)
+    for period in ("history", "forward"):
+        p = res["periods"][period]
+        valued = [d["date"] for d in p["sims"]["c3"]["base"]["daily"] if not d.get("at_open")]
+        assert p["session_dates"][: len(valued)] == valued and p["session_dates"][0] == p["forms"][0][0]
