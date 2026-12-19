@@ -213,7 +213,7 @@ The remaining path: holiday bars were still frozen, and `readjusted()` still com
 
 | Item | Fix |
 |---|---|
-| R4. Off-calendar prices | `compute()` restricts the forward record's prices to exchange sessions: `fwd_live` holds the live rows on a session, and `fz_bars` holds the frozen rows on a session. New bars are frozen only from `fwd_live`. Both sides of `readjusted()` and of `find_disputes()` use only session rows. A row dated off the calendar (such as a holiday copy) is therefore never frozen and never compared, restatements included. A zero-volume bar on a real exchange session is still frozen for audit; it never executes a trade or values a holding. If an older archive holds one, it is never decision evidence. A genuine exchange-session restatement still withholds |
+| R4. Off-calendar prices | `compute()` restricts the forward record's prices to exchange sessions: `fwd_live` holds the live rows on a session, and `fz_bars` holds the frozen rows on a session. New bars are frozen only from `fwd_live`. Both sides of `readjusted()` and of `find_disputes()` use only session rows. A row dated off the calendar (such as a holiday copy) is therefore never frozen and never compared, restatements included. A zero-volume bar on a real exchange session is still frozen for audit; it never executes a trade or values a holding. If an older archive holds an off-calendar row, it is never decision evidence. A genuine exchange-session restatement still withholds |
 
 New own tests: 3, for 143 in `tests/test_portfolio_evidence_v104.py`:
 - a holiday row is never frozen or compared, whether its close is restated or not;
