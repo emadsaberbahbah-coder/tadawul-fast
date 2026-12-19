@@ -3211,6 +3211,39 @@ async def _call_core_sheet_rows_best_effort(
         )
     return None, None
 
+# [V6-RECEIPT] (PR #1320): producer-receipt observation, inert unless the request opted in.
+try:
+    from core import producer_receipt as _producer_receipt
+except Exception:  # pragma: no cover - the module ships with this route
+    _producer_receipt = None  # type: ignore
+
+
+def _receipt_collector() -> Any:
+    """[V6-RECEIPT] The opted-in request's collector, or None (nothing below runs)."""
+    if _producer_receipt is None:
+        return None
+    try:
+        return _producer_receipt.current()
+    except Exception:
+        return None
+
+
+def _receipt_poison(collector: Any) -> None:
+    """[V6-RECEIPT] An observation failed: this request's receipt cannot verify (the rows are unchanged)."""
+    try:
+        _producer_receipt.poison(collector)
+    except Exception:  # pragma: no cover - poison() never raises
+        pass
+
+
+def _receipt_mark_rows(collector: Any, rows: Any) -> None:
+    """[V6-RECEIPT] Every symbol of these rows no served evidence can be bound to (named by several rows, or
+    a row naming several), recorded before a projection or slice keeps one of them."""
+    found = _producer_receipt.ambiguous_symbols(list(rows or []))
+    if found:
+        collector.mark_ambiguous(found)
+
+
 def _normalize_external_payload(
     *,
     external_payload: Mapping[str, Any],
@@ -3246,6 +3279,14 @@ def _normalize_external_payload(
     hdrs = list(headers or [])
     ks = list(keys or [])
     rows = _extract_rows_like(ext)
+    # [V6-RECEIPT] opted-in requests only: the rows as received, before the projection and the slice below can
+    # discard which row named what (a failure invalidates the evidence, never the rows)
+    _rc = _receipt_collector()
+    if _rc is not None:
+        try:
+            _receipt_mark_rows(_rc, rows)
+        except Exception:
+            _receipt_poison(_rc)
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
     if page == _TOP10_PAGE:
         # v4.6.0 [ORDER-FIX]: preserve selector ordering on the selector_real

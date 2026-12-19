@@ -5107,9 +5107,38 @@ except Exception:  # pragma: no cover - the module ships with this engine
         return None
 
 
-# v5.170.0 [V6-RECEIPT]: the pass limit the last settlement run consumed (read where it is consumed)
+# v5.170.0 [V6-RECEIPT]: the pass limit the last settlement run consumed (read where it is consumed), and
+# whether the pipeline's pass-1 scoring is running (a publication choice must follow it). Both are touched
+# only for an opted-in request or with TFB_PRODUCER_PROVENANCE on, and only through _pr_safe.
 _F7_CONSUMED_MAX_PASSES: "contextvars.ContextVar[Optional[int]]" = contextvars.ContextVar(
     "tfb_f7_consumed_max_passes", default=None)
+_PR_PIPELINE_SCORING: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "tfb_pr_pipeline_scoring", default=False)
+
+
+def _pr_observing(collector: Any = None) -> bool:
+    """v5.170.0 [V6-RECEIPT]: whether any receipt or provenance observation is wanted here."""
+    return collector is not None or _PR_STAMP_ON or _PR_CURRENT() is not None
+
+
+def _pr_note_max_passes(value: Optional[int]) -> None:
+    _F7_CONSUMED_MAX_PASSES.set(value)
+
+
+def _pr_read_max_passes() -> Optional[int]:
+    return _F7_CONSUMED_MAX_PASSES.get()
+
+
+def _pr_pipeline_begin() -> Any:
+    return _PR_PIPELINE_SCORING.set(True)
+
+
+def _pr_pipeline_end(token: Any) -> None:
+    _PR_PIPELINE_SCORING.reset(token)
+
+
+def _pr_pipeline_active() -> bool:
+    return bool(_PR_PIPELINE_SCORING.get())
 
 
 def _pr_safe(fn: Any, *args: Any, **kwargs: Any) -> Any:
@@ -11590,7 +11619,8 @@ def _f7_settle_result(row: Dict[str, Any], v2: bool = True) -> F7SettlementResul
     try:
         import copy as _copy
         max_passes = _f7_settle_max_passes()
-        _F7_CONSUMED_MAX_PASSES.set(max_passes)   # v5.170.0 [V6-RECEIPT]: the limit this run consumed
+        if _pr_observing():   # v5.170.0 [V6-RECEIPT]: the limit this run consumed (observers only)
+            _pr_safe(_pr_note_max_passes, max_passes)
         # Never pass the caller's row or its nested values to the scorer.
         frozen_input = _copy.deepcopy(row)
         prev = _copy.deepcopy(frozen_input)
@@ -11804,10 +11834,12 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     # shadow = the v2 result drives only the tag text. An unmarked row's v2
     # trajectory IS its v1 trajectory, so its shadow is the pub result.
     _pr_settle_run(_pr_c, row, "published")
-    _F7_CONSUMED_MAX_PASSES.set(None)
+    _pr_on = _pr_observing(_pr_c)
+    if _pr_on:
+        _pr_safe(_pr_note_max_passes, None)
     result = _f7_settle_result(row, v2=(mode == "enforce"))
-    _pr_params.update(max_passes=_F7_CONSUMED_MAX_PASSES.get(), passes_run=int(result.passes_run or 0),
-                      status=result.status)
+    _pr_params.update(max_passes=_pr_safe(_pr_read_max_passes) if _pr_on else None,
+                      passes_run=int(result.passes_run or 0), status=result.status)
     shadow: Optional[F7SettlementResult] = None
     if mode == "observe":
         _pr_settle_run(_pr_c, row, "shadow")
@@ -13543,8 +13575,11 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
         try:
             # v5.158.0 [F7-CONF-RECOMPUTE]: provenance is read BEFORE scoring;
             # off or a settlement iterate -> False, nothing is marked.
+            # v5.170.0 [V6-RECEIPT]: the same reads in the same order; the mode is kept as consumed so the
+            # proof can bind it (a pass-1 scoring only)
+            _conf_mode = None if row.get("_f7_settlement_active") else _f7_settle_mode()
             _conf_derives = (not row.get("_f7_settlement_active")
-                             and _f7_settle_mode() != "off" and _f7_conf_scorer_derives(row))
+                             and _conf_mode != "off" and _f7_conf_scorer_derives(row))
             _label_truth_percent_tags(row)   # v5.163.0: off -> no-op
             # v5.170.0 [V6-RECEIPT]: the input exactly as the scorer receives it (receipt or stamp only). Every
             # receipt call below goes through _pr_safe: its failure refuses the evidence, never the score.
@@ -13558,7 +13593,9 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             # marker that is never complete (no evidence, no stamp).
             _pr_proof = None
             if _pr_c is not None or (_PR_STAMP_ON and _pr_in is not None):
-                _pr_proof = _pr_safe(_producer_receipt.scoring_proof, row, patch, _pr_in)
+                _pr_proof = _pr_safe(_producer_receipt.scoring_proof, row, patch, _pr_in,
+                                     {"settle_mode": _conf_mode} if _conf_mode is not None else None,
+                                     bool(_pr_safe(_pr_pipeline_active)))
                 if not isinstance(_pr_proof, dict):
                     _pr_proof = {"failed": "proof"}
             _pr_seq = 0
@@ -21978,7 +22015,14 @@ class DataEngineV5:
                 # Phase-3 candle-momentum flag (either gate -> same single tag).
                 if (_candle_structure_momentum_enabled() or _flow_score_enabled()) and _is_decision_page(page_ctx):
                     merged["_decision_symbol"] = True
-                _compute_scores_canonical_first(merged)
+                # v5.170.0 [V6-RECEIPT]: the pipeline's pass-1 scoring, which a publication choice must follow
+                # before it can be evidence (observers only; never changes the scoring)
+                _pr_pipe = _pr_safe(_pr_pipeline_begin) if _pr_observing() else None
+                try:
+                    _compute_scores_canonical_first(merged)
+                finally:
+                    if _pr_pipe is not None:
+                        _pr_safe(_pr_pipeline_end, _pr_pipe)
                 _apply_phase_dd_enhancements(merged)
                 # v5.147.0 (F-7): settle the pass-dependent scores. off ->
                 # returns merged untouched (byte-identical); observe -> tag

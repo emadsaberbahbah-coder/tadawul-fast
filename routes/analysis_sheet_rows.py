@@ -2399,6 +2399,10 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     matrix = _extract_matrix_like(ext, page=page)
     if not rows and matrix:
         rows = _rows_from_matrix(matrix, ks)
+    # [V6-RECEIPT] opted-in requests only: the rows as received, before the projection drops their aliases
+    _rc_dup = _receipt_attempt_collector()
+    if _rc_dup is not None:
+        _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, rows)
 
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
     if page == _TOP10_PAGE:
@@ -2411,7 +2415,8 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     # cached row + a fresh fetch) only collapse here. No-op off market pages or
     # when TFB_ANALYSIS_GLOBAL_DEDUP is disabled. When it drops a row it logs one
     # INFO line so the upstream anomaly is visible without a sheet diff.
-    _receipt_mark_duplicates(normalized_rows)      # [V6-RECEIPT] opted-in requests only
+    if _rc_dup is not None:      # [V6-RECEIPT] opted-in requests only
+        _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, normalized_rows)
     _deduped_n = _apply_global_symbol_dedup(normalized_rows, page)
     if _deduped_n:
         try:
@@ -2819,20 +2824,10 @@ def _receipt_guard(collector: Any, fn: Any, *args: Any, **kwargs: Any) -> Any:
         return None
 
 
-_RECEIPT_ALIAS_NAMES = frozenset({"symbol", "requestedsymbol", "ticker"})
-
-
 def _receipt_row_aliases(row: Any) -> set:
     """[V6-RECEIPT] Every symbol a row names, under any spelling of symbol, requested_symbol or ticker
     (case, underscores and spaces ignored in the field name), upper-cased; any mapping type."""
-    names: set = set()
-    if isinstance(row, Mapping):
-        for field, value in row.items():
-            if isinstance(field, str) and field.lower().replace("_", "").replace(" ", "") in _RECEIPT_ALIAS_NAMES:
-                text = str(value or "").strip().upper()
-                if text:
-                    names.add(text)
-    return names
+    return _producer_receipt.row_symbols(row)
 
 
 def _receipt_symbol_forms(rows: Any, raw: Any = None) -> List[str]:
@@ -2861,22 +2856,14 @@ def _receipt_symbol_forms(rows: Any, raw: Any = None) -> List[str]:
     return forms
 
 
-def _receipt_mark_duplicates(rows: Any) -> None:
-    """[V6-RECEIPT] Before a reduction keeps one of several rows for a symbol, an opted-in request records the
-    symbol as ambiguous: whichever row wins, no served evidence can be bound to it. Off: nothing runs."""
-    collector = _receipt_attempt_collector()
-    if collector is None:
-        return
-    try:
-        counts: Dict[str, int] = {}
-        for row in (rows or []):
-            for name in _receipt_row_aliases(row):
-                counts[name] = counts.get(name, 0) + 1
-        duplicates = [name for name, n in counts.items() if n > 1]
-        if duplicates:
-            collector.mark_ambiguous(duplicates)
-    except Exception:
-        _receipt_poison(collector)
+def _receipt_mark_duplicates(collector: Any, rows: Any) -> None:
+    """[V6-RECEIPT] Before a projection, slice or reduction can discard which row named what, an opted-in
+    request records every ambiguous symbol (named by several rows, or a row naming several): whichever row is
+    kept, no served evidence can be bound to it. Called only for an opted-in request, through _receipt_guard
+    (a failure invalidates the evidence, never the rows)."""
+    found = _producer_receipt.ambiguous_symbols(list(rows or []))
+    if found:
+        collector.mark_ambiguous(found)
 
 
 def _receipt_attempt_collector() -> Any:
@@ -2931,9 +2918,14 @@ def _receipt_supplied(collector: Any, attempts: List[int], rows: Any, raw: Any =
         return
     try:
         symbols = _receipt_symbol_forms(rows, raw)
+        # keys and rows that name the same symbol, or an entry naming several: never verifiable, whichever
+        # entry a later lookup, projection or slice keeps
+        ambiguous = _producer_receipt.ambiguous_keyed(rows) | _producer_receipt.ambiguous_symbols(raw)
     except Exception:
         _receipt_poison(collector)
         return
+    if ambiguous:
+        _receipt_guard(collector, collector.mark_ambiguous, ambiguous)
     for attempt in attempts:
         _receipt_guard(collector, collector.limit_attempt, attempt, symbols)
 
@@ -3652,7 +3644,9 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
                     schema_headers=headers,
                 )
 
-            _receipt_mark_duplicates(normalized_rows)      # [V6-RECEIPT] opted-in requests only
+            _rc_dup = _receipt_attempt_collector()      # [V6-RECEIPT] opted-in requests only
+            if _rc_dup is not None:
+                _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, normalized_rows)
             _apply_global_symbol_dedup(normalized_rows, page)
             _apply_global_rank_overall(normalized_rows, page)
             normalized_rows = _slice(normalized_rows, limit=limit, offset=offset)

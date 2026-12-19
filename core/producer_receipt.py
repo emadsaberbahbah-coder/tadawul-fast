@@ -89,6 +89,7 @@ import base64
 import binascii
 import contextvars
 import hashlib
+import heapq
 import hmac
 import importlib.util
 import itertools
@@ -163,6 +164,7 @@ MAX_RECORD_RAW_BYTES = 1024 * 1024              # one evidence record; a larger 
 MAX_PACKED_EVIDENCE_BYTES = (MAX_RECEIPT_BYTES * 3) // 4
 MAX_EVIDENCE_DECODED_BYTES = 16 * 1024 * 1024   # verifier's decompression ceiling
 MAX_ENCODE_DEPTH = 16
+MAX_KEY_CONVERSIONS = 4096                      # mapping keys that are not strings, per mapping (M1)
 MAX_WARNING_PARTS = 40
 MAX_TEXT = 400
 
@@ -404,6 +406,10 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
         elif isinstance(v, (bytes, bytearray)):
             total += 2 * ((len(v) * 4) // 3) + 64              # base64 text, then its JSON
             members = ()
+        elif isinstance(v, (set, frozenset)):
+            # {"$set": [...]}: the wrapper, the members list and one sort key per member
+            total += 64 + 40 + 2 + len(v) + 56 + 8 * len(v) + 48 * len(v)
+            members = v
         else:
             total += 32
             members = ()
@@ -478,10 +484,11 @@ def _digest_and_bytes(value: Any, cap: int) -> Tuple[str, Optional[bytearray], i
 
 def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0) -> Any:
     """canonical_bytes(encode_value(value)) in parts, without materializing a large encoded copy (M1): a value
-    estimated small is encoded in one call; a large dict, list or tuple is encoded member by member (a list
-    in slices). The bytes are identical; `issues` gets every unreplayable path (for a large container, in
-    key order rather than insertion order)."""
-    if isinstance(value, (bytes, bytearray)) and len(value) > _BYTES_SLICE:
+    estimated small is encoded in one call; a large dict, list, tuple or set is encoded member by member (a
+    list in slices, a mapping's keys in sorted slices, a set's members merged from sorted runs). The bytes are
+    identical, depth rules included; `issues` gets every unreplayable path (for a large container, in key or
+    member order rather than insertion order)."""
+    if isinstance(value, (bytes, bytearray)) and len(value) > _BYTES_SLICE and depth < MAX_ENCODE_DEPTH:
         # {"$bytes": base64}, the base64 text streamed in slices of whole 3-byte groups
         yield b'{"$bytes":"'
         view = memoryview(value)
@@ -489,24 +496,16 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
             yield base64.b64encode(view[start:start + _BYTES_SLICE])
         yield b'"}'
         return
-    big = isinstance(value, (Mapping, list, tuple)) and depth < MAX_ENCODE_DEPTH and not _fits(value)
+    big = (isinstance(value, (Mapping, list, tuple, set, frozenset)) and depth < MAX_ENCODE_DEPTH
+           and not _fits(value))
     if not big:
         yield from _canonical_iter(encode_value(value, issues, path, depth))
         return
     if isinstance(value, Mapping):
-        members: Dict[str, Any] = {}
-        for k, v in value.items():
-            if not isinstance(k, str):
-                issues.append(path + ":key:" + type(k).__name__)
-                k = "$key:" + type(k).__name__ + ":" + str(k)
-            members[k] = v
-        yield b"{"
-        first = True
-        for k in sorted(members):
-            yield (b"" if first else b",") + canonical_bytes(k) + b":"
-            first = False
-            yield from _encoded_iter(members[k], issues, path + "." + k[:40], depth + 1)
-        yield b"}"
+        yield from _encoded_mapping_iter(value, issues, path, depth)
+        return
+    if isinstance(value, (set, frozenset)):
+        yield from _encoded_set_iter(value, issues, path, depth)
         return
     tagged = isinstance(value, tuple)
     sub = path + ("()" if tagged else "[]")
@@ -527,6 +526,112 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
     yield b"]"
     if tagged:
         yield b"}"
+
+
+def _too_many_key_conversions(value: Mapping) -> bool:
+    """A mapping with more than MAX_KEY_CONVERSIONS keys that are not strings is not encoded (M1: each such key
+    is written as a new string): encode_value and the streamed encoder both write it unrepresentable."""
+    n = 0
+    for k in value:
+        if not isinstance(k, str):
+            n += 1
+            if n > MAX_KEY_CONVERSIONS:
+                return True
+    return False
+
+
+def _mapping_key_plan(value: Mapping, issues: Optional[List[str]], path: str) -> Optional[Dict[str, Any]]:
+    """How encode_value names a mapping's entries, without copying it (M1): None when every key is a string,
+    else {written name: original key} for the entries a key that is not a string supplies (the entry written
+    last wins, exactly as encode_value's dict assignment)."""
+    conv: Dict[str, Tuple[int, Any]] = {}
+    for i, k in enumerate(value):
+        if not isinstance(k, str):
+            if issues is not None:
+                issues.append(path + ":key:" + type(k).__name__)
+            conv["$key:" + type(k).__name__ + ":" + str(k)] = (i, k)
+    if not conv:
+        return None
+    for i, k in enumerate(value):
+        if isinstance(k, str) and k in conv and i > conv[k][0]:
+            del conv[k]                    # a string key written after the converted one keeps its value
+    return {name: item[1] for name, item in conv.items()}
+
+
+def _encoded_mapping_iter(value: Mapping, issues: List[str], path: str, depth: int) -> Any:
+    """A large mapping's encoding, keys in sorted slices: the sorted key list is the only copy (M1)."""
+    if _too_many_key_conversions(value):
+        yield from _canonical_iter(encode_value(value, issues, path, depth))
+        return
+    conv = _mapping_key_plan(value, issues, path)
+    names = [k for k in value if isinstance(k, str)]
+    if conv:
+        names.extend(name for name in conv if name not in value)
+    names.sort()
+
+    def entry(name: str) -> Any:
+        return value[conv[name]] if conv and name in conv else value[name]
+
+    yield b"{"
+    for start in range(0, len(names), _LIST_SLICE):
+        part = names[start:start + _LIST_SLICE]
+        if start:
+            yield b","
+        sub = {name: entry(name) for name in part}
+        if _fits(sub):
+            # the slice's members exactly as encode_value writes them (same paths and depths), sorted alike
+            enc = {name: encode_value(v, issues, path + "." + name[:40], depth + 1) for name, v in sub.items()}
+            yield canonical_bytes(enc)[1:-1]
+            continue
+        for i, name in enumerate(part):
+            yield (b"," if i else b"") + canonical_bytes(name) + b":"
+            yield from _encoded_iter(sub[name], issues, path + "." + name[:40], depth + 1)
+    yield b"}"
+
+
+_SET_RUN_KEY_BYTES = 256 * 1024     # sort keys held at once while a large set's runs are sorted
+
+
+def _encoded_set_iter(value: Any, issues: List[str], path: str, depth: int) -> Any:
+    """A large set's encoding: {"$set": members in canonical order}, byte for byte encode_value's. Members are
+    sorted in runs (a run's sort keys at most _SET_RUN_KEY_BYTES) and merged lazily (one key per run held), so
+    neither the encoded members nor all their sort keys are held at once (M1). The merge is stable, so ties
+    keep iteration order, as encode_value's stable sort does; a sort key that cannot be computed leaves the
+    members in iteration order, as there."""
+    sub = path + "{}"
+    members = list(value)
+
+    def key(v: Any) -> bytes:
+        return canonical_bytes(encode_value(v, None, sub, depth + 1))
+
+    order: Any = members
+    if len(members) > 1:
+        try:
+            runs: List[List[Any]] = []
+            run: List[Tuple[bytes, int, Any]] = []
+            held = 0
+            for i, v in enumerate(members):
+                k = key(v)
+                run.append((k, i, v))
+                held += len(k) + 64
+                if held >= _SET_RUN_KEY_BYTES:
+                    run.sort(key=lambda item: (item[0], item[1]))
+                    runs.append([item[2] for item in run])
+                    run, held = [], 0
+            if run:
+                run.sort(key=lambda item: (item[0], item[1]))
+                runs.append([item[2] for item in run])
+            run = []
+            order = heapq.merge(*runs, key=key) if len(runs) > 1 else runs[0]
+        except Exception:
+            issues.append(path + ":set_order")
+            order = members
+    yield b'{"$set":['
+    for i, v in enumerate(order):
+        if i:
+            yield b","
+        yield from _encoded_iter(v, issues, sub, depth + 1)
+    yield b"]}"
 
 
 def _digest_parts(parts: Any, cap: int) -> Tuple[str, Optional[bytearray], int]:
@@ -580,7 +685,8 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     {"$date": iso}; Decimal -> {"$decimal": text}; Enum -> {"$enum": [type, value]}; bytes -> {"$bytes": b64};
     set -> {"$set": [sorted canonical members]}; tuple -> {"$tuple": [...]}. A dict key that is not a string,
     a value of another type, or nesting deeper than MAX_ENCODE_DEPTH is written as {"$unrepresentable": type}
-    and its path is added to issues (the record is then not replayable)."""
+    and its path is added to issues (the record is then not replayable); so is a mapping with more than
+    MAX_KEY_CONVERSIONS keys that are not strings ({"$unrepresentable": "keys"})."""
     if value is None or isinstance(value, (bool, str)):
         return value
     if isinstance(value, int):
@@ -592,6 +698,10 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
             issues.append(_path + ":depth")
         return {"$unrepresentable": "depth"}
     if isinstance(value, Mapping):
+        if _too_many_key_conversions(value):
+            if issues is not None:
+                issues.append(_path + ":keys")
+            return {"$unrepresentable": "keys"}
         out: Dict[str, Any] = {}
         for k, v in value.items():
             if not isinstance(k, str):
@@ -1013,15 +1123,22 @@ def _weights_for(patch: Any, captured_row: Optional[Mapping[str, Any]]) -> Optio
         return {"status": "error:" + _fail_class(exc)}
 
 
-def scoring_proof(row: Any, patch: Any, captured: Any) -> Dict[str, Any]:
+def scoring_proof(row: Any, patch: Any, captured: Any, consumed: Optional[Mapping[str, Any]] = None,
+                  choice_required: bool = False) -> Dict[str, Any]:
     """The proof of one canonical scoring, computed ONCE from the actual scorer input (the row object as the
     scorer received it, before the patch is written) and shared by the receipt event and the provenance
-    stamp, so a fresh check and a later reuse can never disagree. Never raises."""
+    stamp, so a fresh check and a later reuse can never disagree. `consumed`: settings the scoring path read
+    before the scorer ran, as it read them; each must equal the configuration this proof records, or the
+    proof is incomplete. `choice_required`: the engine's pipeline scored this row and a publication choice
+    must follow before the scoring can be evidence. Never raises."""
     proof: Dict[str, Any] = {"input_sha256": captured[0] if captured else None,
                              "unreplayable": bool(captured[2]) if captured and len(captured) > 2 else False,
                              "scorer_callable_ok": executing_scorer_is_baseline(),
                              "config_sha256": None, "output_sha256": None, "output_replay_sha256": None,
-                             "pdata": None, "weights": None}
+                             "pdata": None, "weights": None, "choice_required": bool(choice_required)}
+    if consumed is not None:
+        proof["consumed"] = _plain_json(dict(consumed))
+        proof["consumed_ok"] = _consumed_as_configured(consumed)
     try:
         proof["config_sha256"] = configuration_digest()
     except Exception as exc:
@@ -1039,10 +1156,31 @@ def scoring_proof(row: Any, patch: Any, captured: Any) -> Dict[str, Any]:
     return proof
 
 
+_CONSUMED_READERS = {"settle_mode": "_f7_settle_mode"}
+
+
+def _consumed_as_configured(consumed: Mapping[str, Any]) -> bool:
+    """Whether every setting the scoring path consumed equals the engine's configuration now (the proof's own
+    configuration is read right after this). An unknown setting, or one that cannot be read, is False."""
+    engine = sys.modules.get("core.data_engine_v2")
+    if engine is None:
+        return False
+    try:
+        for name, value in consumed.items():
+            reader = _CONSUMED_READERS.get(str(name))
+            if reader is None or value != getattr(engine, reader)():
+                return False
+        return True
+    except Exception:
+        return False
+
+
 def proof_complete(proof: Any) -> bool:
     """Whether a scoring's proof is complete and sound enough to stamp (and to verify fresh)."""
     if not isinstance(proof, Mapping) or proof.get("failed") or proof.get("records_ok") is False:
         return False
+    if proof.get("consumed_ok") is False:
+        return False            # a setting the scoring path read differs from the configuration it records
     weights = proof.get("weights")
     if not isinstance(weights, Mapping):
         return False
@@ -1106,6 +1244,57 @@ def _same_scored(published: Mapping[str, Any], recorded: Any) -> bool:
         elif a != b:
             return False
     return True
+
+
+_SYMBOL_FIELDS = frozenset({"symbol", "requestedsymbol", "ticker"})
+
+
+def row_symbols(row: Any) -> set:
+    """Every symbol a row names, under any spelling of symbol, requested_symbol or ticker (case, underscores
+    and spaces ignored in the field name), upper-cased; any mapping type."""
+    names: set = set()
+    if isinstance(row, Mapping):
+        for field_name, value in row.items():
+            if isinstance(field_name, str) and \
+                    field_name.lower().replace("_", "").replace(" ", "") in _SYMBOL_FIELDS:
+                text = str(value or "").strip().upper()
+                if text:
+                    names.add(text)
+    return names
+
+
+def _ambiguous(entries: Any) -> set:
+    counts: Dict[str, int] = {}
+    out: set = set()
+    for names in entries:
+        if len(names) > 1:
+            out |= names                       # one entry naming several symbols
+        for name in names:
+            counts[name] = counts.get(name, 0) + 1
+    out.update(name for name, n in counts.items() if n > 1)
+    return out
+
+
+def ambiguous_symbols(rows: Any) -> set:
+    """The symbols of a row list no served evidence can be bound to, decided before any projection, mapping,
+    slice or de-duplication can discard which row named what: a symbol two rows name, and every symbol of a
+    row that names several (conflicting aliases)."""
+    return _ambiguous(row_symbols(row) for row in (rows if isinstance(rows, (list, tuple)) else ()))
+
+
+def ambiguous_keyed(result: Any) -> set:
+    """The same for a keyed result (symbol -> row): each entry names its key and every symbol its row names."""
+    if not isinstance(result, Mapping):
+        return set()
+
+    def names(key: Any, row: Any) -> set:
+        out = row_symbols(row)
+        text = str(key or "").strip().upper()
+        if text:
+            out.add(text)
+        return out
+
+    return _ambiguous(names(k, v) for k, v in result.items())
 
 
 def _current_task() -> Any:
@@ -1331,6 +1520,9 @@ class Collector:
                 event["summary"] = _patch_summary(patch)
                 event["weights"] = proof.get("weights")
                 event["proof_complete"] = proof_complete(proof)
+                event["choice_required"] = bool(proof.get("choice_required"))
+                if "consumed" in proof:
+                    event["consumed"] = proof.get("consumed")
             elif path == "canonical":
                 event["output_sha256"] = None
                 event["summary"] = {"patch": "empty"}
@@ -1713,6 +1905,8 @@ def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]],
             "input_sha256": captured[0],
             "output_replay_sha256": out_digest,
             "settlement_active": bool(row.get("_f7_settlement_active")),
+            # the engine's pipeline scored it: no reuse without the publication choice that followed
+            "choice_required": bool(proof.get("choice_required")),
             "scored": scored_fields(row),
             "identity": identity_fields(row),
             "scorer_callable_ok": proof.get("scorer_callable_ok"),
@@ -2418,6 +2612,8 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
             return "unresolved", ["settlement_withheld"], seqs, None
         if choice == CHOICE_UNRESOLVED:
             conflicts.append("settlement_unresolved")
+        if choice is None and (ev.get("choice_required") or ev.get("settlement_active")):
+            conflicts.append("publication_choice_missing")
         if ev.get("path") == "local_fallback":
             return "substitute_scorer", conflicts, seqs, int(ev.get("seq") or 0)
         if ev.get("output_sha256") is None:
@@ -2451,6 +2647,8 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
         return "unresolved", ["published_differs_from_evidence"], seqs, None
     if st.get("settle_choice") == CHOICE_HOLDBACK:
         return "unresolved", ["settlement_withheld"], seqs, None
+    if st.get("settle_choice") is None and (st.get("choice_required") or st.get("settlement_active")):
+        conflicts.append("publication_choice_missing")
     if st.get("scorer_sha256") != scorer_sha:
         conflicts.append("stamp_scorer_differs")
     if st.get("config_sha256") != config_sha:
