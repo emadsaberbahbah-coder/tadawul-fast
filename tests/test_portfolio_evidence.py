@@ -76,7 +76,9 @@ def by_form(sim, f):
 def test_p1_the_config_is_pinned_and_checked(tmp_path):
     cfg, sha = pe.load_config()
     assert sha == hashlib.sha256((ROOT / "config" / "portfolio_evidence_v1.json").read_bytes()).hexdigest() == pe.CONFIG_SHA256
-    assert cfg["version"] == "1.0.1" and cfg["amendments"][0]["replaces_sha256"].startswith("9c13ada8")
+    # 1.0.4: the config's dated 1.0.2 amendment (the registered vetoes) follows the 1.0.1 one; both stay recorded
+    assert cfg["version"] == "1.0.2" and cfg["amendments"][0]["replaces_sha256"].startswith("9c13ada8") \
+        and cfg["amendments"][1]["replaces_sha256"].startswith("c4c6d5bc")
     assert cfg["periods"]["forward_enabled"] is False and cfg["captures"]["freeze_from"] == "2027-01-04" == pe.FREEZE_FROM
     assert pe.FORWARD_FROM == "2027-01-08" and "2027-01-08" in cfg["periods"]["forward"]
     f = tmp_path / "c.json"

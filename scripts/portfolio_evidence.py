@@ -31,6 +31,13 @@ Always: the report (counts and statistics only) as JSON at --out. Symbols never 
 
 SWITCH: repository Variable TFB_PORTFOLIO_EVIDENCE=off reads nothing (default on).
 
+v1.0.4 (2026-12-19)  The registered vetoes, as ChatGPT ruled on 19 Dec and the config's dated 1.0.2 amendment records:
+                     the scenario matrix (optimistic D0/D0, pessimistic D2/D2 and the adverse veto C-3 D2 against C-2
+                     D0, each an independent replay against C-3's own matched book under its C-3 scenario, each held to
+                     the primary thresholds; the doubled-cost tests stay D1-only; the adverse comparison is never shown
+                     as a return) and the corporate-action veto (any unresolved corporate action on a holding or on the
+                     matched benchmark of either primary arm, in any cost path or scenario, through the cutoff,
+                     withholds). The forward record stays held.
 v1.0.3 (2026-12-19)  Before any forward activation (the scope ChatGPT approved on 19 Dec; the record stays held):
                      (1) at a complete window the matched queue must be on record AT the terminal cutoff - a missing
                      record withholds qualification instead of falling back to the end-of-run state; (2) one C-2
@@ -107,11 +114,11 @@ import archive_symbol_deep as asd    # same folder: table and load helpers
 import capture_safety as cs          # same folder: a query read in full
 import research_history as rh        # same folder: schema helper, env, where()
 
-__version__ = "1.0.3"
+__version__ = "1.0.4"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "portfolio_evidence_v1.json"
-CONFIG_SHA256 = "c4c6d5bc23dc2bf245774b243ee0ee514e53f5471ca04b933faf4aa8517ac03b"  # config/portfolio_evidence_v1.json 1.0.1, literal
+CONFIG_SHA256 = "d7341cf1836d50e43cbcd743196e475f4a82498ac5ace1ed8e71b99cad2b2596"  # config/portfolio_evidence_v1.json 1.0.2, literal
 QUERY_LABEL = "portfolio-evidence"
 UTC = _dt.timezone.utc
 NY = ZoneInfo("America/New_York")
@@ -133,6 +140,10 @@ SLOT = 0.10
 NEW_PER_FORMATION = 2
 MAX_HOLDINGS = 8
 HOLD_FORMATIONS = 4
+# 1.0.4 (the config's 1.0.2 amendment): the sensitivities and the adverse veto, (C-3 scenario, C-2 scenario); each
+# against C-3's own matched book under its C-3 scenario. The primary reading is D1 against D1.
+SCENARIO_VETOES = {"optimistic_sensitivity": ("D0", "D0"), "pessimistic_sensitivity": ("D2", "D2"),
+                   "adverse_veto": ("D2", "D0")}
 SECTOR_CAP = 2
 C3_SESSIONS, C3_MIN = 5, 3
 WITHHOLDING = 0.30
@@ -286,6 +297,11 @@ def check_config(cfg: Dict[str, Any]) -> None:
     for k, v in PROMOTION.items():
         if float(pr.get(k, -1)) != float(v):
             raise Stop("the config's promotion rule is not the one this script applies")
+    matrix = pr.get("scenario_matrix") or {}
+    want = {"primary": ("D1", "D1"), **SCENARIO_VETOES}
+    if any(((matrix.get(k) or {}).get("c3"), (matrix.get(k) or {}).get("c2")) != v for k, v in want.items()) \
+            or not pr.get("corporate_action_veto"):
+        raise Stop("the config's scenario matrix or corporate-action veto is not the one this script applies")
     if str((cfg.get("periods") or {}).get("forward", "")).split(" ")[2:3] != [FORWARD_FROM]:
         raise Stop("the config's forward start is not the one this script applies")
     cap = cfg.get("captures") or {}
@@ -690,7 +706,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
     order = [f for f, _ in forms]
     entry_forms = set(order) if entry_forms is None else entry_forms
     exec_of = {e: f for f, e in forms if e}
-    res: Dict[str, Any] = {"daily": [], "trades": [], "at_formation": {}, "queued_at": {}, "meta": {f: {"inconclusive": False, "new": 0,
+    res: Dict[str, Any] = {"daily": [], "trades": [], "at_formation": {}, "queued_at": {}, "ca_events": [], "meta": {f: {"inconclusive": False, "new": 0,
                                                                                     "matched_inconclusive": False} for f in order},
                            "flags": {"failed_exits": 0, "unfilled": 0, "dropped": 0, "provisional": 0, "restored": 0,
                                      "identity_withheld": 0, "identity_unfilled": 0,
@@ -786,11 +802,15 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                 p["ca_px"] = mark(p)
                 p["state"] = "corporate_action"
                 fl["corporate_actions"] += 1
+                res["ca_events"].append({"date": d, "symbol": p["symbol"], "kind": "holding"})   # 1.0.4: unresolved
             elif p["state"] in ("normal", "locked"):
                 net = ev[1] * p["shares"] * (1.0 - WITHHOLDING)
                 p["dividends"] += net
                 cash += net
         sev = bars.event(SPY, d)
+        if sev and sev[0] == "corporate_action" and arm != "spy_bh" and (
+                any(p["m_units"] > 0 for p in pos.values() if p["entry_date"] < d) or queued() > 0):
+            res["ca_events"].append({"date": d, "symbol": SPY, "kind": "benchmark"})       # 1.0.4: held or queued units
         if sev and sev[0] == "dividend":                                          # units held overnight, queued sales included
             m_cash += (sum(p["m_units"] for p in pos.values() if p["entry_date"] < d) + queued()) * sev[1] * (1.0 - WITHHOLDING)
             if bh is not None and bh["entry_date"] < d:
@@ -1085,14 +1105,17 @@ def compounded(rs: Iterable[float]) -> float:
 def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, Any]]], c3_completed: int, differ: int,
             dd3: float, dd3m: float, bootstrap: bool = True, matched_min: float = CAPITAL,
             unresolved_at_end: Optional[int] = 0, stress_unresolved_at_end: Optional[int] = 0,
-            stress_matched_min: float = CAPITAL, evidence: Optional[Dict[str, bool]] = None) -> Dict[str, Any]:
+            stress_matched_min: float = CAPITAL, evidence: Optional[Dict[str, bool]] = None,
+            stress_tests: bool = True, corporate_actions: int = 0) -> Dict[str, Any]:
     """The primary comparisons on exactly the first forward_weeks weeks: C-3 against C-2 and against its matched
     book. c3 and c2 hold the weekly rows by cost level ('base', 'stress'). Unrounded throughout. unresolved_at_end
     None (1.0.3): the matched queue at the terminal cutoff is not on record, so nothing matched can qualify. The
     doubled-cost matched path is verified on its own (R5 of the review of 1570df7b): its queue at the cutoff, its
     unresolved weeks and its minimum matched wealth. evidence (R4 of the review of 98d98010): whether each cost
     level of C-3 holds every formation mark of the window and a complete, finite, positive matched wealth, and
-    whether C-2 holds every mark at both levels; an incomplete path withholds what leans on it."""
+    whether C-2 holds every mark at both levels; an incomplete path withholds what leans on it. 1.0.4 (the config's
+    1.0.2 amendment): stress_tests False for a sensitivity scenario (the doubled-cost tests apply to D1 only);
+    corporate_actions counts unresolved material corporate-action discrepancies through the cutoff - any withholds."""
     ev = {"base": True, "stress": True, "c2": True, **(evidence or {})}
     need = PROMOTION["forward_weeks"]
     b3, s3 = c3["base"][:need], c3["stress"][:need]
@@ -1136,10 +1159,29 @@ def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, An
         "investments": c3_completed >= PROMOTION["min_c3_investments"],
         "matched_resolved": matched_ok and matched_min > 0,
         "differences": differ >= PROMOTION["min_weeks_c2_c3_differ"],
-        "evidence_complete": ev["base"] and ev["stress"] and ev["c2"]}
+        "evidence_complete": ev["base"] and ev["stress"] and ev["c2"],
+        "corporate_actions_resolved": corporate_actions == 0}
+    if not stress_tests:                                       # 1.0.4: a sensitivity keeps the primary thresholds only
+        for k in ("stress_vs_c2", "stress_vs_matched"):
+            checks.pop(k)
+        out["stress_advantage_vs_c2"] = out["stress_advantage_vs_matched"] = None
     out["checks"] = checks
     out["reading"] = "all thresholds met: for the owner's review" if all(checks.values()) else "not met"
     return out
+
+
+def with_vetoes(primary: Dict[str, Any], vetoes: Dict[str, Any]) -> Dict[str, Any]:
+    """1.0.4: the final reading needs the primary checks AND every registered scenario veto; a veto without checks
+    (an incomplete replay) or with any failed check withholds. Only checks are carried, never a scenario's return."""
+    if not vetoes:
+        return primary
+    primary["scenario_vetoes"] = {k: {"c3": v["c3"], "c2": v["c2"], "reading": v["reading"], "checks": v.get("checks")}
+                                  for k, v in vetoes.items()}
+    if "checks" in primary:
+        primary["checks"]["scenario_vetoes"] = set(vetoes) == set(SCENARIO_VETOES) and all(
+            bool(v.get("checks")) and all(v["checks"].values()) for v in vetoes.values())
+        primary["reading"] = "all thresholds met: for the owner's review" if all(primary["checks"].values()) else "not met"
+    return primary
 
 
 # --------------------------------------------------------------------- SQL
@@ -1276,6 +1318,14 @@ def owner_receipt(rows: Sequence[Dict[str, Any]], run: str, stamp: str) -> Dict[
             "coverage_to": days[-1], "codes": len({str(r["symbol"]).upper() for r in rows}), "recorded_on": stamp}
 
 
+def _clock(v: Any) -> Optional[str]:
+    """A frozen clock as UTC microseconds, or None when it is missing or unreadable."""
+    try:
+        return _iso(_ts(v)) if v not in (None, "") else None
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def verify_owners(rows: Sequence[Dict[str, Any]], receipts: Sequence[Dict[str, Any]], sessions: Sequence[str],
                   frozen: Dict[str, Dict[str, Any]]) -> Dict[Tuple[str, str], Dict[str, Any]]:
     """1.0.3 (R2 of the review of 4616d91d): the frozen owners, verified - every batch matches its run's receipt
@@ -1299,6 +1349,9 @@ def verify_owners(rows: Sequence[Dict[str, Any]], receipts: Sequence[Dict[str, A
                 min(str(r["date"])[:10] for r in got) != str(rc["coverage_from"])[:10]
                 or max(str(r["date"])[:10] for r in got) != str(rc["coverage_to"])[:10])):
             raise Stop("a frozen ownership batch does not match its receipt (interrupted or altered publication)")
+        stamp = _clock(rc.get("recorded_on"))                # 1.0.4: every owner row carries its receipt's clock
+        if stamp is None or any(_clock(r.get("recorded_on")) != stamp for r in got):
+            raise Stop("a frozen ownership batch does not match its receipt's clock (interrupted or altered publication)")
     if set(by_run) - seen_runs:
         raise Stop("frozen ownership rows without a receipt (interrupted publication)")
     out: Dict[Tuple[str, str], Dict[str, Any]] = {}
@@ -1477,7 +1530,11 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
         scen = {arm: {sc: simulate(arm, forms, sessions, mem, bars_by[period], sec, iss, reg, venues, "base", p_end, entry,
                                    terminal, scenario=sc, episodes=eps, identity=ident) for sc in ("D0", "D2")}
                 for arm in ARMS if sims[arm]["base"]["flags"]["provisional"] > 0}
+        veto_sims = {arm: {sc: simulate(arm, forms, sessions, mem, bars_by[period], sec, iss, reg, venues, "base", p_end, entry,
+                                        terminal, scenario=sc, episodes=eps, identity=ident) for sc in ("D0", "D2")}
+                     for arm in ("c3", "c2")} if period == "forward" else {}
         result["periods"][period] = {"forms": forms, "sims": sims, "entry": entry, "empty_book_differences": empty_book,
+                                     "veto_sims": veto_sims,
                                      # 1.0.3 (R3 of the review of ed5ef6d9): the exchange sessions every book must
                                      # value, from the first formation close to the period's end
                                      "session_dates": [d for d in sessions if forms and forms[0][0] <= d <= p_end],
@@ -1554,31 +1611,44 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
         upto = {arm: {lv: [w for w in wk[arm][lv] if cutoff is None or w["formation"] <= cutoff] for lv in ("base", "stress")}
                 for arm in ("c3", "c2")}
         weeks = upto["c3"]["base"][:need]
-        within = {w["opened_by"] for w in weeks}
         last_day = cutoff or (weeks[-1]["formation"] if weeks else "")
         window = cal[: need + 1]
 
-        def marks(arm: str, lv: str) -> bool:
-            return cutoff is None or all(f in sims[arm][lv]["at_formation"] for f in window)
+        def marks(sim: Dict[str, Any]) -> bool:
+            return cutoff is None or all(f in sim["at_formation"] for f in window)
 
-        def matched_whole(lv: str) -> bool:
+        def matched_whole(sim: Dict[str, Any]) -> bool:
             return cutoff is None or all(
                 d["matched_wealth"] is not None and math.isfinite(d["matched_wealth"]) and d["matched_wealth"] > 0
-                for d in sims["c3"][lv]["daily"] if str(d["date"]) <= cutoff)
+                for d in sim["daily"] if str(d["date"]) <= cutoff)
 
         expected_days = [d for d in (pr.get("session_dates") or [f for f, _ in forms]) if cal and cal[0] <= d <= (cutoff or "")]
 
-        def every_day(lv: str) -> bool:
+        def every_day(sim: Dict[str, Any]) -> bool:
             """R3 (ed5ef6d9): exactly the exchange sessions of the window, in order, once each - no gap, no stand-in."""
-            return cutoff is None or [str(d["date"]) for d in sims["c3"][lv]["daily"] if str(d["date"]) <= cutoff] == expected_days
-        ev = {"base": marks("c3", "base") and matched_whole("base") and every_day("base"),
-              "stress": marks("c3", "stress") and matched_whole("stress") and every_day("stress"),
-              "c2": marks("c2", "base") and marks("c2", "stress")}
-        days3 = [d for d in b3["daily"] if cutoff is None or str(d["date"]) <= cutoff]
-        completed = {x["issuer"] for x in b3["trades"] if x["status"] == "closed" and x["formation"] in within
-                     and str(x.get("exit_date") or "") <= last_day}
-        differ = sum(1 for f in within if b3["meta"].get(f, {}).get("differs") and not b3["meta"][f].get("inconclusive"))
+            return cutoff is None or [str(d["date"]) for d in sim["daily"] if str(d["date"]) <= cutoff] == expected_days
+
+        def c3_whole(sim: Dict[str, Any]) -> bool:
+            return marks(sim) and matched_whole(sim) and every_day(sim)
+
+        def tallies(sim: Dict[str, Any], wks: Sequence[Dict[str, Any]]) -> Tuple[int, int, List[Dict[str, Any]]]:
+            inside = {w["opened_by"] for w in wks}
+            done = {x["issuer"] for x in sim["trades"] if x["status"] == "closed" and x["formation"] in inside
+                    and str(x.get("exit_date") or "") <= last_day}
+            diff = sum(1 for f in inside if sim["meta"].get(f, {}).get("differs") and not sim["meta"][f].get("inconclusive"))
+            return len(done), diff, [d for d in sim["daily"] if cutoff is None or str(d["date"]) <= cutoff]
+
+        def unresolved_actions(*books: Dict[str, Any]) -> int:
+            """1.0.4 (the config's corporate-action veto): every unresolved corporate action that touched a holding or
+            the matched benchmark of either primary arm, in any cost path or scenario, through the cutoff."""
+            return sum(1 for b in books for e in b.get("ca_events", []) if cutoff is None or str(e["date"]) <= cutoff)
+        ev = {"base": c3_whole(sims["c3"]["base"]), "stress": c3_whole(sims["c3"]["stress"]),
+              "c2": marks(sims["c2"]["base"]) and marks(sims["c2"]["stress"])}
+        n_completed, differ, days3 = tallies(b3, weeks)
         matched = [d["matched_wealth"] for d in days3 if d["matched_wealth"] is not None]
+        veto = pr.get("veto_sims") or {}
+        ca = unresolved_actions(*(sims[a][lv] for a in ("c3", "c2") for lv in FEE_MULT),
+                                *(v for a in veto.values() for v in a.values()))
         # 1.0.3 (plan item 1): at a complete window the queue must be known AT the cutoff; a missing record of it
         # withholds qualification instead of falling back to the end-of-run state
         queued = b3["flags"].get("matched_unresolved_at_end", 0) if cutoff is None else \
@@ -1588,12 +1658,32 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
         s_matched = [d["matched_wealth"] for d in s3_["daily"] if (cutoff is None or str(d["date"]) <= cutoff)
                      and d["matched_wealth"] is not None]
         p["c3_vs_c2"] = reading({"base": upto["c3"]["base"], "stress": upto["c3"]["stress"]},
-                                {"base": upto["c2"]["base"], "stress": upto["c2"]["stress"]}, len(completed), differ,
+                                {"base": upto["c2"]["base"], "stress": upto["c2"]["stress"]}, n_completed, differ,
                                 max_drawdown([d["wealth"] for d in days3]), max_drawdown(matched),
                                 bootstrap=bootstrap and period == "forward", matched_min=min(matched) if matched else CAPITAL,
                                 unresolved_at_end=queued, stress_unresolved_at_end=s_queued,
                                 stress_matched_min=min(s_matched) if s_matched else CAPITAL,
-                                evidence=ev)
+                                evidence=ev, corporate_actions=ca)
+        # 1.0.4 (the config's 1.0.2 amendment, ChatGPT's ruling B(i)): each sensitivity is an independent replay that
+        # must meet the primary thresholds (not the doubled-cost tests); any failure withholds. The adverse comparison
+        # is never reported as a return - only its checks are shown.
+        vetoes: Dict[str, Any] = {}
+        for name, (sc3, sc2) in SCENARIO_VETOES.items():
+            if not veto:
+                break
+            c3s, c2s = veto["c3"][sc3], veto["c2"][sc2]
+            w3 = [w for w in weekly(c3s, forms) if cutoff is None or w["formation"] <= cutoff]
+            w2 = [w for w in weekly(c2s, forms) if cutoff is None or w["formation"] <= cutoff]
+            n_s, diff_s, days_s = tallies(c3s, w3[:need])
+            matched_s = [d["matched_wealth"] for d in days_s if d["matched_wealth"] is not None]
+            queued_s = c3s["flags"].get("matched_unresolved_at_end", 0) if cutoff is None else c3s.get("queued_at", {}).get(cutoff)
+            r_s = reading({"base": w3, "stress": w3}, {"base": w2, "stress": w2}, n_s, diff_s,
+                          max_drawdown([d["wealth"] for d in days_s]), max_drawdown(matched_s),
+                          bootstrap=bootstrap and period == "forward", matched_min=min(matched_s) if matched_s else CAPITAL,
+                          unresolved_at_end=queued_s, evidence={"base": c3_whole(c3s), "stress": True, "c2": marks(c2s)},
+                          stress_tests=False, corporate_actions=ca)
+            vetoes[name] = {"c3": sc3, "c2": sc2, "reading": r_s["reading"], "checks": r_s.get("checks")}
+        with_vetoes(p["c3_vs_c2"], vetoes)
         p["c3_vs_c2"]["terminal_cutoff"] = cutoff
         p["c3_vs_c2"]["empty_book_differences"] = pr["empty_book_differences"]
         p["scenarios"] = {arm: {sc: 100 * (v["daily"][-1]["wealth"] / CAPITAL - 1) for sc, v in sc_.items() if v["daily"]}
@@ -1790,6 +1880,9 @@ def verify_published_owners(session: Any, project: str, dataset: str, location: 
             run, int(receipt["owners"]), str(receipt["owners_sha256"]), str(receipt["coverage_from"])[:10],
             str(receipt["coverage_to"])[:10], int(receipt["codes"])):
         raise Stop("the ownership receipt read back differs from the one written (publication not verified)")
+    stamp = _clock(receipt.get("recorded_on"))                # 1.0.4: the clock read back is the one written
+    if stamp is None or _clock(rc_.get("recorded_on")) != stamp or any(_clock(r.get("recorded_on")) != stamp for r in back):
+        raise Stop("the ownership clock read back differs from the one written (publication not verified)")
 
 
 def write(session: Any, project: str, dataset: str, location: str, res: Dict[str, Any], text: str,
