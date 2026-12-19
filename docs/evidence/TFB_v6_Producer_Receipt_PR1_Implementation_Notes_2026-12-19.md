@@ -60,7 +60,7 @@ The route marks the session when its emergency fallback serves the request: the 
 
 ### 3.7 The server's receipt time
 
-An opted-in response with a receipt carries `meta.producer_receipt_elapsed_us`, the server's measured receipt build time. PR2 needs it for A8's diagnostic. The verifier's `strip_receipt` removes it with the receipt and the status.
+The server's measured receipt time is signed inside the receipt (`timing.receipt_build_us`), so exactly the two registered meta keys are added (section 7, item 5). PR2 reads it for A8's diagnostic.
 
 ## 4. The registered tests in PR1
 
@@ -96,3 +96,19 @@ The M1 run takes about 4 s a request under tracemalloc (the route's own schema n
 
 1. Is deferring the cache witness (3.2) to a separate PR before the rehearsal acceptable?
 2. Is the CI arrangement for the 300-request M1 run (section 4) acceptable?
+
+## 7. Revision after ChatGPT's implementation review (HOLD at `32e49dda`)
+
+ChatGPT accepted both departures (the cache witness in a separate PR before the rehearsal; the dedicated M1 step and the 55-minute job). Its independent regression file is added unchanged as `tests/test_v6_receipt_review_32e49dda.py` (SHA-256 `1c56b131…7375`, 25 tests). All 25 pass, and it runs in the data engine step with the PR's own tests.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | Attribution: an unstamped winning row borrowed a discarded candidate's stamp; restored snapshot rows were credited with discarded scoring inputs | Evidence is bound to the selected candidate and to the published row. (a) The route labels each candidate (root_proxy, advanced_proxy, adapter) for an opted-in request; child tasks inherit the label, every event carries it, and only events of `selection.best_source` (or outside any candidate) can be evidence. (b) Events and stamps record the scored object's identity fields (its price); evidence matches only when the published row's price equals it. The S6 helper now classifies with every event of the symbol |
+| 2 | An unresolved settlement became verifiable through a cache hit or a join | The publication choice, pass and conflicts are written into the stamp of the published object for every leader, opted in or not (`stamp_choice`); a reused `unresolved_publish` keeps its `settlement_unresolved` conflict, and a reused holdback is `unresolved` |
+| 3 | A substitute scorer claimed baseline execution; workers with different import-time thresholds shared a configuration digest | Each scoring event and stamp records whether the callable the engine invoked is `core.scoring.compute_scores` from the loaded file; otherwise `scorer_callable_not_baseline`. Weights that do not reproduce `overall_score_raw` give `weights_contradict_raw`. The scorer's own insufficient-input fallback is recorded as `status: insufficient_inputs`, with no contributing weights. The configuration manifest adds the scorer's import-time `_CONFIG` and `_HORIZON_DAYS_CUTOFFS` |
+| 4 | A11: nested credentials reached evidence; hashing before authentication; two query encodings shared a digest | The route runs the core's own authentication check first and raises its same 401 on denial (one check, nothing hashed). Request values are validated recursively before hashing: scalars or flat lists of scalars only. `query_sha256` is the digest of the original query bytes |
+| 5 | I2: a third meta key | `producer_receipt_elapsed_us` is gone; the receipt time is signed inside the receipt, so tampering fails verification |
+| 6 | A7: a disconnect after the body still produced a receipt; a late child task repopulated an abandoned collector | Before building, the route checks `request.is_disconnected()` and abandons on disconnect. A closed collector refuses every write (events, records, errors, written fields) |
+| 7 | M1 peak 9.75 MiB; M3 524,336 bytes | The evidence map is streamed record by record into SHA-256 and zlib (never held whole), with the credential check per record. The oversize check uses the bytes the receipt adds to the served JSON (as FastAPI encodes it), not the canonical size |
+| 8 | Benchmarks | Nearest-rank p95 takes observation `ceil(0.95 n)` (the 24th of 25). T2 and M1 freeze the stamps' clock too and assert complete coverage (`cached_stamped` = 25) on every opted-in request |
+

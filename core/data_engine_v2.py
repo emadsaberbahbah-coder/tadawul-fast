@@ -11662,6 +11662,15 @@ def _f7_shadow_tag(mode: str, shadow: Optional[F7SettlementResult], base_tagged:
     return _f7_settle_tag(mode, None, shadow.passes_run, list(shadow.first_diff))
 
 
+def _pr_settle_choice(collector: Any, obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
+    """v5.170.0 [V6-RECEIPT]: settlement's actual publication choice, for an opted-in request's collector and,
+    with TFB_PRODUCER_PROVENANCE on, for the stamp of the published object (so reuse keeps it). Never raises."""
+    if collector is not None:
+        collector.settle_choice(obj, choice, run_pass)
+    if _PR_STAMP_ON:
+        _producer_receipt.stamp_choice(obj, choice, run_pass)
+
+
 def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
                     scope_page: Optional[str] = None) -> Dict[str, Any]:
     """Keep stable mode semantics; detected failures always withhold execution.
@@ -11689,8 +11698,7 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     if _f7_settle_failed(row):
         _f7_conf_marker_strip(row)
         _f7_settle_holdback(row)
-        if _pr_c is not None:
-            _pr_c.settle_choice(row, "holdback")
+        _pr_settle_choice(_pr_c, row, "holdback")
         return row
     mode = _f7_settle_mode()
     if mode == "off":
@@ -11731,8 +11739,7 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         _unres = _f7_unresolved_mode() if result.status == "non_converged" else "off"
         if _unres == "enforce":
             _f7_settle_unresolved_publish(row, result)
-            if _pr_c is not None:
-                _pr_c.settle_choice(row, "unresolved_publish")
+            _pr_settle_choice(_pr_c, row, "unresolved_publish")
             logger.debug(
                 "[engine_v2 v%s F-7b] unresolved published for %s (page=%s): %s",
                 __version__, _safe_str(sym or row.get("symbol"), "UNKNOWN"), page or "?",
@@ -11745,8 +11752,7 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         # the holdback blanks it; the values below are exactly today's.
         _obs_tag = _f7_settle_unresolved_tag("observe", result, row) if _unres == "observe" else ""
         _f7_settle_holdback(row, result)
-        if _pr_c is not None:
-            _pr_c.settle_choice(row, "holdback")
+        _pr_settle_choice(_pr_c, row, "holdback")
         if _obs_tag:
             _f7_unresolved_strip(row)
             _v573_append_warning(row, _obs_tag)
@@ -11769,12 +11775,10 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         # tag (presence widened, text from the shadow) shows what v2 enforce
         # would publish.
         _v573_append_warning(row, _f7_shadow_tag(mode, shadow, bool(result.first_diff), result))
-        if _pr_c is not None:
-            _pr_c.settle_choice(row, "pass1")
+        _pr_settle_choice(_pr_c, row, "pass1")
         return row
     if not result.first_diff:
-        if _pr_c is not None:
-            _pr_c.settle_choice(row, "pass1")
+        _pr_settle_choice(_pr_c, row, "pass1")
         return row
     # v5.157.0 [F7-FINAL-TAG]: pass 1 -> FINAL (what enforce publishes), not
     # pass 1 -> pass 2; a row is tagged when pass 2 differed from pass 1
@@ -11783,8 +11787,7 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     tag = _f7_settle_tag(mode, result.settled_at, result.passes_run, list(result.final_diff))
     out = result.row
     _v573_append_warning(out, tag)
-    if _pr_c is not None:
-        _pr_c.settle_choice(out, "settled", result.settled_at)
+    _pr_settle_choice(_pr_c, out, "settled", result.settled_at)
     return out
 
 

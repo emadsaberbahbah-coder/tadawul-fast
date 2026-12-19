@@ -3324,7 +3324,9 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
             },
         )
 
-    root_payload, root_meta = await _proxy_callable(
+    # [V6-RECEIPT] an opted-in request names the candidate each engine event served (A5); otherwise nothing.
+    _pr_on = _producer_receipt.current() is not None
+    root_payload, root_meta = await _receipt_candidate(_pr_on, "root_proxy", _proxy_callable(
         module_names=("routes.advanced_analysis",),
         function_name="_run_advanced_sheet_rows_impl",
         request=request,
@@ -3337,9 +3339,9 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
         authorization=authorization,
         x_request_id=x_request_id,
         page=page,
-    )
+    ))
 
-    adv_payload, adv_meta = await _proxy_callable(
+    adv_payload, adv_meta = await _receipt_candidate(_pr_on, "advanced_proxy", _proxy_callable(
         module_names=("routes.advanced_sheet_rows",),
         function_name="_run_advanced_sheet_rows_impl",
         request=request,
@@ -3352,17 +3354,17 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
         authorization=authorization,
         x_request_id=x_request_id,
         page=page,
-    )
+    ))
 
     fetch_limit = min(5000, max(limit + offset, top_n, 1))
     # v4.3.1 [FIX-2]: adapter call now returns 4-tuple
-    adapter_payload, adapter_source, adapter_call_summary, adapter_call_outcome = await _call_core_sheet_rows_best_effort(
+    adapter_payload, adapter_source, adapter_call_summary, adapter_call_outcome = await _receipt_candidate(_pr_on, "adapter", _call_core_sheet_rows_best_effort(
         page=page,
         limit=fetch_limit,
         offset=0,
         mode=mode or "",
         body=merged_body,
-    )
+    ))
     adapter_meta = {
         "adapter_attempted": True,
         "adapter_source": adapter_source or CORE_GET_SHEET_ROWS_SOURCE,
@@ -3545,6 +3547,51 @@ def _receipt_context(request: Any) -> Any:
         return None
 
 
+async def _receipt_candidate(on: bool, label: str, call: Any) -> Any:
+    """[V6-RECEIPT] Await one route candidate; for an opted-in request, with its label set for the engine's
+    events (child tasks inherit it). Off: the call awaited exactly as before."""
+    if not on:
+        return await call
+    token = _producer_receipt.set_candidate(label)
+    try:
+        return await call
+    finally:
+        _producer_receipt.reset_candidate(token)
+
+
+def _receipt_authenticated(request: Any, token: Optional[str], x_app_token: Optional[str],
+                           x_api_key: Optional[str], authorization: Optional[str]) -> bool:
+    """[V6-RECEIPT] The core's own authentication check, without raising (the core raises it as before)."""
+    try:
+        try:
+            settings = get_settings_cached()
+        except Exception:
+            settings = None
+        auth_token = _extract_auth_token(token_query=token, x_app_token=x_app_token, x_api_key=x_api_key,
+                                         authorization=authorization, settings=settings, request=request)
+        return bool(_auth_passed(request=request, settings=settings, auth_token=auth_token,
+                                 authorization=authorization))
+    except Exception:
+        return False
+
+
+def _receipt_query_bytes(request: Any) -> bytes:
+    """[V6-RECEIPT] The query string's original bytes (bound after the decoded keys are checked, A11)."""
+    try:
+        raw = request.scope.get("query_string", b"")
+        return bytes(raw) if isinstance(raw, (bytes, bytearray)) else str(raw or "").encode("latin-1")
+    except Exception:
+        return b""
+
+
+async def _receipt_client_gone(request: Any) -> bool:
+    """[V6-RECEIPT] Whether the ASGI server has reported the client's disconnection (never blocks)."""
+    try:
+        return bool(await request.is_disconnected())
+    except Exception:
+        return False
+
+
 def _receipt_query_items(request: Any) -> List[Tuple[str, str]]:
     """[V6-RECEIPT] The decoded query string, in order (checked on its own before any hashing, A11)."""
     try:
@@ -3634,10 +3681,15 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
     ask = _receipt_ask(request)
     if not ask:
         return await _analysis_sheet_rows_serve(**serve)
+    # A11: endpoint authentication first; an unauthenticated request gets the existing error (the same 401 the
+    # core raises) and nothing of it is hashed or recorded.
+    if not _receipt_authenticated(request, token, x_app_token, x_api_key, authorization):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
     session = _producer_receipt.open_session(
         ask=ask, context_header=_receipt_context(request), raw_body=raw_body, page=fallback_page,
         compact=compact, mode=mode, include_matrix_q=include_matrix_q, method=_request_method(request),
-        merged_body=merged_body, query_items=_receipt_query_items(request))
+        merged_body=merged_body, query_items=_receipt_query_items(request),
+        query_bytes=_receipt_query_bytes(request))
     if not session.ready:
         return _producer_receipt.with_status(await _analysis_sheet_rows_serve(**serve), session.status)
     collector_token = _producer_receipt.activate(session)
@@ -3649,6 +3701,10 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
         raise
     finally:
         _producer_receipt.deactivate(collector_token)
+    # A7: a client that has gone away gets no receipt built (the response is not delivered anyway).
+    if await _receipt_client_gone(request):
+        _producer_receipt.abandon(session)
+        return result
     return _producer_receipt.finish(result, session)
 
 

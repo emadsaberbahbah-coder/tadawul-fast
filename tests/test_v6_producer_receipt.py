@@ -322,7 +322,7 @@ def test_i2_opt_in_caller_gets_the_golden_payload_and_a_verifying_receipt(receip
     if case == "G7_emergency":
         # A1: the emergency fallback gets no receipt and no evidence, only its not-qualifying status
         assert result["meta"][pr.META_STATUS] == pr.STATUS_EMERGENCY_FALLBACK
-        assert pr.META_RECEIPT not in result["meta"] and pr.META_ELAPSED not in result["meta"]
+        assert pr.META_RECEIPT not in result["meta"]
         assert golden.digest(pr.strip_receipt(result)) == golden.GOLDEN[gkey(case, page)]
         return
     receipt = receipt_of(result)
@@ -343,7 +343,11 @@ def test_i2_opt_in_caller_gets_the_golden_payload_and_a_verifying_receipt(receip
     assert out["row_count"] == result.get("count") and len(receipt["rows"]) == out["row_count"]
     assert out["consistent"] is True
     assert receipt["coverage"]["scorer_verifiable"] is False                  # synthetic candidates: no scorer
-    assert isinstance(result["meta"][pr.META_ELAPSED], int) and result["meta"][pr.META_ELAPSED] >= 0
+    # exactly the two registered meta keys are added (A3, I2); the server's receipt time is signed inside
+    two_out = {**result, "meta": {k: v for k, v in result["meta"].items()
+                                  if k not in ("producer_receipt", "producer_receipt_status")}}
+    assert golden.digest(two_out) == golden.GOLDEN[gkey(case, page)]
+    assert isinstance(receipt["timing"]["receipt_build_us"], int) and receipt["timing"]["receipt_build_us"] >= 0
     if case in ("G6_failsoft", "G9_schema_only"):
         assert receipt["coverage"]["fallback_row"] + receipt["coverage"]["no_event"] == out["row_count"]
     # A11: the complete effective request is bound beside the raw body and query digests
@@ -877,7 +881,7 @@ def test_i9_t2_build_canonicalize_and_sign_p95_under_60_ms(receipts_on):
         out = pr.finish(result, session)
         samples.append(time.perf_counter() - t)
         assert out["meta"][pr.META_STATUS] == pr.STATUS_OK
-    assert sorted(samples)[int(len(samples) * 0.95) - 1] <= 0.060, samples
+    assert sorted(samples)[math.ceil(0.95 * len(samples)) - 1] <= 0.060, samples       # nearest rank: the 24th of 25
 
 
 def test_i9_m1_peak_and_m3_size(receipts_on):
@@ -939,6 +943,8 @@ def _warm_engine(monkeypatch):
     monkeypatch.setattr(de, "_PR_STAMP_ON", True)
     pr._reset_side_table()
     monkeypatch.setattr(de, "time", _FrozenTime(time.time()))
+    frozen_mono = time.monotonic()
+    monkeypatch.setattr(pr, "_mono", lambda: frozen_mono)          # the stamps' clock is frozen too
     page = "Global_Markets"
     body = {"page": page, "symbols": engine_symbols(page), "limit": 25}
     engine = make_engine(Counting())
@@ -961,7 +967,10 @@ def test_i9_t2_paired_complete_requests_on_matched_cache_states(receipts_on):
         t = time.perf_counter()
         result = engine_call(body, headers if opted else None)
         out = _served_bytes(result)
-        return time.perf_counter() - t, state, out
+        elapsed = time.perf_counter() - t
+        if opted:                                                   # complete coverage throughout
+            assert receipt_of(result)["coverage"]["cached_stamped"] == 25
+        return elapsed, state, out
 
     added: List[float] = []
     unmatched = 0
@@ -992,7 +1001,7 @@ def test_i9_m1_retained_memory_on_every_one_of_300_complete_requests(receipts_on
 
     def one() -> None:
         result = engine_call(body, headers)
-        assert result["meta"][pr.META_STATUS] == pr.STATUS_OK
+        assert receipt_of(result)["coverage"]["cached_stamped"] == 25    # complete coverage throughout
         _served_bytes(result)
 
     for _ in range(5):
@@ -1387,7 +1396,8 @@ def test_s7_the_recorded_publication_choice_selects_the_pass(clean_env, mode, sc
     assert [c["choice"] for c in choices] == [expected_choice]
     scorer_sha, config_sha = _scorer_and_config()
     cls, conflicts, _seqs, evidence_seq = pr._classify(published, None, collector.events, scorer_sha, config_sha)
-    assert cls == "scored_here" and not conflicts
+    # the selection is under test; the synthetic substitute scorer itself can never prove baseline execution (E2)
+    assert cls == "scored_here" and "scorer_callable_not_baseline" in conflicts
     evidence = next(e for e in collector.events if e.get("seq") == evidence_seq)
     if expected_score is not None:
         assert published["overall_score"] == expected_score
@@ -1432,8 +1442,7 @@ def _expected_request(body: Dict[str, Any], query: bytes, shape: str = "legacy")
     merged = route._merge_body_with_query(route._without_response_shape(body), request)
     eff, refused = pr.effective_request(merged, mode="", include_matrix_q=True, response_shape=shape)
     assert refused is None
-    items = route._receipt_query_items(request)
-    return {"effective_sha256": pr.digest(eff), "query_sha256": pr.query_digest(items),
+    return {"effective_sha256": pr.digest(eff), "query_sha256": pr.query_digest(query),
             "sha256": pr.request_digest(body)}
 
 

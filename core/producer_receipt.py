@@ -150,7 +150,6 @@ STATUS_REQUEST_VALUE = "not_qualifying:unrepresentable_request_value"
 
 META_RECEIPT = "producer_receipt"
 META_STATUS = "producer_receipt_status"
-META_ELAPSED = "producer_receipt_elapsed_us"   # the server's measured receipt time (A8: PR2's diagnostic)
 
 MIN_KEY_BYTES = 32
 MAX_CONTEXT_BYTES = 4096
@@ -179,6 +178,9 @@ CLASSIFICATIONS = ("scored_here", "cached_stamped", "cached_unstamped", "substit
 # The published fields a row's score is resolved by (identity-test amendment A5).
 SCORED_FIELDS: Tuple[str, ...] = ("overall_score", "overall_score_raw", "overall_penalty_factor",
                                   "scoring_schema_version", "scoring_recommendation_source")
+# The published fields that bind a row to the candidate its evidence scored (A5): a published row whose
+# price differs from the price its evidence recorded was not produced by that evidence.
+IDENTITY_FIELDS: Tuple[str, ...] = ("current_price",)
 # Settlement publication choices, recorded where the engine's settlement returns the row (A5, S7).
 CHOICE_PASS1 = "pass1"
 CHOICE_SETTLED = "settled"
@@ -259,6 +261,9 @@ _EFFECTIVE_READERS: Tuple[Tuple[str, str, str, bool], ...] = (
     ("scoring.reco_accum_floor", "core.scoring", "_RECO_ACCUM_FLOOR", False),
     ("scoring.risk_bucket_thresholds", "core.scoring", "RISK_BUCKET_THRESHOLDS", False),
     ("scoring.confidence_bucket_thresholds", "core.scoring", "CONFIDENCE_BUCKET_THRESHOLDS", False),
+    # resolved once at import (an environment restored later does not undo them)
+    ("scoring.resolved_config", "core.scoring", "_CONFIG", False),
+    ("scoring.horizon_days_cutoffs", "core.scoring", "_HORIZON_DAYS_CUTOFFS", False),
     ("engine.version", "core.data_engine_v2", "__version__", False),
     ("engine.fc_tuple_mode", "core.data_engine_v2", "_fc_tuple_mode", True),
     ("engine.sanitize_primary_path", "core.data_engine_v2", "_sanitize_primary_path_enabled", True),
@@ -565,6 +570,12 @@ def _plain(value: Any) -> Any:
         return value.value
     if isinstance(value, (list, tuple, set, frozenset)):
         return [_plain(v) for v in value]
+    if isinstance(value, Mapping):
+        return {str(k): _plain(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+    fields_of = getattr(value, "__dataclass_fields__", None)
+    if isinstance(fields_of, Mapping):
+        # a dataclass (the scorer's resolved ScoringConfig): its fields as resolved at import
+        return {str(name): _plain(getattr(value, name, None)) for name in sorted(fields_of)}
     if isinstance(value, float) and not math.isfinite(value):
         return {"$float": str(value)}
     if value is None or isinstance(value, (bool, int, float, str)):
@@ -641,6 +652,57 @@ _COLLECTOR: "contextvars.ContextVar[Optional[Collector]]" = contextvars.ContextV
 
 current = _COLLECTOR.get        # the engine's hook: one ContextVar read; None unless a request opted in
 
+# The route candidate (root_proxy, advanced_proxy, adapter) being fetched, set by the route only for an
+# opted-in request. Child tasks inherit it, so every event names the candidate it served; only the selected
+# candidate's events can be evidence for a published row (A5).
+_CANDIDATE: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar("tfb_producer_receipt_candidate",
+                                                                             default=None)
+
+
+def set_candidate(label: Optional[str]) -> Any:
+    return _CANDIDATE.set(label)
+
+
+def reset_candidate(token: Any) -> None:
+    try:
+        _CANDIDATE.reset(token)
+    except Exception:  # pragma: no cover - a token from another context
+        _CANDIDATE.set(None)
+
+
+_SCORER_CHECK: Dict[Tuple[int, int], bool] = {}
+
+
+def executing_scorer_is_baseline() -> bool:
+    """Whether the callable the engine actually invokes for scoring is core.scoring.compute_scores as defined
+    in the loaded core/scoring.py (whose file the baseline check hashes); a substitute never is (E2)."""
+    eng = sys.modules.get("core.data_engine_v2")
+    scoring = sys.modules.get("core.scoring")
+    fn = getattr(eng, "_scoring_compute_scores", None) if eng is not None else None
+    base = getattr(scoring, "compute_scores", None) if scoring is not None else None
+    key = (id(fn), id(base))
+    hit = _SCORER_CHECK.get(key)
+    if hit is not None:
+        return hit
+    ok = False
+    try:
+        code = getattr(fn, "__code__", None)
+        ok = bool(fn is not None and fn is base and code is not None
+                  and getattr(fn, "__module__", None) == "core.scoring"
+                  and os.path.abspath(code.co_filename) == os.path.abspath(getattr(scoring, "__file__", "") or ""))
+    except Exception:
+        ok = False
+    if len(_SCORER_CHECK) > 64:
+        _SCORER_CHECK.clear()
+    _SCORER_CHECK[key] = ok
+    return ok
+
+
+def identity_fields(row: Any) -> Dict[str, Any]:
+    if not isinstance(row, Mapping):
+        return {}
+    return {k: _plain(row.get(k)) for k in IDENTITY_FIELDS if row.get(k) is not None}
+
 
 def _row_symbol(row: Any) -> str:
     if not isinstance(row, Mapping):
@@ -699,6 +761,13 @@ def _weights_for(patch: Any, captured_row: Optional[Mapping[str, Any]]) -> Optio
                     and math.isfinite(float(v)) else None
         used = {k: w for k, w in preset.items() if w > 0 and components.get(k) is not None}
         total = sum(used.values())
+        insufficient = ("insufficient_scoring_inputs" in str(patch.get("scoring_errors") or "")
+                        or not (used and (len(used) >= 2 or total >= 0.40)))
+        if insufficient:
+            # the scorer's own insufficient-input fallback: recorded as such, never as contributing weights
+            return {"horizon": horizon.value, "status": "insufficient_inputs", "flow_conditions": flow_conditions,
+                    "preset": preset, "contributing": {}, "overall_score_raw": _plain(patch.get("overall_score_raw")),
+                    "reproduced_raw": None, "reproduces_raw": None}
         normalized = {k: (w / total) for k, w in used.items()} if total > 0 else {}
         reproduced: Optional[float] = None
         raw = patch.get("overall_score_raw")
@@ -708,7 +777,7 @@ def _weights_for(patch: Any, captured_row: Optional[Mapping[str, Any]]) -> Optio
             reproduced = round(100.0 * min(1.0, max(0.0, base01)), 2)
             if isinstance(raw, (int, float)) and not isinstance(raw, bool):
                 check = abs(float(raw) - reproduced) <= 0.01 + 1e-9
-        return {"horizon": horizon.value, "flow_conditions": flow_conditions,
+        return {"horizon": horizon.value, "status": "computed", "flow_conditions": flow_conditions,
                 "flow_score": _plain(flow_score), "preset": preset,
                 "contributing": {k: {"score": components[k], "weight": normalized[k]} for k in sorted(normalized)},
                 "overall_score_raw": _plain(raw), "reproduced_raw": reproduced, "reproduces_raw": check,
@@ -730,6 +799,25 @@ def scored_fields(row: Any) -> Dict[str, Any]:
             v = row.get(key)
             out[key] = _plain(v.value if isinstance(v, Enum) else v)
     return out
+
+
+def _same_identity(published: Mapping[str, Any], recorded: Any) -> bool:
+    """The published row's identity fields (its price) equal what the evidence recorded for its candidate."""
+    if not published:
+        return True
+    if not isinstance(recorded, Mapping):
+        return False
+    for key, value in published.items():
+        if key not in recorded:
+            return False
+        a, b = value, recorded.get(key)
+        try:
+            if float(a) != float(b):
+                return False
+        except (TypeError, ValueError):
+            if a != b:
+                return False
+    return True
 
 
 def _same_scored(published: Mapping[str, Any], recorded: Any) -> bool:
@@ -782,12 +870,17 @@ class Collector:
     def _err(self, where: str, exc: BaseException) -> None:
         name = where + ":" + _fail_class(exc)
         with self._lock:
+            if self.closed:
+                return
             self.errors[name] = self.errors.get(name, 0) + 1
 
     def _offset_us(self) -> int:
         return max(0, (_now_ns() - self.started_ns) // 1000)
 
     def _append(self, event: Dict[str, Any]) -> int:
+        candidate = _CANDIDATE.get()
+        if candidate is not None:
+            event["candidate"] = candidate
         with self._lock:
             if self.closed:
                 return 0
@@ -801,6 +894,8 @@ class Collector:
 
     def _keep_record(self, store: Dict[str, bytes], key: str, data: bytes) -> bool:
         with self._lock:
+            if self.closed:
+                return False
             if key in store:
                 return True
             if self.evidence_bytes + len(data) > MAX_EVIDENCE_RAW_BYTES:
@@ -812,15 +907,18 @@ class Collector:
 
     # -- capture ------------------------------------------------------------
     def capture(self, row: Any) -> Optional[Tuple[str, Any]]:
-        """The scorer input exactly as received: (digest, decoded-safe copy). None on failure (counted)."""
+        """The scorer input exactly as received: (digest, decoded-safe copy). None on failure (counted) or once
+        the collector is closed (a late child task of an abandoned request writes nothing)."""
         try:
+            if self.closed:
+                return None
             issues: List[str] = []
             encoded = encode_value(row, issues)
             data = canonical_bytes(encoded)
             key = sha256_hex(data)
             if issues:
                 with self._lock:
-                    if len(self.unreplayable) < 50:
+                    if not self.closed and len(self.unreplayable) < 50:
                         self.unreplayable.append(key[:16] + ":" + ";".join(issues[:5])[:200])
             self._keep_record(self.inputs, key, data)
             return key, (encoded if isinstance(encoded, dict) else None)
@@ -859,6 +957,9 @@ class Collector:
                 event["run_pass"] = run[2] + 1
             if captured is not None:
                 event["input_sha256"] = captured[0]
+            event["identity"] = identity_fields(row)
+            if path in ("canonical", "canonical_failed"):
+                event["scorer_callable_ok"] = executing_scorer_is_baseline()
             if path == "canonical" and isinstance(patch, Mapping):
                 try:
                     encoded_patch = encode_value(dict(patch))
@@ -890,6 +991,8 @@ class Collector:
                 return
             fields = scored_fields(row)
             with self._lock:
+                if self.closed:
+                    return
                 for e in reversed(self.events):
                     if e.get("seq") == seq:
                         e["written"] = fields
@@ -1016,6 +1119,8 @@ def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]]) -> None:
             "output_replay_sha256": out_digest,
             "settlement_active": bool(row.get("_f7_settlement_active")),
             "scored": scored_fields(row),
+            "identity": identity_fields(row),
+            "scorer_callable_ok": executing_scorer_is_baseline(),
             "scored_utc": _utc_iso_ns(_now_ns()),
         }
         if len(canonical_bytes(st)) > MAX_STAMP_BYTES:
@@ -1033,6 +1138,29 @@ def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]]) -> None:
             pending[id(row)] = (row, st)
     except Exception as exc:
         _count("stamp_failed:" + _fail_class(exc))
+
+
+def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
+    """Settlement's publication choice for this object, kept in the stamp the scoring task holds for it, so a
+    later cache hit or join carries the original choice, pass and conflicts (S7). For every leader, opted in
+    or not. Never raises."""
+    try:
+        task = _current_task()
+        if task is None or not isinstance(obj, dict):
+            return
+        with _PENDING_LOCK:
+            pending = _PENDING.get(task)
+            item = pending.get(id(obj)) if pending else None
+            if item is None or item[0] is not obj:
+                return
+            st = item[1]
+            st["settle_choice"] = str(choice)
+            if run_pass is not None:
+                st["settle_pass"] = int(run_pass)
+            if choice == CHOICE_UNRESOLVED:
+                st["conflicts"] = sorted(set(st.get("conflicts") or []) | {"settlement_unresolved"})
+    except Exception as exc:
+        _count("stamp_choice_failed:" + _fail_class(exc))
 
 
 def carry_stamp(old: Any, new: Any) -> None:
@@ -1146,7 +1274,9 @@ class Session:
     e2_start: Optional[Dict[str, Any]] = None
     collector: Optional[Collector] = field(default=None, repr=False)
     receipt_bytes: int = 0
+    added_response_bytes: int = 0
     pre_compaction: Optional[Dict[str, Any]] = None
+    finish_started_ns: int = 0
 
 
 _B64URL_RE = re.compile(r"^[A-Za-z0-9_-]+={0,2}$")
@@ -1190,6 +1320,18 @@ def check_query(items: Sequence[Tuple[str, str]]) -> Optional[str]:
     return None
 
 
+def _supported_value(value: Any, depth: int = 0) -> bool:
+    """A request value the receipt can bind (A11): a scalar (text, number, boolean, null) or a flat list of
+    scalars. Mappings and nested lists are never bound: a credential could hide in them."""
+    if value is None or isinstance(value, (bool, str)):
+        return True
+    if isinstance(value, (int, float)):
+        return not (isinstance(value, float) and not math.isfinite(value))
+    if isinstance(value, (list, tuple)) and depth == 0:
+        return all(_supported_value(v, depth + 1) for v in value)
+    return False
+
+
 def effective_request(merged_body: Any, *, mode: Any, include_matrix_q: Any,
                       response_shape: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """The complete effective request (A11): the merged request after query values fill the body (the route's
@@ -1201,6 +1343,9 @@ def effective_request(merged_body: Any, *, mode: Any, include_matrix_q: Any,
         return None, STATUS_CREDENTIAL_IN_BODY
     if any(str(k) not in REQUEST_ALLOWLIST for k in merged):
         return None, STATUS_REQUEST_KEY
+    # validated recursively before anything is hashed: no mapping or nested structure anywhere
+    if not all(_supported_value(v) for v in merged.values()):
+        return None, STATUS_REQUEST_VALUE
     eff = {"merged": {str(k): merged[k] for k in sorted(merged, key=str)},
            "mode": "" if mode is None else str(mode),
            "include_matrix_query": include_matrix_q if isinstance(include_matrix_q, bool) else None,
@@ -1212,9 +1357,11 @@ def effective_request(merged_body: Any, *, mode: Any, include_matrix_q: Any,
     return eff, None
 
 
-def query_digest(items: Sequence[Tuple[str, str]]) -> str:
-    """The digest of the decoded query string as received, in order (computed only after check_query)."""
-    return digest([[str(k), str(v)] for k, v in items])
+def query_digest(raw_query: Any) -> str:
+    """The digest of the query string's original bytes as received (computed only after check_query), so two
+    encodings of the same values never share a digest."""
+    raw = raw_query if isinstance(raw_query, (bytes, bytearray)) else str(raw_query or "").encode("latin-1")
+    return sha256_hex(bytes(raw))
 
 
 def _valid_context_value(kind: str, value: Any) -> bool:
@@ -1267,7 +1414,7 @@ def parse_context(header_value: Any, *, page: str, body_digest: str) -> Optional
 
 def open_session(*, ask: str, context_header: Any, raw_body: Any, page: str, compact: bool, mode: str,
                  include_matrix_q: Optional[bool], method: str, merged_body: Any = None,
-                 query_items: Sequence[Tuple[str, str]] = ()) -> Session:
+                 query_items: Sequence[Tuple[str, str]] = (), query_bytes: bytes = b"") -> Session:
     """Decide whether this opted-in request gets a receipt. Never raises; reads the key, never logs it. A
     credential-bearing or unsupported query string is refused before anything is hashed (A11)."""
     try:
@@ -1296,7 +1443,7 @@ def open_session(*, ask: str, context_header: Any, raw_body: Any, page: str, com
             status=STATUS_OK, ready=True, key=key, key_id=key_id, context=ctx,
             request={"sha256": body_digest, "page": page, "method": str(method or "")[:10],
                      "mode": str(mode or "")[:60], "include_matrix_query": include_matrix_q,
-                     "response_shape": shape, "query_sha256": query_digest(items),
+                     "response_shape": shape, "query_sha256": query_digest(query_bytes),
                      "effective": eff, "effective_sha256": digest(eff)},
             started_ns=started, e1=worker_identity(),
             e2_start={"scorer": scorer_identity(), "configuration_sha256": configuration_manifest()["sha256"]},
@@ -1424,15 +1571,13 @@ def finish(result: Any, session: Session) -> Any:
             collector.closed = True
     if not session.ready:
         return with_status(result, session.status)
-    t0 = _mono_ns()
+    session.finish_started_ns = _mono_ns()
     try:
         receipt = build_receipt(result, session)
-        size = session.receipt_bytes
-        if size > MAX_RECEIPT_BYTES:
+        if session.added_response_bytes > MAX_RECEIPT_BYTES:
             return with_status(result, STATUS_OVERSIZE)
         _count("status:ok")
-        elapsed_us = max(0, (_mono_ns() - t0) // 1000)
-        return _with_meta(result, {META_RECEIPT: receipt, META_STATUS: STATUS_OK, META_ELAPSED: elapsed_us})
+        return _with_meta(result, {META_RECEIPT: receipt, META_STATUS: STATUS_OK})
     except Exception as exc:
         cls = _fail_class(exc)
         try:
@@ -1615,13 +1760,15 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
     else:
         candidates = [e for e in scores if not e.get("settlement_active")]
     cached = [e for e in events if e.get("kind") in ("cache_hit", "join")]
+    identity = identity_fields(row)
     matches: List[Tuple[str, str, Mapping[str, Any]]] = []
     for e in candidates:
-        if _same_scored(published, e.get("written")):
+        if _same_scored(published, e.get("written")) and _same_identity(identity, e.get("identity")):
             matches.append(("score", _evidence_identity("score", e), e))
     for e in cached:
         st = e.get("stamp")
-        if isinstance(st, Mapping) and _same_scored(published, st.get("scored")):
+        if isinstance(st, Mapping) and _same_scored(published, st.get("scored")) \
+                and _same_identity(identity, st.get("identity")):
             matches.append(("stamp", _evidence_identity("stamp", e), e))
     distinct = {m[1] for m in matches}
     if len(distinct) > 1:
@@ -1642,6 +1789,11 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
             conflicts.append("no_output_digest")
         if ev.get("input_sha256") is None:
             conflicts.append("no_input_record")
+        if ev.get("scorer_callable_ok") is not True:
+            conflicts.append("scorer_callable_not_baseline")
+        weights = ev.get("weights") if isinstance(ev.get("weights"), Mapping) else {}
+        if weights.get("reproduces_raw") is False or str(weights.get("status") or "").startswith("error"):
+            conflicts.append("weights_contradict_raw")
         return "scored_here", conflicts, seqs, int(ev.get("seq") or 0)
     st = ev.get("stamp") if isinstance(ev.get("stamp"), Mapping) else {}
     if st.get("scorer_sha256") != scorer_sha:
@@ -1650,23 +1802,48 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
         conflicts.append("stamp_configuration_differs")
     if str(st.get("symbol") or "") != _row_symbol(row):
         conflicts.append("stamp_symbol_differs")
+    if st.get("scorer_callable_ok") is not True:
+        conflicts.append("scorer_callable_not_baseline")
+    if st.get("settle_choice") == CHOICE_HOLDBACK:
+        return "unresolved", conflicts + ["settlement_withheld"], seqs, None
+    for c in st.get("conflicts") or []:
+        conflicts.append(str(c))
     return "cached_stamped", conflicts, seqs, int(ev.get("seq") or 0)
 
 
-def _evidence_block(collector: Collector) -> Tuple[Dict[str, Any], bytes]:
+def _evidence_block(collector: Collector, secret_values: Sequence[bytes] = ()) -> Dict[str, Any]:
+    """The evidence map, streamed record by record into SHA-256 and zlib (amendment 1, M1: the uncompressed
+    map is never held whole). Each record is checked for a configured credential before it is fed."""
     with collector._lock:
         inputs = dict(collector.inputs)
         outputs = dict(collector.outputs)
-    parts = [b'{"inputs":{']
-    parts.append(b",".join(b'"' + k.encode("ascii") + b'":' + inputs[k] for k in sorted(inputs)))
-    parts.append(b'},"outputs":{')
-    parts.append(b",".join(b'"' + k.encode("ascii") + b'":' + outputs[k] for k in sorted(outputs)))
-    parts.append(b"}}")
-    raw = b"".join(parts)
-    packed = zlib.compress(raw, 6)
-    return {"encoding": "zlib+base64", "sha256": sha256_hex(raw), "raw_bytes": len(raw),
-            "inputs": len(inputs), "outputs": len(outputs),
-            "data": base64.b64encode(packed).decode("ascii")}, raw
+    h = hashlib.sha256()
+    comp = zlib.compressobj(6)
+    packed: List[bytes] = []
+    size = 0
+
+    def feed(chunk: bytes) -> None:
+        nonlocal size
+        h.update(chunk)
+        size += len(chunk)
+        out = comp.compress(chunk)
+        if out:
+            packed.append(out)
+
+    for label, store, lead in ((b"inputs", inputs, b'{"'), (b"outputs", outputs, b'},"')):
+        feed(lead + label + b'":{')
+        for i, k in enumerate(sorted(store)):
+            record = store[k]
+            for value in secret_values:
+                if value in record:
+                    raise SecretInReceipt("credential")
+            feed((b"," if i else b"") + b'"' + k.encode("ascii") + b'":')
+            feed(record)
+    feed(b"}}")
+    packed.append(comp.flush())
+    data = base64.b64encode(b"".join(packed)).decode("ascii")
+    return {"encoding": "zlib+base64", "sha256": h.hexdigest(), "raw_bytes": size,
+            "inputs": len(inputs), "outputs": len(outputs), "data": data}
 
 
 def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
@@ -1691,8 +1868,12 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         dropped_records = collector.dropped_records
         unreplayable = list(collector.unreplayable)
         errors = dict(collector.errors)
+    # only events of the selected candidate (or outside any candidate) can be evidence for a published row
+    best = selection.get("best_source")
     by_symbol: Dict[str, List[Dict[str, Any]]] = {}
     for e in events:
+        if e.get("candidate") not in (None, best):
+            continue
         by_symbol.setdefault(str(e.get("symbol") or ""), []).append(e)
     counts = {c: 0 for c in CLASSIFICATIONS}
     conflict_rows = 0
@@ -1707,7 +1888,8 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         row_entries.append({"ordinal": i, "symbol": sym, "cells_sha256": sha256_hex(cells[i]) if i < len(cells)
                             else None, "e3": _e3(row), "classification": cls, "conflicts": conflicts,
                             "events": seqs, "evidence_seq": evidence_seq})
-    evidence, evidence_raw = _evidence_block(collector)
+    secret_values = _secret_values()
+    evidence = _evidence_block(collector, secret_values)
     e1_end = worker_identity()
     continuity = all(session.e1.get(k) == e1_end.get(k) for k in ("pid", "worker_token", "worker_boot_utc")) \
         if session.e1 else False
@@ -1763,16 +1945,30 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         "limits": {"events_dropped": dropped_events, "records_dropped": dropped_records,
                    "unreplayable": unreplayable, "collector_errors": errors},
     }
+    # The server's measured receipt time (amendment A8: PR2's diagnostic), signed with the rest: from the start
+    # of finish() to the canonical form below. Serialization of the response is measured by the caller.
+    body["timing"] = {"receipt_build_us": max(0, (_mono_ns() - (session.finish_started_ns or _mono_ns())) // 1000)}
     body_bytes = canonical_bytes(body)
     # A configured credential must never travel in a receipt: refuse the receipt rather than redact (a redacted
     # input would no longer replay).
-    _guard_secrets(evidence_raw, body_bytes)
+    for value in secret_values:
+        if value in body_bytes:
+            raise SecretInReceipt("credential")
     signature = {"alg": "HMAC-SHA256",
                  "value": hmac.new(session.key or b"", body_bytes, hashlib.sha256).hexdigest()}
     body["signature"] = signature
     # the canonical size of the signed receipt: the body plus ',"signature":{...}'
     session.receipt_bytes = len(body_bytes) + len(b',"signature":') + len(canonical_bytes(signature))
+    # M3: what the receipt adds to the served response, encoded as the route's JSON response encodes it (the
+    # two meta entries and their separating comma).
+    session.added_response_bytes = served_json_length({META_RECEIPT: body, META_STATUS: STATUS_OK}) - 2 + 1
     return body
+
+
+def served_json_length(value: Any) -> int:
+    """The byte length of a value as FastAPI's JSONResponse renders it (UTF-8, compact separators)."""
+    return len(json.dumps(value, ensure_ascii=False, allow_nan=False, indent=None,
+                          separators=(",", ":")).encode("utf-8"))
 
 
 # --------------------------------------------------------------------------
@@ -1785,11 +1981,11 @@ class Verification:
 
 
 def strip_receipt(response: Mapping[str, Any]) -> Dict[str, Any]:
-    """The response as the receipt describes it: the receipt's own meta keys (receipt, status, elapsed) out."""
+    """The response as the receipt describes it: meta.producer_receipt and meta.producer_receipt_status out."""
     out = dict(response)
     meta = out.get("meta")
     if isinstance(meta, Mapping):
-        out["meta"] = {k: v for k, v in meta.items() if k not in (META_RECEIPT, META_STATUS, META_ELAPSED)}
+        out["meta"] = {k: v for k, v in meta.items() if k not in (META_RECEIPT, META_STATUS)}
     return out
 
 
