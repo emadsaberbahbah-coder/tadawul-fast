@@ -3810,6 +3810,7 @@ Design goals
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import logging
 import math
@@ -5104,6 +5105,11 @@ except Exception:  # pragma: no cover - the module ships with this engine
 
     def _PR_CURRENT() -> Any:  # type: ignore
         return None
+
+
+# v5.170.0 [V6-RECEIPT]: the pass limit the last settlement run consumed (read where it is consumed)
+_F7_CONSUMED_MAX_PASSES: "contextvars.ContextVar[Optional[int]]" = contextvars.ContextVar(
+    "tfb_f7_consumed_max_passes", default=None)
 
 
 def _pr_safe(fn: Any, *args: Any, **kwargs: Any) -> Any:
@@ -11584,6 +11590,7 @@ def _f7_settle_result(row: Dict[str, Any], v2: bool = True) -> F7SettlementResul
     try:
         import copy as _copy
         max_passes = _f7_settle_max_passes()
+        _F7_CONSUMED_MAX_PASSES.set(max_passes)   # v5.170.0 [V6-RECEIPT]: the limit this run consumed
         # Never pass the caller's row or its nested values to the scorer.
         frozen_input = _copy.deepcopy(row)
         prev = _copy.deepcopy(frozen_input)
@@ -11693,12 +11700,35 @@ async def _pr_attempt_call(call: Any) -> Any:
         _pr_safe(_producer_receipt.end_attempt, token[0])
 
 
-def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged: Any, sym: str) -> None:
+def _pr_quote_duplicates(rows: Any) -> set:
+    """v5.170.0 [V6-RECEIPT]: every symbol (normalized, or as any alias names it) that more than one quote row
+    of a fetch names."""
+    counts: Dict[str, int] = {}
+    for q in rows or []:
+        if not isinstance(q, Mapping):
+            continue
+        names = {normalize_symbol(_safe_str(q.get("symbol") or q.get("requested_symbol")))}
+        for field, value in q.items():
+            if isinstance(field, str) and field.lower().replace("_", "") in ("symbol", "requestedsymbol", "ticker"):
+                names.add(str(value or "").strip().upper())
+        for name in names:
+            if name:
+                counts[str(name).upper()] = counts.get(str(name).upper(), 0) + 1
+    return {name for name, n in counts.items() if n > 1}
+
+
+def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged: Any, sym: str,
+                     duplicates: Any = None) -> None:
     """v5.170.0 [V6-RECEIPT]: the external-rows merge kept this attempt's result; the published score is
     evidence only when the served quote actually supplied it (a missing, partial or scoreless quote leaves
-    the snapshot's score, which nothing this attempt served can authenticate)."""
+    the snapshot's score, which nothing this attempt served can authenticate), and only when the fetch
+    returned that symbol once (the map keeps the last of several)."""
+    if duplicates is None:
+        raise RuntimeError("duplicate check unavailable")
     q_fields = _producer_receipt.scored_fields(quote) if isinstance(quote, dict) else {}
-    if q_fields.get("overall_score") is not None and _producer_receipt.scored_fields(merged) == q_fields:
+    ambiguous = str(sym or "").upper() in duplicates or _producer_receipt._row_symbol(merged) in duplicates
+    if (not ambiguous and q_fields.get("overall_score") is not None
+            and _producer_receipt.scored_fields(merged) == q_fields):
         return
     for form in {sym, _producer_receipt._row_symbol(ext), _producer_receipt._row_symbol(quote),
                  _producer_receipt._row_symbol(merged)}:
@@ -11715,13 +11745,15 @@ def _pr_settle_run(collector: Any, row: Any, role: Optional[str]) -> None:
         _pr_safe(_producer_receipt.trajectory_run, row, role)
 
 
-def _pr_settle_choice(collector: Any, obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
-    """v5.170.0 [V6-RECEIPT]: settlement's actual publication choice, for an opted-in request's collector and,
+def _pr_settle_choice(collector: Any, obj: Any, choice: str, run_pass: Optional[int] = None,
+                      params: Optional[Dict[str, Any]] = None) -> None:
+    """v5.170.0 [V6-RECEIPT]: settlement's actual publication choice and the parameters it consumed (mode,
+    page scope, pass limit, passes run, status, unresolved mode), for an opted-in request's collector and,
     with TFB_PRODUCER_PROVENANCE on, for the stamp of the published object (so reuse keeps it). Never raises."""
     if collector is not None:
-        _pr_safe(collector.settle_choice, obj, choice, run_pass)
+        _pr_safe(collector.settle_choice, obj, choice, run_pass, params)
     if _PR_STAMP_ON:
-        _pr_safe(_producer_receipt.stamp_choice, obj, choice, run_pass)
+        _pr_safe(_producer_receipt.stamp_choice, obj, choice, run_pass, params)
 
 
 def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
@@ -11754,21 +11786,28 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         _pr_settle_choice(_pr_c, row, "holdback")
         return row
     mode = _f7_settle_mode()
+    # v5.170.0 [V6-RECEIPT]: the settlement parameters actually consumed, bound to the publication choice
+    _pr_params: Dict[str, Any] = {"mode": mode, "scope_page": page if scope_page is None else scope_page}
     if mode == "off":
         _f7_conf_marker_strip(row)  # no-op unless the mode flipped after pass 1
         # v5.170.0 [V6-RECEIPT]: settlement off publishes pass 1: a publication decision like any other,
         # bound to the configuration it was made under
-        _pr_settle_choice(_pr_c, row, "pass1")
+        _pr_settle_choice(_pr_c, row, "pass1", None, _pr_params)
         return row
     # v5.157.0 [F7-PAGE-SCOPE]: enforce outside the configured pages == observe.
-    if mode == "enforce" and not _f7_settle_page_in_scope(page if scope_page is None else scope_page):
-        mode = "observe"
+    if mode == "enforce":
+        _pr_params["in_scope"] = bool(_f7_settle_page_in_scope(page if scope_page is None else scope_page))
+        if not _pr_params["in_scope"]:
+            mode = "observe"
     # v5.158.0 [F7-CONF-RECOMPUTE]: enforce -> the v2 result is published.
     # observe -> pub = the v1 (v5.157.0) result drives everything published;
     # shadow = the v2 result drives only the tag text. An unmarked row's v2
     # trajectory IS its v1 trajectory, so its shadow is the pub result.
     _pr_settle_run(_pr_c, row, "published")
+    _F7_CONSUMED_MAX_PASSES.set(None)
     result = _f7_settle_result(row, v2=(mode == "enforce"))
+    _pr_params.update(max_passes=_F7_CONSUMED_MAX_PASSES.get(), passes_run=int(result.passes_run or 0),
+                      status=result.status)
     shadow: Optional[F7SettlementResult] = None
     if mode == "observe":
         _pr_settle_run(_pr_c, row, "shadow")
@@ -11790,9 +11829,10 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         # TFB_SETTLE_UNRESOLVED; status error stays fail-closed in every mode.
         # off -> the v5.152.0 lines below run unchanged (byte-identical).
         _unres = _f7_unresolved_mode() if result.status == "non_converged" else "off"
+        _pr_params["unresolved"] = _unres
         if _unres == "enforce":
             _f7_settle_unresolved_publish(row, result)
-            _pr_settle_choice(_pr_c, row, "unresolved_publish")
+            _pr_settle_choice(_pr_c, row, "unresolved_publish", None, _pr_params)
             logger.debug(
                 "[engine_v2 v%s F-7b] unresolved published for %s (page=%s): %s",
                 __version__, _safe_str(sym or row.get("symbol"), "UNKNOWN"), page or "?",
@@ -11805,7 +11845,7 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         # the holdback blanks it; the values below are exactly today's.
         _obs_tag = _f7_settle_unresolved_tag("observe", result, row) if _unres == "observe" else ""
         _f7_settle_holdback(row, result)
-        _pr_settle_choice(_pr_c, row, "holdback")
+        _pr_settle_choice(_pr_c, row, "holdback", None, _pr_params)
         if _obs_tag:
             _f7_unresolved_strip(row)
             _v573_append_warning(row, _obs_tag)
@@ -11828,10 +11868,10 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         # tag (presence widened, text from the shadow) shows what v2 enforce
         # would publish.
         _v573_append_warning(row, _f7_shadow_tag(mode, shadow, bool(result.first_diff), result))
-        _pr_settle_choice(_pr_c, row, "pass1")
+        _pr_settle_choice(_pr_c, row, "pass1", None, _pr_params)
         return row
     if not result.first_diff:
-        _pr_settle_choice(_pr_c, row, "pass1")
+        _pr_settle_choice(_pr_c, row, "pass1", None, _pr_params)
         return row
     # v5.157.0 [F7-FINAL-TAG]: pass 1 -> FINAL (what enforce publishes), not
     # pass 1 -> pass 2; a row is tagged when pass 2 differed from pass 1
@@ -11840,7 +11880,7 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     tag = _f7_settle_tag(mode, result.settled_at, result.passes_run, list(result.final_diff))
     out = result.row
     _v573_append_warning(out, tag)
-    _pr_settle_choice(_pr_c, out, "settled", result.settled_at)
+    _pr_settle_choice(_pr_c, out, "settled", result.settled_at, _pr_params)
     return out
 
 
@@ -22634,6 +22674,8 @@ class DataEngineV5:
                     finally:
                         if _pr_at is not None:
                             _pr_safe(_producer_receipt.end_attempt, _pr_at[0])
+                # v5.170.0 [V6-RECEIPT]: symbols the fetch returned more than once (the map keeps the last)
+                _pr_dups = _pr_safe(_pr_quote_duplicates, quote_rows) if _pr_at is not None else None
                 quote_map: Dict[str, Dict[str, Any]] = {}
                 for q in quote_rows:
                     if not isinstance(q, dict):
@@ -22678,7 +22720,7 @@ class DataEngineV5:
                         merged = _overwrite_live_fields(merged, quote_map[sym])
                     if _pr_at is not None:
                         _pr_safe(_pr_supply_check, _pr_ca, _pr_at[1], ext, quote_map.get(sym) if sym else None,
-                                 merged, sym)
+                                 merged, sym, _pr_dups)
 
                     merged = _apply_page_row_backfill(target_sheet, merged)
                     rows.append(merged)

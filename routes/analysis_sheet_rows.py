@@ -2411,6 +2411,7 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     # cached row + a fresh fetch) only collapse here. No-op off market pages or
     # when TFB_ANALYSIS_GLOBAL_DEDUP is disabled. When it drops a row it logs one
     # INFO line so the upstream anomaly is visible without a sheet diff.
+    _receipt_mark_duplicates(normalized_rows)      # [V6-RECEIPT] opted-in requests only
     _deduped_n = _apply_global_symbol_dedup(normalized_rows, page)
     if _deduped_n:
         try:
@@ -2788,9 +2789,15 @@ def _receipt_withdraw(session: Any, emergency: bool = False) -> None:
         pass
     for name, empty in (("events", list), ("inputs", dict), ("outputs", dict), ("unreplayable", list),
                         ("errors", dict), ("_settle_index", dict), ("_runs", dict), ("_lineage", dict),
-                        ("_choices", dict)):
+                        ("_choices", dict), ("discarded", set), ("discarded_symbols", set),
+                        ("attempt_symbols", dict), ("failed_records", set), ("ambiguous", set)):
         try:
             setattr(collector, name, empty())
+        except Exception:
+            pass
+    for name in ("evidence_bytes", "packed_bytes"):
+        try:
+            setattr(collector, name, 0)
         except Exception:
             pass
 
@@ -2812,34 +2819,64 @@ def _receipt_guard(collector: Any, fn: Any, *args: Any, **kwargs: Any) -> Any:
         return None
 
 
+_RECEIPT_ALIAS_NAMES = frozenset({"symbol", "requestedsymbol", "ticker"})
+
+
+def _receipt_row_aliases(row: Any) -> set:
+    """[V6-RECEIPT] Every symbol a row names, under any spelling of symbol, requested_symbol or ticker
+    (case, underscores and spaces ignored in the field name), upper-cased; any mapping type."""
+    names: set = set()
+    if isinstance(row, Mapping):
+        for field, value in row.items():
+            if isinstance(field, str) and field.lower().replace("_", "").replace(" ", "") in _RECEIPT_ALIAS_NAMES:
+                text = str(value or "").strip().upper()
+                if text:
+                    names.add(text)
+    return names
+
+
 def _receipt_symbol_forms(rows: Any, raw: Any = None) -> List[str]:
-    """[V6-RECEIPT] The symbols a fetch result unambiguously supplied: a key whose row names only that symbol
-    (symbol, requested_symbol and ticker, where present, all equal to it) and which appears once in the raw
-    result. A conflicting alias or a duplicate row for a symbol supplies nothing (never verifiable)."""
+    """[V6-RECEIPT] The symbols a fetch result unambiguously supplied: a key whose row names only that symbol,
+    that no other key of the result names in another case, and that occurs in one row of the raw result. A
+    conflicting alias or any duplicate supplies nothing (never verifiable)."""
     counts: Dict[str, int] = {}
-    try:
-        for row in (raw if isinstance(raw, list) else []):
-            if isinstance(row, dict):
-                for name in {str(row.get(f) or "").strip().upper() for f in ("symbol", "requested_symbol", "ticker")}:
-                    if name:
-                        counts[name] = counts.get(name, 0) + 1
-    except Exception:
-        return []
+    for row in (raw if isinstance(raw, (list, tuple)) else []):
+        for name in _receipt_row_aliases(row):
+            counts[name] = counts.get(name, 0) + 1
+    keys: Dict[str, int] = {}
+    items = list(rows.items()) if isinstance(rows, Mapping) else []
+    for key, _row in items:
+        want = str(key or "").strip().upper()
+        if want:
+            keys[want] = keys.get(want, 0) + 1
     forms: List[str] = []
-    try:
-        for key, row in (rows.items() if isinstance(rows, dict) else []):
-            want = str(key or "").strip().upper()
-            if not want or counts.get(want, 0) > 1:
-                continue
-            names = {str(row.get(f) or "").strip().upper() for f in ("symbol", "requested_symbol", "ticker")} \
-                if isinstance(row, dict) else set()
-            names.discard("")
-            if names and names != {want}:
-                continue
-            forms.append(want)
-    except Exception:
-        return []
+    for key, row in items:
+        want = str(key or "").strip().upper()
+        if not want or keys.get(want, 0) > 1 or counts.get(want, 0) > 1:
+            continue
+        names = _receipt_row_aliases(row)
+        if names and names != {want}:
+            continue
+        forms.append(want)
     return forms
+
+
+def _receipt_mark_duplicates(rows: Any) -> None:
+    """[V6-RECEIPT] Before a reduction keeps one of several rows for a symbol, an opted-in request records the
+    symbol as ambiguous: whichever row wins, no served evidence can be bound to it. Off: nothing runs."""
+    collector = _receipt_attempt_collector()
+    if collector is None:
+        return
+    try:
+        counts: Dict[str, int] = {}
+        for row in (rows or []):
+            for name in _receipt_row_aliases(row):
+                counts[name] = counts.get(name, 0) + 1
+        duplicates = [name for name, n in counts.items() if n > 1]
+        if duplicates:
+            collector.mark_ambiguous(duplicates)
+    except Exception:
+        _receipt_poison(collector)
 
 
 def _receipt_attempt_collector() -> Any:
@@ -2886,10 +2923,16 @@ def _receipt_discard(collector: Any, attempts: List[int]) -> None:
     attempts.clear()
 
 
-def _receipt_supplied(collector: Any, attempts: List[int], symbols: Any) -> None:
-    """[V6-RECEIPT] The kept attempts supplied only these symbols: what they served for others is not
-    evidence (a per-symbol call that also read another symbol cannot lend it that read)."""
-    if collector is None:
+def _receipt_supplied(collector: Any, attempts: List[int], rows: Any, raw: Any = None) -> None:
+    """[V6-RECEIPT] The kept attempts supplied only the symbols their result unambiguously names: what they
+    served for others is not evidence (a per-symbol call that also read another symbol cannot lend it that
+    read). Computed only for an opted-in request; a failure here invalidates the evidence, never the rows."""
+    if collector is None or not attempts:
+        return
+    try:
+        symbols = _receipt_symbol_forms(rows, raw)
+    except Exception:
+        _receipt_poison(collector)
         return
     for attempt in attempts:
         _receipt_guard(collector, collector.limit_attempt, attempt, symbols)
@@ -2983,13 +3026,13 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 if _dict_is_symbol_map(res, symbols):
                     diagnostic["engine_method_used"] = method
                     diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_symbol_map"})
-                    _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(res))
+                    _receipt_supplied(_rc, _rc_attempts, res)
                     return res, diagnostic
                 data = res.get("data") or res.get("rows") or res.get("items") or res.get("quotes")
                 if isinstance(data, dict) and _dict_is_symbol_map(data, symbols):
                     diagnostic["engine_method_used"] = method
                     diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_nested_symbol_map"})
-                    _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(data))
+                    _receipt_supplied(_rc, _rc_attempts, data)
                     return data, diagnostic
                 if isinstance(data, list):
                     out, _unpaired = _pair_rows_to_symbols(symbols, data)
@@ -3002,7 +3045,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                     if out:
                         diagnostic["engine_method_used"] = method
                         diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_nested_list"})
-                        _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(out, _rc_raw))
+                        _receipt_supplied(_rc, _rc_attempts, out, _rc_raw)
                         return out, diagnostic
                 method_outcome = "empty_or_unrecognized_dict"
             elif isinstance(res, list):
@@ -3016,7 +3059,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 if out:
                     diagnostic["engine_method_used"] = method
                     diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_list"})
-                    _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(out, _rc_raw))
+                    _receipt_supplied(_rc, _rc_attempts, out, _rc_raw)
                     return out, diagnostic
                 method_outcome = "empty_list"
             elif res is None:
@@ -3059,7 +3102,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                     try:
                         _rc_one: List[int] = []
                         out[s] = await _receipt_engine_call(_rc, _rc_one, per_dict_fn, s, **kw)
-                        _receipt_supplied(_rc, _rc_one, _receipt_symbol_forms({s: out[s]}))
+                        _receipt_supplied(_rc, _rc_one, {s: out[s]})
                         row_set = True
                         break
                     except TypeError:
@@ -3075,7 +3118,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                     try:
                         _rc_one = []
                         out[s] = await _receipt_engine_call(_rc, _rc_one, per_fn, s, **kw)
-                        _receipt_supplied(_rc, _rc_one, _receipt_symbol_forms({s: out[s]}))
+                        _receipt_supplied(_rc, _rc_one, {s: out[s]})
                         row_set = True
                         break
                     except TypeError:
@@ -3609,6 +3652,7 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
                     schema_headers=headers,
                 )
 
+            _receipt_mark_duplicates(normalized_rows)      # [V6-RECEIPT] opted-in requests only
             _apply_global_symbol_dedup(normalized_rows, page)
             _apply_global_rank_overall(normalized_rows, page)
             normalized_rows = _slice(normalized_rows, limit=limit, offset=offset)

@@ -368,6 +368,7 @@ def sha256_hex(data: bytes) -> str:
 _ONE_SHOT_BYTES = 512 * 1024
 _STR_SLICE = 32 * 1024
 _LIST_SLICE = 1024
+_BYTES_SLICE = 48 * 1024        # a multiple of 3: base64 slices join without padding in between
 
 
 def _text_cost(v: str) -> int:
@@ -377,8 +378,10 @@ def _text_cost(v: str) -> int:
 
 
 def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
-    """Whether value's canonical form is at most `limit` bytes by an estimate never below half its real length.
-    Stops as soon as the estimate passes the limit."""
+    """Whether serializing value in one call stays within `limit` bytes: its canonical length (an estimate
+    never below half the real length of a text value) plus the Python objects an encoded copy allocates
+    (a container's own header and slots; binary data as its base64 text). Stops as soon as the estimate
+    passes the limit."""
     total = 0
     stack = [value]
     pop, push = stack.pop, stack.append
@@ -388,15 +391,19 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
         if tv is str:
             total += _text_cost(v)
             members = ()
-        elif tv is dict or (tv is not list and tv is not tuple and isinstance(v, dict)):
+        elif tv is dict or (tv is not list and tv is not tuple and isinstance(v, Mapping)):
             try:
                 total += 2 + 4 * len(v) + sum(map(len, v))     # string keys
             except TypeError:
                 total += 2 + 36 * len(v)
+            total += 64 + 40 * len(v)                          # the dict an encoded copy allocates
             members = v.values()
         elif tv is list or tv is tuple or isinstance(v, (list, tuple)):
-            total += 2 + len(v)
+            total += 2 + len(v) + 56 + 8 * len(v)              # the list an encoded copy allocates
             members = v
+        elif isinstance(v, (bytes, bytearray)):
+            total += 2 * ((len(v) * 4) // 3) + 64              # base64 text, then its JSON
+            members = ()
         else:
             total += 32
             members = ()
@@ -474,6 +481,14 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
     estimated small is encoded in one call; a large dict, list or tuple is encoded member by member (a list
     in slices). The bytes are identical; `issues` gets every unreplayable path (for a large container, in
     key order rather than insertion order)."""
+    if isinstance(value, (bytes, bytearray)) and len(value) > _BYTES_SLICE:
+        # {"$bytes": base64}, the base64 text streamed in slices of whole 3-byte groups
+        yield b'{"$bytes":"'
+        view = memoryview(value)
+        for start in range(0, len(value), _BYTES_SLICE):
+            yield base64.b64encode(view[start:start + _BYTES_SLICE])
+        yield b'"}'
+        return
     big = isinstance(value, (Mapping, list, tuple)) and depth < MAX_ENCODE_DEPTH and not _fits(value)
     if not big:
         yield from _canonical_iter(encode_value(value, issues, path, depth))
@@ -1130,6 +1145,7 @@ class Collector:
         self.failed_records: set = set()        # records that failed (not merely over the receipt's room)
         self.packed_bytes = 0                   # compressed evidence held
         self.evidence_oversize = False          # the evidence cannot fit any receipt: none is held or built
+        self.ambiguous: set = set()             # symbols several candidate rows named before a reduction
 
     # -- internal -----------------------------------------------------------
     def _err(self, where: str, exc: BaseException) -> None:
@@ -1356,6 +1372,14 @@ class Collector:
             if not self.closed:
                 self.attempt_symbols.setdefault(int(attempt), set()).update(forms)
 
+    def mark_ambiguous(self, symbols: Any) -> None:
+        """Several candidate rows named these symbols before a reduction kept one: never verifiable."""
+        forms = {str(x or "").strip().upper()[:64] for x in (symbols or ())}
+        forms.discard("")
+        with self._lock:
+            if not self.closed:
+                self.ambiguous.update(forms)
+
     def discard_symbol(self, attempt: int, symbol: Any) -> None:
         """The attempt's result was kept, but not for this symbol: the published row did not take its score
         from what the attempt served, so nothing the attempt served for the symbol is evidence."""
@@ -1382,6 +1406,8 @@ class Collector:
             self.discarded_symbols.clear()
             self.attempt_symbols.clear()
             self.failed_records.clear()
+            self.ambiguous.clear()
+            self.packed_bytes = 0
 
     def carry(self, old: Any, new: Any) -> None:
         """The engine copied the scored object before serving it: the copy carries the same evidence."""
@@ -1409,6 +1435,7 @@ class Collector:
                           "evidence_seq": seq, "settle_choice": choice[0] if choice else None,
                           "settle_pass": choice[1] if choice else None,
                           "decision_config_sha256": choice[2] if choice and len(choice) > 2 else None,
+                          "settle_params": choice[3] if choice and len(choice) > 3 else None,
                           "cache_key_sha256": sha256_hex(str(cache_key).encode("utf-8"))
                           if cache_key is not None else None,
                           "generation": int(generation) if generation is not None else None})
@@ -1433,13 +1460,15 @@ class Collector:
         except Exception as exc:
             self._err("settle_run", exc)
 
-    def settle_choice(self, row: Any, choice: str, run_pass: Optional[int] = None) -> None:
+    def settle_choice(self, row: Any, choice: str, run_pass: Optional[int] = None,
+                      params: Optional[Mapping[str, Any]] = None) -> None:
         """What settlement actually published for this symbol (A5, S7): pass1, settled (pass k of the
-        published run), holdback or unresolved_publish. Recorded where the settlement returns the row."""
+        published run), holdback or unresolved_publish, with the parameters it consumed. Recorded where the
+        settlement returns the row."""
         try:
             sym = _row_symbol(row)
             event: Dict[str, Any] = {"kind": "settle_choice", "symbol": sym, "choice": str(choice),
-                                     "t_us": self._offset_us()}
+                                     "t_us": self._offset_us(), "settle_params": _settle_params(params)}
             if choice == CHOICE_SETTLED:
                 event["run_pass"] = int(run_pass) if run_pass is not None else None
             try:
@@ -1453,7 +1482,7 @@ class Collector:
                     return
                 event["evidence_seq"] = self._lineage.get(id(row))
                 self._choices[id(row)] = (str(choice), int(run_pass) if run_pass is not None else None,
-                                          decision_config)
+                                          decision_config, event["settle_params"])
             # the published run: the last "published" settle_run of this symbol
             with self._lock:
                 for e in reversed(self.events):
@@ -1547,7 +1576,8 @@ def trajectory_scored(row: Any, proof: Any) -> None:
     if task is None or not isinstance(row, Mapping):
         return
     sym = _row_symbol(row)
-    rec = (proof.get("config_sha256") if isinstance(proof, Mapping) else None, proof_complete(proof))
+    rec = ((proof.get("config_sha256"), proof_complete(proof), proof.get("input_sha256"),
+            proof.get("output_replay_sha256")) if isinstance(proof, Mapping) else (None, False, None, None))
     with _PENDING_LOCK:
         per = _TRAJ.get(task)
         if per is None:
@@ -1585,17 +1615,25 @@ def trajectory_run(row: Any, role: Optional[str]) -> None:
             t["current"] = len(t["runs"]) - 1
 
 
-def _contributing_recs(task: Any, sym: str, choice: str, run_pass: Optional[int]) -> Optional[List[Any]]:
-    """The (configuration, proof complete) record of every pass the publication depends on, from this task's
-    trajectory (the engine scores and settles a row in one task); None when any is missing. Pass 1 always;
-    for a settled publication the published run's scorings up to the settled pass; for any other choice the
-    whole published run, if one ran (its stability decided what was published). Shadow runs never count.
-    The caller holds _PENDING_LOCK."""
+def _contributing_recs(task: Any, sym: str, choice: str, run_pass: Optional[int],
+                       params: Optional[Mapping[str, Any]] = None) -> Optional[List[Any]]:
+    """The (configuration, proof complete, input digest, replay-output digest) record of every pass the
+    publication depends on, from this task's trajectory (the engine scores and settles a row in one task);
+    None when any is missing. Pass 1 always; the published run, if one ran, must hold exactly the passes the
+    settlement reports it ran (passes_run); a settled publication depends on its first k-1 scorings, any other
+    choice on the whole run (its stability decided what was published). Shadow runs never count. The caller
+    holds _PENDING_LOCK."""
     per = _TRAJ.get(task)
     t = per.get(sym) if per is not None else None
     if t is None or t.get("pass1") is None or t.get("orphans"):
         return None
     published = [r for r in t["runs"] if r["role"] == "published"]
+    ran = params.get("passes_run") if isinstance(params, Mapping) else None
+    if ran is not None:
+        # the published run holds exactly the scorings the settlement reports it ran
+        held = len(published[-1]["passes"]) if published else 0
+        if held != int(ran):
+            return None
     if choice == CHOICE_SETTLED:
         need = max(0, int(run_pass) - 1) if run_pass is not None else None
         if not published or need is None or len(published[-1]["passes"]) < need:
@@ -1608,7 +1646,8 @@ def contributing_digest(recs: Optional[Sequence[Any]]) -> Optional[str]:
     """The identity of a publication's contributing passes: their configurations and proof completeness."""
     if recs is None:
         return None
-    return digest([[cfg, bool(complete)] for cfg, complete in recs])
+    return digest([[rec[0], bool(rec[1]), rec[2] if len(rec) > 2 else None, rec[3] if len(rec) > 3 else None]
+                   for rec in recs])
 
 
 _mono = time.monotonic          # test seam
@@ -1679,7 +1718,8 @@ def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]],
             "scorer_callable_ok": proof.get("scorer_callable_ok"),
             "scored_utc": _utc_iso_ns(_now_ns()),
             # this scoring alone, until a publication choice binds the passes it depends on
-            "contributing_sha256": contributing_digest([(proof.get("config_sha256"), True)]),
+            "contributing_sha256": contributing_digest([(proof.get("config_sha256"), True, captured[0],
+                                                         proof.get("output_replay_sha256"))]),
         }
         if len(canonical_bytes(st)) > MAX_STAMP_BYTES:
             _count("stamp_oversize")
@@ -1698,7 +1738,8 @@ def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]],
         _count("stamp_failed:" + _fail_class(exc))
 
 
-def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
+def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None,
+                 params: Optional[Mapping[str, Any]] = None) -> None:
     """Settlement's publication choice for this object, kept in the stamp the scoring task holds for it, so a
     later cache hit or join carries the original choice, pass and conflicts (S7). For every leader, opted in
     or not. Never raises."""
@@ -1713,6 +1754,7 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
                 return
             st = item[1]
             st["settle_choice"] = str(choice)
+            st["settle_params"] = _settle_params(params)
             if run_pass is not None:
                 st["settle_pass"] = int(run_pass)
             try:
@@ -1720,9 +1762,9 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
             except Exception:
                 st["decision_config_sha256"] = "unavailable"
             # every pass the published values depend on must be bound too (S7)
-            recs = _contributing_recs(task, _row_symbol(obj), str(choice), run_pass)
+            recs = _contributing_recs(task, _row_symbol(obj), str(choice), run_pass, st["settle_params"])
             st["contributing_sha256"] = contributing_digest(recs)
-            if recs is None or not all(complete and cfg == st["decision_config_sha256"] for cfg, complete in recs):
+            if recs is None or not all(rec[1] and rec[0] == st["decision_config_sha256"] for rec in recs):
                 st["conflicts"] = sorted(set(st.get("conflicts") or []) | {"contributing_pass_unverified"})
             if choice == CHOICE_UNRESOLVED:
                 st["conflicts"] = sorted(set(st.get("conflicts") or []) | {"settlement_unresolved"})
@@ -2305,7 +2347,7 @@ def _evidence_identity(kind: str, ev: Mapping[str, Any], serve: Optional[Mapping
         st = ev.get("stamp") if isinstance(ev.get("stamp"), Mapping) else {}
         return digest([st.get("input_sha256"), st.get("output_replay_sha256"), st.get("config_sha256"),
                        st.get("scorer_callable_ok"), True, st.get("settle_choice"), st.get("settle_pass"),
-                       st.get("decision_config_sha256"), st.get("contributing_sha256"),
+                       st.get("decision_config_sha256"), st.get("contributing_sha256"), st.get("settle_params"),
                        sorted(str(c) for c in (st.get("conflicts") or []))])
     if not (ev.get("input_sha256") and ev.get("output_replay_sha256")):
         return "seq:%s" % ev.get("seq")
@@ -2314,7 +2356,7 @@ def _evidence_identity(kind: str, ev: Mapping[str, Any], serve: Optional[Mapping
     conflicts = ["settlement_unresolved"] if choice == CHOICE_UNRESOLVED else []
     return digest([ev.get("input_sha256"), ev.get("output_replay_sha256"), ev.get("config_sha256"),
                    ev.get("scorer_callable_ok"), bool(ev.get("proof_complete")), choice, serve.get("settle_pass"),
-                   serve.get("decision_config_sha256"), contributing, conflicts])
+                   serve.get("decision_config_sha256"), contributing, serve.get("settle_params"), conflicts])
 
 
 def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[str, Any]], scorer_sha: Any,
@@ -2353,8 +2395,10 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
                 continue
             # every contributing trajectory is part of the evidence's identity, before duplicates collapse
             contrib = _contributing_events(events, ev, e)
-            cdigest = contributing_digest([(c.get("config_sha256"), c.get("proof_complete") is True)
-                                           for c in contrib]) if contrib is not None else None
+            cdigest = contributing_digest([(c.get("config_sha256"), c.get("proof_complete") is True,
+                                            c.get("input_sha256") or c.get("input_unrecorded_sha256"),
+                                            c.get("output_replay_sha256")) for c in contrib]) \
+                if contrib is not None else None
             items.append(("score", _evidence_identity("score", ev, e, cdigest), ev, e))
         else:
             st = e.get("stamp")
@@ -2389,6 +2433,8 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
             conflicts.append("configuration_at_scoring_differs")
         if serve.get("decision_config_sha256") is not None and serve.get("decision_config_sha256") != config_sha:
             conflicts.append("configuration_at_decision_differs")
+        if _settle_params_expected(serve.get("settle_params")) is False:
+            conflicts.append("settlement_parameters_differ")
         contributing = _contributing_events(events, ev, serve)
         if contributing is None:
             conflicts.append("contributing_pass_unverified")
@@ -2411,6 +2457,8 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
         conflicts.append("stamp_configuration_differs")
     if st.get("decision_config_sha256") is not None and st.get("decision_config_sha256") != config_sha:
         conflicts.append("configuration_at_decision_differs")
+    if _settle_params_expected(st.get("settle_params")) is False:
+        conflicts.append("settlement_parameters_differ")
     if str(st.get("symbol") or "") != _row_symbol(row):
         conflicts.append("stamp_symbol_differs")
     if st.get("scorer_callable_ok") is not True:
@@ -2420,11 +2468,50 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
     return "cached_stamped", conflicts, seqs, int(ev.get("seq") or 0)
 
 
+_SETTLE_PARAM_KEYS = ("mode", "in_scope", "scope_page", "max_passes", "passes_run", "status", "unresolved")
+
+
+def _settle_params(params: Any) -> Optional[Dict[str, Any]]:
+    """The settlement parameters a publication consumed, as plain values (None when none were given)."""
+    if not isinstance(params, Mapping):
+        return None
+    return {k: _plain_json(params.get(k)) for k in _SETTLE_PARAM_KEYS if k in params}
+
+
+def _settle_params_expected(params: Optional[Mapping[str, Any]]) -> Optional[bool]:
+    """Whether consumed settlement parameters are what the receipt's configuration implies now: the mode, the
+    page-scope decision (enforce), the pass limit (a run) and the unresolved mode (non-converged). None when
+    nothing was recorded."""
+    if not isinstance(params, Mapping):
+        return None
+    engine = sys.modules.get("core.data_engine_v2")
+    if engine is None:
+        return False
+    try:
+        mode = engine._f7_settle_mode()
+        if params.get("mode") != mode:
+            return False
+        if mode == "off":
+            return True
+        if mode == "enforce" and params.get("in_scope") != bool(engine._f7_settle_page_in_scope(
+                params.get("scope_page"))):
+            return False
+        if "max_passes" in params and params.get("max_passes") != engine._f7_settle_max_passes():
+            return False
+        if params.get("status") == "non_converged" and params.get("unresolved") != engine._f7_unresolved_mode():
+            return False
+        return True
+    except Exception:
+        return False
+
+
 def _contributing_events(events: Sequence[Mapping[str, Any]], ev: Mapping[str, Any],
                          serve: Mapping[str, Any]) -> Optional[List[Mapping[str, Any]]]:
-    """The scoring events the published values depend on (S7): the evidence itself, and for a settled
-    publication pass 1 (the scoring the row entered settlement with) plus the published run's scorings up to
-    the settled pass. Shadow runs are diagnostic and never count. None when that trajectory is incomplete."""
+    """The scoring events the published values depend on (S7): the evidence itself; for a settled
+    publication, pass 1 (the scoring the row entered settlement with) plus the published run's scorings up to
+    the settled pass; for any other choice after a run, the whole published run (its stability decided what
+    was published). The published run must hold exactly the scorings the settlement reports it ran. Shadow
+    runs are diagnostic and never count. None when that trajectory is incomplete."""
     chosen = serve.get("settle_choice")
     if chosen is None:
         return [ev]
@@ -2435,22 +2522,33 @@ def _contributing_events(events: Sequence[Mapping[str, Any]], ev: Mapping[str, A
             choice = e
     if choice is None:
         return None
+    params = serve.get("settle_params") if isinstance(serve.get("settle_params"), Mapping) \
+        else choice.get("settle_params")
+    ran = params.get("passes_run") if isinstance(params, Mapping) else None
+    run_id = choice.get("run")
+
+    def published_run(after: Optional[int] = None) -> List[Mapping[str, Any]]:
+        if run_id is None:
+            return []
+        return [e for e in events if e.get("kind") == "score" and e.get("run") == run_id
+                and e.get("run_role") == "published" and (after is None or int(e.get("seq") or 0) > after)]
+
     if chosen != CHOICE_SETTLED:
-        # pass 1 published: the published run, if one ran after it, decided that (its stability)
-        if choice.get("run") is None:
-            return [ev]
-        run = [e for e in events if e.get("kind") == "score" and e.get("run") == choice.get("run")
-               and e.get("run_role") == "published" and int(e.get("seq") or 0) > seq]
+        run = published_run(after=seq)
+        if ran is not None and len(run) != int(ran):
+            return None
         return [ev] + run
-    if choice.get("run") is None:
+    if run_id is None:
+        return None
+    run_all = published_run()
+    if ran is not None and len(run_all) != int(ran):
         return None
     k = serve.get("settle_pass")
     if k is None:
         k = choice.get("run_pass")
     if k is None:
         return None
-    run = [e for e in events if e.get("kind") == "score" and e.get("run") == choice.get("run")
-           and e.get("run_role") == "published" and int(e.get("run_pass") or 0) <= int(k)]
+    run = [e for e in run_all if int(e.get("run_pass") or 0) <= int(k)]
     if len(run) != max(0, int(k) - 1):
         return None
     first = min((int(e.get("seq") or 0) for e in run), default=int(choice.get("seq") or 0))
@@ -2574,6 +2672,12 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     counts = {c: 0 for c in CLASSIFICATIONS}
     conflict_rows = 0
     row_entries: List[Dict[str, Any]] = []
+    with collector._lock:
+        ambiguous_symbols = set(collector.ambiguous)
+    published_counts: Dict[str, int] = {}
+    for row in rows:
+        published_counts[_row_symbol(row)] = published_counts.get(_row_symbol(row), 0) + 1
+    ambiguous_symbols.update(s for s, n in published_counts.items() if s and n > 1)
     for i, row in enumerate(rows):
         sym = _row_symbol(row)
         cls, conflicts, seqs, evidence_seq = _classify(row, selection.get("dispatch"), by_symbol.get(sym, []),
@@ -2581,6 +2685,9 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         if collector.instrumentation_failed and cls in ("scored_here", "cached_stamped"):
             # an instrumentation call failed during this request: no row may verify
             cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["instrumentation_error"], None
+        if sym in ambiguous_symbols and cls in ("scored_here", "cached_stamped"):
+            # several candidate rows named this symbol before a reduction kept one
+            cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["ambiguous_publication"], None
         counts[cls] += 1
         if conflicts:
             conflict_rows += 1
