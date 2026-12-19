@@ -158,6 +158,9 @@ MAX_STAMP_BYTES = 2048                          # amendment 1, M2
 MAX_EVENTS = 4000
 MAX_EVIDENCE_RAW_BYTES = 6 * 1024 * 1024        # uncompressed scorer inputs + outputs per batch
 MAX_RECORD_RAW_BYTES = 1024 * 1024              # one evidence record; a larger one is not kept (M1)
+# compressed evidence any receipt could carry (base64 of it within MAX_RECEIPT_BYTES); beyond it the receipt is
+# certain to be oversize and no evidence is held (M1)
+MAX_PACKED_EVIDENCE_BYTES = (MAX_RECEIPT_BYTES * 3) // 4
 MAX_EVIDENCE_DECODED_BYTES = 16 * 1024 * 1024   # verifier's decompression ceiling
 MAX_ENCODE_DEPTH = 16
 MAX_WARNING_PARTS = 40
@@ -364,6 +367,7 @@ def sha256_hex(data: bytes) -> str:
 # control characters 6 bytes; any other character at most 12); keys count by length, numbers as 16 bytes.
 _ONE_SHOT_BYTES = 512 * 1024
 _STR_SLICE = 32 * 1024
+_LIST_SLICE = 1024
 
 
 def _text_cost(v: str) -> int:
@@ -440,31 +444,40 @@ def _canonical_iter(value: Any, depth: int = 0, memo: Optional[Dict[int, bool]] 
             yield b"}"
             return
         if isinstance(value, (list, tuple)):
+            # in slices: a slice that fits is serialized in one call (without its brackets), so a long list
+            # of numbers is a few parts, not one per element
             yield b"["
-            for i, item in enumerate(value):
-                if i:
+            for start in range(0, len(value), _LIST_SLICE):
+                part = list(value[start:start + _LIST_SLICE])
+                if start:
                     yield b","
-                yield from _canonical_iter(item, depth + 1, memo)
+                if _fits(part):
+                    yield canonical_bytes(part)[1:-1]
+                    continue
+                for i, item in enumerate(part):
+                    if i:
+                        yield b","
+                    yield from _canonical_iter(item, depth + 1, memo)
             yield b"]"
             return
     yield canonical_bytes(value)
 
 
-def _digest_and_bytes(value: Any, cap: int) -> Tuple[str, Optional[bytes], int]:
+def _digest_and_bytes(value: Any, cap: int) -> Tuple[str, Optional[bytearray], int]:
     """The canonical digest of value, its canonical bytes when they are at most `cap` long (else None), and
-    their length; never holds more than `cap` bytes of it (M1)."""
+    their length; never holds more than `cap` bytes of it, in one buffer (M1)."""
     h = hashlib.sha256()
-    parts: Optional[List[bytes]] = []
+    buf: Optional[bytearray] = bytearray()
     size = 0
     for part in _canonical_iter(value):
         h.update(part)
         size += len(part)
-        if parts is not None:
+        if buf is not None:
             if size > cap:
-                parts = None
+                buf = None
             else:
-                parts.append(part)
-    return h.hexdigest(), (b"".join(parts) if parts is not None else None), size
+                buf += part
+    return h.hexdigest(), buf, size
 
 
 def digest(value: Any, memo: Optional[Dict[int, bool]] = None) -> str:
@@ -1061,6 +1074,11 @@ class Collector:
         self._choices: Dict[int, Tuple[str, Optional[int]]] = {}
         self.discarded: set = set()             # attempts whose result their caller discarded
         self.discarded_symbols: set = set()     # (attempt, symbol): that attempt did not supply the symbol
+        self.attempt_symbols: Dict[int, set] = {}   # attempt -> the only symbols its result supplied
+        self.instrumentation_failed = False     # an instrumentation call failed: nothing here is evidence
+        self.failed_records: set = set()        # records that failed (not merely over the receipt's room)
+        self.packed_bytes = 0                   # compressed evidence held
+        self.evidence_oversize = False          # the evidence cannot fit any receipt: none is held or built
 
     # -- internal -----------------------------------------------------------
     def _err(self, where: str, exc: BaseException) -> None:
@@ -1101,21 +1119,47 @@ class Collector:
                 return False
             if key in store:
                 return True
-            if data is None or self.evidence_bytes + len(data) > MAX_EVIDENCE_RAW_BYTES:
+            if self.evidence_oversize:
+                return False
+            if data is None:
+                self.failed_records.add(key)
+                self.dropped_records += 1
+                return False
+            if self.evidence_bytes + len(data) > MAX_EVIDENCE_RAW_BYTES:
                 self.dropped_records += 1
                 return False
         try:
             packed = zlib.compress(data, 1)
         except Exception as exc:
             self._err("record", exc)
+            with self._lock:
+                self.failed_records.add(key)
             return False
         with self._lock:
-            if self.closed:
+            if self.closed or self.evidence_oversize:
                 return False
             if key not in store:
                 store[key] = packed
                 self.evidence_bytes += len(data)
+                self.packed_bytes += len(packed)
+                if self.packed_bytes > MAX_PACKED_EVIDENCE_BYTES:
+                    # M1: compressed evidence beyond what any receipt can carry: the receipt is certain to be
+                    # oversize, so nothing more is held (records kept so far are released)
+                    self.evidence_oversize = True
+                    self.inputs.clear()
+                    self.outputs.clear()
+                    self.packed_bytes = 0
+                    return False
             return True
+
+    def record_ok(self, kind: str, key: Any) -> bool:
+        """Whether a record is held, or was set aside only because the evidence cannot fit any receipt."""
+        if not key:
+            return False
+        with self._lock:
+            if key in self.failed_records:
+                return False
+            return key in (self.inputs if kind == "inputs" else self.outputs) or self.evidence_oversize
 
     def record(self, kind: str, key: str) -> Optional[bytes]:
         """One evidence record as captured (uncompressed): kind "inputs" or "outputs"."""
@@ -1132,15 +1176,21 @@ class Collector:
                 return None
             issues: List[str] = []
             encoded = encode_value(row, issues)
-            key, data, _size = _digest_and_bytes(encoded, MAX_RECORD_RAW_BYTES)
+            key, data, _size = _digest_and_bytes(encoded, 0 if self.evidence_oversize else MAX_RECORD_RAW_BYTES)
+            if data is None and not self.evidence_oversize:
+                with self._lock:
+                    self.failed_records.add(key)       # over the record limit: never kept, never stampable
             if issues:
                 with self._lock:
                     if not self.closed and len(self.unreplayable) < 50:
                         self.unreplayable.append(key[:16] + ":" + ";".join(issues[:5])[:200])
-            try:
-                self._keep_record(self.inputs, key, data)
-            except Exception as exc:
-                self._err("record", exc)
+            if data is not None:
+                try:
+                    self._keep_record(self.inputs, key, data)
+                except Exception as exc:
+                    self._err("record", exc)
+                    with self._lock:
+                        self.failed_records.add(key)
             data = None
             return key, (encoded if isinstance(encoded, dict) else None), bool(issues)
         except Exception as exc:
@@ -1190,14 +1240,15 @@ class Collector:
                 if proof is None:
                     proof = scoring_proof(row, patch, captured)
                 pdata = proof.get("pdata")
-                out_ok = False
                 if pdata is not None and proof.get("output_sha256"):
                     try:
-                        out_ok = self._keep_record(self.outputs, proof["output_sha256"], pdata)
+                        self._keep_record(self.outputs, proof["output_sha256"], pdata)
                     except Exception as exc:
                         self._err("record", exc)
-                with self._lock:
-                    in_ok = bool(captured) and captured[0] in self.inputs
+                        with self._lock:
+                            self.failed_records.add(proof["output_sha256"])
+                out_ok = self.record_ok("outputs", proof.get("output_sha256"))
+                in_ok = bool(captured) and self.record_ok("inputs", captured[0])
                 # both evidence records kept, or this scoring is neither verifiable nor stampable
                 if isinstance(proof, dict):
                     proof["records_ok"] = bool(in_ok and out_ok)
@@ -1245,6 +1296,15 @@ class Collector:
             if not self.closed:
                 self.discarded.add(int(attempt))
 
+    def limit_attempt(self, attempt: int, symbols: Any) -> None:
+        """The attempt's result supplied only these symbols (a per-symbol call, or the rows a batch returned):
+        what it served for any other symbol is not evidence."""
+        forms = {str(x or "").strip().upper()[:64] for x in (symbols or ())}
+        forms.discard("")
+        with self._lock:
+            if not self.closed:
+                self.attempt_symbols.setdefault(int(attempt), set()).update(forms)
+
     def discard_symbol(self, attempt: int, symbol: Any) -> None:
         """The attempt's result was kept, but not for this symbol: the published row did not take its score
         from what the attempt served, so nothing the attempt served for the symbol is evidence."""
@@ -1269,6 +1329,8 @@ class Collector:
             self._choices.clear()
             self.discarded.clear()
             self.discarded_symbols.clear()
+            self.attempt_symbols.clear()
+            self.failed_records.clear()
 
     def carry(self, old: Any, new: Any) -> None:
         """The engine copied the scored object before serving it: the copy carries the same evidence."""
@@ -1387,6 +1449,108 @@ _SIDE: "OrderedDict[Tuple[str, int], Tuple[float, Dict[str, Any]]]" = OrderedDic
 _PENDING: "weakref.WeakKeyDictionary[Any, Dict[int, Tuple[Any, Dict[str, Any]]]]" = weakref.WeakKeyDictionary()
 _FLIGHTS: "weakref.WeakKeyDictionary[Any, Tuple[str, int]]" = weakref.WeakKeyDictionary()
 _PENDING_LOCK = threading.Lock()
+# tasks in which an instrumentation call failed: they hold no stamp and bind none (fail closed)
+_POISONED: "weakref.WeakSet[Any]" = weakref.WeakSet()
+# per task, per symbol: the configuration and proof completeness of pass 1 and of each settlement run's
+# scorings (role published or shadow), so a stamp's publication choice can bind every contributing pass
+_TRAJ: "weakref.WeakKeyDictionary[Any, OrderedDict[str, Dict[str, Any]]]" = weakref.WeakKeyDictionary()
+MAX_TRAJ_SYMBOLS = 512
+
+
+def poison(collector: Any = None) -> None:
+    """An instrumentation call failed. Nothing of this request may verify (its collector is marked), and the
+    current task's pending stamps are dropped and it binds no more. Business results are untouched. Never
+    raises."""
+    try:
+        c = collector if collector is not None else current()
+        if c is not None:
+            c.instrumentation_failed = True
+    except Exception:
+        pass
+    try:
+        task = _current_task()
+        if task is not None:
+            with _PENDING_LOCK:
+                _PENDING.pop(task, None)
+                _TRAJ.pop(task, None)
+                _POISONED.add(task)
+    except Exception:
+        pass
+    try:
+        _count("instrumentation_error")
+    except Exception:
+        pass
+
+
+def _task_poisoned(task: Any) -> bool:
+    try:
+        return task is not None and task in _POISONED
+    except Exception:
+        return True
+
+
+def trajectory_scored(row: Any, proof: Any) -> None:
+    """One canonical scoring (complete proof or not) for the provenance trajectory of its symbol: a scoring
+    outside settlement is pass 1 and starts a new trajectory; a settlement scoring joins the current run."""
+    task = _current_task()
+    if task is None or not isinstance(row, Mapping):
+        return
+    sym = _row_symbol(row)
+    rec = (proof.get("config_sha256") if isinstance(proof, Mapping) else None, proof_complete(proof))
+    with _PENDING_LOCK:
+        per = _TRAJ.get(task)
+        if per is None:
+            per = _TRAJ[task] = OrderedDict()
+        if not row.get("_f7_settlement_active"):
+            per[sym] = {"pass1": rec, "runs": [], "current": None}
+        else:
+            t = per.get(sym)
+            if t is None:
+                t = per[sym] = {"pass1": None, "runs": [], "current": None}
+            if t["current"] is not None:
+                t["runs"][t["current"]]["passes"].append(rec)
+            else:
+                t.setdefault("orphans", []).append(rec)     # a settlement scoring outside any run
+        per.move_to_end(sym)
+        while len(per) > MAX_TRAJ_SYMBOLS:
+            per.popitem(last=False)
+
+
+def trajectory_run(row: Any, role: Optional[str]) -> None:
+    """Settlement starts (published or shadow) or ends (None) a run for this row's symbol."""
+    task = _current_task()
+    if task is None:
+        return
+    sym = _row_symbol(row)
+    with _PENDING_LOCK:
+        per = _TRAJ.get(task)
+        t = per.get(sym) if per is not None else None
+        if t is None:
+            return
+        if role is None:
+            t["current"] = None
+        else:
+            t["runs"].append({"role": str(role), "passes": []})
+            t["current"] = len(t["runs"]) - 1
+
+
+def _contributing_ok(task: Any, sym: str, choice: str, run_pass: Optional[int], decision: Any) -> bool:
+    """Every pass the published values depend on, as recorded in this task (the engine scores and settles a
+    row in one task), was scored under the decision's configuration with a complete proof: pass 1, plus the
+    published run's scorings up to the settled pass (and any settlement scoring outside a run). Shadow runs
+    are diagnostic and never count. The caller holds _PENDING_LOCK."""
+    per = _TRAJ.get(task)
+    t = per.get(sym) if per is not None else None
+    if t is None:
+        return True
+    recs = [t["pass1"]] if t.get("pass1") is not None else []
+    if choice == CHOICE_SETTLED:
+        published = [r for r in t["runs"] if r["role"] == "published"]
+        if published:
+            need = max(0, int(run_pass) - 1) if run_pass is not None else len(published[-1]["passes"])
+            recs.extend(published[-1]["passes"][:need])
+        recs.extend(t.get("orphans") or [])
+    return all(complete and cfg == decision for cfg, complete in recs)
 _mono = time.monotonic          # test seam
 
 
@@ -1407,7 +1571,12 @@ def capture_for_stamp(row: Any) -> Optional[Tuple[str, Any]]:
         if issues:
             _count("stamp_refused:unreplayable")
             return None
-        return digest(encoded), None, False
+        key, _data, size = _digest_and_bytes(encoded, 0)
+        if size > MAX_RECORD_RAW_BYTES:
+            # the same record limit as a receipt's: such an input is never stampable, whoever scored it
+            _count("stamp_refused")
+            return None
+        return key, None, False
     except Exception as exc:
         _count("stamp_capture_failed:" + _fail_class(exc))
         return None
@@ -1430,6 +1599,9 @@ def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]],
         task = _current_task()
         if task is None:
             _count("stamp_no_task")
+            return
+        if _task_poisoned(task):
+            _count("stamp_refused")
             return
         out_digest = proof.get("output_replay_sha256")
         ident = worker_identity()
@@ -1486,6 +1658,9 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
                 st["decision_config_sha256"] = configuration_digest()
             except Exception:
                 st["decision_config_sha256"] = "unavailable"
+            # every pass the published values depend on must be bound too (S7)
+            if not _contributing_ok(task, _row_symbol(obj), str(choice), run_pass, st["decision_config_sha256"]):
+                st["conflicts"] = sorted(set(st.get("conflicts") or []) | {"contributing_pass_unverified"})
             if choice == CHOICE_UNRESOLVED:
                 st["conflicts"] = sorted(set(st.get("conflicts") or []) | {"settlement_unresolved"})
             if len(canonical_bytes(st)) > MAX_STAMP_BYTES:
@@ -1494,6 +1669,7 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
                 _count("stamp_oversize")
     except Exception as exc:
         _count("stamp_choice_failed:" + _fail_class(exc))
+        poison()     # a choice that could not be recorded: no stamp of this task may stand
 
 
 def carry_stamp(old: Any, new: Any) -> None:
@@ -1535,7 +1711,7 @@ def cache_written(cache_key: str, value: Any) -> Optional[int]:
             with _PENDING_LOCK:
                 pending = _PENDING.get(task)
                 item = pending.pop(id(value), None) if pending else None
-            if item is not None and item[0] is value:
+            if item is not None and item[0] is value and not _task_poisoned(task):
                 st = item[1]
                 if st.get("scored") != scored_fields(value):
                     _count("stamp_stale_at_write")
@@ -2142,6 +2318,14 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
             conflicts.append("configuration_at_scoring_differs")
         if serve.get("decision_config_sha256") is not None and serve.get("decision_config_sha256") != config_sha:
             conflicts.append("configuration_at_decision_differs")
+        contributing = _contributing_events(events, ev, serve)
+        if contributing is None:
+            conflicts.append("contributing_pass_unverified")
+        else:
+            if any(c.get("config_sha256") != config_sha for c in contributing):
+                conflicts.append("contributing_pass_configuration_differs")
+            if any(c.get("proof_complete") is not True for c in contributing):
+                conflicts.append("contributing_pass_proof_incomplete")
         if ev.get("proof_complete") is False:
             conflicts.append("proof_incomplete")
         return "scored_here", conflicts, seqs, int(ev.get("seq") or 0)
@@ -2163,6 +2347,41 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
     for c in st.get("conflicts") or []:
         conflicts.append(str(c))
     return "cached_stamped", conflicts, seqs, int(ev.get("seq") or 0)
+
+
+def _contributing_events(events: Sequence[Mapping[str, Any]], ev: Mapping[str, Any],
+                         serve: Mapping[str, Any]) -> Optional[List[Mapping[str, Any]]]:
+    """The scoring events the published values depend on (S7): the evidence itself, and for a settled
+    publication pass 1 (the scoring the row entered settlement with) plus the published run's scorings up to
+    the settled pass. Shadow runs are diagnostic and never count. None when that trajectory is incomplete."""
+    if serve.get("settle_choice") != CHOICE_SETTLED:
+        return [ev]
+    seq = int(ev.get("seq") or 0)
+    choice = None
+    for e in events:
+        if e.get("kind") == "settle_choice" and e.get("choice") == CHOICE_SETTLED and e.get("evidence_seq") == seq:
+            choice = e
+    if choice is None or choice.get("run") is None:
+        return None
+    k = serve.get("settle_pass")
+    if k is None:
+        k = choice.get("run_pass")
+    if k is None:
+        return None
+    run = [e for e in events if e.get("kind") == "score" and e.get("run") == choice.get("run")
+           and e.get("run_role") == "published" and int(e.get("run_pass") or 0) <= int(k)]
+    if len(run) != max(0, int(k) - 1):
+        return None
+    first = min((int(e.get("seq") or 0) for e in run), default=int(choice.get("seq") or 0))
+    pass1 = [e for e in events if e.get("kind") == "score" and not e.get("settlement_active")
+             and e.get("path") in ("canonical", "canonical_failed", "local_fallback")
+             and int(e.get("seq") or 0) < first]
+    if not pass1:
+        return None
+    return [pass1[-1]] + run
+
+
+_INFLATE_CHUNK = 64 * 1024
 
 
 def _evidence_block(collector: Collector, secret_values: Sequence[bytes] = ()) -> Dict[str, Any]:
@@ -2192,12 +2411,28 @@ def _evidence_block(collector: Collector, secret_values: Sequence[bytes] = ()) -
     for label, store, lead in ((b"inputs", inputs, b'{"'), (b"outputs", outputs, b'},"')):
         feed(lead + label + b'":{')
         for i, k in enumerate(sorted(store)):
-            record = zlib.decompress(store[k])
-            for value in secret_values:
-                if value in record:
-                    raise SecretInReceipt("credential")
             feed((b"," if i else b"") + b'"' + k.encode("ascii") + b'":')
-            feed(record)
+            # streamed: one record is never held decompressed whole (M1); the credential check spans the
+            # boundary between chunks
+            inflater = zlib.decompressobj()
+            overlap = max((len(v) for v in secret_values), default=1) - 1
+            tail = b""
+            chunk = inflater.decompress(store[k], _INFLATE_CHUNK)
+            while chunk:
+                window = tail + chunk
+                for value in secret_values:
+                    if value in window:
+                        raise SecretInReceipt("credential")
+                tail = window[-overlap:] if overlap > 0 else b""
+                feed(chunk)
+                chunk = inflater.decompress(inflater.unconsumed_tail, _INFLATE_CHUNK) \
+                    if inflater.unconsumed_tail else b""
+            rest = inflater.flush()
+            if rest:
+                for value in secret_values:
+                    if value in tail + rest:
+                        raise SecretInReceipt("credential")
+                feed(rest)
     feed(b"}}")
     packed.append(comp.flush())
     data = base64.b64encode(b"".join(packed)).decode("ascii")
@@ -2210,6 +2445,8 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     if not isinstance(result, Mapping):
         raise TypeError("envelope")
     collector = session.collector or Collector(session.started_ns)
+    if collector.evidence_oversize:
+        raise ReceiptOversize("evidence")       # M1: no receipt could carry this evidence; none was held
     output, rows, keys, cells = _output_section(result)
     # ruling (a): the legacy envelope was checked before the compact cut; a compact receipt requires it
     if session.pre_compaction is not None:
@@ -2241,13 +2478,15 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     with collector._lock:
         discarded = set(collector.discarded)
         discarded_symbols = set(collector.discarded_symbols)
+        attempt_symbols = {a: set(v) for a, v in collector.attempt_symbols.items()}
     admissible = "instrument" if selection.get("dispatch") == "instrument_mode" else selection.get("best_source")
     by_symbol: Dict[str, List[Dict[str, Any]]] = {}
     for e in events:
         if e.get("candidate") is not None and e.get("candidate") != admissible:
             continue
         e_sym = str(e.get("symbol") or "")
-        if any(a in discarded or (a, e_sym) in discarded_symbols for a in (e.get("attempts") or [])):
+        if any(a in discarded or (a, e_sym) in discarded_symbols
+               or (a in attempt_symbols and e_sym not in attempt_symbols[a]) for a in (e.get("attempts") or [])):
             e["discarded"] = True
             continue
         by_symbol.setdefault(str(e.get("symbol") or ""), []).append(e)
@@ -2258,6 +2497,9 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         sym = _row_symbol(row)
         cls, conflicts, seqs, evidence_seq = _classify(row, selection.get("dispatch"), by_symbol.get(sym, []),
                                                        scorer.get("sha256"), config.get("sha256"))
+        if collector.instrumentation_failed and cls in ("scored_here", "cached_stamped"):
+            # an instrumentation call failed during this request: no row may verify
+            cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["instrumentation_error"], None
         counts[cls] += 1
         if conflicts:
             conflict_rows += 1
@@ -2272,6 +2514,8 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     config_stable = (session.e2_start or {}).get("configuration_sha256") == config.get("sha256")
     scorer_stable = ((session.e2_start or {}).get("scorer") or {}).get("sha256") == scorer.get("sha256")
     reasons: List[str] = []
+    if collector.instrumentation_failed:
+        reasons.append("instrumentation_error")
     if not rows:
         reasons.append("no_rows")
     if any(counts[c] for c in CLASSIFICATIONS if c not in ("scored_here", "cached_stamped")):

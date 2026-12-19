@@ -2758,6 +2758,38 @@ async def _call_engine(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return await _maybe_await(fn(*args, **kwargs))
 
 
+def _receipt_poison(collector: Any = None) -> None:
+    """[V6-RECEIPT] An instrumentation call failed: this request's receipt cannot verify (business unchanged)."""
+    try:
+        _producer_receipt.poison(collector)
+    except Exception:  # pragma: no cover - poison() never raises
+        pass
+
+
+def _receipt_guard(collector: Any, fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """[V6-RECEIPT] One instrumentation call; its exception invalidates the evidence, never the response."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception:
+        _receipt_poison(collector)
+        return None
+
+
+def _receipt_symbol_forms(rows: Any) -> List[str]:
+    """[V6-RECEIPT] The symbols a fetch result supplied: its keys and each row's own symbol."""
+    forms: List[str] = []
+    try:
+        for key, row in (rows.items() if isinstance(rows, dict) else []):
+            forms.append(str(key))
+            if isinstance(row, dict):
+                for field in ("symbol", "requested_symbol", "ticker"):
+                    if row.get(field):
+                        forms.append(str(row.get(field)))
+    except Exception:
+        pass
+    return forms
+
+
 def _receipt_attempt_collector() -> Any:
     """[V6-RECEIPT] The opted-in request's collector, or None (a legacy request: nothing below runs)."""
     if _producer_receipt is None:
@@ -2777,6 +2809,7 @@ async def _receipt_engine_call(collector: Any, attempts: List[int], fn: Any, *ar
     try:
         token, attempt = _producer_receipt.begin_attempt()
     except Exception:
+        _receipt_poison(collector)
         return await _call_engine(fn, *args, **kwargs)
     try:
         result = await _call_engine(fn, *args, **kwargs)
@@ -2789,7 +2822,7 @@ async def _receipt_engine_call(collector: Any, attempts: List[int], fn: Any, *ar
         try:
             _producer_receipt.end_attempt(token)
         except Exception:  # pragma: no cover - a token from another context
-            pass
+            _receipt_poison(collector)
 
 
 def _receipt_discard(collector: Any, attempts: List[int]) -> None:
@@ -2797,11 +2830,17 @@ def _receipt_discard(collector: Any, attempts: List[int]) -> None:
     if collector is None:
         return
     for attempt in attempts:
-        try:
-            collector.discard_attempt(attempt)
-        except Exception:
-            pass
+        _receipt_guard(collector, collector.discard_attempt, attempt)
     attempts.clear()
+
+
+def _receipt_supplied(collector: Any, attempts: List[int], symbols: Any) -> None:
+    """[V6-RECEIPT] The kept attempts supplied only these symbols: what they served for others is not
+    evidence (a per-symbol call that also read another symbol cannot lend it that read)."""
+    if collector is None:
+        return
+    for attempt in attempts:
+        _receipt_guard(collector, collector.limit_attempt, attempt, symbols)
 
 
 def _dict_is_symbol_map(d: Dict[str, Any], symbols: Sequence[str]) -> bool:
@@ -2892,11 +2931,13 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 if _dict_is_symbol_map(res, symbols):
                     diagnostic["engine_method_used"] = method
                     diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_symbol_map"})
+                    _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(res))
                     return res, diagnostic
                 data = res.get("data") or res.get("rows") or res.get("items") or res.get("quotes")
                 if isinstance(data, dict) and _dict_is_symbol_map(data, symbols):
                     diagnostic["engine_method_used"] = method
                     diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_nested_symbol_map"})
+                    _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(data))
                     return data, diagnostic
                 if isinstance(data, list):
                     out, _unpaired = _pair_rows_to_symbols(symbols, data)
@@ -2908,6 +2949,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                     if out:
                         diagnostic["engine_method_used"] = method
                         diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_nested_list"})
+                        _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(out))
                         return out, diagnostic
                 method_outcome = "empty_or_unrecognized_dict"
             elif isinstance(res, list):
@@ -2920,6 +2962,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 if out:
                     diagnostic["engine_method_used"] = method
                     diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_list"})
+                    _receipt_supplied(_rc, _rc_attempts, _receipt_symbol_forms(out))
                     return out, diagnostic
                 method_outcome = "empty_list"
             elif res is None:
@@ -2960,7 +3003,9 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 for kwargs in kwarg_candidates:
                     kw = {k: v for k, v in kwargs.items() if v not in (None, "")}
                     try:
-                        out[s] = await _receipt_engine_call(_rc, _rc_attempts, per_dict_fn, s, **kw)
+                        _rc_one: List[int] = []
+                        out[s] = await _receipt_engine_call(_rc, _rc_one, per_dict_fn, s, **kw)
+                        _receipt_supplied(_rc, _rc_one, _receipt_symbol_forms({s: out[s]}))
                         row_set = True
                         break
                     except TypeError:
@@ -2974,7 +3019,9 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 for kwargs in kwarg_candidates:
                     kw = {k: v for k, v in kwargs.items() if v not in (None, "")}
                     try:
-                        out[s] = await _receipt_engine_call(_rc, _rc_attempts, per_fn, s, **kw)
+                        _rc_one = []
+                        out[s] = await _receipt_engine_call(_rc, _rc_one, per_fn, s, **kw)
+                        _receipt_supplied(_rc, _rc_one, _receipt_symbol_forms({s: out[s]}))
                         row_set = True
                         break
                     except TypeError:
@@ -3608,11 +3655,18 @@ async def _receipt_candidate(on: bool, label: str, call: Any) -> Any:
     events (child tasks inherit it). Off: the call awaited exactly as before."""
     if not on:
         return await call
-    token = _producer_receipt.set_candidate(label)
+    try:
+        token = _producer_receipt.set_candidate(label)
+    except Exception:
+        _receipt_poison()
+        return await call
     try:
         return await call
     finally:
-        _producer_receipt.reset_candidate(token)
+        try:
+            _producer_receipt.reset_candidate(token)
+        except Exception:
+            _receipt_poison()
 
 
 def _receipt_authenticated(request: Any, token: Optional[str], x_app_token: Optional[str],
@@ -3688,7 +3742,10 @@ async def _analysis_sheet_rows_serve(*, request: Request, body: Dict[str, Any], 
             **({"auth_checked": True} if auth_checked else {}),
         )
         if receipt_session is not None:
-            _producer_receipt.check_before_compaction(receipt_session, result)
+            try:
+                _producer_receipt.check_before_compaction(receipt_session, result)
+            except Exception:
+                _receipt_poison(getattr(receipt_session, "collector", None))
         return _compact_market_objects(result) if compact else result
     except HTTPException:
         raise
@@ -3701,7 +3758,8 @@ async def _analysis_sheet_rows_serve(*, request: Request, body: Dict[str, Any], 
         except Exception:
             pass
         if receipt_session is not None:
-            _producer_receipt.mark_emergency_fallback(receipt_session)
+            _receipt_guard(getattr(receipt_session, "collector", None), _producer_receipt.mark_emergency_fallback,
+                           receipt_session)
         headers, keys, _spec, schema_source = _resolve_contract(fallback_page)
         fallback = _payload_envelope(
             page=fallback_page,
@@ -3749,29 +3807,43 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
     # core raises) and nothing of it is hashed or recorded.
     if not _receipt_authenticated(request, token, x_app_token, x_api_key, authorization):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
-    session = _producer_receipt.open_session(
-        ask=ask, context_header=_receipt_context(request), raw_body=raw_body, page=fallback_page,
-        compact=compact, mode=mode, include_matrix_q=include_matrix_q, method=_request_method(request),
-        merged_body=merged_body, query_items=_receipt_query_items(request),
-        query_bytes=_receipt_query_bytes(request))
-    if not session.ready:
-        return _producer_receipt.with_status(await _analysis_sheet_rows_serve(**serve, auth_checked=True),
-                                             session.status)
-    collector_token = _producer_receipt.activate(session)
+    # Every receipt call below is guarded: its failure costs the receipt (a status, or none), never the rows.
+    try:
+        session = _producer_receipt.open_session(
+            ask=ask, context_header=_receipt_context(request), raw_body=raw_body, page=fallback_page,
+            compact=compact, mode=mode, include_matrix_q=include_matrix_q, method=_request_method(request),
+            merged_body=merged_body, query_items=_receipt_query_items(request),
+            query_bytes=_receipt_query_bytes(request))
+        ready = bool(session.ready)
+    except Exception:
+        session, ready = None, False
+    if not ready:
+        result = await _analysis_sheet_rows_serve(**serve, auth_checked=True)
+        status_text = getattr(session, "status", None) or "failed:instrumentation"
+        return _receipt_guard(None, _producer_receipt.with_status, result, status_text) or result
+    try:
+        collector_token = _producer_receipt.activate(session)
+    except Exception:
+        result = await _analysis_sheet_rows_serve(**serve, auth_checked=True)
+        return _receipt_guard(None, _producer_receipt.with_status, result, "failed:instrumentation") or result
     try:
         result = await _analysis_sheet_rows_serve(**serve, receipt_session=session, auth_checked=True)
         # A7: a client that has gone away gets no receipt built (the response is not delivered anyway).
         if await _receipt_client_gone(request):
-            _producer_receipt.abandon(session)
+            _receipt_guard(None, _producer_receipt.abandon, session)
             return result
     except BaseException:
         # an HTTP error, a cancelled task (also while checking the connection) or a client disconnect: no
         # receipt, an empty collector (A7)
-        _producer_receipt.abandon(session)
+        _receipt_guard(None, _producer_receipt.abandon, session)
         raise
     finally:
-        _producer_receipt.deactivate(collector_token)
-    return _producer_receipt.finish(result, session)
+        _receipt_guard(None, _producer_receipt.deactivate, collector_token)
+    try:
+        return _producer_receipt.finish(result, session)
+    except Exception:
+        _receipt_guard(None, _producer_receipt.abandon, session)
+        return _receipt_guard(None, _producer_receipt.with_status, result, "failed:instrumentation") or result
 
 
 # =============================================================================

@@ -3810,6 +3810,7 @@ Design goals
 from __future__ import annotations
 
 import asyncio
+import functools
 import inspect
 import logging
 import math
@@ -5108,13 +5109,14 @@ except Exception:  # pragma: no cover - the module ships with this engine
 
 def _pr_safe(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """v5.170.0 [V6-RECEIPT]: one receipt or provenance call. An exception is the instrumentation's own: it
-    never reaches the scorer's exception handler and never changes a business result (None, counted)."""
+    never reaches the engine's own handlers and never changes a business result (None). It invalidates the
+    evidence instead: the request's receipt cannot verify and the task's pending stamps are dropped."""
     try:
         return fn(*args, **kwargs)
     except Exception:
         try:
-            _producer_receipt._count("instrumentation_error")
-        except Exception:  # pragma: no cover - the counter itself failed
+            _producer_receipt.poison()
+        except Exception:  # pragma: no cover - poison() never raises
             pass
         return None
 
@@ -11675,6 +11677,27 @@ def _f7_shadow_tag(mode: str, shadow: Optional[F7SettlementResult], base_tagged:
     return _f7_settle_tag(mode, None, shadow.passes_run, list(shadow.first_diff))
 
 
+def _pr_attempt_boundary(fn: Any) -> Any:
+    """v5.170.0 [V6-RECEIPT]: an engine entry point as one attempt of an opted-in request: when it raises (a
+    caller's signature retry included), nothing it served is evidence. Without a receipt: the call, as is."""
+    @functools.wraps(fn)
+    async def wrapper(*args: Any, **kwargs: Any) -> Any:
+        collector = _PR_CURRENT()
+        if collector is None:
+            return await fn(*args, **kwargs)
+        token = _pr_safe(_producer_receipt.begin_attempt)
+        if token is None:
+            return await fn(*args, **kwargs)
+        try:
+            return await fn(*args, **kwargs)
+        except BaseException:
+            _pr_safe(collector.discard_attempt, token[1])
+            raise
+        finally:
+            _pr_safe(_producer_receipt.end_attempt, token[0])
+    return wrapper
+
+
 def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged: Any, sym: str) -> None:
     """v5.170.0 [V6-RECEIPT]: the external-rows merge kept this attempt's result; the published score is
     evidence only when the served quote actually supplied it (a missing, partial or scoreless quote leaves
@@ -11686,6 +11709,15 @@ def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged:
                  _producer_receipt._row_symbol(merged)}:
         if form:
             collector.discard_symbol(attempt, form)
+
+
+def _pr_settle_run(collector: Any, row: Any, role: Optional[str]) -> None:
+    """v5.170.0 [V6-RECEIPT]: settlement starts (published or shadow) or ends (None) a run for this row, for an
+    opted-in request's collector and, with provenance on, for the stamp trajectory. Never raises."""
+    if collector is not None:
+        _pr_safe(collector.settle_run, row, role)
+    if _PR_STAMP_ON:
+        _pr_safe(_producer_receipt.trajectory_run, row, role)
 
 
 def _pr_settle_choice(collector: Any, obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
@@ -11729,6 +11761,9 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     mode = _f7_settle_mode()
     if mode == "off":
         _f7_conf_marker_strip(row)  # no-op unless the mode flipped after pass 1
+        # v5.170.0 [V6-RECEIPT]: settlement off publishes pass 1: a publication decision like any other,
+        # bound to the configuration it was made under
+        _pr_settle_choice(_pr_c, row, "pass1")
         return row
     # v5.157.0 [F7-PAGE-SCOPE]: enforce outside the configured pages == observe.
     if mode == "enforce" and not _f7_settle_page_in_scope(page if scope_page is None else scope_page):
@@ -11737,16 +11772,13 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     # observe -> pub = the v1 (v5.157.0) result drives everything published;
     # shadow = the v2 result drives only the tag text. An unmarked row's v2
     # trajectory IS its v1 trajectory, so its shadow is the pub result.
-    if _pr_c is not None:
-        _pr_c.settle_run(row, "published")
+    _pr_settle_run(_pr_c, row, "published")
     result = _f7_settle_result(row, v2=(mode == "enforce"))
     shadow: Optional[F7SettlementResult] = None
     if mode == "observe":
-        if _pr_c is not None:
-            _pr_c.settle_run(row, "shadow")
+        _pr_settle_run(_pr_c, row, "shadow")
         shadow = _f7_settle_result(row, v2=True) if _f7_conf_marked(row) else result
-    if _pr_c is not None:
-        _pr_c.settle_run(row, None)
+    _pr_settle_run(_pr_c, row, None)
     if _f7_shadow_raised(result, shadow):
         logger.warning(
             "[engine_v2 v%s F-7 v2b] shadow (v2) settle raised for %s (page=%s): %s; "
@@ -13500,6 +13532,8 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
                 if not _pr_seq:
                     _pr_seq = 0
                     _pr_proof["records_ok"] = False      # no complete event: the stamp is refused too
+            if _PR_STAMP_ON:   # this pass, for the trajectory a later publication choice binds
+                _pr_safe(_producer_receipt.trajectory_scored, row, _pr_proof)
             if isinstance(patch, Mapping) and patch:
                 _f7_reject_scoring_patch_failures(row, patch)
                 if row.get("_f7_settlement_active") and _as_float(patch.get("overall_score")) is None:
@@ -13538,6 +13572,8 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
         except Exception as exc:
             if _pr_c is not None:
                 _pr_safe(_pr_c.scoring, row, "canonical_failed", captured=_pr_in, error=exc)
+            if _PR_STAMP_ON:
+                _pr_safe(_producer_receipt.trajectory_scored, row, None)
             logger.debug(
                 "[engine_v2 v%s] canonical scoring failed for %s: %s: %s",
                 __version__,
@@ -13555,6 +13591,8 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
 
     if row.get("_f7_settlement_active"):
         raise RuntimeError("canonical scoring unavailable during settlement")
+    if _PR_STAMP_ON:   # v5.170.0 [V6-RECEIPT]: a substitute scoring never counts as a verified pass
+        _pr_safe(_producer_receipt.trajectory_scored, row, None)
     if _pr_c is not None:   # v5.170.0 [V6-RECEIPT]: the substitute scorer, never scorer-verifiable
         _pr_seq_fb = _pr_safe(lambda: _pr_c.scoring(row, "local_fallback", captured=_pr_c.capture(row)))
         _compute_scores_local_fallback(row)
@@ -19848,8 +19886,9 @@ class SingleFlight:
         if joined and isinstance(result, dict):
             _pr_c = _PR_CURRENT()
             if _pr_c is not None:
-                _pr_fl = _producer_receipt.flight_result(task)
-                _pr_c.cache_event("join", result, _pr_fl[0] if _pr_fl else None, _pr_fl[1] if _pr_fl else None)
+                _pr_fl = _pr_safe(_producer_receipt.flight_result, task)
+                _pr_safe(_pr_c.cache_event, "join", result, _pr_fl[0] if _pr_fl else None,
+                         _pr_fl[1] if _pr_fl else None)
         return result
 
 
@@ -19944,7 +19983,7 @@ class MultiLevelCache:
             # task holds for this exact object is bound to it); returned to the writer.
             _pr_g = None
             if _PR_STAMP_ON:
-                _pr_g = _producer_receipt.cache_written(key, value)
+                _pr_g = _pr_safe(_producer_receipt.cache_written, key, value)
                 if _pr_g is not None:
                     self._gen[key] = _pr_g
                 else:
@@ -21579,7 +21618,7 @@ class DataEngineV5:
             # v5.170.0 [V6-RECEIPT]: served without scoring in this call; only the stamp bound to this entry's
             # generation can say who scored it.
             if _pr_c is not None:
-                _pr_c.cache_event("cache_hit", cached, cache_key, _pr_gen)
+                _pr_safe(_pr_c.cache_event, "cache_hit", cached, cache_key, _pr_gen)
             return cached
 
         async def factory() -> Dict[str, Any]:
@@ -21922,10 +21961,10 @@ class DataEngineV5:
             merged = _apply_page_row_backfill(page_ctx, merged)
             # v5.170.0 [V6-RECEIPT]: the evidence (lineage and stamp) follows the copy that will be cached
             if _PR_STAMP_ON:
-                _producer_receipt.carry_stamp(_pr_before, merged)
+                _pr_safe(_producer_receipt.carry_stamp, _pr_before, merged)
             _pr_cc = _PR_CURRENT()
             if _pr_cc is not None:
-                _pr_cc.carry(_pr_before, merged)
+                _pr_safe(_pr_cc.carry, _pr_before, merged)
 
             # v5.85.1 (Fix AD-2): emit the analyst/trend block AT THE SOURCE,
             # before the row is cached. v5.85.0 hooked the block only at the
@@ -22030,7 +22069,7 @@ class DataEngineV5:
             # scoring the object carries, by lineage); recorded last, once nothing can discard it here.
             _pr_cf = _PR_CURRENT()
             if _pr_cf is not None:
-                _pr_cf.served_fresh(merged, cache_key, _pr_gen_w)
+                _pr_safe(_pr_cf.served_fresh, merged, cache_key, _pr_gen_w)
             return merged
 
         return await self._single_flight.do(cache_key, factory)
@@ -22046,6 +22085,7 @@ class DataEngineV5:
         from core.reviewed_instrument_classes import reviewed_quote_rows
         return reviewed_quote_rows(_canonicalize_sheet_name(page), [row])[0] if row else row
 
+    @_pr_attempt_boundary
     async def get_enriched_quotes(self, symbols: Sequence[str], page: str = "") -> List[Dict[str, Any]]:
         # v5.77.7: per-symbol failure isolation. v5.77.6 used
         # `return_exceptions=False`, so a single bad symbol raised out of
@@ -22430,6 +22470,7 @@ class DataEngineV5:
             **rows_data,
         }
 
+    @_pr_attempt_boundary
     async def get_sheet_rows(
         self,
         sheet: str,

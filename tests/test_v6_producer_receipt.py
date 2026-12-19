@@ -1144,20 +1144,22 @@ def test_fixture_a_worker_change_inside_a_batch_breaks_continuity(receipts_on, m
 
 
 @heavy
-@pytest.mark.parametrize("delay, expect_rows", [(0.03, 25), (1.5, None)])
+@pytest.mark.parametrize("delay, expect_rows", [(0.03, 5), (1.5, None)])
 def test_fixture_near_deadline_decisions_are_identical_on_and_off(receipts_on, monkeypatch, delay, expect_rows):
     """A batch whose provider time sits under, then over, the route's proxy timeout: same decision on and off.
-    (0.03 s a call keeps the batch clearly under the 1 s timeout on a slow runner: 0.05 s put the legacy run
-    itself at about 1.0 s, so either side could time out.)"""
+    Five symbols: a cold 25-symbol batch alone takes about 0.9 s on a slow runner, so it could not sit
+    reliably under the 1 s deadline; five at 0.03 s a call take about 0.25 s, and 1.5 s a call is over it."""
     page = "Global_Markets"
-    body = {"page": page, "symbols": engine_symbols(page), "limit": 25}
+    body = {"page": page, "symbols": engine_symbols(page, 5), "limit": 5}
     monkeypatch.setenv("TFB_ANALYSIS_PROXY_TIMEOUT_SEC", "1.0")
+    assert route._analysis_proxy_timeout_sec() == 1.0                     # the one-second deadline
     outcomes = []
     for headers in (None, opt_in(context(body))):
         engine = make_engine(Counting(), delay=delay)
         wire_engine_route(monkeypatch, engine)
+        seen: List[str] = []
 
-        async def proxy(engine=engine, **kwargs):
+        async def proxy(engine=engine, seen=seen, **kwargs):
             name = kwargs.get("module_names", ("",))[0]
             if name != "routes.advanced_analysis":
                 return None, {"proxy_call_outcome": "empty"}
@@ -1165,15 +1167,21 @@ def test_fixture_near_deadline_decisions_are_identical_on_and_off(receipts_on, m
                 rows = await asyncio.wait_for(engine.get_enriched_quotes(list(body["symbols"]), page),
                                               timeout=route._analysis_proxy_timeout_sec())
             except asyncio.TimeoutError:
+                seen.append("timeout")
                 return None, {"proxy_call_outcome": "timeout"}
+            seen.append("ok")
             return {"status": "success", "page": page, "row_objects": rows}, {"proxy_call_outcome": "ok"}
 
         monkeypatch.setattr(route, "_proxy_callable", proxy)
         result = pr.strip_receipt(engine_call(body, headers))
-        outcomes.append((result["meta"].get("dispatch"), result["status"], result["count"]))
-    assert outcomes[0] == outcomes[1]
+        outcomes.append((tuple(seen), result["meta"].get("dispatch"), result["status"], result["count"]))
+    # the intended branch on both sides: the proxy succeeds under the deadline and times out over it
     if expect_rows is not None:
-        assert outcomes[0][2] == expect_rows
+        assert outcomes[0][0] == ("ok",) and outcomes[0][1] == "external_proxy", outcomes
+        assert outcomes[0][3] == expect_rows
+    else:
+        assert outcomes[0][0] == ("timeout",) and outcomes[0][1] != "external_proxy", outcomes
+    assert outcomes[0] == outcomes[1]                  # and the same publication decision on and off
 
 
 # =============================================================================================================
