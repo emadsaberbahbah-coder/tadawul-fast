@@ -5,6 +5,11 @@ scripts/chain_dispatch.py
 TFB CHAIN DISPATCH -- start the next steps after a collector run that a
 workflow (not a person, not a cron) started
 ================================================================================
+v1.2.1 (2026-12-19) [V6-BIND-NOT-CHAINED]
+  WHY: scripts/v6_bind_publication.py (B1 of the score v6 readiness work, diagnostic, off by default) follows the
+       sync by workflow_run; K1 holds every such step in CHAIN or in NOT_CHAINED with a reason (ChatGPT, 19 Dec: a
+       research catch-up covers a sync the watchdog started). WHAT: table only. Nothing this script dispatches
+       changes.
 v1.2.0 (2026-12-18) [SEL-Q4-CHAIN]
   WHY: ChatGPT's registration ruling on #1293 (18 Dec): a sync the watchdog starts raises no workflow_run event, so
        the trial sealer would not capture after it and that evening's formation would be MISSING; its 11:47 UTC
@@ -74,7 +79,7 @@ import sys
 import urllib.request
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.2.0"
+__version__ = "1.2.1"
 SCRIPT_VERSION = __version__
 
 BOT = "github-actions[bot]"
@@ -125,6 +130,8 @@ NOT_CHAINED: Dict[str, Dict[str, str]] = {
     "daily_sync.yml": {
         "bq_archive.yml": "its own cron and Collector Catch-up start it",
         "release_after_sync.yml": "no dispatch trigger; release_decision_feed.yml's own slots release the feed",
+        "v6_bind_publication.yml": "diagnostic research evidence (B1), off by default; its own catch-up slots bind "
+                                   "a sync the watchdog started",
     },
 }
 

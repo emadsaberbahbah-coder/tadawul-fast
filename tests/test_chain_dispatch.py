@@ -186,10 +186,11 @@ def test_k5_no_dispatch_outside_bot_runs_and_failure_is_red(monkeypatch, capsys)
 
 def test_k6_selftest_version_pin():
     assert cd.selftest() == 0
-    assert cd.__version__ == cd.SCRIPT_VERSION == "1.2.0"
+    assert cd.__version__ == cd.SCRIPT_VERSION == "1.2.1"
     assert "v1.0.0 (2026-12-08) [BOT-CHAIN]" in (cd.__doc__ or "") and "v1.1.0 (2026-12-08) [SYNC-CHAIN]" in cd.__doc__
     assert "v1.1.1 (2026-12-18) [SEL-Q4-NOT-CHAINED]" in cd.__doc__ and "v1.2.0 (2026-12-18) [SEL-Q4-CHAIN]" in cd.__doc__
-    assert '("chain_dispatch", "1.2.0", "chain dispatch")' in (ROOT / "scripts" / "verify_deployment.py").read_text(
+    assert "v1.2.1 (2026-12-19) [V6-BIND-NOT-CHAINED]" in cd.__doc__
+    assert '("chain_dispatch", "1.2.1", "chain dispatch")' in (ROOT / "scripts" / "verify_deployment.py").read_text(
         encoding="utf-8")
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_chain_dispatch.py" in ci
@@ -213,7 +214,8 @@ def test_k7_the_sync_chain_and_its_run_id(monkeypatch, capsys):
     assert cd.plan("daily_sync.yml", "7", "1")[-2:] == [("sync_outcome_audit.yml", {"run_id": "7"}),
                                                         ("sel_q4_seal.yml", {"write": "true", "run_id": "7",
                                                                              "run_attempt": "1"})]
-    assert set(cd.NOT_CHAINED["daily_sync.yml"]) == {"bq_archive.yml", "release_after_sync.yml"}
+    assert set(cd.NOT_CHAINED["daily_sync.yml"]) == {"bq_archive.yml", "release_after_sync.yml",
+                                                     "v6_bind_publication.yml"}
     # no attempt: nothing is started (the sealer would wait for an attempt it cannot name)
     monkeypatch.delenv("GITHUB_RUN_ATTEMPT")
     api = Api()
