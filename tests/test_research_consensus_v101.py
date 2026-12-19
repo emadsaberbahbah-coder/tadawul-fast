@@ -189,3 +189,37 @@ def test_a_real_socket_round_trip_through_urllib():
         srv.close()
     assert seen["close"] is True
     assert got["ok"] is True and got["why"] == "ok" and got["body"] == DATA
+
+
+# --------------------------------------------------------------------------- review of 51c65812 (own)
+@pytest.mark.parametrize("field", [b"Content-Length: 5", b"content-range: bytes 0-1/2", b"Transfer-Encoding: gzip",
+                                   b"CONTENT-LENGTH:5"])
+def test_a_framing_or_range_trailer_is_refused(field):
+    wire = chunk(DATA) + b"0\r\nX-Ok: 1\r\n" + field + b"\r\n\r\n"
+    assert rc.dechunk(wire) is None
+    got = fetch(response(TE, wire))
+    assert got["ok"] is False and got["why"] == "chunks"
+
+
+@pytest.mark.parametrize("field", [b"Content-Lengths: 5", b"X-Content-Length: 5", b"X-Note: Content-Length: 5"])
+def test_names_that_only_resemble_a_framing_field_are_harmless(field):
+    assert rc.dechunk(chunk(DATA) + b"0\r\n" + field + b"\r\n\r\n") == DATA
+
+
+def test_chunked_from_http_10_is_not_proven():
+    resp = http.client.HTTPResponse(MemorySocket(b"HTTP/1.0 200 OK\r\n" + TE + b"\r\n\r\n" + WHOLE))
+    resp.begin()
+    got = fetch(resp)
+    assert got["ok"] is False and got["body"] == b"" and got["why"] == "framing"
+
+
+def test_retrieved_at_is_the_last_byte_not_the_parse(monkeypatch):
+    clock = [tv.NOW]
+    real = rc.dechunk
+
+    def slow(wire):
+        clock[0] += __import__("datetime").timedelta(seconds=30)
+        return real(wire)
+    monkeypatch.setattr(rc, "dechunk", slow)
+    got = rc.fetch(rc.public_url(tv.START, tv.END), tv.Opener(response(TE, WHOLE)), lambda: clock[0])
+    assert got["ok"] is True and got["retrieved_at"] == rc._stamp(tv.NOW)

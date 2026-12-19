@@ -47,10 +47,31 @@ The review of 20d99556 (R2) showed that http.client's own chunk decoding accepts
 
 ## Who else gains
 
-`scripts/research_news.py` uses this same fetch (`rc.fetch`) for the provider's news and user endpoints, so its first runs get the same framing rule and the same `why` record. Its suites, and the feeds and EDGAR suites that import this module, pass unchanged (531 tests).
+`scripts/research_news.py` uses this same fetch (`rc.fetch`) for the provider's news and user endpoints, so its first runs get the same framing rule. Its own attempt records do not yet keep `why`: the word is returned by the fetch but news drops it when it records a failed attempt, so news diagnostics are unchanged for now. Its suites, and the feeds and EDGAR suites that import this module, pass unchanged (531 tests).
 
 ## Not changed
 
 - The decode, the credential screen, the record checks, the tables, the read-back and the workflow are all unchanged.
 - No live table is read or written.
 - Nothing is ranked or traded.
+
+## Review of 51c65812 (ChatGPT): HOLD R1–R3, fixed
+
+The reviewer's file `tests/test_research_consensus_review_51c65812.py` (SHA-256 `3d70c39cdf541aec523e98708e8e521582718529e006c37023b77627da5f4e62`) is added unchanged. At 51c65812 it had 13 failures and 4 passes; all 17 now pass.
+
+| Ruling | Fix |
+|---|---|
+| R1, contradictory trailers | A trailer named Content-Length, Content-Range or Transfer-Encoding, in any case and in any position, refuses the answer (`why` = chunks), in line with RFC 9110's limits on trailer fields. Harmless trailers are kept out of the body as before, and a name that only resembles one of these (`X-Content-Length`) is harmless. |
+| R2, receipt time | `retrieved_at` is sampled immediately after the wire read returns, before `dechunk()`. Parsing time no longer shifts it, and news inherits the fix. |
+| R3, protocol version | Chunked is accepted only from an HTTP/1.1 answer (`resp.version == 11`). RFC 9112 makes chunked framing in HTTP/1.0 faulty. A fixed-length HTTP/1.0 answer stays valid. |
+
+Design rulings:
+- **Q(a), approved.** Reading `resp.fp` to connection close, within a bound, and verifying the framing independently is accepted for this collector.
+- **Q(b), extensions.** Chunk extensions stay refused in 1.0.1. This is a deliberately restricted ingestion policy: HTTP allows extensions, but this archive does not accept them. The policy is written into `dechunk()`'s docstring.
+
+Non-blocking items:
+- `dechunk()` now builds the body in a bytearray through a memoryview, so it no longer keeps a list of slices.
+- The section above now says that news drops `why`.
+- The original scheduled failure stays unexplained until the new `why` record produces evidence.
+
+Own tests add the forbidden trailers in four spellings, three look-alike names, chunked HTTP/1.0, and a 30-second parse that leaves `retrieved_at` at the last byte. Each new guard was mutated and every mutation is killed.

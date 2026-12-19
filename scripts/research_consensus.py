@@ -32,8 +32,10 @@ WHAT: one request a run to the provider's earnings calendar for a window of repo
   an HTTP 200, most likely because the provider sends this calendar chunked, without a Content-Length. A chunked
   transfer is now accepted only when its framing is proven on the wire bytes themselves (dechunk(): bare-hex sizes,
   exact CRLFs, the last chunk, well-formed trailers, the empty line and nothing after) - http.client's own decoding
-  accepts a truncated or malformed end (review of 20d99556, R2), so it is bypassed. Two framings, any other transfer
-  coding, a Content-Range or an oversize answer are still refused. Each attempt now also records why a 200 was
+  accepts a truncated or malformed end (review of 20d99556, R2), so it is bypassed. Chunked is accepted only from an
+  HTTP/1.1 answer, a Content-Length, Content-Range or Transfer-Encoding trailer is refused, and retrieved_at is taken
+  when the last byte is read, before parsing (review of 51c65812, R1-R3). Two framings, any other transfer coding, a
+  Content-Range or an oversize answer are still refused. Each attempt now also records why a 200 was
   refused (`why`: framing, chunks, partial, oversize, status or error) - a word, never a header value.
 NOT DONE HERE: nothing decides whether a snapshot preceded a release - that needs the release's own time (the EDGAR
   acceptance of the 8-K, the issuer's release) and is the event study's step under the C7 protocol. No basis (GAAP
@@ -233,21 +235,24 @@ def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetim
             lengths = [v for k, v in fields if k == "content-length"]
             codings = _tokens(fields, "transfer-encoding")
             partial = any(k == "content-range" for k, _ in fields)
-            by_chunks = codings == ["chunked"] and not lengths
+            # review of 51c65812 R3: chunked framing exists only in HTTP/1.1 (RFC 9112: faulty in HTTP/1.0)
+            by_chunks = codings == ["chunked"] and not lengths and getattr(resp, "version", None) == 11
             chunks_ok, too_long = True, False
             try:
                 if by_chunks:
                     # The wire bytes as sent, read to the end of the connection (urllib asks Connection: close).
                     wire = resp.fp.read(MAX_WIRE + 1)
+                    at = _stamp(now_fn())                          # R2: the last byte read, before any parsing
                     too_long = len(wire) > MAX_WIRE
                     decoded = None if too_long else dechunk(wire)
                     chunks_ok = decoded is not None
                     raw = decoded or b""
                 else:
                     raw = resp.read(MAX_BYTES + 1)
+                    at = _stamp(now_fn())                          # the instant the last byte was read
             except IncompleteRead as exc:
                 raw, partial = exc.partial, True
-            at = _stamp(now_fn())                                  # the instant the last byte was read
+                at = _stamp(now_fn())
             too_long = too_long or len(raw) > MAX_BYTES
             by_length = lengths == [str(len(raw))] and not codings   # one matching length, no transfer coding
             ok = http == 200 and not partial and not too_long and (by_length or (by_chunks and chunks_ok))
@@ -261,14 +266,19 @@ def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetim
 
 
 _CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]{1,15}")
-_TRAILER = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t\x20-\x7e]*")
+_TRAILER = re.compile(rb"([!#$%&'*+.^_`|~0-9A-Za-z-]+):[\t\x20-\x7e]*")
+# review of 51c65812 R1: framing and range fields cannot arrive as trailers (RFC 9110 section 6.5.1)
+_TRAILER_FORBIDDEN = frozenset({b"content-length", b"content-range", b"transfer-encoding"})
 
 
 def dechunk(wire: bytes) -> Optional[bytes]:
     """1.0.1: the payload of a chunked body, or None unless its framing is exactly complete: every size line bare hex
     (no sign, no space, no extension) ended by CRLF, every chunk's data followed by exactly CRLF, the last chunk
-    (size 0), trailer lines each a header field, the empty line, and nothing after it."""
-    out: List[bytes] = []
+    (size 0), trailer lines each a header field and none of them a framing or range field (Content-Length,
+    Content-Range, Transfer-Encoding, any case), the empty line, and nothing after it. Chunk extensions stay refused
+    on purpose: HTTP allows them, this archive's ingestion policy does not (review of 51c65812, Q(b))."""
+    out = bytearray()
+    view = memoryview(wire)
     i, n = 0, len(wire)
     while True:
         j = wire.find(b"\r\n", i)
@@ -279,7 +289,7 @@ def dechunk(wire: bytes) -> Optional[bytes]:
             break
         if i + size + 2 > n or wire[i + size:i + size + 2] != b"\r\n":
             return None
-        out.append(wire[i:i + size])
+        out += view[i:i + size]
         i += size + 2
     while True:
         j = wire.find(b"\r\n", i)
@@ -287,8 +297,9 @@ def dechunk(wire: bytes) -> Optional[bytes]:
             return None
         line, i = wire[i:j], j + 2
         if line == b"":
-            return b"".join(out) if i == n else None
-        if not _TRAILER.fullmatch(line):
+            return bytes(out) if i == n else None
+        field = _TRAILER.fullmatch(line)
+        if field is None or field.group(1).lower() in _TRAILER_FORBIDDEN:
             return None
 
 
