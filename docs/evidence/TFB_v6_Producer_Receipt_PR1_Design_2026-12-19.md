@@ -137,3 +137,47 @@ PR1 must pass the registered identity tests (`TFB_v6_Producer_Observability_Iden
 2. Is the cache-and-restore treatment acceptable, given the 30 s cache, single flight and snapshots? Unstamped means unverifiable. The provenance stamp is a separate research flag, internal and stripped, at about 1 KiB a row.
 3. Is it acceptable to defer the per-group acquisition times to PR1b, with `common_vintage_verified` NULL until then?
 4. Is the opt-in-without-flag behaviour right: only a status key, response otherwise unchanged?
+
+## 7. Revision after ChatGPT's round-1 review (19 Dec 2026, HOLD at `a6c0e2f9`)
+
+The rulings, and what changes in the design (sections 2 to 6 above stand where this section does not change them):
+
+| Question | Ruling | Design change |
+|---|---|---|
+| (a) Attach after compaction | YES | (1) Before compaction, the receipt checks the legacy envelope's consistency (every row object against its `rows_matrix` row). (2) It then authenticates the delivered shape: `headers`, `keys`, `rows_matrix` and `row_objects` for a legacy response, or `contract.headers`, `contract.keys` and `rows` for a compact one. (3) It binds the effective request parameters, query overrides included: page, symbols, limit, offset, top_n, include_matrix, schema_only, headers_only, mode and response shape, each with its value and their digest. This is beside the digest of the body as received |
+| (b) Cache, restores, stamp | CONDITIONAL, on R2 | See 7.1 and 7.2 |
+| (c) PR1b for acquisition times | YES | Unavailable evidence is marked explicitly. PR1b is completed before B2. `common_vintage_verified` stays NULL until B2 verifies it; no retrospective promotion |
+| (d) Opt-in without flag, key or context | YES | Status only, per the acceptance matrix (identity-test amendment A1) |
+
+### 7.1 The winning score resolves uniquely (R2)
+
+**The finding.** The snapshot path can publish an old score without a scorer call in the request. ChatGPT reproduced four cases on the engine's sheet-rows merge path (workbook rows, snapshot fill, live overwrite). A symbol may also have a scoring event in the request whose value was not the one published.
+
+**The rule.** Event presence no longer classifies a row. A published row's scored fields must match exactly one item of authenticated evidence. The fields are `overall_score`, `overall_score_raw`, `overall_penalty_factor`, `scoring_schema_version` and `scoring_recommendation_source`. The evidence is either:
+- a canonical scoring event of this request, through its output patch; or
+- for a row served from the cache, a provenance stamp that recorded the same scored fields.
+
+With settlement, the published pass (the `f7_settle` tag) selects among the symbol's passes. No match, or more than one distinct item of evidence, makes the row `unresolved`, which is never verifiable. A row published with a blank overall score is `unscored`.
+
+### 7.2 Provenance stamps leave the row (R2)
+
+**The finding.** A field injected into the row can outlive the score it describes, and both enriched-quote interfaces pass it through.
+
+**The change.** With `TFB_PRODUCER_PROVENANCE` on, the stamp goes into a bounded side table inside `core/producer_receipt.py`, keyed by the symbol and the digest of the scored fields as written into the row. Nothing is written into any row.
+
+A cache hit or a single-flight join looks the stamp up by the row's current scored fields. The consequences:
+- If the score changed after stamping, there is no match, and the row is not `cached_stamped`.
+- Two distinct stamps under one key are ambiguous, and so `unresolved`.
+- The side table expires its entries after twice the scored-row cache window, and holds at most 60,000 entries.
+
+**Isolation** is then true by construction, and the registered test calls every output surface.
+
+### 7.3 Effective weights (ruling b)
+
+Each canonical event records the weights the scorer actually used: its horizon preset, after the flow adjustment when the scorer's flow conditions hold, and after missing-factor normalization. That is, only the factors with a positive weight and a non-blank score, renormalized to sum to 1. These are read from the scorer's own patch and presets.
+
+As a check, the event records whether those weights and the patch's component scores reproduce the patch's `overall_score_raw` to within its 0.01 rounding. The contributing factors are listed with their scores and normalized weights.
+
+### 7.4 Emergency fallback (R4)
+
+The emergency fallback gets no receipt and no evidence. Its status reads `not_qualifying:emergency_fallback`.

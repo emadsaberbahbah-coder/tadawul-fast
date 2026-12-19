@@ -10,6 +10,9 @@ tag, a fallback row, a duplicate symbol). Clocks and request ids are fixed; no n
 The digests below were recorded from main at 82b0d404 (before PR1). PR1 must reproduce them unchanged with
 receipts off and on (and, for an opted-in caller, after removing meta.producer_receipt and
 meta.producer_receipt_status). A digest changes only by a dated amendment ChatGPT approves.
+
+Amendment 1 (19 Dec 2026, R3) adds GOLDEN_HTTP: the same 45 cases served through the FastAPI endpoint, compared as
+response body bytes, because sorted canonical JSON can hide a change of key order or number formatting.
 """
 from __future__ import annotations
 
@@ -129,6 +132,31 @@ def _request(method: str = "POST") -> Request:
 
 def run_case(case: str, page: str, monkeypatch: Any, extra_body: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """One golden case, offline. Returns the route's result dict exactly as the handler returns it."""
+    body, request_id = prepare_case(case, page, monkeypatch, extra_body)
+    return asyncio.run(route._analysis_sheet_rows_impl(_request(), body, "", True, None, None, None, None, request_id))
+
+
+def http_case(case: str, page: str, monkeypatch: Any, headers: Optional[Dict[str, str]] = None,
+              extra_body: Optional[Dict[str, Any]] = None) -> bytes:
+    """The same case served through the FastAPI endpoint (POST /v1/analysis/sheet-rows?include_matrix=true):
+    the response body bytes exactly as FastAPI serializes them (key order and number formatting included)."""
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    body, request_id = prepare_case(case, page, monkeypatch, extra_body)
+    app = FastAPI()
+    app.include_router(route.router)
+    sent = {"X-Request-ID": request_id}
+    sent.update(headers or {})
+    with TestClient(app) as client:
+        response = client.post("/v1/analysis/sheet-rows?include_matrix=true", json=body, headers=sent)
+    assert response.status_code == 200, (case, page, response.status_code)
+    return response.content
+
+
+def prepare_case(case: str, page: str, monkeypatch: Any,
+                 extra_body: Optional[Dict[str, Any]] = None) -> Any:
+    """Patch the route for one case (synthetic candidates and engine, fixed clocks); return (body, request id)."""
     headers, keys, _spec, _src = route._resolve_contract(page)
     rows = page_rows(page, list(keys))
     sparse = [{k: r.get(k) for k in ("symbol", "name", "current_price")} for r in rows]
@@ -187,8 +215,7 @@ def run_case(case: str, page: str, monkeypatch: Any, extra_body: Optional[Dict[s
     if case == "G9_schema_only":
         body["schema_only"] = True
     body.update(extra_body or {})
-    return asyncio.run(route._analysis_sheet_rows_impl(
-        _request(), body, "", True, None, None, None, None, "req-v6-golden-%s-%s" % (case, page)))
+    return body, "req-v6-golden-%s-%s" % (case, page)
 
 
 def canonical(result: Any) -> bytes:
@@ -254,6 +281,65 @@ GOLDEN: Dict[str, str] = {
     "G9_schema_only|Mutual_Funds": "f717165d02817b315d4b671de42bd44c5950f7cfb72a83e4dab87fd11b552c53",
     "G9_schema_only|Top_10_Investments": "0a57d41979838bff6c4685ea257495aa332991e491afeeb669a79e3dbccd3ad3",
 }
+
+
+# Amendment 1 (R3, I1): the same 45 cases served through the FastAPI endpoint; SHA-256 of the response body
+# bytes as served (key order and number formatting included). Recorded from production code identical to
+# main 82b0d404 (this PR changes no production code), before PR1.
+GOLDEN_HTTP: Dict[str, str] = {
+    "G1_root|Commodities_FX": "94c5db5bf35734d131357b0b166aef8a88e846bf6cf16116bc3bb51e9ba3427e",
+    "G1_root|Global_Markets": "77825a159156e893a718eb571371518477cbd80e0fcc16edf02004447760c800",
+    "G1_root|Market_Leaders": "bc060d39eb4bf463e92a4f26543531508bab830c150bf30957828f6a2fc252f0",
+    "G1_root|Mutual_Funds": "cf8b1512232df7563b12c090aaf54b86e12c474c2169dcb6e193123e16511ec1",
+    "G1_root|Top_10_Investments": "b53e2e61e0465f77e0956315465be58c4e55d23ac9ef993fd63f22c2d446ee6d",
+    "G2_advanced|Commodities_FX": "b905c2b9259048912763cd64ae1d82f8d6d453b253d0a216ea88babe34b63b9d",
+    "G2_advanced|Global_Markets": "a812cf00a39705652bfecb67c98258728c85b555da01f7707953e94f64835e3a",
+    "G2_advanced|Market_Leaders": "cd112605be4d24cdb00d845dc1b086a78ce68978a353ca24ae9a1dff545e31a0",
+    "G2_advanced|Mutual_Funds": "1eddfb53913e272899a553ef13b4bce59c9bfda4413fc2e10c9c50d3c81ce56c",
+    "G2_advanced|Top_10_Investments": "79bad0277567781265ec256ace7314d9c7ba9a51d9076dec11d22399fb5fc59b",
+    "G3_adapter|Commodities_FX": "9e33cbbcf961c499f56edf20c26127bbf2a18d86eab9a817e59f1ddb392ba697",
+    "G3_adapter|Global_Markets": "d011d07fd944739174b28f4e1bf9593918c6d1ea14565763f8dd96509697b22e",
+    "G3_adapter|Market_Leaders": "684c84dd8abcdfb91fb6d93acced8c3507a91441ef1e09b5d867c3de5cf28e7e",
+    "G3_adapter|Mutual_Funds": "bdb109be58b034e5fcd4e4c32508976594c3dbc64497e0bda0f06dd3aef02754",
+    "G3_adapter|Top_10_Investments": "b4154951a952660343ab03637e9feac3f09ddb447b6f66e7ee5c4d68d9898a96",
+    "G4_tie|Commodities_FX": "c2436647bebe37078afe1fbe18dc351db7d5e109f524bdbf56a108fa0c37e5c0",
+    "G4_tie|Global_Markets": "a3c0a34d99b95fef4a76c9a893ea77475eda8faf778e78c0cbf64461c2fb1b51",
+    "G4_tie|Market_Leaders": "c553d4f6c67be2e93a757753cb820738448182dee98a36a49dabbd3eefad001c",
+    "G4_tie|Mutual_Funds": "89197444bc955f79d49a0b2b041912dbeefbe723f6daf754a43a417f325e8caa",
+    "G4_tie|Top_10_Investments": "a532071ebf33898a25f0ac1c98cd84f512d8ed570bd707995a198497e4fd7968",
+    "G5_instrument|Commodities_FX": "0f82f121e1d28bc3557c69a026a4a7f879b01f8fe8b4adfe9c9076e61b0d78b7",
+    "G5_instrument|Global_Markets": "7ab66aad08d7b61e6b4b44631818af522c943783cf878583b1fcc128d218f66d",
+    "G5_instrument|Market_Leaders": "a098e62e7ca6b66ad6c3f3869ec3daa93c187f435d6f1aa94f7b1919a016b374",
+    "G5_instrument|Mutual_Funds": "df5dfd2cef71cbd99321875ef66bb4a32df69c80c701fd0492af8f16337234ab",
+    "G5_instrument|Top_10_Investments": "f1aabb75762451bcd876a78e7d6fa15ab54b123cfb5184f4f3e152c7eca528ba",
+    "G6_failsoft|Commodities_FX": "fce88f00e6e0a0b014f84601e5d65a8b6bb8308b5a74d555baa7f38dfb337e4d",
+    "G6_failsoft|Global_Markets": "404104c04ffafd49574681e88514f6ec5cb6366b431dc936630f683551356a33",
+    "G6_failsoft|Market_Leaders": "60e107392cf4ffcc2075b6d1cd819330439a0609adee2d9cc4c4c0227e9637fa",
+    "G6_failsoft|Mutual_Funds": "c67fbfb8cfaf79c0aac327cdb6c224f6d7a1316d204f81c783346d8118364cca",
+    "G6_failsoft|Top_10_Investments": "1066f012e71322bdcf9dda68b38bef1436804dfaff9cc12a4a213c17d1a68af4",
+    "G7_emergency|Commodities_FX": "148a3ce7e94817ab90c6351227ac275db15f26c456b7eb061e7f98487c656561",
+    "G7_emergency|Global_Markets": "d0eb98d4957d3f263808d95a1d3fae77ddb44c6f42063c5416b549366898ed7d",
+    "G7_emergency|Market_Leaders": "a3b4630c4d2d1bfd4cbe4409c3c7c7e39480bb66d24e7952b7795452992411ef",
+    "G7_emergency|Mutual_Funds": "bd107d2b585ba02111c335fd9f7f0dc5627b8c671ddf452a886147ecb1431759",
+    "G7_emergency|Top_10_Investments": "e77b66ff7825fc6c1b65d67b9583f1de5017d793bf089310af2f0f51f0c189f8",
+    "G8_compact|Commodities_FX": "3bd43c5d7aa913a861e29dda6a3a714cb1d8828dd827686e14b997f1a93b75c7",
+    "G8_compact|Global_Markets": "e99f0717f84a1de3dfd3c552fe09ab0e161afcc582072c3c1161f8b25bff06da",
+    "G8_compact|Market_Leaders": "933f8cb8657302dd831aa586a8edcd801ba9d15266823eac37ce53a6ea57827b",
+    "G8_compact|Mutual_Funds": "98c529b748862c1b985249f27c80b70b875b6f946aaf187e96cb0e54b53dddc5",
+    "G8_compact|Top_10_Investments": "6493769f9a6fde71bc4a3f17c3c0e0f5370012bd2adbe22ee516a9396d200bde",
+    "G9_schema_only|Commodities_FX": "7f34445d9c03e48d6cc80a1be9eab384603626a2b3eece74093a1fbbe017b959",
+    "G9_schema_only|Global_Markets": "7dbf57cecbf0f7134f9c5e436aa600890ef25e3dc821d0f15e0af7a11ee64ff9",
+    "G9_schema_only|Market_Leaders": "6318484f2909bd65c2b54ab4bd7db435bcb0407e9fd3865f0d8ad08739bdc163",
+    "G9_schema_only|Mutual_Funds": "0d3621fa23ae4b5a8901dea4299afb07fa627c8acaccb9c677794925b5663c0a",
+    "G9_schema_only|Top_10_Investments": "a14385d6d7284be875f5d2e7f79ec8fafac1e5f3cd8af8f3e1209295fb5125dd",
+}
+
+
+@pytest.mark.parametrize("page", PAGES)
+@pytest.mark.parametrize("case", CASES)
+def test_golden_http_bytes_are_unchanged(pinned_env, case, page):
+    body = http_case(case, page, pinned_env)
+    assert hashlib.sha256(body).hexdigest() == GOLDEN_HTTP["%s|%s" % (case, page)], (case, page)
 
 
 @pytest.mark.parametrize("page", PAGES)
