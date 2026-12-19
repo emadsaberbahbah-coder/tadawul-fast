@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import json
 import sys
 from pathlib import Path
 
@@ -155,8 +156,9 @@ def test_a_target_first_held_after_the_open_decides_nothing(rec, captured, want)
 
 def test_the_records_query_carries_each_targets_capture_time():
     sql = pe.sql_records("p", "d", pe.SINCE)
-    assert "s.captured_at AS k" in sql and "AS after_known_at" in sql and "AS before_known_at" in sql
-    assert "SELECT symbol, recorded_at, captured_at, target_upside_pp" in sql
+    assert sql.count("s.captured_at, 'UTC') AS k") == 2 and "a.c AS after_candidates" in sql and "b.c AS before_candidates" in sql
+    assert "ORDER BY s.recorded_at, s.captured_at LIMIT" in sql and "ORDER BY s.recorded_at DESC, s.captured_at LIMIT" in sql
+    assert "SELECT symbol, recorded_at, captured_at, target_upside_pp" in sql and "QUALIFY ROW_NUMBER() OVER (PARTITION BY r.record_id" not in sql
 
 
 def test_only_the_pre_open_vintage_checks_capture_times():
@@ -218,6 +220,8 @@ def test_the_matched_queue_at_the_cutoff_must_be_on_record(monkeypatch):
             b = original(forms, c3, shock_week)
             if value is not None:
                 b["queued_at"] = {day: value for day, _ in forms}
+            else:
+                b.pop("queued_at", None)                      # the inherited evidence removed explicitly
             return b
         return book
     monkeypatch.setattr(rv, "_book", queue(0))
@@ -229,3 +233,96 @@ def test_the_matched_queue_at_the_cutoff_must_be_on_record(monkeypatch):
     assert unknown["mean_vs_matched"] is None and unknown["reading"] == "not met"
     monkeypatch.setattr(rv, "_book", queue(1))
     assert not rv._decision(104)["checks"]["matched_resolved"]
+
+
+# --------------------------------------------------------------------------- review of 1570df7b (own)
+def _c(t, k, u):
+    return {"t": t, "k": k, "u": u}
+
+
+def test_candidates_come_from_the_query_json_or_one_flat_target():
+    js = json.dumps([_c("2027-01-05T22:00:05Z", "2027-01-06T15:00:00Z", 90), _c("2027-01-05T22:00:10Z", "2027-01-06T02:00:00Z", 40)])
+    assert [x["u"] for x in pe.target_candidates({"after_candidates": js}, "after")] == [90, 40]
+    assert pe.target_candidates({"after_at": "2027-01-05T22:00:05Z", "after_upside": "7"}, "after")[0]["u"] == "7"
+    assert pe.target_candidates({}, "before") == [] and pe.target_candidates({"before_candidates": "[]"}, "before") == []
+
+
+def test_pre_open_takes_the_nearest_available_candidate_and_history_the_nearest():
+    js = json.dumps([_c("2027-01-05T22:00:05Z", "2027-01-06T15:00:00Z", 90), _c("2027-01-05T22:00:10Z", "2027-01-06T02:00:00Z", 40)])
+    r = {"after_candidates": js, "before_candidates": json.dumps([_c("2027-01-05T21:00:00Z", "2027-01-05T21:01:00Z", 5)])}
+    assert pe.record_upside(r, CUT, captured=True) == 40
+    assert pe.record_upside(r, CUT, captured=False) == 90
+    late = {"after_candidates": json.dumps([_c("2027-01-05T22:00:05Z", "2027-01-06T15:00:00Z", 90)]),
+            "before_candidates": json.dumps([_c("2027-01-05T21:00:00Z", "2027-01-06T16:00:00Z", 5),
+                                             _c("2027-01-05T20:00:00Z", "2027-01-05T20:01:00Z", 3)])}
+    assert pe.record_upside(late, CUT, captured=True) == 3            # the latest before-target that was available
+
+
+def test_a_week_after_a_nonpositive_matched_wealth_has_no_matched_return():
+    sim = {"at_formation": {"a": (100.0, 100.0), "b": (101.0, 0.0), "c": (102.0, 50.0), "d": (103.0, 51.0)}, "meta": {}}
+    w = pe.weekly(sim, [("a", "x"), ("b", "y"), ("c", "z"), ("d", None)])
+    assert [x["matched_ret"] is None for x in w] == [True, True, False]
+    assert [x["matched_inconclusive"] for x in w] == [True, True, False]
+
+
+def test_a_code_held_under_another_identity_is_never_chosen_again():
+    sectors = {"ZQA.US": "Tech", "ZQB.US": "Retail"}
+    assert pe.choose(["ZQA.US", "ZQB.US"], {"S1"}, [], sectors, {"ZQA.US": "S2"}, {"ZQA.US"}) == ["ZQB.US"]
+    assert pe.choose(["ZQA.US", "ZQB.US"], {"S1"}, [], sectors, {"ZQA.US": "S2"}) == ["ZQA.US", "ZQB.US"]
+
+
+def test_the_latest_capture_speaks_for_its_issuer():
+    t0, t1 = dt.datetime(2027, 1, 5, 21, tzinfo=UTC), dt.datetime(2027, 1, 5, 22, tzinfo=UTC)
+    names = {"ZQA.US": {"eligible": True, "upside": 40.0, "recorded_at": t0, "issuer": "S1", "issuer_basis": "security_id"},
+             "ZQB.US": {"eligible": False, "upside": 10.0, "recorded_at": t1, "issuer": "S1", "issuer_basis": "security_id"},
+             "ZQC.US": {"eligible": True, "upside": 20.0, "recorded_at": t0, "issuer": "ZQC.US", "issuer_basis": "code-level"}}
+    pe.latest_per_issuer(names)
+    assert names["ZQA.US"]["eligible"] is False and names["ZQA.US"]["alias_of"] == "ZQB.US"
+    assert names["ZQB.US"]["eligible"] is False and names["ZQC.US"]["eligible"] is True and "alias_of" not in names["ZQC.US"]
+    same = {c: dict(v, recorded_at=t0, eligible=True) for c, v in names.items() if c != "ZQC.US"}
+    pe.latest_per_issuer(same)                                        # simultaneous: the higher upside keeps it
+    assert same["ZQA.US"]["eligible"] is True and same["ZQB.US"]["alias_of"] == "ZQA.US"
+
+
+def test_the_records_digest_binds_the_candidate_lists(monkeypatch, tmp_path):
+    days, calls = tp.world()
+
+    def digest(cands):
+        rows = [dict(c, after_candidates=cands) for c in calls]
+        archive = tp.Archive(days, rows)
+        code, _ = tp.run(monkeypatch, archive, tmp_path, "--write")
+        assert code == 0
+        run, = dict(archive.loads)[pe.T_RUNS]
+        return json.loads(run["inputs"])["records"]["digest"]
+    one = json.dumps([_c("2027-01-05T22:00:05Z", "2027-01-06T02:00:00Z", 40)])
+    two = json.dumps([_c("2027-01-05T22:00:05Z", "2027-01-06T03:00:00Z", 40)])
+    assert digest(one) != digest(two)
+
+
+def test_a_stress_matched_wealth_below_zero_between_formations_withholds(monkeypatch):
+    import test_portfolio_evidence_review_8eea6f2d as rv
+    original = pe.report_of
+
+    def probe(res, bootstrap=True):
+        stress = res["periods"]["forward"]["sims"]["c3"]["stress"]
+        stress["daily"][20]["matched_wealth"] = -1.0             # a daily low only; every formation close stays positive
+        return original(res, bootstrap=bootstrap)
+    monkeypatch.setattr(pe, "report_of", probe)
+    monkeypatch.setattr(pe, "stationary_bootstrap_lower", lambda *a, **k: 0.001)
+    reading = rv._decision(105)
+    assert not reading["checks"]["stress_vs_matched"] and reading["stress_advantage_vs_matched"] is None
+
+
+def test_the_equal_weight_arm_never_holds_one_code_twice_either():
+    days, calls = tp.world()
+    calls = _captured(calls)
+    snaps = [(tp.CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for d in days]
+    bars = tp.Archive(days, calls).query("symbol_bars_daily")
+    eps = [{"symbol": "ZQA.US", "security_id": "S1", "status": "verified", "valid_from": None, "valid_to": "2027-01-14"},
+           {"symbol": "ZQA.US", "security_id": "S2", "status": "verified", "valid_from": "2027-01-15", "valid_to": None}]
+    res = pe.compute(calls, snaps, bars, {}, {d: "calm" for d in days}, {}, eps, {}, [], [], tp.CAL,
+                     "pre_open_snapshot", dt.datetime(2027, 1, 30, tzinfo=UTC), forward_enabled=True)
+    for arm in pe.ARMS:
+        open_a = [t for t in res["periods"]["forward"]["sims"][arm]["base"]["trades"]
+                  if t["symbol"] == "ZQA.US" and not t["exit_date"]]
+        assert len(open_a) <= 1, arm

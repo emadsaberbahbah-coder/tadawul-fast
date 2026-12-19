@@ -68,7 +68,8 @@ def _book(forms, c3, shock_week):
             trades.append(dict(issuer=f"synthetic-{i}", formation=forms[i-5][0],
                                exit_date=forms[i-1][1], status="closed"))
     return dict(daily=daily, at_formation=at_formation, trades=trades, meta=meta,
-                flags=dict(matched_unresolved_at_end=0))
+                flags=dict(matched_unresolved_at_end=0),
+                queued_at={day: 0 for day, _ in forms})  # amendment A, approved by the reviewer at 1570df7b (19 Dec)
 
 
 def _decision(n_weeks, shock_week=None, bootstrap=True):
