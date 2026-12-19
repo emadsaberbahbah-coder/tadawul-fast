@@ -964,10 +964,16 @@ def test_i9_t2_paired_complete_requests_on_matched_cache_states(receipts_on):
 
     def timed(opted: bool) -> Tuple[float, str, bytes]:
         state = _restore(engine, data, gen)
-        t = time.perf_counter()
-        result = engine_call(body, headers if opted else None)
-        out = _served_bytes(result)
-        elapsed = time.perf_counter() - t
+        # the same collector state for both requests of a pair: collected before, paused while timed
+        gc.collect()
+        gc.disable()
+        try:
+            t = time.perf_counter()
+            result = engine_call(body, headers if opted else None)
+            out = _served_bytes(result)
+            elapsed = time.perf_counter() - t
+        finally:
+            gc.enable()
         if opted:                                                   # complete coverage throughout
             assert receipt_of(result)["coverage"]["cached_stamped"] == 25
         return elapsed, state, out
@@ -1252,9 +1258,16 @@ def _hit(collector: pr.Collector, cache: Any, key: str) -> Dict[str, Any]:
 
 
 def _classify_last(collector: pr.Collector, row: Dict[str, Any]) -> str:
+    """The row classified with EVERY event of its symbol in that collector (one collector per request)."""
     scorer_sha, config_sha = _scorer_and_config()
     events = [e for e in collector.events if e.get("symbol") == pr._row_symbol(row)]
-    return pr._classify(row, None, events[-1:], scorer_sha, config_sha)[0]
+    return pr._classify(row, None, events, scorer_sha, config_sha)[0]
+
+
+def _hit_alone(cache: Any, key: str) -> Tuple[pr.Collector, Dict[str, Any]]:
+    """One retrieval as its own request: a fresh collector holding only that serve."""
+    collector = pr.Collector(pr._now_ns())
+    return collector, _hit(collector, cache, key)
 
 
 @pytest.fixture
@@ -1293,19 +1306,22 @@ def test_s6_equal_scores_never_borrow_another_entrys_stamp(provenance_on, monkey
     else:
         _write(cache, key_a, a_row, stamped=False)
         _write(cache, key_b, b_row, stamped=True)
-    collector = pr.Collector(pr._now_ns())
     clock = [1000.0]
     monkeypatch.setattr(pr, "_mono", lambda: clock[0])
     if order in ("a_then_b", "b_then_a", "a_while_b_live"):
-        a_served = _hit(collector, cache, key_a)
-        assert _classify_last(collector, a_served) == "cached_unstamped"
-        b_served = _hit(collector, cache, key_b)
+        ca, a_served = _hit_alone(cache, key_a)
+        assert _classify_last(ca, a_served) == "cached_unstamped" and ca.events[0]["stamp"] is None
+        cb, b_served = _hit_alone(cache, key_b)
         if order == "a_while_b_live":
             # B's stamp is live (written before the clock seam froze), but it belongs to B's generation only
-            assert _classify_last(collector, b_served) in ("cached_stamped", "cached_unstamped")
-            assert collector.events[0]["stamp"] is None
-        a_again = _hit(collector, cache, key_a)
-        assert _classify_last(collector, a_again) == "cached_unstamped"
+            assert _classify_last(cb, b_served) in ("cached_stamped", "cached_unstamped")
+        ca2, a_again = _hit_alone(cache, key_a)
+        assert _classify_last(ca2, a_again) == "cached_unstamped"
+        # A and B served in ONE request: two serves with different evidence never resolve
+        both = pr.Collector(pr._now_ns())
+        _hit(both, cache, key_a)
+        served = _hit(both, cache, key_b)
+        assert _classify_last(both, served) == "unresolved"
         return
     if order == "b_after_ttl":
         clock[0] = 10 ** 9                                   # past twice the cache window
@@ -1316,7 +1332,7 @@ def test_s6_equal_scores_never_borrow_another_entrys_stamp(provenance_on, monkey
                    _s6_row("ZQS6F%d.US" % i, 50.0 + i, "eodhd"), stamped=True)
     elif order == "b_rewritten":
         _write(cache, key_b, _s6_row("ZQS6.US", 87.5, "yahoo"), stamped=False)   # a newer, unstamped entry
-    b_served = _hit(collector, cache, key_b)
+    collector, b_served = _hit_alone(cache, key_b)
     assert _classify_last(collector, b_served) == "cached_unstamped"
     assert collector.events[-1]["stamp"] is None
 
@@ -1327,8 +1343,7 @@ def test_s6_a_stamped_entry_resolves_to_its_own_generation(provenance_on, monkey
     b_row = _s6_row("ZQS6B.US", 87.5, "yahoo")
     key_b = de._make_cache_key("ZQS6B.US", "Global_Markets", "profile-b")
     _write(cache, key_b, b_row, stamped=True)
-    collector = pr.Collector(pr._now_ns())
-    served = _hit(collector, cache, key_b)
+    collector, served = _hit_alone(cache, key_b)
     event = collector.events[-1]
     assert event["generation"] == cache._gen[key_b] and event["stamp"]["scored"] == pr.scored_fields(b_row)
     assert _classify_last(collector, served) == "cached_stamped"
@@ -1389,6 +1404,7 @@ def test_s7_the_recorded_publication_choice_selects_the_pass(clean_env, mode, sc
         de._compute_scores_canonical_first(row)
         de._apply_phase_dd_enhancements(row)
         published = de._f7_settle_pass(row, "ZQI01.US", "Global_Markets")
+        collector.served_fresh(published)                   # what the factory then serves (by lineage)
     finally:
         pr._COLLECTOR.reset(token)
     tags = [p for p in de._mpc_warning_parts(published) if p.startswith("f7_settle")]
@@ -1424,15 +1440,28 @@ def test_s7_a_holdback_published_with_a_score_is_unresolved():
     assert pr._classify(row, None, collector.events, scorer_sha, config_sha)[0] == "unresolved"
 
 
-def test_a5_two_distinct_matching_items_are_ambiguous():
+def test_a5_two_serves_with_different_evidence_are_ambiguous():
+    """The same symbol served twice in one request, from two differently scored objects with identical scores
+    and price: values cannot tell which was published, so the row is unresolved."""
     collector = pr.Collector(pr._now_ns())
     row = _s6_row("ZQA5.US", 100.0, "eodhd")
     for inp in ("a" * 64, "b" * 64):
-        seq = collector.scoring(row, "canonical", dict(SCORE_SET), (inp, None))
-        collector.written(seq, row)
+        obj = dict(row)
+        seq = collector.scoring(obj, "canonical", dict(SCORE_SET), (inp, None))
+        collector.written(seq, obj)
+        collector.served_fresh(obj)
     scorer_sha, config_sha = _scorer_and_config()
     cls, conflicts, _s, ev = pr._classify(row, None, collector.events, scorer_sha, config_sha)
-    assert cls == "unresolved" and "ambiguous_evidence" in conflicts and ev is None
+    assert cls == "unresolved" and "ambiguous_serves" in conflicts and ev is None
+
+
+def test_a5_a_row_scored_but_never_served_is_unresolved():
+    collector = pr.Collector(pr._now_ns())
+    row = _s6_row("ZQA5B.US", 100.0, "eodhd")
+    seq = collector.scoring(row, "canonical", dict(SCORE_SET), ("a" * 64, None))
+    collector.written(seq, row)
+    scorer_sha, config_sha = _scorer_and_config()
+    assert pr._classify(row, None, collector.events, scorer_sha, config_sha)[:2] == ("unresolved", ["no_serve"])
 
 
 # --- A11: the complete effective request ----------------------------------------------------------------------
@@ -1692,8 +1721,7 @@ def test_a5_s5_a_stamp_after_the_rows_score_changed_never_resolves(provenance_on
     key = de._make_cache_key("ZQS5.US", "Global_Markets", "p")
     _write(cache, key, row, stamped=True)
     row["overall_score"] = 12.5                         # the cached object's score changes in place after stamping
-    collector = pr.Collector(pr._now_ns())
-    served = _hit(collector, cache, key)
+    collector, served = _hit_alone(cache, key)
     cls = _classify_last(collector, served)
     assert cls in ("unresolved", "cached_unstamped") and cls != "cached_stamped"
 

@@ -226,6 +226,7 @@ CONFIG_ALLOWLIST: Tuple[str, ...] = (
     "SCORING_RISK_LOW", "SCORING_RISK_NEUTRAL", "SCORING_RISK_PENALTY", "SCORING_SCORE_ONLY_FALLBACK",
     "SCORING_WEEK_THRESHOLD", "SCORING_W_GROWTH", "SCORING_W_MOMENTUM", "SCORING_W_OPPORTUNITY",
     "SCORING_W_QUALITY", "SCORING_W_TECHNICAL", "SCORING_W_VALUATION",
+    "TFB_CANDLE_STRUCTURE", "TFB_CANDLE_STRUCTURE_STSIGNAL", "TFB_FLOW",
     "TFB_CANDLE_STRUCTURE_MOMENTUM", "TFB_CANDLE_STRUCTURE_MOMENTUM_WEIGHT", "TFB_FLOW_SCORE",
     "TFB_FLOW_SCORE_WEIGHT", "TFB_LABEL_TRUTH", "TFB_SCORE_ROI_SOFTCAP", "TFB_SCORING_NULLABLE_OVERALL",
     "TFB_SCORING_REASON_FORMAT", "TFB_SCORING_ROI_PARSE_LEGACY", "TFB_SCORING_STRICT_BUCKET_LOGS",
@@ -274,6 +275,9 @@ _EFFECTIVE_READERS: Tuple[Tuple[str, str, str, bool], ...] = (
     ("engine.label_truth_mode", "core.data_engine_v2", "_label_truth_mode", True),
     ("engine.candle_structure_momentum", "core.data_engine_v2", "_candle_structure_momentum_enabled", True),
     ("engine.flow_score", "core.data_engine_v2", "_flow_score_enabled", True),
+    ("engine.flow", "core.data_engine_v2", "_flow_enabled", True),
+    ("engine.candle_structure", "core.data_engine_v2", "_candle_structure_enabled", True),
+    ("engine.candle_structure_stsignal", "core.data_engine_v2", "_candle_structure_stsignal_enabled", True),
 )
 
 # The modules on the publication path (contract section 3, "source manifest").
@@ -761,8 +765,8 @@ def _weights_for(patch: Any, captured_row: Optional[Mapping[str, Any]]) -> Optio
                     and math.isfinite(float(v)) else None
         used = {k: w for k, w in preset.items() if w > 0 and components.get(k) is not None}
         total = sum(used.values())
-        insufficient = ("insufficient_scoring_inputs" in str(patch.get("scoring_errors") or "")
-                        or not (used and (len(used) >= 2 or total >= 0.40)))
+        # the scorer's own sufficiency rule (core.scoring: at least two weighted parts, or 0.40 of weight)
+        insufficient = not (used and (len(used) >= 2 or total >= 0.40))
         if insufficient:
             # the scorer's own insufficient-input fallback: recorded as such, never as contributing weights
             return {"horizon": horizon.value, "status": "insufficient_inputs", "flow_conditions": flow_conditions,
@@ -865,6 +869,10 @@ class Collector:
         self._settle_index: Dict[str, int] = {}
         self._run_seq = 0
         self._runs: Dict[str, Tuple[int, str, int]] = {}   # symbol -> (run id, role, scorings so far)
+        # lineage (design 8, round 3): the scoring event whose written fields an object carries, and the
+        # settlement choice recorded for it, by object identity while the request runs (never serialized)
+        self._lineage: Dict[int, int] = {}
+        self._choices: Dict[int, Tuple[str, Optional[int]]] = {}
 
     # -- internal -----------------------------------------------------------
     def _err(self, where: str, exc: BaseException) -> None:
@@ -921,7 +929,7 @@ class Collector:
                     if not self.closed and len(self.unreplayable) < 50:
                         self.unreplayable.append(key[:16] + ":" + ";".join(issues[:5])[:200])
             self._keep_record(self.inputs, key, data)
-            return key, (encoded if isinstance(encoded, dict) else None)
+            return key, (encoded if isinstance(encoded, dict) else None), bool(issues)
         except Exception as exc:
             self._err("capture", exc)
             return None
@@ -993,12 +1001,42 @@ class Collector:
             with self._lock:
                 if self.closed:
                     return
+                self._lineage[id(row)] = int(seq)
                 for e in reversed(self.events):
                     if e.get("seq") == seq:
                         e["written"] = fields
                         return
         except Exception as exc:
             self._err("written", exc)
+
+    def carry(self, old: Any, new: Any) -> None:
+        """The engine copied the scored object before serving it: the copy carries the same evidence."""
+        try:
+            with self._lock:
+                if self.closed or old is new:
+                    return
+                if id(old) in self._lineage:
+                    self._lineage[id(new)] = self._lineage[id(old)]
+                if id(old) in self._choices:
+                    self._choices[id(new)] = self._choices[id(old)]
+        except Exception as exc:
+            self._err("carry", exc)
+
+    def served_fresh(self, obj: Any, cache_key: Optional[str] = None, generation: Optional[int] = None) -> None:
+        """This request's own fetch served this exact object: its evidence is the scoring event the object
+        carries by lineage (None when it was never scored), with the settlement choice recorded for it."""
+        try:
+            with self._lock:
+                seq = self._lineage.get(id(obj))
+                choice = self._choices.get(id(obj))
+            self._append({"kind": "fresh", "symbol": _row_symbol(obj), "t_us": self._offset_us(),
+                          "evidence_seq": seq, "settle_choice": choice[0] if choice else None,
+                          "settle_pass": choice[1] if choice else None,
+                          "cache_key_sha256": sha256_hex(str(cache_key).encode("utf-8"))
+                          if cache_key is not None else None,
+                          "generation": int(generation) if generation is not None else None})
+        except Exception as exc:
+            self._err("served_fresh", exc)
 
     def settle_run(self, row: Any, role: Optional[str]) -> None:
         """Settlement starts (role "published" or "shadow") or ends (None) a trajectory for this row's symbol."""
@@ -1025,6 +1063,9 @@ class Collector:
                                      "t_us": self._offset_us()}
             if choice == CHOICE_SETTLED:
                 event["run_pass"] = int(run_pass) if run_pass is not None else None
+            with self._lock:
+                event["evidence_seq"] = self._lineage.get(id(row))
+                self._choices[id(row)] = (str(choice), int(run_pass) if run_pass is not None else None)
             # the published run: the last "published" settle_run of this symbol
             with self._lock:
                 for e in reversed(self.events):
@@ -1083,11 +1124,15 @@ def _side_ttl_seconds() -> float:
 
 
 def capture_for_stamp(row: Any) -> Optional[Tuple[str, Any]]:
-    """The input digest for a provenance stamp when no request collector is active."""
+    """The input digest for a provenance stamp when no request collector is active; None when the input
+    cannot be replayed exactly (such a scoring is never stamped)."""
     try:
         issues: List[str] = []
         encoded = encode_value(row, issues)
-        return sha256_hex(canonical_bytes(encoded)), None
+        if issues:
+            _count("stamp_refused:unreplayable")
+            return None
+        return sha256_hex(canonical_bytes(encoded)), None, False
     except Exception as exc:
         _count("stamp_capture_failed:" + _fail_class(exc))
         return None
@@ -1095,9 +1140,22 @@ def capture_for_stamp(row: Any) -> Optional[Tuple[str, Any]]:
 
 def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]]) -> None:
     """A canonically scored row's provenance, held for the task that scored it until the row is cached (then
-    bound to that cache entry's generation). Nothing is written into the row. Never raises."""
+    bound to that cache entry's generation). Nothing is written into the row. A scoring that could not be
+    verified fresh is never stamped, so reuse can never make it verifiable: an unreplayable input, a
+    substitute scorer, or weights that contradict overall_score_raw. Never raises."""
     try:
         if not isinstance(row, dict) or captured is None:
+            return
+        if len(captured) > 2 and captured[2]:
+            _count("stamp_refused:unreplayable")
+            return
+        if not executing_scorer_is_baseline():
+            _count("stamp_refused:scorer_callable")
+            return
+        weights = _weights_for(patch, row)
+        if isinstance(weights, Mapping) and (weights.get("reproduces_raw") is False
+                                             or str(weights.get("status") or "").startswith("error")):
+            _count("stamp_refused:weights")
             return
         task = _current_task()
         if task is None:
@@ -1113,7 +1171,7 @@ def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]]) -> None:
             "worker_token": ident.get("worker_token"),
             "pid": ident.get("pid"),
             "scorer_sha256": scorer_identity().get("sha256"),
-            "config_sha256": _config_digest_cached(),
+            "config_sha256": configuration_manifest()["sha256"],    # the configuration at scoring time
             "symbol": _row_symbol(row),
             "input_sha256": captured[0],
             "output_replay_sha256": out_digest,
@@ -1159,6 +1217,10 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None) -> None:
                 st["settle_pass"] = int(run_pass)
             if choice == CHOICE_UNRESOLVED:
                 st["conflicts"] = sorted(set(st.get("conflicts") or []) | {"settlement_unresolved"})
+            if len(canonical_bytes(st)) > MAX_STAMP_BYTES:
+                # M2: a stamp that no longer fits after its settlement metadata is dropped, never kept large
+                pending.pop(id(obj), None)
+                _count("stamp_oversize")
     except Exception as exc:
         _count("stamp_choice_failed:" + _fail_class(exc))
 
@@ -1430,6 +1492,11 @@ def open_session(*, ask: str, context_header: Any, raw_body: Any, page: str, com
         if refused is not None:
             return Session(status=refused)
         shape = "market-objects.v1" if compact else "legacy"
+        # the original body is validated as received (response_shape included) before anything is hashed
+        _raw_eff, refused = effective_request(raw_body, mode=mode, include_matrix_q=include_matrix_q,
+                                              response_shape=shape)
+        if refused is not None:
+            return Session(status=refused)
         eff, refused = effective_request(merged_body if merged_body is not None else raw_body, mode=mode,
                                          include_matrix_q=include_matrix_q, response_shape=shape)
         if eff is None:
@@ -1455,8 +1522,12 @@ def open_session(*, ask: str, context_header: Any, raw_body: Any, page: str, com
 
 
 def check_before_compaction(session: Optional[Session], result: Any) -> None:
-    """Ruling (a): before the compact cut, every legacy row object must agree with its rows_matrix row."""
+    """Ruling (a): before the compact cut, every legacy row object must agree with its rows_matrix row. A legacy
+    response is delivered uncut, and the output section runs this same check on it, so only a compact one is
+    checked here."""
     if session is None or not session.ready:
+        return
+    if (session.request or {}).get("response_shape") != "market-objects.v1":
         return
     try:
         if not isinstance(result, Mapping):
@@ -1532,6 +1603,10 @@ def with_status(result: Any, status: str) -> Any:
         return result
 
 
+class ReceiptOversize(Exception):
+    """The receipt would exceed amendment 1, M3, before it is complete (building stops at once)."""
+
+
 class SecretInReceipt(Exception):
     """A configured credential value was found in the receipt or its evidence (the message never carries it)."""
 
@@ -1578,6 +1653,8 @@ def finish(result: Any, session: Session) -> Any:
             return with_status(result, STATUS_OVERSIZE)
         _count("status:ok")
         return _with_meta(result, {META_RECEIPT: receipt, META_STATUS: STATUS_OK})
+    except ReceiptOversize:
+        return with_status(result, STATUS_OVERSIZE)
     except Exception as exc:
         cls = _fail_class(exc)
         try:
@@ -1727,8 +1804,15 @@ def _evidence_identity(kind: str, e: Mapping[str, Any]) -> str:
 
 def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[str, Any]], scorer_sha: Any,
               config_sha: Any) -> Tuple[str, List[str], List[int], Optional[int]]:
-    """(classification, conflicts, event seqs, seq of the evidence it resolved to) for one published row: the winning score resolves uniquely
-    (identity-test amendment A5). Event presence alone never classifies a row."""
+    """(classification, conflicts, event seqs, seq of the evidence it resolved to) for one published row.
+
+    The winning score resolves uniquely (identity-test amendment A5), bound to what was actually served: each
+    time the engine served this symbol to the selected candidate (its own fresh fetch, a cache hit, or a
+    single-flight join) is one serve, and a serve's evidence is the scoring the served object carries by
+    lineage (fresh) or the stamp of the cache generation actually returned (hit, join). Every serve must
+    name the same evidence; a serve without evidence, or two different items, leaves the row unresolved. The
+    published row must then equal that evidence in its scored fields and its price. Values alone never select
+    evidence."""
     seqs = [int(e.get("seq") or 0) for e in events]
     conflicts: List[str] = []
     provider = str(row.get("data_provider") or "").strip().lower()
@@ -1740,49 +1824,34 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
     if overall is None or (isinstance(overall, str) and not overall.strip()):
         return "unscored", conflicts, seqs, None
     published = scored_fields(row)
-    scores = [e for e in events if e.get("kind") == "score" and e.get("path") in ("canonical", "local_fallback")]
-    choices = [e for e in events if e.get("kind") == "settle_choice"]
-    choice = choices[-1] if choices else None
-    if choice is not None:
-        c = choice.get("choice")
-        if c == CHOICE_HOLDBACK:
-            # settlement withheld this symbol's scores, yet a score was published: no pass explains it
-            return "unresolved", ["settlement_withheld"], seqs, None
-        if c == CHOICE_SETTLED:
-            candidates = [e for e in scores if e.get("run") == choice.get("run")
-                          and e.get("run_pass") == choice.get("run_pass")]
-        else:
-            before = [e for e in scores if not e.get("settlement_active")
-                      and int(e.get("seq") or 0) < int(choice.get("seq") or 0)]
-            candidates = before[-1:]
-            if c == CHOICE_UNRESOLVED:
-                conflicts.append("settlement_unresolved")
-    else:
-        candidates = [e for e in scores if not e.get("settlement_active")]
-    cached = [e for e in events if e.get("kind") in ("cache_hit", "join")]
     identity = identity_fields(row)
-    matches: List[Tuple[str, str, Mapping[str, Any]]] = []
-    for e in candidates:
-        if _same_scored(published, e.get("written")) and _same_identity(identity, e.get("identity")):
-            matches.append(("score", _evidence_identity("score", e), e))
-    for e in cached:
-        st = e.get("stamp")
-        if isinstance(st, Mapping) and _same_scored(published, st.get("scored")) \
-                and _same_identity(identity, st.get("identity")):
-            matches.append(("stamp", _evidence_identity("stamp", e), e))
-    distinct = {m[1] for m in matches}
-    if len(distinct) > 1:
-        return "unresolved", conflicts + ["ambiguous_evidence"], seqs, None
-    if not distinct:
-        if candidates:
-            return "unresolved", conflicts + ["no_matching_scoring"], seqs, None
-        if cached:
-            if any(isinstance(e.get("stamp"), Mapping) for e in cached):
-                return "unresolved", conflicts + ["stamp_does_not_match"], seqs, None
+    by_seq = {int(e.get("seq") or 0): e for e in events}
+    serves = [e for e in events if e.get("kind") in ("fresh", "cache_hit", "join")]
+    if not serves:
+        return "unresolved", ["no_serve"], seqs, None
+    items: List[Optional[Tuple[str, str, Mapping[str, Any], Mapping[str, Any]]]] = []
+    for e in serves:
+        if e.get("kind") == "fresh":
+            ev = by_seq.get(int(e.get("evidence_seq") or 0)) if e.get("evidence_seq") is not None else None
+            items.append(("score", _evidence_identity("score", ev), ev, e) if ev is not None else None)
+        else:
+            st = e.get("stamp")
+            items.append(("stamp", _evidence_identity("stamp", e), e, e) if isinstance(st, Mapping) else None)
+    if all(item is None for item in items):
+        if any(e.get("kind") in ("cache_hit", "join") for e in serves):
             return "cached_unstamped", conflicts, seqs, None
-        return "unresolved", conflicts + ["no_evidence"], seqs, None
-    kind, _, ev = matches[-1]
+        return "unresolved", ["no_evidence"], seqs, None
+    if any(item is None for item in items) or len({item[1] for item in items if item is not None}) > 1:
+        return "unresolved", ["ambiguous_serves"], seqs, None
+    kind, _ident, ev, serve = next(item for item in items if item is not None)
     if kind == "score":
+        if not (_same_scored(published, ev.get("written")) and _same_identity(identity, ev.get("identity"))):
+            return "unresolved", ["published_differs_from_evidence"], seqs, None
+        choice = serve.get("settle_choice")
+        if choice == CHOICE_HOLDBACK:
+            return "unresolved", ["settlement_withheld"], seqs, None
+        if choice == CHOICE_UNRESOLVED:
+            conflicts.append("settlement_unresolved")
         if ev.get("path") == "local_fallback":
             return "substitute_scorer", conflicts, seqs, int(ev.get("seq") or 0)
         if ev.get("output_sha256") is None:
@@ -1796,6 +1865,10 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
             conflicts.append("weights_contradict_raw")
         return "scored_here", conflicts, seqs, int(ev.get("seq") or 0)
     st = ev.get("stamp") if isinstance(ev.get("stamp"), Mapping) else {}
+    if not (_same_scored(published, st.get("scored")) and _same_identity(identity, st.get("identity"))):
+        return "unresolved", ["published_differs_from_evidence"], seqs, None
+    if st.get("settle_choice") == CHOICE_HOLDBACK:
+        return "unresolved", ["settlement_withheld"], seqs, None
     if st.get("scorer_sha256") != scorer_sha:
         conflicts.append("stamp_scorer_differs")
     if st.get("config_sha256") != config_sha:
@@ -1804,8 +1877,6 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
         conflicts.append("stamp_symbol_differs")
     if st.get("scorer_callable_ok") is not True:
         conflicts.append("scorer_callable_not_baseline")
-    if st.get("settle_choice") == CHOICE_HOLDBACK:
-        return "unresolved", conflicts + ["settlement_withheld"], seqs, None
     for c in st.get("conflicts") or []:
         conflicts.append(str(c))
     return "cached_stamped", conflicts, seqs, int(ev.get("seq") or 0)
@@ -1821,14 +1892,19 @@ def _evidence_block(collector: Collector, secret_values: Sequence[bytes] = ()) -
     comp = zlib.compressobj(6)
     packed: List[bytes] = []
     size = 0
+    packed_size = 0
 
     def feed(chunk: bytes) -> None:
-        nonlocal size
+        nonlocal size, packed_size
         h.update(chunk)
         size += len(chunk)
         out = comp.compress(chunk)
         if out:
             packed.append(out)
+            packed_size += len(out)
+            # M1/M3: once the compressed evidence alone (base64-encoded) cannot fit, stop accumulating it
+            if (packed_size * 4) // 3 > MAX_RECEIPT_BYTES:
+                raise ReceiptOversize("evidence")
 
     for label, store, lead in ((b"inputs", inputs, b'{"'), (b"outputs", outputs, b'},"')):
         feed(lead + label + b'":{')

@@ -19891,16 +19891,17 @@ class MultiLevelCache:
             self._data.move_to_end(key)
             return value, self._gen.get(key)
 
-    async def set(self, key: str, value: Any) -> None:
+    async def set(self, key: str, value: Any) -> Optional[int]:
         if not key:
-            return
+            return None
         async with self._lock:
             now = time.time()
             self._prune_expired(now)
             self._data[key] = (now, value)
             self._data.move_to_end(key)
             # v5.170.0 [V6-RECEIPT]: provenance on -> a new generation for this entry (a stamp the writing
-            # task holds for this exact object is bound to it).
+            # task holds for this exact object is bound to it); returned to the writer.
+            _pr_g = None
             if _PR_STAMP_ON:
                 _pr_g = _producer_receipt.cache_written(key, value)
                 if _pr_g is not None:
@@ -19911,6 +19912,7 @@ class MultiLevelCache:
                 _pr_old, _ = self._data.popitem(last=False)
                 if self._gen:
                     self._gen.pop(_pr_old, None)
+            return _pr_g
 
     async def invalidate(self, key: str) -> None:
         if not key:
@@ -21877,8 +21879,12 @@ class DataEngineV5:
 
             _pr_before = merged
             merged = _apply_page_row_backfill(page_ctx, merged)
-            if _PR_STAMP_ON:   # v5.170.0 [V6-RECEIPT]: the stamp follows the copy that will be cached
+            # v5.170.0 [V6-RECEIPT]: the evidence (lineage and stamp) follows the copy that will be cached
+            if _PR_STAMP_ON:
                 _producer_receipt.carry_stamp(_pr_before, merged)
+            _pr_cc = _PR_CURRENT()
+            if _pr_cc is not None:
+                _pr_cc.carry(_pr_before, merged)
 
             # v5.85.1 (Fix AD-2): emit the analyst/trend block AT THE SOURCE,
             # before the row is cached. v5.85.0 hooked the block only at the
@@ -21977,7 +21983,12 @@ class DataEngineV5:
             if route_reason:
                 _aq_append_warning(merged, "provider_route:" + route_reason)
 
-            await self._cache.set(cache_key, merged)
+            _pr_gen_w = await self._cache.set(cache_key, merged)
+            # v5.170.0 [V6-RECEIPT]: this request's own fetch served this exact object (its evidence is the
+            # scoring the object carries, by lineage).
+            _pr_cf = _PR_CURRENT()
+            if _pr_cf is not None:
+                _pr_cf.served_fresh(merged, cache_key, _pr_gen_w)
             await self._store_sheet_snapshot(page_ctx, [merged])
             return merged
 

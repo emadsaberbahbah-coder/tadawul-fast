@@ -3264,7 +3264,7 @@ async def analysis_sheet_rows_health(request: Request) -> Dict[str, Any]:
 # =============================================================================
 # Internal implementation
 # =============================================================================
-async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str]) -> Dict[str, Any]:
+async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str], auth_checked: bool = False) -> Dict[str, Any]:
     start = time.time()
     request_id = _request_id(request, x_request_id)
     try:
@@ -3272,9 +3272,12 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
     except Exception:
         settings = None
 
-    auth_token = _extract_auth_token(token_query=token, x_app_token=x_app_token, x_api_key=x_api_key, authorization=authorization, settings=settings, request=request)
-    if not _auth_passed(request=request, settings=settings, auth_token=auth_token, authorization=authorization):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    # [V6-RECEIPT] auth_checked is True only for an opted-in request whose wrapper already ran this exact check
+    # once (A11: authentication before any receipt hashing); every other request authenticates here as before.
+    if not auth_checked:
+        auth_token = _extract_auth_token(token_query=token, x_app_token=x_app_token, x_api_key=x_api_key, authorization=authorization, settings=settings, request=request)
+        if not _auth_passed(request=request, settings=settings, auth_token=auth_token, authorization=authorization):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 
     merged_body = _merge_body_with_query(body, request)
     page = _normalize_page_flexible(_pick_page_from_body(merged_body) or "Market_Leaders")
@@ -3325,7 +3328,7 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
         )
 
     # [V6-RECEIPT] an opted-in request names the candidate each engine event served (A5); otherwise nothing.
-    _pr_on = _producer_receipt.current() is not None
+    _pr_on = _producer_receipt is not None and _producer_receipt.current() is not None
     root_payload, root_meta = await _receipt_candidate(_pr_on, "root_proxy", _proxy_callable(
         module_names=("routes.advanced_analysis",),
         function_name="_run_advanced_sheet_rows_impl",
@@ -3607,7 +3610,7 @@ def _request_method(request: Any) -> str:
         return ""
 
 
-async def _analysis_sheet_rows_serve(*, request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str], start: float, request_id: str, compact: bool, merged_body: Dict[str, Any], fallback_page: str, receipt_session: Any = None) -> Dict[str, Any]:
+async def _analysis_sheet_rows_serve(*, request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str], start: float, request_id: str, compact: bool, merged_body: Dict[str, Any], fallback_page: str, receipt_session: Any = None, auth_checked: bool = False) -> Dict[str, Any]:
     """The v4.9.0 handler body, moved here verbatim: the core, the compact cut and the emergency fallback.
     [V6-RECEIPT] receipt_session (an opted-in request only; None otherwise): the legacy envelope is checked
     before the compact cut (ruling a), and the emergency fallback marks the request not qualifying (A1)."""
@@ -3622,6 +3625,7 @@ async def _analysis_sheet_rows_serve(*, request: Request, body: Dict[str, Any], 
             x_api_key=x_api_key,
             authorization=authorization,
             x_request_id=x_request_id,
+            **({"auth_checked": True} if auth_checked else {}),
         )
         if receipt_session is not None:
             _producer_receipt.check_before_compaction(receipt_session, result)
@@ -3691,20 +3695,22 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
         merged_body=merged_body, query_items=_receipt_query_items(request),
         query_bytes=_receipt_query_bytes(request))
     if not session.ready:
-        return _producer_receipt.with_status(await _analysis_sheet_rows_serve(**serve), session.status)
+        return _producer_receipt.with_status(await _analysis_sheet_rows_serve(**serve, auth_checked=True),
+                                             session.status)
     collector_token = _producer_receipt.activate(session)
     try:
-        result = await _analysis_sheet_rows_serve(**serve, receipt_session=session)
+        result = await _analysis_sheet_rows_serve(**serve, receipt_session=session, auth_checked=True)
+        # A7: a client that has gone away gets no receipt built (the response is not delivered anyway).
+        if await _receipt_client_gone(request):
+            _producer_receipt.abandon(session)
+            return result
     except BaseException:
-        # an HTTP error, a cancelled task or a client disconnect: no receipt, an empty collector (A7)
+        # an HTTP error, a cancelled task (also while checking the connection) or a client disconnect: no
+        # receipt, an empty collector (A7)
         _producer_receipt.abandon(session)
         raise
     finally:
         _producer_receipt.deactivate(collector_token)
-    # A7: a client that has gone away gets no receipt built (the response is not delivered anyway).
-    if await _receipt_client_gone(request):
-        _producer_receipt.abandon(session)
-        return result
     return _producer_receipt.finish(result, session)
 
 

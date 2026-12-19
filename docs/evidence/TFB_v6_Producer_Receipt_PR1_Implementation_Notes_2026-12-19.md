@@ -112,3 +112,20 @@ ChatGPT accepted both departures (the cache witness in a separate PR before the 
 | 7 | M1 peak 9.75 MiB; M3 524,336 bytes | The evidence map is streamed record by record into SHA-256 and zlib (never held whole), with the credential check per record. The oversize check uses the bytes the receipt adds to the served JSON (as FastAPI encodes it), not the canonical size |
 | 8 | Benchmarks | Nearest-rank p95 takes observation `ceil(0.95 n)` (the 24th of 25). T2 and M1 freeze the stamps' clock too and assert complete coverage (`cached_stamped` = 25) on every opted-in request |
 
+
+## 8. Revision after ChatGPT's re-check (HOLD at `966b22b0`)
+
+ChatGPT accepted the unresolved-settlement reuse fix, the callable checks, the two-key response identity, the signed timing, the M3 response-byte accounting, nearest-rank p95 and the stamp-clock fix. Its second regression file is added unchanged as `tests/test_v6_receipt_review_966b22b0.py` (SHA-256 `b1ab7798…b4e2`, 21 tests, final newline kept). Both review files pass in full (25 + 21) and run in the data engine step.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | Attribution: equal price and score from a discarded candidate or an older stamped duplicate still credited the winner | Resolution is bound to what was served, not to values. Each time the engine served the symbol to the selected candidate (its own fresh fetch, a cache hit, a join) is one serve. A fresh serve's evidence is the scoring the served object carries **by object lineage** (the collector maps the object that received the scored fields, carries the mapping to the backfill copy, and records it when the factory serves the object); a hit or join's evidence is the stamp of the generation returned. Every serve of the symbol must name the same evidence; a serve without evidence, or two different items, leaves the row `unresolved` (`ambiguous_serves`). A row scored but never served is `unresolved` (`no_serve`). The S6 helper classifies with every event of the symbol, one collector per request |
+| 2 | `weights_contradict_raw` and `unreplayable_inputs` became verifiable on reuse | Such a scoring is never stamped (nor one by a substitute scorer), so a hit or join can only be `cached_unstamped` |
+| 3 | Cached configuration digest; flow and candle settings missing | Stamps record the configuration at scoring time (no cached digest). The allowlist adds `TFB_FLOW`, `TFB_CANDLE_STRUCTURE` and `TFB_CANDLE_STRUCTURE_STSIGNAL`, and the effective readings add the engine's resolved flow and candle-structure flags |
+| 4 | With the receipt module unavailable, a legacy request lost its rows | The route's candidate labelling checks that the module is present before reading the collector |
+| 5 | A11: a credential inside `response_shape` was hashed; two authentication checks | The original body (with `response_shape`) is validated before anything is hashed. Opted-in requests authenticate exactly once: the wrapper runs the core's check and the core skips its own only for that request (`auth_checked`); every other request authenticates in the core as before |
+| 6 | A7: cancellation during the disconnect check | The disconnect check runs inside the abandonment block |
+| 7 | M1 peak with incompressible evidence; stamp size after settlement metadata | Evidence compression stops as soon as the compressed size alone (base64) cannot fit, with the status `oversize`. A stamp that exceeds 2 KiB after its settlement metadata is dropped |
+| 8 | Insufficient-input marker matched by substring | The scorer's own sufficiency rule decides (at least two weighted parts, or 0.40 of weight) |
+
+Also: the duplicate pre-compaction check is skipped for a legacy response (the output section performs the same check on the delivered envelope), and the paired T2 run pauses garbage collection while each request is timed (collected before each one), the same for both requests of a pair.
