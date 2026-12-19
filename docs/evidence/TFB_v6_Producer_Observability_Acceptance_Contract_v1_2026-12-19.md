@@ -21,8 +21,9 @@ Production behaviour must be identical with the observability on or off. The wor
 
 - The four ranked market pages are produced by **`/v1/analysis/sheet-rows`**, served by `routes/analysis_sheet_rows.py` (4.9.0). They are not produced by `/v1/advanced/sheet-rows`.
 - The sync gateway excludes `/v1/advanced/*` from the safe market chain, and that firewall is preserved.
-- The analysis router chooses among several producers: engine first, then adapter, then the proxy fallbacks. The receipt therefore authenticates **the selected result after normalization and projection**, which is what the router returns.
-- There is no rerouting, no parallel or duplicate scoring request, and no change to producer selection.
+- The analysis router evaluates several candidates by payload quality; the direct engine is a fallback.
+- The existing candidate selection, quality comparison, tie-breaking and fallback behaviour are preserved. The receipt authenticates **the actual selected result after normalization and projection**, which is what the router returns.
+- There is no rerouting and no parallel or duplicate scoring request.
 
 ## 3. Execution evidence E1 to E4 (R2)
 
@@ -31,7 +32,7 @@ Production behaviour must be identical with the observability on or off. The wor
 | E1 | Worker, boot, deployment and execution continuity: instance id, worker pid, worker boot time, deployment commit (`RENDER_GIT_COMMIT`), and one worker for the whole batch. Health reads only corroborate this evidence; they never establish it |
 | E2 | The executing scorer's digest (SHA-256 of `core/scoring.py` as loaded) matches the registered baseline: scorer 5.12.0, commit `167307a7bf9a14ecbd9296a7e38221f14d6bde80` |
 | E3 | Each row records the canonical path taken, acquisition status, actual horizon, contributing factors, effective weights, penalties, fallback status, and the settlement pass that was published |
-| E4 | An authenticated batch receipt binds execution (E1), configuration (E2), inputs (section 4) and the delivered output (section 5) |
+| E4 | An authenticated batch receipt covers E1, E2 and E3, the effective-configuration and source-manifest digests, the UTC batch start and finish times, the inputs (section 4), every binding field of section 5 and the delivered output (section 5) |
 
 Further conditions:
 - **Frozen configuration.** The effective configuration and a source manifest are frozen. The manifest is an explicit allowlist of non-secret settings, each with its resolved default: `SCORING_*`, `TFB_SCORE_*`, flow, candle momentum, risk and confidence penalties, and settlement.
@@ -55,14 +56,16 @@ Further conditions:
 
 ## 5. The publication chain (R4)
 
-- **Binding.** Each receipt is bound to the run, attempt, workflow head, writer leg, recovery cycle, page, ordered request, batch and individual transport attempt. Each retry has its own receipt.
+- **Binding.** Each receipt is bound to the run, attempt, workflow head, writer leg, recovery cycle, page, ordered request digest, batch and individual transport attempt. Each retry has its own receipt.
+- **Attempts with no response.** A transport attempt that receives no response gets an explicit unsuccessful transport record on the sync side. A producer receipt is never manufactured for it.
 - **The winning row.** The winning row is tracked through retries, deduplication, restoration, quarantine, ranking and final publication.
 - **What the sync consumes.** The receipt's output digest covers what the sync actually consumes: the typed cells of `rows_matrix` and the headers, not only `row_objects`. A response whose `row_objects` and `rows_matrix` disagree fails verification. The reviewer reproduced exactly that case.
 - **Writer payload.** The final writer payload is reconciled with the existing typed RAW payload digest, `core/sheet_payload_digest.market_payload_evidence`. It is also reconciled with both independent B1 workbook reads.
 
 ## 6. Qualification stays separate (R5)
 
-- B1.1 may establish `scorer_verified`.
+- B1.1 may establish `scorer_verified`, and only with complete, unambiguous, verified receipt coverage of every published row on all four pages. Coverage is checked before duplicate reconciliation.
+- A cached score keeps its original scoring worker, code, configuration, inputs and published settlement pass. Missing or conflicting provenance on any row prevents verification.
 - `common_vintage_verified` stays NULL until B2.
 - `bound` stays FALSE throughout diagnostic operation.
 - Missing, conflicting, replayed or unverifiable evidence prevents qualification.
@@ -77,7 +80,7 @@ The ruling approves this design without a separate endpoint.
   - a canonical serialization;
   - a key identifier;
   - a unique nonce;
-  - the signed request context: run, attempt, page, batch ordinal and transport attempt.
+  - the signed content: E1 to E3, the effective-configuration and source-manifest digests, the UTC batch start and finish times, and the full request context of section 5 (run, attempt, workflow head, writer leg, recovery cycle, page, ordered request digest, batch and transport attempt).
 - **Signing.** HMAC-SHA256 is acceptable inside the trusted producer and sync boundary. Its verifier holds an equivalent signing capability. If producer-only authentication is ever required, asymmetric signing replaces it.
 - **Keys.** Replay protection is enforced and key access is restricted. The owner creates the signing secret in Render and in GitHub. Claude handles its name only, never its value.
 - **Where receipts go.** Receipts stay out of workbook cells, logs, error-body diagnostics and public workflow artifacts. Collection is restricted to trusted production targets.
@@ -96,7 +99,7 @@ The ruling approves this design without a separate endpoint.
 | Cache and concurrency | Cold, warm, restored and simultaneous callers keep their behaviour |
 | Failure injection | A missing receipt, a signing failure, corrupt authentication or a BigQuery outage leaves production unchanged |
 | Evidence integrity | Altered, duplicated, replayed, swapped or incomplete evidence fails qualification |
-| Timing | Latency and memory budgets declared in advance; timeout and partial-publication decisions unchanged |
+| Timing | Numerical latency and memory budgets, declared with a measured baseline before PR1 testing starts and added here by a dated amendment; timeout and partial-publication decisions unchanged |
 | Privacy | No receipt or secret leaks into logs, artifacts or sheets |
 
 The tests include:
