@@ -31,6 +31,16 @@ Always: the report (counts and statistics only) as JSON at --out. Symbols never 
 
 SWITCH: repository Variable TFB_PORTFOLIO_EVIDENCE=off reads nothing (default on).
 
+v1.0.3 (2026-12-19)  Before any forward activation (the scope ChatGPT approved on 19 Dec; the record stays held):
+                     (1) at a complete window the matched queue must be on record AT the terminal cutoff - a missing
+                     record withholds qualification instead of falling back to the end-of-run state; (2) one C-2
+                     place and one selection slot per verified issuer; (3) in the pre-open vintage a target decides
+                     only if the archive held it (its capture time) before the open; (4) every formation chooses and
+                     fills on its own frozen sector and issuer maps, never a later session's; (6) the forward record
+                     cannot be switched on while the config's exchange calendar ends before the last day it can need
+                     (2029-02-02; NYSE has published only 2026-2028). Item (5), the registered vetoes, awaits the
+                     reviewer's definition of the adverse comparison. The C-3 definition, arms, portfolio rules and
+                     thresholds are unchanged.
 v1.0.2 (2026-12-19)  ChatGPT's full-project review (19 Dec), P0 before any forward activation:
                      R1/R2 C-3 persistence counts the session's verified, effective-dated issuer (a renamed code keeps
                      it; a reassigned code never inherits another issuer's appearances); R3 once the fixed 104-week
@@ -51,6 +61,7 @@ from __future__ import annotations
 
 import argparse
 import bisect
+from collections import ChainMap
 import datetime as _dt
 import hashlib
 import json
@@ -60,7 +71,7 @@ import re
 import sys
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
 import archive_market_series as ams  # same folder: the BigQuery session
@@ -68,7 +79,7 @@ import archive_symbol_deep as asd    # same folder: table and load helpers
 import capture_safety as cs          # same folder: a query read in full
 import research_history as rh        # same folder: schema helper, env, where()
 
-__version__ = "1.0.2"
+__version__ = "1.0.3"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONFIG_PATH = ROOT / "config" / "portfolio_evidence_v1.json"
@@ -267,6 +278,22 @@ class Calendar:
         return _dt.datetime(d.year, d.month, d.day, 13 if day in self.early else 16, 0, tzinfo=NY).astimezone(UTC)
 
 
+def forward_calendar_need() -> str:
+    """1.0.3 (plan item 6): the last day the forward record can need: the Friday of its 104th formation week, plus
+    HOLD_FORMATIONS weeks for the last entries to be held to their exit, plus one week for that exit's opening
+    session. No date is inferred past the config's calendar."""
+    last_entry = _dt.date.fromisoformat(FORWARD_FROM) + _dt.timedelta(weeks=PROMOTION["forward_weeks"] - 1)
+    return (last_entry + _dt.timedelta(weeks=HOLD_FORMATIONS + 1)).isoformat()
+
+
+def check_forward_calendar(cal: Calendar, forward_enabled: bool) -> None:
+    """The forward record is never switched on with a calendar that ends before the day it can need (NYSE publishes
+    its calendar a few years ahead; on 19 Dec 2026 it covered 2026-2028). Activation stays held until it does."""
+    if forward_enabled and cal.last < forward_calendar_need():
+        raise Stop(f"the forward record needs the exchange calendar through {forward_calendar_need()}; "
+                   f"the config covers only to {cal.last}")
+
+
 def check_spy_calendar(spy_dates: Iterable[str], cal: Calendar, first: str) -> List[str]:
     """The sessions: SPY's bar dates, which must equal the exchange calendar from first to SPY's last bar."""
     have = sorted(d for d in set(spy_dates) if d >= first)
@@ -336,7 +363,7 @@ def assign(records: Iterable[Dict[str, Any]], sessions: Sequence[str], cal: Cale
         late[s] = late.get(s, 0) + (1 if is_late else 0)
         caps.setdefault(s, set()).add(t.isoformat())
         sym, rid = str(r["symbol"]).strip().upper(), str(r.get("record_id") or "")
-        up = record_upside(r, win[s][1])
+        up = record_upside(r, win[s][1], captured=vintage == "pre_open_snapshot")
         el = up is not None and str(r.get("conf") or "").upper() != "HIGH" and (_num(r.get("rel")) or 0.0) < 80.0
         cur = raw.setdefault(s, {}).get(sym)
         if cur is None or (t, rid) >= (cur["recorded_at"], cur["record_id"]):
@@ -354,21 +381,37 @@ def assign(records: Iterable[Dict[str, Any]], sessions: Sequence[str], cal: Cale
     return out, unused
 
 
-def record_upside(r: Dict[str, Any], cutoff: _dt.datetime) -> Optional[float]:
+def record_upside(r: Dict[str, Any], cutoff: _dt.datetime, captured: bool = False) -> Optional[float]:
     """C-2's analyst-target join, cut at the execution open: the first signal at or within 60 seconds after the record,
-    unless it is stamped at or after the cutoff; otherwise the latest signal in the three days before the record."""
-    if r.get("after_at") not in (None, "") and _ts(r["after_at"]) < cutoff and _num(r.get("after_upside")) is not None:
+    unless it is stamped at or after the cutoff; otherwise the latest signal in the three days before the record.
+    captured (1.0.3 plan item 3, the pre-open vintage of the forward record): a target also needs its archive capture
+    time, strictly before the cutoff - a target first obtained after the open, or never shown captured, decides
+    nothing."""
+    def held(side: str) -> bool:
+        if not captured:
+            return True
+        k = r.get(side + "_known_at")
+        return k not in (None, "") and _ts(k) < cutoff
+    if r.get("after_at") not in (None, "") and _ts(r["after_at"]) < cutoff and _num(r.get("after_upside")) is not None \
+            and held("after"):
         return _num(r["after_upside"])
-    if r.get("before_at") not in (None, "") and _num(r.get("before_upside")) is not None:
+    if r.get("before_at") not in (None, "") and _num(r.get("before_upside")) is not None and held("before"):
         return _num(r["before_upside"])
     return None
 
 
 def rank_c2(names: Dict[str, Dict[str, Any]]) -> None:
     """C-2 on one session's list: the eligible calls by target upside (highest first, then code); keep the first
-    ceil(n/2)."""
-    el = sorted((s for s, v in names.items() if v["eligible"] and v["upside"] is not None),
-                key=lambda s: (-names[s]["upside"], s))
+    ceil(n/2). 1.0.3 (plan item 2): one place per identity - where two codes carry one verified issuer, only the
+    first of them in that order is eligible, so a dual-listed issuer neither takes two places nor widens n. Without
+    a verified issuer (the history, and assign()'s first pass) every code is its own identity, as before."""
+    el, seen = [], set()
+    for s in sorted((s for s, v in names.items() if v["eligible"] and v["upside"] is not None),
+                    key=lambda s: (-names[s]["upside"], s)):
+        key = issuer_key(s, names[s])
+        if key not in seen:
+            seen.add(key)
+            el.append(s)
     keep = math.ceil(len(el) / 2)
     for v in names.values():
         v["c2_rank"], v["c2_keep"] = None, False
@@ -591,12 +634,17 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
             m_queue.append(("sell", iss, units, ef))
             meta[f]["matched_inconclusive"] = True
 
-    def fund(picks: Sequence[Tuple[str, float]], d: str, cash_now: float) -> List[Tuple[str, str, float, int, float]]:
-        """The picks that fill at this open, under the open's constraints: (code, issuer, price, shares, fee)."""
+    def maps_at(s: str) -> Tuple[Mapping[str, str], Mapping[str, str]]:
+        return session_maps(mem, s, sectors, issuers)
+
+    def fund(picks: Sequence[Tuple[str, float]], d: str, cash_now: float, sec_m: Mapping[str, str],
+             iss_m: Mapping[str, str]) -> List[Tuple[str, str, float, int, float]]:
+        """The picks that fill at this open, under the open's constraints: (code, issuer, price, shares, fee), with
+        the sector and issuer of the formation that chose them."""
         out, held, cash_left = [], set(pos), cash_now
         secs = [q["sector"] for q in pos.values()]
         for sym, budget in picks:
-            iss, sec, px = issuers.get(sym, sym), sectors.get(sym, "Unknown"), bars.open(sym, d)
+            iss, sec, px = iss_m.get(sym, sym), sec_m.get(sym, "Unknown"), bars.open(sym, d)
             if px is None:
                 continue
             if iss in held or (arm != "ew_universe" and (len(held) >= MAX_HOLDINGS or secs.count(sec) >= SECTOR_CAP)):
@@ -691,9 +739,10 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                     meta[f]["new"] = 1
             else:
                 plan = pending.pop(d, {"picks": [], "shadow": None})
-                fills = fund(plan["picks"], d, cash)
+                sec_f, iss_f = maps_at(f)                                          # the choosing formation's maps
+                fills = fund(plan["picks"], d, cash, sec_f, iss_f)
                 if plan["shadow"] is not None:                                     # C-3: the same book, C-2's list
-                    meta[f]["differs"] = {x[1] for x in fills} != {x[1] for x in fund(plan["shadow"], d, cash)}
+                    meta[f]["differs"] = {x[1] for x in fills} != {x[1] for x in fund(plan["shadow"], d, cash, sec_f, iss_f)}
                 fl["unfilled"] += sum(1 for sym, _ in plan["picks"] if bars.open(sym, d) is None)
                 fl["dropped"] += len(plan["picks"]) - len(fills) - sum(1 for sym, _ in plan["picks"] if bars.open(sym, d) is None)
                 k = order.index(f)
@@ -706,7 +755,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                         m_cash -= n * px + ef
                     else:
                         m_queue.append(("buy", iss, n * px, ef))
-                    pos[iss] = {"arm": arm, "symbol": sym, "issuer": iss, "sector": sectors.get(sym, "Unknown"), "formation": f,
+                    pos[iss] = {"arm": arm, "symbol": sym, "issuer": iss, "sector": sec_f.get(sym, "Unknown"), "formation": f,
                                 "entry_date": d, "entry_price": px, "shares": n, "entry_fee": ef, "dividends": 0.0,
                                 "exit_exec": exit_exec, "missing": 0, "state": "normal", "last_px": px, "mark": None,
                                 "m_units": units, "val_px": px}
@@ -777,8 +826,9 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                 pending[ex] = {"picks": [], "shadow": None}
                 continue
             held = set(pos)                                                      # held at the formation: never re-bought
+            sec_d, iss_d = maps_at(d)
             if arm == "ew_universe":
-                picks = [s for s in cand if issuers.get(s, s) not in held]
+                picks = [s for s in cand if iss_d.get(s, s) not in held]
                 pending[ex] = {"picks": [(s, w * SLOT * NEW_PER_FORMATION / len(picks)) for s in picks], "shadow": None}
                 continue
             staying = [p for p in pos.values() if p["exit_exec"] is None or p["exit_exec"] > ex]
@@ -786,8 +836,8 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
             if arm == "c3":
                 c2 = candidates("c2", d, sessions, mem, regime)
                 if c2 is not None:
-                    shadow = [(s, w * SLOT) for s in choose(c2, held, staying, sectors, issuers)]
-            pending[ex] = {"picks": [(s, w * SLOT) for s in choose(cand, held, staying, sectors, issuers)], "shadow": shadow}
+                    shadow = [(s, w * SLOT) for s in choose(c2, held, staying, sec_d, iss_d)]
+            pending[ex] = {"picks": [(s, w * SLOT) for s in choose(cand, held, staying, sec_d, iss_d)], "shadow": shadow}
     for p in pos.values():
         res["trades"].append({k: v for k, v in p.items() if k not in _HIDDEN}
                              | {"exit_date": None, "exit_price": None, "exit_fee": None,
@@ -803,20 +853,32 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
     return res
 
 
+def session_maps(mem: Dict[str, Dict[str, Any]], s: str, sectors: Mapping[str, str],
+                 issuers: Mapping[str, str]) -> Tuple[Mapping[str, str], Mapping[str, str]]:
+    """1.0.3 (plan item 4): the sector and issuer maps as the session s recorded them (its frozen names carry both),
+    over the period's fallback; never a later session's. The history's names carry neither, so it is unchanged."""
+    names = (mem.get(s) or {}).get("names") or {}
+    return (ChainMap({c: v["sector"] for c, v in names.items() if v.get("sector")}, sectors),   # type: ignore[arg-type]
+            ChainMap({c: v["issuer"] for c, v in names.items() if v.get("issuer")}, issuers))   # type: ignore[arg-type]
+
+
 def choose(cand: Sequence[str], held: Set[str], staying: Sequence[Dict[str, Any]], sectors: Dict[str, str],
            issuers: Dict[str, str]) -> List[str]:
-    """The funded picks of a list at a formation close: in its order, skipping issuers held at the formation, a
-    second new name in one sector and a sector at its cap of two; at most two new names and eight holdings."""
+    """The funded picks of a list at a formation close: in its order, skipping issuers held at the formation, an
+    issuer already chosen at this formation (1.0.3: two codes of one issuer never take two slots), a second new name
+    in one sector and a sector at its cap of two; at most two new names and eight holdings."""
     chosen: List[str] = []
     new_secs: Set[str] = set()
+    new_iss: Set[str] = set()
     for s in cand:
         if len(chosen) == NEW_PER_FORMATION or len(staying) + len(chosen) >= MAX_HOLDINGS:
             break
-        sec = sectors.get(s, "Unknown")
-        if issuers.get(s, s) in held or sec in new_secs or sum(1 for p in staying if p["sector"] == sec) >= SECTOR_CAP:
+        sec, iss = sectors.get(s, "Unknown"), issuers.get(s, s)
+        if iss in held or iss in new_iss or sec in new_secs or sum(1 for p in staying if p["sector"] == sec) >= SECTOR_CAP:
             continue
         chosen.append(s)
         new_secs.add(sec)
+        new_iss.add(iss)
     return chosen
 
 
@@ -889,9 +951,11 @@ def compounded(rs: Iterable[float]) -> float:
 
 
 def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, Any]]], c3_completed: int, differ: int,
-            dd3: float, dd3m: float, bootstrap: bool = True, matched_min: float = CAPITAL, unresolved_at_end: int = 0) -> Dict[str, Any]:
+            dd3: float, dd3m: float, bootstrap: bool = True, matched_min: float = CAPITAL,
+            unresolved_at_end: Optional[int] = 0) -> Dict[str, Any]:
     """The primary comparisons on exactly the first forward_weeks weeks: C-3 against C-2 and against its matched
-    book. c3 and c2 hold the weekly rows by cost level ('base', 'stress'). Unrounded throughout."""
+    book. c3 and c2 hold the weekly rows by cost level ('base', 'stress'). Unrounded throughout. unresolved_at_end
+    None (1.0.3): the matched queue at the terminal cutoff is not on record, so nothing matched can qualify."""
     need = PROMOTION["forward_weeks"]
     b3, s3 = c3["base"][:need], c3["stress"][:need]
     b2 = {w["formation"]: w for w in c2["base"]}
@@ -907,7 +971,7 @@ def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, An
         "stress_advantage_vs_c2": compounded(w["ret"] for w in s3) - compounded(s2[w["formation"]]["ret"] for w in s3 if w["formation"] in s2),
         "stress_advantage_vs_matched": compounded(w["ret"] for w in s3) - compounded(w["matched_ret"] for w in s3),
         "max_drawdown": dd3, "matched_max_drawdown": dd3m}
-    matched_ok = out["matched_unresolved_weeks"] == 0 and unresolved_at_end == 0
+    matched_ok = out["matched_unresolved_weeks"] == 0 and unresolved_at_end == 0     # None: unknown, withheld
     if not matched_ok:                                                             # nothing that leans on an unresolved SPY leg
         for k in ("mean_vs_matched", "nw_t_vs_matched", "stress_advantage_vs_matched", "matched_max_drawdown"):
             out[k] = None
@@ -943,7 +1007,8 @@ def _sym_ok(col: str) -> str:
 def sql_records(p: str, d: str, since: str) -> str:
     """Each US one-month buy record at its first appearance in the archive (its fields as first captured), with the
     analyst targets C-2 joins to it: the first signal within 60 seconds after it and the latest in the 3 days before,
-    each signal read from raw signal_history at its earliest version (before a missing target is filtered)."""
+    each signal read from raw signal_history at its earliest version (before a missing target is filtered), with the
+    instant the archive first held that version (after_known_at, before_known_at; 1.0.3 plan item 3)."""
     return f"""WITH snaps AS (SELECT snapshot_date, captured_at, row_num, cells FROM `{p}.{d}.performance_log`
                 WHERE snapshot_date >= DATE_SUB(DATE '{since}', INTERVAL 7 DAY)),
 hdr AS (SELECT snapshot_date, row_num AS hrow, cells AS h FROM snaps WHERE 'Record ID' IN UNNEST(cells) AND 'Symbol' IN UNNEST(cells)
@@ -966,22 +1031,24 @@ sig_x AS (SELECT r.captured_at, r.row_num, `{p}.{d}.f_cell`(h, r.cells, 'Snapsho
                  UPPER(TRIM(`{p}.{d}.f_cell`(h, r.cells, 'Symbol'))) AS symbol,
                  `{p}.{d}.f_num`(`{p}.{d}.f_cell`(h, r.cells, 'Price')) AS price, `{p}.{d}.f_num`(`{p}.{d}.f_cell`(h, r.cells, 'Target Price')) AS target
           FROM sig_raw AS r JOIN sig_hdr USING (snapshot_date) WHERE r.row_num > 1),
-sig AS (SELECT symbol, recorded_at, target_upside_pp FROM (
-          SELECT symbol, recorded_at, ROUND((SAFE_DIVIDE(target, price) - 1) * 100, 4) AS target_upside_pp FROM sig_x
+sig AS (SELECT symbol, recorded_at, captured_at, target_upside_pp FROM (
+          SELECT symbol, recorded_at, captured_at, ROUND((SAFE_DIVIDE(target, price) - 1) * 100, 4) AS target_upside_pp FROM sig_x
           WHERE symbol IS NOT NULL AND recorded_at >= TIMESTAMP_SUB(TIMESTAMP('{since}'), INTERVAL 4 DAY)
           QUALIFY ROW_NUMBER() OVER (PARTITION BY IFNULL(sid, CONCAT(symbol, '|', IFNULL(skey, ''), '|', IFNULL(CAST(recorded_at AS STRING), '')))
                                      ORDER BY captured_at, row_num) = 1)
         WHERE target_upside_pp IS NOT NULL),
-after AS (SELECT r.record_id, s.recorded_at AS t, s.target_upside_pp AS u FROM rec AS r JOIN sig AS s
+after AS (SELECT r.record_id, s.recorded_at AS t, s.captured_at AS k, s.target_upside_pp AS u FROM rec AS r JOIN sig AS s
           ON s.symbol = r.symbol AND s.recorded_at >= r.recorded_at AND s.recorded_at <= TIMESTAMP_ADD(r.recorded_at, INTERVAL 60 SECOND)
           QUALIFY ROW_NUMBER() OVER (PARTITION BY r.record_id ORDER BY s.recorded_at) = 1),
-before AS (SELECT r.record_id, s.recorded_at AS t, s.target_upside_pp AS u FROM rec AS r JOIN sig AS s
+before AS (SELECT r.record_id, s.recorded_at AS t, s.captured_at AS k, s.target_upside_pp AS u FROM rec AS r JOIN sig AS s
            ON s.symbol = r.symbol AND s.recorded_at < r.recorded_at AND s.recorded_at >= TIMESTAMP_SUB(r.recorded_at, INTERVAL 3 DAY)
            QUALIFY ROW_NUMBER() OVER (PARTITION BY r.record_id ORDER BY s.recorded_at DESC) = 1)
 SELECT r.record_id, r.symbol, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.recorded_at, 'UTC') AS recorded_at,
        FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.captured_at, 'UTC') AS known_at, r.conf, r.rel,
        FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', a.t, 'UTC') AS after_at, a.u AS after_upside,
-       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', b.t, 'UTC') AS before_at, b.u AS before_upside
+       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', a.k, 'UTC') AS after_known_at,
+       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', b.t, 'UTC') AS before_at, b.u AS before_upside,
+       FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', b.k, 'UTC') AS before_known_at
 FROM rec AS r LEFT JOIN after AS a USING (record_id) LEFT JOIN before AS b USING (record_id)"""
 
 
@@ -1105,6 +1172,7 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
             for sym, v in live[s]["names"].items():
                 iss, basis = issuer_of(sym, s, episodes)
                 names[sym] = dict(v, sector=sectors.get(sym) or "Unknown", issuer=iss, issuer_basis=basis)
+            rank_c2(names)                                     # 1.0.3: C-2 again, now one place per verified issuer
             new_frozen[s] = {"captures": live[s]["captures"], "names": names, "regime": regime_live.get(s), "late": live[s]["late"]}
     mem: Dict[str, Dict[str, Any]] = {s: live[s] for s in sessions if s < FREEZE_FROM and s in live}
     mem.update({s: v for s, v in list(frozen.items()) + list(new_frozen.items()) if s in set(sessions)})
@@ -1245,8 +1313,10 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
                      and str(x.get("exit_date") or "") <= last_day}
         differ = sum(1 for f in within if b3["meta"].get(f, {}).get("differs") and not b3["meta"][f].get("inconclusive"))
         matched = [d["matched_wealth"] for d in days3 if d["matched_wealth"] is not None]
+        # 1.0.3 (plan item 1): at a complete window the queue must be known AT the cutoff; a missing record of it
+        # withholds qualification instead of falling back to the end-of-run state
         queued = b3["flags"].get("matched_unresolved_at_end", 0) if cutoff is None else \
-            b3.get("queued_at", {}).get(cutoff, b3["flags"].get("matched_unresolved_at_end", 0))
+            b3.get("queued_at", {}).get(cutoff)
         p["c3_vs_c2"] = reading({"base": wk["c3"]["base"], "stress": wk["c3"]["stress"]},
                                 {"base": wk["c2"]["base"], "stress": wk["c2"]["stress"]}, len(completed), differ,
                                 max_drawdown([d["wealth"] for d in days3]), max_drawdown(matched),
@@ -1369,6 +1439,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         cal = Calendar.from_config(cfg)
         vintage = cfg["captures"]["vintage_rule"]
         forward_enabled = bool((cfg.get("periods") or {}).get("forward_enabled"))
+        check_forward_calendar(cal, forward_enabled)
         session = session if session is not None else ams.make_session()
         query = lambda sql: cs.query_all(session, project, location, sql, label=QUERY_LABEL)  # noqa: E731
         present = lambda t: cs.table_present(session, project, dataset, t)  # noqa: E731
