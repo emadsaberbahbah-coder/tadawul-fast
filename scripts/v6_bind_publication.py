@@ -74,7 +74,12 @@ WRITTEN = ("OK", "PARTIAL_FRESH")          # the sync wrote the page (PARTIAL_FR
 # R2 (review of d0b4c415): the writer leg of each market page (daily_sync.yml's matrix)
 WRITER_OF = {"Commodities_FX": "core-pages", "Market_Leaders": "core-pages", "Global_Markets": "global-markets",
              "Mutual_Funds": "mutual-funds"}
-REQUIRED_HEADERS = ("Symbol", "Asset Class")
+# round 3 R1: two vocabularies. A page's own _Status row (column C) reads SUCCESS when the producer wrote it
+# (run_dashboard_sync._status_stamp_row); the L:M feed line reads OK (or PARTIAL_FRESH, coverage under its min).
+PAGE_WRITTEN = ("SUCCESS", "OK", "PARTIAL_FRESH")
+# round 3 R3: every header the diagnostics read must be there exactly once
+REQUIRED_HEADERS = ("Symbol", "Asset Class", "Overall Score", "Scoring Schema Version", "Scoring Reco Source",
+                    "Last Updated (UTC)", "Warnings")
 STRICT_STAMP = re.compile(r"\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}")
 ANY_STAMP = re.compile(r"\d{4}-\d{2}-\d{2}")
 SWEEP_GAP_S = 60
@@ -145,6 +150,18 @@ def sha(value: Any) -> str:
 
 def stamp(t: Optional[_dt.datetime]) -> Optional[str]:
     return t.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ") if t else None
+
+
+def strict_time(text: Any) -> Optional[_dt.datetime]:
+    """Round 3 R2: 'YYYY-MM-DD HH:MM:SS+HH:MM' only, its offset validated BEFORE conversion (fromisoformat turns
+    +02:60 into +03:00)."""
+    t = str(text or "").strip()
+    if not STRICT_STAMP.fullmatch(t):
+        return None
+    oh, om = int(t[-5:-3]), int(t[-2:])
+    if oh > 14 or om > 59:
+        return None
+    return parse_time(t)
 
 
 def parse_time(v: Any, tz: _dt.tzinfo = UTC) -> Optional[_dt.datetime]:
@@ -276,7 +293,7 @@ def feed_lines(key_grid: Any) -> Dict[str, Dict[str, Any]]:
         parts = [p.strip() for p in hits[0].split("|")]
         stamps = [p for p in parts if ANY_STAMP.search(p)]
         strict = len(parts) >= 3 and len(stamps) == 1 and STRICT_STAMP.fullmatch(parts[-1]) is not None
-        at = parse_time(parts[-1]) if strict else None             # R3: one explicit-offset stamp, last
+        at = strict_time(parts[-1]) if strict else None            # R3: one explicit-offset stamp, last
         out[page] = {"state": parts[0].upper() if parts else None, "run": release._single_run(hits[0]),
                      "at": at, "why": None if strict else "stamp", "text": hits[0]}
     return out
@@ -293,14 +310,21 @@ def page_messages(status_grid: Any) -> Dict[str, Dict[str, Any]]:
             continue
         r = hits[0]
         stamp_text = str(r[1]).strip()
-        try:
-            rows = int(str(r[6]).strip())
-        except ValueError:
-            rows = None
+        rows = _int(r[6])
+        if len(r) < 8:
+            out[page] = {"ok": False, "why": "page row too short"}
+            continue
         out[page] = {"ok": True, "status": str(r[2]).strip().upper(), "run": release._single_run(str(r[3])),
-                     "at": parse_time(stamp_text) if STRICT_STAMP.fullmatch(stamp_text) else None, "rows": rows,
+                     "at": strict_time(stamp_text), "rows": rows, "columns": _int(r[7]),
                      "text": encoded([str(c) for c in r[:10]]).decode()}
     return out
+
+
+def _int(v: Any) -> Optional[int]:
+    try:
+        return int(str(v).strip())
+    except ValueError:
+        return None
 
 
 def publication(source: str, grids: Dict[str, Any]) -> Dict[str, Any]:
@@ -311,9 +335,10 @@ def publication(source: str, grids: Dict[str, Any]) -> Dict[str, Any]:
                                     cs_slice(grids["Top_10_Investments"], 1, 2, 3))
     feeds = feed_lines(key)
     msgs = page_messages(grids["_Status"])
-    cockpit_ok = all(awaiter.surface_receipt(grids[t]).get("state") == "OK" for t in ("Portfolio_Decision",
-                                                                                     "Top_10_Investments"))
+    cockpits = {t: awaiter.surface_receipt(grids[t]) for t in ("Portfolio_Decision", "Top_10_Investments")}
+    cockpit_ok = all(c.get("state") == "OK" for c in cockpits.values())
     out = {"receipts": verdict.get("reason"), "feeds": feeds, "messages": msgs, "state": "wait",
+           "cockpit_at": {t: parse_time(c.get("run_riyadh"), ZoneInfo("Asia/Riyadh")) for t, c in cockpits.items()},
            "reason": "receipts_pending",
            "evidence": sha([[f.get("text") for _p, f in sorted(feeds.items())],
                             [m.get("text") for _p, m in sorted(msgs.items())]])}
@@ -322,7 +347,7 @@ def publication(source: str, grids: Dict[str, Any]) -> Dict[str, Any]:
         out.update(state="superseded", reason="a newer run is published")
         return out
     bad = [p for p, f in feeds.items() if f["state"] not in WRITTEN or f["run"] != source or f["at"] is None]
-    bad += [p for p, m in msgs.items() if not m["ok"] or m["status"] not in WRITTEN or m["run"] != source
+    bad += [p for p, m in msgs.items() if not m["ok"] or m["status"] not in PAGE_WRITTEN or m["run"] != source
             or m["at"] is None or not m["rows"] or m["rows"] < 1]
     bad = sorted(set(bad))
     if not cockpit_ok:
@@ -498,13 +523,16 @@ def bind(source: str, attempt: Optional[int], *, trigger: str, provenance: Calla
             raise NotBound("unstable", "pages changed between the two reads: " + ",".join(unstable))
         rows: List[Dict[str, Any]] = []
         for i, page in enumerate(PAGES, 1):
-            complete(page, reads[0][page][0], after["messages"][page]["rows"])
+            complete(page, reads[0][page][0], after["messages"][page]["rows"], after["messages"][page]["columns"])
             rows += page_rows(page, reads[0][page][0], i)
         rec = reconcile(rows)
         published = {p: after["feeds"][p]["at"] for p in PAGES}
         res["publication_at"] = max(t for t in published.values() if t is not None)
         res["rows"] = rows
-        res["evidence"].update(receipts=after["receipts"], feeds=_feed_view(after["feeds"]), reconcile=rec)
+        res["evidence"].update(receipts=after["receipts"], feeds=_feed_view(after["feeds"]), reconcile=rec,
+                               publication_sha256=after["evidence"],
+                               writers={leg: [stamp(a), stamp(b)] for leg, (a, b) in sorted(ident["writers"].items())},
+                               cockpits={t: stamp(c) for t, c in sorted(after["cockpit_at"].items())})
         res["diagnostics"] = diagnostics(rows, started=ident["started_at"], close=res["formation_close"],
                                          published=published, deadline=res["deadline"], bound_at=now())
         res["publication_verified"] = True
@@ -532,7 +560,13 @@ def _same(source: str, before: Dict[str, Any], read: Callable[[str], list], infl
 
 def in_attempt(pub: Dict[str, Any], ident: Dict[str, Any], now_: _dt.datetime) -> None:
     """R3: every page's stamps (feed line and page row) fall inside its writer leg of this attempt, never later
-    than now."""
+    than now. Round 3 R2: both cockpits rendered within this attempt (after its first writer started), so a rerun
+    cannot inherit yesterday's receipts for the same run id."""
+    first = min(a for a, _b in ident["writers"].values())
+    for tab, t in pub["cockpit_at"].items():
+        if t is None or not (first <= t <= now_):
+            raise NotBound("ambiguous_attempt" if ident["attempt"] > 1 else "unpublished",
+                           f"{tab}: its render is not this attempt's")
     for page in PAGES:
         a, b = ident["writers"][WRITER_OF[page]]
         for t in (pub["feeds"][page]["at"], pub["messages"][page]["at"]):
@@ -540,12 +574,14 @@ def in_attempt(pub: Dict[str, Any], ident: Dict[str, Any], now_: _dt.datetime) -
                 raise NotBound("unpublished", f"{page}: a stamp outside its writer's interval")
 
 
-def complete(page: str, grid: Sequence[Sequence[Any]], published: Optional[int]) -> None:
+def complete(page: str, grid: Sequence[Sequence[Any]], published: Optional[int], width: Optional[int] = None) -> None:
     """R4: a page is complete only with each required header exactly once and as many data rows as _Status says
     the sync published. Two identical incomplete reads prove nothing."""
     if not grid:
         raise NotBound("unpublished", f"{page}: empty")
     header = [str(c).strip() for c in grid[0]]
+    if not width or len(grid[0]) != width:
+        raise NotBound("unpublished", f"{page}: the header is not the {width} columns the sync published")
     for h in REQUIRED_HEADERS:
         if header.count(h) != 1:
             raise NotBound("unpublished", f"{page}: header {h!r} is not there exactly once")

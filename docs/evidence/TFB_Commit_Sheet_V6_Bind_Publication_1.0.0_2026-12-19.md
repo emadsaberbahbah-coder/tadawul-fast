@@ -75,3 +75,16 @@ The reviewer's regression file `tests/test_v6_bind_publication_review_d0b4c415.p
 | R6, operations | The listing pages back 30 hours, at most 10 pages of 100. `writer_active` and `read_failed` stay eligible for retry. Catch-up bindings do not wait, and the whole run keeps a 45-minute budget inside its 60-minute job. An unexpected exception logs only its type. |
 
 Own tests have grown to 62 test cases. Mutations of the round-2 guards were checked: all are killed except `a <= b` on a writer interval, which the stamp-in-interval check already covers.
+
+## Review of e3543e8d (ChatGPT): HOLD R1–R4, fixed
+
+The reviewer's regression file `tests/test_v6_bind_publication_review_e3543e8d.py` (SHA-256 `950e1891cee549d2d05c470ddf79a4a385d74a6a71407bef821f5fc006ab0768`) is added unchanged. It builds its `_Status` rows with the producer's own `_status_stamp_row` and `_uv_page_state`. It had 10 failures and 5 passes; all 15 now pass.
+
+| Ruling | Fix |
+|---|---|
+| R1, producer vocabulary | A page's own `_Status` row (column C) is accepted as SUCCESS, which the producer writes, or OK or PARTIAL_FRESH. The feed line keeps its own vocabulary: OK or PARTIAL_FRESH only, so SUCCESS in a feed line is refused. Failed, skipped and unproven are refused in both. |
+| R2, clocks | Every stamp must match the strict format, and its offset is checked before conversion: hours up to 14, minutes up to 59, so `+02:60` is refused. Both cockpits' render times (Riyadh) must fall between the first writer's start and now. Otherwise the result is `ambiguous_attempt` on a rerun and `unpublished` on a first attempt, so a rerun cannot inherit yesterday's cockpit for the same run id. |
+| R3, completeness | The header must be exactly as wide as `_Status` column H says the sync published. Symbol, Asset Class, Overall Score, Scoring Schema Version, Scoring Reco Source, Last Updated (UTC) and Warnings must each appear exactly once. A data row may still omit trailing blanks. |
+| R4, manifest | The manifest now holds the publication evidence digest, the verified writer interval of each leg and both cockpit render times. A different feed line, page message or writer interval gives a different manifest; identical evidence and clocks give an identical one. |
+
+Own tests have grown to 79 test cases. Each round-3 guard was mutated and every mutation is killed.

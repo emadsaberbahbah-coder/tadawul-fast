@@ -6,6 +6,7 @@
 #
 # v1.1.207: run tests/test_v6_bind_publication.py and the outside review's
 # regression file tests/test_v6_bind_publication_review_d0b4c415.py (unchanged)
+# and, from round 3, tests/test_v6_bind_publication_review_e3543e8d.py (unchanged)
 # with the research suites:
 # scripts/v6_bind_publication.py 1.0.0 (B1 of the score v6 readiness work,
 # diagnostic only, off by default) records which production sync published
@@ -2239,6 +2240,7 @@ jobs:
             tests/test_portfolio_evidence_review_8eea6f2d.py \
             tests/test_v6_bind_publication.py \
             tests/test_v6_bind_publication_review_d0b4c415.py \
+            tests/test_v6_bind_publication_review_e3543e8d.py \
             tests/test_paper_recommendations.py \
             tests/test_paper_recommendations_review.py \
             tests/test_paper_lifecycle_45b.py \

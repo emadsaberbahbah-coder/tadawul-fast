@@ -71,10 +71,18 @@ def pages():
             "Mutual_Funds": [HEADER, row("ZQFND.US", "MUTUALFUND")]}
 
 
+def pf_g(receipt):
+    return ar.surface("MY PORTFOLIO - DECISION", "Last run 2026-12-18 07:25:00 | status: ok | holdings 10", receipt)
+
+
+def t10_g(receipt):
+    return ar.surface("TOP 10 INVESTMENTS - DECISION", "Last run 2026-12-18 07:26:00 | status: ok | pool", receipt)
+
+
 class World:
     def __init__(self):
-        self.grids = {"_Status": status(), "Portfolio_Decision": ar.pf(ar.verified(SRC)),
-                      "Top_10_Investments": ar.t10(ar.verified(SRC)), **pages()}
+        self.grids = {"_Status": status(), "Portfolio_Decision": pf_g(ar.verified(SRC)),
+                      "Top_10_Investments": t10_g(ar.verified(SRC)), **pages()}
         self.t = START + dt.timedelta(hours=1, minutes=30)
         self.prov = [prov()]
         self.busy = []
@@ -158,7 +166,7 @@ def test_a_newer_run_supersedes():
 
 def test_pending_receipts_wait_then_end_unpublished_without_reading_pages():
     w = World()
-    w.grids["Top_10_Investments"] = ar.t10(ar.verified(str(int(SRC) - 1)))
+    w.grids["Top_10_Investments"] = t10_g(ar.verified(str(int(SRC) - 1)))
     res = bind(w, wait_s=300)
     assert res["reason"] == "unpublished" and res["publication_verified"] is False
     assert not any(t in vb.PAGES for t in w.reads)
@@ -185,7 +193,7 @@ def test_a_missing_or_duplicated_feed_line_is_not_published():
 def test_publication_that_appears_during_the_wait_is_accepted():
     w = World()
     good = w.grids["Top_10_Investments"]
-    w.grids["Top_10_Investments"] = ar.t10(ar.verified(str(int(SRC) - 1)))
+    w.grids["Top_10_Investments"] = t10_g(ar.verified(str(int(SRC) - 1)))
 
     def later(world, tab):
         if world.t > START + dt.timedelta(hours=1, minutes=33):
@@ -610,3 +618,53 @@ def test_the_catch_up_retries_transient_failures_and_does_not_wait(monkeypatch, 
     assert vb.main(["--trigger", "schedule", "--write", "--out", str(tmp_path / "o.json")], session=object(),
                    deps=deps) == 0
     assert waits == [0] and "reason NOT IN ('writer_active', 'read_failed')" in sqls[0]
+
+
+# --------------------------------------------------------------------------- round 3 of the review (own)
+@pytest.mark.parametrize("text,ok", [("2026-12-18 07:14:00+03:00", True), ("2026-12-18 07:14:00+02:60", False),
+                                     ("2026-12-18 07:14:00+15:00", False), ("2026-12-18 07:14:00-05:00", True),
+                                     ("2026-12-18T07:14:00+03:00", False), ("2026-12-18 07:14+03:00", False)])
+def test_strict_time(text, ok):
+    assert (vb.strict_time(text) is not None) is ok
+
+
+@pytest.mark.parametrize("col_c,ok", [("SUCCESS", True), ("OK", True), ("PARTIAL_FRESH", True), ("SKIPPED", False),
+                                      ("FAILED", False), ("UNPROVEN", False)])
+def test_a_page_row_status_uses_the_producers_own_vocabulary(col_c, ok):
+    w = World()
+    next(x for x in w.grids["_Status"] if x[0] == "Mutual_Funds")[2] = col_c
+    assert (bind(w, wait_s=60)["publication_verified"] is True) is ok
+
+
+@pytest.mark.parametrize("when", ["2026-12-18 06:20:00", "2026-12-18 09:00:00"])    # before the writers; future
+def test_a_cockpit_rendered_outside_the_attempt_is_not_this_runs(when):
+    w = World()
+    w.grids["Portfolio_Decision"] = ar.surface("MY PORTFOLIO - DECISION", f"Last run {when} | status: ok",
+                                               ar.verified(SRC))
+    assert bind(w)["reason"] == "unpublished"
+
+
+def test_the_header_must_be_as_wide_as_the_sync_published():
+    w = World()
+    w.grids["Global_Markets"][0] = w.grids["Global_Markets"][0] + ["Extra"]
+    assert bind(w)["reason"] == "unpublished"
+
+
+def test_the_manifest_commits_to_the_publication_evidence_and_writers():
+    w = World()
+    res = bind(w)
+    m = json.loads(vb.rows_of(res, code_sha="c" * 40, recorded=w.now())[vb.TABLE_RUNS][0]["manifest"])
+    ev = m["evidence"]
+    assert len(ev["publication_sha256"]) == 64 and set(ev["writers"]) == {"core-pages", "global-markets", "mutual-funds"}
+    assert set(ev["cockpits"]) == {"Portfolio_Decision", "Top_10_Investments"}
+
+
+def test_on_a_rerun_an_earlier_cockpit_render_is_ambiguous_not_unpublished():
+    w = World()
+    w.prov = [prov(run_attempt=2)]
+    assert bind(w, attempt=2)["publication_verified"] is True                     # control: rendered this attempt
+    w = World()
+    w.prov = [prov(run_attempt=2)]
+    w.grids["Top_10_Investments"] = ar.surface("TOP 10 INVESTMENTS - DECISION",
+                                               "Last run 2026-12-17 07:26:00 | status: ok", ar.verified(SRC))
+    assert bind(w, attempt=2)["reason"] == "ambiguous_attempt"
