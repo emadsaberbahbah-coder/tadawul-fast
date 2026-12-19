@@ -545,7 +545,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-18 (new script, pinned on arrival): catalyst programme step 2 - the provider's earnings calendar archived
     # as it arrived, twice a day, so a pre-release consensus can be proven later (config/research_catalysts_v1.json
     # 1.0.0, Q1). Data only: it ranks nothing, measures no return, reads no live decision and changes none.
-    ("research_consensus", "1.0.0", "research consensus"),
+    ("research_consensus", "1.0.1", "research consensus"),
     # 2026-12-18 (new script, pinned on arrival): news programme N9 step 2 - the provider's news for every bound US
     # common stock of tier 1, every day, metadata only (config/research_news_v1.json 1.0.0 and the source
     # registry, versioned: 1.0.0 then 1.1.0, each frozen and pinned in REGISTRY_HISTORY). Data only: no score, no

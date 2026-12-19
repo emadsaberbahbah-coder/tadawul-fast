@@ -2,7 +2,7 @@
 # scripts/research_consensus.py
 """
 ================================================================================
-TFB Research Consensus - v1.0.0 (catalyst programme, step 2: prospective consensus archiving)
+TFB Research Consensus - v1.0.1 (catalyst programme, step 2: prospective consensus archiving)
 ================================================================================
 WHY: config/research_catalysts_v1.json 1.0.0 (frozen, SHA-256 pinned below), hypothesis E1 and ruling Q1: an
   earnings surprise counts only against a PROVABLE pre-release consensus - "our own archived snapshot captured before
@@ -18,8 +18,9 @@ WHAT: one request a run to the provider's earnings calendar for a window of repo
       every field as the provider gave it: numbers as their exact JSON text, null as NULL, never converted;
     - research_consensus_runs: one row a run, written last and read back, carrying the row counts and digests of
       the other two as read back - including a run whose answer was refused, so collection failures are on record.
-  An answer is accepted only as a complete HTTP 200 (no Content-Range; exactly one Content-Length equal to the bytes
-  read and no Transfer-Encoding; nothing raised, the exit included), that does not carry the credential in any form
+  An answer is accepted only as a complete HTTP 200 (no Content-Range; EITHER exactly one Content-Length equal to the
+  bytes read and no Transfer-Encoding, OR - since 1.0.1 - one chunked transfer whose framing is proven exactly on the
+  wire bytes, with no Content-Length; nothing raised, the exit included), that does not carry the credential in any form
   (raw or URL-decoded, in the bytes or in the one strict decode ingestion uses), and is UTF-8 JSON with no member named twice at any depth, whose top level is an
   object with the window asked (from/to) and an earnings list of objects. A record without a code, with a padded
   code, or without an ASCII YYYY-MM-DD report date naming a real day is counted as malformed and kept only in the
@@ -27,6 +28,13 @@ WHAT: one request a run to the provider's earnings calendar for a window of repo
   one strict decode shared by scan and projection, R2 Content-Length only, exits, timing, repeated members and dates,
   R3 NULL kept apart from empty text, every field required, the run id checked, and the bytes unpacked from the one
   checked read).
+1.0.1: the first scheduled run (18 Dec) was refused three times as "not a complete HTTP 200" although each answer was
+  an HTTP 200, most likely because the provider sends this calendar chunked, without a Content-Length. A chunked
+  transfer is now accepted only when its framing is proven on the wire bytes themselves (dechunk(): bare-hex sizes,
+  exact CRLFs, the last chunk, well-formed trailers, the empty line and nothing after) - http.client's own decoding
+  accepts a truncated or malformed end (review of 20d99556, R2), so it is bypassed. Two framings, any other transfer
+  coding, a Content-Range or an oversize answer are still refused. Each attempt now also records why a 200 was
+  refused (`why`: framing, chunks, partial, oversize, status or error) - a word, never a header value.
 NOT DONE HERE: nothing decides whether a snapshot preceded a release - that needs the release's own time (the EDGAR
   acceptance of the 8-K, the issuer's release) and is the event study's step under the C7 protocol. No basis (GAAP
   or adjusted), fiscal period or currency is inferred: the provider's fields are kept as they are. Nothing is ranked,
@@ -63,7 +71,7 @@ import archive_symbol_deep as asd    # same folder: table and load helpers
 import capture_safety as cs          # same folder: a query read in full
 import research_history as rh        # same folder: env and field helpers
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 CONVENTIONS_PATH = ROOT / "config" / "research_catalysts_v1.json"
@@ -74,6 +82,7 @@ UTC = _dt.timezone.utc
 NEW_YORK = ZoneInfo("America/New_York")
 QUERY_LABEL = "research-consensus"
 MAX_BYTES = 50_000_000
+MAX_WIRE = 2 * MAX_BYTES          # 1.0.1: a chunked answer as sent, framing included
 ATTEMPTS = 3
 RETRY_PAUSE = 10.0
 DAYS_DEFAULT, DAYS_MIN, DAYS_MAX = 21, 1, 45
@@ -205,14 +214,16 @@ def _stamp(t: _dt.datetime) -> str:
 
 def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetime],
           timeout: float = 120) -> Dict[str, Any]:
-    """One GET. Accepted only as a complete HTTP 200 (reviews of f414424d and 20d99556, R2): exactly one Content-Length
-    equal to the bytes read and no Transfer-Encoding header at all (chunked framing is refused in 1.0.0: a decoded
-    body does not prove complete chunk framing); no Content-Range; nothing raised anywhere, the context's exit
-    included; not over MAX_BYTES. retrieved_at is sampled the moment the read returns. The address is never
-    returned: it carries the key."""
+    """One GET. Accepted only as a complete HTTP 200 (reviews of f414424d and 20d99556, R2): EITHER exactly one
+    Content-Length equal to the bytes read and no Transfer-Encoding header at all, OR (1.0.1) exactly one transfer
+    coding, chunked, no Content-Length, and the chunk framing itself proven by dechunk() on the wire bytes as they
+    arrived (the HTTP layer's own chunk decoding is bypassed: it accepts a truncated or malformed end, review of
+    20d99556 R2); no Content-Range; nothing raised anywhere, the context's exit included; not over MAX_BYTES (decoded)
+    or MAX_WIRE (as sent). retrieved_at is sampled the moment the read returns. `why` names the first failed condition
+    in one word. The address is never returned: it carries the key."""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json",
                                                "Accept-Encoding": "identity"})
-    http, raw, ok, at = None, b"", False, None
+    http, raw, ok, at, why = None, b"", False, None, "error"
     try:
         with opener(req, timeout) as resp:
             http = getattr(resp, "status", None)
@@ -220,20 +231,70 @@ def fetch(url: str, opener: Callable[..., Any], now_fn: Callable[[], _dt.datetim
                 http = resp.getcode()
             fields = [(k.lower(), str(v).strip()) for k, v in (getattr(resp, "headers", None) or {}).items()]
             lengths = [v for k, v in fields if k == "content-length"]
-            codings = [v.lower() for k, v in fields if k == "transfer-encoding"]
+            codings = _tokens(fields, "transfer-encoding")
             partial = any(k == "content-range" for k, _ in fields)
+            by_chunks = codings == ["chunked"] and not lengths
+            chunks_ok, too_long = True, False
             try:
-                raw = resp.read(MAX_BYTES + 1)
+                if by_chunks:
+                    # The wire bytes as sent, read to the end of the connection (urllib asks Connection: close).
+                    wire = resp.fp.read(MAX_WIRE + 1)
+                    too_long = len(wire) > MAX_WIRE
+                    decoded = None if too_long else dechunk(wire)
+                    chunks_ok = decoded is not None
+                    raw = decoded or b""
+                else:
+                    raw = resp.read(MAX_BYTES + 1)
             except IncompleteRead as exc:
                 raw, partial = exc.partial, True
             at = _stamp(now_fn())                                  # the instant the last byte was read
-            framed = lengths == [str(len(raw))] and not codings   # 1.0.0: one matching length, no transfer coding
-            ok = http == 200 and not partial and len(raw) <= MAX_BYTES and framed
+            too_long = too_long or len(raw) > MAX_BYTES
+            by_length = lengths == [str(len(raw))] and not codings   # one matching length, no transfer coding
+            ok = http == 200 and not partial and not too_long and (by_length or (by_chunks and chunks_ok))
+            why = ("ok" if ok else "status" if http != 200 else "partial" if partial
+                   else "oversize" if too_long else "chunks" if by_chunks else "framing")
     except Exception as exc:  # noqa: BLE001 - only the status code is kept (an error's text can carry the address)
-        ok = False                                                 # an exception anywhere, the exit included
+        ok, why = False, "error"                                   # an exception anywhere, the exit included
         code = getattr(exc, "code", None)
         http = code if isinstance(code, int) and not isinstance(code, bool) else http
-    return {"http": http, "body": raw if ok else b"", "ok": ok, "retrieved_at": at or _stamp(now_fn())}
+    return {"http": http, "body": raw if ok else b"", "ok": ok, "why": why, "retrieved_at": at or _stamp(now_fn())}
+
+
+_CHUNK_SIZE = re.compile(rb"[0-9A-Fa-f]{1,15}")
+_TRAILER = re.compile(rb"[!#$%&'*+.^_`|~0-9A-Za-z-]+:[\t\x20-\x7e]*")
+
+
+def dechunk(wire: bytes) -> Optional[bytes]:
+    """1.0.1: the payload of a chunked body, or None unless its framing is exactly complete: every size line bare hex
+    (no sign, no space, no extension) ended by CRLF, every chunk's data followed by exactly CRLF, the last chunk
+    (size 0), trailer lines each a header field, the empty line, and nothing after it."""
+    out: List[bytes] = []
+    i, n = 0, len(wire)
+    while True:
+        j = wire.find(b"\r\n", i)
+        if j < 0 or not _CHUNK_SIZE.fullmatch(wire[i:j]):
+            return None
+        size, i = int(wire[i:j], 16), j + 2
+        if size == 0:
+            break
+        if i + size + 2 > n or wire[i + size:i + size + 2] != b"\r\n":
+            return None
+        out.append(wire[i:i + size])
+        i += size + 2
+    while True:
+        j = wire.find(b"\r\n", i)
+        if j < 0:
+            return None
+        line, i = wire[i:j], j + 2
+        if line == b"":
+            return b"".join(out) if i == n else None
+        if not _TRAILER.fullmatch(line):
+            return None
+
+
+def _tokens(fields: Sequence[Tuple[str, str]], name: str) -> List[str]:
+    """Every coding of every header of that name; an empty token ("chunked,") is kept as "" and so refused."""
+    return [t.strip().lower() for k, v in fields if k == name for t in v.split(",")]
 
 
 def _forms(x: str) -> List[str]:
@@ -390,7 +451,7 @@ def collect(token: str, start: str, end: str, opener: Callable[..., Any], sleep:
             sleep(RETRY_PAUSE)
         got = fetch(url, opener, now_fn)
         if not got["ok"]:
-            attempts.append({"http": got["http"], "outcome": "not a complete HTTP 200"})
+            attempts.append({"http": got["http"], "outcome": "not a complete HTTP 200", "why": got.get("why")})
             continue
         doc, why = decode(got["body"])
         if why:
