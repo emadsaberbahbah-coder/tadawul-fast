@@ -1,6 +1,6 @@
 # Score v6 producer observability: identity tests v1, amendment 1
 
-**Status:** DRAFT for approval, 19 Dec 2026. It amends `TFB_v6_Producer_Observability_Identity_Tests_v1_2026-12-19.md` after ChatGPT's HOLD of #1319 at `a6c0e2f9` (findings R2 to R5), revised after the second HOLD at `fc7775db` (five findings, numbered here Q1 to Q5).
+**Status:** DRAFT for approval, 19 Dec 2026. It amends `TFB_v6_Producer_Observability_Identity_Tests_v1_2026-12-19.md` after ChatGPT's HOLD of #1319 at `a6c0e2f9` (findings R2 to R5), revised after the second HOLD at `fc7775db` (five findings, numbered here Q1 to Q5) and the third HOLD at `18dd826e` (Q1, Q4 and Q5 narrowed).
 
 Registered v1 and this amendment together are the acceptance criteria for PR1. The original 45 golden digests are kept unchanged. No numerical limit is relaxed.
 
@@ -15,7 +15,9 @@ Registered v1 and this amendment together are the acceptance criteria for PR1. T
 | 15:50 | — | ChatGPT's HOLD (R1 to R5) |
 | 15:59 | `fc7775db` | This amendment, the HTTP-byte digests (A3), and the corrected amendment 1 of the budgets |
 | 16:05 | — | ChatGPT's second HOLD: R4 and R5 closed; A3, A6 and A7 accepted; five findings remain (Q1 to Q5 below) |
-| this commit | — | Q1: memory and cache pairing (amendment 1 of the budgets, A9). Q2: provenance bound to the cache-entry generation (S6). Q3: the publication choice captured directly (S7). Q4: both sides of the deadline (A8). Q5: the complete effective request (A11). v1 and both digest sets unchanged |
+| 16:12 | `18dd826e` | Q1: memory and cache pairing (amendment 1 of the budgets, A9). Q2: provenance bound to the cache-entry generation (S6). Q3: the publication choice captured directly (S7). Q4: both sides of the deadline (A8). Q5: the complete effective request (A11). v1 and both digest sets unchanged |
+| 16:17 | — | ChatGPT's third HOLD: Q2 and Q3 approved; M1 and the CI cache restoration accepted; Q5's effective parameters approved except credentials in the query string. Three items remain: Q4 (no compensation of the production budget), Q1 (worker and cache lifetime in the rehearsal), Q5 (query-string credentials); plus one S7 wording correction |
+| this commit | — | Q4: the production budget unchanged, receipt-adjusted timing diagnostic only, a run whose decision the receipt could have moved is rejected (A8). Q1: a witness on all four rehearsal requests proves worker, cache lifetime, key and generation (budgets protocol). Q5: credential-bearing query strings rejected before hashing; query keys checked on their own (A11). S7 wording corrected. v1 and both digest sets unchanged |
 
 The #1320 results so far are preliminary engineering evidence. After this amendment is approved and #1319 is merged, PR1 is rebuilt and rerun against the frozen revision. No threshold is chosen or relaxed on the basis of the preliminary results.
 
@@ -65,7 +67,7 @@ I3 checks that these two fields are present and well formed in every run, and th
 | S4 | The fresh score replaces the snapshot score | Resolves uniquely to this request's scoring event: `scored_here` |
 | S5 | A provenance stamp from an earlier scoring, after the row's score changed | The stamp does not resolve: `unresolved` or `cached_unstamped`, never `cached_stamped` |
 | S6 (Q2) | Two cache entries with identical values in all five scored fields, but different provider profiles and different input prices. Entry A is unstamped; entry B is stamped. Run in four orders: A then B, B then A, A while B's stamp is live, and B after its stamp is evicted (by TTL and by the entry cap) | A is `cached_unstamped`, never `cached_stamped`, in every order. B is `cached_stamped` only while its own stamp is live and its cache entry is the one stamped; after eviction, or after the key is rewritten by a newer entry, B is `cached_unstamped` |
-| S7 (Q3) | Settlement with a synthetic scoring transition (pass 1 publishes 71.75, the settled final pass 81.00), in three modes, plus a settlement that changes nothing and writes no tag | Observe: the row resolves to pass 1 (71.75), though the tag shows 81.00. Enforce outside the configured pages: pass 1 (71.75). Enforce inside the pages: the settled final pass (81.00). Unchanged settlement without a tag: the row's single scoring event. In every mode, the shadow result is recorded as diagnostic only and never selects |
+| S7 (Q3) | Settlement with a synthetic scoring transition (pass 1 publishes 71.75, the settled final pass 81.00), in three modes, plus a settlement that changes nothing and writes no tag | Observe: the row resolves to pass 1 (71.75), though the tag shows 81.00. Enforce outside the configured pages: pass 1 (71.75). Enforce inside the pages: the settled final pass (81.00). Unchanged settlement without a tag: the recorded choice is pass 1, and the row resolves to pass 1's scoring event even when the settlement's own scoring calls produced equal scores (tested in observe and in enforce mode). In every mode, the shadow result is recorded as diagnostic only and never selects |
 
 In each case, the published values are identical on and off.
 
@@ -110,15 +112,19 @@ PR1's part: a request that fails before its response (an exception, a cancelled 
 
 The 1-second proxy fixture stays. To it are added the 5,400-second sync budget's three checkpoints: before a page fetch, between batches, and before a retry.
 
-**The finding (Q4).** The budget predicate stops when the remaining budget is zero or less. At an elapsed 5,399.950 s the sync continues; 100 ms of receipt overhead makes it stop. That overhead is within T2, yet it changes the decision. The earlier text allowed such a difference to be reported without failing. It no longer does.
+**The finding (Q4).** The budget predicate stops when the remaining budget is zero or less. At an elapsed 5,399.950 s the sync continues; 100 ms of receipt overhead makes it stop. That overhead is within T2, yet it changes the decision. A compensation of the budget for receipt time is not acceptable either: it changes production behaviour, and a proportional attribution of transfer time can credit ordinary network delay to the receipt and reverse a stop decision.
 
-**The rule.** Receipts must not change any continue or stop decision, any timeout, or any partial-publication decision, anywhere, including inside the overhead margin. To make that hold, the sync's budget accounting in opt-in mode is receipt-neutral: it deducts the receipt's own measured time from the elapsed time before each decision. That time is the server's measured receipt time (reported in the status), the sync's own receipt handling and verification time, and the transfer time of the receipt's bytes (the response's measured transfer time, in proportion to the receipt's share of the body). The wall clock in opt-in mode may therefore run past the budget by at most T3 (90 s). The job's own timeout (115 minutes, 6,900 s) leaves 1,500 s above the 5,400-second budget, so that extension stays inside it.
+**The rule.** The production budget is unchanged. The sync's monotonic clock and its existing predicate decide every continue or stop, timeout and partial publication, in both modes, with no compensation for receipts. Receipt-adjusted timing exists only as a diagnostic:
+- In every opt-in sync, at each checkpoint, the sync records its actual decision and the decision it would take on the receipt-adjusted elapsed time (the actual elapsed time less the receipt's measured time: the server's measured receipt time reported in the status, plus the sync's own receipt handling).
+- Where the two differ at any checkpoint, the receipt could have moved a decision, and the whole sync is not qualifying (`deadline_decision_affected`). The adjustment can over-attribute ordinary delay to the receipt; here that can only reject more runs, never qualify one.
+- In the rehearsal, the paired syncs (receipts on and off) must take identical continue or stop, timeout and partial-publication decisions. Any actual difference blocks qualification.
 
 **Registered test.** With a deterministic clock, at each of the three checkpoints:
-- both sides of the boundary and the boundary itself: an elapsed time 50 ms below, exactly at, and 50 ms above 5,400 s;
-- with injected receipt overheads of 0, 100 ms, the T2 p95 bound per batch accumulated over the sync, and the whole T3 bound.
+- *Equal elapsed times.* At 50 ms below, exactly at, and 50 ms above 5,400 s, receipts on and off take the identical decision. This shows that the receipt code does not touch the clock or the predicate.
+- *Injected overhead that moves a decision.* With an injected receipt overhead of 100 ms, of the T2 p95 bound accumulated over the sync, and of the whole T3 bound, at an elapsed time where that overhead carries the clock across the boundary (for example 5,399.950 s plus 100 ms): the decision differs, and the test asserts that qualification rejects the run as `deadline_decision_affected`.
+- *Injected overhead that moves nothing.* The same overheads far from the boundary: identical decisions, and no rejection on this ground.
 
-Receipts on and off must take the identical continue or stop decision in every cell, and the identical timeout and partial-publication decisions (pages written fresh, pages preserved, batches started). Any difference fails acceptance. A further check confirms that in opt-in mode the sync never starts a batch it cannot finish, and that the wall clock never passes the budget plus T3.
+T3 is measured against matched complete syncs: the same pages and symbol lists, one sync on and one off, in alternating order across sync windows, each run to completion under the unchanged budget. Their decisions are compared as above.
 
 This runs in PR2, where the sync carries the opt-in. PR1 reports the server's measured receipt time in the status, which PR2 needs.
 
@@ -137,7 +143,12 @@ I9 is measured as amendment 1 of the budgets now states (R1, revised for Q1):
 
 **The rule.** The receipt binds the complete effective request: the merged request after query values fill the body (the route's own merge rule), together with the `mode` and `include_matrix` arguments and the response shape. Every key is bound with its value, and a digest is taken over all of them. Digests of the body as received and of the query string as received are bound beside it.
 
-Credentials are never bound or echoed: `token`, `x_app_token`, `x_api_key`, `authorization` and any key of the same names in the body. A request outside the supported form is not qualifying and gets status only, with the business payload unchanged:
+Credentials are never bound, hashed or echoed: `token`, `x_app_token`, `x_api_key`, `authorization` and any key of the same names.
+
+**Query-string credentials (Q5, round 3).** The route takes `token` from the query string separately, so it disappears from the merged request but stays in the raw query string. After normal authentication, and before anything is hashed, the decoded query string is checked on its own, independently of the merged body: every decoded query key must be in the allowlist, and no key may be credential-named. A credential-bearing query string is rejected from research qualification at once, with status only (`not_qualifying:credential_in_query`); no digest of the query string or of the request is computed, and no part of it enters the response.
+
+A request outside the supported form is not qualifying and gets status only, with the business payload unchanged:
+- a decoded query key outside the allowlist, or any credential-named query key (checked first, before hashing);
 - a merged key outside the route's registered allowlist;
 - a credential-named key inside the body;
 - a scalar query key given more than once;
@@ -152,7 +163,9 @@ The allowlist is the route's page aliases (`sheet`, `page`, `sheet_name`, `sheet
 
 A second pair, where the body already holds `horizon_days`, so that the route ignores the query value: the effective requests are equal, the query-string digests differ, and each receipt still verifies only against its own request.
 
-Unsupported forms: each of the four kinds above gets `not_qualifying`, with the business payload unchanged and no credential value anywhere in the response.
+A third case: a valid request authenticated by header that also carries an unused `token` in the query string. Normal authentication succeeds as today; the receipt status is `not_qualifying:credential_in_query`; the business payload is unchanged; no request or query digest is computed; and the token's value appears nowhere in the response, the logs or the counters.
+
+Unsupported forms: each of the kinds above gets `not_qualifying`, with the business payload unchanged and no credential value anywhere in the response.
 
 ### A10. I10: privacy
 

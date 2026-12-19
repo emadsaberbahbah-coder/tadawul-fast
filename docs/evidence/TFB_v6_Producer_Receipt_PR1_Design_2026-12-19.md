@@ -186,6 +186,8 @@ The emergency fallback gets no receipt and no evidence. Its status reads `not_qu
 
 ChatGPT closed R4 and R5 and accepted A3, A6, A7, the T2 timing method and the M3 byte measurement. Five findings remained (Q1 to Q5). Where this section changes sections 2 to 7, this section governs.
 
+After the third HOLD at `18dd826e`, ChatGPT approved 8.1 (Q2) and 8.2 (Q3), M1 and the CI cache restoration, and 8.3 except for credentials in the query string. Subsections 8.4 to 8.6 below are revised for that review.
+
 ### 8.1 Stamps bound to the cache-entry generation (Q2, replaces the key of 7.2)
 
 **The finding.** ChatGPT reproduced a collision on the engine's cache-hit path with the 7.2 lookup rule. Two entries had identical values in all five scored fields, but different provider profiles and input prices. Entry A was unstamped and entry B stamped, and retrieving A matched B's stamp. Equal values do not mean the same scoring.
@@ -209,12 +211,20 @@ The side table's bounds stay: entries expire after twice the cache window, and t
 
 The receipt binds the merged request after query values fill the body, as the route merges them, together with the `mode` and `include_matrix` arguments and the response shape. All keys and values are bound, with a digest over them, beside digests of the body and of the query string as received. Credentials are never bound or echoed. Requests outside the registered allowlist, with a credential inside the body, with a repeated scalar query key, or with a value that has no canonical JSON form, get status only (`not_qualifying`). Identity-test amendment A11 lists the allowlist and the registered same-body, different-query test.
 
-### 8.4 Matched cache states (Q1)
+### 8.4 Matched cache states (Q1, revised in round 3)
 
-In CI the clock is deterministic, the cache is restored to one saved state before each request of a pair, and its digest is compared. In the rehearsal, each pair is bracketed by two opted-in probes, and equal entry generations in both probes show that the pair was served by the same warm entries (this uses 8.1's generations). No pair is ever excluded: an unmatched pair is scored at an upper bound, the opted-in request's whole duration.
+In CI the clock is deterministic, the cache is restored to one saved state before each request of a pair, and its digest is compared (accepted).
+
+In the rehearsal, probes alone do not prove the pair matched: with more than one worker, the two probes and the opted-in request can hit one worker's cache while the legacy request misses on another. So every one of the four requests (probe, pair, probe) carries a cache witness, asked for by the value `witness` in the same opt-in header and returned in a response header, never in the body. It names the worker, the cache instance (a token minted when the worker's scored-row cache is created) and, per symbol, the cache-key digest, hit or miss, and the entry's generation. The pair is matched only when all four witnesses agree on worker, cache instance and keys, with every key a hit and identical generations. The legacy request asks for the witness only and the opted-in request for receipt and witness, so the witness work cancels in the pair. No pair is excluded: an unmatched pair is scored at the upper bound (the opted-in request's whole duration). This T2 run is kept apart from the full-sync provider-identity rehearsal.
 
 M1 is checked on every one of the 300 requests (each at most 64 KiB retained) and in total (strictly under 1 MiB).
 
-### 8.5 Receipt-neutral budget accounting (Q4, PR2)
+### 8.5 The deadline: production budget unchanged (Q4, revised in round 3, PR2)
 
-Receipts must not change any continue or stop, timeout or partial-publication decision, including inside the overhead margin. In opt-in mode the sync deducts the receipt's own measured time before each budget decision. That time is the server's measured receipt time, which PR1 reports in the status, plus the sync's own receipt handling and the transfer time of the receipt's bytes. The wall clock may then pass the 5,400-second budget by at most T3 (90 s), inside the job's 6,900-second timeout. The deterministic-clock test of amendment A8 covers both sides of the boundary and the boundary itself at all three checkpoints; any difference fails.
+The receipt-neutral accounting proposed in round 2 is withdrawn: compensating the budget changes production behaviour, and proportional transfer attribution can credit ordinary network delay to the receipt and reverse a stop.
+
+The sync's monotonic budget and its predicate stay exactly as they are, in both modes. Receipt-adjusted timing is a diagnostic only. At each checkpoint an opt-in sync records its actual decision and the decision on the receipt-adjusted elapsed time (actual elapsed less the server's measured receipt time and the sync's own receipt handling). Any difference marks the sync not qualifying (`deadline_decision_affected`); the diagnostic can only reject runs. In the rehearsal, paired syncs must decide identically, and any difference blocks qualification. T3 is measured against matched complete syncs. Amendment A8 registers equal-elapsed boundary tests and injected-overhead tests that assert the rejection.
+
+### 8.6 Credentials in the query string (Q5, round 3)
+
+`token` can arrive in the query string, where it never reaches the merged request but stays in the raw query. After normal authentication, before any hashing, the decoded query keys are checked on their own against the allowlist, and any credential-named query key rejects the request from qualification with status only (`not_qualifying:credential_in_query`). Nothing of the query string is hashed or returned. Amendment A11 registers a valid header-authenticated request carrying an unused query token.
