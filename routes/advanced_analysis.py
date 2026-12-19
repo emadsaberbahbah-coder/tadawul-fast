@@ -3236,6 +3236,14 @@ def _receipt_poison(collector: Any) -> None:
         pass
 
 
+def _receipt_guarded(collector: Any, fn: Any, *args: Any) -> None:
+    """[V6-RECEIPT] One observation; its failure invalidates the evidence, never the rows."""
+    try:
+        fn(*args)
+    except Exception:
+        _receipt_poison(collector)
+
+
 def _receipt_mark_rows(collector: Any, rows: Any) -> None:
     """[V6-RECEIPT] Every symbol of these rows no served evidence can be bound to (named by several rows, or
     a row naming several), recorded before a projection or slice keeps one of them."""
@@ -3283,16 +3291,16 @@ def _normalize_external_payload(
     # discard which row named what (a failure invalidates the evidence, never the rows)
     _rc = _receipt_collector()
     if _rc is not None:
-        try:
-            _receipt_mark_rows(_rc, rows)
-        except Exception:
-            _receipt_poison(_rc)
+        _receipt_guarded(_rc, _receipt_mark_rows, _rc, rows)
+        _receipt_guarded(_rc, _rc.check_supplied, rows)
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
     if page == _TOP10_PAGE:
         # v4.6.0 [ORDER-FIX]: preserve selector ordering on the selector_real
         # dispatch; engine/fallback rows keep the prior sort (see
         # _ensure_top10_rows).
         normalized_rows = _ensure_top10_rows(normalized_rows, requested_symbols=requested_symbols or [], top_n=top_n, schema_keys=ks, schema_headers=hdrs, preserve_order=top10_preserve_order)
+    if _rc is not None:      # [V6-RECEIPT] the complete identity again, right before the slice
+        _receipt_guarded(_rc, _receipt_mark_rows, _rc, normalized_rows)
     normalized_rows = _slice(normalized_rows, limit=limit, offset=offset)
     status_out, error_out, ext_meta = _extract_status_error(ext)
     if not normalized_rows:
@@ -3303,7 +3311,7 @@ def _normalize_external_payload(
         final_meta.update(meta_extra)
     # v4.1.0 [ADD-F]: lift systemic markers from row warnings to envelope level.
     lifted = _lift_systemic_warning_markers(normalized_rows)
-    return _payload_envelope(
+    payload = _payload_envelope(
         page=page,
         headers=hdrs,
         keys=ks,
@@ -3318,6 +3326,9 @@ def _normalize_external_payload(
         provider_health=provider_health,
         lifted_warnings=lifted or None,
     )
+    if _rc is not None:      # [V6-RECEIPT] rows derived only from the rows checked above
+        _receipt_guarded(_rc, _rc.note_supplied_rows, payload)
+    return payload
 
 async def _build_special_page_payload(
     *,

@@ -2395,14 +2395,18 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     else:
         hdrs, ks = _pad_contract(hdrs, ks, _expected_len(page))
 
+    # [V6-RECEIPT] opted-in requests only: symbol maps before the extractor drops their keys, then the rows as
+    # received, before the projection drops their aliases (ambiguity, and whether a served row supplied them)
+    _rc_dup = _receipt_attempt_collector()
+    if _rc_dup is not None:
+        _receipt_guard(_rc_dup, _receipt_mark_maps, _rc_dup, ext)
     rows = _extract_rows_like(ext, page=page)
     matrix = _extract_matrix_like(ext, page=page)
     if not rows and matrix:
         rows = _rows_from_matrix(matrix, ks)
-    # [V6-RECEIPT] opted-in requests only: the rows as received, before the projection drops their aliases
-    _rc_dup = _receipt_attempt_collector()
     if _rc_dup is not None:
         _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, rows)
+        _receipt_guard(_rc_dup, _receipt_check_supply, _rc_dup, rows)
 
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
     if page == _TOP10_PAGE:
@@ -2415,7 +2419,7 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     # cached row + a fresh fetch) only collapse here. No-op off market pages or
     # when TFB_ANALYSIS_GLOBAL_DEDUP is disabled. When it drops a row it logs one
     # INFO line so the upstream anomaly is visible without a sheet diff.
-    if _rc_dup is not None:      # [V6-RECEIPT] opted-in requests only
+    if _rc_dup is not None:      # [V6-RECEIPT] the projected identity again, before the de-duplication and slice
         _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, normalized_rows)
     _deduped_n = _apply_global_symbol_dedup(normalized_rows, page)
     if _deduped_n:
@@ -2795,12 +2799,13 @@ def _receipt_withdraw(session: Any, emergency: bool = False) -> None:
     for name, empty in (("events", list), ("inputs", dict), ("outputs", dict), ("unreplayable", list),
                         ("errors", dict), ("_settle_index", dict), ("_runs", dict), ("_lineage", dict),
                         ("_choices", dict), ("discarded", set), ("discarded_symbols", set),
-                        ("attempt_symbols", dict), ("failed_records", set), ("ambiguous", set)):
+                        ("attempt_symbols", dict), ("failed_records", set), ("ambiguous", set),
+                        ("_supplied", dict), ("unsupplied", set)):
         try:
             setattr(collector, name, empty())
         except Exception:
             pass
-    for name in ("evidence_bytes", "packed_bytes"):
+    for name in ("evidence_bytes", "packed_bytes", "_supplied_n"):
         try:
             setattr(collector, name, 0)
         except Exception:
@@ -2866,6 +2871,21 @@ def _receipt_mark_duplicates(collector: Any, rows: Any) -> None:
         collector.mark_ambiguous(found)
 
 
+def _receipt_mark_maps(collector: Any, payload: Any) -> None:
+    """[V6-RECEIPT] Before _extract_rows_like drops a symbol map's keys: every symbol a key and its row (or two
+    keys) name differently is ambiguous. A numeric index map is not a symbol map. Opted-in requests only,
+    through _receipt_guard."""
+    found = _producer_receipt.ambiguous_maps(payload, _is_meta_wrapper_key, _looks_like_symbol_token)
+    if found:
+        collector.mark_ambiguous(found)
+
+
+def _receipt_check_supply(collector: Any, rows: Any) -> None:
+    """[V6-RECEIPT] Rows received from a source that can substitute them must carry a served row's content,
+    or their symbol is unsupplied (never verifiable). Opted-in requests only, through _receipt_guard."""
+    collector.check_supplied(list(rows.values()) if isinstance(rows, Mapping) else rows)
+
+
 def _receipt_attempt_collector() -> Any:
     """[V6-RECEIPT] The opted-in request's collector, or None (a legacy request: nothing below runs)."""
     if _producer_receipt is None:
@@ -2926,6 +2946,7 @@ def _receipt_supplied(collector: Any, attempts: List[int], rows: Any, raw: Any =
         return
     if ambiguous:
         _receipt_guard(collector, collector.mark_ambiguous, ambiguous)
+    _receipt_guard(collector, _receipt_check_supply, collector, rows)
     for attempt in attempts:
         _receipt_guard(collector, collector.limit_attempt, attempt, symbols)
 

@@ -165,6 +165,9 @@ MAX_PACKED_EVIDENCE_BYTES = (MAX_RECEIPT_BYTES * 3) // 4
 MAX_EVIDENCE_DECODED_BYTES = 16 * 1024 * 1024   # verifier's decompression ceiling
 MAX_ENCODE_DEPTH = 16
 MAX_KEY_CONVERSIONS = 4096                      # mapping keys that are not strings, per mapping (M1)
+MAX_SET_MEMBER_BYTES = 256 * 1024               # a set member's estimated encoding (larger: set refused, M1)
+MAX_SUPPLY_SNAPSHOTS = 4096                     # served or derived rows held while a request runs
+MAX_SUPPLY_PER_SYMBOL = 16
 MAX_WARNING_PARTS = 40
 MAX_TEXT = 400
 
@@ -395,8 +398,8 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
             members = ()
         elif tv is dict or (tv is not list and tv is not tuple and isinstance(v, Mapping)):
             try:
-                total += 2 + 4 * len(v) + sum(map(len, v))     # string keys
-            except TypeError:
+                total += 2 + 2 * len(v) + sum(map(_text_cost, v))     # string keys, escaped
+            except (TypeError, AttributeError):
                 total += 2 + 36 * len(v)
             total += 64 + 40 * len(v)                          # the dict an encoded copy allocates
             members = v.values()
@@ -451,8 +454,11 @@ def _canonical_iter(value: Any, depth: int = 0, memo: Optional[Dict[int, bool]] 
             yield b"{"
             first = True
             for k in sorted(value):
-                yield (b"" if first else b",") + canonical_bytes(k) + b":"
+                if not first:
+                    yield b","
                 first = False
+                yield from _canonical_iter(k)
+                yield b":"
                 yield from _canonical_iter(value[k], depth + 1, memo)
             yield b"}"
             return
@@ -584,12 +590,24 @@ def _encoded_mapping_iter(value: Mapping, issues: List[str], path: str, depth: i
             yield canonical_bytes(enc)[1:-1]
             continue
         for i, name in enumerate(part):
-            yield (b"," if i else b"") + canonical_bytes(name) + b":"
+            if i:
+                yield b","
+            yield from _canonical_iter(name)
+            yield b":"
             yield from _encoded_iter(sub[name], issues, path + "." + name[:40], depth + 1)
     yield b"}"
 
 
 _SET_RUN_KEY_BYTES = 256 * 1024     # sort keys held at once while a large set's runs are sorted
+
+
+class _SetTooLarge(Exception):
+    """The members' canonical bytes exceed MAX_RECORD_RAW_BYTES (encode_value's set_size rule)."""
+
+
+def _set_member_too_large(value: Any) -> bool:
+    """A set member whose encoding is estimated over MAX_SET_MEMBER_BYTES (its sort key would be as large)."""
+    return any(not _fits(v, MAX_SET_MEMBER_BYTES) for v in value)
 
 
 def _encoded_set_iter(value: Any, issues: List[str], path: str, depth: int) -> Any:
@@ -599,19 +617,26 @@ def _encoded_set_iter(value: Any, issues: List[str], path: str, depth: int) -> A
     keep iteration order, as encode_value's stable sort does; a sort key that cannot be computed leaves the
     members in iteration order, as there."""
     sub = path + "{}"
+    if _set_member_too_large(value):
+        issues.append(path + ":set_member")
+        yield canonical_bytes({"$unrepresentable": "set_member"})
+        return
     members = list(value)
 
     def key(v: Any) -> bytes:
         return canonical_bytes(encode_value(v, None, sub, depth + 1))
 
     order: Any = members
-    if len(members) > 1:
+    if members:
         try:
             runs: List[List[Any]] = []
             run: List[Tuple[bytes, int, Any]] = []
-            held = 0
+            held = total = 0
             for i, v in enumerate(members):
                 k = key(v)
+                total += len(k)
+                if total > MAX_RECORD_RAW_BYTES:
+                    raise _SetTooLarge()
                 run.append((k, i, v))
                 held += len(k) + 64
                 if held >= _SET_RUN_KEY_BYTES:
@@ -623,6 +648,10 @@ def _encoded_set_iter(value: Any, issues: List[str], path: str, depth: int) -> A
                 runs.append([item[2] for item in run])
             run = []
             order = heapq.merge(*runs, key=key) if len(runs) > 1 else runs[0]
+        except _SetTooLarge:
+            issues.append(path + ":set_size")
+            yield canonical_bytes({"$unrepresentable": "set_size"})
+            return
         except Exception:
             issues.append(path + ":set_order")
             order = members
@@ -683,7 +712,9 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
 
     NaN and infinity -> {"$float": "nan" | "inf" | "-inf"}; datetime -> {"$datetime": iso}; date ->
     {"$date": iso}; Decimal -> {"$decimal": text}; Enum -> {"$enum": [type, value]}; bytes -> {"$bytes": b64};
-    set -> {"$set": [sorted canonical members]}; tuple -> {"$tuple": [...]}. A dict key that is not a string,
+    set -> {"$set": [sorted canonical members]}; tuple -> {"$tuple": [...]}. A set with a member estimated over
+    MAX_SET_MEMBER_BYTES, or whose members' canonical bytes total more than MAX_RECORD_RAW_BYTES, is written
+    {"$unrepresentable": "set_member" | "set_size"} (M1: its sort keys are never built). A dict key that is not a string,
     a value of another type, or nesting deeper than MAX_ENCODE_DEPTH is written as {"$unrepresentable": type}
     and its path is added to issues (the record is then not replayable); so is a mapping with more than
     MAX_KEY_CONVERSIONS keys that are not strings ({"$unrepresentable": "keys"})."""
@@ -715,13 +746,23 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     if isinstance(value, tuple):
         return {"$tuple": [encode_value(v, issues, _path + "()", _depth + 1) for v in value]}
     if isinstance(value, (set, frozenset)):
+        if _set_member_too_large(value):
+            if issues is not None:
+                issues.append(_path + ":set_member")
+            return {"$unrepresentable": "set_member"}
         members = [encode_value(v, issues, _path + "{}", _depth + 1) for v in value]
         try:
-            members.sort(key=lambda m: canonical_bytes(m))
+            keys = [canonical_bytes(m) for m in members]
         except Exception:
             if issues is not None:
                 issues.append(_path + ":set_order")
-        return {"$set": members}
+            return {"$set": members}
+        if sum(map(len, keys)) > MAX_RECORD_RAW_BYTES:
+            if issues is not None:
+                issues.append(_path + ":set_size")
+            return {"$unrepresentable": "set_size"}
+        order = sorted(range(len(members)), key=keys.__getitem__)       # stable: ties keep iteration order
+        return {"$set": [members[i] for i in order]}
     if isinstance(value, datetime):
         return {"$datetime": value.isoformat()}
     if isinstance(value, date):
@@ -1128,21 +1169,23 @@ def scoring_proof(row: Any, patch: Any, captured: Any, consumed: Optional[Mappin
     """The proof of one canonical scoring, computed ONCE from the actual scorer input (the row object as the
     scorer received it, before the patch is written) and shared by the receipt event and the provenance
     stamp, so a fresh check and a later reuse can never disagree. `consumed`: settings the scoring path read
-    before the scorer ran, as it read them; each must equal the configuration this proof records, or the
-    proof is incomplete. `choice_required`: the engine's pipeline scored this row and a publication choice
+    before the scorer ran, as it read them; each must equal its reading in the very manifest whose digest
+    this proof records (one read of the configuration), or the proof is incomplete. `choice_required`: the engine's pipeline scored this row and a publication choice
     must follow before the scoring can be evidence. Never raises."""
     proof: Dict[str, Any] = {"input_sha256": captured[0] if captured else None,
                              "unreplayable": bool(captured[2]) if captured and len(captured) > 2 else False,
                              "scorer_callable_ok": executing_scorer_is_baseline(),
                              "config_sha256": None, "output_sha256": None, "output_replay_sha256": None,
                              "pdata": None, "weights": None, "choice_required": bool(choice_required)}
-    if consumed is not None:
-        proof["consumed"] = _plain_json(dict(consumed))
-        proof["consumed_ok"] = _consumed_as_configured(consumed)
+    manifest: Optional[Mapping[str, Any]] = None
     try:
-        proof["config_sha256"] = configuration_digest()
+        manifest = configuration_manifest()
+        proof["config_sha256"] = manifest["sha256"]
     except Exception as exc:
         proof["config_error"] = _fail_class(exc)
+    if consumed is not None:
+        proof["consumed"] = _plain_json(dict(consumed))
+        proof["consumed_ok"] = _consumed_as_configured(consumed, manifest)
     if isinstance(patch, Mapping):
         try:
             encoded_patch = encode_value(dict(patch))
@@ -1156,19 +1199,27 @@ def scoring_proof(row: Any, patch: Any, captured: Any, consumed: Optional[Mappin
     return proof
 
 
-_CONSUMED_READERS = {"settle_mode": "_f7_settle_mode"}
+_CONSUMED_READINGS = {"settle_mode": "engine.settle_mode"}
 
 
-def _consumed_as_configured(consumed: Mapping[str, Any]) -> bool:
-    """Whether every setting the scoring path consumed equals the engine's configuration now (the proof's own
-    configuration is read right after this). An unknown setting, or one that cannot be read, is False."""
-    engine = sys.modules.get("core.data_engine_v2")
-    if engine is None:
+def _effective_value(effective: Any, label: str) -> Tuple[bool, Any]:
+    """(found, value) of one resolved reading of a configuration manifest."""
+    entry = effective.get(label) if isinstance(effective, Mapping) else None
+    if not isinstance(entry, Mapping) or "value" not in entry:
+        return False, None
+    return True, entry["value"]
+
+
+def _consumed_as_configured(consumed: Mapping[str, Any], manifest: Optional[Mapping[str, Any]]) -> bool:
+    """Whether every setting the scoring path consumed equals its reading in this manifest (the one whose
+    digest the proof records). An unknown setting, or one the manifest could not read, is False."""
+    if not isinstance(manifest, Mapping):
         return False
     try:
         for name, value in consumed.items():
-            reader = _CONSUMED_READERS.get(str(name))
-            if reader is None or value != getattr(engine, reader)():
+            label = _CONSUMED_READINGS.get(str(name))
+            found, configured = _effective_value(manifest.get("effective"), label) if label else (False, None)
+            if not found or _plain(value) != configured:
                 return False
         return True
     except Exception:
@@ -1246,21 +1297,60 @@ def _same_scored(published: Mapping[str, Any], recorded: Any) -> bool:
     return True
 
 
-_SYMBOL_FIELDS = frozenset({"symbol", "requestedsymbol", "ticker"})
+# every name the routes' projections accept for a row's symbol (field names compared lower-case, letters and
+# digits only: "Requested Symbol", "requested-symbol" and "requested_symbol" are one field)
+_SYMBOL_FIELDS = frozenset({"symbol", "requestedsymbol", "ticker", "code", "instrument", "security",
+                            "symbolcode", "symbolnormalized"})
+_SYMBOL_NEST_DEPTH = 3          # the projections read nested mappings (quote, snapshot, ...) this deep
+_SYMBOL_FIELD_NAMES: Dict[str, bool] = {}
+_SCALARS = (str, int, float, bool, type(None))
 
 
-def row_symbols(row: Any) -> set:
-    """Every symbol a row names, under any spelling of symbol, requested_symbol or ticker (case, underscores
-    and spaces ignored in the field name), upper-cased; any mapping type."""
+def _is_symbol_field(name: Any) -> bool:
+    if not isinstance(name, str):
+        return False
+    hit = _SYMBOL_FIELD_NAMES.get(name)
+    if hit is None:
+        hit = re.sub(r"[^a-z0-9]+", "", name.lower()) in _SYMBOL_FIELDS
+        if len(_SYMBOL_FIELD_NAMES) < 8192:
+            _SYMBOL_FIELD_NAMES[name] = hit
+    return hit
+
+
+def row_symbols(row: Any, _depth: int = 0) -> set:
+    """Every symbol a row names, upper-cased: under any alias the routes' projections accept for its symbol
+    (symbol, requested_symbol, ticker, code, instrument, security, symbol_code, symbol_normalized, in any
+    spelling), including the nested mappings a projection reads fields from; any mapping type."""
     names: set = set()
     if isinstance(row, Mapping):
         for field_name, value in row.items():
-            if isinstance(field_name, str) and \
-                    field_name.lower().replace("_", "").replace(" ", "") in _SYMBOL_FIELDS:
+            if type(value) not in _SCALARS and isinstance(value, Mapping):
+                if _depth < _SYMBOL_NEST_DEPTH:
+                    names |= row_symbols(value, _depth + 1)
+                continue
+            if _is_symbol_field(field_name):
                 text = str(value or "").strip().upper()
                 if text:
                     names.add(text)
     return names
+
+
+_ROW_LIST_KEYS = ("row_objects", "rows", "data", "items", "records", "quotes", "results")
+
+
+def _rows_of(value: Any) -> List[Mapping[str, Any]]:
+    """The rows of a list, or of the row lists an envelope carries (its row_objects, rows, data, items,
+    records, quotes or results, when they are lists of mappings); a keyed result's rows."""
+    if isinstance(value, (list, tuple)):
+        return [r for r in value if isinstance(r, Mapping)]
+    if isinstance(value, Mapping):
+        out: List[Mapping[str, Any]] = []
+        for key in _ROW_LIST_KEYS:
+            rows = value.get(key)
+            if isinstance(rows, (list, tuple)):
+                out.extend(r for r in rows if isinstance(r, Mapping))
+        return out
+    return []
 
 
 def _ambiguous(entries: Any) -> set:
@@ -1295,6 +1385,62 @@ def ambiguous_keyed(result: Any) -> set:
         return out
 
     return _ambiguous(names(k, v) for k, v in result.items())
+
+
+def ambiguous_maps(payload: Any, is_meta: Any, is_token: Any, _depth: int = 0) -> set:
+    """The ambiguous symbols of every symbol map inside a payload, before an extractor reads its rows and
+    drops the keys: a mapping whose keys (meta keys aside) all look like symbols (`is_token`) and whose values
+    are all mappings; each entry names its key and its row's symbols (ambiguous_keyed). A numeric index map
+    is not a symbol map."""
+    found: set = set()
+    if _depth > 8:
+        return found
+    if isinstance(payload, (list, tuple)):
+        for item in payload:
+            if isinstance(item, (Mapping, list, tuple)):
+                found |= ambiguous_maps(item, is_meta, is_token, _depth + 1)
+        return found
+    if not isinstance(payload, Mapping):
+        return found
+    keyed = True
+    for k, v in payload.items():
+        if (type(v) in _SCALARS or not isinstance(v, Mapping)) and not is_meta(k):
+            keyed = False                   # a row, or any other mapping: not a symbol map
+            break
+    if keyed:
+        entries = {k: v for k, v in payload.items() if not is_meta(k)}
+        if entries and not all(str(k).isdigit() for k in payload) and \
+                all(isinstance(v, Mapping) and is_token(k) for k, v in entries.items()):
+            found |= ambiguous_keyed(entries)
+    for v in payload.values():
+        if type(v) not in _SCALARS and isinstance(v, (Mapping, list, tuple)):
+            found |= ambiguous_maps(v, is_meta, is_token, _depth + 1)
+    return found
+
+
+_SUPPLY_EXEMPT = frozenset({"last_updated_utc", "last_updated_riyadh"})
+_EMPTY_VALUES = (None, "")
+
+
+def _same_supply(row: Mapping[str, Any], snap: Mapping[str, Any]) -> bool:
+    """Whether a received row carries a supplied row's content: every field it has (timestamps aside) is the
+    supplied row's value, and a field the supplied row lacks is empty."""
+    try:
+        for k, v in row.items():
+            if k in _SUPPLY_EXEMPT:
+                continue
+            if k in snap:
+                w = snap[k]
+                if v is w or v == w:
+                    continue
+                if isinstance(v, float) and isinstance(w, float) and v != v and w != w:
+                    continue
+                return False
+            if not (v is None or (isinstance(v, str) and v == "")):
+                return False
+        return True
+    except Exception:
+        return False
 
 
 def _current_task() -> Any:
@@ -1335,6 +1481,11 @@ class Collector:
         self.packed_bytes = 0                   # compressed evidence held
         self.evidence_oversize = False          # the evidence cannot fit any receipt: none is held or built
         self.ambiguous: set = set()             # symbols several candidate rows named before a reduction
+        # supply (round 9): what the engine served, and rows derived only from served rows, by symbol; a row
+        # a consumer receives must carry one of them, or its symbol is unsupplied (never verifiable)
+        self._supplied: Dict[str, List[Dict[str, Any]]] = {}
+        self._supplied_n = 0
+        self.unsupplied: set = set()
 
     # -- internal -----------------------------------------------------------
     def _err(self, where: str, exc: BaseException) -> None:
@@ -1572,6 +1723,48 @@ class Collector:
             if not self.closed:
                 self.ambiguous.update(forms)
 
+    def note_supplied(self, row: Any) -> None:
+        """A row the engine served (fresh, cache hit, join) or derived only from served rows: a consumer may
+        publish its content for its symbol. Held by reference to a shallow copy, never serialized."""
+        if not isinstance(row, Mapping):
+            return
+        names = row_symbols(row)
+        if not names:
+            return
+        snap = dict(row)
+        with self._lock:
+            if self.closed:
+                return
+            for name in names:
+                held = self._supplied.setdefault(name, [])
+                if len(held) >= MAX_SUPPLY_PER_SYMBOL or self._supplied_n >= MAX_SUPPLY_SNAPSHOTS:
+                    continue                # not held: a row only it would match is unsupplied (conservative)
+                held.append(snap)
+                self._supplied_n += 1
+
+    def note_supplied_rows(self, rows: Any) -> None:
+        """note_supplied for each row of a list, or of the row lists an envelope carries."""
+        for row in _rows_of(rows):
+            self.note_supplied(row)
+
+    def check_supplied(self, rows: Any) -> None:
+        """Rows a consumer received from a source that can substitute them: each must carry the content of a
+        row the engine served (or derived from served rows) for its symbol, or that symbol is unsupplied, so
+        evidence from a read the consumer did not use can never authenticate it."""
+        for row in _rows_of(rows):
+            names = row_symbols(row)
+            if len(names) != 1:
+                continue                    # none: nothing to bind; several: ambiguous already
+            name = next(iter(names))
+            with self._lock:
+                if self.closed:
+                    return
+                held = list(self._supplied.get(name, ()))
+            if not any(_same_supply(row, snap) for snap in held):
+                with self._lock:
+                    if not self.closed:
+                        self.unsupplied.add(name[:64])
+
     def discard_symbol(self, attempt: int, symbol: Any) -> None:
         """The attempt's result was kept, but not for this symbol: the published row did not take its score
         from what the attempt served, so nothing the attempt served for the symbol is evidence."""
@@ -1599,6 +1792,9 @@ class Collector:
             self.attempt_symbols.clear()
             self.failed_records.clear()
             self.ambiguous.clear()
+            self._supplied.clear()
+            self._supplied_n = 0
+            self.unsupplied.clear()
             self.packed_bytes = 0
 
     def carry(self, old: Any, new: Any) -> None:
@@ -1623,6 +1819,7 @@ class Collector:
                     return
                 seq = self._lineage.get(id(obj))
                 choice = self._choices.get(id(obj))
+            self.note_supplied(obj)
             self._append({"kind": "fresh", "symbol": _row_symbol(obj), "t_us": self._offset_us(),
                           "evidence_seq": seq, "settle_choice": choice[0] if choice else None,
                           "settle_pass": choice[1] if choice else None,
@@ -1699,6 +1896,7 @@ class Collector:
                                      "served": scored_fields(row)}
             st = lookup_stamp(cache_key, generation) if cache_key is not None and generation is not None else None
             event["stamp"] = st
+            self.note_supplied(row)
             self._append(event)
         except Exception as exc:
             self._err("cache_event", exc)
@@ -2554,7 +2752,8 @@ def _evidence_identity(kind: str, ev: Mapping[str, Any], serve: Optional[Mapping
 
 
 def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[str, Any]], scorer_sha: Any,
-              config_sha: Any) -> Tuple[str, List[str], List[int], Optional[int]]:
+              config_sha: Any, effective: Optional[Mapping[str, Any]] = None
+              ) -> Tuple[str, List[str], List[int], Optional[int]]:
     """(classification, conflicts, event seqs, seq of the evidence it resolved to) for one published row.
 
     The winning score resolves uniquely (identity-test amendment A5), bound to what was actually served: each
@@ -2629,7 +2828,7 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
             conflicts.append("configuration_at_scoring_differs")
         if serve.get("decision_config_sha256") is not None and serve.get("decision_config_sha256") != config_sha:
             conflicts.append("configuration_at_decision_differs")
-        if _settle_params_expected(serve.get("settle_params")) is False:
+        if _settle_params_expected(serve.get("settle_params"), effective) is False:
             conflicts.append("settlement_parameters_differ")
         contributing = _contributing_events(events, ev, serve)
         if contributing is None:
@@ -2655,7 +2854,7 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
         conflicts.append("stamp_configuration_differs")
     if st.get("decision_config_sha256") is not None and st.get("decision_config_sha256") != config_sha:
         conflicts.append("configuration_at_decision_differs")
-    if _settle_params_expected(st.get("settle_params")) is False:
+    if _settle_params_expected(st.get("settle_params"), effective) is False:
         conflicts.append("settlement_parameters_differ")
     if str(st.get("symbol") or "") != _row_symbol(row):
         conflicts.append("stamp_symbol_differs")
@@ -2676,27 +2875,48 @@ def _settle_params(params: Any) -> Optional[Dict[str, Any]]:
     return {k: _plain_json(params.get(k)) for k in _SETTLE_PARAM_KEYS if k in params}
 
 
-def _settle_params_expected(params: Optional[Mapping[str, Any]]) -> Optional[bool]:
-    """Whether consumed settlement parameters are what the receipt's configuration implies now: the mode, the
-    page-scope decision (enforce), the pass limit (a run) and the unresolved mode (non-converged). None when
-    nothing was recorded."""
+def _settle_params_expected(params: Optional[Mapping[str, Any]],
+                            effective: Optional[Mapping[str, Any]] = None) -> Optional[bool]:
+    """Whether consumed settlement parameters are what the receipt's configuration implies: the mode, the
+    page-scope decision (enforce), the pass limit (a run) and the unresolved mode (non-converged). With
+    `effective` (the readings of the receipt's own configuration manifest) every value comes from that one
+    read, so the comparison and the configuration digest can never disagree. None when nothing was
+    recorded."""
     if not isinstance(params, Mapping):
         return None
     engine = sys.modules.get("core.data_engine_v2")
     if engine is None:
         return False
     try:
-        mode = engine._f7_settle_mode()
+        if isinstance(effective, Mapping):
+            def reading(label: str) -> Any:
+                found, value = _effective_value(effective, label)
+                if not found:
+                    raise LookupError(label)
+                return value
+
+            mode = reading("engine.settle_mode")
+            max_passes = reading("engine.settle_max_passes")
+            unresolved = reading("engine.settle_unresolved")
+            pages = reading("engine.settle_pages")
+
+            def in_scope(page: Any) -> bool:
+                if pages is None:
+                    return True
+                return engine._canonicalize_sheet_name(engine._safe_str(page).strip()) in set(pages)
+        else:
+            mode, max_passes, unresolved = (engine._f7_settle_mode(), engine._f7_settle_max_passes(),
+                                            engine._f7_unresolved_mode())
+            in_scope = engine._f7_settle_page_in_scope
         if params.get("mode") != mode:
             return False
         if mode == "off":
             return True
-        if mode == "enforce" and params.get("in_scope") != bool(engine._f7_settle_page_in_scope(
-                params.get("scope_page"))):
+        if mode == "enforce" and params.get("in_scope") != bool(in_scope(params.get("scope_page"))):
             return False
-        if "max_passes" in params and params.get("max_passes") != engine._f7_settle_max_passes():
+        if "max_passes" in params and params.get("max_passes") != max_passes:
             return False
-        if params.get("status") == "non_converged" and params.get("unresolved") != engine._f7_unresolved_mode():
+        if params.get("status") == "non_converged" and params.get("unresolved") != unresolved:
             return False
         return True
     except Exception:
@@ -2872,6 +3092,7 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     row_entries: List[Dict[str, Any]] = []
     with collector._lock:
         ambiguous_symbols = set(collector.ambiguous)
+        unsupplied_symbols = set(collector.unsupplied)
     published_counts: Dict[str, int] = {}
     for row in rows:
         published_counts[_row_symbol(row)] = published_counts.get(_row_symbol(row), 0) + 1
@@ -2879,13 +3100,17 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     for i, row in enumerate(rows):
         sym = _row_symbol(row)
         cls, conflicts, seqs, evidence_seq = _classify(row, selection.get("dispatch"), by_symbol.get(sym, []),
-                                                       scorer.get("sha256"), config.get("sha256"))
+                                                       scorer.get("sha256"), config.get("sha256"),
+                                                       config.get("effective"))
         if collector.instrumentation_failed and cls in ("scored_here", "cached_stamped"):
             # an instrumentation call failed during this request: no row may verify
             cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["instrumentation_error"], None
         if sym in ambiguous_symbols and cls in ("scored_here", "cached_stamped"):
             # several candidate rows named this symbol before a reduction kept one
             cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["ambiguous_publication"], None
+        if sym in unsupplied_symbols and cls in ("scored_here", "cached_stamped"):
+            # a row received for this symbol carried no served row's content: evidence cannot bind to it
+            cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["row_not_supplied"], None
         counts[cls] += 1
         if conflicts:
             conflict_rows += 1

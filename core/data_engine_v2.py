@@ -11732,9 +11732,11 @@ async def _pr_attempt_call(call: Any) -> Any:
 
 def _pr_quote_duplicates(rows: Any) -> set:
     """v5.170.0 [V6-RECEIPT]: every symbol (normalized, or as any alias names it) that more than one quote row
-    of a fetch names."""
+    of a fetch names, and every symbol of a quote that names several (the receipt's shared ambiguity rule)."""
+    quotes = [q for q in rows or [] if isinstance(q, Mapping)]
+    found = set(_producer_receipt.ambiguous_symbols(quotes))
     counts: Dict[str, int] = {}
-    for q in rows or []:
+    for q in quotes:
         if not isinstance(q, Mapping):
             continue
         names = {normalize_symbol(_safe_str(q.get("symbol") or q.get("requested_symbol")))}
@@ -11744,7 +11746,7 @@ def _pr_quote_duplicates(rows: Any) -> set:
         for name in names:
             if name:
                 counts[str(name).upper()] = counts.get(str(name).upper(), 0) + 1
-    return {name for name, n in counts.items() if n > 1}
+    return found | {name for name, n in counts.items() if n > 1}
 
 
 def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged: Any, sym: str,
@@ -22565,11 +22567,16 @@ class DataEngineV5:
     ) -> Dict[str, Any]:
         """Build full rows payload for a sheet (see _get_sheet_rows_body).
 
-        v5.170.0 [V6-RECEIPT]: an opted-in request's call is one attempt; otherwise the body, as before."""
-        if _PR_CURRENT() is None:
+        v5.170.0 [V6-RECEIPT]: an opted-in request's call is one attempt, and the rows it returns are noted as
+        derived from the quotes it checked; otherwise the body, as before."""
+        _pr_c = _PR_CURRENT()
+        if _pr_c is None:
             return await self._get_sheet_rows_body(sheet, limit=limit, offset=offset, body=body, **kwargs)
-        return await _pr_attempt_call(self._get_sheet_rows_body(sheet, limit=limit, offset=offset, body=body,
-                                                                **kwargs))
+        result = await _pr_attempt_call(self._get_sheet_rows_body(sheet, limit=limit, offset=offset, body=body,
+                                                                  **kwargs))
+        # the rows it built from the quotes it checked: a consumer may publish their content
+        _pr_safe(_pr_c.note_supplied_rows, result)
+        return result
 
     async def _get_sheet_rows_body(
         self,
@@ -22718,8 +22725,11 @@ class DataEngineV5:
                     finally:
                         if _pr_at is not None:
                             _pr_safe(_producer_receipt.end_attempt, _pr_at[0])
-                # v5.170.0 [V6-RECEIPT]: symbols the fetch returned more than once (the map keeps the last)
+                # v5.170.0 [V6-RECEIPT]: symbols the fetch returned more than once (the map keeps the last), and
+                # quotes that carry no served row's content (a substituted quote supplies nothing)
                 _pr_dups = _pr_safe(_pr_quote_duplicates, quote_rows) if _pr_at is not None else None
+                if _pr_at is not None:
+                    _pr_safe(_pr_ca.check_supplied, quote_rows)
                 quote_map: Dict[str, Dict[str, Any]] = {}
                 for q in quote_rows:
                     if not isinstance(q, dict):
@@ -22777,6 +22787,9 @@ class DataEngineV5:
                 symbols = requested
             symbols = symbols[max(0, int(offset)):max(0, int(offset)) + max(1, int(limit))]
             engine_rows = await self.get_enriched_quotes(symbols, target_sheet)
+            _pr_ce = _PR_CURRENT()      # v5.170.0 [V6-RECEIPT]: a substituted quote supplies nothing
+            if _pr_ce is not None:
+                _pr_safe(_pr_ce.check_supplied, engine_rows)
             rows = [_apply_page_row_backfill(target_sheet, r) for r in engine_rows]
 
         # Final projection + ranking.
