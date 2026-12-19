@@ -33,11 +33,13 @@ def _world():
     return days, [dict(c, after_known_at=c["after_at"], before_known_at=c["before_at"]) for c in calls]
 
 
-def _compute(days, calls, episodes=(), frozen=None, bars=None, vintage="pre_open_snapshot", live=None):
+def _compute(days, calls, episodes=(), frozen=None, bars=None, vintage="pre_open_snapshot", live=None, owners=None):
+    # owners: ADAPTED by Claude at 1.0.3 (plumbing only, approved in the reviews of ed5ef6d9 and e28b567d): the
+    # separate frozen ownership store; omitted, nothing is frozen, exactly as before
     snaps = [tp.iso(tp.CAL.open_at(d) - dt.timedelta(hours=1)) for d in days]
     live = tp.Archive(days, calls).query("symbol_bars_daily") if live is None else live
     return pe.compute(calls, snaps, live, SECTORS, {d: "calm" for d in days}, {}, episodes,
-                      frozen or {}, bars or [], [], tp.CAL, vintage, NOW, forward_enabled=True)
+                      frozen or {}, bars or [], [], tp.CAL, vintage, NOW, forward_enabled=True, frozen_owners=owners or [])
 
 
 def _episode(code, issuer, start=None, end=None):

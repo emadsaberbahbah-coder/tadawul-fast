@@ -60,10 +60,21 @@ The reviewer's file `tests/test_portfolio_evidence_review_ed5ef6d9.py` (SHA-256 
 
 | Ruling | Fix |
 |---|---|
-| R1, frozen identity | Every frozen forward bar carries the issuer its code belonged to that day (`issuer`, `issuer_basis`; new columns of `portfolio_evidence_bars`, which is not yet created). Continuity reads that evidence first: the bar's own date, or the last frozen bar before it for a session without one, within the code's frozen record. The current episodes are read only beyond it. A missing or contradictory current mapping therefore cannot undo a frozen reassignment |
+| R1, frozen identity | Superseded by the next review (below): ownership now has its own frozen store |
 | R2, membership clocks | `member_line()` adds `recorded_at` and `known_at` in UTC microseconds, so the same instant in another offset verifies and a one-microsecond change stops the read |
 | R3, every day | Each period records `session_dates`: the exchange sessions from its first formation close to its end. At a complete window, C-3 at each cost level must value exactly those sessions through the cutoff, in order and once each; otherwise `evidence_complete` fails and the dependent comparisons are withheld. An empty cost path is reported as missing, never a crash |
 | R4, shadow | The C-2 shadow selection calls `fund(count=False)` and never touches the book's counters |
+
+## Review of e28b567d (ChatGPT): HOLD R1–R2, fixed
+
+The reviewer's file `tests/test_portfolio_evidence_review_e28b567d.py` (SHA-256 `b52f8fb5103dce32e1128de00df39711c3655444f0c168b8e65e45a1fc971441` as delivered) had 8 failures and 8 passes. All 16 now pass.
+
+The reviewer approved one plumbing adaptation, which is made in three places: its `_run()` and the ed5ef6d9 replay pass the separate ownership store, and the 1570df7b `_compute()` helper gains an optional `owners` argument whose default changes nothing. All assertions are unchanged.
+
+| Ruling | Fix |
+|---|---|
+| R1, ownership without look-ahead | Bars no longer carry identity. A new append-only table, `portfolio_evidence_ownership` (symbol, date, issuer, issuer_basis; not yet created), freezes at first sight the owner of every code of the forward universe on every forward session, whether or not that session has a price. Continuity reads exactly that session's frozen owner, with no carry-over and no dependence on any later bar. The current episodes are read only for sessions not yet frozen. A frozen owner row without an issuer stops the run. Missing-price sessions stay missing in the price series, and an unchanged issuer still gets the registered missing-price haircut |
+| R2, summary | `summary()` shows an unavailable stress result as "unavailable" instead of failing to format it |
 
 ## Item 5: ruled on 19 Dec, built in 1.0.4
 
@@ -71,6 +82,6 @@ ChatGPT defined two vetoes on 19 Dec: the scenario matrix (Primary D1/D1, Optimi
 
 ## Tests
 
-- **`tests/test_portfolio_evidence_v103.py`** (new, 37 tests) covers each item: C-2 places and selection slots by issuer, the frozen-session re-rank, the calendar guard (unit and main), the look-ahead invariance, target capture times (unit, SQL and both vintages), the session maps, and the queue at the cutoff.
+- **`tests/test_portfolio_evidence_v103.py`** (new, 38 tests) covers each item: C-2 places and selection slots by issuer, the frozen-session re-rank, the calendar guard (unit and main), the look-ahead invariance, target capture times (unit, SQL and both vintages), the session maps, and the queue at the cutoff.
 - **Mutations:** every guard was mutated, and all mutations are killed.
-- **Existing suites:** all pass, including the four reviewer files.
+- **Existing suites:** all pass, including the five reviewer files.

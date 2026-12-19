@@ -50,11 +50,15 @@ v1.0.3 (2026-12-19)  Before any forward activation (the scope ChatGPT approved o
                      candidate lists; R3 the champion and equal-weight lists use one representative per verified
                      issuer; R4 the window is the fixed formation calendar (105 closes for 104 returns) and each cost
                      level must hold every mark and a complete, finite, positive matched wealth, C-2 every mark, or
-                     the dependent comparisons are withheld. Review of ed5ef6d9: R1 every frozen bar binds the issuer
-                     its code belonged to that day, and continuity reads that evidence before any current episode;
+                     the dependent comparisons are withheld. Review of ed5ef6d9 and e28b567d: R1 every code's owner on
+                     every forward session is frozen at first sight in its own append-only table
+                     (portfolio_evidence_ownership), priced session or not, and continuity reads that session's frozen
+                     owner before any current episode - a later bar never decides an earlier owner, and an owner row
+                     without an issuer stops the run;
                      R2 the membership digest authenticates recorded_at and known_at (UTC microseconds); R3 each period
                      records its session calendar and the window needs exactly those daily dates at both cost levels;
-                     R4 the C-2 shadow selection has no side effects. The registered vetoes (item 5, ruled on 19 Dec)
+                     R4 the C-2 shadow selection has no side effects; an unavailable stress result is reported as
+                     unavailable. The registered vetoes (item 5, ruled on 19 Dec)
                      follow in 1.0.4 with their dated amendment. The C-3 definition, arms, portfolio rules and
                      thresholds are unchanged.
 v1.0.2 (2026-12-19)  ChatGPT's full-project review (19 Dec), P0 before any forward activation:
@@ -109,6 +113,7 @@ T_MEMBERS = "portfolio_evidence_membership"
 T_SESSIONS = "portfolio_evidence_sessions"
 T_BARS = "portfolio_evidence_bars"
 T_EVENTS = "portfolio_evidence_events"
+T_OWNERS = "portfolio_evidence_ownership"
 T_DAILY = "portfolio_evidence_daily"
 T_TRADES = "portfolio_evidence_trades"
 T_WEEKLY = "portfolio_evidence_weekly"
@@ -169,9 +174,13 @@ SCHEMA_SESSIONS = [_f("session_date", _D, "REQUIRED", "the US session"), _f("cap
                    _f("recorded_run", _S, "REQUIRED", "the run"), _f("recorded_on", _T, "REQUIRED", "when frozen")]
 SCHEMA_BARS = [_f("symbol", _S, "REQUIRED", "the code"), _f("date", _D, "REQUIRED", "the session"),
                _f("open", _F, "NULLABLE", "open"), _f("close", _F, "NULLABLE", "close"), _f("volume", _F, "NULLABLE", "volume"),
-               _f("issuer", _S, "NULLABLE", "1.0.3: the issuer the code belonged to on that date (identity evidence)"),
-               _f("issuer_basis", _S, "NULLABLE", "1.0.3: security_id or code-level"),
                _f("recorded_run", _S, "REQUIRED", "the run"), _f("recorded_on", _T, "REQUIRED", "when frozen")]
+# 1.0.3 (R1 of the reviews of ed5ef6d9 and e28b567d): who owned each code on each forward session, frozen at first
+# sight for every session, whether or not the session has a price - a later bar never decides an earlier owner
+SCHEMA_OWNERS = [_f("symbol", _S, "REQUIRED", "the code"), _f("date", _D, "REQUIRED", "the session"),
+                 _f("issuer", _S, "REQUIRED", "the issuer the code belonged to on that session"),
+                 _f("issuer_basis", _S, "REQUIRED", "security_id or code-level"),
+                 _f("recorded_run", _S, "REQUIRED", "the run"), _f("recorded_on", _T, "REQUIRED", "when frozen")]
 SCHEMA_EVENTS = [_f("symbol", _S, "REQUIRED", "the code"), _f("date", _D, "REQUIRED", "the ex-date or event date"),
                  _f("kind", _S, "REQUIRED", "dividend or corporate_action"), _f("gross", _F, "NULLABLE", "gross dividend a share"),
                  _f("factor", _F, "NULLABLE", "the implied factor that marked a corporate action"),
@@ -215,6 +224,7 @@ SPECS = {
     T_SESSIONS: (SCHEMA_SESSIONS, None, ["session_date"], "Portfolio evidence: frozen sessions, each binding its members; append-only"),
     T_BARS: (SCHEMA_BARS, None, ["symbol", "date"], "Portfolio evidence: forward bars frozen at first sight; append-only"),
     T_EVENTS: (SCHEMA_EVENTS, None, ["symbol", "date"], "Portfolio evidence: dividend and corporate-action events frozen at first sight; append-only"),
+    T_OWNERS: (SCHEMA_OWNERS, None, ["symbol", "date"], "Portfolio evidence: each code's owner on each forward session, frozen at first sight; append-only"),
     T_DAILY: (SCHEMA_DAILY, None, ["run", "arm"], "Portfolio evidence: daily wealth by run, period, arm and cost level; append-only"),
     T_TRADES: (SCHEMA_TRADES, None, ["run", "arm"], "Portfolio evidence: holdings by run, period and arm; append-only"),
     T_WEEKLY: (SCHEMA_WEEKLY, None, ["run", "arm"], "Portfolio evidence: weekly returns by run, period and arm; append-only"),
@@ -705,15 +715,12 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
     def maps_at(s: str) -> Tuple[Mapping[str, str], Mapping[str, str]]:
         return session_maps(mem, s, sectors, issuers)
 
-    frozen_ident = identity_index(identity)
-
     def continuous(sym: str, iss: str, d: str) -> bool:
-        """1.0.3 (R1 of the reviews of 98d98010 and ed5ef6d9): the code still belongs to this issuer on d - by the
-        frozen identity evidence where it exists, else by the effective-dated episodes. Without either (the
-        history) a code is its own issuer throughout."""
-        owner = frozen_owner(frozen_ident, sym, d)
-        if owner is not None:
-            return owner == iss
+        """1.0.3 (R1 of the reviews of 98d98010, ed5ef6d9 and e28b567d): the code still belongs to this issuer on d -
+        by that session's frozen owner where it exists (every forward session is frozen, priced or not), else by
+        the effective-dated episodes. Without either (the history) a code is its own issuer throughout."""
+        if (sym, d) in identity:
+            return identity[(sym, d)] == iss
         return not episodes or issuer_of(sym, d, episodes)[0] == iss
 
     def fund(picks: Sequence[Tuple[str, float]], d: str, cash_now: float, sec_m: Mapping[str, str],
@@ -951,24 +958,6 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
     if res["daily"]:                                                             # trade results reconcile to the wealth
         res["reconciliation_error"] = abs(sum(t["result"] for t in res["trades"]) - (res["daily"][-1]["wealth"] - CAPITAL))
     return res
-
-
-def identity_index(identity: Mapping[Tuple[str, str], str]) -> Dict[str, Tuple[List[str], List[str]]]:
-    """{code: (dates, owners)} from the frozen identity evidence, each code's dates in order."""
-    out: Dict[str, Tuple[List[str], List[str]]] = {}
-    for (c, day), owner in sorted(identity.items()):
-        ds, os_ = out.setdefault(c, ([], []))
-        ds.append(day)
-        os_.append(owner)
-    return out
-
-
-def frozen_owner(index: Dict[str, Tuple[List[str], List[str]]], sym: str, d: str) -> Optional[str]:
-    """The frozen identity evidence for sym on d (R1 of the review of ed5ef6d9): that day's frozen bar, or the last
-    one before it while d is inside the code's frozen record (a session without a bar); None beyond the record."""
-    ds, os_ = index.get(sym, ([], []))
-    i = bisect.bisect_right(ds, d) - 1
-    return os_[i] if i >= 0 and d <= ds[-1] else None
 
 
 def session_maps(mem: Dict[str, Dict[str, Any]], s: str, sectors: Mapping[str, str],
@@ -1231,8 +1220,9 @@ FROZEN_COLS = {
     T_MEMBERS: ("CAST(session_date AS STRING) AS session_date, symbol, issuer, issuer_basis, eligible, c2_keep, c2_rank, "
                 "target_upside_pp, sector, record_id, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_at, 'UTC') AS recorded_at, "
                 "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', known_at, 'UTC') AS known_at, recorded_run"),
-    T_BARS: "symbol, CAST(date AS STRING) AS date, open, close, volume, issuer, issuer_basis, "
-            "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on",
+    T_BARS: "symbol, CAST(date AS STRING) AS date, open, close, volume, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on",
+    T_OWNERS: "symbol, CAST(date AS STRING) AS date, issuer, issuer_basis, "
+              "FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on",
     T_EVENTS: "symbol, CAST(date AS STRING) AS date, kind, gross, factor, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', recorded_on, 'UTC') AS recorded_on"}
 
 
@@ -1301,7 +1291,8 @@ def issuer_of(sym: str, day: str, episodes: Sequence[Dict[str, Any]]) -> Tuple[s
 def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_bars: Sequence[Dict[str, Any]],
             sectors: Dict[str, str], regime_live: Dict[str, str], venues: Dict[str, str], episodes: Sequence[Dict[str, Any]],
             frozen: Dict[str, Dict[str, Any]], frozen_bars: Sequence[Dict[str, Any]], frozen_events: Sequence[Dict[str, Any]],
-            cal: Calendar, vintage: str, now: _dt.datetime, forward_enabled: bool = False) -> Dict[str, Any]:
+            cal: Calendar, vintage: str, now: _dt.datetime, forward_enabled: bool = False,
+            frozen_owners: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """Everything one run decides, from its inputs. Pure: no I/O. With the forward record switched off (the config;
     it needs the pre-open research capture and the event archive) nothing is frozen and only the history is kept."""
     spy_dates = [str(r["date"])[:10] for r in live_bars if str(r["symbol"]).upper() == SPY and (_num(r.get("close")) or 0) > 0]
@@ -1340,12 +1331,15 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
     universe = {sym for s, m in mem.items() if s >= FREEZE_FROM for sym in m["names"]} | {SPY}
     new_bars = [r for r in live_bars if forward_enabled and str(r["symbol"]).upper() in universe
                 and FREEZE_FROM <= str(r["date"])[:10] <= sessions[-1] and (str(r["symbol"]).upper(), str(r["date"])[:10]) not in fz_bars]
-    # 1.0.3 (R1 of the review of ed5ef6d9): every frozen bar binds the issuer its code belonged to on that date, so a
-    # replay never re-derives identity from the current episodes; frozen evidence wins over a later or missing mapping
-    new_bars = [dict(r, **dict(zip(("issuer", "issuer_basis"), issuer_of(str(r["symbol"]).upper(), str(r["date"])[:10], episodes))))
-                for r in new_bars]
-    identity = {(str(r["symbol"]).upper(), str(r["date"])[:10]): str(r["issuer"])
-                for r in list(fz_bars.values()) + new_bars if r.get("issuer") not in (None, "")}
+    # 1.0.3 (R1 of the reviews of ed5ef6d9 and e28b567d): every code's owner on every forward session is frozen at
+    # first sight, independently of prices; a replay reads that evidence and never re-derives it from a later mapping
+    fz_own = first_seen(frozen_owners)
+    if any(r.get("issuer") in (None, "") or r.get("issuer_basis") in (None, "") for r in fz_own.values()):
+        raise Stop("the frozen ownership evidence is incomplete (an owner without an issuer)")
+    new_owners = [{"symbol": sym, "date": d, **dict(zip(("issuer", "issuer_basis"), issuer_of(sym, d, episodes)))}
+                  for d in sessions if forward_enabled and d >= FREEZE_FROM
+                  for sym in sorted(universe - {SPY}) if (sym, d) not in fz_own]
+    identity = {(str(r["symbol"]).upper(), str(r["date"])[:10]): str(r["issuer"]) for r in list(fz_own.values()) + new_owners}
     fwd_rows = [r for r in live_bars if str(r["date"])[:10] < FREEZE_FROM] + list(fz_bars.values()) + new_bars
     live_events = detect_events(live_bars, SINCE)
     fz_ev = first_seen(frozen_events)
@@ -1366,7 +1360,7 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
     bars_by = {"history": Bars(live_bars, live_events), "forward": Bars(fwd_rows, fwd_ev)}
     result: Dict[str, Any] = {
         "sessions": len(sessions), "records_outside_windows": unused, "new_frozen": new_frozen,
-        "windows": {s: win[s] for s in new_frozen}, "new_bars": new_bars, "new_events": new_events,
+        "windows": {s: win[s] for s in new_frozen}, "new_bars": new_bars, "new_events": new_events, "new_owners": new_owners,
         "late_records": sum(m.get("late", 0) for s, m in mem.items() if s >= FORWARD_FROM),
         "history_late_records": sum(m.get("late", 0) for s, m in live.items() if s < FREEZE_FROM),
         "code_level_issuers": sum(1 for s, m in mem.items() if s >= FREEZE_FROM for v in m["names"].values()
@@ -1580,11 +1574,11 @@ def freeze_rows(res: Dict[str, Any], run: str, stamp: str, vintage: str) -> Dict
                          "window_from": _iso(w0), "window_to": _iso(w1), "regime": m.get("regime"),
                          "late_records": int(m.get("late") or 0), "vintage": vintage, "recorded_run": run, "recorded_on": stamp})
     bars = [{"symbol": str(r["symbol"]).upper(), "date": str(r["date"])[:10], "open": _num(r.get("open")),
-             "close": _num(r.get("close")), "volume": _num(r.get("volume")), "issuer": r.get("issuer"),
-             "issuer_basis": r.get("issuer_basis"), "recorded_run": run, "recorded_on": stamp}
+             "close": _num(r.get("close")), "volume": _num(r.get("volume")), "recorded_run": run, "recorded_on": stamp}
             for r in res["new_bars"]]
+    owners = [dict(o, recorded_run=run, recorded_on=stamp) for o in res.get("new_owners", [])]
     events = [dict(e, recorded_run=run, recorded_on=stamp) for e in res["new_events"]]
-    return {"members": members, "sessions": sessions, "bars": bars, "events": events}
+    return {"members": members, "sessions": sessions, "bars": bars, "events": events, "owners": owners}
 
 
 # --------------------------------------------------------------------- the run
@@ -1612,7 +1606,8 @@ def summary(rep: Dict[str, Any]) -> List[str]:
                 lines.append(f"  {arm}: no week yet")
                 continue
             extra = "" if a.get("matched_spy_pct") is None else f", matched SPY {a['matched_spy_pct']:+.2f}%, selection {a['selection_pp']:+.2f} pt"
-            lines.append(f"  {arm}: {a['return_pct']:+.2f}% (stress {a['return_stress_pct']:+.2f}%){extra}; "
+            stress = "unavailable" if a.get("return_stress_pct") is None else f"{a['return_stress_pct']:+.2f}%"   # R2 (e28b567d)
+            lines.append(f"  {arm}: {a['return_pct']:+.2f}% (stress {stress}){extra}; "
                          f"{a['holdings_opened']} holdings, {a['inconclusive_formations']} inconclusive")
         lines.append(f"  C-3 vs C-2: {p['c3_vs_c2'].get('reading')}")
     return lines
@@ -1645,6 +1640,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         if present(T_SESSIONS) and present(T_MEMBERS):
             frozen = read_frozen(query(sql_frozen(project, dataset, T_SESSIONS)), query(sql_frozen(project, dataset, T_MEMBERS)))
         frozen_bars = query(sql_frozen(project, dataset, T_BARS)) if present(T_BARS) else []
+        frozen_owners = query(sql_frozen(project, dataset, T_OWNERS)) if present(T_OWNERS) else []
         frozen_events = query(sql_frozen(project, dataset, T_EVENTS)) if present(T_EVENTS) else []
         symbols = sorted({str(r["symbol"]).upper() for r in records} | {s for m in frozen.values() for s in m["names"]})
         live_bars = query(sql_bars(project, dataset, "2026-07-01", symbols))
@@ -1655,7 +1651,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         episodes = query(sql_issuers(project, dataset)) if present("research_security_episodes") else []
         now = now_fn().astimezone(UTC)
         res = compute(records, snapshots, live_bars, sectors, regime, venues, episodes, frozen, frozen_bars,
-                      frozen_events, cal, vintage, now, forward_enabled)
+                      frozen_events, cal, vintage, now, forward_enabled, frozen_owners=frozen_owners)
         rep = report_of(res)
         rep.update({"decided_at": now.strftime("%Y-%m-%dT%H:%M:%SZ"), "config_sha256": cfg_sha, "script_version": __version__,
                     "vintage": vintage})
@@ -1690,7 +1686,7 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
     run_id = rh._env("GITHUB_RUN_ID")
     fz = freeze_rows(res, run, stamp, vintage)
     for table, spec in SPECS.items():
-        if table in (T_MEMBERS, T_SESSIONS, T_BARS, T_EVENTS) and "forward" not in res["periods"]:
+        if table in (T_MEMBERS, T_SESSIONS, T_BARS, T_EVENTS, T_OWNERS) and "forward" not in res["periods"]:
             continue                                                     # nothing is frozen while the forward record is held
         asd.ensure_table(session, project, dataset, table, spec=spec)
 
@@ -1702,6 +1698,7 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
     load(T_SESSIONS, fz["sessions"], SCHEMA_SESSIONS)
     load(T_BARS, fz["bars"], SCHEMA_BARS)
     load(T_EVENTS, fz["events"], SCHEMA_EVENTS)
+    load(T_OWNERS, fz["owners"], SCHEMA_OWNERS)
     rows = rows_for(res, run)
     load(T_DAILY, rows["daily"], SCHEMA_DAILY)
     load(T_TRADES, rows["trades"], SCHEMA_TRADES)
@@ -1709,7 +1706,8 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
     load(T_RUNS, [{"run": run, "decided_at": stamp, "report": text, "report_sha256": sha_text(text),
                    "inputs": json.dumps(inputs, sort_keys=True), "config_sha256": cfg_sha, "script_version": __version__,
                    "code_commit": rh._env("GITHUB_SHA") or None, "run_id": run_id or None}], SCHEMA_RUNS)
-    _out(f"recorded run {run}: {len(fz['sessions'])} sessions, {len(fz['bars'])} bars and {len(fz['events'])} events frozen; "
+    _out(f"recorded run {run}: {len(fz['sessions'])} sessions, {len(fz['bars'])} bars, {len(fz['events'])} events and "
+         f"{len(fz['owners'])} owners frozen; "
          f"{len(rows['daily'])} daily rows, {len(rows['weekly'])} weekly rows")
 
 

@@ -403,19 +403,37 @@ def test_a_corporate_action_on_the_new_owners_code_never_touches_the_withheld_ho
 
 
 # --------------------------------------------------------------------------- review of ed5ef6d9 (own)
-def test_frozen_identity_carries_over_a_session_without_a_bar_and_stops_at_the_record():
-    ix = pe.identity_index({("ZQA.US", "2027-01-11"): "S1", ("ZQA.US", "2027-01-13"): "S1", ("ZQA.US", "2027-01-15"): "S2"})
-    assert pe.frozen_owner(ix, "ZQA.US", "2027-01-12") == "S1"            # no bar that day: the last frozen owner
-    assert pe.frozen_owner(ix, "ZQA.US", "2027-01-15") == "S2"
-    assert pe.frozen_owner(ix, "ZQA.US", "2027-01-18") is None            # beyond the frozen record: no evidence
-    assert pe.frozen_owner(ix, "ZQA.US", "2027-01-10") is None and pe.frozen_owner(ix, "ZQB.US", "2027-01-12") is None
+def test_ownership_is_frozen_for_every_forward_session_priced_or_not():
+    names = [f["name"] for f in pe.SCHEMA_OWNERS]
+    assert names[:4] == ["symbol", "date", "issuer", "issuer_basis"] and pe.T_OWNERS in pe.SPECS
+    assert "issuer, issuer_basis" in pe.sql_frozen("p", "d", pe.T_OWNERS)
+    assert "issuer" not in [f["name"] for f in pe.SCHEMA_BARS]                   # prices and owners stay apart
+    days, calls = tp.world()
+    calls = _captured(calls)
+    snaps = [(tp.CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for d in days]
+    bars = [b for b in tp.Archive(days, calls).query("symbol_bars_daily") if not (b["symbol"] == "ZQA.US" and b["date"] >= "2027-01-12")]
+    res = pe.compute(calls, snaps, bars, {}, {d: "calm" for d in days}, {}, [], {}, [], [], tp.CAL,
+                     "pre_open_snapshot", dt.datetime(2027, 1, 30, tzinfo=UTC), forward_enabled=True)
+    own = {(o["symbol"], o["date"]) for o in res["new_owners"]}
+    fwd = [d for d in days if d >= pe.FREEZE_FROM]
+    assert all(("ZQA.US", d) in own for d in fwd)                               # unpriced sessions included
+    fz = pe.freeze_rows(res, "pe-x", "2027-01-30T00:00:00.000000Z", "pre_open_snapshot")
+    assert len(fz["owners"]) == len(res["new_owners"]) and all(o["recorded_run"] == "pe-x" for o in fz["owners"])
+    res2 = pe.compute(calls, snaps, bars, {}, {d: "calm" for d in days}, {}, [], {}, [], [], tp.CAL,
+                      "pre_open_snapshot", dt.datetime(2027, 1, 30, tzinfo=UTC), forward_enabled=True,
+                      frozen_owners=fz["owners"])
+    assert res2["new_owners"] == []                                              # nothing frozen twice
 
 
-def test_frozen_bars_carry_their_identity_and_the_read_selects_it():
-    names = [f["name"] for f in pe.SCHEMA_BARS]
-    assert "issuer" in names and "issuer_basis" in names
-    sql = pe.sql_frozen("p", "d", pe.T_BARS)
-    assert "issuer, issuer_basis" in sql
+def test_an_owner_row_without_an_issuer_stops_the_run():
+    days, calls = tp.world()
+    snaps = [(tp.CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for d in days]
+    bars = tp.Archive(days, calls).query("symbol_bars_daily")
+    bad = [{"symbol": "ZQA.US", "date": "2027-01-12", "issuer": None, "issuer_basis": "security_id",
+            "recorded_run": "pe-x", "recorded_on": "2027-01-13T00:00:00.000000Z"}]
+    with pytest.raises(pe.Stop, match="ownership evidence is incomplete"):
+        pe.compute(calls, snaps, bars, {}, {d: "calm" for d in days}, {}, [], {}, [], [], tp.CAL,
+                   "pre_open_snapshot", dt.datetime(2027, 1, 30, tzinfo=UTC), forward_enabled=True, frozen_owners=bad)
 
 
 def test_each_period_records_the_sessions_its_books_value():
@@ -429,3 +447,29 @@ def test_each_period_records_the_sessions_its_books_value():
         p = res["periods"][period]
         valued = [d["date"] for d in p["sims"]["c3"]["base"]["daily"] if not d.get("at_open")]
         assert p["session_dates"][: len(valued)] == valued and p["session_dates"][0] == p["forms"][0][0]
+
+
+def test_a_forward_write_publishes_the_owners_and_the_next_run_reads_them(monkeypatch, tmp_path):
+    cfg, sha_ = pe.load_config()
+    on = dict(cfg, periods=dict(cfg["periods"], forward_enabled=True))
+    monkeypatch.setattr(pe, "load_config", lambda: (on, sha_))
+    monkeypatch.setattr(pe, "check_forward_calendar", lambda cal, enabled: None)  # the guard is tested on its own
+    days, calls = tp.world()
+    arc = tp.Archive(days, _captured(calls))
+    rc, _ = tp.run(monkeypatch, arc, tmp_path, "--write")
+    assert rc == 0
+    owners = dict(arc.loads).get(pe.T_OWNERS)
+    assert owners and {o["symbol"] for o in owners} >= {"ZQA.US", "ZQB.US", "ZQC.US"}
+    frozen = {pe.T_OWNERS: owners}
+
+    class Again(tp.Archive):
+        def query(self, sql):
+            for table, rows in frozen.items():
+                if f".{table}`" in sql:
+                    self.sql.append(sql)
+                    return [dict(r) for r in rows]
+            return super().query(sql)
+    arc2 = Again(days, _captured(calls))
+    rc2, _ = tp.run(monkeypatch, arc2, tmp_path, "--write", tables=(pe.T_OWNERS,))
+    assert rc2 == 0 and any(f".{pe.T_OWNERS}`" in q for q in arc2.sql)
+    assert not dict(arc2.loads).get(pe.T_OWNERS)                                 # everything already frozen
