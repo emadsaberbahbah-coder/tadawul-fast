@@ -86,6 +86,35 @@ Three survivors are equivalent:
 - `<` vs `<=` on the carry, because no position entered that day exists yet at the event step;
 - the `spy_bh` exclusion for a benchmark dispute, because only C-3/C-2 books are counted.
 
+## Review of 86899234 (ChatGPT): HOLD, four corrections, fixed
+
+The reviewer's file `tests/test_portfolio_evidence_review_86899234.py` (SHA-256 `8dc0bad786d051c89cc6a1accf3454c682faaf4adebfaf5aadd0ae54712a9856` as delivered) had 13 failures and 7 passes. All 20 now pass, and so do all 26 of 573aa119.
+
+One input-only adaptation is made, as approved: the 573aa119 `_compute` adapter, which this file reuses, also passes `frozen_decisions`. No assertion is changed.
+
+| Ruling | Fix |
+|---|---|
+| 1. Freeze the complete decision record | The first run that sees the fixed window complete writes a decision record to the new append-only table `portfolio_evidence_decisions` (cutoff, evidence cutoff, run, clock). Every later run decides that window only from evidence on record by that clock: frozen lists (each session row's `recorded_on`, now read back) and frozen bars. A list or bar first seen later is counted in the audit record and left out. Absences stay absences. Each member row now freezes its venue (`venue`, bound in the member digest), and the forward replays take the provisional haircut's venue from the frozen lists, never from a later lookup. A frozen row without a readable clock, or a decision record without one, stops a locked run |
+| 2. The evidence cutoff | `decision_lock()` is now the terminal formation close. Events, discrepancies and readjustment marks recorded after it never decide the window |
+| 3. Withdrawn dividends | A frozen event that the provider no longer reports, on a complete price pair (the ex-date bar and the bar before it), is an `event` dispute. A missing bar is unavailable evidence and never a dispute |
+| 4. Affected decisions | A dispute row is `bar` (with a field: `open`, `close` or `open_minor`) or `event`. A validity change counts: an open that becomes or stops being executable, or a bar that loses or regains its close or volume (both fields). The simulator marks:<br>- an execution at a disputed open: a sale, a purchase, an unfunded or unexecutable pick, an exit due there that failed, and matched purchases, sales and deferred fills;<br>- a valuation at a disputed close: holdings and matched units still held;<br>- an event carried into its session: holdings and matched units held or awaiting sale (a queued purchase is still cash).<br>A close-only correction after an unchanged, completed exit open marks nothing. An `open_minor` change counts only when it changes the whole shares bought or the affordability |
+
+Tolerance: 1e-6, kept as ruled. Any crossing of a whole-share or validity boundary counts regardless.
+
+New own tests: 26, for 74 in `tests/test_portfolio_evidence_v104.py`. They cover:
+- withdrawn versus unavailable evidence, and validity changes in both directions;
+- every exposure hook: an exit open, a close after an exit, an open with no execution, a failed exit, an unfunded pick, the whole-share boundary, queued sales against queued purchases, and each matched decision;
+- frozen venues and session clocks, bound by the digest;
+- the decision record: made once, then binding, with a clockless record or row stopping the run.
+
+All evidence suites: 337 passed locally.
+
+Mutation checks on this round: 30 guards mutated, 23 killed at once. The seven survivors are now killed by new tests:
+- a clockless frozen row;
+- the venue frozen with the lists;
+- an open that becomes executable;
+- the matched sale, the deferred fill, the matched valuation and the matched purchase at a disputed price.
+
 ## Not changed
 
 - No forward activation; the calendar guard still refuses until the 2029 NYSE calendar is published.

@@ -148,7 +148,8 @@ def _compute(end, *, saved=None, dividend=False, shock=None):
                       old.get("bars", []), old.get("events", []), CAL, VINTAGE,
                       CAL.close_at(end) + HOUR, forward_enabled=True,
                       frozen_owners=old.get("owners", []), owner_receipts=old.get("owner_receipts", []),
-                      frozen_disputes=old.get("discrepancies", []))  # ADAPTED (plumbing, approved by the reviewer)
+                      frozen_disputes=old.get("discrepancies", []),  # ADAPTED (plumbing, approved by the reviewer)
+                      frozen_decisions=old.get("decisions", []))  # ADAPTED (input-only, approved at 86899234)
 
 
 def _save(res, end, prior=None):
