@@ -456,9 +456,17 @@ def test_a_forward_write_publishes_the_owners_and_the_next_run_reads_them(monkey
     monkeypatch.setattr(pe, "load_config", lambda: (on, sha_))
     monkeypatch.setattr(pe, "check_forward_calendar", lambda cal, enabled: None)  # the guard is tested on its own
     days, calls = tp.world()
-    arc = tp.Archive(days, _captured(calls))
+
+    class Serving(tp.Archive):                                  # answers the run-scoped read-back from what it stored
+        def query(self, sql):
+            for table in (pe.T_OWNER_RUNS, pe.T_OWNERS):
+                if f".{table}`" in sql and "WHERE recorded_run" in sql:
+                    self.sql.append(sql)
+                    return [dict(r) for t, rows in self.loads if t == table for r in rows]
+            return super().query(sql)
+    arc = Serving(days, _captured(calls))
     rc, _ = tp.run(monkeypatch, arc, tmp_path, "--write")
-    assert rc == 0
+    assert rc == 0 and sum(1 for q in arc.sql if "WHERE recorded_run" in q) == 2
     owners = dict(arc.loads).get(pe.T_OWNERS)
     assert owners and {o["symbol"] for o in owners} >= {"ZQA.US", "ZQB.US", "ZQC.US"}
     order = [t for t, _ in arc.loads]
@@ -529,3 +537,44 @@ def test_a_frozen_member_must_agree_with_its_sessions_owner():
                 {"2027-01-05": {"names": {"ZQC.US": {"issuer": "ZQC.US", "issuer_basis": "code-level"}}}}):
         with pytest.raises(pe.Stop, match="conflicts with, or lacks"):
             pe.verify_owners(rows, rcs, SESS, bad)
+
+
+# --------------------------------------------------------------------------- review of 6740c651 (own)
+def test_a_calendar_that_ends_before_the_frozen_coverage_stops():
+    rows = _owners()
+    rcs = [pe.owner_receipt(rows, "pe-a", "x")]
+    with pytest.raises(pe.Stop, match="ends before the frozen ownership coverage"):
+        pe.verify_owners(rows, rcs, SESS[:2], {})
+    with pytest.raises(pe.Stop, match="ends before"):
+        pe.verify_owners(rows, rcs, [], {})
+
+
+def test_a_receipt_must_name_its_distinct_codes():
+    rows = _owners()
+    good = pe.owner_receipt(rows, "pe-a", "x")
+    assert good["codes"] == 2 and pe.verify_owners(rows, [dict(good, codes="2")], SESS, {})
+    with pytest.raises(pe.Stop):
+        pe.verify_owners(rows, [dict(good, codes=3)], SESS, {})
+
+
+@pytest.mark.parametrize("run", ["pe-x", "pe-20270107T000000Z-0123abcd' OR TRUE --"])
+def test_the_read_back_needs_a_well_formed_run(run):
+    with pytest.raises(pe.Stop, match="well-formed run id"):
+        pe.verify_published_owners(object(), "p", "d", "us", run, _owners(), {})
+
+
+@pytest.mark.parametrize("provenance", ["same", "other"])
+def test_the_read_back_checks_each_rows_run(monkeypatch, provenance):
+    run = "pe-20270107T000000Z-0123abcd"
+    rows = _owners(run=run)
+    receipt = pe.owner_receipt(rows, run, "2027-01-07T00:00:00.000000Z")
+    back = [dict(r, recorded_run=run if provenance == "same" else "pe-20270106T000000Z-0123abcd") for r in rows]
+
+    def query(session, project, location, sql, label=None):
+        return [dict(receipt)] if f".{pe.T_OWNER_RUNS}`" in sql else [dict(r) for r in back]
+    monkeypatch.setattr(pe.cs, "query_all", query)
+    if provenance == "same":
+        pe.verify_published_owners(object(), "p", "d", "us", run, rows, receipt)
+    else:
+        with pytest.raises(pe.Stop, match="read back differs"):
+            pe.verify_published_owners(object(), "p", "d", "us", run, rows, receipt)

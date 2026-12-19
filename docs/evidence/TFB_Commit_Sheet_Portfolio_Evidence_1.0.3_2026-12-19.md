@@ -87,12 +87,21 @@ As approved, plumbing alone carries the new receipts through the earlier adapter
 | R1, ownership before membership | `verify_owners()` runs first in `compute()`. A session frozen now takes each code's issuer from that session's frozen owner where one exists, so a later mapping cannot re-own a code whose owner was frozen before its membership. Ranking follows |
 | R2, ownership publication | `write()` loads the owners and then their receipt (`portfolio_evidence_ownership_runs`: run, count, digest, coverage, codes) before any membership, session, bar or event row. A reader stops on any of the following: a batch that differs from its receipt; rows without a receipt; a receipt written twice; a code frozen twice for a session; a gap in the rectangle of codes over every forward session up to the last one covered; or a frozen member whose issuer lacks, or conflicts with, its session's owner. New sessions and newly introduced codes still extend the coverage |
 
+## Review of 6740c651 (ChatGPT): HOLD R2.1–R2.2, fixed
+
+The reviewer's file `tests/test_portfolio_evidence_review_6740c651.py` (SHA-256 `313c58895269829fe9f3da94dc4ddb175b513c48bee56a5e50828b48bb6d6a9f`) is added unchanged. It had 11 failures and 5 passes; all 16 now pass. The reviewer also attached a reference patch. The equivalent was implemented independently here; the patch was not applied.
+
+| Ruling | Fix |
+|---|---|
+| R2.1, coverage | New owners cover the union of the actual member codes, including the benchmark when it is itself a call, and every code already owned. A retry after an interruption, or a code no longer listed, therefore cannot open a gap. A calendar read that ends before the frozen coverage stops the run. `verify_owners()` also checks each receipt's distinct-code count |
+| R2.2, read-back | `write()` reads this run's ownership batch and receipt back by run (`WHERE recorded_run = …`, run id validated) and checks the exact count, the digest, every row's run and every receipt field. Only then does it publish membership, sessions, bars, events or the books. A failed read stops the run with its type only |
+
 ## Item 5: ruled on 19 Dec, built in 1.0.4
 
 ChatGPT defined two vetoes on 19 Dec: the scenario matrix (Primary D1/D1, Optimistic D0/D0, Pessimistic D2/D2, and Adverse veto C-3 D2 against C-2 D0, each against C-3's matched book) and the material corporate-action discrepancy. Each scenario is a full independent replay that must meet the primary thresholds; the doubled-cost tests apply to D1 only. Both vetoes are to be recorded in a dated, hash-pinned config amendment before 8 Jan 2027. That work is a separate version, 1.0.4, so that this one stays reviewable.
 
 ## Tests
 
-- **`tests/test_portfolio_evidence_v103.py`** (new, 41 tests) covers each item: C-2 places and selection slots by issuer, the frozen-session re-rank, the calendar guard (unit and main), the look-ahead invariance, target capture times (unit, SQL and both vintages), the session maps, and the queue at the cutoff.
+- **`tests/test_portfolio_evidence_v103.py`** (new, 47 tests) covers each item: C-2 places and selection slots by issuer, the frozen-session re-rank, the calendar guard (unit and main), the look-ahead invariance, target capture times (unit, SQL and both vintages), the session maps, and the queue at the cutoff.
 - **Mutations:** every guard was mutated, and all mutations are killed.
-- **Existing suites:** all pass, including the six reviewer files.
+- **Existing suites:** all pass, including the seven reviewer files.

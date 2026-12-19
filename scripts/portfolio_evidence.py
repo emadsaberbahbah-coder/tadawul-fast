@@ -58,7 +58,10 @@ v1.0.3 (2026-12-19)  Before any forward activation (the scope ChatGPT approved o
                      (each batch against its run's receipt in portfolio_evidence_ownership_runs: count, digest,
                      coverage; the complete rectangle of codes over the frozen sessions; every frozen member agreeing
                      with its session's owner), published with their receipt before any dependent frozen record, and a
-                     session frozen now takes its issuers from the frozen owners;
+                     session frozen now takes its issuers from the frozen owners. Review of 6740c651: the owners cover
+                     the union of the member codes (the benchmark included) and every code already owned; a calendar
+                     that ends before the frozen coverage stops; each receipt's distinct-code count is checked; and
+                     this run's batch and receipt are read back by run and verified before anything dependent;
                      R2 the membership digest authenticates recorded_at and known_at (UTC microseconds); R3 each period
                      records its session calendar and the window needs exactly those daily dates at both cost levels;
                      R4 the C-2 shadow selection has no side effects; an unavailable stress result is reported as
@@ -1291,7 +1294,8 @@ def verify_owners(rows: Sequence[Dict[str, Any]], receipts: Sequence[Dict[str, A
             raise Stop("an ownership receipt was written twice")
         seen_runs.add(run)
         got = by_run.get(run, [])
-        if len(got) != int(rc["owners"]) or owners_digest(got) != str(rc["owners_sha256"]) or (got and (
+        if len(got) != int(rc["owners"]) or owners_digest(got) != str(rc["owners_sha256"]) \
+                or len({str(r["symbol"]).upper() for r in got}) != int(rc["codes"]) or (got and (
                 min(str(r["date"])[:10] for r in got) != str(rc["coverage_from"])[:10]
                 or max(str(r["date"])[:10] for r in got) != str(rc["coverage_to"])[:10])):
             raise Stop("a frozen ownership batch does not match its receipt (interrupted or altered publication)")
@@ -1305,6 +1309,8 @@ def verify_owners(rows: Sequence[Dict[str, Any]], receipts: Sequence[Dict[str, A
         out[key] = r
     if out:
         last = max(d for _c, d in out)
+        if not sessions or sessions[-1] < last:              # R2.1 (6740c651): a calendar may never retreat
+            raise Stop("the exchange calendar read ends before the frozen ownership coverage")
         days = [d for d in sessions if FREEZE_FROM <= d <= last]
         codes = {c for c, _d in out}
         if any((c, d) not in out for c in codes for d in days):
@@ -1410,9 +1416,12 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
                 and FREEZE_FROM <= str(r["date"])[:10] <= sessions[-1] and (str(r["symbol"]).upper(), str(r["date"])[:10]) not in fz_bars]
     # 1.0.3 (R1 of the reviews of ed5ef6d9 and e28b567d): every code's owner on every forward session is frozen at
     # first sight, independently of prices; a replay reads that evidence and never re-derives it from a later mapping
+    # R2.1 (6740c651): the owners cover the union of the actual member codes (the benchmark too, when it is a call)
+    # and every code already owned, so a retry or a code no longer listed can never open a gap
+    owner_codes = {sym for s, m in mem.items() if s >= FREEZE_FROM for sym in m["names"]} | {c for c, _d in fz_own}
     new_owners = [{"symbol": sym, "date": d, **dict(zip(("issuer", "issuer_basis"), issuer_of(sym, d, episodes)))}
                   for d in sessions if forward_enabled and d >= FREEZE_FROM
-                  for sym in sorted(universe - {SPY}) if (sym, d) not in fz_own]
+                  for sym in sorted(owner_codes) if (sym, d) not in fz_own]
     identity = {(str(r["symbol"]).upper(), str(r["date"])[:10]): str(r["issuer"]) for r in list(fz_own.values()) + new_owners}
     fwd_rows = [r for r in live_bars if str(r["date"])[:10] < FREEZE_FROM] + list(fz_bars.values()) + new_bars
     live_events = detect_events(live_bars, SINCE)
@@ -1756,6 +1765,33 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         return 1
 
 
+def verify_published_owners(session: Any, project: str, dataset: str, location: str, run: str,
+                            rows: Sequence[Dict[str, Any]], receipt: Dict[str, Any]) -> None:
+    """R2.2 of the review of 6740c651: this run's ownership batch and receipt, read back from the archive by run,
+    must equal what was written - exact count, digest, every receipt field and the run - before any membership,
+    session, bar or event row is published. A failed read stops the run."""
+    if not re.fullmatch(r"pe-[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}", run):
+        raise Stop("an ownership publication needs a well-formed run id")
+    try:
+        back = cs.query_all(session, project, location, sql_frozen(project, dataset, T_OWNERS) + f" WHERE recorded_run = '{run}'",
+                            label=QUERY_LABEL)
+        back_rc = cs.query_all(session, project, location,
+                               sql_frozen(project, dataset, T_OWNER_RUNS) + f" WHERE recorded_run = '{run}'", label=QUERY_LABEL)
+    except Exception as exc:  # noqa: BLE001 - the type only; its text is not printed
+        raise Stop(f"the ownership publication could not be read back ({type(exc).__name__})") from None
+    if len(back) != len(rows) or owners_digest(back) != owners_digest(rows) \
+            or any(str(r.get("recorded_run")) != run for r in back):
+        raise Stop("the ownership batch read back differs from the one written (publication not verified)")
+    if len(back_rc) != 1:
+        raise Stop("the ownership receipt read back is missing or doubled (publication not verified)")
+    rc_ = back_rc[0]
+    if (str(rc_.get("recorded_run")), int(rc_.get("owners")), str(rc_.get("owners_sha256")), str(rc_.get("coverage_from"))[:10],
+            str(rc_.get("coverage_to"))[:10], int(rc_.get("codes"))) != (
+            run, int(receipt["owners"]), str(receipt["owners_sha256"]), str(receipt["coverage_from"])[:10],
+            str(receipt["coverage_to"])[:10], int(receipt["codes"])):
+        raise Stop("the ownership receipt read back differs from the one written (publication not verified)")
+
+
 def write(session: Any, project: str, dataset: str, location: str, res: Dict[str, Any], text: str,
           inputs: Dict[str, Any], now: _dt.datetime, cfg_sha: str, vintage: str) -> None:
     """Owners and their receipt first; members before their session rows; frozen bars and events; the books; the run
@@ -1775,6 +1811,8 @@ def write(session: Any, project: str, dataset: str, location: str, res: Dict[str
 
     load(T_OWNERS, fz["owners"], SCHEMA_OWNERS)               # 1.0.3 (R2): ownership and its receipt come first
     load(T_OWNER_RUNS, fz["owner_receipts"], SCHEMA_OWNER_RUNS)
+    if fz["owners"]:                                         # R2.2 (6740c651): read back and verified before dependents
+        verify_published_owners(session, project, dataset, location, run, fz["owners"], fz["owner_receipts"][0])
     load(T_MEMBERS, fz["members"], SCHEMA_MEMBERS)
     load(T_SESSIONS, fz["sessions"], SCHEMA_SESSIONS)
     load(T_BARS, fz["bars"], SCHEMA_BARS)
