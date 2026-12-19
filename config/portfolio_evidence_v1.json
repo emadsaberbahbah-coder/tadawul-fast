@@ -1,8 +1,8 @@
 {
   "identity": "TFB portfolio evidence (F1) and trial C-3 (F2)",
-  "version": "1.0.1",
+  "version": "1.0.2",
   "frozen_on": "2026-12-17",
-  "status": "1.0.0 was frozen on 17 Dec 2026 and never ran; 1.0.1 is the dated amendment below, made before any forward outcome was read. The forward record is held (periods.forward_enabled is false) until the pre-open research capture and the event archive exist and ChatGPT has rechecked them.",
+  "status": "1.0.0 was frozen on 17 Dec 2026 and never ran; 1.0.1 and 1.0.2 are the dated amendments below, made before any forward outcome was read. The forward record is held (periods.forward_enabled is false) until the pre-open research capture and the event archive exist, NYSE has published the exchange calendar through the last day the record can need, and ChatGPT has rechecked them.",
   "purpose": "Measure, as a real portfolio would hold them, whether TFB's recommendations choose better securities once market exposure, repeated recommendations, trading costs and portfolio constraints are removed. Per-call averages count a name once a day it stays on the list; this counts each holding once, in money.",
   "authority": "Research only. Nothing live reads what this writes; no page, pick, gate or order depends on it. Promotion of any arm is the owner's decision alone, and only on the forward record.",
   "inputs": {
@@ -88,7 +88,31 @@
       "genuine_differences": "A formation counts when C-2 and C-3 are both conclusive and C-3's funded selection differs from the selection C-2's list makes on C-3's own formation-close wealth and holdings, with the same capacity; holdings, capacity, missing prices and execution failures cannot create one (R-2b). The empty-book comparison is reported as a diagnostic.",
       "issuer_identity": "Verified, effective-dated issuer mappings; a code-level fallback is diagnostic only where unresolved identity could affect selection, persistence, caps or counts (R-2c).",
       "calendar": "Exactly the first 104 weeks of the fixed formation calendar from the first forward formation; never extended to replace inconclusive or disappointing weeks.",
-      "vetoes": "D0, D2 and the adverse comparison; an unresolved matched leg; nonpositive benchmark wealth; an unresolved material corporate-action discrepancy."
+      "vetoes": "D0, D2 and the adverse comparison; an unresolved matched leg; nonpositive benchmark wealth; an unresolved material corporate-action discrepancy.",
+      "scenario_matrix": {
+        "primary": {
+          "c3": "D1",
+          "c2": "D1",
+          "benchmark": "C-3's own matched book under D1"
+        },
+        "optimistic_sensitivity": {
+          "c3": "D0",
+          "c2": "D0",
+          "benchmark": "C-3's own matched book under D0"
+        },
+        "pessimistic_sensitivity": {
+          "c3": "D2",
+          "c2": "D2",
+          "benchmark": "C-3's own matched book under D2"
+        },
+        "adverse_veto": {
+          "c3": "D2",
+          "c2": "D0",
+          "benchmark": "C-3's own matched book under D2"
+        },
+        "rule": "Each path is an independent replay (capital, later sizing, fees and matched transactions) over the same 104 weekly returns with identical bootstrap draws. Every scenario must meet the primary thresholds: both Newey-West t >= 2, both bootstrap lower bounds above zero at both block lengths, 30 completed distinct C-3 issuers, 26 genuine differences, drawdown no more than 2 pp worse than matched, complete matched evidence and strictly positive benchmark wealth. The two compounded doubled-cost advantage tests apply to D1 only. A sensitivity can only withhold qualification; the adverse comparison is never reported as an achievable return. Calm arms, the champion and the equal-weight calls stay diagnostic."
+      },
+      "corporate_action_veto": "An unresolved corporate-action discrepancy is material whenever it could affect either primary arm or C-3's matched benchmark through the terminal cutoff, in any required scenario or cost path: open, locked, provisional and exited holdings; unresolved corporate-action marks and frozen-price restatements; benchmark actions affecting held or queued matched units; discrepancies affecting valuation, cash flows, quantities or eligibility. There is no monetary de minimis. Resolution requires verified evidence by the cutoff. Unrelated securities and discrepancies that arise only after the cutoff do not change the locked verdict; later discoveries belong in a separate audit record."
     },
     "bootstrap_draws": 49999
   },
@@ -133,6 +157,18 @@
         "Any unresolved matched leg suppresses everything that leans on it: the arm's matched return, selection, timing and matched drawdown in the report, and in the reading the mean, t-statistic, stress advantage, drawdown comparison and bootstrap bounds against the matched book; unresolved weeks and matched sales still queued at the end are counted separately; C-3 against C-2 stands; qualification is withheld."
       ],
       "unchanged": "The C-3 definition, the arms, the portfolio sizes and caps, the holding period, the costs and the promotion thresholds."
+    },
+    {
+      "date": "2026-12-19",
+      "version": "1.0.2",
+      "replaces_sha256": "c4c6d5bc23dc2bf245774b243ee0ee514e53f5471ca04b933faf4aa8517ac03b",
+      "why": "ChatGPT's ruling of 19 Dec 2026 (review of PR 1315, item 5): the registered vetoes 'D0, D2 and the adverse comparison' and 'an unresolved material corporate-action discrepancy' were named but not specified. This amendment records their interpretation before the first forward formation (2027-01-08).",
+      "changed": [
+        "statistics.promotion.scenario_matrix: the frozen scenario matrix (primary D1/D1, optimistic D0/D0, pessimistic D2/D2, adverse veto C-3 D2 against C-2 D0, each against C-3's own matched book under its C-3 scenario) and its rule.",
+        "statistics.promotion.corporate_action_veto: what counts as a material unresolved corporate-action discrepancy.",
+        "status: activation also waits for NYSE's published calendar through the last day the record can need."
+      ],
+      "unchanged": "Every threshold (104 weeks, 52-week interim review, 30 issuers, 26 differences, t >= 2, both bootstrap blocks, the stress advantage, 2 pp drawdown), the C-3 definition, the arms, the portfolio rules, the formation calendar and every registered date."
     }
   ],
   "calendar": {

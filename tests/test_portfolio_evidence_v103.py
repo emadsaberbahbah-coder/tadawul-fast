@@ -519,18 +519,18 @@ def test_verified_owners_pass_and_every_tamper_stops():
 def test_a_gap_or_a_double_inside_the_frozen_rectangle_stops():
     a = _owners(days=SESS[:2])
     b = _owners(run="pe-b", codes=("ZQA.US",), days=SESS[2:])                    # ZQB.US lacks 2027-01-06
-    rcs = [pe.owner_receipt(a, "pe-a", "x"), pe.owner_receipt(b, "pe-b", "y")]
+    rcs = [pe.owner_receipt(a, "pe-a", "2027-01-07T00:00:00.000000Z"), pe.owner_receipt(b, "pe-b", "2027-01-07T00:00:00.000000Z")]
     with pytest.raises(pe.Stop, match="missing for a frozen interval"):
         pe.verify_owners(a + b, rcs, SESS, {})
     dup = _owners(run="pe-b", codes=("ZQA.US",), days=SESS[:1])
-    rcs = [pe.owner_receipt(a, "pe-a", "x"), pe.owner_receipt(dup, "pe-b", "y")]
+    rcs = [pe.owner_receipt(a, "pe-a", "2027-01-07T00:00:00.000000Z"), pe.owner_receipt(dup, "pe-b", "2027-01-07T00:00:00.000000Z")]
     with pytest.raises(pe.Stop, match="frozen twice"):
         pe.verify_owners(a + dup, rcs, SESS, {})
 
 
 def test_a_frozen_member_must_agree_with_its_sessions_owner():
     rows = _owners()
-    rcs = [pe.owner_receipt(rows, "pe-a", "x")]
+    rcs = [pe.owner_receipt(rows, "pe-a", "2027-01-07T00:00:00.000000Z")]
     good = {"2027-01-05": {"names": {"ZQA.US": {"issuer": "S-ZQA.US", "issuer_basis": "security_id"}}}}
     assert pe.verify_owners(rows, rcs, SESS, good)
     for bad in ({"2027-01-05": {"names": {"ZQA.US": {"issuer": "S-OTHER", "issuer_basis": "security_id"}}}},
@@ -542,7 +542,7 @@ def test_a_frozen_member_must_agree_with_its_sessions_owner():
 # --------------------------------------------------------------------------- review of 6740c651 (own)
 def test_a_calendar_that_ends_before_the_frozen_coverage_stops():
     rows = _owners()
-    rcs = [pe.owner_receipt(rows, "pe-a", "x")]
+    rcs = [pe.owner_receipt(rows, "pe-a", "2027-01-07T00:00:00.000000Z")]
     with pytest.raises(pe.Stop, match="ends before the frozen ownership coverage"):
         pe.verify_owners(rows, rcs, SESS[:2], {})
     with pytest.raises(pe.Stop, match="ends before"):
@@ -551,7 +551,7 @@ def test_a_calendar_that_ends_before_the_frozen_coverage_stops():
 
 def test_a_receipt_must_name_its_distinct_codes():
     rows = _owners()
-    good = pe.owner_receipt(rows, "pe-a", "x")
+    good = pe.owner_receipt(rows, "pe-a", "2027-01-07T00:00:00.000000Z")
     assert good["codes"] == 2 and pe.verify_owners(rows, [dict(good, codes="2")], SESS, {})
     with pytest.raises(pe.Stop):
         pe.verify_owners(rows, [dict(good, codes=3)], SESS, {})

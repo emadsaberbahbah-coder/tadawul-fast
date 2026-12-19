@@ -69,7 +69,8 @@ def _book(forms, c3, shock_week):
                                exit_date=forms[i-1][1], status="closed"))
     return dict(daily=daily, at_formation=at_formation, trades=trades, meta=meta,
                 flags=dict(matched_unresolved_at_end=0),
-                queued_at={day: 0 for day, _ in forms})  # amendment A, approved by the reviewer at 1570df7b (19 Dec)
+                queued_at={day: 0 for day, _ in forms},  # amendment A, approved by the reviewer at 1570df7b (19 Dec)
+                ca_events=[])  # amendment B: an explicit empty action record, approved by the reviewer at 573aa119 (19 Dec)
 
 
 def _decision(n_weeks, shock_week=None, bootstrap=True):
@@ -78,7 +79,9 @@ def _decision(n_weeks, shock_week=None, bootstrap=True):
     forms = [(d.isoformat(), (d + timedelta(days=3)).isoformat()) for d in dates]
     sims = {arm: {lv: _book(forms, arm == "c3", shock_week) for lv in pe.FEE_MULT}
             for arm in pe.ARMS}
-    pr = dict(forms=forms, sims=sims, scenarios={}, empty_book_differences=0)
+    pr = dict(forms=forms, sims=sims, scenarios={}, empty_book_differences=0,
+              # amendment B (approved at 573aa119): the four required veto replays, built like the primary books
+              veto_sims={arm: {sc: _book(forms, arm == "c3", shock_week) for sc in ("D0", "D2")} for arm in ("c3", "c2")})
     res = dict(sessions=len(forms), new_frozen={}, new_bars=[], new_events=[],
                records_outside_windows=0, late_records=0, history_late_records=0,
                code_level_issuers=0, periods={"forward": pr})

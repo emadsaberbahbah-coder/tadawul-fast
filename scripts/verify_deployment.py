@@ -562,7 +562,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 10% slots, sector caps, costs, net dividends) against exposure-matched SPY books, and trial C-3, under the
     # frozen rules of config/portfolio_evidence_v1.json 1.0.1. Research only: the history replay is diagnostic and the
     # forward record is held; nothing live reads it.
-    ("portfolio_evidence", "1.0.3", "portfolio evidence"),
+    ("portfolio_evidence", "1.0.4", "portfolio evidence"),
     ("v6_bind_publication", "1.0.0", "v6 publication evidence (B1, diagnostic)"),
     # 2026-12-18 (new script, pinned on arrival): every buy the page gives held four weeks as a paper recommendation
     # (ChatGPT's P1 ruling: weekly formation, next open, no duplicate, no reset), measured net of costs against SPY
