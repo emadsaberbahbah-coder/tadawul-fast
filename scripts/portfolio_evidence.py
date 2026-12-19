@@ -44,7 +44,13 @@ v1.0.3 (2026-12-19)  Before any forward activation (the scope ChatGPT approved o
                      throughout (the empty-book diagnostic too) and a code already held under any identity is never
                      bought again; R4 the history keeps its first-appearance vintage; R5 the doubled-cost matched
                      path is verified on its own and a nonpositive matched wealth has no return; R6 a provisional
-                     holding keeps its mark until an executable open. The registered vetoes (item 5, ruled on 19 Dec)
+                     holding keeps its mark until an executable open. Review of 98d98010: R1 a holding whose code
+                     changes hands is withheld at its last mark (state "identity": no price, dividend, event,
+                     restoration or exit of the new owner) and no fill crosses a change; R2 no cap truncates the
+                     candidate lists; R3 the champion and equal-weight lists use one representative per verified
+                     issuer; R4 the window is the fixed formation calendar (105 closes for 104 returns) and each cost
+                     level must hold every mark and a complete, finite, positive matched wealth, C-2 every mark, or
+                     the dependent comparisons are withheld. The registered vetoes (item 5, ruled on 19 Dec)
                      follow in 1.0.4 with their dated amendment. The C-3 definition, arms, portfolio rules and
                      thresholds are unchanged.
 v1.0.2 (2026-12-19)  ChatGPT's full-project review (19 Dec), P0 before any forward activation:
@@ -423,11 +429,21 @@ def latest_per_issuer(names: Dict[str, Dict[str, Any]]) -> None:
     verified issuer, the issuer is what its LATEST capture says - before eligibility and ranking. Simultaneous
     captures are resolved by target upside (highest), then code. Every other code of that issuer is marked
     not eligible (an older, higher-upside alias never revives an issuer whose latest capture is ineligible)."""
+    for c, keep in issuer_aliases(names).items():
+        names[c]["eligible"] = False
+        names[c]["alias_of"] = keep
+
+
+def issuer_aliases(names: Dict[str, Dict[str, Any]]) -> Dict[str, str]:
+    """{superseded code: the code that represents its verified issuer} for one session's names: the latest capture,
+    then the higher upside, then the code. Pure; frozen names carry everything it reads (R3 of the review of
+    98d98010: every arm, the champion and the equal-weight calls included, uses one representative per issuer)."""
     groups: Dict[Tuple[str, str], List[str]] = {}
     for sym, v in names.items():
         key = issuer_key(sym, v)
         if key[0] == "security_id":
             groups.setdefault(key, []).append(sym)
+    out: Dict[str, str] = {}
     for codes in groups.values():
         if len(codes) < 2:
             continue
@@ -437,10 +453,8 @@ def latest_per_issuer(names: Dict[str, Dict[str, Any]]) -> None:
             up = names[c].get("upside")
             return (-ts, -(up if up is not None else float("-inf")), c)
         keep = min(codes, key=order)
-        for c in codes:
-            if c != keep:
-                names[c]["eligible"] = False
-                names[c]["alias_of"] = keep
+        out.update({c: keep for c in codes if c != keep})
+    return out
 
 
 def rank_c2(names: Dict[str, Dict[str, Any]]) -> None:
@@ -497,7 +511,9 @@ def candidates(arm: str, f: str, sessions: Sequence[str], mem: Dict[str, Dict[st
         return None
     names = mem[f]["names"]
     if arm in ("champion", "ew_universe"):
-        return sorted(names, key=lambda s: (names[s]["upside"] is None, -(names[s]["upside"] or 0.0), s))
+        alias = issuer_aliases(names)                      # 1.0.3 (R3): one representative per verified issuer
+        return sorted((s for s in names if s not in alias),
+                      key=lambda s: (names[s]["upside"] is None, -(names[s]["upside"] or 0.0), s))
     if arm.endswith("_calm"):
         if f not in regime:
             return None
@@ -628,7 +644,7 @@ _HIDDEN = ("exit_exec", "missing", "mark", "last_px", "state", "m_units", "units
 def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Sequence[str], mem: Dict[str, Dict[str, Any]],
              bars: Bars, sectors: Dict[str, str], issuers: Dict[str, str], regime: Dict[str, str], venues: Dict[str, str],
              level: str, end: str, entry_forms: Optional[Set[str]] = None, terminal: bool = False,
-             scenario: str = "D1") -> Dict[str, Any]:
+             scenario: str = "D1", episodes: Sequence[Dict[str, Any]] = ()) -> Dict[str, Any]:
     """One arm at one cost level, from the first formation's close to end: valued at every session close, or at
     the open of end when terminal. Picks are frozen at each formation close; only formations in entry_forms pick.
     A provisional exit is marked under the scenario: D1 (the venue haircut), D0 (the last valid close) or D2 (zero).
@@ -641,6 +657,7 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
     res: Dict[str, Any] = {"daily": [], "trades": [], "at_formation": {}, "queued_at": {}, "meta": {f: {"inconclusive": False, "new": 0,
                                                                                     "matched_inconclusive": False} for f in order},
                            "flags": {"failed_exits": 0, "unfilled": 0, "dropped": 0, "provisional": 0, "restored": 0,
+                                     "identity_withheld": 0, "identity_unfilled": 0,
                                      "final": 0, "final_withheld": 0, "corporate_actions": 0, "matched_inconclusive": 0, "max_financing": 0.0,
                                      "max_matched_exposure_ratio": 0.0}, "end": end}
     if not forms:
@@ -680,6 +697,11 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
     def maps_at(s: str) -> Tuple[Mapping[str, str], Mapping[str, str]]:
         return session_maps(mem, s, sectors, issuers)
 
+    def continuous(sym: str, iss: str, d: str) -> bool:
+        """1.0.3 (R1 of the review of 98d98010): the code still belongs to this issuer on d (its effective-dated
+        episodes). Without episodes (the history) a code is its own issuer throughout."""
+        return not episodes or issuer_of(sym, d, episodes)[0] == iss
+
     def fund(picks: Sequence[Tuple[str, float]], d: str, cash_now: float, sec_m: Mapping[str, str],
              iss_m: Mapping[str, str]) -> List[Tuple[str, str, float, int, float]]:
         """The picks that fill at this open, under the open's constraints: (code, issuer, price, shares, fee), with
@@ -690,6 +712,9 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
         for sym, budget in picks:
             iss, sec, px = iss_m.get(sym, sym), sec_m.get(sym, "Unknown"), bars.open(sym, d)
             if px is None:
+                continue
+            if not continuous(sym, iss, d):                 # the code changed hands since the formation chose it
+                fl["identity_unfilled"] += 1
                 continue
             if iss in held or sym in codes or (arm != "ew_universe" and (len(held) >= MAX_HOLDINGS or secs.count(sec) >= SECTOR_CAP)):
                 continue
@@ -706,10 +731,16 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
 
     for d in days:
         spy_open, spy_close = bars.open(SPY, d), bars.close(SPY, d)
+        # 0) 1.0.3 (R1 of the review of 98d98010): a holding whose code now belongs to another issuer is withheld at
+        #    its last mark - no price, dividend, event, restoration or exit of the new owner ever reaches it
+        for p in pos.values():
+            if p["state"] != "identity" and not continuous(p["symbol"], p["issuer"], d):
+                p["state"] = "identity"
+                fl["identity_withheld"] += 1
         # 1) dividends and corporate actions on overnight holdings (held at the previous close), before anything trades
         for p in pos.values():
             ev = bars.event(p["symbol"], d)
-            if not ev or p["entry_date"] >= d or p["state"] == "corporate_action":
+            if not ev or p["entry_date"] >= d or p["state"] in ("corporate_action", "identity"):
                 continue
             if ev[0] == "corporate_action":                                       # provisional holdings included
                 p["ca_px"] = mark(p)
@@ -751,6 +782,8 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
                     p["state"], p["missing"] = "normal", 0
             for iss in sorted(pos):
                 p = pos[iss]
+                if p["state"] == "identity":                                       # unresolved: never exits here
+                    continue
                 if p["state"] == "provisional" and p["missing"] >= MISSING_FINAL and not p.get("documented"):
                     if not p.get("withheld"):                                     # an outage or a suspension cannot be told
                         p["withheld"] = True                                      # apart: the mark stays, no exit cash
@@ -823,6 +856,8 @@ def simulate(arm: str, forms: Sequence[Tuple[str, Optional[str]]], sessions: Seq
         for p in pos.values():
             if p["state"] == "corporate_action":
                 p["val_px"] = p["ca_px"]
+                continue
+            if p["state"] == "identity":                                           # the last mark of its own issuer
                 continue
             c = bars.close(p["symbol"], d)
             if c is not None and p["state"] == "provisional" and bars.open(p["symbol"], d) is None:
@@ -1010,12 +1045,15 @@ def compounded(rs: Iterable[float]) -> float:
 def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, Any]]], c3_completed: int, differ: int,
             dd3: float, dd3m: float, bootstrap: bool = True, matched_min: float = CAPITAL,
             unresolved_at_end: Optional[int] = 0, stress_unresolved_at_end: Optional[int] = 0,
-            stress_matched_min: float = CAPITAL) -> Dict[str, Any]:
+            stress_matched_min: float = CAPITAL, evidence: Optional[Dict[str, bool]] = None) -> Dict[str, Any]:
     """The primary comparisons on exactly the first forward_weeks weeks: C-3 against C-2 and against its matched
     book. c3 and c2 hold the weekly rows by cost level ('base', 'stress'). Unrounded throughout. unresolved_at_end
     None (1.0.3): the matched queue at the terminal cutoff is not on record, so nothing matched can qualify. The
     doubled-cost matched path is verified on its own (R5 of the review of 1570df7b): its queue at the cutoff, its
-    unresolved weeks and its minimum matched wealth."""
+    unresolved weeks and its minimum matched wealth. evidence (R4 of the review of 98d98010): whether each cost
+    level of C-3 holds every formation mark of the window and a complete, finite, positive matched wealth, and
+    whether C-2 holds every mark at both levels; an incomplete path withholds what leans on it."""
+    ev = {"base": True, "stress": True, "c2": True, **(evidence or {})}
     need = PROMOTION["forward_weeks"]
     b3, s3 = c3["base"][:need], c3["stress"][:need]
     b2 = {w["formation"]: w for w in c2["base"]}
@@ -1031,9 +1069,9 @@ def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, An
         "stress_advantage_vs_c2": compounded(w["ret"] for w in s3) - compounded(s2[w["formation"]]["ret"] for w in s3 if w["formation"] in s2),
         "stress_advantage_vs_matched": None,
         "max_drawdown": dd3, "matched_max_drawdown": dd3m}
-    matched_ok = out["matched_unresolved_weeks"] == 0 and unresolved_at_end == 0     # None: unknown, withheld
+    matched_ok = out["matched_unresolved_weeks"] == 0 and unresolved_at_end == 0 and ev["base"]   # None: unknown
     stress_ok = (not any(w.get("matched_inconclusive") or w.get("matched_ret") is None for w in s3)
-                 and stress_unresolved_at_end == 0 and stress_matched_min > 0)
+                 and stress_unresolved_at_end == 0 and stress_matched_min > 0 and ev["stress"])
     if stress_ok:
         out["stress_advantage_vs_matched"] = compounded(w["ret"] for w in s3) - compounded(w["matched_ret"] for w in s3)
     if not matched_ok:                                                             # nothing that leans on an unresolved SPY leg
@@ -1057,7 +1095,8 @@ def reading(c3: Dict[str, List[Dict[str, Any]]], c2: Dict[str, List[Dict[str, An
         "drawdown": matched_ok and dd3 >= dd3m - PROMOTION["max_drawdown_worse_than_matched_pp"] / 100.0,
         "investments": c3_completed >= PROMOTION["min_c3_investments"],
         "matched_resolved": matched_ok and matched_min > 0,
-        "differences": differ >= PROMOTION["min_weeks_c2_c3_differ"]}
+        "differences": differ >= PROMOTION["min_weeks_c2_c3_differ"],
+        "evidence_complete": ev["base"] and ev["stress"] and ev["c2"]}
     out["checks"] = checks
     out["reading"] = "all thresholds met: for the owner's review" if all(checks.values()) else "not met"
     return out
@@ -1075,7 +1114,8 @@ def sql_records(p: str, d: str, since: str) -> str:
     (plan item 3; R2 of the review of 1570df7b): every candidate of each side comes back, in the side's order, with
     the instant the archive first held it (JSON: t, k, u), so the choice can respect availability BEFORE it ranks:
     record_upside() picks the nearest candidate the archive held before the open (pre-open vintage), or the nearest
-    one as before (the history)."""
+    one as before (the history). No cap truncates the lists (R2 of the review of 98d98010): a cap would act before
+    the availability filter."""
     return f"""WITH snaps AS (SELECT snapshot_date, captured_at, row_num, cells FROM `{p}.{d}.performance_log`
                 WHERE snapshot_date >= DATE_SUB(DATE '{since}', INTERVAL 7 DAY)),
 hdr AS (SELECT snapshot_date, row_num AS hrow, cells AS h FROM snaps WHERE 'Record ID' IN UNNEST(cells) AND 'Symbol' IN UNNEST(cells)
@@ -1106,12 +1146,12 @@ sig AS (SELECT symbol, recorded_at, captured_at, target_upside_pp FROM (
         WHERE target_upside_pp IS NOT NULL),
 after AS (SELECT r.record_id, TO_JSON_STRING(ARRAY_AGG(STRUCT(FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', s.recorded_at, 'UTC') AS t,
                  FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', s.captured_at, 'UTC') AS k, s.target_upside_pp AS u)
-                 ORDER BY s.recorded_at, s.captured_at LIMIT 400)) AS c FROM rec AS r JOIN sig AS s
+                 ORDER BY s.recorded_at, s.captured_at)) AS c FROM rec AS r JOIN sig AS s
           ON s.symbol = r.symbol AND s.recorded_at >= r.recorded_at AND s.recorded_at <= TIMESTAMP_ADD(r.recorded_at, INTERVAL 60 SECOND)
           GROUP BY r.record_id),
 before AS (SELECT r.record_id, TO_JSON_STRING(ARRAY_AGG(STRUCT(FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', s.recorded_at, 'UTC') AS t,
                   FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', s.captured_at, 'UTC') AS k, s.target_upside_pp AS u)
-                  ORDER BY s.recorded_at DESC, s.captured_at LIMIT 400)) AS c FROM rec AS r JOIN sig AS s
+                  ORDER BY s.recorded_at DESC, s.captured_at)) AS c FROM rec AS r JOIN sig AS s
            ON s.symbol = r.symbol AND s.recorded_at < r.recorded_at AND s.recorded_at >= TIMESTAMP_SUB(r.recorded_at, INTERVAL 3 DAY)
            GROUP BY r.record_id)
 SELECT r.record_id, r.symbol, FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.recorded_at, 'UTC') AS recorded_at,
@@ -1303,7 +1343,9 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
         sec = sec_hist if period == "history" else sec_fwd
         iss = {} if period == "history" else iss_fwd
         reg = reg_hist if period == "history" else reg_fwd
-        sims = {arm: {lv: simulate(arm, forms, sessions, mem, bars_by[period], sec, iss, reg, venues, lv, p_end, entry, terminal)
+        eps = list(episodes) if period == "forward" else []
+        sims = {arm: {lv: simulate(arm, forms, sessions, mem, bars_by[period], sec, iss, reg, venues, lv, p_end, entry, terminal,
+                                   episodes=eps)
                       for lv in FEE_MULT} for arm in ARMS}
         empty_book = 0
         for f, _ in forms:
@@ -1313,7 +1355,7 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
                 if c2 is not None and c3 is not None and set(fresh_picks(c2, sec_f)) != set(fresh_picks(c3, sec_f)):
                     empty_book += 1
         scen = {arm: {sc: simulate(arm, forms, sessions, mem, bars_by[period], sec, iss, reg, venues, "base", p_end, entry,
-                                   terminal, scenario=sc) for sc in ("D0", "D2")}
+                                   terminal, scenario=sc, episodes=eps) for sc in ("D0", "D2")}
                 for arm in ARMS if sims[arm]["base"]["flags"]["provisional"] > 0}
         result["periods"][period] = {"forms": forms, "sims": sims, "entry": entry, "empty_book_differences": empty_book,
                                      "scenarios": scen, "terminal": terminal, "terminal_open": forms[k + HOLD_FORMATIONS][1]
@@ -1365,7 +1407,8 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
             unresolved = sum(1 for f, _ in forms if base["meta"].get(f, {}).get("matched_inconclusive")) + \
                 base["flags"].get("matched_unresolved_at_end", 0)
             a["matched_unresolved"] = unresolved
-            if last["matched_wealth"] is not None and unresolved == 0:
+            whole = all(d["matched_wealth"] is not None for d in base["daily"])     # 1.0.3 (R4): a gap is no crash
+            if last["matched_wealth"] is not None and unresolved == 0 and whole:
                 a["matched_spy_pct"] = 100 * (last["matched_wealth"] / CAPITAL - 1)
                 a["selection_pp"] = 100 * (last["wealth"] - last["matched_wealth"]) / CAPITAL
                 a["matched_max_drawdown_pct"] = 100 * max_drawdown([d["matched_wealth"] for d in base["daily"]])
@@ -1376,12 +1419,29 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
             arms[arm] = a
         b3 = sims["c3"]["base"]
         p: Dict[str, Any] = {"formations": len(forms), "arms": arms}
-        weeks = wk["c3"]["base"][:PROMOTION["forward_weeks"]]
-        within = {w["opened_by"] for w in weeks}
-        last_day = weeks[-1]["formation"] if weeks else ""
+        need = PROMOTION["forward_weeks"]
+        cal = [f for f, _ in forms]
         # R3 (1.0.2): once the fixed window is complete, EVERY qualification input stops at its terminal cutoff, the
-        # formation close that ends the last window week; nothing observed later can change the reading.
-        cutoff = last_day if len(weeks) >= PROMOTION["forward_weeks"] else None
+        # formation close that ends the last window week; nothing observed later can change the reading. 1.0.3 (R4 of
+        # the review of 98d98010): the window is the fixed formation calendar - 105 formation closes for the 104
+        # returns - never the marks that happen to be present, so a missing mark cannot slide the cutoff.
+        cutoff = cal[need] if len(cal) > need else None
+        upto = {arm: {lv: [w for w in wk[arm][lv] if cutoff is None or w["formation"] <= cutoff] for lv in ("base", "stress")}
+                for arm in ("c3", "c2")}
+        weeks = upto["c3"]["base"][:need]
+        within = {w["opened_by"] for w in weeks}
+        last_day = cutoff or (weeks[-1]["formation"] if weeks else "")
+        window = cal[: need + 1]
+
+        def marks(arm: str, lv: str) -> bool:
+            return cutoff is None or all(f in sims[arm][lv]["at_formation"] for f in window)
+
+        def matched_whole(lv: str) -> bool:
+            return cutoff is None or all(
+                d["matched_wealth"] is not None and math.isfinite(d["matched_wealth"]) and d["matched_wealth"] > 0
+                for d in sims["c3"][lv]["daily"] if str(d["date"]) <= cutoff)
+        ev = {"base": marks("c3", "base") and matched_whole("base"), "stress": marks("c3", "stress") and matched_whole("stress"),
+              "c2": marks("c2", "base") and marks("c2", "stress")}
         days3 = [d for d in b3["daily"] if cutoff is None or str(d["date"]) <= cutoff]
         completed = {x["issuer"] for x in b3["trades"] if x["status"] == "closed" and x["formation"] in within
                      and str(x.get("exit_date") or "") <= last_day}
@@ -1395,12 +1455,13 @@ def report_of(res: Dict[str, Any], bootstrap: bool = True) -> Dict[str, Any]:
         s_queued = s3_["flags"].get("matched_unresolved_at_end", 0) if cutoff is None else s3_.get("queued_at", {}).get(cutoff)
         s_matched = [d["matched_wealth"] for d in s3_["daily"] if (cutoff is None or str(d["date"]) <= cutoff)
                      and d["matched_wealth"] is not None]
-        p["c3_vs_c2"] = reading({"base": wk["c3"]["base"], "stress": wk["c3"]["stress"]},
-                                {"base": wk["c2"]["base"], "stress": wk["c2"]["stress"]}, len(completed), differ,
+        p["c3_vs_c2"] = reading({"base": upto["c3"]["base"], "stress": upto["c3"]["stress"]},
+                                {"base": upto["c2"]["base"], "stress": upto["c2"]["stress"]}, len(completed), differ,
                                 max_drawdown([d["wealth"] for d in days3]), max_drawdown(matched),
                                 bootstrap=bootstrap and period == "forward", matched_min=min(matched) if matched else CAPITAL,
                                 unresolved_at_end=queued, stress_unresolved_at_end=s_queued,
-                                stress_matched_min=min(s_matched) if s_matched else CAPITAL)
+                                stress_matched_min=min(s_matched) if s_matched else CAPITAL,
+                                evidence=ev)
         p["c3_vs_c2"]["terminal_cutoff"] = cutoff
         p["c3_vs_c2"]["empty_book_differences"] = pr["empty_book_differences"]
         p["scenarios"] = {arm: {sc: 100 * (v["daily"][-1]["wealth"] / CAPITAL - 1) for sc, v in sc_.items() if v["daily"]}

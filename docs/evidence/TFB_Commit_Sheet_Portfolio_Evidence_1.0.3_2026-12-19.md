@@ -43,12 +43,23 @@ The reviewer allowed one adaptation, which is made: its `_target()` SQL adapter 
 | R5, stress path | `weekly()` gives no matched return after a missing or nonpositive matched wealth; the week is a matched failure, never a division. `reading()` verifies the doubled-cost matched path on its own: its queue at the cutoff, its unresolved weeks and its minimum matched wealth. If any fails, `stress_advantage_vs_matched` is withheld and `stress_vs_matched` fails |
 | R6, provisional marks | At a close without an executable open, a provisional holding keeps its mark; it is restored only with an open |
 
+## Review of 98d98010 (ChatGPT): HOLD R1–R4, fixed
+
+The reviewer's file `tests/test_portfolio_evidence_review_98d98010.py` (SHA-256 `8a7cd4ca91dbf08810d1b0b9a6b73933b5c526d77ed6832e58c2ab782e7dea0c`) is added unchanged. It had 17 failures and 10 passes; all 27 now pass. Removing the cap also required one adaptation, which the reviewer approved: the regex of the 1570df7b `_target()` adapter no longer expects a `LIMIT`. Its assertions are unchanged.
+
+| Ruling | Fix |
+|---|---|
+| R1, issuer continuity | `simulate()` takes the effective-dated episodes in the forward period. Each day, before anything else, a holding whose code now belongs to another issuer moves to state `identity`. It keeps its last mark, and no price, dividend, corporate action, restoration or exit of the new owner reaches it (counted in `identity_withheld`). A pick whose code changed hands between the formation and the execution open is not filled (counted in `identity_unfilled`) |
+| R2, no cap | The candidate lists carry no `LIMIT`, so no truncation can act before the availability filter |
+| R3, every arm | `issuer_aliases()` gives one representative per verified issuer: the latest capture, then the higher upside, then the code. The champion and equal-weight lists use it, including after a frozen reload, so an alias neither takes a place nor a budget share |
+| R4, the window | The terminal cutoff is the fixed formation calendar's 105th close, never the marks that happen to be present, and each arm's weeks stop there. C-3 must hold every mark of the window, with a complete, finite and positive matched wealth, at each cost level, and C-2 must hold every mark at both levels. Otherwise the comparisons that lean on the gap are withheld and the new check `evidence_complete` fails. A gap in the matched record after the cutoff changes nothing |
+
 ## Item 5: ruled on 19 Dec, built in 1.0.4
 
 ChatGPT defined two vetoes on 19 Dec: the scenario matrix (Primary D1/D1, Optimistic D0/D0, Pessimistic D2/D2, and Adverse veto C-3 D2 against C-2 D0, each against C-3's matched book) and the material corporate-action discrepancy. Each scenario is a full independent replay that must meet the primary thresholds; the doubled-cost tests apply to D1 only. Both vetoes are to be recorded in a dated, hash-pinned config amendment before 8 Jan 2027. That work is a separate version, 1.0.4, so that this one stays reviewable.
 
 ## Tests
 
-- **`tests/test_portfolio_evidence_v103.py`** (new, 29 tests) covers each item: C-2 places and selection slots by issuer, the frozen-session re-rank, the calendar guard (unit and main), the look-ahead invariance, target capture times (unit, SQL and both vintages), the session maps, and the queue at the cutoff.
+- **`tests/test_portfolio_evidence_v103.py`** (new, 34 tests) covers each item: C-2 places and selection slots by issuer, the frozen-session re-rank, the calendar guard (unit and main), the look-ahead invariance, target capture times (unit, SQL and both vintages), the session maps, and the queue at the cutoff.
 - **Mutations:** every guard was mutated, and all mutations are killed.
-- **Existing suites:** all pass, including both reviewer files.
+- **Existing suites:** all pass, including the three reviewer files.

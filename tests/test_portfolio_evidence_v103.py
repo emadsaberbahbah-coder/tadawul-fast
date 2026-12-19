@@ -157,7 +157,8 @@ def test_a_target_first_held_after_the_open_decides_nothing(rec, captured, want)
 def test_the_records_query_carries_each_targets_capture_time():
     sql = pe.sql_records("p", "d", pe.SINCE)
     assert sql.count("s.captured_at, 'UTC') AS k") == 2 and "a.c AS after_candidates" in sql and "b.c AS before_candidates" in sql
-    assert "ORDER BY s.recorded_at, s.captured_at LIMIT" in sql and "ORDER BY s.recorded_at DESC, s.captured_at LIMIT" in sql
+    assert "ORDER BY s.recorded_at, s.captured_at)) AS c" in sql and "ORDER BY s.recorded_at DESC, s.captured_at)) AS c" in sql
+    assert " LIMIT " not in sql.split("after AS (")[1].split("SELECT r.record_id")[0]
     assert "SELECT symbol, recorded_at, captured_at, target_upside_pp" in sql and "QUALIFY ROW_NUMBER() OVER (PARTITION BY r.record_id" not in sql
 
 
@@ -326,3 +327,76 @@ def test_the_equal_weight_arm_never_holds_one_code_twice_either():
         open_a = [t for t in res["periods"]["forward"]["sims"][arm]["base"]["trades"]
                   if t["symbol"] == "ZQA.US" and not t["exit_date"]]
         assert len(open_a) <= 1, arm
+
+
+# --------------------------------------------------------------------------- review of 98d98010 (own)
+def _reassigned_world(start):
+    days, calls = tp.world()
+    calls = _captured(calls)
+    snaps = [(tp.CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for d in days]
+    bars = tp.Archive(days, calls).query("symbol_bars_daily")
+    last = (dt.date.fromisoformat(start) - dt.timedelta(days=1)).isoformat()
+    eps = [{"symbol": "ZQA.US", "security_id": "S1", "status": "verified", "valid_from": None, "valid_to": last},
+           {"symbol": "ZQA.US", "security_id": "S2", "status": "verified", "valid_from": start, "valid_to": None}]
+    return pe.compute(calls, snaps, bars, {}, {d: "calm" for d in days}, {}, eps, {}, [], [], tp.CAL,
+                      "pre_open_snapshot", dt.datetime(2027, 1, 30, tzinfo=UTC), forward_enabled=True)
+
+
+def test_a_holding_whose_code_changes_hands_is_withheld_at_its_last_mark():
+    sim = _reassigned_world("2027-01-15")["periods"]["forward"]["sims"]["c3"]["base"]
+    held = [t for t in sim["trades"] if t["symbol"] == "ZQA.US" and t["issuer"] == "S1"]
+    assert len(held) == 1 and held[0]["status"] == "identity" and sim["flags"]["identity_withheld"] == 1
+    assert held[0]["dividends"] == 0 and held[0]["exit_date"] is None
+
+
+def test_a_fill_across_a_change_of_hands_is_refused_and_counted():
+    sim = _reassigned_world("2027-01-11")["periods"]["forward"]["sims"]["c3"]["base"]
+    assert not [t for t in sim["trades"] if t["symbol"] == "ZQA.US" and t["issuer"] == "S1"]
+    assert sim["flags"]["identity_unfilled"] >= 1
+
+
+def test_the_window_is_the_formation_calendar_and_gaps_withhold(monkeypatch):
+    import test_portfolio_evidence_review_8eea6f2d as rv
+    original = pe.report_of
+    seen = []
+
+    def probe(res, bootstrap=True):
+        p = res["periods"]["forward"]
+        seen.append(p["forms"][104][0])
+        p["sims"]["c2"]["stress"]["at_formation"].pop(p["forms"][40][0])          # one C-2 stress mark missing
+        return original(res, bootstrap=bootstrap)
+    monkeypatch.setattr(pe, "report_of", probe)
+    monkeypatch.setattr(pe, "stationary_bootstrap_lower", lambda *a, **k: 0.001)
+    reading = rv._decision(105)
+    assert reading["terminal_cutoff"] == seen[0] and reading["checks"]["evidence_complete"] is False
+    assert all(v for k, v in reading["checks"].items() if k != "evidence_complete")
+
+
+def test_a_non_finite_matched_wealth_inside_the_window_withholds(monkeypatch):
+    import test_portfolio_evidence_review_8eea6f2d as rv
+    original = pe.report_of
+
+    def probe(res, bootstrap=True):
+        res["periods"]["forward"]["sims"]["c3"]["base"]["daily"][30]["matched_wealth"] = float("nan")
+        return original(res, bootstrap=bootstrap)
+    monkeypatch.setattr(pe, "report_of", probe)
+    monkeypatch.setattr(pe, "stationary_bootstrap_lower", lambda *a, **k: 0.001)
+    reading = rv._decision(105)
+    assert reading["mean_vs_matched"] is None and not reading["checks"]["evidence_complete"]
+
+
+def test_a_corporate_action_on_the_new_owners_code_never_touches_the_withheld_holding():
+    days, calls = tp.world()
+    calls = _captured(calls)
+    snaps = [(tp.CAL.open_at(d) - dt.timedelta(hours=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ") for d in days]
+    bars = tp.Archive(days, calls).query("symbol_bars_daily")
+    for b in bars:
+        if b["symbol"] == "ZQA.US" and b["date"] >= "2027-01-20":
+            b["close"] *= 3.0                                     # an unadjusted jump: a corporate action on 01-20
+    eps = [{"symbol": "ZQA.US", "security_id": "S1", "status": "verified", "valid_from": None, "valid_to": "2027-01-14"},
+           {"symbol": "ZQA.US", "security_id": "S2", "status": "verified", "valid_from": "2027-01-15", "valid_to": None}]
+    res = pe.compute(calls, snaps, bars, {}, {d: "calm" for d in days}, {}, eps, {}, [], [], tp.CAL,
+                     "pre_open_snapshot", dt.datetime(2027, 1, 30, tzinfo=UTC), forward_enabled=True)
+    sim = res["periods"]["forward"]["sims"]["c3"]["base"]
+    held = [t for t in sim["trades"] if t["symbol"] == "ZQA.US" and t["issuer"] == "S1"]
+    assert len(held) == 1 and held[0]["status"] == "identity" and sim["flags"]["corporate_actions"] == 0

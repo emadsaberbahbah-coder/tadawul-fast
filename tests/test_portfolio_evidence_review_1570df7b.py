@@ -129,7 +129,7 @@ def test_primary_arms_execute_and_same_day_closes_leave_open_fills_intact():
 def _target(side, backfill, pre_open):
     sql = pe.sql_records("p", "d", pe.SINCE)
     match = re.search(r"\b" + side + r" AS \(SELECT r\.record_id, TO_JSON_STRING\(ARRAY_AGG\(STRUCT\(.*?\)\s+"
-                      r"ORDER BY (.*?) LIMIT \d+\)\) AS c FROM rec AS r JOIN sig AS s\s+ON (.*?)\s+GROUP BY r\.record_id\)",
+                      r"ORDER BY (.*?)\)\) AS c FROM rec AS r JOIN sig AS s\s+ON (.*?)\s+GROUP BY r\.record_id\)",
                       sql, re.S)
     assert match, "adapt _target to the new target-selection interface"
     order, condition = match.groups()
