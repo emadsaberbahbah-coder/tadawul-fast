@@ -1,0 +1,100 @@
+# Score v6 producer observability: PR1 implementation notes
+
+**Status:** for ChatGPT's implementation review, 19 Dec 2026. PR1 is rebuilt on `main` after the preparation PR (#1319) was approved and merged (`5f651bc6`). Nothing is deployed, no flag is on, and there is no secret. The earlier #1320 results (heads `1bfbbd56`, `4cb586a9`) were preliminary and are superseded by this rebuild.
+
+PR1 implements the design in `TFB_v6_Producer_Receipt_PR1_Design_2026-12-19.md` (sections 7 and 8 govern where they change sections 2 to 6) against:
+- the frozen contract `TFB_v6_Producer_Observability_Acceptance_Contract_v1_2026-12-19.md` (SHA-256 `0942755a…3903`);
+- amendment 1 of the budgets (`TFB_v6_Producer_Observability_Freeze_and_Amendment_1_2026-12-19.md`, Part B);
+- the registered identity tests v1 with amendment 1.
+
+No threshold was chosen or changed on the basis of results.
+
+## 1. What PR1 changes
+
+| File | Change |
+|---|---|
+| `core/producer_receipt.py` (new, 1.0.0) | Flags, key handling, E1 and E2 identity, the configuration allowlist and source manifest, the request collector, the unique score resolution, the provenance side table, the effective-request binding, the receipt builder and the reference verifier. Standard library only |
+| `routes/analysis_sheet_rows.py` | The handler body moved verbatim into `_analysis_sheet_rows_serve`. Without the opt-in header the old body runs exactly as before (one header read). With it: decoded query checked, effective request bound, session opened, collector set, served (the legacy envelope checked before the compact cut; the emergency fallback marked), collector reset, receipt or status attached. **The version string stays 4.9.0** (section 3.1) |
+| `core/data_engine_v2.py` (5.169.1 → 5.170.0) | The hooks of section 2 |
+| `core/secret_redaction.py` | `TFB_PRODUCER_RECEIPT_KEY` added to the credential names |
+| `scripts/verify_deployment.py` | Pins engine 5.170.0 and the new module 1.0.0 |
+| Tests | `tests/test_v6_producer_receipt.py` (new); engine version pins moved in place; the redaction-boundary test learns the moved handler; the manifest-pin test maps the new module |
+| `ci.yml` 1.1.212 | Runs the new tests in the data engine job; the 300-request M1 run is its own step (40-minute step limit) and that job's limit goes from 30 to 55 minutes (section 4) |
+
+## 2. Engine hooks as built
+
+Every hook reads `_PR_CURRENT()`, one ContextVar read, which is None unless the analysis route set a collector for an opted-in request. The provenance hooks run only with `TFB_PRODUCER_PROVENANCE` on (read once per process).
+
+1. **`_compute_scores_canonical_first`.** Captures the scorer input exactly as received (canonical copy and digest) before `core.scoring.compute_scores`; records the path (`canonical`, `canonical_failed`, `local_fallback`, `holdback`), the output and replay digests, the effective weights (7.3), and, after the patch is written into the row, the five scored fields **as written** (the evidence the published score is resolved against). With provenance on, a stamp is held for the scoring task; nothing is written into the row.
+2. **The enriched-quote factory** carries a held stamp to the copy that `_apply_page_row_backfill` makes before caching.
+3. **`MultiLevelCache`.** With provenance on, every write gets a generation number, held in the cache's own map beside the value, and a stamp the writing task holds for that exact object (with unchanged scored fields) is bound to that generation. `get_entry()` returns the value and the generation of the entry actually returned; only an opted-in request uses it.
+4. **The cache-hit return** records a `cache_hit` event with the cache-key digest and the generation; the stamp attached is the one bound to that generation, never one found by values.
+5. **`SingleFlight.do`.** A joiner records a `join` event with the cache key and generation the leader's task wrote and shared.
+6. **`_f7_settle_pass`.** Marks the published and shadow trajectories, and records the publication choice where it returns the row: `pass1`, `settled` (pass k), `holdback` or `unresolved_publish`.
+
+## 3. Departures from the design, and why
+
+### 3.1 The route's version string is unchanged
+
+`version` is a field of every analysis response, and I1 requires a caller without the header to get the pre-PR1 response byte for byte. The deploy stays identifiable: `scripts/verify_deployment.py` pins `core.producer_receipt` 1.0.0 and engine 5.170.0, and each receipt's source manifest carries the SHA-256 of the route file.
+
+### 3.2 The cache witness is not served in PR1
+
+The T2 rehearsal's cache witness (budgets protocol, *Rehearsal*) needs a response header. It lands in a follow-up before the rehearsal, under its own review. In PR1 the ask value `witness` gets the existing `unsupported_version` status. Nothing else depends on it.
+
+### 3.3 A replay digest beside the output digest
+
+`compute_scores` stamps its patch with the wall clock (`scoring_updated_utc`, `scoring_updated_riyadh`). Each canonical event carries `output_sha256` (full patch, in the evidence) and `output_replay_sha256` (without those two fields). Replaying the recorded input through the pinned scorer reproduces the replay digest; the tests check it on every canonical event of a 25-row batch.
+
+### 3.4 A receipt is refused rather than leaking a credential
+
+Before signing, the builder looks for every configured credential value and the signing key in the uncompressed evidence and the receipt. A hit means no receipt and the status `failed:SecretInReceipt`; a redacted input would no longer replay.
+
+### 3.5 Which evidence a row resolves to
+
+`_classify` follows identity-test amendment A5. A blank overall score is `unscored`. With a recorded settlement choice, only that choice's events are candidates (`pass1`: the last pass-1 event before the choice; `settled`: the published run's pass k; `holdback` with a published score: `unresolved`). Candidates match only when every published scored field equals the recorded *written* value; a cached row matches only through the stamp of its own generation. Two items are the same evidence only when they record the same input and output digests. One item: `scored_here`, `substitute_scorer` (a local-fallback event) or `cached_stamped`. None: `unresolved`, or `cached_unstamped` for a cache hit or join with no stamp. More than one: `unresolved` (`ambiguous_evidence`). Each row entry names the event it resolved to (`evidence_seq`).
+
+### 3.6 The emergency fallback
+
+The route marks the session when its emergency fallback serves the request: the collector is cleared and closed, there is no receipt, and the status is `not_qualifying:emergency_fallback`.
+
+### 3.7 The server's receipt time
+
+An opted-in response with a receipt carries `meta.producer_receipt_elapsed_us`, the server's measured receipt build time. PR2 needs it for A8's diagnostic. The verifier's `strip_receipt` removes it with the receipt and the status.
+
+## 4. The registered tests in PR1
+
+| Registered test | Where (`tests/test_v6_producer_receipt.py`) |
+|---|---|
+| I1 | `test_i1_*`: all 45 golden cases with the flag on and no header (canonical digests). `test_a3_*`: all 45 through the FastAPI endpoint with the flag on, and with provenance on (HTTP-byte digests) |
+| I2 | `test_i2_*`: all 45 opted in; each stripped response equals its canonical digest and each receipt verifies; G7 gets `not_qualifying:emergency_fallback` and no receipt (A1) |
+| Status-only opt-ins | 20 cases: flag off, missing or short key, missing or bad key id, unsupported version, every kind of bad context |
+| I3 | `test_i3_*`: scoring, holdback and settlement identical with the collector unset or set and provenance off or on; nothing written into a row; the written fields recorded; the captured input replays; the effective weights sum to 1 and reproduce `overall_score_raw` within 0.01 |
+| I4 | `test_i4_*`: publication identical off and opted in on all five pages |
+| I5 | `test_i5_*`: four pages × 25 symbols, cold then warm, every counter identical on and off (the generation-aware cache read counted as a read) |
+| I6, A5 | `test_i6_*`; `test_a5_s1_to_s4_*` on the real `get_sheet_rows` external-rows merge path (S1 to S3 `unresolved` with the old score published; S4 `scored_here`; rows identical on and off); `test_a5_s5_*`; `test_s6_*` (six orders, including TTL and cap eviction and a rewritten key); `test_s7_*` (observe, enforce outside scope, enforce inside scope, unchanged settlement in both modes); `test_a5_no_provenance_field_on_any_surface` (sheet-rows legacy and compact, both enriched-quote interfaces, cache entries, snapshots) |
+| A11 | `test_a11_*`: same body with two query strings; a body value the query cannot override; a header-authenticated request with an unused query token; the six unsupported forms |
+| Ruling (a) | `test_ruling_a_*`: a compact receipt records the pre-compaction check; an inconsistent legacy envelope makes the compact receipt inconsistent |
+| I7 | `test_i7_*`: signing exception, failing build, oversize, credential in the receipt, failing session open, HTTP error with the collector reset |
+| I8 | `test_i8_*`: altered cell, altered matrix, duplicated receipt, replayed nonce, swapped pages and batches, missing row, wrong key id or key, wrong request digest, altered coverage and evidence |
+| I9 | T1 off path; T2 CI micro-benchmark (p95 at most 60 ms); **T2 paired complete requests** (5 + 50 pairs, alternating, the cache restored and its digest compared before every request, no pair dropped); M1 peak; **M1 on every one of 300 complete requests** (each at most 64 KiB, total strictly under 1 MiB, cache digest unchanged); M2 stamp size; **M3** as served bytes opted-in minus legacy |
+| I10 | `test_i10_*` |
+| Fixtures | recovery path, mixed workers, worker change inside a batch, near-deadline batch |
+
+The M1 run takes about 4 s a request under tracemalloc (the route's own schema normalization dominates), so it runs as a separate CI step.
+
+Still to come in this PR before it is marked ready: I5 with a fake HTTP transport under the real provider modules (A6), and the PR1 part of A7 for a cancelled task and a client disconnect.
+
+## 5. Measured while building (two-core runner)
+
+| Measure | Value |
+|---|---|
+| Receipt build, canonical form and signature, 25 rows, 125 scoring events | p95 about 18 ms (budget 60 ms) |
+| Complete request, 25 symbols, warm cache, legacy and opted in | about 0.55 s each, dominated by the route's normalization |
+| Served bytes, 25 rows, warm | 816,748 legacy, 875,677 opted in |
+| Retained memory per complete opted-in request, after warm-up | about 100 to 200 bytes |
+
+## 6. Questions for the reviewer
+
+1. Is deferring the cache witness (3.2) to a separate PR before the rehearsal acceptable?
+2. Is the CI arrangement for the 300-request M1 run (section 4) acceptable?

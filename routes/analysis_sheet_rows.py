@@ -9,6 +9,29 @@ SCHEMA-FIRST • STABLE ENVELOPE • GET+POST MERGED • FAIL-SOFT • JSON-SAFE
 DIAGNOSTIC-VISIBLE • ENGINE-V2-PREFERRED • PROXY-TIMEOUT-SAFE • GLOBAL-RANK
 GLOBAL-DEDUP
 
+v4.9.0 + [V6-RECEIPT] (2026-12-19, VERSION STRING UNCHANGED ON PURPOSE): an
+opt-in producer receipt for score v6 research (core/producer_receipt.py 1.0.0;
+the frozen acceptance contract of 19 Dec 2026, SHA-256 0942755a..., owner
+approval 19 Dec 13:38 Riyadh). WHAT: a request carrying
+X-TFB-Producer-Receipt: v1 and a valid X-TFB-Receipt-Context, with
+TFB_PRODUCER_RECEIPTS=on and the signing key set, gets its usual response plus
+meta.producer_receipt (the signed batch receipt over the response exactly as
+returned: the selected candidate after normalization, projection, coherence,
+rank and the compact cut) and meta.producer_receipt_status; an opt-in without
+a usable flag, key or context gets only the status. The handler body moved
+verbatim into _analysis_sheet_rows_serve; the wrapper reads one header and,
+without it, calls that body exactly as before - no candidate, selection,
+tie-break, fallback, timeout, projection or auth code changed, and the
+receipt is built only after the core returned (auth already passed). WHY THE
+VERSION STAYS 4.9.0: "version" is a field of every response, and the
+registered identity tests (tests/test_v6_receipt_identity_golden.py, 45
+digests recorded from main before this change) require a caller without the
+header to receive the pre-change response byte for byte; the deploy is
+identified by core.producer_receipt 1.0.0 in scripts/verify_deployment.py and
+by the receipt's own source manifest. Functions added 4 (_receipt_ask,
+_receipt_context, _request_method, _analysis_sheet_rows_serve), removed 0.
+Rollback: git revert, or stop sending the header.
+
 v4.9.0 (2026-11-25) [COMPACT-SHAPE]: an opt-in compact response. WHY (week
 plan, package 3): the default envelope carries every row as objects five
 times over (row_objects / items / records / data / quotes are one list,
@@ -402,6 +425,12 @@ except Exception:
 
     def get_settings_cached(*args: Any, **kwargs: Any) -> Any:  # type: ignore
         return None
+
+# [V6-RECEIPT] score v6 producer receipts (core/producer_receipt.py). Unavailable -> the opt-in header is ignored.
+try:
+    from core import producer_receipt as _producer_receipt  # type: ignore
+except Exception:  # pragma: no cover - the module ships with this route
+    _producer_receipt = None  # type: ignore
 
 CORE_GET_SHEET_ROWS_SOURCE = "unavailable"
 # v4.1.1: prefer core.data_engine_v2 (the primary engine) over the legacy
@@ -3498,15 +3527,43 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
     )
 
 
-async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str]) -> Dict[str, Any]:
-    start = time.time()
-    request_id = _request_id(request, x_request_id)
-    # v4.9.0 [COMPACT-SHAPE]: read the opt-in, then serve the body as before.
-    shape = _requested_response_shape(request, body)
-    body = _without_response_shape(body)
-    compact = shape == RESPONSE_SHAPE_COMPACT
-    merged_body = _merge_body_with_query(body, request)
-    fallback_page = _normalize_page_flexible(_pick_page_from_body(merged_body) or "Market_Leaders")
+def _receipt_ask(request: Any) -> str:
+    """[V6-RECEIPT] The X-TFB-Producer-Receipt header ('' when absent): the only work a legacy request adds."""
+    if _producer_receipt is None:
+        return ""
+    try:
+        value = request.headers.get(_producer_receipt.ASK_HEADER)
+    except Exception:
+        return ""
+    return str(value).strip() if value else ""
+
+
+def _receipt_context(request: Any) -> Any:
+    try:
+        return request.headers.get(_producer_receipt.CONTEXT_HEADER)
+    except Exception:
+        return None
+
+
+def _receipt_query_items(request: Any) -> List[Tuple[str, str]]:
+    """[V6-RECEIPT] The decoded query string, in order (checked on its own before any hashing, A11)."""
+    try:
+        return [(str(k), str(v)) for k, v in request.query_params.multi_items()]
+    except Exception:
+        return []
+
+
+def _request_method(request: Any) -> str:
+    try:
+        return str(request.method or "")
+    except Exception:
+        return ""
+
+
+async def _analysis_sheet_rows_serve(*, request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str], start: float, request_id: str, compact: bool, merged_body: Dict[str, Any], fallback_page: str, receipt_session: Any = None) -> Dict[str, Any]:
+    """The v4.9.0 handler body, moved here verbatim: the core, the compact cut and the emergency fallback.
+    [V6-RECEIPT] receipt_session (an opted-in request only; None otherwise): the legacy envelope is checked
+    before the compact cut (ruling a), and the emergency fallback marks the request not qualifying (A1)."""
     try:
         result = await _analysis_sheet_rows_impl_core(
             request=request,
@@ -3519,6 +3576,8 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
             authorization=authorization,
             x_request_id=x_request_id,
         )
+        if receipt_session is not None:
+            _producer_receipt.check_before_compaction(receipt_session, result)
         return _compact_market_objects(result) if compact else result
     except HTTPException:
         raise
@@ -3530,6 +3589,8 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
             )
         except Exception:
             pass
+        if receipt_session is not None:
+            _producer_receipt.mark_emergency_fallback(receipt_session)
         headers, keys, _spec, schema_source = _resolve_contract(fallback_page)
         fallback = _payload_envelope(
             page=fallback_page,
@@ -3553,6 +3614,38 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
             },
         )
         return _compact_market_objects(fallback) if compact else fallback
+
+
+async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str]) -> Dict[str, Any]:
+    start = time.time()
+    request_id = _request_id(request, x_request_id)
+    # v4.9.0 [COMPACT-SHAPE]: read the opt-in, then serve the body as before.
+    shape = _requested_response_shape(request, body)
+    raw_body = body
+    body = _without_response_shape(body)
+    compact = shape == RESPONSE_SHAPE_COMPACT
+    merged_body = _merge_body_with_query(body, request)
+    fallback_page = _normalize_page_flexible(_pick_page_from_body(merged_body) or "Market_Leaders")
+    serve = dict(request=request, body=body, mode=mode, include_matrix_q=include_matrix_q, token=token,
+                 x_app_token=x_app_token, x_api_key=x_api_key, authorization=authorization,
+                 x_request_id=x_request_id, start=start, request_id=request_id, compact=compact,
+                 merged_body=merged_body, fallback_page=fallback_page)
+    # [V6-RECEIPT]: without the opt-in header, the v4.9.0 path exactly.
+    ask = _receipt_ask(request)
+    if not ask:
+        return await _analysis_sheet_rows_serve(**serve)
+    session = _producer_receipt.open_session(
+        ask=ask, context_header=_receipt_context(request), raw_body=raw_body, page=fallback_page,
+        compact=compact, mode=mode, include_matrix_q=include_matrix_q, method=_request_method(request),
+        merged_body=merged_body, query_items=_receipt_query_items(request))
+    if not session.ready:
+        return _producer_receipt.with_status(await _analysis_sheet_rows_serve(**serve), session.status)
+    collector_token = _producer_receipt.activate(session)
+    try:
+        result = await _analysis_sheet_rows_serve(**serve, receipt_session=session)
+    finally:
+        _producer_receipt.deactivate(collector_token)
+    return _producer_receipt.finish(result, session)
 
 
 # =============================================================================

@@ -2,8 +2,21 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.211 (2026-12-19) -- SCORE V6 PRODUCER OBSERVABILITY: IDENTITY BASELINE
+# VERSION 1.1.212 (2026-12-19) -- SCORE V6 PRODUCER RECEIPT (PR1, DEFAULT OFF)
 #
+# v1.1.212: run tests/test_v6_producer_receipt.py in the data engine job (full
+# requirements: the real engine factory and scorer behind a counting fake
+# provider layer). It runs the registered identity tests I1-I10 against PR1:
+# core/producer_receipt.py 1.0.0, the analysis route's opt-in receipt
+# (routes/analysis_sheet_rows.py keeps 4.9.0 on purpose) and the engine 5.170.0
+# hooks. Offline, a synthetic key. It is also collected by the whole-suite job,
+# which skips its slowest tests (TFB_RECEIPT_HEAVY_TESTS=1 is set only in the
+# data engine job): that job already ends near its 25-minute limit.
+# The registered M1 run (traced memory before and after every one of 300
+# complete opt-in requests of a 25-symbol batch, amendment 1 of the budgets)
+# takes about 4 s a request under tracemalloc, so it runs as its own step with
+# a 40-minute step limit, and the data engine job's limit goes from 30 to 55
+# minutes. Every other step of that job is unchanged.
 # v1.1.211: run tests/test_v6_receipt_identity_golden.py in the route lane, after
 # tests/test_analysis_compact_shape.py (the registered identity baseline of the
 # frozen producer-observability contract: 45 golden responses of
@@ -2721,7 +2734,7 @@ jobs:
   heavy:
     name: ⚙️ Data engine suite (blocking)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v6
@@ -2754,6 +2767,21 @@ jobs:
             tests/test_de_f7_settle_shadow.py \
             tests/test_de_f7_intrinsic_display_basis.py \
             tests/test_news_singleflight_cancellation.py
+
+      - name: 🧾 Run score v6 producer receipt identity tests (PR1)
+        # v1.1.212: I1-I10 of the registered identity tests against the real engine and scorer (offline). The
+        # slowest (I5's sync, the paired T2 run, the near-deadline batch) run here only; M1 is the next step.
+        env:
+          TFB_RECEIPT_HEAVY_TESTS: "1"
+        run: python -m pytest -q tests/test_v6_producer_receipt.py -k "not retained_memory_on_every_one"
+
+      - name: 🧾 Run score v6 producer receipt M1 memory run (PR1, 300 complete requests)
+        # v1.1.212: amendment 1 of the budgets, M1: traced memory before and after every one of 300 complete
+        # opt-in requests (each at most 64 KiB retained, the run strictly under 1 MiB).
+        timeout-minutes: 40
+        env:
+          TFB_RECEIPT_HEAVY_TESTS: "1"
+        run: python -m pytest -q tests/test_v6_producer_receipt.py -k "retained_memory_on_every_one"
 
       - name: 🧪 Daily brief unavailable-evidence and blocked-decision regressions
         run: |

@@ -2,8 +2,38 @@
 # core/data_engine_v2.py
 """
 ================================================================================
-Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.1
+Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.170.0
 ================================================================================
+
+WHY v5.170.0 - SCORE V6 PRODUCER RECEIPT HOOKS [V6-RECEIPT]
+(core/producer_receipt.py 1.0.0; inert unless a request to the analysis route
+opts in to a receipt or TFB_PRODUCER_PROVENANCE is on; both default off ->
+byte-identical to v5.169.1)
+- WHY: the frozen acceptance contract of 19 Dec 2026
+  (docs/evidence/TFB_v6_Producer_Observability_Acceptance_Contract_v1_2026-12-19.md,
+  SHA-256 0942755a..., approved by the owner 19 Dec 2026 13:38 Riyadh) asks
+  each published market-page row to name the worker, scorer, settings and
+  inputs that produced it, for research only.
+- WHAT: three hook sites, each reading _PR_CURRENT() (one ContextVar read,
+  None unless the analysis route set a collector for an opted-in request):
+  1. _compute_scores_canonical_first: the scorer input exactly as the scorer
+     receives it (a canonical copy and its digest), the path (canonical,
+     canonical_failed, local_fallback, holdback), the output patch digest and
+     the settlement flag. With TFB_PRODUCER_PROVENANCE on, a canonically scored
+     row also carries an internal _meta_scoring_provenance stamp (at most
+     2 KiB; the route strips _meta_ keys and projection drops them; the F-7
+     diff and source checks read fixed field lists, so a stamp never moves a
+     settlement).
+  2. The cache-hit return of _get_enriched_quote_impl: a cache_hit event.
+  3. SingleFlight.do: a joiner records a join event (its row was scored in
+     the leader's task, never in its own).
+  No hook changes a value, an order, a provider call or a decision; a hook
+  that fails is caught inside the receipt module.
+- NOT ADDED: a snapshot-restore hook. Read at v5.169.1, no path publishes a
+  snapshot row as such: snapshots fill gaps before scoring (the row is then
+  scored in this request) or fill gaps in rows read back from the workbook,
+  whose provenance a receipt cannot attest (such a row reads no_event).
+Functions added 0, removed 0. Rollback: git revert, or leave the opt-in off.
 
 WHY v5.169.1 - SHOW THE VALUES USED BY THE GATE
 Gate reasons rounded both sides of a comparison, so a score of 69.51
@@ -4819,7 +4849,7 @@ from core.financial_units import (
 #   TFB_MARKET_GATE / TFB_SELECTION_GATE default off = byte-identical.
 #   Tests: tests/test_de_market_and_selection_gate.py,
 #   tests/test_market_condition.py.
-__version__ = "5.169.1"
+__version__ = "5.170.0"
 
 from core.sheet_presentation import present_instrument_row
 from core.eps_basis import FIELDS as _EPS_FIELDS, KEY as _EPS_BASIS_KEY, copy_basis as _copy_eps_basis
@@ -5060,6 +5090,20 @@ except Exception:  # pragma: no cover
         "REDUCE", "SELL", "STRONG_SELL", "AVOID",
     )
     _CORE_SCORING_AVAILABLE = False
+
+# v5.170.0 [V6-RECEIPT]: score v6 producer observability (core/producer_receipt.py). _PR_CURRENT() is one
+# ContextVar read: None unless the request being served opted in to a producer receipt. _PR_STAMP_ON is
+# TFB_PRODUCER_PROVENANCE read once (default off). Without the module both are inert.
+try:
+    from core import producer_receipt as _producer_receipt
+    _PR_CURRENT = _producer_receipt.current
+    _PR_STAMP_ON: bool = bool(_producer_receipt.stamping_enabled())
+except Exception:  # pragma: no cover - the module ships with this engine
+    _producer_receipt = None  # type: ignore
+    _PR_STAMP_ON = False
+
+    def _PR_CURRENT() -> Any:  # type: ignore
+        return None
 
 # v5.158.0 [F7-CONF-RECOMPUTE] (Codex review on #818): the confidence-provenance
 # predicate uses core.scoring's OWN alias precedence (_get: the first key whose
@@ -11639,9 +11683,14 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     """
     if not isinstance(row, dict):
         return row
+    # v5.170.0 [V6-RECEIPT]: settlement's actual publication choice is recorded where it returns the row
+    # (identity-test amendment A5, S7); the f7_settle tag never selects a pass.
+    _pr_c = _PR_CURRENT()
     if _f7_settle_failed(row):
         _f7_conf_marker_strip(row)
         _f7_settle_holdback(row)
+        if _pr_c is not None:
+            _pr_c.settle_choice(row, "holdback")
         return row
     mode = _f7_settle_mode()
     if mode == "off":
@@ -11654,10 +11703,16 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     # observe -> pub = the v1 (v5.157.0) result drives everything published;
     # shadow = the v2 result drives only the tag text. An unmarked row's v2
     # trajectory IS its v1 trajectory, so its shadow is the pub result.
+    if _pr_c is not None:
+        _pr_c.settle_run(row, "published")
     result = _f7_settle_result(row, v2=(mode == "enforce"))
     shadow: Optional[F7SettlementResult] = None
     if mode == "observe":
+        if _pr_c is not None:
+            _pr_c.settle_run(row, "shadow")
         shadow = _f7_settle_result(row, v2=True) if _f7_conf_marked(row) else result
+    if _pr_c is not None:
+        _pr_c.settle_run(row, None)
     if _f7_shadow_raised(result, shadow):
         logger.warning(
             "[engine_v2 v%s F-7 v2b] shadow (v2) settle raised for %s (page=%s): %s; "
@@ -11676,6 +11731,8 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         _unres = _f7_unresolved_mode() if result.status == "non_converged" else "off"
         if _unres == "enforce":
             _f7_settle_unresolved_publish(row, result)
+            if _pr_c is not None:
+                _pr_c.settle_choice(row, "unresolved_publish")
             logger.debug(
                 "[engine_v2 v%s F-7b] unresolved published for %s (page=%s): %s",
                 __version__, _safe_str(sym or row.get("symbol"), "UNKNOWN"), page or "?",
@@ -11688,6 +11745,8 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         # the holdback blanks it; the values below are exactly today's.
         _obs_tag = _f7_settle_unresolved_tag("observe", result, row) if _unres == "observe" else ""
         _f7_settle_holdback(row, result)
+        if _pr_c is not None:
+            _pr_c.settle_choice(row, "holdback")
         if _obs_tag:
             _f7_unresolved_strip(row)
             _v573_append_warning(row, _obs_tag)
@@ -11710,8 +11769,12 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         # tag (presence widened, text from the shadow) shows what v2 enforce
         # would publish.
         _v573_append_warning(row, _f7_shadow_tag(mode, shadow, bool(result.first_diff), result))
+        if _pr_c is not None:
+            _pr_c.settle_choice(row, "pass1")
         return row
     if not result.first_diff:
+        if _pr_c is not None:
+            _pr_c.settle_choice(row, "pass1")
         return row
     # v5.157.0 [F7-FINAL-TAG]: pass 1 -> FINAL (what enforce publishes), not
     # pass 1 -> pass 2; a row is tagged when pass 2 differed from pass 1
@@ -11720,6 +11783,8 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     tag = _f7_settle_tag(mode, result.settled_at, result.passes_run, list(result.final_diff))
     out = result.row
     _v573_append_warning(out, tag)
+    if _pr_c is not None:
+        _pr_c.settle_choice(out, "settled", result.settled_at)
     return out
 
 
@@ -13337,7 +13402,12 @@ def _preserve_scoring_provenance(row: Dict[str, Any], patch: Mapping[str, Any]) 
 def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
     if not isinstance(row, dict):
         return
+    # v5.170.0 [V6-RECEIPT]: None unless the request opted in to a producer receipt (one ContextVar read).
+    _pr_c = _PR_CURRENT()
+    _pr_in = None
     if _f7_settle_failed(row):
+        if _pr_c is not None:
+            _pr_c.scoring(row, "holdback")
         _f7_settle_holdback(row)
         return
 
@@ -13380,7 +13450,13 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             _conf_derives = (not row.get("_f7_settlement_active")
                              and _f7_settle_mode() != "off" and _f7_conf_scorer_derives(row))
             _label_truth_percent_tags(row)   # v5.163.0: off -> no-op
+            # v5.170.0 [V6-RECEIPT]: the input exactly as the scorer receives it (receipt or stamp only).
+            if _pr_c is not None:
+                _pr_in = _pr_c.capture(row)
+            elif _PR_STAMP_ON:
+                _pr_in = _producer_receipt.capture_for_stamp(row)
             patch = _scoring_compute_scores(row)
+            _pr_seq = _pr_c.scoring(row, "canonical", patch, _pr_in) if _pr_c is not None else 0
             if isinstance(patch, Mapping) and patch:
                 _f7_reject_scoring_patch_failures(row, patch)
                 if row.get("_f7_settlement_active") and _as_float(patch.get("overall_score")) is None:
@@ -13406,10 +13482,19 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
                 # (Codex review on #819: sparse priced rows).
                 if _conf_derives:
                     row[_F7_CONF_DERIVED_KEY] = True
+                # v5.170.0 [V6-RECEIPT]: the scored fields as written (the receipt resolves the published
+                # score against them); TFB_PRODUCER_PROVENANCE on -> a stamp held for this task until the row
+                # is cached, then bound to that cache entry's generation. Nothing is written into the row.
+                if _pr_c is not None:
+                    _pr_c.written(_pr_seq, row)
+                if _PR_STAMP_ON and _pr_in is not None:
+                    _producer_receipt.stamp(row, patch, _pr_in)
                 return
             if row.get("_f7_settlement_active"):
                 raise RuntimeError("canonical scoring returned no score patch")
         except Exception as exc:
+            if _pr_c is not None:
+                _pr_c.scoring(row, "canonical_failed", captured=_pr_in, error=exc)
             logger.debug(
                 "[engine_v2 v%s] canonical scoring failed for %s: %s: %s",
                 __version__,
@@ -13427,6 +13512,11 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
 
     if row.get("_f7_settlement_active"):
         raise RuntimeError("canonical scoring unavailable during settlement")
+    if _pr_c is not None:   # v5.170.0 [V6-RECEIPT]: the substitute scorer, never scorer-verifiable
+        _pr_seq_fb = _pr_c.scoring(row, "local_fallback", captured=_pr_c.capture(row))
+        _compute_scores_local_fallback(row)
+        _pr_c.written(_pr_seq_fb, row)
+        return
     _compute_scores_local_fallback(row)
 
 
@@ -19692,6 +19782,7 @@ class SingleFlight:
         # task or create a new one, then release the lock and await whichever
         # task we captured a reference to. Only one factory runs per key, and
         # the runner's `finally` block can always re-take the lock to clean up.
+        joined = False
         async with self._lock:
             task = self._inflight.get(key)
             if task is None:
@@ -19704,8 +19795,18 @@ class SingleFlight:
 
                 task = asyncio.create_task(runner())
                 self._inflight[key] = task
+            else:
+                joined = True
         # Lock released. Await the task without blocking anyone else.
-        return await task
+        result = await task
+        # v5.170.0 [V6-RECEIPT]: a joiner's row was scored in the leader's task, never here; only the stamp of
+        # the cache generation that task shared can say who scored it.
+        if joined and isinstance(result, dict):
+            _pr_c = _PR_CURRENT()
+            if _pr_c is not None:
+                _pr_fl = _producer_receipt.flight_result(task)
+                _pr_c.cache_event("join", result, _pr_fl[0] if _pr_fl else None, _pr_fl[1] if _pr_fl else None)
+        return result
 
 
 class MultiLevelCache:
@@ -19729,6 +19830,9 @@ class MultiLevelCache:
         self._lock = asyncio.Lock()
         self._sweep_interval = min(self._ttl, 30)
         self._next_expiry_sweep = 0.0
+        # v5.170.0 [V6-RECEIPT]: key -> generation of the entry stored now (TFB_PRODUCER_PROVENANCE on only;
+        # empty otherwise). Held beside the value, never inside it.
+        self._gen: Dict[str, int] = {}
 
     def _prune_expired(self, now: float) -> None:
         """Reclaim expired payloads under _lock without changing live TTLs.
@@ -19742,6 +19846,8 @@ class MultiLevelCache:
         cutoff = now - self._ttl
         for key in [k for k, (ts, _) in self._data.items() if ts < cutoff]:
             self._data.pop(key, None)
+            if self._gen:
+                self._gen.pop(key, None)
         self._next_expiry_sweep = now + self._sweep_interval
 
     async def get(self, key: str) -> Any:
@@ -19756,9 +19862,31 @@ class MultiLevelCache:
             ts, value = entry
             if now - ts > self._ttl:
                 self._data.pop(key, None)
+                if self._gen:
+                    self._gen.pop(key, None)
                 return None
             self._data.move_to_end(key)
             return value
+
+    async def get_entry(self, key: str) -> Tuple[Any, Optional[int]]:
+        """v5.170.0 [V6-RECEIPT]: get(), plus the generation of the entry actually returned (None when the
+        entry was written untracked). Called only for a request that opted in to a producer receipt."""
+        if not key:
+            return None, None
+        async with self._lock:
+            now = time.time()
+            self._prune_expired(now)
+            entry = self._data.get(key)
+            if entry is None:
+                return None, None
+            ts, value = entry
+            if now - ts > self._ttl:
+                self._data.pop(key, None)
+                if self._gen:
+                    self._gen.pop(key, None)
+                return None, None
+            self._data.move_to_end(key)
+            return value, self._gen.get(key)
 
     async def set(self, key: str, value: Any) -> None:
         if not key:
@@ -19768,18 +19896,31 @@ class MultiLevelCache:
             self._prune_expired(now)
             self._data[key] = (now, value)
             self._data.move_to_end(key)
+            # v5.170.0 [V6-RECEIPT]: provenance on -> a new generation for this entry (a stamp the writing
+            # task holds for this exact object is bound to it).
+            if _PR_STAMP_ON:
+                _pr_g = _producer_receipt.cache_written(key, value)
+                if _pr_g is not None:
+                    self._gen[key] = _pr_g
+                else:
+                    self._gen.pop(key, None)
             while len(self._data) > self._max:
-                self._data.popitem(last=False)
+                _pr_old, _ = self._data.popitem(last=False)
+                if self._gen:
+                    self._gen.pop(_pr_old, None)
 
     async def invalidate(self, key: str) -> None:
         if not key:
             return
         async with self._lock:
             self._data.pop(key, None)
+            if self._gen:
+                self._gen.pop(key, None)
 
     async def clear(self) -> None:
         async with self._lock:
             self._data.clear()
+            self._gen.clear()
 
     def size(self) -> int:
         return len(self._data)
@@ -21366,7 +21507,12 @@ class DataEngineV5:
             return {}
         page_ctx, _primary = self._resolve_quote_page_context(sym, page)
         cache_key = _make_cache_key(sym, page_ctx, self._provider_profile_key())
-        cached = await self._cache.get(cache_key)
+        # v5.170.0 [V6-RECEIPT]: an opted-in request reads the entry's generation with it (design 8.1).
+        _pr_c = _PR_CURRENT()
+        if _pr_c is not None:
+            cached, _pr_gen = await self._cache.get_entry(cache_key)
+        else:
+            cached = await self._cache.get(cache_key)
         if isinstance(cached, dict) and cached:
             _fc_tuple_finalize(cached)
             # v5.85.1 (Fix AD-2): rows cached before the analyst/trend block
@@ -21384,6 +21530,10 @@ class DataEngineV5:
             # place (cache.get returns the reference); observe tags only.
             # Master off (default) -> byte-identical cache-hit path.
             _engine_bc_boundary_policy(cached, "cache")
+            # v5.170.0 [V6-RECEIPT]: served without scoring in this call; only the stamp bound to this entry's
+            # generation can say who scored it.
+            if _pr_c is not None:
+                _pr_c.cache_event("cache_hit", cached, cache_key, _pr_gen)
             return cached
 
         async def factory() -> Dict[str, Any]:
@@ -21722,7 +21872,10 @@ class DataEngineV5:
             else:
                 _mark_row_as_empty(merged)
 
+            _pr_before = merged
             merged = _apply_page_row_backfill(page_ctx, merged)
+            if _PR_STAMP_ON:   # v5.170.0 [V6-RECEIPT]: the stamp follows the copy that will be cached
+                _producer_receipt.carry_stamp(_pr_before, merged)
 
             # v5.85.1 (Fix AD-2): emit the analyst/trend block AT THE SOURCE,
             # before the row is cached. v5.85.0 hooked the block only at the

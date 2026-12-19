@@ -85,4 +85,4 @@ def test_sell_family_rules_unchanged():
 
 
 def test_version_pins():
-    assert de.__version__ == "5.169.1"
+    assert de.__version__ == "5.170.0"

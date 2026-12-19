@@ -283,7 +283,9 @@ MODULES: List[Tuple[str, str, str, str]] = [
     # unit: provider unit tags carried for landed fields, fund-LKG stamp; TFB_DIVIDEND_UNITS default off).
     # 2026-12-10 (manifest pin only): 5.168.0 -> 5.169.0 ([FUND-SPREAD] the fundamentals cache window is spread
     # over the symbols so they do not all come due in one sync; TFB_EODHD_FUND_CACHE_SPREAD_PCT default 0 = off).
-    ("core.data_engine_v2", "__version__", "5.169.1", "data engine"),
+    # 2026-12-19 (manifest pin only): 5.169.1 -> 5.170.0 ([V6-RECEIPT] producer receipt hooks: one ContextVar
+    # read per scorer call, cache hit and single-flight join; inert unless a request opts in; default off).
+    ("core.data_engine_v2", "__version__", "5.170.0", "data engine"),
     # 2026-11-21 (manifest pin only): NEW 1.0.0 - the live condition of the
     # US / Saudi / European / Japanese / Hong Kong markets, read only by the
     # engine's [MARKET-HOLD] tier (stdlib only; reads nothing at import).
@@ -293,6 +295,11 @@ MODULES: List[Tuple[str, str, str, str]] = [
     # 2026-11-26 (new module, pinned on arrival): the cash offers standing on listed shares
     # (config/corporate_offers.json), read by the Exit Plan and the Today Action Plan (stdlib only).
     ("core.corporate_offers", "__version__", "1.0.0", "corporate offers"),
+    # 2026-12-19 (new module, pinned on arrival): score v6 producer receipts (contract of 19 Dec 2026, PR1):
+    # the signed batch receipt of an opted-in /v1/analysis/sheet-rows request; default off (stdlib only).
+    # routes.analysis_sheet_rows keeps 4.9.0: its version string is in every response, and the registered
+    # identity tests require legacy responses byte for byte.
+    ("core.producer_receipt", "__version__", "1.0.0", "producer receipt"),
 ]
 
 # scripts are checked by SCRIPT_VERSION via a light import

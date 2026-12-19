@@ -34,6 +34,8 @@ _SCALAR_ENV_NAMES = (
     "GOOGLE_PRIVATE_KEY", "GOOGLE_SHEETS_PRIVATE_KEY",
     "GOOGLE_SERVICE_ACCOUNT_PRIVATE_KEY",
     "TFB_MAIL_PASSWORD", "AUDIT_SECRET", "DRIFT_AUDIT_SECRET",
+    # 2026-12-19: the score v6 producer-receipt signing key (core/producer_receipt.py; created by the owner).
+    "TFB_PRODUCER_RECEIPT_KEY",
 )
 _LIST_ENV_NAMES = (
     "ALLOWED_TOKENS", "TFB_ALLOWED_TOKENS", "APP_TOKENS", "AUTH_TOKENS",
