@@ -197,7 +197,7 @@ Its file `tests/test_portfolio_evidence_review_55420bee.py` (SHA-256 `2e7fc6c436
 
 | Item | Fix |
 |---|---|
-| R4. Off-calendar rows | With the exchange sessions given, `detect_events()` drops every row whose date is not a session before it builds pairs. A holiday or zero-volume copy can therefore neither hide a corporate action nor move a dividend. `compute()` reads one session-pair event map and uses it both to freeze new events and for `find_disputes()`. The history keeps its own reading |
+| R4. Off-calendar rows | With the exchange sessions given, `detect_events()` drops every row whose date is not a session before it builds pairs. A row dated off the calendar (such as a holiday copy, often with zero volume) can therefore neither hide a corporate action nor move a dividend. `compute()` reads one session-pair event map and uses it both to freeze new events and for `find_disputes()`. The history keeps its own reading |
 
 New own test: 1, for 140 in `tests/test_portfolio_evidence_v104.py`.
 
@@ -213,7 +213,7 @@ The remaining path: holiday bars were still frozen, and `readjusted()` still com
 
 | Item | Fix |
 |---|---|
-| R4. Off-calendar prices | `compute()` restricts the forward record's prices to exchange sessions: `fwd_live` holds the live rows on a session, and `fz_bars` holds the frozen rows on a session. New bars are frozen only from `fwd_live`. Both sides of `readjusted()` and of `find_disputes()` use only session rows. A holiday or zero-volume row is therefore never frozen and never compared, restatements included. If an older archive holds one, it is never decision evidence. A genuine exchange-session restatement still withholds |
+| R4. Off-calendar prices | `compute()` restricts the forward record's prices to exchange sessions: `fwd_live` holds the live rows on a session, and `fz_bars` holds the frozen rows on a session. New bars are frozen only from `fwd_live`. Both sides of `readjusted()` and of `find_disputes()` use only session rows. A row dated off the calendar (such as a holiday copy) is therefore never frozen and never compared, restatements included. A zero-volume bar on a real exchange session is still frozen for audit; it never executes a trade or values a holding. If an older archive holds one, it is never decision evidence. A genuine exchange-session restatement still withholds |
 
 New own tests: 3, for 143 in `tests/test_portfolio_evidence_v104.py`:
 - a holiday row is never frozen or compared, whether its close is restated or not;
@@ -222,6 +222,10 @@ New own tests: 3, for 143 in `tests/test_portfolio_evidence_v104.py`:
 Mutation checks on this round: 2 guards mutated, 2 killed. These were the live session filter and the frozen session filter.
 
 All evidence suites: 475 passed locally. CI-reading suites: 2844 passed, 6 skipped.
+
+## Wording follow-up after the merge (ChatGPT's non-blocking note at b1f6f5f3)
+
+The documentation said that holiday or zero-volume rows are ignored. Precisely: only rows dated off the exchange calendar are ignored. A zero-volume bar on a real exchange session is still frozen for audit, and it never executes a trade or values a holding. This follow-up changes comments, the docstring and this sheet only, with no change in behaviour.
 
 ## Not changed
 
