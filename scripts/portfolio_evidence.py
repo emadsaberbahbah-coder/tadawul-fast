@@ -67,8 +67,10 @@ v1.0.4 (2026-12-19)  The registered vetoes, as ChatGPT ruled on 19 Dec and the c
                      committed run rows with different contents, a blank or non-string reported decision clock, and an
                      unparseable report all stop, in any row order, and the claims query reads every run row with the
                      reported value as JSON and a parse flag; an event is frozen only from a calendar-adjacent price
-                     pair, so a missing adjusted close never re-dates and pays a frozen dividend again. The forward
-                     record stays held.
+                     pair, so a missing adjusted close never re-dates and pays a frozen dividend again. Review of
+                     55420bee: those pairs are built from exchange-session rows only (a holiday or zero-volume row is
+                     ignored), and the same session-pair reading decides both freezing and the dispute checks. The
+                     forward record stays held.
 v1.0.3 (2026-12-19)  Before any forward activation (the scope ChatGPT approved on 19 Dec; the record stays held):
                      (1) at a complete window the matched queue must be on record AT the terminal cutoff - a missing
                      record withholds qualification instead of falling back to the end-of-run state; (2) one C-2
@@ -723,11 +725,15 @@ def detect_events(live_rows: Iterable[Dict[str, Any]], first: str,
     the implied factor f = (close1/close0) / (adj1/adj0). |f - 1| beyond CA_FACTOR is a corporate action; otherwise
     close0 x (1 - f) above DIV_EPS is a gross dividend on the ex-date. With the exchange sessions given (R4 of the
     review of 4006fb6b), only calendar-adjacent pairs count: a bar missing its adjusted close, or missing altogether,
-    never lets an older bar bridge to a later session and re-date an event."""
+    never lets an older bar bridge to a later session and re-date an event; and (R4 of the review of 55420bee) a row on
+    a date that is not an exchange session (a holiday or zero-volume row) is never part of a pair."""
     prev = {b: a for a, b in zip(sessions, sessions[1:])} if sessions is not None else None
+    sess = set(sessions) if sessions is not None else None
     by: Dict[str, List[Tuple[str, float, float]]] = {}
     for r in live_rows:
         c, a = _num(r.get("close")), _num(r.get("adj_close"))
+        if sess is not None and str(r["date"])[:10] not in sess:
+            continue
         if c and a and c > 0 and a > 0:
             by.setdefault(str(r["symbol"]).upper(), []).append((str(r["date"])[:10], c, a))
     out: Dict[str, Dict[str, Tuple[str, float]]] = {}
@@ -1952,10 +1958,12 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
             late["bars"] += 1
 
     live_events = detect_events(live_bars, SINCE)
+    # R4 (4006fb6b, 55420bee): the forward record reads events from exchange-session pairs only - for freezing and for
+    # the dispute checks alike - so a missing adjusted close, a missing row or a holiday row never moves one
+    session_events = detect_events(live_bars, SINCE, sessions)
     fz_ev = first_seen(frozen_events)
     new_events: List[Dict[str, Any]] = []
-    # R4 (4006fb6b): an event is frozen only from a calendar-adjacent pair, so a frozen one is never paid again later
-    for sym, ds in detect_events(live_bars, SINCE, sessions).items():
+    for sym, ds in session_events.items():
         for d, (kind, v) in ds.items():
             if forward_enabled and sym in universe and d >= FREEZE_FROM and (sym, d) not in fz_ev:
                 new_events.append({"symbol": sym, "date": d, "kind": kind, "gross": v if kind == "dividend" else None,
@@ -1967,7 +1975,7 @@ def compute(records: Sequence[Dict[str, Any]], snapshots: Sequence[str], live_ba
     fz_disp: Dict[Tuple[str, str, str], Dict[str, Any]] = {}
     for r in sorted(frozen_disputes, key=lambda r: str(r.get("recorded_on") or "")):
         fz_disp.setdefault(dispute_key(r), r)
-    new_disputes = [x for x in (find_disputes(fz_bars, fz_ev, live_bars, live_events, sessions) if forward_enabled else [])
+    new_disputes = [x for x in (find_disputes(fz_bars, fz_ev, live_bars, session_events, sessions) if forward_enabled else [])
                     if x["symbol"] in universe and x["date"] >= FREEZE_FROM and dispute_key(x) not in fz_disp]
     # 1.0.4 (R3 of 573aa119, R2 of 86899234): corporate-action evidence decides the window only when on record by the
     # terminal formation close; a later discovery is counted in the audit record and never changes the verdict

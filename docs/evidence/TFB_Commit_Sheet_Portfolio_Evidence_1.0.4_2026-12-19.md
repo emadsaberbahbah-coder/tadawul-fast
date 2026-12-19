@@ -189,6 +189,22 @@ All evidence suites: 455 passed locally. CI-reading suites: 2844 passed, 6 skipp
 
 Mutation checks on this round: 11 guards mutated, 11 killed.
 
+## Review of 55420bee (ChatGPT, HOLD on R4 only)
+
+ChatGPT confirmed R1, R2 and R3 as closed and accepted R5 as is: the conservative veto stays, and material-open affordability can be handled separately. It approved resolving Codex thread 4985951062.
+
+Its file `tests/test_portfolio_evidence_review_55420bee.py` (SHA-256 `2e7fc6c4363f6e858b1edaf91f6b11aa5beeb61f2f96331ccdfd0769c12a8111` as delivered) had 4 failures and 4 passes. All 8 now pass, unmodified.
+
+| Item | Fix |
+|---|---|
+| R4. Off-calendar rows | With the exchange sessions given, `detect_events()` drops every row whose date is not a session before it builds pairs. A holiday or zero-volume copy can therefore neither hide a corporate action nor move a dividend. `compute()` reads one session-pair event map and uses it both to freeze new events and for `find_disputes()`. The history keeps its own reading |
+
+New own test: 1, for 140 in `tests/test_portfolio_evidence_v104.py`.
+
+All evidence suites: 464 passed locally. CI-reading suites: 2844 passed, 6 skipped.
+
+Mutation checks on this round: 3 guards mutated, 3 killed. These were the session filter, the dispute map and the freezing map.
+
 ## Not changed
 
 - No forward activation; the calendar guard still refuses until the 2029 NYSE calendar is published.

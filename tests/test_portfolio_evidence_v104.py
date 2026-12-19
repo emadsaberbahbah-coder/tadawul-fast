@@ -1167,3 +1167,18 @@ def test_a_retained_list_without_its_owner_on_record_stops_the_decision():
             q._run(q.x.END, prior)
     finally:
         monkey.undo()
+
+
+# --------------------------------------------------------------------- review of 55420bee
+def test_a_row_off_the_exchange_calendar_never_joins_an_event_pair():
+    days = ["2027-01-15", "2027-01-19"]                                        # Monday the 18th is a holiday
+    rows = [tp.bar("ZQA.US", "2027-01-15", 10.0, 10.0, 5.0), tp.bar("ZQA.US", "2027-01-19", 10.0, 10.0, 10.0)]
+    holiday = dict(rows[0], date="2027-01-18", volume=0, adj_close=10.0)     # Friday's price, already readjusted
+    for extra in ([], [holiday]):
+        got = pe.detect_events(rows + extra, "2027-01-01", days)
+        assert set(got["ZQA.US"]) == {"2027-01-19"} and got["ZQA.US"]["2027-01-19"][0] == "corporate_action"
+    assert set(pe.detect_events(rows + [holiday], "2027-01-01")["ZQA.US"]) == {"2027-01-18"}   # what it would re-date
+    frozen = {("ZQA.US", "2027-01-19"): {"symbol": "ZQA.US", "date": "2027-01-19", "kind": "corporate_action",
+                                         "gross": None, "factor": 0.5}}
+    adjacent = pe.detect_events(rows + [holiday], "2027-01-01", days)
+    assert pe.find_disputes({}, frozen, rows + [holiday], adjacent, days) == []   # the same pair: nothing withdrawn
