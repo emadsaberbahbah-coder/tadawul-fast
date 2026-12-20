@@ -3277,7 +3277,8 @@ def _receipt_bind_rows(collector: Any, rows: Any, lineage: Dict[str, Any], recor
                        ) -> None:
     """[V6-RECEIPT] The rows received: each must be a row the engine served or derived (unsupplied
     otherwise), bound through the object the extraction copied it from, recorded one per row during that one
-    pass (a copy keeps its origin: it is compared with what its source held when it was served). Every row the
+    pass (a copy keeps its origin: it is compared with what its source held when it was served, or by its
+    own content when the source was not held). Every row the
     extraction returns is such a copy, so rows without their recorded sources mean the recording failed: that
     invalidates the receipt (raised here, so the guard poisons it), never the rows, and no row is then bound
     by its content alone. Their lineage by symbol is kept for the rows this route derives from them."""
@@ -3287,7 +3288,7 @@ def _receipt_bind_rows(collector: Any, rows: Any, lineage: Dict[str, Any], recor
     sources = recorded[0] if type(recorded) is list and len(recorded) == 1 else None
     if type(sources) is not list or len(sources) != len(rows):
         raise RuntimeError("receipt source recording missing")
-    lineage.update(collector.bind_rows(list(zip(sources, rows)), copies=True))
+    lineage.update(collector.bind_rows(list(zip(sources, rows))))
 
 
 def _receipt_mark_rows(collector: Any, rows: Any) -> None:

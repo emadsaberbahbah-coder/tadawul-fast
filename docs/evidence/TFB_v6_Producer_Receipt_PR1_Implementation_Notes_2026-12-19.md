@@ -425,3 +425,21 @@ Its nineteenth regression file is added unchanged as `tests/test_v6_receipt_revi
 | 8 | P2: distinct published representations still matched (one-element NumPy arrays; frozenset datetimes differing in fold or zone name) | Only NumPy's own scalar types are encoded as NumPy scalars, so an array is unrepresentable. Inside a frozenset, which the route publishes as its text, the structure digest also records each member's exact type and a datetime's fold and built-in zone text. A set is published as a list of values and gets none of this |
 
 No merge, deployment or activation follows from this revision.
+
+## 26. Revision after ChatGPT's twentieth review (HOLD at `3ef3c4d4`)
+
+Its twentieth regression file is added unchanged as `tests/test_v6_receipt_review_3ef3c4d4.py` (SHA-256 `12507e85…93dc`, 84 tests, final newline kept). All twenty review files pass. CI at `3ef3c4d4` was green, and the local M1 run on it passed. ChatGPT's experimental patch was not used; these changes were written independently.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: receipt-only key operations (re-hashing top-level keys, the timestamp-exclusion lookup, the streamed encoder's name lookup) could run application `__hash__`/`__eq__` and change the published score | `row_content_digest` encodes the content view itself. `_ContentView` counts exclusions by iterating its own keys (exact text only). A mapping with a key of any type but exact text or a built-in scalar (`_unsafe_keys`) is not encoded by either encoder: it becomes `{"$unrepresentable": "keys"}`, so its entries are never read by name. The streamed name list is built from the exact-text keys and the conversion plan alone. Fields are read by name (`scored_fields`, `identity_fields`, `_row_symbol`, the settlement flag) only from such readable rows (`_readable_row`) |
+| 2 | P1: a field-name subclass's `lower()` ran and its answer was cached across requests | `_is_symbol_field` classifies and caches exact text only. `row_symbols` names a field of any other type (except built-in scalars) `<UNCHECKED:FIELD>`, which makes every name of the row ambiguous |
+| 3 | P1: public views supplied through instance attributes or `__getattribute__` escaped the subclass check | `_reads_like` also checks each named method on the instance itself (statically) and refuses a class that overrides `__getattribute__` or `__getattr__`. Subclasses that override only `get()` still pass |
+| 4 | P1: an exact `timezone` holding a text-subclass name or a timedelta-subclass offset ran their `repr` | `_zone_parts` reads a zone's stored values (`__getinitargs__` for a built-in fixed offset, `key` for `ZoneInfo`) and accepts only exact `timedelta` and `str`. Otherwise the datetime is unrepresentable. No zone `repr` is ever built |
+| 5 | P1: the copy comparison could truth-test an application symbol after the source changed | Copies and transformations are told apart when they are recorded. A symbol-map row whose symbol the extraction inserted is recorded as `SymbolInserted(source)`, and only that kind of row is compared under the insertion rule. That rule requires exact text keys on both sides and an exact non-empty `str` symbol, never truth-tested |
+| 6 | P2: valid copies lost attribution after their source was reused (both routes, held and untracked) | `bind_rows` attributes every genuine `dict(source)` copy through `lineage_of(source, digest_now=<copy digest>)`. A held source lends its lineage only when the copy has the held content, and an unheld one binds the copy by its content |
+| 7 | P2: dictionary-valued symbols escaped the unchecked rule | `row_symbols` checks the symbol field before recursing, so a mapping, list or tuple under a symbol field is a marker |
+| 8 | P2: NumPy temporal scalars lost their unit | `datetime64` and `timedelta64` values are unrepresentable |
+| 9 | P2: a long zone name raised the M1 peak | The frozenset member digest feeds the zone's stored parts and streams the name in bounded slices |
+
+No merge, deployment or activation follows from this revision.

@@ -2042,6 +2042,7 @@ _RC_EXTRACT_SOURCES: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars
 
 _RC_RECORD_FAILED = object()
 _RC_UNREADABLE_SOURCE = getattr(_producer_receipt, "UNREADABLE_SOURCE", None) or object()
+_RC_SYMBOL_INSERTED = getattr(_producer_receipt, "SymbolInserted", None)
 # the recording's slots: [sources of the returned rows (or _RC_RECORD_FAILED), ambiguous symbols of the symbol
 # map the rows came from]
 _RC_SOURCES, _RC_MAP_AMBIGUOUS = 0, 1
@@ -2193,7 +2194,10 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
             row["symbol"] = _strip(k)
         rows_from_symbol_map.append(row)
         # [V6-RECEIPT] a source the receipt cannot read (not a plain dict) whose symbol this step inserted
-        map_sources.append(_RC_UNREADABLE_SOURCE if inserted and type(v) is not dict else v)
+        # and, for a plain dict, a row that is not a copy of its source (bound only when the inserted symbol is
+        # the whole difference)
+        map_sources.append(_RC_UNREADABLE_SOURCE if inserted and (type(v) is not dict or _RC_SYMBOL_INSERTED is None)
+                           else _RC_SYMBOL_INSERTED(v) if inserted else v)
         map_keys.append(k)
     if maybe_symbol_map and rows_from_symbol_map:
         _rc_record(map_sources, (map_keys, rows_from_symbol_map))
