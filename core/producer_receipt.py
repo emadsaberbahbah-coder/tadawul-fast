@@ -1016,6 +1016,12 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     _np = sys.modules.get("numpy")
     if _np is not None and _type_module(tv) == "numpy" and _subtype(tv, _np.generic) \
             and not (_subtype(tv, _np.datetime64) or _subtype(tv, _np.timedelta64)):   # .item() drops their unit
+        if issues is not None and getattr(_STREAM_STATE, "capture", False) \
+                and tv is not getattr(_np, "int64", None) and tv is not getattr(_np, "float64", None):
+            # ZQ-26: in a scorer input only NumPy's int64 and float64 are inside the verify set; every other NumPy
+            # scalar (int32, float32, uint64, bool_ ...) makes the record unreplayable, so the row is refused
+            issues.append(_path + ":numpy:" + _type_name(tv)[:40])
+            return {"$unrepresentable": "numpy"}
         try:
             item = value.item()
             if isinstance(item, (bool, int, float)):
@@ -1459,10 +1465,21 @@ def _settling(row: Any, decided: Any = None) -> bool:
     return True
 
 
+def _plain_scalar(value: Any) -> Any:
+    """A projected A5 field (a score, a source label, a price): every one is a scalar, so a container or any
+    other structured value is never expanded (M1) and becomes a marker that equals no other (the row is then
+    refused). Scalars, scalar subclasses and Enum members go through _plain."""
+    tv = type(value)
+    if value is None or tv is bool or _subtype(tv, int) or _subtype(tv, float) or _subtype(tv, str) \
+            or _subtype(tv, Enum):
+        return _plain(value)
+    return "<unreadable:%s:%d>" % (_type_name(tv)[:40], next(_UNREADABLE_VALUES))
+
+
 def identity_fields(row: Any) -> Dict[str, Any]:
     if not _readable_row(row):
         return {}
-    return {k: _plain(row.get(k)) for k in IDENTITY_FIELDS if row.get(k) is not None}
+    return {k: _plain_scalar(row.get(k)) for k in IDENTITY_FIELDS if row.get(k) is not None}
 
 
 def _row_symbol(row: Any) -> str:
@@ -1660,7 +1677,7 @@ def scored_fields(row: Any) -> Dict[str, Any]:
         return out                      # any other row type, or keys of other types: never read
     for key in SCORED_FIELDS:
         if key in row:
-            out[key] = _plain(row.get(key))     # an Enum member's stored value, read without application code
+            out[key] = _plain_scalar(row.get(key))      # an Enum member's stored value, read without app code
     return out
 
 
@@ -3275,25 +3292,34 @@ class _capturing:
         _STREAM_STATE.capture = self._prev
 
 
-# Scorer inputs the engine observes rather than generates, beyond the settlement source fields: every name the
-# scorer reads (core.scoring._get and its aliases) except the forecasts, confidences and scores the engine
-# regenerates after scoring and while settling. A buffer whose observed inputs were replaced keeps no evidence.
+# Every row name core.scoring.compute_scores can read: each literal of the _get, _get_float and .get calls and
+# each name list in compute_scores and every module function it reaches (aliases and camelCase included),
+# beyond the settlement source fields. The guard covers them all, generated forecasts and warnings included:
+# the engine's own synchronous transformations after scoring advance it explicitly (note_enrichment, guard
+# spans), so nothing is excluded to make room for them. tests/test_v6_receipt_guard_inventory.py derives the
+# same inventory from the scorer's source and requires every name to be guarded.
 _OBSERVED_SCORER_INPUTS: Tuple[str, ...] = (
-    "52w_position_pct", "_decision_symbol", "asset_class", "avg_volume_10d", "avg_volume_30d", "beta",
-    "beta_5y", "candle_structure", "change_pct", "change_percent", "current_price", "data_quality", "day_high",
-    "day_low", "day_range_position", "debt_equity", "debt_to_equity", "decision_symbol", "dividend_yield",
-    "drawdown_30d", "ev_ebitda", "ev_to_ebitda", "flow", "flow_bias", "growth_yoy", "horizon", "horizon_days",
-    "industry", "industry_name", "invest_period_days", "last", "last_error_class", "lastErrorClass",
-    "errorClass", "error_class", "last_price", "max_drawdown_1y", "max_drawdown_30d", "net_margin",
-    "operating_margin", "pb", "pb_ratio", "pe_ratio", "pe_ttm", "peg", "peg_ratio", "percent_change",
-    "position_52w_pct", "price", "price_change_5d", "price_to_book", "price_to_sales", "profit_margin", "ps",
-    "ps_ratio", "return_on_assets", "return_on_equity", "returnOnEquity", "revenue_growth",
-    "revenue_growth_yoy", "roa", "roe", "rsi", "rsi14", "rsi_14", "sector", "sector_industry", "sharpe_1y",
-    "target_mean_price", "var_95_1d", "vol_30d", "volatility_30d", "volatility_90d", "volume", "volume_ratio",
-    "week52_position_pct", "week_52_position_pct", "yield",
+    "3M", "52w_position_pct", "_decision_symbol", "ai_confidence", "asset_class", "avg_volume_10d",
+    "avg_volume_30d", "beta", "beta_5y", "candle_structure", "change_pct", "change_percent", "confidence",
+    "confidence_score", "currency", "current_price", "data_quality", "data_sources", "day_high", "day_low",
+    "day_range_position", "debtToEquity", "debt_equity", "debt_to_equity", "decision_symbol", "dividend_yield",
+    "drawdown_30d", "errorClass", "error_class", "ev_ebitda", "ev_to_ebitda", "exchange", "expected_price_12m",
+    "expected_price_1m", "expected_price_3m", "expected_return_12m", "expected_return_1m",
+    "expected_return_3m", "expected_roi_12m", "expected_roi_1m", "expected_roi_3m", "fair_value", "flow",
+    "flow_bias", "forecast_confidence", "forecast_price_12m", "forecast_price_1m", "forecast_price_3m",
+    "forecast_unavailable", "growth_yoy", "horizon", "horizon_days", "horizon_days_effective", "industry",
+    "industry_name", "intrinsic_value", "invest_period_days", "is_forecast_unavailable", "last",
+    "lastErrorClass", "last_error_class", "last_price", "market_cap", "max_drawdown_1y", "max_drawdown_30d",
+    "name", "net_margin", "operatingMarginTTM", "operating_margin", "pb", "pb_ratio", "pe_ratio", "pe_ttm",
+    "peg", "peg_ratio", "percent_change", "position_52w_pct", "previous_close", "price", "price_change_5d",
+    "price_to_book", "price_to_sales", "profitMargins", "profit_margin", "providers", "ps", "ps_ratio",
+    "requested_symbol", "returnOnAssets", "returnOnEquity", "return_on_assets", "return_on_equity",
+    "revenue_growth", "revenue_growth_yoy", "roa", "roe", "rsi", "rsi14", "rsi_14", "sector_industry",
+    "sharpe_1y", "symbol", "target_mean_price", "target_price", "ticker", "upside_pct", "var_95_1d", "vol_30d",
+    "volatility_30d", "volatility_90d", "volume", "volume_ratio", "warnings", "week52_position_pct",
+    "week_52_high", "week_52_low", "week_52_position_pct", "yield",
 )
 _SOURCE_FIELDS_CACHE: Dict[int, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {}
-MAX_SOURCE_COST = 256 * 1024       # the guard never encodes more than this (M1): a larger row has no guard
 
 
 def _source_fields() -> Tuple[str, ...]:
@@ -3311,46 +3337,90 @@ def _source_fields() -> Tuple[str, ...]:
     return merged
 
 
-def _guard_cost(value: Any, budget: int, depth: int = 0) -> int:
-    """An upper estimate of a guarded value's canonical size, read without application code and abandoned as
-    soon as it exceeds `budget` (the returned cost is then larger than the budget)."""
+class _Unguardable(Exception):
+    """A guarded value of a type the guard does not read: the row keeps no evidence by identity."""
+
+
+_GUARD_TEXT_SLICE = 16 * 1024
+_GUARD_BYTES_SLICE = 64 * 1024
+
+
+def _guard_parts(value: Any, depth: int = 0) -> Any:
+    """A value's guard form in parts: a type tag, then its content, every text and byte value streamed in
+    slices (M1: a long field is never copied whole, whatever its size). Exact built-in containers and scalars
+    are read directly; any other value goes through the capture's own encoding (which never runs application
+    code) and raises _Unguardable when a capture could not replay it. The form is internal: it is compared
+    only with another guard."""
     tv = type(value)
-    if tv is str:
-        return _text_cost(value)
-    if tv is bytes or tv is bytearray:
-        return 2 * len(value) + 16
-    if tv is dict or tv is list or tv is tuple:
-        if depth >= 16:
-            return budget + 1
-        total = 2
-        for item in (dict.items(value) if tv is dict else value):
-            if tv is dict:
-                total += _guard_cost(item[0], budget - total, depth + 1) + 1
-                item = item[1]
-            total += _guard_cost(item, budget - total, depth + 1) + 1
-            if total > budget:
-                return total
-        return total
-    return 64
+    if value is None:
+        yield b"N"
+    elif tv is bool:
+        yield b"T" if value else b"F"
+    elif tv is int:
+        yield b"i" + int.__repr__(value).encode("ascii") + b";"
+    elif tv is float:
+        yield b"f" + float.__repr__(value).encode("ascii") + b";"
+    elif tv is str:
+        n = str.__len__(value)
+        yield b"s%d:" % n
+        for start in range(0, n, _GUARD_TEXT_SLICE):
+            yield str.encode(value[start:start + _GUARD_TEXT_SLICE], "utf-8", "surrogatepass")
+    elif tv is bytes or tv is bytearray:
+        yield (b"b" if tv is bytes else b"a") + b"%d:" % len(value)
+        view = memoryview(value)
+        for start in range(0, len(value), _GUARD_BYTES_SLICE):
+            yield view[start:start + _GUARD_BYTES_SLICE]
+    elif tv is list or tv is tuple:
+        if depth >= MAX_ENCODE_DEPTH:
+            raise _Unguardable("depth")
+        yield (b"l" if tv is list else b"t") + b"%d[" % len(value)
+        for item in value:
+            yield from _guard_parts(item, depth + 1)
+        yield b"]"
+    elif tv is dict:
+        if depth >= MAX_ENCODE_DEPTH or len(value) > MAX_STREAMED_KEYS:
+            raise _Unguardable("mapping")
+        keys = list(dict.keys(value))
+        if any(type(k) is not str for k in keys):
+            raise _Unguardable("key")
+        keys.sort()
+        yield b"d%d{" % len(keys)
+        for k in keys:
+            yield from _guard_parts(k, depth + 1)
+            yield from _guard_parts(dict.__getitem__(value, k), depth + 1)
+        yield b"}"
+    else:
+        # any other value (a Decimal, a date, a NumPy scalar ...) in the capture's own encoding, under its own
+        # replay rules: a value a capture could not replay leaves the row without a guard
+        issues: List[str] = _Issues()
+        yield b"e"
+        with _capturing():
+            for part in _encoded_iter(value, issues, "$", depth):
+                yield part
+        if issues:
+            raise _Unguardable("type")
 
 
 def _source_digest(row: Any) -> Optional[str]:
     """The guard of an object-identity record: the digest of the row's observed inputs (the settlement source
-    fields and every other scorer input the engine does not regenerate), streamed. None when the row or a
-    field cannot be read without application code, cannot be replayed, or is larger than MAX_SOURCE_COST:
-    such a row keeps no evidence by identity. A buffer whose observed inputs were replaced without a rescoring
-    no longer matches; only the engine's own enrichment advances a guard (note_enrichment)."""
+    fields and every other scorer input the engine does not regenerate), streamed in slices however large a
+    field is. None when the row or a field cannot be read without application code: such a row keeps no
+    evidence by identity. A buffer whose observed inputs were replaced without a rescoring no longer matches;
+    only the engine's own enrichment advances a guard (note_enrichment)."""
     fields = _source_fields()
     if not fields or not _readable_row(row):
         return None
     try:
-        picked = {k: row[k] for k in fields if k in row}
-        if _guard_cost(picked, MAX_SOURCE_COST) > MAX_SOURCE_COST:
-            return None
-        issues: List[str] = _Issues()
-        with _capturing():
-            key, _data, _size = _digest_parts(_encoded_iter(picked, issues), 0)
-        return None if issues else key
+        h = hashlib.sha256()
+        for k in fields:
+            if k in row:
+                for part in _guard_parts(k):
+                    h.update(part)
+                for part in _guard_parts(dict.__getitem__(row, k)):
+                    h.update(part)
+        return h.hexdigest()
+    except (_Unguardable, ValueError, OverflowError, UnicodeError):
+        return None
     except Exception:
         return None
 
@@ -3370,30 +3440,114 @@ def _pass1_of(task: Any, row: Any) -> Any:
     return (st.get("config_sha256"), True, st.get("input_sha256"), st.get("output_replay_sha256"))
 
 
+def _advance_guard(obj: Any, before: str, after: str) -> None:
+    """The engine's own synchronous transformation changed this exact object's guarded names: every guard it
+    holds that still equals `before` advances to `after`: the request's lineage, this task's pending stamp,
+    this task's settlement-run owners, and the stamps bound to cache generations that store it. A guard that
+    already differed (the buffer was replaced first) stays as it was. The caller took `before` immediately
+    before the transformation, with no await in between."""
+    observer = current()
+    if observer is not None:
+        observer.advance_guard(obj, before, after)
+    task = _current_task()
+    with _PENDING_LOCK:
+        if task is not None:
+            pending = _PENDING.get(task)
+            item = pending.get(id(obj)) if pending else None
+            if item is not None and item[0] is obj and item[2] == before:
+                pending[id(obj)] = (obj, item[1], after)
+            per = _TRAJ.get(task)
+            if per is not None:
+                was, now = (id(obj), before), (id(obj), after)
+                for t in per.values():
+                    for run in t.get("runs") or ():
+                        if run.get("owner") == was:
+                            run["owner"] = now
+        keys = list(_BOUND.get(id(obj), ()))
+    if keys:
+        with _SIDE_LOCK:
+            for key in keys:
+                entry = _SIDE.get(key)
+                if entry is not None and entry[2] == before:
+                    _SIDE[key] = (entry[0], entry[1], after)
+
+
 def note_enrichment(row: Any, before: Optional[str]) -> None:
     """The engine's own synchronous enrichment of a scored row (phase DD: a synthesized market cap, a captured
-    provider rating) changed observed inputs it does not rescore: the guards this exact object holds, in this
-    request and this task, advance from `before` to its new inputs. A guard that did not equal `before` (the
-    buffer was replaced first) stays as it was. Never raises."""
+    provider rating, regenerated forecasts) changed guarded names it does not rescore: the guards this exact
+    object holds advance from `before` to its current names (_advance_guard). Never raises."""
     try:
         if before is None:
             return
         after = _source_digest(row)
-        if after == before:
+        if after is None or after == before:
             return
-        observer = current()
-        if observer is not None:
-            observer.advance_guard(row, before, after)
-        task = _current_task()
-        if task is not None:
-            with _PENDING_LOCK:
-                pending = _PENDING.get(task)
-                item = pending.get(id(row)) if pending else None
-                if item is not None and item[0] is row and item[2] == before:
-                    pending[id(row)] = (row, item[1], after)
+        _advance_guard(row, before, after)
     except Exception as exc:
         _count("note_enrichment_failed:" + _fail_class(exc))
         poison()
+
+
+_GUARD_SPAN: "contextvars.ContextVar[Optional[List[List[Any]]]]" = contextvars.ContextVar(
+    "tfb_receipt_guard_span", default=None)
+
+
+def span_begin(*rows: Any) -> Any:
+    """A synchronous span of the engine's own transformations begins (no await until span_end): each row's
+    guard is taken now. Returns the token span_end needs. Never raises (None: no span)."""
+    try:
+        items: List[List[Any]] = []
+        for row in rows:
+            if row is not None and not any(item[0] is row for item in items):
+                items.append([row, _source_digest(row)])
+        return _GUARD_SPAN.set(items)
+    except Exception as exc:
+        _count("span_failed:" + _fail_class(exc))
+        poison()
+        return None
+
+
+def span_add(row: Any) -> None:
+    """A row the span's transformations will change next (a settled candidate), its guard taken now."""
+    try:
+        items = _GUARD_SPAN.get()
+        if items is not None and row is not None and not any(item[0] is row for item in items):
+            items.append([row, _source_digest(row)])
+    except Exception as exc:
+        _count("span_failed:" + _fail_class(exc))
+        poison()
+
+
+def span_advance() -> None:
+    """Advance every row of the current span across what the engine changed since its guard was last taken
+    (before a publication choice consumes the evidence, and at the span's end). Never raises."""
+    try:
+        items = _GUARD_SPAN.get()
+        if not items:
+            return
+        for item in items:
+            before = item[1]
+            after = _source_digest(item[0])
+            if before is not None and after is not None and after != before:
+                _advance_guard(item[0], before, after)
+            item[1] = after
+    except Exception as exc:
+        _count("span_failed:" + _fail_class(exc))
+        poison()
+
+
+def span_end(token: Any) -> None:
+    """The span ends: its rows advance one last time and the previous span (if any) is current again."""
+    if token is None:
+        return
+    try:
+        span_advance()
+    finally:
+        try:
+            _GUARD_SPAN.reset(token)
+        except Exception as exc:
+            _count("span_failed:" + _fail_class(exc))
+            poison()
 
 
 def _contributing_recs(task: Any, sym: str, choice: str, run_pass: Optional[int],
@@ -3450,8 +3604,7 @@ def capture_for_stamp(row: Any) -> Optional[Tuple[str, Any]]:
     cannot be replayed exactly (such a scoring is never stamped)."""
     try:
         issues: List[str] = _Issues()
-        with _capturing():
-            key, _data, size = _digest_parts(_encoded_iter(row, issues), 0)
+        key, _data, size = _capture_parts(row, issues, 0)
         if issues:
             _count("stamp_refused:unreplayable")
             return None

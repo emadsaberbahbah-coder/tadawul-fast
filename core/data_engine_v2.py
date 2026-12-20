@@ -5141,6 +5141,30 @@ def _pr_pipeline_active() -> bool:
     return bool(_PR_PIPELINE_SCORING.get())
 
 
+def _pr_span_begin(*rows: Any) -> Any:
+    """v5.170.0 [V6-RECEIPT]: a synchronous span of the engine's own transformations of scored rows begins (no
+    await until _pr_span_end): the receipt's guards for these rows advance across what the span changes, only
+    when they still equal what the rows held at its start. None (no span) when nothing observes."""
+    if _producer_receipt is None or not _pr_observing():
+        return None
+    return _pr_safe(_producer_receipt.span_begin, *rows)
+
+
+def _pr_span_add(row: Any) -> None:
+    if _producer_receipt is not None and _pr_observing():
+        _pr_safe(_producer_receipt.span_add, row)
+
+
+def _pr_span_advance() -> None:
+    if _producer_receipt is not None and _pr_observing():
+        _pr_safe(_producer_receipt.span_advance)
+
+
+def _pr_span_end(token: Any) -> None:
+    if token is not None and _producer_receipt is not None:
+        _pr_safe(_producer_receipt.span_end, token)
+
+
 def _pr_safe(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """v5.170.0 [V6-RECEIPT]: one receipt or provenance call. An exception is the instrumentation's own: it
     never reaches the engine's own handlers and never changes a business result (None). It invalidates the
@@ -11829,7 +11853,9 @@ def _pr_settle_choice(collector: Any, obj: Any, choice: str, run_pass: Optional[
                       params: Optional[Dict[str, Any]] = None) -> None:
     """v5.170.0 [V6-RECEIPT]: settlement's actual publication choice and the parameters it consumed (mode,
     page scope, pass limit, passes run, status, unresolved mode), for an opted-in request's collector and,
-    with TFB_PRODUCER_PROVENANCE on, for the stamp of the published object (so reuse keeps it). Never raises."""
+    with TFB_PRODUCER_PROVENANCE on, for the stamp of the published object (so reuse keeps it). The guards of
+    the rows settlement changed since the span began advance first (_pr_span_advance). Never raises."""
+    _pr_span_advance()
     if collector is not None:
         _pr_safe(collector.settle_choice, obj, choice, run_pass, params)
     if _PR_STAMP_ON:
@@ -11838,6 +11864,20 @@ def _pr_settle_choice(collector: Any, obj: Any, choice: str, run_pass: Optional[
 
 def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
                     scope_page: Optional[str] = None) -> Dict[str, Any]:
+    """v5.170.0 [V6-RECEIPT]: _f7_settle_pass_core inside one receipt guard span (settlement's own tags and
+    strips, before and after its publication choice, are the engine's transformations). With nothing observing
+    this is exactly _f7_settle_pass_core."""
+    _pr_span = _pr_span_begin(row)
+    if _pr_span is None:
+        return _f7_settle_pass_core(row, sym, page, scope_page)
+    try:
+        return _f7_settle_pass_core(row, sym, page, scope_page)
+    finally:
+        _pr_span_end(_pr_span)
+
+
+def _f7_settle_pass_core(row: Dict[str, Any], sym: str = "", page: str = "",
+                         scope_page: Optional[str] = None) -> Dict[str, Any]:
     """Keep stable mode semantics; detected failures always withhold execution.
 
     Off leaves unmarked rows unchanged. Observe keeps successful pass-1 values
@@ -11895,6 +11935,8 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         _pr_settle_run(_pr_c, row, "shadow")
         shadow = _f7_settle_result(row, v2=True) if _f7_conf_marked(row) else result
     _pr_settle_run(_pr_c, row, None)
+    if result is not None and result.row is not None:
+        _pr_span_add(result.row)        # v5.170.0 [V6-RECEIPT]: changed below, before and after its choice
     if _f7_shadow_raised(result, shadow):
         logger.warning(
             "[engine_v2 v%s F-7 v2b] shadow (v2) settle raised for %s (page=%s): %s; "
@@ -21737,22 +21779,28 @@ class DataEngineV5:
         else:
             cached = await self._cache.get(cache_key)
         if isinstance(cached, dict) and cached:
-            _fc_tuple_finalize(cached)
-            # v5.85.1 (Fix AD-2): rows cached before the analyst/trend block
-            # existed (or cached by a worker mid-deploy) lack the eight Fix AD
-            # fields. The block is fill-only + idempotent, so applying it on
-            # the cache-hit path is free for complete rows and repairs stale
-            # ones in place -- every consumer (route-side projections included)
-            # then sees the fields regardless of which path served the row.
-            _apply_analyst_trend_block(cached)
-            # v5.130.1 (Fix BC-3, external audit P1): the cache-hit return
-            # is a row-emission boundary too. A row cached while the
-            # master was off/observe must not outlive an in-process
-            # arming: the SAME boundary policy runs here (site='cache',
-            # tag suffix ':cache'). enforce heals the STORED entry in
-            # place (cache.get returns the reference); observe tags only.
-            # Master off (default) -> byte-identical cache-hit path.
-            _engine_bc_boundary_policy(cached, "cache")
+            # v5.170.0 [V6-RECEIPT]: the hit's synchronous re-application changes guarded names of the cached
+            # object: its bound stamp's guard advances across them, only from what the object held before
+            _pr_span_hit = _pr_span_begin(cached)
+            try:
+                _fc_tuple_finalize(cached)
+                # v5.85.1 (Fix AD-2): rows cached before the analyst/trend block
+                # existed (or cached by a worker mid-deploy) lack the eight Fix AD
+                # fields. The block is fill-only + idempotent, so applying it on
+                # the cache-hit path is free for complete rows and repairs stale
+                # ones in place -- every consumer (route-side projections included)
+                # then sees the fields regardless of which path served the row.
+                _apply_analyst_trend_block(cached)
+                # v5.130.1 (Fix BC-3, external audit P1): the cache-hit return
+                # is a row-emission boundary too. A row cached while the
+                # master was off/observe must not outlive an in-process
+                # arming: the SAME boundary policy runs here (site='cache',
+                # tag suffix ':cache'). enforce heals the STORED entry in
+                # place (cache.get returns the reference); observe tags only.
+                # Master off (default) -> byte-identical cache-hit path.
+                _engine_bc_boundary_policy(cached, "cache")
+            finally:
+                _pr_span_end(_pr_span_hit)
             # v5.170.0 [V6-RECEIPT]: served without scoring in this call; only the stamp bound to this entry's
             # generation can say who scored it.
             if _pr_c is not None:
@@ -22110,103 +22158,109 @@ class DataEngineV5:
             _pr_cc = _PR_CURRENT()
             if _pr_cc is not None:
                 _pr_safe(_pr_cc.carry, _pr_before, merged)
+            # v5.170.0 [V6-RECEIPT]: from here to the cache write the engine's own synchronous steps (analyst
+            # block, warnings, boundary policy, acquisition, forecast tuple) change guarded names: one span
+            _pr_span_post = _pr_span_begin(merged)
+            try:
 
-            # v5.85.1 (Fix AD-2): emit the analyst/trend block AT THE SOURCE,
-            # before the row is cached. v5.85.0 hooked the block only at the
-            # _strict_project_row / get_page_rows boundaries, but the live
-            # registry-first route layer projects rows it obtains from
-            # get_enriched_quotes DIRECTLY (its own _normalize_to_schema_keys),
-            # bypassing both engine boundaries -- the post-deploy spot check
-            # showed all 8 columns served as None on /v1/analysis/sheet-rows
-            # while the v2.15.0 headers were correct. Emitting here puts the
-            # fields on every cached row, so every exit path (direct quotes,
-            # batch, sheet-rows, page rows, snapshots of these rows) carries
-            # them. The boundary calls stay (idempotent, fill-only) to cover
-            # external/snapshot rows that never pass through this factory.
-            # Inputs (recommendation, expected_roi_*, rsi, provider_rating,
-            # target_mean_price) are all final by this point; the gate (which
-            # the block does not read) still runs later at the boundaries.
-            if not _is_empty_data_row(merged):
-                _apply_analyst_trend_block(merged)
+                # v5.85.1 (Fix AD-2): emit the analyst/trend block AT THE SOURCE,
+                # before the row is cached. v5.85.0 hooked the block only at the
+                # _strict_project_row / get_page_rows boundaries, but the live
+                # registry-first route layer projects rows it obtains from
+                # get_enriched_quotes DIRECTLY (its own _normalize_to_schema_keys),
+                # bypassing both engine boundaries -- the post-deploy spot check
+                # showed all 8 columns served as None on /v1/analysis/sheet-rows
+                # while the v2.15.0 headers were correct. Emitting here puts the
+                # fields on every cached row, so every exit path (direct quotes,
+                # batch, sheet-rows, page rows, snapshots of these rows) carries
+                # them. The boundary calls stay (idempotent, fill-only) to cover
+                # external/snapshot rows that never pass through this factory.
+                # Inputs (recommendation, expected_roi_*, rsi, provider_rating,
+                # target_mean_price) are all final by this point; the gate (which
+                # the block does not read) still runs later at the boundaries.
+                if not _is_empty_data_row(merged):
+                    _apply_analyst_trend_block(merged)
 
-            # --- v5.103.0 (Fix AQ) PRICE PROVENANCE HONESTY -----------------
-            # A price served from a FALLBACK source must not wear a fresh
-            # timestamp. Snapshot-priced -> the snapshot's own original stamps
-            # (may be old: that IS the honest answer). History-priced -> blank
-            # stamps (the canonicalizer minted ~now onto the history patch; a
-            # bar close is not a live verification). Both get a warnings tag.
-            # Gate OFF, live-priced, empty rows, or no fallback price -> the
-            # v5.102.0 mint below runs byte-identically.
-            _aq_honest = (
-                _price_staleness_gate_enabled()
-                and (not _live_priced)
-                and bool(_fallback_price_src)
-                and _as_float(merged.get("current_price")) is not None
-                and not _is_empty_data_row(merged)
-            )
-            if _aq_honest:
-                if _fallback_price_src == "snapshot":
-                    merged["last_updated_utc"] = _snap_lu_utc
-                    merged["last_updated_riyadh"] = _snap_lu_riy
-                else:
-                    merged["last_updated_utc"] = ""
-                    merged["last_updated_riyadh"] = ""
-                _aq_append_warning(merged, "price_unverified_live:" + _fallback_price_src)
+                # --- v5.103.0 (Fix AQ) PRICE PROVENANCE HONESTY -----------------
+                # A price served from a FALLBACK source must not wear a fresh
+                # timestamp. Snapshot-priced -> the snapshot's own original stamps
+                # (may be old: that IS the honest answer). History-priced -> blank
+                # stamps (the canonicalizer minted ~now onto the history patch; a
+                # bar close is not a live verification). Both get a warnings tag.
+                # Gate OFF, live-priced, empty rows, or no fallback price -> the
+                # v5.102.0 mint below runs byte-identically.
+                _aq_honest = (
+                    _price_staleness_gate_enabled()
+                    and (not _live_priced)
+                    and bool(_fallback_price_src)
+                    and _as_float(merged.get("current_price")) is not None
+                    and not _is_empty_data_row(merged)
+                )
+                if _aq_honest:
+                    if _fallback_price_src == "snapshot":
+                        merged["last_updated_utc"] = _snap_lu_utc
+                        merged["last_updated_riyadh"] = _snap_lu_riy
+                    else:
+                        merged["last_updated_utc"] = ""
+                        merged["last_updated_riyadh"] = ""
+                    _aq_append_warning(merged, "price_unverified_live:" + _fallback_price_src)
 
-            # --- v5.104.0 (Fix AR) PROVIDER BAR-AGE HONESTY -----------------
-            # Fix AQ polices FALLBACK prices; this polices the provider's own
-            # "live" quote. A provider can serve a months-old close AS the
-            # current price (EODHD Tokyo/HK; Yahoo .SR under throttle) with a
-            # fresh mint - the bar's own time is the only witness. When the
-            # bar's exchange-local date is more than the tolerated number of
-            # completed sessions behind, tag the row; the investability gate
-            # (same env flag) demotes it and penalizes reliability. Timestamps
-            # are NOT touched here: the fetch time is true - the WARNING
-            # carries the bar's own date. Gate OFF / fallback-priced / empty /
-            # exempt instrument (index, futures, FX, crypto) / no bar ts ->
-            # nothing happens (v5.103.0 byte-identical).
-            if (
-                _bar_age_gate_enabled()
-                and _live_priced
-                and not _is_empty_data_row(merged)
-            ):
-                _ar_hit = _bar_age_check(sym, merged)
-                if _ar_hit is not None:
-                    _aq_append_warning(merged, "price_bar_stale:%s:%ds" % (_ar_hit[0], _ar_hit[1]))
+                # --- v5.104.0 (Fix AR) PROVIDER BAR-AGE HONESTY -----------------
+                # Fix AQ polices FALLBACK prices; this polices the provider's own
+                # "live" quote. A provider can serve a months-old close AS the
+                # current price (EODHD Tokyo/HK; Yahoo .SR under throttle) with a
+                # fresh mint - the bar's own time is the only witness. When the
+                # bar's exchange-local date is more than the tolerated number of
+                # completed sessions behind, tag the row; the investability gate
+                # (same env flag) demotes it and penalizes reliability. Timestamps
+                # are NOT touched here: the fetch time is true - the WARNING
+                # carries the bar's own date. Gate OFF / fallback-priced / empty /
+                # exempt instrument (index, futures, FX, crypto) / no bar ts ->
+                # nothing happens (v5.103.0 byte-identical).
+                if (
+                    _bar_age_gate_enabled()
+                    and _live_priced
+                    and not _is_empty_data_row(merged)
+                ):
+                    _ar_hit = _bar_age_check(sym, merged)
+                    if _ar_hit is not None:
+                        _aq_append_warning(merged, "price_bar_stale:%s:%ds" % (_ar_hit[0], _ar_hit[1]))
 
-            # --- v5.130.0 (Fix BC-2) FINAL-BOUNDARY OHLC COHERENCE ----------
-            # The v5.123.0 Fix BC call above runs BEFORE the history / best-
-            # snapshot / yahoo-enrichment / eodhd-fallback / page-backfill
-            # merges, so a pass that plants a foreign open AFTER it ships
-            # uninspected - the exact class Fix BC's own docstring warns of
-            # ("enrichment plants a foreign open/range under the right
-            # price"). Proven live 2026-08-19: 538 rows across GM/CFX/MF
-            # with Open outside the row's own [Day Low, Day High]
-            # (piecewise-constant page-offset donors, e.g. ISP.MI open 9.79
-            # from TTRX.US at offset -986; ^TASI.SR band 9.53/9.54 under a
-            # 10,911.58 close -> 18 EXCLUDED_INFRA S-1 days). Same master
-            # env, same detector, applied ONCE MORE at the true final
-            # boundary: nothing after this point may write an OHLC member.
-            # Master off (default) -> byte-identical to v5.129.1.
-            _engine_bc_boundary_policy(merged, "final")
+                # --- v5.130.0 (Fix BC-2) FINAL-BOUNDARY OHLC COHERENCE ----------
+                # The v5.123.0 Fix BC call above runs BEFORE the history / best-
+                # snapshot / yahoo-enrichment / eodhd-fallback / page-backfill
+                # merges, so a pass that plants a foreign open AFTER it ships
+                # uninspected - the exact class Fix BC's own docstring warns of
+                # ("enrichment plants a foreign open/range under the right
+                # price"). Proven live 2026-08-19: 538 rows across GM/CFX/MF
+                # with Open outside the row's own [Day Low, Day High]
+                # (piecewise-constant page-offset donors, e.g. ISP.MI open 9.79
+                # from TTRX.US at offset -986; ^TASI.SR band 9.53/9.54 under a
+                # 10,911.58 close -> 18 EXCLUDED_INFRA S-1 days). Same master
+                # env, same detector, applied ONCE MORE at the true final
+                # boundary: nothing after this point may write an OHLC member.
+                # Master off (default) -> byte-identical to v5.129.1.
+                _engine_bc_boundary_policy(merged, "final")
 
-            if not merged.get("last_updated_utc") and not _aq_honest:
-                merged["last_updated_utc"] = _now_utc_iso()
-            if not merged.get("last_updated_riyadh") and not _aq_honest:
-                merged["last_updated_riyadh"] = _now_riyadh_iso()
+                if not merged.get("last_updated_utc") and not _aq_honest:
+                    merged["last_updated_utc"] = _now_utc_iso()
+                if not merged.get("last_updated_riyadh") and not _aq_honest:
+                    merged["last_updated_riyadh"] = _now_riyadh_iso()
 
-            _publish_price_acquisition(
-                merged, live_priced=_live_priced, fallback_source=_fallback_price_src,
-                acquired_at=_acquired_at, provider=_acquired_provider,
-                quote_asof=_quote_asof,
-            )
-            _fc_tuple_release_factory_basis(merged, live_priced=_live_priced, scored=_fct_scored)
-            _fc_tuple_finalize(merged)
-            if _fc_tuple_mode() == "enforce":
-                _apply_analyst_trend_block(merged)
-            route_reason = yahoo_primary_reason(sym)
-            if route_reason:
-                _aq_append_warning(merged, "provider_route:" + route_reason)
+                _publish_price_acquisition(
+                    merged, live_priced=_live_priced, fallback_source=_fallback_price_src,
+                    acquired_at=_acquired_at, provider=_acquired_provider,
+                    quote_asof=_quote_asof,
+                )
+                _fc_tuple_release_factory_basis(merged, live_priced=_live_priced, scored=_fct_scored)
+                _fc_tuple_finalize(merged)
+                if _fc_tuple_mode() == "enforce":
+                    _apply_analyst_trend_block(merged)
+                route_reason = yahoo_primary_reason(sym)
+                if route_reason:
+                    _aq_append_warning(merged, "provider_route:" + route_reason)
+            finally:
+                _pr_span_end(_pr_span_post)     # v5.170.0 [V6-RECEIPT]: before the await
 
             _pr_gen_w = await self._cache.set(cache_key, merged)
             await self._store_sheet_snapshot(page_ctx, [merged])

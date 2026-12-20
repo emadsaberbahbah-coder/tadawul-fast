@@ -567,3 +567,18 @@ Two other changes:
 The build timing test T2 measured about 0.09 s on this round's local machine for both `2958fbd0` and this revision, so it is environmental. CI runs it as before.
 
 No merge, deployment or activation follows from this revision.
+
+## 32. Revision after ChatGPT's twenty-sixth review (HOLD at `ea130f03`), under ZQ-26
+
+ChatGPT confirmed both fixture changes of section 31. The `restored` case now also asserts `ambiguous_serves` explicitly. Its twenty-sixth regression file is added unchanged as `tests/test_v6_receipt_review_ea130f03.py` (SHA-256 `32dc983e…9470`, 65 tests, final newline kept). On `ea130f03`, 44 of the 65 cases failed. ChatGPT confirmed the design below before it was built: guard every name the scorer reads, and advance the guard explicitly across the engine's own synchronous transformations instead of excluding fields. Its narrower experimental patch was not used.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1 and P1-2: scorer inputs outside the guard let a replaced first pass, or a replaced confidence input, keep earlier evidence (C). Examples: camelCase aliases, `ai_confidence`, `expected_return_12m`, `data_sources`, `providers`, `forecast_confidence` | `_OBSERVED_SCORER_INPUTS` is now every row name `core.scoring.compute_scores` can read. That is each literal of its `_get`, `_get_float` and `.get` calls, and each name list, in `compute_scores` and every module function it reaches: 118 names, generated forecasts and `warnings` included. The new `tests/test_v6_receipt_guard_inventory.py` derives the same inventory from the scorer's source, requires every name to be guarded, and checks that each name changes the guard |
+| 2 | The wider guard must survive the engine's own transformations (A) | Guards advance only conditionally, through `_advance_guard`: a guard advances only if it still equals the digest taken immediately before the transformation, with no await in between. The advance covers the request's lineage, the task's pending stamp, the task's settlement-run owners and the stamps bound to cache generations. Synchronous guard spans (`span_begin`, `span_add`, `span_advance`, `span_end`) wrap the transformations: phase DD (`note_enrichment`); the settlement pass, where the settled candidate joins once its run is over and `_pr_settle_choice` advances before the choice consumes the evidence; the post-copy steps from the analyst block to the cache write; and the cache hit's re-application (`_fc_tuple_finalize`, `_apply_analyst_trend_block`, `_engine_bc_boundary_policy`). Both factory spans close in `finally` blocks, before any await |
+| 3 | P1-3: collector-free cache priming bypassed the diagnostic refusal (C) | `capture_for_stamp` uses `_capture_parts` |
+| 4 | P1-4: the 256 KiB guard estimate refused eligible rows (A) | The cap is gone. The guard streams every text and byte value in slices (`_guard_parts`), so a long field costs no extra memory and never blocks verification. Only exact built-in types and NumPy's own numeric scalars are read; any other type leaves the row without a guard (B) |
+| 5 | P1-5: structured values in scalar A5 fields were projected recursively (C) | `scored_fields` and `identity_fields` project through `_plain_scalar`. A container or any other structured value becomes a unique marker without being expanded |
+| 6 | P1-6: NumPy scalars other than int64 and float64 verified (B/C) | In a capture, any other NumPy scalar makes the record unreplayable |
+
+No merge, deployment or activation follows from this revision.

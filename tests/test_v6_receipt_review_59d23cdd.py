@@ -285,6 +285,8 @@ def test_batch_after_restore(receipts_on, change):
         assert row["evidence_seq"] == hits[0]["seq"]
     else:
         assert hits[1]["stamp"] is None
+        if change == "restored":
+            assert "ambiguous_serves" in row["conflicts"]
 
 
 @pytest.mark.parametrize("cancel", [False, True])
