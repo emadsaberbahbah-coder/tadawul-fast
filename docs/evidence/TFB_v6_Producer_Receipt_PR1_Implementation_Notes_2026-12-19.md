@@ -376,3 +376,20 @@ This revision adds one structural rule that closes a whole class of findings: **
 | 9 | P2: encoding parity broke under the nested key budget | `encode_value` applies the same shared `MAX_STREAMED_KEYS` budget as the streamed path (one thread-local count), so bytes and issues are identical |
 
 No merge, deployment or activation follows from this revision.
+
+## 23. Revision after ChatGPT's seventeenth review (HOLD at `59d23cdd`)
+
+Its seventeenth regression file is added unchanged as `tests/test_v6_receipt_review_59d23cdd.py` (SHA-256 `84d57e7a…b5c6`, 60 tests, final newline kept). All seventeen review files pass. The local 300-request M1 test passed at `59d23cdd`.
+
+The structural rule now holds at every receipt observation boundary. A container of another type is either never read, or, for a subclass of `list`, `tuple` or `dict`, read only through the built-in type's own methods (`list.__iter__`, `dict.items`, `dict.get`), so none of its overrides ever runs. Production therefore reads it exactly as often, and through the same code, with receipts on as with receipts off.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: a rejected unreadable row (an `OrderedDict`, or a row holding a list subclass) let untracked copies borrow the winning stamp | A serve of a row of another type is recorded without reading it (`_unreadable_serve`: no symbol, no fields, the stamp of its cache generation). A held row whose content cannot be indexed (incomplete digest) does the same. Either sets `unreadable_served`, and from then on no untracked copy can verify by content in that request. Rows traced to their own serves still verify |
+| 2 | P1: duplicate instrument rows escaped ambiguity detection when the second was unreadable | `_ambiguous`: an entry naming an `<UNCHECKED…>` marker makes every name of that result ambiguous, so an unreadable row never clears an ambiguity |
+| 3 | P1: receipt-only reads changed published values (instrument lists and maps, the engine's quote list, a cached dict subclass) | `_receipt_symbol_forms`, `ambiguous_keyed`, `ambiguous_symbols`, `_rows_of` and `_pr_quote_duplicates` read subclasses only through the built-in methods and raise `ReceiptUnreadable` (the guard poisons the evidence) for any other container. `cache_event`, `served_fresh`, `scored_fields`, `identity_fields`, `_row_symbol` and `_plain` never read a row or value of another type |
+| 4 | P1: set and frozenset, bytes and bytearray, and set order shared one content digest though they publish differently | The structure digest (formerly the key-order digest) also records whether a set is a set or a frozenset with its members in iteration order, and whether binary data is bytes or bytearray. Equal published forms still match |
+| 5 | P2: a cancelled batch kept its serve records | `_get_enriched_quotes_body` calls `call_done` when the gather raises (cancellation included), as well as after assembly |
+| 6 | P2: restoring the original content before assembly lost valid attribution | `carry_held` compares the defensive copy's own content with the call's serves, and holds the copy with that digest |
+
+The engine's supply check also compares scored fields by type (`_typed_mapping_equal`). No merge, deployment or activation follows from this revision.

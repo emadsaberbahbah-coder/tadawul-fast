@@ -11740,11 +11740,12 @@ async def _pr_attempt_call(call: Any, derive: bool = False) -> Any:
 def _pr_quote_duplicates(rows: Any) -> set:
     """v5.170.0 [V6-RECEIPT]: every symbol (normalized, or as any alias names it) that more than one quote row
     of a fetch names, and every symbol of a quote that names several (the receipt's shared ambiguity rule)."""
-    quotes = [q for q in rows or [] if isinstance(q, Mapping)]
-    found = set(_producer_receipt.ambiguous_symbols(quotes))
+    rows = _producer_receipt._plain_rows(rows) or []     # any other container type: never read (raises)
+    quotes = [q for q in rows if isinstance(q, Mapping)]
+    found = set(_producer_receipt.ambiguous_symbols(quotes))  # an unreadable quote makes every name ambiguous
     counts: Dict[str, int] = {}
     for q in quotes:
-        if not isinstance(q, Mapping):
+        if type(q) is not dict:
             continue
         names = {normalize_symbol(_safe_str(q.get("symbol") or q.get("requested_symbol")))}
         for field, value in q.items():
@@ -11767,7 +11768,7 @@ def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged:
     q_fields = _producer_receipt.scored_fields(quote) if isinstance(quote, dict) else {}
     ambiguous = str(sym or "").upper() in duplicates or _producer_receipt._row_symbol(merged) in duplicates
     if (not ambiguous and q_fields.get("overall_score") is not None
-            and _producer_receipt.scored_fields(merged) == q_fields):
+            and _producer_receipt._typed_mapping_equal(_producer_receipt.scored_fields(merged), q_fields)):
         return True
     for form in {sym, _producer_receipt._row_symbol(ext), _producer_receipt._row_symbol(quote),
                  _producer_receipt._row_symbol(merged)}:
@@ -22205,6 +22206,10 @@ class DataEngineV5:
         tasks = [self._get_enriched_quote_impl(sym, page) for sym in symbols]
         try:
             results = await asyncio.gather(*tasks, return_exceptions=True)
+        except BaseException:
+            if _pr_call is not None and _pr_cq is not None:     # cancelled or failed: no copies will be made
+                _pr_safe(_pr_cq.call_done, _pr_call[1])
+            raise
         finally:
             if _pr_call is not None:
                 _pr_safe(_producer_receipt.serve_call_end, _pr_call[0])

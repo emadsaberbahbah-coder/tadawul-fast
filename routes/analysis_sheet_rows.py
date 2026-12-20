@@ -2958,11 +2958,12 @@ def _receipt_symbol_forms(rows: Any, raw: Any = None) -> List[str]:
     that no other key of the result names in another case, and that occurs in one row of the raw result. A
     conflicting alias or any duplicate supplies nothing (never verifiable)."""
     counts: Dict[str, int] = {}
-    for row in (raw if isinstance(raw, (list, tuple)) else []):
+    for row in (_producer_receipt._plain_rows(raw) or ()):     # any other container type raises, unread
         for name in _receipt_row_aliases(row):
             counts[name] = counts.get(name, 0) + 1
     keys: Dict[str, int] = {}
-    items = list(rows.items()) if isinstance(rows, Mapping) else []
+    # dict's own entries (a subclass's overrides never run); any other mapping type raises, unread
+    items = _producer_receipt._base_items(rows) if isinstance(rows, Mapping) else []
     for key, _row in items:
         want = str(key or "").strip().upper()
         if want:

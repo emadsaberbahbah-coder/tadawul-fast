@@ -989,10 +989,13 @@ def scorer_identity() -> Dict[str, Any]:
 def _plain(value: Any) -> Any:
     if isinstance(value, Enum):
         return value.value
-    if isinstance(value, (list, tuple, set, frozenset)):
+    tv = type(value)
+    if tv is list or tv is tuple or tv is set or tv is frozenset:
         return [_plain(v) for v in value]
-    if isinstance(value, Mapping):
+    if tv is dict:
         return {str(k): _plain(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
+    if isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        return "<unreadable:" + tv.__name__[:40] + ">"     # never read (the structural rule)
     fields_of = getattr(value, "__dataclass_fields__", None)
     if isinstance(fields_of, Mapping):
         # a dataclass (the scorer's resolved ScoringConfig): its fields as resolved at import
@@ -1155,13 +1158,13 @@ def executing_scorer_is_baseline() -> bool:
 
 
 def identity_fields(row: Any) -> Dict[str, Any]:
-    if not isinstance(row, Mapping):
+    if type(row) is not dict:
         return {}
     return {k: _plain(row.get(k)) for k in IDENTITY_FIELDS if row.get(k) is not None}
 
 
 def _row_symbol(row: Any) -> str:
-    if not isinstance(row, Mapping):
+    if type(row) is not dict:
         return ""
     for key in ("symbol", "requested_symbol", "ticker"):
         v = row.get(key)
@@ -1346,8 +1349,8 @@ def proof_complete(proof: Any) -> bool:
 def scored_fields(row: Any) -> Dict[str, Any]:
     """The published scored fields of a row (A5), as plain JSON values; a field the row lacks is absent."""
     out: Dict[str, Any] = {}
-    if not isinstance(row, Mapping):
-        return out
+    if type(row) is not dict:
+        return out                      # any other row type is never read
     for key in SCORED_FIELDS:
         if key in row:
             v = row.get(key)
@@ -1487,27 +1490,36 @@ _ROW_LIST_KEYS = ("row_objects", "rows", "data", "items", "records", "quotes", "
 def _rows_of(value: Any) -> List[Mapping[str, Any]]:
     """The rows of a list, or of the row lists an envelope carries (its row_objects, rows, data, items,
     records, quotes or results, when they are lists of mappings); a keyed result's rows."""
-    if type(value) is list or type(value) is tuple:
-        return [r for r in value if isinstance(r, Mapping)]
-    if type(value) is dict:
+    if isinstance(value, (list, tuple)):
+        return [r for r in (_plain_rows(value) or ()) if isinstance(r, Mapping)]
+    if isinstance(value, dict):
         out: List[Mapping[str, Any]] = []
         for key in _ROW_LIST_KEYS:
-            rows = value.get(key)
-            if type(rows) is list or type(rows) is tuple:
-                out.extend(r for r in rows if isinstance(r, Mapping))
+            rows = dict.get(value, key)             # dict's own lookup: a subclass's overrides never run
+            if isinstance(rows, (list, tuple)):
+                out.extend(r for r in (_plain_rows(rows) or ()) if isinstance(r, Mapping))
+            elif isinstance(rows, (Mapping, set, frozenset)):
+                raise ReceiptUnreadable(type(rows).__name__)
         return out
-    return []                           # any other container type is never read by the receipt
+    if isinstance(value, (Mapping, set, frozenset)):
+        raise ReceiptUnreadable(type(value).__name__)      # never read: the caller's guard poisons the evidence
+    return []
 
 
 def _ambiguous(entries: Any) -> set:
     counts: Dict[str, int] = {}
     out: set = set()
+    unchecked = False
     for names in entries:
         if len(names) > 1:
             out |= names                       # one entry naming several symbols
         for name in names:
             counts[name] = counts.get(name, 0) + 1
+            if name.startswith("<UNCHECKED"):
+                unchecked = True
     out.update(name for name, n in counts.items() if n > 1)
+    if unchecked:
+        out.update(counts)                     # an entry that could not be read may name any of them
     return out
 
 
@@ -1515,13 +1527,14 @@ def ambiguous_symbols(rows: Any) -> set:
     """The symbols of a row list no served evidence can be bound to, decided before any projection, mapping,
     slice or de-duplication can discard which row named what: a symbol two rows name, and every symbol of a
     row that names several (conflicting aliases)."""
-    return _ambiguous(row_symbols(row) for row in (rows if isinstance(rows, (list, tuple)) else ()))
+    return _ambiguous(row_symbols(row) for row in (_plain_rows(rows) or ()))
 
 
 def ambiguous_keyed(result: Any) -> set:
     """The same for a keyed result (symbol -> row): each entry names its key and every symbol its row names."""
     if not isinstance(result, Mapping):
         return set()
+    entries = _base_items(result)       # dict's own entries; any other mapping type raises, unread
 
     def names(key: Any, row: Any) -> set:
         out = row_symbols(row)
@@ -1530,7 +1543,7 @@ def ambiguous_keyed(result: Any) -> set:
             out.add(text)
         return out
 
-    return _ambiguous(names(k, v) for k, v in result.items())
+    return _ambiguous(names(k, v) for k, v in entries)
 
 
 def ambiguous_maps(payload: Any, is_meta: Any, is_token: Any, _depth: int = 0) -> set:
@@ -1598,9 +1611,10 @@ def row_content_digest(row: Mapping[str, Any], exclude: frozenset = frozenset())
 
 
 def _key_order_digest(value: Any) -> Optional[str]:
-    """The order of every mapping's keys inside a row, as one digest. The canonical encoding sorts keys, but
-    the route's projections read aliases in iteration order (the last of two spellings of a field wins), so
-    two rows equal in content and different in order may publish different values: they never match.
+    """What the canonical encoding leaves out of a row's published form, as one digest: the order of every
+    mapping's keys (the route's projections read aliases in iteration order, the last of two spellings of a
+    field winning), a set's iteration order and whether it is a set or a frozenset, and whether binary data is
+    bytes or bytearray (each publishes differently). Two rows that differ in any of these never match.
     Streamed over the row in place (M1); None for a shape the encoding refused anyway (too deep)."""
     h = hashlib.sha256()
 
@@ -1625,7 +1639,20 @@ def _key_order_digest(value: Any) -> Optional[str]:
             stack.pop()
             h.update(b"]")
             continue
-        if type(child) not in (dict, list, tuple):
+        tc = type(child)
+        if tc is set or tc is frozenset:
+            # published as its iteration order shows, and a set and a frozenset publish differently
+            h.update(b"S(" if tc is set else b"F(")
+            for member in child:
+                data = canonical_bytes(encode_value(member))
+                h.update(len(data).to_bytes(8, "big"))
+                h.update(data)
+            h.update(b")")
+            continue
+        if tc is bytes or tc is bytearray:
+            h.update(b"B" if tc is bytes else b"A")     # same encoded content, different published forms
+            continue
+        if tc not in (dict, list, tuple):
             continue
         if len(stack) > MAX_ENCODE_DEPTH:
             return None
@@ -1644,6 +1671,36 @@ def _feed_order_key(h: Any, key: Any) -> None:
     h.update(len(text).to_bytes(8, "big"))
     for start in range(0, len(text), _STR_SLICE):
         h.update(text[start:start + _STR_SLICE].encode("utf-8", "surrogatepass"))
+
+
+class ReceiptUnreadable(Exception):
+    """A receipt step met a container it may not read (any type but the built-in containers themselves). Raised
+    inside an instrumentation call, whose guard then poisons the evidence; business data is never read."""
+
+
+def _plain_rows(value: Any) -> Optional[Sequence[Any]]:
+    """The members of a list or tuple, read through the built-in type's own iteration only (a subclass's
+    overrides never run, so production reads it exactly as it would without the receipt); None for None. Any
+    other container raises ReceiptUnreadable (never read)."""
+    if value is None:
+        return None
+    if type(value) is list or type(value) is tuple:
+        return value
+    if isinstance(value, list):
+        return list(list.__iter__(value))
+    if isinstance(value, tuple):
+        return tuple(tuple.__iter__(value))
+    if isinstance(value, (Mapping, set, frozenset)) or hasattr(value, "__iter__"):
+        raise ReceiptUnreadable(type(value).__name__)
+    return None
+
+
+def _base_items(value: Any) -> List[Tuple[Any, Any]]:
+    """The entries of a dict, read through dict's own method only (a subclass's overrides never run). Any
+    other mapping raises ReceiptUnreadable (never read)."""
+    if isinstance(value, dict):
+        return list(dict.items(value))
+    raise ReceiptUnreadable(type(value).__name__)
 
 
 _SYMBOL_ONLY = frozenset({"symbol"})
@@ -1822,6 +1879,7 @@ class Collector:
         # engine call -> served object -> (object, ((serve seq, content digest at serve), ...)), until call_done
         self._call_serves: Dict[int, Dict[int, Tuple[Any, Tuple[Tuple[int, str], ...]]]] = {}
         self._content_overflow: set = set()     # digests held more often than recorded: provenance truncated
+        self.unreadable_served = False          # a served row could not be read: no content copy verifies
         self._supply_overflow = False           # more rows than recorded: every content match is uncertain
         self.unsupplied: set = set()
         self.published_lineage: Dict[str, frozenset] = {}
@@ -2073,6 +2131,11 @@ class Collector:
             return
         if digest_now is None:
             digest_now = row_content_digest(row)
+        if digest_now.startswith("incomplete-"):
+            # its content cannot be indexed, so a copy of it would find only other rows' lineage
+            with self._lock:
+                if not self.closed:
+                    self.unreadable_served = True
         cand = candidate if candidate is not None else _CANDIDATE.get()
         lineage = frozenset(lineage)
         if len(lineage) > MAX_LINEAGE_SERVES:
@@ -2101,6 +2164,19 @@ class Collector:
                 held.append((frozenset(lineage), cand, order))
             else:
                 self._content_overflow.add(content)
+
+    def _unreadable_serve(self, kind: str, cache_key: Optional[str] = None, generation: Optional[int] = None) -> None:
+        """The engine served a row of another type than dict: the receipt never reads it, so it cannot tell
+        which symbol it supplied or what it held. Rows traced to their own serves still verify; no untracked
+        copy can verify by content for the rest of the request (it could be this row's)."""
+        with self._lock:
+            if not self.closed:
+                self.unreadable_served = True
+        self._append({"kind": kind, "symbol": "", "t_us": self._offset_us(), "unreadable": True,
+                      "cache_key_sha256": sha256_hex(str(cache_key).encode("utf-8")) if cache_key is not None
+                      else None, "generation": int(generation) if generation is not None else None,
+                      "served": {}, "stamp": lookup_stamp(cache_key, generation)
+                      if cache_key is not None and generation is not None and kind != "fresh" else None})
 
     def note_served(self, row: Any, seq: int) -> None:
         """The engine served this row in serve event `seq`: the root of its lineage. Inside an engine call
@@ -2137,12 +2213,14 @@ class Collector:
         if item is None or item[0] is not old or not isinstance(new, Mapping) or len(new) != len(old):
             return
         lineage = item[2]
+        digest_new = item[1]
         if mine is not None and mine[0] is old:
-            # the serves this call made of the object, if the object still has the content they saw (the
-            # latest content held for it); a change since (another read saw it) leaves this call nothing
-            seen = frozenset(seq for seq, d in mine[1] if d == item[1])
+            # the serves this call made of the object whose content the copy actually has; a copy whose
+            # content none of them saw is denied
+            digest_new = row_content_digest(new)
+            seen = frozenset(seq for seq, d in mine[1] if d == digest_new)
             lineage = seen or _DENIED
-        self._hold(new, lineage, item[3], item[1])
+        self._hold(new, lineage, item[3], digest_new)
 
     def call_done(self, call: Any) -> None:
         """The engine call's assembly is over: its serve records are no longer needed."""
@@ -2177,7 +2255,8 @@ class Collector:
             if item is not None and item[0] is row:
                 return item[2] if item[1] == digest_now else frozenset()
             content, _sep, order = digest_now.partition("|")
-            if self._supply_overflow or content in self._content_overflow:
+            if self._supply_overflow or content in self._content_overflow or self.unreadable_served \
+                    or not order:
                 return _DENIED
             entries = self._supplied_content.get(content, ())
             if not any(held_order == order for _lin, _cand, held_order in entries):
@@ -2292,6 +2371,7 @@ class Collector:
             self._supplied_content.clear()
             self._content_overflow.clear()
             self._supply_overflow = False
+            self.unreadable_served = False
             self._supplied_n = 0
             self._call_serves.clear()
             self.unsupplied.clear()
@@ -2315,6 +2395,9 @@ class Collector:
         """This request's own fetch served this exact object: its evidence is the scoring event the object
         carries by lineage (None when it was never scored), with the settlement choice recorded for it."""
         try:
+            if type(obj) is not dict:
+                self._unreadable_serve("fresh", cache_key, generation)
+                return
             with self._lock:
                 if self.closed:
                     return
@@ -2389,6 +2472,9 @@ class Collector:
         cache-entry generation actually returned (design 8.1); never one found by the row's values."""
         try:
             if self.closed:
+                return
+            if type(row) is not dict:
+                self._unreadable_serve(kind, cache_key, generation)
                 return
             event: Dict[str, Any] = {"kind": kind, "symbol": _row_symbol(row), "t_us": self._offset_us(),
                                      "cache_key_sha256": sha256_hex(str(cache_key).encode("utf-8"))
