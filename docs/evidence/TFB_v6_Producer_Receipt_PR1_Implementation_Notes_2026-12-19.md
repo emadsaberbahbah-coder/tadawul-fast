@@ -392,4 +392,4 @@ The structural rule now holds at every receipt observation boundary. A container
 | 5 | P2: a cancelled batch kept its serve records | `_get_enriched_quotes_body` calls `call_done` when the gather raises (cancellation included), as well as after assembly |
 | 6 | P2: restoring the original content before assembly lost valid attribution | `carry_held` compares the defensive copy's own content with the call's serves, and holds the copy with that digest |
 
-The engine's supply check also compares scored fields by type (`_typed_mapping_equal`). No merge, deployment or activation follows from this revision.
+The engine's supply check also compares scored fields by type (`_typed_mapping_equal`). CI at `73b80d68` was green, the data engine receipt step and the M1 run included. In the push-event run, the advisory whole-suite job reached its 25-minute limit; its pull-request twin passed in 24 minutes. That job's limit is now 40 minutes, and it stays advisory. The local 300-request M1 test passed at `73b80d68`. No merge, deployment or activation follows from this revision.

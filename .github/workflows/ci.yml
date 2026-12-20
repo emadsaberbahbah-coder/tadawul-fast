@@ -11,7 +11,8 @@
 # (routes/analysis_sheet_rows.py keeps 4.9.0 on purpose) and the engine 5.170.0
 # hooks. Offline, a synthetic key. It is also collected by the whole-suite job,
 # which skips its slowest tests (TFB_RECEIPT_HEAVY_TESTS=1 is set only in the
-# data engine job): that job already ends near its 25-minute limit.
+# data engine job). That job reached its 25-minute limit with PR1's review files,
+# so its limit is now 40 minutes; it stays advisory (continue-on-error).
 # The registered M1 run (traced memory before and after every one of 300
 # complete opt-in requests of a 25-symbol batch, amendment 1 of the budgets)
 # takes about 4 s a request under tracemalloc, so it runs as its own step with
@@ -2050,7 +2051,8 @@ jobs:
   whole-suite:
     name: 🧪 Whole suite (pinned Python 3.11)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25   # v1.1.71: 15 cut slow runners off seconds after 100% (11.3-14.5 min of pytest)
+    timeout-minutes: 40   # v1.1.71: 15 cut slow runners off seconds after 100%; PR1's review files: 25 too
+                          # (one push run of 2026-12-20 hit 25 minutes; its pull-request twin took 24)
     continue-on-error: true
     steps:
       - uses: actions/checkout@v6
