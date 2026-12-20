@@ -746,7 +746,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     ("plan_archive", "1.1.1", "plan archive"),
     # 2026-12-11 (pin only): 1.4.1 -> 1.5.0 [COVER-CONFIRMED] (a stop order is cover only when its row confirms a working order with shares left).
     # 2026-12-17 (pin only): 1.5.0 -> 1.5.1 [PENDING-NOT-COVER] (a stop the broker has not yet accepted is not cover).
-    ("ibkr_capture", "1.5.1", "ibkr capture"),   # 2026-12-05: 1.4.1 a buy without a usable price leaves the cash
+    # 2026-12-20: 1.5.2 counts exact sell stop replays once within each capture.
+    ("ibkr_capture", "1.5.2", "ibkr capture"),   # 2026-12-05: 1.4.1 a buy without a usable price leaves the cash
     # unknown (1.4.0 "unread" orders hold cash; 1.3.0 "lots")
     # 2026-11-21 (new script, pinned on arrival): _IBKR_NAV_History, _IBKR_Fills and _IBKR_Trades from the daily
     # read-only IBKR history file, for Portfolio_Decision_v2's return and trade record.

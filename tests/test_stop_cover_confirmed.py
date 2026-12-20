@@ -670,7 +670,7 @@ def test_t4_in_a_session_this_page_judges_its_capture_under_the_exit_plans_limit
 
 # ----------------------------------------------------------------------------- L1
 def test_l1_versions_headers_pins_workflow_and_lane():
-    assert ic.__version__ == "1.5.1" and "VERSION 1.5.1 (2026-12-17)" in (ic.__doc__ or "")
+    assert ic.__version__ == "1.5.2" and "VERSION 1.5.2 (2026-12-20)" in (ic.__doc__ or "")
     assert "1.5.0 [COVER-CONFIRMED]: A STOP ORDER PROTECTS SHARES ONLY WHEN ITS OWN ROW SAYS" in (ic.__doc__ or "")
     assert "1.5.1 [PENDING-NOT-COVER]: A STOP THE BROKER HAS NOT YET ACCEPTED IS NOT COVER" in (ic.__doc__ or "")
     assert ep.__version__ in ("1.14.0", "1.14.1", "1.14.2")       # 1.14.1 [BASIS-EXACT], 1.14.2 [TAB-ORDERS-CAPTURE]
@@ -678,7 +678,7 @@ def test_l1_versions_headers_pins_workflow_and_lane():
     assert tap.__version__ in ("1.16.1", "1.17.0", "1.17.1", "1.17.2") and "v1.16.1 (2026-12-11)" in (tap.__doc__ or "")
     assert "1.16.1: [COVER-CONFIRMED]" in (tap.__doc__ or "")
     manifest = (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
-    for line in ('("ibkr_capture", "1.5.1", "ibkr capture")', '("exit_plan", "%s", "exit plan")' % ep.__version__,
+    for line in ('("ibkr_capture", "1.5.2", "ibkr capture")', '("exit_plan", "%s", "exit plan")' % ep.__version__,
                  '("today_action_plan", "%s", "today action plan")' % tap.__version__):
         assert line in manifest, line
     raw_wf = (ROOT / ".github/workflows/exit_plan.yml").read_text(encoding="utf-8")
