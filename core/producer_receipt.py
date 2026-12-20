@@ -432,7 +432,7 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
         elif tv is list or tv is tuple:
             total += 2 + len(v) + 56 + 8 * len(v)              # the list an encoded copy allocates
             members = v
-        elif isinstance(v, (bytes, bytearray)):
+        elif tv is bytes or tv is bytearray:
             total += 2 * ((len(v) * 4) // 3) + 64              # base64 text, then its JSON
             members = ()
         elif tv is set or tv is frozenset:
@@ -523,7 +523,7 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
     list in slices, a mapping's keys in sorted slices, a set's members merged from sorted runs). The bytes are
     identical, depth rules included; `issues` gets every unreplayable path (for a large container, in key or
     member order rather than insertion order)."""
-    if isinstance(value, (bytes, bytearray)) and len(value) > _BYTES_SLICE and depth < MAX_ENCODE_DEPTH:
+    if type(value) in (bytes, bytearray) and len(value) > _BYTES_SLICE and depth < MAX_ENCODE_DEPTH:
         # {"$bytes": base64}, the base64 text streamed in slices of whole 3-byte groups
         yield b'{"$bytes":"'
         view = memoryview(value)
@@ -843,7 +843,7 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
         return {"$decimal": str(value)}
     if isinstance(value, Enum):
         return {"$enum": [type(value).__name__, encode_value(value.value, issues, _path, _depth + 1)]}
-    if isinstance(value, (bytes, bytearray)):
+    if tv is bytes or tv is bytearray:      # a subclass is never read: its own methods could answer differently
         return {"$bytes": base64.b64encode(bytes(value)).decode("ascii")}
     # numpy scalars keep their type name and value (a replayer rebuilds them; their arithmetic is the float's)
     if type(value).__module__.startswith("numpy"):
@@ -986,24 +986,37 @@ def scorer_identity() -> Dict[str, Any]:
     }
 
 
-def _plain(value: Any) -> Any:
+_UNREADABLE_VALUES = itertools.count(1)
+_TEXT_SAFE = (Decimal, datetime, date)      # built-in conversions to text, no application code
+
+
+def _plain(value: Any, strict: bool = True) -> Any:
+    """A value as plain JSON for comparison and the receipt. Built-in containers and scalars as they are; a
+    dataclass by its fields. For a row value (`strict`), any other value is never converted or read (its
+    __str__ or other methods could change what production publishes): it becomes a marker that equals no
+    other, so it never matches. For the process's own configuration (not strict), another container is a
+    constant marker and another value its text, so a configuration reads the same each time."""
     if isinstance(value, Enum):
         return value.value
     tv = type(value)
     if tv is list or tv is tuple or tv is set or tv is frozenset:
-        return [_plain(v) for v in value]
+        return [_plain(v, strict) for v in value]
     if tv is dict:
-        return {str(k): _plain(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
-    if isinstance(value, (Mapping, list, tuple, set, frozenset)):
-        return "<unreadable:" + tv.__name__[:40] + ">"     # never read (the structural rule)
-    fields_of = getattr(value, "__dataclass_fields__", None)
-    if isinstance(fields_of, Mapping):
-        # a dataclass (the scorer's resolved ScoringConfig): its fields as resolved at import
-        return {str(name): _plain(getattr(value, name, None)) for name in sorted(fields_of)}
-    if isinstance(value, float) and not math.isfinite(value):
-        return {"$float": str(value)}
+        return {str(k): _plain(v, strict) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
     if value is None or isinstance(value, (bool, int, float, str)):
+        if isinstance(value, float) and not math.isfinite(value):
+            return {"$float": str(float(value))}
         return value
+    fields_of = getattr(tv, "__dataclass_fields__", None)
+    if isinstance(fields_of, dict):
+        # a dataclass (the scorer's resolved ScoringConfig): its fields as resolved at import
+        return {str(name): _plain(getattr(value, name, None), strict) for name in sorted(fields_of)}
+    if tv in _TEXT_SAFE:
+        return str(value)[:MAX_TEXT]
+    if strict:
+        return "<unreadable:%s:%d>" % (tv.__name__[:40], next(_UNREADABLE_VALUES))
+    if isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        return "<unreadable:" + tv.__name__[:40] + ">"
     return str(value)[:MAX_TEXT]
 
 
@@ -1016,7 +1029,7 @@ def _effective_readings() -> Dict[str, Any]:
             continue
         try:
             obj = getattr(mod, attr)
-            out[label] = {"value": _plain(obj() if call else obj)}
+            out[label] = {"value": _plain(obj() if call else obj, strict=False)}
         except Exception as exc:
             out[label] = {"status": "error:" + _fail_class(exc)}
     weights = None
@@ -1168,6 +1181,8 @@ def _row_symbol(row: Any) -> str:
         return ""
     for key in ("symbol", "requested_symbol", "ticker"):
         v = row.get(key)
+        if type(v) not in (str, int, float, bool):
+            continue                    # any other value is never converted (its methods could run)
         if v:
             return str(v).strip().upper()[:64]
     return ""
@@ -1316,7 +1331,7 @@ def _consumed_as_configured(consumed: Mapping[str, Any], manifest: Optional[Mapp
         for name, value in consumed.items():
             label = _CONSUMED_READINGS.get(str(name))
             found, configured = _effective_value(manifest.get("effective"), label) if label else (False, None)
-            if not found or _plain(value) != configured:
+            if not found or _plain(value, strict=False) != configured:
                 return False
         return True
     except Exception:
@@ -1475,13 +1490,14 @@ def _symbol_text(value: Any) -> str:
     _MAX_SYMBOL_TEXT characters. A longer value, or any other type, cannot be checked conclusively within
     bounded memory and is named by a marker no real symbol has: it can never supply a symbol's lineage, and
     beside any other name it makes the row ambiguous."""
-    if value is None or (isinstance(value, str) and value == ""):
+    tv = type(value)
+    if value is None or (tv is str and value == ""):
         return ""
-    if isinstance(value, str):
+    if tv is str:
         return value.strip().upper() if len(value) <= _MAX_SYMBOL_TEXT else "<UNCHECKED:TEXT>"
-    if isinstance(value, (int, float, bool)):
+    if tv is int or tv is float or tv is bool:
         return str(value).strip().upper()
-    return "<UNCHECKED:" + type(value).__name__[:40].upper() + ">"
+    return "<UNCHECKED:" + tv.__name__[:40].upper() + ">"     # never converted or read
 
 
 _ROW_LIST_KEYS = ("row_objects", "rows", "data", "items", "records", "quotes", "results")
@@ -1647,6 +1663,7 @@ def _key_order_digest(value: Any) -> Optional[str]:
                 data = canonical_bytes(encode_value(member))
                 h.update(len(data).to_bytes(8, "big"))
                 h.update(data)
+                _feed_member_order(h, member, 0)
             h.update(b")")
             continue
         if tc is bytes or tc is bytearray:
@@ -1665,6 +1682,22 @@ def _key_order_digest(value: Any) -> Optional[str]:
 _ORDER_END = object()
 
 
+def _feed_member_order(h: Any, member: Any, depth: int) -> None:
+    """The iteration order inside a set member (a tuple or frozenset, recursively): the canonical encoding
+    sorts a nested frozenset, but its published form shows the order it iterates in."""
+    tm = type(member)
+    if (tm is not tuple and tm is not frozenset) or depth > MAX_ENCODE_DEPTH:
+        return
+    h.update(b"T[" if tm is tuple else b"F[")
+    h.update(len(member).to_bytes(8, "big"))
+    for obj in member:
+        data = canonical_bytes(encode_value(obj))
+        h.update(len(data).to_bytes(8, "big"))
+        h.update(data)
+        _feed_member_order(h, obj, depth + 1)
+    h.update(b"]")
+
+
 def _feed_order_key(h: Any, key: Any) -> None:
     """One key into the order digest: its length in characters, then its text in bounded slices (M1)."""
     text = key if isinstance(key, str) else "$key:" + type(key).__name__ + ":" + str(key)
@@ -1680,19 +1713,26 @@ class ReceiptUnreadable(Exception):
 
 def _plain_rows(value: Any) -> Optional[Sequence[Any]]:
     """The members of a list or tuple, read through the built-in type's own iteration only (a subclass's
-    overrides never run, so production reads it exactly as it would without the receipt); None for None. Any
-    other container raises ReceiptUnreadable (never read)."""
+    overrides never run); None for None. A subclass that overrides how it iterates, indexes or sizes itself
+    could show production other rows than its storage holds, so it raises ReceiptUnreadable like any other
+    container (never read)."""
     if value is None:
         return None
-    if type(value) is list or type(value) is tuple:
+    tv = type(value)
+    if tv is list or tv is tuple:
         return value
-    if isinstance(value, list):
-        return list(list.__iter__(value))
-    if isinstance(value, tuple):
-        return tuple(tuple.__iter__(value))
-    if isinstance(value, (Mapping, set, frozenset)) or hasattr(value, "__iter__"):
-        raise ReceiptUnreadable(type(value).__name__)
+    base = list if isinstance(value, list) else tuple if isinstance(value, tuple) else None
+    if base is not None and all(getattr(tv, name, None) is getattr(base, name) for name in _SEQUENCE_READS):
+        # a subclass that reads like the built-in: what the receipt reads is what production iterates
+        return base(base.__iter__(value))
+    if base is not None or isinstance(value, (Mapping, set, frozenset)) or hasattr(value, "__iter__"):
+        # a subclass that iterates, indexes or sizes itself differently (production may see other rows than
+        # its storage holds), or any other container: never read
+        raise ReceiptUnreadable(tv.__name__)
     return None
+
+
+_SEQUENCE_READS = ("__iter__", "__getitem__", "__len__", "__reversed__", "__bool__", "__contains__")
 
 
 def _base_items(value: Any) -> List[Tuple[Any, Any]]:

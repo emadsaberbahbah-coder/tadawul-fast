@@ -22203,91 +22203,89 @@ class DataEngineV5:
         # cached object, earlier or concurrent
         _pr_cq = _PR_CURRENT()
         _pr_call = _pr_safe(_producer_receipt.serve_call_begin) if _pr_cq is not None else None
-        tasks = [self._get_enriched_quote_impl(sym, page) for sym in symbols]
         try:
-            results = await asyncio.gather(*tasks, return_exceptions=True)
-        except BaseException:
-            if _pr_call is not None and _pr_cq is not None:     # cancelled or failed: no copies will be made
-                _pr_safe(_pr_cq.call_done, _pr_call[1])
-            raise
+            tasks = [self._get_enriched_quote_impl(sym, page) for sym in symbols]
+            try:
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                if _pr_call is not None:
+                    _pr_safe(_producer_receipt.serve_call_end, _pr_call[0])
+            _pr_mark = _pr_call[1] if _pr_call is not None else None
+            out: List[Dict[str, Any]] = []
+            # v5.127.0 [BC-5 PAIR-BIND]: the 2026-08-11 live-log evidence
+            # (CancelledError storms followed by identity_guard REFUSED 25/25,
+            # zero echo-mismatch rejections) proved the last poison lane is the
+            # ASSEMBLY layer: shared/stale result dicts surfacing under a
+            # neighbouring requested symbol with a self-consistent echo. Two
+            # structural locks, default-ON (TFB_ENGINE_PAIR_BIND=0 disarms the
+            # stub substitution; the defensive copy is unconditional):
+            #   1. copy-at-assembly — every emitted row is this request's own
+            #      object; no shared mutable dict can leak across symbols.
+            #   2. pairing oath — a row whose own embedded identity names a
+            #      DIFFERENT symbol than the one it is being emitted under is
+            #      replaced by an honest degraded stub tagged pairing_mismatch.
+            _pair_bind = str(os.getenv("TFB_ENGINE_PAIR_BIND", "1")).strip().lower() not in ("0", "off", "false", "no")
+            for sym, r in zip(symbols, results):
+                if isinstance(r, dict):
+                    _pr_src = r
+                    r = dict(r)
+                    if _pr_cq is not None:      # v5.170.0 [V6-RECEIPT]: the copy is the row this call served
+                        _pr_safe(_pr_cq.carry_held, _pr_src, r, _pr_mark)
+                    if _pair_bind:
+                        _own = str(r.get("requested_symbol") or r.get("symbol") or "").strip().upper()
+                        _req = str(sym).strip().upper()
+                        if _own and _own != _req and _own != f"{_req}.US" and f"{_own}.US" != _req:
+                            logger.warning(
+                                "[engine_v2 v%s BC-5] pairing mismatch on page=%s: row for %s arrived under %s — stubbed, refetch next cycle",
+                                __version__, page or "?", _own, _req,
+                            )
+                            r = {
+                                "symbol": sym,
+                                "requested_symbol": sym,
+                                "data_provider": _degraded_provider_label(),
+                                "warnings": f"pairing_mismatch:{_own}:engine",
+                                "recommendation": "HOLD",
+                                "recommendation_detailed": "HOLD",
+                                "recommendation_source": "pairing_mismatch",
+                                "recommendation_reason": "HOLD: batch pairing mismatch; row quarantined for clean refetch.",
+                                "recommendation_priority": 4,
+                                "recommendation_priority_band": "P4",
+                                "confidence_bucket": "LOW",
+                                "last_updated_utc": _now_utc_iso(),
+                                "last_updated_riyadh": _now_riyadh_iso(),
+                            }
+                    out.append(r)
+                    continue
+                if isinstance(r, BaseException):
+                    logger.warning(
+                        "[engine_v2 v%s] enriched_quote failed for %s on page=%s: %s: %s",
+                        __version__, sym, page or "?", r.__class__.__name__, r,
+                    )
+                    # v5.77.8: degraded rows now carry conservative recommendation
+                    # defaults so the sheet projects something actionable (HOLD with
+                    # an explicit "enrichment_failed" source) instead of leaving the
+                    # Recommendation / Reco Source / Reco Reason / Priority / Band /
+                    # Confidence Bucket columns blank. risk_bucket and risk_score
+                    # stay None because we have no actual data to assign them from.
+                    degraded = {
+                        "symbol": sym,
+                        "requested_symbol": sym,
+                        "data_provider": _degraded_provider_label(),
+                        "warnings": f"enrichment_failed:{r.__class__.__name__}",
+                        "recommendation": "HOLD",
+                        "recommendation_detailed": "HOLD",
+                        "recommendation_source": "enrichment_failed",
+                        "recommendation_reason": "HOLD: quote enrichment failed; not actionable.",
+                        "recommendation_priority": 4,
+                        "recommendation_priority_band": "P4",
+                        "confidence_bucket": "LOW",
+                        "last_updated_utc": _now_utc_iso(),
+                        "last_updated_riyadh": _now_riyadh_iso(),
+                    }
+                    out.append(degraded)
         finally:
-            if _pr_call is not None:
-                _pr_safe(_producer_receipt.serve_call_end, _pr_call[0])
-        _pr_mark = _pr_call[1] if _pr_call is not None else None
-        out: List[Dict[str, Any]] = []
-        # v5.127.0 [BC-5 PAIR-BIND]: the 2026-08-11 live-log evidence
-        # (CancelledError storms followed by identity_guard REFUSED 25/25,
-        # zero echo-mismatch rejections) proved the last poison lane is the
-        # ASSEMBLY layer: shared/stale result dicts surfacing under a
-        # neighbouring requested symbol with a self-consistent echo. Two
-        # structural locks, default-ON (TFB_ENGINE_PAIR_BIND=0 disarms the
-        # stub substitution; the defensive copy is unconditional):
-        #   1. copy-at-assembly — every emitted row is this request's own
-        #      object; no shared mutable dict can leak across symbols.
-        #   2. pairing oath — a row whose own embedded identity names a
-        #      DIFFERENT symbol than the one it is being emitted under is
-        #      replaced by an honest degraded stub tagged pairing_mismatch.
-        _pair_bind = str(os.getenv("TFB_ENGINE_PAIR_BIND", "1")).strip().lower() not in ("0", "off", "false", "no")
-        for sym, r in zip(symbols, results):
-            if isinstance(r, dict):
-                _pr_src = r
-                r = dict(r)
-                if _pr_cq is not None:      # v5.170.0 [V6-RECEIPT]: the copy is the row this call served
-                    _pr_safe(_pr_cq.carry_held, _pr_src, r, _pr_mark)
-                if _pair_bind:
-                    _own = str(r.get("requested_symbol") or r.get("symbol") or "").strip().upper()
-                    _req = str(sym).strip().upper()
-                    if _own and _own != _req and _own != f"{_req}.US" and f"{_own}.US" != _req:
-                        logger.warning(
-                            "[engine_v2 v%s BC-5] pairing mismatch on page=%s: row for %s arrived under %s — stubbed, refetch next cycle",
-                            __version__, page or "?", _own, _req,
-                        )
-                        r = {
-                            "symbol": sym,
-                            "requested_symbol": sym,
-                            "data_provider": _degraded_provider_label(),
-                            "warnings": f"pairing_mismatch:{_own}:engine",
-                            "recommendation": "HOLD",
-                            "recommendation_detailed": "HOLD",
-                            "recommendation_source": "pairing_mismatch",
-                            "recommendation_reason": "HOLD: batch pairing mismatch; row quarantined for clean refetch.",
-                            "recommendation_priority": 4,
-                            "recommendation_priority_band": "P4",
-                            "confidence_bucket": "LOW",
-                            "last_updated_utc": _now_utc_iso(),
-                            "last_updated_riyadh": _now_riyadh_iso(),
-                        }
-                out.append(r)
-                continue
-            if isinstance(r, BaseException):
-                logger.warning(
-                    "[engine_v2 v%s] enriched_quote failed for %s on page=%s: %s: %s",
-                    __version__, sym, page or "?", r.__class__.__name__, r,
-                )
-                # v5.77.8: degraded rows now carry conservative recommendation
-                # defaults so the sheet projects something actionable (HOLD with
-                # an explicit "enrichment_failed" source) instead of leaving the
-                # Recommendation / Reco Source / Reco Reason / Priority / Band /
-                # Confidence Bucket columns blank. risk_bucket and risk_score
-                # stay None because we have no actual data to assign them from.
-                degraded = {
-                    "symbol": sym,
-                    "requested_symbol": sym,
-                    "data_provider": _degraded_provider_label(),
-                    "warnings": f"enrichment_failed:{r.__class__.__name__}",
-                    "recommendation": "HOLD",
-                    "recommendation_detailed": "HOLD",
-                    "recommendation_source": "enrichment_failed",
-                    "recommendation_reason": "HOLD: quote enrichment failed; not actionable.",
-                    "recommendation_priority": 4,
-                    "recommendation_priority_band": "P4",
-                    "confidence_bucket": "LOW",
-                    "last_updated_utc": _now_utc_iso(),
-                    "last_updated_riyadh": _now_riyadh_iso(),
-                }
-                out.append(degraded)
-        if _pr_call is not None and _pr_cq is not None:     # v5.170.0 [V6-RECEIPT]: this call's copies are made
-            _pr_safe(_pr_cq.call_done, _pr_call[1])
+            if _pr_call is not None and _pr_cq is not None:     # v5.170.0 [V6-RECEIPT]: gather and assembly over,
+                _pr_safe(_pr_cq.call_done, _pr_call[1])      # however they ended (copies made, or none will be)
         # v5.130.0 (Fix BD): batch value-fingerprint collision detector -
         # tag-only, default OFF (TFB_ENGINE_BATCH_FPRINT=1 arms). Runs on
         # the assembled batch AFTER pair-bind, so a whole-block fan-out

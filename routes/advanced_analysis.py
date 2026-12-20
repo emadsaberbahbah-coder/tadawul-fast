@@ -506,6 +506,7 @@ and their /v1/schema aliases.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import threading
 import hmac
@@ -2640,22 +2641,50 @@ def _to_plain_dict(obj: Any) -> Dict[str, Any]:
         pass
     return {}
 
+# [V6-RECEIPT] opted-in requests only: while set, the extraction records, in its one pass, the object each
+# row was copied from, so the receipt binds the rows through their sources (a copy keeps its origin). Unset
+# (None) for every other request: nothing is recorded and the extraction is exactly as before.
+_RC_ADV_SOURCES: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars.ContextVar(
+    "tfb_receipt_advanced_sources", default=None)
+
+
+def _rc_copy_rows(value: List[Any]) -> List[Dict[str, Any]]:
+    """dict(x) for each row, as production always did; an opted-in request also records each source, in the
+    same pass. A recording failure is recorded as such and never changes the rows."""
+    try:
+        holder = _RC_ADV_SOURCES.get()
+    except Exception:
+        holder = None
+    if holder is None:
+        return [dict(x) for x in value]
+    rows: List[Dict[str, Any]] = []
+    sources: List[Any] = []
+    for x in value:
+        rows.append(dict(x))
+        sources.append(x)
+    try:
+        holder[:] = [sources]
+    except Exception:
+        pass
+    return rows
+
+
 def _extract_rows_like(payload: Any, depth: int = 0) -> List[Dict[str, Any]]:
     if payload is None or depth > 6:
         return []
     if isinstance(payload, list):
         if payload and isinstance(payload[0], Mapping):
-            return [dict(x) for x in payload]
+            return _rc_copy_rows(payload)
         return []
     if not isinstance(payload, Mapping):
         return []
     for name in ("row_objects", "records", "items", "data", "quotes", "results"):
         value = payload.get(name)
         if isinstance(value, list) and value and isinstance(value[0], Mapping):
-            return [dict(x) for x in value]
+            return _rc_copy_rows(value)
     rows_value = payload.get("rows")
     if isinstance(rows_value, list) and rows_value and isinstance(rows_value[0], Mapping):
-        return [dict(x) for x in rows_value]
+        return _rc_copy_rows(rows_value)
     for name in ("payload", "result", "response", "output", "data"):
         nested = payload.get(name)
         if isinstance(nested, Mapping):
@@ -3244,10 +3273,18 @@ def _receipt_guarded(collector: Any, fn: Any, *args: Any) -> None:
         _receipt_poison(collector)
 
 
-def _receipt_bind_rows(collector: Any, rows: Any, lineage: Dict[str, Any]) -> None:
+def _receipt_bind_rows(collector: Any, rows: Any, lineage: Dict[str, Any], recorded: Optional[List[Any]] = None
+                       ) -> None:
     """[V6-RECEIPT] The rows received: each must be a row the engine served or derived (unsupplied
-    otherwise); their lineage by symbol is kept for the rows this route derives from them."""
-    lineage.update(collector.check_supplied(rows))
+    otherwise), bound through the object the extraction copied it from when that was recorded one per row
+    (a copy keeps its origin), else by its own content; their lineage by symbol is kept for the rows this
+    route derives from them."""
+    rows = list(rows or [])
+    sources = recorded[0] if recorded else None
+    if sources is not None and len(sources) == len(rows):
+        lineage.update(collector.bind_rows(list(zip(sources, rows))))
+    else:
+        lineage.update(collector.check_supplied(rows))
 
 
 def _receipt_mark_rows(collector: Any, rows: Any) -> None:
@@ -3292,14 +3329,30 @@ def _normalize_external_payload(
     ext = dict(external_payload or {})
     hdrs = list(headers or [])
     ks = list(keys or [])
-    rows = _extract_rows_like(ext)
-    # [V6-RECEIPT] opted-in requests only: the rows as received, before the projection and the slice below can
-    # discard which row named what (a failure invalidates the evidence, never the rows)
+    # [V6-RECEIPT] opted-in requests only: the extraction records each row's source in its one pass; then the
+    # rows as received, before the projection and the slice below can discard which row named what (a failure
+    # invalidates the evidence, never the rows)
     _rc = _receipt_collector()
+    _rc_recorded: Optional[List[Any]] = [] if _rc is not None else None
+    _rc_token = None
+    if _rc is not None:
+        try:
+            _rc_token = _RC_ADV_SOURCES.set(_rc_recorded)
+        except Exception:
+            _receipt_poison(_rc)
+            _rc_recorded = None
+    try:
+        rows = _extract_rows_like(ext)
+    finally:
+        if _rc_token is not None:
+            try:
+                _RC_ADV_SOURCES.reset(_rc_token)
+            except Exception:
+                _receipt_poison(_rc)
     _rc_lineage: Dict[str, Any] = {}
     if _rc is not None:
         _receipt_guarded(_rc, _receipt_mark_rows, _rc, rows)
-        _receipt_guarded(_rc, _receipt_bind_rows, _rc, rows, _rc_lineage)
+        _receipt_guarded(_rc, _receipt_bind_rows, _rc, rows, _rc_lineage, _rc_recorded)
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
     if page == _TOP10_PAGE:
         # v4.6.0 [ORDER-FIX]: preserve selector ordering on the selector_real

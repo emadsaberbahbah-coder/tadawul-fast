@@ -393,3 +393,18 @@ The structural rule now holds at every receipt observation boundary. A container
 | 6 | P2: restoring the original content before assembly lost valid attribution | `carry_held` compares the defensive copy's own content with the call's serves, and holds the copy with that digest |
 
 The engine's supply check also compares scored fields by type (`_typed_mapping_equal`). CI at `73b80d68` was green, the data engine receipt step and the M1 run included. In the push-event run, the advisory whole-suite job reached its 25-minute limit; its pull-request twin passed in 24 minutes. That job's limit is now 40 minutes, and it stays advisory. The local 300-request M1 test passed at `73b80d68`. No merge, deployment or activation follows from this revision.
+
+## 24. Revision after ChatGPT's eighteenth review (HOLD at `82222ff9`)
+
+Its eighteenth regression file is added unchanged as `tests/test_v6_receipt_review_82222ff9.py` (SHA-256 `0c1b2a82…977d`, 66 tests, final newline kept). The first inline copy lacked three characters, and ChatGPT confirmed and re-pasted it. All eighteen review files pass. CI at `82222ff9` was green, including the whole suite in 35 min 54 s and the M1 run. ChatGPT also offered the diff of its own experiment. Part of it could not be transferred through the browser, so these changes were written independently.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: production could publish a different row than the receipt read. A list or tuple subclass yielded other rows than its storage holds | `_plain_rows` reads a list or tuple subclass through the built-in iteration only when the subclass overrides none of `__iter__`, `__getitem__`, `__len__`, `__reversed__`, `__bool__` and `__contains__`, so what the receipt reads is exactly what production iterates. Any override raises `ReceiptUnreadable` inside the guard: the evidence is poisoned, nothing is read, and the published rows are unchanged |
+| 2 | P1: duplicates yielded through overridden iteration escaped detection | Covered by 1: such a result is never read, so it can never certify a surviving row |
+| 3 | P1: receipt processing still called container overrides (binary subclasses' `__len__`/`__bytes__`, a `UserList`'s or list subclass's `__str__`) | Binary data is read only when its type is exactly `bytes` or `bytearray` (`_fits`, `_encoded_iter`, `encode_value`). `_row_symbol` and `_symbol_text` convert only exact `str`, `int`, `float` and `bool`. `_plain` never converts another value: for a row value it is a marker that equals no other, while configuration readings keep their deterministic form (`strict=False`) |
+| 4 | P1: nested set order and binary subclass metadata were indistinguishable | The structure digest also records, recursively, the iteration order inside set members that are tuples or frozensets (`_feed_member_order`). A binary subclass is an encoding issue, so its row never matches |
+| 5 | P2: an exception during assembly kept per-call serve records | `_get_enriched_quotes_body` wraps both the gather and the assembly in one `try/finally` that calls `call_done`; the context reset stays around the gather |
+| 6 | P2: unrelated unreadable serves made the advanced route's legitimate rows unverifiable | The advanced route's extraction records, in its one pass, the object each row was copied from (`_RC_ADV_SOURCES`, opted-in requests only), and `_receipt_bind_rows` binds through those pairs (`Collector.bind_rows`), so a `dict(x)` copy keeps its origin. Genuinely untracked copies keep the restriction |
+
+No merge, deployment or activation follows from this revision.
