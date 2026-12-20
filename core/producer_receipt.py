@@ -171,6 +171,7 @@ MAX_SET_MEMBER_BYTES = 256 * 1024               # a set member's estimated encod
 MAX_SUPPLY_SNAPSHOTS = 4096                     # served or derived rows held while a request runs
 MAX_SUPPLY_PER_SYMBOL = 16
 MAX_LINEAGE_SERVES = 64                         # serves one held row may name; more is denied (M1)
+MAX_RECENT_SERVES = 8                           # a served object's latest serves, kept with the call that made them
 MAX_WARNING_PARTS = 40
 MAX_TEXT = 400
 
@@ -420,11 +421,14 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
             total += _text_cost(v)
             members = ()
         elif tv is dict or (tv is not list and tv is not tuple and isinstance(v, Mapping)):
-            try:
-                total += 2 + 2 * len(v) + sum(map(_text_cost, v))     # string keys, escaped
-            except (TypeError, AttributeError):
-                total += 2 + 36 * len(v)
-            total += 64 + 40 * len(v)                          # the dict an encoded copy allocates
+            n = len(v)
+            total += 2 + 2 * n + 64 + 40 * n                   # separators; the dict an encoded copy allocates
+            if total > limit:
+                return False
+            for k in v:                                        # every key's own cost, text or converted
+                total += _text_cost(k) if isinstance(k, str) else 36 + _text_cost(str(type(k).__name__))
+                if total > limit:
+                    return False
             members = v.values()
         elif tv is list or tv is tuple or isinstance(v, (list, tuple)):
             total += 2 + len(v) + 56 + 8 * len(v)              # the list an encoded copy allocates
@@ -582,6 +586,8 @@ def _mapping_key_plan(value: Mapping, issues: Optional[List[str]], path: str) ->
             if issues is not None:
                 issues.append(path + ":key:" + type(k).__name__)
             conv["$key:" + type(k).__name__ + ":" + str(k)] = (i, k)
+        elif k[:1] == "$" and issues is not None:
+            issues.append(path + ":key:$")              # as encode_value: indistinguishable from a marker
     if not conv:
         return None
     for i, k in enumerate(value):
@@ -590,12 +596,31 @@ def _mapping_key_plan(value: Mapping, issues: Optional[List[str]], path: str) ->
     return {name: item[1] for name, item in conv.items()}
 
 
+_STREAM_STATE = threading.local()      # sorted name lists held by the mapping encodings now running (M1)
+
+
 def _encoded_mapping_iter(value: Mapping, issues: List[str], path: str, depth: int) -> Any:
     """A large mapping's encoding, keys in sorted slices: the sorted key list is the only copy (M1). Past
-    MAX_STREAMED_KEYS entries, or MAX_KEY_CONVERSIONS converted keys, it is encode_value's marker."""
+    MAX_STREAMED_KEYS entries, or MAX_KEY_CONVERSIONS converted keys, it is encode_value's marker. The bound
+    holds for the name lists of all enclosing mappings together (each parent's list stays alive while its
+    children are written): a nested mapping that would pass it is written as the same size marker."""
     if len(value) > MAX_STREAMED_KEYS or _too_many_key_conversions(value):
         yield from _canonical_iter(encode_value(value, issues, path, depth))
         return
+    active = getattr(_STREAM_STATE, "keys", 0)
+    if active + len(value) > MAX_STREAMED_KEYS:
+        if issues is not None:
+            issues.append(path + ":size")
+        yield from _canonical_iter({"$unrepresentable": "size"})
+        return
+    _STREAM_STATE.keys = active + len(value)
+    try:
+        yield from _encoded_mapping_body(value, issues, path, depth)
+    finally:
+        _STREAM_STATE.keys = active
+
+
+def _encoded_mapping_body(value: Mapping, issues: List[str], path: str, depth: int) -> Any:
     conv = _mapping_key_plan(value, issues, path)
     names = [k for k in value if isinstance(k, str)]
     if conv:
@@ -743,7 +768,9 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     MAX_SET_MEMBER_BYTES, or whose members' canonical bytes total more than MAX_RECORD_RAW_BYTES, is written
     {"$unrepresentable": "set_member" | "set_size"} (M1: its sort keys are never built). A dict key that is not a string,
     a value of another type, or nesting deeper than MAX_ENCODE_DEPTH is written as {"$unrepresentable": type}
-    and its path is added to issues (the record is then not replayable); so is a mapping with more than
+    and its path is added to issues; a text key starting with "$" is kept but added to issues too (an
+    application mapping such as {"$decimal": "1"} would otherwise encode like Decimal("1")). The record is
+    then not replayable; so is a mapping with more than
     MAX_STREAMED_KEYS entries ({"$unrepresentable": "size"}, M1: its sorted name list is never built) or with
     more than MAX_KEY_CONVERSIONS keys that are not strings ({"$unrepresentable": "keys"})."""
     if value is None or isinstance(value, (bool, str)):
@@ -771,6 +798,8 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
                 if issues is not None:
                     issues.append(_path + ":key:" + type(k).__name__)
                 k = "$key:" + type(k).__name__ + ":" + str(k)
+            elif k[:1] == "$" and issues is not None:
+                issues.append(_path + ":key:$")         # indistinguishable from a typed marker
             out[k] = encode_value(v, issues, _path + "." + k[:40], _depth + 1)
         return out
     if isinstance(value, list):
@@ -1538,22 +1567,75 @@ def row_content_digest(row: Mapping[str, Any], exclude: frozenset = frozenset())
         value = _digest_parts(_encoded_iter(body, issues), 0)[0]
     if issues:
         return "incomplete:%d" % next(_INCOMPLETE_DIGESTS)
-    return value
+    order = _key_order_digest(body)
+    if order is None:
+        return "incomplete:%d" % next(_INCOMPLETE_DIGESTS)
+    return value + ":" + order
+
+
+def _key_order_digest(value: Any) -> Optional[str]:
+    """The order of every mapping's keys inside a row, as one digest. The canonical encoding sorts keys, but
+    the route's projections read aliases in iteration order (the last of two spellings of a field wins), so
+    two rows equal in content and different in order may publish different values: they never match.
+    Streamed over the row in place (M1); None for a shape the encoding refused anyway (too deep)."""
+    h = hashlib.sha256()
+
+    def enter(v: Any) -> Optional[Any]:
+        """Write a container's own order mark (a mapping's keys) and return an iterator over its children."""
+        if isinstance(v, Mapping):
+            h.update(b"{")
+            for k in v:
+                h.update(_order_key_bytes(k))
+            h.update(b"}")
+            return iter(v.values())
+        if isinstance(v, (list, tuple)):
+            h.update(b"[")
+            return iter(v)
+        return None                     # scalars; sets are written sorted, so their order is not observable
+
+    stack: List[Any] = [enter(value)]
+    while stack:
+        child = next(stack[-1], _ORDER_END)
+        if child is _ORDER_END:
+            stack.pop()
+            h.update(b"]")
+            continue
+        if type(child) in _SCALARS or not isinstance(child, (Mapping, list, tuple)):
+            continue
+        if len(stack) > MAX_ENCODE_DEPTH:
+            return None
+        it = enter(child)
+        if it is not None:
+            stack.append(it)            # one iterator per open level: bounded by the depth, never the width
+    return h.hexdigest()
+
+
+_ORDER_END = object()
+
+
+def _order_key_bytes(key: Any) -> bytes:
+    text = key if isinstance(key, str) else "$key:" + type(key).__name__ + ":" + str(key)
+    data = text.encode("utf-8", "surrogatepass")
+    return len(data).to_bytes(8, "big") + data
 
 
 _SYMBOL_ONLY = frozenset({"symbol"})
 
 
-def _extracted_from(row: Mapping[str, Any], source: Mapping[str, Any]) -> bool:
-    """Whether an extracted row has exactly its source's content (read through the source's own lookups), or
-    differs from it only by the symbol the extraction inserts when the source has none."""
-    if row_content_digest(row) == row_content_digest(source):
-        return True
+def _extracted_from(row: Mapping[str, Any], source: Mapping[str, Any]) -> Optional[str]:
+    """The source's content digest, read once through its own lookups, when the extracted row has exactly that
+    content or differs from it only by the symbol the extraction inserts when the source has none; None
+    otherwise. The caller attributes with this digest, never by reading the source again."""
+    d_src = row_content_digest(source)
+    if row_content_digest(row) == d_src:
+        return d_src
     try:
         inserted = bool(row.get("symbol")) and not source.get("symbol")
     except Exception:
-        return False
-    return inserted and row_content_digest(row, _SYMBOL_ONLY) == row_content_digest(source, _SYMBOL_ONLY)
+        return None
+    if inserted and row_content_digest(row, _SYMBOL_ONLY) == row_content_digest(source, _SYMBOL_ONLY):
+        return d_src
+    return None
 
 
 class _ContentView(Mapping):
@@ -1584,6 +1666,22 @@ class _ContentView(Mapping):
 # collects, for one engine call, the lineage of the accepted rows it built from, by symbol.
 _DERIVE_SCOPE: "contextvars.ContextVar[Optional[Dict[str, frozenset]]]" = contextvars.ContextVar(
     "tfb_producer_receipt_derive_scope", default=None)
+
+
+_SERVE_CALL: "contextvars.ContextVar[Optional[int]]" = contextvars.ContextVar(
+    "tfb_producer_receipt_serve_call", default=None)
+_SERVE_CALLS = itertools.count(1)
+
+
+def serve_call_begin() -> Tuple[Any, int]:
+    """One engine call that serves rows and copies them (its child tasks inherit it): (token, call id)."""
+    call = next(_SERVE_CALLS)
+    return _SERVE_CALL.set(call), call
+
+
+def serve_call_end(token: Any) -> None:
+    """The engine call is over."""
+    _SERVE_CALL.reset(token)
 
 
 def derive_begin() -> Tuple[Any, Dict[str, frozenset]]:
@@ -1690,6 +1788,8 @@ class Collector:
         self._supplied: Dict[int, Tuple[Any, str, frozenset, Optional[str]]] = {}   # id -> (row, digest, ...)
         self._supplied_content: Dict[str, List[Tuple[frozenset, Optional[str]]]] = {}  # digest -> lineages
         self._supplied_n = 0
+        self._serve_call: Dict[int, int] = {}   # serve seq -> the engine call that made it
+        self._recent: Dict[int, Tuple[Any, Tuple[int, ...]]] = {}   # served object -> its latest serves
         self._content_overflow: set = set()     # digests held more often than recorded: provenance truncated
         self._supply_overflow = False           # more rows than recorded: every content match is uncertain
         self.unsupplied: set = set()
@@ -1971,31 +2071,37 @@ class Collector:
                 self._content_overflow.add(digest_now)
 
     def note_served(self, row: Any, seq: int) -> None:
-        """The engine served this row in serve event `seq`: the root of its lineage."""
+        """The engine served this row in serve event `seq`: the root of its lineage. The serve is also kept
+        with the engine call that made it (serve_call_begin), among the object's latest MAX_RECENT_SERVES
+        serves, independently of the object's capped lineage."""
         if seq and isinstance(row, Mapping):
+            call = _SERVE_CALL.get()
+            with self._lock:
+                if not self.closed:
+                    if call is not None:
+                        self._serve_call[int(seq)] = call
+                    prev = self._recent.get(id(row))
+                    seqs = prev[1] if prev is not None and prev[0] is row else ()
+                    if prev is not None or len(self._recent) < MAX_SUPPLY_SNAPSHOTS:
+                        self._recent[id(row)] = (row, (seqs + (int(seq),))[-MAX_RECENT_SERVES:])
             self._hold(row, frozenset((int(seq),)))
 
-    def seq_mark(self) -> int:
-        """The seq of the last event recorded so far: serves after it belong to work started after this call."""
-        with self._lock:
-            return self._seq
-
-    def carry_held(self, old: Any, new: Any, since: Optional[int] = None) -> None:
+    def carry_held(self, old: Any, new: Any, call: Optional[int] = None) -> None:
         """Production code just made a shallow copy of a held row before passing it on: the copy is the same row
-        (same candidate and content digest; any later change to either is seen when it is bound). With
-        `since` (the seq mark taken before the producing call), the copy's lineage is the serves of that
-        object recorded during that call: a copy the engine made for this read does not inherit what earlier
-        reads of a shared object were. With no such serve, or no mark, it is the object's whole lineage."""
+        (same candidate and content digest; any later change to either is seen when it is bound). With `call`
+        (the engine call that made the copy, serve_call_begin), the copy's lineage is the serves of that
+        object made by that call: a copy the engine made for its own read inherits neither earlier nor
+        concurrent reads of a shared object. With no such serve, or no call, it is the object's whole
+        lineage."""
         with self._lock:
             item = self._supplied.get(id(old))
+            recent = self._recent.get(id(old))
+            mine: frozenset = frozenset()
+            if call is not None and recent is not None and recent[0] is old:
+                mine = frozenset(s for s in recent[1] if self._serve_call.get(s) == call)
         if item is None or item[0] is not old or not isinstance(new, Mapping) or len(new) != len(old):
             return
-        lineage = item[2]
-        if since is not None:
-            window = frozenset(s for s in item[2] if s > since)
-            if window:
-                lineage = window
-        self._hold(new, lineage, item[3], item[1])
+        self._hold(new, mine or item[2], item[3], item[1])
 
     def note_derived(self, rows: Any, lineage: Mapping[str, frozenset]) -> None:
         """Rows one engine call or route built from the rows it accepted: each is held with the lineage of the
@@ -2006,15 +2112,18 @@ class Collector:
             lin = lineage.get(next(iter(names))) if len(names) == 1 else None
             self._hold(row, frozenset(lin) if lin else _DENIED)
 
-    def lineage_of(self, row: Any, candidate: Optional[str] = None) -> frozenset:
+    def lineage_of(self, row: Any, candidate: Optional[str] = None, digest_now: Optional[str] = None) -> frozenset:
         """The lineage of a received row: the held object itself, while its content is still the held content
         (a row changed after it was held has none). Otherwise, for a copy no production step made, the union
         of every row held with the same content, whatever its candidate; truncated provenance is never
         admissible. The build then requires every serve named to be admissible, so a copy whose content
-        could have come from a rejected or discarded read fails closed."""
+        could have come from a rejected or discarded read fails closed. `digest_now`: the row's content as
+        already compared by the caller (the row is then never read again, so what was compared is what is
+        attributed)."""
         if not isinstance(row, Mapping):
             return frozenset()
-        digest_now = row_content_digest(row)
+        if digest_now is None:
+            digest_now = row_content_digest(row)
         with self._lock:
             item = self._supplied.get(id(row))
             if item is not None and item[0] is row:
@@ -2028,14 +2137,16 @@ class Collector:
 
     def _bind(self, entries: Any, final: bool, candidate: Optional[str]) -> Dict[str, frozenset]:
         found: Dict[str, frozenset] = {}
-        for row, names in entries:
+        for entry in entries:
+            row, names = entry[0], entry[1]
+            given = entry[2] if len(entry) > 2 else None
             if len(names) > 1:
                 self.mark_ambiguous(names)          # several identities: never verifiable, whichever is kept
                 continue
             if not names:
                 continue
             name = next(iter(names))
-            lin = self.lineage_of(row, candidate) if row is not None else frozenset()
+            lin = self.lineage_of(row, candidate, given) if row is not None else frozenset()
             if not lin:
                 with self._lock:
                     if not self.closed:
@@ -2067,10 +2178,11 @@ class Collector:
         for source, row in pairs:
             if not isinstance(row, Mapping):
                 continue
-            target: Any = row
             if isinstance(source, Mapping):
-                target = source if _extracted_from(row, source) else None
-            entries.append((target, row_symbols(row)))
+                compared = _extracted_from(row, source)
+                entries.append((source if compared else None, row_symbols(row), compared))
+            else:
+                entries.append((row, row_symbols(row)))
         return self._bind(entries, final, candidate)
 
     def bind_published(self, key: Any, source: Any, row: Any, candidate: Optional[str] = None) -> None:
@@ -2084,9 +2196,12 @@ class Collector:
         text = _symbol_text(key)
         if text:
             names = names | {text}
-        target = source if isinstance(source, Mapping) and row_content_digest(row) == row_content_digest(source) \
-            else row
-        self._bind([(target, names)], True, candidate)
+        d_row = row_content_digest(row)
+        d_src = row_content_digest(source) if isinstance(source, Mapping) else None
+        if d_src is not None and d_src == d_row:
+            self._bind([(source, names, d_src)], True, candidate)     # attributed as compared: never re-read
+        else:
+            self._bind([(row, names, d_row)], True, candidate)
 
     def discard_symbol(self, attempt: int, symbol: Any) -> None:
         """The attempt's result was kept, but not for this symbol: the published row did not take its score
@@ -2120,6 +2235,8 @@ class Collector:
             self._content_overflow.clear()
             self._supply_overflow = False
             self._supplied_n = 0
+            self._serve_call.clear()
+            self._recent.clear()
             self.unsupplied.clear()
             self.published_lineage.clear()
             self.packed_bytes = 0

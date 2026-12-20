@@ -22197,12 +22197,18 @@ class DataEngineV5:
         symbols = _normalize_symbol_list(symbols, limit=5000)
         if not symbols:
             return []
-        # v5.170.0 [V6-RECEIPT]: the event mark before this call's reads, so each copy below carries the serve
-        # this call made, not what earlier reads of a shared cached object were
+        # v5.170.0 [V6-RECEIPT]: this call's serves are kept with its own call id (its child tasks inherit
+        # it), so each copy below carries the serve this call made, never another call's read of a shared
+        # cached object, earlier or concurrent
         _pr_cq = _PR_CURRENT()
-        _pr_mark = _pr_safe(_pr_cq.seq_mark) if _pr_cq is not None else None
+        _pr_call = _pr_safe(_producer_receipt.serve_call_begin) if _pr_cq is not None else None
         tasks = [self._get_enriched_quote_impl(sym, page) for sym in symbols]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
+        try:
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            if _pr_call is not None:
+                _pr_safe(_producer_receipt.serve_call_end, _pr_call[0])
+        _pr_mark = _pr_call[1] if _pr_call is not None else None
         out: List[Dict[str, Any]] = []
         # v5.127.0 [BC-5 PAIR-BIND]: the 2026-08-11 live-log evidence
         # (CancelledError storms followed by identity_guard REFUSED 25/25,

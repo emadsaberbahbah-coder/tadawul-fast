@@ -2041,29 +2041,64 @@ _RC_EXTRACT_SOURCES: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars
 
 
 _RC_RECORD_FAILED = object()
+# the recording's slots: [sources of the returned rows (or _RC_RECORD_FAILED), ambiguous symbols of the symbol
+# map the rows came from]
+_RC_SOURCES, _RC_MAP_AMBIGUOUS = 0, 1
+
+
+def _rc_new_recording() -> List[Any]:
+    return [None, set()]
 
 
 def _rc_note_sources(sources: List[Any]) -> None:
     """[V6-RECEIPT] The sources of the rows this extraction step returns (the last step that returns rows is
     the one whose rows the extraction returns)."""
     holder = _RC_EXTRACT_SOURCES.get()
-    if holder is not None and (not holder or holder[0] is not _RC_RECORD_FAILED):
-        holder[:] = [sources]
+    if holder is not None and holder[_RC_SOURCES] is not _RC_RECORD_FAILED:
+        holder[_RC_SOURCES] = sources
+        holder[_RC_MAP_AMBIGUOUS] = set()
 
 
-def _rc_record(sources: List[Any]) -> None:
-    """[V6-RECEIPT] Record sources without ever affecting the extraction: a failure marks the recording failed
-    (the receipt then cannot verify) and the extraction goes on unchanged."""
+def _rc_failed() -> None:
+    """[V6-RECEIPT] The recording failed: the receipt cannot verify (the extraction itself is unchanged)."""
     try:
-        if _RC_EXTRACT_SOURCES.get() is not None:
-            _rc_note_sources(sources)
+        holder = _RC_EXTRACT_SOURCES.get()
+        if holder is not None:
+            holder[_RC_SOURCES] = _RC_RECORD_FAILED
+            return
     except Exception:
-        try:
-            holder = _RC_EXTRACT_SOURCES.get()
-            if holder is not None:
-                holder[:] = [_RC_RECORD_FAILED]
-        except Exception:
-            pass
+        pass
+    try:
+        _producer_receipt.poison()
+    except Exception:
+        pass
+
+
+def _rc_active() -> bool:
+    """[V6-RECEIPT] Whether this extraction is recorded (an opted-in request); never raises: a failure to tell
+    poisons the receipt and the extraction takes the default path."""
+    try:
+        return _RC_EXTRACT_SOURCES.get() is not None
+    except Exception:
+        _rc_failed()
+        return False
+
+
+def _rc_record(sources: List[Any], keyed: Optional[Tuple[List[Any], List[Dict[str, Any]]]] = None) -> None:
+    """[V6-RECEIPT] Record sources without ever affecting the extraction: a failure marks the recording failed
+    (the receipt then cannot verify) and the extraction goes on unchanged. `keyed`: a symbol map's keys and the
+    rows extracted from it, in the same pass; every symbol a key and its row (or two keys) name differently is
+    ambiguous (decided here, so the receipt never reads the payload again)."""
+    try:
+        if _rc_active():
+            _rc_note_sources(sources)
+            if keyed is not None:
+                found = _producer_receipt.ambiguous_keyed(dict(zip(keyed[0], keyed[1])))
+                holder = _RC_EXTRACT_SOURCES.get()
+                if found and holder is not None and holder[_RC_SOURCES] is not _RC_RECORD_FAILED:
+                    holder[_RC_MAP_AMBIGUOUS] = set(found)
+    except Exception:
+        _rc_failed()
 
 
 def _rows_from_index_map(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -2108,7 +2143,7 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
         if not payload:
             return []
         if all(isinstance(x, dict) for x in payload):
-            if _RC_EXTRACT_SOURCES.get() is None:
+            if not _rc_active():
                 return [_to_plain_dict(r) for r in payload]
             converted: List[Dict[str, Any]] = []
             read: List[Any] = []
@@ -2144,6 +2179,7 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
     maybe_symbol_map = True
     rows_from_symbol_map: List[Dict[str, Any]] = []
     map_sources: List[Any] = []
+    map_keys: List[Any] = []
     for k, v in payload.items():
         if _is_meta_wrapper_key(k):
             continue
@@ -2155,8 +2191,9 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
             row["symbol"] = _strip(k)
         rows_from_symbol_map.append(row)
         map_sources.append(v)
+        map_keys.append(k)
     if maybe_symbol_map and rows_from_symbol_map:
-        _rc_record(map_sources)
+        _rc_record(map_sources, (map_keys, rows_from_symbol_map))
         return rows_from_symbol_map
 
     if page:
@@ -2451,18 +2488,17 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     else:
         hdrs, ks = _pad_contract(hdrs, ks, _expected_len(page))
 
-    # [V6-RECEIPT] opted-in requests only: symbol maps before the extractor drops their keys, then the rows as
-    # received, before the projection drops their aliases (ambiguity, and whether a served row supplied them)
+    # [V6-RECEIPT] opted-in requests only: the extraction records, in its one pass, the object each row came
+    # from and the ambiguity of the symbol map it read; then the rows as received, before the projection drops
+    # their aliases (ambiguity, and whether a served row supplied them). The receipt never reads the payload.
     _rc_dup = _receipt_attempt_collector()
-    if _rc_dup is not None:
-        _receipt_guard(_rc_dup, _receipt_mark_maps, _rc_dup, ext)
     _rc_sources: Optional[List[Any]] = None
     _rc_token = None
     if _rc_dup is not None:
-        _rc_sources = []
+        _rc_sources = _rc_new_recording()
         _rc_token = _receipt_guard(_rc_dup, _RC_EXTRACT_SOURCES.set, _rc_sources)
         if _rc_token is None:
-            _rc_sources = [_RC_RECORD_FAILED]
+            _rc_sources[_RC_SOURCES] = _RC_RECORD_FAILED
     try:
         rows = _extract_rows_like(ext, page=page)
     finally:
@@ -2471,9 +2507,10 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     matrix = _extract_matrix_like(ext, page=page)
     if not rows and matrix:
         rows = _rows_from_matrix(matrix, ks)
-        if _rc_sources is not None and not (_rc_sources and _rc_sources[0] is _RC_RECORD_FAILED):
-            _rc_sources = []                   # rows built from a matrix: bound by their own content
+        if _rc_sources is not None and _rc_sources[_RC_SOURCES] is not _RC_RECORD_FAILED:
+            _rc_sources = _rc_new_recording()  # rows built from a matrix: bound by their own content
     if _rc_dup is not None:
+        _receipt_guard(_rc_dup, _receipt_mark_recorded_maps, _rc_dup, _rc_sources)
         _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, rows)
         _receipt_guard(_rc_dup, _receipt_check_supply, _rc_dup, _rc_sources, rows,
                        (meta_extra or {}).get("best_source") if isinstance(meta_extra, Mapping) else None)
@@ -2871,7 +2908,8 @@ def _receipt_withdraw(session: Any, emergency: bool = False) -> None:
                         ("_choices", dict), ("discarded", set), ("discarded_symbols", set),
                         ("attempt_symbols", dict), ("failed_records", set), ("ambiguous", set),
                         ("_supplied", dict), ("_supplied_content", dict), ("unsupplied", set),
-                        ("published_lineage", dict), ("_content_overflow", set)):
+                        ("published_lineage", dict), ("_content_overflow", set), ("_serve_call", dict),
+                        ("_recent", dict)):
         try:
             setattr(collector, name, empty())
         except Exception:
@@ -2946,6 +2984,12 @@ def _receipt_mark_duplicates(collector: Any, rows: Any) -> None:
         collector.mark_ambiguous(found)
 
 
+def _receipt_mark_recorded_maps(collector: Any, recorded: Optional[List[Any]]) -> None:
+    """[V6-RECEIPT] The ambiguous symbols of the symbol map the extraction read, decided during that read."""
+    if recorded and recorded[_RC_MAP_AMBIGUOUS]:
+        collector.mark_ambiguous(set(recorded[_RC_MAP_AMBIGUOUS]))
+
+
 def _receipt_mark_maps(collector: Any, payload: Any) -> None:
     """[V6-RECEIPT] Before _extract_rows_like drops a symbol map's keys: every symbol a key and its row (or two
     keys) name differently is ambiguous. A numeric index map is not a symbol map. Opted-in requests only,
@@ -2962,9 +3006,9 @@ def _receipt_check_supply(collector: Any, recorded: Optional[List[Any]], rows: A
     A recording that failed invalidates the receipt (raised here, so _receipt_guard poisons it). Their
     lineage becomes the publication's. Opted-in requests only, through _receipt_guard."""
     rows = list(rows or [])
-    if recorded and recorded[0] is _RC_RECORD_FAILED:
+    if recorded and recorded[_RC_SOURCES] is _RC_RECORD_FAILED:
         raise RuntimeError("receipt source recording failed")
-    sources = recorded[0] if recorded else None
+    sources = recorded[_RC_SOURCES] if recorded else None
     if sources is None or len(sources) != len(rows):
         sources = [None] * len(rows)
     collector.bind_rows(list(zip(sources, rows)), final=True, candidate=candidate)

@@ -339,3 +339,20 @@ ChatGPT confirmed five of the eight round-14 findings resolved and three partly 
 | 6 | P2: encoding memory. `_fits` visited a container's members before checking its own size; every diagnostic path was retained | `_fits` returns as soon as a container's own size passes the limit, before visiting its members, and counts each pending member's slot. Encoding keeps at most `MAX_ISSUES_KEPT` (32) diagnostic paths and counts the rest (`_Issues`) |
 
 No merge, deployment or activation follows from this revision.
+
+## 21. Revision after ChatGPT's fifteenth review (HOLD at `f0c8d60e`)
+
+Its fifteenth regression file is added unchanged as `tests/test_v6_receipt_review_f0c8d60e.py` (SHA-256 `6ec07864…a756`, 45 tests, final newline kept). All fifteen review files pass. The local 300-request M1 test passed at `f0c8d60e`.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: the source changed between comparison and attribution. `_extracted_from` read the source for the comparison and `lineage_of` read it again | `_extracted_from` returns the source digest it compared, and the binding attributes with that digest (`lineage_of(..., digest_now)`, `_bind` entries carry it): the source is read once. `bind_published` does the same for the instrument path |
+| 2 | P1: a receipt-only traversal changed published rows. The symbol-map ambiguity scan iterated the payload's lists before the extraction | The ambiguity of the symbol map the extraction reads is decided inside that pass, from its keys and the rows it made (`_rc_record(..., keyed)`); the pre-extraction scan is no longer called. The receipt never iterates the payload |
+| 3 | P1: concurrent batches shared attribution through one sequence mark | Each `_get_enriched_quotes_body` call opens its own serve call (`serve_call_begin`; its child tasks inherit it). Serves are kept with the call that made them, and `carry_held(old, new, call)` gives the copy only that call's serves of the object |
+| 4 | P1: the lineage cap periodically lost the current serve | A served object's latest `MAX_RECENT_SERVES` (8) serves are kept with their call, apart from its capped lineage, so the copy always gets its own serve |
+| 5 | P1: typed values and ordinary mappings were conflated (`{"$decimal": "1"}` encoded like `Decimal("1")`) | A text key starting with `$` is recorded as an encoding issue in both encoding paths, so such a row can never be matched and its record is not replayable |
+| 6 | P2: an unguarded read of the recording context | `_rc_active` and `_rc_failed` never raise: a failure poisons the receipt and the extraction takes the default path |
+| 7 | P2: two further M1 shapes | `_fits` adds each key's own cost, text or converted, with an early exit. The name lists of nested streamed mappings share one `MAX_STREAMED_KEYS` budget; a nested mapping that would pass it is written as the size marker |
+| Obs. | Projection reads aliases in iteration order while content matching ignored order | `row_content_digest` adds a streamed fingerprint of every mapping's key order, so two rows equal in content and different in order never match |
+
+No merge, deployment or activation follows from this revision.
