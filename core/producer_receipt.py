@@ -1201,8 +1201,8 @@ def scoring_proof(row: Any, patch: Any, captured: Any, consumed: Optional[Mappin
             proof["config_unreadable"] = True
         if config_before is not None and config_before != manifest["sha256"]:
             proof["config_changed"] = True
-        if env_before is not None and env_before != env_generation():
-            proof["config_changed"] = True
+        if env_before is not None and (env_before < 0 or env_before != env_generation()):
+            proof["config_changed"] = True  # a change while the scorer ran, or the observer is not active
     except Exception as exc:
         proof["config_error"] = _fail_class(exc)
     if consumed is not None:
@@ -1290,16 +1290,27 @@ def _same_identity(published: Mapping[str, Any], recorded: Any) -> bool:
     if not isinstance(recorded, Mapping):
         return False
     for key, value in published.items():
-        if key not in recorded:
+        if key not in recorded or not _typed_equal(value, recorded.get(key)):
             return False
-        a, b = value, recorded.get(key)
-        try:
-            if float(a) != float(b):
-                return False
-        except (TypeError, ValueError):
-            if a != b:
-                return False
     return True
+
+
+def _typed_equal(a: Any, b: Any) -> bool:
+    """Equal values of the same JSON kind: a number equals a number of equal value (int or float), never text
+    or a boolean; text equals text; a boolean equals a boolean; None equals None."""
+    numeric = (int, float)
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, numeric) and isinstance(b, numeric):
+        return float(a) == float(b)
+    if isinstance(a, numeric) or isinstance(b, numeric):
+        return False
+    if isinstance(a, str) or isinstance(b, str):
+        return isinstance(a, str) and isinstance(b, str) and a == b
+    try:
+        return type(a) is type(b) and a == b
+    except Exception:
+        return False
 
 
 def _same_scored(published: Mapping[str, Any], recorded: Any) -> bool:
@@ -1307,16 +1318,7 @@ def _same_scored(published: Mapping[str, Any], recorded: Any) -> bool:
     if not isinstance(recorded, Mapping) or not published:
         return False
     for key, value in published.items():
-        if key not in recorded:
-            return False
-        a, b = value, recorded.get(key)
-        if isinstance(a, float) or isinstance(b, float):
-            try:
-                if a is None or b is None or float(a) != float(b):
-                    return False
-            except (TypeError, ValueError):
-                return False
-        elif a != b:
+        if key not in recorded or not _typed_equal(value, recorded.get(key)):
             return False
     return True
 
@@ -1476,16 +1478,38 @@ def ambiguous_maps(payload: Any, is_meta: Any, is_token: Any, _depth: int = 0) -
 
 
 _SUPPLY_EXEMPT = frozenset({"last_updated_utc", "last_updated_riyadh"})
+_DENIED = frozenset((-1,))          # a lineage no serve has: never admissible (denied or truncated provenance)
 
 
 def row_content_digest(row: Mapping[str, Any]) -> str:
     """A row's content as one digest, taken when it is held: canonical and type-preserving (True, 1 and 1.0
     differ), every nested value by value, timestamps aside; streamed, so its memory is bounded (M1). A later
     change to the row, in place or by replacement, gives another digest."""
-    body = {k: v for k, v in row.items() if k not in _SUPPLY_EXEMPT}
+    body = _ContentView(row)
     if _fits(body):
-        return sha256_hex(canonical_bytes(encode_value(body, [])))
+        return sha256_hex(canonical_bytes(encode_value(dict(body.items()), [])))
     return _digest_parts(_encoded_iter(body, []), 0)[0]
+
+
+class _ContentView(Mapping):
+    """A row without its timestamps, read in place (no copy of a wide row, M1)."""
+
+    __slots__ = ("_row", "_n")
+
+    def __init__(self, row: Mapping[str, Any]) -> None:
+        self._row = row
+        self._n = len(row) - sum(1 for k in _SUPPLY_EXEMPT if k in row)
+
+    def __getitem__(self, key: Any) -> Any:
+        if key in _SUPPLY_EXEMPT:
+            raise KeyError(key)
+        return self._row[key]
+
+    def __iter__(self) -> Any:
+        return (k for k in self._row if k not in _SUPPLY_EXEMPT)
+
+    def __len__(self) -> int:
+        return self._n
 
 
 # Publication lineage (rounds 10-11): rows a consumer receives are bound to the serve events whose rows they
@@ -1520,22 +1544,38 @@ def derive_add(symbol: Any, lineage: Any) -> None:
 # Environment changes are counted process-wide (audit events os.putenv / os.unsetenv), so a setting changed and
 # restored while the scorer runs is seen even when every configuration read before and after agrees.
 _ENV_GENERATION = [0]
-_ENV_HOOK: List[bool] = []
+_ENV_HOOK: List[bool] = []          # [confirmed]: the hook was added and seen to run
 _ENV_HOOK_LOCK = threading.Lock()
+_ENV_PROBE = "tfb.producer_receipt.env_probe"
+_ENV_PROBE_SEEN = [0]
 
 
 def _env_audit(event: str, args: Any) -> None:
     if event == "os.putenv" or event == "os.unsetenv":
         _ENV_GENERATION[0] += 1
+    elif event == _ENV_PROBE:
+        _ENV_PROBE_SEEN[0] += 1
 
 
-def env_generation() -> int:
-    """The count of environment changes since observation began (the audit hook is added on first use)."""
+def env_generation() -> Optional[int]:
+    """The count of environment changes since observation began, or None when the observer cannot be shown
+    to be active. The audit hook is added on first use and confirmed by a probe event it must see (an existing
+    hook may decline a new one silently); every later read confirms it again."""
     if not _ENV_HOOK:
         with _ENV_HOOK_LOCK:
             if not _ENV_HOOK:
-                sys.addaudithook(_env_audit)
+                try:
+                    sys.addaudithook(_env_audit)
+                except Exception:
+                    return None
                 _ENV_HOOK.append(True)
+    before = _ENV_PROBE_SEEN[0]
+    try:
+        sys.audit(_ENV_PROBE)
+    except Exception:
+        return None
+    if _ENV_PROBE_SEEN[0] == before:
+        return None                 # the hook is not running: environment changes cannot be seen
     return _ENV_GENERATION[0]
 
 
@@ -1584,6 +1624,8 @@ class Collector:
         self._supplied: Dict[int, Tuple[Any, str, frozenset, Optional[str]]] = {}   # id -> (row, digest, ...)
         self._supplied_content: Dict[str, List[Tuple[frozenset, Optional[str]]]] = {}  # digest -> lineages
         self._supplied_n = 0
+        self._content_overflow: set = set()     # digests held more often than recorded: provenance truncated
+        self._supply_overflow = False           # more rows than recorded: every content match is uncertain
         self.unsupplied: set = set()
         self.published_lineage: Dict[str, frozenset] = {}
 
@@ -1825,20 +1867,27 @@ class Collector:
 
     def _hold(self, row: Any, lineage: frozenset, candidate: Optional[str] = None,
               digest_now: Optional[str] = None) -> None:
-        """Hold a row (served, carried or derived) with its lineage: by the object (kept alive while the
-        request runs, so its identity cannot be reused) and by its content digest taken now."""
+        """Hold a row (served, carried, derived, or denied) with its lineage: by the object (kept alive while the
+        request runs, so its identity cannot be reused; a later hold of the same object replaces it) and by
+        its content digest taken now. Nothing is dropped silently: past a bound, provenance is marked
+        truncated, and content matching then fails closed."""
         if not isinstance(row, Mapping) or not lineage:
             return
         if digest_now is None:
             digest_now = row_content_digest(row)
         cand = candidate if candidate is not None else _CANDIDATE.get()
         with self._lock:
-            if self.closed or self._supplied_n >= MAX_SUPPLY_SNAPSHOTS:
-                return                      # not held: such a row is unsupplied (conservative)
+            if self.closed:
+                return
+            if self._supplied_n >= MAX_SUPPLY_SNAPSHOTS:
+                self._supply_overflow = True
+                return
             self._supplied[id(row)] = (row, digest_now, frozenset(lineage), cand)
             held = self._supplied_content.setdefault(digest_now, [])
             if len(held) < MAX_SUPPLY_PER_SYMBOL:
                 held.append((frozenset(lineage), cand))
+            else:
+                self._content_overflow.add(digest_now)
             self._supplied_n += 1
 
     def note_served(self, row: Any, seq: int) -> None:
@@ -1857,30 +1906,31 @@ class Collector:
 
     def note_derived(self, rows: Any, lineage: Mapping[str, frozenset]) -> None:
         """Rows one engine call or route built from the rows it accepted: each is held with the lineage of the
-        accepted rows of its symbol, and not at all when none was accepted (a retained historical score)."""
+        accepted rows of its symbol. A row with none (a retained historical score, a failed or skipped
+        refresh) is held as denied: neither it nor a copy of its content can ever supply a symbol."""
         for row in _rows_of(rows):
             names = row_symbols(row)
-            if len(names) == 1:
-                lin = lineage.get(next(iter(names)))
-                if lin:
-                    self._hold(row, frozenset(lin))
+            lin = lineage.get(next(iter(names))) if len(names) == 1 else None
+            self._hold(row, frozenset(lin) if lin else _DENIED)
 
     def lineage_of(self, row: Any, candidate: Optional[str] = None) -> frozenset:
         """The lineage of a received row: the held object itself, while its content is still the held content
-        (a row changed after it was held has none); otherwise, for a copy no production step made, every row
-        held for this candidate with the same content."""
+        (a row changed after it was held has none). Otherwise, for a copy no production step made, the union
+        of every row held with the same content, whatever its candidate; truncated provenance is never
+        admissible. The build then requires every serve named to be admissible, so a copy whose content
+        could have come from a rejected or discarded read fails closed."""
         if not isinstance(row, Mapping):
             return frozenset()
-        cand = candidate if candidate is not None else _CANDIDATE.get()
         digest_now = row_content_digest(row)
         with self._lock:
             item = self._supplied.get(id(row))
             if item is not None and item[0] is row:
-                return item[2] if item[1] == digest_now and item[3] == cand else frozenset()
+                return item[2] if item[1] == digest_now else frozenset()
+            if self._supply_overflow or digest_now in self._content_overflow:
+                return _DENIED
             found: frozenset = frozenset()
-            for lin, held_cand in self._supplied_content.get(digest_now, ()):
-                if held_cand == cand:
-                    found = found | lin
+            for lin, _held_cand in self._supplied_content.get(digest_now, ()):
+                found = found | lin
             return found
 
     def _bind(self, entries: Any, final: bool, candidate: Optional[str]) -> Dict[str, frozenset]:
@@ -1912,6 +1962,18 @@ class Collector:
         unsupplied. Returns the lineage by symbol. `final`: these are the rows the route publishes, and their
         lineage is the publication's."""
         return self._bind(((row, row_symbols(row)) for row in _rows_of(rows)), final, candidate)
+
+    def bind_rows(self, pairs: Any, final: bool = False, candidate: Optional[str] = None) -> Dict[str, frozenset]:
+        """Rows a route received as (source object, extracted row) pairs: each row is bound by its source object
+        when the extraction kept the source's content, otherwise by its own content."""
+        entries = []
+        for source, row in pairs:
+            if not isinstance(row, Mapping):
+                continue
+            target = source if isinstance(source, Mapping) and \
+                row_content_digest(row) == row_content_digest(source) else row
+            entries.append((target, row_symbols(row)))
+        return self._bind(entries, final, candidate)
 
     def bind_published(self, key: Any, source: Any, row: Any, candidate: Optional[str] = None) -> None:
         """One row the route publishes for `key`: `source` is the object it received, `row` the mapping the
@@ -1957,6 +2019,8 @@ class Collector:
             self.ambiguous.clear()
             self._supplied.clear()
             self._supplied_content.clear()
+            self._content_overflow.clear()
+            self._supply_overflow = False
             self._supplied_n = 0
             self.unsupplied.clear()
             self.published_lineage.clear()

@@ -2407,7 +2407,7 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     if _rc_dup is not None:
         _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, rows)
         _receipt_guard(_rc_dup, _receipt_check_supply, _rc_dup, ext, rows,
-                       (meta_extra or {}).get("best_source") if isinstance(meta_extra, Mapping) else None)
+                       (meta_extra or {}).get("best_source") if isinstance(meta_extra, Mapping) else None, page)
 
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
     if page == _TOP10_PAGE:
@@ -2802,7 +2802,7 @@ def _receipt_withdraw(session: Any, emergency: bool = False) -> None:
                         ("_choices", dict), ("discarded", set), ("discarded_symbols", set),
                         ("attempt_symbols", dict), ("failed_records", set), ("ambiguous", set),
                         ("_supplied", dict), ("_supplied_content", dict), ("unsupplied", set),
-                        ("published_lineage", dict)):
+                        ("published_lineage", dict), ("_content_overflow", set)):
         try:
             setattr(collector, name, empty())
         except Exception:
@@ -2812,6 +2812,10 @@ def _receipt_withdraw(session: Any, emergency: bool = False) -> None:
             setattr(collector, name, 0)
         except Exception:
             pass
+    try:
+        collector._supply_overflow = False
+    except Exception:
+        pass
 
 
 def _receipt_unbind() -> None:
@@ -2882,12 +2886,74 @@ def _receipt_mark_maps(collector: Any, payload: Any) -> None:
         collector.mark_ambiguous(found)
 
 
-def _receipt_check_supply(collector: Any, payload: Any, rows: Any, candidate: Any) -> None:
-    """[V6-RECEIPT] The rows this route publishes from a candidate's payload: each must be a row held for that
-    candidate (by the payload's own row objects where it carries a row list, else by the extracted rows'
-    content), and its lineage becomes the publication's. Opted-in requests only, through _receipt_guard."""
-    source = _producer_receipt._rows_of(payload)
-    collector.check_supplied(source if source else rows, final=True, candidate=candidate)
+def _receipt_row_sources(payload: Any, depth: int = 0, page: str = "") -> Optional[List[Any]]:
+    """[V6-RECEIPT] The object each row _extract_rows_like returns was read from, in its order (None for a row
+    it synthesizes): the same branch decisions with the same predicates, without converting anything. None
+    when the branch cannot be followed without converting an object (the rows are then bound by content)."""
+    if payload is None or depth > 8:
+        return []
+    if isinstance(payload, list):
+        if not payload:
+            return []
+        if all(isinstance(x, dict) for x in payload):
+            return list(payload)
+        if payload and isinstance(payload[0], (list, tuple)):
+            return []
+        return [None for item in payload if _strip(item)]
+    if not isinstance(payload, Mapping):
+        return None
+    if _looks_like_explicit_row_dict(payload):
+        return [payload]
+    if payload and all(str(k).isdigit() for k in payload.keys()):
+        out: List[Any] = []
+        for k in sorted(payload.keys(), key=lambda x: int(str(x))):
+            v = payload[k]
+            if isinstance(v, Mapping):
+                out.append(v)
+            elif _strip(v):
+                out.append(None)
+        if out:
+            return out
+    maybe_symbol_map = True
+    sources: List[Any] = []
+    for k, v in payload.items():
+        if _is_meta_wrapper_key(k):
+            continue
+        if not isinstance(v, Mapping) or not _looks_like_symbol_token(k):
+            maybe_symbol_map = False
+            break
+        sources.append(v)
+    if maybe_symbol_map and sources:
+        return sources
+    children: List[Any] = []
+    if page:
+        children.extend(payload.get(alias) for alias in _page_aliases(page))
+    children.extend(payload.get(name) for name in (
+        "row_objects", "rowObjects", "rows", "data", "items", "records", "quotes", "recommendations",
+        "results", "sheet_rows", "sheetRows", "page_rows", "pageRows", "sheet_payload", "sheetPayload",
+        "sheet_result", "sheetResult", "dataset", "value", "content", "body", "payload", "result",
+        "response", "output",
+    ))
+    children.extend(v for k, v in payload.items() if not _is_meta_wrapper_key(k) and isinstance(v, (Mapping, list)))
+    for child in children:
+        if isinstance(child, (Mapping, list)):
+            found = _receipt_row_sources(child, depth + 1, page)
+            if found is None or found:
+                return found
+    return []
+
+
+def _receipt_check_supply(collector: Any, payload: Any, rows: Any, candidate: Any, page: str = "") -> None:
+    """[V6-RECEIPT] The rows this route publishes from a candidate's payload, bound through the exact branch
+    _extract_rows_like took: each extracted row by the object it was read from when it kept that object's
+    content, otherwise by its own content; its lineage becomes the publication's. When the sources cannot be
+    paired with the rows one to one, every row is bound by its own content. Opted-in requests only, through
+    _receipt_guard."""
+    sources = _receipt_row_sources(payload, 0, page)
+    rows = list(rows or [])
+    if sources is None or len(sources) != len(rows):
+        sources = [None] * len(rows)
+    collector.bind_rows(list(zip(sources, rows)), final=True, candidate=candidate)
 
 
 def _receipt_bind_published(collector: Any, key: Any, source: Any, row: Any) -> None:
@@ -3649,9 +3715,10 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
             errors = 0
             _rc_pub = _receipt_attempt_collector()      # [V6-RECEIPT] opted-in requests only
             for sym in requested_symbols:
-                raw = _to_plain_dict(data_map.get(sym))
+                _rc_src = data_map.get(sym)     # [V6-RECEIPT] one lookup, as before; the binding reuses it
+                raw = _to_plain_dict(_rc_src)
                 if _rc_pub is not None and raw:
-                    _receipt_guard(_rc_pub, _receipt_bind_published, _rc_pub, sym, data_map.get(sym), raw)
+                    _receipt_guard(_rc_pub, _receipt_bind_published, _rc_pub, sym, _rc_src, raw)
                 if not raw:
                     raw = {"symbol": sym, "error": "missing_row"}
                     errors += 1
