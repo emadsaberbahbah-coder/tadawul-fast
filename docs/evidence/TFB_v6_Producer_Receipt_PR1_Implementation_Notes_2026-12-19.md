@@ -478,3 +478,21 @@ Its twenty-second regression file is added unchanged as `tests/test_v6_receipt_r
 | 9 | P2: quote duplicate detection built oversized temporary strings | The field loop uses the bounded `_is_symbol_field`. Symbol values use `_symbol_text`, and a long symbol is a marker before any normalization |
 
 No merge, deployment or activation follows from this revision.
+
+## 29. Revision after ChatGPT's twenty-third review (HOLD at `b52adfb7`)
+
+Its twenty-third regression file is added unchanged as `tests/test_v6_receipt_review_b52adfb7.py` (SHA-256 `d63c84d5…68a4`, 110 tests, final newline kept). All twenty-three review files pass. CI at `b52adfb7` was green, and the local M1 run on it passed. ChatGPT's experimental patch was not used; these changes were written independently. As ChatGPT asked, the two findings that use ordinary dictionaries came first.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: an awaited child task's rescoring left the parent task's earlier pending stamp standing | `stamp_invalidate` and `carry_stamp` drop pending stamps for the exact object in every task's table (`_drop_pending`: one id lookup per task holding stamps) |
+| 2 | P1: settlement could borrow another row's first pass when rows of the same symbol were scored in between | Stamps: the trajectory keeps pass 1 per object (bounded per symbol). A published run and a choice that publishes the object itself use that object's own pass 1, and fall back only to a unique pass 1 of the symbol when the object itself was not scored (`_pass1_of`). Receipt: `settle_run` records the scoring the entering object carried (`entry_seq`). `_contributing_events` uses exactly that scoring, or a unique same-symbol pass 1 when there is none |
+| 3 | P1: on the engine-only sheet path, a dict subclass exposed a stamped row in storage while production iterated another | The merge's supply check requires a validated sequence (`Collector.check_supplied_sequence`). `_rows_of` reads an envelope only when it is a dict that reads like the built-in and has safe keys |
+| 4 | P1: a holdback returned before invalidation | Invalidation now precedes the holdback branch, and `Collector.scoring` drops evidence for every path |
+| 5 | P1: carrying into a previously stamped destination kept its old stamp | `carry_stamp` drops the destination's stamps first |
+| 6 | P1: `isinstance` could read an application `__class__` | Containers and scalars are dispatched on the actual type through its MRO, read with type's own descriptor (`_subtype`, `_mapping_type`, `_static_names`) in `_plain_rows`, `_rows_of`, `_fits`, `encode_value`, `_plain` and `_builtin_scalar` |
+| 7 | P1: Enum `.value`, dataclass field reads and an infinite-float comparison ran application code | An Enum member's value is read from its own namespace through the standard descriptor, accepting only the standard Enum metaclass (`_enum_value`). Dataclasses are traversed only for the process's own configuration. `_encode_scalar_float` works on the exact float |
+| 8 | P1: the module descriptor compared namespace keys | `_type_module` reads the module name only when every key of the type's namespace is exact text |
+| 9 | P2: projected scored text subclasses were copied whole | `_builtin_scalar` copies a text subclass only up to `MAX_SCALAR_TEXT` characters. A longer one becomes a value that equals nothing, and `_plain` turns it into a unique marker |
+
+No merge, deployment or activation follows from this revision.

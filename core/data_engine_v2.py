@@ -13577,18 +13577,18 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
     # v5.170.0 [V6-RECEIPT]: None unless the request opted in to a producer receipt (one ContextVar read).
     _pr_c = _PR_CURRENT()
     _pr_in = None
+    # v5.170.0 [V6-RECEIPT]: a scoring attempt begins (a holdback included): evidence this object carried from an
+    # earlier scoring (the request's lineage and choice, any task's pending stamp) is dropped first, so no
+    # holdback, refusal, capture failure, fallback or early return below can leave it standing
+    if _pr_c is not None:
+        _pr_safe(_pr_c.invalidate, row)
+    if _PR_STAMP_ON:
+        _pr_safe(_producer_receipt.stamp_invalidate, row)
     if _f7_settle_failed(row):
         if _pr_c is not None:
             _pr_safe(_pr_c.scoring, row, "holdback")
         _f7_settle_holdback(row)
         return
-    # v5.170.0 [V6-RECEIPT]: a scoring attempt begins: evidence this object carried from an earlier scoring (the
-    # request's lineage and choice, the task's pending stamp) is dropped first, so no refusal, capture failure,
-    # fallback or early return below can leave it standing
-    if _pr_c is not None:
-        _pr_safe(_pr_c.invalidate, row)
-    if _PR_STAMP_ON:
-        _pr_safe(_producer_receipt.stamp_invalidate, row)
 
     # Tuple enforcement owns the forecast/ROI correction. Resolve the existing
     # display-pair policy first, then give every authoritative scoring pass
@@ -22802,8 +22802,8 @@ class DataEngineV5:
                 # v5.170.0 [V6-RECEIPT]: symbols the fetch returned more than once (the map keeps the last), and
                 # quotes that carry no served row's content (a substituted quote supplies nothing)
                 _pr_dups = _pr_safe(_pr_quote_duplicates, quote_rows) if _pr_at is not None else None
-                if _pr_at is not None:
-                    _pr_safe(_pr_ca.check_supplied, quote_rows)
+                if _pr_at is not None:   # the merge below iterates the result itself: a validated sequence only
+                    _pr_safe(_pr_ca.check_supplied_sequence, quote_rows)
                 quote_map: Dict[str, Dict[str, Any]] = {}
                 for q in quote_rows:
                     if not isinstance(q, dict):

@@ -426,7 +426,7 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
     while stack:
         v = pop()
         tv = type(v)
-        if tv is str or isinstance(v, str):     # a text subclass costs what its text does (it encodes as text)
+        if tv is str or _subtype(tv, str):      # a text subclass costs what its text does (it encodes as text)
             total += _text_cost(v)
             members = ()
         elif tv is dict or tv is _ContentView:
@@ -579,6 +579,41 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
 _SAFE_KEY_TYPES = (str, int, float, bool, type(None))
 
 
+_TYPE_MRO = type.__dict__["__mro__"]
+_TYPE_DICT = type.__dict__["__dict__"]
+
+
+def _subtype(t: Any, base: Any) -> bool:
+    """Whether type t has `base` in its method resolution order, read through type's own descriptor:
+    isinstance() could read an application __class__ and an ABC check could hash an application type, but
+    this runs no application code. A registered virtual subclass is not one."""
+    try:
+        for klass in _TYPE_MRO.__get__(t):
+            if klass is base:
+                return True
+    except Exception:
+        return False
+    return False
+
+
+def _mapping_type(t: Any) -> bool:
+    """A dict, or a class that inherits Mapping (for the receipt's own views); decided from the MRO only."""
+    return _subtype(t, dict) or _subtype(t, Mapping)
+
+
+def _static_names(t: Any, name: str) -> bool:
+    """Whether any class in t's order defines `name`, read from the namespaces' keys (exact text compared with
+    exact text only: no key's __eq__ or __hash__ runs)."""
+    try:
+        for klass in _TYPE_MRO.__get__(t):
+            for key in _TYPE_DICT.__get__(klass):
+                if type(key) is str and key == name:
+                    return True
+    except Exception:
+        return True
+    return False
+
+
 _TYPE_NAME = type.__dict__["__name__"]
 _TYPE_QUALNAME = type.__dict__["__qualname__"]
 _TYPE_MODULE = type.__dict__["__module__"]
@@ -603,6 +638,14 @@ def _type_qualname(t: Any) -> str:
 
 
 def _type_module(t: Any) -> str:
+    """The module name a heap type keeps in its namespace: read only when every key of that namespace is
+    exact text (the descriptor's lookup then compares no application key)."""
+    try:
+        for key in _TYPE_DICT.__get__(t):
+            if type(key) is not str:
+                return "?"
+    except Exception:
+        return "?"
     return _type_text(_TYPE_MODULE, t)
 
 
@@ -829,6 +872,8 @@ def _utc_iso_ns(ns: int) -> str:
 
 
 def _encode_scalar_float(v: float) -> Any:
+    if type(v) is not float:
+        v = float.__float__(v)          # the built-in value: no subclass comparison runs below
     if math.isnan(v):
         return {"$float": "nan"}
     if math.isinf(v):
@@ -854,12 +899,19 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     then not replayable; so is a mapping with more than
     MAX_STREAMED_KEYS entries ({"$unrepresentable": "size"}, M1: its sorted name list is never built) or with
     more than MAX_KEY_CONVERSIONS keys that are not strings ({"$unrepresentable": "keys"})."""
-    if value is None or isinstance(value, (bool, str)):
+    tv0 = type(value)                   # dispatched on the actual type: no application __class__ is read
+    if value is None or tv0 is bool or tv0 is str:
         return value
-    if isinstance(value, int):
+    if tv0 is int:
         return value
-    if isinstance(value, float):
+    if tv0 is float:
         return _encode_scalar_float(value)
+    if _subtype(tv0, str):
+        return value                    # text: written through str's own methods (_canonical_iter, json)
+    if _subtype(tv0, float):
+        return _encode_scalar_float(_builtin_scalar(value))
+    if _subtype(tv0, int):
+        return _builtin_scalar(value)
     if _depth >= MAX_ENCODE_DEPTH:
         if issues is not None:
             issues.append(_path + ":depth")
@@ -893,7 +945,8 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
         return [encode_value(v, issues, _path + "[]", _depth + 1) for v in value]
     if tv is tuple:
         return {"$tuple": [encode_value(v, issues, _path + "()", _depth + 1) for v in value]}
-    if isinstance(value, (Mapping, list, tuple, set, frozenset)) and tv is not set and tv is not frozenset:
+    if (_mapping_type(tv) or _subtype(tv, list) or _subtype(tv, tuple) or _subtype(tv, set)
+            or _subtype(tv, frozenset)) and tv is not set and tv is not frozenset:
         # a container of any other type (a subclass, a proxy, a view) is never read by the receipt: its own
         # methods could answer differently each time, or change what production later reads from it
         if issues is not None:
@@ -927,15 +980,19 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
         return {"$unrepresentable": "tzinfo"}
     if tv is Decimal:
         return {"$decimal": str(value)}
-    if isinstance(value, Enum):
-        return {"$enum": [_type_name(type(value)), encode_value(value.value, issues, _path, _depth + 1)]}
+    if _subtype(tv, Enum):
+        # a member's value is read from its own instance namespace through the standard descriptor (an
+        # application Enum's `value` property never runs); otherwise it is unrepresentable
+        member = _enum_value(value)
+        if member is not _ABSENT:
+            return {"$enum": [_type_name(tv), encode_value(member, issues, _path, _depth + 1)]}
     if tv is bytes or tv is bytearray:      # a subclass is never read: its own methods could answer differently
         return {"$bytes": base64.b64encode(bytes(value)).decode("ascii")}
     # numpy scalars keep their type name and value (a replayer rebuilds them; their arithmetic is the float's).
     # Only numpy's own scalar types: an array of one element (shape (), (1,) or (1, 1)) publishes differently
     _np = sys.modules.get("numpy")
-    if _np is not None and _type_module(tv) == "numpy" and isinstance(value, _np.generic) \
-            and not isinstance(value, (_np.datetime64, _np.timedelta64)):     # .item() drops their unit
+    if _np is not None and _type_module(tv) == "numpy" and _subtype(tv, _np.generic) \
+            and not (_subtype(tv, _np.datetime64) or _subtype(tv, _np.timedelta64)):   # .item() drops their unit
         try:
             item = value.item()
             if isinstance(item, (bool, int, float)):
@@ -1118,6 +1175,33 @@ def _plain_key(key: Any) -> str:
     return "<unreadable-key:%s:%d>" % (_type_name(tk)[:40], next(_UNREADABLE_VALUES))
 
 
+_ENUM_META = type(Enum)                # the standard library's Enum metaclass, exactly
+MAX_SCALAR_TEXT = 64 * 1024        # a text subclass longer than this is never copied for comparison (M1)
+
+
+class _NEVER_EQUAL:
+    """A value that equals nothing, itself included (an unreadable scalar)."""
+
+    __slots__ = ()
+
+    def __eq__(self, other: Any) -> bool:
+        return False
+
+    __hash__ = object.__hash__
+
+
+def _enum_value(member: Any) -> Any:
+    """An Enum member's stored value, from its own instance namespace through the standard descriptor (no
+    application property, metaclass or key method runs); _ABSENT when it cannot be read that way."""
+    chain = _class_chain(type(member), (type, _ENUM_META))
+    if chain is None:
+        return _ABSENT
+    ns = _instance_namespace(member, chain)
+    if not ns or "_value_" not in ns:
+        return _ABSENT
+    return ns["_value_"]
+
+
 def _builtin_scalar(value: Any) -> Any:
     """A scalar as the exact built-in value it holds: a subclass of int, float or str (numpy's included) is
     read through the base type's own conversion (int.__index__, float.__float__, str.__str__ called on the
@@ -1125,13 +1209,13 @@ def _builtin_scalar(value: Any) -> Any:
     tv = type(value)
     if value is None or tv is bool or tv is int or tv is float or tv is str:
         return value
-    if isinstance(value, bool):
-        return bool.__index__(value) == 1
-    if isinstance(value, int):
+    if _subtype(tv, int):
         return int.__index__(value)
-    if isinstance(value, float):
+    if _subtype(tv, float):
         return float.__float__(value)
-    if isinstance(value, str):
+    if _subtype(tv, str):
+        if str.__len__(value) > MAX_SCALAR_TEXT:
+            return _NEVER_EQUAL()           # never copied whole (M1); equals nothing
         return str.__str__(value)
     return value
 
@@ -1142,9 +1226,15 @@ def _plain(value: Any, strict: bool = True) -> Any:
     __str__ or other methods could change what production publishes): it becomes a marker that equals no
     other, so it never matches. For the process's own configuration (not strict), another container is a
     constant marker and another value its text, so a configuration reads the same each time."""
-    if isinstance(value, Enum):
-        return value.value
     tv = type(value)
+    if _subtype(tv, Enum):
+        if not strict:
+            return value.value          # the process's own configuration
+        member = _enum_value(value)     # a row value: its stored value, read without application code
+        if member is _ABSENT:
+            return "<unreadable:%s:%d>" % (_type_name(tv)[:40], next(_UNREADABLE_VALUES))
+        value = member
+        tv = type(value)
     if tv is list or tv is tuple or tv is set or tv is frozenset:
         return [_plain(v, strict) for v in value]
     if tv is dict:
@@ -1152,12 +1242,16 @@ def _plain(value: Any, strict: bool = True) -> Any:
             pairs = [(_plain_key(k), v) for k, v in value.items()]
             return {k: _plain(v, strict) for k, v in sorted(pairs, key=lambda kv: kv[0])}
         return {str(k): _plain(v, strict) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
-    if value is None or isinstance(value, (bool, int, float, str)):
+    if value is None or tv is bool or _subtype(tv, int) or _subtype(tv, float) or _subtype(tv, str):
         value = _builtin_scalar(value)          # a subclass's own value, through the base type's method
+        if type(value) is _NEVER_EQUAL:
+            return "<unreadable:text:%d>" % next(_UNREADABLE_VALUES)
         if type(value) is float and not math.isfinite(value):
             return {"$float": str(value)}
         return value
-    fields_of = getattr(tv, "__dataclass_fields__", None)
+    # a dataclass is traversed only for the process's own configuration (never for a row value: its fields
+    # and attribute reads are application code)
+    fields_of = getattr(tv, "__dataclass_fields__", None) if not strict else None
     if isinstance(fields_of, dict):
         # a dataclass (the scorer's resolved ScoringConfig): its fields as resolved at import
         return {str(name): _plain(getattr(value, name, None), strict) for name in sorted(fields_of)}
@@ -1539,8 +1633,7 @@ def scored_fields(row: Any) -> Dict[str, Any]:
         return out                      # any other row type, or keys of other types: never read
     for key in SCORED_FIELDS:
         if key in row:
-            v = row.get(key)
-            out[key] = _plain(v.value if isinstance(v, Enum) else v)
+            out[key] = _plain(row.get(key))     # an Enum member's stored value, read without application code
     return out
 
 
@@ -1688,19 +1781,25 @@ _ROW_LIST_KEYS = ("row_objects", "rows", "data", "items", "records", "quotes", "
 def _rows_of(value: Any) -> List[Mapping[str, Any]]:
     """The rows of a list, or of the row lists an envelope carries (its row_objects, rows, data, items,
     records, quotes or results, when they are lists of mappings); a keyed result's rows."""
-    if isinstance(value, (list, tuple)):
-        return [r for r in (_plain_rows(value) or ()) if isinstance(r, Mapping)]
-    if isinstance(value, dict):
+    tv = type(value)                    # dispatched on the actual type: no application __class__ is read
+    if _subtype(tv, list) or _subtype(tv, tuple):
+        return [r for r in (_plain_rows(value) or ()) if _mapping_type(type(r))]
+    if _subtype(tv, dict):
+        # an envelope: only a dict that reads like the built-in (a subclass iterating other rows than its
+        # storage holds is never read) and whose keys are safe to look up
+        if (tv is not dict and not _reads_like(value, dict, _MAPPING_READS)) or _unsafe_keys(value):
+            raise ReceiptUnreadable(_type_name(tv))
         out: List[Mapping[str, Any]] = []
         for key in _ROW_LIST_KEYS:
             rows = dict.get(value, key)             # dict's own lookup: a subclass's overrides never run
-            if isinstance(rows, (list, tuple)):
-                out.extend(r for r in (_plain_rows(rows) or ()) if isinstance(r, Mapping))
-            elif isinstance(rows, (Mapping, set, frozenset)):
-                raise ReceiptUnreadable(_type_name(type(rows)))
+            tr = type(rows)
+            if _subtype(tr, list) or _subtype(tr, tuple):
+                out.extend(r for r in (_plain_rows(rows) or ()) if _mapping_type(type(r)))
+            elif _mapping_type(tr) or _subtype(tr, set) or _subtype(tr, frozenset):
+                raise ReceiptUnreadable(_type_name(tr))
         return out
-    if isinstance(value, (Mapping, set, frozenset)):
-        raise ReceiptUnreadable(_type_name(type(value)))      # never read: the caller's guard poisons the evidence
+    if _mapping_type(tv) or _subtype(tv, set) or _subtype(tv, frozenset):
+        raise ReceiptUnreadable(_type_name(tv))      # never read: the caller's guard poisons the evidence
     return []
 
 
@@ -1939,11 +2038,13 @@ def _plain_rows(value: Any) -> Optional[Sequence[Any]]:
     tv = type(value)
     if tv is list or tv is tuple:
         return value
-    base = list if isinstance(value, list) else tuple if isinstance(value, tuple) else None
+    # dispatched on the actual type (never isinstance, which could read an application __class__)
+    base = list if _subtype(tv, list) else tuple if _subtype(tv, tuple) else None
     if base is not None and _reads_like(value, base, _SEQUENCE_READS):
         # a subclass that reads like the built-in: what the receipt reads is what production iterates
         return base(base.__iter__(value))
-    if base is not None or isinstance(value, (Mapping, set, frozenset)) or hasattr(value, "__iter__"):
+    if base is not None or _mapping_type(tv) or _subtype(tv, set) or _subtype(tv, frozenset) \
+            or _static_names(tv, "__iter__"):
         # a subclass that iterates, indexes or sizes itself differently (production may see other rows than
         # its storage holds), or any other container: never read
         raise ReceiptUnreadable(_type_name(tv))
@@ -1959,16 +2060,17 @@ _CLASS_DICT = type.__dict__["__dict__"]
 _CLASS_MRO = type.__dict__["__mro__"]
 
 
-def _class_chain(tv: type) -> Optional[List[Tuple[Any, Any]]]:
+def _class_chain(tv: type, metas: Tuple[Any, ...] = (type,)) -> Optional[List[Tuple[Any, Any]]]:
     """A subclass's classes with their own namespaces, read through type's descriptors (no metaclass code
     runs), or None when it cannot be inspected safely: a metaclass other than type itself (it could supply
     its own namespace or attribute hooks), a namespace key that is not exact text (a lookup could run its
-    __hash__ or __eq__), or an instance namespace descriptor replaced by anything but the standard one."""
-    if type(tv) is not type:
+    __hash__ or __eq__), or an instance namespace descriptor replaced by anything but the standard one.
+    `metas`: the exact metaclasses accepted (type itself; for an Enum member, the standard library's too)."""
+    if not _type_in(type(tv), metas):
         return None
     chain: List[Tuple[Any, Any]] = []
     for klass in _CLASS_MRO.__get__(tv):
-        if type(klass) is not type:
+        if not _type_in(type(klass), metas):
             return None
         own = _CLASS_DICT.__get__(klass)
         for key in own:
@@ -2380,10 +2482,9 @@ class Collector:
                 return 0
             sym = _row_symbol(row)
             settling = _settling(row, settling)
-            if path != "holdback":
-                with self._lock:     # this scoring supersedes any evidence the object carried
-                    self._lineage.pop(id(row), None)
-                    self._choices.pop(id(row), None)
+            with self._lock:     # this scoring (a holdback included) supersedes any evidence the object carried
+                self._lineage.pop(id(row), None)
+                self._choices.pop(id(row), None)
             run: Optional[Tuple[int, str, int]] = None
             with self._lock:
                 if settling:
@@ -2685,6 +2786,14 @@ class Collector:
         lineage is the publication's."""
         return self._bind(((row, row_symbols(row)) for row in _rows_of(rows)), final, candidate)
 
+    def check_supplied_sequence(self, rows: Any, final: bool = False,
+                                candidate: Optional[str] = None) -> Dict[str, frozenset]:
+        """check_supplied for a consumer that iterates the result itself as a sequence of rows: only a list or
+        tuple read like the built-in is accepted (anything else raises, unread: an envelope-like mapping could
+        expose stored rows other than the ones production iterates)."""
+        seq = _plain_rows(rows)
+        return self.check_supplied(list(seq) if seq is not None else [], final, candidate)
+
     def bind_rows(self, pairs: Any, final: bool = False, candidate: Optional[str] = None) -> Dict[str, frozenset]:
         """Rows a route received as (source object, extracted row) pairs, the source captured by the extraction
         itself. A dict source is one the extraction copied (dict(source), in that pass): the copy is
@@ -2824,8 +2933,9 @@ class Collector:
                 self._run_seq += 1
                 self._runs[sym] = (self._run_seq, str(role), 0)
                 run_id = self._run_seq
+                entry = _bounded_get(self._lineage, row)     # the scoring this exact object entered with
             self._append({"kind": "settle_run", "symbol": sym, "run": run_id, "role": str(role),
-                          "t_us": self._offset_us()})
+                          "t_us": self._offset_us(), "entry_seq": entry})
         except Exception as exc:
             self._err("settle_run", exc)
 
@@ -2911,21 +3021,25 @@ def _bounded_get(table: "OrderedDict[int, Tuple[Any, Any]]", obj: Any) -> Any:
 
 
 def stamp_invalidate(row: Any) -> None:
-    """A scoring attempt of this object begins in the current task: a stamp the task holds for it from an
-    earlier scoring is dropped first, before any capture, refusal, fallback or early return. Never raises; a
-    failure poisons the task (none of its stamps may stand)."""
+    """A scoring attempt of this object begins: a stamp any task holds for it from an earlier scoring is
+    dropped first, before any capture, refusal, fallback or early return. Never raises; a failure poisons the
+    task (none of its stamps may stand)."""
     try:
-        task = _current_task()
-        if task is None:
-            return
-        with _PENDING_LOCK:
-            pending = _PENDING.get(task)
-            item = pending.get(id(row)) if pending else None
-            if item is not None and item[0] is row:
-                pending.pop(id(row), None)
+        _drop_pending(row)
     except Exception as exc:
         _count("stamp_invalidate_failed:" + _fail_class(exc))
         poison()
+
+
+def _drop_pending(row: Any) -> None:
+    """Drop every pending stamp held for this exact object, in any task (a child task's rescoring must not
+    leave the parent's earlier stamp standing). One lookup per task holding stamps (bounded by the tasks in
+    flight)."""
+    with _PENDING_LOCK:
+        for pending in list(_PENDING.values()):
+            item = pending.get(id(row))
+            if item is not None and item[0] is row:
+                pending.pop(id(row), None)
 
 
 _GENERATIONS = itertools.count(1)
@@ -2988,7 +3102,15 @@ def trajectory_scored(row: Any, proof: Any, settling: Optional[bool] = None) -> 
         if per is None:
             per = _TRAJ[task] = OrderedDict()
         if not _settling(row, settling):
-            per[sym] = {"pass1": rec, "runs": [], "current": None}
+            prior = per.get(sym)
+            p1 = prior.get("p1") if prior is not None else None
+            if p1 is None:
+                p1 = OrderedDict()
+            p1.pop(id(row), None)
+            p1[id(row)] = (row, rec)       # pass 1 of this exact object (several rows may share a symbol)
+            while len(p1) > MAX_PASS1_PER_SYMBOL:
+                p1.popitem(last=False)
+            per[sym] = {"pass1": rec, "runs": [], "current": None, "p1": p1}
         else:
             t = per.get(sym)
             if t is None:
@@ -3016,8 +3138,27 @@ def trajectory_run(row: Any, role: Optional[str]) -> None:
         if role is None:
             t["current"] = None
         else:
+            if role == "published":
+                # the run settles this exact object: its own pass 1, never another row's of the same symbol
+                t["pass1"] = _pass1_of(t, row)
             t["runs"].append({"role": str(role), "passes": []})
             t["current"] = len(t["runs"]) - 1
+
+
+MAX_PASS1_PER_SYMBOL = 8
+
+
+def _pass1_of(t: Mapping[str, Any], obj: Any) -> Any:
+    """The pass-1 record of this exact object in a symbol's trajectory. When this object itself was not scored
+    (the engine settles a copy), the symbol's only pass 1 in this task, if it has exactly one; None when
+    several rows of the symbol were scored and none is this object (never another row's)."""
+    p1 = t.get("p1") or {}
+    item = p1.get(id(obj))
+    if item is not None and item[0] is obj:
+        return item[1]
+    if len(p1) == 1:
+        return next(iter(p1.values()))[1]
+    return None
 
 
 def _contributing_recs(task: Any, sym: str, choice: str, run_pass: Optional[int],
@@ -3168,7 +3309,13 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None,
                 st["decision_config_sha256"] = configuration_digest()
             except Exception:
                 st["decision_config_sha256"] = "unavailable"
-            # every pass the published values depend on must be bound too (S7)
+            # every pass the published values depend on must be bound too (S7); a choice that publishes the
+            # object itself depends on that object's own pass 1
+            if str(choice) != CHOICE_SETTLED:
+                per = _TRAJ.get(task)
+                t = per.get(_row_symbol(obj)) if per is not None else None
+                if t is not None:
+                    t["pass1"] = _pass1_of(t, obj)
             recs = _contributing_recs(task, _row_symbol(obj), str(choice), run_pass, st["settle_params"])
             st["contributing_sha256"] = contributing_digest(recs)
             if recs is None or not all(rec[1] and rec[0] == st["decision_config_sha256"] for rec in recs):
@@ -3190,6 +3337,7 @@ def carry_stamp(old: Any, new: Any) -> None:
     try:
         if old is new or not isinstance(new, dict):
             return
+        _drop_pending(new)          # the destination's own earlier stamp never survives a replacement
         task = _current_task()
         if task is None:
             return
@@ -4008,9 +4156,23 @@ def _contributing_events(events: Sequence[Mapping[str, Any]], ev: Mapping[str, A
     if len(run) != max(0, int(k) - 1):
         return None
     first = min((int(e.get("seq") or 0) for e in run), default=int(choice.get("seq") or 0))
+    # pass 1 is the scoring the very object entering settlement carried (recorded when the run started),
+    # never whichever scoring of the symbol happened last
+    entry = None
+    run_symbol = choice.get("symbol")
+    for e in events:
+        if e.get("kind") == "settle_run" and e.get("run") == run_id:
+            entry = e.get("entry_seq")
+            run_symbol = e.get("symbol", run_symbol)
     pass1 = [e for e in events if e.get("kind") == "score" and not e.get("settlement_active")
              and e.get("path") in ("canonical", "canonical_failed", "local_fallback")
-             and int(e.get("seq") or 0) < first]
+             and e.get("symbol") == run_symbol and int(e.get("seq") or 0) < first]
+    if entry is not None:
+        pass1 = [e for e in pass1 if int(e.get("seq") or 0) == int(entry)]
+    elif len(pass1) != 1:
+        # the object entering settlement carried no scoring (a copy) and the symbol's pass 1 is not unique:
+        # never another row's
+        return None
     if not pass1:
         return None
     return [pass1[-1]] + run
