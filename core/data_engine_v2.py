@@ -5165,6 +5165,21 @@ def _pr_span_end(token: Any) -> None:
         _pr_safe(_producer_receipt.span_end, token)
 
 
+def _pr_transform_begin(row: Any) -> Any:
+    """v5.170.0 [V6-RECEIPT]: one of the engine's own synchronous transformations of this scored row begins (no
+    await until _pr_transform_end): its guard now, after any guard it holds that no longer matches it has retired
+    its evidence. None when nothing observes."""
+    if _producer_receipt is None or not _pr_observing():
+        return None
+    return _pr_safe(_producer_receipt.transform_begin, row)
+
+
+def _pr_transform_end(row: Any, before: Any) -> None:
+    """v5.170.0 [V6-RECEIPT]: the transformation ended: the guards this exact object holds advance across it."""
+    if before is not None and _producer_receipt is not None:
+        _pr_safe(_producer_receipt.note_enrichment, row, before)
+
+
 def _pr_safe(fn: Any, *args: Any, **kwargs: Any) -> Any:
     """v5.170.0 [V6-RECEIPT]: one receipt or provenance call. An exception is the instrumentation's own: it
     never reaches the engine's own handlers and never changes a business result (None). It invalidates the
@@ -11067,7 +11082,7 @@ def _apply_phase_dd_enhancements(row: Dict[str, Any]) -> Dict[str, Any]:
 
     # v5.170.0 [V6-RECEIPT]: phase DD may synthesize market_cap and capture provider_rating, observed inputs it
     # does not rescore; the receipt's guards for this exact object advance across it (note_enrichment).
-    _pr_guard = (_pr_safe(_producer_receipt._source_digest, row)
+    _pr_guard = (_pr_safe(_producer_receipt.transform_begin, row)
                  if _producer_receipt is not None and _pr_observing() else None)
     _synthesize_market_cap_if_zero(row)
     _compute_intrinsic_and_upside(row)
@@ -11668,14 +11683,20 @@ def _f7_settle_result(row: Dict[str, Any], v2: bool = True) -> F7SettlementResul
                 cand["intrinsic_value"], cand["upside_pct"] = model_values
             _hidden_aliases = _f7_conf_v2_iterate(cand) if v2 else {}
             _compute_scores_canonical_first(cand)
+            # v5.170.0 [V6-RECEIPT]: the candidate's own transformations after its scoring (alias and raw-model
+            # restoration, phase DD, the end of settlement) advance the guards its scoring left on it.
+            _pr_cand_guard = _pr_transform_begin(cand)
             if _hidden_aliases:
                 cand.update(_hidden_aliases)  # input data: only that re-score skipped them
             if model_values is not None:
                 # The canonical patch rounds its display upside independently;
                 # Phase-II must consume the same witnessed raw tuple as scoring.
                 cand["intrinsic_value"], cand["upside_pct"] = model_values
+            _pr_transform_end(cand, _pr_cand_guard)
             _apply_phase_dd_enhancements(cand)
+            _pr_cand_guard = _pr_transform_begin(cand)
             cand.pop("_f7_settlement_active", None)
+            _pr_transform_end(cand, _pr_cand_guard)
             changed_inputs = [key for key, value in source_input.items() if cand.get(key) != value]
             if changed_inputs:
                 return F7SettlementResult(
@@ -11692,8 +11713,10 @@ def _f7_settle_result(row: Dict[str, Any], v2: bool = True) -> F7SettlementResul
                 stable_row = row if k == 2 else cand
                 final_diff: Tuple[Tuple[str, str, str], ...] = ()
                 if stable_row is not row:
+                    _pr_cand_guard = _pr_transform_begin(stable_row)    # v5.170.0 [V6-RECEIPT]
                     _cap_intrinsic_display(stable_row)
                     _f7_conf_marker_strip(stable_row)
+                    _pr_transform_end(stable_row, _pr_cand_guard)
                     # v5.157.0 [F7-FINAL-TAG]: disclosure only, never a verdict.
                     final_diff = tuple(_f7_settle_diff(frozen_input, stable_row))
                 return F7SettlementResult("stable", stable_row, k, passes_run, first_diff,

@@ -537,6 +537,9 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
     list in slices, a mapping's keys in sorted slices, a set's members merged from sorted runs). The bytes are
     identical, depth rules included; `issues` gets every unreplayable path (for a large container, in key or
     member order rather than insertion order)."""
+    if _capture_refuses(type(value)) and depth < MAX_ENCODE_DEPTH:
+        yield from _canonical_iter(encode_value(value, issues, path, depth))      # refused: never iterated
+        return
     if _type_in(type(value), (bytes, bytearray)) and len(value) > _BYTES_SLICE and depth < MAX_ENCODE_DEPTH:
         # {"$bytes": base64}, the base64 text streamed in slices of whole 3-byte groups
         yield b'{"$bytes":"'
@@ -578,6 +581,13 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
 
 
 _SAFE_KEY_TYPES = (str, int, float, bool, type(None))
+_CAPTURE_REFUSED = (Decimal, datetime, date, bytes, bytearray, set, frozenset)
+
+
+def _capture_refuses(t: Any) -> bool:
+    """In a scorer-input capture (this thread), a type outside the ZQ-26 verify set that the encoding would
+    otherwise tag (exact types only: a subclass is refused on its own path)."""
+    return bool(getattr(_STREAM_STATE, "capture", False)) and any(t is r for r in _CAPTURE_REFUSED)
 
 
 _TYPE_MRO = type.__dict__["__mro__"]
@@ -940,6 +950,13 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
             issues.append(_path + ":depth")
         return {"$unrepresentable": "depth"}
     tv = type(value)
+    if _capture_refuses(tv):
+        # ZQ-26: a scorer input is verified only over the exact built-in containers and JSON scalars (and NumPy's
+        # int64 and float64); a Decimal, date, datetime, byte string or set in it makes the record unreplayable
+        # and the row is refused. Outside a capture (a content digest) these keep their tagged encodings.
+        if issues is not None:
+            issues.append(_path + ":capture:" + _type_name(tv)[:40])
+        return {"$unrepresentable": _type_name(tv)[:60]}
     if tv is dict or tv is _ContentView:
         active = getattr(_STREAM_STATE, "keys", 0)
         if active + len(value) > MAX_STREAMED_KEYS:
@@ -2633,6 +2650,16 @@ class Collector:
         except Exception as exc:
             self._err("invalidate", exc)
 
+    def retire_mismatch(self, row: Any, current: Optional[str]) -> None:
+        """A transformation of this exact object begins and its guard no longer equals the one its lineage was
+        recorded with (the buffer was replaced first): the lineage and choice are dropped, so a later
+        transformation that happens to restore the recorded names can never restore the evidence."""
+        with self._lock:
+            item = _bounded_get(self._lineage, row)
+            if item is not None and (current is None or item[1] != current):
+                self._lineage.pop(id(row), None)
+                self._choices.pop(id(row), None)
+
     def advance_guard(self, row: Any, before: str, after: str) -> None:
         """note_enrichment: this exact object's lineage guard advances across the engine's own enrichment."""
         with self._lock:
@@ -3319,6 +3346,16 @@ _OBSERVED_SCORER_INPUTS: Tuple[str, ...] = (
     "volatility_30d", "volatility_90d", "volume", "volume_ratio", "warnings", "week52_position_pct",
     "week_52_high", "week_52_low", "week_52_position_pct", "yield",
 )
+# Row names the scorer reads through an imported helper (core.financial_units.margin_value reads
+# MARGIN_UNIT_KEY), and the row state a publication's evidence depends on beyond the scorer's inputs: the
+# settlement's confidence-provenance markers (they decide what a settle iterate scores), the raw model basis
+# behind a capped displayed intrinsic value, and the scored fields themselves. A buffer whose state differs
+# here was not produced by the evidence it would otherwise carry. The transient in-settlement flag is not a
+# guarded name: the stamp records it at scoring (settlement_active, never a pass 1), and what it changes in a
+# scoring is the derived-confidence marker, which is guarded.
+_GUARDED_STATE: Tuple[str, ...] = (
+    "_margin_unit_basis", "_f7_conf_derived", "_f7_conf_synthetic", "_intrinsic_display_basis",
+) + SCORED_FIELDS
 _SOURCE_FIELDS_CACHE: Dict[int, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {}
 
 
@@ -3331,7 +3368,7 @@ def _source_fields() -> Tuple[str, ...]:
     hit = _SOURCE_FIELDS_CACHE.get(id(base))
     if hit is not None and hit[0] is base:
         return hit[1]
-    merged = tuple(sorted({k for k in base + _OBSERVED_SCORER_INPUTS if type(k) is str}))
+    merged = tuple(sorted({k for k in base + _OBSERVED_SCORER_INPUTS + _GUARDED_STATE if type(k) is str}))
     _SOURCE_FIELDS_CACHE.clear()
     _SOURCE_FIELDS_CACHE[id(base)] = (base, merged)
     return merged
@@ -3345,12 +3382,17 @@ _GUARD_TEXT_SLICE = 16 * 1024
 _GUARD_BYTES_SLICE = 64 * 1024
 
 
-def _guard_parts(value: Any, depth: int = 0) -> Any:
+def _guard_parts(value: Any, depth: int = 0, held: Optional[List[int]] = None) -> Any:
     """A value's guard form in parts: a type tag, then its content, every text and byte value streamed in
     slices (M1: a long field is never copied whole, whatever its size). Exact built-in containers and scalars
     are read directly; any other value goes through the capture's own encoding (which never runs application
-    code) and raises _Unguardable when a capture could not replay it. The form is internal: it is compared
-    only with another guard."""
+    code) and raises _Unguardable when a capture could not replay it. A mapping's sorted name list is held
+    while its entries stream, so a mapping and the mappings enclosing it share one MAX_STREAMED_KEYS budget
+    (`held`), the capture's own rule: nested mappings never hold more names than one capture could (M1), and
+    a value past the budget leaves the row without a guard. The form is internal: it is compared only with
+    another guard."""
+    if held is None:
+        held = [0]
     tv = type(value)
     if value is None:
         yield b"N"
@@ -3375,20 +3417,26 @@ def _guard_parts(value: Any, depth: int = 0) -> Any:
             raise _Unguardable("depth")
         yield (b"l" if tv is list else b"t") + b"%d[" % len(value)
         for item in value:
-            yield from _guard_parts(item, depth + 1)
+            yield from _guard_parts(item, depth + 1, held)
         yield b"]"
     elif tv is dict:
-        if depth >= MAX_ENCODE_DEPTH or len(value) > MAX_STREAMED_KEYS:
+        size = dict.__len__(value)
+        if depth >= MAX_ENCODE_DEPTH or held[0] + size > MAX_STREAMED_KEYS:
             raise _Unguardable("mapping")
-        keys = list(dict.keys(value))
-        if any(type(k) is not str for k in keys):
-            raise _Unguardable("key")
-        keys.sort()
-        yield b"d%d{" % len(keys)
-        for k in keys:
-            yield from _guard_parts(k, depth + 1)
-            yield from _guard_parts(dict.__getitem__(value, k), depth + 1)
-        yield b"}"
+        held[0] += size
+        try:
+            keys = list(dict.keys(value))
+            if any(type(k) is not str for k in keys):
+                raise _Unguardable("key")
+            keys.sort()
+            yield b"d%d{" % len(keys)
+            for k in keys:
+                yield from _guard_parts(k, depth + 1, held)
+                yield from _guard_parts(dict.__getitem__(value, k), depth + 1, held)
+            yield b"}"
+            del keys
+        finally:
+            held[0] -= size
     else:
         # any other value (a Decimal, a date, a NumPy scalar ...) in the capture's own encoding, under its own
         # replay rules: a value a capture could not replay leaves the row without a guard
@@ -3472,6 +3520,53 @@ def _advance_guard(obj: Any, before: str, after: str) -> None:
                     _SIDE[key] = (entry[0], entry[1], after)
 
 
+_RETIRED_OWNER = "retired"            # a run owner guard no digest equals
+
+
+def _retire_mismatched(obj: Any, now: Optional[str]) -> None:
+    """At the entry of one of the engine's own transformations of this exact object: every guard it holds that
+    no longer equals the object's current guard `now` (the buffer was replaced, or can no longer be guarded)
+    retires its evidence: the request's lineage and choice, every task's pending stamp for it, its settlement-run
+    ownership, and the stamps bound to cache generations that store it. A transformation then advances only
+    evidence that described the object as it entered, and can never restore evidence by reproducing the
+    recorded names (ZQ-26 C: false verification). Retiring one too many only makes a row unverifiable."""
+    for collector in _observers():
+        collector.retire_mismatch(obj, now)
+    with _PENDING_LOCK:
+        for pending in list(_PENDING.values()):
+            item = pending.get(id(obj))
+            if item is not None and item[0] is obj and (now is None or item[2] != now):
+                pending.pop(id(obj), None)
+        for per in list(_TRAJ.values()):
+            for t in per.values():
+                for run in t.get("runs") or ():
+                    owner = run.get("owner")
+                    if type(owner) is tuple and len(owner) == 2 and owner[0] == id(obj) \
+                            and (now is None or owner[1] != now):
+                        run["owner"] = (id(obj), _RETIRED_OWNER)
+        keys = list(_BOUND.get(id(obj), ()))
+    if keys:
+        with _SIDE_LOCK:
+            for key in keys:
+                entry = _SIDE.get(key)
+                if entry is not None and (now is None or entry[2] != now):
+                    _SIDE.pop(key, None)
+
+
+def transform_begin(row: Any) -> Optional[str]:
+    """One of the engine's own synchronous transformations of a scored row begins (phase DD): the row's guard
+    now, which note_enrichment needs at the end, after every guard the row holds that no longer matches it has
+    retired its evidence (_retire_mismatched). Never raises (None: no advancement; a failure poisons)."""
+    try:
+        now = _source_digest(row)
+        _retire_mismatched(row, now)
+        return now
+    except Exception as exc:
+        _count("transform_failed:" + _fail_class(exc))
+        poison()
+        return None
+
+
 def note_enrichment(row: Any, before: Optional[str]) -> None:
     """The engine's own synchronous enrichment of a scored row (phase DD: a synthesized market cap, a captured
     provider rating, regenerated forecasts) changed guarded names it does not rescore: the guards this exact
@@ -3499,7 +3594,9 @@ def span_begin(*rows: Any) -> Any:
         items: List[List[Any]] = []
         for row in rows:
             if row is not None and not any(item[0] is row for item in items):
-                items.append([row, _source_digest(row)])
+                now = _source_digest(row)
+                _retire_mismatched(row, now)
+                items.append([row, now])
         return _GUARD_SPAN.set(items)
     except Exception as exc:
         _count("span_failed:" + _fail_class(exc))
@@ -3512,7 +3609,9 @@ def span_add(row: Any) -> None:
     try:
         items = _GUARD_SPAN.get()
         if items is not None and row is not None and not any(item[0] is row for item in items):
-            items.append([row, _source_digest(row)])
+            now = _source_digest(row)
+            _retire_mismatched(row, now)
+            items.append([row, now])
     except Exception as exc:
         _count("span_failed:" + _fail_class(exc))
         poison()
@@ -4200,11 +4299,35 @@ def _plain_json(obj: Any) -> Any:
         return str(obj)[:MAX_TEXT]
 
 
+_NON_SPACE = re.compile(r"\S")       # str.strip's whitespace (the same Unicode table), searched in place
+
+
 def _warning_parts(value: Any) -> List[str]:
-    if not isinstance(value, str) or not value.strip():
+    """The first MAX_WARNING_PARTS non-blank ';' parts of a warnings text, each stripped and cut to 200
+    characters: the same list as splitting and stripping the whole text, found incrementally (M1: no part
+    longer than 200 characters and no list of every part is ever built, and the scan stops at the limit)."""
+    if not isinstance(value, str):
         return []
-    parts = [p.strip()[:200] for p in value.split(";") if p.strip()]
-    return parts[:MAX_WARNING_PARTS]
+    parts: List[str] = []
+    n = str.__len__(value)
+    pos = 0
+    while len(parts) < MAX_WARNING_PARTS:
+        end = str.find(value, ";", pos)
+        if end < 0:
+            end = n
+        first = _NON_SPACE.search(value, pos, end)
+        if first is not None:
+            start = first.start()
+            if end - start <= 200:
+                parts.append(str.rstrip(str.__getitem__(value, slice(start, end))))
+            elif _NON_SPACE.search(value, start + 200, end) is not None:
+                parts.append(str.__getitem__(value, slice(start, start + 200)))
+            else:
+                parts.append(str.rstrip(str.__getitem__(value, slice(start, start + 200))))
+        if end >= n:
+            break
+        pos = end + 1
+    return parts
 
 
 def _e3(row: Mapping[str, Any]) -> Dict[str, Any]:

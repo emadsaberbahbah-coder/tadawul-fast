@@ -196,13 +196,19 @@ def test_repeatable_winning_reads(receipts_on, n):
     assert rc["coverage"]["scorer_verifiable"] and row["evidence_seq"] == serves[-1]["seq"]
 
 
-@pytest.mark.parametrize("replacement", [Decimal("10000000000"), {"$decimal": "10000000000"}, 1234567890.])
+# Review of fd2d0d94 (ZQ-26, P1-7; fixture change approved by ChatGPT): a Decimal scorer input is outside the verify set,
+# so the stored row is an exact float and a converted publication (equal by value, another type) never verifies;
+# the exact float is the positive control, and a Decimal original is refused whatever is published.
+@pytest.mark.parametrize("original,replacement", [
+    (10000000000., Decimal("10000000000")), (10000000000., {"$decimal": "10000000000"}),
+    (10000000000., 1234567890.), (10000000000., 10000000000.),
+    (Decimal("10000000000"), Decimal("10000000000")),
+])
 @pytest.mark.parametrize("projection", ["plain", "overlay"])
-def test_conversion_keeps_types(receipts_on, replacement, projection):
+def test_conversion_keeps_types(receipts_on, original, replacement, projection):
     engine = prepare(receipts_on)
     body = batch()
     syms = body["symbols"]
-    original = Decimal("10000000000")
     engine._provider_profile_key = lambda: "stamped"
 
     async def write():
@@ -214,7 +220,7 @@ def test_conversion_keeps_types(receipts_on, replacement, projection):
 
     async def root():
         live = (await engine.get_enriched_quotes(syms, PAGE))[0]
-        assert isinstance(live["market_cap"], Decimal)
+        assert type(live["market_cap"]) is type(original)
 
         class Overlay(dict):
             def __getitem__(self, key):
@@ -228,7 +234,8 @@ def test_conversion_keeps_types(receipts_on, replacement, projection):
     out = call(body)
     rc = signed(out)
     assert out['row_objects'][0].get('market_cap') == replacement
-    assert rc['coverage']['scorer_verifiable'] == (original == replacement)
+    assert rc['coverage']['scorer_verifiable'] == (type(original) is float and type(replacement) is float
+                                                   and original == replacement)
 
 
 @pytest.mark.parametrize("method", ["set", "reset", "get"])

@@ -238,23 +238,30 @@ def test_consumed_mode_before_score(receipts_on, opted, change):
 
 
 @pytest.mark.parametrize("opted", [False, True])
-@pytest.mark.parametrize("kind", [bytes, bytearray])
+@pytest.mark.parametrize("kind", [bytes, bytearray, list])
 @pytest.mark.parametrize("offset,size", [(-1, 250001), (0, 100), (0, 250001), (1, 250001)])
 def test_binary_depth_matches_reference_encoder(receipts_on, opted, kind, offset, size):
+    # Review of fd2d0d94 (ZQ-26, P1-7; fixture change approved by ChatGPT): outside a scorer capture the tagged byte
+    # encoding and its depth rule are unchanged (the reference encoder); inside a capture a byte string is outside
+    # the verify set, so the row is refused at any depth. A list of exact floats is the positive control.
     mp = receipts_on
-    note = kind(b"x" * size)
+    note = [1.5] * min(size, 1000) if kind is list else kind(b"x" * size)
     # provider_note is the first level below the scorer input.
     for _ in range(pr.MAX_ENCODE_DEPTH + offset - 1):
         note = {"next": note}
     issues = []
     pr.encode_value({"provider_note": note}, issues)
     assert bool(issues) == (offset >= 0)
+    captured = []
+    with pr._capturing():
+        pr.encode_value({"provider_note": note}, captured)
+    assert bool(captured) == (offset >= 0 or kind is not list)
     note_engine(mp, {batch()["symbols"][0]: note})
     cold = call(batch()) if opted else t.engine_call(batch())
     warm = call(batch(), 2)
     assert business(cold) == business(warm) and business(cold)[0] is not None
     for out in ((cold, warm) if opted else (warm,)):
-        assert signed(out)["coverage"]["scorer_verifiable"] == (not issues)
+        assert signed(out)["coverage"]["scorer_verifiable"] == (not captured)
 
 
 @pytest.mark.parametrize("opted", [True, False])
