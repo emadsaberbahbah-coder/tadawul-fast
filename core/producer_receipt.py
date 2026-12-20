@@ -165,6 +165,8 @@ MAX_PACKED_EVIDENCE_BYTES = (MAX_RECEIPT_BYTES * 3) // 4
 MAX_EVIDENCE_DECODED_BYTES = 16 * 1024 * 1024   # verifier's decompression ceiling
 MAX_ENCODE_DEPTH = 16
 MAX_KEY_CONVERSIONS = 4096                      # mapping keys that are not strings, per mapping (M1)
+MAX_STREAMED_KEYS = 262144                      # entries of one mapping encoded in sorted order (M1: the sorted
+                                                # name list is its one copy, about 2 MiB at this bound)
 MAX_SET_MEMBER_BYTES = 256 * 1024               # a set member's estimated encoding (larger: set refused, M1)
 MAX_SUPPLY_SNAPSHOTS = 4096                     # served or derived rows held while a request runs
 MAX_SUPPLY_PER_SYMBOL = 16
@@ -565,8 +567,9 @@ def _mapping_key_plan(value: Mapping, issues: Optional[List[str]], path: str) ->
 
 
 def _encoded_mapping_iter(value: Mapping, issues: List[str], path: str, depth: int) -> Any:
-    """A large mapping's encoding, keys in sorted slices: the sorted key list is the only copy (M1)."""
-    if _too_many_key_conversions(value):
+    """A large mapping's encoding, keys in sorted slices: the sorted key list is the only copy (M1). Past
+    MAX_STREAMED_KEYS entries, or MAX_KEY_CONVERSIONS converted keys, it is encode_value's marker."""
+    if len(value) > MAX_STREAMED_KEYS or _too_many_key_conversions(value):
         yield from _canonical_iter(encode_value(value, issues, path, depth))
         return
     conv = _mapping_key_plan(value, issues, path)
@@ -717,7 +720,8 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     {"$unrepresentable": "set_member" | "set_size"} (M1: its sort keys are never built). A dict key that is not a string,
     a value of another type, or nesting deeper than MAX_ENCODE_DEPTH is written as {"$unrepresentable": type}
     and its path is added to issues (the record is then not replayable); so is a mapping with more than
-    MAX_KEY_CONVERSIONS keys that are not strings ({"$unrepresentable": "keys"})."""
+    MAX_STREAMED_KEYS entries ({"$unrepresentable": "size"}, M1: its sorted name list is never built) or with
+    more than MAX_KEY_CONVERSIONS keys that are not strings ({"$unrepresentable": "keys"})."""
     if value is None or isinstance(value, (bool, str)):
         return value
     if isinstance(value, int):
@@ -729,6 +733,10 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
             issues.append(_path + ":depth")
         return {"$unrepresentable": "depth"}
     if isinstance(value, Mapping):
+        if len(value) > MAX_STREAMED_KEYS:
+            if issues is not None:
+                issues.append(_path + ":size")
+            return {"$unrepresentable": "size"}
         if _too_many_key_conversions(value):
             if issues is not None:
                 issues.append(_path + ":keys")
@@ -1284,25 +1292,32 @@ def scored_fields(row: Any) -> Dict[str, Any]:
 
 
 def _same_identity(published: Mapping[str, Any], recorded: Any) -> bool:
-    """The published row's identity fields (its price) equal what the evidence recorded for its candidate."""
-    if not published:
-        return True
-    if not isinstance(recorded, Mapping):
+    """The published row's identity fields (its price) equal what the evidence recorded for its candidate, in
+    both directions: a field present on one side only (a price published empty, or removed, against a recorded
+    price) is a difference, and values compare by type and exact value."""
+    recorded = recorded if isinstance(recorded, Mapping) else {}
+    return _typed_mapping_equal(published or {}, recorded)
+
+
+def _typed_mapping_equal(a: Any, b: Any) -> bool:
+    """Two mappings with the same keys and typed-equal values (_typed_equal)."""
+    if not isinstance(a, Mapping) or not isinstance(b, Mapping) or len(a) != len(b):
         return False
-    for key, value in published.items():
-        if key not in recorded or not _typed_equal(value, recorded.get(key)):
+    for key, value in a.items():
+        if key not in b or not _typed_equal(value, b.get(key)):
             return False
     return True
 
 
 def _typed_equal(a: Any, b: Any) -> bool:
-    """Equal values of the same JSON kind: a number equals a number of equal value (int or float), never text
-    or a boolean; text equals text; a boolean equals a boolean; None equals None."""
+    """Equal values of the same JSON kind: a number equals a number of exactly equal value (int or float, no
+    rounding: 2**53 + 1 never equals 2**53), never text or a boolean; text equals text; a boolean equals a
+    boolean; None equals None."""
     numeric = (int, float)
     if isinstance(a, bool) or isinstance(b, bool):
         return isinstance(a, bool) and isinstance(b, bool) and a == b
     if isinstance(a, numeric) and isinstance(b, numeric):
-        return float(a) == float(b)
+        return a == b                   # exact: int and float compare by value, without rounding to a float
     if isinstance(a, numeric) or isinstance(b, numeric):
         return False
     if isinstance(a, str) or isinstance(b, str):
@@ -1481,14 +1496,25 @@ _SUPPLY_EXEMPT = frozenset({"last_updated_utc", "last_updated_riyadh"})
 _DENIED = frozenset((-1,))          # a lineage no serve has: never admissible (denied or truncated provenance)
 
 
+_INCOMPLETE_DIGESTS = itertools.count(1)
+
+
 def row_content_digest(row: Mapping[str, Any]) -> str:
     """A row's content as one digest, taken when it is held: canonical and type-preserving (True, 1 and 1.0
     differ), every nested value by value, timestamps aside; streamed, so its memory is bounded (M1). A later
-    change to the row, in place or by replacement, gives another digest."""
+    change to the row, in place or by replacement, gives another digest. A row the encoding cannot represent
+    completely (nesting past MAX_ENCODE_DEPTH, a mapping past MAX_STREAMED_KEYS, a key that is not text, a
+    value of an unknown type, a refused set) gets a digest that equals no other, not even its own next one:
+    such a row can never be matched, by its object or by its content."""
     body = _ContentView(row)
+    issues: List[str] = []
     if _fits(body):
-        return sha256_hex(canonical_bytes(encode_value(dict(body.items()), [])))
-    return _digest_parts(_encoded_iter(body, []), 0)[0]
+        value = sha256_hex(canonical_bytes(encode_value(dict(body.items()), issues)))
+    else:
+        value = _digest_parts(_encoded_iter(body, issues), 0)[0]
+    if issues:
+        return "incomplete:%d" % next(_INCOMPLETE_DIGESTS)
+    return value
 
 
 class _ContentView(Mapping):
@@ -1868,9 +1894,10 @@ class Collector:
     def _hold(self, row: Any, lineage: frozenset, candidate: Optional[str] = None,
               digest_now: Optional[str] = None) -> None:
         """Hold a row (served, carried, derived, or denied) with its lineage: by the object (kept alive while the
-        request runs, so its identity cannot be reused; a later hold of the same object replaces it) and by
-        its content digest taken now. Nothing is dropped silently: past a bound, provenance is marked
-        truncated, and content matching then fails closed."""
+        request runs, so its identity cannot be reused; a later hold of the same object adds to its lineage,
+        so a reused dict keeps every read it came from, and a denial is never lost) and by its content digest
+        taken now. Nothing is dropped silently: past a bound, provenance is marked truncated, and content
+        matching then fails closed."""
         if not isinstance(row, Mapping) or not lineage:
             return
         if digest_now is None:
@@ -1879,16 +1906,24 @@ class Collector:
         with self._lock:
             if self.closed:
                 return
+            prior = self._supplied.get(id(row))
+            if prior is not None and prior[0] is row:
+                # the same object held again (one dict reused across reads): it keeps every origin it had, a
+                # denial included, and takes the latest content; recorded even past the bound (the object
+                # already has its entry)
+                lineage = frozenset(lineage) | prior[2]
+                self._supplied[id(row)] = (row, digest_now, lineage, prior[3] if cand is None else cand)
             if self._supplied_n >= MAX_SUPPLY_SNAPSHOTS:
-                self._supply_overflow = True
+                self._supply_overflow = True    # content matching fails closed from now on
                 return
-            self._supplied[id(row)] = (row, digest_now, frozenset(lineage), cand)
+            self._supplied_n += 1
+            if prior is None or prior[0] is not row:
+                self._supplied[id(row)] = (row, digest_now, frozenset(lineage), cand)
             held = self._supplied_content.setdefault(digest_now, [])
             if len(held) < MAX_SUPPLY_PER_SYMBOL:
                 held.append((frozenset(lineage), cand))
             else:
                 self._content_overflow.add(digest_now)
-            self._supplied_n += 1
 
     def note_served(self, row: Any, seq: int) -> None:
         """The engine served this row in serve event `seq`: the root of its lineage."""
@@ -1964,15 +1999,15 @@ class Collector:
         return self._bind(((row, row_symbols(row)) for row in _rows_of(rows)), final, candidate)
 
     def bind_rows(self, pairs: Any, final: bool = False, candidate: Optional[str] = None) -> Dict[str, frozenset]:
-        """Rows a route received as (source object, extracted row) pairs: each row is bound by its source object
-        when the extraction kept the source's content, otherwise by its own content."""
+        """Rows a route received as (source object, extracted row) pairs, the source captured by the extraction
+        itself: each row is bound by the object it was made from (that object's lineage, or its own content
+        when it is not held), whatever the extraction added (a symbol from a map key); a row with no source
+        (synthesized from a symbol, or from a matrix) by its own content."""
         entries = []
         for source, row in pairs:
             if not isinstance(row, Mapping):
                 continue
-            target = source if isinstance(source, Mapping) and \
-                row_content_digest(row) == row_content_digest(source) else row
-            entries.append((target, row_symbols(row)))
+            entries.append((source if isinstance(source, Mapping) else row, row_symbols(row)))
         return self._bind(entries, final, candidate)
 
     def bind_published(self, key: Any, source: Any, row: Any, candidate: Optional[str] = None) -> None:
@@ -2438,7 +2473,7 @@ def cache_written(cache_key: str, value: Any) -> Optional[int]:
                 item = pending.pop(id(value), None) if pending else None
             if item is not None and item[0] is value and not _task_poisoned(task):
                 st = item[1]
-                if st.get("scored") != scored_fields(value):
+                if not _typed_mapping_equal(st.get("scored"), scored_fields(value)):
                     _count("stamp_stale_at_write")
                     st = None
             with _PENDING_LOCK:
@@ -2979,9 +3014,18 @@ def _evidence_identity(kind: str, ev: Mapping[str, Any], serve: Optional[Mapping
                    serve.get("decision_config_sha256"), contributing, serve.get("settle_params"), conflicts])
 
 
+def _serve_origin(item: Tuple[str, str, Mapping[str, Any], Mapping[str, Any]]) -> Tuple[Any, ...]:
+    """Where a serve's row came from: the cache entry generation it was written to or read from (a fresh
+    scoring and a later hit of the generation it wrote are one origin), else the scoring itself."""
+    _kind, _ident, ev, serve = item
+    if serve.get("generation") is not None:
+        return ("generation", serve.get("cache_key_sha256"), int(serve.get("generation")))
+    return ("event", int((ev if _kind == "score" else serve).get("seq") or 0))
+
+
 def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[str, Any]], scorer_sha: Any,
-              config_sha: Any, effective: Optional[Mapping[str, Any]] = None
-              ) -> Tuple[str, List[str], List[int], Optional[int]]:
+              config_sha: Any, effective: Optional[Mapping[str, Any]] = None,
+              lineage: Optional[frozenset] = None) -> Tuple[str, List[str], List[int], Optional[int]]:
     """(classification, conflicts, event seqs, seq of the evidence it resolved to) for one published row.
 
     The winning score resolves uniquely (identity-test amendment A5), bound to what was actually served: each
@@ -2990,7 +3034,9 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
     lineage (fresh) or the stamp of the cache generation actually returned (hit, join). Every serve must
     name the same evidence; a serve without evidence, or two different items, leaves the row unresolved. The
     published row must then equal that evidence in its scored fields and its price. Values alone never select
-    evidence."""
+    evidence. With the publication's `lineage`, the evidence reported is the serve the published row came
+    from (two cache generations with equal evidence are told apart by which one was returned); a lineage that
+    names serves of different generations or scorings is ambiguous."""
     seqs = [int(e.get("seq") or 0) for e in events]
     conflicts: List[str] = []
     provider = str(row.get("data_provider") or "").strip().lower()
@@ -3030,7 +3076,15 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
         return "unresolved", ["no_evidence"], seqs, None
     if any(item is None for item in items) or len({item[1] for item in items if item is not None}) > 1:
         return "unresolved", ["ambiguous_serves"], seqs, None
-    kind, _ident, ev, serve = next(item for item in items if item is not None)
+    present = [item for item in items if item is not None]
+    if lineage:
+        named = [item for item in present if int(item[3].get("seq") or 0) in lineage]
+        if named:
+            origins = {_serve_origin(item) for item in named}
+            if len(origins) > 1:
+                return "unresolved", ["ambiguous_serves"], seqs, None
+            present = named
+    kind, _ident, ev, serve = present[0]
     if kind == "score":
         if not (_same_scored(published, ev.get("written")) and _same_identity(identity, ev.get("identity"))):
             return "unresolved", ["published_differs_from_evidence"], seqs, None
@@ -3331,7 +3385,7 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         sym = _row_symbol(row)
         cls, conflicts, seqs, evidence_seq = _classify(row, selection.get("dispatch"), by_symbol.get(sym, []),
                                                        scorer.get("sha256"), config.get("sha256"),
-                                                       config.get("effective"))
+                                                       config.get("effective"), published_lineage.get(sym))
         if config_unreadable and cls in ("scored_here", "cached_stamped"):
             cls, conflicts, evidence_seq = "unresolved", list(conflicts) + ["configuration_unreadable"], None
         if collector.instrumentation_failed and cls in ("scored_here", "cached_stamped"):

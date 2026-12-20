@@ -307,3 +307,20 @@ ChatGPT's twelfth regression file is added unchanged as `tests/test_v6_receipt_r
 | 7 | M1: `row_content_digest` built a copy of the row to drop timestamps, which doubled peak memory on a 180,000-key row | The digest reads the row through `_ContentView`, a read-only view without the two timestamp fields; it encodes one shot when the row fits and streams otherwise. Peak memory at serve stays under 8 MiB for that row |
 
 The withdraw helper also empties the new truncation state. No merge, deployment or activation follows from this revision.
+
+## 19. Revision after ChatGPT's thirteenth review (HOLD at `686f603b`)
+
+The earlier review conversation stopped displaying replies (a content notice replaced them), so this review ran in a new conversation in the same ChatGPT project. ChatGPT confirmed CI green at `686f603b` (878 passed in the receipt step, the 300-request M1 test passed). Its thirteenth regression file is added unchanged as `tests/test_v6_receipt_review_686f603b.py` (SHA-256 `6e573661…21f3`, 32 tests, final newline kept). All thirteen review files pass.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: wrong cache generation reported. Two stamped reads with equal evidence but different generations reported the first, even when the second supplied the published row | `_classify` receives the publication's lineage and reports the serve the published row came from. A fresh scoring and a hit of the generation it wrote are one origin; a lineage naming serves of different generations or scorings is `ambiguous_serves` |
+| 2 | P1: proxy source substitution. The receipt read the payload a second time (a changing payload gave it another row), and a symbol inserted from a map key made the row bind by content | The extraction records, during its one read, the object each returned row was made from (`_RC_EXTRACT_SOURCES`, set only for opted-in requests; the last step that returns rows names their sources). The second traversal (`_receipt_row_sources`) is removed. `bind_rows` binds each row by its recorded source object, whatever the extraction added; a row without a source (synthesized from a symbol, or from a matrix) by its own content |
+| 3 | P1: shared object attribution. One dict reused across a rejected unstamped read and a stamped winning read took only the later origin; past 4,096 holds a later denial was not recorded | A second hold of the same object adds to its lineage, so it keeps every read it came from and a denial is never lost. That update is recorded even past the bound; past the bound, content matching stays denied |
+| 4 | P1: missing published price accepted. A recorded price still verified after the published price became empty or was removed | `_same_identity` compares in both directions: a field on one side only is a difference, and values compare by type and exact value |
+| 5 | P1: incomplete nested content. A change past the encoding depth stayed verifiable in both encoding paths | `row_content_digest` gives a row the encoding cannot represent completely (depth, size, key type, unknown type, refused set) a digest that equals no other, not even its own next one: the row can never be matched, by object or by content |
+| 6 | P2: `_typed_equal` rounded integers above 2**53 | Numbers compare exactly (`a == b` after booleans are handled) |
+| 7 | P2: the cache write bound a stamp by plain equality (`1.0` matched `True`) | `cache_written` uses the typed comparison (`_typed_mapping_equal`) |
+| 8 | P2: M1 stress. A one-million-key row took 8.82 MiB for its sorted name list | A mapping past `MAX_STREAMED_KEYS` (262,144 entries) is written as `{"$unrepresentable": "size"}` in both encoding paths and recorded as an issue, so its name list is never built and such a row never verifies |
+
+The instrument path keeps its earlier rule (bound by the source object only when the converted row has the source's content), which an earlier review's regression cases require. No merge, deployment or activation follows from this revision.

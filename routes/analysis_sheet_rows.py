@@ -351,6 +351,7 @@ Co-deployment matrix (Wave 2A + Wave 3)
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import copy
 import importlib
 import inspect
@@ -2032,18 +2033,38 @@ def _extract_contract_from_payload(payload: Any, depth: int = 0) -> Tuple[List[s
     return [], []
 
 
+# [V6-RECEIPT] opted-in requests only: while set, each extraction step that returns rows records the object
+# each row was made from (None for a row it synthesizes), so the receipt binds exactly the rows extracted,
+# from the one read the extraction made. Unset (None) for every other request: nothing is recorded.
+_RC_EXTRACT_SOURCES: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars.ContextVar(
+    "tfb_receipt_extract_sources", default=None)
+
+
+def _rc_note_sources(sources: List[Any]) -> None:
+    """[V6-RECEIPT] The sources of the rows this extraction step returns (the last step that returns rows is
+    the one whose rows the extraction returns)."""
+    holder = _RC_EXTRACT_SOURCES.get()
+    if holder is not None:
+        holder[:] = [sources]
+
+
 def _rows_from_index_map(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
     if not payload or not all(str(k).isdigit() for k in payload.keys()):
         return []
     out: List[Dict[str, Any]] = []
+    sources: List[Any] = []
     for k in sorted(payload.keys(), key=lambda x: int(str(x))):
         v = payload[k]
         if isinstance(v, Mapping):
             out.append(dict(v))
+            sources.append(v)
         else:
             s = _strip(v)
             if s:
                 out.append({"symbol": s})
+                sources.append(None)
+    if out:
+        _rc_note_sources(sources)
     return out
 
 
@@ -2069,7 +2090,11 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
         if not payload:
             return []
         if all(isinstance(x, dict) for x in payload):
-            return [_to_plain_dict(r) for r in payload]
+            if _RC_EXTRACT_SOURCES.get() is None:
+                return [_to_plain_dict(r) for r in payload]
+            read = list(payload)
+            _rc_note_sources(read)
+            return [_to_plain_dict(r) for r in read]
         if payload and isinstance(payload[0], (list, tuple)):
             return []
         out: List[Dict[str, Any]] = []
@@ -2077,11 +2102,17 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
             s = _strip(item)
             if s:
                 out.append({"symbol": s})
+        if out:
+            _rc_note_sources([None] * len(out))
         return out
     if not isinstance(payload, Mapping):
         d = _to_plain_dict(payload)
-        return [d] if _looks_like_explicit_row_dict(d) else []
+        if _looks_like_explicit_row_dict(d):
+            _rc_note_sources([payload])
+            return [d]
+        return []
     if _looks_like_explicit_row_dict(payload):
+        _rc_note_sources([payload])
         return [dict(payload)]
 
     index_rows = _rows_from_index_map(payload)
@@ -2090,6 +2121,7 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
 
     maybe_symbol_map = True
     rows_from_symbol_map: List[Dict[str, Any]] = []
+    map_sources: List[Any] = []
     for k, v in payload.items():
         if _is_meta_wrapper_key(k):
             continue
@@ -2100,7 +2132,9 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
         if not row.get("symbol"):
             row["symbol"] = _strip(k)
         rows_from_symbol_map.append(row)
+        map_sources.append(v)
     if maybe_symbol_map and rows_from_symbol_map:
+        _rc_note_sources(map_sources)
         return rows_from_symbol_map
 
     if page:
@@ -2400,14 +2434,21 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     _rc_dup = _receipt_attempt_collector()
     if _rc_dup is not None:
         _receipt_guard(_rc_dup, _receipt_mark_maps, _rc_dup, ext)
-    rows = _extract_rows_like(ext, page=page)
+    _rc_sources: Optional[List[Any]] = [] if _rc_dup is not None else None
+    _rc_token = _RC_EXTRACT_SOURCES.set(_rc_sources) if _rc_sources is not None else None
+    try:
+        rows = _extract_rows_like(ext, page=page)
+    finally:
+        if _rc_token is not None:
+            _RC_EXTRACT_SOURCES.reset(_rc_token)
     matrix = _extract_matrix_like(ext, page=page)
     if not rows and matrix:
         rows = _rows_from_matrix(matrix, ks)
+        _rc_sources = None                     # rows built from a matrix: bound by their own content
     if _rc_dup is not None:
         _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, rows)
-        _receipt_guard(_rc_dup, _receipt_check_supply, _rc_dup, ext, rows,
-                       (meta_extra or {}).get("best_source") if isinstance(meta_extra, Mapping) else None, page)
+        _receipt_guard(_rc_dup, _receipt_check_supply, _rc_dup, _rc_sources[0] if _rc_sources else None, rows,
+                       (meta_extra or {}).get("best_source") if isinstance(meta_extra, Mapping) else None)
 
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
     if page == _TOP10_PAGE:
@@ -2886,70 +2927,11 @@ def _receipt_mark_maps(collector: Any, payload: Any) -> None:
         collector.mark_ambiguous(found)
 
 
-def _receipt_row_sources(payload: Any, depth: int = 0, page: str = "") -> Optional[List[Any]]:
-    """[V6-RECEIPT] The object each row _extract_rows_like returns was read from, in its order (None for a row
-    it synthesizes): the same branch decisions with the same predicates, without converting anything. None
-    when the branch cannot be followed without converting an object (the rows are then bound by content)."""
-    if payload is None or depth > 8:
-        return []
-    if isinstance(payload, list):
-        if not payload:
-            return []
-        if all(isinstance(x, dict) for x in payload):
-            return list(payload)
-        if payload and isinstance(payload[0], (list, tuple)):
-            return []
-        return [None for item in payload if _strip(item)]
-    if not isinstance(payload, Mapping):
-        return None
-    if _looks_like_explicit_row_dict(payload):
-        return [payload]
-    if payload and all(str(k).isdigit() for k in payload.keys()):
-        out: List[Any] = []
-        for k in sorted(payload.keys(), key=lambda x: int(str(x))):
-            v = payload[k]
-            if isinstance(v, Mapping):
-                out.append(v)
-            elif _strip(v):
-                out.append(None)
-        if out:
-            return out
-    maybe_symbol_map = True
-    sources: List[Any] = []
-    for k, v in payload.items():
-        if _is_meta_wrapper_key(k):
-            continue
-        if not isinstance(v, Mapping) or not _looks_like_symbol_token(k):
-            maybe_symbol_map = False
-            break
-        sources.append(v)
-    if maybe_symbol_map and sources:
-        return sources
-    children: List[Any] = []
-    if page:
-        children.extend(payload.get(alias) for alias in _page_aliases(page))
-    children.extend(payload.get(name) for name in (
-        "row_objects", "rowObjects", "rows", "data", "items", "records", "quotes", "recommendations",
-        "results", "sheet_rows", "sheetRows", "page_rows", "pageRows", "sheet_payload", "sheetPayload",
-        "sheet_result", "sheetResult", "dataset", "value", "content", "body", "payload", "result",
-        "response", "output",
-    ))
-    children.extend(v for k, v in payload.items() if not _is_meta_wrapper_key(k) and isinstance(v, (Mapping, list)))
-    for child in children:
-        if isinstance(child, (Mapping, list)):
-            found = _receipt_row_sources(child, depth + 1, page)
-            if found is None or found:
-                return found
-    return []
-
-
-def _receipt_check_supply(collector: Any, payload: Any, rows: Any, candidate: Any, page: str = "") -> None:
-    """[V6-RECEIPT] The rows this route publishes from a candidate's payload, bound through the exact branch
-    _extract_rows_like took: each extracted row by the object it was read from when it kept that object's
-    content, otherwise by its own content; its lineage becomes the publication's. When the sources cannot be
-    paired with the rows one to one, every row is bound by its own content. Opted-in requests only, through
-    _receipt_guard."""
-    sources = _receipt_row_sources(payload, 0, page)
+def _receipt_check_supply(collector: Any, sources: Optional[List[Any]], rows: Any, candidate: Any) -> None:
+    """[V6-RECEIPT] The rows this route publishes from a candidate's payload, each bound by the object the
+    extraction itself made it from (recorded during that one read, never by reading the payload again);
+    a row with no source, or every row when the sources were not recorded one per row, by its own content.
+    Their lineage becomes the publication's. Opted-in requests only, through _receipt_guard."""
     rows = list(rows or [])
     if sources is None or len(sources) != len(rows):
         sources = [None] * len(rows)
