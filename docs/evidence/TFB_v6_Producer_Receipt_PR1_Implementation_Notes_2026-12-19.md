@@ -460,3 +460,21 @@ Its twenty-first regression file is added unchanged as `tests/test_v6_receipt_re
 | 8 | P2: unkeyed file-backed zones inside a frozenset matched despite different published text | Inside a frozenset, an unkeyed `ZoneInfo` feeds a mark that equals no other, so the row never matches. Plain sets, which are published as ISO text, are unaffected |
 
 No merge, deployment or activation follows from this revision.
+
+## 28. Revision after ChatGPT's twenty-second review (HOLD at `7ba1f226`)
+
+Its twenty-second regression file is added unchanged as `tests/test_v6_receipt_review_7ba1f226.py` (SHA-256 `f70fc6db…3d96`, 118 tests, final newline kept). All twenty-two review files pass. CI at `7ba1f226` was green, and the local M1 run on it passed. ChatGPT's experimental patch was not used; these changes were written independently. As ChatGPT asked, the two lifecycle findings came first.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: a refused rescoring of the same dict left the earlier pending stamp standing, so the cached row verified | A scoring attempt begins by dropping what the object carried, before any capture, refusal, fallback or early return. The task's pending stamp goes (`stamp_invalidate`), and so do the request's lineage and choice (`Collector.invalidate`). `Collector.scoring` also drops them for every path except holdback |
+| 2 | P1: fresh-scoring lineage was keyed by bare object ids, so a reused id, a carry into a scored buffer and an obsolete choice could each lend evidence | Lineage and choices are now held with their objects in bounded ordered tables (`_bounded_put` / `_bounded_get`, checked with `is`; past `MAX_TRACKED_OBJECTS` the oldest object loses its evidence). `written` clears a superseded choice. `carry` clears the destination's own evidence before carrying the source's |
+| 3 | P1: numeric subclasses survived `_plain` and their `__eq__` decided comparisons | `_builtin_scalar` reads a subclass of int, float or str through the base type's own conversion. `_plain` and `_typed_equal` compare only exact built-in values |
+| 4 | P1: a metaclass that supplied `__dict__` hid overridden views | `_class_chain` refuses any metaclass other than `type` (for the class and every class in its order). It reads class namespaces through type's own descriptors and refuses namespace keys that are not exact text or a replaced instance-namespace descriptor. `_reads_like` looks names up only in those validated namespaces and in the instance dict obtained through the standard descriptor, with exact-text keys |
+| 5 | P1: namespace lookups and type-name reads still ran application code | Same as row 4 for namespaces. Type names, qualnames and modules are read through type's own descriptors and used only when they are exact text (`_type_name`, `_type_qualname`, `_type_module`) |
+| 6 | P2: evidence identity ignored publication obligations | `_evidence_identity` includes `choice_required` and `settlement_active` for fresh and stamped evidence |
+| 7 | P2: scalar subclasses inside frozensets could publish different text under one digest | Inside a frozenset, a member whose type is not a built-in that publishes deterministically (or one of NumPy's own types) feeds a mark that equals no other |
+| 8 | P2: large text subclasses exceeded the memory budget | `_text_cost` and `_canonical_iter` read text through `str`'s own length, character-class and slice methods. A subclass is estimated and streamed like exact text, and is never copied whole |
+| 9 | P2: quote duplicate detection built oversized temporary strings | The field loop uses the bounded `_is_symbol_field`. Symbol values use `_symbol_text`, and a long symbol is a marker before any normalization |
+
+No merge, deployment or activation follows from this revision.

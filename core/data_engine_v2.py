@@ -11749,7 +11749,8 @@ def _pr_quote_duplicates(rows: Any) -> set:
             continue    # keys of other types: never read by name (ambiguous_symbols above already marks it)
         names = {_pr_quote_key(q)}
         for field, value in dict.items(q):
-            if type(field) is str and field.lower().replace("_", "") in ("symbol", "requestedsymbol", "ticker"):
+            # the receipt's bounded alias rule (a long field name is scanned, never copied or normalized whole)
+            if type(field) is str and _producer_receipt._is_symbol_field(field):
                 names.add(_pr_symbol_name(value))
         for name in names:
             if name:
@@ -11764,9 +11765,11 @@ def _pr_symbol_name(value: Any) -> str:
     if value is None:
         return ""
     tv = type(value)
-    if tv is str or tv is int or tv is float or tv is bool:
+    if tv is int or tv is float or tv is bool:
         return str(value).strip().upper() if value else ""
-    return _producer_receipt._symbol_text(value)            # "<UNCHECKED:...>", never converted
+    # exact text within the receipt's length limit (a longer one is a marker, never normalized whole), and any
+    # other value a marker that is never converted
+    return _producer_receipt._symbol_text(value)
 
 
 def _pr_quote_key(q: Dict[str, Any]) -> str:
@@ -11777,6 +11780,8 @@ def _pr_quote_key(q: Dict[str, Any]) -> str:
         if value is None:
             continue
         tv = type(value)
+        if tv is str and len(value) > _producer_receipt._MAX_SYMBOL_TEXT:
+            return "<UNCHECKED:TEXT>"                       # never normalized whole (bounded memory)
         if tv is str or tv is int or tv is float or tv is bool:
             if value:
                 return normalize_symbol(str(value).strip())
@@ -13577,6 +13582,13 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             _pr_safe(_pr_c.scoring, row, "holdback")
         _f7_settle_holdback(row)
         return
+    # v5.170.0 [V6-RECEIPT]: a scoring attempt begins: evidence this object carried from an earlier scoring (the
+    # request's lineage and choice, the task's pending stamp) is dropped first, so no refusal, capture failure,
+    # fallback or early return below can leave it standing
+    if _pr_c is not None:
+        _pr_safe(_pr_c.invalidate, row)
+    if _PR_STAMP_ON:
+        _pr_safe(_producer_receipt.stamp_invalidate, row)
 
     # Tuple enforcement owns the forecast/ROI correction. Resolve the existing
     # display-pair policy first, then give every authoritative scoring pass
