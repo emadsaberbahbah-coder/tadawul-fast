@@ -92,6 +92,7 @@ import hashlib
 import heapq
 import hmac
 import importlib.util
+import inspect
 import itertools
 import json
 import logging
@@ -108,6 +109,11 @@ from collections import OrderedDict
 from dataclasses import dataclass, field
 from dataclasses import replace as _dc_replace
 from datetime import date, datetime, timezone
+
+try:
+    from zoneinfo import ZoneInfo as _ZONEINFO
+except Exception:  # pragma: no cover - Python 3.9+ always has it
+    _ZONEINFO = None
 from decimal import Decimal
 from enum import Enum
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
@@ -425,7 +431,7 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
             if total > limit:
                 return False
             for k in v:                                        # every key's own cost, text or converted
-                total += _text_cost(k) if isinstance(k, str) else 36 + _text_cost(str(type(k).__name__))
+                total += _text_cost(k) if type(k) is str else 36 + _text_cost(type(k).__name__)
                 if total > limit:
                     return False
             members = v.values()
@@ -568,7 +574,7 @@ def _too_many_key_conversions(value: Mapping) -> bool:
     is written as a new string): encode_value and the streamed encoder both write it unrepresentable."""
     n = 0
     for k in value:
-        if not isinstance(k, str):
+        if type(k) is not str:
             n += 1
             if n > MAX_KEY_CONVERSIONS:
                 return True
@@ -579,20 +585,38 @@ def _mapping_key_plan(value: Mapping, issues: Optional[List[str]], path: str) ->
     """How encode_value names a mapping's entries, without copying it (M1): None when every key is a string,
     else {written name: original key} for the entries a key that is not a string supplies (the entry written
     last wins, exactly as encode_value's dict assignment)."""
-    conv: Dict[str, Tuple[int, Any]] = {}
+    conv: Dict[str, int] = {}
     for i, k in enumerate(value):
-        if not isinstance(k, str):
+        if type(k) is not str:
             if issues is not None:
                 issues.append(path + ":key:" + type(k).__name__)
-            conv["$key:" + type(k).__name__ + ":" + str(k)] = (i, k)
+            conv[_key_name(k)] = i
         elif k[:1] == "$" and issues is not None:
             issues.append(path + ":key:$")              # as encode_value: indistinguishable from a marker
     if not conv:
         return None
-    for i, k in enumerate(value):
-        if isinstance(k, str) and k in conv and i > conv[k][0]:
-            del conv[k]                    # a string key written after the converted one keeps its value
-    return {name: item[1] for name, item in conv.items()}
+    out: Dict[str, Any] = {}
+    # the values read by position through the mapping's own items: no key is hashed or compared again
+    for i, (k, v) in enumerate(value.items()):
+        if type(k) is str:
+            if k in conv and i > conv[k]:
+                del conv[k]                # a string key written after the converted one keeps its value
+                out.pop(k, None)
+        else:
+            name = _key_name(k)
+            if conv.get(name) == i:
+                out[name] = v
+    return out
+
+
+def _key_name(key: Any) -> str:
+    """How the encodings name a mapping key that is not exact text: a built-in scalar by its built-in text, any
+    other key (a text subclass, an application object) by its type only, never converted (its __str__ or
+    __format__ could change what production reads next). Either way the mapping is not replayable."""
+    tk = type(key)
+    if key is None or tk is int or tk is float or tk is bool:
+        return "$key:" + tk.__name__ + ":" + repr(key)
+    return "$key:" + tk.__name__[:60] + ":?"
 
 
 _STREAM_STATE = threading.local()      # sorted name lists held by the mapping encodings now running (M1)
@@ -617,13 +641,13 @@ def _encoded_mapping_iter(value: Mapping, issues: List[str], path: str, depth: i
 
 def _encoded_mapping_body(value: Mapping, issues: List[str], path: str, depth: int) -> Any:
     conv = _mapping_key_plan(value, issues, path)
-    names = [k for k in value if isinstance(k, str)]
+    names = [k for k in value if type(k) is str]
     if conv:
         names.extend(name for name in conv if name not in value)
     names.sort()
 
     def entry(name: str) -> Any:
-        return value[conv[name]] if conv and name in conv else value[name]
+        return conv[name] if conv and name in conv else value[name]
 
     yield b"{"
     for start in range(0, len(names), _LIST_SLICE):
@@ -797,10 +821,10 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
         try:
             out: Dict[str, Any] = {}
             for k, v in value.items():
-                if not isinstance(k, str):
+                if type(k) is not str:
                     if issues is not None:
                         issues.append(_path + ":key:" + type(k).__name__)
-                    k = "$key:" + type(k).__name__ + ":" + str(k)
+                    k = _key_name(k)                        # never converted unless a built-in scalar
                 elif k[:1] == "$" and issues is not None:
                     issues.append(_path + ":key:$")         # indistinguishable from a typed marker
                 out[k] = encode_value(v, issues, _path + "." + k[:40], _depth + 1)
@@ -835,18 +859,24 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
             return {"$unrepresentable": "set_size"}
         order = sorted(range(len(members)), key=keys.__getitem__)       # stable: ties keep iteration order
         return {"$set": [members[i] for i in order]}
-    if isinstance(value, datetime):
-        return {"$datetime": value.isoformat()}
-    if isinstance(value, date):
-        return {"$date": value.isoformat()}
-    if isinstance(value, Decimal):
+    if tv is datetime or tv is date:
+        # exact types only, and a datetime's offset only from a built-in time zone: a subclass's isoformat or an
+        # application tzinfo's utcoffset could change what production reads next (never called)
+        if _builtin_temporal(value):
+            return {"$datetime" if tv is datetime else "$date": value.isoformat()}
+        if issues is not None:
+            issues.append(_path + ":tzinfo")
+        return {"$unrepresentable": "tzinfo"}
+    if tv is Decimal:
         return {"$decimal": str(value)}
     if isinstance(value, Enum):
         return {"$enum": [type(value).__name__, encode_value(value.value, issues, _path, _depth + 1)]}
     if tv is bytes or tv is bytearray:      # a subclass is never read: its own methods could answer differently
         return {"$bytes": base64.b64encode(bytes(value)).decode("ascii")}
-    # numpy scalars keep their type name and value (a replayer rebuilds them; their arithmetic is the float's)
-    if type(value).__module__.startswith("numpy"):
+    # numpy scalars keep their type name and value (a replayer rebuilds them; their arithmetic is the float's).
+    # Only numpy's own scalar types: an array of one element (shape (), (1,) or (1, 1)) publishes differently
+    _np = sys.modules.get("numpy")
+    if _np is not None and tv.__module__ == "numpy" and isinstance(value, _np.generic):
         try:
             item = value.item()
             if isinstance(item, (bool, int, float)):
@@ -990,6 +1020,26 @@ _UNREADABLE_VALUES = itertools.count(1)
 _TEXT_SAFE = (Decimal, datetime, date)      # built-in conversions to text, no application code
 
 
+def _builtin_temporal(value: Any) -> bool:
+    """Whether an exact date, datetime or Decimal converts without application code: a datetime's offset comes
+    only from no time zone, a built-in fixed offset or the standard library's zone database."""
+    if type(value) is not datetime:
+        return True
+    tz = value.tzinfo
+    return tz is None or type(tz) is timezone or type(tz) is _ZONEINFO
+
+
+def _plain_key(key: Any) -> str:
+    """A row mapping's key for comparison: exact text as it is, a built-in scalar by its built-in text, any other
+    key a marker that equals no other (never converted)."""
+    tk = type(key)
+    if tk is str:
+        return key
+    if key is None or tk is int or tk is float or tk is bool:
+        return str(key)
+    return "<unreadable-key:%s:%d>" % (tk.__name__[:40], next(_UNREADABLE_VALUES))
+
+
 def _plain(value: Any, strict: bool = True) -> Any:
     """A value as plain JSON for comparison and the receipt. Built-in containers and scalars as they are; a
     dataclass by its fields. For a row value (`strict`), any other value is never converted or read (its
@@ -1002,6 +1052,9 @@ def _plain(value: Any, strict: bool = True) -> Any:
     if tv is list or tv is tuple or tv is set or tv is frozenset:
         return [_plain(v, strict) for v in value]
     if tv is dict:
+        if strict:
+            pairs = [(_plain_key(k), v) for k, v in value.items()]
+            return {k: _plain(v, strict) for k, v in sorted(pairs, key=lambda kv: kv[0])}
         return {str(k): _plain(v, strict) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
     if value is None or isinstance(value, (bool, int, float, str)):
         if isinstance(value, float) and not math.isfinite(value):
@@ -1011,7 +1064,7 @@ def _plain(value: Any, strict: bool = True) -> Any:
     if isinstance(fields_of, dict):
         # a dataclass (the scorer's resolved ScoringConfig): its fields as resolved at import
         return {str(name): _plain(getattr(value, name, None), strict) for name in sorted(fields_of)}
-    if tv in _TEXT_SAFE:
+    if tv in _TEXT_SAFE and _builtin_temporal(value):
         return str(value)[:MAX_TEXT]
     if strict:
         return "<unreadable:%s:%d>" % (tv.__name__[:40], next(_UNREADABLE_VALUES))
@@ -1554,7 +1607,7 @@ def ambiguous_keyed(result: Any) -> set:
 
     def names(key: Any, row: Any) -> set:
         out = row_symbols(row)
-        text = str(key or "").strip().upper()
+        text = _symbol_text(key)            # a key of any other type is a marker, never converted
         if text:
             out.add(text)
         return out
@@ -1663,7 +1716,8 @@ def _key_order_digest(value: Any) -> Optional[str]:
                 data = canonical_bytes(encode_value(member))
                 h.update(len(data).to_bytes(8, "big"))
                 h.update(data)
-                _feed_member_order(h, member, 0)
+                del data                # released before descending: one member's bytes at a time (M1)
+                _feed_member_order(h, member, 0, tc is frozenset)
             h.update(b")")
             continue
         if tc is bytes or tc is bytearray:
@@ -1682,25 +1736,40 @@ def _key_order_digest(value: Any) -> Optional[str]:
 _ORDER_END = object()
 
 
-def _feed_member_order(h: Any, member: Any, depth: int) -> None:
+def _feed_member_order(h: Any, member: Any, depth: int, textual: bool = False) -> None:
     """The iteration order inside a set member (a tuple or frozenset, recursively): the canonical encoding
-    sorts a nested frozenset, but its published form shows the order it iterates in."""
+    sorts a nested frozenset, but its published form shows the order it iterates in. `textual`: the member is
+    inside a frozenset, which the route publishes as its text (repr), so what that text shows beyond the
+    canonical encoding is fed too: a datetime's fold and time zone, and every member's exact type (a numpy
+    scalar's text is not its float's). A set is published as a list of its members' values: none of this."""
     tm = type(member)
+    if textual:
+        h.update(b"Y" + tm.__module__.encode("utf-8", "replace")[:80] + b"." +
+                 tm.__qualname__.encode("utf-8", "replace")[:80] + b";")
+        if tm is datetime:
+            tz = member.tzinfo
+            h.update(b"D" + bytes((member.fold,)))
+            if tz is not None and (type(tz) is timezone or type(tz) is _ZONEINFO):
+                text = repr(tz).encode("utf-8", "replace")      # built-in repr: the zone's name as published
+                h.update(len(text).to_bytes(8, "big"))
+                h.update(text)
     if (tm is not tuple and tm is not frozenset) or depth > MAX_ENCODE_DEPTH:
         return
+    inner = textual or tm is frozenset
     h.update(b"T[" if tm is tuple else b"F[")
     h.update(len(member).to_bytes(8, "big"))
     for obj in member:
         data = canonical_bytes(encode_value(obj))
         h.update(len(data).to_bytes(8, "big"))
         h.update(data)
-        _feed_member_order(h, obj, depth + 1)
+        del data                        # released before descending (M1)
+        _feed_member_order(h, obj, depth + 1, inner)
     h.update(b"]")
 
 
 def _feed_order_key(h: Any, key: Any) -> None:
     """One key into the order digest: its length in characters, then its text in bounded slices (M1)."""
-    text = key if isinstance(key, str) else "$key:" + type(key).__name__ + ":" + str(key)
+    text = key if type(key) is str else _key_name(key)
     h.update(len(text).to_bytes(8, "big"))
     for start in range(0, len(text), _STR_SLICE):
         h.update(text[start:start + _STR_SLICE].encode("utf-8", "surrogatepass"))
@@ -1722,7 +1791,7 @@ def _plain_rows(value: Any) -> Optional[Sequence[Any]]:
     if tv is list or tv is tuple:
         return value
     base = list if isinstance(value, list) else tuple if isinstance(value, tuple) else None
-    if base is not None and all(getattr(tv, name, None) is getattr(base, name) for name in _SEQUENCE_READS):
+    if base is not None and _reads_like(tv, base, _SEQUENCE_READS):
         # a subclass that reads like the built-in: what the receipt reads is what production iterates
         return base(base.__iter__(value))
     if base is not None or isinstance(value, (Mapping, set, frozenset)) or hasattr(value, "__iter__"):
@@ -1733,14 +1802,33 @@ def _plain_rows(value: Any) -> Optional[Sequence[Any]]:
 
 
 _SEQUENCE_READS = ("__iter__", "__getitem__", "__len__", "__reversed__", "__bool__", "__contains__")
+_ABSENT = object()
+
+
+def _reads_like(tv: type, base: type, names: Tuple[str, ...]) -> bool:
+    """Whether a subclass reads like its built-in base: each named method found statically (no descriptor or
+    metaclass code runs) is the base's own, an absent one absent on both sides (list has no __bool__, tuple no
+    __reversed__)."""
+    return all(inspect.getattr_static(tv, name, _ABSENT) is inspect.getattr_static(base, name, _ABSENT)
+               for name in names)
+
+
+_MAPPING_READS = ("__iter__", "__getitem__", "__len__", "__contains__", "__reversed__", "__bool__",
+                  "keys", "items", "values")
 
 
 def _base_items(value: Any) -> List[Tuple[Any, Any]]:
-    """The entries of a dict, read through dict's own method only (a subclass's overrides never run). Any
-    other mapping raises ReceiptUnreadable (never read)."""
-    if isinstance(value, dict):
+    """The entries of a dict, read through dict's own method only (a subclass's overrides never run). A dict
+    subclass that overrides how it iterates, lists, sizes or indexes its entries could show production other
+    keys than its storage holds (a duplicate only its view adds), so it raises ReceiptUnreadable like any
+    other mapping (never read). One that overrides only get() reads like the built-in for every view, and
+    production's one lookup through it stays its own."""
+    tv = type(value)
+    if tv is dict:
         return list(dict.items(value))
-    raise ReceiptUnreadable(type(value).__name__)
+    if isinstance(value, dict) and _reads_like(tv, dict, _MAPPING_READS):
+        return list(dict.items(value))
+    raise ReceiptUnreadable(tv.__name__)
 
 
 _SYMBOL_ONLY = frozenset({"symbol"})
@@ -1781,7 +1869,15 @@ class _ContentView(Mapping):
         return self._row[key]
 
     def __iter__(self) -> Any:
-        return (k for k in self._row if k not in self._skip)
+        # a key that is not exact text is never hashed against the skip set (its __hash__ is application code)
+        return (k for k in self._row if type(k) is not str or k not in self._skip)
+
+    def items(self) -> Any:
+        """The row's own entries in order, read once (no key is looked up again, so none is hashed)."""
+        return ((k, v) for k, v in self._row.items() if type(k) is not str or k not in self._skip)
+
+    def values(self) -> Any:
+        return (v for k, v in self._row.items() if type(k) is not str or k not in self._skip)
 
     def __len__(self) -> int:
         return self._n
@@ -2306,6 +2402,12 @@ class Collector:
                 found = found | lin             # every row of this content, in any order: a rejected one too
             return found
 
+    def _held_digest(self, row: Any) -> Optional[str]:
+        """The content digest this very object had when it was held, or None (not held)."""
+        with self._lock:
+            item = self._supplied.get(id(row))
+            return item[1] if item is not None and item[0] is row else None
+
     def _bind(self, entries: Any, final: bool, candidate: Optional[str]) -> Dict[str, frozenset]:
         found: Dict[str, frozenset] = {}
         for entry in entries:
@@ -2338,7 +2440,8 @@ class Collector:
         lineage is the publication's."""
         return self._bind(((row, row_symbols(row)) for row in _rows_of(rows)), final, candidate)
 
-    def bind_rows(self, pairs: Any, final: bool = False, candidate: Optional[str] = None) -> Dict[str, frozenset]:
+    def bind_rows(self, pairs: Any, final: bool = False, candidate: Optional[str] = None,
+                  copies: bool = False) -> Dict[str, frozenset]:
         """Rows a route received as (source object, extracted row) pairs, the source captured by the extraction
         itself: each row is bound by the object it was made from (that object's lineage, or its own content
         when it is not held) when the extracted row has exactly the source's content, the one recorded
@@ -2346,13 +2449,19 @@ class Collector:
         anything else supplies nothing. A source of any type but dict is never read: its row is bound by its
         own (plain, published) content, unless the extraction inserted its symbol (UNREADABLE_SOURCE:
         nothing). A row with no source (synthesized from a symbol, or from a matrix) is bound by its own
-        content."""
+        content. `copies`: each row is the extraction's own dict(source), made in that pass; a source that was
+        held is then compared as it was held (a change made to it after the copy does not reach the copy, and
+        a change made before it does), never as it is now."""
         entries = []
         for source, row in pairs:
             if not isinstance(row, Mapping):
                 continue
             if source is UNREADABLE_SOURCE:
                 entries.append((None, row_symbols(row)))            # supplies nothing
+            elif copies and type(source) is dict and self._held_digest(source) is not None:
+                d_row = row_content_digest(row)
+                same = self._held_digest(source) == d_row
+                entries.append((source if same else None, row_symbols(row), d_row if same else None))
             elif type(source) is dict:
                 compared = _extracted_from(row, source)
                 entries.append((source if compared else None, row_symbols(row), compared))

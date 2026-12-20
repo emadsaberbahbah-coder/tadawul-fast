@@ -2964,14 +2964,15 @@ def _receipt_symbol_forms(rows: Any, raw: Any = None) -> List[str]:
     keys: Dict[str, int] = {}
     # dict's own entries (a subclass's overrides never run); any other mapping type raises, unread
     items = _producer_receipt._base_items(rows) if isinstance(rows, Mapping) else []
-    for key, _row in items:
-        want = str(key or "").strip().upper()
+    # a key's name with the receipt's exact-type rule: a key of any other type is a marker (never converted),
+    # which no requested symbol equals
+    wants = [_producer_receipt._symbol_text(key) for key, _row in items]
+    for want in wants:
         if want:
             keys[want] = keys.get(want, 0) + 1
     forms: List[str] = []
-    for key, row in items:
-        want = str(key or "").strip().upper()
-        if not want or keys.get(want, 0) > 1 or counts.get(want, 0) > 1:
+    for want, (_key, row) in zip(wants, items):
+        if not want or want.startswith("<UNCHECKED") or keys.get(want, 0) > 1 or counts.get(want, 0) > 1:
             continue
         names = _receipt_row_aliases(row)
         if names and names != {want}:

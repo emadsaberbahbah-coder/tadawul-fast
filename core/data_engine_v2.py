@@ -11747,14 +11747,42 @@ def _pr_quote_duplicates(rows: Any) -> set:
     for q in quotes:
         if type(q) is not dict:
             continue
-        names = {normalize_symbol(_safe_str(q.get("symbol") or q.get("requested_symbol")))}
-        for field, value in q.items():
-            if isinstance(field, str) and field.lower().replace("_", "") in ("symbol", "requestedsymbol", "ticker"):
-                names.add(str(value or "").strip().upper())
+        names = {_pr_quote_key(q)}
+        for field, value in dict.items(q):
+            if type(field) is str and field.lower().replace("_", "") in ("symbol", "requestedsymbol", "ticker"):
+                names.add(_pr_symbol_name(value))
         for name in names:
             if name:
-                counts[str(name).upper()] = counts.get(str(name).upper(), 0) + 1
+                counts[name.upper()] = counts.get(name.upper(), 0) + 1
     return found | {name for name, n in counts.items() if n > 1}
+
+
+def _pr_symbol_name(value: Any) -> str:
+    """v5.170.0 [V6-RECEIPT]: a symbol value as the duplicate check names it, converted only when it is exact
+    built-in text or a scalar (no application code runs, so the receipt cannot change what production reads
+    next); any other value is a marker that makes every name of the fetch ambiguous."""
+    if value is None:
+        return ""
+    tv = type(value)
+    if tv is str or tv is int or tv is float or tv is bool:
+        return str(value).strip().upper() if value else ""
+    return _producer_receipt._symbol_text(value)            # "<UNCHECKED:...>", never converted
+
+
+def _pr_quote_key(q: Dict[str, Any]) -> str:
+    """v5.170.0 [V6-RECEIPT]: the key production's quote map files this quote under (its symbol, else its
+    requested symbol, normalized), read with the same exact-type rule; a value of any other type is a marker."""
+    for field in ("symbol", "requested_symbol"):
+        value = dict.get(q, field)
+        if value is None:
+            continue
+        tv = type(value)
+        if tv is str or tv is int or tv is float or tv is bool:
+            if value:
+                return normalize_symbol(str(value).strip())
+            continue
+        return _producer_receipt._symbol_text(value)        # never converted: the fetch is ambiguous
+    return ""
 
 
 def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged: Any, sym: str,
