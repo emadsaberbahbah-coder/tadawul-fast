@@ -324,3 +324,18 @@ The earlier review conversation stopped displaying replies (a content notice rep
 | 8 | P2: M1 stress. A one-million-key row took 8.82 MiB for its sorted name list | A mapping past `MAX_STREAMED_KEYS` (262,144 entries) is written as `{"$unrepresentable": "size"}` in both encoding paths and recorded as an issue, so its name list is never built and such a row never verifies |
 
 The instrument path keeps its earlier rule (bound by the source object only when the converted row has the source's content), which an earlier review's regression cases require. No merge, deployment or activation follows from this revision.
+
+## 20. Revision after ChatGPT's fourteenth review (HOLD at `abbcf323`)
+
+ChatGPT confirmed five of the eight round-14 findings resolved and three partly resolved. Its fourteenth regression file is added unchanged as `tests/test_v6_receipt_review_abbcf323.py` (SHA-256 `a2f1de3e…413d`, 32 tests, final newline kept). All fourteen review files pass. The local 300-request M1 test passed at `abbcf323`.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: converted proxy content received the source's provenance. A dict subclass whose lookups return live values while `dict(source)` held older ones verified | `bind_rows` binds a row by its recorded source only when the extracted row has exactly the source's content read through the source's own lookups, the one recorded transformation aside: a `symbol` inserted when the source has none (`_extracted_from`). A row that differs from its source in anything else supplies nothing |
+| 2 | P1: opting in changed published rows. The opted-in path materialized `list(payload)` before converting, so an iterator that reuses one mutable dict gave different rows | The opted-in path converts each row as it is yielded, in the same single pass as the default path, and records its source in that pass |
+| 3 | P1: legitimate winning cache reads inherited a rejected read's lineage. The engine's own batch copy took the union of every read of a shared cached object | `_get_enriched_quotes_body` takes the collector's event mark before its reads (`seq_mark`), and `carry_held(old, new, since)` gives the copy only the serves of that object recorded during the call. The shared object itself keeps the union, so publishing it, or a copy no production step made, stays conservative |
+| 4 | P1: a failure in source recording changed dispatch to the emergency fallback | Recording goes through `_rc_record`, which never lets an exception reach the extraction: a failure marks the recording failed, `_receipt_check_supply` then raises inside `_receipt_guard`, and the receipt is poisoned while the response is unchanged. Setting and resetting the recording context also go through `_receipt_guard` |
+| 5 | P2: repeated same-generation copies kept growing lineage sets (13.62 MiB at 750) | A held row naming more than `MAX_LINEAGE_SERVES` (64) serves is denied, and the denial stays; engine copies carry only their own call's serves |
+| 6 | P2: encoding memory. `_fits` visited a container's members before checking its own size; every diagnostic path was retained | `_fits` returns as soon as a container's own size passes the limit, before visiting its members, and counts each pending member's slot. Encoding keeps at most `MAX_ISSUES_KEPT` (32) diagnostic paths and counts the rest (`_Issues`) |
+
+No merge, deployment or activation follows from this revision.

@@ -22197,6 +22197,10 @@ class DataEngineV5:
         symbols = _normalize_symbol_list(symbols, limit=5000)
         if not symbols:
             return []
+        # v5.170.0 [V6-RECEIPT]: the event mark before this call's reads, so each copy below carries the serve
+        # this call made, not what earlier reads of a shared cached object were
+        _pr_cq = _PR_CURRENT()
+        _pr_mark = _pr_safe(_pr_cq.seq_mark) if _pr_cq is not None else None
         tasks = [self._get_enriched_quote_impl(sym, page) for sym in symbols]
         results = await asyncio.gather(*tasks, return_exceptions=True)
         out: List[Dict[str, Any]] = []
@@ -22213,13 +22217,12 @@ class DataEngineV5:
         #      DIFFERENT symbol than the one it is being emitted under is
         #      replaced by an honest degraded stub tagged pairing_mismatch.
         _pair_bind = str(os.getenv("TFB_ENGINE_PAIR_BIND", "1")).strip().lower() not in ("0", "off", "false", "no")
-        _pr_cq = _PR_CURRENT()      # v5.170.0 [V6-RECEIPT]: the copy below is the same served row
         for sym, r in zip(symbols, results):
             if isinstance(r, dict):
                 _pr_src = r
                 r = dict(r)
-                if _pr_cq is not None:
-                    _pr_safe(_pr_cq.carry_held, _pr_src, r)
+                if _pr_cq is not None:      # v5.170.0 [V6-RECEIPT]: the copy is the row this call served
+                    _pr_safe(_pr_cq.carry_held, _pr_src, r, _pr_mark)
                 if _pair_bind:
                     _own = str(r.get("requested_symbol") or r.get("symbol") or "").strip().upper()
                     _req = str(sym).strip().upper()

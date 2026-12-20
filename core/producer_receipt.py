@@ -170,6 +170,7 @@ MAX_STREAMED_KEYS = 262144                      # entries of one mapping encoded
 MAX_SET_MEMBER_BYTES = 256 * 1024               # a set member's estimated encoding (larger: set refused, M1)
 MAX_SUPPLY_SNAPSHOTS = 4096                     # served or derived rows held while a request runs
 MAX_SUPPLY_PER_SYMBOL = 16
+MAX_LINEAGE_SERVES = 64                         # serves one held row may name; more is denied (M1)
 MAX_WARNING_PARTS = 40
 MAX_TEXT = 400
 
@@ -384,11 +385,31 @@ def _text_cost(v: str) -> int:
     return 12 * len(v) + 2
 
 
+MAX_ISSUES_KEPT = 32
+
+
+class _Issues(list):
+    """Diagnostic paths of one encoding: the first MAX_ISSUES_KEPT are kept, the rest only counted (M1: a
+    value with many unrepresentable members never accumulates their paths). True once any issue is seen."""
+
+    __slots__ = ("dropped",)
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.dropped = 0
+
+    def append(self, item: Any) -> None:
+        if len(self) < MAX_ISSUES_KEPT:
+            super().append(item)
+        else:
+            self.dropped += 1
+
+
 def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
     """Whether serializing value in one call stays within `limit` bytes: its canonical length (an estimate
     never below half the real length of a text value) plus the Python objects an encoded copy allocates
     (a container's own header and slots; binary data as its base64 text). Stops as soon as the estimate
-    passes the limit."""
+    passes the limit, before visiting the members of a container whose own size passes it (M1)."""
     total = 0
     stack = [value]
     pop, push = stack.pop, stack.append
@@ -418,6 +439,8 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
         else:
             total += 32
             members = ()
+        if total > limit:
+            return False                # decided by the container's own size: its members are never visited
         for x in members:
             tx = type(x)
             if tx is str:
@@ -425,9 +448,10 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
             elif tx is int or tx is float or tx is bool or x is None:
                 total += 16
             else:
+                total += 8              # a pending member's slot: the stack can never outgrow the limit
                 push(x)
-        if total > limit:
-            return False
+            if total > limit:
+                return False
     return True
 
 
@@ -1499,15 +1523,15 @@ _DENIED = frozenset((-1,))          # a lineage no serve has: never admissible (
 _INCOMPLETE_DIGESTS = itertools.count(1)
 
 
-def row_content_digest(row: Mapping[str, Any]) -> str:
+def row_content_digest(row: Mapping[str, Any], exclude: frozenset = frozenset()) -> str:
     """A row's content as one digest, taken when it is held: canonical and type-preserving (True, 1 and 1.0
     differ), every nested value by value, timestamps aside; streamed, so its memory is bounded (M1). A later
     change to the row, in place or by replacement, gives another digest. A row the encoding cannot represent
     completely (nesting past MAX_ENCODE_DEPTH, a mapping past MAX_STREAMED_KEYS, a key that is not text, a
     value of an unknown type, a refused set) gets a digest that equals no other, not even its own next one:
-    such a row can never be matched, by its object or by its content."""
-    body = _ContentView(row)
-    issues: List[str] = []
+    such a row can never be matched, by its object or by its content. `exclude`: further fields left out."""
+    body = _ContentView(row, exclude)
+    issues: List[str] = _Issues()
     if _fits(body):
         value = sha256_hex(canonical_bytes(encode_value(dict(body.items()), issues)))
     else:
@@ -1517,22 +1541,38 @@ def row_content_digest(row: Mapping[str, Any]) -> str:
     return value
 
 
+_SYMBOL_ONLY = frozenset({"symbol"})
+
+
+def _extracted_from(row: Mapping[str, Any], source: Mapping[str, Any]) -> bool:
+    """Whether an extracted row has exactly its source's content (read through the source's own lookups), or
+    differs from it only by the symbol the extraction inserts when the source has none."""
+    if row_content_digest(row) == row_content_digest(source):
+        return True
+    try:
+        inserted = bool(row.get("symbol")) and not source.get("symbol")
+    except Exception:
+        return False
+    return inserted and row_content_digest(row, _SYMBOL_ONLY) == row_content_digest(source, _SYMBOL_ONLY)
+
+
 class _ContentView(Mapping):
     """A row without its timestamps, read in place (no copy of a wide row, M1)."""
 
-    __slots__ = ("_row", "_n")
+    __slots__ = ("_row", "_n", "_skip")
 
-    def __init__(self, row: Mapping[str, Any]) -> None:
+    def __init__(self, row: Mapping[str, Any], exclude: frozenset = frozenset()) -> None:
         self._row = row
-        self._n = len(row) - sum(1 for k in _SUPPLY_EXEMPT if k in row)
+        self._skip = _SUPPLY_EXEMPT | exclude if exclude else _SUPPLY_EXEMPT
+        self._n = len(row) - sum(1 for k in self._skip if k in row)
 
     def __getitem__(self, key: Any) -> Any:
-        if key in _SUPPLY_EXEMPT:
+        if key in self._skip:
             raise KeyError(key)
         return self._row[key]
 
     def __iter__(self) -> Any:
-        return (k for k in self._row if k not in _SUPPLY_EXEMPT)
+        return (k for k in self._row if k not in self._skip)
 
     def __len__(self) -> int:
         return self._n
@@ -1749,7 +1789,7 @@ class Collector:
         try:
             if self.closed:
                 return None
-            issues: List[str] = []
+            issues: List[str] = _Issues()
             key, data, size = _digest_parts(_encoded_iter(row, issues),
                                             0 if self.evidence_oversize else MAX_RECORD_RAW_BYTES)
             if size > MAX_RECORD_RAW_BYTES:
@@ -1903,6 +1943,9 @@ class Collector:
         if digest_now is None:
             digest_now = row_content_digest(row)
         cand = candidate if candidate is not None else _CANDIDATE.get()
+        lineage = frozenset(lineage)
+        if len(lineage) > MAX_LINEAGE_SERVES:
+            lineage = _DENIED
         with self._lock:
             if self.closed:
                 return
@@ -1910,8 +1953,10 @@ class Collector:
             if prior is not None and prior[0] is row:
                 # the same object held again (one dict reused across reads): it keeps every origin it had, a
                 # denial included, and takes the latest content; recorded even past the bound (the object
-                # already has its entry)
-                lineage = frozenset(lineage) | prior[2]
+                # already has its entry). Past MAX_LINEAGE_SERVES origins it is denied (the denial stays)
+                lineage = lineage | prior[2]
+                if len(lineage) > MAX_LINEAGE_SERVES:
+                    lineage = _DENIED
                 self._supplied[id(row)] = (row, digest_now, lineage, prior[3] if cand is None else cand)
             if self._supplied_n >= MAX_SUPPLY_SNAPSHOTS:
                 self._supply_overflow = True    # content matching fails closed from now on
@@ -1930,14 +1975,27 @@ class Collector:
         if seq and isinstance(row, Mapping):
             self._hold(row, frozenset((int(seq),)))
 
-    def carry_held(self, old: Any, new: Any) -> None:
+    def seq_mark(self) -> int:
+        """The seq of the last event recorded so far: serves after it belong to work started after this call."""
+        with self._lock:
+            return self._seq
+
+    def carry_held(self, old: Any, new: Any, since: Optional[int] = None) -> None:
         """Production code just made a shallow copy of a held row before passing it on: the copy is the same row
-        (same lineage, candidate and content digest; any later change to either is seen when it is bound)."""
+        (same candidate and content digest; any later change to either is seen when it is bound). With
+        `since` (the seq mark taken before the producing call), the copy's lineage is the serves of that
+        object recorded during that call: a copy the engine made for this read does not inherit what earlier
+        reads of a shared object were. With no such serve, or no mark, it is the object's whole lineage."""
         with self._lock:
             item = self._supplied.get(id(old))
         if item is None or item[0] is not old or not isinstance(new, Mapping) or len(new) != len(old):
             return
-        self._hold(new, item[2], item[3], item[1])
+        lineage = item[2]
+        if since is not None:
+            window = frozenset(s for s in item[2] if s > since)
+            if window:
+                lineage = window
+        self._hold(new, lineage, item[3], item[1])
 
     def note_derived(self, rows: Any, lineage: Mapping[str, frozenset]) -> None:
         """Rows one engine call or route built from the rows it accepted: each is held with the lineage of the
@@ -2001,13 +2059,18 @@ class Collector:
     def bind_rows(self, pairs: Any, final: bool = False, candidate: Optional[str] = None) -> Dict[str, frozenset]:
         """Rows a route received as (source object, extracted row) pairs, the source captured by the extraction
         itself: each row is bound by the object it was made from (that object's lineage, or its own content
-        when it is not held), whatever the extraction added (a symbol from a map key); a row with no source
-        (synthesized from a symbol, or from a matrix) by its own content."""
+        when it is not held) when the extracted row has exactly the source's content, the one recorded
+        transformation (a symbol inserted from a map key) aside; a row that differs from its source in
+        anything else supplies nothing. A row with no source (synthesized from a symbol, or from a matrix) is
+        bound by its own content."""
         entries = []
         for source, row in pairs:
             if not isinstance(row, Mapping):
                 continue
-            entries.append((source if isinstance(source, Mapping) else row, row_symbols(row)))
+            target: Any = row
+            if isinstance(source, Mapping):
+                target = source if _extracted_from(row, source) else None
+            entries.append((target, row_symbols(row)))
         return self._bind(entries, final, candidate)
 
     def bind_published(self, key: Any, source: Any, row: Any, candidate: Optional[str] = None) -> None:
@@ -2318,7 +2381,7 @@ def capture_for_stamp(row: Any) -> Optional[Tuple[str, Any]]:
     """The input digest for a provenance stamp when no request collector is active; None when the input
     cannot be replayed exactly (such a scoring is never stamped)."""
     try:
-        issues: List[str] = []
+        issues: List[str] = _Issues()
         key, _data, size = _digest_parts(_encoded_iter(row, issues), 0)
         if issues:
             _count("stamp_refused:unreplayable")

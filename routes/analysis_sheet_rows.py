@@ -2040,12 +2040,30 @@ _RC_EXTRACT_SOURCES: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars
     "tfb_receipt_extract_sources", default=None)
 
 
+_RC_RECORD_FAILED = object()
+
+
 def _rc_note_sources(sources: List[Any]) -> None:
     """[V6-RECEIPT] The sources of the rows this extraction step returns (the last step that returns rows is
     the one whose rows the extraction returns)."""
     holder = _RC_EXTRACT_SOURCES.get()
-    if holder is not None:
+    if holder is not None and (not holder or holder[0] is not _RC_RECORD_FAILED):
         holder[:] = [sources]
+
+
+def _rc_record(sources: List[Any]) -> None:
+    """[V6-RECEIPT] Record sources without ever affecting the extraction: a failure marks the recording failed
+    (the receipt then cannot verify) and the extraction goes on unchanged."""
+    try:
+        if _RC_EXTRACT_SOURCES.get() is not None:
+            _rc_note_sources(sources)
+    except Exception:
+        try:
+            holder = _RC_EXTRACT_SOURCES.get()
+            if holder is not None:
+                holder[:] = [_RC_RECORD_FAILED]
+        except Exception:
+            pass
 
 
 def _rows_from_index_map(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
@@ -2064,7 +2082,7 @@ def _rows_from_index_map(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
                 out.append({"symbol": s})
                 sources.append(None)
     if out:
-        _rc_note_sources(sources)
+        _rc_record(sources)
     return out
 
 
@@ -2092,9 +2110,13 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
         if all(isinstance(x, dict) for x in payload):
             if _RC_EXTRACT_SOURCES.get() is None:
                 return [_to_plain_dict(r) for r in payload]
-            read = list(payload)
-            _rc_note_sources(read)
-            return [_to_plain_dict(r) for r in read]
+            converted: List[Dict[str, Any]] = []
+            read: List[Any] = []
+            for r in payload:               # one pass, each row converted as it is yielded (as above)
+                converted.append(_to_plain_dict(r))
+                read.append(r)
+            _rc_record(read)
+            return converted
         if payload and isinstance(payload[0], (list, tuple)):
             return []
         out: List[Dict[str, Any]] = []
@@ -2103,16 +2125,16 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
             if s:
                 out.append({"symbol": s})
         if out:
-            _rc_note_sources([None] * len(out))
+            _rc_record([None] * len(out))
         return out
     if not isinstance(payload, Mapping):
         d = _to_plain_dict(payload)
         if _looks_like_explicit_row_dict(d):
-            _rc_note_sources([payload])
+            _rc_record([payload])
             return [d]
         return []
     if _looks_like_explicit_row_dict(payload):
-        _rc_note_sources([payload])
+        _rc_record([payload])
         return [dict(payload)]
 
     index_rows = _rows_from_index_map(payload)
@@ -2134,7 +2156,7 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
         rows_from_symbol_map.append(row)
         map_sources.append(v)
     if maybe_symbol_map and rows_from_symbol_map:
-        _rc_note_sources(map_sources)
+        _rc_record(map_sources)
         return rows_from_symbol_map
 
     if page:
@@ -2434,20 +2456,26 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     _rc_dup = _receipt_attempt_collector()
     if _rc_dup is not None:
         _receipt_guard(_rc_dup, _receipt_mark_maps, _rc_dup, ext)
-    _rc_sources: Optional[List[Any]] = [] if _rc_dup is not None else None
-    _rc_token = _RC_EXTRACT_SOURCES.set(_rc_sources) if _rc_sources is not None else None
+    _rc_sources: Optional[List[Any]] = None
+    _rc_token = None
+    if _rc_dup is not None:
+        _rc_sources = []
+        _rc_token = _receipt_guard(_rc_dup, _RC_EXTRACT_SOURCES.set, _rc_sources)
+        if _rc_token is None:
+            _rc_sources = [_RC_RECORD_FAILED]
     try:
         rows = _extract_rows_like(ext, page=page)
     finally:
         if _rc_token is not None:
-            _RC_EXTRACT_SOURCES.reset(_rc_token)
+            _receipt_guard(_rc_dup, _RC_EXTRACT_SOURCES.reset, _rc_token)
     matrix = _extract_matrix_like(ext, page=page)
     if not rows and matrix:
         rows = _rows_from_matrix(matrix, ks)
-        _rc_sources = None                     # rows built from a matrix: bound by their own content
+        if _rc_sources is not None and not (_rc_sources and _rc_sources[0] is _RC_RECORD_FAILED):
+            _rc_sources = []                   # rows built from a matrix: bound by their own content
     if _rc_dup is not None:
         _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, rows)
-        _receipt_guard(_rc_dup, _receipt_check_supply, _rc_dup, _rc_sources[0] if _rc_sources else None, rows,
+        _receipt_guard(_rc_dup, _receipt_check_supply, _rc_dup, _rc_sources, rows,
                        (meta_extra or {}).get("best_source") if isinstance(meta_extra, Mapping) else None)
 
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
@@ -2927,12 +2955,16 @@ def _receipt_mark_maps(collector: Any, payload: Any) -> None:
         collector.mark_ambiguous(found)
 
 
-def _receipt_check_supply(collector: Any, sources: Optional[List[Any]], rows: Any, candidate: Any) -> None:
+def _receipt_check_supply(collector: Any, recorded: Optional[List[Any]], rows: Any, candidate: Any) -> None:
     """[V6-RECEIPT] The rows this route publishes from a candidate's payload, each bound by the object the
     extraction itself made it from (recorded during that one read, never by reading the payload again);
     a row with no source, or every row when the sources were not recorded one per row, by its own content.
-    Their lineage becomes the publication's. Opted-in requests only, through _receipt_guard."""
+    A recording that failed invalidates the receipt (raised here, so _receipt_guard poisons it). Their
+    lineage becomes the publication's. Opted-in requests only, through _receipt_guard."""
     rows = list(rows or [])
+    if recorded and recorded[0] is _RC_RECORD_FAILED:
+        raise RuntimeError("receipt source recording failed")
+    sources = recorded[0] if recorded else None
     if sources is None or len(sources) != len(rows):
         sources = [None] * len(rows)
     collector.bind_rows(list(zip(sources, rows)), final=True, candidate=candidate)
