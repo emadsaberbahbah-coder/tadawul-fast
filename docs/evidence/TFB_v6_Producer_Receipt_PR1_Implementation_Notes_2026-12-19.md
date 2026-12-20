@@ -496,3 +496,24 @@ Its twenty-third regression file is added unchanged as `tests/test_v6_receipt_re
 | 9 | P2: projected scored text subclasses were copied whole | `_builtin_scalar` copies a text subclass only up to `MAX_SCALAR_TEXT` characters. A longer one becomes a value that equals nothing, and `_plain` turns it into a unique marker |
 
 No merge, deployment or activation follows from this revision.
+
+## 30. Revision after ChatGPT's twenty-fourth review (HOLD at `cdfe4ee9`)
+
+Its twenty-fourth regression file is added unchanged as `tests/test_v6_receipt_review_cdfe4ee9.py` (SHA-256 `0063a3b1…4335`, 149 tests, final newline kept). All twenty-four review files pass. CI at `cdfe4ee9` was green, and the local M1 run on it passed. ChatGPT's experimental patch was not used; these changes were written independently. As ChatGPT asked, P1-1, P1-3 and P1-5 came first.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: a scorer input holding scalar subclasses (a str-valued Enum member, a float subclass) was recorded as plain values, so a replay did not reproduce the published score | Scorer-input capture (`Collector.capture`, `capture_for_stamp`, `_input_digest`) runs in a capture mode (`_capturing`). In that mode a scalar subclass, other than NumPy's own types, is an issue and the record is not replayable. Enum members are never encoded at all. Row content digests are unchanged, because the published form is the built-in value |
+| 2 | P1: the weight check re-ran flow detection on application values | `scoring_proof` computes weights only for a replayable input from an exact dict |
+| 3 | P1: a unique same-symbol pass 1 stood in for an unrelated row | The unique fallback is removed. Pass 1 belongs to the exact object, recorded by id and guarded by its settlement source fields, or carried to it explicitly. An object that was not scored itself has a pass 1 only when its whole content equals that scoring's input (a copy made before scoring). The receipt side applies the same rule (`entry_input`) |
+| 4 | P1: trajectories survived replacement and rescoring | Pass-1 records hold no rows. They are indexed by object id (`_P1_INDEX`), dropped when the object is rescored in any task, cleared from a carry destination, carried with the stamp, and checked against the object's current source fields |
+| 5 | P1: a cache generation already bound to a stamp kept it after the cached dict was rescored | Bound stamps are indexed by the stored object's id (`_BOUND`). A scoring attempt or a carry into that object retires them (`_retire_bound`) |
+| 6 | P1: a detached-context rescoring left another request's fresh lineage | Collectors register themselves in `_ACTIVE_COLLECTORS`. `invalidate_everywhere` runs at the start of every scoring attempt, in any context. It invalidates every collector's lineage and choice, every task's pending stamp and pass-1 record, and bound stamps, and it costs almost nothing when nothing observes. Collector lineage is also guarded by the object's source fields, so a buffer whose inputs were replaced without a rescoring carries none. `carry_stamp` invalidates the destination in every collector |
+| 7 | P1: sequences iterable only through `__getitem__` evaded duplicate detection, and `typing.Mapping` was used for MRO checks | `_plain_rows` refuses any type that defines `__iter__` or `__getitem__`. MRO checks use `collections.abc.Mapping`, and registered mappings such as mappingproxy are recognized from their classes' `keys` and `__getitem__` |
+| 8 | P1: remaining Mapping checks could hash an application metaclass | `row_symbols` and `_pr_quote_duplicates` dispatch on the actual type (`_mapping_type`) |
+| 9 | P2: settlement-off decisions imported another row's run | Trajectory runs record their owner (object id and source fields). A choice that publishes the object itself counts only its own runs. On the receipt side, a non-settled choice binds only a run whose entry is the object's own evidence |
+| 10 | P2: pass-1 ownership retained whole rows (and their tasks) | No row is held. Records are ids, source digests and evidence tuples, and the index holds weak task references |
+| 11 | P2: Enum payloads exceeded M1 | Enum members are unrepresentable without reading or sizing their value |
+| 12 | P2: frozenset type names were encoded before truncation | Module and qualified names are sliced before encoding |
+
+No merge, deployment or activation follows from this revision.

@@ -11741,7 +11741,7 @@ def _pr_quote_duplicates(rows: Any) -> set:
     """v5.170.0 [V6-RECEIPT]: every symbol (normalized, or as any alias names it) that more than one quote row
     of a fetch names, and every symbol of a quote that names several (the receipt's shared ambiguity rule)."""
     rows = _producer_receipt._plain_rows(rows) or []     # any other container type: never read (raises)
-    quotes = [q for q in rows if isinstance(q, Mapping)]
+    quotes = [q for q in rows if _producer_receipt._mapping_type(type(q))]     # the actual type: no __class__
     found = set(_producer_receipt.ambiguous_symbols(quotes))  # an unreadable quote makes every name ambiguous
     counts: Dict[str, int] = {}
     for q in quotes:
@@ -13580,10 +13580,8 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
     # v5.170.0 [V6-RECEIPT]: a scoring attempt begins (a holdback included): evidence this object carried from an
     # earlier scoring (the request's lineage and choice, any task's pending stamp) is dropped first, so no
     # holdback, refusal, capture failure, fallback or early return below can leave it standing
-    if _pr_c is not None:
-        _pr_safe(_pr_c.invalidate, row)
-    if _PR_STAMP_ON:
-        _pr_safe(_producer_receipt.stamp_invalidate, row)
+    if _producer_receipt is not None:   # every observer, in any task or context (a no-op when none observes)
+        _pr_safe(_producer_receipt.invalidate_everywhere, row)
     if _f7_settle_failed(row):
         if _pr_c is not None:
             _pr_safe(_pr_c.scoring, row, "holdback")

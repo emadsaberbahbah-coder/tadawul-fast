@@ -107,6 +107,7 @@ import types
 import weakref
 import zlib
 from collections import OrderedDict
+from collections.abc import Mapping as _ABC_MAPPING     # the class itself (typing.Mapping is only an alias)
 from dataclasses import dataclass, field
 from dataclasses import replace as _dc_replace
 from datetime import date, datetime, timedelta, timezone
@@ -583,6 +584,12 @@ _TYPE_MRO = type.__dict__["__mro__"]
 _TYPE_DICT = type.__dict__["__dict__"]
 
 
+def _numpy_own(t: Any) -> bool:
+    """One of NumPy's own scalar types (its module is numpy and it derives from numpy.generic)."""
+    np = sys.modules.get("numpy")
+    return np is not None and _subtype(t, np.generic) and _type_module(t) == "numpy"
+
+
 def _subtype(t: Any, base: Any) -> bool:
     """Whether type t has `base` in its method resolution order, read through type's own descriptor:
     isinstance() could read an application __class__ and an ABC check could hash an application type, but
@@ -597,8 +604,14 @@ def _subtype(t: Any, base: Any) -> bool:
 
 
 def _mapping_type(t: Any) -> bool:
-    """A dict, or a class that inherits Mapping (for the receipt's own views); decided from the MRO only."""
-    return _subtype(t, dict) or _subtype(t, Mapping)
+    """A dict, a class that inherits Mapping, or any type whose classes define both keys and __getitem__ (a
+    registered mapping such as mappingproxy); decided from the MRO and the namespaces' keys only, never by an
+    ABC check (which could hash an application type)."""
+    if _subtype(t, dict) or _subtype(t, _ABC_MAPPING):
+        return True
+    if t is str or t is bytes or t is list or t is tuple or t is int or t is float or t is bool:
+        return False
+    return _static_names(t, "keys") and _static_names(t, "__getitem__")
 
 
 def _static_names(t: Any, name: str) -> bool:
@@ -906,11 +919,17 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
         return value
     if tv0 is float:
         return _encode_scalar_float(value)
-    if _subtype(tv0, str):
-        return value                    # text: written through str's own methods (_canonical_iter, json)
-    if _subtype(tv0, float):
-        return _encode_scalar_float(_builtin_scalar(value))
-    if _subtype(tv0, int):
+    if _subtype(tv0, str) or _subtype(tv0, float) or _subtype(tv0, int):
+        # a scalar subclass (an Enum member over text or a number included): in a scorer-input capture, the
+        # scorer consumes the object's own conversions and a replay only the built-in value, so the record is
+        # not replayable (NumPy's own scalar types convert like their base and stay replayable). A row's
+        # content digest compares its published form, which is the built-in value: no issue there.
+        if issues is not None and getattr(_STREAM_STATE, "capture", False) and not _numpy_own(tv0):
+            issues.append(_path + ":scalar:" + _type_name(tv0)[:60])
+        if _subtype(tv0, str):
+            return value                # text: written through str's own methods (_canonical_iter, json)
+        if _subtype(tv0, float):
+            return _encode_scalar_float(_builtin_scalar(value))
         return _builtin_scalar(value)
     if _depth >= MAX_ENCODE_DEPTH:
         if issues is not None:
@@ -981,11 +1000,11 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     if tv is Decimal:
         return {"$decimal": str(value)}
     if _subtype(tv, Enum):
-        # a member's value is read from its own instance namespace through the standard descriptor (an
-        # application Enum's `value` property never runs); otherwise it is unrepresentable
-        member = _enum_value(value)
-        if member is not _ABSENT:
-            return {"$enum": [_type_name(tv), encode_value(member, issues, _path, _depth + 1)]}
+        # an Enum member is never encoded (its value is never read or sized here, M1): the scorer consumes the
+        # object, which a replay cannot rebuild
+        if issues is not None:
+            issues.append(_path + ":enum")
+        return {"$unrepresentable": "enum"}
     if tv is bytes or tv is bytearray:      # a subclass is never read: its own methods could answer differently
         return {"$bytes": base64.b64encode(bytes(value)).decode("ascii")}
     # numpy scalars keep their type name and value (a replayer rebuilds them; their arithmetic is the float's).
@@ -1572,7 +1591,10 @@ def scoring_proof(row: Any, patch: Any, captured: Any, consumed: Optional[Mappin
             proof["output_replay_sha256"] = replay_digest(encoded_patch)
         except Exception as exc:
             proof["patch_error"] = _fail_class(exc)
-        proof["weights"] = _weights_for(patch, row if isinstance(row, Mapping) else None)
+        # the scorer's flow conditions are read again only from an input that is replayable (exact built-in
+        # values: no application conversion can run twice); otherwise the proof stays incomplete
+        if captured is not None and not proof["unreplayable"]:
+            proof["weights"] = _weights_for(patch, row if type(row) is dict else None)
     return proof
 
 
@@ -1728,32 +1750,31 @@ def row_symbols(row: Any, _depth: int = 0) -> set:
     spelling), including the nested mappings a projection reads fields from; any mapping type."""
     names: set = set()
     if type(row) is not dict:
-        if isinstance(row, Mapping):    # any other mapping type is never read: it cannot name one symbol
+        if _mapping_type(type(row)):    # any other mapping type is never read: it cannot name one symbol
             names.add("<UNCHECKED:" + _type_name(type(row))[:40].upper() + ">")
         return names
-    if isinstance(row, Mapping):
-        for field_name, value in row.items():
-            tf = type(field_name)
-            if tf is not str and not (field_name is None or tf is int or tf is float or tf is bool):
-                # a field name of another type (a text subclass, an application object): production may read
-                # it as any alias, so it may name any symbol (never converted or classified)
-                names.add("<UNCHECKED:FIELD>")
-                continue
-            if _is_symbol_field(field_name):
-                # a symbol field names its value, whatever its type: a mapping, a sequence or any other
-                # value is a marker (never read)
-                text = _symbol_text(value)
-                if text:
-                    names.add(text)
-                continue
-            if type(value) is dict:
-                if _depth < _SYMBOL_NEST_DEPTH:
-                    names |= row_symbols(value, _depth + 1)
-                continue
-            if not _type_in(type(value), _SCALARS) and isinstance(value, Mapping):
-                if _depth < _SYMBOL_NEST_DEPTH:
-                    names.add("<UNCHECKED:" + _type_name(type(value))[:40].upper() + ">")
-                continue
+    for field_name, value in row.items():
+        tf = type(field_name)
+        if tf is not str and not (field_name is None or tf is int or tf is float or tf is bool):
+            # a field name of another type (a text subclass, an application object): production may read
+            # it as any alias, so it may name any symbol (never converted or classified)
+            names.add("<UNCHECKED:FIELD>")
+            continue
+        if _is_symbol_field(field_name):
+            # a symbol field names its value, whatever its type: a mapping, a sequence or any other
+            # value is a marker (never read)
+            text = _symbol_text(value)
+            if text:
+                names.add(text)
+            continue
+        if type(value) is dict:
+            if _depth < _SYMBOL_NEST_DEPTH:
+                names |= row_symbols(value, _depth + 1)
+            continue
+        if not _type_in(type(value), _SCALARS) and _mapping_type(type(value)):
+            if _depth < _SYMBOL_NEST_DEPTH:
+                names.add("<UNCHECKED:" + _type_name(type(value))[:40].upper() + ">")
+            continue
     return names
 
 
@@ -1981,8 +2002,8 @@ def _feed_member_order(h: Any, member: Any, depth: int, textual: bool = False) -
     scalar's text is not its float's). A set is published as a list of its members' values: none of this."""
     tm = type(member)
     if textual:
-        h.update(b"Y" + _type_module(tm).encode("utf-8", "replace")[:80] + b"." +
-                 _type_qualname(tm).encode("utf-8", "replace")[:80] + b";")
+        h.update(b"Y" + _type_module(tm)[:80].encode("utf-8", "replace")[:80] + b"." +
+                 _type_qualname(tm)[:80].encode("utf-8", "replace")[:80] + b";")
         if not (_type_in(tm, _TEXT_MEMBER_TYPES) or _type_module(tm) == "numpy"):
             # an application type's text can show state its value does not (21 USD, 21 SAR): such a member's
             # frozenset never matches
@@ -2044,7 +2065,7 @@ def _plain_rows(value: Any) -> Optional[Sequence[Any]]:
         # a subclass that reads like the built-in: what the receipt reads is what production iterates
         return base(base.__iter__(value))
     if base is not None or _mapping_type(tv) or _subtype(tv, set) or _subtype(tv, frozenset) \
-            or _static_names(tv, "__iter__"):
+            or _static_names(tv, "__iter__") or _static_names(tv, "__getitem__"):
         # a subclass that iterates, indexes or sizes itself differently (production may see other rows than
         # its storage holds), or any other container: never read
         raise ReceiptUnreadable(_type_name(tv))
@@ -2314,6 +2335,7 @@ class Collector:
         self._lock = threading.Lock()
         self.started_ns = int(started_ns)
         self.closed = False
+        _ACTIVE_COLLECTORS.add(self)        # any context's rescoring of a buffer can invalidate its evidence
         self.events: List[Dict[str, Any]] = []
         self.inputs: Dict[str, bytes] = {}       # input digest -> canonical bytes of the encoded scorer input
         self.outputs: Dict[str, bytes] = {}      # output digest -> canonical bytes of the encoded scorer patch
@@ -2451,8 +2473,9 @@ class Collector:
             if self.closed:
                 return None
             issues: List[str] = _Issues()
-            key, data, size = _digest_parts(_encoded_iter(row, issues),
-                                            0 if self.evidence_oversize else MAX_RECORD_RAW_BYTES)
+            with _capturing():
+                key, data, size = _digest_parts(_encoded_iter(row, issues),
+                                                0 if self.evidence_oversize else MAX_RECORD_RAW_BYTES)
             if size > MAX_RECORD_RAW_BYTES:
                 with self._lock:
                     self.failed_records.add(key)       # over the record limit: never kept, never stampable
@@ -2557,6 +2580,15 @@ class Collector:
             self._err("scoring", exc)
             return 0
 
+    def _lineage_seq(self, obj: Any) -> Optional[int]:
+        """The scoring this exact object carries, while its settlement source fields are still the ones it had
+        then (a buffer whose inputs were replaced without a rescoring carries none). Caller holds the lock."""
+        item = _bounded_get(self._lineage, obj)
+        if item is None:
+            return None
+        seq, src = item
+        return seq if src is not None and src == _source_digest(obj) else None
+
     def invalidate(self, row: Any) -> None:
         """A scoring attempt of this object begins: whatever evidence it carried from an earlier scoring (its
         lineage and settlement choice) is dropped first, so a refused, failed or substitute rescoring can never
@@ -2577,7 +2609,7 @@ class Collector:
             with self._lock:
                 if self.closed:
                     return
-                _bounded_put(self._lineage, row, int(seq))
+                _bounded_put(self._lineage, row, (int(seq), _source_digest(row)))
                 self._choices.pop(id(row), None)     # a choice made for an earlier scoring is superseded
                 for e in reversed(self.events):
                     if e.get("seq") == seq:
@@ -2850,6 +2882,7 @@ class Collector:
 
     def clear(self) -> None:
         """Abandonment: close and drop every piece of request state (A7)."""
+        _ACTIVE_COLLECTORS.discard(self)
         with self._lock:
             self.closed = True
             self.events.clear()
@@ -2887,9 +2920,10 @@ class Collector:
                 # the copy's own earlier evidence is invalid first; then it carries exactly the original's
                 self._lineage.pop(id(new), None)
                 self._choices.pop(id(new), None)
-                seq = _bounded_get(self._lineage, old)
-                if seq is not None:
-                    _bounded_put(self._lineage, new, seq)
+                item = _bounded_get(self._lineage, old)
+                if item is not None and item[1] is not None and item[1] == _source_digest(old):
+                    # the copy carries the original's scoring, guarded by the copy's own source fields
+                    _bounded_put(self._lineage, new, (item[0], _source_digest(new)))
                 choice = _bounded_get(self._choices, old)
                 if choice is not None:
                     _bounded_put(self._choices, new, choice)
@@ -2906,7 +2940,7 @@ class Collector:
             with self._lock:
                 if self.closed:
                     return
-                seq = _bounded_get(self._lineage, obj)
+                seq = self._lineage_seq(obj)
                 choice = _bounded_get(self._choices, obj)
             seq_serve = self._append({"kind": "fresh", "symbol": _row_symbol(obj), "t_us": self._offset_us(),
                           "evidence_seq": seq, "settle_choice": choice[0] if choice else None,
@@ -2933,9 +2967,12 @@ class Collector:
                 self._run_seq += 1
                 self._runs[sym] = (self._run_seq, str(role), 0)
                 run_id = self._run_seq
-                entry = _bounded_get(self._lineage, row)     # the scoring this exact object entered with
+                entry = self._lineage_seq(row)               # the scoring this exact object entered with
+            # an object without its own scoring is tied to a pass 1 only when its whole content is that scoring's
+            # input (a copy made before scoring)
+            entry_input = _input_digest(row) if entry is None else None
             self._append({"kind": "settle_run", "symbol": sym, "run": run_id, "role": str(role),
-                          "t_us": self._offset_us(), "entry_seq": entry})
+                          "t_us": self._offset_us(), "entry_seq": entry, "entry_input": entry_input})
         except Exception as exc:
             self._err("settle_run", exc)
 
@@ -2959,14 +2996,18 @@ class Collector:
             with self._lock:
                 if self.closed:
                     return
-                event["evidence_seq"] = _bounded_get(self._lineage, row)
+                event["evidence_seq"] = self._lineage_seq(row)
                 _bounded_put(self._choices, row, (str(choice), int(run_pass) if run_pass is not None else None,
                                                   decision_config, event["settle_params"]))
-            # the published run: the last "published" settle_run of this symbol
+            # the published run: for a settled choice, the run its evidence came from (the last published run of
+            # the symbol); for any other choice, only a run that this very object entered (its own evidence),
+            # so a settlement-off decision never imports another row's run
             with self._lock:
                 for e in reversed(self.events):
                     if e.get("kind") == "settle_run" and e.get("symbol") == sym and e.get("role") == "published":
-                        event["run"] = e.get("run")
+                        if choice == CHOICE_SETTLED or (event["evidence_seq"] is not None
+                                                        and e.get("entry_seq") == event["evidence_seq"]):
+                            event["run"] = e.get("run")
                         break
             self._append(event)
         except Exception as exc:
@@ -3018,6 +3059,70 @@ def _bounded_put(table: "OrderedDict[int, Tuple[Any, Any]]", obj: Any, value: An
 def _bounded_get(table: "OrderedDict[int, Tuple[Any, Any]]", obj: Any) -> Any:
     item = table.get(id(obj))
     return item[1] if item is not None and item[0] is obj else None
+
+
+_ACTIVE_COLLECTORS: "weakref.WeakSet[Any]" = weakref.WeakSet()
+_BOUND: "OrderedDict[int, List[Tuple[str, int]]]" = OrderedDict()   # object id -> bound side-table keys
+
+
+def invalidate_everywhere(row: Any) -> None:
+    """A scoring attempt of this object begins, in whatever task or context: every request's lineage and
+    choice for it (a detached context's child included), every task's pending stamp and pass-1 record for it,
+    and every stamp already bound to a cache generation that stored it (the cache keeps the object by
+    reference) are retired first. Cheap when nothing is observed. Never raises; a failure poisons."""
+    try:
+        for collector in list(_ACTIVE_COLLECTORS):
+            collector.invalidate(row)
+        if _PENDING:
+            _drop_pending(row)
+        if _P1_INDEX:
+            _drop_pass1(row)
+        if _BOUND:
+            _retire_bound(row)
+    except Exception as exc:
+        _count("invalidate_failed:" + _fail_class(exc))
+        poison()
+
+
+_P1_INDEX: "OrderedDict[int, List[Tuple[Any, str]]]" = OrderedDict()   # object id -> (task ref, symbol)
+MAX_P1_INDEX = 65536
+
+
+def _index_pass1(row: Any, task: Any, sym: str) -> None:
+    """Where a pass-1 record for this object id lives (caller holds _PENDING_LOCK). Bounded: an evicted
+    entry leaves a record guarded by its source fields only."""
+    try:
+        ref = weakref.ref(task)
+    except TypeError:
+        return
+    _P1_INDEX.setdefault(id(row), []).append((ref, sym))
+    _P1_INDEX.move_to_end(id(row))
+    while len(_P1_INDEX) > MAX_P1_INDEX:
+        _P1_INDEX.popitem(last=False)
+
+
+def _drop_pass1(row: Any) -> None:
+    with _PENDING_LOCK:
+        for ref, sym in _P1_INDEX.pop(id(row), ()):
+            task = ref()
+            if task is None:
+                continue                # the task ended: its trajectory went with it
+            per = _TRAJ.get(task)
+            t = per.get(sym) if per is not None else None
+            p1 = t.get("p1") if t is not None else None
+            if p1:
+                p1.pop(id(row), None)
+
+
+def _retire_bound(row: Any) -> None:
+    """Remove the stamps bound to cache generations that stored this object (by id: retiring one too many only
+    makes a row unverifiable)."""
+    with _PENDING_LOCK:
+        keys = _BOUND.pop(id(row), ())
+    if keys:
+        with _SIDE_LOCK:
+            for key in keys:
+                _SIDE.pop(key, None)
 
 
 def stamp_invalidate(row: Any) -> None:
@@ -3107,7 +3212,10 @@ def trajectory_scored(row: Any, proof: Any, settling: Optional[bool] = None) -> 
             if p1 is None:
                 p1 = OrderedDict()
             p1.pop(id(row), None)
-            p1[id(row)] = (row, rec)       # pass 1 of this exact object (several rows may share a symbol)
+            # pass 1 of this exact object (several rows may share a symbol), held without the row itself (M2):
+            # its id, guarded by its settlement source fields at that scoring
+            p1[id(row)] = (_source_digest(row), rec)
+            _index_pass1(row, task, sym)
             while len(p1) > MAX_PASS1_PER_SYMBOL:
                 p1.popitem(last=False)
             per[sym] = {"pass1": rec, "runs": [], "current": None, "p1": p1}
@@ -3141,28 +3249,71 @@ def trajectory_run(row: Any, role: Optional[str]) -> None:
             if role == "published":
                 # the run settles this exact object: its own pass 1, never another row's of the same symbol
                 t["pass1"] = _pass1_of(t, row)
-            t["runs"].append({"role": str(role), "passes": []})
+            t["runs"].append({"role": str(role), "passes": [], "owner": (id(row), _source_digest(row))})
             t["current"] = len(t["runs"]) - 1
 
 
 MAX_PASS1_PER_SYMBOL = 8
 
 
+def _input_digest(row: Any) -> Optional[str]:
+    """The digest a capture of this row as a scorer input would record (None when it is not replayable)."""
+    try:
+        issues: List[str] = _Issues()
+        with _capturing():
+            key, _data, _size = _digest_parts(_encoded_iter(row, issues), 0)
+        return None if issues else key
+    except Exception:
+        return None
+
+
+class _capturing:
+    """While active (this thread), encode_value encodes a scorer input: a scalar whose conversions a replay
+    cannot reproduce makes the record unreplayable."""
+
+    def __enter__(self) -> None:
+        self._prev = getattr(_STREAM_STATE, "capture", False)
+        _STREAM_STATE.capture = True
+
+    def __exit__(self, *exc: Any) -> None:
+        _STREAM_STATE.capture = self._prev
+
+
+def _source_digest(row: Any) -> Optional[str]:
+    """The digest of a row's settlement source fields (the inputs settlement holds fixed), None when the row or
+    a field cannot be read without application code: it guards an object-identity record against a buffer
+    whose contents were replaced."""
+    eng = sys.modules.get("core.data_engine_v2")
+    fields = getattr(eng, "_F7_SETTLE_SOURCE_FIELDS", None) if eng is not None else None
+    if not fields or not _readable_row(row):
+        return None
+    try:
+        issues: List[str] = _Issues()
+        enc = encode_value({k: row[k] for k in fields if type(k) is str and k in row}, issues)
+        return None if issues else sha256_hex(canonical_bytes(enc))
+    except Exception:
+        return None
+
+
 def _pass1_of(t: Mapping[str, Any], obj: Any) -> Any:
-    """The pass-1 record of this exact object in a symbol's trajectory. When this object itself was not scored
-    (the engine settles a copy), the symbol's only pass 1 in this task, if it has exactly one; None when
-    several rows of the symbol were scored and none is this object (never another row's)."""
+    """The pass-1 record of this exact object in a symbol's trajectory: recorded for its id (or carried to it),
+    with the same settlement source fields it had then (a buffer whose contents were replaced has none).
+    An object that was not scored itself has a pass 1 only when its whole content is exactly the input a pass
+    1 scored (a copy made before scoring); never merely another row of the same symbol."""
     p1 = t.get("p1") or {}
     item = p1.get(id(obj))
-    if item is not None and item[0] is obj:
-        return item[1]
-    if len(p1) == 1:
-        return next(iter(p1.values()))[1]
-    return None
+    if item is not None:
+        src = _source_digest(obj)
+        return item[1] if src is not None and item[0] == src else None
+    want = _input_digest(obj)
+    if want is None:
+        return None
+    found = [rec for _src, rec in p1.values() if rec and rec[2] == want]
+    return found[-1] if found else None
 
 
 def _contributing_recs(task: Any, sym: str, choice: str, run_pass: Optional[int],
-                       params: Optional[Mapping[str, Any]] = None) -> Optional[List[Any]]:
+                       params: Optional[Mapping[str, Any]] = None, owner: Any = None) -> Optional[List[Any]]:
     """The (configuration, proof complete, input digest, replay-output digest) record of every pass the
     publication depends on, from this task's trajectory (the engine scores and settles a row in one task);
     None when any is missing. Pass 1 always; the published run, if one ran, must hold exactly the passes the
@@ -3173,7 +3324,10 @@ def _contributing_recs(task: Any, sym: str, choice: str, run_pass: Optional[int]
     t = per.get(sym) if per is not None else None
     if t is None or t.get("pass1") is None or t.get("orphans"):
         return None
-    published = [r for r in t["runs"] if r["role"] == "published"]
+    # `owner`: a choice that publishes the object itself counts only the runs that settled that object (a
+    # settlement-off decision has none of its own, so it never imports another row's run)
+    published = [r for r in t["runs"] if r["role"] == "published"
+                 and (owner is None or r.get("owner") == owner)]
     ran = params.get("passes_run") if isinstance(params, Mapping) else None
     if ran is not None:
         # the published run holds exactly the scorings the settlement reports it ran
@@ -3212,7 +3366,8 @@ def capture_for_stamp(row: Any) -> Optional[Tuple[str, Any]]:
     cannot be replayed exactly (such a scoring is never stamped)."""
     try:
         issues: List[str] = _Issues()
-        key, _data, size = _digest_parts(_encoded_iter(row, issues), 0)
+        with _capturing():
+            key, _data, size = _digest_parts(_encoded_iter(row, issues), 0)
         if issues:
             _count("stamp_refused:unreplayable")
             return None
@@ -3311,12 +3466,14 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None,
                 st["decision_config_sha256"] = "unavailable"
             # every pass the published values depend on must be bound too (S7); a choice that publishes the
             # object itself depends on that object's own pass 1
+            owner = None
             if str(choice) != CHOICE_SETTLED:
                 per = _TRAJ.get(task)
                 t = per.get(_row_symbol(obj)) if per is not None else None
                 if t is not None:
                     t["pass1"] = _pass1_of(t, obj)
-            recs = _contributing_recs(task, _row_symbol(obj), str(choice), run_pass, st["settle_params"])
+                owner = (id(obj), _source_digest(obj))
+            recs = _contributing_recs(task, _row_symbol(obj), str(choice), run_pass, st["settle_params"], owner)
             st["contributing_sha256"] = contributing_digest(recs)
             if recs is None or not all(rec[1] and rec[0] == st["decision_config_sha256"] for rec in recs):
                 st["conflicts"] = sorted(set(st.get("conflicts") or []) | {"contributing_pass_unverified"})
@@ -3337,7 +3494,13 @@ def carry_stamp(old: Any, new: Any) -> None:
     try:
         if old is new or not isinstance(new, dict):
             return
-        _drop_pending(new)          # the destination's own earlier stamp never survives a replacement
+        # the destination's own earlier evidence never survives a replacement: its pending stamp, its pass-1
+        # record and any stamp bound to a cache generation that stored it
+        _drop_pending(new)
+        _drop_pass1(new)
+        _retire_bound(new)
+        for collector in list(_ACTIVE_COLLECTORS):
+            collector.invalidate(new)
         task = _current_task()
         if task is None:
             return
@@ -3346,6 +3509,13 @@ def carry_stamp(old: Any, new: Any) -> None:
             item = pending.pop(id(old), None) if pending else None
             if item is not None and item[0] is old:
                 pending[id(new)] = (new, item[1])
+            # the copy carries the original's pass 1 (explicit lineage), guarded by the copy's own source fields
+            per = _TRAJ.get(task)
+            t = per.get(_row_symbol(new)) if per is not None else None
+            p1 = t.get("p1") if t is not None else None
+            if p1 and id(old) in p1:
+                p1[id(new)] = (_source_digest(new), p1[id(old)][1])
+                _index_pass1(new, task, _row_symbol(new))
     except Exception as exc:
         _count("carry_stamp_failed:" + _fail_class(exc))
 
@@ -3384,6 +3554,11 @@ def cache_written(cache_key: str, value: Any) -> Optional[int]:
                 _SIDE[(str(cache_key), generation)] = (now + _side_ttl_seconds(), dict(st))
                 _SIDE.move_to_end((str(cache_key), generation))
                 _prune_side(now)
+            with _PENDING_LOCK:     # the generation stores this object by reference: a rescoring retires it
+                _BOUND.setdefault(id(value), []).append((str(cache_key), generation))
+                _BOUND.move_to_end(id(value))
+                while len(_BOUND) > MAX_SIDE_TABLE_ENTRIES:
+                    _BOUND.popitem(last=False)
         return generation
     except Exception as exc:
         _count("cache_written_failed:" + _fail_class(exc))
@@ -4158,20 +4333,21 @@ def _contributing_events(events: Sequence[Mapping[str, Any]], ev: Mapping[str, A
     first = min((int(e.get("seq") or 0) for e in run), default=int(choice.get("seq") or 0))
     # pass 1 is the scoring the very object entering settlement carried (recorded when the run started),
     # never whichever scoring of the symbol happened last
-    entry = None
+    entry = entry_input = None
     run_symbol = choice.get("symbol")
     for e in events:
         if e.get("kind") == "settle_run" and e.get("run") == run_id:
-            entry = e.get("entry_seq")
+            entry, entry_input = e.get("entry_seq"), e.get("entry_input")
             run_symbol = e.get("symbol", run_symbol)
     pass1 = [e for e in events if e.get("kind") == "score" and not e.get("settlement_active")
              and e.get("path") in ("canonical", "canonical_failed", "local_fallback")
              and e.get("symbol") == run_symbol and int(e.get("seq") or 0) < first]
     if entry is not None:
         pass1 = [e for e in pass1 if int(e.get("seq") or 0) == int(entry)]
-    elif len(pass1) != 1:
-        # the object entering settlement carried no scoring (a copy) and the symbol's pass 1 is not unique:
-        # never another row's
+    elif entry_input is not None:
+        # an object that carried no scoring: only a pass 1 whose input was exactly its content
+        pass1 = [e for e in pass1 if e.get("input_sha256") == entry_input]
+    else:
         return None
     if not pass1:
         return None
