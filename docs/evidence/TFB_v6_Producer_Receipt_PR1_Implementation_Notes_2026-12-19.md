@@ -443,3 +443,20 @@ Its twentieth regression file is added unchanged as `tests/test_v6_receipt_revie
 | 9 | P2: a long zone name raised the M1 peak | The frozenset member digest feeds the zone's stored parts and streams the name in bounded slices |
 
 No merge, deployment or activation follows from this revision.
+
+## 27. Revision after ChatGPT's twenty-first review (HOLD at `06614afe`)
+
+Its twenty-first regression file is added unchanged as `tests/test_v6_receipt_review_06614afe.py` (SHA-256 `b17ff4a1…300c`, 51 tests, final newline kept). All twenty-one review files pass. CI at `06614afe` was green, and the local M1 run on it passed. ChatGPT's experimental patch was not used; these changes were written independently.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: requiring the settlement flag to be exactly `True` disagreed with the engine, which tests its truth value, so a truthy non-boolean flag let a settlement scoring verify without a publication choice | The canonical scorer tests the flag once, as before (`_pr_settling = bool(...)`). That decision is passed to `Collector.scoring`, `trajectory_scored` and `stamp` (`settling=`). Without a decision, `_settling` uses the truth value of a built-in scalar and counts anything else as settling, which means a publication choice is required |
+| 2 | P1: `_pr_quote_key` looked keys up before checking that the quote's keys were safe | `_pr_quote_duplicates` reads a quote by name only when it is a `_readable_row`. Other quotes are already marked ambiguous by `ambiguous_symbols` |
+| 3 | P1: symbol-map recording rebuilt a mapping from the application's keys | `_rc_record` decides ambiguity directly on the recorded pairs (`ambiguous_pairs`), and `ambiguous_keyed` delegates to it |
+| 4 | P1: the key-type check `type(k) not in (...)` could run a metaclass's `__eq__` | Every type-membership test uses identity (`_type_in`), including the key, container, scalar and text-safe checks |
+| 5 | P1: a class that shadows `__dict__` hid instance attributes from the static inspection | `_reads_like` refuses any class whose `__dict__` entry, read from the classes' own namespaces, is not the standard descriptor (`_namespace_shadowed`). Subclasses that override only `get()` still pass |
+| 6 | P1: symbol insertion re-read the source's later state | During an opted-in extraction, the route checks the copy itself right before the insertion and records `SymbolInserted(source)` only when the copy had no symbol field (`_rc_symbol_absent`). The row without its inserted symbol, which is the copy as made, is attributed through the source like any copy, against what the source held (`_inserted_digest`). `_extracted_from` is removed |
+| 7 | P2: the insertion marker was built on unrequested requests, and a failure there broke the extraction | `_rc_map_source` records only during an opted-in extraction, and any failure marks the recording failed without touching the rows |
+| 8 | P2: unkeyed file-backed zones inside a frozenset matched despite different published text | Inside a frozenset, an unkeyed `ZoneInfo` feeds a mark that equals no other, so the row never matches. Plain sets, which are published as ISO text, are unaffected |
+
+No merge, deployment or activation follows from this revision.

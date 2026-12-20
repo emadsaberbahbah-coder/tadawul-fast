@@ -2086,6 +2086,34 @@ def _rc_active() -> bool:
         return False
 
 
+def _rc_symbol_absent(row: Any) -> bool:
+    """[V6-RECEIPT] Whether an extracted copy has no symbol field at all (its keys all exact text, so the lookup
+    runs no application code); never raises (a failure marks the recording failed)."""
+    try:
+        return bool(_producer_receipt._text_keys(row) and "symbol" not in row)
+    except Exception:
+        _rc_failed()
+        return False
+
+
+def _rc_map_source(map_sources: List[Any], source: Any, inserted: bool, absent: bool) -> bool:
+    """[V6-RECEIPT] One symbol-map row's source, recorded only during an opted-in extraction: the source of a
+    copy; SymbolInserted(source) when this step inserted the symbol into a plain-dict copy that had no symbol
+    field; otherwise, for an inserted symbol, a source that supplies nothing. A failure marks the recording
+    failed and stops recording (False); the extraction is unchanged."""
+    try:
+        if not inserted:
+            map_sources.append(source)
+        elif type(source) is dict and absent and _RC_SYMBOL_INSERTED is not None:
+            map_sources.append(_RC_SYMBOL_INSERTED(source))
+        else:
+            map_sources.append(_RC_UNREADABLE_SOURCE)
+        return True
+    except Exception:
+        _rc_failed()
+        return False
+
+
 def _rc_record(sources: List[Any], keyed: Optional[Tuple[List[Any], List[Dict[str, Any]]]] = None) -> None:
     """[V6-RECEIPT] Record sources without ever affecting the extraction: a failure marks the recording failed
     (the receipt then cannot verify) and the extraction goes on unchanged. `keyed`: a symbol map's keys and the
@@ -2095,7 +2123,8 @@ def _rc_record(sources: List[Any], keyed: Optional[Tuple[List[Any], List[Dict[st
         if _rc_active():
             _rc_note_sources(sources)
             if keyed is not None:
-                found = _producer_receipt.ambiguous_keyed(dict(zip(keyed[0], keyed[1])))
+                # decided on the pairs as read: no mapping is built from them, so no key is hashed again
+                found = _producer_receipt.ambiguous_pairs(zip(keyed[0], keyed[1]))
                 holder = _RC_EXTRACT_SOURCES.get()
                 if found and holder is not None and holder[_RC_SOURCES] is not _RC_RECORD_FAILED:
                     holder[_RC_MAP_AMBIGUOUS] = set(found)
@@ -2182,6 +2211,7 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
     rows_from_symbol_map: List[Dict[str, Any]] = []
     map_sources: List[Any] = []
     map_keys: List[Any] = []
+    _rc_on = _rc_active()       # [V6-RECEIPT] never raises; False for every request that is not opted in
     for k, v in payload.items():
         if _is_meta_wrapper_key(k):
             continue
@@ -2190,14 +2220,14 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
             break
         row = dict(v)
         inserted = not row.get("symbol")
+        # [V6-RECEIPT] opted-in requests only: whether the copy genuinely had no symbol field, decided on the
+        # copy itself right before the insertion (never on the source later)
+        absent = _rc_symbol_absent(row) if _rc_on and inserted else False
         if inserted:
             row["symbol"] = _strip(k)
         rows_from_symbol_map.append(row)
-        # [V6-RECEIPT] a source the receipt cannot read (not a plain dict) whose symbol this step inserted
-        # and, for a plain dict, a row that is not a copy of its source (bound only when the inserted symbol is
-        # the whole difference)
-        map_sources.append(_RC_UNREADABLE_SOURCE if inserted and (type(v) is not dict or _RC_SYMBOL_INSERTED is None)
-                           else _RC_SYMBOL_INSERTED(v) if inserted else v)
+        if _rc_on:
+            _rc_on = _rc_map_source(map_sources, v, inserted, absent)
         map_keys.append(k)
     if maybe_symbol_map and rows_from_symbol_map:
         _rc_record(map_sources, (map_keys, rows_from_symbol_map))

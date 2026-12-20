@@ -11745,8 +11745,8 @@ def _pr_quote_duplicates(rows: Any) -> set:
     found = set(_producer_receipt.ambiguous_symbols(quotes))  # an unreadable quote makes every name ambiguous
     counts: Dict[str, int] = {}
     for q in quotes:
-        if type(q) is not dict:
-            continue
+        if not _producer_receipt._readable_row(q):
+            continue    # keys of other types: never read by name (ambiguous_symbols above already marks it)
         names = {_pr_quote_key(q)}
         for field, value in dict.items(q):
             if type(field) is str and field.lower().replace("_", "") in ("symbol", "requestedsymbol", "ticker"):
@@ -13610,13 +13610,16 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             if row.get("_f7_settlement_active"):
                 raise
 
+    _pr_settling = None
     if _SCORING_COMPUTE_SCORES_AVAILABLE and _scoring_compute_scores is not None:
         try:
             # v5.158.0 [F7-CONF-RECOMPUTE]: provenance is read BEFORE scoring;
             # off or a settlement iterate -> False, nothing is marked.
             # v5.170.0 [V6-RECEIPT]: the same reads in the same order; the mode is kept as consumed so the
-            # proof can bind it (a pass-1 scoring only)
-            _conf_mode = None if row.get("_f7_settlement_active") else _f7_settle_mode()
+            # proof can bind it (a pass-1 scoring only). The branch decision itself (the flag's one truth test
+            # here, exactly as before) is carried to the receipt and the stamp, which never test it again.
+            _pr_settling = bool(row.get("_f7_settlement_active"))
+            _conf_mode = None if _pr_settling else _f7_settle_mode()
             _conf_derives = (not row.get("_f7_settlement_active")
                              and _conf_mode != "off" and _f7_conf_scorer_derives(row))
             _label_truth_percent_tags(row)   # v5.163.0: off -> no-op
@@ -13646,12 +13649,13 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
                     _pr_proof = {"failed": "proof"}
             _pr_seq = 0
             if _pr_c is not None:
-                _pr_seq = _pr_safe(_pr_c.scoring, row, "canonical", patch, _pr_in, proof=_pr_proof)
+                _pr_seq = _pr_safe(_pr_c.scoring, row, "canonical", patch, _pr_in, proof=_pr_proof,
+                                   settling=_pr_settling)
                 if not _pr_seq:
                     _pr_seq = 0
                     _pr_proof["records_ok"] = False      # no complete event: the stamp is refused too
             if _PR_STAMP_ON:   # this pass, for the trajectory a later publication choice binds
-                _pr_safe(_producer_receipt.trajectory_scored, row, _pr_proof)
+                _pr_safe(_producer_receipt.trajectory_scored, row, _pr_proof, _pr_settling)
             if isinstance(patch, Mapping) and patch:
                 _f7_reject_scoring_patch_failures(row, patch)
                 if row.get("_f7_settlement_active") and _as_float(patch.get("overall_score")) is None:
@@ -13683,15 +13687,15 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
                 if _pr_c is not None:
                     _pr_safe(_pr_c.written, _pr_seq, row)
                 if _PR_STAMP_ON and _pr_in is not None:
-                    _pr_safe(_producer_receipt.stamp, row, patch, _pr_in, proof=_pr_proof)
+                    _pr_safe(_producer_receipt.stamp, row, patch, _pr_in, proof=_pr_proof, settling=_pr_settling)
                 return
             if row.get("_f7_settlement_active"):
                 raise RuntimeError("canonical scoring returned no score patch")
         except Exception as exc:
             if _pr_c is not None:
-                _pr_safe(_pr_c.scoring, row, "canonical_failed", captured=_pr_in, error=exc)
+                _pr_safe(_pr_c.scoring, row, "canonical_failed", captured=_pr_in, error=exc, settling=_pr_settling)
             if _PR_STAMP_ON:
-                _pr_safe(_producer_receipt.trajectory_scored, row, None)
+                _pr_safe(_producer_receipt.trajectory_scored, row, None, _pr_settling)
             logger.debug(
                 "[engine_v2 v%s] canonical scoring failed for %s: %s: %s",
                 __version__,
@@ -13710,7 +13714,7 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
     if row.get("_f7_settlement_active"):
         raise RuntimeError("canonical scoring unavailable during settlement")
     if _PR_STAMP_ON:   # v5.170.0 [V6-RECEIPT]: a substitute scoring never counts as a verified pass
-        _pr_safe(_producer_receipt.trajectory_scored, row, None)
+        _pr_safe(_producer_receipt.trajectory_scored, row, None, _pr_settling)
     if _pr_c is not None:   # v5.170.0 [V6-RECEIPT]: the substitute scorer, never scorer-verifiable
         _pr_seq_fb = _pr_safe(lambda: _pr_c.scoring(row, "local_fallback", captured=_pr_c.capture(row)))
         _compute_scores_local_fallback(row)

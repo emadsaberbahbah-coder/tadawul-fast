@@ -103,6 +103,7 @@ import secrets
 import sys
 import threading
 import time
+import types
 import weakref
 import zlib
 from collections import OrderedDict
@@ -529,7 +530,7 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
     list in slices, a mapping's keys in sorted slices, a set's members merged from sorted runs). The bytes are
     identical, depth rules included; `issues` gets every unreplayable path (for a large container, in key or
     member order rather than insertion order)."""
-    if type(value) in (bytes, bytearray) and len(value) > _BYTES_SLICE and depth < MAX_ENCODE_DEPTH:
+    if _type_in(type(value), (bytes, bytearray)) and len(value) > _BYTES_SLICE and depth < MAX_ENCODE_DEPTH:
         # {"$bytes": base64}, the base64 text streamed in slices of whole 3-byte groups
         yield b'{"$bytes":"'
         view = memoryview(value)
@@ -538,7 +539,7 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
         yield b'"}'
         return
     tv = type(value)
-    big = (tv in _PLAIN_CONTAINERS or tv is _ContentView) and depth < MAX_ENCODE_DEPTH and not _fits(value)
+    big = (_type_in(tv, _PLAIN_CONTAINERS) or tv is _ContentView) and depth < MAX_ENCODE_DEPTH and not _fits(value)
     if not big:
         yield from _canonical_iter(encode_value(value, issues, path, depth))
         return
@@ -572,12 +573,21 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
 _SAFE_KEY_TYPES = (str, int, float, bool, type(None))
 
 
+def _type_in(t: Any, types: Tuple[type, ...]) -> bool:
+    """Whether a type is one of these exact types, by identity: `t in types` would compare with ==, which a
+    metaclass can define (application code)."""
+    for x in types:
+        if t is x:
+            return True
+    return False
+
+
 def _unsafe_keys(value: Mapping) -> bool:
     """A mapping with a key of any type but exact text or a built-in scalar (a text subclass, an application
     object) is not encoded at all, by either encoder: reading its entries by name could run that key's
     __hash__ or __eq__, and naming it its __str__. Iterating the keys runs neither."""
     for k in value:
-        if type(k) not in _SAFE_KEY_TYPES:
+        if not _type_in(type(k), _SAFE_KEY_TYPES):
             return True
     return False
 
@@ -633,7 +643,7 @@ def _key_name(key: Any) -> str:
 
 
 _STREAM_STATE = threading.local()      # sorted name lists held by the mapping encodings now running (M1)
-_PLAIN_CONTAINERS = frozenset({dict, list, tuple, set, frozenset})
+_PLAIN_CONTAINERS = (dict, list, tuple, set, frozenset)
 
 
 def _encoded_mapping_iter(value: Mapping, issues: List[str], path: str, depth: int) -> Any:
@@ -1099,7 +1109,7 @@ def _plain(value: Any, strict: bool = True) -> Any:
     if isinstance(fields_of, dict):
         # a dataclass (the scorer's resolved ScoringConfig): its fields as resolved at import
         return {str(name): _plain(getattr(value, name, None), strict) for name in sorted(fields_of)}
-    if tv in _TEXT_SAFE and _builtin_temporal(value):
+    if _type_in(tv, _TEXT_SAFE) and _builtin_temporal(value):
         return str(value)[:MAX_TEXT]
     if strict:
         return "<unreadable:%s:%d>" % (tv.__name__[:40], next(_UNREADABLE_VALUES))
@@ -1264,9 +1274,19 @@ def _readable_row(row: Any) -> bool:
     return type(row) is dict and not _unsafe_keys(row)
 
 
-def _settling(row: Any) -> bool:
-    """The engine's settlement flag (it sets exactly True), never truth-tested on another value."""
-    return _readable_row(row) and row.get("_f7_settlement_active") is True
+def _settling(row: Any, decided: Any = None) -> bool:
+    """Whether this scoring is a settlement iterate. `decided`: the engine's own branch decision, carried from
+    the scorer (exactly True or False). Without it, the flag's truth value when it is a built-in scalar; any
+    other value, or a row whose keys cannot be read safely, counts as settling (a publication choice is then
+    required: never verified by default). The flag is never truth-tested on an application object."""
+    if type(decided) is bool:
+        return decided
+    if not _readable_row(row):
+        return True
+    v = row.get("_f7_settlement_active")
+    if v is None or _type_in(type(v), (bool, int, float, str)):
+        return bool(v)
+    return True
 
 
 def identity_fields(row: Any) -> Dict[str, Any]:
@@ -1280,7 +1300,7 @@ def _row_symbol(row: Any) -> str:
         return ""
     for key in ("symbol", "requested_symbol", "ticker"):
         v = row.get(key)
-        if type(v) not in (str, int, float, bool):
+        if not _type_in(type(v), (str, int, float, bool)):
             continue                    # any other value is never converted (its methods could run)
         if v:
             return str(v).strip().upper()[:64]
@@ -1584,7 +1604,7 @@ def row_symbols(row: Any, _depth: int = 0) -> set:
                 if _depth < _SYMBOL_NEST_DEPTH:
                     names |= row_symbols(value, _depth + 1)
                 continue
-            if type(value) not in _SCALARS and isinstance(value, Mapping):
+            if not _type_in(type(value), _SCALARS) and isinstance(value, Mapping):
                 if _depth < _SYMBOL_NEST_DEPTH:
                     names.add("<UNCHECKED:" + type(value).__name__[:40].upper() + ">")
                 continue
@@ -1659,16 +1679,22 @@ def ambiguous_keyed(result: Any) -> set:
     """The same for a keyed result (symbol -> row): each entry names its key and every symbol its row names."""
     if not isinstance(result, Mapping):
         return set()
-    entries = _base_items(result)       # dict's own entries; any other mapping type raises, unread
+    return ambiguous_pairs(_base_items(result))     # dict's own entries; any other mapping type raises, unread
+
+
+def ambiguous_pairs(pairs: Any) -> set:
+    """The same for (key, row) pairs recorded as they were read (no mapping is built from them, so no key is
+    hashed again): each pair names its key (exact text or a scalar; any other key is a marker, never
+    converted) and every symbol its row names."""
 
     def names(key: Any, row: Any) -> set:
         out = row_symbols(row)
-        text = _symbol_text(key)            # a key of any other type is a marker, never converted
+        text = _symbol_text(key)
         if text:
             out.add(text)
         return out
 
-    return _ambiguous(names(k, v) for k, v in entries)
+    return _ambiguous(names(k, v) for k, v in pairs)
 
 
 def ambiguous_maps(payload: Any, is_meta: Any, is_token: Any, _depth: int = 0) -> set:
@@ -1688,7 +1714,7 @@ def ambiguous_maps(payload: Any, is_meta: Any, is_token: Any, _depth: int = 0) -
         return found
     keyed = True
     for k, v in payload.items():
-        if (type(v) in _SCALARS or not isinstance(v, Mapping)) and not is_meta(k):
+        if (_type_in(type(v), _SCALARS) or not isinstance(v, Mapping)) and not is_meta(k):
             keyed = False                   # a row, or any other mapping: not a symbol map
             break
     if keyed:
@@ -1697,7 +1723,7 @@ def ambiguous_maps(payload: Any, is_meta: Any, is_token: Any, _depth: int = 0) -
                 all(isinstance(v, Mapping) and is_token(k) for k, v in entries.items()):
             found |= ambiguous_keyed(entries)
     for v in payload.values():
-        if type(v) not in _SCALARS and isinstance(v, (Mapping, list, tuple)):
+        if not _type_in(type(v), _SCALARS) and isinstance(v, (Mapping, list, tuple)):
             found |= ambiguous_maps(v, is_meta, is_token, _depth + 1)
     return found
 
@@ -1779,7 +1805,7 @@ def _key_order_digest(value: Any) -> Optional[str]:
         if tc is bytes or tc is bytearray:
             h.update(b"B" if tc is bytes else b"A")     # same encoded content, different published forms
             continue
-        if tc not in (dict, list, tuple):
+        if not _type_in(tc, (dict, list, tuple)):
             continue
         if len(stack) > MAX_ENCODE_DEPTH:
             return None
@@ -1807,6 +1833,10 @@ def _feed_member_order(h: Any, member: Any, depth: int, textual: bool = False) -
             # a long zone name is streamed in bounded slices, M1)
             h.update(b"D" + bytes((member.fold,)))
             parts = _zone_parts(member.tzinfo)
+            if parts == ("Z", None):
+                # a zone loaded from a file has no key, and its text names the file, which it does not hold:
+                # a mark that equals no other, so such a frozenset never matches
+                h.update(b"unkeyed:%d;" % next(_INCOMPLETE_DIGESTS))
             for part in (parts if parts is not None else ("?",)):
                 if part is None or type(part) is bool or type(part) is int:
                     h.update(b"v" + repr(part).encode("ascii") + b";")
@@ -1865,6 +1895,22 @@ _ABSENT = object()
 
 
 _ATTRIBUTE_READS = ("__getattribute__", "__getattr__")
+_CLASS_DICT = type.__dict__["__dict__"]
+_CLASS_MRO = type.__dict__["__mro__"]
+
+
+def _namespace_shadowed(tv: type) -> bool:
+    """Whether a class replaces the instance namespace descriptor (__dict__ as a property or any other object),
+    read from the classes' own namespaces without running a descriptor: inspect.getattr_static then skips
+    the instance's attributes, so a view assigned there could not be seen."""
+    for klass in _CLASS_MRO.__get__(tv):
+        own = _CLASS_DICT.__get__(klass)
+        if "__dict__" in own:
+            entry = own["__dict__"]
+            if not (type(entry) is types.GetSetDescriptorType and entry.__name__ == "__dict__"
+                    and entry.__objclass__ is klass):
+                return True
+    return False
 
 
 def _reads_like(value: Any, base: type, names: Tuple[str, ...]) -> bool:
@@ -1874,6 +1920,8 @@ def _reads_like(value: Any, base: type, names: Tuple[str, ...]) -> bool:
     its class does not intercept attribute access (__getattribute__, __getattr__), through which any view
     could be supplied."""
     tv = type(value)
+    if _namespace_shadowed(tv):
+        return False                    # its instance namespace cannot be inspected statically: never read
     for name in names + _ATTRIBUTE_READS:
         want = inspect.getattr_static(base, name, _ABSENT)
         if inspect.getattr_static(tv, name, _ABSENT) is not want:
@@ -1907,23 +1955,18 @@ _SYMBOL_ONLY = frozenset({"symbol"})
 UNREADABLE_SOURCE = object()
 
 
-def _extracted_from(row: Mapping[str, Any], source: Mapping[str, Any]) -> Optional[str]:
-    """For a row the extraction made by inserting a symbol into a copy of `source` (SymbolInserted): the
-    source's content digest, read once, when the row differs from it exactly by that inserted symbol, as
-    exact non-empty text, into a source with no symbol field; None otherwise. Both mappings must have only
-    exact text keys (no lookup then runs application code). The caller attributes with this digest, never by
-    reading the source again."""
-    if type(source) is not dict or type(row) is not dict or not _text_keys(source) or not _text_keys(row):
-        return None
-    d_src = row_content_digest(source)
-    if "symbol" in source:
+def _inserted_digest(row: Any) -> Optional[str]:
+    """For a row the extraction made by inserting a symbol into a copy of its source (recorded as
+    SymbolInserted only when the copy had no symbol field just before the insertion): the digest of the row
+    without that symbol, which is the copy as it was made; None unless the row's keys are all exact text and
+    the inserted symbol is exact non-empty text (never truth-tested or converted). The caller compares it
+    with what the source held (lineage_of), never with the source as it is now."""
+    if type(row) is not dict or not _text_keys(row):
         return None
     sym = row.get("symbol")
     if type(sym) is not str or not sym.strip():
-        return None                     # never truth-tested or converted
-    if row_content_digest(row, _SYMBOL_ONLY) == d_src:
-        return d_src
-    return None
+        return None
+    return row_content_digest(row, _SYMBOL_ONLY)
 
 
 def _text_keys(value: Mapping) -> bool:
@@ -1933,7 +1976,8 @@ def _text_keys(value: Mapping) -> bool:
 
 class SymbolInserted:
     """A recorded source whose extracted row is not a copy: the extraction inserted the row's symbol (from a
-    symbol map's key). Every other recorded dict source is a genuine dict(source) copy."""
+    symbol map's key) into a copy that had no symbol field just before (the route records it only then).
+    Every other recorded dict source is a genuine dict(source) copy."""
 
     __slots__ = ("source",)
 
@@ -2229,13 +2273,14 @@ class Collector:
             return None
 
     def scoring(self, row: Any, path: str, patch: Any = None, captured: Optional[Tuple[str, Any]] = None,
-                error: Optional[BaseException] = None, proof: Optional[Mapping[str, Any]] = None) -> int:
+                error: Optional[BaseException] = None, proof: Optional[Mapping[str, Any]] = None,
+                settling: Optional[bool] = None) -> int:
         """One scorer call (path canonical | canonical_failed | local_fallback | holdback). Returns its seq."""
         try:
             if self.closed:
                 return 0
             sym = _row_symbol(row)
-            settling = _settling(row)
+            settling = _settling(row, settling)
             run: Optional[Tuple[int, str, int]] = None
             with self._lock:
                 if settling:
@@ -2531,8 +2576,8 @@ class Collector:
         attributed as it is, through its source (lineage_of with the copy's own digest: a held source lends its
         lineage only when the copy has the content it held, so a change made before the copy is caught and one
         made after it does not matter; a source not held binds the copy by its content). A SymbolInserted
-        source is one whose row the extraction changed by inserting its symbol: bound through the source only
-        when that is the whole difference (_extracted_from). A source of any other type is never read: its row
+        source is one whose row the extraction changed by inserting its symbol into a copy without one: the row
+        without that symbol is the copy as made, attributed through the source the same way (_inserted_digest). A source of any other type is never read: its row
         is bound by its own (plain, published) content, unless the extraction inserted its symbol
         (UNREADABLE_SOURCE: nothing). A row with no source (synthesized from a symbol, or from a matrix) is
         bound by its own content."""
@@ -2543,7 +2588,7 @@ class Collector:
             if source is UNREADABLE_SOURCE:
                 entries.append((None, row_symbols(row)))            # supplies nothing
             elif type(source) is SymbolInserted:
-                compared = _extracted_from(row, source.source)
+                compared = _inserted_digest(row)        # the copy as made, compared with what its source held
                 entries.append((source.source if compared else None, row_symbols(row), compared))
             elif type(source) is dict:
                 entries.append((source, row_symbols(row), row_content_digest(row)))     # a genuine copy
@@ -2776,7 +2821,7 @@ def _task_poisoned(task: Any) -> bool:
         return True
 
 
-def trajectory_scored(row: Any, proof: Any) -> None:
+def trajectory_scored(row: Any, proof: Any, settling: Optional[bool] = None) -> None:
     """One canonical scoring (complete proof or not) for the provenance trajectory of its symbol: a scoring
     outside settlement is pass 1 and starts a new trajectory; a settlement scoring joins the current run."""
     task = _current_task()
@@ -2789,7 +2834,7 @@ def trajectory_scored(row: Any, proof: Any) -> None:
         per = _TRAJ.get(task)
         if per is None:
             per = _TRAJ[task] = OrderedDict()
-        if not _settling(row):
+        if not _settling(row, settling):
             per[sym] = {"pass1": rec, "runs": [], "current": None}
         else:
             t = per.get(sym)
@@ -2888,7 +2933,7 @@ def capture_for_stamp(row: Any) -> Optional[Tuple[str, Any]]:
 
 
 def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]],
-          proof: Optional[Mapping[str, Any]] = None) -> None:
+          proof: Optional[Mapping[str, Any]] = None, settling: Optional[bool] = None) -> None:
     """A canonically scored row's provenance, held for the task that scored it until the row is cached (then
     bound to that cache entry's generation). Nothing is written into the row. A scoring that could not be
     verified fresh is never stamped, so reuse can never make it verifiable: an unreplayable input, a
@@ -2919,7 +2964,7 @@ def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]],
             "symbol": _row_symbol(row),
             "input_sha256": captured[0],
             "output_replay_sha256": out_digest,
-            "settlement_active": _settling(row),
+            "settlement_active": _settling(row, settling),
             # the engine's pipeline scored it: no reuse without the publication choice that followed
             "choice_required": bool(proof.get("choice_required")),
             "scored": scored_fields(row),
