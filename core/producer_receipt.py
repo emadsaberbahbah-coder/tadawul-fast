@@ -3438,34 +3438,54 @@ def _guard_parts(value: Any, depth: int = 0, held: Optional[List[int]] = None) -
         finally:
             held[0] -= size
     else:
-        # any other value (a Decimal, a date, a NumPy scalar ...) in the capture's own encoding, under its own
-        # replay rules: a value a capture could not replay leaves the row without a guard
+        # any other value (a Decimal, a date, a set, a NumPy scalar ...) in the receipt's tagged content
+        # encoding, which never runs application code: the guard compares the same object's state over time,
+        # so a replay rule does not apply here (the scorer capture refuses such inputs on its own). A value the
+        # encoding cannot represent (an application object, an Enum member) leaves the row without a guard.
         issues: List[str] = _Issues()
         yield b"e"
-        with _capturing():
-            for part in _encoded_iter(value, issues, "$", depth):
-                yield part
+        for part in _encoded_iter(value, issues, "$", depth):
+            yield part
         if issues:
             raise _Unguardable("type")
 
 
-def _source_digest(row: Any) -> Optional[str]:
-    """The guard of an object-identity record: the digest of the row's observed inputs (the settlement source
-    fields and every other scorer input the engine does not regenerate), streamed in slices however large a
-    field is. None when the row or a field cannot be read without application code: such a row keeps no
-    evidence by identity. A buffer whose observed inputs were replaced without a rescoring no longer matches;
-    only the engine's own enrichment advances a guard (note_enrichment)."""
-    fields = _source_fields()
-    if not fields or not _readable_row(row):
+_SETTLE_FLAG = "_f7_settlement_active"
+_CACHE_CLOCK = "last_updated_utc"
+
+
+def _source_digest(row: Any, finishing: bool = False, without_clock: bool = False) -> Optional[str]:
+    """The guard of an object-identity record: the digest of the row's complete readable state, every field
+    (scorer inputs, the engine's own post-scoring state, the scored fields), streamed in slices however large
+    a field is. Two scorings with different histories can leave equal scorer-read names after the engine's
+    own transformations, but never an equal complete state unless the published content is the same. The
+    settlement state enters in its effective form: the flag absent, False or 0 is inactive and any other value
+    active (_settling), so only a real change of state changes the guard; `finishing` takes the state as
+    active (a settled candidate whose only change is the flag's removal, stamp_choice). `without_clock` leaves
+    out the cache timestamp (cache_written: one added after the stamp, when it was absent then). None when the
+    row or a field cannot be read without application code: such a row keeps no evidence by identity. A buffer
+    whose state changed without a rescoring no longer matches; only the engine's own transformations advance a
+    guard (note_enrichment, guard spans)."""
+    if not _source_fields() or not _readable_row(row):
         return None
     try:
+        size = dict.__len__(row)
+        if size > MAX_STREAMED_KEYS:
+            return None
+        keys = list(dict.keys(row))
+        if any(type(k) is not str for k in keys):
+            return None
+        keys.sort()
         h = hashlib.sha256()
-        for k in fields:
-            if k in row:
-                for part in _guard_parts(k):
-                    h.update(part)
-                for part in _guard_parts(dict.__getitem__(row, k)):
-                    h.update(part)
+        h.update(b"settle:active;" if finishing or _settling(row) else b"settle:inactive;")
+        held = [size]          # the row's own name list counts against the mappings' shared budget (M1)
+        for k in keys:
+            if k == _SETTLE_FLAG or (without_clock and k == _CACHE_CLOCK):
+                continue
+            for part in _guard_parts(k):
+                h.update(part)
+            for part in _guard_parts(dict.__getitem__(row, k), 0, held):
+                h.update(part)
         return h.hexdigest()
     except (_Unguardable, ValueError, OverflowError, UnicodeError):
         return None
@@ -3792,6 +3812,13 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None,
             if item is None or item[0] is not obj:
                 return
             st = item[1]
+            if (str(choice) == CHOICE_SETTLED and st.get("settlement_active") and not _settling(obj)
+                    and item[2] is not None and item[2] == _source_digest(obj, finishing=True)):
+                # the explicit settled choice completes an active candidate whose only change since its scoring
+                # is the end of settlement: its guard takes the inactive state (the stamp keeps
+                # settlement_active, so it is never a pass 1)
+                item = (obj, st, _source_digest(obj))
+                pending[id(obj)] = item
             st["settle_choice"] = str(choice)
             st["settle_params"] = _settle_params(params)
             if run_pass is not None:
@@ -3876,7 +3903,14 @@ def cache_written(cache_key: str, value: Any) -> Optional[int]:
                 item = pending.pop(id(value), None) if pending else None
             if item is not None and item[0] is value and not _task_poisoned(task):
                 st = item[1]
-                if (item[2] is None or item[2] != _source_digest(value)
+                now_guard = _source_digest(value)
+                if (item[2] is not None and now_guard is not None and item[2] != now_guard
+                        and _CACHE_CLOCK in value and item[2] == _source_digest(value, without_clock=True)):
+                    # the only change since the stamp is a cache timestamp added where there was none (the
+                    # digest without it equals the stamp's, which a timestamp present then would not): bound
+                    # with the current guard
+                    item = (value, st, now_guard)
+                if (item[2] is None or item[2] != now_guard
                         or not _typed_mapping_equal(st.get("scored"), scored_fields(value))):
                     _count("stamp_stale_at_write")
                     st = None
@@ -4280,21 +4314,37 @@ def finish(result: Any, session: Session) -> Any:
 # --------------------------------------------------------------------------
 # Building the receipt
 # --------------------------------------------------------------------------
-def _parse_settlement(scoring_errors: Any) -> Optional[Dict[str, Any]]:
+def _parse_settlement(scoring_errors: Any, budget: Optional[List[int]] = None) -> Optional[Dict[str, Any]]:
     if not isinstance(scoring_errors, str) or "scoring_settlement:" not in scoring_errors:
         return None
     start = scoring_errors.index("scoring_settlement:") + len("scoring_settlement:")
     try:
         obj, _end = json.JSONDecoder().raw_decode(scoring_errors[start:].lstrip())
-        return {"parsed": _plain_json(obj)}
+        return {"parsed": _plain_json(obj, budget)}
+    except ReceiptOversize:
+        raise
     except Exception:
         return {"parse_error": True}
 
 
-def _plain_json(obj: Any) -> Any:
+def _plain_json(obj: Any, budget: Optional[List[int]] = None) -> Any:
+    """`obj` when JSON can carry it exactly, else its text (cut). With `budget` (the receipt's remaining M3
+    room, in canonical bytes) the value is checked in parts against it and charged to it: a value that would
+    not fit stops the receipt at once (ReceiptOversize), so an oversize receipt is refused without its fields
+    ever being serialized whole (M1)."""
     try:
-        canonical_bytes(obj)
+        if budget is None:
+            canonical_bytes(obj)
+            return obj
+        n = 0
+        for part in _canonical_iter(obj):
+            n += len(part)
+            if n > budget[0]:
+                raise ReceiptOversize("field")
+        budget[0] -= n
         return obj
+    except ReceiptOversize:
+        raise
     except Exception:
         return str(obj)[:MAX_TEXT]
 
@@ -4330,14 +4380,14 @@ def _warning_parts(value: Any) -> List[str]:
     return parts
 
 
-def _e3(row: Mapping[str, Any]) -> Dict[str, Any]:
+def _e3(row: Mapping[str, Any], budget: Optional[List[int]] = None) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for key in E3_FIELDS:
         if key in row:
-            out[key] = _plain_json(row.get(key))
+            out[key] = _plain_json(row.get(key), budget)
     if "scoring_errors" in row:
-        out["scoring_errors"] = _plain_json(row.get("scoring_errors"))
-        settlement = _parse_settlement(row.get("scoring_errors"))
+        out["scoring_errors"] = _plain_json(row.get("scoring_errors"), budget)
+        settlement = _parse_settlement(row.get("scoring_errors"), budget)
         if settlement is not None:
             out["scoring_settlement"] = settlement
     if "warnings" in row:
@@ -4677,6 +4727,8 @@ def _contributing_events(events: Sequence[Mapping[str, Any]], ev: Mapping[str, A
                 and e.get("run_role") == "published" and (after is None or int(e.get("seq") or 0) > after)]
 
     if chosen != CHOICE_SETTLED:
+        if ev.get("settlement_active"):
+            return None     # a settlement iterate is never a pass 1, whatever choice follows it (S7)
         run = published_run(after=seq)
         if ran is not None and len(run) != int(ran):
             return None
@@ -4826,6 +4878,7 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     counts = {c: 0 for c in CLASSIFICATIONS}
     conflict_rows = 0
     row_entries: List[Dict[str, Any]] = []
+    e3_budget = [MAX_RECEIPT_BYTES]     # the rows' E3 fields together never exceed what one receipt may carry (M3)
     with collector._lock:
         ambiguous_symbols = set(collector.ambiguous)
         unsupplied_symbols = set(collector.unsupplied)
@@ -4862,7 +4915,7 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         if conflicts:
             conflict_rows += 1
         row_entries.append({"ordinal": i, "symbol": sym, "cells_sha256": cells[i] if i < len(cells)
-                            else None, "e3": _e3(row), "classification": cls, "conflicts": conflicts,
+                            else None, "e3": _e3(row, e3_budget), "classification": cls, "conflicts": conflicts,
                             "events": seqs, "evidence_seq": evidence_seq})
     secret_values = _secret_values()
     evidence = _evidence_block(collector, secret_values)
@@ -4926,7 +4979,20 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     # The server's measured receipt time (amendment A8: PR2's diagnostic), signed with the rest: from the start
     # of finish() to the canonical form below. Serialization of the response is measured by the caller.
     body["timing"] = {"receipt_build_us": max(0, (_mono_ns() - (session.finish_started_ns or _mono_ns())) // 1000)}
-    body_bytes = canonical_bytes(body)
+    # M3 while serializing (M1): the canonical form is built one top-level section at a time (the same bytes as
+    # canonical_bytes(body): sorted keys, compact separators) and refused as soon as it would exceed the receipt
+    # limit, so an oversize receipt is never serialized whole. Each section is bounded on its own: the rows' E3
+    # fields share one budget, the evidence block and the events have their own limits.
+    body_bytes = bytearray(b"{")
+    for i, name in enumerate(sorted(body)):
+        part = canonical_bytes(name) + b":" + canonical_bytes(body[name])
+        if len(body_bytes) + len(part) + 2 > MAX_RECEIPT_BYTES:
+            raise ReceiptOversize("body")
+        if i:
+            body_bytes += b","
+        body_bytes += part
+    body_bytes += b"}"
+    body_bytes = bytes(body_bytes)
     # A configured credential must never travel in a receipt: refuse the receipt rather than redact (a redacted
     # input would no longer replay).
     for value in secret_values:

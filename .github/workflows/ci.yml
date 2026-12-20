@@ -30,15 +30,18 @@
 # tests/test_v6_receipt_review_82222ff9.py, tests/test_v6_receipt_review_628e5530.py,
 # tests/test_v6_receipt_review_3ef3c4d4.py, tests/test_v6_receipt_review_06614afe.py,
 # tests/test_v6_receipt_review_7ba1f226.py, tests/test_v6_receipt_review_b52adfb7.py,
-# tests/test_v6_receipt_review_cdfe4ee9.py, tests/test_v6_receipt_review_2958fbd0.py and
-# tests/test_v6_receipt_review_ea130f03.py, added unchanged except edits ChatGPT
+# tests/test_v6_receipt_review_cdfe4ee9.py, tests/test_v6_receipt_review_2958fbd0.py,
+# tests/test_v6_receipt_review_ea130f03.py and tests/test_v6_receipt_review_b569f781.py,
+# added unchanged except edits ChatGPT
 # authorized: one assertion of the f3ec0ea7 file, two fixture setups of the fde42287
 # file and one assertion of the 59d23cdd file under the ZQ-26 acceptance contract, and
 # after the review of fd2d0d94 one fixture of the f0c8d60e file and one of the ec1912db
-# file) run in the same step, with tests/test_v6_receipt_guard_inventory.py (the
+# file, after the review of b569f781 the post-scoring fixture of the 82222ff9 and 59d23cdd
+# files) run in the same step, with tests/test_v6_receipt_guard_inventory.py (the
 # identity guard must cover every row name core.scoring.compute_scores can read,
-# through imported helpers included) and tests/test_v6_receipt_fd2d0d94_regressions.py
-# (Claude's regressions for the review of fd2d0d94).
+# through imported helpers included) and Claude's regressions for the reviews of
+# fd2d0d94 and b569f781 (tests/test_v6_receipt_fd2d0d94_regressions.py,
+# tests/test_v6_receipt_b569f781_regressions.py).
 # v1.1.211: run tests/test_v6_receipt_identity_golden.py in the route lane, after
 # tests/test_analysis_compact_shape.py (the registered identity baseline of the
 # frozen producer-observability contract: 45 golden responses of
@@ -2796,7 +2799,7 @@ jobs:
         # slowest (I5's sync, the paired T2 run, the near-deadline batch) run here only; M1 is the next step.
         env:
           TFB_RECEIPT_HEAVY_TESTS: "1"
-        run: python -m pytest -q tests/test_v6_producer_receipt.py tests/test_v6_receipt_review_32e49dda.py tests/test_v6_receipt_review_966b22b0.py tests/test_v6_receipt_review_f3ec0ea7.py tests/test_v6_receipt_review_fde42287.py tests/test_v6_receipt_review_fc907420.py tests/test_v6_receipt_review_10a22732.py tests/test_v6_receipt_review_131fcebb.py tests/test_v6_receipt_review_ec1912db.py tests/test_v6_receipt_review_ee0e722d.py tests/test_v6_receipt_review_9ba8cdbd.py tests/test_v6_receipt_review_84cc2edf.py tests/test_v6_receipt_review_9d7b7178.py tests/test_v6_receipt_review_686f603b.py tests/test_v6_receipt_review_abbcf323.py tests/test_v6_receipt_review_f0c8d60e.py tests/test_v6_receipt_review_ff380bbd.py tests/test_v6_receipt_review_59d23cdd.py tests/test_v6_receipt_review_82222ff9.py tests/test_v6_receipt_review_628e5530.py tests/test_v6_receipt_review_3ef3c4d4.py tests/test_v6_receipt_review_06614afe.py tests/test_v6_receipt_review_7ba1f226.py tests/test_v6_receipt_review_b52adfb7.py tests/test_v6_receipt_review_cdfe4ee9.py tests/test_v6_receipt_review_2958fbd0.py tests/test_v6_receipt_review_ea130f03.py tests/test_v6_receipt_guard_inventory.py tests/test_v6_receipt_fd2d0d94_regressions.py -k "not retained_memory_on_every_one"
+        run: python -m pytest -q tests/test_v6_producer_receipt.py tests/test_v6_receipt_review_32e49dda.py tests/test_v6_receipt_review_966b22b0.py tests/test_v6_receipt_review_f3ec0ea7.py tests/test_v6_receipt_review_fde42287.py tests/test_v6_receipt_review_fc907420.py tests/test_v6_receipt_review_10a22732.py tests/test_v6_receipt_review_131fcebb.py tests/test_v6_receipt_review_ec1912db.py tests/test_v6_receipt_review_ee0e722d.py tests/test_v6_receipt_review_9ba8cdbd.py tests/test_v6_receipt_review_84cc2edf.py tests/test_v6_receipt_review_9d7b7178.py tests/test_v6_receipt_review_686f603b.py tests/test_v6_receipt_review_abbcf323.py tests/test_v6_receipt_review_f0c8d60e.py tests/test_v6_receipt_review_ff380bbd.py tests/test_v6_receipt_review_59d23cdd.py tests/test_v6_receipt_review_82222ff9.py tests/test_v6_receipt_review_628e5530.py tests/test_v6_receipt_review_3ef3c4d4.py tests/test_v6_receipt_review_06614afe.py tests/test_v6_receipt_review_7ba1f226.py tests/test_v6_receipt_review_b52adfb7.py tests/test_v6_receipt_review_cdfe4ee9.py tests/test_v6_receipt_review_2958fbd0.py tests/test_v6_receipt_review_ea130f03.py tests/test_v6_receipt_review_b569f781.py tests/test_v6_receipt_guard_inventory.py tests/test_v6_receipt_fd2d0d94_regressions.py tests/test_v6_receipt_b569f781_regressions.py -k "not retained_memory_on_every_one"
 
       - name: 🧾 Run score v6 producer receipt M1 memory run (PR1, 300 complete requests)
         # v1.1.212: amendment 1 of the budgets, M1: traced memory before and after every one of 300 complete
