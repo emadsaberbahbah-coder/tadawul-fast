@@ -22281,6 +22281,8 @@ class DataEngineV5:
                     "last_updated_riyadh": _now_riyadh_iso(),
                 }
                 out.append(degraded)
+        if _pr_call is not None and _pr_cq is not None:     # v5.170.0 [V6-RECEIPT]: this call's copies are made
+            _pr_safe(_pr_cq.call_done, _pr_call[1])
         # v5.130.0 (Fix BD): batch value-fingerprint collision detector -
         # tag-only, default OFF (TFB_ENGINE_BATCH_FPRINT=1 arms). Runs on
         # the assembled batch AFTER pair-bind, so a whole-block fan-out

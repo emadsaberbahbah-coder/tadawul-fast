@@ -171,7 +171,6 @@ MAX_SET_MEMBER_BYTES = 256 * 1024               # a set member's estimated encod
 MAX_SUPPLY_SNAPSHOTS = 4096                     # served or derived rows held while a request runs
 MAX_SUPPLY_PER_SYMBOL = 16
 MAX_LINEAGE_SERVES = 64                         # serves one held row may name; more is denied (M1)
-MAX_RECENT_SERVES = 8                           # a served object's latest serves, kept with the call that made them
 MAX_WARNING_PARTS = 40
 MAX_TEXT = 400
 
@@ -420,7 +419,7 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
         if tv is str:
             total += _text_cost(v)
             members = ()
-        elif tv is dict or (tv is not list and tv is not tuple and isinstance(v, Mapping)):
+        elif tv is dict or tv is _ContentView:
             n = len(v)
             total += 2 + 2 * n + 64 + 40 * n                   # separators; the dict an encoded copy allocates
             if total > limit:
@@ -430,13 +429,13 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
                 if total > limit:
                     return False
             members = v.values()
-        elif tv is list or tv is tuple or isinstance(v, (list, tuple)):
+        elif tv is list or tv is tuple:
             total += 2 + len(v) + 56 + 8 * len(v)              # the list an encoded copy allocates
             members = v
         elif isinstance(v, (bytes, bytearray)):
             total += 2 * ((len(v) * 4) // 3) + 64              # base64 text, then its JSON
             members = ()
-        elif isinstance(v, (set, frozenset)):
+        elif tv is set or tv is frozenset:
             # {"$set": [...]}: the wrapper, the members list and one sort key per member
             total += 64 + 40 + 2 + len(v) + 56 + 8 * len(v) + 48 * len(v)
             members = v
@@ -532,18 +531,18 @@ def _encoded_iter(value: Any, issues: List[str], path: str = "$", depth: int = 0
             yield base64.b64encode(view[start:start + _BYTES_SLICE])
         yield b'"}'
         return
-    big = (isinstance(value, (Mapping, list, tuple, set, frozenset)) and depth < MAX_ENCODE_DEPTH
-           and not _fits(value))
+    tv = type(value)
+    big = (tv in _PLAIN_CONTAINERS or tv is _ContentView) and depth < MAX_ENCODE_DEPTH and not _fits(value)
     if not big:
         yield from _canonical_iter(encode_value(value, issues, path, depth))
         return
-    if isinstance(value, Mapping):
+    if tv is dict or tv is _ContentView:
         yield from _encoded_mapping_iter(value, issues, path, depth)
         return
-    if isinstance(value, (set, frozenset)):
+    if tv is set or tv is frozenset:
         yield from _encoded_set_iter(value, issues, path, depth)
         return
-    tagged = isinstance(value, tuple)
+    tagged = tv is tuple
     sub = path + ("()" if tagged else "[]")
     if tagged:
         yield b'{"$tuple":'
@@ -597,6 +596,7 @@ def _mapping_key_plan(value: Mapping, issues: Optional[List[str]], path: str) ->
 
 
 _STREAM_STATE = threading.local()      # sorted name lists held by the mapping encodings now running (M1)
+_PLAIN_CONTAINERS = frozenset({dict, list, tuple, set, frozenset})
 
 
 def _encoded_mapping_iter(value: Mapping, issues: List[str], path: str, depth: int) -> Any:
@@ -604,14 +604,9 @@ def _encoded_mapping_iter(value: Mapping, issues: List[str], path: str, depth: i
     MAX_STREAMED_KEYS entries, or MAX_KEY_CONVERSIONS converted keys, it is encode_value's marker. The bound
     holds for the name lists of all enclosing mappings together (each parent's list stays alive while its
     children are written): a nested mapping that would pass it is written as the same size marker."""
-    if len(value) > MAX_STREAMED_KEYS or _too_many_key_conversions(value):
-        yield from _canonical_iter(encode_value(value, issues, path, depth))
-        return
     active = getattr(_STREAM_STATE, "keys", 0)
-    if active + len(value) > MAX_STREAMED_KEYS:
-        if issues is not None:
-            issues.append(path + ":size")
-        yield from _canonical_iter({"$unrepresentable": "size"})
+    if active + len(value) > MAX_STREAMED_KEYS or _too_many_key_conversions(value):
+        yield from _canonical_iter(encode_value(value, issues, path, depth))     # its marker, same issue
         return
     _STREAM_STATE.keys = active + len(value)
     try:
@@ -766,7 +761,11 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     {"$date": iso}; Decimal -> {"$decimal": text}; Enum -> {"$enum": [type, value]}; bytes -> {"$bytes": b64};
     set -> {"$set": [sorted canonical members]}; tuple -> {"$tuple": [...]}. A set with a member estimated over
     MAX_SET_MEMBER_BYTES, or whose members' canonical bytes total more than MAX_RECORD_RAW_BYTES, is written
-    {"$unrepresentable": "set_member" | "set_size"} (M1: its sort keys are never built). A dict key that is not a string,
+    {"$unrepresentable": "set_member" | "set_size"} (M1: its sort keys are never built). Only the built-in
+    containers themselves (dict, list, tuple, set, frozenset, exactly those types) are read; any other
+    container (a subclass, a proxy, a view) is {"$unrepresentable": its type} and never iterated or
+    converted. The name lists of a mapping and its enclosing mappings share one MAX_STREAMED_KEYS budget, in
+    this one-shot encoding exactly as in the streamed one. A dict key that is not a string,
     a value of another type, or nesting deeper than MAX_ENCODE_DEPTH is written as {"$unrepresentable": type}
     and its path is added to issues; a text key starting with "$" is kept but added to issues too (an
     application mapping such as {"$decimal": "1"} would otherwise encode like Decimal("1")). The record is
@@ -783,8 +782,10 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
         if issues is not None:
             issues.append(_path + ":depth")
         return {"$unrepresentable": "depth"}
-    if isinstance(value, Mapping):
-        if len(value) > MAX_STREAMED_KEYS:
+    tv = type(value)
+    if tv is dict or tv is _ContentView:
+        active = getattr(_STREAM_STATE, "keys", 0)
+        if active + len(value) > MAX_STREAMED_KEYS:
             if issues is not None:
                 issues.append(_path + ":size")
             return {"$unrepresentable": "size"}
@@ -792,21 +793,31 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
             if issues is not None:
                 issues.append(_path + ":keys")
             return {"$unrepresentable": "keys"}
-        out: Dict[str, Any] = {}
-        for k, v in value.items():
-            if not isinstance(k, str):
-                if issues is not None:
-                    issues.append(_path + ":key:" + type(k).__name__)
-                k = "$key:" + type(k).__name__ + ":" + str(k)
-            elif k[:1] == "$" and issues is not None:
-                issues.append(_path + ":key:$")         # indistinguishable from a typed marker
-            out[k] = encode_value(v, issues, _path + "." + k[:40], _depth + 1)
-        return out
-    if isinstance(value, list):
+        _STREAM_STATE.keys = active + len(value)
+        try:
+            out: Dict[str, Any] = {}
+            for k, v in value.items():
+                if not isinstance(k, str):
+                    if issues is not None:
+                        issues.append(_path + ":key:" + type(k).__name__)
+                    k = "$key:" + type(k).__name__ + ":" + str(k)
+                elif k[:1] == "$" and issues is not None:
+                    issues.append(_path + ":key:$")         # indistinguishable from a typed marker
+                out[k] = encode_value(v, issues, _path + "." + k[:40], _depth + 1)
+            return out
+        finally:
+            _STREAM_STATE.keys = active
+    if tv is list:
         return [encode_value(v, issues, _path + "[]", _depth + 1) for v in value]
-    if isinstance(value, tuple):
+    if tv is tuple:
         return {"$tuple": [encode_value(v, issues, _path + "()", _depth + 1) for v in value]}
-    if isinstance(value, (set, frozenset)):
+    if isinstance(value, (Mapping, list, tuple, set, frozenset)) and tv is not set and tv is not frozenset:
+        # a container of any other type (a subclass, a proxy, a view) is never read by the receipt: its own
+        # methods could answer differently each time, or change what production later reads from it
+        if issues is not None:
+            issues.append(_path + ":" + tv.__name__)
+        return {"$unrepresentable": tv.__name__[:60]}
+    if tv is set or tv is frozenset:
         if _set_member_too_large(value):
             if issues is not None:
                 issues.append(_path + ":set_member")
@@ -1432,11 +1443,19 @@ def row_symbols(row: Any, _depth: int = 0) -> set:
     (symbol, requested_symbol, ticker, code, instrument, security, symbol_code, symbol_normalized, in any
     spelling), including the nested mappings a projection reads fields from; any mapping type."""
     names: set = set()
+    if type(row) is not dict:
+        if isinstance(row, Mapping):    # any other mapping type is never read: it cannot name one symbol
+            names.add("<UNCHECKED:" + type(row).__name__[:40].upper() + ">")
+        return names
     if isinstance(row, Mapping):
         for field_name, value in row.items():
-            if type(value) not in _SCALARS and isinstance(value, Mapping):
+            if type(value) is dict:
                 if _depth < _SYMBOL_NEST_DEPTH:
                     names |= row_symbols(value, _depth + 1)
+                continue
+            if type(value) not in _SCALARS and isinstance(value, Mapping):
+                if _depth < _SYMBOL_NEST_DEPTH:
+                    names.add("<UNCHECKED:" + type(value).__name__[:40].upper() + ">")
                 continue
             if _is_symbol_field(field_name):
                 text = _symbol_text(value)
@@ -1468,16 +1487,16 @@ _ROW_LIST_KEYS = ("row_objects", "rows", "data", "items", "records", "quotes", "
 def _rows_of(value: Any) -> List[Mapping[str, Any]]:
     """The rows of a list, or of the row lists an envelope carries (its row_objects, rows, data, items,
     records, quotes or results, when they are lists of mappings); a keyed result's rows."""
-    if isinstance(value, (list, tuple)):
+    if type(value) is list or type(value) is tuple:
         return [r for r in value if isinstance(r, Mapping)]
-    if isinstance(value, Mapping):
+    if type(value) is dict:
         out: List[Mapping[str, Any]] = []
         for key in _ROW_LIST_KEYS:
             rows = value.get(key)
-            if isinstance(rows, (list, tuple)):
+            if type(rows) is list or type(rows) is tuple:
                 out.extend(r for r in rows if isinstance(r, Mapping))
         return out
-    return []
+    return []                           # any other container type is never read by the receipt
 
 
 def _ambiguous(entries: Any) -> set:
@@ -1558,19 +1577,24 @@ def row_content_digest(row: Mapping[str, Any], exclude: frozenset = frozenset())
     change to the row, in place or by replacement, gives another digest. A row the encoding cannot represent
     completely (nesting past MAX_ENCODE_DEPTH, a mapping past MAX_STREAMED_KEYS, a key that is not text, a
     value of an unknown type, a refused set) gets a digest that equals no other, not even its own next one:
-    such a row can never be matched, by its object or by its content. `exclude`: further fields left out."""
+    such a row can never be matched, by its object or by its content; so does a row of any type but dict
+    (never read). The digest is the canonical content, then "|", then the order of every mapping's keys
+    (`_key_order_digest`): the content index compares the first part across orders, publication the whole.
+    `exclude`: further fields left out."""
     body = _ContentView(row, exclude)
+    if not body.plain:
+        return "incomplete-%d" % next(_INCOMPLETE_DIGESTS)
     issues: List[str] = _Issues()
     if _fits(body):
         value = sha256_hex(canonical_bytes(encode_value(dict(body.items()), issues)))
     else:
         value = _digest_parts(_encoded_iter(body, issues), 0)[0]
     if issues:
-        return "incomplete:%d" % next(_INCOMPLETE_DIGESTS)
+        return "incomplete-%d" % next(_INCOMPLETE_DIGESTS)
     order = _key_order_digest(body)
     if order is None:
-        return "incomplete:%d" % next(_INCOMPLETE_DIGESTS)
-    return value + ":" + order
+        return "incomplete-%d" % next(_INCOMPLETE_DIGESTS)
+    return value + "|" + order
 
 
 def _key_order_digest(value: Any) -> Optional[str]:
@@ -1582,13 +1606,14 @@ def _key_order_digest(value: Any) -> Optional[str]:
 
     def enter(v: Any) -> Optional[Any]:
         """Write a container's own order mark (a mapping's keys) and return an iterator over its children."""
-        if isinstance(v, Mapping):
+        tv = type(v)
+        if tv is dict or tv is _ContentView:
             h.update(b"{")
             for k in v:
-                h.update(_order_key_bytes(k))
+                _feed_order_key(h, k)
             h.update(b"}")
             return iter(v.values())
-        if isinstance(v, (list, tuple)):
+        if tv is list or tv is tuple:
             h.update(b"[")
             return iter(v)
         return None                     # scalars; sets are written sorted, so their order is not observable
@@ -1600,7 +1625,7 @@ def _key_order_digest(value: Any) -> Optional[str]:
             stack.pop()
             h.update(b"]")
             continue
-        if type(child) in _SCALARS or not isinstance(child, (Mapping, list, tuple)):
+        if type(child) not in (dict, list, tuple):
             continue
         if len(stack) > MAX_ENCODE_DEPTH:
             return None
@@ -1613,27 +1638,31 @@ def _key_order_digest(value: Any) -> Optional[str]:
 _ORDER_END = object()
 
 
-def _order_key_bytes(key: Any) -> bytes:
+def _feed_order_key(h: Any, key: Any) -> None:
+    """One key into the order digest: its length in characters, then its text in bounded slices (M1)."""
     text = key if isinstance(key, str) else "$key:" + type(key).__name__ + ":" + str(key)
-    data = text.encode("utf-8", "surrogatepass")
-    return len(data).to_bytes(8, "big") + data
+    h.update(len(text).to_bytes(8, "big"))
+    for start in range(0, len(text), _STR_SLICE):
+        h.update(text[start:start + _STR_SLICE].encode("utf-8", "surrogatepass"))
 
 
 _SYMBOL_ONLY = frozenset({"symbol"})
+# a route's extraction made this row from a source the receipt cannot read and changed it (inserted its
+# symbol): the row supplies nothing
+UNREADABLE_SOURCE = object()
 
 
 def _extracted_from(row: Mapping[str, Any], source: Mapping[str, Any]) -> Optional[str]:
-    """The source's content digest, read once through its own lookups, when the extracted row has exactly that
-    content or differs from it only by the symbol the extraction inserts when the source has none; None
-    otherwise. The caller attributes with this digest, never by reading the source again."""
+    """The source's content digest, read once, when the extracted row has exactly that content or differs from
+    it only by the symbol the extraction inserts into a source that has no symbol field; None otherwise. The
+    caller attributes with this digest, never by reading the source again."""
     d_src = row_content_digest(source)
     if row_content_digest(row) == d_src:
         return d_src
-    try:
-        inserted = bool(row.get("symbol")) and not source.get("symbol")
-    except Exception:
-        return None
-    if inserted and row_content_digest(row, _SYMBOL_ONLY) == row_content_digest(source, _SYMBOL_ONLY):
+    # the one recorded transformation: a symbol inserted where the source has no symbol field at all. The
+    # extracted row without that field is compared with the same source snapshot (never read again)
+    if type(source) is dict and "symbol" not in source and row.get("symbol") \
+            and row_content_digest(row, _SYMBOL_ONLY) == d_src:
         return d_src
     return None
 
@@ -1641,12 +1670,13 @@ def _extracted_from(row: Mapping[str, Any], source: Mapping[str, Any]) -> Option
 class _ContentView(Mapping):
     """A row without its timestamps, read in place (no copy of a wide row, M1)."""
 
-    __slots__ = ("_row", "_n", "_skip")
+    __slots__ = ("_row", "_n", "_skip", "plain")
 
     def __init__(self, row: Mapping[str, Any], exclude: frozenset = frozenset()) -> None:
-        self._row = row
+        self.plain = type(row) is dict          # any other row type is never read (its methods may lie)
+        self._row = row if self.plain else {}
         self._skip = _SUPPLY_EXEMPT | exclude if exclude else _SUPPLY_EXEMPT
-        self._n = len(row) - sum(1 for k in self._skip if k in row)
+        self._n = len(self._row) - sum(1 for k in self._skip if k in self._row)
 
     def __getitem__(self, key: Any) -> Any:
         if key in self._skip:
@@ -1786,10 +1816,11 @@ class Collector:
         # consumer receives must be one of them (unsupplied otherwise), and the rows the route publishes keep
         # the lineage of the held rows they are (published_lineage), which must name an admissible serve
         self._supplied: Dict[int, Tuple[Any, str, frozenset, Optional[str]]] = {}   # id -> (row, digest, ...)
-        self._supplied_content: Dict[str, List[Tuple[frozenset, Optional[str]]]] = {}  # digest -> lineages
+        # content (order aside) -> (lineage, candidate, key order) of every row held with it
+        self._supplied_content: Dict[str, List[Tuple[frozenset, Optional[str], str]]] = {}
         self._supplied_n = 0
-        self._serve_call: Dict[int, int] = {}   # serve seq -> the engine call that made it
-        self._recent: Dict[int, Tuple[Any, Tuple[int, ...]]] = {}   # served object -> its latest serves
+        # engine call -> served object -> (object, ((serve seq, content digest at serve), ...)), until call_done
+        self._call_serves: Dict[int, Dict[int, Tuple[Any, Tuple[Tuple[int, str], ...]]]] = {}
         self._content_overflow: set = set()     # digests held more often than recorded: provenance truncated
         self._supply_overflow = False           # more rows than recorded: every content match is uncertain
         self.unsupplied: set = set()
@@ -2064,44 +2095,59 @@ class Collector:
             self._supplied_n += 1
             if prior is None or prior[0] is not row:
                 self._supplied[id(row)] = (row, digest_now, frozenset(lineage), cand)
-            held = self._supplied_content.setdefault(digest_now, [])
+            content, _sep, order = digest_now.partition("|")
+            held = self._supplied_content.setdefault(content, [])
             if len(held) < MAX_SUPPLY_PER_SYMBOL:
-                held.append((frozenset(lineage), cand))
+                held.append((frozenset(lineage), cand, order))
             else:
-                self._content_overflow.add(digest_now)
+                self._content_overflow.add(content)
 
     def note_served(self, row: Any, seq: int) -> None:
-        """The engine served this row in serve event `seq`: the root of its lineage. The serve is also kept
-        with the engine call that made it (serve_call_begin), among the object's latest MAX_RECENT_SERVES
-        serves, independently of the object's capped lineage."""
+        """The engine served this row in serve event `seq`: the root of its lineage. Inside an engine call
+        (serve_call_begin) the serve is also kept with that call, with the content it saw, until the call's
+        assembly is over, independently of the object's capped lineage."""
         if seq and isinstance(row, Mapping):
             call = _SERVE_CALL.get()
+            digest_now = row_content_digest(row)
             with self._lock:
-                if not self.closed:
-                    if call is not None:
-                        self._serve_call[int(seq)] = call
-                    prev = self._recent.get(id(row))
-                    seqs = prev[1] if prev is not None and prev[0] is row else ()
-                    if prev is not None or len(self._recent) < MAX_SUPPLY_SNAPSHOTS:
-                        self._recent[id(row)] = (row, (seqs + (int(seq),))[-MAX_RECENT_SERVES:])
-            self._hold(row, frozenset((int(seq),)))
+                if not self.closed and call is not None:
+                    # kept until the call's assembly is over (call_done): every active call keeps its own
+                    # serves, with the content each one saw
+                    per_call = self._call_serves.setdefault(call, {})
+                    prev = per_call.get(id(row))
+                    if prev is None and len(per_call) >= MAX_SUPPLY_SNAPSHOTS:
+                        per_call = None
+                    if per_call is not None:
+                        serves = prev[1] if prev is not None and prev[0] is row else ()
+                        per_call[id(row)] = (row, serves + ((int(seq), digest_now),))
+            self._hold(row, frozenset((int(seq),)), digest_now=digest_now)
 
     def carry_held(self, old: Any, new: Any, call: Optional[int] = None) -> None:
         """Production code just made a shallow copy of a held row before passing it on: the copy is the same row
         (same candidate and content digest; any later change to either is seen when it is bound). With `call`
         (the engine call that made the copy, serve_call_begin), the copy's lineage is the serves of that
-        object made by that call: a copy the engine made for its own read inherits neither earlier nor
-        concurrent reads of a shared object. With no such serve, or no call, it is the object's whole
+        object made by that call that saw its current content: a copy the engine made for its own read
+        inherits neither earlier nor concurrent reads of a shared object, and a change another read made
+        before the copy leaves it denied. With no serve by that call, or no call, it is the object's whole
         lineage."""
         with self._lock:
             item = self._supplied.get(id(old))
-            recent = self._recent.get(id(old))
-            mine: frozenset = frozenset()
-            if call is not None and recent is not None and recent[0] is old:
-                mine = frozenset(s for s in recent[1] if self._serve_call.get(s) == call)
+            per_call = self._call_serves.get(call) if call is not None else None
+            mine = per_call.get(id(old)) if per_call is not None else None
         if item is None or item[0] is not old or not isinstance(new, Mapping) or len(new) != len(old):
             return
-        self._hold(new, mine or item[2], item[3], item[1])
+        lineage = item[2]
+        if mine is not None and mine[0] is old:
+            # the serves this call made of the object, if the object still has the content they saw (the
+            # latest content held for it); a change since (another read saw it) leaves this call nothing
+            seen = frozenset(seq for seq, d in mine[1] if d == item[1])
+            lineage = seen or _DENIED
+        self._hold(new, lineage, item[3], item[1])
+
+    def call_done(self, call: Any) -> None:
+        """The engine call's assembly is over: its serve records are no longer needed."""
+        with self._lock:
+            self._call_serves.pop(call, None)
 
     def note_derived(self, rows: Any, lineage: Mapping[str, frozenset]) -> None:
         """Rows one engine call or route built from the rows it accepted: each is held with the lineage of the
@@ -2114,9 +2160,11 @@ class Collector:
 
     def lineage_of(self, row: Any, candidate: Optional[str] = None, digest_now: Optional[str] = None) -> frozenset:
         """The lineage of a received row: the held object itself, while its content is still the held content
-        (a row changed after it was held has none). Otherwise, for a copy no production step made, the union
-        of every row held with the same content, whatever its candidate; truncated provenance is never
-        admissible. The build then requires every serve named to be admissible, so a copy whose content
+        (a row changed after it was held has none). Otherwise, for a copy no production step made: a row with
+        this content in this same key order must have been held (the projection reads keys in order), and the
+        lineage is the union of every row held with this content in any order, whatever its candidate (a
+        rejected copy reordered to look like an accepted one still names the rejected read); truncated
+        provenance is never admissible. The build then requires every serve named to be admissible, so a copy whose content
         could have come from a rejected or discarded read fails closed. `digest_now`: the row's content as
         already compared by the caller (the row is then never read again, so what was compared is what is
         attributed)."""
@@ -2128,11 +2176,15 @@ class Collector:
             item = self._supplied.get(id(row))
             if item is not None and item[0] is row:
                 return item[2] if item[1] == digest_now else frozenset()
-            if self._supply_overflow or digest_now in self._content_overflow:
+            content, _sep, order = digest_now.partition("|")
+            if self._supply_overflow or content in self._content_overflow:
                 return _DENIED
+            entries = self._supplied_content.get(content, ())
+            if not any(held_order == order for _lin, _cand, held_order in entries):
+                return frozenset()              # no row with this content in this key order was held
             found: frozenset = frozenset()
-            for lin, _held_cand in self._supplied_content.get(digest_now, ()):
-                found = found | lin
+            for lin, _held_cand, _held_order in entries:
+                found = found | lin             # every row of this content, in any order: a rejected one too
             return found
 
     def _bind(self, entries: Any, final: bool, candidate: Optional[str]) -> Dict[str, frozenset]:
@@ -2172,16 +2224,22 @@ class Collector:
         itself: each row is bound by the object it was made from (that object's lineage, or its own content
         when it is not held) when the extracted row has exactly the source's content, the one recorded
         transformation (a symbol inserted from a map key) aside; a row that differs from its source in
-        anything else supplies nothing. A row with no source (synthesized from a symbol, or from a matrix) is
-        bound by its own content."""
+        anything else supplies nothing. A source of any type but dict is never read: its row is bound by its
+        own (plain, published) content, unless the extraction inserted its symbol (UNREADABLE_SOURCE:
+        nothing). A row with no source (synthesized from a symbol, or from a matrix) is bound by its own
+        content."""
         entries = []
         for source, row in pairs:
             if not isinstance(row, Mapping):
                 continue
-            if isinstance(source, Mapping):
+            if source is UNREADABLE_SOURCE:
+                entries.append((None, row_symbols(row)))            # supplies nothing
+            elif type(source) is dict:
                 compared = _extracted_from(row, source)
                 entries.append((source if compared else None, row_symbols(row), compared))
             else:
+                # no source, or one of another type (never read): the row the extraction made, which is
+                # what is published, is bound by its own content
                 entries.append((row, row_symbols(row)))
         return self._bind(entries, final, candidate)
 
@@ -2235,8 +2293,7 @@ class Collector:
             self._content_overflow.clear()
             self._supply_overflow = False
             self._supplied_n = 0
-            self._serve_call.clear()
-            self._recent.clear()
+            self._call_serves.clear()
             self.unsupplied.clear()
             self.published_lineage.clear()
             self.packed_bytes = 0

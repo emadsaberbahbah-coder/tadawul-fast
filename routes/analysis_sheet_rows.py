@@ -2041,6 +2041,7 @@ _RC_EXTRACT_SOURCES: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars
 
 
 _RC_RECORD_FAILED = object()
+_RC_UNREADABLE_SOURCE = getattr(_producer_receipt, "UNREADABLE_SOURCE", None) or object()
 # the recording's slots: [sources of the returned rows (or _RC_RECORD_FAILED), ambiguous symbols of the symbol
 # map the rows came from]
 _RC_SOURCES, _RC_MAP_AMBIGUOUS = 0, 1
@@ -2187,10 +2188,12 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
             maybe_symbol_map = False
             break
         row = dict(v)
-        if not row.get("symbol"):
+        inserted = not row.get("symbol")
+        if inserted:
             row["symbol"] = _strip(k)
         rows_from_symbol_map.append(row)
-        map_sources.append(v)
+        # [V6-RECEIPT] a source the receipt cannot read (not a plain dict) whose symbol this step inserted
+        map_sources.append(_RC_UNREADABLE_SOURCE if inserted and type(v) is not dict else v)
         map_keys.append(k)
     if maybe_symbol_map and rows_from_symbol_map:
         _rc_record(map_sources, (map_keys, rows_from_symbol_map))
@@ -2495,10 +2498,13 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     _rc_sources: Optional[List[Any]] = None
     _rc_token = None
     if _rc_dup is not None:
-        _rc_sources = _rc_new_recording()
-        _rc_token = _receipt_guard(_rc_dup, _RC_EXTRACT_SOURCES.set, _rc_sources)
-        if _rc_token is None:
-            _rc_sources[_RC_SOURCES] = _RC_RECORD_FAILED
+        _rc_sources = _receipt_guard(_rc_dup, _rc_new_recording)
+        if _rc_sources is None:
+            _rc_sources = [_RC_RECORD_FAILED, set()]   # initialization failed: poisoned by the guard
+        else:
+            _rc_token = _receipt_guard(_rc_dup, _RC_EXTRACT_SOURCES.set, _rc_sources)
+            if _rc_token is None:
+                _rc_sources[_RC_SOURCES] = _RC_RECORD_FAILED
     try:
         rows = _extract_rows_like(ext, page=page)
     finally:
@@ -2508,7 +2514,7 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     if not rows and matrix:
         rows = _rows_from_matrix(matrix, ks)
         if _rc_sources is not None and _rc_sources[_RC_SOURCES] is not _RC_RECORD_FAILED:
-            _rc_sources = _rc_new_recording()  # rows built from a matrix: bound by their own content
+            _rc_sources = [None, set()]        # rows built from a matrix: bound by their own content
     if _rc_dup is not None:
         _receipt_guard(_rc_dup, _receipt_mark_recorded_maps, _rc_dup, _rc_sources)
         _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, rows)
@@ -2908,8 +2914,7 @@ def _receipt_withdraw(session: Any, emergency: bool = False) -> None:
                         ("_choices", dict), ("discarded", set), ("discarded_symbols", set),
                         ("attempt_symbols", dict), ("failed_records", set), ("ambiguous", set),
                         ("_supplied", dict), ("_supplied_content", dict), ("unsupplied", set),
-                        ("published_lineage", dict), ("_content_overflow", set), ("_serve_call", dict),
-                        ("_recent", dict)):
+                        ("published_lineage", dict), ("_content_overflow", set), ("_call_serves", dict)):
         try:
             setattr(collector, name, empty())
         except Exception:

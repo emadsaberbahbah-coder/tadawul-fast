@@ -356,3 +356,23 @@ Its fifteenth regression file is added unchanged as `tests/test_v6_receipt_revie
 | Obs. | Projection reads aliases in iteration order while content matching ignored order | `row_content_digest` adds a streamed fingerprint of every mapping's key order, so two rows equal in content and different in order never match |
 
 No merge, deployment or activation follows from this revision.
+
+## 22. Revision after ChatGPT's sixteenth review (HOLD at `ff380bbd`)
+
+Its sixteenth regression file is added unchanged as `tests/test_v6_receipt_review_ff380bbd.py` (SHA-256 `478fc18f…0697`, 50 tests, final newline kept). All sixteen review files pass. The local 300-request M1 test passed at `ff380bbd`.
+
+This revision adds one structural rule that closes a whole class of findings: **the receipt reads only the built-in containers themselves** (exactly `dict`, `list`, `tuple`, `set`, `frozenset`). A container of any other type (a subclass, a proxy, a view) is never iterated, converted or looked into by the receipt. In an encoding it is `{"$unrepresentable": type}` with an issue, so a row holding one never matches. A row of another type gets a digest that never matches. Its symbol scan names it `<UNCHECKED:…>`. As a source, its row is bound by the plain row the extraction made, which is what is published. So production reads such an object exactly as often with receipts on as with receipts off, and nothing it answers differently can be attributed.
+
+| # | Finding | Change |
+|---|---|---|
+| 1 | P1: a rejected copy reordered to match the live row verified | The content index is keyed by content without order, and each entry keeps its key order. A copy matches only if a row with the same content in the same order was held. Its lineage is the union of every row held with that content in any order, so the rejected read is always named |
+| 2 | P1: symbol insertion compared a second source snapshot | The one recorded transformation is allowed only for a plain dict source with no `symbol` field at all. The extracted row without that field is compared with the same single source digest. For a source of any other type whose symbol the extraction inserted, the route records `UNREADABLE_SOURCE`, and the row supplies nothing |
+| 3 | P1: a concurrent read replaced the winning serve's content snapshot | Each serve inside an engine call is kept with that call and the content digest it saw. `carry_held` gives the copy the call's serves only while the object still has that content; otherwise the copy is denied |
+| 4 | P1: eight recent serves could not cover all active calls | Serve records are kept per call until the call's assembly is over (`call_done`), with no fixed window |
+| 5 | P1: a nested mapping's `items()` differed from its conversion | Covered by the structural rule: a nested mapping of another type is never read, and its row never matches |
+| 6 | P1: receipt processing consumed a nested custom list | Covered by the structural rule: the receipt never iterates it, so the published value is the same with receipts on and off |
+| 7 | P2: recording initialization was unguarded | `_rc_new_recording` runs through `_receipt_guard`; on failure the recording is marked failed and the response is unchanged |
+| 8 | P2: the order fingerprint copied a long key | Keys enter the order digest as their length, then their text in bounded slices |
+| 9 | P2: encoding parity broke under the nested key budget | `encode_value` applies the same shared `MAX_STREAMED_KEYS` budget as the streamed path (one thread-local count), so bytes and issues are identical |
+
+No merge, deployment or activation follows from this revision.
