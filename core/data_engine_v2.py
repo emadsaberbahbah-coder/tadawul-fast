@@ -11768,11 +11768,12 @@ def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged:
     ambiguous = str(sym or "").upper() in duplicates or _producer_receipt._row_symbol(merged) in duplicates
     if (not ambiguous and q_fields.get("overall_score") is not None
             and _producer_receipt.scored_fields(merged) == q_fields):
-        return
+        return True
     for form in {sym, _producer_receipt._row_symbol(ext), _producer_receipt._row_symbol(quote),
                  _producer_receipt._row_symbol(merged)}:
         if form:
             collector.discard_symbol(attempt, form)
+    return False
 
 
 def _pr_settle_run(collector: Any, row: Any, role: Optional[str]) -> None:
@@ -13592,9 +13593,11 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             _label_truth_percent_tags(row)   # v5.163.0: off -> no-op
             # v5.170.0 [V6-RECEIPT]: the input exactly as the scorer receives it (receipt or stamp only). Every
             # receipt call below goes through _pr_safe: its failure refuses the evidence, never the score.
-            _pr_cfg0 = None
+            _pr_cfg0 = _pr_env0 = None
             if _pr_c is not None or _PR_STAMP_ON:
-                # the configuration right before the scorer runs; the proof compares it with the one after
+                # the configuration (and the environment change count) right before the scorer runs; the
+                # proof compares them with the ones after
+                _pr_env0 = _pr_safe(_producer_receipt.env_generation)
                 _pr_cfg0 = _pr_safe(_producer_receipt.configuration_digest)
             if _pr_c is not None:
                 _pr_in = _pr_safe(_pr_c.capture, row)
@@ -13608,7 +13611,8 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             if _pr_c is not None or (_PR_STAMP_ON and _pr_in is not None):
                 _pr_proof = _pr_safe(_producer_receipt.scoring_proof, row, patch, _pr_in,
                                      {"settle_mode": _conf_mode} if _conf_mode is not None else None,
-                                     bool(_pr_safe(_pr_pipeline_active)), _pr_cfg0 or "unavailable")
+                                     bool(_pr_safe(_pr_pipeline_active)), _pr_cfg0 or "unavailable",
+                                     _pr_env0 if _pr_env0 is not None else -1)
                 if not isinstance(_pr_proof, dict):
                     _pr_proof = {"failed": "proof"}
             _pr_seq = 0
@@ -22209,9 +22213,13 @@ class DataEngineV5:
         #      DIFFERENT symbol than the one it is being emitted under is
         #      replaced by an honest degraded stub tagged pairing_mismatch.
         _pair_bind = str(os.getenv("TFB_ENGINE_PAIR_BIND", "1")).strip().lower() not in ("0", "off", "false", "no")
+        _pr_cq = _PR_CURRENT()      # v5.170.0 [V6-RECEIPT]: the copy below is the same served row
         for sym, r in zip(symbols, results):
             if isinstance(r, dict):
+                _pr_src = r
                 r = dict(r)
+                if _pr_cq is not None:
+                    _pr_safe(_pr_cq.carry_held, _pr_src, r)
                 if _pair_bind:
                     _own = str(r.get("requested_symbol") or r.get("symbol") or "").strip().upper()
                     _req = str(sym).strip().upper()
@@ -22781,8 +22789,12 @@ class DataEngineV5:
                     if sym and sym in quote_map:
                         merged = _overwrite_live_fields(merged, quote_map[sym])
                     if _pr_at is not None:
-                        _pr_safe(_pr_supply_check, _pr_ca, _pr_at[1], ext, quote_map.get(sym) if sym else None,
-                                 merged, sym, _pr_dups)
+                        _pr_kept = _pr_safe(_pr_supply_check, _pr_ca, _pr_at[1], ext,
+                                            quote_map.get(sym) if sym else None, merged, sym, _pr_dups)
+                        if _pr_kept:
+                            # lineage only from the quote that survived the merge and its supply check
+                            _pr_safe(lambda: _producer_receipt.derive_add(
+                                sym, _pr_ca.lineage_of(quote_map.get(sym))))
 
                     merged = _apply_page_row_backfill(target_sheet, merged)
                     rows.append(merged)
@@ -22797,7 +22809,9 @@ class DataEngineV5:
             engine_rows = await self.get_enriched_quotes(symbols, target_sheet)
             _pr_ce = _PR_CURRENT()      # v5.170.0 [V6-RECEIPT]: a substituted quote supplies nothing
             if _pr_ce is not None:
-                _pr_safe(_pr_ce.check_supplied, engine_rows)
+                _pr_ln = _pr_safe(_pr_ce.check_supplied, engine_rows)
+                for _pr_sym, _pr_lin in (_pr_ln or {}).items():
+                    _pr_safe(_producer_receipt.derive_add, _pr_sym, _pr_lin)
             rows = [_apply_page_row_backfill(target_sheet, r) for r in engine_rows]
 
         # Final projection + ranking.
