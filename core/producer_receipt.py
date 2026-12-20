@@ -585,9 +585,11 @@ _TYPE_DICT = type.__dict__["__dict__"]
 
 
 def _numpy_own(t: Any) -> bool:
-    """One of NumPy's own scalar types (its module is numpy and it derives from numpy.generic)."""
+    """A scalar subclass a capture may record as its built-in value: only NumPy's float64, whose conversions
+    are the built-in float's. Every other NumPy text or number subclass (np.str_ drops trailing NULs when
+    converted, for one) is outside the verify set: its record is unreplayable."""
     np = sys.modules.get("numpy")
-    return np is not None and _subtype(t, np.generic) and _type_module(t) == "numpy"
+    return np is not None and t is getattr(np, "float64", None)
 
 
 def _subtype(t: Any, base: Any) -> bool:
@@ -620,7 +622,9 @@ def _static_names(t: Any, name: str) -> bool:
     try:
         for klass in _TYPE_MRO.__get__(t):
             for key in _TYPE_DICT.__get__(klass):
-                if type(key) is str and key == name:
+                # a key that is not exact text may stand for the name: it counts as defining it (unsupported
+                # types are then refused rather than read as if they lacked the method)
+                if type(key) is not str or key == name:
                     return True
     except Exception:
         return True
@@ -1250,7 +1254,8 @@ def _plain(value: Any, strict: bool = True) -> Any:
         if not strict:
             return value.value          # the process's own configuration
         member = _enum_value(value)     # a row value: its stored value, read without application code
-        if member is _ABSENT:
+        if member is _ABSENT or not _type_in(type(member), _SAFE_KEY_TYPES):
+            # a member whose value is not a built-in scalar is never expanded (M1): its payload is not read
             return "<unreadable:%s:%d>" % (_type_name(tv)[:40], next(_UNREADABLE_VALUES))
         value = member
         tv = type(value)
@@ -2335,7 +2340,6 @@ class Collector:
         self._lock = threading.Lock()
         self.started_ns = int(started_ns)
         self.closed = False
-        _ACTIVE_COLLECTORS.add(self)        # any context's rescoring of a buffer can invalidate its evidence
         self.events: List[Dict[str, Any]] = []
         self.inputs: Dict[str, bytes] = {}       # input digest -> canonical bytes of the encoded scorer input
         self.outputs: Dict[str, bytes] = {}      # output digest -> canonical bytes of the encoded scorer patch
@@ -2377,6 +2381,9 @@ class Collector:
         self._supply_overflow = False           # more rows than recorded: every content match is uncertain
         self.unsupplied: set = set()
         self.published_lineage: Dict[str, frozenset] = {}
+        # registered once complete: any context's rescoring of a buffer can invalidate its evidence
+        with _COLLECTORS_LOCK:
+            _ACTIVE_COLLECTORS.add(self)
 
     # -- internal -----------------------------------------------------------
     def _err(self, where: str, exc: BaseException) -> None:
@@ -2473,9 +2480,7 @@ class Collector:
             if self.closed:
                 return None
             issues: List[str] = _Issues()
-            with _capturing():
-                key, data, size = _digest_parts(_encoded_iter(row, issues),
-                                                0 if self.evidence_oversize else MAX_RECORD_RAW_BYTES)
+            key, data, size = _capture_parts(row, issues, 0 if self.evidence_oversize else MAX_RECORD_RAW_BYTES)
             if size > MAX_RECORD_RAW_BYTES:
                 with self._lock:
                     self.failed_records.add(key)       # over the record limit: never kept, never stampable
@@ -2597,8 +2602,26 @@ class Collector:
             with self._lock:
                 self._lineage.pop(id(row), None)
                 self._choices.pop(id(row), None)
+                held = self._supplied.get(id(row))
+                if held is not None and held[0] is row:
+                    # a rescoring can leave the same published bytes: the serves this buffer was held with no
+                    # longer describe it (copies already made and held keep their own record), and no row of
+                    # its earlier content may be attributed by content any more
+                    self._supplied[id(row)] = (row, held[1], _DENIED, held[3])
+                    self._content_overflow.add(held[1].partition("|")[0])
+                for per_call in self._call_serves.values():
+                    mine = per_call.get(id(row))
+                    if mine is not None and mine[0] is row:
+                        per_call.pop(id(row), None)
         except Exception as exc:
             self._err("invalidate", exc)
+
+    def advance_guard(self, row: Any, before: str, after: str) -> None:
+        """note_enrichment: this exact object's lineage guard advances across the engine's own enrichment."""
+        with self._lock:
+            item = _bounded_get(self._lineage, row)
+            if item is not None and item[1] == before:
+                _bounded_put(self._lineage, row, (item[0], after))
 
     def written(self, seq: int, row: Any) -> None:
         """The scored fields as the engine wrote them into the row after scoring event `seq` (A5 evidence)."""
@@ -2647,7 +2670,7 @@ class Collector:
         so a reused dict keeps every read it came from, and a denial is never lost) and by its content digest
         taken now. Nothing is dropped silently: past a bound, provenance is marked truncated, and content
         matching then fails closed."""
-        if not isinstance(row, Mapping) or not lineage:
+        if not _mapping_type(type(row)) or not lineage:
             return
         if digest_now is None:
             digest_now = row_content_digest(row)
@@ -2702,7 +2725,7 @@ class Collector:
         """The engine served this row in serve event `seq`: the root of its lineage. Inside an engine call
         (serve_call_begin) the serve is also kept with that call, with the content it saw, until the call's
         assembly is over, independently of the object's capped lineage."""
-        if seq and isinstance(row, Mapping):
+        if seq and _mapping_type(type(row)):
             call = _SERVE_CALL.get()
             digest_now = row_content_digest(row)
             with self._lock:
@@ -2730,7 +2753,7 @@ class Collector:
             item = self._supplied.get(id(old))
             per_call = self._call_serves.get(call) if call is not None else None
             mine = per_call.get(id(old)) if per_call is not None else None
-        if item is None or item[0] is not old or not isinstance(new, Mapping) or len(new) != len(old):
+        if item is None or item[0] is not old or not _mapping_type(type(new)) or len(new) != len(old):
             return
         lineage = item[2]
         digest_new = item[1]
@@ -2766,7 +2789,7 @@ class Collector:
         could have come from a rejected or discarded read fails closed. `digest_now`: the row's content as
         already compared by the caller (the row is then never read again, so what was compared is what is
         attributed)."""
-        if not isinstance(row, Mapping):
+        if not _mapping_type(type(row)):
             return frozenset()
         if digest_now is None:
             digest_now = row_content_digest(row)
@@ -2839,7 +2862,7 @@ class Collector:
         bound by its own content."""
         entries = []
         for source, row in pairs:
-            if not isinstance(row, Mapping):
+            if not _mapping_type(type(row)):
                 continue
             if source is UNREADABLE_SOURCE:
                 entries.append((None, row_symbols(row)))            # supplies nothing
@@ -2859,14 +2882,14 @@ class Collector:
         route's own conversion made of it (never converted here). Bound by the source object when it is a held
         row with this content, otherwise by the converted row's content; key and identity are checked
         together."""
-        if not isinstance(row, Mapping):
+        if not _mapping_type(type(row)):
             return
         names = row_symbols(row)
         text = _symbol_text(key)
         if text:
             names = names | {text}
         d_row = row_content_digest(row)
-        d_src = row_content_digest(source) if isinstance(source, Mapping) else None
+        d_src = row_content_digest(source) if _mapping_type(type(source)) else None
         if d_src is not None and d_src == d_row:
             self._bind([(source, names, d_src)], True, candidate)     # attributed as compared: never re-read
         else:
@@ -2882,7 +2905,8 @@ class Collector:
 
     def clear(self) -> None:
         """Abandonment: close and drop every piece of request state (A7)."""
-        _ACTIVE_COLLECTORS.discard(self)
+        with _COLLECTORS_LOCK:
+            _ACTIVE_COLLECTORS.discard(self)
         with self._lock:
             self.closed = True
             self.events.clear()
@@ -2968,11 +2992,10 @@ class Collector:
                 self._runs[sym] = (self._run_seq, str(role), 0)
                 run_id = self._run_seq
                 entry = self._lineage_seq(row)               # the scoring this exact object entered with
-            # an object without its own scoring is tied to a pass 1 only when its whole content is that scoring's
-            # input (a copy made before scoring)
-            entry_input = _input_digest(row) if entry is None else None
+            # an object without a scoring of its own (or an explicit transfer of one) has no pass 1: matching
+            # another scoring's input never proves that scoring's output was consumed
             self._append({"kind": "settle_run", "symbol": sym, "run": run_id, "role": str(role),
-                          "t_us": self._offset_us(), "entry_seq": entry, "entry_input": entry_input})
+                          "t_us": self._offset_us(), "entry_seq": entry})
         except Exception as exc:
             self._err("settle_run", exc)
 
@@ -3028,7 +3051,7 @@ class Collector:
                                      if cache_key is not None else None,
                                      "generation": int(generation) if generation is not None else None,
                                      "served": scored_fields(row)}
-            st = lookup_stamp(cache_key, generation) if cache_key is not None and generation is not None else None
+            st = lookup_stamp(cache_key, generation, row) if cache_key is not None and generation is not None else None
             event["stamp"] = st
             self.note_served(row, self._append(event))
         except Exception as exc:
@@ -3061,57 +3084,36 @@ def _bounded_get(table: "OrderedDict[int, Tuple[Any, Any]]", obj: Any) -> Any:
     return item[1] if item is not None and item[0] is obj else None
 
 
+_COLLECTORS_LOCK = threading.Lock()
 _ACTIVE_COLLECTORS: "weakref.WeakSet[Any]" = weakref.WeakSet()
+
+
+def _observers() -> List[Any]:
+    """The active collectors, snapshotted under their lock (a collector registers itself only once it is
+    complete, and a concurrent registration or clear never changes the set while it is iterated)."""
+    with _COLLECTORS_LOCK:
+        return list(_ACTIVE_COLLECTORS)
+
+
 _BOUND: "OrderedDict[int, List[Tuple[str, int]]]" = OrderedDict()   # object id -> bound side-table keys
 
 
 def invalidate_everywhere(row: Any) -> None:
     """A scoring attempt of this object begins, in whatever task or context: every request's lineage and
-    choice for it (a detached context's child included), every task's pending stamp and pass-1 record for it,
-    and every stamp already bound to a cache generation that stored it (the cache keeps the object by
-    reference) are retired first. Cheap when nothing is observed. Never raises; a failure poisons."""
+    choice for it (a detached context's child included), the serves already held for it, every task's pending
+    stamp for it (which is also its only pass-1 record), and every stamp already bound to a cache generation
+    that stored it (the cache keeps the object by reference) are retired first. Cheap when nothing is
+    observed. Never raises; a failure poisons."""
     try:
-        for collector in list(_ACTIVE_COLLECTORS):
+        for collector in _observers():
             collector.invalidate(row)
         if _PENDING:
             _drop_pending(row)
-        if _P1_INDEX:
-            _drop_pass1(row)
         if _BOUND:
             _retire_bound(row)
     except Exception as exc:
         _count("invalidate_failed:" + _fail_class(exc))
         poison()
-
-
-_P1_INDEX: "OrderedDict[int, List[Tuple[Any, str]]]" = OrderedDict()   # object id -> (task ref, symbol)
-MAX_P1_INDEX = 65536
-
-
-def _index_pass1(row: Any, task: Any, sym: str) -> None:
-    """Where a pass-1 record for this object id lives (caller holds _PENDING_LOCK). Bounded: an evicted
-    entry leaves a record guarded by its source fields only."""
-    try:
-        ref = weakref.ref(task)
-    except TypeError:
-        return
-    _P1_INDEX.setdefault(id(row), []).append((ref, sym))
-    _P1_INDEX.move_to_end(id(row))
-    while len(_P1_INDEX) > MAX_P1_INDEX:
-        _P1_INDEX.popitem(last=False)
-
-
-def _drop_pass1(row: Any) -> None:
-    with _PENDING_LOCK:
-        for ref, sym in _P1_INDEX.pop(id(row), ()):
-            task = ref()
-            if task is None:
-                continue                # the task ended: its trajectory went with it
-            per = _TRAJ.get(task)
-            t = per.get(sym) if per is not None else None
-            p1 = t.get("p1") if t is not None else None
-            if p1:
-                p1.pop(id(row), None)
 
 
 def _retire_bound(row: Any) -> None:
@@ -3195,9 +3197,10 @@ def _task_poisoned(task: Any) -> bool:
 
 def trajectory_scored(row: Any, proof: Any, settling: Optional[bool] = None) -> None:
     """One canonical scoring (complete proof or not) for the provenance trajectory of its symbol: a scoring
-    outside settlement is pass 1 and starts a new trajectory; a settlement scoring joins the current run."""
+    outside settlement starts a new trajectory (its pass 1 is owned by the stamp this task holds for that exact
+    object, never by an id-keyed table that could outlive it); a settlement scoring joins the current run."""
     task = _current_task()
-    if task is None or not isinstance(row, Mapping):
+    if task is None or not _readable_row(row):
         return
     sym = _row_symbol(row)
     rec = ((proof.get("config_sha256"), proof_complete(proof), proof.get("input_sha256"),
@@ -3207,18 +3210,7 @@ def trajectory_scored(row: Any, proof: Any, settling: Optional[bool] = None) -> 
         if per is None:
             per = _TRAJ[task] = OrderedDict()
         if not _settling(row, settling):
-            prior = per.get(sym)
-            p1 = prior.get("p1") if prior is not None else None
-            if p1 is None:
-                p1 = OrderedDict()
-            p1.pop(id(row), None)
-            # pass 1 of this exact object (several rows may share a symbol), held without the row itself (M2):
-            # its id, guarded by its settlement source fields at that scoring
-            p1[id(row)] = (_source_digest(row), rec)
-            _index_pass1(row, task, sym)
-            while len(p1) > MAX_PASS1_PER_SYMBOL:
-                p1.popitem(last=False)
-            per[sym] = {"pass1": rec, "runs": [], "current": None, "p1": p1}
+            per[sym] = {"pass1": None, "runs": [], "current": None}
         else:
             t = per.get(sym)
             if t is None:
@@ -3248,23 +3240,27 @@ def trajectory_run(row: Any, role: Optional[str]) -> None:
         else:
             if role == "published":
                 # the run settles this exact object: its own pass 1, never another row's of the same symbol
-                t["pass1"] = _pass1_of(t, row)
+                t["pass1"] = _pass1_of(task, row)
             t["runs"].append({"role": str(role), "passes": [], "owner": (id(row), _source_digest(row))})
             t["current"] = len(t["runs"]) - 1
 
 
-MAX_PASS1_PER_SYMBOL = 8
+_DIAGNOSTIC_KEYS = ("last_error_class", "lastErrorClass", "errorClass", "error_class")
 
 
-def _input_digest(row: Any) -> Optional[str]:
-    """The digest a capture of this row as a scorer input would record (None when it is not replayable)."""
-    try:
-        issues: List[str] = _Issues()
-        with _capturing():
-            key, _data, _size = _digest_parts(_encoded_iter(row, issues), 0)
-        return None if issues else key
-    except Exception:
-        return None
+def _capture_parts(row: Any, issues: List[str], cap: int) -> Tuple[str, Optional[bytearray], int]:
+    """A scorer input's canonical form in parts (digest, bytes when at most `cap`, length), as a capture
+    records it. The scorer embeds its error-class diagnostic as text: one of another type cannot be replayed
+    exactly (a canonical form reorders a mapping), so the record is unreplayable."""
+    if _readable_row(row):
+        for key in _DIAGNOSTIC_KEYS:
+            value = row.get(key)
+            if value is not None:
+                if not _type_in(type(value), _SAFE_KEY_TYPES):
+                    issues.append("$." + key + ":diagnostic")
+                break
+    with _capturing():
+        return _digest_parts(_encoded_iter(row, issues), cap)
 
 
 class _capturing:
@@ -3279,37 +3275,125 @@ class _capturing:
         _STREAM_STATE.capture = self._prev
 
 
-def _source_digest(row: Any) -> Optional[str]:
-    """The digest of a row's settlement source fields (the inputs settlement holds fixed), None when the row or
-    a field cannot be read without application code: it guards an object-identity record against a buffer
-    whose contents were replaced."""
+# Scorer inputs the engine observes rather than generates, beyond the settlement source fields: every name the
+# scorer reads (core.scoring._get and its aliases) except the forecasts, confidences and scores the engine
+# regenerates after scoring and while settling. A buffer whose observed inputs were replaced keeps no evidence.
+_OBSERVED_SCORER_INPUTS: Tuple[str, ...] = (
+    "52w_position_pct", "_decision_symbol", "asset_class", "avg_volume_10d", "avg_volume_30d", "beta",
+    "beta_5y", "candle_structure", "change_pct", "change_percent", "current_price", "data_quality", "day_high",
+    "day_low", "day_range_position", "debt_equity", "debt_to_equity", "decision_symbol", "dividend_yield",
+    "drawdown_30d", "ev_ebitda", "ev_to_ebitda", "flow", "flow_bias", "growth_yoy", "horizon", "horizon_days",
+    "industry", "industry_name", "invest_period_days", "last", "last_error_class", "lastErrorClass",
+    "errorClass", "error_class", "last_price", "max_drawdown_1y", "max_drawdown_30d", "net_margin",
+    "operating_margin", "pb", "pb_ratio", "pe_ratio", "pe_ttm", "peg", "peg_ratio", "percent_change",
+    "position_52w_pct", "price", "price_change_5d", "price_to_book", "price_to_sales", "profit_margin", "ps",
+    "ps_ratio", "return_on_assets", "return_on_equity", "returnOnEquity", "revenue_growth",
+    "revenue_growth_yoy", "roa", "roe", "rsi", "rsi14", "rsi_14", "sector", "sector_industry", "sharpe_1y",
+    "target_mean_price", "var_95_1d", "vol_30d", "volatility_30d", "volatility_90d", "volume", "volume_ratio",
+    "week52_position_pct", "week_52_position_pct", "yield",
+)
+_SOURCE_FIELDS_CACHE: Dict[int, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {}
+MAX_SOURCE_COST = 256 * 1024       # the guard never encodes more than this (M1): a larger row has no guard
+
+
+def _source_fields() -> Tuple[str, ...]:
+    """The guarded names: the engine's settlement source fields and the observed scorer inputs."""
     eng = sys.modules.get("core.data_engine_v2")
-    fields = getattr(eng, "_F7_SETTLE_SOURCE_FIELDS", None) if eng is not None else None
+    base = getattr(eng, "_F7_SETTLE_SOURCE_FIELDS", None) if eng is not None else None
+    if type(base) is not tuple or not base:
+        return ()
+    hit = _SOURCE_FIELDS_CACHE.get(id(base))
+    if hit is not None and hit[0] is base:
+        return hit[1]
+    merged = tuple(sorted({k for k in base + _OBSERVED_SCORER_INPUTS if type(k) is str}))
+    _SOURCE_FIELDS_CACHE.clear()
+    _SOURCE_FIELDS_CACHE[id(base)] = (base, merged)
+    return merged
+
+
+def _guard_cost(value: Any, budget: int, depth: int = 0) -> int:
+    """An upper estimate of a guarded value's canonical size, read without application code and abandoned as
+    soon as it exceeds `budget` (the returned cost is then larger than the budget)."""
+    tv = type(value)
+    if tv is str:
+        return _text_cost(value)
+    if tv is bytes or tv is bytearray:
+        return 2 * len(value) + 16
+    if tv is dict or tv is list or tv is tuple:
+        if depth >= 16:
+            return budget + 1
+        total = 2
+        for item in (dict.items(value) if tv is dict else value):
+            if tv is dict:
+                total += _guard_cost(item[0], budget - total, depth + 1) + 1
+                item = item[1]
+            total += _guard_cost(item, budget - total, depth + 1) + 1
+            if total > budget:
+                return total
+        return total
+    return 64
+
+
+def _source_digest(row: Any) -> Optional[str]:
+    """The guard of an object-identity record: the digest of the row's observed inputs (the settlement source
+    fields and every other scorer input the engine does not regenerate), streamed. None when the row or a
+    field cannot be read without application code, cannot be replayed, or is larger than MAX_SOURCE_COST:
+    such a row keeps no evidence by identity. A buffer whose observed inputs were replaced without a rescoring
+    no longer matches; only the engine's own enrichment advances a guard (note_enrichment)."""
+    fields = _source_fields()
     if not fields or not _readable_row(row):
         return None
     try:
+        picked = {k: row[k] for k in fields if k in row}
+        if _guard_cost(picked, MAX_SOURCE_COST) > MAX_SOURCE_COST:
+            return None
         issues: List[str] = _Issues()
-        enc = encode_value({k: row[k] for k in fields if type(k) is str and k in row}, issues)
-        return None if issues else sha256_hex(canonical_bytes(enc))
+        with _capturing():
+            key, _data, _size = _digest_parts(_encoded_iter(picked, issues), 0)
+        return None if issues else key
     except Exception:
         return None
 
 
-def _pass1_of(t: Mapping[str, Any], obj: Any) -> Any:
-    """The pass-1 record of this exact object in a symbol's trajectory: recorded for its id (or carried to it),
-    with the same settlement source fields it had then (a buffer whose contents were replaced has none).
-    An object that was not scored itself has a pass 1 only when its whole content is exactly the input a pass
-    1 scored (a copy made before scoring); never merely another row of the same symbol."""
-    p1 = t.get("p1") or {}
-    item = p1.get(id(obj))
-    if item is not None:
-        src = _source_digest(obj)
-        return item[1] if src is not None and item[0] == src else None
-    want = _input_digest(obj)
-    if want is None:
+def _pass1_of(task: Any, row: Any) -> Any:
+    """The pass 1 this exact object carries: the stamp this task holds for it (made by its own scoring, or
+    transferred to it explicitly by carry_stamp), while its observed inputs are still the ones that stamp was
+    guarded with. A matching input elsewhere never proves that its output was consumed. The caller holds
+    _PENDING_LOCK."""
+    pending = _PENDING.get(task)
+    item = pending.get(id(row)) if pending else None
+    if item is None or item[0] is not row or item[2] is None or item[2] != _source_digest(row):
         return None
-    found = [rec for _src, rec in p1.values() if rec and rec[2] == want]
-    return found[-1] if found else None
+    st = item[1]
+    if st.get("settlement_active") or st.get("conflicts"):
+        return None
+    return (st.get("config_sha256"), True, st.get("input_sha256"), st.get("output_replay_sha256"))
+
+
+def note_enrichment(row: Any, before: Optional[str]) -> None:
+    """The engine's own synchronous enrichment of a scored row (phase DD: a synthesized market cap, a captured
+    provider rating) changed observed inputs it does not rescore: the guards this exact object holds, in this
+    request and this task, advance from `before` to its new inputs. A guard that did not equal `before` (the
+    buffer was replaced first) stays as it was. Never raises."""
+    try:
+        if before is None:
+            return
+        after = _source_digest(row)
+        if after == before:
+            return
+        observer = current()
+        if observer is not None:
+            observer.advance_guard(row, before, after)
+        task = _current_task()
+        if task is not None:
+            with _PENDING_LOCK:
+                pending = _PENDING.get(task)
+                item = pending.get(id(row)) if pending else None
+                if item is not None and item[0] is row and item[2] == before:
+                    pending[id(row)] = (row, item[1], after)
+    except Exception as exc:
+        _count("note_enrichment_failed:" + _fail_class(exc))
+        poison()
 
 
 def _contributing_recs(task: Any, sym: str, choice: str, run_pass: Optional[int],
@@ -3436,7 +3520,7 @@ def stamp(row: Any, patch: Any, captured: Optional[Tuple[str, Any]],
             while len(pending) >= MAX_PENDING_STAMPS_PER_TASK:
                 pending.pop(next(iter(pending)))
                 _count("stamp_pending_evicted")
-            pending[id(row)] = (row, st)
+            pending[id(row)] = (row, st, _source_digest(row))
     except Exception as exc:
         _count("stamp_failed:" + _fail_class(exc))
 
@@ -3471,7 +3555,7 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None,
                 per = _TRAJ.get(task)
                 t = per.get(_row_symbol(obj)) if per is not None else None
                 if t is not None:
-                    t["pass1"] = _pass1_of(t, obj)
+                    t["pass1"] = _pass1_of(task, obj)
                 owner = (id(obj), _source_digest(obj))
             recs = _contributing_recs(task, _row_symbol(obj), str(choice), run_pass, st["settle_params"], owner)
             st["contributing_sha256"] = contributing_digest(recs)
@@ -3490,16 +3574,18 @@ def stamp_choice(obj: Any, choice: str, run_pass: Optional[int] = None,
 
 def carry_stamp(old: Any, new: Any) -> None:
     """The engine replaced the scored row object with a copy before caching it: the stamp this task holds for
-    the old object now belongs to the copy (cache_written still requires equal scored fields). Never raises."""
+    the old object (with the pass 1 it owns) now belongs to the copy, an explicit transfer, while the old
+    object still has the observed inputs the stamp was guarded with; the copy's own inputs guard it from then
+    on (cache_written still requires equal scored fields). A transfer moves the one entry: nothing grows.
+    Never raises."""
     try:
-        if old is new or not isinstance(new, dict):
+        if old is new or type(new) is not dict:
             return
-        # the destination's own earlier evidence never survives a replacement: its pending stamp, its pass-1
-        # record and any stamp bound to a cache generation that stored it
+        # the destination's own earlier evidence never survives a replacement: its pending stamp and any stamp
+        # bound to a cache generation that stored it
         _drop_pending(new)
-        _drop_pass1(new)
         _retire_bound(new)
-        for collector in list(_ACTIVE_COLLECTORS):
+        for collector in _observers():
             collector.invalidate(new)
         task = _current_task()
         if task is None:
@@ -3507,22 +3593,16 @@ def carry_stamp(old: Any, new: Any) -> None:
         with _PENDING_LOCK:
             pending = _PENDING.get(task)
             item = pending.pop(id(old), None) if pending else None
-            if item is not None and item[0] is old:
-                pending[id(new)] = (new, item[1])
-            # the copy carries the original's pass 1 (explicit lineage), guarded by the copy's own source fields
-            per = _TRAJ.get(task)
-            t = per.get(_row_symbol(new)) if per is not None else None
-            p1 = t.get("p1") if t is not None else None
-            if p1 and id(old) in p1:
-                p1[id(new)] = (_source_digest(new), p1[id(old)][1])
-                _index_pass1(new, task, _row_symbol(new))
+            if item is not None and item[0] is old and item[2] is not None and item[2] == _source_digest(old):
+                pending[id(new)] = (new, item[1], _source_digest(new))
     except Exception as exc:
         _count("carry_stamp_failed:" + _fail_class(exc))
 
 
 def _prune_side(now: float) -> None:
     while _SIDE:
-        key, (expires, _) = next(iter(_SIDE.items()))
+        key, item = next(iter(_SIDE.items()))
+        expires = item[0]
         if expires > now and len(_SIDE) <= MAX_SIDE_TABLE_ENTRIES:
             break
         _SIDE.pop(key, None)
@@ -3530,8 +3610,9 @@ def _prune_side(now: float) -> None:
 
 def cache_written(cache_key: str, value: Any) -> Optional[int]:
     """The engine's scored-row cache wrote `value` under `cache_key`: a new generation. When the task that
-    wrote it holds a stamp for this exact object, and the stamp's scored fields still equal the object's,
-    the stamp is bound to (cache_key, generation). The flight (this task) remembers the generation it shared.
+    wrote it holds a stamp for this exact object, the object still has the observed inputs the stamp was
+    guarded with, and the stamp's scored fields still equal the object's, the stamp is bound to
+    (cache_key, generation) with that guard. The flight (this task) remembers the generation it shared.
     Never raises; None on failure."""
     try:
         generation = next(_GENERATIONS)
@@ -3543,7 +3624,8 @@ def cache_written(cache_key: str, value: Any) -> Optional[int]:
                 item = pending.pop(id(value), None) if pending else None
             if item is not None and item[0] is value and not _task_poisoned(task):
                 st = item[1]
-                if not _typed_mapping_equal(st.get("scored"), scored_fields(value)):
+                if (item[2] is None or item[2] != _source_digest(value)
+                        or not _typed_mapping_equal(st.get("scored"), scored_fields(value))):
                     _count("stamp_stale_at_write")
                     st = None
             with _PENDING_LOCK:
@@ -3551,7 +3633,7 @@ def cache_written(cache_key: str, value: Any) -> Optional[int]:
         if st is not None:
             now = _mono()
             with _SIDE_LOCK:
-                _SIDE[(str(cache_key), generation)] = (now + _side_ttl_seconds(), dict(st))
+                _SIDE[(str(cache_key), generation)] = (now + _side_ttl_seconds(), dict(st), item[2])
                 _SIDE.move_to_end((str(cache_key), generation))
                 _prune_side(now)
             with _PENDING_LOCK:     # the generation stores this object by reference: a rescoring retires it
@@ -3565,11 +3647,14 @@ def cache_written(cache_key: str, value: Any) -> Optional[int]:
         return None
 
 
-def lookup_stamp(cache_key: Any, generation: Any) -> Optional[Dict[str, Any]]:
-    """The stamp bound to exactly this cache key and generation, while it lives; else None (unverifiable)."""
+def lookup_stamp(cache_key: Any, generation: Any, row: Any = _ABSENT) -> Optional[Dict[str, Any]]:
+    """The stamp bound to exactly this cache key and generation, while it lives; else None (unverifiable).
+    With `row` (the object the cache served), only while that object still has the observed inputs the stamp
+    was guarded with when it was bound: a buffer whose contents were replaced after caching has none."""
     try:
         if cache_key is None or generation is None:
             return None
+        guard = _source_digest(row) if row is not _ABSENT else None
         now = _mono()
         with _SIDE_LOCK:
             item = _SIDE.get((str(cache_key), int(generation)))
@@ -3577,6 +3662,8 @@ def lookup_stamp(cache_key: Any, generation: Any) -> Optional[Dict[str, Any]]:
                 return None
             if item[0] <= now:
                 _SIDE.pop((str(cache_key), int(generation)), None)
+                return None
+            if row is not _ABSENT and (guard is None or item[2] != guard):
                 return None
             return dict(item[1])
     except Exception as exc:
@@ -3598,6 +3685,7 @@ def _reset_side_table() -> None:
     with _SIDE_LOCK:
         _SIDE.clear()
     with _PENDING_LOCK:
+        _BOUND.clear()
         _PENDING.clear()
         _FLIGHTS.clear()
 
@@ -4333,22 +4421,18 @@ def _contributing_events(events: Sequence[Mapping[str, Any]], ev: Mapping[str, A
     first = min((int(e.get("seq") or 0) for e in run), default=int(choice.get("seq") or 0))
     # pass 1 is the scoring the very object entering settlement carried (recorded when the run started),
     # never whichever scoring of the symbol happened last
-    entry = entry_input = None
+    entry = None
     run_symbol = choice.get("symbol")
     for e in events:
         if e.get("kind") == "settle_run" and e.get("run") == run_id:
-            entry, entry_input = e.get("entry_seq"), e.get("entry_input")
+            entry = e.get("entry_seq")
             run_symbol = e.get("symbol", run_symbol)
+    if entry is None:
+        return None     # the object entered settlement without a scoring of its own: no pass 1
     pass1 = [e for e in events if e.get("kind") == "score" and not e.get("settlement_active")
              and e.get("path") in ("canonical", "canonical_failed", "local_fallback")
-             and e.get("symbol") == run_symbol and int(e.get("seq") or 0) < first]
-    if entry is not None:
-        pass1 = [e for e in pass1 if int(e.get("seq") or 0) == int(entry)]
-    elif entry_input is not None:
-        # an object that carried no scoring: only a pass 1 whose input was exactly its content
-        pass1 = [e for e in pass1 if e.get("input_sha256") == entry_input]
-    else:
-        return None
+             and e.get("symbol") == run_symbol and int(e.get("seq") or 0) < first
+             and int(e.get("seq") or 0) == int(entry)]
     if not pass1:
         return None
     return [pass1[-1]] + run

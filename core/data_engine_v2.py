@@ -11041,6 +11041,10 @@ def _apply_phase_dd_enhancements(row: Dict[str, Any]) -> Dict[str, Any]:
         _f7_settle_holdback(row)
         return row
 
+    # v5.170.0 [V6-RECEIPT]: phase DD may synthesize market_cap and capture provider_rating, observed inputs it
+    # does not rescore; the receipt's guards for this exact object advance across it (note_enrichment).
+    _pr_guard = (_pr_safe(_producer_receipt._source_digest, row)
+                 if _producer_receipt is not None and _pr_observing() else None)
     _synthesize_market_cap_if_zero(row)
     _compute_intrinsic_and_upside(row)
     _phase_ii_quality_forecast(row)
@@ -11065,6 +11069,8 @@ def _apply_phase_dd_enhancements(row: Dict[str, Any]) -> Dict[str, Any]:
     _classify_recommendation_8tier(row)
     if has_scores:
         _build_top_factors_and_risks(row)
+    if _pr_guard is not None:
+        _pr_safe(_producer_receipt.note_enrichment, row, _pr_guard)
 
     return row
 

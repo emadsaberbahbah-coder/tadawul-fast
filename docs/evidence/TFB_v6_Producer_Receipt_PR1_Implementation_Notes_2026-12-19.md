@@ -517,3 +517,53 @@ Its twenty-fourth regression file is added unchanged as `tests/test_v6_receipt_r
 | 12 | P2: frozenset type names were encoded before truncation | Module and qualified names are sliced before encoding |
 
 No merge, deployment or activation follows from this revision.
+
+## 31. Revision after ChatGPT's twenty-fifth review (HOLD at `2958fbd0`), under the ZQ-26 acceptance contract
+
+Before this round the owner delegated a scope decision, and ChatGPT confirmed the resulting acceptance contract (ZQ-26) with four clarifications. From this round on, findings are judged against it:
+
+- **A. Verify set.** Rows built only from exact built-in types (dict, list, tuple, str, int, float, bool, None, plus exact NumPy float64 and int64) on the engine's own paths: fresh fetch, cache hit, external-rows merge, page backfill, analyst block, and settlement off, observe and enforce, including the engine's own post-scoring enrichment. They must verify, within the existing evidence limits, with valid provenance, a supported configuration and no genuine ambiguity. Losing verification there is P1.
+- **B. Everything else** (subclasses of built-ins, custom Mapping or Sequence types, metaclass tricks, proxies, other NumPy values) is refused safely with a reason. The business output must not change, nothing may raise into the request, and M1 must hold. Making these inputs verify is out of scope. A synthetic case that already fails closed is not a finding, and missing diagnostic detail alone is P2.
+- **C. Always P1, whatever the input:**
+  - a false verified result (verification covers scorer-input ownership, contributing passes, the cache generation and the recorded clock-free output digest, not a matching overall score);
+  - the receipt changing a published value;
+  - an exception escaping into the request path;
+  - a reproducible M1 violation or an uncapped receipt allocation;
+  - a secret leak.
+- **D.** Everything else is P2 or P3 and moves to a follow-up PR without blocking the merge.
+- **E.** The merge rule is unchanged: no open P1 at the reviewed head, required checks green, and M1 passed.
+
+### Regression file and fixture changes
+
+Its twenty-fifth regression file is added unchanged as `tests/test_v6_receipt_review_2958fbd0.py` (SHA-256 `f9174223…a3ac`, 82 tests, final newline kept). On `2958fbd0`, 40 of the 82 cases failed. ChatGPT's experimental patch was read where the browser link showed it, but it was not applied, because parts of it were blocked; these changes were written independently.
+
+Two committed fixtures change:
+
+- **`test_v6_receipt_review_fde42287.py::test_duplicate_settlement_pass_is_not_chosen_by_read_order`** (approved by ChatGPT). The fixture now starts settlement on the object that received the first score. Before, it scored a temporary copy and settled the untouched original, which relied on the input-matching rule removed below. Every assertion is unchanged.
+- **`test_v6_receipt_review_59d23cdd.py::test_batch_after_restore`**, submitted for ChatGPT's confirmation. In the `restored` case, the test itself replaces the cached buffer's market cap in place, an intervening read observes it, and the original value is restored before publication. With stamps now guarded by the observed inputs, that intervening read correctly carries no stamp, and the row is refused (`ambiguous_serves`). The mutation is outside the engine's own paths, so ZQ-26 B applies. The case now expects that refusal. The `none` and `changed` cases are unchanged.
+
+### Changes
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: an unrelated scoring with the same input established pass 1 (C) | Input matching is gone (`_input_digest`, `entry_input`). On the stamp side, pass 1 is owned by the stamp the task holds for the exact object: one made by its own scoring, or explicitly transferred by `carry_stamp`, while its guard holds (`_pass1_of(task, row)`). On the receipt side, `settle_run` records only the scoring the entering object carries (`entry_seq`), and `_contributing_events` uses exactly that scoring or nothing |
+| 2 | P1-2: the guard covered only settlement source fields, so replacing an observed scorer input such as ROE kept earlier evidence (C) | The guard (`_source_digest`) now covers the settlement source fields plus every scorer input the engine observes rather than generates (`_OBSERVED_SCORER_INPUTS`: every name `core.scoring._get` reads, aliases included, except the forecasts, confidences and scores the engine regenerates). It is streamed. Collector lineage, pending stamps, carried stamps and bound cache stamps all use it |
+| 3 | P1-3: stale pending, carried or bound stamps survived buffer replacement (C) | Pending stamps carry the guard taken at scoring time: `(row, stamp, guard)`. `cache_written` binds a stamp only while the object still matches that guard, and stores the guard with the side-table entry. `lookup_stamp(key, generation, row)` returns the stamp only while the served object still matches it. `carry_stamp` transfers a stamp only from an object that still matches, and the copy's own inputs guard it from then on |
+| 4 | P1-4: rescoring an already served buffer kept its serve evidence (C) | `Collector.invalidate`, reached through `invalidate_everywhere` at the start of every scoring attempt in any context, also denies the held record of that buffer, marks its earlier content as no longer attributable by content, and drops its per-call serves |
+| 5 | P1-5: a runtime Mapping check hashed an application metaclass and changed the score (C) | The collector's row-facing checks (`_hold`, `note_served`, `carry_held`, `lineage_of`, `bind_rows`, `bind_published`) dispatch on the actual type (`_mapping_type`). The trajectory reads only exact readable dicts |
+| 6 | P1-6: sequence types whose method names are str-subclass namespace keys concealed duplicates (B/C) | `_static_names` counts a namespace key that is not exact text as defining the name, so such a type is refused instead of being read as if it lacked the method |
+| 7 | P1-7: NumPy text replayed differently (B/C) | Only NumPy's float64 is recorded as its built-in value (`_numpy_own`). Every other NumPy text or number subclass makes a capture unreplayable, so it is refused. This was confirmed on the pinned NumPy |
+| 8 | P2-1 (now P1, A): legitimate phase DD enrichment lost verification | The engine takes the guard before phase DD and calls `note_enrichment` after it. The guards this exact object holds, in the request's collector (`Collector.advance_guard`) and in the task's pending stamp, advance from the earlier inputs to the new ones. A guard that had already diverged (the buffer was replaced first) stays as it was |
+| 9 | P2-2 (now P1, C): the source fingerprint materialized large fields | The guard is streamed, and a row whose guarded fields would exceed `MAX_SOURCE_COST` (256 KiB, estimated without application code) has no guard, so it keeps no evidence by identity |
+| 10 | P2-3 (now P1, B/C): Enum projection expanded payloads | A projected Enum member whose stored value is not a built-in scalar becomes a unique marker, and its payload is never read |
+| 11 | P2-4 (now P1, C): copy transfers grew the pass-1 table past its bound | The per-symbol pass-1 table and its id index (`_P1_INDEX`, `_index_pass1`, `_drop_pass1`) are removed. A transfer moves the one pending entry, so nothing grows |
+| 12 | P2-5 (now P1, C): a structured diagnostic changed the replay digest | Captures go through `_capture_parts`. When the scorer's error-class diagnostic is present and is not a built-in scalar, the record is unreplayable, so it is refused |
+
+Two other changes:
+
+- Collectors register in `_ACTIVE_COLLECTORS` only once fully built, and they register, leave and are iterated under `_COLLECTORS_LOCK`.
+- The test reset also clears `_BOUND`.
+
+The build timing test T2 measured about 0.09 s on this round's local machine for both `2958fbd0` and this revision, so it is environmental. CI runs it as before.
+
+No merge, deployment or activation follows from this revision.

@@ -277,9 +277,14 @@ def test_batch_after_restore(receipts_on, change):
     assert len(hits) == 2
     assert out["row_objects"][0]["market_cap"] == (1234567890. if change == "changed" else cap)
     row = rc["rows"][0]
-    assert rc["coverage"]["scorer_verifiable"] == (change != "changed")
-    if change != "changed":
+    # ZQ-26 (round 26): a cached buffer whose observed inputs were replaced in place keeps no stamp while it
+    # differs, so the intervening read of the "restored" case served a row without evidence. That mutation is
+    # outside the engine's own paths: the row is refused safely (every serve must name the same evidence).
+    assert rc["coverage"]["scorer_verifiable"] == (change == "none")
+    if change == "none":
         assert row["evidence_seq"] == hits[0]["seq"]
+    else:
+        assert hits[1]["stamp"] is None
 
 
 @pytest.mark.parametrize("cancel", [False, True])

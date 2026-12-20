@@ -176,12 +176,14 @@ def test_duplicate_settlement_pass_is_not_chosen_by_read_order(receipts_on, orde
         engine._provider_profile_key = lambda: profile
         base = dict(t.SOURCE, symbol=sym, current_price=101., data_provider="eodhd")
         k = 3 if profile == "a" else 4
-        de._compute_scores_canonical_first(dict(base))
-        pr.trajectory_run(base, "published")
+        # Start settlement on the object that received the first score.
+        scored = dict(base)
+        de._compute_scores_canonical_first(scored)
+        pr.trajectory_run(scored, "published")
         for _ in range(2, k + 1):
             row = dict(base, _f7_settlement_active=True)
             de._compute_scores_canonical_first(row)
-        pr.trajectory_run(base, None)
+        pr.trajectory_run(scored, None)
         row.pop("_f7_settlement_active", None)
         pr.stamp_choice(row, "settled", k)
         day = 17 if profile == "a" else 18
