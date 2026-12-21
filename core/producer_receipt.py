@@ -4665,26 +4665,71 @@ def _e3(row: Mapping[str, Any], budget: Optional[List[int]] = None,
     return out
 
 
+def _envelope_list(value: Any) -> List[Any]:
+    """An envelope list read without application code: a list or tuple as it is, anything else empty."""
+    tv = type(value)
+    return value if tv is list else list(value) if tv is tuple else []
+
+
+def _same_list(a: List[Any], b: List[Any], memo: Optional[Dict[int, bool]]) -> bool:
+    """Whether two envelope lists hold the same content: the same objects in order, else equal canonical digests
+    (streamed); never by == (which would compare application-defined keys and values). A list that cannot be
+    digested is not the same."""
+    if a is b:
+        return True
+    if len(a) != len(b):
+        return False
+    if all(x is y for x, y in zip(a, b)):
+        return True
+    try:
+        return digest(a, memo) == digest(b, memo)
+    except Exception:
+        return False
+
+
+def _project_row(row: Any, keys: List[str], wanted: set) -> Optional[List[Any]]:
+    """A row object's values in key order, read without application code: the row must be an exact dict, and only
+    its exact-text keys are matched (a key of any other type is never hashed or compared, and leaves its column
+    unmatched). One pass over the row; nothing is copied but the values' references."""
+    if type(row) is not dict:
+        return None
+    found: Dict[str, Any] = {}
+    for key, value in dict.items(row):
+        if type(key) is str and key in wanted and key not in found:
+            found[key] = value
+    return [found.get(k) for k in keys]
+
+
 def _legacy_inconsistencies(result: Mapping[str, Any], memo: Optional[Dict[int, bool]] = None) -> List[str]:
-    """Where a legacy envelope disagrees with itself: row objects against rows_matrix, and the alias lists."""
+    """Where a legacy envelope disagrees with itself: row objects against rows_matrix, and the alias lists. Every
+    comparison is by identity or by canonical digest, on actual types: no application code runs (C)."""
     reasons: List[str] = []
-    keys = [str(k) for k in (result.get("keys") or [])]
-    matrix = list(result.get("rows_matrix") or [])
-    rows = list(result.get("row_objects") or [])
+    keys = _envelope_list(result.get("keys"))
+    keys_exact = all(type(k) is str for k in keys)
+    if not keys_exact:
+        reasons.append("keys")      # a key that is not exact text is never looked up (no application hash or ==)
+        keys = []
+    matrix = _envelope_list(result.get("rows_matrix"))
+    rows = _envelope_list(result.get("row_objects"))
     if len(matrix) != len(rows):
         reasons.append("matrix_rows:%d!=%d" % (len(matrix), len(rows)))
     # The aliases are copies of the same lists (the envelope digest binds their exact bytes).
     for alias in ("rows", "matrix"):
-        if list(result.get(alias) or []) != matrix:
+        if not _same_list(_envelope_list(result.get(alias)), matrix, memo):
             reasons.append("alias:" + alias)
     for alias in ("items", "records", "data", "quotes"):
-        if list(result.get(alias) or []) != rows:
+        if not _same_list(_envelope_list(result.get(alias)), rows, memo):
             reasons.append("alias:" + alias)
+    wanted = set(keys)          # exact text only
     for i, r in enumerate(rows):
-        projected = [r.get(k) for k in keys] if isinstance(r, Mapping) else None
+        projected = _project_row(r, keys, wanted) if keys_exact else None
         matrix_row = matrix[i] if i < len(matrix) else None
-        matrix_digest = digest(matrix_row, memo) if matrix_row is not None else sha256_hex(b"null")
-        if projected is None or digest(projected) != matrix_digest:
+        try:
+            matrix_digest = digest(matrix_row, memo) if matrix_row is not None else sha256_hex(b"null")
+            same = projected is not None and digest(projected) == matrix_digest
+        except Exception:
+            same = False
+        if not same:
             reasons.append("row:%d" % i)
     return reasons
 
@@ -4792,30 +4837,48 @@ def _serve_origin(item: Tuple[str, str, Mapping[str, Any], Mapping[str, Any]]) -
 _MAX_NAME_TEXT = 64
 
 
-def _short_name(value: Any, strip: bool = True) -> str:
-    """A provider or dispatch name for comparison with the fixed fallback names: exact text (stripped when asked)
-    of at most _MAX_NAME_TEXT characters, found in place without copying the whole text (M1); built-in scalars
-    as their text; anything else (an application object, a container, a long text) names nothing, so it is never
-    converted or truth-tested."""
+def _short_name(value: Any, strip: bool = True) -> Optional[str]:
+    """A provider or dispatch name for comparison with the fixed fallback names, as exact text: text (a subclass
+    read through str's own operations only) found in place, stripped when asked, at most _MAX_NAME_TEXT
+    characters (a longer one names no fallback: ""), never copied whole (M1); a built-in scalar as its text; None
+    absent. Any other value (an application object, a container) is unsupported: None is returned for it, and
+    classification refuses the row rather than convert or compare it."""
     tv = type(value)
     if value is None:
         return ""
     if tv is bool or tv is int or tv is float:
         return str(value)
-    if tv is not str:
-        return ""
+    if tv is not str and not _subtype(tv, str):
+        return None
     n = str.__len__(value)
     if not strip:
-        return value if n <= _MAX_NAME_TEXT else ""
+        return str.__getitem__(value, slice(0, n)) if n <= _MAX_NAME_TEXT else ""
     first = _NON_SPACE.search(value)
     if first is None:
         return ""
     start = first.start()
-    piece = str.__getitem__(value, slice(start, start + _MAX_NAME_TEXT + 1))
+    piece = str.__getitem__(value, slice(start, start + _MAX_NAME_TEXT + 1))     # exact text (base slicing)
     core = str.rstrip(piece)
     if str.__len__(core) > _MAX_NAME_TEXT or _NON_SPACE.search(value, start + str.__len__(core)) is not None:
         return ""
     return core
+
+
+def _exact_name(value: Any) -> Optional[str]:
+    """A selection name (dispatch, best source) as exact text for comparison: text or a text subclass read through
+    str's own operations (at most _MAX_NAME_TEXT characters), None when absent; anything else, or a longer text,
+    is a name no candidate has, so it is never compared through application code."""
+    tv = type(value)
+    if value is None:
+        return None
+    if tv is str or _subtype(tv, str):
+        n = str.__len__(value)
+        if n <= _MAX_NAME_TEXT:
+            return str.__getitem__(value, slice(0, n))
+    return _UNSUPPORTED_NAME
+
+
+_UNSUPPORTED_NAME = "\x00unsupported"
 
 
 def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[str, Any]], scorer_sha: Any,
@@ -4834,8 +4897,12 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
     names serves of different generations or scorings is ambiguous."""
     seqs = [int(e.get("seq") or 0) for e in events]
     conflicts: List[str] = []
-    provider = _short_name(row.get("data_provider")).lower()
-    if _short_name(dispatch, strip=False) in FALLBACK_DISPATCHES or provider in FALLBACK_PROVIDERS:
+    provider = _short_name(row.get("data_provider"))
+    dispatch_name = _short_name(dispatch, strip=False)
+    if provider is None or dispatch_name is None:
+        return "fallback_row", conflicts, seqs, None     # an unsupported name: refused, never compared
+    provider = str.lower(provider)
+    if dispatch_name in FALLBACK_DISPATCHES or provider in FALLBACK_PROVIDERS:
         return "fallback_row", conflicts, seqs, None
     if not _row_symbol(row):
         return "no_event", conflicts, seqs, None
@@ -5167,10 +5234,13 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         discarded = set(collector.discarded)
         discarded_symbols = set(collector.discarded_symbols)
         attempt_symbols = {a: set(v) for a, v in collector.attempt_symbols.items()}
-    admissible = "instrument" if selection.get("dispatch") == "instrument_mode" else selection.get("best_source")
+    # exact names only: a dispatch or source value is never compared through application equality
+    admissible = "instrument" if _exact_name(selection.get("dispatch")) == "instrument_mode" \
+        else _exact_name(selection.get("best_source"))
     by_symbol: Dict[str, List[Dict[str, Any]]] = {}
     for e in events:
-        if e.get("candidate") is not None and e.get("candidate") != admissible:
+        cand = e.get("candidate")
+        if cand is not None and not (type(cand) is str and type(admissible) is str and cand == admissible):
             continue
         e_sym = str(e.get("symbol") or "")
         if any(a in discarded or (a, e_sym) in discarded_symbols

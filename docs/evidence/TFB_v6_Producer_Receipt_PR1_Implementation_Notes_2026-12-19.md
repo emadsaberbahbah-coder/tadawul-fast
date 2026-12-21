@@ -704,3 +704,15 @@ ChatGPT ran its `caf50a65` file unchanged on `ec022a72` (43 passed). It approved
 | 5 | P1-5: converted key names of nested mappings were not counted together (M1) | Both encoders (`encode_value` and `_encoded_mapping_iter`) charge every mapping's converted key names to one `MAX_KEY_CONVERSIONS` allowance shared with the enclosing mappings |
 
 No merge, deployment or activation follows from this revision.
+
+## 40. Revision after ChatGPT's review of `984c5245` (HOLD, three P1 findings), under ZQ-26
+
+ChatGPT found no other issue on `984c5245`. Its regression file for this review was transferred unchanged and is added as `tests/test_v6_receipt_review_984c5245.py` (SHA-256 `be9ce46d…3374e1`, 24 tests). On `984c5245`, 9 of the 24 cases failed; all 24 pass on this head. Claude's `tests/test_v6_receipt_984c5245_regressions.py` (15 tests; 14 fail on `984c5245`) covers the same findings independently. Each fix was written independently.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: a fallback dispatch or provider given as a text subclass named nothing, so a fallback row could verify (false verification, C) | `_short_name` reads any text, a subclass included, through `str`'s own operations only (the in-place search, base slicing and `str.rstrip` on the exact copy of at most 65 characters), so a subclass keeps its exact text and none of its methods runs. Any value that is neither text nor a built-in scalar is unsupported: classification refuses the row (`fallback_row`) rather than convert or compare it |
+| 2 | P1-2: choosing the admissible candidate compared the published dispatch with `==`, which ran application code (C) | `_exact_name` reads dispatch and best source as exact text (at most 64 characters; anything else is a name no candidate has). Event candidate labels are matched only when both sides are exact text |
+| 3 | P1-3: the legacy alias checks compared lists with `!=`, recursively running application comparisons, and keys went through `str()` (C) | Aliases are compared by identity (the same list, or the same objects in order), else by canonical streamed digests; content the digest refuses is a mismatch. Envelope keys must be exact text, or the envelope is inconsistent (`keys`). Row projection reads an exact `dict` in one pass and matches only exact-text keys, so no application key is hashed or compared; any other row type is inconsistent |
+
+No merge, deployment or activation follows from this revision.
