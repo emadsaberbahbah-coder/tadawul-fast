@@ -1388,14 +1388,15 @@ _REASONS: Tuple[Tuple[str, str, str], ...] = (
     (r"already held|^portfolio: held|held vs exclude", STRONG, "already in the portfolio"),
     (r"^sold \d+ day|cool-?down", STRONG, "sold a few days ago"),
     (r"re-entry test", STRONG, "the re-entry test is not passed"),
-    (r"\bweak\b|regime|deep fall", STRONG, "the market state holds buying"),
+    (r"^loss limit", STRONG, "the account is past its loss limit"),
+    (r"no new (us )?buy until|\bweak\b", STRONG, "the market state holds buying"),
     (r"no price|not a us listing|not fundable", STRONG, "it cannot be bought from this account"),
     (r"evidence rule", STRONG, "upside or risk is outside the plan's rule"),
     (r"at the cap", STRONG, "the 12-month forecast is at the cap"),
     (r"^the record:", STRONG, "past calls like it lost money"),
     (r"^unfunded|minimum ticket|board lot|kept in cash|funding withheld", STRONG, "the ticket cannot be funded"),
-    (r"sector (cap|limit)|group limit|diversification|market cap reached", STRONG, "a sector, market or group limit is full"),
-    (r"^cash:|^cost:|loss limit", STRONG, "cash, cost or the loss limit"),
+    (r"sector (cap|limit)|group (cap|limit)|diversification|market cap reached", STRONG, "a sector, market or group limit is full"),
+    (r"^cash:|^cost:", STRONG, "cash or cost"),
     (r"under the entry level|^not ready", STRONG, "the score or the target is missing or too low"),
     (r"^structural:", STRONG, "a structural rule of the main page"),
     (r"analyst target held .*\(limit", STRONG, "the analyst target is too old"),
@@ -1464,19 +1465,32 @@ def read_qualified(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
     return out
 
 
-def agree_buys(d: Dict[str, Any]) -> List[str]:
-    """The picks this page buys today, by the same tests its own steps and final decisions use: OPEN, a whole ticket,
-    funded, nothing left to verify, and BUY in the final decisions when they are on."""
-    final = {r["symbol"]: r["decision"] for r in d.get("final") or []}
-    return [p["symbol"] for p in d.get("picks") or []
-            if p.get("status") == "OPEN" and p.get("qty") and not p.get("unfunded") and not p.get("review_reason")
-            and not ticket_problem(p) and (not final or final.get(p["symbol"]) == "BUY")]
+def agree_blocks(d: Dict[str, Any]) -> Dict[str, str]:
+    """{SYMBOL: '' when this page buys the pick today, else why it does not}, for every pick of the plan. By the same
+    tests the page's own steps and final decisions use: not a holding, nothing to verify, a whole ticket, OPEN, and
+    cash that was read and covers it. Cash that could not be checked is a reason, never a pass."""
+    final = {r["symbol"]: r for r in d.get("final") or []}
+    unread = text(d.get("funding_reason")) or ("" if d.get("cash") is not None else "the cash at the broker was not read")
+    out: Dict[str, str] = {}
+    for p in d.get("picks") or []:
+        f = final.get(p["symbol"]) or {}
+        dec = f.get("decision", "")
+        out[p["symbol"]] = (
+            "already in the portfolio: the final decision is %s (%s)" % (dec, f.get("rule") or "Exit Plan")
+            if f.get("held") or dec in ("HOLD", "SELL") else
+            text(p.get("review_reason")) or ("no cash is left for it today" if p.get("unfunded") else "")
+            or (ticket_problem(p) if p.get("status") == "OPEN" else "")
+            or (" - ".join(x for x in (p.get("status") or "not open", text(p.get("reason"))) if x)
+                if p.get("status") != "OPEN" else "")
+            or ("the cash for it is not verified: " + unread if unread else "")
+            or (("the final decision is %s" % dec if dec else "it has no final decision") if final and dec != "BUY" else ""))
+    return out
 
 
-def agreement(plan: Dict[str, Any], main: Dict[str, Any], bought: Sequence[str],
+def agreement(plan: Dict[str, Any], main: Dict[str, Any], blocks: Dict[str, str],
               seats: Sequence[str] = ()) -> List[Dict[str, Any]]:
     """One row per pick of today's plan, then per name both pages qualify: {symbol, plan, main, reading, level,
-    reasons}. `main` = read_qualified(); `bought` = agree_buys(); `seats` = the symbols the main page seats.
+    reasons}. `main` = read_qualified(); `blocks` = agree_blocks(); `seats` = the symbols the main page seats.
     A name the main page does not qualify, or that came from the rebound list, is never an agreement; a name missing
     from a table that was not read whole says nothing about the main page."""
     if not plan.get("is_today"):
@@ -1491,12 +1505,10 @@ def agreement(plan: Dict[str, Any], main: Dict[str, Any], bought: Sequence[str],
         if not is_pick:
             own = reason_class(p.get("waiting"))
             own = own if own[0] else (UNCLASSED, "held back without a reason")
-        elif sym in bought or done:
+        elif done or blocks.get(sym) == "":
             own = ("", "")
-        else:                                                       # the plan's own word on its pick is never weak
-            own = (STRONG, text(p.get("review_reason")) or ("no cash is left for it today" if p.get("unfunded") else "")
-                   or ticket_problem(p) or " - ".join(
-                       x for x in (p.get("status") or "not open", text(p.get("reason"))) if x))
+        else:                                                       # the page's own word on its pick is never weak
+            own = (STRONG, blocks.get(sym) or "not judged on this page")
         rebound = _REBOUND_RE.match(text(p.get("labels"))) if is_pick else None
         level = {STRONG: [], WEAK: [], UNCLASSED: []}               # type: Dict[str, List[str]]
         for n, (lv, words) in (("this plan", own), (T10_TAB, reason_class(why.get(sym, "")))):
@@ -1524,7 +1536,7 @@ def agreement(plan: Dict[str, Any], main: Dict[str, Any], bought: Sequence[str],
                                      else "it is not among its qualified names"))
         if rebound:                                                 # the second source: the engine did not pick it
             words.append("it comes from the rebound list; the engine's own call is %s" % (rebound.group(1) or "not read"))
-        out.append({"symbol": sym, "plan": "EXECUTED" if done else "BUY" if sym in bought else (
+        out.append({"symbol": sym, "plan": "EXECUTED" if done else "BUY" if is_pick and blocks.get(sym) == "" else (
                         "pick, not bought" if is_pick else "held back"),
                     "main": "qualified" if sym in why else "not read" if not whole else (
                         "seat, not qualified" if sym in seats else "not listed"),
@@ -3230,6 +3242,8 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
                     % held_target_max_h()], ["", "msg"], [(1, WIDTH)])
         else:
             pg.add(["", "No plan has been cut today yet: nothing to compare." if not (d.get("plan") or {}).get("is_today")
+                    else "MAIN PAGE NOT READ: its table of qualified names was not read whole, so nothing can be said "
+                         "about it. The plan has no pick today." if not d.get("agree_whole")
                     else "The plan has no pick today and shares no name with the main page."], ["", "msg"], [(1, WIDTH)])
 
     # ---- 1.2.0 [ALIGN]: the same names on the Top 10 pages and here
@@ -3742,8 +3756,9 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
          else ", ".join("%s %d" % (k_, n_) for k_, n_ in sorted(by_status.items()))) or "-",
         len(d["pipeline"]), len(d["issues"]), ", ".join(d["stale"]) or "none", ", ".join(d["missing"]) or "none"))
     d["final"] = final_decisions(d, k["stop_tol"]) if aligned and final_on() else []      # 1.6.0
-    d["agree"] = (agreement(d["plan"], qualified, agree_buys(d), list((d.get("t10") or {}).get("seats") or {}))
+    d["agree"] = (agreement(d["plan"], qualified, agree_blocks(d), list((d.get("t10") or {}).get("seats") or {}))
                   if qualified is not None else None)               # 1.18.0 [AGREE]
+    d["agree_whole"] = bool(qualified and qualified["read"] and qualified["complete"])
     if d.get("agree") is not None:                                  # 1.18.0 [AGREE]: counts only, the log is public
         tally: Dict[str, int] = {}
         for a in d["agree"]:

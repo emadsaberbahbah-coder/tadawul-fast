@@ -45,12 +45,18 @@ STRONG = [
     "sector cap (Financials already has 1)", "sector limit with holdings (Real Estate: 2 held + 0 picked; the limit is 2)",
     "score 70.9 is under the entry level 72 (a pick stays down to 67)", "cash: 1,500 SAR per pick is below 2,000",
     "cost: a share at 8.88 costs 0.52% of a ticket of any size in round-trip commission (limit 0.35%)",
-    "US market is weak: no new buy", "Held target (analyst_lkg:49h) \u2014 no new money until the provider leg returns",
+    "US market is WEAK as of 2026-12-18: no new US buy until the market is calm", "Held target (analyst_lkg:49h) \u2014 no new money until the provider leg returns",
     "Portfolio: held vs exclude holdings (Include Portfolio Holdings = No) | [f1b-observe] plan3m 12.3% vs 3%/3M",
     "Unfunded \u2014 ticket at the per-seat cap 1,400 SAR below minimum ticket floor 2,000 SAR (research)",     # not "research"
     "Unfunded \u2014 one board lot (1,000 sh) exceeds the per-seat cap 9,000 SAR (research)",
     "Diversification: sector cap 2 reached (Financials)", "Diversification: market cap reached (US)",
-    "group limit: Banks is 31.0% of the account (limit 30%)", "cash: the kept picks hold their size; 900 SAR is left",
+    "group limit: Banks is 31.0% of the account (limit 30%)",
+    "group cap: Banks would be 31.0% of the account with this buy (limit 30%)",
+    "US market is STRESS as of 2026-12-18 (VIX 27.4): no new US buy until the market is calm",
+    "US market is DRAWDOWN as of 2026-12-18: no new US buy until the market is calm",
+    "US market is CRASH DAY as of 2026-12-18: no new US buy until the market is calm",
+    "US market is 21% under its high and not rising: no new US buy until it turns up",
+    "loss limit: the account is down 4.2%, read to 2026-12-18 - no new buy until it is back inside the limit", "cash: the kept picks hold their size; 900 SAR is left",
     "Held target (analyst_lkg:48.5h) \u2014 no new money", "Held target (age unknown) \u2014 no new money",
 ]
 WEAK = [
@@ -152,9 +158,14 @@ def _main(why, complete=True):
     return {"read": True, "complete": complete, "why": why}
 
 
+def _buys(plan, bought):
+    """What agree_blocks() gives: '' for a pick that is bought, else its status and reason."""
+    return {p["symbol"]: "" if p["symbol"] in bought else "%s - %s" % (p["status"], p["reason"]) for p in plan["picks"]}
+
+
 def _read(plan, why, bought=()):
     return {r["symbol"]: (r["plan"], r["main"], r["reading"], r["level"])
-            for r in tap.agreement(plan, _main(why), bought)}
+            for r in tap.agreement(plan, _main(why), _buys(plan, bought))}
 
 
 def test_a3_the_readings():
@@ -172,7 +183,7 @@ def test_a3_the_readings():
         "ZQF.US": ("held back", "qualified", "STRONG REASON", "bad"),
         "ZQG.US": ("held back", "qualified", "NOT EXPLAINED", "bad")}                # unknown: never weak
     assert "ZQH.US" not in _read(plan, why)                                          # on one page only and not a pick
-    rows = tap.agreement(plan, _main(why), ["ZQA.US", "ZQB.US", "ZQC.US"])
+    rows = tap.agreement(plan, _main(why), _buys(plan, ["ZQA.US", "ZQB.US", "ZQC.US"]))
     assert [r["symbol"] for r in rows][:3] == ["ZQA.US", "ZQB.US", "ZQC.US"]         # what is bought comes first
     assert rows[1]["reasons"] == ["Top_10_Investments: it waits for days on the list"]
     f = next(r for r in rows if r["symbol"] == "ZQF.US")
@@ -182,40 +193,50 @@ def test_a3_the_readings():
 def test_a3_a_pick_the_main_page_does_not_list_and_a_day_without_a_plan():
     plan = _plan(("PICK", 1, "ZQA.US", "OPEN"))
     assert _read(plan, {}, ["ZQA.US"]) == {"ZQA.US": ("BUY", "not listed", "ONE PAGE ONLY", "bad")}       # no agreement
-    assert tap.agreement(plan, _main({}), ["ZQA.US"])[0]["reasons"] == ["Top_10_Investments: it is not among its qualified names"]
-    seat = tap.agreement(plan, _main({}), ["ZQA.US"], ["ZQA.US"])[0]
+    assert tap.agreement(plan, _main({}), _buys(plan, ["ZQA.US"]))[0]["reasons"] == ["Top_10_Investments: it is not among its qualified names"]
+    seat = tap.agreement(plan, _main({}), _buys(plan, ["ZQA.US"]), ["ZQA.US"])[0]
     assert (seat["main"], seat["reading"]) == ("seat, not qualified", "ONE PAGE ONLY") and "keeps a seat" in seat["reasons"][0]
     back = _plan(("PICK", 901, "ZQR.US", "OPEN", {"labels": "SECOND SOURCE - the rebound list of 2026-11-12, place 3: 30.5% "
                   "under its 52-week high; the engine's own call on it is HOLD; next earnings 2027-01-27. 50% of the usual"}))
     for main in ({}, {"ZQR.US": ""}):                                                # on the main page's table or not
-        row = tap.agreement(back, _main(main), ["ZQR.US"])[0]
+        row = tap.agreement(back, _main(main), _buys(back, ["ZQR.US"]))[0]
         assert row["reading"] == "ONE PAGE ONLY"
         assert row["reasons"][-1] == "it comes from the rebound list; the engine's own call is HOLD"
-    assert tap.agreement(plan, _main({"ZQA.US": ""}), ["ZQA.US"])[0]["reasons"] == ["the main page qualifies it too"]
+    assert tap.agreement(plan, _main({"ZQA.US": ""}), _buys(plan, ["ZQA.US"]))[0]["reasons"] == ["the main page qualifies it too"]
     assert _read(plan, {"ZQA.US": ""}, []) == {"ZQA.US": ("pick, not bought", "qualified", "STRONG REASON", "bad")}
-    assert tap.agreement(_plan(("PICK", 1, "ZQA.US", "OPEN"), day="2026-11-11"), _main({"ZQA.US": ""}), []) == []
+    assert tap.agreement(_plan(("PICK", 1, "ZQA.US", "OPEN"), day="2026-11-11"), _main({"ZQA.US": ""}), {}) == []
 
 
 def test_a3_a_main_page_that_was_not_read_whole_is_not_a_disagreement():
     plan = _plan(("PICK", 1, "ZQA.US", "OPEN"), ("PICK", 2, "ZQB.US", "OPEN"))
-    rows = {r["symbol"]: r for r in tap.agreement(plan, _main({"ZQB.US": ""}, complete=False), ["ZQA.US", "ZQB.US"])}
+    rows = {r["symbol"]: r for r in tap.agreement(plan, _main({"ZQB.US": ""}, complete=False), _buys(plan, ["ZQA.US", "ZQB.US"]))}
     assert (rows["ZQA.US"]["main"], rows["ZQA.US"]["reading"]) == ("not read", "MAIN PAGE NOT READ")
     assert rows["ZQB.US"]["reading"] == "AGREE"                                      # what was read still counts
 
 
 def test_a3_an_executed_pick_keeps_its_status():
     plan = _plan(("PICK", 1, "ZQA.US", "EXECUTED", {"reason": "bought 2026-11-12"}))
-    row = tap.agreement(plan, _main({"ZQA.US": "already held"}), [])[0]
+    row = tap.agreement(plan, _main({"ZQA.US": "already held"}), _buys(plan, []))[0]
     assert (row["plan"], row["reading"], row["level"]) == ("EXECUTED", "EXECUTED", "ok")
     assert row["reasons"][0] == "this plan: bought 2026-11-12"
 
 
 def test_a3_only_a_whole_funded_verified_ticket_is_a_buy():
     good = _plan(("PICK", 1, "ZQA.US", "OPEN"))["picks"][0]
-    assert tap.agree_buys({"picks": [good]}) == ["ZQA.US"]
-    for bad in ({"qty": -2}, {"stop": None}, {"unfunded": (9.0, 1.0)}, {"review_reason": "x"}, {"status": "WAIT"}):
-        assert tap.agree_buys({"picks": [dict(good, **bad)]}) == [], bad
-    assert tap.agree_buys({"picks": [good], "final": [{"symbol": "ZQA.US", "decision": "WATCH"}]}) == []
+    read = lambda p=good, **d: tap.agree_blocks({"picks": [p], "cash": 1.0, **d})["ZQA.US"]                 # noqa: E731
+    assert read() == ""
+    for bad, words in (({"qty": -2}, "share count"), ({"stop": None}, "stop"), ({"unfunded": (9.0, 1.0)}, "no cash is left"),
+                       ({"review_reason": "x y"}, "x y"), ({"status": "WAIT", "reason": "above the zone"}, "WAIT - above the zone")):
+        assert words in read(dict(good, **bad)), bad
+    # cash that was not read, or not checked, is a reason and never a pass (review of 94f96607)
+    assert read(cash=None) == "the cash for it is not verified: the cash at the broker was not read"
+    assert read(funding_reason="a working buy reservation has no limit price").endswith("has no limit price")
+    final = lambda **r: [{"symbol": "ZQA.US", **r}]                                                         # noqa: E731
+    assert read(final=final(decision="BUY")) == "" and read(final=final(decision="WATCH")) == "the final decision is WATCH"
+    assert read(final=[{"symbol": "ZQB.US", "decision": "BUY"}]) == "it has no final decision"
+    # a holding is named as one, not by its plan status
+    assert read(final=final(decision="HOLD", rule="Exit Plan", held=True)) == (
+        "already in the portfolio: the final decision is HOLD (Exit Plan)")
 
 
 # ----------------------------------------------------------------------------- A4
@@ -277,6 +298,18 @@ def test_a4_the_table_never_contradicts_the_final_decision(monkeypatch):
     assert final == "WATCH" and (row[1], row[4]) == ("pick, not bought", "STRONG REASON") and "not valid" in row[6]
     row, final = _row_and_final(_ledger(), ib_capture(orders=order, cash=10.0))
     assert row[1] == "pick, not bought" and row[4] == "STRONG REASON" and "cash" in row[6]
+    # an unrelated market order makes the cash impossible to check: that is not enough cash (review of 94f96607)
+    other = ib_order("Buy 5 ZQZ", "MARKET", "BUY", "Market, DAY", 5)
+    row, _final = _row_and_final(_ledger(), ib_capture(orders=order + [other], cash=10.0))
+    assert row[1] == "pick, not bought" and row[4] == "STRONG REASON" and "not verified" in row[6]
+
+
+def test_a4_a_main_page_that_was_not_read_is_said_when_the_plan_has_no_pick():
+    ledger = [LEDGER[0], lrow(DAY, "PIPELINE", 9, "ZQA.US", "", wait=WEAK[1])]
+    for t10, words in ((T10, "MAIN PAGE NOT READ"), (_t10(("ZQB.US", "")), "shares no name with the main page")):
+        book = aligned_book(Top_10_Investments=Sheet(t10), _Daily_Plan=Sheet(ledger))
+        assert tap.run_once(False, book=book, now=NOW, capture=plan_capture()) == 0
+        assert words in str(_cut(book.tabs["Today_Action_Plan"].values)[0])
 
 
 def test_a4_a_name_under_row_60_of_the_main_page_is_read():
