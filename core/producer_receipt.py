@@ -1019,6 +1019,11 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
             issues.append(_path + ":tzinfo")
         return {"$unrepresentable": "tzinfo"}
     if tv is Decimal:
+        if sys.getsizeof(value) > _MAX_DECIMAL_BYTES:
+            # never converted to text (M1): its digits stay unread
+            if issues is not None:
+                issues.append(_path + ":decimal_size")
+            return {"$unrepresentable": "decimal_size"}
         return {"$decimal": str(value)}
     if _subtype(tv, Enum):
         # an Enum member is never encoded (its value is never read or sized here, M1): the scorer consumes the
@@ -1476,10 +1481,30 @@ def _settling(row: Any, decided: Any = None) -> bool:
         return decided
     if not _readable_row(row):
         return True
-    v = row.get("_f7_settlement_active")
-    if v is None or _type_in(type(v), (bool, int, float, str)):
+    truth = _flag_truth(row.get("_f7_settlement_active"))
+    return True if truth is None else truth
+
+
+def _flag_truth(v: Any) -> Optional[bool]:
+    """The settlement flag's truth value exactly as the engine reads it (`if row.get(flag)`), for the exact types
+    that can be truth-tested without application code: None, bool, int, float, str, list, tuple, dict, and
+    NumPy's int64 and float64 (C-level truth). None for any other value: it is never truth-tested here, a
+    scoring with it counts as settling, and a row carrying it has no guard."""
+    t = type(v)
+    if v is None:
+        return False
+    if t is bool or t is int or t is float or t is str:
         return bool(v)
-    return True
+    if t is list:
+        return list.__len__(v) > 0
+    if t is tuple:
+        return tuple.__len__(v) > 0
+    if t is dict:
+        return dict.__len__(v) > 0
+    np = sys.modules.get("numpy")
+    if np is not None and (t is getattr(np, "int64", None) or t is getattr(np, "float64", None)):
+        return bool(v)
+    return None
 
 
 def _plain_scalar(value: Any) -> Any:
@@ -3359,6 +3384,20 @@ _GUARDED_STATE: Tuple[str, ...] = (
 _SOURCE_FIELDS_CACHE: Dict[int, Tuple[Tuple[str, ...], Tuple[str, ...]]] = {}
 
 
+MAX_SETTLEMENT_DIAGNOSTIC = 16384    # characters of a scoring_settlement diagnostic that are ever decoded
+_MAX_DECIMAL_BYTES = 4096           # a Decimal larger in memory than this is never converted to text (M1)
+_GUARD_TAGGED_TYPES = (Decimal, datetime, date, set, frozenset)
+
+
+def _guard_tagged(t: Any) -> bool:
+    """Exact types the guard reads through the tagged content encoding: Decimal, datetime, date, set, frozenset,
+    and NumPy's int64 and float64. A subclass of any type, or any other type, leaves the row without a guard."""
+    if any(t is g for g in _GUARD_TAGGED_TYPES):
+        return True
+    np = sys.modules.get("numpy")
+    return np is not None and (t is getattr(np, "int64", None) or t is getattr(np, "float64", None))
+
+
 def _source_fields() -> Tuple[str, ...]:
     """The guarded names: the engine's settlement source fields and the observed scorer inputs."""
     eng = sys.modules.get("core.data_engine_v2")
@@ -3425,16 +3464,15 @@ def _guard_parts(value: Any, depth: int = 0, held: Optional[List[int]] = None) -
             raise _Unguardable("mapping")
         held[0] += size
         try:
-            keys = list(dict.keys(value))
-            if any(type(k) is not str for k in keys):
-                raise _Unguardable("key")
-            keys.sort()
-            yield b"d%d{" % len(keys)
-            for k in keys:
+            # insertion order, never sorted: production selects aliases and nested provider values by iteration
+            # order, so two mappings that differ only in order are different states (and no name list is held)
+            yield b"d%d{" % size
+            for k, item in dict.items(value):
+                if type(k) is not str:
+                    raise _Unguardable("key")
                 yield from _guard_parts(k, depth + 1, held)
-                yield from _guard_parts(dict.__getitem__(value, k), depth + 1, held)
+                yield from _guard_parts(item, depth + 1, held)
             yield b"}"
-            del keys
         finally:
             held[0] -= size
     else:
@@ -3442,8 +3480,12 @@ def _guard_parts(value: Any, depth: int = 0, held: Optional[List[int]] = None) -
         # encoding, which never runs application code: the guard compares the same object's state over time,
         # so a replay rule does not apply here (the scorer capture refuses such inputs on its own). A value the
         # encoding cannot represent (an application object, an Enum member) leaves the row without a guard.
+        if not _guard_tagged(tv):
+            raise _Unguardable("type")     # a scalar subclass or other type: its conversions could differ (C)
+        if tv is Decimal and sys.getsizeof(value) > _MAX_DECIMAL_BYTES:
+            raise _Unguardable("decimal")  # never converted to text (M1)
         issues: List[str] = _Issues()
-        yield b"e"
+        yield b"e" + str.encode(_type_name(tv)[:60], "ascii", "replace") + b";"
         for part in _encoded_iter(value, issues, "$", depth):
             yield part
         if issues:
@@ -3472,14 +3514,14 @@ def _source_digest(row: Any, finishing: bool = False, without_clock: bool = Fals
         size = dict.__len__(row)
         if size > MAX_STREAMED_KEYS:
             return None
-        keys = list(dict.keys(row))
-        if any(type(k) is not str for k in keys):
-            return None
-        keys.sort()
+        if _SETTLE_FLAG in row and _flag_truth(dict.__getitem__(row, _SETTLE_FLAG)) is None:
+            return None        # a flag value the engine would truth-test with application code
         h = hashlib.sha256()
         h.update(b"settle:active;" if finishing or _settling(row) else b"settle:inactive;")
-        held = [size]          # the row's own name list counts against the mappings' shared budget (M1)
-        for k in keys:
+        held = [size]          # the row's own names count against the mappings' shared budget (M1)
+        for k in dict.keys(row):           # insertion order: alias and nested-value selection depend on it
+            if type(k) is not str:
+                return None
             if k == _SETTLE_FLAG or (without_clock and k == _CACHE_CLOCK):
                 continue
             for part in _guard_parts(k):
@@ -4319,11 +4361,17 @@ def _parse_settlement(scoring_errors: Any, budget: Optional[List[int]] = None) -
         return None
     start = scoring_errors.index("scoring_settlement:") + len("scoring_settlement:")
     try:
-        obj, _end = json.JSONDecoder().raw_decode(scoring_errors[start:].lstrip())
+        # decoded from a bounded slice (M1): the engine's own diagnostic is a few hundred characters. One that
+        # does not end within the slice is never decoded (its containers are never materialized): the receipt
+        # is refused as oversize, since it could not carry the diagnostic's parsed form within M3.
+        obj, _end = json.JSONDecoder().raw_decode(
+            str.lstrip(scoring_errors[start:start + MAX_SETTLEMENT_DIAGNOSTIC]))
         return {"parsed": _plain_json(obj, budget)}
     except ReceiptOversize:
         raise
     except Exception:
+        if str.__len__(scoring_errors) - start > MAX_SETTLEMENT_DIAGNOSTIC:
+            raise ReceiptOversize("settlement")
         return {"parse_error": True}
 
 
@@ -4984,14 +5032,29 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     # limit, so an oversize receipt is never serialized whole. Each section is bounded on its own: the rows' E3
     # fields share one budget, the evidence block and the events have their own limits.
     body_bytes = bytearray(b"{")
-    for i, name in enumerate(sorted(body)):
-        part = canonical_bytes(name) + b":" + canonical_bytes(body[name])
-        if len(body_bytes) + len(part) + 2 > MAX_RECEIPT_BYTES:
+
+    def emit(part: bytes) -> None:
+        if len(body_bytes) + len(part) + 1 > MAX_RECEIPT_BYTES:
             raise ReceiptOversize("body")
-        if i:
-            body_bytes += b","
-        body_bytes += part
-    body_bytes += b"}"
+        body_bytes.extend(part)
+
+    for i, name in enumerate(sorted(body)):
+        value = body[name]
+        emit((b"," if i else b"") + canonical_bytes(name) + b":")
+        if type(value) is list:
+            # a variable-size section (events, rows): one element at a time, each element itself in parts, so
+            # a section is never serialized whole before the budget is checked (M1)
+            emit(b"[")
+            for j, item in enumerate(value):
+                if j:
+                    emit(b",")
+                for part in _canonical_iter(item):
+                    emit(part)
+            emit(b"]")
+        else:
+            for part in _canonical_iter(value):
+                emit(part)
+    emit(b"}")
     body_bytes = bytes(body_bytes)
     # A configured credential must never travel in a receipt: refuse the receipt rather than redact (a redacted
     # input would no longer replay).

@@ -293,7 +293,7 @@ def check_published(receipts_on, held, published):
     async def write():
         row = dict(t.SOURCE, symbol=sym)
         de._compute_scores_canonical_first(row)
-        # Review of b569f781 (ZQ-26, complete-state guard; fixture change submitted to ChatGPT): the value is
+        # Review of b569f781 (ZQ-26, complete-state guard; fixture change approved by ChatGPT): the value is
         # set as one of the engine's own transformations, so the guard advances across it and the published-row
         # match alone decides the case, as this test intends.
         before = pr.transform_begin(row)
