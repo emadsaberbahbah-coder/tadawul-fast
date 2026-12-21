@@ -2408,6 +2408,12 @@ def _compact_market_objects(envelope: Mapping[str, Any]) -> Dict[str, Any]:
     rows = [r for r in (env.get("row_objects") or []) if isinstance(r, Mapping)]
     meta = dict(env.get("meta") or {})
     meta["response_shape"] = RESPONSE_SHAPE_COMPACT
+    if _producer_receipt is not None:
+        try:
+            if _producer_receipt.projecting():
+                _producer_receipt.note_fresh_meta(meta)    # [V6-RECEIPT] built by insertion only, for this response
+        except Exception:
+            pass
     return {
         "response_shape": RESPONSE_SHAPE_COMPACT,
         "status": env.get("status"),
@@ -2439,7 +2445,30 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
             row.setdefault("criteria_snapshot", "{}")
     matrix = _rows_to_matrix(rows_dict, ks) if include_matrix else []
     display_rows = [{hdrs[i]: _json_safe(row.get(ks[i])) for i in range(len(ks))} for row in rows_dict]
-    return _json_safe({
+    meta_block = {
+        "duration_ms": round((time.time() - started_at) * 1000.0, 3),
+        "mode": mode,
+        "count": len(rows_dict),
+        "row_object_count": len(rows_dict),
+        "matrix_row_count": len(matrix),
+        **({"route_coherence": _rc_meta} if _rc_meta is not None else {}),
+        **(meta or {}),
+    }
+    # [V6-RECEIPT] an opted-in request (its projection scope open): upstream receipt fields are left out here, in
+    # the projection that copies the meta anyway, so none reaches the receipt or the client; the reserved key is
+    # never hashed or compared. A legacy request: exactly as before.
+    projecting = False
+    if _producer_receipt is not None:
+        try:
+            projecting = bool(_producer_receipt.projecting())
+        except Exception:
+            projecting = False
+    if projecting:
+        try:
+            meta_block = _producer_receipt.without_reserved(meta_block)
+        except Exception:     # a dict's own iteration only, so not expected: the meta is kept, no receipt verifies
+            _receipt_poison(None)
+    envelope = _json_safe({
         "status": status_out,
         "page": page,
         "sheet": page,
@@ -2469,16 +2498,14 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
         "error": error_out,
         "version": ANALYSIS_SHEET_ROWS_VERSION,
         "request_id": request_id,
-        "meta": {
-            "duration_ms": round((time.time() - started_at) * 1000.0, 3),
-            "mode": mode,
-            "count": len(rows_dict),
-            "row_object_count": len(rows_dict),
-            "matrix_row_count": len(matrix),
-            **({"route_coherence": _rc_meta} if _rc_meta is not None else {}),
-            **(meta or {}),
-        },
+        "meta": meta_block,
     })
+    if projecting and isinstance(envelope, dict):
+        try:
+            _producer_receipt.note_fresh_meta(envelope.get("meta"))   # built by insertion only, for this response
+        except Exception:
+            pass
+    return envelope
 
 
 # v4.3.1 [FIX-5]: explicit list of upstream meta keys to preserve from
@@ -4100,6 +4127,20 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
     # core raises) and nothing of it is hashed or recorded.
     if not _receipt_authenticated(request, token, x_app_token, x_api_key, authorization):
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    # The projection scope: this opted-in response's meta leaves upstream receipt fields out, ready or not.
+    projection = _receipt_guard(None, _producer_receipt.begin_projection) if _producer_receipt is not None else None
+    try:
+        return await _analysis_sheet_rows_opted_in(serve, request, raw_body, fallback_page, compact, mode,
+                                                   include_matrix_q, merged_body, ask)
+    finally:
+        if projection is not None:
+            _receipt_guard(None, _producer_receipt.end_projection, projection)
+
+
+async def _analysis_sheet_rows_opted_in(serve: Dict[str, Any], request: Request, raw_body: Any, fallback_page: str,
+                                        compact: bool, mode: str, include_matrix_q: Optional[bool],
+                                        merged_body: Dict[str, Any], ask: Any) -> Dict[str, Any]:
+    """[V6-RECEIPT] An authenticated opted-in request, inside its projection scope."""
     # Every receipt call below is guarded: its failure costs the receipt (a status, or none), never the rows.
     try:
         session = _producer_receipt.open_session(

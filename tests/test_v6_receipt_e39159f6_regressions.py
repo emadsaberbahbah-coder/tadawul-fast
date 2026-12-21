@@ -1,11 +1,12 @@
 """Regressions for ChatGPT's reviews of e39159f6, d1622a2c and ee0da683 (receipt metadata), under ZQ-26.
 
 Written by Claude, alongside ChatGPT's own files for these reviews:
-- receipt metadata is attached in place to the response's own meta (no copy), and every key carrying a reserved
-  receipt field name, whatever its type, is removed first; unrelated metadata is always kept;
-- the producer's fields are inserted only with built-in comparisons and within MAX_META_GROWTH_BYTES of dict
-  growth (M1); otherwise the response carries neither status nor receipt;
-- a key with its own comparison is never compared, and only a key that carries a reserved name is hashed.
+- an opted-in route projection leaves every key carrying a reserved receipt field name out of the envelope's
+  meta (the key is never hashed or compared) and notes the meta it built; unrelated metadata is always kept;
+- receipt metadata is attached in place; a projected meta with room takes it without growing, any other is held
+  to the worst-case growth allowance (M1), and a key with its own comparison or hash is never compared or hashed;
+- outside the projection, a meta still carrying a reserved name is rebuilt without it only with built-in
+  operations, else left exactly as it is, with neither status nor receipt.
 All symbols are invented (ZQ...).
 """
 import sys
@@ -33,9 +34,9 @@ def test_status_replaces_upstream_receipt_fields_in_place():
     result = envelope(upstream)
     rows = result["row_objects"]
     out = pr.with_status(result, pr.STATUS_DISABLED)
-    assert out is result and out["meta"] is upstream          # nothing copied
-    assert out["meta"] == {"ordinary": "kept", pr.META_STATUS: pr.STATUS_DISABLED}
+    assert out is result and out["meta"] == {"ordinary": "kept", pr.META_STATUS: pr.STATUS_DISABLED}
     assert out["row_objects"] is rows
+    assert upstream[pr.META_RECEIPT] == {"previous": True}      # rebuilt without it, the upstream dict untouched
 
 
 @pytest.mark.parametrize("absent", [False, True])
@@ -99,8 +100,8 @@ def test_reserved_name_under_a_comparing_key_never_survives(text):
     calls.clear()
     result = envelope(meta)
     out = pr.with_status(result, pr.STATUS_DISABLED)
-    assert out["meta"] is meta and meta == {"ordinary": "kept", pr.META_STATUS: pr.STATUS_DISABLED}
-    assert calls == ["hash"]            # located through its own hash; never compared
+    assert out["meta"] == {"ordinary": "kept", pr.META_STATUS: pr.STATUS_DISABLED}
+    assert calls == []                  # the reserved key is left out, never hashed or compared
 
 
 def test_exact_reserved_field_beside_a_comparing_key_never_survives():
@@ -111,10 +112,21 @@ def test_exact_reserved_field_beside_a_comparing_key_never_survives():
     calls.clear()
     result = envelope(meta)
     out = pr.with_status(result, pr.STATUS_DISABLED)
-    # the stale field is removed and unrelated metadata kept; the status cannot be inserted beside a key with its
-    # own comparison and hash, so none is
-    assert out["meta"] is meta and list(dict.__iter__(meta)) == ["ordinary", key]
+    # outside the route's projection, a meta that cannot be rebuilt with built-in operations is left exactly as
+    # it is: no status, and the key with its own methods is never hashed or compared
+    assert out is result and result["meta"] is meta and len(meta) == 3
     assert calls == []
+
+
+def test_projection_leaves_reserved_names_out():
+    calls = []
+    meta = {"ordinary": "kept", trap_key(calls, pr.META_RECEIPT): "stale", pr.META_STATUS: "ok", "last": 1}
+    calls.clear()
+    out = pr.without_reserved(meta)
+    assert out == {"ordinary": "kept", "last": 1} and list(out) == ["ordinary", "last"]
+    assert calls == []
+    clean = {"ordinary": "kept"}
+    assert pr.without_reserved(clean) is clean
 
 
 def test_comparing_envelope_keys_leave_the_response_unchanged():
@@ -147,23 +159,47 @@ class Meta(dict):
 
 
 def test_meta_subclass_dict_edited_through_dict_itself():
-    meta = Meta({"ordinary": "kept", pr.META_RECEIPT: {"previous": True}})
-    result = envelope(meta)
-    out = pr.with_status(result, pr.STATUS_DISABLED)
+    meta = Meta({"ordinary": "kept"})
+    out = pr.with_status(envelope(meta), pr.STATUS_DISABLED)
     assert out["meta"] is meta
     assert dict(dict.items(meta)) == {"ordinary": "kept", pr.META_STATUS: pr.STATUS_DISABLED}
+    stale = Meta({"ordinary": "kept", pr.META_RECEIPT: {"previous": True}})
+    out = pr.with_status(envelope(stale), pr.STATUS_DISABLED)
+    assert type(out["meta"]) is dict and out["meta"] == {"ordinary": "kept", pr.META_STATUS: pr.STATUS_DISABLED}
 
 
-@pytest.mark.parametrize("entries,attached", [(87000, True), (90000, False)])
-def test_large_meta_in_place_within_the_growth_allowance(entries, attached):
+@pytest.mark.parametrize("entries,fresh,attached", [(87000, False, True), (90000, False, False),
+                                                     (90000, True, True), (175000, True, True),
+                                                     (174762, True, False)])
+def test_large_meta_in_place_within_the_growth_allowance(entries, fresh, attached):
     meta = {"k%d" % i: i for i in range(entries)}
-    meta[pr.META_RECEIPT] = {"previous": True}
     result = envelope(meta)
     out = []
-    peak = peak_for(lambda: out.append(pr.with_status(result, pr.STATUS_DISABLED)))
-    assert out[0]["meta"] is meta and pr.META_RECEIPT not in meta and len(meta) == entries + attached
+    token = pr.begin_projection() if fresh else None
+    try:
+        if fresh:
+            pr.note_fresh_meta(meta)
+        peak = peak_for(lambda: out.append(pr.with_status(result, pr.STATUS_DISABLED)))
+    finally:
+        if token is not None:
+            pr.end_projection(token)
+    assert out[0]["meta"] is meta and len(meta) == entries + attached
     assert (meta.get(pr.META_STATUS) == pr.STATUS_DISABLED) is attached
     assert peak <= pr.MAX_META_GROWTH_BYTES + 64 * 1024, peak
+
+
+@pytest.mark.parametrize("entries", [0, 3, 5, 6, 100, 87381, 87382, 174762])
+def test_free_slots_reads_the_table(entries):
+    d = {"k%d" % i: i for i in range(entries)}
+    free = pr._free_slots(d)
+    if free is None:
+        return
+    size = d.__sizeof__()
+    for i in range(free):
+        d["extra%d" % i] = i
+    assert d.__sizeof__() == size                    # the room read was there
+    d["one_more"] = 1
+    assert d.__sizeof__() > size                     # and no more
 
 
 def test_growth_bound_matches_cpython():

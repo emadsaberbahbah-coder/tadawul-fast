@@ -4357,9 +4357,6 @@ def check_before_compaction(session: Optional[Session], result: Any) -> None:
     try:
         if not isinstance(result, Mapping):
             raise TypeError("envelope")
-        if type(result) is dict:
-            # upstream receipt fields leave this opted-in envelope before anything of it is hashed or cut
-            _drop_reserved(_envelope_meta(result))
         reasons = _legacy_inconsistencies(result)
         session.pre_compaction = {"checked": True, "consistent": not reasons, "inconsistencies": reasons[:50],
                                   "envelope_sha256": digest(result)}
@@ -4461,9 +4458,11 @@ def _growth_bytes(used: int, unicode_keys: bool) -> int:
     return 64 + size * index + (size * 2 // 3) * (16 if unicode_keys else 24)
 
 
-def _can_insert(value: Dict[Any, Any], names: Tuple[str, ...]) -> bool:
+def _can_insert(value: Dict[Any, Any], names: Tuple[str, ...], fresh: bool = False) -> bool:
     """Whether `names` (exact text) can be inserted into this dict with built-in comparisons only and within
-    MAX_META_GROWTH_BYTES of new allocation (one pass over the keys; nothing copied)."""
+    MAX_META_GROWTH_BYTES of new allocation (one pass over the keys; nothing copied). A dict the route built
+    by insertion only (`fresh`) whose table already has room for them allocates nothing; any other dict, whose
+    allocation history is unknown, is held to the worst-case growth."""
     hashes = tuple(hash(name) for name in names)
     unicode_keys = True
     for key in dict.__iter__(value):
@@ -4471,7 +4470,92 @@ def _can_insert(value: Dict[Any, Any], names: Tuple[str, ...]) -> bool:
             return False
         if type(key) is not str:
             unicode_keys = False
+    if fresh:
+        free = _free_slots(value)
+        if free is not None and free >= len(names):
+            return True
     return _growth_bytes(dict.__len__(value) + 1, unicode_keys) <= MAX_META_GROWTH_BYTES
+
+
+_PROJECTION: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars.ContextVar(
+    "tfb_producer_receipt_projection", default=None)
+MAX_FRESH_METAS = 8
+
+
+def begin_projection() -> Any:
+    """[route] Open an opted-in request's projection scope (ready or not): its envelope's meta leaves upstream
+    receipt fields out (without_reserved), and the metas the route builds fresh are noted (note_fresh_meta)."""
+    return _PROJECTION.set([])
+
+
+def end_projection(token: Any) -> None:
+    try:
+        _PROJECTION.reset(token)
+    except Exception:  # pragma: no cover - a token from another context
+        _PROJECTION.set(None)
+
+
+def projecting() -> bool:
+    """Whether an opted-in request's projection scope is open in this context."""
+    return _PROJECTION.get() is not None
+
+
+def without_reserved(meta: Any) -> Any:
+    """[route] The meta an opted-in envelope carries: `meta` itself unless a key carries a reserved receipt field
+    name (text compared through str's own operations over the dict's own iteration), else a new dict of the other
+    entries in order. A reserved key is never hashed, compared or converted; the other keys are inserted as the
+    route's own projection (_json_safe) inserts them on every path. Anything but a dict is returned as it is."""
+    tm = type(meta)
+    if tm is not dict and not _subtype(tm, dict):
+        return meta
+    for key in dict.__iter__(meta):
+        if _reserved_text(key):
+            break
+    else:
+        return meta
+    return {k: v for k, v in dict.items(meta) if not _reserved_text(k)}
+
+
+def note_fresh_meta(meta: Any) -> None:
+    """[route] Record a meta dict the route has just built by insertion only (no entry ever removed), so that its
+    free capacity can be read from its size (_free_slots). Held only while the projection scope is open."""
+    held = _PROJECTION.get()
+    if held is not None and type(meta) is dict and len(held) < MAX_FRESH_METAS:
+        held.append(meta)
+
+
+def _fresh(meta: Any) -> bool:
+    held = _PROJECTION.get()
+    return held is not None and any(m is meta for m in held)
+
+
+def _free_slots(value: Dict[Any, Any]) -> Optional[int]:
+    """Insertions an exact dict that was built by insertion only takes without growing: its table's usable
+    entries less its entries. The table is read from the dict's own size (CPython's layout: an 80-byte object
+    and keys header, a 1, 2 or 4-byte index per slot, two thirds of the slots as entries of 16 or 24 bytes); None
+    when the size matches no table (an empty or shared table, another layout)."""
+    if type(value) is not dict:
+        return None
+    total = dict.__sizeof__(value)
+    used = dict.__len__(value)
+    size = 8
+    while size <= (1 << 32):
+        index = 1 if size < 256 else 2 if size < 65536 else 4
+        usable = (size << 1) // 3
+        for entry in (16, 24):
+            if 80 + index * size + usable * entry == total:
+                return usable - used if usable >= used else None
+        size <<= 1
+    return None
+
+
+def _rehash_safe(key: Any) -> bool:
+    """A key that can be inserted into a new dict with built-in operations only: an exact scalar, or a subclass of
+    str, int or float none of whose own classes defines __hash__, __eq__ or __ne__."""
+    t = type(key)
+    if t is str or t is int or t is float or t is bool or t is _NONE_TYPE:
+        return True
+    return _own_names(t, ("__hash__", "__eq__", "__ne__")) is False
 
 
 def _reserved_text(key: Any) -> bool:
@@ -4490,31 +4574,17 @@ def _envelope_meta(result: Dict[Any, Any]) -> Any:
     return None
 
 
-def _drop_reserved(meta: Any) -> int:
-    """Remove, in place, every key of a dict meta that carries a reserved receipt field name (text compared
-    through str's own operations, whatever its type); the number removed. Such a key is located through its own
-    hash: it is the only key whose own methods can be involved, and only because it impersonates a receipt
-    field. Unrelated metadata is always kept."""
-    tm = type(meta)
-    if tm is not dict and not _subtype(tm, dict):
-        return 0
-    reserved = [key for key in dict.__iter__(meta) if _reserved_text(key)]
-    for key in reserved:
-        dict.pop(meta, key, None)
-    return len(reserved)
-
-
 def _prepare_meta(result: Any) -> Tuple[str, Optional[Dict[Any, Any]]]:
-    """This response's meta made ready, in place, for the producer's own receipt fields. The route builds a fresh
-    envelope and meta for every response, and only an opted-in response reaches here, so a response without the
-    opt-in is never touched. Nothing is copied (M1); unrelated metadata is always kept.
+    """This response's meta made ready, in place, for the producer's own receipt fields. Only an opted-in
+    response reaches here; a response without the opt-in is never touched, and unrelated metadata is always kept.
 
-    Every key carrying a reserved field name (text compared through str's own operations, whatever its type) is
-    removed first: an upstream receipt field is never delivered on an opted-in response. Such a key is located
-    through its own hash; it is the only key whose own methods can be involved, and only because it impersonates
-    a receipt field. Then ("ready", meta) when the receipt fields can be inserted with built-in comparisons only
-    and within MAX_META_GROWTH_BYTES (_can_insert): an absent or None meta is replaced by a new empty one.
-    Otherwise ("stripped" or "unchanged", None): the response carries neither status nor receipt (ZQ-26 B)."""
+    The route's projection has already left every upstream receipt field out (without_reserved) and noted the
+    meta it built (note_fresh_meta). A meta that still carries a reserved name (one not built by that
+    projection) is rebuilt without it only when every other key can be re-inserted with built-in operations and
+    the copy fits MAX_META_GROWTH_BYTES; otherwise it is left exactly as it is, with neither status nor receipt.
+    Then ("ready", meta) when the receipt fields can be inserted with built-in comparisons only and within the
+    growth allowance (_can_insert); an absent or None meta is replaced by a new empty one. Otherwise ("stripped"
+    or "unchanged", None): no status or receipt (ZQ-26 B)."""
     if type(result) is not dict:
         return "unchanged", None
     meta = _envelope_meta(result)
@@ -4527,8 +4597,17 @@ def _prepare_meta(result: Any) -> Tuple[str, Optional[Dict[Any, Any]]]:
     tm = type(meta)
     if tm is not dict and not _subtype(tm, dict):
         return "unchanged", None
-    removed = _drop_reserved(meta)
-    if _can_insert(meta, _RESERVED_META):
+    fresh = _fresh(meta)
+    removed = False
+    if any(_reserved_text(key) for key in dict.__iter__(meta)):
+        if not all(_rehash_safe(key) for key in dict.__iter__(meta) if not _reserved_text(key)) \
+                or 2 * _growth_bytes(dict.__len__(meta), False) > MAX_META_GROWTH_BYTES \
+                or not _can_insert(result, ("meta",)):
+            return "unchanged", None
+        meta = {k: v for k, v in dict.items(meta) if not _reserved_text(k)}
+        dict.__setitem__(result, "meta", meta)      # replaces the existing value: no growth
+        fresh = removed = True
+    if _can_insert(meta, _RESERVED_META, fresh):
         return "ready", meta
     return ("stripped" if removed else "unchanged"), None
 
