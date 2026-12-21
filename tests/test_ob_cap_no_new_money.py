@@ -35,6 +35,7 @@ def row(symbol, roi, sector="Energy"):
 
 ROWS = [row("CAP.SR", 34.7), row("EDGE.SR", 34.0, "Materials"), row("UNDER.SR", 33.9, "Utilities"),
         row("LOW.SR", 20.0, "Industrials")]
+IMPORT_EVIDENCE = [ROWS, PORTFOLIO]          # given the time of each test (conftest, refresh_observed)
 
 
 @pytest.fixture(autouse=True)

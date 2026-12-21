@@ -168,8 +168,12 @@ def _ob_cap_rule_scope(request, monkeypatch):
 #   the builder rejects a quote stamped more than 60 seconds ahead of its clock.
 # - A quote that a test stamps later is ahead of the held clock by the test's own run time, within those 60 seconds.
 # - A builder module that is not loaded yet when a test starts is not held for that test.
+# - 2026-12-22: the evidence a module stamped at import gets the time of the test first (refresh_observed), so a test
+#   gives the same result whether its module runs one minute or one hour after collection.
 @pytest.fixture(autouse=True)
-def _ob_clock_held(monkeypatch):
+def _ob_clock_held(request, monkeypatch):
+    if "decision_evidence_fixtures" in sys.modules and getattr(request, "module", None) is not None:
+        sys.modules["decision_evidence_fixtures"].refresh_observed(request.module)
     module = sys.modules.get("core.analysis.opportunity_builder")
     if module is not None and hasattr(module, "datetime"):
         from decision_evidence_fixtures import held_clock

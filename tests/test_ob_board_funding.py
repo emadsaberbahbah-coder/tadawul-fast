@@ -34,6 +34,7 @@ CRITERIA = {
 PORTFOLIO = {"cash_available_sar": 10_000.0}
 FX = {"SAR": 1.0}
 PORTFOLIO = observed_portfolio(PORTFOLIO, FX)
+IMPORT_EVIDENCE = [PORTFOLIO]          # given the time of each test (conftest, refresh_observed)
 FUNDING_ALERTS = {"capital_call", "rotation_proposal", "unfunded_candidates"}
 AUTH_ENV_KEYS = (
     "APP_TOKEN", "TFB_APP_TOKEN", "BACKEND_TOKEN", "BACKUP_APP_TOKEN",
