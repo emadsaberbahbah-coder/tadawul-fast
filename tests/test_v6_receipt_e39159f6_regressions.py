@@ -152,9 +152,9 @@ def test_projection_classifies_published_names():
     try:
         assert pr.projecting()
         out = _route_envelope(dict(meta))["meta"]
-        assert not pr._fresh(out)       # entries were removed from it: its capacity is not read from its size
+        assert pr._fresh(out) == 2       # built for this response, two entries since removed (their slots stay used)
         clean = _route_envelope({"ordinary": "kept"})["meta"]
-        assert pr._fresh(clean)
+        assert pr._fresh(clean) == 0
     finally:
         pr.end_projection(token)
     assert pr.META_RECEIPT not in out and pr.META_STATUS not in out
@@ -232,10 +232,13 @@ def test_large_meta_in_place_within_the_growth_allowance(entries, fresh, attache
     assert peak <= pr.MAX_META_GROWTH_BYTES + 64 * 1024, peak
 
 
-@pytest.mark.parametrize("entries", [0, 3, 5, 6, 100, 87381, 87382, 174762])
-def test_free_slots_reads_the_table(entries):
+@pytest.mark.parametrize("entries,removed", [(0, 0), (3, 0), (5, 0), (6, 0), (100, 0), (100, 2), (87381, 0),
+                                             (87382, 0), (87382, 2), (174762, 0)])
+def test_free_slots_reads_the_table(entries, removed):
     d = {"k%d" % i: i for i in range(entries)}
-    free = pr._free_slots(d)
+    for i in range(removed):
+        del d["k%d" % i]
+    free = pr._free_slots(d, removed)
     if free is None:
         return
     size = d.__sizeof__()

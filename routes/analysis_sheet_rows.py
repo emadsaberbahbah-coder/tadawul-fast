@@ -368,6 +368,7 @@ from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 from fastapi import APIRouter, Body, Header, HTTPException, Query, Request, status
+from fastapi.responses import StreamingResponse
 
 from core.secret_redaction import redact_text, safe_error_text
 
@@ -2406,12 +2407,15 @@ def _compact_market_objects(envelope: Mapping[str, Any]) -> Dict[str, Any]:
     keys = [str(k) for k in (env.get("keys") or [])]
     headers = [str(h) for h in (env.get("headers") or [])]
     rows = [r for r in (env.get("row_objects") or []) if isinstance(r, Mapping)]
-    meta = dict(env.get("meta") or {})
+    source_meta = env.get("meta")
+    meta = dict(source_meta or {})
     meta["response_shape"] = RESPONSE_SHAPE_COMPACT
     if _producer_receipt is not None:
         try:
             if _producer_receipt.projecting():
                 _producer_receipt.note_fresh_meta(meta)    # [V6-RECEIPT] built by insertion only, for this response
+                if source_meta is not None and source_meta is _producer_receipt.withheld_meta():
+                    _producer_receipt.note_withheld(meta)  # its copy carries the entries still to withhold
         except Exception:
             pass
     return {
@@ -2506,33 +2510,25 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
     for key, value in meta_block.items():
         published = str(key)
         projected[published] = _json_safe(value)
-    survivors = [key for key in projected if str.__eq__(key, "producer_receipt") is True
-                 or str.__eq__(key, "producer_receipt_status") is True]
-    fresh = not survivors
-    if survivors:
-        if all(type(key) is str for key in projected):
-            for key in survivors:           # exact text only: built-in hashing and comparison
-                del projected[key]
-        else:
-            try:
-                kept, clean = _producer_receipt.withhold_reserved(projected, survivors)
-            except Exception:
-                kept, clean = None, False
-            if kept is None:
-                # not expected (built-in dict operations): the survivors are removed in place, and no receipt
-                for key in survivors:
-                    projected.pop(key, None)
-            else:
-                fresh = kept is not projected
-                projected = kept
-            if not clean:
-                _receipt_poison(None)       # application key methods may have run: this request cannot verify
-    envelope["meta"] = projected
-    if fresh:
+    # Withheld without calling any application key method again (one bounded pass; no lookup on such a key).
+    removed, clean = 0, True
+    try:
+        projected, removed, clean = _producer_receipt.withhold_reserved(projected)
+    except Exception:
+        removed, clean = 0, False
+    if not clean:
+        # The reserved entries cannot be removed without an application key method: this request cannot verify,
+        # and they are withheld when the response is written (_withheld_response).
+        _receipt_poison(None)
         try:
-            _producer_receipt.note_fresh_meta(projected)     # built by insertion only, for this response
+            _producer_receipt.note_withheld(projected)
         except Exception:
             pass
+    envelope["meta"] = projected
+    try:
+        _producer_receipt.note_fresh_meta(projected, removed)    # built for this response; its history is known
+    except Exception:
+        pass
     return envelope
 
 
@@ -2968,6 +2964,12 @@ async def _get_engine(request: Request) -> Tuple[Optional[Any], str]:
 
 async def _call_engine(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return await _maybe_await(fn(*args, **kwargs))
+
+
+def _withheld_response(result: Dict[str, Any], withheld: Dict[Any, Any]) -> Any:
+    """[V6-RECEIPT] A response whose meta still holds upstream receipt fields that could not be removed without an
+    application key method: written here, as the framework would write it, without those entries."""
+    return StreamingResponse(_producer_receipt.withheld_chunks(result, withheld), media_type="application/json")
 
 
 def _receipt_poison(collector: Any = None) -> None:
@@ -4158,8 +4160,12 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
     # The projection scope: this opted-in response's meta leaves upstream receipt fields out, ready or not.
     projection = _receipt_guard(None, _producer_receipt.begin_projection) if _producer_receipt is not None else None
     try:
-        return await _analysis_sheet_rows_opted_in(serve, request, raw_body, fallback_page, compact, mode,
-                                                   include_matrix_q, merged_body, ask)
+        result = await _analysis_sheet_rows_opted_in(serve, request, raw_body, fallback_page, compact, mode,
+                                                     include_matrix_q, merged_body, ask)
+        withheld = _receipt_guard(None, _producer_receipt.withheld_meta) if projection is not None else None
+        if withheld is not None and type(result) is dict:
+            return _withheld_response(result, withheld)
+        return result
     finally:
         if projection is not None:
             _receipt_guard(None, _producer_receipt.end_projection, projection)

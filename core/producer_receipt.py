@@ -4466,11 +4466,11 @@ def _growth_bytes(used: int, unicode_keys: bool) -> int:
     return 64 + size * index + (size * 2 // 3) * (16 if unicode_keys else 24)
 
 
-def _can_insert(value: Dict[Any, Any], names: Tuple[str, ...], fresh: bool = False) -> bool:
+def _can_insert(value: Dict[Any, Any], names: Tuple[str, ...], removed: Optional[int] = None) -> bool:
     """Whether `names` (exact text) can be inserted into this dict with built-in comparisons only and within
-    MAX_META_GROWTH_BYTES of new allocation (one pass over the keys; nothing copied). A dict the route built
-    by insertion only (`fresh`) whose table already has room for them allocates nothing; any other dict, whose
-    allocation history is unknown, is held to the worst-case growth."""
+    MAX_META_GROWTH_BYTES of new allocation (one pass over the keys; nothing copied). A dict the route built for
+    this response (`removed` known: the entries it took out since) whose table already has room for them
+    allocates nothing; any other dict, whose allocation history is unknown, is held to the worst-case growth."""
     hashes = tuple(hash(name) for name in names)
     unicode_keys = True
     for key in dict.__iter__(value):
@@ -4479,8 +4479,8 @@ def _can_insert(value: Dict[Any, Any], names: Tuple[str, ...], fresh: bool = Fal
         if type(key) is not str:
             unicode_keys = False
     used = dict.__len__(value) + 1       # unknown history: the second insertion may be the one that grows it
-    if fresh:
-        free = _free_slots(value)
+    if removed is not None:
+        free = _free_slots(value, removed)
         if free is not None:
             if free >= len(names):
                 return True
@@ -4489,14 +4489,17 @@ def _can_insert(value: Dict[Any, Any], names: Tuple[str, ...], fresh: bool = Fal
 
 
 class _ProjectionState:
-    """One opted-in request's projection scope: the task that owns it, whether it is open, and the one meta the
-    route last built for the response (the only object it keeps)."""
-    __slots__ = ("owner", "open", "meta")
+    """One opted-in request's projection scope: the task that owns it, whether it is open, the one meta the route
+    last built for the response (and the entries since removed from it), and the meta, if any, whose reserved
+    entries could not be removed and are withheld when the response is written (withheld_chunks)."""
+    __slots__ = ("owner", "open", "meta", "removed", "withheld")
 
     def __init__(self, owner: Any) -> None:
         self.owner = owner
         self.open = True
         self.meta: Any = None
+        self.removed = 0
+        self.withheld: Any = None
 
 
 _PROJECTION: "contextvars.ContextVar[Optional[_ProjectionState]]" = contextvars.ContextVar(
@@ -4517,6 +4520,7 @@ def end_projection(token: Any) -> None:
     context_token, state = token
     state.open = False
     state.meta = None
+    state.withheld = None
     state.owner = None          # a finished owner task (and its result) is never kept alive by an inherited context
     try:
         _PROJECTION.reset(context_token)
@@ -4537,53 +4541,180 @@ def projecting() -> bool:
     return _active_projection() is not None
 
 
-def withhold_reserved(meta: Any, survivors: List[Any]) -> Tuple[Any, bool]:
-    """[route] (the projected meta to deliver, without its surviving reserved entries; whether no application code
-    could run). `survivors` are the key objects the legacy joint projection kept whose text names a reserved
-    field. Unrelated metadata is always kept and no stale receipt field is ever delivered.
+def withhold_reserved(meta: Any) -> Tuple[Any, int, bool]:
+    """[route] The projected meta to deliver without its entries whose published key text names a reserved receipt
+    field: (meta, entries removed from it in place, whether it verifies). No application key method is called
+    and nothing is allocated before its size is known; unrelated metadata is always kept, in order.
 
-    In order of preference: a survivor without its own __hash__, __eq__ or __ne__ is removed in place with
-    dict.pop when no other key could be compared with it through its own comparison (_compare_safe on the
-    survivors' built-in hashes); otherwise the other entries are copied, in order, into a new dict when every one of
-    their keys can be re-inserted with built-in operations and the copy fits MAX_META_GROWTH_BYTES. Only when
-    neither holds (a key that defines both its own comparison and its own hash beside a survivor, or a copy past
-    the allowance) are the survivors removed with dict.pop anyway: CPython offers no way to remove an entry from
-    such a dict without its lookup, which may compare equal-hash keys through their own methods. That happens
-    after every published value is projected, and the route then lets this request carry no receipt."""
-    if type(meta) is not dict or not survivors:
-        return meta, True
-    if all(_rehash_safe(key) for key in survivors):
-        hashes = tuple(_builtin_hash(key) if type(key) is not str else str.__hash__(key) for key in survivors)
-        if None not in hashes and all(_compare_safe(key, hashes) for key in dict.__iter__(meta)):
-            for key in survivors:
-                dict.pop(meta, key, None)
-            return meta, True
-    ids = {id(key) for key in survivors}
-    if all(_rehash_safe(key) for key in dict.__iter__(meta) if id(key) not in ids) \
-            and 2 * _growth_bytes(dict.__len__(meta), False) <= MAX_META_GROWTH_BYTES:
-        return {key: value for key, value in dict.items(meta) if id(key) not in ids}, True
-    for key in survivors:
-        dict.pop(meta, key, None)
-    return meta, False
+    One pass over the keys (no lookup, no list) counts the reserved entries. With every key exact text, at most two
+    are deleted by exact-text lookup (built-in hashing and comparison only); their slots stay used, so the
+    capacity is still known from the count. With a text-subclass key, the other entries are copied in order into
+    a new dict whose keys are exact copies (str.__str__), when the copies and the table fit MAX_META_GROWTH_BYTES
+    and no two kept keys share their text; otherwise the meta is returned unchanged with False: the caller then
+    withholds the reserved entries at serialization and the request does not verify."""
+    if type(meta) is not dict:
+        return meta, 0, False
+    exact = True
+    reserved = 0
+    copies = 0
+    for key in dict.__iter__(meta):
+        if type(key) is str:
+            if key == META_RECEIPT or key == META_STATUS:      # exact text: str's own comparison
+                reserved += 1
+        elif _reserved_text(key):
+            exact = False
+            reserved += 1
+        else:
+            exact = False
+            copies += _copy_bytes(key)
+    if reserved == 0:
+        return meta, 0, True
+    if exact:
+        removed = 0
+        for name in _RESERVED_META:
+            if dict.__contains__(meta, name):
+                dict.__delitem__(meta, name)
+                removed += 1
+        return meta, removed, True
+    retained = dict.__len__(meta) - reserved
+    if 2 * _growth_bytes(retained, True) + copies <= MAX_META_GROWTH_BYTES:
+        kept: Dict[str, Any] = {}
+        for key, value in dict.items(meta):
+            if type(key) is str:
+                if key == META_RECEIPT or key == META_STATUS:
+                    continue
+                dict.__setitem__(kept, key, value)
+            elif not _reserved_text(key):
+                dict.__setitem__(kept, str.__str__(key), value)     # an exact copy of the key's text
+        if dict.__len__(kept) == retained:
+            return kept, 0, True
+    return meta, 0, False
 
 
-def note_fresh_meta(meta: Any) -> None:
-    """[route] Record the meta dict the route has just built for the response by insertion only (no entry ever
-    removed), so that its free capacity can be read from its size (_free_slots). Only the latest is kept, and
-    only while the owning task's scope is open."""
+def note_withheld(meta: Any) -> None:
+    """[route] Record the meta (an exact dict) whose reserved entries are withheld when the response is written,
+    because they cannot be removed without an application key method. Only while the owning task's scope is open."""
     state = _active_projection()
     if state is not None and type(meta) is dict:
-        state.meta = meta
+        state.withheld = meta
 
 
-def _fresh(meta: Any) -> bool:
+def withheld_meta() -> Any:
+    """[route] The meta recorded by note_withheld for this response, else None."""
     state = _active_projection()
-    return state is not None and state.meta is meta
+    return state.withheld if state is not None else None
 
 
-def _free_slots(value: Dict[Any, Any]) -> Optional[int]:
-    """Insertions an exact dict that was built by insertion only takes without growing: its table's usable
-    entries less its entries. The table is read from the dict's own size (CPython's layout: an 80-byte object
+_WRITER = json.JSONEncoder(ensure_ascii=False, allow_nan=False, indent=None, separators=(",", ":"))
+_WRITER_CHUNK = 64 * 1024
+
+
+def withheld_chunks(result: Dict[str, Any], withheld: Dict[Any, Any]) -> Iterator[bytes]:
+    """[route] The response written as JSON (UTF-8 bytes, in chunks of about 64 KiB), exactly as the framework
+    writes a JSON body (ensure_ascii off, NaN refused, compact separators), except that the `withheld` meta (the
+    same object, wherever it is) leaves out every entry whose key text names a reserved receipt field. Keys and
+    values are read with built-in operations only (dict.items; a text key written from its own text), and every
+    value is encoded incrementally, so no whole value is held as one string."""
+    def value(v: Any) -> Iterator[str]:
+        if v is withheld:
+            yield "{"
+            first = True
+            for key, item in dict.items(withheld):
+                if _reserved_text(key):
+                    continue
+                if not first:
+                    yield ","
+                first = False
+                yield _WRITER.encode(_text_key(key))
+                yield ":"
+                yield from value(item)
+            yield "}"
+        elif type(v) is dict:
+            yield "{"
+            first = True
+            for key, item in dict.items(v):
+                if not first:
+                    yield ","
+                first = False
+                yield _WRITER.encode(_text_key(key))
+                yield ":"
+                yield from value(item)
+            yield "}"
+        elif type(v) is list:
+            yield "["
+            first = True
+            for item in v:
+                if not first:
+                    yield ","
+                first = False
+                yield from value(item)
+            yield "]"
+        else:
+            yield from _WRITER.iterencode(v)
+
+    buffer: List[str] = []
+    size = 0
+    for piece in value(result):
+        buffer.append(piece)
+        size += len(piece)
+        if size >= _WRITER_CHUNK:
+            yield "".join(buffer).encode("utf-8")
+            buffer, size = [], 0
+    if buffer:
+        yield "".join(buffer).encode("utf-8")
+
+
+def _text_key(key: Any) -> str:
+    """A dict key as json writes it: text from its own characters (an exact copy, no method of its class), else
+    true/false/null, an int or a float."""
+    if type(key) is str:
+        return key
+    if _subtype(type(key), str):
+        return str.__str__(key)
+    if key is True:
+        return "true"
+    if key is False:
+        return "false"
+    if key is None:
+        return "null"
+    if _subtype(type(key), int):
+        return int.__repr__(key)
+    if _subtype(type(key), float):
+        if not math.isfinite(key):
+            raise ValueError("Out of range float values are not JSON compliant")
+        return float.__repr__(key)
+    raise TypeError("keys must be str, int, float, bool or None")
+
+
+def _copy_bytes(key: Any) -> int:
+    """At most what an exact copy of a text key allocates (the copy is compact; the key's own size bounds it)."""
+    try:
+        return str.__sizeof__(key) + 16
+    except Exception:
+        return MAX_META_GROWTH_BYTES + 1
+
+
+def note_fresh_meta(meta: Any, removed: int = 0) -> None:
+    """[route] Record the meta dict the route has just built for the response by insertion only, from which it then
+    removed `removed` entries (each still occupies a slot of the table), so that its free capacity can be read
+    from its size (_free_slots). Only the latest is kept, and only while the owning task's scope is open."""
+    state = _active_projection()
+    if state is not None and type(meta) is dict and type(removed) is int and removed >= 0:
+        state.meta = meta
+        state.removed = removed
+
+
+def _fresh(meta: Any) -> Optional[int]:
+    """The number of entries removed from this meta since the route built it, when the route built it for this
+    response (its allocation history is known); None otherwise."""
+    state = _active_projection()
+    return state.removed if state is not None and state.meta is meta else None
+
+
+def _free_slots(value: Dict[Any, Any], removed: int = 0) -> Optional[int]:
+    """Insertions an exact dict built by insertion only, then `removed` entries taken out, takes without growing:
+    its table's usable entries less the slots used (its entries plus the removed ones, whose slots CPython does
+    not reuse). The table is read from the dict's own size (CPython's layout: an 80-byte object
     and keys header, a 1, 2 or 4-byte index per slot, two thirds of the slots as entries of 16 or 24 bytes); None
     when the size matches no table (an empty or shared table, another layout)."""
     if type(value) is not dict:
@@ -4596,7 +4727,7 @@ def _free_slots(value: Dict[Any, Any]) -> Optional[int]:
         usable = (size << 1) // 3
         for entry in (16, 24):
             if 80 + index * size + usable * entry == total:
-                return usable - used if usable >= used else None
+                return usable - used - removed if usable >= used + removed else None
         size <<= 1
     return None
 
@@ -4630,7 +4761,7 @@ def _prepare_meta(result: Any, names: Tuple[str, ...] = _RESERVED_META) -> Tuple
     """This response's meta made ready, in place, for the producer's own receipt fields. Only an opted-in
     response reaches here; a response without the opt-in is never touched, and unrelated metadata is always kept.
 
-    The route's projection has already left every upstream receipt field out (without_reserved) and noted the
+    The route's projection has already left every upstream receipt field out (withhold_reserved) and noted the
     meta it built (note_fresh_meta). A meta that still carries a reserved name (one not built by that
     projection) is rebuilt without it only when every other key can be re-inserted with built-in operations and
     the copy fits MAX_META_GROWTH_BYTES; otherwise it is left exactly as it is, with neither status nor receipt.
@@ -4649,7 +4780,7 @@ def _prepare_meta(result: Any, names: Tuple[str, ...] = _RESERVED_META) -> Tuple
     tm = type(meta)
     if tm is not dict and not _subtype(tm, dict):
         return "unchanged", None
-    fresh = _fresh(meta)
+    history = _fresh(meta)
     removed = False
     if any(_reserved_text(key) for key in dict.__iter__(meta)):
         if not all(_rehash_safe(key) for key in dict.__iter__(meta) if not _reserved_text(key)) \
@@ -4658,8 +4789,8 @@ def _prepare_meta(result: Any, names: Tuple[str, ...] = _RESERVED_META) -> Tuple
             return "unchanged", None
         meta = {k: v for k, v in dict.items(meta) if not _reserved_text(k)}
         dict.__setitem__(result, "meta", meta)      # replaces the existing value: no growth
-        fresh = removed = True
-    if _can_insert(meta, names, fresh):
+        history, removed = 0, True
+    if _can_insert(meta, names, history):
         return "ready", meta
     return ("stripped" if removed else "unchanged"), None
 
