@@ -54,7 +54,7 @@ def test_short_name_reads_text_subclasses_in_place():
     assert pr._short_name(Strict("   ")) == ""
     assert calls == []
     assert pr._short_name(None) == ""
-    assert pr._short_name(7) == "7" and pr._short_name(True) == "True"
+    assert pr._short_name(7) is None and pr._short_name(True) is None     # not text: _names_fallback decides
     assert pr._short_name(object()) is None and pr._short_name(["schema_only"]) is None
     assert pr._short_name(b"schema_only") is None
 
@@ -88,11 +88,43 @@ def test_classify_fallback_provider_subclass(provider):
     assert calls == []
 
 
-@pytest.mark.parametrize("value", [object(), ["schema_only"], {"name": "schema_only"}])
+@pytest.mark.parametrize("value", [object(), b"eodhd", {"eodhd"}, ["eodhd", object()]])
 def test_classify_refuses_unsupported_names(value):
     row = {"symbol": "ZQRA03.US", "data_provider": "eodhd", "overall_score": 71.0}
     assert pr._classify(row, value, [], None, None)[0] == "fallback_row"
     assert pr._classify(dict(row, data_provider=value), "external_proxy", [], None, None)[0] == "fallback_row"
+
+
+@pytest.mark.parametrize("value", [["schema_only"], {"name": "schema_only"}, ("x", {"via": ["schema_only"]})])
+def test_classify_structured_fallback_dispatch(value):
+    row = {"symbol": "ZQRA0A.US", "data_provider": "eodhd", "overall_score": 71.0}
+    assert pr._classify(row, value, [], None, None)[0] == "fallback_row"
+
+
+@pytest.mark.parametrize("value", [{"name": "eodhd"}, ["eodhd", "yahoo"], {"name": " Fallback_Error "}])
+def test_classify_structured_provider(value):
+    row = {"symbol": "ZQRA0B.US", "data_provider": value, "overall_score": 71.0}
+    fallback = isinstance(value, dict) and value["name"].strip().lower() == "fallback_error"
+    # without evidence the row is unresolved; only an explicit fallback label makes it a fallback row
+    assert pr._classify(row, "external_proxy", [], None, None)[0] == ("fallback_row" if fallback else "unresolved")
+
+
+def test_names_fallback_bounds_and_types():
+    names = pr.FALLBACK_PROVIDERS
+    assert pr._names_fallback(None, names, True, True) is False
+    assert pr._names_fallback(7, names, True, True) is False and pr._names_fallback(10 ** 5000, names, True, True) is False
+    assert pr._names_fallback(2.5, names, True, True) is False and pr._names_fallback(True, names, True, True) is False
+    assert pr._names_fallback({"fallback_error": 1}, names, True, True) is True      # a key names it too
+    deep = "eodhd"
+    for _ in range(pr._NAME_SCAN_DEPTH):
+        deep = [deep]
+    assert pr._names_fallback(deep, names, True, True) is False
+    assert pr._names_fallback([deep], names, True, True) is None
+    assert pr._names_fallback(["eodhd"] * pr._NAME_SCAN_ITEMS, names, True, True) is False
+    assert pr._names_fallback(["eodhd"] * (pr._NAME_SCAN_ITEMS + 1), names, True, True) is None
+    np = pytest.importorskip("numpy")
+    assert pr._names_fallback(np.float64(1.5), names, True, True) is False
+    assert pr._names_fallback(np.bytes_(b"x"), names, True, True) is None
 
 
 def envelope(rows, keys):

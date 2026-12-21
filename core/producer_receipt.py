@@ -4398,23 +4398,59 @@ def deactivate(token: Any) -> None:
         _COLLECTOR.set(None)
 
 
-def _with_meta(result: Any, extra: Mapping[str, Any]) -> Any:
-    if not isinstance(result, dict):
-        return result
+MAX_META_ENTRIES = 4096     # entries of the envelope, and of its meta, that receipt metadata may be attached to
+_RESERVED_META = (META_RECEIPT, META_STATUS)
+_SAFE_KEY_TYPES = (str, int, float, bool, type(None))
+
+
+def _safe_mapping(value: Any) -> bool:
+    """An exact dict of at most MAX_META_ENTRIES entries whose keys are all exact built-in scalars: copying it,
+    and adding or looking up exact text keys in it, runs no application code (no application hash or ==), and
+    costs at most a bounded copy (M1). Read in one pass over its keys; nothing is copied to decide."""
+    if type(value) is not dict or dict.__len__(value) > MAX_META_ENTRIES:
+        return False
+    for key in value:
+        tk = type(key)
+        if tk is not str and tk is not int and tk is not float and tk is not bool and key is not None:
+            return False
+    return True
+
+
+def _meta_target(result: Any) -> Optional[Tuple[Dict[str, Any], Dict[Any, Any]]]:
+    """The envelope and its meta, copied without the reserved receipt fields, when receipt metadata can be
+    attached safely: an exact dict envelope and an absent, None or exact dict meta, both bounded and with
+    built-in scalar keys. None otherwise: the response is then delivered exactly as it is (no status, no receipt),
+    since attaching anything would run application code or copy unbounded metadata (ZQ-26 B)."""
+    if not _safe_mapping(result):
+        return None
+    meta = dict.get(result, "meta")
+    if meta is not None and not _safe_mapping(meta):
+        return None
     out = dict(result)
-    meta = out.get("meta")
-    meta = dict(meta) if isinstance(meta, Mapping) else {}
+    out["meta"] = {k: v for k, v in dict.items(meta)
+                   if not (type(k) is str and k in _RESERVED_META)} if meta is not None else {}
+    return out, out["meta"]
+
+
+def _with_meta(result: Any, extra: Mapping[str, Any]) -> Any:
+    """The response with the producer's own receipt fields only: every upstream receipt field removed first. A
+    response receipt metadata cannot be attached to safely is returned unchanged."""
+    target = _meta_target(result)
+    if target is None:
+        _count("status:meta_unsafe")
+        return result
+    out, meta = target
     meta.update(extra)
-    out["meta"] = meta
     return out
 
 
 def with_status(result: Any, status: str) -> Any:
-    """The response unchanged except meta.producer_receipt_status (an opted-in request without a receipt)."""
+    """The response unchanged except its receipt fields: meta.producer_receipt_status only (an opted-in request
+    without a receipt; an upstream producer_receipt is removed)."""
     _count("status:" + str(status).split(":", 1)[0])
     try:
         return _with_meta(result, {META_STATUS: status})
-    except Exception as exc:  # pragma: no cover - result is a plain dict in every route path
+    except Exception as exc:  # pragma: no cover - _meta_target admits only exact dicts of scalar keys
         _count("status_failed:" + _fail_class(exc))
         return result
 
@@ -4462,22 +4498,32 @@ def finish(result: Any, session: Session) -> Any:
             collector.closed = True
     if not session.ready:
         return with_status(result, session.status)
+    # The receipt describes the envelope as delivered without receipt fields (strip_receipt): upstream ones are
+    # removed before its output digest is taken, and the producer's own are attached to that same copy.
+    target = _meta_target(result)
+    if target is None:
+        _count("status:meta_unsafe")
+        if collector is not None:
+            collector.clear()
+        return result
+    stripped, meta = target
     session.finish_started_ns = _mono_ns()
     try:
-        receipt = build_receipt(result, session)
+        receipt = build_receipt(stripped, session)
         if session.added_response_bytes > MAX_RECEIPT_BYTES:
-            return with_status(result, STATUS_OVERSIZE)
+            return with_status(stripped, STATUS_OVERSIZE)
         _count("status:ok")
-        return _with_meta(result, {META_RECEIPT: receipt, META_STATUS: STATUS_OK})
+        meta.update({META_RECEIPT: receipt, META_STATUS: STATUS_OK})
+        return stripped
     except ReceiptOversize:
-        return with_status(result, STATUS_OVERSIZE)
+        return with_status(stripped, STATUS_OVERSIZE)
     except Exception as exc:
         cls = _fail_class(exc)
         try:
             logger.warning("[producer_receipt v%s] receipt not built: %s", __version__, cls)
         except Exception:  # pragma: no cover
             pass
-        return with_status(result, "failed:" + cls)
+        return with_status(stripped, "failed:" + cls)
 
 
 # --------------------------------------------------------------------------
@@ -4840,14 +4886,11 @@ _MAX_NAME_TEXT = 64
 def _short_name(value: Any, strip: bool = True) -> Optional[str]:
     """A provider or dispatch name for comparison with the fixed fallback names, as exact text: text (a subclass
     read through str's own operations only) found in place, stripped when asked, at most _MAX_NAME_TEXT
-    characters (a longer one names no fallback: ""), never copied whole (M1); a built-in scalar as its text; None
-    absent. Any other value (an application object, a container) is unsupported: None is returned for it, and
-    classification refuses the row rather than convert or compare it."""
+    characters (a longer one names no fallback: ""), never copied whole (M1); "" when absent. Any other value is
+    not text: None (_names_fallback decides what other values name)."""
     tv = type(value)
     if value is None:
         return ""
-    if tv is bool or tv is int or tv is float:
-        return str(value)
     if tv is not str and not _subtype(tv, str):
         return None
     n = str.__len__(value)
@@ -4862,6 +4905,58 @@ def _short_name(value: Any, strip: bool = True) -> Optional[str]:
     if str.__len__(core) > _MAX_NAME_TEXT or _NON_SPACE.search(value, start + str.__len__(core)) is not None:
         return ""
     return core
+
+
+_NAME_SCAN_ITEMS = 256     # structured provider or dispatch information: keys and values read, at most
+_NAME_SCAN_DEPTH = 4
+
+
+def _numpy_numeric(tv: Any) -> bool:
+    """NumPy's own numeric or boolean scalar type (by identity): a number, never a name."""
+    np = sys.modules.get("numpy")
+    return np is not None and _numpy_scalar_type(tv) \
+        and (_subtype(tv, np.number) or tv is getattr(np, "bool_", None))
+
+
+def _names_fallback(value: Any, names: frozenset, strip: bool, lower: bool) -> Optional[bool]:
+    """Whether a provider or dispatch value names one of the fixed fallback `names`: True or False, or None when
+    it cannot be read without application code or within bounds (classification then refuses the row).
+
+    Text (a subclass read through str's own operations only, _short_name) is its exact text, stripped and
+    lowered when asked. A built-in scalar (None, bool, int, float, NumPy's own numeric scalars) names none and is
+    never converted. Structured information in exact built-in containers (dict, list, tuple) names a fallback
+    when any text in it, key or value, does: one bounded pass (_NAME_SCAN_ITEMS keys and values,
+    _NAME_SCAN_DEPTH levels), nothing converted or compared through application code. Anything else (an
+    application object, bytes, a set, a Decimal) is unsupported. Whether the published value is the one the
+    evidence recorded is decided separately (identity fields): this only reads the explicit fallback label."""
+    budget = [_NAME_SCAN_ITEMS]
+
+    def scan(v: Any, depth: int) -> Optional[bool]:
+        tv = type(v)
+        if v is None or tv is bool or tv is int or tv is float or _numpy_numeric(tv):
+            return False
+        if tv is str or _subtype(tv, str):
+            name = _short_name(v, strip)
+            if name is None:
+                return None
+            return (str.lower(name) if lower else name) in names
+        if tv is not dict and tv is not list and tv is not tuple:
+            return None
+        if depth >= _NAME_SCAN_DEPTH:
+            return None
+        parts = dict.items(v) if tv is dict else (v if tv is list else v)
+        for part in parts:
+            elements = part if tv is dict else (part,)
+            for element in elements:
+                budget[0] -= 1
+                if budget[0] < 0:
+                    return None
+                found = scan(element, depth + 1)
+                if found is None or found:
+                    return found
+        return False
+
+    return scan(value, 0)
 
 
 def _exact_name(value: Any) -> Optional[str]:
@@ -4897,12 +4992,10 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
     names serves of different generations or scorings is ambiguous."""
     seqs = [int(e.get("seq") or 0) for e in events]
     conflicts: List[str] = []
-    provider = _short_name(row.get("data_provider"))
-    dispatch_name = _short_name(dispatch, strip=False)
-    if provider is None or dispatch_name is None:
-        return "fallback_row", conflicts, seqs, None     # an unsupported name: refused, never compared
-    provider = str.lower(provider)
-    if dispatch_name in FALLBACK_DISPATCHES or provider in FALLBACK_PROVIDERS:
+    provider_fallback = _names_fallback(row.get("data_provider"), FALLBACK_PROVIDERS, strip=True, lower=True)
+    dispatch_fallback = _names_fallback(dispatch, FALLBACK_DISPATCHES, strip=False, lower=False)
+    if provider_fallback is not False or dispatch_fallback is not False:
+        # an explicit fallback label, or a value that cannot be read safely (refused, never compared)
         return "fallback_row", conflicts, seqs, None
     if not _row_symbol(row):
         return "no_event", conflicts, seqs, None
@@ -5417,7 +5510,7 @@ def strip_receipt(response: Mapping[str, Any]) -> Dict[str, Any]:
     out = dict(response)
     meta = out.get("meta")
     if isinstance(meta, Mapping):
-        out["meta"] = {k: v for k, v in meta.items() if k not in (META_RECEIPT, META_STATUS)}
+        out["meta"] = {k: v for k, v in meta.items() if not (type(k) is str and k in _RESERVED_META)}
     return out
 
 
