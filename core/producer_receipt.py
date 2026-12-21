@@ -4564,7 +4564,8 @@ def withhold_reserved(meta: Any) -> Tuple[Any, int, bool]:
     from the count. Every other key a text subclass that is not an Enum member (the framework writes it by its
     own characters, read here through str's own comparison): the kept entries are copied in order into a new dict
     keyed by exact copies of their text, when the copy fits what remains of the allowance and no two kept keys
-    share their text. Anything else (an Enum member or another key, a copy past the allowance, shared text): the
+    share their text, even when none of them is reserved (so no later insertion compares with an application key).
+    Anything else (an Enum member or another key, a copy past the allowance, shared text): the
     meta is returned unchanged with False, and the request declines (note_declined): the response is delivered
     exactly as the legacy request delivers it, with no producer field, and says so in its status header."""
     if type(meta) is not dict:
@@ -4585,7 +4586,7 @@ def withhold_reserved(meta: Any) -> Tuple[Any, int, bool]:
             reserved += 1
         else:
             charge += str.__sizeof__(key) + 16
-    if reserved == 0:
+    if exact and reserved == 0:
         return meta, 0, True
     if exact:
         removed = 0

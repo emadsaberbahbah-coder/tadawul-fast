@@ -915,3 +915,19 @@ Claude's `tests/test_v6_receipt_b574e6be_regressions.py` (27 tests) replaces the
 - `issued` with a receipt, a refusal reason equal to the attached status, and no header without the opt-in.
 
 No merge, deployment or activation follows from this revision.
+
+## 52. Revision after ChatGPT's review of `9d46cd77` (HOLD, one P1 finding), under ZQ-26 v4
+
+ChatGPT found all five findings of `ee3302d7` resolved. It found the writer's removal correct, positive issuance working on GET and POST, the PR2 consumer rule registered correctly, and the authorized edits within scope. Its regression file for this review was transferred unchanged and is added as `tests/test_v6_receipt_review_9d46cd77.py` (SHA-256 `ff1d9ba5…0bbc82b2c`, 48 tests); on `9d46cd77`, 36 of them failed, and all 48 pass on this head.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: a meta with no upstream reserved field returned before the mixed-key branches, so text-subclass keys were never normalized or declined. A case-insensitive key spelling `PRODUCER_RECEIPT_STATUS`, whose class's hash was restored during projection, was then overwritten by the status insertion through the application's equality (C) | ChatGPT's one-line correction: the early return applies only when every key is exact text (`if exact and reserved == 0`). Every mixed-key meta goes through the bounded exact-text copy or declines |
+
+The approved adjustment of Claude's regression `test_without_reserved_entries_nothing_changes` (now `..._text_subclass_keys_are_still_copied`) asserts the normalized copy instead of identity. The nonblocking P3 is applied to `ee3302d7::test_key`: the `or kind == "reserved"` exception is parenthesized, so the upstream status check stays mandatory.
+
+The nonblocking P2 observations are answered by documentation:
+- **The header guarantee** covers every response the opted-in route returns. An HTTP error the route raises before an envelope exists (a 409 route-coherence refusal, the 401 for a missing credential) carries no status header and no receipt. Under the registered consumer rule, such a response is not a receipt in any case: it is not a 200 sheet envelope and has no `issued` header.
+- **The late capacity refusal.** `finish` can find an exact-text meta at the table's capacity boundary (174,762 entries) after the upstream reserved fields were already removed. It then declines (`declined:meta`): the response carries neither the upstream fields, which were removed safely, nor a producer field. The consumer ignores both reserved fields under `declined:meta`, so the outcome is the same as an earlier decline, with less upstream data delivered.
+
+No merge, deployment or activation follows from this revision.

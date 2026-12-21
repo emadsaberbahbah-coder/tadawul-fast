@@ -85,7 +85,7 @@ def test_key(receipts_on, compact, stream, kind):
             status, reply = _reply(client, body, compact, i)
             out = reply["meta"]
             statuses.append(status)
-            assert out.get(pr.META_STATUS) == "prior" and pr.META_RECEIPT not in out or kind == "reserved"
+            assert out.get(pr.META_STATUS) == "prior" and (pr.META_RECEIPT not in out or kind == "reserved")
             names.append([k for k, v in out.items() if v == "business"])
     assert statuses == [[], [pr.STATUS_DECLINED_META], [pr.STATUS_DECLINED_META]]
     assert names[0]

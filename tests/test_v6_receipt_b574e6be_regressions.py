@@ -135,12 +135,16 @@ def test_enum_key_declines_without_reading_its_value():
     assert out is meta and not ok and removed == 0 and _READS == []
 
 
-def test_without_reserved_entries_nothing_changes():
+def test_without_reserved_entries_text_subclass_keys_are_still_copied():
+    # adjusted as ChatGPT approved at 9d46cd77: every mixed-key meta is normalized (or declines)
     calls, closed = [], [False]
     Label = _counting_label(calls, closed)
     meta = {Label("a"): 1, "b": 2}
     closed[0] = True
-    assert pr.withhold_reserved(meta) == (meta, 0, True) and calls == []
+    out, removed, ok = pr.withhold_reserved(meta)
+    assert ok and removed == 0 and calls == []
+    assert list(out.items()) == [("a", 1), ("b", 2)]
+    assert all(type(k) is str for k in out)
 
 
 def test_copies_share_one_allowance_per_request():
