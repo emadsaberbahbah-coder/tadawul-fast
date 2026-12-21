@@ -203,6 +203,7 @@ jobs:
           TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}
           TFB_TAP_LATE_COPY: ${{ vars.TFB_TAP_LATE_COPY || 'on' }}
           TFB_TAP_AGREE: ${{ vars.TFB_TAP_AGREE || 'on' }}
+          TFB_PLAN_HELD_TARGET_MAX_H: ${{ vars.TFB_PLAN_HELD_TARGET_MAX_H || '48' }}
           TFB_TAP_KEEP_DECISION: ${{ vars.TFB_TAP_KEEP_DECISION || 'on' }}
           TFB_TAP_OWNER_HOLD: ${{ vars.TFB_TAP_OWNER_HOLD || 'on' }}
           TFB_TAP_STOP_WORD: ${{ vars.TFB_TAP_STOP_WORD || 'on' }}
