@@ -2498,14 +2498,18 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
         body["meta"] = meta_block
         return _json_safe(body)
     envelope = _json_safe(body)
-    # The same projection _json_safe gives the meta (one str() per key, the value projected, the published key
-    # inserted, in order), with reserved published names left out: one pass, no intermediate copy.
+    # The same projection _json_safe gives the meta, step for step and in order (one str() per key, the value
+    # projected, the published key inserted), so nothing observable differs from the legacy request; an entry
+    # whose published key names a reserved receipt field is inserted into a withheld dict instead, never
+    # delivered. The names are compared with str's own comparison, locally: no receipt helper runs per key.
     projected: Dict[str, Any] = {}
+    withheld: Dict[str, Any] = {}
     for key, value in meta_block.items():
         published = str(key)
-        if _producer_receipt.reserved_name(published):
-            continue
-        projected[published] = _json_safe(value)
+        target = withheld if (str.__eq__(published, "producer_receipt") is True
+                              or str.__eq__(published, "producer_receipt_status") is True) else projected
+        target[published] = _json_safe(value)
+    del withheld
     envelope["meta"] = projected
     try:
         _producer_receipt.note_fresh_meta(projected)     # built by insertion only, for this response

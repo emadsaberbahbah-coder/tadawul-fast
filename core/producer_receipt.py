@@ -4495,27 +4495,21 @@ _PROJECTION: "contextvars.ContextVar[Optional[_ProjectionState]]" = contextvars.
     "tfb_producer_receipt_projection", default=None)
 
 
-def _current_task() -> Any:
-    try:
-        return asyncio.current_task()
-    except RuntimeError:        # no running loop: synchronous callers share the "no task" owner
-        return None
-
-
 def begin_projection() -> Any:
     """[route] Open an opted-in request's projection scope (ready or not), owned by the current task: its
-    envelope's meta leaves upstream receipt fields out (reserved_name, applied by the route inside the meta's own
-    JSON projection), and the meta the route builds for the response is noted (note_fresh_meta)."""
+    envelope's meta leaves upstream receipt fields out (the route withholds them inside the meta's own JSON
+    projection), and the meta the route builds for the response is noted (note_fresh_meta)."""
     state = _ProjectionState(_current_task())
     return _PROJECTION.set(state), state
 
 
 def end_projection(token: Any) -> None:
-    """[route] Close the scope: closed and emptied first, so a task that inherited the context keeps no metadata
-    and never filters again; then the context is reset."""
+    """[route] Close the scope: closed and emptied first (no meta, no owner task), so a task that inherited the
+    context keeps nothing of the request and never filters again; then the context is reset."""
     context_token, state = token
     state.open = False
     state.meta = None
+    state.owner = None          # a finished owner task (and its result) is never kept alive by an inherited context
     try:
         _PROJECTION.reset(context_token)
     except Exception:  # pragma: no cover - a token from another context
@@ -4533,12 +4527,6 @@ def projecting() -> bool:
     """Whether an open projection scope is owned by the current task (False in any other task, even one that
     inherited the context, and after the scope is closed)."""
     return _active_projection() is not None
-
-
-def reserved_name(text: Any) -> bool:
-    """[route] Whether a published meta key (its text after the projection's own str()) names a reserved receipt
-    field; compared through str's own operations, so the text's own methods never run."""
-    return _reserved_text(text)
 
 
 def note_fresh_meta(meta: Any) -> None:
@@ -4600,7 +4588,7 @@ def _envelope_meta(result: Dict[Any, Any]) -> Any:
     return None
 
 
-def _prepare_meta(result: Any) -> Tuple[str, Optional[Dict[Any, Any]]]:
+def _prepare_meta(result: Any, names: Tuple[str, ...] = _RESERVED_META) -> Tuple[str, Optional[Dict[Any, Any]]]:
     """This response's meta made ready, in place, for the producer's own receipt fields. Only an opted-in
     response reaches here; a response without the opt-in is never touched, and unrelated metadata is always kept.
 
@@ -4633,7 +4621,7 @@ def _prepare_meta(result: Any) -> Tuple[str, Optional[Dict[Any, Any]]]:
         meta = {k: v for k, v in dict.items(meta) if not _reserved_text(k)}
         dict.__setitem__(result, "meta", meta)      # replaces the existing value: no growth
         fresh = removed = True
-    if _can_insert(meta, _RESERVED_META, fresh):
+    if _can_insert(meta, names, fresh):
         return "ready", meta
     return ("stripped" if removed else "unchanged"), None
 
@@ -4643,7 +4631,7 @@ def with_status(result: Any, status: str) -> Any:
     without a receipt: an upstream producer_receipt is removed); see _prepare_meta for what is never edited."""
     _count("status:" + str(status).split(":", 1)[0])
     try:
-        state, meta = _prepare_meta(result)
+        state, meta = _prepare_meta(result, (META_STATUS,))      # only the status is attached here
         if meta is None:
             _count("status:meta_" + state)
             return result

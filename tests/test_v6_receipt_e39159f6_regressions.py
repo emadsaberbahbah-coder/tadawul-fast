@@ -176,7 +176,7 @@ def test_projection_owned_by_its_task_and_closed():
     finally:
         pr.end_projection(token)
     assert seen == [False]                       # another task never filters, even inside the scope
-    assert state.open is False and state.meta is None
+    assert state.open is False and state.meta is None and state.owner is None
 
 
 @pytest.mark.parametrize("meta", ["text", ["a"]])
@@ -212,7 +212,7 @@ def test_meta_subclass_dict_edited_through_dict_itself():
 @pytest.mark.parametrize("entries,fresh,attached", [(87000, False, True), (90000, False, False),
                                                      (90000, True, True), (175000, True, True),
                                                      (87381, False, False), (87381, True, True),
-                                                     (174762, True, False)])
+                                                     (174761, True, True), (174762, True, False)])
 def test_large_meta_in_place_within_the_growth_allowance(entries, fresh, attached):
     meta = {"k%d" % i: i for i in range(entries)}
     result = envelope(meta)

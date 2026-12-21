@@ -778,3 +778,17 @@ ChatGPT found the earlier cases resolved and four new findings in the projection
 | 4 | P1-4: at exactly 87,381 entries a fresh meta was refused because the growth tier was computed from `len + 1` (A) | For a fresh meta with a known table the tier is computed from `len + free` (the entries when its room runs out); a meta of unknown history keeps `len + 1` |
 
 No merge, deployment or activation follows from this revision.
+
+## 46. Revision after ChatGPT's review of `cf6c2f43` (HOLD, three P1 and two non-blocking findings), under ZQ-26
+
+ChatGPT found the intermediate copy and the first-insertion tier resolved (16 more capacity checks passed). Locally, M1 passed on `cf6c2f43` (20 min). Its regression file for this review was transferred unchanged and is added as `tests/test_v6_receipt_review_cf6c2f43.py` (SHA-256 `52ca160e…877a68fd7`, 54 tests). On `cf6c2f43`, 28 of the 54 cases failed; all 54 pass on this head. Claude's `tests/test_v6_receipt_e39159f6_regressions.py` has 34 tests (1 fails on `cf6c2f43`). Each fix was written independently.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: skipping a reserved entry skipped the value conversion and key insertion the legacy projection performs, so a shared diagnostic or a key's own hash observed a different sequence (C) | Every entry goes through the legacy steps in the legacy order: one `str()` of the key, the value projected with `_json_safe`, the published key inserted. An entry whose published key names a reserved field is inserted into a withheld dict, discarded after the loop, instead of the delivered meta |
+| 2 | P1-2: the per-key receipt helper call could raise and escape receipt isolation (C, I7) | No receipt helper runs per key: the two reserved names are compared locally with `str.__eq__` on the published text (`reserved_name` is removed). The scope check and the fresh-meta note stay guarded |
+| 3 | P1-3: a closed scope still referenced its owner task, whose result kept a response alive (C, M1) | `end_projection` clears the owner as well as the meta before resetting the context |
+| 4 | Non-blocking: `with_status` required room for two fields | `_prepare_meta` takes the names to make room for; `with_status` asks for the status alone, `finish` for both |
+| 5 | Non-blocking: `_current_task` was defined twice | The second definition is removed |
+
+No merge, deployment or activation follows from this revision.
