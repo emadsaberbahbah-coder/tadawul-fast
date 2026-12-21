@@ -465,7 +465,8 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
                         return False    # sorting would compare a key through its own type's methods: streamed
             for k in v:                                        # every key's own cost, text or converted
                 tk = type(k)
-                total += (_text_cost(k) if tk is str or _subtype(tk, str) else
+                total += (len(k) + 2 if tk is str and k.isascii() and k.isprintable() else      # _text_cost(k) in place
+                          _text_cost(k) if tk is str or _subtype(tk, str) else
                           36 + _scalar_cost(k) if tk is int else 36 + _text_cost(_type_name(tk)))
                 if total > limit:
                     return False
@@ -488,7 +489,9 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
         for x in members:
             tx = type(x)
             if tx is str:
-                total += _text_cost(x)
+                # _text_cost(x) in place: this is the hot line of a receipt (about 70,000 texts for 25 rows), and an
+                # exact str has no overrides to avoid. The same estimate, without a call for each text.
+                total += (len(x) + 2 if x.isascii() and x.isprintable() else _text_cost(x))
             elif tx is float or tx is bool or x is None:
                 total += 16
             elif tx is int or (tx is not bool and _subtype(tx, int)):
@@ -5091,10 +5094,21 @@ def _envelope_list(value: Any) -> List[Any]:
     return value if tv is list else list(value) if tv is tuple else []
 
 
-def _same_list(a: List[Any], b: List[Any], memo: Optional[Dict[int, bool]]) -> bool:
+def _digest_once(taken: Dict[Any, str], name: Any, value: Any, memo: Optional[Dict[int, bool]]) -> str:
+    """digest(value), taken once for a NAMED part of one envelope: the base list each alias is compared with, or
+    a matrix row. `taken` is keyed by the part's name, never by id(), so a temporary can never be mistaken for it;
+    a digest that raises is not kept, so it raises again where it is next needed."""
+    found = taken.get(name)
+    if found is None:
+        found = taken[name] = digest(value, memo)
+    return found
+
+
+def _same_list(a: List[Any], b: List[Any], memo: Optional[Dict[int, bool]], taken: Dict[Any, str],
+               name: str) -> bool:
     """Whether two envelope lists hold the same content: the same objects in order, else equal canonical digests
     (streamed); never by == (which would compare application-defined keys and values). A list that cannot be
-    digested is not the same."""
+    digested is not the same. `b` is the base list called `name`: its digest is taken once for all its aliases."""
     if a is b:
         return True
     if len(a) != len(b):
@@ -5102,7 +5116,7 @@ def _same_list(a: List[Any], b: List[Any], memo: Optional[Dict[int, bool]]) -> b
     if all(x is y for x, y in zip(a, b)):
         return True
     try:
-        return digest(a, memo) == digest(b, memo)
+        return digest(a, memo) == _digest_once(taken, name, b, memo)
     except Exception:
         return False
 
@@ -5120,10 +5134,13 @@ def _project_row(row: Any, keys: List[str], wanted: set) -> Optional[List[Any]]:
     return [found.get(k) for k in keys]
 
 
-def _legacy_inconsistencies(result: Mapping[str, Any], memo: Optional[Dict[int, bool]] = None) -> List[str]:
+def _legacy_inconsistencies(result: Mapping[str, Any], memo: Optional[Dict[int, bool]] = None,
+                            taken: Optional[Dict[Any, str]] = None) -> List[str]:
     """Where a legacy envelope disagrees with itself: row objects against rows_matrix, and the alias lists. Every
-    comparison is by identity or by canonical digest, on actual types: no application code runs (C)."""
+    comparison is by identity or by canonical digest, on actual types: no application code runs (C). The base
+    lists' and matrix rows' digests are left in `taken` for the output section."""
     reasons: List[str] = []
+    taken = {} if taken is None else taken
     keys = _envelope_list(result.get("keys"))
     keys_exact = all(type(k) is str for k in keys)
     if not keys_exact:
@@ -5135,17 +5152,18 @@ def _legacy_inconsistencies(result: Mapping[str, Any], memo: Optional[Dict[int, 
         reasons.append("matrix_rows:%d!=%d" % (len(matrix), len(rows)))
     # The aliases are copies of the same lists (the envelope digest binds their exact bytes).
     for alias in ("rows", "matrix"):
-        if not _same_list(_envelope_list(result.get(alias)), matrix, memo):
+        if not _same_list(_envelope_list(result.get(alias)), matrix, memo, taken, "rows_matrix"):
             reasons.append("alias:" + alias)
     for alias in ("items", "records", "data", "quotes"):
-        if not _same_list(_envelope_list(result.get(alias)), rows, memo):
+        if not _same_list(_envelope_list(result.get(alias)), rows, memo, taken, "row_objects"):
             reasons.append("alias:" + alias)
     wanted = set(keys)          # exact text only
     for i, r in enumerate(rows):
         projected = _project_row(r, keys, wanted) if keys_exact else None
         matrix_row = matrix[i] if i < len(matrix) else None
         try:
-            matrix_digest = digest(matrix_row, memo) if matrix_row is not None else sha256_hex(b"null")
+            matrix_digest = (_digest_once(taken, ("rows_matrix", i), matrix_row, memo) if matrix_row is not None
+                             else sha256_hex(b"null"))
             same = projected is not None and digest(projected) == matrix_digest
         except Exception:
             same = False
@@ -5183,15 +5201,20 @@ def _output_section(result: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[Map
         headers = list(result.get("headers") or [])
         matrix = list(result.get("rows_matrix") or [])
         rows = list(result.get("row_objects") or [])
-        reasons.extend(_legacy_inconsistencies(result, memo))
-        cells = [digest(matrix[i], memo) if i < len(matrix) and matrix[i] is not None else sha256_hex(b"null")
+        taken: Dict[Any, str] = {}
+        reasons.extend(_legacy_inconsistencies(result, memo, taken))
+        if not all(type(result.get(name)) is list or type(result.get(name)) is tuple
+                   for name in ("rows_matrix", "row_objects")):
+            taken = {}      # _envelope_list read another type as empty: list() above may not have
+        cells = [_digest_once(taken, ("rows_matrix", i), matrix[i], memo)
+                 if i < len(matrix) and matrix[i] is not None else sha256_hex(b"null")
                  for i in range(len(rows))]
         section = {
             "shape": "legacy",
             "headers_sha256": digest(headers, memo),
             "keys_sha256": digest(keys, memo),
-            "rows_matrix_sha256": digest(matrix, memo),
-            "row_objects_sha256": digest(rows, memo),
+            "rows_matrix_sha256": _digest_once(taken, "rows_matrix", matrix, memo),
+            "row_objects_sha256": _digest_once(taken, "row_objects", rows, memo),
             "row_count": len(rows),
         }
     section["envelope_sha256"] = digest(result, memo)
