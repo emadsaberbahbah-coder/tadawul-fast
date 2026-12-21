@@ -116,12 +116,15 @@ def test_names_fallback_bounds_and_types():
     assert pr._names_fallback(2.5, names, True, True) is False and pr._names_fallback(True, names, True, True) is False
     assert pr._names_fallback({"fallback_error": 1}, names, True, True) is True      # a key names it too
     deep = "eodhd"
-    for _ in range(pr._NAME_SCAN_DEPTH):
+    for _ in range(pr.MAX_ENCODE_DEPTH):            # the scorer capture's own nesting limit
         deep = [deep]
     assert pr._names_fallback(deep, names, True, True) is False
     assert pr._names_fallback([deep], names, True, True) is None
-    assert pr._names_fallback(["eodhd"] * pr._NAME_SCAN_ITEMS, names, True, True) is False
-    assert pr._names_fallback(["eodhd"] * (pr._NAME_SCAN_ITEMS + 1), names, True, True) is None
+    assert pr._names_fallback({"name": "eodhd", "stats": list(range(253))}, names, True, True) is False
+    wide = [0] * pr.MAX_RECORD_RAW_BYTES             # each item costs at least one byte of a kept record
+    assert pr._names_fallback(wide[:-1], names, True, True) is False
+    assert pr._names_fallback(wide, names, True, True) is None
+    assert pr._names_fallback([["x"] * 3, {"a": ("y", {"b": " fallback_error "})}], names, True, True) is True
     np = pytest.importorskip("numpy")
     assert pr._names_fallback(np.float64(1.5), names, True, True) is False
     assert pr._names_fallback(np.bytes_(b"x"), names, True, True) is None

@@ -1036,10 +1036,11 @@ def test_i9_m3_the_receipt_adds_at_most_512_kib_of_served_bytes(receipts_on):
     """M3: opted-in response bytes minus legacy response bytes for the same request, on the synthetic page at
     its largest (125 scoring events)."""
     legacy = golden.run_case("G1_root", "Global_Markets", receipts_on)
+    legacy_bytes = len(_served_bytes(legacy))       # measured before finish, which attaches in place
     session = _populated_session()
     opted = pr.finish(legacy, session)
     assert opted["meta"][pr.META_STATUS] == pr.STATUS_OK
-    added = len(_served_bytes(opted)) - len(_served_bytes(legacy))
+    added = len(_served_bytes(opted)) - legacy_bytes
     assert 0 < added <= 512 * 1024, added
 
 

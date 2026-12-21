@@ -119,7 +119,7 @@ except Exception:  # pragma: no cover - Python 3.9+ always has it
     _ZONEINFO = None
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Mapping, Optional, Sequence, Tuple
 
 __version__ = "1.0.0"
 PRODUCER_RECEIPT_VERSION = __version__
@@ -4398,61 +4398,92 @@ def deactivate(token: Any) -> None:
         _COLLECTOR.set(None)
 
 
-MAX_META_ENTRIES = 4096     # entries of the envelope, and of its meta, that receipt metadata may be attached to
 _RESERVED_META = (META_RECEIPT, META_STATUS)
-_SAFE_KEY_TYPES = (str, int, float, bool, type(None))
+STATUS_META_UNSAFE = "failed:metadata"
+_NONE_TYPE = type(None)
 
 
-def _safe_mapping(value: Any) -> bool:
-    """An exact dict of at most MAX_META_ENTRIES entries whose keys are all exact built-in scalars: copying it,
-    and adding or looking up exact text keys in it, runs no application code (no application hash or ==), and
-    costs at most a bounded copy (M1). Read in one pass over its keys; nothing is copied to decide."""
-    if type(value) is not dict or dict.__len__(value) > MAX_META_ENTRIES:
+def _plain_key_type(t: Any) -> bool:
+    """A key type whose comparison with exact text is built-in: an exact scalar, or a subclass of str, int or
+    float none of whose own classes (before the built-in base) defines __eq__ or __ne__. Looking up, inserting
+    or removing the receipt's exact text keys in a dict whose keys are all of such types compares them with
+    built-in comparisons only (a stored key's hash is never recomputed), so no application code runs."""
+    if t is str or t is int or t is float or t is bool or t is _NONE_TYPE:
+        return True
+    try:
+        for klass in _TYPE_MRO.__get__(t):
+            if klass is str or klass is int or klass is float:
+                return True
+            for key in _TYPE_DICT.__get__(klass):
+                if type(key) is not str or key == "__eq__" or key == "__ne__":
+                    return False
+    except Exception:
         return False
+    return False
+
+
+def _plain_keys(value: Dict[Any, Any]) -> bool:
+    """Whether every key of an exact dict is of a plain key type (one pass over the keys; nothing copied)."""
     for key in value:
-        tk = type(key)
-        if tk is not str and tk is not int and tk is not float and tk is not bool and key is not None:
+        if not _plain_key_type(type(key)):
             return False
     return True
 
 
-def _meta_target(result: Any) -> Optional[Tuple[Dict[str, Any], Dict[Any, Any]]]:
-    """The envelope and its meta, copied without the reserved receipt fields, when receipt metadata can be
-    attached safely: an exact dict envelope and an absent, None or exact dict meta, both bounded and with
-    built-in scalar keys. None otherwise: the response is then delivered exactly as it is (no status, no receipt),
-    since attaching anything would run application code or copy unbounded metadata (ZQ-26 B)."""
-    if not _safe_mapping(result):
-        return None
+def _reserved_text(key: Any) -> bool:
+    """Whether a key is text naming a reserved receipt field, compared through str's own operations."""
+    tk = type(key)
+    if tk is not str and not _subtype(tk, str):
+        return False
+    return str.__eq__(key, META_RECEIPT) is True or str.__eq__(key, META_STATUS) is True
+
+
+def _prepare_meta(result: Any) -> Tuple[str, Optional[Dict[Any, Any]]]:
+    """This response's meta made ready, in place, for the producer's own receipt fields; nothing is copied (M1)
+    and no application code runs. The route builds a fresh envelope and meta for every response, and only an
+    opted-in response reaches here, so a response without the opt-in is never touched.
+
+    ("ready", meta): an exact dict envelope whose keys are plain, with its meta an exact dict of plain keys
+    (upstream reserved fields removed in place) or, when absent or None, a new empty one.
+    ("replaced", meta): the meta carries a reserved field name but cannot be edited in place without
+    application code (a key with its own comparison, or a dict subclass): it is replaced by a new empty meta, so
+    no stale receipt field is ever delivered; the response is refused (status only).
+    ("unchanged", None): anything else; no reserved field is reachable without application code, and the
+    response is delivered exactly as it is, with neither status nor receipt (ZQ-26 B)."""
+    if type(result) is not dict or not _plain_keys(result):
+        return "unchanged", None
     meta = dict.get(result, "meta")
-    if meta is not None and not _safe_mapping(meta):
-        return None
-    out = dict(result)
-    out["meta"] = {k: v for k, v in dict.items(meta)
-                   if not (type(k) is str and k in _RESERVED_META)} if meta is not None else {}
-    return out, out["meta"]
-
-
-def _with_meta(result: Any, extra: Mapping[str, Any]) -> Any:
-    """The response with the producer's own receipt fields only: every upstream receipt field removed first. A
-    response receipt metadata cannot be attached to safely is returned unchanged."""
-    target = _meta_target(result)
-    if target is None:
-        _count("status:meta_unsafe")
-        return result
-    out, meta = target
-    meta.update(extra)
-    return out
+    if meta is None:
+        meta = {}
+        result["meta"] = meta
+        return "ready", meta
+    tm = type(meta)
+    if tm is dict and _plain_keys(meta):
+        for name in _RESERVED_META:
+            dict.pop(meta, name, None)
+        return "ready", meta
+    if tm is dict or _subtype(tm, dict):
+        for key in dict.__iter__(meta):         # the dict's own iteration: no override runs
+            if _reserved_text(key):
+                fresh: Dict[Any, Any] = {}
+                result["meta"] = fresh
+                return "replaced", fresh
+    return "unchanged", None
 
 
 def with_status(result: Any, status: str) -> Any:
-    """The response unchanged except its receipt fields: meta.producer_receipt_status only (an opted-in request
-    without a receipt; an upstream producer_receipt is removed)."""
+    """The response with its receipt fields replaced by meta.producer_receipt_status only (an opted-in request
+    without a receipt: an upstream producer_receipt is removed); see _prepare_meta for what cannot be edited."""
     _count("status:" + str(status).split(":", 1)[0])
     try:
-        return _with_meta(result, {META_STATUS: status})
-    except Exception as exc:  # pragma: no cover - _meta_target admits only exact dicts of scalar keys
+        state, meta = _prepare_meta(result)
+        if meta is None:
+            _count("status:meta_unchanged")
+            return result
+        meta[META_STATUS] = status if state == "ready" else STATUS_META_UNSAFE
+    except Exception as exc:  # pragma: no cover - only built-in dict operations on plain keys run above
         _count("status_failed:" + _fail_class(exc))
-        return result
+    return result
 
 
 class ReceiptOversize(Exception):
@@ -4499,31 +4530,43 @@ def finish(result: Any, session: Session) -> Any:
     if not session.ready:
         return with_status(result, session.status)
     # The receipt describes the envelope as delivered without receipt fields (strip_receipt): upstream ones are
-    # removed before its output digest is taken, and the producer's own are attached to that same copy.
-    target = _meta_target(result)
-    if target is None:
-        _count("status:meta_unsafe")
+    # removed in place before its output digest is taken, and the producer's own are attached in place after.
+    try:
+        state, meta = _prepare_meta(result)
+    except Exception as exc:  # pragma: no cover - only built-in dict operations on plain keys run there
+        state, meta = "unchanged", None
+        _count("status_failed:" + _fail_class(exc))
+    if state != "ready" or meta is None:
+        _count("status:meta_" + state)
         if collector is not None:
             collector.clear()
+        if meta is not None:
+            meta[META_STATUS] = STATUS_META_UNSAFE
         return result
-    stripped, meta = target
     session.finish_started_ns = _mono_ns()
     try:
-        receipt = build_receipt(stripped, session)
+        receipt = build_receipt(result, session)
         if session.added_response_bytes > MAX_RECEIPT_BYTES:
-            return with_status(stripped, STATUS_OVERSIZE)
+            _count("status:" + STATUS_OVERSIZE)
+            meta[META_STATUS] = STATUS_OVERSIZE
+            return result
         _count("status:ok")
-        meta.update({META_RECEIPT: receipt, META_STATUS: STATUS_OK})
-        return stripped
+        meta[META_RECEIPT] = receipt
+        meta[META_STATUS] = STATUS_OK
+        return result
     except ReceiptOversize:
-        return with_status(stripped, STATUS_OVERSIZE)
+        _count("status:" + STATUS_OVERSIZE)
+        meta[META_STATUS] = STATUS_OVERSIZE
+        return result
     except Exception as exc:
         cls = _fail_class(exc)
         try:
             logger.warning("[producer_receipt v%s] receipt not built: %s", __version__, cls)
         except Exception:  # pragma: no cover
             pass
-        return with_status(stripped, "failed:" + cls)
+        _count("status:failed")
+        meta[META_STATUS] = "failed:" + cls
+        return result
 
 
 # --------------------------------------------------------------------------
@@ -4907,8 +4950,7 @@ def _short_name(value: Any, strip: bool = True) -> Optional[str]:
     return core
 
 
-_NAME_SCAN_ITEMS = 256     # structured provider or dispatch information: keys and values read, at most
-_NAME_SCAN_DEPTH = 4
+_SCAN_END = object()
 
 
 def _numpy_numeric(tv: Any) -> bool:
@@ -4918,45 +4960,54 @@ def _numpy_numeric(tv: Any) -> bool:
         and (_subtype(tv, np.number) or tv is getattr(np, "bool_", None))
 
 
+def _mapping_parts(value: Dict[Any, Any]) -> Iterator[Any]:
+    for key, item in dict.items(value):
+        yield key
+        yield item
+
+
 def _names_fallback(value: Any, names: frozenset, strip: bool, lower: bool) -> Optional[bool]:
     """Whether a provider or dispatch value names one of the fixed fallback `names`: True or False, or None when
-    it cannot be read without application code or within bounds (classification then refuses the row).
+    it cannot be read without application code or within the evidence limits (classification then refuses the
+    row).
 
     Text (a subclass read through str's own operations only, _short_name) is its exact text, stripped and
     lowered when asked. A built-in scalar (None, bool, int, float, NumPy's own numeric scalars) names none and is
     never converted. Structured information in exact built-in containers (dict, list, tuple) names a fallback
-    when any text in it, key or value, does: one bounded pass (_NAME_SCAN_ITEMS keys and values,
-    _NAME_SCAN_DEPTH levels), nothing converted or compared through application code. Anything else (an
-    application object, bytes, a set, a Decimal) is unsupported. Whether the published value is the one the
-    evidence recorded is decided separately (identity fields): this only reads the explicit fallback label."""
-    budget = [_NAME_SCAN_ITEMS]
-
-    def scan(v: Any, depth: int) -> Optional[bool]:
-        tv = type(v)
-        if v is None or tv is bool or tv is int or tv is float or _numpy_numeric(tv):
-            return False
-        if tv is str or _subtype(tv, str):
-            name = _short_name(v, strip)
-            if name is None:
+    when any text in it, key or value, does. It is read in one pass, without recursion, within the scorer
+    capture's own limits (the published row is the scorer's input record): nesting of at most MAX_ENCODE_DEPTH
+    containers, and at most MAX_RECORD_RAW_BYTES keys and values (each costs at least one byte of a kept
+    record). A value past them could not be held by a kept evidence record, so no row carrying it can verify
+    anyway. Anything else (an application object, bytes, a set, a Decimal) is unsupported."""
+    budget = MAX_RECORD_RAW_BYTES
+    stack: List[Iterator[Any]] = [iter((value,))]
+    try:
+        while stack:
+            element = next(stack[-1], _SCAN_END)
+            if element is _SCAN_END:
+                stack.pop()
+                continue
+            budget -= 1
+            if budget < 0:
                 return None
-            return (str.lower(name) if lower else name) in names
-        if tv is not dict and tv is not list and tv is not tuple:
-            return None
-        if depth >= _NAME_SCAN_DEPTH:
-            return None
-        parts = dict.items(v) if tv is dict else (v if tv is list else v)
-        for part in parts:
-            elements = part if tv is dict else (part,)
-            for element in elements:
-                budget[0] -= 1
-                if budget[0] < 0:
+            tv = type(element)
+            if element is None or tv is bool or tv is int or tv is float or _numpy_numeric(tv):
+                continue
+            if tv is str or _subtype(tv, str):
+                name = _short_name(element, strip)
+                if name is None:
                     return None
-                found = scan(element, depth + 1)
-                if found is None or found:
-                    return found
-        return False
-
-    return scan(value, 0)
+                if (str.lower(name) if lower else name) in names:
+                    return True
+                continue
+            if tv is not dict and tv is not list and tv is not tuple:
+                return None
+            if len(stack) > MAX_ENCODE_DEPTH:
+                return None
+            stack.append(_mapping_parts(element) if tv is dict else iter(element))
+    except Exception:       # a container changed while read: refused, never guessed
+        return None
+    return False
 
 
 def _exact_name(value: Any) -> Optional[str]:
