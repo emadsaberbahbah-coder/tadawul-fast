@@ -131,6 +131,47 @@ def test_z3_a_pick_not_ordered_or_already_held_reads_as_in_a():
         assert got[("BBB.US", "2026-11-03")] == "not ordered: CHECK - no price"
 
 
+def test_z3_an_order_is_decided_before_the_open_not_by_another_fill():
+    """ChatGPT's review of c62327a5: the first order fills during the session or not at all, the second at the open. The
+    second must read the same either way: the first one's later low is not known at the open."""
+    def second(low, **kw):
+        day = SESSIONS[1]
+        prices = {"AAA.US": {d: bar(103, 104, low if d == day else 102, 103) for d in SESSIONS}}
+        o = _run([_order("AAA.US"), _order("BBB.US")], prices, **kw)["R"]["orders"]
+        got = {x["symbol"]: x for x in o}
+        return got["AAA.US"]["fill"], (got["BBB.US"]["fill"], got["BBB.US"].get("wait"), got["BBB.US"]["shares"])
+    for kw in (dict(floor=85.0), dict(floor=0.0), dict(floor=81.0)):               # the cash of one ticket, of ten, of two short
+        touched, untouched = second(100.0, **kw), second(102.0, **kw)
+        assert touched[0] == 101.0 and untouched[0] is None, kw
+        assert touched[1] == untouched[1], kw
+    assert second(102.0, floor=85.0)[1] == (None, "cash", 0)                       # its cash was kept for the first order
+    # the ninth place: eight names held, two orders for one place left
+    names = ["N%02d.US" % i for i in range(8)]
+    later = [_order(x, plan=SESSIONS[3].isoformat()) for x in ("AAA.US", "BBB.US")]
+    for low in (100.0, 102.0):
+        prices = {"AAA.US": {d: bar(103, 104, low, 103) for d in SESSIONS}}
+        r = {o["symbol"]: o for o in _run([_order(x) for x in names] + later, prices, floor=0.0)["R"]["orders"]}
+        assert r["BBB.US"]["wait"] == "names" and (r["AAA.US"]["fill"] is None) is (low == 102.0)
+
+
+def test_z3_a_sale_at_the_same_open_does_not_pay_or_make_room():
+    gap = {"AAA.US": {d: bar(100, 101, 99, 100) for d in SESSIONS}}
+    gap["AAA.US"][SESSIONS[3]] = bar(90, 91, 89, 90)                               # opens under its stop: sold at the open
+    again = _order("BBB.US", plan=SESSIONS[3].isoformat())
+    r = {o["symbol"]: o for o in _run([_order("AAA.US"), again], gap, floor=85.0)["R"]["orders"]}
+    assert r["AAA.US"]["exit"] == 90 and r["BBB.US"]["wait"] == "cash"
+    back = _order("AAA.US", plan=SESSIONS[3].isoformat())
+    r = _run([_order("AAA.US"), back], gap)["R"]["orders"]
+    assert [o["result"] for o in r if o["plan_date"] == back["plan_date"]] == ["not bought: already held in this arm"]
+
+
+def test_z3_one_order_a_name_a_session():
+    twice = [_order("AAA.US", plan="2026-10-31"), _order("AAA.US", plan="2026-11-01")]   # a weekend's two plans
+    r = _run(twice)["R"]["orders"]
+    assert sorted(o["result"] for o in r)[0].startswith("filled at the open")
+    assert any(o["result"] == "not bought: already ordered in this arm for the session" for o in r)
+
+
 # ----------------------------------------------------------------------------- Z4
 def test_z4_nine_names_at_most_and_a_sale_makes_room():
     names = ["N%02d.US" % i for i in range(11)]

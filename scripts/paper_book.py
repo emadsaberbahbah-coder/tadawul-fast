@@ -14,7 +14,8 @@ v1.9.0 (2026-12-22) - [SIZE] THE PLAN'S PICKS AT 10 % OF THE ARM EACH: ARMS P, Q
        SIZE_TARGET_PCT (10) % of the arm's value, in whole shares, SIZE_MAX_NAMES (9) names at most. A pick waits when
        whole shares or the arm's cash leave its ticket under SIZE_MIN_PCT (9) %, or when the loss at its stop - from
        the limit, both commissions counted - is over the arm's ceiling: 1.00 % (P), 1.25 % (Q), none (R, the owner's
-       rule as said). The plan's half size in a falling shock is not applied. Two sections: the whole book (its
+       rule as said). A session's orders are decided before its open, in the plan's order; each keeps its place among
+       the names and its cash at the limit whether or not it fills. The plan's half size in a falling shock is not applied. Two sections: the whole book (its
        outcomes were known when the arms were defined: a description), and the plans from SIZE_FROM (23 Dec 2026),
        fixed before the first of them. A table of what the size did (tickets, loss at the stop, names held, share
        invested, commission) and the picks each arm left out with A's result for the same pick.
@@ -758,6 +759,36 @@ def size_order(limit: float, stop: float, fx: float, value: float, names: int, f
     return n, "", ""
 
 
+def place_sized(due: Sequence[Dict[str, Any]], held: Sequence[str], value: float, cash: float, floor_pct: float,
+                fee_of: Callable[[float], float], ceiling: Optional[float]) -> None:
+    """1.9.0 [SIZE]: the session's orders of a size arm, decided in the plan's order on what is known before the open: the
+    names held, the arm's value and its cash at the last close. Each order placed keeps its place among the names and
+    its cash at the limit, with its commission, whether it fills or not - so no order depends on when, or whether, an
+    other one filled that day (ChatGPT's review of c62327a5). Sets the shares, or the result and why the pick waits."""
+    names, room = len(set(held)), cash - value * floor_pct / 100.0
+    taken = set(held)
+    for r in due:
+        if r["symbol"] in taken:
+            r["result"] = "not bought: already held in this arm" if r["symbol"] in held else (
+                "not bought: already ordered in this arm for the session")
+            continue
+        fx = FX.get(r["ccy"], 3.75)
+        n, wait, words = size_order(r["limit"], r["stop"], fx, value, names, fee_of, ceiling)
+        r["qty"] = n
+        if not wait:
+            while n >= 1 and n * r["limit"] * fx + fee_of(n) > room + 1e-9:
+                n -= 1
+            if n * r["limit"] * fx < value * SIZE_MIN_PCT / 100.0:
+                wait, words = "cash", "the arm's cash over its floor does not pay a ticket of %g %%" % SIZE_MIN_PCT
+        if wait:
+            r.update(wait=wait, result="waits: " + words)
+            continue
+        r["qty"] = n
+        names += 1
+        taken.add(r["symbol"])
+        room -= n * r["limit"] * fx + fee_of(n)
+
+
 def stop_loss_pct(n: float, limit: float, stop: float, fx: float, value: float, fee_of: Callable[[float], float]) -> float:
     """1.9.0 [SIZE] PURE: what n shares bought at the limit and sold at the stop lose, both commissions counted, in % of
     the arm's value. A gap under the stop loses more."""
@@ -822,6 +853,9 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
             # Codex P2 on #1119: the session in its order - a gap under a stop at the open, then the opening buys,
             # then the stops during the session and the horizon at the close; only cash already there pays a buy
             before = list(open_pos)
+            if arm in SIZE_ARMS:                          # 1.9.0 [SIZE]: on what is known before the open
+                place_sized([r for r in pending if r["session"] == s], [p["symbol"] for p in before],
+                            values[max(values)] if values else capital, cash, floor_pct, fee_of, SIZE_LOSS_PCT[arm])
             for p in before:
                 p["bar"] = bars.bar(p["symbol"], s)
                 if p["bar"] is not None and p["bar"][5] != p["basis"]:
@@ -874,18 +908,13 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                         idx["buys"] += 1
             for r in due:
                 pending.remove(r)
+                if arm in SIZE_ARMS and r["result"]:      # 1.9.0 [SIZE]: decided before the open (place_sized)
+                    done.append(r)
+                    continue
                 if any(p["symbol"] == r["symbol"] for p in open_pos):
                     r["result"] = "not bought: already held in this arm"
                     done.append(r)
                     continue
-                if arm in SIZE_ARMS:                      # 1.9.0 [SIZE]: the arm's own shares, or why the pick waits
-                    n, wait, words = size_order(r["limit"], r["stop"], FX.get(r["ccy"], 3.75), nav_prev, len(open_pos),
-                                                fee_of, SIZE_LOSS_PCT[arm])
-                    r["qty"] = n
-                    if wait:
-                        r.update(wait=wait, result="waits: " + words)
-                        done.append(r)
-                        continue
                 bar = bars.bar(r["symbol"], s)
                 if bar is None:
                     r["result"] = "not bought: no price bar for the session"
@@ -902,11 +931,6 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 shares = min(r["qty"], int(max(0.0, room - fee_of(1)) // (px * fx)))
                 while shares >= 1 and shares * px * fx + fee_of(shares) > room + 1e-9:
                     shares -= 1
-                if arm in SIZE_ARMS and shares * r["limit"] * fx < nav_prev * SIZE_MIN_PCT / 100.0:       # 1.9.0 [SIZE]
-                    r.update(wait="cash", result="waits: the arm's cash over its floor does not pay a ticket of %g %%"
-                             % SIZE_MIN_PCT)
-                    done.append(r)
-                    continue
                 if shares < 1:
                     r["result"] = "not bought: the arm's cash is under its floor"
                     done.append(r)

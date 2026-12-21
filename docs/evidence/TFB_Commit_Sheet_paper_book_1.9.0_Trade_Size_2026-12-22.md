@@ -19,6 +19,7 @@ ChatGPT's review of the proposal the same night: accept as an observe-only exper
 
 - P, Q and R place A's own orders: the same names, days, limits, stops, exits, cash floor, commission and dividends.
 - Whole shares at the limit. A pick waits when its ticket would be under 9 %, when the arm holds nine names, when the cash over the floor does not pay 9 %, or, in P and Q, when the loss at the stop is over the ceiling (from the limit, both commissions counted).
+- A session's orders are decided before its open, in the plan's order, from the names held, the value and the cash at the last close. Each order placed keeps its place among the nine names and its cash at the limit whether or not it fills. ChatGPT's review of the first version (c62327a5) found that an order filled later in the day could take the place or the cash of one filled at the open.
 - The plan's half size in a falling shock is not applied.
 - Two sections on the Paper_Book page: the whole book, and the plans from 23 Dec 2026. A table shows what the size did; a second one lists each pick an arm left out beside A's result for the same pick.
 
