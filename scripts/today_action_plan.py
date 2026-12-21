@@ -1468,7 +1468,9 @@ def read_qualified(values: Sequence[Sequence[Any]]) -> Dict[str, Any]:
 def agree_blocks(d: Dict[str, Any]) -> Dict[str, str]:
     """{SYMBOL: '' when this page buys the pick today, else why it does not}, for every pick of the plan. By the same
     tests the page's own steps and final decisions use: not a holding, nothing to verify, a whole ticket, OPEN, and
-    cash that was read and covers it. Cash that could not be checked is a reason, never a pass."""
+    cash that was read and covers it. Cash that could not be checked, or a ticket whose cost is not known, is a
+    reason, never a pass. Holdings are read from the Exit Plan's own rows, so TFB_TAP_FINAL=off changes nothing here."""
+    held = {h["symbol"]: text(h.get("action")) or "HOLD" for h in d.get("holdings") or []}
     final = {r["symbol"]: r for r in d.get("final") or []}
     unread = text(d.get("funding_reason")) or ("" if d.get("cash") is not None else "the cash at the broker was not read")
     out: Dict[str, str] = {}
@@ -1476,13 +1478,15 @@ def agree_blocks(d: Dict[str, Any]) -> Dict[str, str]:
         f = final.get(p["symbol"]) or {}
         dec = f.get("decision", "")
         out[p["symbol"]] = (
-            "already in the portfolio: the final decision is %s (%s)" % (dec, f.get("rule") or "Exit Plan")
-            if f.get("held") or dec in ("HOLD", "SELL") else
+            "already in the portfolio: %s" % ("the final decision is %s (%s)" % (dec, f.get("rule") or "Exit Plan") if dec
+                                              else "the Exit Plan says %s" % held[p["symbol"]])
+            if p["symbol"] in held or f.get("held") or dec in ("HOLD", "SELL") else
             text(p.get("review_reason")) or ("no cash is left for it today" if p.get("unfunded") else "")
             or (ticket_problem(p) if p.get("status") == "OPEN" else "")
             or (" - ".join(x for x in (p.get("status") or "not open", text(p.get("reason"))) if x)
                 if p.get("status") != "OPEN" else "")
             or ("the cash for it is not verified: " + unread if unread else "")
+            or ("the cost of its ticket is not known" if commit_cost(p) is None else "")
             or (("the final decision is %s" % dec if dec else "it has no final decision") if final and dec != "BUY" else ""))
     return out
 

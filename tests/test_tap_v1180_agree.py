@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from scripts import today_action_plan as tap
-from tests.test_today_action_plan import LEDGER, NOW, T10, Sheet, _env, aligned_book, ib_capture, ib_order, lrow, plan_capture  # noqa: F401
+from tests.test_today_action_plan import EXIT, LEDGER, NOW, T10, Sheet, _env, aligned_book, ib_capture, ib_order, lrow, plan_capture  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[1]
 DAY = "2026-11-12"
@@ -234,7 +234,12 @@ def test_a3_only_a_whole_funded_verified_ticket_is_a_buy():
     final = lambda **r: [{"symbol": "ZQA.US", **r}]                                                         # noqa: E731
     assert read(final=final(decision="BUY")) == "" and read(final=final(decision="WATCH")) == "the final decision is WATCH"
     assert read(final=[{"symbol": "ZQB.US", "decision": "BUY"}]) == "it has no final decision"
-    # a holding is named as one, not by its plan status
+    # a ledger row without a currency and an allocation has no cost to check (review of def75d6e)
+    assert read(dict(good, ccy="", alloc=None)) == "the cost of its ticket is not known"
+    # a holding is named as one, not by its plan status, with the final decisions on or off
+    for action in ("SELL HALF", "RAISE STOP", "HOLD"):
+        assert read(holdings=[{"symbol": "ZQA.US", "action": action}]) == (
+            "already in the portfolio: the Exit Plan says %s" % action)
     assert read(final=final(decision="HOLD", rule="Exit Plan", held=True)) == (
         "already in the portfolio: the final decision is HOLD (Exit Plan)")
 
@@ -302,6 +307,23 @@ def test_a4_the_table_never_contradicts_the_final_decision(monkeypatch):
     other = ib_order("Buy 5 ZQZ", "MARKET", "BUY", "Market, DAY", 5)
     row, _final = _row_and_final(_ledger(), ib_capture(orders=order + [other], cash=10.0))
     assert row[1] == "pick, not bought" and row[4] == "STRONG REASON" and "not verified" in row[6]
+
+
+@pytest.mark.parametrize("final", ["on", "off"])
+def test_a4_a_holding_is_never_an_agreement_to_buy(monkeypatch, final):
+    """Review of def75d6e: with TFB_TAP_FINAL=off a pick that the Exit Plan already holds, with a half to sell or a
+    stop to raise, read BUY / AGREE."""
+    monkeypatch.setenv("TFB_TAP_FINAL", final)
+    held = {r[0]: r[13] for r in EXIT if len(r) > 13 and r[0].endswith(".US")}
+    acts = {a: s for s, a in held.items() if a not in ("HOLD", "NO RULE")}
+    assert acts                                                                  # the shared page has such holdings
+    for action, sym in acts.items():
+        ledger = LEDGER + [lrow(DAY, "PICK", 5, sym, "OPEN")]
+        book = aligned_book(Top_10_Investments=Sheet(_t10((sym, ""))), _Daily_Plan=Sheet(ledger))
+        assert tap.run_once(False, book=book, now=NOW, capture=plan_capture()) == 0
+        row = next(r for r in _cut(book.tabs["Today_Action_Plan"].values)[0] if r[0] == sym)
+        assert (row[1], row[4]) == ("pick, not bought", "STRONG REASON"), action
+        assert row[6].startswith("this plan: already in the portfolio: the "), action
 
 
 def test_a4_a_main_page_that_was_not_read_is_said_when_the_plan_has_no_pick():
