@@ -4470,63 +4470,89 @@ def _can_insert(value: Dict[Any, Any], names: Tuple[str, ...], fresh: bool = Fal
             return False
         if type(key) is not str:
             unicode_keys = False
+    used = dict.__len__(value) + 1       # unknown history: the second insertion may be the one that grows it
     if fresh:
         free = _free_slots(value)
-        if free is not None and free >= len(names):
-            return True
-    return _growth_bytes(dict.__len__(value) + 1, unicode_keys) <= MAX_META_GROWTH_BYTES
+        if free is not None:
+            if free >= len(names):
+                return True
+            used = dict.__len__(value) + free    # known room: the table grows when that room is used up
+    return _growth_bytes(used, unicode_keys) <= MAX_META_GROWTH_BYTES
 
 
-_PROJECTION: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars.ContextVar(
+class _ProjectionState:
+    """One opted-in request's projection scope: the task that owns it, whether it is open, and the one meta the
+    route last built for the response (the only object it keeps)."""
+    __slots__ = ("owner", "open", "meta")
+
+    def __init__(self, owner: Any) -> None:
+        self.owner = owner
+        self.open = True
+        self.meta: Any = None
+
+
+_PROJECTION: "contextvars.ContextVar[Optional[_ProjectionState]]" = contextvars.ContextVar(
     "tfb_producer_receipt_projection", default=None)
-MAX_FRESH_METAS = 8
+
+
+def _current_task() -> Any:
+    try:
+        return asyncio.current_task()
+    except RuntimeError:        # no running loop: synchronous callers share the "no task" owner
+        return None
 
 
 def begin_projection() -> Any:
-    """[route] Open an opted-in request's projection scope (ready or not): its envelope's meta leaves upstream
-    receipt fields out (without_reserved), and the metas the route builds fresh are noted (note_fresh_meta)."""
-    return _PROJECTION.set([])
+    """[route] Open an opted-in request's projection scope (ready or not), owned by the current task: its
+    envelope's meta leaves upstream receipt fields out (reserved_name, applied by the route inside the meta's own
+    JSON projection), and the meta the route builds for the response is noted (note_fresh_meta)."""
+    state = _ProjectionState(_current_task())
+    return _PROJECTION.set(state), state
 
 
 def end_projection(token: Any) -> None:
+    """[route] Close the scope: closed and emptied first, so a task that inherited the context keeps no metadata
+    and never filters again; then the context is reset."""
+    context_token, state = token
+    state.open = False
+    state.meta = None
     try:
-        _PROJECTION.reset(token)
+        _PROJECTION.reset(context_token)
     except Exception:  # pragma: no cover - a token from another context
         _PROJECTION.set(None)
 
 
+def _active_projection() -> Optional[_ProjectionState]:
+    state = _PROJECTION.get()
+    if state is None or not state.open or state.owner is not _current_task():
+        return None
+    return state
+
+
 def projecting() -> bool:
-    """Whether an opted-in request's projection scope is open in this context."""
-    return _PROJECTION.get() is not None
+    """Whether an open projection scope is owned by the current task (False in any other task, even one that
+    inherited the context, and after the scope is closed)."""
+    return _active_projection() is not None
 
 
-def without_reserved(meta: Any) -> Any:
-    """[route] The meta an opted-in envelope carries: `meta` itself unless a key carries a reserved receipt field
-    name (text compared through str's own operations over the dict's own iteration), else a new dict of the other
-    entries in order. A reserved key is never hashed, compared or converted; the other keys are inserted as the
-    route's own projection (_json_safe) inserts them on every path. Anything but a dict is returned as it is."""
-    tm = type(meta)
-    if tm is not dict and not _subtype(tm, dict):
-        return meta
-    for key in dict.__iter__(meta):
-        if _reserved_text(key):
-            break
-    else:
-        return meta
-    return {k: v for k, v in dict.items(meta) if not _reserved_text(k)}
+def reserved_name(text: Any) -> bool:
+    """[route] Whether a published meta key (its text after the projection's own str()) names a reserved receipt
+    field; compared through str's own operations, so the text's own methods never run."""
+    return _reserved_text(text)
 
 
 def note_fresh_meta(meta: Any) -> None:
-    """[route] Record a meta dict the route has just built by insertion only (no entry ever removed), so that its
-    free capacity can be read from its size (_free_slots). Held only while the projection scope is open."""
-    held = _PROJECTION.get()
-    if held is not None and type(meta) is dict and len(held) < MAX_FRESH_METAS:
-        held.append(meta)
+    """[route] Record the meta dict the route has just built for the response by insertion only (no entry ever
+    removed), so that its free capacity can be read from its size (_free_slots). Only the latest is kept, and
+    only while the owning task's scope is open."""
+    state = _active_projection()
+    if state is not None and type(meta) is dict:
+        state.meta = meta
 
 
 def _fresh(meta: Any) -> bool:
-    held = _PROJECTION.get()
-    return held is not None and any(m is meta for m in held)
+    state = _active_projection()
+    return state is not None and state.meta is meta
 
 
 def _free_slots(value: Dict[Any, Any]) -> Optional[int]:

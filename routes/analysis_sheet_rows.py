@@ -2454,21 +2454,16 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
         **({"route_coherence": _rc_meta} if _rc_meta is not None else {}),
         **(meta or {}),
     }
-    # [V6-RECEIPT] an opted-in request (its projection scope open): upstream receipt fields are left out here, in
-    # the projection that copies the meta anyway, so none reaches the receipt or the client; the reserved key is
-    # never hashed or compared. A legacy request: exactly as before.
+    # [V6-RECEIPT] an opted-in request (its projection scope open in this task): the meta's own JSON projection
+    # below leaves out every entry whose published key text names a reserved receipt field, so none reaches the
+    # receipt or the client. A legacy request: exactly as before.
     projecting = False
     if _producer_receipt is not None:
         try:
             projecting = bool(_producer_receipt.projecting())
         except Exception:
             projecting = False
-    if projecting:
-        try:
-            meta_block = _producer_receipt.without_reserved(meta_block)
-        except Exception:     # a dict's own iteration only, so not expected: the meta is kept, no receipt verifies
-            _receipt_poison(None)
-    envelope = _json_safe({
+    body = {
         "status": status_out,
         "page": page,
         "sheet": page,
@@ -2498,13 +2493,24 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
         "error": error_out,
         "version": ANALYSIS_SHEET_ROWS_VERSION,
         "request_id": request_id,
-        "meta": meta_block,
-    })
-    if projecting and isinstance(envelope, dict):
-        try:
-            _producer_receipt.note_fresh_meta(envelope.get("meta"))   # built by insertion only, for this response
-        except Exception:
-            pass
+    }
+    if not projecting:
+        body["meta"] = meta_block
+        return _json_safe(body)
+    envelope = _json_safe(body)
+    # The same projection _json_safe gives the meta (one str() per key, the value projected, the published key
+    # inserted, in order), with reserved published names left out: one pass, no intermediate copy.
+    projected: Dict[str, Any] = {}
+    for key, value in meta_block.items():
+        published = str(key)
+        if _producer_receipt.reserved_name(published):
+            continue
+        projected[published] = _json_safe(value)
+    envelope["meta"] = projected
+    try:
+        _producer_receipt.note_fresh_meta(projected)     # built by insertion only, for this response
+    except Exception:
+        pass
     return envelope
 
 

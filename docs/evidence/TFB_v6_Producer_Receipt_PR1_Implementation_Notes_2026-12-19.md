@@ -765,3 +765,16 @@ ChatGPT found the dispatch finding resolved (14 more dispatch checks passed). Lo
 | 2 | P1-2: the worst-case growth estimate refused fresh metadata that had room for both fields (A) | The route notes each meta it builds by insertion only (the `_json_safe` envelope meta and the compact copy; `note_fresh_meta`, held only while the projection scope is open). For such a meta `_free_slots` reads the table from the dict's own size (CPython's layout: an 80-byte object and keys header, a 1, 2 or 4-byte index per slot, two thirds of the slots as 16 or 24-byte entries) and, with no entry ever removed, its free room; when the two fields fit, nothing is allocated and they are attached at any size. Any other meta, whose allocation history is unknown, keeps the 4 MiB worst-case guard, which also applies to a fresh meta whose table is full |
 
 No merge, deployment or activation follows from this revision.
+
+## 45. Revision after ChatGPT's review of `3eeaccb7` (HOLD, four P1 findings), under ZQ-26
+
+ChatGPT found the earlier cases resolved and four new findings in the projection of section 44. Locally, M1 passed on `3eeaccb7` (20 min). Its regression file for this review was transferred unchanged and is added as `tests/test_v6_receipt_review_3eeaccb7.py` (SHA-256 `3d218e2f…e9a46126`, 45 tests). On `3eeaccb7`, 30 of the 45 cases failed; all 45 pass on this head. Claude's `tests/test_v6_receipt_e39159f6_regressions.py` is revised (33 tests). Each fix was written independently.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: filtering raw keys in an intermediate dict rehashed unrelated application keys (a published diagnostic changed), and raw key text disagreed with the published name in both directions (C) | The filter is part of the meta's own JSON projection. For an opted-in request `_payload_envelope` projects the envelope without its meta through `_json_safe`, then projects the meta in the same single pass `_json_safe` makes (one `str()` per key, the value projected, the published key inserted, in order) and leaves out an entry whose published key text names a reserved field (`producer_receipt.reserved_name`, `str`'s own comparison). No raw key is re-inserted anywhere, so no application hash runs that the legacy projection does not run; a legacy request takes exactly the previous path. `without_reserved` is removed |
+| 2 | P1-2: that intermediate copy reached 11.5 MB at 175,000 entries (M1) | Gone with item 1: the projected meta is the only meta dict built, as on the legacy path |
+| 3 | P1-3: a task that inherited the request's context kept the projection list and the response meta (9.5 MB) and filtered later headerless requests (C) | The scope is a small state object: its owning task, an open flag and only the latest meta noted. `projecting()` is true only in the owning task while the scope is open. `end_projection` closes it and drops the meta before resetting the context, so an inheriting task holds nothing and never filters |
+| 4 | P1-4: at exactly 87,381 entries a fresh meta was refused because the growth tier was computed from `len + 1` (A) | For a fresh meta with a known table the tier is computed from `len + free` (the entries when its room runs out); a meta of unknown history keeps `len + 1` |
+
+No merge, deployment or activation follows from this revision.

@@ -118,24 +118,65 @@ def test_exact_reserved_field_beside_a_comparing_key_never_survives():
     assert calls == []
 
 
-def test_projection_leaves_reserved_names_out():
-    calls = []
-    meta = {"ordinary": "kept", trap_key(calls, pr.META_RECEIPT): "stale", pr.META_STATUS: "ok", "last": 1}
-    calls.clear()
-    out = pr.without_reserved(meta)
-    assert out == {"ordinary": "kept", "last": 1} and list(out) == ["ordinary", "last"]
-    assert calls == []
-    clean = {"ordinary": "kept"}
-    assert pr.without_reserved(clean) is clean
+def _route_envelope(meta):
+    import time
+
+    from routes import analysis_sheet_rows as route
+
+    return route._payload_envelope(page="ZQ_Page", route_family="instrument", headers=["Symbol"], keys=["symbol"],
+                                   row_objects=[], include_matrix=False, request_id="zq-req", started_at=time.time(),
+                                   mode="", status_out="success", error_out=None, meta=meta)
 
 
-def test_comparing_envelope_keys_leave_the_response_unchanged():
-    calls = []
-    result = envelope({"ordinary": "kept"})
-    result[trap_key(calls, "zq_extra")] = {}
-    calls.clear()
-    assert pr.with_status(result, pr.STATUS_DISABLED) is result
-    assert calls == []
+class Published:
+    """A key object whose published name (its str()) is chosen freely."""
+
+    def __init__(self, text):
+        self.text = text
+
+    def __str__(self):
+        return self.text
+
+
+def test_projection_classifies_published_names():
+    class Label(str):
+        def __str__(self):
+            return "zq_visible"
+
+    # published reserved from an ordinary object, ordinary from reserved raw text, and an exact reserved name
+    meta = {"ordinary": "kept", Published(pr.META_RECEIPT): "stale", Label(pr.META_RECEIPT): "shown",
+            pr.META_STATUS: "ok", "last": 1}
+    legacy = _route_envelope(dict(meta))["meta"]
+    assert legacy[pr.META_RECEIPT] == "stale" and legacy[pr.META_STATUS] == "ok" and legacy["zq_visible"] == "shown"
+    token = pr.begin_projection()
+    try:
+        assert pr.projecting()
+        out = _route_envelope(dict(meta))["meta"]
+        assert pr._fresh(out)
+    finally:
+        pr.end_projection(token)
+    assert pr.META_RECEIPT not in out and pr.META_STATUS not in out
+    assert out["ordinary"] == "kept" and out["zq_visible"] == "shown" and out["last"] == 1
+    assert not pr.projecting()
+
+
+def test_projection_owned_by_its_task_and_closed():
+    import asyncio
+
+    token = pr.begin_projection()
+    state = token[1]
+    seen = []
+    try:
+        pr.note_fresh_meta({"a": 1})
+
+        async def child():
+            seen.append(pr.projecting())
+
+        asyncio.run(child())
+    finally:
+        pr.end_projection(token)
+    assert seen == [False]                       # another task never filters, even inside the scope
+    assert state.open is False and state.meta is None
 
 
 @pytest.mark.parametrize("meta", ["text", ["a"]])
@@ -170,6 +211,7 @@ def test_meta_subclass_dict_edited_through_dict_itself():
 
 @pytest.mark.parametrize("entries,fresh,attached", [(87000, False, True), (90000, False, False),
                                                      (90000, True, True), (175000, True, True),
+                                                     (87381, False, False), (87381, True, True),
                                                      (174762, True, False)])
 def test_large_meta_in_place_within_the_growth_allowance(entries, fresh, attached):
     meta = {"k%d" % i: i for i in range(entries)}
