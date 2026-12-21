@@ -85,6 +85,7 @@ ROWS = [
     _row("BRAVO.SR", 50.0, 8.0, rel=80.0, sector="Financials"),
     _row("CHARLIE.SR", 20.0, 2.0, rel=72.0, sector="Utilities"),
 ]
+IMPORT_EVIDENCE = [ROWS]          # given the time of each test (conftest, refresh_observed)
 STOPS = {"ALPHA.SR": 10.0, "BRAVO.SR": 20.0, "CHARLIE.SR": 8.0}
 
 
