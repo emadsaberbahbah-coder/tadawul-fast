@@ -367,8 +367,7 @@ from datetime import date, datetime, time as dt_time, timezone
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from fastapi import APIRouter, Body, Header, HTTPException, Query, Request, status
-from fastapi.responses import StreamingResponse
+from fastapi import APIRouter, Body, Header, HTTPException, Query, Request, Response, status
 
 from core.secret_redaction import redact_text, safe_error_text
 
@@ -2411,7 +2410,8 @@ def _compact_market_objects(envelope: Mapping[str, Any]) -> Dict[str, Any]:
     projecting = False
     if _producer_receipt is not None:
         try:
-            projecting = bool(_producer_receipt.projecting())
+            # [V6-RECEIPT] a declined request is the legacy one from here on: nothing more is withheld
+            projecting = bool(_producer_receipt.projecting()) and not _producer_receipt.declined()
             if projecting:
                 # [V6-RECEIPT] the projection as published, keys as they are (not a delivered exact-text copy), so the
                 # assignment below compares and merges exactly as the legacy request's does
@@ -2427,12 +2427,12 @@ def _compact_market_objects(envelope: Mapping[str, Any]) -> Dict[str, Any]:
             meta, removed, clean = _producer_receipt.withhold_reserved(meta)
         except Exception:
             removed, clean = 0, False
-        if not clean:
-            _receipt_poison(None)
         try:
-            _producer_receipt.note_fresh_meta(meta, removed)    # built for this response; its history is known
-            if not clean:
-                _producer_receipt.note_withheld(meta)
+            if clean:
+                _producer_receipt.note_fresh_meta(meta, removed)    # built for this response; its history is known
+            else:
+                _receipt_poison(None)
+                _producer_receipt.note_declined()
         except Exception:
             pass
     return {
@@ -2540,11 +2540,11 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
         except Exception:
             pass
     if not clean:
-        # The reserved entries cannot be removed without an application key method: this request cannot verify,
-        # and they are withheld when the response is written (_withheld_response).
+        # The metadata cannot be withheld safely: the request declines (final). Its response is delivered exactly as
+        # the legacy request delivers it, with no producer field and the declined:meta status header.
         _receipt_poison(None)
         try:
-            _producer_receipt.note_withheld(projected)
+            _producer_receipt.note_declined()
         except Exception:
             pass
     envelope["meta"] = projected
@@ -2987,12 +2987,6 @@ async def _get_engine(request: Request) -> Tuple[Optional[Any], str]:
 
 async def _call_engine(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return await _maybe_await(fn(*args, **kwargs))
-
-
-def _withheld_response(result: Dict[str, Any], withheld: Dict[Any, Any]) -> Any:
-    """[V6-RECEIPT] A response whose meta still holds upstream receipt fields that could not be removed without an
-    application key method: written here, as the framework would write it, without those entries."""
-    return StreamingResponse(_producer_receipt.withheld_chunks(result, withheld), media_type="application/json")
 
 
 def _receipt_poison(collector: Any = None) -> None:
@@ -4113,7 +4107,7 @@ async def _analysis_sheet_rows_serve(*, request: Request, body: Dict[str, Any], 
             x_request_id=x_request_id,
             **({"auth_checked": True} if auth_checked else {}),
         )
-        if receipt_session is not None:
+        if receipt_session is not None and not _receipt_guard(None, _producer_receipt.declined):
             try:
                 _producer_receipt.check_before_compaction(receipt_session, result)
             except Exception:
@@ -4158,7 +4152,7 @@ async def _analysis_sheet_rows_serve(*, request: Request, body: Dict[str, Any], 
         return _compact_market_objects(fallback) if compact else fallback
 
 
-async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str]) -> Dict[str, Any]:
+async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str], response: Optional[Response] = None) -> Dict[str, Any]:
     start = time.time()
     request_id = _request_id(request, x_request_id)
     # v4.9.0 [COMPACT-SHAPE]: read the opt-in, then serve the body as before.
@@ -4185,9 +4179,16 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
     try:
         result = await _analysis_sheet_rows_opted_in(serve, request, raw_body, fallback_page, compact, mode,
                                                      include_matrix_q, merged_body, ask)
-        withheld = _receipt_guard(None, _producer_receipt.withheld_meta) if projection is not None else None
-        if withheld is not None and type(result) is dict:
-            return _withheld_response(result, withheld)
+        # Positive issuance: every authenticated opted-in response says what it carries (issued, declined:meta or
+        # the reason no receipt is attached) in one header, set through the framework's own response, whose
+        # typed body is delivered unchanged.
+        if response is not None:
+            outcome = _receipt_guard(None, _producer_receipt.receipt_outcome) if projection is not None else None
+            try:
+                response.headers[_producer_receipt.RECEIPT_STATUS_HEADER] = _producer_receipt.header_value(
+                    outcome or "failed:instrumentation")
+            except Exception:
+                pass
         return result
     finally:
         if projection is not None:
@@ -4277,6 +4278,7 @@ async def analysis_sheet_rows_get(
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
     x_request_id: Optional[str] = Header(default=None, alias="X-Request-ID"),
+    response: Response = None,  # type: ignore[assignment]  # [V6-RECEIPT] the framework's own response (status header)
 ) -> Dict[str, Any]:
     body: Dict[str, Any] = {}
     for k, v in {
@@ -4310,6 +4312,7 @@ async def analysis_sheet_rows_get(
         x_api_key=x_api_key,
         authorization=authorization,
         x_request_id=x_request_id,
+        response=response,
     )
 
 
@@ -4324,6 +4327,7 @@ async def analysis_sheet_rows(
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
     x_request_id: Optional[str] = Header(default=None, alias="X-Request-ID"),
+    response: Response = None,  # type: ignore[assignment]  # [V6-RECEIPT] the framework's own response (status header)
 ) -> Dict[str, Any]:
     return await _analysis_sheet_rows_impl(
         request=request,
@@ -4335,6 +4339,7 @@ async def analysis_sheet_rows(
         x_api_key=x_api_key,
         authorization=authorization,
         x_request_id=x_request_id,
+        response=response,
     )
 
 

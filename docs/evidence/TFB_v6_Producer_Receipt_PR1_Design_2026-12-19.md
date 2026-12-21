@@ -118,6 +118,23 @@ Recording them takes provider-level changes, so I propose a separate **PR1b** af
 - Any receipt error is caught. The response goes out without a receipt and with `producer_receipt_status = failed:<class>`. Nothing else changes, and no content is logged.
 - A receipt larger than 512 KiB is not sent; its status reads `oversize`.
 - A missing receipt, a failed signature or an invalid context means the sync records an unsuccessful transport (PR2), and qualification fails closed.
+- Positive issuance (ZQ-26 ruling of 21 Dec 2026; implementation notes, section 51). Every authenticated opted-in response carries exactly one `X-TFB-Producer-Receipt-Status` header:
+  - `issued`: a receipt is attached.
+  - `declined:meta`: the metadata could not be withheld safely, and the response is the legacy one with no producer field.
+  - Otherwise, the reason attached instead of a receipt (for example `disabled` or `failed:<class>`).
+  A response without the opt-in carries no such header.
+- Registered consumer rule, which PR2 must enforce before accepting any receipt. A receipt is recognized only when all of these hold:
+  - exactly one header reading `issued`;
+  - a verified signature;
+  - a matching request and context;
+  - replay checks;
+  - verification of the delivered-response digest;
+  - the existing qualification rules.
+
+  Responses are treated as follows:
+  - `declined:meta`: reject the receipt and ignore both `meta.producer_receipt` and `meta.producer_receipt_status`.
+  - Any other reason: reject the receipt.
+  - An opted-in response whose header is missing, malformed, duplicated or conflicting: invalid, so reject the receipt.
 
 ## 4. Out of scope for PR1
 

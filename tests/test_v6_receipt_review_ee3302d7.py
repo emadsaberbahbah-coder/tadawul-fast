@@ -16,8 +16,23 @@ if str(Path(__file__).parent) not in sys.path:
 from test_v6_receipt_b574e6be_regressions import Published, _counting_label
 from test_v6_receipt_review_e39159f6 import call, clean_env, peak_for, pr, proxy, receipts_on, t
 from test_v6_receipt_review_ee0da683 import request as wire_request
+from test_v6_receipt_review_32e49dda import headers as opt_in
 
 assert clean_env and receipts_on
+
+# v4 (edit authorized by ChatGPT's ZQ-26 ruling of 21 Dec 2026): an Enum member as a key, or kept keys sharing their
+# text, make the opted-in request decline: legacy delivery, exactly one declined:meta status header and no producer
+# field. Key expectations are legacy parity; business-value and memory assertions are unchanged; the writer's
+# stream test is measured through the route instead.
+
+
+def _reply(client, body, compact, index):
+    if compact:
+        body["response_shape"] = "market-objects.v1"
+    response = client.post("/v1/analysis/sheet-rows?include_matrix=true", json=body,
+                           headers=opt_in(body, index) if index else {})
+    assert response.status_code == 200
+    return response.headers.get_list(pr.RECEIPT_STATUS_HEADER), response.json()
 
 
 def duplicates():
@@ -63,14 +78,18 @@ def test_key(receipts_on, compact, stream, kind):
     app = FastAPI()
     app.include_router(t.route.router)
     names = []
+    statuses = []
     with TestClient(app) as client:
         for i in (0, 1, 2):
             reads.clear()
-            out = wire_request(client, body, compact, i)["meta"]
+            status, reply = _reply(client, body, compact, i)
+            out = reply["meta"]
+            statuses.append(status)
+            assert out.get(pr.META_STATUS) == "prior" and pr.META_RECEIPT not in out or kind == "reserved"
             names.append([k for k, v in out.items() if v == "business"])
+    assert statuses == [[], [pr.STATUS_DECLINED_META], [pr.STATUS_DECLINED_META]]
     assert names[0]
-    expected = [k for k in names[0] if k not in (pr.META_STATUS, pr.META_RECEIPT)]
-    assert names[1:] == [expected, expected]
+    assert names[1:] == [names[0], names[0]]
 
 
 @pytest.mark.parametrize("compact", [False, True])
@@ -122,7 +141,7 @@ def test_key_peak(receipts_on, compact, unit):
 
 
 @pytest.mark.parametrize("kind", ["text", "bytes", "key", "bytearray", "hook", "chain"])
-def test_stream_peak(kind):
+def test_stream_peak(receipts_on, kind):
     text = "x" * 4000000
 
     class Hook(str):
@@ -140,14 +159,13 @@ def test_stream_peak(kind):
         value = member(bytearray(text, "ascii"))
     elif kind == "bytes":
         value = member(text.encode())
-    label = _counting_label([], [False])
-    meta = {label("dup"): 1, label("dup"): 2, pr.META_STATUS: "prior"}
+    meta = {**duplicates(), pr.META_STATUS: "prior"}
     if kind == "key":
-        meta[member(text.encode())] = 7
+        meta[Published(member(text.encode()))] = 7
     else:
         meta["state"] = value
-
-    def consume():
-        assert sum(map(len, pr.withheld_chunks({"meta": meta}, meta))) > len(text)
-
-    assert peak_for(consume) <= 8 * 1024**2
+    body = proxy(receipts_on, "off", meta)
+    call(body, 1)
+    baseline = peak_for(lambda: t.engine_call(body, {}))
+    opted = peak_for(lambda: call(body, 2))
+    assert opted - baseline <= 8 * 1024**2, (baseline, opted)

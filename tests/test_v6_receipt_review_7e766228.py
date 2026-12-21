@@ -1,6 +1,5 @@
 """PR 1320, 7e766228. ZQ-26 HTTP parity and streaming memory."""
 import sys
-import tracemalloc
 from enum import Enum
 from pathlib import Path
 
@@ -12,8 +11,24 @@ if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
 
 from test_v6_receipt_b574e6be_regressions import Published, _counting_label
-from test_v6_receipt_review_e39159f6 import clean_env, pr, proxy, receipts_on, t
+from test_v6_receipt_review_e39159f6 import call, clean_env, peak_for, pr, proxy, receipts_on, t
 from test_v6_receipt_review_ee0da683 import request as wire_request
+from test_v6_receipt_review_32e49dda import headers as opt_in
+
+# v4 (edit authorized by ChatGPT's ZQ-26 ruling of 21 Dec 2026): metadata that cannot be withheld safely (an Enum
+# member as a key, kept keys sharing their text) declines: legacy delivery, exactly one declined:meta status header
+# and no producer field. Only the expectations of those cases changed; the writer's own memory test is measured
+# through the route instead.
+DECLINED = ("key", "stream_key", "value", "int", "float", "str")
+
+
+def _reply(client, body, compact, index):
+    if compact:
+        body["response_shape"] = "market-objects.v1"
+    response = client.post("/v1/analysis/sheet-rows?include_matrix=true", json=body,
+                           headers=opt_in(body, index) if index else {})
+    assert response.status_code == 200
+    return response.headers.get_list(pr.RECEIPT_STATUS_HEADER), response.json()
 
 assert clean_env and receipts_on
 
@@ -75,32 +90,35 @@ def test_delivered_meta(receipts_on, compact, enabled, field, kind):
     with TestClient(app) as client:
         for i in (0, 1, 2):
             closed = False
-            out = wire_request(client, body, compact, i)["meta"]
-            assert (out.get(field) == "prior") == (i == 0)
+            status, reply = _reply(client, body, compact, i)
+            out = reply["meta"]
+            if kind in DECLINED:
+                other = pr.META_STATUS if field == pr.META_RECEIPT else pr.META_RECEIPT
+                assert out.get(field) == "prior" and other not in out
+                assert status == ([pr.STATUS_DECLINED_META] if i else [])
+            else:
+                assert (out.get(field) == "prior") == (i == 0)
             values.append(tuple(out.get(k) for k in keys))
     assert values[0] == values[1] == values[2]
 
 
 @pytest.mark.parametrize("kind", ["small", "value", "key", "subkey", "nested", "escaped", "unicode"])
-def test_single_text_peak(kind):
+def test_single_text_peak(receipts_on, kind):
     label = _counting_label([], [False])
-    meta = {label("dup"): 1, label("dup"): 2, pr.META_STATUS: "prior"}
+    meta = {Published(label("dup")): 1, Published(label("dup")): 2, pr.META_STATUS: "prior"}
     text = "x" * (1000 if kind == "small" else 3000000)
     if kind == "escaped":
         text = "\x01" * 600000
     if kind == "unicode":
         text = "\U0001f4c8" * 1048576
     if kind in ("key", "subkey"):
-        meta[label(text) if kind == "subkey" else text] = 7
+        meta[Published(label(text)) if kind == "subkey" else text] = 7
     elif kind == "nested":
         meta["business"] = {text: 7}
     else:
         meta["business"] = text
-    tracemalloc.start()
-    try:
-        size = sum(map(len, pr.withheld_chunks({"meta": meta}, meta)))
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    assert size > len(text)
-    assert peak <= 8 * 1024 * 1024, peak
+    body = proxy(receipts_on, "off", meta)
+    call(body, 1)
+    baseline = peak_for(lambda: t.engine_call(body, {}))
+    opted = peak_for(lambda: call(body, 2))
+    assert opted - baseline <= 8 * 1024 * 1024, (baseline, opted)

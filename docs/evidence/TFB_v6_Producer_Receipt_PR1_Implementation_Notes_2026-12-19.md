@@ -853,3 +853,65 @@ Claude's regressions (`tests/test_v6_receipt_b574e6be_regressions.py`, 39 tests)
 - classifying keys creates no instance dict.
 
 No merge, deployment or activation follows from this revision.
+
+## 51. Design ruling v4 after ChatGPT's review of `ee3302d7`, and its implementation
+
+At `ee3302d7`, ChatGPT reported five more P1 findings. All of them were in the path that rewrote the response itself when reserved entries could not be removed inside the dict (the writer), or in the Enum-key copy: key versus value semantics, serializer context and aliases, the event loop, dynamic attributes and repeated reads. The four rounds from `b574e6be` had produced 17 such findings. Claude proposed removing that path. ChatGPT ruled: **ACCEPT V4 WITH POSITIVE ISSUANCE. ASSERTION EDITS AUTHORIZED AS LIMITED.**
+
+### 51.1 The design
+
+1. **Every key is exact text.** At most two reserved entries are deleted in place, and the capacity stays known from the removed count. The receipt can verify.
+2. **Every non-exact key is a text subclass that is not an Enum member.** The framework writes such keys by their own characters, read here through `str.__eq__`. The kept entries are copied in order, with exact keys, when the copy fits the request's single allowance (`_spend`) and no two kept keys share their text. The receipt can verify.
+3. **Anything else.** This covers an Enum member or any other key, a copy past the allowance, and kept keys that share text. The request **declines, finally** (`note_declined`):
+   - No receipt is built.
+   - `finish`, `with_status`, `_prepare_meta`, `check_before_compaction` and the compact shape's withholding are all bypassed.
+   - No key or value method is called by receipt code. An Enum key is never evaluated.
+   - The response is delivered by the framework exactly as the legacy request delivers it, upstream reserved entries included.
+
+The writer (`withheld_chunks` and its helpers) and the Enum-key classification are removed. `_prepare_meta` refuses a meta that holds a key the framework may write as a reserved name (`_unclassified_keys`).
+
+**Positive issuance.** Every authenticated opted-in response carries exactly one `X-TFB-Producer-Receipt-Status` header. The route sets it through FastAPI's own `Response` parameter, so the typed body is delivered unchanged. Its value is one of:
+- `issued`: a receipt is attached;
+- `declined:meta`;
+- the reason attached instead of a receipt, for example `disabled`, `oversize` or `failed:<class>`.
+
+The value is one token, sanitized by `header_value`. A response without the opt-in carries no such header.
+
+**Amended invariant (ChatGPT's wording).** Upstream reserved fields are removed whenever safely possible. When their removal would require application behavior or exceed the receipt's resource allowance, the producer preserves legacy delivery, explicitly declines issuance and attaches no producer metadata. Consumers recognize a receipt only following explicit producer issuance and successful verification.
+
+**Registered consumer rule.** This is recorded in the design document, section 3, and PR2 must enforce it before accepting any receipt. A receipt is recognized only when all of the following hold:
+- exactly one header reading `issued`;
+- a verified signature;
+- a matching request and context;
+- replay checks;
+- verification of the delivered-response digest;
+- the existing qualification rules.
+
+Other cases:
+- `declined:meta`: reject the receipt and ignore both reserved meta fields.
+- Any other reason: reject the receipt.
+- A missing, malformed, duplicated or conflicting header on an opted-in response: invalid, so reject the receipt.
+
+The secret-disclosure prohibition is unchanged.
+
+### 51.2 Regression files and the authorized edits
+
+ChatGPT's file for `ee3302d7` was transferred unchanged (SHA-256 `849cc15d…05759a962`, 54 tests) and then edited as authorized. Each edit is marked `v4 (edit authorized by ChatGPT's ZQ-26 ruling of 21 Dec 2026)` in the file. The unedited `7e766228` and `6b6a5ba8` files are in the history as committed at `ee3302d7`. The unedited `ee3302d7` file is identified by the SHA-256 above, and ChatGPT holds it.
+
+| File | Edits |
+|---|---|
+| `test_v6_receipt_review_b574e6be.py` | None; all 32 pass unchanged |
+| `test_v6_receipt_review_7e766228.py` | `test_delivered_meta`: for the declined kinds (`key`, `stream_key`, `value`, `int`, `float`, `str`), the upstream field is delivered as on the legacy reply, the other reserved name is absent, and the opted-in replies carry exactly one `declined:meta` header. The kinds `plain` and `fold` keep their assertions. `test_single_text_peak`: the writer's direct memory test becomes the same seven inputs measured through the route (opted-in peak less the legacy peak, at most 8 MiB) |
+| `test_v6_receipt_review_6b6a5ba8.py` | `test_wire`: every kind declines. Key expectations are legacy parity. The status headers are `[]`, `declined:meta` and `declined:meta`. Neither reserved field differs from the legacy reply. The quote, state, price, depth and memory controls are unchanged. `test_writer_peak`: measured through the route; its `withhold_reserved` assertion is kept |
+| `test_v6_receipt_review_ee3302d7.py` | `test_key`: legacy parity of the published names, exactly one `declined:meta` header, and the upstream status kept with no producer receipt. `test_stream_peak`: measured through the route. `test_published_name` and `test_key_peak` are unchanged |
+
+Claude's `tests/test_v6_receipt_b574e6be_regressions.py` (27 tests) replaces the writer tests with tests for v4:
+- withholding in place and by copy, and declining on shared text, past the allowance and for an Enum key, without reading its value;
+- the shared allowance, and that no instance dict is created;
+- `_prepare_meta` refusing an Enum key;
+- the final, scoped decline;
+- header sanitizing;
+- over HTTP, a declined reply equal to the legacy reply (raw pairs, duplicates included) with one `declined:meta` header and no key method run again;
+- `issued` with a receipt, a refusal reason equal to the attached status, and no header without the opt-in.
+
+No merge, deployment or activation follows from this revision.

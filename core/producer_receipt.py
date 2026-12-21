@@ -87,7 +87,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import codecs
 import contextvars
 import hashlib
 import heapq
@@ -4495,18 +4494,19 @@ def _can_insert(value: Dict[Any, Any], names: Tuple[str, ...], removed: Optional
 
 class _ProjectionState:
     """One opted-in request's projection scope: the task that owns it, whether it is open, the one meta the route
-    last built for the response (and the entries since removed from it), and the meta, if any, whose reserved
-    entries could not be removed and are withheld when the response is written (withheld_chunks)."""
-    __slots__ = ("owner", "open", "meta", "removed", "withheld", "origin", "budget")
+    last built for the response (and the entries since removed from it), the projection behind a delivered copy,
+    what remains of its metadata copy allowance, whether it declined (final), and what the response carries."""
+    __slots__ = ("owner", "open", "meta", "removed", "origin", "budget", "declined", "outcome")
 
     def __init__(self, owner: Any) -> None:
         self.owner = owner
         self.open = True
         self.meta: Any = None
         self.removed = 0
-        self.withheld: Any = None
         self.origin: Any = None
         self.budget = MAX_META_GROWTH_BYTES     # all metadata copies of this response together
+        self.declined = False
+        self.outcome: Optional[str] = None
 
 
 _PROJECTION: "contextvars.ContextVar[Optional[_ProjectionState]]" = contextvars.ContextVar(
@@ -4527,7 +4527,6 @@ def end_projection(token: Any) -> None:
     context_token, state = token
     state.open = False
     state.meta = None
-    state.withheld = None
     state.origin = None
     state.owner = None          # a finished owner task (and its result) is never kept alive by an inherited context
     try:
@@ -4549,39 +4548,44 @@ def projecting() -> bool:
     return _active_projection() is not None
 
 
-def withhold_reserved(meta: Any) -> Tuple[Any, int, bool]:
-    """[route] The projected meta to deliver without its entries whose published key names a reserved receipt
-    field as the framework's typed serializer writes it (_key_written): (meta, entries removed from it in place,
-    whether it verifies). No lookup is made with a non-exact key, nothing is allocated before its size is charged
-    against the request's copy allowance (_spend), and unrelated metadata is always kept, in order.
+RECEIPT_STATUS_HEADER = "X-TFB-Producer-Receipt-Status"
+STATUS_ISSUED = "issued"
+STATUS_DECLINED_META = "declined:meta"
 
-    One pass over the keys (no lookup, no list) counts the reserved entries. With every key exact text, at most two
-    are deleted by exact-text lookup (built-in hashing and comparison only); their slots stay used, so the
-    capacity is still known from the count. With any other key, the other entries are copied in order into a new
-    dict keyed by exact copies of their written text, when every key's text can be read, the copies and the
-    table fit what remains of the allowance and no two kept keys write the same text; otherwise the meta is
-    returned unchanged with False: the caller then withholds the reserved entries when the response is written
-    (withheld_chunks) and the request does not verify."""
+
+def withhold_reserved(meta: Any) -> Tuple[Any, int, bool]:
+    """[route] The projected meta to deliver without its upstream receipt fields: (meta, entries removed from it in
+    place, whether it can carry a receipt). No lookup is made with a non-exact key, no key or value method of the
+    application is called, nothing is allocated before it is charged against the request's copy allowance
+    (_spend), and unrelated metadata is always kept, in order.
+
+    One pass over the keys (no lookup, no list). Every key exact text: at most two reserved entries are deleted by
+    exact-text lookup (built-in hashing and comparison only); their slots stay used, so the capacity is still known
+    from the count. Every other key a text subclass that is not an Enum member (the framework writes it by its
+    own characters, read here through str's own comparison): the kept entries are copied in order into a new dict
+    keyed by exact copies of their text, when the copy fits what remains of the allowance and no two kept keys
+    share their text. Anything else (an Enum member or another key, a copy past the allowance, shared text): the
+    meta is returned unchanged with False, and the request declines (note_declined): the response is delivered
+    exactly as the legacy request delivers it, with no producer field, and says so in its status header."""
     if type(meta) is not dict:
         return meta, 0, False
     exact = True
-    readable = True
     reserved = 0
     charge = 0
     for key in dict.__iter__(meta):
-        if type(key) is str:
+        tk = type(key)
+        if tk is str:
             if key == META_RECEIPT or key == META_STATUS:      # exact text: str's own comparison
                 reserved += 1
             continue
+        if not _subtype(tk, str) or _subtype(tk, Enum):
+            return meta, 0, False
         exact = False
-        text = _key_written(key)
-        if text is None:
-            readable = False
-        elif _names_reserved(text):
+        if str.__eq__(key, META_RECEIPT) is True or str.__eq__(key, META_STATUS) is True:
             reserved += 1
         else:
-            charge += _copy_charge(text)
-    if reserved == 0 and readable:
+            charge += str.__sizeof__(key) + 16
+    if reserved == 0:
         return meta, 0, True
     if exact:
         removed = 0
@@ -4591,129 +4595,19 @@ def withhold_reserved(meta: Any) -> Tuple[Any, int, bool]:
                 removed += 1
         return meta, removed, True
     retained = dict.__len__(meta) - reserved
-    if readable and _spend(2 * _growth_bytes(retained, True) + charge):
-        kept: Dict[str, Any] = {}
-        for key, value in dict.items(meta):
-            text = key if type(key) is str else _key_written(key)
-            if text is None or _names_reserved(text):
+    if not _spend(2 * _growth_bytes(retained, True) + charge):
+        return meta, 0, False
+    kept: Dict[str, Any] = {}
+    for key, value in dict.items(meta):
+        if type(key) is str:
+            if key == META_RECEIPT or key == META_STATUS:
                 continue
-            dict.__setitem__(kept, _exact_text(text), value)
-        if dict.__len__(kept) == retained:
-            return kept, 0, True
-    return meta, 0, False
-
-
-class _Serialized:
-    """A key's text as the framework's serializer wrote it: one JSON string literal (quotes included)."""
-
-    __slots__ = ("data",)
-
-    def __init__(self, data: bytes) -> None:
-        self.data = data
-
-
-_SERIALIZER_HOOKS = ("__pydantic_serializer__", "__pydantic_core_schema__", "__dataclass_fields__")
-_RESERVED_LITERALS = (b'"' + META_RECEIPT.encode() + b'"', b'"' + META_STATUS.encode() + b'"')
-_ENUM_EXPANSION = 8
-
-
-def _plain_for_framework(value: Any, extra: Tuple[str, ...] = (), instance: bool = True) -> bool:
-    """Whether the framework's typed serializer reads this object as its built-in base (an Enum member by its
-    stored value): no class of its own (the standard library's builtins and enum modules aside) defines a hook
-    that serializer reads (`extra`: more such names, `value` for an Enum member), and (`instance`) the object has
-    no such attribute of its own. Classes are read through type's descriptors; the object's own attributes through
-    object.__getattribute__ only once no class defines the name (so no descriptor or __getattr__ of the
-    application runs, and an instance dict that does not exist yet is never created)."""
-    chain = _class_chain(type(value), (type, _ENUM_META))
-    if chain is None:
-        return False
-    names = _SERIALIZER_HOOKS + extra
-    has_dict = False
-    for klass, own in chain:
-        if "__dict__" in own:
-            has_dict = True
-        module = own["__module__"] if "__module__" in own else None
-        if type(module) is str and (module == "builtins" or module == "enum"):
-            continue
-        for name in names:
-            if name in own:
-                return False
-    if instance and has_dict:
-        for name in _SERIALIZER_HOOKS:
-            try:
-                object.__getattribute__(value, name)
-            except AttributeError:
-                continue
-            except Exception:
-                return False
-            return False
-    return True
-
-
-def _key_written(key: Any, depth: int = 0) -> Any:
-    """The text the framework's typed serializer writes for a dict key: exact text as it is; a text subclass by its
-    own characters (the object, read only through str's methods; the serializer reads no hook for a key); True/False/None as true/false/None; an
-    int by its digits; a plain Enum member by what its stored value writes. Any other key is written by the
-    framework's own serializer (_Serialized), exactly as the legacy response writes it; None when that fails."""
-    tk = type(key)
-    if tk is str:
-        return key
-    if tk is bool:
-        return "true" if key else "false"
-    if key is None:
-        return "None"
-    if tk is int:
-        return int.__repr__(key)
-    if _subtype(tk, Enum):
-        # a key: the serializer writes an Enum member by its `value` (its stored value unless a class redefines it)
-        if depth < _ENUM_EXPANSION and _plain_for_framework(key, ("value",), instance=False):
-            value = _enum_value(key)
-            if value is not _ABSENT:
-                return _key_written(value, depth + 1)
-    elif _subtype(tk, str):
-        return key          # a text key is written by its own characters (the serializer reads no key hook)
-    try:
-        data = _framework_json(key)
-    except Exception:
-        return None
-    if data[:1] == b'"':
-        return _Serialized(data)
-    if data == b"null":
-        return "None"
-    try:
-        return data.decode("ascii")
-    except Exception:
-        return None
-
-
-def _names_reserved(text: Any) -> bool:
-    """Whether a key's written text (from _key_written) names a reserved receipt field."""
-    if text is None:
-        return False
-    tt = type(text)
-    if tt is _Serialized:
-        return text.data == _RESERVED_LITERALS[0] or text.data == _RESERVED_LITERALS[1]
-    if tt is str:
-        return text == META_RECEIPT or text == META_STATUS
-    return str.__eq__(text, META_RECEIPT) is True or str.__eq__(text, META_STATUS) is True
-
-
-def _copy_charge(text: Any) -> int:
-    """What writing a kept key's text as an exact key allocates, at most (charged before the copy is made)."""
-    try:
-        if type(text) is _Serialized:
-            return 4 * len(text.data) + 96
-        return str.__sizeof__(text) + 16
-    except Exception:
-        return MAX_META_GROWTH_BYTES + 1
-
-
-def _exact_text(text: Any) -> str:
-    if type(text) is str:
-        return text
-    if type(text) is _Serialized:
-        return json.loads(text.data)
-    return str.__str__(text)
+            dict.__setitem__(kept, key, value)
+        elif str.__eq__(key, META_RECEIPT) is not True and str.__eq__(key, META_STATUS) is not True:
+            dict.__setitem__(kept, str.__str__(key), value)       # an exact copy of the key's own characters
+    if dict.__len__(kept) != retained:
+        return meta, 0, False
+    return kept, 0, True
 
 
 def _spend(amount: int) -> bool:
@@ -4728,18 +4622,39 @@ def _spend(amount: int) -> bool:
     return True
 
 
-def note_withheld(meta: Any) -> None:
-    """[route] Record the meta (an exact dict) whose reserved entries are withheld when the response is written,
-    because they cannot be removed without an application key method. Only while the owning task's scope is open."""
+def note_declined() -> None:
+    """[route] This opted-in response declines a receipt (its metadata cannot be withheld safely). Final: nothing
+    later attaches or edits a producer field (finish, with_status), and the response is delivered as the legacy
+    request delivers it, with RECEIPT_STATUS_HEADER declined:meta."""
     state = _active_projection()
-    if state is not None and type(meta) is dict:
-        state.withheld = meta
+    if state is not None:
+        state.declined = True
+        state.outcome = STATUS_DECLINED_META
 
 
-def withheld_meta() -> Any:
-    """[route] The meta recorded by note_withheld for this response, else None."""
+def declined() -> bool:
     state = _active_projection()
-    return state.withheld if state is not None else None
+    return state is not None and state.declined
+
+
+def _note_outcome(text: str) -> None:
+    state = _active_projection()
+    if state is not None and not state.declined:
+        state.outcome = text
+
+
+def receipt_outcome() -> Optional[str]:
+    """[route] What this opted-in response carries, for RECEIPT_STATUS_HEADER: issued (a receipt is attached),
+    declined:meta, or the status reason attached instead of a receipt; None when nothing was decided."""
+    state = _active_projection()
+    return state.outcome if state is not None else None
+
+
+def header_value(text: Any) -> str:
+    """A status text as one header value: printable ASCII letters, digits and :._- only, at most 120 characters."""
+    out = "".join(c for c in str(text if type(text) is str else "failed:unknown")[:120]
+                  if c.isascii() and (c.isalnum() or c in ":._-"))
+    return out or "failed:unknown"
 
 
 def note_origin(origin: Any, delivered: Any) -> None:
@@ -4758,126 +4673,6 @@ def compaction_source(meta: Any) -> Any:
     if state is not None and state.origin is not None and state.origin[1] is meta:
         return state.origin[0]
     return meta
-
-
-_WRITER_CHUNK = 64 * 1024
-_WRITER_SLICE = 8 * 1024
-_WRITER_ADAPTER: Any = None
-
-
-def _framework_json(value: Any) -> bytes:
-    """A value written by the framework's own serializer (FastAPI's typed response: pydantic's dump_json under
-    Any), so its serializer hooks, numbers, escapes and non-finite floats match the legacy response exactly."""
-    global _WRITER_ADAPTER
-    if _WRITER_ADAPTER is None:
-        from pydantic import TypeAdapter
-        _WRITER_ADAPTER = TypeAdapter(Any)
-    return _WRITER_ADAPTER.dump_json(value)
-
-
-def _text_pieces(text: Any) -> Iterator[bytes]:
-    """A text written as a JSON string, in slices (no copy of the whole text): read through str's own methods."""
-    yield b'"'
-    size = str.__len__(text)
-    start = 0
-    while start < size:
-        yield _framework_json(str.__getitem__(text, slice(start, start + _WRITER_SLICE)))[1:-1]
-        start += _WRITER_SLICE
-    yield b'"'
-
-
-def _bytes_pieces(data: Any) -> Iterator[bytes]:
-    """Bytes written as the framework writes them (UTF-8 text), decoded and escaped in slices; invalid UTF-8 is
-    handed to the framework's serializer, which refuses it as it does on the legacy response."""
-    decoder = codecs.getincrementaldecoder("utf-8")("strict")
-    size = bytes.__len__(data)
-    try:
-        yield b'"'
-        start = 0
-        while start < size:
-            chunk = bytes.__getitem__(data, slice(start, start + _WRITER_SLICE))
-            start += _WRITER_SLICE
-            text = decoder.decode(chunk, final=start >= size)
-            if text:
-                yield _framework_json(text)[1:-1]
-        yield b'"'
-    except UnicodeDecodeError:
-        yield _framework_json(data)          # raises exactly as the framework does for these bytes
-
-
-def withheld_chunks(result: Dict[str, Any], withheld: Dict[Any, Any]) -> Iterator[bytes]:
-    """[route] The response written as JSON (UTF-8 bytes, in chunks of about 64 KiB), as the framework writes the
-    typed body (pydantic's dump_json), except that the `withheld` meta (the same object, wherever it is) leaves
-    out every entry whose key, as written, names a reserved receipt field. Containers are walked through the
-    built-in types' own iteration; text, bytes and plain Enum members over them are written in slices (never whole);
-    every other value and key is written by the framework's serializer itself, its hooks included, exactly as the
-    legacy response writes it. Types are read from the object itself, never through an application __class__."""
-    def write_key(key: Any) -> Iterator[bytes]:
-        text = _key_written(key)
-        if text is None:
-            yield _framework_json(key)               # raises as the framework does for this key
-        elif type(text) is _Serialized:
-            yield text.data
-        else:
-            yield from _text_pieces(text)
-
-    def write(v: Any, expansion: int) -> Iterator[bytes]:
-        tv = type(v)
-        if v is None:
-            yield b"null"
-        elif tv is bool:
-            yield b"true" if v else b"false"
-        elif tv is str:
-            yield from _text_pieces(v)
-        elif tv is dict or (_subtype(tv, dict) and not _subtype(tv, Enum) and _plain_for_framework(v)):
-            skip = v is withheld
-            yield b"{"
-            first = True
-            for key, item in dict.items(v):
-                if skip and _reserved_text(key):
-                    continue
-                if not first:
-                    yield b","
-                first = False
-                yield from write_key(key)
-                yield b":"
-                yield from write(item, 0)
-            yield b"}"
-        elif (tv is list or tv is tuple or tv is set or tv is frozenset
-              or (_subtype_any(tv, (list, tuple, set, frozenset)) and not _subtype(tv, Enum)
-                  and _plain_for_framework(v))):
-            iterate = (list.__iter__ if _subtype(tv, list) else tuple.__iter__ if _subtype(tv, tuple)
-                       else set.__iter__ if _subtype(tv, set) else frozenset.__iter__)
-            yield b"["
-            first = True
-            for item in iterate(v):
-                if not first:
-                    yield b","
-                first = False
-                yield from write(item, 0)
-            yield b"]"
-        elif _subtype(tv, Enum):
-            value = _enum_value(v) if (expansion < _ENUM_EXPANSION
-                                       and _plain_for_framework(v, ("value",))) else _ABSENT
-            if value is _ABSENT:
-                yield _framework_json(v)
-            else:
-                yield from write(value, expansion + 1)
-        elif _subtype(tv, str) and _plain_for_framework(v):
-            yield from _text_pieces(v)
-        elif (tv is bytes or _subtype(tv, bytes)) and _plain_for_framework(v):
-            yield from _bytes_pieces(v)
-        else:
-            yield _framework_json(v)
-
-    buffer = bytearray()
-    for piece in write(result, 0):
-        buffer += piece
-        if len(buffer) >= _WRITER_CHUNK:
-            yield bytes(buffer)
-            del buffer[:]
-    if buffer:
-        yield bytes(buffer)
 
 
 def note_fresh_meta(meta: Any, removed: int = 0) -> None:
@@ -4928,10 +4723,22 @@ def _rehash_safe(key: Any) -> bool:
 
 
 def _reserved_text(key: Any) -> bool:
-    """Whether a key names a reserved receipt field as the framework's typed serializer writes it (_key_written)."""
-    if type(key) is str:
+    """Whether a text key (not an Enum member) names a reserved receipt field by its own characters."""
+    tk = type(key)
+    if tk is str:
         return key == META_RECEIPT or key == META_STATUS
-    return _names_reserved(_key_written(key))
+    if not _subtype(tk, str) or _subtype(tk, Enum):
+        return False
+    return str.__eq__(key, META_RECEIPT) is True or str.__eq__(key, META_STATUS) is True
+
+
+def _unclassified_keys(meta: Dict[Any, Any]) -> bool:
+    """Whether a meta holds a key whose written name is not its own characters (an Enum member, a non-text key)."""
+    for key in dict.__iter__(meta):
+        tk = type(key)
+        if tk is not str and (not _subtype(tk, str) or _subtype(tk, Enum)):
+            return True
+    return False
 
 
 def _envelope_meta(result: Dict[Any, Any]) -> Any:
@@ -4965,6 +4772,8 @@ def _prepare_meta(result: Any, names: Tuple[str, ...] = _RESERVED_META) -> Tuple
     tm = type(meta)
     if tm is not dict and not _subtype(tm, dict):
         return "unchanged", None
+    if _unclassified_keys(meta):
+        return "unchanged", None            # a key the framework may write as a reserved name: no field beside it
     history = _fresh(meta)
     removed = False
     if any(_reserved_text(key) for key in dict.__iter__(meta)):
@@ -4983,13 +4792,17 @@ def _prepare_meta(result: Any, names: Tuple[str, ...] = _RESERVED_META) -> Tuple
 def with_status(result: Any, status: str) -> Any:
     """The response with its receipt fields replaced by meta.producer_receipt_status only (an opted-in request
     without a receipt: an upstream producer_receipt is removed); see _prepare_meta for what is never edited."""
+    if declined():
+        return result                       # final: the response is delivered as the legacy one, unedited
     _count("status:" + str(status).split(":", 1)[0])
     try:
         state, meta = _prepare_meta(result, (META_STATUS,))      # only the status is attached here
         if meta is None:
             _count("status:meta_" + state)
+            _note_outcome(STATUS_DECLINED_META)
             return result
         dict.__setitem__(meta, META_STATUS, status)
+        _note_outcome(status if type(status) is str else "failed:unknown")
     except Exception as exc:  # pragma: no cover - built-in dict operations only, but never fatal to the rows
         _count("status_failed:" + _fail_class(exc))
     return result
@@ -5036,6 +4849,11 @@ def finish(result: Any, session: Session) -> Any:
     if collector is not None:
         with collector._lock:
             collector.closed = True
+    if declined():
+        # final: no receipt is built and no producer field is attached (the response is the legacy one)
+        if collector is not None:
+            collector.clear()
+        return result
     if not session.ready:
         return with_status(result, session.status)
     # The receipt describes the envelope as delivered without receipt fields (strip_receipt): upstream ones are
@@ -5047,6 +4865,7 @@ def finish(result: Any, session: Session) -> Any:
         _count("status_failed:" + _fail_class(exc))
     if state != "ready" or meta is None:
         _count("status:meta_" + state)
+        _note_outcome(STATUS_DECLINED_META)
         if collector is not None:
             collector.clear()
         return result
@@ -5056,14 +4875,17 @@ def finish(result: Any, session: Session) -> Any:
         if session.added_response_bytes > MAX_RECEIPT_BYTES:
             _count("status:" + STATUS_OVERSIZE)
             dict.__setitem__(meta, META_STATUS, STATUS_OVERSIZE)
+            _note_outcome(STATUS_OVERSIZE)
             return result
         _count("status:ok")
         dict.__setitem__(meta, META_RECEIPT, receipt)
         dict.__setitem__(meta, META_STATUS, STATUS_OK)
+        _note_outcome(STATUS_ISSUED)
         return result
     except ReceiptOversize:
         _count("status:" + STATUS_OVERSIZE)
         dict.__setitem__(meta, META_STATUS, STATUS_OVERSIZE)
+        _note_outcome(STATUS_OVERSIZE)
         return result
     except Exception as exc:
         cls = _fail_class(exc)
@@ -5073,6 +4895,7 @@ def finish(result: Any, session: Session) -> Any:
             pass
         _count("status:failed")
         dict.__setitem__(meta, META_STATUS, "failed:" + cls)
+        _note_outcome("failed:" + cls)
         return result
 
 
