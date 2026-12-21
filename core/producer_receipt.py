@@ -4357,6 +4357,9 @@ def check_before_compaction(session: Optional[Session], result: Any) -> None:
     try:
         if not isinstance(result, Mapping):
             raise TypeError("envelope")
+        if type(result) is dict:
+            # upstream receipt fields leave this opted-in envelope before anything of it is hashed or cut
+            _drop_reserved(_envelope_meta(result))
         reasons = _legacy_inconsistencies(result)
         session.pre_compaction = {"checked": True, "consistent": not reasons, "inconsistencies": reasons[:50],
                                   "envelope_sha256": digest(result)}
@@ -4399,35 +4402,76 @@ def deactivate(token: Any) -> None:
 
 
 _RESERVED_META = (META_RECEIPT, META_STATUS)
-STATUS_META_UNSAFE = "failed:metadata"
 _NONE_TYPE = type(None)
+MAX_META_GROWTH_BYTES = 4 * 1024 * 1024     # what attaching receipt fields may allocate (M1: half of its 8 MiB)
+_BUILTIN_BASES = (str, int, float)
 
 
-def _plain_key_type(t: Any) -> bool:
-    """A key type whose comparison with exact text is built-in: an exact scalar, or a subclass of str, int or
-    float none of whose own classes (before the built-in base) defines __eq__ or __ne__. Looking up, inserting
-    or removing the receipt's exact text keys in a dict whose keys are all of such types compares them with
-    built-in comparisons only (a stored key's hash is never recomputed), so no application code runs."""
-    if t is str or t is int or t is float or t is bool or t is _NONE_TYPE:
-        return True
+def _own_names(t: Any, names: Tuple[str, ...]) -> Optional[bool]:
+    """Whether a class of t before its built-in base (str, int or float) defines one of `names`, read from the
+    namespaces' keys only; None when t derives from none of them."""
     try:
         for klass in _TYPE_MRO.__get__(t):
             if klass is str or klass is int or klass is float:
-                return True
+                return False
             for key in _TYPE_DICT.__get__(klass):
-                if type(key) is not str or key == "__eq__" or key == "__ne__":
-                    return False
+                if type(key) is not str or key in names:
+                    return True
     except Exception:
+        return True
+    return None
+
+
+def _builtin_hash(key: Any) -> Optional[int]:
+    """A key's stored hash, computed by the built-in itself, when its type keeps its built-in base's hash."""
+    t = type(key)
+    if _own_names(t, ("__hash__",)) is not False:
+        return None
+    for base in _BUILTIN_BASES:
+        if _subtype(t, base):
+            return base.__hash__(key)
+    return None
+
+
+def _compare_safe(key: Any, hashes: Tuple[int, ...]) -> bool:
+    """Whether looking up or inserting the receipt's exact text keys (whose hashes are `hashes`) can compare
+    with this stored key only through built-in comparisons: an exact scalar, tuple or frozenset; a subclass of
+    str, int or float without its own __eq__ or __ne__; or one with its own comparison but its base's hash, when
+    that hash differs from the receipt keys' (it is then never compared). Any other key is not safe."""
+    t = type(key)
+    if t is str or t is int or t is float or t is bool or t is _NONE_TYPE or t is tuple or t is frozenset:
+        return True
+    own = _own_names(t, ("__eq__", "__ne__"))
+    if own is None:
         return False
-    return False
+    if not own:
+        return True
+    stored = _builtin_hash(key)
+    return stored is not None and stored not in hashes
 
 
-def _plain_keys(value: Dict[Any, Any]) -> bool:
-    """Whether every key of an exact dict is of a plain key type (one pass over the keys; nothing copied)."""
-    for key in value:
-        if not _plain_key_type(type(key)):
+def _growth_bytes(used: int, unicode_keys: bool) -> int:
+    """At most what one insertion into a dict of `used` entries allocates: a full table grows to the smallest
+    power of two of at least 3 x used slots (CPython's GROWTH_RATE), two thirds of them entries (16 bytes with
+    text-only keys, else 24), plus its index (1 to 4 bytes a slot)."""
+    size = 8
+    while size < used * 3:
+        size <<= 1
+    index = 1 if size < 256 else 2 if size < 65536 else 4
+    return 64 + size * index + (size * 2 // 3) * (16 if unicode_keys else 24)
+
+
+def _can_insert(value: Dict[Any, Any], names: Tuple[str, ...]) -> bool:
+    """Whether `names` (exact text) can be inserted into this dict with built-in comparisons only and within
+    MAX_META_GROWTH_BYTES of new allocation (one pass over the keys; nothing copied)."""
+    hashes = tuple(hash(name) for name in names)
+    unicode_keys = True
+    for key in dict.__iter__(value):
+        if not _compare_safe(key, hashes):
             return False
-    return True
+        if type(key) is not str:
+            unicode_keys = False
+    return _growth_bytes(dict.__len__(value) + 1, unicode_keys) <= MAX_META_GROWTH_BYTES
 
 
 def _reserved_text(key: Any) -> bool:
@@ -4438,50 +4482,68 @@ def _reserved_text(key: Any) -> bool:
     return str.__eq__(key, META_RECEIPT) is True or str.__eq__(key, META_STATUS) is True
 
 
-def _prepare_meta(result: Any) -> Tuple[str, Optional[Dict[Any, Any]]]:
-    """This response's meta made ready, in place, for the producer's own receipt fields; nothing is copied (M1)
-    and no application code runs. The route builds a fresh envelope and meta for every response, and only an
-    opted-in response reaches here, so a response without the opt-in is never touched.
+def _envelope_meta(result: Dict[Any, Any]) -> Any:
+    """The envelope's meta, found by its exact text key in one pass over the envelope (no lookup), else None."""
+    for key, value in dict.items(result):
+        if type(key) is str and key == "meta":
+            return value
+    return None
 
-    ("ready", meta): an exact dict envelope whose keys are plain, with its meta an exact dict of plain keys
-    (upstream reserved fields removed in place) or, when absent or None, a new empty one.
-    ("replaced", meta): the meta carries a reserved field name but cannot be edited in place without
-    application code (a key with its own comparison, or a dict subclass): it is replaced by a new empty meta, so
-    no stale receipt field is ever delivered; the response is refused (status only).
-    ("unchanged", None): anything else; no reserved field is reachable without application code, and the
-    response is delivered exactly as it is, with neither status nor receipt (ZQ-26 B)."""
-    if type(result) is not dict or not _plain_keys(result):
+
+def _drop_reserved(meta: Any) -> int:
+    """Remove, in place, every key of a dict meta that carries a reserved receipt field name (text compared
+    through str's own operations, whatever its type); the number removed. Such a key is located through its own
+    hash: it is the only key whose own methods can be involved, and only because it impersonates a receipt
+    field. Unrelated metadata is always kept."""
+    tm = type(meta)
+    if tm is not dict and not _subtype(tm, dict):
+        return 0
+    reserved = [key for key in dict.__iter__(meta) if _reserved_text(key)]
+    for key in reserved:
+        dict.pop(meta, key, None)
+    return len(reserved)
+
+
+def _prepare_meta(result: Any) -> Tuple[str, Optional[Dict[Any, Any]]]:
+    """This response's meta made ready, in place, for the producer's own receipt fields. The route builds a fresh
+    envelope and meta for every response, and only an opted-in response reaches here, so a response without the
+    opt-in is never touched. Nothing is copied (M1); unrelated metadata is always kept.
+
+    Every key carrying a reserved field name (text compared through str's own operations, whatever its type) is
+    removed first: an upstream receipt field is never delivered on an opted-in response. Such a key is located
+    through its own hash; it is the only key whose own methods can be involved, and only because it impersonates
+    a receipt field. Then ("ready", meta) when the receipt fields can be inserted with built-in comparisons only
+    and within MAX_META_GROWTH_BYTES (_can_insert): an absent or None meta is replaced by a new empty one.
+    Otherwise ("stripped" or "unchanged", None): the response carries neither status nor receipt (ZQ-26 B)."""
+    if type(result) is not dict:
         return "unchanged", None
-    meta = dict.get(result, "meta")
+    meta = _envelope_meta(result)
     if meta is None:
+        if not _can_insert(result, ("meta",)):
+            return "unchanged", None
         meta = {}
-        result["meta"] = meta
+        dict.__setitem__(result, "meta", meta)
         return "ready", meta
     tm = type(meta)
-    if tm is dict and _plain_keys(meta):
-        for name in _RESERVED_META:
-            dict.pop(meta, name, None)
+    if tm is not dict and not _subtype(tm, dict):
+        return "unchanged", None
+    removed = _drop_reserved(meta)
+    if _can_insert(meta, _RESERVED_META):
         return "ready", meta
-    if tm is dict or _subtype(tm, dict):
-        for key in dict.__iter__(meta):         # the dict's own iteration: no override runs
-            if _reserved_text(key):
-                fresh: Dict[Any, Any] = {}
-                result["meta"] = fresh
-                return "replaced", fresh
-    return "unchanged", None
+    return ("stripped" if removed else "unchanged"), None
 
 
 def with_status(result: Any, status: str) -> Any:
     """The response with its receipt fields replaced by meta.producer_receipt_status only (an opted-in request
-    without a receipt: an upstream producer_receipt is removed); see _prepare_meta for what cannot be edited."""
+    without a receipt: an upstream producer_receipt is removed); see _prepare_meta for what is never edited."""
     _count("status:" + str(status).split(":", 1)[0])
     try:
         state, meta = _prepare_meta(result)
         if meta is None:
-            _count("status:meta_unchanged")
+            _count("status:meta_" + state)
             return result
-        meta[META_STATUS] = status if state == "ready" else STATUS_META_UNSAFE
-    except Exception as exc:  # pragma: no cover - only built-in dict operations on plain keys run above
+        dict.__setitem__(meta, META_STATUS, status)
+    except Exception as exc:  # pragma: no cover - built-in dict operations only, but never fatal to the rows
         _count("status_failed:" + _fail_class(exc))
     return result
 
@@ -4540,23 +4602,21 @@ def finish(result: Any, session: Session) -> Any:
         _count("status:meta_" + state)
         if collector is not None:
             collector.clear()
-        if meta is not None:
-            meta[META_STATUS] = STATUS_META_UNSAFE
         return result
     session.finish_started_ns = _mono_ns()
     try:
         receipt = build_receipt(result, session)
         if session.added_response_bytes > MAX_RECEIPT_BYTES:
             _count("status:" + STATUS_OVERSIZE)
-            meta[META_STATUS] = STATUS_OVERSIZE
+            dict.__setitem__(meta, META_STATUS, STATUS_OVERSIZE)
             return result
         _count("status:ok")
-        meta[META_RECEIPT] = receipt
-        meta[META_STATUS] = STATUS_OK
+        dict.__setitem__(meta, META_RECEIPT, receipt)
+        dict.__setitem__(meta, META_STATUS, STATUS_OK)
         return result
     except ReceiptOversize:
         _count("status:" + STATUS_OVERSIZE)
-        meta[META_STATUS] = STATUS_OVERSIZE
+        dict.__setitem__(meta, META_STATUS, STATUS_OVERSIZE)
         return result
     except Exception as exc:
         cls = _fail_class(exc)
@@ -4565,7 +4625,7 @@ def finish(result: Any, session: Session) -> Any:
         except Exception:  # pragma: no cover
             pass
         _count("status:failed")
-        meta[META_STATUS] = "failed:" + cls
+        dict.__setitem__(meta, META_STATUS, "failed:" + cls)
         return result
 
 
@@ -4966,7 +5026,8 @@ def _mapping_parts(value: Dict[Any, Any]) -> Iterator[Any]:
         yield item
 
 
-def _names_fallback(value: Any, names: frozenset, strip: bool, lower: bool) -> Optional[bool]:
+def _names_fallback(value: Any, names: frozenset, strip: bool, lower: bool, max_items: int = MAX_RECORD_RAW_BYTES,
+                    max_depth: int = MAX_ENCODE_DEPTH) -> Optional[bool]:
     """Whether a provider or dispatch value names one of the fixed fallback `names`: True or False, or None when
     it cannot be read without application code or within the evidence limits (classification then refuses the
     row).
@@ -4974,12 +5035,14 @@ def _names_fallback(value: Any, names: frozenset, strip: bool, lower: bool) -> O
     Text (a subclass read through str's own operations only, _short_name) is its exact text, stripped and
     lowered when asked. A built-in scalar (None, bool, int, float, NumPy's own numeric scalars) names none and is
     never converted. Structured information in exact built-in containers (dict, list, tuple) names a fallback
-    when any text in it, key or value, does. It is read in one pass, without recursion, within the scorer
-    capture's own limits (the published row is the scorer's input record): nesting of at most MAX_ENCODE_DEPTH
-    containers, and at most MAX_RECORD_RAW_BYTES keys and values (each costs at least one byte of a kept
-    record). A value past them could not be held by a kept evidence record, so no row carrying it can verify
-    anyway. Anything else (an application object, bytes, a set, a Decimal) is unsupported."""
-    budget = MAX_RECORD_RAW_BYTES
+    when any text in it, key or value, does. It is read in one pass, without recursion, within the limits of
+    where the value comes from: a provider is part of the published row, the scorer's input record, so the
+    defaults are the scorer capture's own (at most MAX_ENCODE_DEPTH nested containers and MAX_RECORD_RAW_BYTES
+    keys and values, each costing at least one byte of a kept record); a dispatch is selection metadata, read
+    within the selection's limits (_DISPATCH_LIMITS). A value past its limits could not be carried by the record
+    or the receipt it belongs to. Anything else (an application object, bytes, a set, a Decimal) is
+    unsupported."""
+    budget = max_items
     stack: List[Iterator[Any]] = [iter((value,))]
     try:
         while stack:
@@ -5002,12 +5065,22 @@ def _names_fallback(value: Any, names: frozenset, strip: bool, lower: bool) -> O
                 continue
             if tv is not dict and tv is not list and tv is not tuple:
                 return None
-            if len(stack) > MAX_ENCODE_DEPTH:
+            if len(stack) > max_depth:
                 return None
             stack.append(_mapping_parts(element) if tv is dict else iter(element))
     except Exception:       # a container changed while read: refused, never guessed
         return None
     return False
+
+
+def _dispatch_limits() -> Tuple[int, int]:
+    """(keys and values, nesting) a dispatch carried exactly in the selection can have: it fits the receipt's
+    M3 room (each item costs at least one canonical byte) and the serializer's own nesting (the interpreter's
+    recursion limit, which the canonical JSON encoder enforces)."""
+    return MAX_RECEIPT_BYTES, max(1, sys.getrecursionlimit())
+
+
+_UNREADABLE_NAME = object()     # a selection value the selection could not carry exactly: never a name
 
 
 def _exact_name(value: Any) -> Optional[str]:
@@ -5044,7 +5117,9 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
     seqs = [int(e.get("seq") or 0) for e in events]
     conflicts: List[str] = []
     provider_fallback = _names_fallback(row.get("data_provider"), FALLBACK_PROVIDERS, strip=True, lower=True)
-    dispatch_fallback = _names_fallback(dispatch, FALLBACK_DISPATCHES, strip=False, lower=False)
+    items, depth = _dispatch_limits()
+    dispatch_fallback = _names_fallback(dispatch, FALLBACK_DISPATCHES, strip=False, lower=False, max_items=items,
+                                        max_depth=depth)
     if provider_fallback is not False or dispatch_fallback is not False:
         # an explicit fallback label, or a value that cannot be read safely (refused, never compared)
         return "fallback_row", conflicts, seqs, None
@@ -5354,6 +5429,12 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         output["consistent"] = False
         output["inconsistencies"] = list(output.get("inconsistencies") or []) + ["pre_compaction"]
     selection = _selection(result)
+    # the dispatch classification reads: the value itself when the selection carries it exactly, else a value
+    # that names nothing readable (refused), never the text the selection fell back to
+    selected_meta = result.get("meta") if isinstance(result.get("meta"), Mapping) else {}
+    dispatch_read = selection.get("dispatch")
+    if dispatch_read is not selected_meta.get("dispatch"):
+        dispatch_read = _UNREADABLE_NAME
     scorer = scorer_identity()
     config = configuration_manifest()
     sources = source_manifest()
@@ -5408,7 +5489,7 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     ambiguous_symbols.update(s for s, n in published_counts.items() if s and n > 1)
     for i, row in enumerate(rows):
         sym = _row_symbol(row)
-        cls, conflicts, seqs, evidence_seq = _classify(row, selection.get("dispatch"), by_symbol.get(sym, []),
+        cls, conflicts, seqs, evidence_seq = _classify(row, dispatch_read, by_symbol.get(sym, []),
                                                        scorer.get("sha256"), config.get("sha256"),
                                                        config.get("effective"), published_lineage.get(sym))
         if config_unreadable and cls in ("scored_here", "cached_stamped"):
@@ -5561,7 +5642,7 @@ def strip_receipt(response: Mapping[str, Any]) -> Dict[str, Any]:
     out = dict(response)
     meta = out.get("meta")
     if isinstance(meta, Mapping):
-        out["meta"] = {k: v for k, v in meta.items() if not (type(k) is str and k in _RESERVED_META)}
+        out["meta"] = {k: v for k, v in meta.items() if not _reserved_text(k)}
     return out
 
 
