@@ -506,6 +506,7 @@ and their /v1/schema aliases.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import threading
 import hmac
@@ -2640,22 +2641,50 @@ def _to_plain_dict(obj: Any) -> Dict[str, Any]:
         pass
     return {}
 
+# [V6-RECEIPT] opted-in requests only: while set, the extraction records, in its one pass, the object each
+# row was copied from, so the receipt binds the rows through their sources (a copy keeps its origin). Unset
+# (None) for every other request: nothing is recorded and the extraction is exactly as before.
+_RC_ADV_SOURCES: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars.ContextVar(
+    "tfb_receipt_advanced_sources", default=None)
+
+
+def _rc_copy_rows(value: List[Any]) -> List[Dict[str, Any]]:
+    """dict(x) for each row, as production always did; an opted-in request also records each source, in the
+    same pass. A recording failure is recorded as such and never changes the rows."""
+    try:
+        holder = _RC_ADV_SOURCES.get()
+    except Exception:
+        holder = None
+    if holder is None:
+        return [dict(x) for x in value]
+    rows: List[Dict[str, Any]] = []
+    sources: List[Any] = []
+    for x in value:
+        rows.append(dict(x))
+        sources.append(x)
+    try:
+        holder[:] = [sources]
+    except Exception:
+        pass
+    return rows
+
+
 def _extract_rows_like(payload: Any, depth: int = 0) -> List[Dict[str, Any]]:
     if payload is None or depth > 6:
         return []
     if isinstance(payload, list):
         if payload and isinstance(payload[0], Mapping):
-            return [dict(x) for x in payload]
+            return _rc_copy_rows(payload)
         return []
     if not isinstance(payload, Mapping):
         return []
     for name in ("row_objects", "records", "items", "data", "quotes", "results"):
         value = payload.get(name)
         if isinstance(value, list) and value and isinstance(value[0], Mapping):
-            return [dict(x) for x in value]
+            return _rc_copy_rows(value)
     rows_value = payload.get("rows")
     if isinstance(rows_value, list) and rows_value and isinstance(rows_value[0], Mapping):
-        return [dict(x) for x in rows_value]
+        return _rc_copy_rows(rows_value)
     for name in ("payload", "result", "response", "output", "data"):
         nested = payload.get(name)
         if isinstance(nested, Mapping):
@@ -3211,6 +3240,65 @@ async def _call_core_sheet_rows_best_effort(
         )
     return None, None
 
+# [V6-RECEIPT] (PR #1320): producer-receipt observation, inert unless the request opted in.
+try:
+    from core import producer_receipt as _producer_receipt
+except Exception:  # pragma: no cover - the module ships with this route
+    _producer_receipt = None  # type: ignore
+
+
+def _receipt_collector() -> Any:
+    """[V6-RECEIPT] The opted-in request's collector, or None (nothing below runs)."""
+    if _producer_receipt is None:
+        return None
+    try:
+        return _producer_receipt.current()
+    except Exception:
+        return None
+
+
+def _receipt_poison(collector: Any) -> None:
+    """[V6-RECEIPT] An observation failed: this request's receipt cannot verify (the rows are unchanged)."""
+    try:
+        _producer_receipt.poison(collector)
+    except Exception:  # pragma: no cover - poison() never raises
+        pass
+
+
+def _receipt_guarded(collector: Any, fn: Any, *args: Any) -> None:
+    """[V6-RECEIPT] One observation; its failure invalidates the evidence, never the rows."""
+    try:
+        fn(*args)
+    except Exception:
+        _receipt_poison(collector)
+
+
+def _receipt_bind_rows(collector: Any, rows: Any, lineage: Dict[str, Any], recorded: Optional[List[Any]] = None
+                       ) -> None:
+    """[V6-RECEIPT] The rows received: each must be a row the engine served or derived (unsupplied
+    otherwise), bound through the object the extraction copied it from, recorded one per row during that one
+    pass (a copy keeps its origin: it is compared with what its source held when it was served, or by its
+    own content when the source was not held). Every row the
+    extraction returns is such a copy, so rows without their recorded sources mean the recording failed: that
+    invalidates the receipt (raised here, so the guard poisons it), never the rows, and no row is then bound
+    by its content alone. Their lineage by symbol is kept for the rows this route derives from them."""
+    rows = list(rows or [])
+    if not rows:
+        return
+    sources = recorded[0] if type(recorded) is list and len(recorded) == 1 else None
+    if type(sources) is not list or len(sources) != len(rows):
+        raise RuntimeError("receipt source recording missing")
+    lineage.update(collector.bind_rows(list(zip(sources, rows))))
+
+
+def _receipt_mark_rows(collector: Any, rows: Any) -> None:
+    """[V6-RECEIPT] Every symbol of these rows no served evidence can be bound to (named by several rows, or
+    a row naming several), recorded before a projection or slice keeps one of them."""
+    found = _producer_receipt.ambiguous_symbols(list(rows or []))
+    if found:
+        collector.mark_ambiguous(found)
+
+
 def _normalize_external_payload(
     *,
     external_payload: Mapping[str, Any],
@@ -3245,13 +3333,38 @@ def _normalize_external_payload(
     ext = dict(external_payload or {})
     hdrs = list(headers or [])
     ks = list(keys or [])
-    rows = _extract_rows_like(ext)
+    # [V6-RECEIPT] opted-in requests only: the extraction records each row's source in its one pass; then the
+    # rows as received, before the projection and the slice below can discard which row named what (a failure
+    # invalidates the evidence, never the rows)
+    _rc = _receipt_collector()
+    _rc_recorded: Optional[List[Any]] = [] if _rc is not None else None
+    _rc_token = None
+    if _rc is not None:
+        try:
+            _rc_token = _RC_ADV_SOURCES.set(_rc_recorded)
+        except Exception:
+            _receipt_poison(_rc)
+            _rc_recorded = None
+    try:
+        rows = _extract_rows_like(ext)
+    finally:
+        if _rc_token is not None:
+            try:
+                _RC_ADV_SOURCES.reset(_rc_token)
+            except Exception:
+                _receipt_poison(_rc)
+    _rc_lineage: Dict[str, Any] = {}
+    if _rc is not None:
+        _receipt_guarded(_rc, _receipt_mark_rows, _rc, rows)
+        _receipt_guarded(_rc, _receipt_bind_rows, _rc, rows, _rc_lineage, _rc_recorded)
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
     if page == _TOP10_PAGE:
         # v4.6.0 [ORDER-FIX]: preserve selector ordering on the selector_real
         # dispatch; engine/fallback rows keep the prior sort (see
         # _ensure_top10_rows).
         normalized_rows = _ensure_top10_rows(normalized_rows, requested_symbols=requested_symbols or [], top_n=top_n, schema_keys=ks, schema_headers=hdrs, preserve_order=top10_preserve_order)
+    if _rc is not None:      # [V6-RECEIPT] the complete identity again, right before the slice
+        _receipt_guarded(_rc, _receipt_mark_rows, _rc, normalized_rows)
     normalized_rows = _slice(normalized_rows, limit=limit, offset=offset)
     status_out, error_out, ext_meta = _extract_status_error(ext)
     if not normalized_rows:
@@ -3262,7 +3375,7 @@ def _normalize_external_payload(
         final_meta.update(meta_extra)
     # v4.1.0 [ADD-F]: lift systemic markers from row warnings to envelope level.
     lifted = _lift_systemic_warning_markers(normalized_rows)
-    return _payload_envelope(
+    payload = _payload_envelope(
         page=page,
         headers=hdrs,
         keys=ks,
@@ -3277,6 +3390,9 @@ def _normalize_external_payload(
         provider_health=provider_health,
         lifted_warnings=lifted or None,
     )
+    if _rc is not None:      # [V6-RECEIPT] rows derived only from the rows checked above, with their lineage
+        _receipt_guarded(_rc, _rc.note_derived, payload, _rc_lineage)
+    return payload
 
 async def _build_special_page_payload(
     *,

@@ -26,7 +26,7 @@ import pytest
 
 httpx = pytest.importorskip("httpx")
 fastapi = pytest.importorskip("fastapi")
-from core import secret_redaction
+from core import producer_receipt, secret_redaction
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -53,6 +53,13 @@ def _load(kind):
         names.add("_payload_envelope")
         # analysis_sheet_rows 4.9.0: the opt-in compact response helpers the handler calls.
         names.update({"_requested_response_shape", "_without_response_shape", "_compact_market_objects"})
+        # 2026-12-19 [V6-RECEIPT]: the handler body moved verbatim to _analysis_sheet_rows_serve; the wrapper
+        # reads the opt-in header (absent here, so the redaction paths below are the v4.9.0 ones).
+        names.update({"_analysis_sheet_rows_serve", "_receipt_ask", "_receipt_context", "_request_method"})
+        # [V6-RECEIPT] the instrument fetch's attempt helpers (no opted-in request here: plain engine calls).
+        names.update({"_receipt_attempt_collector", "_receipt_engine_call", "_receipt_discard",
+                      "_receipt_supplied", "_receipt_symbol_forms", "_receipt_guard", "_receipt_poison",
+                      "_receipt_withdraw", "_receipt_unbind"})
     nodes = [n for n in tree.body
         if isinstance(n, ast.ImportFrom) and n.module == "core.secret_redaction"]
     nodes.extend(n for n in tree.body
@@ -80,7 +87,8 @@ def _load(kind):
         "_maybe_bool": lambda value, default: default if value is None else bool(value),
         "_requested_symbols_from_body": lambda body: [],
         "_canonical_owner_hint": lambda page, family: {"canonical_owner": "offline"},
-        "_apply_route_coherence": lambda *args: None, "_TOP10_PAGE": "Top_10"})
+        "_apply_route_coherence": lambda *args: None, "_TOP10_PAGE": "Top_10",
+        "_producer_receipt": producer_receipt})
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), "exec"), namespace)
     return namespace, function
 

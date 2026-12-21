@@ -2,8 +2,38 @@
 # core/data_engine_v2.py
 """
 ================================================================================
-Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.169.1
+Data Engine V2 - GLOBAL-FIRST ORCHESTRATOR - v5.170.0
 ================================================================================
+
+WHY v5.170.0 - SCORE V6 PRODUCER RECEIPT HOOKS [V6-RECEIPT]
+(core/producer_receipt.py 1.0.0; inert unless a request to the analysis route
+opts in to a receipt or TFB_PRODUCER_PROVENANCE is on; both default off ->
+byte-identical to v5.169.1)
+- WHY: the frozen acceptance contract of 19 Dec 2026
+  (docs/evidence/TFB_v6_Producer_Observability_Acceptance_Contract_v1_2026-12-19.md,
+  SHA-256 0942755a..., approved by the owner 19 Dec 2026 13:38 Riyadh) asks
+  each published market-page row to name the worker, scorer, settings and
+  inputs that produced it, for research only.
+- WHAT: three hook sites, each reading _PR_CURRENT() (one ContextVar read,
+  None unless the analysis route set a collector for an opted-in request):
+  1. _compute_scores_canonical_first: the scorer input exactly as the scorer
+     receives it (a canonical copy and its digest), the path (canonical,
+     canonical_failed, local_fallback, holdback), the output patch digest and
+     the settlement flag. With TFB_PRODUCER_PROVENANCE on, a canonically scored
+     row also carries an internal _meta_scoring_provenance stamp (at most
+     2 KiB; the route strips _meta_ keys and projection drops them; the F-7
+     diff and source checks read fixed field lists, so a stamp never moves a
+     settlement).
+  2. The cache-hit return of _get_enriched_quote_impl: a cache_hit event.
+  3. SingleFlight.do: a joiner records a join event (its row was scored in
+     the leader's task, never in its own).
+  No hook changes a value, an order, a provider call or a decision; a hook
+  that fails is caught inside the receipt module.
+- NOT ADDED: a snapshot-restore hook. Read at v5.169.1, no path publishes a
+  snapshot row as such: snapshots fill gaps before scoring (the row is then
+  scored in this request) or fill gaps in rows read back from the workbook,
+  whose provenance a receipt cannot attest (such a row reads no_event).
+Functions added 0, removed 0. Rollback: git revert, or leave the opt-in off.
 
 WHY v5.169.1 - SHOW THE VALUES USED BY THE GATE
 Gate reasons rounded both sides of a comparison, so a score of 69.51
@@ -3780,6 +3810,7 @@ Design goals
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import inspect
 import logging
 import math
@@ -4819,7 +4850,7 @@ from core.financial_units import (
 #   TFB_MARKET_GATE / TFB_SELECTION_GATE default off = byte-identical.
 #   Tests: tests/test_de_market_and_selection_gate.py,
 #   tests/test_market_condition.py.
-__version__ = "5.169.1"
+__version__ = "5.170.0"
 
 from core.sheet_presentation import present_instrument_row
 from core.eps_basis import FIELDS as _EPS_FIELDS, KEY as _EPS_BASIS_KEY, copy_basis as _copy_eps_basis
@@ -5060,6 +5091,107 @@ except Exception:  # pragma: no cover
         "REDUCE", "SELL", "STRONG_SELL", "AVOID",
     )
     _CORE_SCORING_AVAILABLE = False
+
+# v5.170.0 [V6-RECEIPT]: score v6 producer observability (core/producer_receipt.py). _PR_CURRENT() is one
+# ContextVar read: None unless the request being served opted in to a producer receipt. _PR_STAMP_ON is
+# TFB_PRODUCER_PROVENANCE read once (default off). Without the module both are inert.
+try:
+    from core import producer_receipt as _producer_receipt
+    _PR_CURRENT = _producer_receipt.current
+    _PR_STAMP_ON: bool = bool(_producer_receipt.stamping_enabled())
+except Exception:  # pragma: no cover - the module ships with this engine
+    _producer_receipt = None  # type: ignore
+    _PR_STAMP_ON = False
+
+    def _PR_CURRENT() -> Any:  # type: ignore
+        return None
+
+
+# v5.170.0 [V6-RECEIPT]: the pass limit the last settlement run consumed (read where it is consumed), and
+# whether the pipeline's pass-1 scoring is running (a publication choice must follow it). Both are touched
+# only for an opted-in request or with TFB_PRODUCER_PROVENANCE on, and only through _pr_safe.
+_F7_CONSUMED_MAX_PASSES: "contextvars.ContextVar[Optional[int]]" = contextvars.ContextVar(
+    "tfb_f7_consumed_max_passes", default=None)
+_PR_PIPELINE_SCORING: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "tfb_pr_pipeline_scoring", default=False)
+
+
+def _pr_observing(collector: Any = None) -> bool:
+    """v5.170.0 [V6-RECEIPT]: whether any receipt or provenance observation is wanted here."""
+    return collector is not None or _PR_STAMP_ON or _PR_CURRENT() is not None
+
+
+def _pr_note_max_passes(value: Optional[int]) -> None:
+    _F7_CONSUMED_MAX_PASSES.set(value)
+
+
+def _pr_read_max_passes() -> Optional[int]:
+    return _F7_CONSUMED_MAX_PASSES.get()
+
+
+def _pr_pipeline_begin() -> Any:
+    return _PR_PIPELINE_SCORING.set(True)
+
+
+def _pr_pipeline_end(token: Any) -> None:
+    _PR_PIPELINE_SCORING.reset(token)
+
+
+def _pr_pipeline_active() -> bool:
+    return bool(_PR_PIPELINE_SCORING.get())
+
+
+def _pr_span_begin(*rows: Any) -> Any:
+    """v5.170.0 [V6-RECEIPT]: a synchronous span of the engine's own transformations of scored rows begins (no
+    await until _pr_span_end): the receipt's guards for these rows advance across what the span changes, only
+    when they still equal what the rows held at its start. None (no span) when nothing observes."""
+    if _producer_receipt is None or not _pr_observing():
+        return None
+    return _pr_safe(_producer_receipt.span_begin, *rows)
+
+
+def _pr_span_add(row: Any) -> None:
+    if _producer_receipt is not None and _pr_observing():
+        _pr_safe(_producer_receipt.span_add, row)
+
+
+def _pr_span_advance() -> None:
+    if _producer_receipt is not None and _pr_observing():
+        _pr_safe(_producer_receipt.span_advance)
+
+
+def _pr_span_end(token: Any) -> None:
+    if token is not None and _producer_receipt is not None:
+        _pr_safe(_producer_receipt.span_end, token)
+
+
+def _pr_transform_begin(row: Any) -> Any:
+    """v5.170.0 [V6-RECEIPT]: one of the engine's own synchronous transformations of this scored row begins (no
+    await until _pr_transform_end): its guard now, after any guard it holds that no longer matches it has retired
+    its evidence. None when nothing observes."""
+    if _producer_receipt is None or not _pr_observing():
+        return None
+    return _pr_safe(_producer_receipt.transform_begin, row)
+
+
+def _pr_transform_end(row: Any, before: Any) -> None:
+    """v5.170.0 [V6-RECEIPT]: the transformation ended: the guards this exact object holds advance across it."""
+    if before is not None and _producer_receipt is not None:
+        _pr_safe(_producer_receipt.note_enrichment, row, before)
+
+
+def _pr_safe(fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """v5.170.0 [V6-RECEIPT]: one receipt or provenance call. An exception is the instrumentation's own: it
+    never reaches the engine's own handlers and never changes a business result (None). It invalidates the
+    evidence instead: the request's receipt cannot verify and the task's pending stamps are dropped."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception:
+        try:
+            _producer_receipt.poison()
+        except Exception:  # pragma: no cover - poison() never raises
+            pass
+        return None
 
 # v5.158.0 [F7-CONF-RECOMPUTE] (Codex review on #818): the confidence-provenance
 # predicate uses core.scoring's OWN alias precedence (_get: the first key whose
@@ -10948,6 +11080,10 @@ def _apply_phase_dd_enhancements(row: Dict[str, Any]) -> Dict[str, Any]:
         _f7_settle_holdback(row)
         return row
 
+    # v5.170.0 [V6-RECEIPT]: phase DD may synthesize market_cap and capture provider_rating, observed inputs it
+    # does not rescore; the receipt's guards for this exact object advance across it (note_enrichment).
+    _pr_guard = (_pr_safe(_producer_receipt.transform_begin, row)
+                 if _producer_receipt is not None and _pr_observing() else None)
     _synthesize_market_cap_if_zero(row)
     _compute_intrinsic_and_upside(row)
     _phase_ii_quality_forecast(row)
@@ -10972,6 +11108,8 @@ def _apply_phase_dd_enhancements(row: Dict[str, Any]) -> Dict[str, Any]:
     _classify_recommendation_8tier(row)
     if has_scores:
         _build_top_factors_and_risks(row)
+    if _pr_guard is not None:
+        _pr_safe(_producer_receipt.note_enrichment, row, _pr_guard)
 
     return row
 
@@ -11526,6 +11664,8 @@ def _f7_settle_result(row: Dict[str, Any], v2: bool = True) -> F7SettlementResul
     try:
         import copy as _copy
         max_passes = _f7_settle_max_passes()
+        if _pr_observing():   # v5.170.0 [V6-RECEIPT]: the limit this run consumed (observers only)
+            _pr_safe(_pr_note_max_passes, max_passes)
         # Never pass the caller's row or its nested values to the scorer.
         frozen_input = _copy.deepcopy(row)
         prev = _copy.deepcopy(frozen_input)
@@ -11543,14 +11683,20 @@ def _f7_settle_result(row: Dict[str, Any], v2: bool = True) -> F7SettlementResul
                 cand["intrinsic_value"], cand["upside_pct"] = model_values
             _hidden_aliases = _f7_conf_v2_iterate(cand) if v2 else {}
             _compute_scores_canonical_first(cand)
+            # v5.170.0 [V6-RECEIPT]: the candidate's own transformations after its scoring (alias and raw-model
+            # restoration, phase DD, the end of settlement) advance the guards its scoring left on it.
+            _pr_cand_guard = _pr_transform_begin(cand)
             if _hidden_aliases:
                 cand.update(_hidden_aliases)  # input data: only that re-score skipped them
             if model_values is not None:
                 # The canonical patch rounds its display upside independently;
                 # Phase-II must consume the same witnessed raw tuple as scoring.
                 cand["intrinsic_value"], cand["upside_pct"] = model_values
+            _pr_transform_end(cand, _pr_cand_guard)
             _apply_phase_dd_enhancements(cand)
+            _pr_cand_guard = _pr_transform_begin(cand)
             cand.pop("_f7_settlement_active", None)
+            _pr_transform_end(cand, _pr_cand_guard)
             changed_inputs = [key for key, value in source_input.items() if cand.get(key) != value]
             if changed_inputs:
                 return F7SettlementResult(
@@ -11567,8 +11713,10 @@ def _f7_settle_result(row: Dict[str, Any], v2: bool = True) -> F7SettlementResul
                 stable_row = row if k == 2 else cand
                 final_diff: Tuple[Tuple[str, str, str], ...] = ()
                 if stable_row is not row:
+                    _pr_cand_guard = _pr_transform_begin(stable_row)    # v5.170.0 [V6-RECEIPT]
                     _cap_intrinsic_display(stable_row)
                     _f7_conf_marker_strip(stable_row)
+                    _pr_transform_end(stable_row, _pr_cand_guard)
                     # v5.157.0 [F7-FINAL-TAG]: disclosure only, never a verdict.
                     final_diff = tuple(_f7_settle_diff(frozen_input, stable_row))
                 return F7SettlementResult("stable", stable_row, k, passes_run, first_diff,
@@ -11618,8 +11766,141 @@ def _f7_shadow_tag(mode: str, shadow: Optional[F7SettlementResult], base_tagged:
     return _f7_settle_tag(mode, None, shadow.passes_run, list(shadow.first_diff))
 
 
+async def _pr_attempt_call(call: Any, derive: bool = False) -> Any:
+    """v5.170.0 [V6-RECEIPT]: await one engine entry point's body as one attempt of an opted-in request: when
+    it raises (a caller's signature retry included), nothing it served is evidence. The public methods keep
+    their explicit signatures and call this only with a collector present. `derive`: the rows the body returns
+    are built from the quotes it checked, so each is held with those quotes' lineage (none without one)."""
+    collector = _PR_CURRENT()
+    token = _pr_safe(_producer_receipt.begin_attempt) if collector is not None else None
+    if token is None:
+        return await call
+    scope = _pr_safe(_producer_receipt.derive_begin) if derive else None
+    try:
+        result = await call
+        if scope is not None:
+            _pr_safe(collector.note_derived, result, scope[1])
+        return result
+    except BaseException:
+        _pr_safe(collector.discard_attempt, token[1])
+        raise
+    finally:
+        if scope is not None:
+            _pr_safe(_producer_receipt.derive_end, scope[0])
+        _pr_safe(_producer_receipt.end_attempt, token[0])
+
+
+def _pr_quote_duplicates(rows: Any) -> set:
+    """v5.170.0 [V6-RECEIPT]: every symbol (normalized, or as any alias names it) that more than one quote row
+    of a fetch names, and every symbol of a quote that names several (the receipt's shared ambiguity rule)."""
+    rows = _producer_receipt._plain_rows(rows) or []     # any other container type: never read (raises)
+    quotes = [q for q in rows if _producer_receipt._mapping_type(type(q))]     # the actual type: no __class__
+    found = set(_producer_receipt.ambiguous_symbols(quotes))  # an unreadable quote makes every name ambiguous
+    counts: Dict[str, int] = {}
+    for q in quotes:
+        if not _producer_receipt._readable_row(q):
+            continue    # keys of other types: never read by name (ambiguous_symbols above already marks it)
+        names = {_pr_quote_key(q)}
+        for field, value in dict.items(q):
+            # the receipt's bounded alias rule (a long field name is scanned, never copied or normalized whole)
+            if type(field) is str and _producer_receipt._is_symbol_field(field):
+                names.add(_pr_symbol_name(value))
+        for name in names:
+            if name:
+                counts[name.upper()] = counts.get(name.upper(), 0) + 1
+    return found | {name for name, n in counts.items() if n > 1}
+
+
+def _pr_symbol_name(value: Any) -> str:
+    """v5.170.0 [V6-RECEIPT]: a symbol value as the duplicate check names it, converted only when it is exact
+    built-in text or a scalar (no application code runs, so the receipt cannot change what production reads
+    next); any other value is a marker that makes every name of the fetch ambiguous."""
+    if value is None:
+        return ""
+    tv = type(value)
+    if tv is int or tv is float or tv is bool:
+        return str(value).strip().upper() if value else ""
+    # exact text within the receipt's length limit (a longer one is a marker, never normalized whole), and any
+    # other value a marker that is never converted
+    return _producer_receipt._symbol_text(value)
+
+
+def _pr_quote_key(q: Dict[str, Any]) -> str:
+    """v5.170.0 [V6-RECEIPT]: the key production's quote map files this quote under (its symbol, else its
+    requested symbol, normalized), read with the same exact-type rule; a value of any other type is a marker."""
+    for field in ("symbol", "requested_symbol"):
+        value = dict.get(q, field)
+        if value is None:
+            continue
+        tv = type(value)
+        if tv is str and len(value) > _producer_receipt._MAX_SYMBOL_TEXT:
+            return "<UNCHECKED:TEXT>"                       # never normalized whole (bounded memory)
+        if tv is str or tv is int or tv is float or tv is bool:
+            if value:
+                return normalize_symbol(str(value).strip())
+            continue
+        return _producer_receipt._symbol_text(value)        # never converted: the fetch is ambiguous
+    return ""
+
+
+def _pr_supply_check(collector: Any, attempt: int, ext: Any, quote: Any, merged: Any, sym: str,
+                     duplicates: Any = None) -> None:
+    """v5.170.0 [V6-RECEIPT]: the external-rows merge kept this attempt's result; the published score is
+    evidence only when the served quote actually supplied it (a missing, partial or scoreless quote leaves
+    the snapshot's score, which nothing this attempt served can authenticate), and only when the fetch
+    returned that symbol once (the map keeps the last of several)."""
+    if duplicates is None:
+        raise RuntimeError("duplicate check unavailable")
+    q_fields = _producer_receipt.scored_fields(quote) if isinstance(quote, dict) else {}
+    ambiguous = str(sym or "").upper() in duplicates or _producer_receipt._row_symbol(merged) in duplicates
+    if (not ambiguous and q_fields.get("overall_score") is not None
+            and _producer_receipt._typed_mapping_equal(_producer_receipt.scored_fields(merged), q_fields)):
+        return True
+    for form in {sym, _producer_receipt._row_symbol(ext), _producer_receipt._row_symbol(quote),
+                 _producer_receipt._row_symbol(merged)}:
+        if form:
+            collector.discard_symbol(attempt, form)
+    return False
+
+
+def _pr_settle_run(collector: Any, row: Any, role: Optional[str]) -> None:
+    """v5.170.0 [V6-RECEIPT]: settlement starts (published or shadow) or ends (None) a run for this row, for an
+    opted-in request's collector and, with provenance on, for the stamp trajectory. Never raises."""
+    if collector is not None:
+        _pr_safe(collector.settle_run, row, role)
+    if _PR_STAMP_ON:
+        _pr_safe(_producer_receipt.trajectory_run, row, role)
+
+
+def _pr_settle_choice(collector: Any, obj: Any, choice: str, run_pass: Optional[int] = None,
+                      params: Optional[Dict[str, Any]] = None) -> None:
+    """v5.170.0 [V6-RECEIPT]: settlement's actual publication choice and the parameters it consumed (mode,
+    page scope, pass limit, passes run, status, unresolved mode), for an opted-in request's collector and,
+    with TFB_PRODUCER_PROVENANCE on, for the stamp of the published object (so reuse keeps it). The guards of
+    the rows settlement changed since the span began advance first (_pr_span_advance). Never raises."""
+    _pr_span_advance()
+    if collector is not None:
+        _pr_safe(collector.settle_choice, obj, choice, run_pass, params)
+    if _PR_STAMP_ON:
+        _pr_safe(_producer_receipt.stamp_choice, obj, choice, run_pass, params)
+
+
 def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
                     scope_page: Optional[str] = None) -> Dict[str, Any]:
+    """v5.170.0 [V6-RECEIPT]: _f7_settle_pass_core inside one receipt guard span (settlement's own tags and
+    strips, before and after its publication choice, are the engine's transformations). With nothing observing
+    this is exactly _f7_settle_pass_core."""
+    _pr_span = _pr_span_begin(row)
+    if _pr_span is None:
+        return _f7_settle_pass_core(row, sym, page, scope_page)
+    try:
+        return _f7_settle_pass_core(row, sym, page, scope_page)
+    finally:
+        _pr_span_end(_pr_span)
+
+
+def _f7_settle_pass_core(row: Dict[str, Any], sym: str = "", page: str = "",
+                         scope_page: Optional[str] = None) -> Dict[str, Any]:
     """Keep stable mode semantics; detected failures always withhold execution.
 
     Off leaves unmarked rows unchanged. Observe keeps successful pass-1 values
@@ -11639,25 +11920,46 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     """
     if not isinstance(row, dict):
         return row
+    # v5.170.0 [V6-RECEIPT]: settlement's actual publication choice is recorded where it returns the row
+    # (identity-test amendment A5, S7); the f7_settle tag never selects a pass.
+    _pr_c = _PR_CURRENT()
     if _f7_settle_failed(row):
         _f7_conf_marker_strip(row)
         _f7_settle_holdback(row)
+        _pr_settle_choice(_pr_c, row, "holdback")
         return row
     mode = _f7_settle_mode()
+    # v5.170.0 [V6-RECEIPT]: the settlement parameters actually consumed, bound to the publication choice
+    _pr_params: Dict[str, Any] = {"mode": mode, "scope_page": page if scope_page is None else scope_page}
     if mode == "off":
         _f7_conf_marker_strip(row)  # no-op unless the mode flipped after pass 1
+        # v5.170.0 [V6-RECEIPT]: settlement off publishes pass 1: a publication decision like any other,
+        # bound to the configuration it was made under
+        _pr_settle_choice(_pr_c, row, "pass1", None, _pr_params)
         return row
     # v5.157.0 [F7-PAGE-SCOPE]: enforce outside the configured pages == observe.
-    if mode == "enforce" and not _f7_settle_page_in_scope(page if scope_page is None else scope_page):
-        mode = "observe"
+    if mode == "enforce":
+        _pr_params["in_scope"] = bool(_f7_settle_page_in_scope(page if scope_page is None else scope_page))
+        if not _pr_params["in_scope"]:
+            mode = "observe"
     # v5.158.0 [F7-CONF-RECOMPUTE]: enforce -> the v2 result is published.
     # observe -> pub = the v1 (v5.157.0) result drives everything published;
     # shadow = the v2 result drives only the tag text. An unmarked row's v2
     # trajectory IS its v1 trajectory, so its shadow is the pub result.
+    _pr_settle_run(_pr_c, row, "published")
+    _pr_on = _pr_observing(_pr_c)
+    if _pr_on:
+        _pr_safe(_pr_note_max_passes, None)
     result = _f7_settle_result(row, v2=(mode == "enforce"))
+    _pr_params.update(max_passes=_pr_safe(_pr_read_max_passes) if _pr_on else None,
+                      passes_run=int(result.passes_run or 0), status=result.status)
     shadow: Optional[F7SettlementResult] = None
     if mode == "observe":
+        _pr_settle_run(_pr_c, row, "shadow")
         shadow = _f7_settle_result(row, v2=True) if _f7_conf_marked(row) else result
+    _pr_settle_run(_pr_c, row, None)
+    if result is not None and result.row is not None:
+        _pr_span_add(result.row)        # v5.170.0 [V6-RECEIPT]: changed below, before and after its choice
     if _f7_shadow_raised(result, shadow):
         logger.warning(
             "[engine_v2 v%s F-7 v2b] shadow (v2) settle raised for %s (page=%s): %s; "
@@ -11674,8 +11976,10 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         # TFB_SETTLE_UNRESOLVED; status error stays fail-closed in every mode.
         # off -> the v5.152.0 lines below run unchanged (byte-identical).
         _unres = _f7_unresolved_mode() if result.status == "non_converged" else "off"
+        _pr_params["unresolved"] = _unres
         if _unres == "enforce":
             _f7_settle_unresolved_publish(row, result)
+            _pr_settle_choice(_pr_c, row, "unresolved_publish", None, _pr_params)
             logger.debug(
                 "[engine_v2 v%s F-7b] unresolved published for %s (page=%s): %s",
                 __version__, _safe_str(sym or row.get("symbol"), "UNKNOWN"), page or "?",
@@ -11688,6 +11992,7 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         # the holdback blanks it; the values below are exactly today's.
         _obs_tag = _f7_settle_unresolved_tag("observe", result, row) if _unres == "observe" else ""
         _f7_settle_holdback(row, result)
+        _pr_settle_choice(_pr_c, row, "holdback", None, _pr_params)
         if _obs_tag:
             _f7_unresolved_strip(row)
             _v573_append_warning(row, _obs_tag)
@@ -11710,8 +12015,10 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
         # tag (presence widened, text from the shadow) shows what v2 enforce
         # would publish.
         _v573_append_warning(row, _f7_shadow_tag(mode, shadow, bool(result.first_diff), result))
+        _pr_settle_choice(_pr_c, row, "pass1", None, _pr_params)
         return row
     if not result.first_diff:
+        _pr_settle_choice(_pr_c, row, "pass1", None, _pr_params)
         return row
     # v5.157.0 [F7-FINAL-TAG]: pass 1 -> FINAL (what enforce publishes), not
     # pass 1 -> pass 2; a row is tagged when pass 2 differed from pass 1
@@ -11720,6 +12027,7 @@ def _f7_settle_pass(row: Dict[str, Any], sym: str = "", page: str = "",
     tag = _f7_settle_tag(mode, result.settled_at, result.passes_run, list(result.final_diff))
     out = result.row
     _v573_append_warning(out, tag)
+    _pr_settle_choice(_pr_c, out, "settled", result.settled_at, _pr_params)
     return out
 
 
@@ -13337,7 +13645,17 @@ def _preserve_scoring_provenance(row: Dict[str, Any], patch: Mapping[str, Any]) 
 def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
     if not isinstance(row, dict):
         return
+    # v5.170.0 [V6-RECEIPT]: None unless the request opted in to a producer receipt (one ContextVar read).
+    _pr_c = _PR_CURRENT()
+    _pr_in = None
+    # v5.170.0 [V6-RECEIPT]: a scoring attempt begins (a holdback included): evidence this object carried from an
+    # earlier scoring (the request's lineage and choice, any task's pending stamp) is dropped first, so no
+    # holdback, refusal, capture failure, fallback or early return below can leave it standing
+    if _producer_receipt is not None:   # every observer, in any task or context (a no-op when none observes)
+        _pr_safe(_producer_receipt.invalidate_everywhere, row)
     if _f7_settle_failed(row):
+        if _pr_c is not None:
+            _pr_safe(_pr_c.scoring, row, "holdback")
         _f7_settle_holdback(row)
         return
 
@@ -13373,14 +13691,52 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
             if row.get("_f7_settlement_active"):
                 raise
 
+    _pr_settling = None
     if _SCORING_COMPUTE_SCORES_AVAILABLE and _scoring_compute_scores is not None:
         try:
             # v5.158.0 [F7-CONF-RECOMPUTE]: provenance is read BEFORE scoring;
             # off or a settlement iterate -> False, nothing is marked.
+            # v5.170.0 [V6-RECEIPT]: the same reads in the same order; the mode is kept as consumed so the
+            # proof can bind it (a pass-1 scoring only). The branch decision itself (the flag's one truth test
+            # here, exactly as before) is carried to the receipt and the stamp, which never test it again.
+            _pr_settling = bool(row.get("_f7_settlement_active"))
+            _conf_mode = None if _pr_settling else _f7_settle_mode()
             _conf_derives = (not row.get("_f7_settlement_active")
-                             and _f7_settle_mode() != "off" and _f7_conf_scorer_derives(row))
+                             and _conf_mode != "off" and _f7_conf_scorer_derives(row))
             _label_truth_percent_tags(row)   # v5.163.0: off -> no-op
+            # v5.170.0 [V6-RECEIPT]: the input exactly as the scorer receives it (receipt or stamp only). Every
+            # receipt call below goes through _pr_safe: its failure refuses the evidence, never the score.
+            _pr_cfg0 = _pr_env0 = None
+            if _pr_c is not None or _PR_STAMP_ON:
+                # the configuration (and the environment change count) right before the scorer runs; the
+                # proof compares them with the ones after
+                _pr_env0 = _pr_safe(_producer_receipt.env_generation)
+                _pr_cfg0 = _pr_safe(_producer_receipt.configuration_digest)
+            if _pr_c is not None:
+                _pr_in = _pr_safe(_pr_c.capture, row)
+            elif _PR_STAMP_ON:
+                _pr_in = _pr_safe(_producer_receipt.capture_for_stamp, row)
             patch = _scoring_compute_scores(row)
+            # v5.170.0 [V6-RECEIPT]: the proof of this scoring, computed once from the actual input (the row
+            # before the patch is written) and shared by the receipt event and the stamp. A failed proof is a
+            # marker that is never complete (no evidence, no stamp).
+            _pr_proof = None
+            if _pr_c is not None or (_PR_STAMP_ON and _pr_in is not None):
+                _pr_proof = _pr_safe(_producer_receipt.scoring_proof, row, patch, _pr_in,
+                                     {"settle_mode": _conf_mode} if _conf_mode is not None else None,
+                                     bool(_pr_safe(_pr_pipeline_active)), _pr_cfg0 or "unavailable",
+                                     _pr_env0 if _pr_env0 is not None else -1)
+                if not isinstance(_pr_proof, dict):
+                    _pr_proof = {"failed": "proof"}
+            _pr_seq = 0
+            if _pr_c is not None:
+                _pr_seq = _pr_safe(_pr_c.scoring, row, "canonical", patch, _pr_in, proof=_pr_proof,
+                                   settling=_pr_settling)
+                if not _pr_seq:
+                    _pr_seq = 0
+                    _pr_proof["records_ok"] = False      # no complete event: the stamp is refused too
+            if _PR_STAMP_ON:   # this pass, for the trajectory a later publication choice binds
+                _pr_safe(_producer_receipt.trajectory_scored, row, _pr_proof, _pr_settling)
             if isinstance(patch, Mapping) and patch:
                 _f7_reject_scoring_patch_failures(row, patch)
                 if row.get("_f7_settlement_active") and _as_float(patch.get("overall_score")) is None:
@@ -13406,10 +13762,21 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
                 # (Codex review on #819: sparse priced rows).
                 if _conf_derives:
                     row[_F7_CONF_DERIVED_KEY] = True
+                # v5.170.0 [V6-RECEIPT]: the scored fields as written (the receipt resolves the published
+                # score against them); TFB_PRODUCER_PROVENANCE on -> a stamp held for this task until the row
+                # is cached, then bound to that cache entry's generation. Nothing is written into the row.
+                if _pr_c is not None:
+                    _pr_safe(_pr_c.written, _pr_seq, row)
+                if _PR_STAMP_ON and _pr_in is not None:
+                    _pr_safe(_producer_receipt.stamp, row, patch, _pr_in, proof=_pr_proof, settling=_pr_settling)
                 return
             if row.get("_f7_settlement_active"):
                 raise RuntimeError("canonical scoring returned no score patch")
         except Exception as exc:
+            if _pr_c is not None:
+                _pr_safe(_pr_c.scoring, row, "canonical_failed", captured=_pr_in, error=exc, settling=_pr_settling)
+            if _PR_STAMP_ON:
+                _pr_safe(_producer_receipt.trajectory_scored, row, None, _pr_settling)
             logger.debug(
                 "[engine_v2 v%s] canonical scoring failed for %s: %s: %s",
                 __version__,
@@ -13427,6 +13794,14 @@ def _compute_scores_canonical_first(row: Dict[str, Any]) -> None:
 
     if row.get("_f7_settlement_active"):
         raise RuntimeError("canonical scoring unavailable during settlement")
+    if _PR_STAMP_ON:   # v5.170.0 [V6-RECEIPT]: a substitute scoring never counts as a verified pass
+        _pr_safe(_producer_receipt.trajectory_scored, row, None, _pr_settling)
+    if _pr_c is not None:   # v5.170.0 [V6-RECEIPT]: the substitute scorer, never scorer-verifiable
+        _pr_seq_fb = _pr_safe(lambda: _pr_c.scoring(row, "local_fallback", captured=_pr_c.capture(row)))
+        _compute_scores_local_fallback(row)
+        if _pr_seq_fb:
+            _pr_safe(_pr_c.written, _pr_seq_fb, row)
+        return
     _compute_scores_local_fallback(row)
 
 
@@ -19692,6 +20067,7 @@ class SingleFlight:
         # task or create a new one, then release the lock and await whichever
         # task we captured a reference to. Only one factory runs per key, and
         # the runner's `finally` block can always re-take the lock to clean up.
+        joined = False
         async with self._lock:
             task = self._inflight.get(key)
             if task is None:
@@ -19704,8 +20080,19 @@ class SingleFlight:
 
                 task = asyncio.create_task(runner())
                 self._inflight[key] = task
+            else:
+                joined = True
         # Lock released. Await the task without blocking anyone else.
-        return await task
+        result = await task
+        # v5.170.0 [V6-RECEIPT]: a joiner's row was scored in the leader's task, never here; only the stamp of
+        # the cache generation that task shared can say who scored it.
+        if joined and isinstance(result, dict):
+            _pr_c = _PR_CURRENT()
+            if _pr_c is not None:
+                _pr_fl = _pr_safe(_producer_receipt.flight_result, task)
+                _pr_safe(_pr_c.cache_event, "join", result, _pr_fl[0] if _pr_fl else None,
+                         _pr_fl[1] if _pr_fl else None)
+        return result
 
 
 class MultiLevelCache:
@@ -19729,6 +20116,9 @@ class MultiLevelCache:
         self._lock = asyncio.Lock()
         self._sweep_interval = min(self._ttl, 30)
         self._next_expiry_sweep = 0.0
+        # v5.170.0 [V6-RECEIPT]: key -> generation of the entry stored now (TFB_PRODUCER_PROVENANCE on only;
+        # empty otherwise). Held beside the value, never inside it.
+        self._gen: Dict[str, int] = {}
 
     def _prune_expired(self, now: float) -> None:
         """Reclaim expired payloads under _lock without changing live TTLs.
@@ -19742,6 +20132,8 @@ class MultiLevelCache:
         cutoff = now - self._ttl
         for key in [k for k, (ts, _) in self._data.items() if ts < cutoff]:
             self._data.pop(key, None)
+            if self._gen:
+                self._gen.pop(key, None)
         self._next_expiry_sweep = now + self._sweep_interval
 
     async def get(self, key: str) -> Any:
@@ -19756,30 +20148,67 @@ class MultiLevelCache:
             ts, value = entry
             if now - ts > self._ttl:
                 self._data.pop(key, None)
+                if self._gen:
+                    self._gen.pop(key, None)
                 return None
             self._data.move_to_end(key)
             return value
 
-    async def set(self, key: str, value: Any) -> None:
+    async def get_entry(self, key: str) -> Tuple[Any, Optional[int]]:
+        """v5.170.0 [V6-RECEIPT]: get(), plus the generation of the entry actually returned (None when the
+        entry was written untracked). Called only for a request that opted in to a producer receipt."""
         if not key:
-            return
+            return None, None
+        async with self._lock:
+            now = time.time()
+            self._prune_expired(now)
+            entry = self._data.get(key)
+            if entry is None:
+                return None, None
+            ts, value = entry
+            if now - ts > self._ttl:
+                self._data.pop(key, None)
+                if self._gen:
+                    self._gen.pop(key, None)
+                return None, None
+            self._data.move_to_end(key)
+            return value, self._gen.get(key)
+
+    async def set(self, key: str, value: Any) -> Optional[int]:
+        if not key:
+            return None
         async with self._lock:
             now = time.time()
             self._prune_expired(now)
             self._data[key] = (now, value)
             self._data.move_to_end(key)
+            # v5.170.0 [V6-RECEIPT]: provenance on -> a new generation for this entry (a stamp the writing
+            # task holds for this exact object is bound to it); returned to the writer.
+            _pr_g = None
+            if _PR_STAMP_ON:
+                _pr_g = _pr_safe(_producer_receipt.cache_written, key, value)
+                if _pr_g is not None:
+                    self._gen[key] = _pr_g
+                else:
+                    self._gen.pop(key, None)
             while len(self._data) > self._max:
-                self._data.popitem(last=False)
+                _pr_old, _ = self._data.popitem(last=False)
+                if self._gen:
+                    self._gen.pop(_pr_old, None)
+            return _pr_g
 
     async def invalidate(self, key: str) -> None:
         if not key:
             return
         async with self._lock:
             self._data.pop(key, None)
+            if self._gen:
+                self._gen.pop(key, None)
 
     async def clear(self) -> None:
         async with self._lock:
             self._data.clear()
+            self._gen.clear()
 
     def size(self) -> int:
         return len(self._data)
@@ -21366,24 +21795,39 @@ class DataEngineV5:
             return {}
         page_ctx, _primary = self._resolve_quote_page_context(sym, page)
         cache_key = _make_cache_key(sym, page_ctx, self._provider_profile_key())
-        cached = await self._cache.get(cache_key)
+        # v5.170.0 [V6-RECEIPT]: an opted-in request reads the entry's generation with it (design 8.1).
+        _pr_c = _PR_CURRENT()
+        if _pr_c is not None:
+            cached, _pr_gen = await self._cache.get_entry(cache_key)
+        else:
+            cached = await self._cache.get(cache_key)
         if isinstance(cached, dict) and cached:
-            _fc_tuple_finalize(cached)
-            # v5.85.1 (Fix AD-2): rows cached before the analyst/trend block
-            # existed (or cached by a worker mid-deploy) lack the eight Fix AD
-            # fields. The block is fill-only + idempotent, so applying it on
-            # the cache-hit path is free for complete rows and repairs stale
-            # ones in place -- every consumer (route-side projections included)
-            # then sees the fields regardless of which path served the row.
-            _apply_analyst_trend_block(cached)
-            # v5.130.1 (Fix BC-3, external audit P1): the cache-hit return
-            # is a row-emission boundary too. A row cached while the
-            # master was off/observe must not outlive an in-process
-            # arming: the SAME boundary policy runs here (site='cache',
-            # tag suffix ':cache'). enforce heals the STORED entry in
-            # place (cache.get returns the reference); observe tags only.
-            # Master off (default) -> byte-identical cache-hit path.
-            _engine_bc_boundary_policy(cached, "cache")
+            # v5.170.0 [V6-RECEIPT]: the hit's synchronous re-application changes guarded names of the cached
+            # object: its bound stamp's guard advances across them, only from what the object held before
+            _pr_span_hit = _pr_span_begin(cached)
+            try:
+                _fc_tuple_finalize(cached)
+                # v5.85.1 (Fix AD-2): rows cached before the analyst/trend block
+                # existed (or cached by a worker mid-deploy) lack the eight Fix AD
+                # fields. The block is fill-only + idempotent, so applying it on
+                # the cache-hit path is free for complete rows and repairs stale
+                # ones in place -- every consumer (route-side projections included)
+                # then sees the fields regardless of which path served the row.
+                _apply_analyst_trend_block(cached)
+                # v5.130.1 (Fix BC-3, external audit P1): the cache-hit return
+                # is a row-emission boundary too. A row cached while the
+                # master was off/observe must not outlive an in-process
+                # arming: the SAME boundary policy runs here (site='cache',
+                # tag suffix ':cache'). enforce heals the STORED entry in
+                # place (cache.get returns the reference); observe tags only.
+                # Master off (default) -> byte-identical cache-hit path.
+                _engine_bc_boundary_policy(cached, "cache")
+            finally:
+                _pr_span_end(_pr_span_hit)
+            # v5.170.0 [V6-RECEIPT]: served without scoring in this call; only the stamp bound to this entry's
+            # generation can say who scored it.
+            if _pr_c is not None:
+                _pr_safe(_pr_c.cache_event, "cache_hit", cached, cache_key, _pr_gen)
             return cached
 
         async def factory() -> Dict[str, Any]:
@@ -21708,7 +22152,14 @@ class DataEngineV5:
                 # Phase-3 candle-momentum flag (either gate -> same single tag).
                 if (_candle_structure_momentum_enabled() or _flow_score_enabled()) and _is_decision_page(page_ctx):
                     merged["_decision_symbol"] = True
-                _compute_scores_canonical_first(merged)
+                # v5.170.0 [V6-RECEIPT]: the pipeline's pass-1 scoring, which a publication choice must follow
+                # before it can be evidence (observers only; never changes the scoring)
+                _pr_pipe = _pr_safe(_pr_pipeline_begin) if _pr_observing() else None
+                try:
+                    _compute_scores_canonical_first(merged)
+                finally:
+                    if _pr_pipe is not None:
+                        _pr_safe(_pr_pipeline_end, _pr_pipe)
                 _apply_phase_dd_enhancements(merged)
                 # v5.147.0 (F-7): settle the pass-dependent scores. off ->
                 # returns merged untouched (byte-identical); observe -> tag
@@ -21722,107 +22173,125 @@ class DataEngineV5:
             else:
                 _mark_row_as_empty(merged)
 
+            _pr_before = merged
             merged = _apply_page_row_backfill(page_ctx, merged)
+            # v5.170.0 [V6-RECEIPT]: the evidence (lineage and stamp) follows the copy that will be cached
+            if _PR_STAMP_ON:
+                _pr_safe(_producer_receipt.carry_stamp, _pr_before, merged)
+            _pr_cc = _PR_CURRENT()
+            if _pr_cc is not None:
+                _pr_safe(_pr_cc.carry, _pr_before, merged)
+            # v5.170.0 [V6-RECEIPT]: from here to the cache write the engine's own synchronous steps (analyst
+            # block, warnings, boundary policy, acquisition, forecast tuple) change guarded names: one span
+            _pr_span_post = _pr_span_begin(merged)
+            try:
 
-            # v5.85.1 (Fix AD-2): emit the analyst/trend block AT THE SOURCE,
-            # before the row is cached. v5.85.0 hooked the block only at the
-            # _strict_project_row / get_page_rows boundaries, but the live
-            # registry-first route layer projects rows it obtains from
-            # get_enriched_quotes DIRECTLY (its own _normalize_to_schema_keys),
-            # bypassing both engine boundaries -- the post-deploy spot check
-            # showed all 8 columns served as None on /v1/analysis/sheet-rows
-            # while the v2.15.0 headers were correct. Emitting here puts the
-            # fields on every cached row, so every exit path (direct quotes,
-            # batch, sheet-rows, page rows, snapshots of these rows) carries
-            # them. The boundary calls stay (idempotent, fill-only) to cover
-            # external/snapshot rows that never pass through this factory.
-            # Inputs (recommendation, expected_roi_*, rsi, provider_rating,
-            # target_mean_price) are all final by this point; the gate (which
-            # the block does not read) still runs later at the boundaries.
-            if not _is_empty_data_row(merged):
-                _apply_analyst_trend_block(merged)
+                # v5.85.1 (Fix AD-2): emit the analyst/trend block AT THE SOURCE,
+                # before the row is cached. v5.85.0 hooked the block only at the
+                # _strict_project_row / get_page_rows boundaries, but the live
+                # registry-first route layer projects rows it obtains from
+                # get_enriched_quotes DIRECTLY (its own _normalize_to_schema_keys),
+                # bypassing both engine boundaries -- the post-deploy spot check
+                # showed all 8 columns served as None on /v1/analysis/sheet-rows
+                # while the v2.15.0 headers were correct. Emitting here puts the
+                # fields on every cached row, so every exit path (direct quotes,
+                # batch, sheet-rows, page rows, snapshots of these rows) carries
+                # them. The boundary calls stay (idempotent, fill-only) to cover
+                # external/snapshot rows that never pass through this factory.
+                # Inputs (recommendation, expected_roi_*, rsi, provider_rating,
+                # target_mean_price) are all final by this point; the gate (which
+                # the block does not read) still runs later at the boundaries.
+                if not _is_empty_data_row(merged):
+                    _apply_analyst_trend_block(merged)
 
-            # --- v5.103.0 (Fix AQ) PRICE PROVENANCE HONESTY -----------------
-            # A price served from a FALLBACK source must not wear a fresh
-            # timestamp. Snapshot-priced -> the snapshot's own original stamps
-            # (may be old: that IS the honest answer). History-priced -> blank
-            # stamps (the canonicalizer minted ~now onto the history patch; a
-            # bar close is not a live verification). Both get a warnings tag.
-            # Gate OFF, live-priced, empty rows, or no fallback price -> the
-            # v5.102.0 mint below runs byte-identically.
-            _aq_honest = (
-                _price_staleness_gate_enabled()
-                and (not _live_priced)
-                and bool(_fallback_price_src)
-                and _as_float(merged.get("current_price")) is not None
-                and not _is_empty_data_row(merged)
-            )
-            if _aq_honest:
-                if _fallback_price_src == "snapshot":
-                    merged["last_updated_utc"] = _snap_lu_utc
-                    merged["last_updated_riyadh"] = _snap_lu_riy
-                else:
-                    merged["last_updated_utc"] = ""
-                    merged["last_updated_riyadh"] = ""
-                _aq_append_warning(merged, "price_unverified_live:" + _fallback_price_src)
+                # --- v5.103.0 (Fix AQ) PRICE PROVENANCE HONESTY -----------------
+                # A price served from a FALLBACK source must not wear a fresh
+                # timestamp. Snapshot-priced -> the snapshot's own original stamps
+                # (may be old: that IS the honest answer). History-priced -> blank
+                # stamps (the canonicalizer minted ~now onto the history patch; a
+                # bar close is not a live verification). Both get a warnings tag.
+                # Gate OFF, live-priced, empty rows, or no fallback price -> the
+                # v5.102.0 mint below runs byte-identically.
+                _aq_honest = (
+                    _price_staleness_gate_enabled()
+                    and (not _live_priced)
+                    and bool(_fallback_price_src)
+                    and _as_float(merged.get("current_price")) is not None
+                    and not _is_empty_data_row(merged)
+                )
+                if _aq_honest:
+                    if _fallback_price_src == "snapshot":
+                        merged["last_updated_utc"] = _snap_lu_utc
+                        merged["last_updated_riyadh"] = _snap_lu_riy
+                    else:
+                        merged["last_updated_utc"] = ""
+                        merged["last_updated_riyadh"] = ""
+                    _aq_append_warning(merged, "price_unverified_live:" + _fallback_price_src)
 
-            # --- v5.104.0 (Fix AR) PROVIDER BAR-AGE HONESTY -----------------
-            # Fix AQ polices FALLBACK prices; this polices the provider's own
-            # "live" quote. A provider can serve a months-old close AS the
-            # current price (EODHD Tokyo/HK; Yahoo .SR under throttle) with a
-            # fresh mint - the bar's own time is the only witness. When the
-            # bar's exchange-local date is more than the tolerated number of
-            # completed sessions behind, tag the row; the investability gate
-            # (same env flag) demotes it and penalizes reliability. Timestamps
-            # are NOT touched here: the fetch time is true - the WARNING
-            # carries the bar's own date. Gate OFF / fallback-priced / empty /
-            # exempt instrument (index, futures, FX, crypto) / no bar ts ->
-            # nothing happens (v5.103.0 byte-identical).
-            if (
-                _bar_age_gate_enabled()
-                and _live_priced
-                and not _is_empty_data_row(merged)
-            ):
-                _ar_hit = _bar_age_check(sym, merged)
-                if _ar_hit is not None:
-                    _aq_append_warning(merged, "price_bar_stale:%s:%ds" % (_ar_hit[0], _ar_hit[1]))
+                # --- v5.104.0 (Fix AR) PROVIDER BAR-AGE HONESTY -----------------
+                # Fix AQ polices FALLBACK prices; this polices the provider's own
+                # "live" quote. A provider can serve a months-old close AS the
+                # current price (EODHD Tokyo/HK; Yahoo .SR under throttle) with a
+                # fresh mint - the bar's own time is the only witness. When the
+                # bar's exchange-local date is more than the tolerated number of
+                # completed sessions behind, tag the row; the investability gate
+                # (same env flag) demotes it and penalizes reliability. Timestamps
+                # are NOT touched here: the fetch time is true - the WARNING
+                # carries the bar's own date. Gate OFF / fallback-priced / empty /
+                # exempt instrument (index, futures, FX, crypto) / no bar ts ->
+                # nothing happens (v5.103.0 byte-identical).
+                if (
+                    _bar_age_gate_enabled()
+                    and _live_priced
+                    and not _is_empty_data_row(merged)
+                ):
+                    _ar_hit = _bar_age_check(sym, merged)
+                    if _ar_hit is not None:
+                        _aq_append_warning(merged, "price_bar_stale:%s:%ds" % (_ar_hit[0], _ar_hit[1]))
 
-            # --- v5.130.0 (Fix BC-2) FINAL-BOUNDARY OHLC COHERENCE ----------
-            # The v5.123.0 Fix BC call above runs BEFORE the history / best-
-            # snapshot / yahoo-enrichment / eodhd-fallback / page-backfill
-            # merges, so a pass that plants a foreign open AFTER it ships
-            # uninspected - the exact class Fix BC's own docstring warns of
-            # ("enrichment plants a foreign open/range under the right
-            # price"). Proven live 2026-08-19: 538 rows across GM/CFX/MF
-            # with Open outside the row's own [Day Low, Day High]
-            # (piecewise-constant page-offset donors, e.g. ISP.MI open 9.79
-            # from TTRX.US at offset -986; ^TASI.SR band 9.53/9.54 under a
-            # 10,911.58 close -> 18 EXCLUDED_INFRA S-1 days). Same master
-            # env, same detector, applied ONCE MORE at the true final
-            # boundary: nothing after this point may write an OHLC member.
-            # Master off (default) -> byte-identical to v5.129.1.
-            _engine_bc_boundary_policy(merged, "final")
+                # --- v5.130.0 (Fix BC-2) FINAL-BOUNDARY OHLC COHERENCE ----------
+                # The v5.123.0 Fix BC call above runs BEFORE the history / best-
+                # snapshot / yahoo-enrichment / eodhd-fallback / page-backfill
+                # merges, so a pass that plants a foreign open AFTER it ships
+                # uninspected - the exact class Fix BC's own docstring warns of
+                # ("enrichment plants a foreign open/range under the right
+                # price"). Proven live 2026-08-19: 538 rows across GM/CFX/MF
+                # with Open outside the row's own [Day Low, Day High]
+                # (piecewise-constant page-offset donors, e.g. ISP.MI open 9.79
+                # from TTRX.US at offset -986; ^TASI.SR band 9.53/9.54 under a
+                # 10,911.58 close -> 18 EXCLUDED_INFRA S-1 days). Same master
+                # env, same detector, applied ONCE MORE at the true final
+                # boundary: nothing after this point may write an OHLC member.
+                # Master off (default) -> byte-identical to v5.129.1.
+                _engine_bc_boundary_policy(merged, "final")
 
-            if not merged.get("last_updated_utc") and not _aq_honest:
-                merged["last_updated_utc"] = _now_utc_iso()
-            if not merged.get("last_updated_riyadh") and not _aq_honest:
-                merged["last_updated_riyadh"] = _now_riyadh_iso()
+                if not merged.get("last_updated_utc") and not _aq_honest:
+                    merged["last_updated_utc"] = _now_utc_iso()
+                if not merged.get("last_updated_riyadh") and not _aq_honest:
+                    merged["last_updated_riyadh"] = _now_riyadh_iso()
 
-            _publish_price_acquisition(
-                merged, live_priced=_live_priced, fallback_source=_fallback_price_src,
-                acquired_at=_acquired_at, provider=_acquired_provider,
-                quote_asof=_quote_asof,
-            )
-            _fc_tuple_release_factory_basis(merged, live_priced=_live_priced, scored=_fct_scored)
-            _fc_tuple_finalize(merged)
-            if _fc_tuple_mode() == "enforce":
-                _apply_analyst_trend_block(merged)
-            route_reason = yahoo_primary_reason(sym)
-            if route_reason:
-                _aq_append_warning(merged, "provider_route:" + route_reason)
+                _publish_price_acquisition(
+                    merged, live_priced=_live_priced, fallback_source=_fallback_price_src,
+                    acquired_at=_acquired_at, provider=_acquired_provider,
+                    quote_asof=_quote_asof,
+                )
+                _fc_tuple_release_factory_basis(merged, live_priced=_live_priced, scored=_fct_scored)
+                _fc_tuple_finalize(merged)
+                if _fc_tuple_mode() == "enforce":
+                    _apply_analyst_trend_block(merged)
+                route_reason = yahoo_primary_reason(sym)
+                if route_reason:
+                    _aq_append_warning(merged, "provider_route:" + route_reason)
+            finally:
+                _pr_span_end(_pr_span_post)     # v5.170.0 [V6-RECEIPT]: before the await
 
-            await self._cache.set(cache_key, merged)
+            _pr_gen_w = await self._cache.set(cache_key, merged)
             await self._store_sheet_snapshot(page_ctx, [merged])
+            # v5.170.0 [V6-RECEIPT]: this request's own fetch served this exact object (its evidence is the
+            # scoring the object carries, by lineage); recorded last, once nothing can discard it here.
+            _pr_cf = _PR_CURRENT()
+            if _pr_cf is not None:
+                _pr_safe(_pr_cf.served_fresh, merged, cache_key, _pr_gen_w)
             return merged
 
         return await self._single_flight.do(cache_key, factory)
@@ -21839,6 +22308,12 @@ class DataEngineV5:
         return reviewed_quote_rows(_canonicalize_sheet_name(page), [row])[0] if row else row
 
     async def get_enriched_quotes(self, symbols: Sequence[str], page: str = "") -> List[Dict[str, Any]]:
+        # v5.170.0 [V6-RECEIPT]: an opted-in request's call is one attempt; otherwise the body, as before.
+        if _PR_CURRENT() is None:
+            return await self._get_enriched_quotes_body(symbols, page)
+        return await _pr_attempt_call(self._get_enriched_quotes_body(symbols, page))
+
+    async def _get_enriched_quotes_body(self, symbols: Sequence[str], page: str = "") -> List[Dict[str, Any]]:
         # v5.77.7: per-symbol failure isolation. v5.77.6 used
         # `return_exceptions=False`, so a single bad symbol raised out of
         # asyncio.gather and dropped the whole page refresh on the floor.
@@ -21848,77 +22323,94 @@ class DataEngineV5:
         symbols = _normalize_symbol_list(symbols, limit=5000)
         if not symbols:
             return []
-        tasks = [self._get_enriched_quote_impl(sym, page) for sym in symbols]
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-        out: List[Dict[str, Any]] = []
-        # v5.127.0 [BC-5 PAIR-BIND]: the 2026-08-11 live-log evidence
-        # (CancelledError storms followed by identity_guard REFUSED 25/25,
-        # zero echo-mismatch rejections) proved the last poison lane is the
-        # ASSEMBLY layer: shared/stale result dicts surfacing under a
-        # neighbouring requested symbol with a self-consistent echo. Two
-        # structural locks, default-ON (TFB_ENGINE_PAIR_BIND=0 disarms the
-        # stub substitution; the defensive copy is unconditional):
-        #   1. copy-at-assembly — every emitted row is this request's own
-        #      object; no shared mutable dict can leak across symbols.
-        #   2. pairing oath — a row whose own embedded identity names a
-        #      DIFFERENT symbol than the one it is being emitted under is
-        #      replaced by an honest degraded stub tagged pairing_mismatch.
-        _pair_bind = str(os.getenv("TFB_ENGINE_PAIR_BIND", "1")).strip().lower() not in ("0", "off", "false", "no")
-        for sym, r in zip(symbols, results):
-            if isinstance(r, dict):
-                r = dict(r)
-                if _pair_bind:
-                    _own = str(r.get("requested_symbol") or r.get("symbol") or "").strip().upper()
-                    _req = str(sym).strip().upper()
-                    if _own and _own != _req and _own != f"{_req}.US" and f"{_own}.US" != _req:
-                        logger.warning(
-                            "[engine_v2 v%s BC-5] pairing mismatch on page=%s: row for %s arrived under %s — stubbed, refetch next cycle",
-                            __version__, page or "?", _own, _req,
-                        )
-                        r = {
-                            "symbol": sym,
-                            "requested_symbol": sym,
-                            "data_provider": _degraded_provider_label(),
-                            "warnings": f"pairing_mismatch:{_own}:engine",
-                            "recommendation": "HOLD",
-                            "recommendation_detailed": "HOLD",
-                            "recommendation_source": "pairing_mismatch",
-                            "recommendation_reason": "HOLD: batch pairing mismatch; row quarantined for clean refetch.",
-                            "recommendation_priority": 4,
-                            "recommendation_priority_band": "P4",
-                            "confidence_bucket": "LOW",
-                            "last_updated_utc": _now_utc_iso(),
-                            "last_updated_riyadh": _now_riyadh_iso(),
-                        }
-                out.append(r)
-                continue
-            if isinstance(r, BaseException):
-                logger.warning(
-                    "[engine_v2 v%s] enriched_quote failed for %s on page=%s: %s: %s",
-                    __version__, sym, page or "?", r.__class__.__name__, r,
-                )
-                # v5.77.8: degraded rows now carry conservative recommendation
-                # defaults so the sheet projects something actionable (HOLD with
-                # an explicit "enrichment_failed" source) instead of leaving the
-                # Recommendation / Reco Source / Reco Reason / Priority / Band /
-                # Confidence Bucket columns blank. risk_bucket and risk_score
-                # stay None because we have no actual data to assign them from.
-                degraded = {
-                    "symbol": sym,
-                    "requested_symbol": sym,
-                    "data_provider": _degraded_provider_label(),
-                    "warnings": f"enrichment_failed:{r.__class__.__name__}",
-                    "recommendation": "HOLD",
-                    "recommendation_detailed": "HOLD",
-                    "recommendation_source": "enrichment_failed",
-                    "recommendation_reason": "HOLD: quote enrichment failed; not actionable.",
-                    "recommendation_priority": 4,
-                    "recommendation_priority_band": "P4",
-                    "confidence_bucket": "LOW",
-                    "last_updated_utc": _now_utc_iso(),
-                    "last_updated_riyadh": _now_riyadh_iso(),
-                }
-                out.append(degraded)
+        # v5.170.0 [V6-RECEIPT]: this call's serves are kept with its own call id (its child tasks inherit
+        # it), so each copy below carries the serve this call made, never another call's read of a shared
+        # cached object, earlier or concurrent
+        _pr_cq = _PR_CURRENT()
+        _pr_call = _pr_safe(_producer_receipt.serve_call_begin) if _pr_cq is not None else None
+        try:
+            tasks = [self._get_enriched_quote_impl(sym, page) for sym in symbols]
+            try:
+                results = await asyncio.gather(*tasks, return_exceptions=True)
+            finally:
+                if _pr_call is not None:
+                    _pr_safe(_producer_receipt.serve_call_end, _pr_call[0])
+            _pr_mark = _pr_call[1] if _pr_call is not None else None
+            out: List[Dict[str, Any]] = []
+            # v5.127.0 [BC-5 PAIR-BIND]: the 2026-08-11 live-log evidence
+            # (CancelledError storms followed by identity_guard REFUSED 25/25,
+            # zero echo-mismatch rejections) proved the last poison lane is the
+            # ASSEMBLY layer: shared/stale result dicts surfacing under a
+            # neighbouring requested symbol with a self-consistent echo. Two
+            # structural locks, default-ON (TFB_ENGINE_PAIR_BIND=0 disarms the
+            # stub substitution; the defensive copy is unconditional):
+            #   1. copy-at-assembly — every emitted row is this request's own
+            #      object; no shared mutable dict can leak across symbols.
+            #   2. pairing oath — a row whose own embedded identity names a
+            #      DIFFERENT symbol than the one it is being emitted under is
+            #      replaced by an honest degraded stub tagged pairing_mismatch.
+            _pair_bind = str(os.getenv("TFB_ENGINE_PAIR_BIND", "1")).strip().lower() not in ("0", "off", "false", "no")
+            for sym, r in zip(symbols, results):
+                if isinstance(r, dict):
+                    _pr_src = r
+                    r = dict(r)
+                    if _pr_cq is not None:      # v5.170.0 [V6-RECEIPT]: the copy is the row this call served
+                        _pr_safe(_pr_cq.carry_held, _pr_src, r, _pr_mark)
+                    if _pair_bind:
+                        _own = str(r.get("requested_symbol") or r.get("symbol") or "").strip().upper()
+                        _req = str(sym).strip().upper()
+                        if _own and _own != _req and _own != f"{_req}.US" and f"{_own}.US" != _req:
+                            logger.warning(
+                                "[engine_v2 v%s BC-5] pairing mismatch on page=%s: row for %s arrived under %s — stubbed, refetch next cycle",
+                                __version__, page or "?", _own, _req,
+                            )
+                            r = {
+                                "symbol": sym,
+                                "requested_symbol": sym,
+                                "data_provider": _degraded_provider_label(),
+                                "warnings": f"pairing_mismatch:{_own}:engine",
+                                "recommendation": "HOLD",
+                                "recommendation_detailed": "HOLD",
+                                "recommendation_source": "pairing_mismatch",
+                                "recommendation_reason": "HOLD: batch pairing mismatch; row quarantined for clean refetch.",
+                                "recommendation_priority": 4,
+                                "recommendation_priority_band": "P4",
+                                "confidence_bucket": "LOW",
+                                "last_updated_utc": _now_utc_iso(),
+                                "last_updated_riyadh": _now_riyadh_iso(),
+                            }
+                    out.append(r)
+                    continue
+                if isinstance(r, BaseException):
+                    logger.warning(
+                        "[engine_v2 v%s] enriched_quote failed for %s on page=%s: %s: %s",
+                        __version__, sym, page or "?", r.__class__.__name__, r,
+                    )
+                    # v5.77.8: degraded rows now carry conservative recommendation
+                    # defaults so the sheet projects something actionable (HOLD with
+                    # an explicit "enrichment_failed" source) instead of leaving the
+                    # Recommendation / Reco Source / Reco Reason / Priority / Band /
+                    # Confidence Bucket columns blank. risk_bucket and risk_score
+                    # stay None because we have no actual data to assign them from.
+                    degraded = {
+                        "symbol": sym,
+                        "requested_symbol": sym,
+                        "data_provider": _degraded_provider_label(),
+                        "warnings": f"enrichment_failed:{r.__class__.__name__}",
+                        "recommendation": "HOLD",
+                        "recommendation_detailed": "HOLD",
+                        "recommendation_source": "enrichment_failed",
+                        "recommendation_reason": "HOLD: quote enrichment failed; not actionable.",
+                        "recommendation_priority": 4,
+                        "recommendation_priority_band": "P4",
+                        "confidence_bucket": "LOW",
+                        "last_updated_utc": _now_utc_iso(),
+                        "last_updated_riyadh": _now_riyadh_iso(),
+                    }
+                    out.append(degraded)
+        finally:
+            if _pr_call is not None and _pr_cq is not None:     # v5.170.0 [V6-RECEIPT]: gather and assembly over,
+                _pr_safe(_pr_cq.call_done, _pr_call[1])      # however they ended (copies made, or none will be)
         # v5.130.0 (Fix BD): batch value-fingerprint collision detector -
         # tag-only, default OFF (TFB_ENGINE_BATCH_FPRINT=1 arms). Runs on
         # the assembled batch AFTER pair-bind, so a whole-block fan-out
@@ -22231,6 +22723,25 @@ class DataEngineV5:
         body: Optional[Dict[str, Any]] = None,
         **kwargs: Any,
     ) -> Dict[str, Any]:
+        """Build full rows payload for a sheet (see _get_sheet_rows_body).
+
+        v5.170.0 [V6-RECEIPT]: an opted-in request's call is one attempt, and each row it returns is held with
+        the lineage of the quote of its symbol that it checked (none: not held); otherwise the body, as
+        before."""
+        if _PR_CURRENT() is None:
+            return await self._get_sheet_rows_body(sheet, limit=limit, offset=offset, body=body, **kwargs)
+        return await _pr_attempt_call(self._get_sheet_rows_body(sheet, limit=limit, offset=offset, body=body,
+                                                                **kwargs), derive=True)
+
+    async def _get_sheet_rows_body(
+        self,
+        sheet: str,
+        *,
+        limit: int = 2000,
+        offset: int = 0,
+        body: Optional[Dict[str, Any]] = None,
+        **kwargs: Any,
+    ) -> Dict[str, Any]:
         """Build full rows payload for a sheet.
 
         v5.77.6 fix site: the external-rows path now uses
@@ -22350,15 +22861,30 @@ class DataEngineV5:
                 # for every symbol in the external rowset.
                 symbols = _extract_symbols_from_rows(ext_rows, limit=limit)
                 quote_rows: List[Dict[str, Any]] = []
+                # v5.170.0 [V6-RECEIPT]: an opted-in request marks this fetch as one attempt; when its result is
+                # discarded below (whole, or for a symbol whose published score it did not supply), nothing it
+                # served can be evidence for that merged row.
+                _pr_ca = _PR_CURRENT() if symbols else None
+                _pr_at = _pr_safe(_producer_receipt.begin_attempt) if _pr_ca is not None else None
                 if symbols:
                     try:
                         quote_rows = await self.get_enriched_quotes(symbols, target_sheet)
                     except Exception as exc:
+                        if _pr_at is not None:
+                            _pr_safe(_pr_ca.discard_attempt, _pr_at[1])
                         logger.debug(
                             "[engine_v2 v%s] external-rows quote merge failed for %s: %s: %s",
                             __version__, target_sheet, exc.__class__.__name__, exc,
                         )
                         quote_rows = []
+                    finally:
+                        if _pr_at is not None:
+                            _pr_safe(_producer_receipt.end_attempt, _pr_at[0])
+                # v5.170.0 [V6-RECEIPT]: symbols the fetch returned more than once (the map keeps the last), and
+                # quotes that carry no served row's content (a substituted quote supplies nothing)
+                _pr_dups = _pr_safe(_pr_quote_duplicates, quote_rows) if _pr_at is not None else None
+                if _pr_at is not None:   # the merge below iterates the result itself: a validated sequence only
+                    _pr_safe(_pr_ca.check_supplied_sequence, quote_rows)
                 quote_map: Dict[str, Dict[str, Any]] = {}
                 for q in quote_rows:
                     if not isinstance(q, dict):
@@ -22401,6 +22927,13 @@ class DataEngineV5:
                     # whitelist, so they're preserved from the sheet.
                     if sym and sym in quote_map:
                         merged = _overwrite_live_fields(merged, quote_map[sym])
+                    if _pr_at is not None:
+                        _pr_kept = _pr_safe(_pr_supply_check, _pr_ca, _pr_at[1], ext,
+                                            quote_map.get(sym) if sym else None, merged, sym, _pr_dups)
+                        if _pr_kept:
+                            # lineage only from the quote that survived the merge and its supply check
+                            _pr_safe(lambda: _producer_receipt.derive_add(
+                                sym, _pr_ca.lineage_of(quote_map.get(sym))))
 
                     merged = _apply_page_row_backfill(target_sheet, merged)
                     rows.append(merged)
@@ -22413,6 +22946,11 @@ class DataEngineV5:
                 symbols = requested
             symbols = symbols[max(0, int(offset)):max(0, int(offset)) + max(1, int(limit))]
             engine_rows = await self.get_enriched_quotes(symbols, target_sheet)
+            _pr_ce = _PR_CURRENT()      # v5.170.0 [V6-RECEIPT]: a substituted quote supplies nothing
+            if _pr_ce is not None:
+                _pr_ln = _pr_safe(_pr_ce.check_supplied, engine_rows)
+                for _pr_sym, _pr_lin in (_pr_ln or {}).items():
+                    _pr_safe(_producer_receipt.derive_add, _pr_sym, _pr_lin)
             rows = [_apply_page_row_backfill(target_sheet, r) for r in engine_rows]
 
         # Final projection + ranking.

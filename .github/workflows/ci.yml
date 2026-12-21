@@ -2,8 +2,60 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.211 (2026-12-19) -- SCORE V6 PRODUCER OBSERVABILITY: IDENTITY BASELINE
+# VERSION 1.1.212 (2026-12-19) -- SCORE V6 PRODUCER RECEIPT (PR1, DEFAULT OFF)
 #
+# v1.1.212: run tests/test_v6_producer_receipt.py in the data engine job (full
+# requirements: the real engine factory and scorer behind a counting fake
+# provider layer). It runs the registered identity tests I1-I10 against PR1:
+# core/producer_receipt.py 1.0.0, the analysis route's opt-in receipt
+# (routes/analysis_sheet_rows.py keeps 4.9.0 on purpose) and the engine 5.170.0
+# hooks. Offline, a synthetic key. It is also collected by the whole-suite job,
+# which skips its slowest tests (TFB_RECEIPT_HEAVY_TESTS=1 is set only in the
+# data engine job). That job reached its 25-minute limit with PR1's review files,
+# so its limit is now 40 minutes; it stays advisory (continue-on-error).
+# The registered M1 run (traced memory before and after every one of 300
+# complete opt-in requests of a 25-symbol batch, amendment 1 of the budgets)
+# takes about 4 s a request under tracemalloc, so it runs as its own step with
+# a 40-minute step limit, and the data engine job's limit goes from 30 to 55
+# minutes. Every other step of that job is unchanged. ChatGPT's independent
+# regression files for PR1 (tests/test_v6_receipt_review_32e49dda.py,
+# tests/test_v6_receipt_review_966b22b0.py, tests/test_v6_receipt_review_f3ec0ea7.py,
+# tests/test_v6_receipt_review_fde42287.py, tests/test_v6_receipt_review_fc907420.py,
+# tests/test_v6_receipt_review_10a22732.py, tests/test_v6_receipt_review_131fcebb.py,
+# tests/test_v6_receipt_review_ec1912db.py, tests/test_v6_receipt_review_ee0e722d.py,
+# tests/test_v6_receipt_review_9ba8cdbd.py, tests/test_v6_receipt_review_84cc2edf.py,
+# tests/test_v6_receipt_review_9d7b7178.py, tests/test_v6_receipt_review_686f603b.py,
+# tests/test_v6_receipt_review_abbcf323.py, tests/test_v6_receipt_review_f0c8d60e.py,
+# tests/test_v6_receipt_review_ff380bbd.py, tests/test_v6_receipt_review_59d23cdd.py,
+# tests/test_v6_receipt_review_82222ff9.py, tests/test_v6_receipt_review_628e5530.py,
+# tests/test_v6_receipt_review_3ef3c4d4.py, tests/test_v6_receipt_review_06614afe.py,
+# tests/test_v6_receipt_review_7ba1f226.py, tests/test_v6_receipt_review_b52adfb7.py,
+# tests/test_v6_receipt_review_cdfe4ee9.py, tests/test_v6_receipt_review_2958fbd0.py,
+# tests/test_v6_receipt_review_ea130f03.py, tests/test_v6_receipt_review_b569f781.py,
+# tests/test_v6_receipt_review_1e8aa660.py, tests/test_v6_receipt_review_77a7a7db.py,
+# tests/test_v6_receipt_review_ec022a72.py, tests/test_v6_receipt_review_984c5245.py,
+# tests/test_v6_receipt_review_e39159f6.py, tests/test_v6_receipt_review_d1622a2c.py,
+# tests/test_v6_receipt_review_ee0da683.py, tests/test_v6_receipt_review_5afa9ae6.py,
+# tests/test_v6_receipt_review_3eeaccb7.py, tests/test_v6_receipt_review_cf6c2f43.py,
+# tests/test_v6_receipt_review_175e9c1f.py, tests/test_v6_receipt_review_b574e6be.py,
+# tests/test_v6_receipt_review_7e766228.py, tests/test_v6_receipt_review_6b6a5ba8.py and
+# tests/test_v6_receipt_review_ee3302d7.py (the last three with the v4 edits ChatGPT
+# authorized on 21 Dec 2026) and tests/test_v6_receipt_review_9d46cd77.py, added unchanged except edits ChatGPT
+# authorized: one assertion of the f3ec0ea7 file, two fixture setups of the fde42287
+# file and one assertion of the 59d23cdd file under the ZQ-26 acceptance contract, and
+# after the review of fd2d0d94 one fixture of the f0c8d60e file and one of the ec1912db
+# file, after the review of b569f781 the post-scoring fixture of the 82222ff9 and 59d23cdd
+# files) run in the same step, with tests/test_v6_receipt_guard_inventory.py (the
+# identity guard must cover every row name core.scoring.compute_scores can read,
+# through imported helpers included) and Claude's regressions for the reviews of
+# fd2d0d94, b569f781 and 1e8aa660 (tests/test_v6_receipt_fd2d0d94_regressions.py,
+# tests/test_v6_receipt_b569f781_regressions.py,
+# tests/test_v6_receipt_1e8aa660_regressions.py), f0efb2b5 and caf50a65
+# (tests/test_v6_receipt_f0efb2b5_regressions.py,
+# tests/test_v6_receipt_caf50a65_regressions.py), 984c5245, e39159f6 to 175e9c1f and
+# b574e6be (tests/test_v6_receipt_984c5245_regressions.py,
+# tests/test_v6_receipt_e39159f6_regressions.py,
+# tests/test_v6_receipt_b574e6be_regressions.py).
 # v1.1.211: run tests/test_v6_receipt_identity_golden.py in the route lane, after
 # tests/test_analysis_compact_shape.py (the registered identity baseline of the
 # frozen producer-observability contract: 45 golden responses of
@@ -2025,7 +2077,8 @@ jobs:
   whole-suite:
     name: 🧪 Whole suite (pinned Python 3.11)
     runs-on: ubuntu-24.04
-    timeout-minutes: 25   # v1.1.71: 15 cut slow runners off seconds after 100% (11.3-14.5 min of pytest)
+    timeout-minutes: 40   # v1.1.71: 15 cut slow runners off seconds after 100%; PR1's review files: 25 too
+                          # (one push run of 2026-12-20 hit 25 minutes; its pull-request twin took 24)
     continue-on-error: true
     steps:
       - uses: actions/checkout@v6
@@ -2721,7 +2774,7 @@ jobs:
   heavy:
     name: ⚙️ Data engine suite (blocking)
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 55
     steps:
       - name: 📥 Checkout
         uses: actions/checkout@v6
@@ -2754,6 +2807,21 @@ jobs:
             tests/test_de_f7_settle_shadow.py \
             tests/test_de_f7_intrinsic_display_basis.py \
             tests/test_news_singleflight_cancellation.py
+
+      - name: 🧾 Run score v6 producer receipt identity tests (PR1)
+        # v1.1.212: I1-I10 of the registered identity tests against the real engine and scorer (offline). The
+        # slowest (I5's sync, the paired T2 run, the near-deadline batch) run here only; M1 is the next step.
+        env:
+          TFB_RECEIPT_HEAVY_TESTS: "1"
+        run: python -m pytest -q tests/test_v6_producer_receipt.py tests/test_v6_receipt_review_32e49dda.py tests/test_v6_receipt_review_966b22b0.py tests/test_v6_receipt_review_f3ec0ea7.py tests/test_v6_receipt_review_fde42287.py tests/test_v6_receipt_review_fc907420.py tests/test_v6_receipt_review_10a22732.py tests/test_v6_receipt_review_131fcebb.py tests/test_v6_receipt_review_ec1912db.py tests/test_v6_receipt_review_ee0e722d.py tests/test_v6_receipt_review_9ba8cdbd.py tests/test_v6_receipt_review_84cc2edf.py tests/test_v6_receipt_review_9d7b7178.py tests/test_v6_receipt_review_686f603b.py tests/test_v6_receipt_review_abbcf323.py tests/test_v6_receipt_review_f0c8d60e.py tests/test_v6_receipt_review_ff380bbd.py tests/test_v6_receipt_review_59d23cdd.py tests/test_v6_receipt_review_82222ff9.py tests/test_v6_receipt_review_628e5530.py tests/test_v6_receipt_review_3ef3c4d4.py tests/test_v6_receipt_review_06614afe.py tests/test_v6_receipt_review_7ba1f226.py tests/test_v6_receipt_review_b52adfb7.py tests/test_v6_receipt_review_cdfe4ee9.py tests/test_v6_receipt_review_2958fbd0.py tests/test_v6_receipt_review_ea130f03.py tests/test_v6_receipt_review_b569f781.py tests/test_v6_receipt_review_1e8aa660.py tests/test_v6_receipt_review_77a7a7db.py tests/test_v6_receipt_review_ec022a72.py tests/test_v6_receipt_review_984c5245.py tests/test_v6_receipt_review_e39159f6.py tests/test_v6_receipt_review_d1622a2c.py tests/test_v6_receipt_review_ee0da683.py tests/test_v6_receipt_review_5afa9ae6.py tests/test_v6_receipt_review_3eeaccb7.py tests/test_v6_receipt_review_cf6c2f43.py tests/test_v6_receipt_review_175e9c1f.py tests/test_v6_receipt_review_b574e6be.py tests/test_v6_receipt_review_7e766228.py tests/test_v6_receipt_review_6b6a5ba8.py tests/test_v6_receipt_review_ee3302d7.py tests/test_v6_receipt_review_9d46cd77.py tests/test_v6_receipt_guard_inventory.py tests/test_v6_receipt_fd2d0d94_regressions.py tests/test_v6_receipt_b569f781_regressions.py tests/test_v6_receipt_1e8aa660_regressions.py tests/test_v6_receipt_f0efb2b5_regressions.py tests/test_v6_receipt_caf50a65_regressions.py tests/test_v6_receipt_984c5245_regressions.py tests/test_v6_receipt_e39159f6_regressions.py tests/test_v6_receipt_b574e6be_regressions.py -k "not retained_memory_on_every_one"
+
+      - name: 🧾 Run score v6 producer receipt M1 memory run (PR1, 300 complete requests)
+        # v1.1.212: amendment 1 of the budgets, M1: traced memory before and after every one of 300 complete
+        # opt-in requests (each at most 64 KiB retained, the run strictly under 1 MiB).
+        timeout-minutes: 40
+        env:
+          TFB_RECEIPT_HEAVY_TESTS: "1"
+        run: python -m pytest -q tests/test_v6_producer_receipt.py -k "retained_memory_on_every_one"
 
       - name: 🧪 Daily brief unavailable-evidence and blocked-decision regressions
         run: |

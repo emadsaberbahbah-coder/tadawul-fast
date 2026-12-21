@@ -80,6 +80,7 @@ _MODULE_FILES = {
     "core.data_engine_v2": "core/data_engine_v2.py",
     "core.market_condition": "core/market_condition.py",          # 2026-11-21: NEW 1.0.0
     "core.corporate_offers": "core/corporate_offers.py",          # 2026-11-26: NEW 1.0.0
+    "core.producer_receipt": "core/producer_receipt.py",          # 2026-12-19: NEW 1.0.0 (score v6 PR1)
 }
 
 # the SCRIPTS manifest checks SCRIPT_VERSION, falling back to __version__

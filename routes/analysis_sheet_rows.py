@@ -9,6 +9,29 @@ SCHEMA-FIRST • STABLE ENVELOPE • GET+POST MERGED • FAIL-SOFT • JSON-SAFE
 DIAGNOSTIC-VISIBLE • ENGINE-V2-PREFERRED • PROXY-TIMEOUT-SAFE • GLOBAL-RANK
 GLOBAL-DEDUP
 
+v4.9.0 + [V6-RECEIPT] (2026-12-19, VERSION STRING UNCHANGED ON PURPOSE): an
+opt-in producer receipt for score v6 research (core/producer_receipt.py 1.0.0;
+the frozen acceptance contract of 19 Dec 2026, SHA-256 0942755a..., owner
+approval 19 Dec 13:38 Riyadh). WHAT: a request carrying
+X-TFB-Producer-Receipt: v1 and a valid X-TFB-Receipt-Context, with
+TFB_PRODUCER_RECEIPTS=on and the signing key set, gets its usual response plus
+meta.producer_receipt (the signed batch receipt over the response exactly as
+returned: the selected candidate after normalization, projection, coherence,
+rank and the compact cut) and meta.producer_receipt_status; an opt-in without
+a usable flag, key or context gets only the status. The handler body moved
+verbatim into _analysis_sheet_rows_serve; the wrapper reads one header and,
+without it, calls that body exactly as before - no candidate, selection,
+tie-break, fallback, timeout, projection or auth code changed, and the
+receipt is built only after the core returned (auth already passed). WHY THE
+VERSION STAYS 4.9.0: "version" is a field of every response, and the
+registered identity tests (tests/test_v6_receipt_identity_golden.py, 45
+digests recorded from main before this change) require a caller without the
+header to receive the pre-change response byte for byte; the deploy is
+identified by core.producer_receipt 1.0.0 in scripts/verify_deployment.py and
+by the receipt's own source manifest. Functions added 4 (_receipt_ask,
+_receipt_context, _request_method, _analysis_sheet_rows_serve), removed 0.
+Rollback: git revert, or stop sending the header.
+
 v4.9.0 (2026-11-25) [COMPACT-SHAPE]: an opt-in compact response. WHY (week
 plan, package 3): the default envelope carries every row as objects five
 times over (row_objects / items / records / data / quotes are one list,
@@ -328,6 +351,7 @@ Co-deployment matrix (Wave 2A + Wave 3)
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import copy
 import importlib
 import inspect
@@ -343,7 +367,7 @@ from datetime import date, datetime, time as dt_time, timezone
 from decimal import Decimal
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
-from fastapi import APIRouter, Body, Header, HTTPException, Query, Request, status
+from fastapi import APIRouter, Body, Header, HTTPException, Query, Request, Response, status
 
 from core.secret_redaction import redact_text, safe_error_text
 
@@ -402,6 +426,12 @@ except Exception:
 
     def get_settings_cached(*args: Any, **kwargs: Any) -> Any:  # type: ignore
         return None
+
+# [V6-RECEIPT] score v6 producer receipts (core/producer_receipt.py). Unavailable -> the opt-in header is ignored.
+try:
+    from core import producer_receipt as _producer_receipt  # type: ignore
+except Exception:  # pragma: no cover - the module ships with this route
+    _producer_receipt = None  # type: ignore
 
 CORE_GET_SHEET_ROWS_SOURCE = "unavailable"
 # v4.1.1: prefer core.data_engine_v2 (the primary engine) over the legacy
@@ -2003,18 +2033,122 @@ def _extract_contract_from_payload(payload: Any, depth: int = 0) -> Tuple[List[s
     return [], []
 
 
+# [V6-RECEIPT] opted-in requests only: while set, each extraction step that returns rows records the object
+# each row was made from (None for a row it synthesizes), so the receipt binds exactly the rows extracted,
+# from the one read the extraction made. Unset (None) for every other request: nothing is recorded.
+_RC_EXTRACT_SOURCES: "contextvars.ContextVar[Optional[List[Any]]]" = contextvars.ContextVar(
+    "tfb_receipt_extract_sources", default=None)
+
+
+_RC_RECORD_FAILED = object()
+_RC_UNREADABLE_SOURCE = getattr(_producer_receipt, "UNREADABLE_SOURCE", None) or object()
+_RC_SYMBOL_INSERTED = getattr(_producer_receipt, "SymbolInserted", None)
+# the recording's slots: [sources of the returned rows (or _RC_RECORD_FAILED), ambiguous symbols of the symbol
+# map the rows came from]
+_RC_SOURCES, _RC_MAP_AMBIGUOUS = 0, 1
+
+
+def _rc_new_recording() -> List[Any]:
+    return [None, set()]
+
+
+def _rc_note_sources(sources: List[Any]) -> None:
+    """[V6-RECEIPT] The sources of the rows this extraction step returns (the last step that returns rows is
+    the one whose rows the extraction returns)."""
+    holder = _RC_EXTRACT_SOURCES.get()
+    if holder is not None and holder[_RC_SOURCES] is not _RC_RECORD_FAILED:
+        holder[_RC_SOURCES] = sources
+        holder[_RC_MAP_AMBIGUOUS] = set()
+
+
+def _rc_failed() -> None:
+    """[V6-RECEIPT] The recording failed: the receipt cannot verify (the extraction itself is unchanged)."""
+    try:
+        holder = _RC_EXTRACT_SOURCES.get()
+        if holder is not None:
+            holder[_RC_SOURCES] = _RC_RECORD_FAILED
+            return
+    except Exception:
+        pass
+    try:
+        _producer_receipt.poison()
+    except Exception:
+        pass
+
+
+def _rc_active() -> bool:
+    """[V6-RECEIPT] Whether this extraction is recorded (an opted-in request); never raises: a failure to tell
+    poisons the receipt and the extraction takes the default path."""
+    try:
+        return _RC_EXTRACT_SOURCES.get() is not None
+    except Exception:
+        _rc_failed()
+        return False
+
+
+def _rc_symbol_absent(row: Any) -> bool:
+    """[V6-RECEIPT] Whether an extracted copy has no symbol field at all (its keys all exact text, so the lookup
+    runs no application code); never raises (a failure marks the recording failed)."""
+    try:
+        return bool(_producer_receipt._text_keys(row) and "symbol" not in row)
+    except Exception:
+        _rc_failed()
+        return False
+
+
+def _rc_map_source(map_sources: List[Any], source: Any, inserted: bool, absent: bool) -> bool:
+    """[V6-RECEIPT] One symbol-map row's source, recorded only during an opted-in extraction: the source of a
+    copy; SymbolInserted(source) when this step inserted the symbol into a plain-dict copy that had no symbol
+    field; otherwise, for an inserted symbol, a source that supplies nothing. A failure marks the recording
+    failed and stops recording (False); the extraction is unchanged."""
+    try:
+        if not inserted:
+            map_sources.append(source)
+        elif type(source) is dict and absent and _RC_SYMBOL_INSERTED is not None:
+            map_sources.append(_RC_SYMBOL_INSERTED(source))
+        else:
+            map_sources.append(_RC_UNREADABLE_SOURCE)
+        return True
+    except Exception:
+        _rc_failed()
+        return False
+
+
+def _rc_record(sources: List[Any], keyed: Optional[Tuple[List[Any], List[Dict[str, Any]]]] = None) -> None:
+    """[V6-RECEIPT] Record sources without ever affecting the extraction: a failure marks the recording failed
+    (the receipt then cannot verify) and the extraction goes on unchanged. `keyed`: a symbol map's keys and the
+    rows extracted from it, in the same pass; every symbol a key and its row (or two keys) name differently is
+    ambiguous (decided here, so the receipt never reads the payload again)."""
+    try:
+        if _rc_active():
+            _rc_note_sources(sources)
+            if keyed is not None:
+                # decided on the pairs as read: no mapping is built from them, so no key is hashed again
+                found = _producer_receipt.ambiguous_pairs(zip(keyed[0], keyed[1]))
+                holder = _RC_EXTRACT_SOURCES.get()
+                if found and holder is not None and holder[_RC_SOURCES] is not _RC_RECORD_FAILED:
+                    holder[_RC_MAP_AMBIGUOUS] = set(found)
+    except Exception:
+        _rc_failed()
+
+
 def _rows_from_index_map(payload: Mapping[str, Any]) -> List[Dict[str, Any]]:
     if not payload or not all(str(k).isdigit() for k in payload.keys()):
         return []
     out: List[Dict[str, Any]] = []
+    sources: List[Any] = []
     for k in sorted(payload.keys(), key=lambda x: int(str(x))):
         v = payload[k]
         if isinstance(v, Mapping):
             out.append(dict(v))
+            sources.append(v)
         else:
             s = _strip(v)
             if s:
                 out.append({"symbol": s})
+                sources.append(None)
+    if out:
+        _rc_record(sources)
     return out
 
 
@@ -2040,7 +2174,15 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
         if not payload:
             return []
         if all(isinstance(x, dict) for x in payload):
-            return [_to_plain_dict(r) for r in payload]
+            if not _rc_active():
+                return [_to_plain_dict(r) for r in payload]
+            converted: List[Dict[str, Any]] = []
+            read: List[Any] = []
+            for r in payload:               # one pass, each row converted as it is yielded (as above)
+                converted.append(_to_plain_dict(r))
+                read.append(r)
+            _rc_record(read)
+            return converted
         if payload and isinstance(payload[0], (list, tuple)):
             return []
         out: List[Dict[str, Any]] = []
@@ -2048,11 +2190,17 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
             s = _strip(item)
             if s:
                 out.append({"symbol": s})
+        if out:
+            _rc_record([None] * len(out))
         return out
     if not isinstance(payload, Mapping):
         d = _to_plain_dict(payload)
-        return [d] if _looks_like_explicit_row_dict(d) else []
+        if _looks_like_explicit_row_dict(d):
+            _rc_record([payload])
+            return [d]
+        return []
     if _looks_like_explicit_row_dict(payload):
+        _rc_record([payload])
         return [dict(payload)]
 
     index_rows = _rows_from_index_map(payload)
@@ -2061,6 +2209,9 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
 
     maybe_symbol_map = True
     rows_from_symbol_map: List[Dict[str, Any]] = []
+    map_sources: List[Any] = []
+    map_keys: List[Any] = []
+    _rc_on = _rc_active()       # [V6-RECEIPT] never raises; False for every request that is not opted in
     for k, v in payload.items():
         if _is_meta_wrapper_key(k):
             continue
@@ -2068,10 +2219,18 @@ def _extract_rows_like(payload: Any, depth: int = 0, page: str = "") -> List[Dic
             maybe_symbol_map = False
             break
         row = dict(v)
-        if not row.get("symbol"):
+        inserted = not row.get("symbol")
+        # [V6-RECEIPT] opted-in requests only: whether the copy genuinely had no symbol field, decided on the
+        # copy itself right before the insertion (never on the source later)
+        absent = _rc_symbol_absent(row) if _rc_on and inserted else False
+        if inserted:
             row["symbol"] = _strip(k)
         rows_from_symbol_map.append(row)
+        if _rc_on:
+            _rc_on = _rc_map_source(map_sources, v, inserted, absent)
+        map_keys.append(k)
     if maybe_symbol_map and rows_from_symbol_map:
+        _rc_record(map_sources, (map_keys, rows_from_symbol_map))
         return rows_from_symbol_map
 
     if page:
@@ -2247,8 +2406,35 @@ def _compact_market_objects(envelope: Mapping[str, Any]) -> Dict[str, Any]:
     keys = [str(k) for k in (env.get("keys") or [])]
     headers = [str(h) for h in (env.get("headers") or [])]
     rows = [r for r in (env.get("row_objects") or []) if isinstance(r, Mapping)]
-    meta = dict(env.get("meta") or {})
+    source_meta = env.get("meta")
+    projecting = False
+    if _producer_receipt is not None:
+        try:
+            # [V6-RECEIPT] a declined request is the legacy one from here on: nothing more is withheld
+            projecting = bool(_producer_receipt.projecting()) and not _producer_receipt.declined()
+            if projecting:
+                # [V6-RECEIPT] the projection as published, keys as they are (not a delivered exact-text copy), so the
+                # assignment below compares and merges exactly as the legacy request's does
+                source_meta = _producer_receipt.compaction_source(source_meta)
+        except Exception:
+            projecting = False
+    meta = dict(source_meta or {})
     meta["response_shape"] = RESPONSE_SHAPE_COMPACT
+    if projecting:
+        # [V6-RECEIPT] the completed compact meta is withheld as the envelope's was (withhold_reserved)
+        removed, clean = 0, True
+        try:
+            meta, removed, clean = _producer_receipt.withhold_reserved(meta)
+        except Exception:
+            removed, clean = 0, False
+        try:
+            if clean:
+                _producer_receipt.note_fresh_meta(meta, removed)    # built for this response; its history is known
+            else:
+                _receipt_poison(None)
+                _producer_receipt.note_declined()
+        except Exception:
+            pass
     return {
         "response_shape": RESPONSE_SHAPE_COMPACT,
         "status": env.get("status"),
@@ -2280,7 +2466,25 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
             row.setdefault("criteria_snapshot", "{}")
     matrix = _rows_to_matrix(rows_dict, ks) if include_matrix else []
     display_rows = [{hdrs[i]: _json_safe(row.get(ks[i])) for i in range(len(ks))} for row in rows_dict]
-    return _json_safe({
+    meta_block = {
+        "duration_ms": round((time.time() - started_at) * 1000.0, 3),
+        "mode": mode,
+        "count": len(rows_dict),
+        "row_object_count": len(rows_dict),
+        "matrix_row_count": len(matrix),
+        **({"route_coherence": _rc_meta} if _rc_meta is not None else {}),
+        **(meta or {}),
+    }
+    # [V6-RECEIPT] an opted-in request (its projection scope open in this task): the meta's own JSON projection
+    # below leaves out every entry whose published key text names a reserved receipt field, so none reaches the
+    # receipt or the client. A legacy request: exactly as before.
+    projecting = False
+    if _producer_receipt is not None:
+        try:
+            projecting = bool(_producer_receipt.projecting())
+        except Exception:
+            projecting = False
+    body = {
         "status": status_out,
         "page": page,
         "sheet": page,
@@ -2310,16 +2514,45 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
         "error": error_out,
         "version": ANALYSIS_SHEET_ROWS_VERSION,
         "request_id": request_id,
-        "meta": {
-            "duration_ms": round((time.time() - started_at) * 1000.0, 3),
-            "mode": mode,
-            "count": len(rows_dict),
-            "row_object_count": len(rows_dict),
-            "matrix_row_count": len(matrix),
-            **({"route_coherence": _rc_meta} if _rc_meta is not None else {}),
-            **(meta or {}),
-        },
-    })
+    }
+    if not projecting:
+        body["meta"] = meta_block
+        return _json_safe(body)
+    envelope = _json_safe(body)
+    # The legacy projection of the meta, step for step, in order and into one dict (one str() per key, the value
+    # projected, the published key inserted), so every key comparison and merge is exactly the legacy one. Then
+    # the entries whose surviving key names a reserved receipt field (compared locally with str's own comparison)
+    # are withheld from delivery without calling any application key method again.
+    projected: Dict[str, Any] = {}
+    for key, value in meta_block.items():
+        published = str(key)
+        projected[published] = _json_safe(value)
+    # Withheld without calling any application key method again (one bounded pass; no lookup on such a key).
+    removed, clean = 0, True
+    origin = projected
+    try:
+        projected, removed, clean = _producer_receipt.withhold_reserved(projected)
+    except Exception:
+        removed, clean = 0, False
+    if projected is not origin:
+        try:
+            _producer_receipt.note_origin(origin, projected)    # the compact shape writes into the projection
+        except Exception:
+            pass
+    if not clean:
+        # The metadata cannot be withheld safely: the request declines (final). Its response is delivered exactly as
+        # the legacy request delivers it, with no producer field and the declined:meta status header.
+        _receipt_poison(None)
+        try:
+            _producer_receipt.note_declined()
+        except Exception:
+            pass
+    envelope["meta"] = projected
+    try:
+        _producer_receipt.note_fresh_meta(projected, removed)    # built for this response; its history is known
+    except Exception:
+        pass
+    return envelope
 
 
 # v4.3.1 [FIX-5]: explicit list of upstream meta keys to preserve from
@@ -2366,10 +2599,35 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     else:
         hdrs, ks = _pad_contract(hdrs, ks, _expected_len(page))
 
-    rows = _extract_rows_like(ext, page=page)
+    # [V6-RECEIPT] opted-in requests only: the extraction records, in its one pass, the object each row came
+    # from and the ambiguity of the symbol map it read; then the rows as received, before the projection drops
+    # their aliases (ambiguity, and whether a served row supplied them). The receipt never reads the payload.
+    _rc_dup = _receipt_attempt_collector()
+    _rc_sources: Optional[List[Any]] = None
+    _rc_token = None
+    if _rc_dup is not None:
+        _rc_sources = _receipt_guard(_rc_dup, _rc_new_recording)
+        if _rc_sources is None:
+            _rc_sources = [_RC_RECORD_FAILED, set()]   # initialization failed: poisoned by the guard
+        else:
+            _rc_token = _receipt_guard(_rc_dup, _RC_EXTRACT_SOURCES.set, _rc_sources)
+            if _rc_token is None:
+                _rc_sources[_RC_SOURCES] = _RC_RECORD_FAILED
+    try:
+        rows = _extract_rows_like(ext, page=page)
+    finally:
+        if _rc_token is not None:
+            _receipt_guard(_rc_dup, _RC_EXTRACT_SOURCES.reset, _rc_token)
     matrix = _extract_matrix_like(ext, page=page)
     if not rows and matrix:
         rows = _rows_from_matrix(matrix, ks)
+        if _rc_sources is not None and _rc_sources[_RC_SOURCES] is not _RC_RECORD_FAILED:
+            _rc_sources = [None, set()]        # rows built from a matrix: bound by their own content
+    if _rc_dup is not None:
+        _receipt_guard(_rc_dup, _receipt_mark_recorded_maps, _rc_dup, _rc_sources)
+        _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, rows)
+        _receipt_guard(_rc_dup, _receipt_check_supply, _rc_dup, _rc_sources, rows,
+                       (meta_extra or {}).get("best_source") if isinstance(meta_extra, Mapping) else None)
 
     normalized_rows = [_normalize_to_schema_keys(schema_keys=ks, schema_headers=hdrs, raw=(r or {})) for r in rows]
     if page == _TOP10_PAGE:
@@ -2382,6 +2640,8 @@ def _normalize_external_payload(*, external_payload: Mapping[str, Any], page: st
     # cached row + a fresh fetch) only collapse here. No-op off market pages or
     # when TFB_ANALYSIS_GLOBAL_DEDUP is disabled. When it drops a row it logs one
     # INFO line so the upstream anomaly is visible without a sheet diff.
+    if _rc_dup is not None:      # [V6-RECEIPT] the projected identity again, before the de-duplication and slice
+        _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, normalized_rows)
     _deduped_n = _apply_global_symbol_dedup(normalized_rows, page)
     if _deduped_n:
         try:
@@ -2729,6 +2989,217 @@ async def _call_engine(fn: Any, *args: Any, **kwargs: Any) -> Any:
     return await _maybe_await(fn(*args, **kwargs))
 
 
+def _receipt_poison(collector: Any = None) -> None:
+    """[V6-RECEIPT] An instrumentation call failed: this request's receipt cannot verify (business unchanged)."""
+    try:
+        _producer_receipt.poison(collector)
+    except Exception:  # pragma: no cover - poison() never raises
+        pass
+
+
+def _receipt_withdraw(session: Any, emergency: bool = False) -> None:
+    """[V6-RECEIPT] A1 and A7 enforced directly, whatever the convenience hooks did: the session is no longer
+    ready (no receipt can be built; an emergency fallback keeps only its status) and its collector is closed
+    and emptied."""
+    try:
+        session.ready = False
+    except Exception:
+        pass
+    if emergency:
+        try:
+            session.status = _producer_receipt.STATUS_EMERGENCY_FALLBACK
+        except Exception:
+            pass
+    collector = getattr(session, "collector", None)
+    if collector is None:
+        return
+    try:
+        collector.closed = True
+    except Exception:
+        pass
+    for name, empty in (("events", list), ("inputs", dict), ("outputs", dict), ("unreplayable", list),
+                        ("errors", dict), ("_settle_index", dict), ("_runs", dict), ("_lineage", dict),
+                        ("_choices", dict), ("discarded", set), ("discarded_symbols", set),
+                        ("attempt_symbols", dict), ("failed_records", set), ("ambiguous", set),
+                        ("_supplied", dict), ("_supplied_content", dict), ("unsupplied", set),
+                        ("published_lineage", dict), ("_content_overflow", set), ("_call_serves", dict)):
+        try:
+            setattr(collector, name, empty())
+        except Exception:
+            pass
+    for name in ("evidence_bytes", "packed_bytes", "_supplied_n"):
+        try:
+            setattr(collector, name, 0)
+        except Exception:
+            pass
+    try:
+        collector._supply_overflow = False
+    except Exception:
+        pass
+
+
+def _receipt_unbind() -> None:
+    """[V6-RECEIPT] No collector stays bound to this context (an activation or deactivation that failed)."""
+    try:
+        _producer_receipt._COLLECTOR.set(None)
+    except Exception:
+        pass
+
+
+def _receipt_guard(collector: Any, fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """[V6-RECEIPT] One instrumentation call; its exception invalidates the evidence, never the response."""
+    try:
+        return fn(*args, **kwargs)
+    except Exception:
+        _receipt_poison(collector)
+        return None
+
+
+def _receipt_row_aliases(row: Any) -> set:
+    """[V6-RECEIPT] Every symbol a row names, under any spelling of symbol, requested_symbol or ticker
+    (case, underscores and spaces ignored in the field name), upper-cased; any mapping type."""
+    return _producer_receipt.row_symbols(row)
+
+
+def _receipt_symbol_forms(rows: Any, raw: Any = None) -> List[str]:
+    """[V6-RECEIPT] The symbols a fetch result unambiguously supplied: a key whose row names only that symbol,
+    that no other key of the result names in another case, and that occurs in one row of the raw result. A
+    conflicting alias or any duplicate supplies nothing (never verifiable)."""
+    counts: Dict[str, int] = {}
+    for row in (_producer_receipt._plain_rows(raw) or ()):     # any other container type raises, unread
+        for name in _receipt_row_aliases(row):
+            counts[name] = counts.get(name, 0) + 1
+    keys: Dict[str, int] = {}
+    # dict's own entries (a subclass's overrides never run); any other mapping type raises, unread
+    items = _producer_receipt._base_items(rows) if isinstance(rows, Mapping) else []
+    # a key's name with the receipt's exact-type rule: a key of any other type is a marker (never converted),
+    # which no requested symbol equals
+    wants = [_producer_receipt._symbol_text(key) for key, _row in items]
+    for want in wants:
+        if want:
+            keys[want] = keys.get(want, 0) + 1
+    forms: List[str] = []
+    for want, (_key, row) in zip(wants, items):
+        if not want or want.startswith("<UNCHECKED") or keys.get(want, 0) > 1 or counts.get(want, 0) > 1:
+            continue
+        names = _receipt_row_aliases(row)
+        if names and names != {want}:
+            continue
+        forms.append(want)
+    return forms
+
+
+def _receipt_mark_duplicates(collector: Any, rows: Any) -> None:
+    """[V6-RECEIPT] Before a projection, slice or reduction can discard which row named what, an opted-in
+    request records every ambiguous symbol (named by several rows, or a row naming several): whichever row is
+    kept, no served evidence can be bound to it. Called only for an opted-in request, through _receipt_guard
+    (a failure invalidates the evidence, never the rows)."""
+    found = _producer_receipt.ambiguous_symbols(list(rows or []))
+    if found:
+        collector.mark_ambiguous(found)
+
+
+def _receipt_mark_recorded_maps(collector: Any, recorded: Optional[List[Any]]) -> None:
+    """[V6-RECEIPT] The ambiguous symbols of the symbol map the extraction read, decided during that read."""
+    if recorded and recorded[_RC_MAP_AMBIGUOUS]:
+        collector.mark_ambiguous(set(recorded[_RC_MAP_AMBIGUOUS]))
+
+
+def _receipt_mark_maps(collector: Any, payload: Any) -> None:
+    """[V6-RECEIPT] Before _extract_rows_like drops a symbol map's keys: every symbol a key and its row (or two
+    keys) name differently is ambiguous. A numeric index map is not a symbol map. Opted-in requests only,
+    through _receipt_guard."""
+    found = _producer_receipt.ambiguous_maps(payload, _is_meta_wrapper_key, _looks_like_symbol_token)
+    if found:
+        collector.mark_ambiguous(found)
+
+
+def _receipt_check_supply(collector: Any, recorded: Optional[List[Any]], rows: Any, candidate: Any) -> None:
+    """[V6-RECEIPT] The rows this route publishes from a candidate's payload, each bound by the object the
+    extraction itself made it from (recorded during that one read, never by reading the payload again);
+    a row with no source, or every row when the sources were not recorded one per row, by its own content.
+    A recording that failed invalidates the receipt (raised here, so _receipt_guard poisons it). Their
+    lineage becomes the publication's. Opted-in requests only, through _receipt_guard."""
+    rows = list(rows or [])
+    if recorded and recorded[_RC_SOURCES] is _RC_RECORD_FAILED:
+        raise RuntimeError("receipt source recording failed")
+    sources = recorded[_RC_SOURCES] if recorded else None
+    if sources is None or len(sources) != len(rows):
+        sources = [None] * len(rows)
+    collector.bind_rows(list(zip(sources, rows)), final=True, candidate=candidate)
+
+
+def _receipt_bind_published(collector: Any, key: Any, source: Any, row: Any) -> None:
+    """[V6-RECEIPT] One instrument row as published: the object received for `key` and the mapping the
+    route's own conversion made of it (the object is never converted here). Opted-in requests only, through
+    _receipt_guard."""
+    collector.bind_published(key, source, row, "instrument")
+
+
+def _receipt_attempt_collector() -> Any:
+    """[V6-RECEIPT] The opted-in request's collector, or None (a legacy request: nothing below runs)."""
+    if _producer_receipt is None:
+        return None
+    try:
+        return _producer_receipt.current()
+    except Exception:
+        return None
+
+
+async def _receipt_engine_call(collector: Any, attempts: List[int], fn: Any, *args: Any, **kwargs: Any) -> Any:
+    """[V6-RECEIPT] One engine call of the instrument fetch as one attempt (its events name it). A call that
+    raises (a signature retry included) is discarded at once; a call whose result is then not used is
+    discarded by the caller. Off: exactly _call_engine."""
+    if collector is None:
+        return await _call_engine(fn, *args, **kwargs)
+    try:
+        token, attempt = _producer_receipt.begin_attempt()
+    except Exception:
+        _receipt_poison(collector)
+        return await _call_engine(fn, *args, **kwargs)
+    try:
+        result = await _call_engine(fn, *args, **kwargs)
+        attempts.append(attempt)
+        return result
+    except BaseException:
+        _receipt_discard(collector, [attempt])
+        raise
+    finally:
+        try:
+            _producer_receipt.end_attempt(token)
+        except Exception:  # pragma: no cover - a token from another context
+            _receipt_poison(collector)
+
+
+def _receipt_discard(collector: Any, attempts: List[int]) -> None:
+    """[V6-RECEIPT] Nothing these attempts served can be evidence for the published rows."""
+    if collector is None:
+        return
+    for attempt in attempts:
+        _receipt_guard(collector, collector.discard_attempt, attempt)
+    attempts.clear()
+
+
+def _receipt_supplied(collector: Any, attempts: List[int], rows: Any, raw: Any = None) -> None:
+    """[V6-RECEIPT] The kept attempts supplied only the symbols their result unambiguously names: what they
+    served for others is not evidence (a per-symbol call that also read another symbol cannot lend it that
+    read). Computed only for an opted-in request; a failure here invalidates the evidence, never the rows."""
+    if collector is None or not attempts:
+        return
+    try:
+        symbols = _receipt_symbol_forms(rows, raw)
+        # keys and rows that name the same symbol, or an entry naming several: never verifiable, whichever
+        # entry a later lookup, projection or slice keeps
+        ambiguous = _producer_receipt.ambiguous_keyed(rows) | _producer_receipt.ambiguous_symbols(raw)
+    except Exception:
+        _receipt_poison(collector)
+        return
+    if ambiguous:
+        _receipt_guard(collector, collector.mark_ambiguous, ambiguous)
+    for attempt in attempts:
+        _receipt_guard(collector, collector.limit_attempt, attempt, symbols)
+
+
 def _dict_is_symbol_map(d: Dict[str, Any], symbols: Sequence[str]) -> bool:
     if not isinstance(d, dict) or not symbols:
         return False
@@ -2773,6 +3244,10 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
         "get_analysis_rows_batch", "get_analysis_quotes_batch", "get_enriched_quotes_batch",
         "get_quotes_batch", "quotes_batch", "get_enriched_quotes", "get_quotes",
     ]
+    # [V6-RECEIPT] an opted-in request: every engine call below is one attempt; only the call whose rows are
+    # returned keeps its events as evidence (a raise, a signature retry, an empty or unused result discards).
+    _rc = _receipt_attempt_collector()
+    _rc_attempts: List[int] = []
     kwarg_candidates = (
         {"mode": mode, "schema": schema, "page": page, "body": body},
         {"mode": mode, "schema": schema, "page": page},
@@ -2797,7 +3272,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
             for kwargs in kwarg_candidates:
                 kw = {k: v for k, v in kwargs.items() if v not in (None, "")}
                 try:
-                    res = await _call_engine(fn, symbols, **kw)
+                    res = await _receipt_engine_call(_rc, _rc_attempts, fn, symbols, **kw)
                     matched_signature = True
                     break
                 except TypeError:
@@ -2813,14 +3288,17 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 if _dict_is_symbol_map(res, symbols):
                     diagnostic["engine_method_used"] = method
                     diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_symbol_map"})
+                    _receipt_supplied(_rc, _rc_attempts, res)
                     return res, diagnostic
                 data = res.get("data") or res.get("rows") or res.get("items") or res.get("quotes")
                 if isinstance(data, dict) and _dict_is_symbol_map(data, symbols):
                     diagnostic["engine_method_used"] = method
                     diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_nested_symbol_map"})
+                    _receipt_supplied(_rc, _rc_attempts, data)
                     return data, diagnostic
                 if isinstance(data, list):
                     out, _unpaired = _pair_rows_to_symbols(symbols, data)
+                    _rc_raw = data
                     if _unpaired:
                         logger.warning(
                             "[analysis_sheet_rows v%s] TRANSPOSITION FIREWALL: engine.%s returned %d row(s) for %d symbol(s); %d requested symbol(s) had no self-declared row and fall to per-symbol/persistence: %r",
@@ -2829,10 +3307,12 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                     if out:
                         diagnostic["engine_method_used"] = method
                         diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_nested_list"})
+                        _receipt_supplied(_rc, _rc_attempts, out, _rc_raw)
                         return out, diagnostic
                 method_outcome = "empty_or_unrecognized_dict"
             elif isinstance(res, list):
                 out, _unpaired = _pair_rows_to_symbols(symbols, res)
+                _rc_raw = res
                 if _unpaired:
                     logger.warning(
                         "[analysis_sheet_rows v%s] TRANSPOSITION FIREWALL: engine.%s returned %d row(s) for %d symbol(s); %d requested symbol(s) had no self-declared row and fall to per-symbol/persistence: %r",
@@ -2841,6 +3321,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 if out:
                     diagnostic["engine_method_used"] = method
                     diagnostic["engine_method_summary"].append({"method": method, "outcome": "success_list"})
+                    _receipt_supplied(_rc, _rc_attempts, out, _rc_raw)
                     return out, diagnostic
                 method_outcome = "empty_list"
             elif res is None:
@@ -2859,6 +3340,7 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
             except Exception:
                 pass
 
+        _receipt_discard(_rc, _rc_attempts)   # [V6-RECEIPT] this method's result is not used
         entry = {"method": method, "outcome": method_outcome}
         if method_error_class:
             entry["error_class"] = method_error_class
@@ -2880,7 +3362,9 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 for kwargs in kwarg_candidates:
                     kw = {k: v for k, v in kwargs.items() if v not in (None, "")}
                     try:
-                        out[s] = await _call_engine(per_dict_fn, s, **kw)
+                        _rc_one: List[int] = []
+                        out[s] = await _receipt_engine_call(_rc, _rc_one, per_dict_fn, s, **kw)
+                        _receipt_supplied(_rc, _rc_one, {s: out[s]})
                         row_set = True
                         break
                     except TypeError:
@@ -2894,7 +3378,9 @@ async def _fetch_analysis_rows(engine: Any, symbols: List[str], *, mode: str, se
                 for kwargs in kwarg_candidates:
                     kw = {k: v for k, v in kwargs.items() if v not in (None, "")}
                     try:
-                        out[s] = await _call_engine(per_fn, s, **kw)
+                        _rc_one = []
+                        out[s] = await _receipt_engine_call(_rc, _rc_one, per_fn, s, **kw)
+                        _receipt_supplied(_rc, _rc_one, {s: out[s]})
                         row_set = True
                         break
                     except TypeError:
@@ -3235,7 +3721,7 @@ async def analysis_sheet_rows_health(request: Request) -> Dict[str, Any]:
 # =============================================================================
 # Internal implementation
 # =============================================================================
-async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str]) -> Dict[str, Any]:
+async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str], auth_checked: bool = False) -> Dict[str, Any]:
     start = time.time()
     request_id = _request_id(request, x_request_id)
     try:
@@ -3243,9 +3729,12 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
     except Exception:
         settings = None
 
-    auth_token = _extract_auth_token(token_query=token, x_app_token=x_app_token, x_api_key=x_api_key, authorization=authorization, settings=settings, request=request)
-    if not _auth_passed(request=request, settings=settings, auth_token=auth_token, authorization=authorization):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    # [V6-RECEIPT] auth_checked is True only for an opted-in request whose wrapper already ran this exact check
+    # once (A11: authentication before any receipt hashing); every other request authenticates here as before.
+    if not auth_checked:
+        auth_token = _extract_auth_token(token_query=token, x_app_token=x_app_token, x_api_key=x_api_key, authorization=authorization, settings=settings, request=request)
+        if not _auth_passed(request=request, settings=settings, auth_token=auth_token, authorization=authorization):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
 
     merged_body = _merge_body_with_query(body, request)
     page = _normalize_page_flexible(_pick_page_from_body(merged_body) or "Market_Leaders")
@@ -3295,7 +3784,9 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
             },
         )
 
-    root_payload, root_meta = await _proxy_callable(
+    # [V6-RECEIPT] an opted-in request names the candidate each engine event served (A5); otherwise nothing.
+    _pr_on = _producer_receipt is not None and _producer_receipt.current() is not None
+    root_payload, root_meta = await _receipt_candidate(_pr_on, "root_proxy", _proxy_callable(
         module_names=("routes.advanced_analysis",),
         function_name="_run_advanced_sheet_rows_impl",
         request=request,
@@ -3308,9 +3799,9 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
         authorization=authorization,
         x_request_id=x_request_id,
         page=page,
-    )
+    ))
 
-    adv_payload, adv_meta = await _proxy_callable(
+    adv_payload, adv_meta = await _receipt_candidate(_pr_on, "advanced_proxy", _proxy_callable(
         module_names=("routes.advanced_sheet_rows",),
         function_name="_run_advanced_sheet_rows_impl",
         request=request,
@@ -3323,17 +3814,17 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
         authorization=authorization,
         x_request_id=x_request_id,
         page=page,
-    )
+    ))
 
     fetch_limit = min(5000, max(limit + offset, top_n, 1))
     # v4.3.1 [FIX-2]: adapter call now returns 4-tuple
-    adapter_payload, adapter_source, adapter_call_summary, adapter_call_outcome = await _call_core_sheet_rows_best_effort(
+    adapter_payload, adapter_source, adapter_call_summary, adapter_call_outcome = await _receipt_candidate(_pr_on, "adapter", _call_core_sheet_rows_best_effort(
         page=page,
         limit=fetch_limit,
         offset=0,
         mode=mode or "",
         body=merged_body,
-    )
+    ))
     adapter_meta = {
         "adapter_attempted": True,
         "adapter_source": adapter_source or CORE_GET_SHEET_ROWS_SOURCE,
@@ -3386,15 +3877,21 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
     if requested_symbols and page not in {_INSIGHTS_PAGE, _DICTIONARY_PAGE}:
         if engine is not None:
             # v4.3.1 [FIX-4]: now returns (results, diagnostic) tuple
-            data_map, engine_diag = await _fetch_analysis_rows(
-                engine, requested_symbols,
-                mode=(mode or ""), settings=settings, schema=spec,
-                page=page, body=merged_body,
-            )
+            data_map, engine_diag = await _receipt_candidate(
+                _producer_receipt is not None and _producer_receipt.current() is not None, "instrument",
+                _fetch_analysis_rows(
+                    engine, requested_symbols,
+                    mode=(mode or ""), settings=settings, schema=spec,
+                    page=page, body=merged_body,
+                ))
             normalized_rows: List[Dict[str, Any]] = []
             errors = 0
+            _rc_pub = _receipt_attempt_collector()      # [V6-RECEIPT] opted-in requests only
             for sym in requested_symbols:
-                raw = _to_plain_dict(data_map.get(sym))
+                _rc_src = data_map.get(sym)     # [V6-RECEIPT] one lookup, as before; the binding reuses it
+                raw = _to_plain_dict(_rc_src)
+                if _rc_pub is not None and raw:
+                    _receipt_guard(_rc_pub, _receipt_bind_published, _rc_pub, sym, _rc_src, raw)
                 if not raw:
                     raw = {"symbol": sym, "error": "missing_row"}
                     errors += 1
@@ -3421,6 +3918,9 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
                     schema_headers=headers,
                 )
 
+            _rc_dup = _receipt_attempt_collector()      # [V6-RECEIPT] opted-in requests only
+            if _rc_dup is not None:
+                _receipt_guard(_rc_dup, _receipt_mark_duplicates, _rc_dup, normalized_rows)
             _apply_global_symbol_dedup(normalized_rows, page)
             _apply_global_rank_overall(normalized_rows, page)
             normalized_rows = _slice(normalized_rows, limit=limit, offset=offset)
@@ -3498,15 +3998,102 @@ async def _analysis_sheet_rows_impl_core(request: Request, body: Dict[str, Any],
     )
 
 
-async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str]) -> Dict[str, Any]:
-    start = time.time()
-    request_id = _request_id(request, x_request_id)
-    # v4.9.0 [COMPACT-SHAPE]: read the opt-in, then serve the body as before.
-    shape = _requested_response_shape(request, body)
-    body = _without_response_shape(body)
-    compact = shape == RESPONSE_SHAPE_COMPACT
-    merged_body = _merge_body_with_query(body, request)
-    fallback_page = _normalize_page_flexible(_pick_page_from_body(merged_body) or "Market_Leaders")
+def _receipt_ask(request: Any) -> str:
+    """[V6-RECEIPT] The X-TFB-Producer-Receipt header ('' when absent): the only work a legacy request adds."""
+    if _producer_receipt is None:
+        return ""
+    try:
+        value = request.headers.get(_producer_receipt.ASK_HEADER)
+    except Exception:
+        return ""
+    return str(value).strip() if value else ""
+
+
+def _receipt_context(request: Any) -> Any:
+    try:
+        return request.headers.get(_producer_receipt.CONTEXT_HEADER)
+    except Exception:
+        return None
+
+
+async def _receipt_candidate(on: bool, label: str, call: Any) -> Any:
+    """[V6-RECEIPT] Await one route candidate; for an opted-in request, with its label set for the engine's
+    events (child tasks inherit it). Off: the call awaited exactly as before."""
+    if not on:
+        return await call
+    try:
+        token = _producer_receipt.set_candidate(label)
+    except Exception:
+        _receipt_poison()
+        return await call
+    try:
+        return await call
+    finally:
+        try:
+            _producer_receipt.reset_candidate(token)
+        except Exception:
+            _receipt_poison()
+
+
+def _receipt_authenticated(request: Any, token: Optional[str], x_app_token: Optional[str],
+                           x_api_key: Optional[str], authorization: Optional[str]) -> bool:
+    """[V6-RECEIPT] The core's own authentication check, without raising (the core raises it as before)."""
+    try:
+        try:
+            settings = get_settings_cached()
+        except Exception:
+            settings = None
+        auth_token = _extract_auth_token(token_query=token, x_app_token=x_app_token, x_api_key=x_api_key,
+                                         authorization=authorization, settings=settings, request=request)
+        return bool(_auth_passed(request=request, settings=settings, auth_token=auth_token,
+                                 authorization=authorization))
+    except Exception:
+        return False
+
+
+def _receipt_query_bytes(request: Any) -> bytes:
+    """[V6-RECEIPT] The query string's original bytes (bound after the decoded keys are checked, A11)."""
+    try:
+        raw = request.scope.get("query_string", b"")
+        return bytes(raw) if isinstance(raw, (bytes, bytearray)) else str(raw or "").encode("latin-1")
+    except Exception:
+        return b""
+
+
+async def _receipt_client_gone(request: Any) -> bool:
+    """[V6-RECEIPT] Whether the ASGI server has reported the client's disconnection (never blocks). An explicit
+    disconnect error counts as gone; a request object without a receive channel (in-process calls) does not."""
+    try:
+        return bool(await request.is_disconnected())
+    except Exception as exc:
+        try:
+            from starlette.requests import ClientDisconnect
+            if isinstance(exc, ClientDisconnect):
+                return True
+        except Exception:  # pragma: no cover - starlette ships with FastAPI
+            pass
+        return isinstance(exc, (ConnectionError, OSError))
+
+
+def _receipt_query_items(request: Any) -> List[Tuple[str, str]]:
+    """[V6-RECEIPT] The decoded query string, in order (checked on its own before any hashing, A11)."""
+    try:
+        return [(str(k), str(v)) for k, v in request.query_params.multi_items()]
+    except Exception:
+        return []
+
+
+def _request_method(request: Any) -> str:
+    try:
+        return str(request.method or "")
+    except Exception:
+        return ""
+
+
+async def _analysis_sheet_rows_serve(*, request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str], start: float, request_id: str, compact: bool, merged_body: Dict[str, Any], fallback_page: str, receipt_session: Any = None, auth_checked: bool = False) -> Dict[str, Any]:
+    """The v4.9.0 handler body, moved here verbatim: the core, the compact cut and the emergency fallback.
+    [V6-RECEIPT] receipt_session (an opted-in request only; None otherwise): the legacy envelope is checked
+    before the compact cut (ruling a), and the emergency fallback marks the request not qualifying (A1)."""
     try:
         result = await _analysis_sheet_rows_impl_core(
             request=request,
@@ -3518,7 +4105,13 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
             x_api_key=x_api_key,
             authorization=authorization,
             x_request_id=x_request_id,
+            **({"auth_checked": True} if auth_checked else {}),
         )
+        if receipt_session is not None and not _receipt_guard(None, _producer_receipt.declined):
+            try:
+                _producer_receipt.check_before_compaction(receipt_session, result)
+            except Exception:
+                _receipt_poison(getattr(receipt_session, "collector", None))
         return _compact_market_objects(result) if compact else result
     except HTTPException:
         raise
@@ -3530,6 +4123,10 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
             )
         except Exception:
             pass
+        if receipt_session is not None:
+            _receipt_guard(getattr(receipt_session, "collector", None), _producer_receipt.mark_emergency_fallback,
+                           receipt_session)
+            _receipt_withdraw(receipt_session, emergency=True)
         headers, keys, _spec, schema_source = _resolve_contract(fallback_page)
         fallback = _payload_envelope(
             page=fallback_page,
@@ -3553,6 +4150,102 @@ async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode
             },
         )
         return _compact_market_objects(fallback) if compact else fallback
+
+
+async def _analysis_sheet_rows_impl(request: Request, body: Dict[str, Any], mode: str, include_matrix_q: Optional[bool], token: Optional[str], x_app_token: Optional[str], x_api_key: Optional[str], authorization: Optional[str], x_request_id: Optional[str], response: Optional[Response] = None) -> Dict[str, Any]:
+    start = time.time()
+    request_id = _request_id(request, x_request_id)
+    # v4.9.0 [COMPACT-SHAPE]: read the opt-in, then serve the body as before.
+    shape = _requested_response_shape(request, body)
+    raw_body = body
+    body = _without_response_shape(body)
+    compact = shape == RESPONSE_SHAPE_COMPACT
+    merged_body = _merge_body_with_query(body, request)
+    fallback_page = _normalize_page_flexible(_pick_page_from_body(merged_body) or "Market_Leaders")
+    serve = dict(request=request, body=body, mode=mode, include_matrix_q=include_matrix_q, token=token,
+                 x_app_token=x_app_token, x_api_key=x_api_key, authorization=authorization,
+                 x_request_id=x_request_id, start=start, request_id=request_id, compact=compact,
+                 merged_body=merged_body, fallback_page=fallback_page)
+    # [V6-RECEIPT]: without the opt-in header, the v4.9.0 path exactly.
+    ask = _receipt_ask(request)
+    if not ask:
+        return await _analysis_sheet_rows_serve(**serve)
+    # A11: endpoint authentication first; an unauthenticated request gets the existing error (the same 401 the
+    # core raises) and nothing of it is hashed or recorded.
+    if not _receipt_authenticated(request, token, x_app_token, x_api_key, authorization):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid token")
+    # The projection scope: this opted-in response's meta leaves upstream receipt fields out, ready or not.
+    projection = _receipt_guard(None, _producer_receipt.begin_projection) if _producer_receipt is not None else None
+    try:
+        result = await _analysis_sheet_rows_opted_in(serve, request, raw_body, fallback_page, compact, mode,
+                                                     include_matrix_q, merged_body, ask)
+        # Positive issuance: every authenticated opted-in response says what it carries (issued, declined:meta or
+        # the reason no receipt is attached) in one header, set through the framework's own response, whose
+        # typed body is delivered unchanged.
+        if response is not None:
+            outcome = _receipt_guard(None, _producer_receipt.receipt_outcome) if projection is not None else None
+            try:
+                response.headers[_producer_receipt.RECEIPT_STATUS_HEADER] = _producer_receipt.header_value(
+                    outcome or "failed:instrumentation")
+            except Exception:
+                pass
+        return result
+    finally:
+        if projection is not None:
+            _receipt_guard(None, _producer_receipt.end_projection, projection)
+
+
+async def _analysis_sheet_rows_opted_in(serve: Dict[str, Any], request: Request, raw_body: Any, fallback_page: str,
+                                        compact: bool, mode: str, include_matrix_q: Optional[bool],
+                                        merged_body: Dict[str, Any], ask: Any) -> Dict[str, Any]:
+    """[V6-RECEIPT] An authenticated opted-in request, inside its projection scope."""
+    # Every receipt call below is guarded: its failure costs the receipt (a status, or none), never the rows.
+    try:
+        session = _producer_receipt.open_session(
+            ask=ask, context_header=_receipt_context(request), raw_body=raw_body, page=fallback_page,
+            compact=compact, mode=mode, include_matrix_q=include_matrix_q, method=_request_method(request),
+            merged_body=merged_body, query_items=_receipt_query_items(request),
+            query_bytes=_receipt_query_bytes(request))
+        ready = bool(session.ready)
+    except Exception:
+        session, ready = None, False
+    if not ready:
+        result = await _analysis_sheet_rows_serve(**serve, auth_checked=True)
+        status_text = getattr(session, "status", None) or "failed:instrumentation"
+        return _receipt_guard(None, _producer_receipt.with_status, result, status_text) or result
+    try:
+        collector_token = _producer_receipt.activate(session)
+    except Exception:
+        _receipt_unbind()
+        _receipt_withdraw(session)
+        result = await _analysis_sheet_rows_serve(**serve, auth_checked=True)
+        return _receipt_guard(None, _producer_receipt.with_status, result, "failed:instrumentation") or result
+    try:
+        result = await _analysis_sheet_rows_serve(**serve, receipt_session=session, auth_checked=True)
+        # A7: a client that has gone away gets no receipt built (the response is not delivered anyway).
+        if await _receipt_client_gone(request):
+            _receipt_guard(None, _producer_receipt.abandon, session)
+            _receipt_withdraw(session)
+            return result
+    except BaseException:
+        # an HTTP error, a cancelled task (also while checking the connection) or a client disconnect: no
+        # receipt, an empty collector (A7)
+        _receipt_guard(None, _producer_receipt.abandon, session)
+        _receipt_withdraw(session)
+        raise
+    finally:
+        try:
+            _producer_receipt.deactivate(collector_token)
+        except Exception:
+            # still bound: unbind it, and nothing it holds may verify
+            _receipt_unbind()
+            _receipt_poison(getattr(session, "collector", None))
+    try:
+        return _producer_receipt.finish(result, session)
+    except Exception:
+        _receipt_guard(None, _producer_receipt.abandon, session)
+        _receipt_withdraw(session)
+        return _receipt_guard(None, _producer_receipt.with_status, result, "failed:instrumentation") or result
 
 
 # =============================================================================
@@ -3585,6 +4278,7 @@ async def analysis_sheet_rows_get(
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
     x_request_id: Optional[str] = Header(default=None, alias="X-Request-ID"),
+    response: Response = None,  # type: ignore[assignment]  # [V6-RECEIPT] the framework's own response (status header)
 ) -> Dict[str, Any]:
     body: Dict[str, Any] = {}
     for k, v in {
@@ -3618,6 +4312,7 @@ async def analysis_sheet_rows_get(
         x_api_key=x_api_key,
         authorization=authorization,
         x_request_id=x_request_id,
+        response=response,
     )
 
 
@@ -3632,6 +4327,7 @@ async def analysis_sheet_rows(
     x_api_key: Optional[str] = Header(default=None, alias="X-API-Key"),
     authorization: Optional[str] = Header(default=None, alias="Authorization"),
     x_request_id: Optional[str] = Header(default=None, alias="X-Request-ID"),
+    response: Response = None,  # type: ignore[assignment]  # [V6-RECEIPT] the framework's own response (status header)
 ) -> Dict[str, Any]:
     return await _analysis_sheet_rows_impl(
         request=request,
@@ -3643,6 +4339,7 @@ async def analysis_sheet_rows(
         x_api_key=x_api_key,
         authorization=authorization,
         x_request_id=x_request_id,
+        response=response,
     )
 
 

@@ -192,7 +192,7 @@ def test_credential_json_environment_and_url_password(monkeypatch):
 
 @pytest.mark.parametrize("name", [
     "ALPHAVANTAGE_API_KEY", "TFB_EODHD_API_KEY", "TFB_MAIL_PASSWORD",
-    "AUDIT_SECRET", "DRIFT_AUDIT_SECRET",
+    "AUDIT_SECRET", "DRIFT_AUDIT_SECRET", "TFB_PRODUCER_RECEIPT_KEY",
 ])
 def test_actual_additional_scalar_credentials(monkeypatch, name):
     secret = "synthetic-source-alias-78621"
