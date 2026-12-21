@@ -1,0 +1,364 @@
+"""tests/test_research_joint.py - scripts/research_joint.py 0.1.0: the arithmetic of the joint run, on synthetic markets.
+
+Invented names only. No archive is read and no real return is computed.
+  K1  the market arrays: the carried price, the missing-session count, the marks of D0, D1 and D2 at 9, 10 and 63
+  K2  the seven stock signals: known answers, ties by exact value, dollar volume and code; nothing after the formation
+      changes a pick
+  K3  the book: money conserved, costs on what traded, bills on the rest, against an independent day-by-day reference
+  K4  the lifecycle: locked at 1 to 9, provisional at 10, restored later (a zero mark included), final at 63 and paid at
+      the next trade, open at the end of the data
+  K5  a locked holding at a rebalance: ChatGPT's example of 22 Dec 2026 (100, 10 locked, 30 selected)
+  K6  a book of random names has no excess before costs
+  K7  the t, the bootstrap's blocks and the adjusted p, against a plain reference and under a true null
+  K8  the gate: an equality never passes
+"""
+from __future__ import annotations
+
+import datetime as dt
+import math
+import sys
+from fractions import Fraction
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import research_joint as rj  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[1]
+NAN = float("nan")
+
+
+def days(n, first=dt.date(2020, 1, 1)):
+    return [first + dt.timedelta(days=i) for i in range(n)]
+
+
+def market(px, haircut=None, codes=None):
+    px = np.asarray(px, dtype=float)
+    return rj.Market(days(px.shape[1]), codes or ["ZQ%03d" % i for i in range(px.shape[0])], px,
+                     haircut if haircut is not None else [0.3] * px.shape[0])
+
+
+def walk(n, t, seed=1, vol=0.02):
+    g = np.random.Generator(np.random.PCG64(seed))
+    return np.round(50.0 * np.exp(np.cumsum(g.normal(0, vol, (n, t)), axis=1)), 4)
+
+
+# ----------------------------------------------------------------------------- K1
+def test_k1_the_carried_price_and_the_marks():
+    px = [[NAN, 10.0, 11.0] + [NAN] * 70 + [12.0]]
+    m = market(px, [0.55])
+    assert np.isnan(m.last[0, 0]) and m.gap[0, 0] > 63 and m.gap[0, 1] == 0
+    assert (m.last[0, 2:73] == 11.0).all() and m.gap[0, 11] == 9 and m.gap[0, 12] == 10 and m.gap[0, 73] == 0
+    row = np.array([0])
+    for sc, at10 in (("D0", 11.0), ("D1", 11.0 * 0.45), ("D2", 0.0)):
+        v = m.mark(row, 1, 74, sc)[0]
+        assert v[0] == 10.0 and v[10] == 11.0 and v[11] == pytest.approx(at10) and v[-1] == 12.0, sc
+    for bad in ([[1.0, 0.0]], [[1.0, float("inf")]], [[-1.0, 1.0]]):
+        with pytest.raises(rj.Stop):
+            market(bad)
+    with pytest.raises(rj.Stop):
+        m.mark(row, 1, 2, "ADVERSE")                                  # a comparison of two books, never one mark
+
+
+# ----------------------------------------------------------------------------- K2
+def liq(n, same=None):
+    return {i: Fraction(same if same is not None else 1000 - i) for i in range(n)}
+
+
+def brute(rule, m, names, f, liquidity, held):
+    """An independent reading of the registry: every value exact, no array arithmetic."""
+    X = rj.exact
+
+    def P(n, t):
+        while math.isnan(m.px[n, t]):
+            t -= 1
+        return X(m.px[n, t])
+    lag = {"B2": 126, "B5": 21, "B7": 63}
+    if rule == "B1":
+        v = {n: P(n, f - 21) / P(n, f - 252) for n in names}
+    elif rule in lag:
+        v = {n: P(n, f) / P(n, f - lag[rule]) for n in names}
+    elif rule == "B3":
+        v = {n: P(n, f) / max(X(x) for x in m.px[n, f - 251:f + 1] if not math.isnan(x)) for n in names}
+    elif rule == "B4":
+        v = {}
+        for n in names:
+            r = [P(n, t) / P(n, t - 1) - 1 for t in range(f - 251, f + 1)]
+            mean = sum(r) / len(r)
+            v[n] = sum((x - mean) ** 2 for x in r) / (len(r) - 1)
+    else:
+        b1 = {n: P(n, f - 21) / P(n, f - 252) - 1 for n in names}
+        fifth = sorted(names, key=lambda n: (-b1[n], -liquidity[n], m.codes[n]))[:-(-len(names) // 5)]
+        s = {}
+        for n in fifth:
+            up = down = valid = 0
+            for t in range(f - 251, f - 20):
+                valid += not math.isnan(m.px[n, t])
+                up += P(n, t) > P(n, t - 1)
+                down += P(n, t) < P(n, t - 1)
+            s[n] = Fraction(((b1[n] > 0) - (b1[n] < 0)) * (down - up), valid)
+        return sorted(fifth, key=lambda n: (s[n], -b1[n], -liquidity[n], m.codes[n]))[:held]
+    sign = -1 if rule in ("B1", "B2", "B3") else 1
+    return sorted(names, key=lambda n: (sign * v[n], -liquidity[n], m.codes[n]))[:held]
+
+
+@pytest.mark.parametrize("rule", rj.STOCK_RULES)
+def test_k2_each_signal_against_an_exact_reading(rule):
+    px = walk(40, 300, seed=7)
+    g = np.random.Generator(np.random.PCG64(3))
+    px[g.random(px.shape) < 0.03] = NAN                                # sessions without a trade
+    px[:, 0] = 50.0
+    px[:, 280] = np.where(np.isnan(px[:, 280]), 50.0, px[:, 280])      # traded on the formation date
+    px[5], px[9] = px[4], px[4] * 2.0                                  # exact ties, at the same and at another level
+    m = market(px)
+    names, L = list(range(40)), liq(40)
+    for held in (8, 20):
+        assert rj.signal(rule, m, names, 280, L, held) == brute(rule, m, names, 280, L, held)
+
+
+@pytest.mark.parametrize("rule", rj.STOCK_RULES)
+def test_k2_nothing_after_the_formation_changes_a_pick(rule):
+    px = walk(30, 320, seed=11)
+    later = px.copy()
+    later[:, 281:] = later[:, 281:][::-1] * 7.0
+    L = liq(30)
+    assert rj.signal(rule, market(px), list(range(30)), 280, L, 10) == rj.signal(rule, market(later), list(range(30)), 280, L, 10)
+
+
+def test_k2_ties_go_to_the_dollar_volume_then_the_code():
+    px = np.full((4, 300), 10.0)
+    m = market(px, codes=["ZQD", "ZQC", "ZQB", "ZQA"])
+    assert rj.signal("B5", m, [0, 1, 2, 3], 280, {0: Fraction(5), 1: Fraction(9), 2: Fraction(5), 3: Fraction(1)}, 4) == [1, 2, 0, 3]
+    # two values a float cannot tell apart are ordered by their exact ones
+    a, b = 0.1 + 0.2, 0.3
+    order = rj.ranked([0, 1], {0: 1.0, 1: 1.0}, lambda n: rj.exact([a, b][n]), liq(2), "xy".__getitem__, True)
+    assert order == [0, 1] and rj.exact(a) > rj.exact(b)
+    order = rj.ranked([0, 1], {0: 1.0, 1: 1.0}, lambda n: rj.exact([a, b][n]), liq(2), "xy".__getitem__, False)
+    assert order == [1, 0]
+
+
+def test_k2_a_name_without_the_history_stops_the_run():
+    px = walk(3, 300)
+    px[1, :60] = NAN
+    with pytest.raises(rj.Stop):
+        rj.signal("B1", market(px), [0, 1, 2], 280, liq(3))
+    px = walk(3, 300)
+    px[2, 280] = NAN
+    with pytest.raises(rj.Stop):
+        rj.signal("B1", market(px), [0, 1, 2], 280, liq(3))
+
+
+# ----------------------------------------------------------------------------- K3
+def reference(m, picks, bill, start, end, rate, scenario):
+    """The same book, one day and one name at a time, written from the registry's text."""
+    cash, units, out = 1.0, {}, [1.0]
+
+    def worth(r, t):
+        return units[r] * float(m.mark(np.array([r]), t, t + 1, scenario)[0, 0])
+    for t in range(start + 1, end + 1):
+        cash *= 1.0 + bill[t]
+        if t - 1 in picks:
+            for r in [r for r in units if m.gap[r, t] >= 63]:
+                cash += worth(r, t)
+                del units[r]
+            lock = {r for r in units if m.gap[r, t] > 0}
+            now = {r: worth(r, t) for r in units}
+            avail = cash + sum(v for r, v in now.items() if r not in lock)
+            chosen = picks[t - 1]
+            goal = {r: avail / len(chosen) for r in chosen if r not in lock and m.gap[r, t] == 0}
+            traded = sum(abs(goal.get(r, 0.0) - (now[r] if r in now and r not in lock else 0.0))
+                         for r in set(goal) | (set(now) - lock))
+            k = 1.0 - rate * traded / avail
+            cash = (avail - sum(goal.values())) * k
+            units = {r: u for r, u in units.items() if r in lock}
+            units.update({r: v * k / m.px[r, t] for r, v in goal.items()})
+        out.append(cash + sum(worth(r, t) for r in units))
+    return np.array(out)
+
+
+@pytest.mark.parametrize("scenario", rj.SCENARIOS)
+@pytest.mark.parametrize("rate", [0.0, 0.003, 0.006])
+def test_k3_the_book_equals_the_day_by_day_reference(scenario, rate):
+    px = walk(25, 400, seed=5, vol=0.03)
+    g = np.random.Generator(np.random.PCG64(9))
+    px[g.random(px.shape) < 0.05] = NAN
+    for r, a, b in ((3, 60, 74), (4, 90, 400), (7, 150, 214), (8, 200, 212), (11, 330, 400), (12, 391, 400)):
+        px[r, a:b] = NAN                                               # gaps that end, stay provisional, become final
+    px[:, 0] = 50.0
+    m = market(px, [0.3 if i % 2 else 0.55 for i in range(25)])
+    bill = np.full(400, 0.0001)
+    picks = {}
+    for f in range(30, 398, 21):
+        ok = [r for r in range(25) if m.gap[r, f] == 0]
+        special = [r for r in (3, 4, 7, 8, 11, 12) if r in ok]             # the names with the long gaps are held
+        picks[f] = special + [int(r) for r in g.permutation([r for r in ok if r not in special])[:9 - len(special)]]
+    b = rj.simulate(m, picks, bill, 20, 399, rate, scenario)
+    ref = reference(m, picks, bill, 20, 399, rate, scenario)
+    assert np.allclose(b.wealth, ref, rtol=1e-12, atol=0) and not np.isnan(b.wealth).any()
+    assert b.provisional > 0 and b.restored > 0 and b.final > 0 and (b.cost > 0) is (rate > 0)
+    assert b.cost == pytest.approx(rate * b.notional)
+
+
+def test_k3_costs_and_bills():
+    m = market(np.full((2, 60), 10.0))
+    bill = np.zeros(60)
+    one = rj.simulate(m, {5: [0]}, bill, 0, 59, 0.003, "D1")
+    assert one.wealth[5] == 1.0 and one.wealth[6] == pytest.approx(0.997) and one.notional == 1.0
+    turn = rj.simulate(m, {5: [0], 20: [1]}, bill, 0, 59, 0.003, "D1")   # sells one, buys the other: twice the notional
+    assert turn.wealth[-1] == pytest.approx(0.997 * (1 - 0.006)) and turn.notional == pytest.approx(1 + 2 * 0.997)
+    same = rj.simulate(m, {5: [0], 20: [0]}, bill, 0, 59, 0.003, "D1")
+    assert same.wealth[-1] == pytest.approx(0.997)                        # nothing moved, nothing paid
+    out = rj.simulate(m, {5: [0], 20: []}, np.full(60, 0.001), 0, 59, 0.0, "D1")
+    assert out.wealth[-1] == pytest.approx(1.001 ** 6 * 1.001 ** (59 - 21))   # in bills before and after
+
+
+# ----------------------------------------------------------------------------- K4
+def one_name(gap_from, gap_to, t=200, back=8.0):
+    px = np.full((2, t), 10.0)
+    px[0, gap_from:gap_to] = NAN
+    px[0, gap_to:] = back
+    return market(px, [0.3, 0.3])
+
+
+def test_k4_nine_sessions_change_nothing_and_the_tenth_marks():
+    m = one_name(40, 200)
+    for sc, mark in (("D0", 1.0), ("D1", 0.7), ("D2", 0.0)):
+        w = rj.simulate(m, {20: [0]}, np.zeros(200), 0, 100, 0.0, sc)
+        assert w.wealth[48] == 1.0 and w.wealth[49] == pytest.approx(mark), sc       # sessions 40..49: the tenth
+        assert (w.provisional, w.restored, w.final, w.open_provisional) == (1, 0, 0, 1)
+
+
+@pytest.mark.parametrize("scenario", rj.SCENARIOS)
+def test_k4_a_later_bar_restores_the_holding_a_zero_mark_included(scenario):
+    m = one_name(40, 70)
+    # a rebalance at session 61 meets the provisional holding: it is locked, whatever its mark
+    b = rj.simulate(m, {20: [0], 60: [1]}, np.zeros(200), 0, 120, 0.0, scenario)
+    assert b.wealth[69] == pytest.approx({"D0": 1.0, "D1": 0.7, "D2": 0.0}[scenario])
+    assert b.wealth[70] == pytest.approx(0.8) and b.restored == 1 and b.locked_sales == 1
+    # and it can be sold at the next trade, at its own price
+    c = rj.simulate(m, {20: [0], 60: [1], 90: [1]}, np.zeros(200), 0, 120, 0.0, scenario)
+    assert c.wealth[-1] == pytest.approx(0.8) and c.open_provisional == 0
+
+
+@pytest.mark.parametrize("scenario, cash", [("D0", 1.0), ("D1", 0.7), ("D2", 0.0)])
+def test_k4_final_at_the_next_trade_after_63_sessions(scenario, cash):
+    m = one_name(40, 150, back=20.0)
+    early = rj.simulate(m, {20: [0], 100: [1]}, np.zeros(200), 0, 199, 0.0, scenario)       # session 101: 62 missing
+    assert early.final == 0 and early.wealth[-1] == pytest.approx(2.0)                       # locked, then restored
+    late = rj.simulate(m, {20: [0], 101: [1]}, np.zeros(200), 0, 199, 0.003, scenario)      # session 102: 63 missing
+    assert late.final == 1 and late.restored == 0
+    paid = 0.997 * cash
+    assert late.wealth[-1] == pytest.approx(paid * 0.997 if cash else 0.0)                   # J14: no cost on the exit
+
+
+# ----------------------------------------------------------------------------- K5
+def test_k5_a_locked_holding_keeps_the_original_denominator():
+    n = 41
+    px = np.full((n, 80), 10.0)
+    px[40, 30:] = NAN                                                   # held from session 21, last traded at 29
+    m = market(px)
+    first = {20: list(range(31, 41))}                                   # ten names, one of them row 40: 10 % each
+    for chosen, want in ((list(range(29)) + [40], (0.10, 0.87, 0.03)), (list(range(30)), (0.10, 0.90, 0.0))):
+        b = rj.Book()
+        cash, units = 0.0, {r: 0.01 for r in first[20]}                 # units x 10 = 0.1 each: wealth 1
+        cash, units = rj._trade(m, b, chosen, units, {}, cash, 32, 0.0, "D1")
+        lock = units[40] * 10.0
+        rest = sum(u * 10.0 for r, u in units.items() if r != 40)
+        assert (lock, rest, cash) == pytest.approx(want)
+        assert b.locked_sales == (0 if 40 in chosen else 1)
+
+
+def test_k5_an_unfilled_purchase_stays_in_bills():
+    px = np.full((3, 60), 10.0)
+    px[1, 21] = NAN                                                     # chosen at 20, no trade at 21
+    b = rj.simulate(market(px), {20: [0, 1]}, np.full(60, 0.001), 0, 59, 0.0, "D1")
+    assert b.unfilled == 1 and b.unfilled_weight == pytest.approx(0.5)
+    w0 = 1.001 ** 21
+    assert b.wealth[-1] == pytest.approx(w0 * 0.5 + w0 * 0.5 * 1.001 ** 38)
+
+
+# ----------------------------------------------------------------------------- K6
+def test_k6_random_names_have_no_excess_before_costs():
+    px = walk(120, 700, seed=21)
+    m = market(px)
+    bill = np.zeros(700)
+    forms = list(range(30, 690, 21))
+    everyone = rj.simulate(m, {f: list(range(120)) for f in forms}, bill, 20, 699, 0.0, "D1").wealth[-1]
+    g = np.random.Generator(np.random.PCG64(5))
+    free, paid = [], []
+    for _ in range(200):
+        picks = {f: [int(x) for x in g.permutation(120)[:30]] for f in forms}
+        free.append(math.log(rj.simulate(m, picks, bill, 20, 699, 0.0, "D1").wealth[-1] / everyone))
+        paid.append(math.log(rj.simulate(m, picks, bill, 20, 699, 0.003, "D1").wealth[-1] / everyone))
+    se = np.std(free, ddof=1) / math.sqrt(200)
+    # a 30-name book carries more volatility than 120 names, so its log growth trails by half the extra variance
+    assert abs(np.mean(free)) < 4 * se + 0.02 and np.mean(paid) < np.mean(free) - 0.05
+
+
+# ----------------------------------------------------------------------------- K7
+def test_k7_the_t_against_a_plain_reading():
+    g = np.random.Generator(np.random.PCG64(2))
+    x = g.normal(0.002, 0.03, 263)
+    n, mean = 263, x.mean()
+    e = x - mean
+    s = sum(v * v for v in e) / n
+    for k in range(1, 5):
+        s += 2 * (1 - k / 5) * sum(e[i] * e[i - k] for i in range(k, n)) / n
+    assert float(rj.newey_west_t(x)) == pytest.approx(mean / math.sqrt(s / n))
+    assert float(rj.newey_west_t(np.zeros(20))) == 0.0
+
+
+def test_k7_the_blocks():
+    ix = rj.block_index(263, draws=4000)
+    assert ix.shape == (4000, 263) and ix.min() == 0 and ix.max() == 262
+    assert (ix == rj.block_index(263, draws=4000)).all()                 # the same blocks in every alternative
+    step = (ix[:, 1:] - ix[:, :-1]) % 263
+    assert 1 - (step == 1).mean() == pytest.approx(1 / 6, abs=0.005)      # geometric blocks with a mean of six months
+
+
+def test_k7_the_adjusted_p():
+    g = np.random.Generator(np.random.PCG64(4))
+    ix = rj.block_index(263, draws=1999)
+    noise = g.normal(0, 0.03, (7, 263))
+    strong = noise.copy()
+    strong[2] += 0.012                                                    # t about 6
+    t, p = rj.joint_test(strong, ix)
+    assert t[2] > 5 and p[2] == pytest.approx(1 / 2000) and p.shape == (7,)
+    # the plain reading: the largest t of each draw, all columns on the same months
+    c = strong - strong.mean(axis=1, keepdims=True)
+    top = np.array([max(float(rj.newey_west_t(c[r, ix[i]])) for r in range(7)) for i in range(300)])
+    t2, p2 = rj.joint_test(strong, ix[:300])
+    assert p2 == pytest.approx([(1 + (top >= v).sum()) / 301 for v in t2])
+    # under a true null a false pass at 5 % is rare across the seven together
+    hits = 0
+    for s in range(120):
+        h = np.random.Generator(np.random.PCG64(100 + s)).normal(0, 0.03, (7, 263))
+        hits += rj.joint_test(h, ix[:499])[1].min() <= 0.05
+    assert hits / 120 < 0.12
+    with pytest.raises(rj.Stop):
+        rj.joint_test(np.full((7, 263), NAN), ix)
+
+
+# ----------------------------------------------------------------------------- K8
+def test_k8_the_gate_and_its_equalities():
+    up = np.full(263, 0.001)
+    ok = rj.return_gate(2.7, 0.05, up, up, 0.08, 0.02, 132)
+    assert all(ok.values()) and set(ok) == {"t", "p", "first_half", "second_half", "spy", "bills"}
+    assert not rj.return_gate(2.69, 0.05, up, up, 0.08, 0.02, 132)["t"]
+    assert not rj.return_gate(2.7, 0.0501, up, up, 0.08, 0.02, 132)["p"]
+    half = up.copy()
+    half[132:] = 0.0
+    assert not rj.return_gate(3, 0.01, half, up, 0.08, 0.02, 132)["second_half"]
+    assert not rj.return_gate(3, 0.01, up, np.zeros(263), 0.08, 0.02, 132)["spy"]
+    assert not rj.return_gate(3, 0.01, up, up, 0.02, 0.02, 132)["bills"]
+
+
+def test_k9_the_source_reads_and_writes_nothing():
+    src = (ROOT / "scripts" / "research_joint.py").read_text(encoding="utf-8")
+    assert src.isascii() and rj.__version__ == "0.1.0"
+    for word in ("requests", "bigquery", "open(", "argparse", "print("):
+        assert word not in src.lower().replace("opens ", ""), word
+    assert rj.RETURN_RULES == ("A2", "A4", "B1", "B2", "B3", "B5", "B6") and "B7" not in rj.RETURN_RULES
+    assert (rj.DRAWS, rj.BLOCK, rj.SEED, rj.LAGS) == (49999, 6.0, 20261216, 4)
