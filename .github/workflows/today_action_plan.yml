@@ -50,6 +50,7 @@
 #        shown only by the v2 page's copy of this page's earlier order reads
 #        COPY IS LATE, with the step kept:
 #        TFB_TAP_LATE_COPY on (default) | off. Rollback: the variable = off.
+#        TFB_TAP_AGREE     on (default) | off. Rollback: the variable = off. (1.18.0)
 # 1.9.0: A STOP ABOVE THE PRICE IS A SALE (today_action_plan 1.12.0). A
 #        holding at or under the plan's stop is not asked to raise or place
 #        a sell stop there; the step says that would sell at market now and
@@ -201,6 +202,7 @@ jobs:
           TFB_TAP_TICKET: ${{ vars.TFB_TAP_TICKET || 'on' }}
           TFB_TAP_STOP_UNDER: ${{ vars.TFB_TAP_STOP_UNDER || 'on' }}
           TFB_TAP_LATE_COPY: ${{ vars.TFB_TAP_LATE_COPY || 'on' }}
+          TFB_TAP_AGREE: ${{ vars.TFB_TAP_AGREE || 'on' }}
           TFB_TAP_KEEP_DECISION: ${{ vars.TFB_TAP_KEEP_DECISION || 'on' }}
           TFB_TAP_OWNER_HOLD: ${{ vars.TFB_TAP_OWNER_HOLD || 'on' }}
           TFB_TAP_STOP_WORD: ${{ vars.TFB_TAP_STOP_WORD || 'on' }}

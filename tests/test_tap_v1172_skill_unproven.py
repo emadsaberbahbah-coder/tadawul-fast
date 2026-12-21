@@ -50,10 +50,10 @@ def test_u2_nothing_else_moves(monkeypatch):
 # ----------------------------------------------------------------------------- U3
 def test_u3_version_header_pins_and_the_lane():
     doc = tap.__doc__ or ""
-    assert tap.__version__ == "1.17.2" and "v1.17.2 (2026-12-18)" in doc
+    assert tap.__version__ in ("1.17.2", "1.18.0") and "v1.17.2 (2026-12-18)" in doc
     assert "1.17.2: [SKILL-UNPROVEN] THE PAGE SAYS THE PICKS ARE NOT YET PROVEN" in doc
     assert "v1.17.1 (2026-12-13)" in doc                                                      # the history stays
-    assert '("today_action_plan", "1.17.2", "today action plan")' in (
+    assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (
         ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert ("            tests/test_tap_v1171_loss_limit_caution.py \\\n"

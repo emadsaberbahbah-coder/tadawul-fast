@@ -2,7 +2,10 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.212 (2026-12-19) -- SCORE V6 PRODUCER RECEIPT (PR1, DEFAULT OFF)
+# VERSION 1.1.213 (2026-12-22) -- THE ACTION PLAN SAYS WHETHER THE PAGES AGREE
+#
+# v1.1.213: run tests/test_tap_v1180_agree.py with the action plan's suites
+# (scripts/today_action_plan.py 1.18.0 [AGREE]). No other step changes.
 #
 # v1.1.212: run tests/test_v6_producer_receipt.py in the data engine job (full
 # requirements: the real engine factory and scorer behind a counting fake
@@ -2435,6 +2438,7 @@ jobs:
             tests/test_tap_v1170_plan_caution.py \
             tests/test_tap_v1171_loss_limit_caution.py \
             tests/test_tap_v1172_skill_unproven.py \
+            tests/test_tap_v1180_agree.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \

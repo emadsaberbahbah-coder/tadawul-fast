@@ -4,6 +4,26 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.18.0 (2026-12-22)
+  1.18.0: [AGREE] DO THE PAGES AGREE ON A NAME, AND IF NOT, IS THE REASON STRONG? (owner, 22 Dec 2026 01:19 Riyadh:
+    every investment page should agree on buying the same stock, or a strong reason should explain the difference; a
+    three-day wait may be unsuitable for some deals.) The main Top 10 page had funded no ticket since 22 Nov, and on
+    21 Dec the plan held back all 11 names with enough upside, so the pages agreed on nothing and no page said
+    whether what stood between them mattered.
+    A new table under PAGE ALIGNMENT, "DO THE PAGES AGREE ON A NAME?", has one row for each pick of today's plan and
+    each name that both the plan and the main page qualify: what the plan says, what the main page says (its own
+    "Why Not Selected"), and a reading:
+      AGREE              the plan buys it, the main page qualifies it, and nothing speaks against it;
+      ONE PAGE ONLY      the plan buys it and the main page does not qualify it (every pick of the rebound list);
+      WEAK DIFFERENCE    the plan buys it; the main page only waits (the three-day confirmation, an analyst target
+                         held a few hours, a research seat);
+      STRONG REASON      a page gives a reason that stops a purchase (reason_class lists them), or a live rule of
+                         the plan holds it;
+      WEAK REASONS ONLY  no page buys it, and nothing strong stands against it: the row to look at;
+      NOT EXPLAINED      a reason this script does not know: strong until it is explained, never counted as weak.
+    Information only: no decision, step, tile, order, size or gate changes, and a WEAK row is not an order.
+    TFB_TAP_AGREE = on (default) | off (= 1.17.2, row for row). Rollback: that, or git revert.
+    Tests: tests/test_tap_v1180_agree.py.
 v1.17.2 (2026-12-18)
   1.17.2: [SKILL-UNPROVEN] THE PAGE SAYS THE PICKS ARE NOT YET PROVEN (ChatGPT's P3 ruling, 18 Dec 2026, after the
     owner asked at 00:58 Riyadh whether the buys earn the best return). The audit of 31 Oct-17 Dec found the buy label
@@ -573,7 +593,7 @@ ENV
     TFB_TAP_BUY_CAPTURE_MARKET_H (2; 1.3.2), TFB_TAP_BQ (off | on; 1.4.0), TFB_TAP_BQ_TABLE (today_action_plan),
     TFB_TAP_FINAL (on | off; 1.6.0), TFB_TAP_DAY_ORDER (on | off; 1.7.0), TFB_TAP_SOLD_AT_BROKER (on | off; 1.8.0),
     TFB_TAP_ORDER_SIZE (on | off; 1.10.0), TFB_TAP_PRECUT (on | off; 1.10.0), TFB_TAP_TICKET (on | off; 1.11.0),
-    TFB_TAP_STOP_UNDER (on | off; 1.12.0), TFB_TAP_LATE_COPY (on | off; 1.12.1),
+    TFB_TAP_STOP_UNDER (on | off; 1.12.0), TFB_TAP_LATE_COPY (on | off; 1.12.1), TFB_TAP_AGREE (on | off; 1.18.0),
     TFB_BQ_PROJECT, TFB_BQ_DATASET.
 ================================================================================
 """
@@ -588,7 +608,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.17.2"
+__version__ = "1.18.0"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -1351,6 +1371,133 @@ def align(plan: Dict[str, Any], t10: Dict[str, Any], v2: Dict[str, Any], precut:
                     "note": note, "copy": copy,                                                     # 1.11.0
                     "late_copy": bool(level == "hard" and copy and not own)})                       # 1.12.1 [LATE-COPY]
     return out
+
+
+# ----------------------------------------------------------------------------- #
+# 1.18.0 [AGREE]: do the pages agree on a name, and is what stands between them strong or weak? (pure)
+# ----------------------------------------------------------------------------- #
+QUALIFIED_MARK = "ALL QUALIFIED"
+STRONG, WEAK, UNCLASSED = "STRONG", "WEAK", "NOT CLASSED"
+AGREE_MAX = 12                                                  # rows shown; the rest are counted in one line
+# The first pattern that matches wins, so a held target past its limit is read before a held target.
+_REASONS: Tuple[Tuple[str, str, str], ...] = (
+    (r"earnings in \d+ day", STRONG, "earnings are close"),
+    (r"ex-dividend", STRONG, "a taxed dividend is close"),
+    (r"already held|^portfolio: held|held vs exclude", STRONG, "already in the portfolio"),
+    (r"^sold \d+ day|cool-?down", STRONG, "sold a few days ago"),
+    (r"re-entry test", STRONG, "the re-entry test is not passed"),
+    (r"weak|regime|deep fall", STRONG, "the market state holds buying"),
+    (r"no price|not a us listing|not fundable", STRONG, "it cannot be bought from this account"),
+    (r"evidence rule", STRONG, "upside or risk is outside the plan's rule"),
+    (r"at the cap", STRONG, "the 12-month forecast is at the cap"),
+    (r"^the record:", STRONG, "past calls like it lost money"),
+    (r"sector (cap|limit)|group limit|diversification", STRONG, "a sector or group limit is full"),
+    (r"^cash:|^cost:|loss limit", STRONG, "cash, cost or the loss limit"),
+    (r"under the entry level|^not ready", STRONG, "the score or the target is missing or too low"),
+    (r"analyst target held .*\(limit", STRONG, "the analyst target is too old"),
+    (r"seat not sized", STRONG, "a live rule waits for the main page to size its seat"),
+    (r"confirmation", WEAK, "it waits for days on the list"),
+    (r"held target|analyst target held", WEAK, "the analyst target was not fetched again today: check the news since"),
+    (r"held research seat|research|fast-track|grace", WEAK, "a research seat there, not sized"),
+    (r"not selected|ranked below|max selected", WEAK, "ranked under the seats that are full"),
+)
+_REBOUND_RE = re.compile(r"SECOND SOURCE\b(?:.*?the engine's own call on it is ([A-Z][A-Z _]*[A-Z]))?", re.S)
+_HELD_H = re.compile(r"(?:analyst_lkg:|held )(\d+)h", re.I)
+HELD_TARGET_MAX_H = 48                                          # the plan's own limit (TFB_PLAN_HELD_TARGET_MAX_H)
+
+
+def agree_on() -> bool:
+    """1.18.0 [AGREE]: the page shows whether the plan and the main page agree on a name (off = 1.17.2)."""
+    return _env("TFB_TAP_AGREE", "on").lower() not in ("off", "0", "false", "no")
+
+
+def reason_class(why: Any) -> Tuple[str, str]:
+    """(STRONG | WEAK | NOT CLASSED | '', the reason in a few words). '' = no reason given. A reason that no pattern
+    knows is NOT CLASSED: it is shown, and never read as weak."""
+    w = _squash(why)
+    lw = w.lower().lstrip("\u2014- ")
+    if not lw or lw.startswith("selected"):
+        return "", ""
+    m = _HELD_H.search(w)
+    if m and "target" in lw and int(m.group(1)) > HELD_TARGET_MAX_H:
+        return STRONG, "the analyst target is too old"
+    for pat, level, words in _REASONS:
+        if re.search(pat, lw):
+            return level, words
+    return UNCLASSED, w[:80]
+
+
+def read_qualified_why(values: Sequence[Sequence[Any]]) -> Dict[str, str]:
+    """{SYMBOL: 'Why Not Selected'} of the main page's ALL QUALIFIED table, in the page's order; {} without one."""
+    rows = [list(r) for r in values]
+    start = next((i for i, r in enumerate(rows) if any(_squash(c).upper().startswith(QUALIFIED_MARK) for c in r)), None)
+    if start is None:
+        return {}
+    h, col = _header(rows[start:start + 4], ("Rank", "Symbol", "Why Not Selected"))
+    if h is None:
+        return {}
+    out: Dict[str, str] = {}
+    for r in rows[start + h + 1:]:
+        sym = text(cell(r, col["Symbol"])).upper()
+        if not sym or num(cell(r, col["Rank"])) is None:
+            break
+        out[sym] = _squash(cell(r, col["Why Not Selected"]))
+    return out
+
+
+def agreement(plan: Dict[str, Any], why: Dict[str, str], bought: Sequence[str],
+              seats: Sequence[str] = ()) -> List[Dict[str, Any]]:
+    """One row per pick of today's plan, then per name both pages qualify: {symbol, plan, main, reading, level,
+    reasons}. `bought` = the symbols this page buys today (its own steps, after funding and verification); `seats` =
+    the symbols the main page seats. A name bought here that the main page does not qualify is never an agreement."""
+    if not plan.get("is_today"):
+        return []
+    out: List[Dict[str, Any]] = []
+    picks = [p["symbol"] for p in plan["picks"]]
+    rows = [(p, True) for p in plan["picks"]] + [(p, False) for p in plan["pipeline"]
+                                                 if p["symbol"] in why and p["symbol"] not in picks]
+    for p, is_pick in rows:
+        sym = p["symbol"]
+        if not is_pick:
+            own = reason_class(p.get("waiting"))
+            own = own if own[0] else (UNCLASSED, "held back without a reason")
+        elif sym in bought:
+            own = ("", "")
+        else:                                                       # the plan's own word on its pick is never weak
+            own = (STRONG, text(p.get("review_reason")) or ("no cash is left for it today" if p.get("unfunded") else
+                   " - ".join(x for x in (p.get("status") or "not open", text(p.get("reason"))) if x)))
+        said = [("this plan", own), (T10_TAB, reason_class(why.get(sym, "")))]
+        if is_pick and why.get(sym) and re.search(r"held vs exclude|already held", why[sym].lower()) and sym in bought:
+            said[1] = (T10_TAB, (STRONG, "already in the portfolio"))
+        level = {STRONG: [], WEAK: [], UNCLASSED: []}               # type: Dict[str, List[str]]
+        for n, (lv, words) in said:
+            if lv:
+                level[lv].append("%s: %s" % (n, words))
+        if level[STRONG]:
+            read, tone = "STRONG REASON", "bad"
+        elif level[UNCLASSED]:                                      # unexplained: strong until it is explained
+            read, tone = "NOT EXPLAINED", "bad"
+        elif sym in bought and sym not in why:
+            read, tone = "ONE PAGE ONLY", "bad"
+        elif sym in bought:
+            read, tone = ("WEAK DIFFERENCE", "warn") if level[WEAK] else ("AGREE", "ok")
+        else:
+            read, tone = "WEAK REASONS ONLY", "warn"
+        words = level[STRONG] + level[UNCLASSED] + level[WEAK]
+        if is_pick and sym not in why:
+            words.append("%s: %s" % (T10_TAB, "it keeps a seat there but does not qualify today" if sym in seats
+                                     else "it is not among its qualified names"))
+            m = _REBOUND_RE.match(text(p.get("labels")))
+            if m:                                                   # the second source: the engine did not call it a buy
+                words.append("it comes from the rebound list; the engine's own call is %s" % (m.group(1) or "not read"))
+        elif not words:
+            words = ["the main page qualifies it too"]
+        out.append({"symbol": sym, "plan": "BUY" if sym in bought else ("pick, not bought" if is_pick else "held back"),
+                    "main": "qualified" if sym in why else ("seat, not qualified" if sym in seats else "not listed"), "reading": read, "level": tone,
+                    "reasons": words})
+    order = {"AGREE": 0, "WEAK DIFFERENCE": 1, "ONE PAGE ONLY": 2, "WEAK REASONS ONLY": 3, "NOT EXPLAINED": 4,
+             "STRONG REASON": 5}
+    return sorted(out, key=lambda r: (0 if r["plan"] == "BUY" else 1, order[r["reading"]]))
 
 
 # ----------------------------------------------------------------------------- #
@@ -2712,6 +2859,10 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             "t10": x.get("t10") or {}, "v2": x.get("v2") or {}, "aligned": bool(x), "broker": broker,
             "align_hold": hold_rows, "hold_align": bool(x.get("hold_align")),
             "pf": x.get("pf") or {}, "pf2": x.get("pf2") or {},
+            "agree": (agreement(plan, x["qualified_why"],
+                                [s["symbol"] for s in steps if step_kind(s) in ("buy", "placed", "reduce")],
+                                list((x.get("t10") or {}).get("seats") or {}))
+                      if x.get("qualified_why") is not None else None),              # 1.18.0 [AGREE]
             "cash_src": x.get("cash_src", ""), "funding_reason": funding_reason,
             "late_copy": bool(k.get("late_copy", True)),                               # 1.12.1 [LATE-COPY]
             "stop_word_on": bool(k.get("stop_word", True)), "exit_cap_at": x.get("exit_cap_at", "")}   # 1.15.0
@@ -3031,6 +3182,25 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
             pg.add([r["symbol"], r["decision"], r["do"], "", "", "", r["rule"], ", ".join(r["differs"]) or "none"],
                    ["cell_b", DECISION_STYLE[r["decision"]], "cell", "", "", "", "cell", "warn" if r["differs"] else "ok"],
                    [(2, 6), (7, WIDTH)])
+
+    if d.get("agree") is not None:                                  # 1.18.0 [AGREE]
+        rows_ag = d["agree"]
+        pg.add(height=10)
+        pg.full("DO THE PAGES AGREE ON A NAME? - and is what stands between them strong or weak", "band", 30)
+        if rows_ag:
+            pg.add(["Symbol", "This plan", "Top 10 (main)", "", "Reading", "", "Why"], "head",
+                   [(2, 4), (4, 6), (6, WIDTH)])
+            for a in rows_ag[:AGREE_MAX]:
+                pg.add([a["symbol"], a["plan"], a["main"], "", a["reading"], "", " \u00b7 ".join(a["reasons"])],
+                       ["cell_b", "cell", "cell", "", a["level"], "", "cell"], [(2, 4), (4, 6), (6, WIDTH)])
+            if len(rows_ag) > AGREE_MAX:
+                pg.add(["", "%d more name(s) are not shown." % (len(rows_ag) - AGREE_MAX)], ["", "msg"], [(1, WIDTH)])
+            pg.add(["", "A strong reason stops a purchase. A weak one (days on the list, a target held under %d hours, a "
+                        "research seat) does not by itself, and it never lifts a live rule. Orders come from section A."
+                    % HELD_TARGET_MAX_H], ["", "msg"], [(1, WIDTH)])
+        else:
+            pg.add(["", "No plan has been cut today yet: nothing to compare." if not (d.get("plan") or {}).get("is_today")
+                    else "The plan has no pick today and shares no name with the main page."], ["", "msg"], [(1, WIDTH)])
 
     # ---- 1.2.0 [ALIGN]: the same names on the Top 10 pages and here
     if d.get("aligned"):
@@ -3453,6 +3623,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         extra = {"t10": read_top10(more.get(T10_TAB) or []), "v2": read_top10_v2(more.get(V2_TAB) or []),
                  "news": read_news_gate(more.get(NEWS_TAB) or [], now), "cash": cash, "cash_at": cash_at,
                  "cash_src": "ledger" if cash is not None else "", "offers": read_offers(more.get(HR_TAB) or [])}
+        if agree_on():                                              # 1.18.0 [AGREE]
+            extra["qualified_why"] = read_qualified_why(more.get(T10_TAB) or [])
         if hold_align:                                              # 1.5.0
             extra.update(hold_align=True, pf=read_pf_main(more.get(PFD_TAB) or []),
                          pf2=read_pf_v2(more.get(PF2_TAB) or []))
@@ -3513,6 +3685,11 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     if any(_squash(c) in ("Seat status", "Ticket SAR") for c in r)]
             _out("%s: no seats table found in %d row(s)%s" % (tab, len(got), "; nearest header: " + near[0] if near else ""))
     detail = log_detail()                                                            # 1.8.2 [LOG-PRIVACY]
+    if d.get("agree") is not None:                                  # 1.18.0 [AGREE]: counts only, the log is public
+        tally: Dict[str, int] = {}
+        for a in d["agree"]:
+            tally[a["reading"]] = tally.get(a["reading"], 0) + 1
+        _out("agree: %d name(s) - %s" % (len(d["agree"]), ", ".join("%s %d" % kv for kv in sorted(tally.items())) or "none"))
     for i, a in enumerate(d["align"], 1):
         if detail:
             _out("ALIGN %-9s %-5s plan: %s | main: %s | v2: %s" % (a["symbol"], a["level"], a["plan"],
