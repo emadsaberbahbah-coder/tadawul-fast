@@ -369,9 +369,13 @@ def _fail_class(exc: BaseException) -> str:
 def canonical_bytes(value: Any) -> bytes:
     """THE canonical serialization: sorted keys, compact separators, ASCII, no NaN or infinity.
 
-    Used for every digest and for the signature. Raises on a value JSON cannot carry exactly."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True,
-                      allow_nan=False).encode("ascii")
+    Used for every digest and for the signature. Raises on a value JSON cannot carry exactly. The bytes are
+    json.dumps' own; the encoder is entered directly (iterencode), because JSONEncoder.encode first runs
+    isinstance on the value, which reads an application __class__ (the C encoder dispatches on actual type)."""
+    return "".join(_CANONICAL_ENCODER.iterencode(value, True)).encode("ascii")
+
+
+_CANONICAL_ENCODER = json.JSONEncoder(sort_keys=True, separators=(",", ":"), ensure_ascii=True, allow_nan=False)
 
 
 def sha256_hex(data: bytes) -> str:
@@ -386,6 +390,7 @@ _ONE_SHOT_BYTES = 512 * 1024
 _STR_SLICE = 32 * 1024
 _LIST_SLICE = 1024
 _MAX_STREAM_DEPTH = 64                # nesting through which large containers are streamed member by member
+_MAX_MEMO_ENTRIES = 4096              # size decisions kept for containers met again within one serialization
 
 
 class _CanonicalLimit(ValueError):
@@ -456,7 +461,7 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
                 return False
             for k in v:                                        # every key's own cost, text or converted
                 tk = type(k)
-                total += (_text_cost(k) if tk is str else
+                total += (_text_cost(k) if tk is str or _subtype(tk, str) else
                           36 + _scalar_cost(k) if tk is int else 36 + _text_cost(_type_name(tk)))
                 if total > limit:
                     return False
@@ -496,7 +501,8 @@ def _canonical_iter(value: Any, depth: int = 0, memo: Optional[Dict[int, bool]] 
     """canonical_bytes(value) in parts: identical bytes when joined. A large string is escaped in slices; a
     large dict (string keys) or list is serialized member by member; everything small in one call. `memo`
     keeps the size decision for a container met again within one serialization (the envelope's aliases)."""
-    if isinstance(value, str):
+    tv = type(value)                    # actual type: a subclass's __class__ is never read
+    if tv is str or _subtype(tv, str):
         # str's own length and slices (exact text, a slice at a time): a subclass's overrides never run and the
         # text is never copied whole (M1)
         n = str.__len__(value)
@@ -509,18 +515,20 @@ def _canonical_iter(value: Any, depth: int = 0, memo: Optional[Dict[int, bool]] 
         yield b'"'
         return
     small = True
-    if isinstance(value, (dict, list, tuple)):
+    if tv is dict or tv is list or tv is tuple or _subtype_any(tv, (dict, list, tuple)):
         # the size check continues at every depth (a deep subtree is never serialized whole unchecked, M1);
         # past _MAX_STREAM_DEPTH a container too large for one call is refused
         if memo is None:
             memo = {}
         small = memo.get(id(value))
         if small is None:
-            small = memo[id(value)] = _fits(value)
+            small = _fits(value)
+            if len(memo) < _MAX_MEMO_ENTRIES:   # bounded (M1): past it, decisions are recomputed, not kept
+                memo[id(value)] = small
         if not small and depth >= _MAX_STREAM_DEPTH:
             raise _CanonicalLimit("canonical depth")
     if not small:
-        if isinstance(value, dict) and all(type(k) is str for k in value):
+        if (tv is dict or _subtype(tv, dict)) and all(type(k) is str for k in dict.keys(value)):
             # the sorted name lists of this mapping and of every mapping enclosing it share one budget (M1)
             active = getattr(_STREAM_STATE, "canon_keys", 0)
             size = dict.__len__(value)
@@ -536,12 +544,15 @@ def _canonical_iter(value: Any, depth: int = 0, memo: Optional[Dict[int, bool]] 
                     first = False
                     yield from _canonical_iter(k)
                     yield b":"
-                    yield from _canonical_iter(value[k], depth + 1, memo)
+                    yield from _canonical_iter(dict.__getitem__(value, k), depth + 1, memo)
                 yield b"}"
             finally:
                 _STREAM_STATE.canon_keys = getattr(_STREAM_STATE, "canon_keys", size) - size
             return
-        if isinstance(value, (list, tuple)):
+        if tv is dict or _subtype(tv, dict):
+            # a large mapping whose keys are not all exact text is never serialized whole (M1)
+            raise _CanonicalLimit("canonical keys")
+        if tv is list or tv is tuple or _subtype_any(tv, (list, tuple)):
             # in slices: a slice that fits is serialized in one call (without its brackets), so a long list
             # of numbers is a few parts, not one per element
             yield b"["
@@ -630,12 +641,35 @@ _TYPE_MRO = type.__dict__["__mro__"]
 _TYPE_DICT = type.__dict__["__dict__"]
 
 
+_NUMPY_SCALARS: Dict[int, Any] = {}
+
+
+def _numpy_scalar_type(t: Any) -> bool:
+    """Whether `t` is exactly one of NumPy's own scalar types (by identity, never by a module name a subclass
+    can declare): only then are NumPy's own conversions the ones that run."""
+    np = sys.modules.get("numpy")
+    if np is None:
+        return False
+    if not _NUMPY_SCALARS:
+        try:
+            for value in list(getattr(np, "sctypeDict", {}).values()):
+                if isinstance(value, type) and issubclass(value, np.generic):
+                    _NUMPY_SCALARS[id(value)] = value
+        except Exception:
+            return False
+    return _NUMPY_SCALARS.get(id(t)) is t
+
+
 def _numpy_own(t: Any) -> bool:
     """A scalar subclass a capture may record as its built-in value: only NumPy's float64, whose conversions
     are the built-in float's. Every other NumPy text or number subclass (np.str_ drops trailing NULs when
     converted, for one) is outside the verify set: its record is unreplayable."""
     np = sys.modules.get("numpy")
     return np is not None and t is getattr(np, "float64", None)
+
+
+def _subtype_any(t: Any, bases: Tuple[Any, ...]) -> bool:
+    return any(_subtype(t, b) for b in bases)
 
 
 def _subtype(t: Any, base: Any) -> bool:
@@ -777,15 +811,15 @@ def _key_name(key: Any) -> str:
     __format__ could change what production reads next). Either way the mapping is not replayable."""
     tk = type(key)
     if tk is int and int.bit_length(key) > _MAX_KEY_INT_BITS:
-        # a large integer key is named by its digest, never by its decimal text (M1); still one name per value
-        raw = int.to_bytes(key, (int.bit_length(key) + 8) // 8, "big", signed=True)
-        return "$key:int:sha256:" + hashlib.sha256(raw).hexdigest()
+        # a large integer key is named by its size and its built-in hash, never converted to text or bytes (M1);
+        # a mapping with a key that is not text is never replayable nor matched, so the name only has to be short
+        return "$key:int:bits%d:h%d" % (int.bit_length(key), int.__hash__(key))
     if key is None or tk is int or tk is float or tk is bool:
         return "$key:" + _type_name(tk) + ":" + repr(key)
     return "$key:" + _type_name(tk)[:60] + ":?"
 
 
-_MAX_KEY_INT_BITS = 1024             # an integer mapping key longer than this is named by its digest (M1)
+_MAX_KEY_INT_BITS = 128              # an integer mapping key longer than this is named without conversion (M1)
 _STREAM_STATE = threading.local()      # sorted name lists held by the mapping encodings now running (M1)
 _PLAIN_CONTAINERS = (dict, list, tuple, set, frozenset)
 
@@ -1077,7 +1111,7 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     # numpy scalars keep their type name and value (a replayer rebuilds them; their arithmetic is the float's).
     # Only numpy's own scalar types: an array of one element (shape (), (1,) or (1, 1)) publishes differently
     _np = sys.modules.get("numpy")
-    if _np is not None and _type_module(tv) == "numpy" and _subtype(tv, _np.generic) \
+    if _np is not None and _numpy_scalar_type(tv) \
             and not (_subtype(tv, _np.datetime64) or _subtype(tv, _np.timedelta64)):   # .item() drops their unit
         if issues is not None and getattr(_STREAM_STATE, "capture", False) \
                 and tv is not getattr(_np, "int64", None) and tv is not getattr(_np, "float64", None):
@@ -1086,10 +1120,10 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
             issues.append(_path + ":numpy:" + _type_name(tv)[:40])
             return {"$unrepresentable": "numpy"}
         try:
-            item = value.item()
-            if isinstance(item, (bool, int, float)):
-                return {"$numpy": [_type_name(type(value)), _encode_scalar_float(float(item))
-                                   if isinstance(item, float) else item]}
+            item = _np.generic.item(value)          # NumPy's own conversion (the type is NumPy's own, exactly)
+            ti = type(item)
+            if ti is bool or ti is int or ti is float:
+                return {"$numpy": [_type_name(tv), _encode_scalar_float(item) if ti is float else item]}
         except Exception:
             pass
     if issues is not None:
@@ -1294,6 +1328,9 @@ def _enum_value(member: Any) -> Any:
     return ns["_value_"]
 
 
+_MAX_SCALAR_INT_BITS = 1 << 16       # an integer subclass larger than this is never copied (M1)
+
+
 def _builtin_scalar(value: Any) -> Any:
     """A scalar as the exact built-in value it holds: a subclass of int, float or str (numpy's included) is
     read through the base type's own conversion (int.__index__, float.__float__, str.__str__ called on the
@@ -1302,6 +1339,8 @@ def _builtin_scalar(value: Any) -> Any:
     if value is None or tv is bool or tv is int or tv is float or tv is str:
         return value
     if _subtype(tv, int):
+        if int.bit_length(value) > _MAX_SCALAR_INT_BITS:
+            return _NEVER_EQUAL()           # never copied whole (M1); equals nothing
         return int.__index__(value)
     if _subtype(tv, float):
         return float.__float__(value)
@@ -4434,12 +4473,11 @@ def _settlement_start(text: str) -> int:
     """Where the engine's settlement diagnostic begins in a scoring_errors text: the marker at the start of the
     text or right after the engine's own "; " separator (the engine appends each error that way). The marker
     inside other text (a provider's error message quoting it) is not a diagnostic. -1 when there is none."""
-    pos = str.find(text, _SETTLEMENT_MARK)
-    while pos >= 0:
-        if pos == 0 or (pos >= 2 and str.__getitem__(text, slice(pos - 2, pos)) == "; "):
-            return pos + len(_SETTLEMENT_MARK)
-        pos = str.find(text, _SETTLEMENT_MARK, pos + 1)
-    return -1
+    # Only at the very start: the scorer's own errors begin with their own names, and any later "; " may be one
+    # a provider's error text brought in. A diagnostic the engine appended after earlier errors is therefore not
+    # projected (its text stays in the published scoring_errors): an optional projection is never decided by
+    # text a provider could have written.
+    return len(_SETTLEMENT_MARK) if str.startswith(text, _SETTLEMENT_MARK) else -1
 
 
 def _settlement_strict(start: int) -> bool:
@@ -4450,6 +4488,36 @@ def _settlement_strict(start: int) -> bool:
     return start == len(_SETTLEMENT_MARK)
 
 
+_MAX_DIAGNOSTIC_DEPTH = 16
+
+
+def _response_safe(obj: Any) -> bool:
+    """Whether a decoded diagnostic can always travel in the HTTP response: nesting at most
+    _MAX_DIAGNOSTIC_DEPTH, every text encodable as UTF-8 (a decoded JSON escape can produce a lone surrogate),
+    only JSON's own value types. Iterative; bounded by the decoded slice."""
+    stack = [(obj, 0)]
+    while stack:
+        v, depth = stack.pop()
+        tv = type(v)
+        if tv is str:
+            try:
+                str.encode(v, "utf-8")
+            except UnicodeEncodeError:
+                return False
+        elif tv is dict or tv is list:
+            if depth >= _MAX_DIAGNOSTIC_DEPTH:
+                return False
+            if tv is dict:
+                for k, item in v.items():
+                    stack.append((k, depth + 1))
+                    stack.append((item, depth + 1))
+            else:
+                stack.extend((item, depth + 1) for item in v)
+        elif not (v is None or tv is bool or tv is int or tv is float):
+            return False
+    return True
+
+
 def _parse_settlement(scoring_errors: Any, budget: Optional[List[int]] = None,
                       allocation: Optional[List[int]] = None) -> Optional[Dict[str, Any]]:
     """The engine's settlement diagnostic in a scoring_errors text, parsed. Decoded only from a bounded slice
@@ -4458,7 +4526,7 @@ def _parse_settlement(scoring_errors: Any, budget: Optional[List[int]] = None,
     Only a complete JSON object counts. A diagnostic that cannot be decoded within the slice, or whose decoded
     form would pass the shared allocation, refuses the receipt as oversize; a short malformed one is a parse
     error."""
-    if not isinstance(scoring_errors, str):
+    if type(scoring_errors) is not str:     # actual type only: a subclass's __class__ is never read
         return None
     start = _settlement_start(scoring_errors)
     if start < 0:
@@ -4483,6 +4551,8 @@ def _parse_settlement(scoring_errors: Any, budget: Optional[List[int]] = None,
         return {"parse_error": True}
     if type(obj) is not dict:
         return {"parse_error": True}        # only a complete object: a cut number or text is never recorded
+    if not _response_safe(obj):
+        return {"parse_error": True}        # a lone surrogate or deep nesting the response serializer cannot carry
     try:
         return {"parsed": _plain_json(obj, budget)}
     except ReceiptOversize:
@@ -4537,7 +4607,7 @@ def _warning_parts(value: Any) -> List[str]:
     """The first MAX_WARNING_PARTS non-blank ';' parts of a warnings text, each stripped and cut to 200
     characters: the same list as splitting and stripping the whole text, found incrementally (M1: no part
     longer than 200 characters and no list of every part is ever built, and the scan stops at the limit)."""
-    if not isinstance(value, str):
+    if type(value) is not str:              # actual type only: a subclass's __class__ is never read
         return []
     parts: List[str] = []
     n = str.__len__(value)

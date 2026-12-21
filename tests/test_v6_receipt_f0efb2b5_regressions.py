@@ -81,15 +81,19 @@ def test_diagnostic_strict_at_start_lenient_after_separator():
     long_object = '{"first_diff":[' + "1," * 20000 + "1]}"
     with pytest.raises(pr.ReceiptOversize):
         pr._parse_settlement("scoring_settlement:" + long_object)
+    # after a separator the marker may be a provider's text: never projected, never decoded, nothing charged
+    # (tightened after the review of caf50a65)
     lenient = "provider_error:boom; scoring_settlement:" + long_object
-    assert pr._parse_settlement(lenient) == {"parse_error": True}
+    assert pr._parse_settlement(lenient) is None
     room = [10]
-    assert pr._parse_settlement('provider_error:x; scoring_settlement:{"a":1}', None, room) == {"parse_error": True}
-    assert room == [10]                                             # never decoded, nothing charged
+    assert pr._parse_settlement('provider_error:x; scoring_settlement:{"a":1}', None, room) is None
+    assert room == [10]
     with pytest.raises(pr.ReceiptOversize):
         pr._parse_settlement('scoring_settlement:{"a":1}', None, [10])
-    small = 'provider_error:x; scoring_settlement:{"a":1}'
-    assert pr._parse_settlement(small) == {"parsed": {"a": 1}}
+    assert pr._parse_settlement('scoring_settlement:{"a":1}') == {"parsed": {"a": 1}}
+    # a decoded value the response serializer could not carry is a parse error (lone surrogate, deep nesting)
+    assert pr._parse_settlement('scoring_settlement:{"a":"\\ud800"}') == {"parse_error": True}
+    assert pr._parse_settlement('scoring_settlement:{"a":' + "[" * 40 + "]" * 40 + "}") == {"parse_error": True}
 
 
 @pytest.mark.parametrize("warm", [False, True])
@@ -114,9 +118,17 @@ def test_integer_costs_and_names_without_conversion():
     assert not pr._fits([_Number(big)] * 1400)
     assert not pr._fits({big + i: 0 for i in range(1400)})
     name = pr._key_name(big)
-    assert name.startswith("$key:int:sha256:") and len(name) < 100
+    assert name.startswith("$key:int:bits") and len(name) < 100
     assert pr._key_name(big) != pr._key_name(big + 1)
     assert pr._key_name(12) == "$key:int:12"
+    np = pytest.importorskip("numpy")
+
+    class FakeNumpy(np.int64):
+        def item(self):
+            return 0
+
+    FakeNumpy.__module__ = "numpy"
+    assert not pr._numpy_scalar_type(FakeNumpy) and pr._numpy_scalar_type(np.int64)
 
 
 def test_canonical_limit_in_a_budgeted_field_is_oversize():

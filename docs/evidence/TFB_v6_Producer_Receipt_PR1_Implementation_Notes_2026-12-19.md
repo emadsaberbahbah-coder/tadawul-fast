@@ -669,6 +669,24 @@ ChatGPT's regression file for this review (`test_v6_receipt_review_f0efb2b5.py`,
 | 5 | P1-5: a large scorer output patch was serialized whole in `scoring_proof` (M1) | The proof computes its output digest in parts (`_digest_and_bytes`) and keeps the bytes only when one evidence record (`MAX_RECORD_RAW_BYTES`) can hold them. A larger output sets `patch_error: oversize`, and `proof_complete` refuses it |
 | 6 | P1-6: nested mappings each held a sorted name list in `_canonical_iter` (M1) | The sorted name lists of a mapping and of every mapping enclosing it share one `MAX_STREAMED_KEYS` budget. Past it, or past `_MAX_STREAM_DEPTH`, `_canonical_iter` raises `_CanonicalLimit`, which a budgeted receipt field turns into `ReceiptOversize` |
 
-One older assertion follows from P1-1. `82222ff9::check_published` is shared by `06614afe`, `628e5530` and `7ba1f226`. It now expects a row holding a scalar subclass never to be matched, whatever its published projection. The change is submitted to ChatGPT for confirmation. Only `7ba1f226::test_member_unit[set-str|set-int|set-float]` changes outcome; all 359 cases of the five files pass.
+One older assertion follows from P1-1. `82222ff9::check_published` is shared by `06614afe`, `628e5530` and `7ba1f226`. It now expects a row holding a scalar subclass never to be matched, whatever its published projection. ChatGPT approved the change in its review of `caf50a65`. Only `7ba1f226::test_member_unit[set-str|set-int|set-float]` changes outcome; all 359 cases of the five files pass.
+
+No merge, deployment or activation follows from this revision.
+
+## 38. Revision after ChatGPT's review of `caf50a65` (HOLD, seven P1 findings), under ZQ-26
+
+ChatGPT ran its `f0efb2b5` file unchanged on `caf50a65` (38 passed) and approved the assertion change of section 37. Its regression file for this review (`test_v6_receipt_review_caf50a65.py`, 43 tests) could not be transferred unchanged: the browser link withheld parts of it. It is therefore not in the repository. Its fully visible cases pass locally on this head. Claude's `tests/test_v6_receipt_caf50a65_regressions.py` (15 tests; 14 fail on `caf50a65`) covers the findings independently, and ChatGPT is asked to run its own file.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: a decoded diagnostic with an escaped lone surrogate or deep nesting broke HTTP serialization (an escaping exception) | `_response_safe` keeps a decoded diagnostic only when every text encodes as UTF-8, its nesting is at most 16, and its values are JSON's own types. Otherwise the diagnostic is a parse error |
+| 2 | P1-2: a provider message containing `"; scoring_settlement:"` with valid JSON was projected and could cost a valid receipt | A diagnostic is projected only from the very start of `scoring_errors`, where only the engine writes. Text after any separator could be a provider's, so it is never decoded or charged, and its raw text stays in the published `scoring_errors`. A diagnostic the engine appended after earlier errors is therefore not projected; this is an optional disclosure, not evidence |
+| 3 | P1-3: `isinstance` in finalization read a scalar subclass's `__class__`, which could change a published score (C) | `_canonical_iter`, `_parse_settlement` and `_warning_parts` dispatch on actual types (`type()`, `_subtype` through the type's own MRO). `canonical_bytes` enters the JSON encoder directly (`iterencode`). This is byte-identical to `json.dumps`, but skips `JSONEncoder.encode`'s top-level `isinstance` |
+| 4 | P1-4: a NumPy integer subclass declaring `__module__ = "numpy"` had its `.item()` run during collection (C) | `_numpy_scalar_type` recognizes NumPy scalars by identity against NumPy's own scalar types (`sctypeDict`). The value is converted with `numpy.generic.item`, NumPy's own method |
+| 5 | P1-5: integer key names and integer-subclass conversion allocated whole values (M1) | `_key_name` names an integer key over 128 bits by its bit length and built-in hash, never by text or bytes. A mapping with such a key is never replayable or matched, so the name only has to be short. `_builtin_scalar` never copies an integer subclass over 65,536 bits |
+| 6 | P1-6: text-subclass keys were not charged, and a large mapping with keys that are not exact text was serialized whole (M1) | `_fits` charges text-subclass keys by their length. `_canonical_iter` refuses (`_CanonicalLimit`) a mapping too large for one call whose keys are not all exact text |
+| 7 | P1-7: the size-decision memo was unbounded across envelope aliases (M1) | The memo keeps at most 4,096 decisions; past that, decisions are recomputed rather than kept |
+
+Two of Claude's earlier unit tests now encode the tightened rules: a diagnostic after a separator is never projected, and large integer keys get bounded names.
 
 No merge, deployment or activation follows from this revision.

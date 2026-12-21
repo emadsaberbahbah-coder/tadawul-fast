@@ -80,8 +80,10 @@ def test_large_decimal_is_never_converted():
 
 
 def test_settlement_diagnostic_is_decoded_from_a_bounded_slice():
-    ok = 'x; scoring_settlement:{"first_diff":[1,2]} tail'      # after the engine's own "; " separator
+    ok = 'scoring_settlement:{"first_diff":[1,2]} tail'          # at the start: where only the engine writes
     assert pr._parse_settlement(ok) == {"parsed": {"first_diff": [1, 2]}}
+    # after a separator (review of caf50a65): text a provider could have written is never projected
+    assert pr._parse_settlement('x; scoring_settlement:{"first_diff":[1,2]}') is None
     # the marker inside other text (review of 77a7a7db) is not a diagnostic
     assert pr._parse_settlement('provider_error:scoring_settlement:{"first_diff":[1]}') is None
     assert pr._parse_settlement("scoring_settlement:12345") == {"parse_error": True}   # only a complete object
