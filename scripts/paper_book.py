@@ -4,6 +4,22 @@ scripts/paper_book.py
 ================================================================================
 TFB Paper Book - eight ways to use the same money, scored on the same prices
 --------------------------------------------------------------------------------
+v1.9.0 (2026-12-22) - [SIZE] THE PLAN'S PICKS AT 10 % OF THE ARM EACH: ARMS P, Q AND R
+  WHY: owner, 22 Dec 2026 02:16 Riyadh: fewer than ten holdings, so a trade of about a tenth of the account; the test
+       can be measured without real cash. The plan sizes a pick so that its stop loses 1 % of the account and halves
+       it in a falling shock: 16 of arm A's 17 filled orders were under a tenth. ChatGPT's review the same night:
+       accept as an observe-only experiment, 1.00 % as the baseline and 1.25 % as the challenger, the loss measured
+       at the highest price the order may pay with costs, and the picks the size rule leaves out recorded apart.
+  WHAT: P, Q and R place A's own orders (the same names, days, limits, stops, exits, floor, fees and dividends) at
+       SIZE_TARGET_PCT (10) % of the arm's value, in whole shares, SIZE_MAX_NAMES (9) names at most. A pick waits when
+       whole shares or the arm's cash leave its ticket under SIZE_MIN_PCT (9) %, or when the loss at its stop - from
+       the limit, both commissions counted - is over the arm's ceiling: 1.00 % (P), 1.25 % (Q), none (R, the owner's
+       rule as said). The plan's half size in a falling shock is not applied. Two sections: the whole book (its
+       outcomes were known when the arms were defined: a description), and the plans from SIZE_FROM (23 Dec 2026),
+       fixed before the first of them. A table of what the size did (tickets, loss at the stop, names held, share
+       invested, commission) and the picks each arm left out with A's result for the same pick.
+       No arm of 1.8.0 changes; the L and M trial is untouched. TFB_PAPER_SIZE off (the code's default; 1.8.0 row for
+       row) | on (the workflow).
 v1.8.0 (2026-12-08) - [TRIAL] THE UPSIDE TRIAL: ARMS L (15 %) AND M (30 %), EVERY DAY COUNTED
   WHY: the outside review's second round of 8 Dec (CG-31, CG-34 to CG-38) and the reading of views 1.45.0: the Daily
        Plan's 30 % analyst-upside limit (daily_plan 1.30.0, 7 Dec) was chosen and scored on the same quarter, on 11
@@ -199,7 +215,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 
-__version__ = "1.8.0"
+__version__ = "1.9.0"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -227,7 +243,9 @@ ARM_NAME = {"A": "A - the Daily Plan as cut", "B": "B - the upside arm", "C": "C
             "F": "F - the Daily Plan at its entry price",
             "J": "J - the Daily Plan, out under its %d-session average" % AVG_SESSIONS,
             "K": "K - the Daily Plan, idle cash in the index",
-            "L": "L - the plan at an upside of 15 % (trial)", "M": "M - the plan at an upside of 30 % (trial)"}
+            "L": "L - the plan at an upside of 15 % (trial)", "M": "M - the plan at an upside of 30 % (trial)",
+            "P": "P - 10 % a name, 1.00 % at most lost at its stop", "Q": "Q - 10 % a name, 1.25 % at most lost at its stop",
+            "R": "R - 10 % a name, whatever its stop loses (the owner's rule)"}
 ORDER_STATUSES = ("OPEN", "WAIT", "EXECUTED")
 # 1.8.0 [TRIAL]: the registered upside trial (docs/evidence/TFB_Preregistration_Upside_Trial_15_vs_30_2026-12-08.md).
 # Every figure here was fixed on 8 Dec 2026, before the first trial day: none is a Variable.
@@ -242,6 +260,15 @@ TRIAL_BLOCK = 10                                  # sessions a block of the boot
 TRIAL_RESAMPLES = 10000
 TRIAL_SEED = 20261208
 TRIAL_DD_PP = 2.0                                 # M may not fall more than this many points deeper than L
+# 1.9.0 [SIZE]: fixed on 22 Dec 2026 before the first forward plan; none is a Variable
+SIZE_ARMS = ("P", "Q", "R")
+SIZE_LOSS_PCT: Dict[str, Optional[float]] = {"P": 1.0, "Q": 1.25, "R": None}   # the most a stop may lose, % of the arm
+SIZE_TARGET_PCT = 10.0                            # a name's ticket, % of the arm's value
+SIZE_MIN_PCT = 9.0                                # under this share the pick waits
+SIZE_MAX_NAMES = 9
+SIZE_FROM = _dt.date(2026, 12, 23)                # the first plan day of the forward window
+SIZE_WAITS = (("ticket", "ticket under 9 %"), ("loss", "loss at the stop over the ceiling"),
+              ("names", "nine names held"), ("cash", "cash"))
 UPSIDE_RE = re.compile(r"\[observe\] upside arm: (\d+) share\(s\) at ([0-9][0-9,]*(?:\.[0-9]+)?)")
 _ID_RE = re.compile(r"^[A-Za-z0-9_\-]+$")
 _SYM_RE = re.compile(r"^[A-Z0-9][A-Z0-9.\-=^]{0,19}$")
@@ -715,6 +742,28 @@ def kept(g: float, keep: float) -> float:
     return 1.0 + (g - 1.0) * keep if g > 1.0 else g
 
 
+def size_order(limit: float, stop: float, fx: float, value: float, names: int, fee_of: Callable[[float], float],
+               ceiling: Optional[float]) -> Tuple[int, str, str]:
+    """1.9.0 [SIZE] PURE: (the shares of a pick at SIZE_TARGET_PCT % of the arm's value, '' or why it waits, the words).
+    Everything is measured at the limit, the most the order may pay; the loss at the stop counts both commissions."""
+    n = int(value * SIZE_TARGET_PCT / 100.0 // (limit * fx) + 1e-9) if limit > 0 and value > 0 else 0
+    if n < 1 or n * limit * fx < value * SIZE_MIN_PCT / 100.0:
+        return n, "ticket", "whole shares leave the ticket at %.1f %% of the arm (%g %% at least)" % (
+            n * limit * fx / value * 100.0 if value > 0 else 0.0, SIZE_MIN_PCT)
+    loss = stop_loss_pct(n, limit, stop, fx, value, fee_of)
+    if ceiling is not None and loss > ceiling + 1e-9:
+        return n, "loss", "its stop would lose %.2f %% of the arm (%.2f %% at most)" % (loss, ceiling)
+    if names >= SIZE_MAX_NAMES:
+        return n, "names", "the arm holds %d names already" % names
+    return n, "", ""
+
+
+def stop_loss_pct(n: float, limit: float, stop: float, fx: float, value: float, fee_of: Callable[[float], float]) -> float:
+    """1.9.0 [SIZE] PURE: what n shares bought at the limit and sold at the stop lose, both commissions counted, in % of
+    the arm's value. A gap under the stop loses more."""
+    return (n * (limit - stop) * fx + 2.0 * fee_of(n)) / value * 100.0 if value > 0 else 0.0
+
+
 def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence[Dict[str, Any]], start: _dt.date,
              capital: float, commission_sar: float, horizon: int, floor_pct: float,
              only_after: Optional[_dt.date] = None, entry_stop: bool = False, div_keep: float = 1.0,
@@ -735,6 +784,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
     for arm in tuple(BUYING) + tuple(a for a in extra if a not in BUYING):
         cash = capital
         invested: Dict[_dt.date, float] = {}                              # 1.8.0: the share of the value in positions
+        most_held = 0                                                     # 1.9.0 [SIZE]
         open_pos: List[Dict[str, Any]] = []
         done: List[Dict[str, Any]] = []
         pending = []
@@ -828,6 +878,14 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                     r["result"] = "not bought: already held in this arm"
                     done.append(r)
                     continue
+                if arm in SIZE_ARMS:                      # 1.9.0 [SIZE]: the arm's own shares, or why the pick waits
+                    n, wait, words = size_order(r["limit"], r["stop"], FX.get(r["ccy"], 3.75), nav_prev, len(open_pos),
+                                                fee_of, SIZE_LOSS_PCT[arm])
+                    r["qty"] = n
+                    if wait:
+                        r.update(wait=wait, result="waits: " + words)
+                        done.append(r)
+                        continue
                 bar = bars.bar(r["symbol"], s)
                 if bar is None:
                     r["result"] = "not bought: no price bar for the session"
@@ -844,12 +902,18 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 shares = min(r["qty"], int(max(0.0, room - fee_of(1)) // (px * fx)))
                 while shares >= 1 and shares * px * fx + fee_of(shares) > room + 1e-9:
                     shares -= 1
+                if arm in SIZE_ARMS and shares * r["limit"] * fx < nav_prev * SIZE_MIN_PCT / 100.0:       # 1.9.0 [SIZE]
+                    r.update(wait="cash", result="waits: the arm's cash over its floor does not pay a ticket of %g %%"
+                             % SIZE_MIN_PCT)
+                    done.append(r)
+                    continue
                 if shares < 1:
                     r["result"] = "not bought: the arm's cash is under its floor"
                     done.append(r)
                     continue
                 cost = shares * px * fx + fee_of(shares)
                 cash -= cost
+                r["stop_loss_pct"] = stop_loss_pct(shares, r["limit"], r["stop"], fx, nav_prev, fee_of)   # 1.9.0
                 r.update(shares=shares, fill=px, fill_date=s, cost_sar=cost, held=0, basis=bar[5], bar=bar,
                          f0=bars.factor(r["symbol"], s, bar[5]),
                          result=why + ("" if shares == r["qty"] else " (%d of the plan's shares: the arm's cash)" % shares)
@@ -880,6 +944,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                 mv += idx["shares"] * bars.bar(SPY, s)[3] * FX["USD"]
             values[s] = cash + mv
             invested[s] = (mv / values[s]) if values[s] > 0 else 0.0
+            most_held = max(most_held, len(open_pos))                     # 1.9.0 [SIZE]
         for p in open_pos:
             got = bars.close_on_or_before(p["symbol"], sessions[-1], p["basis"])
             close = got[1][3] if got else p["fill"]
@@ -893,7 +958,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
         for r in pending:
             r["result"] = "waiting for its first session" if r.get("session") is None else "not reached"
         res["arms"][arm] = {"values": values, "orders": done + open_pos + pending, "cash": cash,
-                            "open": len(open_pos), "invested": invested}
+                            "open": len(open_pos), "invested": invested, "most_held": most_held}
         if arm == "K":
             res["arms"][arm]["index"] = {"shares": idx["shares"], "buys": idx["buys"], "sells": idx["sells"],
                                          "value": idx["shares"] * bars.bar(SPY, sessions[-1])[3] * FX["USD"]}
@@ -1199,13 +1264,58 @@ def trade_stats(orders: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
             "without_top3": total - sum(wins[:3]), "held": statistics.fmean(held) if held else None}
 
 
+def size_stats(arm: Dict[str, Any], fee_of: Callable[[float], float]) -> Dict[str, Any]:
+    """1.9.0 [SIZE]: what an arm's tickets were - their size, the loss planned at the stop, the names held, the share of
+    the money invested, the commission as a share of the tickets, and the picks that waited, by reason."""
+    orders = arm.get("orders", [])
+    filled = [o for o in orders if o.get("fill") is not None]
+    usd = [o["shares"] * o["fill"] * FX.get(o["ccy"], 3.75) / FX["USD"] for o in filled]
+    loss = [o["stop_loss_pct"] for o in filled if o.get("stop_loss_pct") is not None]
+    paid = sum(fee_of(o["shares"]) * (2 if o.get("exit") is not None else 1) for o in filled) / FX["USD"]
+    inv = list(arm.get("invested", {}).values())
+    waits = {k: sum(1 for o in orders if o.get("wait") == k) for k, _ in SIZE_WAITS}
+    return {"filled": len(filled), "avg": statistics.fmean(usd) if usd else None, "low": min(usd, default=None),
+            "high": max(usd, default=None), "loss_avg": statistics.fmean(loss) if loss else None,
+            "loss_max": max(loss, default=None), "held": arm.get("most_held", 0),
+            "invested": statistics.fmean(inv) * 100.0 if inv else None,
+            "fee_pct": paid / sum(usd) * 100.0 if usd and sum(usd) > 0 else None, "waits": waits}
+
+
+def size_rows(bk: Dict[str, Any], fee_of: Callable[[float], float]) -> List[List[Any]]:
+    """1.9.0 [SIZE]: the two tables under a size section - what the size did, and each pick an arm left out beside A's
+    result for the same pick (a pick left out is a choice of names, not of size: it is shown apart)."""
+    out: List[List[Any]] = [[], ["What the size did", "Filled", "Average ticket USD", "Smallest", "Largest",
+                                 "Average loss planned at the stop %", "Largest", "Most names held",
+                                 "Invested % (average)", "Commission % of the tickets"] +
+                            ["Waits: " + w for _, w in SIZE_WAITS]]
+    for a in ("A",) + SIZE_ARMS:
+        t = size_stats(bk["arms"].get(a, {}), fee_of)
+        out.append([ARM_NAME[a], t["filled"], fmt(t["avg"], 0), fmt(t["low"], 0), fmt(t["high"], 0),
+                    fmt(t["loss_avg"], 2), fmt(t["loss_max"], 2), t["held"], fmt(t["invested"], 1), fmt(t["fee_pct"], 2)]
+                   + ([t["waits"][k] for k, _ in SIZE_WAITS] if a in SIZE_ARMS else [""] * len(SIZE_WAITS)))
+    of_a = {(o["plan_date"], o["symbol"]): o for o in bk["arms"].get("A", {}).get("orders", [])}
+    left = [(o["plan_date"], o["symbol"], a, o) for a in SIZE_ARMS for o in bk["arms"].get(a, {}).get("orders", [])
+            if o.get("wait")]
+    if left:
+        out += [[], ["Left out by", "Plan day", "Symbol", "Limit", "Stop", "Why", "A's result for the same pick",
+                     "A's P/L %"]]
+        for d, sym, a, o in sorted(left, key=lambda x: x[:3]):
+            got = of_a.get((d, sym), {})
+            pl = got["pl_sar"] / got["cost_sar"] * 100.0 if got.get("pl_sar") is not None and got.get("cost_sar") else None
+            out.append([a, d, sym, fmt(o.get("limit"), 2), fmt(o.get("stop"), 2), o["result"][len("waits: "):],
+                        got.get("result", ""), fmt(pl, 2, True)])
+    return out
+
+
 # ----------------------------------------------------------------------------- #
 # The page
 # ----------------------------------------------------------------------------- #
 def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], capital: float, stamp: str,
               commission: Tuple[float, str], horizon: int, stop_pct: float, floor_pct: float,
               plans: int, notes: Sequence[str], book_e: Optional[Dict[str, Any]] = None,
-              book_bars: Optional[Bars] = None, book_t: Optional[Dict[str, Any]] = None) -> List[List[Any]]:
+              book_bars: Optional[Bars] = None, book_t: Optional[Dict[str, Any]] = None,
+              book_s: Optional[Sequence[Dict[str, Any]]] = None,
+              fee_of: Optional[Callable[[float], float]] = None) -> List[List[Any]]:
     pad = [""] * WIDTH
 
     def line(*cells: Any) -> List[Any]:
@@ -1253,6 +1363,8 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
                 reading = "no rebound list frozen for these days yet"
             elif a in TRIAL_ARMS and not arm.get("orders"):                # 1.8.0 [TRIAL]
                 reading = "no name passed at this limit in these plans"
+            elif a in SIZE_ARMS:                                           # 1.9.0 [SIZE]
+                reading = "%d pick(s) waited" % sum(1 for o in arm.get("orders", []) if o.get("wait"))
             out.append(line(ARM_NAME[a], fmt(s["now"], 0), fmt(s["ret"], 2, True), c["orders"], c["filled"],
                             c["unfilled"], c["open"], c["closed"], c["won"], len(s["months"]), s["m5"], s["m8"],
                             fmt(s["worst"], 2, True), fmt(s["dd"], 2, True), reading))
@@ -1300,6 +1412,26 @@ def page_rows(book_full: Dict[str, Any], book_arms: Optional[Dict[str, Any]], ca
                         "zero and M's largest fall is at most %g points deeper than L's; 15 %% is ahead when the "
                         "whole interval is under zero; otherwise not decided - no limit is changed and no other "
                         "limit is fitted on this record." % (TRIAL_LOOK, TRIAL_FINAL, TRIAL_MIN_TRADES, TRIAL_DD_PP)))
+    if book_s:                                    # 1.9.0 [SIZE]: the owner's trade size, on paper
+        n += 1
+        window("%d. THE TRADE SIZE - the plan's picks at %g %% of the arm each, %d names at most, against the plan's own "
+               "sizes (A) and SPY (D); the whole book: these outcomes were known when the arms were defined, a "
+               "description and not a test" % (n, SIZE_TARGET_PCT, SIZE_MAX_NAMES), book_s[0], ("A",) + SIZE_ARMS + ("D",))
+        out.extend(line(*r) for r in size_rows(book_s[0], fee_of or (lambda k: commission[0] * FX["USD"])))
+        n += 1
+        if len(book_s) > 1:
+            window("%d. THE TRADE SIZE, FORWARD - the plans from %s, defined before the first of them"
+                   % (n, SIZE_FROM.isoformat()), book_s[1], ("A",) + SIZE_ARMS + ("D",))
+            out.extend(line(*r) for r in size_rows(book_s[1], fee_of or (lambda k: commission[0] * FX["USD"])))
+        else:
+            out.append(line())
+            out.append(line("%d. THE TRADE SIZE, FORWARD - starts with the plan of %s" % (n, SIZE_FROM.isoformat())))
+        out.append(line("P, Q and R place A's own orders at %g %% of their value in whole shares; the plan's half size in a "
+                        "falling market is not applied. A pick waits when its ticket would be under %g %% or, in P and Q, "
+                        "when its stop would lose more than the ceiling (from the limit, both commissions counted; a gap "
+                        "under the stop loses more). A larger ticket pays a smaller share in commission and makes the gain "
+                        "and the loss of the same choice larger. No size of the live plan follows from this record alone."
+                        % (SIZE_TARGET_PCT, SIZE_MIN_PCT)))
     out.append(line())
     n += 1                                        # 1.2.0: the same picks under two limits
     out.append(line("%d. A AGAINST F - THE SAME PICKS UNDER TWO LIMITS (the whole book; observe only)" % n))
@@ -1462,6 +1594,7 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     entry_stop = _env("TFB_PAPER_ENTRY_STOP", "off").strip().lower() == "on"          # 1.5.0 [REAL]
     div_keep = _env_num("TFB_PAPER_DIV_KEEP_PCT", 100.0, 0.0, 100.0) / 100.0             # 1.5.0 [REAL]
     status_time = _env("TFB_PAPER_STATUS_TIME", "off").strip().lower() == "on"         # 1.7.0 [STATUS-TIME]
+    size_on = _env("TFB_PAPER_SIZE", "off").strip().lower() == "on"                    # 1.9.0 [SIZE]
     fee_mode = "schedule" if _env("TFB_PAPER_FEE", "flat").strip().lower() == "schedule" else "flat"   # 1.6.0
     fee_k = (_env_num("TFB_PLAN_FEE_PER_SHARE_USD", 0.0199, 0.0, 1.0), _env_num("TFB_PLAN_FEE_MIN_USD", 1.99, 0.0, 100.0),
              _env_num("TFB_PLAN_FEE_VAT_PCT", 15.0, 0.0, 50.0))
@@ -1619,6 +1752,18 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
                                "%d session(s) from the first labelled plan" % (
                                    len(orders.get("L", [])), len(orders.get("M", [])),
                                    max(0, len(book_t.get("sessions") or []) - 1))))
+    # 1.9.0 [SIZE]: A's orders at the arm's own size - the whole book, and again from the first forward plan
+    book_s: List[Dict[str, Any]] = []
+    if size_on:
+        orders.update({a: [dict(o) for o in orders["A"]] for a in SIZE_ARMS})
+        book_s.append(run_arms(orders, bars, lots, start_before(first), capital, comm_sar, horizon, floor_pct,
+                               extra=SIZE_ARMS, **real))
+        if any(day(o["plan_date"]) >= SIZE_FROM for o in orders["A"]):
+            book_s.append(run_arms(orders, bars, lots, start_before(SIZE_FROM), capital, comm_sar, horizon, floor_pct,
+                                   only_after=SIZE_FROM, extra=SIZE_ARMS, **real))
+        _out("size arms: " + "; ".join("%s %d filled, %d waited" % (
+            a, order_counts(book_s[0]["arms"][a]["orders"])["filled"],
+            sum(1 for o in book_s[0]["arms"][a]["orders"] if o.get("wait"))) for a in SIZE_ARMS))      # counts only
     for a in ARMS:
         s = stats(full["arms"].get(a, {}).get("values", {}), capital)
         c = order_counts(full["arms"].get(a, {}).get("orders", []))
@@ -1637,7 +1782,8 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         cap_a["up"]["days"], cap_a["down"]["days"],
         full["arms"]["K"]["index"]["buys"] + full["arms"]["K"]["index"]["sells"]))
     page = page_rows(full, both, capital, now.astimezone(RIYADH).strftime("%Y-%m-%d %H:%M"), commission, horizon,
-                     stop_pct, floor_pct, len(plans), notes, book_e=from_e, book_bars=bars, book_t=book_t)
+                     stop_pct, floor_pct, len(plans), notes, book_e=from_e, book_bars=bars, book_t=book_t,
+                     book_s=book_s, fee_of=real.get("fee"))
     if dry_run:
         _out("dry run: %d page row(s) computed, nothing written" % len(page))
         return 0
