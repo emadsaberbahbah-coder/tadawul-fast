@@ -931,3 +931,18 @@ The nonblocking P2 observations are answered by documentation:
 - **The late capacity refusal.** `finish` can find an exact-text meta at the table's capacity boundary (174,762 entries) after the upstream reserved fields were already removed. It then declines (`declined:meta`): the response carries neither the upstream fields, which were removed safely, nor a producer field. The consumer ignores both reserved fields under `declined:meta`, so the outcome is the same as an earlier decline, with less upstream data delivered.
 
 No merge, deployment or activation follows from this revision.
+
+## 53. Follow-up after the merge: the output section digests each base list once
+
+On 21 Dec 2026 the CI run 50919209643 failed test T2 (receipt build, canonical form and signature: p95 at most 60 ms). The 24th of 25 samples took 61.8 ms, with all 25 near 60 ms. The other run of the same commit passed. The registered budget is unchanged, and the test was neither re-run until it passed nor loosened: the build had more work than it needs.
+
+| # | Repeated work | Change |
+|---|---|---|
+| 1 | `_legacy_inconsistencies` digested the base list again for each alias it was compared with (four row aliases, two matrix aliases). `_output_section` then digested both base lists and every matrix row once more | `_digest_once` keeps the digest of a named part (`rows_matrix`, `row_objects`, one matrix row) for one invocation. It is keyed by name, never by `id()`, so a temporary list cannot be mistaken for it. Every alias is still digested on its own. A digest that raises is not kept. When either base list is not an exact list or tuple, nothing is reused, because the alias checks read such a value as empty |
+| 2 | `_fits` measured about 70,000 texts a receipt through a function call each | For an exact `str` the same estimate is computed in place. A text subclass still goes through `_text_cost` |
+
+The receipt is the same. Over the 45 golden responses the output section is identical on the old and the new code. In five whole receipts, two runs of the old code differ in exactly the fields in which old and new differ (the process id, and the test provider's varying outputs with the digests over them); beyond those, only the changed file's own size and hashes differ.
+
+Measured alternately in one process, 60 pairs, two rounds, old against new: median 45.5 and 42.4 ms against 36.9 and 35.5 ms; p95 66.3 and 50.3 ms against 43.2 and 40.2 ms.
+
+`tests/test_v6_receipt_work_once.py` (62 tests) fixes the result and the count, never the clock. On the old code only its two tests of the new counting fail. The T2, paired T2, M1 and M3 budgets are unchanged.
