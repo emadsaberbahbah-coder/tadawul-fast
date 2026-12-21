@@ -334,12 +334,28 @@ def test_a4_a_main_page_that_was_not_read_is_said_when_the_plan_has_no_pick():
         assert words in str(_cut(book.tabs["Today_Action_Plan"].values)[0])
 
 
-def test_a4_a_name_under_row_60_of_the_main_page_is_read():
-    many = [("ZQ%02d.US" % i, WEAK[0]) for i in range(60)] + [(PICKED, "")]
-    _b, values = _page(_t10(*many))
-    row = next(r for r in _cut(values)[0] if r[0] == PICKED)
-    assert (row[2], row[4]) == ("qualified", "AGREE")
+class RangedSheet(Sheet):
+    """The shared fake returns every row whatever range is asked for; the live API stops at the range's last row."""
 
+    def get(self, rng):
+        last = re.search(r":[A-Z]+(\d+)$", rng)
+        return super().get(rng)[:int(last.group(1)) if last else None]
+
+
+def test_a4_a_name_under_row_60_of_the_main_page_is_read(monkeypatch):
+    many = [("ZQ%02d.US" % i, WEAK[0]) for i in range(60)] + [(PICKED, "")]
+    page = _t10(*many)
+    assert next(i for i, r in enumerate(page, 1) if len(r) > 1 and r[1] == PICKED) > 60
+    assert len(RangedSheet(page).get("A1:AE60")) == 60 and len(RangedSheet(page).get("A1:AE120")) == len(page)
+
+    def row():
+        book = aligned_book(Top_10_Investments=RangedSheet(page))
+        assert tap.run_once(False, book=book, now=NOW, capture=plan_capture()) == 0
+        return next(r for r in _cut(book.tabs["Today_Action_Plan"].values)[0] if r[0] == PICKED)
+    assert (row()[2], row()[4]) == ("qualified", "AGREE")
+    # and a page cut short by its range says so instead of reporting a disagreement
+    monkeypatch.setattr(RangedSheet, "get", lambda self, rng: Sheet.get(self, rng)[:60])
+    assert (row()[2], row()[4]) == ("not read", "MAIN PAGE NOT READ")
 
 def test_a4_a_long_list_is_cut_and_says_so():
     many = [("ZQ%02d.US" % i, WEAK[0]) for i in range(tap.AGREE_MAX + 3)]
