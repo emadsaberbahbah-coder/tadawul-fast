@@ -365,3 +365,96 @@ def test_http_unremovable_meta_written_without_reserved_entries(receipts_on, com
         assert not any(p[0] in FIELDS for p in pairs)
         data = json.loads(raw)
         assert len(data[rows]) == 1 and data[rows][0]["overall_score"] is not None
+
+
+# -- review of 6b6a5ba8: the typed serializer's own semantics ----------------------------------------------------
+
+def _rounding():
+    from typing import Annotated
+
+    from pydantic import PlainSerializer
+
+    return TypeAdapter(Annotated[float, PlainSerializer(lambda v: round(v, 2), return_type=float)]).serializer
+
+
+def test_writer_uses_value_hooks_like_the_typed_endpoint():
+    class Price(float):
+        __pydantic_serializer__ = _rounding()
+
+    class Plain(float):
+        pass
+
+    own = Plain(1.23456)
+    own.__pydantic_serializer__ = _rounding()          # an instance attribute is read by the serializer too
+    value = {"m": {"p": Price(99.51905), "own": own, "plain": Plain(1.23456)}}
+    out = b"".join(pr.withheld_chunks(value, {}))
+    assert out == _typed_body(value)
+    assert b'"p":99.52' in out and b'"own":1.23' in out and b'"plain":1.23456' in out
+
+
+def test_writer_writes_text_keys_by_their_characters_like_the_typed_endpoint():
+    class Hooked(str):
+        __pydantic_serializer__ = _rounding()
+
+    value = {"m": {Hooked("abc"): 1}}
+    assert b"".join(pr.withheld_chunks(value, {})) == _typed_body(value) == b'{"m":{"abc":1}}'
+
+
+@pytest.mark.parametrize("depth", [1, 70])
+def test_writer_expands_enums_at_any_container_depth(depth):
+    class Code(str, Enum):
+        def __new__(cls, code):
+            obj = str.__new__(cls, code.lower())
+            obj._value_ = code
+            return obj
+
+        OPEN = "OPEN"
+        LONG = "Y" * (pr.MAX_SCALAR_TEXT + 1)
+
+    state = [Code.OPEN, Code.LONG]
+    for _ in range(depth):
+        state = [state]
+    value = {"m": {"state": state}}
+    assert b"".join(pr.withheld_chunks(value, {})) == _typed_body(value)
+
+
+def test_writer_writes_bytes_in_slices_and_refuses_invalid_utf8_like_the_framework():
+    good = {"m": {"b": "é漢".encode() * 5000}}
+    assert b"".join(pr.withheld_chunks(good, {})) == _typed_body(good)
+    bad = {"m": {"b": b"\xff\xfe"}}
+    with pytest.raises(Exception):
+        _typed_body(bad)
+    with pytest.raises(Exception):
+        b"".join(pr.withheld_chunks(bad, {}))
+
+
+def test_copies_share_one_allowance_per_request():
+    class Text(str):
+        pass
+
+    def meta():
+        return {Text("k" * (3 * 1024 * 1024)): 1, pr.META_STATUS: "prior"}
+
+    assert pr.withhold_reserved(meta())[2]           # outside a scope: one allowance per call
+    assert pr.withhold_reserved(meta())[2]
+    token = pr.begin_projection()
+    try:
+        first = pr.withhold_reserved(meta())
+        second = pr.withhold_reserved(meta())
+    finally:
+        pr.end_projection(token)
+    assert first[2] and not second[2]                 # the second copy would pass the request's allowance
+
+
+def test_classifying_keys_creates_no_instance_dicts():
+    class Text(str):
+        pass
+
+    keys = [Text("k%d" % i) for i in range(2000)]
+    meta = dict.fromkeys(keys, 1)
+    meta[pr.META_STATUS] = "prior"
+    pr.withhold_reserved(meta)
+    b"".join(pr.withheld_chunks({"m": meta}, meta))
+    import gc
+
+    assert not any(type(r) is dict for k in keys[:50] for r in gc.get_referents(k))

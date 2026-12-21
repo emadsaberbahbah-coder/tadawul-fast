@@ -831,3 +831,25 @@ ChatGPT found the three findings of `b574e6be` resolved. Its regression file for
 Claude's regressions in `tests/test_v6_receipt_b574e6be_regressions.py` now compare the writer with the typed endpoint's body (an actual FastAPI endpoint and `TypeAdapter(Dict[str, Any])`), including Enum and subclass keys and values, non-finite floats and non-text keys; check that types are read without `__class__`, that long text keys and values (escaped and four-byte included) stay under 1 MiB of peak memory, that Enum keys are classified and copied by their stored value, that an unreadable Enum key leaves the meta to the writer, and that a receipt field is not inserted beside a look-alike key.
 
 No merge, deployment or activation follows from this revision.
+
+## 50. Revision after ChatGPT's review of `6b6a5ba8` (HOLD, five P1 findings), under ZQ-26
+
+ChatGPT found the compact assignment and the `__class__` findings resolved, Enum serialization partly resolved and long text resolved. Its regression file for this review was transferred unchanged and is added as `tests/test_v6_receipt_review_6b6a5ba8.py` (SHA-256 `fed43873…26deacb0`, 54 tests); on `6b6a5ba8`, 43 of them failed, and all 54 pass on this head. The rule throughout: the typed serializer (pydantic `dump_json` under `Any`, as FastAPI writes the `Dict[str, Any]` body) decides what a key and a value are written as; the receipt code only decides which entries are left out, and never writes a value its own way.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: an Enum member's public value (a redefined `value`, a date or bytes stored value, an Enum within an Enum) could differ from what the copy and the writer wrote, so a key changed, an ordinary field disappeared or an upstream reserved field survived (C) | `_key_written` gives the key as the serializer writes it. Exact text as it is. A text subclass by its own characters, since the serializer reads no hook for a key (checked: a class `__pydantic_serializer__` does not change a key). True/False/None as true/false/None. An int by its digits. A plain Enum member (no class of its own redefines `value` or a serializer hook) by what its stored value writes, read without application code. Any other key by the serializer itself (`dump_json` of the key, a JSON string literal used as written). Classification, the bounded copy and the writer all use it |
+| 2 | P1-2: the writer converted number and text subclasses to their built-in values, bypassing their serializer hooks (a price rounded to two decimals) (C) | The writer writes every value the serializer handles itself by calling the serializer (hooks, numbers, dates and Enum members with a redefined `value` included). It walks only built-in containers and writes text, bytes and plain Enum members over them in slices, and only when neither a class nor the object has a serializer hook. The object's own attributes are read with `object.__getattribute__` once no class defines the name, so no instance dict is created |
+| 3 | P1-3: container depth was mixed with Enum expansion (70 nested lists changed `OPEN` to `open`), and a comparison sentinel for a long Enum value reached the serializer and raised mid-stream (C) | Container depth no longer matters. Enum expansion has its own limit (8 members deep), past which the member is handed to the serializer. The writer never uses `_builtin_scalar` or its sentinel |
+| 4 | P1-4: the envelope's copy and the compact shape's copy were charged separately, and generated key text (numeric Enum values) escaped the charge (9.2 MB) (C) | One allowance per request (`MAX_META_GROWTH_BYTES`, kept in the projection scope) covers every metadata copy (`_spend`). Each kept key's written text is charged before the copy (`_copy_charge`), generated text included. Text that is only being classified is released key by key |
+| 5 | P1-5: bytes behind a text-backed Enum (4,000,000 bytes) were serialized whole (12.0 MB) (C) | Bytes are decoded incrementally as UTF-8 (an incremental decoder over 8,192-byte slices, so characters are never split) and escaped slice by slice. Invalid UTF-8 is handed to the serializer, which refuses it exactly as the legacy response does |
+
+Claude's regressions (`tests/test_v6_receipt_b574e6be_regressions.py`, 39 tests) add checks that:
+- a value's class or instance serializer hook is honored;
+- a text key with a hook is still written by its characters;
+- Enum members expand at any container depth, a long one included;
+- bytes are written in slices, and invalid UTF-8 is refused as the serializer refuses it;
+- two copies in one request share one allowance;
+- classifying keys creates no instance dict.
+
+No merge, deployment or activation follows from this revision.
