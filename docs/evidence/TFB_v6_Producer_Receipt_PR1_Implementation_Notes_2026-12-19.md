@@ -690,3 +690,17 @@ ChatGPT ran its `f0efb2b5` file unchanged on `caf50a65` (38 passed) and approved
 Two of Claude's earlier unit tests now encode the tightened rules: a diagnostic after a separator is never projected, and large integer keys get bounded names.
 
 No merge, deployment or activation follows from this revision.
+
+## 39. Revision after ChatGPT's review of `ec022a72` (HOLD, five P1 findings), under ZQ-26
+
+ChatGPT ran its `caf50a65` file unchanged on `ec022a72` (43 passed). It approved the start-only diagnostic projection and the two earlier unit-test adjustments; settlement evidence is recorded independently of the projection. Locally, M1 passed on `ec022a72` (20 min). Its regression file for this review was transferred unchanged and is added as `tests/test_v6_receipt_review_ec022a72.py` (SHA-256 `7fda929f…8b8941`, 20 tests). On `ec022a72`, 9 of the 20 cases failed; all 20 pass on this head. Each fix was written independently.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: classification called `str()`, truth testing and `isinstance` on application values, which could change a published score (C) | `_short_name` reads a provider or dispatch name as exact text found in place (at most 64 characters, stripped without copying) or as a built-in scalar's text. Any other value names nothing and is never converted or truth-tested. A blank overall score is detected on actual text types by an in-place search |
+| 2 | P1-2: sorting a small mapping with text-subclass keys ran an overridden comparison (C) | `_fits` reports any mapping of more than one entry with a key that is not exact text as not small. `_canonical_iter` then refuses it (`_CanonicalLimit`) instead of sorting, so application keys are never compared |
+| 3 | P1-3: padded provider text, a provider list and padded score text were stripped or converted whole (M1) | Covered by `_short_name` and the in-place blank check |
+| 4 | P1-4: NumPy `bytes_` and `void` were converted whole by `numpy.generic.item` (M1) | Only NumPy's numeric and boolean scalar types are converted; variable-length NumPy types never are |
+| 5 | P1-5: converted key names of nested mappings were not counted together (M1) | Both encoders (`encode_value` and `_encoded_mapping_iter`) charge every mapping's converted key names to one `MAX_KEY_CONVERSIONS` allowance shared with the enclosing mappings |
+
+No merge, deployment or activation follows from this revision.

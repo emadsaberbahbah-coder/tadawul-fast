@@ -459,6 +459,10 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
             total += 2 + 2 * n + 64 + 40 * n                   # separators; the dict an encoded copy allocates
             if total > limit:
                 return False
+            if n > 1:
+                for k in v:
+                    if type(k) is not str:
+                        return False    # sorting would compare a key through its own type's methods: streamed
             for k in v:                                        # every key's own cost, text or converted
                 tk = type(k)
                 total += (_text_cost(k) if tk is str or _subtype(tk, str) else
@@ -765,16 +769,22 @@ def _unsafe_keys(value: Mapping) -> bool:
     return False
 
 
-def _too_many_key_conversions(value: Mapping) -> bool:
-    """A mapping with more than MAX_KEY_CONVERSIONS keys that are not strings is not encoded (M1: each such key
-    is written as a new string): encode_value and the streamed encoder both write it unrepresentable."""
+def _key_conversions(value: Mapping) -> int:
+    """How many of a mapping's keys are not exact text (counted up to MAX_KEY_CONVERSIONS + 1)."""
     n = 0
     for k in value:
         if type(k) is not str:
             n += 1
             if n > MAX_KEY_CONVERSIONS:
-                return True
-    return False
+                break
+    return n
+
+
+def _too_many_key_conversions(value: Mapping) -> bool:
+    """A mapping whose converted key names, together with those of every mapping enclosing it (each level's names
+    stay alive while its children are written), would pass MAX_KEY_CONVERSIONS is not encoded (M1): encode_value
+    and the streamed encoder both write it unrepresentable."""
+    return getattr(_STREAM_STATE, "conv", 0) + _key_conversions(value) > MAX_KEY_CONVERSIONS
 
 
 def _mapping_key_plan(value: Mapping, issues: Optional[List[str]], path: str) -> Optional[Dict[str, Any]]:
@@ -833,11 +843,14 @@ def _encoded_mapping_iter(value: Mapping, issues: List[str], path: str, depth: i
     if active + len(value) > MAX_STREAMED_KEYS or _unsafe_keys(value) or _too_many_key_conversions(value):
         yield from _canonical_iter(encode_value(value, issues, path, depth))     # its marker, same issue
         return
+    conv_active = getattr(_STREAM_STATE, "conv", 0)
     _STREAM_STATE.keys = active + len(value)
+    _STREAM_STATE.conv = conv_active + _key_conversions(value)
     try:
         yield from _encoded_mapping_body(value, issues, path, depth)
     finally:
         _STREAM_STATE.keys = active
+        _STREAM_STATE.conv = conv_active
 
 
 def _encoded_mapping_body(value: Mapping, issues: List[str], path: str, depth: int) -> Any:
@@ -1042,7 +1055,9 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
             if issues is not None:
                 issues.append(_path + ":keys")
             return {"$unrepresentable": "keys"}
+        conv_active = getattr(_STREAM_STATE, "conv", 0)
         _STREAM_STATE.keys = active + len(value)
+        _STREAM_STATE.conv = conv_active + _key_conversions(value)
         try:
             out: Dict[str, Any] = {}
             for k, v in value.items():
@@ -1056,6 +1071,7 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
             return out
         finally:
             _STREAM_STATE.keys = active
+            _STREAM_STATE.conv = conv_active
     if tv is list:
         return [encode_value(v, issues, _path + "[]", _depth + 1) for v in value]
     if tv is tuple:
@@ -1112,7 +1128,9 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     # Only numpy's own scalar types: an array of one element (shape (), (1,) or (1, 1)) publishes differently
     _np = sys.modules.get("numpy")
     if _np is not None and _numpy_scalar_type(tv) \
+            and (_subtype(tv, _np.number) or tv is getattr(_np, "bool_", None)) \
             and not (_subtype(tv, _np.datetime64) or _subtype(tv, _np.timedelta64)):   # .item() drops their unit
+        # numeric and boolean scalars only: a variable-length NumPy type (bytes_, str_, void) is never converted
         if issues is not None and getattr(_STREAM_STATE, "capture", False) \
                 and tv is not getattr(_np, "int64", None) and tv is not getattr(_np, "float64", None):
             # ZQ-26: in a scorer input only NumPy's int64 and float64 are inside the verify set; every other NumPy
@@ -4771,6 +4789,35 @@ def _serve_origin(item: Tuple[str, str, Mapping[str, Any], Mapping[str, Any]]) -
     return ("event", int((ev if _kind == "score" else serve).get("seq") or 0))
 
 
+_MAX_NAME_TEXT = 64
+
+
+def _short_name(value: Any, strip: bool = True) -> str:
+    """A provider or dispatch name for comparison with the fixed fallback names: exact text (stripped when asked)
+    of at most _MAX_NAME_TEXT characters, found in place without copying the whole text (M1); built-in scalars
+    as their text; anything else (an application object, a container, a long text) names nothing, so it is never
+    converted or truth-tested."""
+    tv = type(value)
+    if value is None:
+        return ""
+    if tv is bool or tv is int or tv is float:
+        return str(value)
+    if tv is not str:
+        return ""
+    n = str.__len__(value)
+    if not strip:
+        return value if n <= _MAX_NAME_TEXT else ""
+    first = _NON_SPACE.search(value)
+    if first is None:
+        return ""
+    start = first.start()
+    piece = str.__getitem__(value, slice(start, start + _MAX_NAME_TEXT + 1))
+    core = str.rstrip(piece)
+    if str.__len__(core) > _MAX_NAME_TEXT or _NON_SPACE.search(value, start + str.__len__(core)) is not None:
+        return ""
+    return core
+
+
 def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[str, Any]], scorer_sha: Any,
               config_sha: Any, effective: Optional[Mapping[str, Any]] = None,
               lineage: Optional[frozenset] = None) -> Tuple[str, List[str], List[int], Optional[int]]:
@@ -4787,14 +4834,15 @@ def _classify(row: Mapping[str, Any], dispatch: Any, events: Sequence[Mapping[st
     names serves of different generations or scorings is ambiguous."""
     seqs = [int(e.get("seq") or 0) for e in events]
     conflicts: List[str] = []
-    provider = str(row.get("data_provider") or "").strip().lower()
-    if str(dispatch or "") in FALLBACK_DISPATCHES or provider in FALLBACK_PROVIDERS:
+    provider = _short_name(row.get("data_provider")).lower()
+    if _short_name(dispatch, strip=False) in FALLBACK_DISPATCHES or provider in FALLBACK_PROVIDERS:
         return "fallback_row", conflicts, seqs, None
     if not _row_symbol(row):
         return "no_event", conflicts, seqs, None
     overall = row.get("overall_score")
-    if overall is None or (isinstance(overall, str) and not overall.strip()):
-        return "unscored", conflicts, seqs, None
+    to = type(overall)
+    if overall is None or ((to is str or _subtype(to, str)) and _NON_SPACE.search(overall) is None):
+        return "unscored", conflicts, seqs, None        # blank text found in place: never stripped or copied
     published = scored_fields(row)
     identity = identity_fields(row)
     by_seq = {int(e.get("seq") or 0): e for e in events}
