@@ -152,7 +152,9 @@ def test_projection_classifies_published_names():
     try:
         assert pr.projecting()
         out = _route_envelope(dict(meta))["meta"]
-        assert pr._fresh(out)
+        assert not pr._fresh(out)       # entries were removed from it: its capacity is not read from its size
+        clean = _route_envelope({"ordinary": "kept"})["meta"]
+        assert pr._fresh(clean)
     finally:
         pr.end_projection(token)
     assert pr.META_RECEIPT not in out and pr.META_STATUS not in out

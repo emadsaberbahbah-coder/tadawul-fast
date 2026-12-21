@@ -792,3 +792,13 @@ ChatGPT found the intermediate copy and the first-insertion tier resolved (16 mo
 | 5 | Non-blocking: `_current_task` was defined twice | The second definition is removed |
 
 No merge, deployment or activation follows from this revision.
+
+## 47. Revision after ChatGPT's review of `175e9c1f` (HOLD, one P1 finding), under ZQ-26
+
+ChatGPT found the per-key helper, owner retention, one-field room and duplicate definition resolved. Locally, M1 passed on `175e9c1f` (20 min). Its regression file for this review was transferred unchanged and is added as `tests/test_v6_receipt_review_175e9c1f.py` (SHA-256 `2ff0d846…212388e5`, 48 tests). On `175e9c1f`, 32 of the 48 cases failed; all 48 pass on this head. The fix was written independently.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: splitting entries between a delivered and a withheld dict changed which keys Python compared and merged during insertion, so a published value differed (C) | The meta is projected exactly as the legacy request projects it, into one dict (one `str()` per key, the value projected, the published key inserted, in order), so every comparison and merge is the legacy one. Then the entries whose surviving key text names a reserved field are withheld from delivery. Exact-text keys only: `del` with built-in hashing and comparison. Otherwise `producer_receipt.withhold_reserved`: a survivor without its own `__hash__`, `__eq__` or `__ne__` is removed with `dict.pop` when no other key could be compared with it through its own comparison; else the other entries are copied in order into a new dict when all of them re-insert with built-in operations within the growth allowance. A class attribute that is the base's own slot (`__hash__ = str.__hash__`) does not count as its own method. Only when neither holds (a key defining both its own comparison and hash beside a survivor, or a copy past the allowance) are the survivors removed with `dict.pop` anyway, after every value is projected, and the request then carries no verifiable receipt: CPython offers no way to remove an entry from such a dict without a lookup that may compare equal-hash keys through their own methods. A meta from which entries were removed is not treated as fresh |
+
+No merge, deployment or activation follows from this revision.

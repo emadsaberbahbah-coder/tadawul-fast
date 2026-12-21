@@ -4402,6 +4402,8 @@ _RESERVED_META = (META_RECEIPT, META_STATUS)
 _NONE_TYPE = type(None)
 MAX_META_GROWTH_BYTES = 4 * 1024 * 1024     # what attaching receipt fields may allocate (M1: half of its 8 MiB)
 _BUILTIN_BASES = (str, int, float)
+_BASE_SLOTS = {(base, name): base.__dict__[name] for base in _BUILTIN_BASES
+               for name in ("__hash__", "__eq__", "__ne__") if name in base.__dict__}
 
 
 def _own_names(t: Any, names: Tuple[str, ...]) -> Optional[bool]:
@@ -4411,9 +4413,15 @@ def _own_names(t: Any, names: Tuple[str, ...]) -> Optional[bool]:
         for klass in _TYPE_MRO.__get__(t):
             if klass is str or klass is int or klass is float:
                 return False
-            for key in _TYPE_DICT.__get__(klass):
-                if type(key) is not str or key in names:
+            namespace = _TYPE_DICT.__get__(klass)
+            for key in namespace:
+                if type(key) is not str:
                     return True
+                if key in names:
+                    value = namespace[key]
+                    # `__hash__ = str.__hash__` (the base's own slot, assigned again) is not the class's own method
+                    if not any(value is _BASE_SLOTS.get((base, key)) for base in _BUILTIN_BASES):
+                        return True
     except Exception:
         return True
     return None
@@ -4527,6 +4535,36 @@ def projecting() -> bool:
     """Whether an open projection scope is owned by the current task (False in any other task, even one that
     inherited the context, and after the scope is closed)."""
     return _active_projection() is not None
+
+
+def withhold_reserved(meta: Any, survivors: List[Any]) -> Tuple[Any, bool]:
+    """[route] (the projected meta to deliver, without its surviving reserved entries; whether no application code
+    could run). `survivors` are the key objects the legacy joint projection kept whose text names a reserved
+    field. Unrelated metadata is always kept and no stale receipt field is ever delivered.
+
+    In order of preference: a survivor without its own __hash__, __eq__ or __ne__ is removed in place with
+    dict.pop when no other key could be compared with it through its own comparison (_compare_safe on the
+    survivors' built-in hashes); otherwise the other entries are copied, in order, into a new dict when every one of
+    their keys can be re-inserted with built-in operations and the copy fits MAX_META_GROWTH_BYTES. Only when
+    neither holds (a key that defines both its own comparison and its own hash beside a survivor, or a copy past
+    the allowance) are the survivors removed with dict.pop anyway: CPython offers no way to remove an entry from
+    such a dict without its lookup, which may compare equal-hash keys through their own methods. That happens
+    after every published value is projected, and the route then lets this request carry no receipt."""
+    if type(meta) is not dict or not survivors:
+        return meta, True
+    if all(_rehash_safe(key) for key in survivors):
+        hashes = tuple(_builtin_hash(key) if type(key) is not str else str.__hash__(key) for key in survivors)
+        if None not in hashes and all(_compare_safe(key, hashes) for key in dict.__iter__(meta)):
+            for key in survivors:
+                dict.pop(meta, key, None)
+            return meta, True
+    ids = {id(key) for key in survivors}
+    if all(_rehash_safe(key) for key in dict.__iter__(meta) if id(key) not in ids) \
+            and 2 * _growth_bytes(dict.__len__(meta), False) <= MAX_META_GROWTH_BYTES:
+        return {key: value for key, value in dict.items(meta) if id(key) not in ids}, True
+    for key in survivors:
+        dict.pop(meta, key, None)
+    return meta, False
 
 
 def note_fresh_meta(meta: Any) -> None:

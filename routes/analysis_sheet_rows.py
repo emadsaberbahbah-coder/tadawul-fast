@@ -2498,23 +2498,41 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
         body["meta"] = meta_block
         return _json_safe(body)
     envelope = _json_safe(body)
-    # The same projection _json_safe gives the meta, step for step and in order (one str() per key, the value
-    # projected, the published key inserted), so nothing observable differs from the legacy request; an entry
-    # whose published key names a reserved receipt field is inserted into a withheld dict instead, never
-    # delivered. The names are compared with str's own comparison, locally: no receipt helper runs per key.
+    # The legacy projection of the meta, step for step, in order and into one dict (one str() per key, the value
+    # projected, the published key inserted), so every key comparison and merge is exactly the legacy one. Then
+    # the entries whose surviving key names a reserved receipt field (compared locally with str's own comparison)
+    # are withheld from delivery without calling any application key method again.
     projected: Dict[str, Any] = {}
-    withheld: Dict[str, Any] = {}
     for key, value in meta_block.items():
         published = str(key)
-        target = withheld if (str.__eq__(published, "producer_receipt") is True
-                              or str.__eq__(published, "producer_receipt_status") is True) else projected
-        target[published] = _json_safe(value)
-    del withheld
+        projected[published] = _json_safe(value)
+    survivors = [key for key in projected if str.__eq__(key, "producer_receipt") is True
+                 or str.__eq__(key, "producer_receipt_status") is True]
+    fresh = not survivors
+    if survivors:
+        if all(type(key) is str for key in projected):
+            for key in survivors:           # exact text only: built-in hashing and comparison
+                del projected[key]
+        else:
+            try:
+                kept, clean = _producer_receipt.withhold_reserved(projected, survivors)
+            except Exception:
+                kept, clean = None, False
+            if kept is None:
+                # not expected (built-in dict operations): the survivors are removed in place, and no receipt
+                for key in survivors:
+                    projected.pop(key, None)
+            else:
+                fresh = kept is not projected
+                projected = kept
+            if not clean:
+                _receipt_poison(None)       # application key methods may have run: this request cannot verify
     envelope["meta"] = projected
-    try:
-        _producer_receipt.note_fresh_meta(projected)     # built by insertion only, for this response
-    except Exception:
-        pass
+    if fresh:
+        try:
+            _producer_receipt.note_fresh_meta(projected)     # built by insertion only, for this response
+        except Exception:
+            pass
     return envelope
 
 
