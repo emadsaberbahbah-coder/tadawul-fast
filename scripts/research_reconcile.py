@@ -86,7 +86,7 @@ import archive_symbol_deep as asd    # same folder: table and load helpers
 import capture_safety as cs          # same folder: a query read in full
 import research_history as rh        # same folder: the collector's tables and config
 
-__version__ = "1.0.0"
+__version__ = "1.0.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY_PATH = ROOT / "config" / "research_registry_v1.json"
@@ -164,7 +164,7 @@ class Tables:
 
 
 def sql_snapshot() -> str:
-    return "SELECT FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S+00', CURRENT_TIMESTAMP(), 'UTC') AS at"
+    return "SELECT FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S+00', CURRENT_TIMESTAMP(), 'UTC') AS `at`"
 
 
 def _lst(t: Tables, list_id: str, cols: str = "ls.symbol, ls.tier, ls.delisted") -> str:
