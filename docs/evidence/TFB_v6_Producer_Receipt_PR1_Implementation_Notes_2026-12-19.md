@@ -655,3 +655,20 @@ Locally, M1 passed on `77a7a7db` (21 min). ChatGPT's regression file for this re
 Claude's `tests/test_v6_receipt_1e8aa660_regressions.py` adds unit checks for the diagnostic boundary, the complete-object rule and the shared allocation.
 
 No merge, deployment or activation follows from this revision.
+
+## 37. Revision after ChatGPT's review of `f0efb2b5` (HOLD, six P1 findings), under ZQ-26
+
+ChatGPT's regression file for this review (`test_v6_receipt_review_f0efb2b5.py`, 38 tests) could not be transferred unchanged: the browser link withheld one of its parts. Part of the review text was withheld too. The file is therefore not in the repository. Its transferable cases (20) pass locally on this head, and 18 of them failed on `f0efb2b5`. Claude's `tests/test_v6_receipt_f0efb2b5_regressions.py` (13 tests) covers the findings independently, and ChatGPT is asked to run its own file on this head.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: a copied score held as a float subclass kept its built-in encoding while the route ranks by `float(x)` (C) | `encode_value` reports a scalar subclass (text, float or int, other than NumPy's `float64`) as an issue outside a capture too. A row carrying one gets an incomplete content digest and is never matched |
+| 2 | P1-2: provider diagnostics | `_settlement_strict` makes a diagnostic at the very start of `scoring_errors` (the engine's own) strict: one that cannot be decoded within the bounds, or that passes the shared allocation, refuses the receipt. After a `"; "` separator the marker may sit inside a provider's error text the scorer joined in. Such a diagnostic is a parse error when it cannot be decoded within the bounds, and it is never decoded or charged past the shared allocation. A valid receipt is never lost to it |
+| 3 | P1-3: integer subclasses, large integer keys and forced streamed mappings exceeded M1 | `_scalar_cost` charges integer subclasses by their digits. `_fits` charges an integer key by its digits. `_key_name` names an integer key longer than 1,024 bits by the SHA-256 of its bytes, never by its decimal text, so it is still one name per value |
+| 4 | P1-4: a large status or request ID was serialized whole (M1) | `_selection` checks each field in parts against the receipt budget (`_plain_json` with a budget) |
+| 5 | P1-5: a large scorer output patch was serialized whole in `scoring_proof` (M1) | The proof computes its output digest in parts (`_digest_and_bytes`) and keeps the bytes only when one evidence record (`MAX_RECORD_RAW_BYTES`) can hold them. A larger output sets `patch_error: oversize`, and `proof_complete` refuses it |
+| 6 | P1-6: nested mappings each held a sorted name list in `_canonical_iter` (M1) | The sorted name lists of a mapping and of every mapping enclosing it share one `MAX_STREAMED_KEYS` budget. Past it, or past `_MAX_STREAM_DEPTH`, `_canonical_iter` raises `_CanonicalLimit`, which a budgeted receipt field turns into `ReceiptOversize` |
+
+One older assertion follows from P1-1. `82222ff9::check_published` is shared by `06614afe`, `628e5530` and `7ba1f226`. It now expects a row holding a scalar subclass never to be matched, whatever its published projection. The change is submitted to ChatGPT for confirmation. Only `7ba1f226::test_member_unit[set-str|set-int|set-float]` changes outcome; all 359 cases of the five files pass.
+
+No merge, deployment or activation follows from this revision.

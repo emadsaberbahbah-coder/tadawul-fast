@@ -386,6 +386,11 @@ _ONE_SHOT_BYTES = 512 * 1024
 _STR_SLICE = 32 * 1024
 _LIST_SLICE = 1024
 _MAX_STREAM_DEPTH = 64                # nesting through which large containers are streamed member by member
+
+
+class _CanonicalLimit(ValueError):
+    """A value too large to stream canonically within M1 (nesting past _MAX_STREAM_DEPTH, or more sorted names
+    held at once than MAX_STREAMED_KEYS)."""
 _BYTES_SLICE = 48 * 1024        # a multiple of 3: base64 slices join without padding in between
 
 
@@ -393,7 +398,8 @@ def _scalar_cost(v: Any) -> int:
     """A non-container value's estimated encoding cost: an integer by its digit count, a Decimal by the digits
     its memory can hold (its text and JSON form), anything else a small constant. Read without conversion."""
     tv = type(v)
-    if tv is int:
+    if tv is int or (tv is not bool and _subtype(tv, int)):
+        # an int subclass converts through int's own digits too (int.bit_length runs no override)
         return 16 + 2 * ((int.bit_length(v) * 30103) // 100000 + 1)
     if tv is Decimal:
         return 64 + 6 * sys.getsizeof(v)
@@ -449,7 +455,9 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
             if total > limit:
                 return False
             for k in v:                                        # every key's own cost, text or converted
-                total += _text_cost(k) if type(k) is str else 36 + _text_cost(_type_name(type(k)))
+                tk = type(k)
+                total += (_text_cost(k) if tk is str else
+                          36 + _scalar_cost(k) if tk is int else 36 + _text_cost(_type_name(tk)))
                 if total > limit:
                     return False
             members = v.values()
@@ -474,7 +482,7 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
                 total += _text_cost(x)
             elif tx is float or tx is bool or x is None:
                 total += 16
-            elif tx is int:
+            elif tx is int or (tx is not bool and _subtype(tx, int)):
                 total += _scalar_cost(x)
             else:
                 total += 8              # a pending member's slot: the stack can never outgrow the limit
@@ -510,19 +518,28 @@ def _canonical_iter(value: Any, depth: int = 0, memo: Optional[Dict[int, bool]] 
         if small is None:
             small = memo[id(value)] = _fits(value)
         if not small and depth >= _MAX_STREAM_DEPTH:
-            raise ValueError("canonical depth")
+            raise _CanonicalLimit("canonical depth")
     if not small:
         if isinstance(value, dict) and all(type(k) is str for k in value):
-            yield b"{"
-            first = True
-            for k in sorted(value):
-                if not first:
-                    yield b","
-                first = False
-                yield from _canonical_iter(k)
-                yield b":"
-                yield from _canonical_iter(value[k], depth + 1, memo)
-            yield b"}"
+            # the sorted name lists of this mapping and of every mapping enclosing it share one budget (M1)
+            active = getattr(_STREAM_STATE, "canon_keys", 0)
+            size = dict.__len__(value)
+            if active + size > MAX_STREAMED_KEYS:
+                raise _CanonicalLimit("canonical keys")
+            _STREAM_STATE.canon_keys = active + size
+            try:
+                yield b"{"
+                first = True
+                for k in sorted(value):
+                    if not first:
+                        yield b","
+                    first = False
+                    yield from _canonical_iter(k)
+                    yield b":"
+                    yield from _canonical_iter(value[k], depth + 1, memo)
+                yield b"}"
+            finally:
+                _STREAM_STATE.canon_keys = getattr(_STREAM_STATE, "canon_keys", size) - size
             return
         if isinstance(value, (list, tuple)):
             # in slices: a slice that fits is serialized in one call (without its brackets), so a long list
@@ -759,11 +776,16 @@ def _key_name(key: Any) -> str:
     other key (a text subclass, an application object) by its type only, never converted (its __str__ or
     __format__ could change what production reads next). Either way the mapping is not replayable."""
     tk = type(key)
+    if tk is int and int.bit_length(key) > _MAX_KEY_INT_BITS:
+        # a large integer key is named by its digest, never by its decimal text (M1); still one name per value
+        raw = int.to_bytes(key, (int.bit_length(key) + 8) // 8, "big", signed=True)
+        return "$key:int:sha256:" + hashlib.sha256(raw).hexdigest()
     if key is None or tk is int or tk is float or tk is bool:
         return "$key:" + _type_name(tk) + ":" + repr(key)
     return "$key:" + _type_name(tk)[:60] + ":?"
 
 
+_MAX_KEY_INT_BITS = 1024             # an integer mapping key longer than this is named by its digest (M1)
 _STREAM_STATE = threading.local()      # sorted name lists held by the mapping encodings now running (M1)
 _PLAIN_CONTAINERS = (dict, list, tuple, set, frozenset)
 
@@ -953,11 +975,11 @@ def encode_value(value: Any, issues: Optional[List[str]] = None, _path: str = "$
     if tv0 is float:
         return _encode_scalar_float(value)
     if _subtype(tv0, str) or _subtype(tv0, float) or _subtype(tv0, int):
-        # a scalar subclass (an Enum member over text or a number included): in a scorer-input capture, the
-        # scorer consumes the object's own conversions and a replay only the built-in value, so the record is
-        # not replayable (NumPy's own scalar types convert like their base and stay replayable). A row's
-        # content digest compares its published form, which is the built-in value: no issue there.
-        if issues is not None and getattr(_STREAM_STATE, "capture", False) and not _numpy_own(tv0):
+        # a scalar subclass (an Enum member over text or a number included): the scorer and the route consume
+        # the object's own conversions (the sheet ranks by float(x), joins text by str(x)) while the encoding
+        # records only the built-in value, so neither a scorer capture nor a row's content digest can stand for
+        # it: the record is unreplayable and the row is never matched (NumPy's float64 converts like its base).
+        if issues is not None and not _numpy_own(tv0):
             issues.append(_path + ":scalar:" + _type_name(tv0)[:60])
         if _subtype(tv0, str):
             return value                # text: written through str's own methods (_canonical_iter, json)
@@ -1676,9 +1698,14 @@ def scoring_proof(row: Any, patch: Any, captured: Any, consumed: Optional[Mappin
     if isinstance(patch, Mapping):
         try:
             encoded_patch = encode_value(dict(patch))
-            pdata = canonical_bytes(encoded_patch)
-            proof["pdata"] = pdata
-            proof["output_sha256"] = sha256_hex(pdata)
+            # in parts (M1): the bytes are kept only when one evidence record can hold them; a larger output
+            # leaves the proof incomplete (never stamped, never verified)
+            out_sha, pdata, _n = _digest_and_bytes(encoded_patch, MAX_RECORD_RAW_BYTES)
+            proof["output_sha256"] = out_sha
+            if pdata is None:
+                proof["patch_error"] = "oversize"
+            else:
+                proof["pdata"] = bytes(pdata)
             proof["output_replay_sha256"] = replay_digest(encoded_patch)
         except Exception as exc:
             proof["patch_error"] = _fail_class(exc)
@@ -1736,7 +1763,7 @@ def proof_complete(proof: Any) -> bool:
         weights_ok = status == "computed" and weights.get("reproduces_raw") is True
     return bool(proof.get("input_sha256") and proof.get("output_sha256") and proof.get("output_replay_sha256")
                 and proof.get("config_sha256") and proof.get("scorer_callable_ok") is True
-                and not proof.get("unreplayable") and weights_ok)
+                and not proof.get("unreplayable") and not proof.get("patch_error") and weights_ok)
 
 
 def scored_fields(row: Any) -> Dict[str, Any]:
@@ -4415,6 +4442,14 @@ def _settlement_start(text: str) -> int:
     return -1
 
 
+def _settlement_strict(start: int) -> bool:
+    """A diagnostic at the very start of scoring_errors is the engine's own (the scorer's errors begin with
+    their own names): one the receipt cannot decode or carry refuses the receipt. After a "; " separator the
+    marker may sit inside a provider's error text that the scorer joined in: such a diagnostic that cannot be
+    decoded within the bounds is a parse error, never the loss of a valid receipt."""
+    return start == len(_SETTLEMENT_MARK)
+
+
 def _parse_settlement(scoring_errors: Any, budget: Optional[List[int]] = None,
                       allocation: Optional[List[int]] = None) -> Optional[Dict[str, Any]]:
     """The engine's settlement diagnostic in a scoring_errors text, parsed. Decoded only from a bounded slice
@@ -4433,14 +4468,17 @@ def _parse_settlement(scoring_errors: Any, budget: Optional[List[int]] = None,
     # the decoded form's estimated size, before decoding: every container and member slot, and the text itself
     cost = (96 * (str.count(piece, "{") + str.count(piece, "["))
             + 40 * (str.count(piece, ",") + str.count(piece, ":")) + 2 * str.__len__(piece))
+    strict = _settlement_strict(start)
     if allocation is not None:
         if cost > allocation[0]:
-            raise ReceiptOversize("settlement")
+            if strict:
+                raise ReceiptOversize("settlement")
+            return {"parse_error": True}         # never decoded: the shared allocation stays as it was
         allocation[0] -= cost
     try:
         obj, _end = json.JSONDecoder().raw_decode(piece)
     except Exception:
-        if longer:
+        if longer and strict:
             raise ReceiptOversize("settlement")
         return {"parse_error": True}
     if type(obj) is not dict:
@@ -4471,6 +4509,10 @@ def _plain_json(obj: Any, budget: Optional[List[int]] = None) -> Any:
         return obj
     except ReceiptOversize:
         raise
+    except _CanonicalLimit:
+        if budget is not None:
+            raise ReceiptOversize("field")      # a value no receipt can carry within M1
+        return _bounded_str(obj)
     except Exception:
         return _bounded_str(obj)
 
@@ -4605,19 +4647,22 @@ def _output_section(result: Mapping[str, Any]) -> Tuple[Dict[str, Any], List[Map
     return section, [r if isinstance(r, Mapping) else {} for r in rows], keys, cells
 
 
-def _selection(result: Mapping[str, Any]) -> Dict[str, Any]:
+def _selection(result: Mapping[str, Any], budget: Optional[List[int]] = None) -> Dict[str, Any]:
+    """The response's selection fields, each checked in parts against the receipt budget (M1, M3)."""
     meta = result.get("meta") if isinstance(result.get("meta"), Mapping) else {}
+    if budget is None:
+        budget = [MAX_RECEIPT_BYTES]
     return {
-        "status": _plain_json(result.get("status")),
-        "count": _plain_json(result.get("count")),
-        "page": _plain_json(result.get("page")),
-        "route_version": _plain_json(result.get("version")),
-        "request_id": _plain_json(result.get("request_id")),
-        "dispatch": _plain_json(meta.get("dispatch")),
-        "best_source": _plain_json(meta.get("best_source")),
-        "preferred_order": _plain_json(meta.get("preferred_order")),
-        "best_status": _plain_json(meta.get("best_status")),
-        "best_has_rows": _plain_json(meta.get("best_has_rows")),
+        "status": _plain_json(result.get("status"), budget),
+        "count": _plain_json(result.get("count"), budget),
+        "page": _plain_json(result.get("page"), budget),
+        "route_version": _plain_json(result.get("version"), budget),
+        "request_id": _plain_json(result.get("request_id"), budget),
+        "dispatch": _plain_json(meta.get("dispatch"), budget),
+        "best_source": _plain_json(meta.get("best_source"), budget),
+        "preferred_order": _plain_json(meta.get("preferred_order"), budget),
+        "best_status": _plain_json(meta.get("best_status"), budget),
+        "best_has_rows": _plain_json(meta.get("best_has_rows"), budget),
     }
 
 

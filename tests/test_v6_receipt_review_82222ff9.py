@@ -313,7 +313,26 @@ def check_published(receipts_on, held, published):
     rc = signed(out)
     actual = out["row_objects"][0]["scoring_errors"]
     assert actual == route._json_safe(published)
-    assert rc["coverage"]["scorer_verifiable"] == (actual == route._json_safe(held))
+    # Review of f0efb2b5 (ZQ-26 P1-1; fixture change submitted to ChatGPT): a scalar subclass (text, int or float
+    # other than NumPy's float64) is outside the verify set, since the route's own conversions of it can differ
+    # from its built-in value: such a row is never matched, whatever its published projection.
+    expected = actual == route._json_safe(held) and not _scalar_subclass_inside(held)
+    assert rc["coverage"]["scorer_verifiable"] == expected
+
+
+def _scalar_subclass_inside(value, depth=0):
+    if depth > 32:
+        return False
+    tv = type(value)
+    if tv not in (str, int, float, bool) and isinstance(value, (str, int, float)):
+        np = sys.modules.get("numpy")
+        return not (np is not None and tv is np.float64)
+    if isinstance(value, dict):
+        return any(_scalar_subclass_inside(k, depth + 1) or _scalar_subclass_inside(v, depth + 1)
+                   for k, v in value.items())
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return any(_scalar_subclass_inside(v, depth + 1) for v in value)
+    return False
 
 
 @pytest.mark.parametrize("failure", ["none", "copy", "identity"])
