@@ -345,7 +345,7 @@ class RangedSheet(Sheet):
 def test_a4_a_name_under_row_60_of_the_main_page_is_read(monkeypatch):
     many = [("ZQ%02d.US" % i, WEAK[0]) for i in range(60)] + [(PICKED, "")]
     page = _t10(*many)
-    assert next(i for i, r in enumerate(page, 1) if len(r) > 1 and r[1] == PICKED) > 60
+    assert max(i for i, r in enumerate(page, 1) if len(r) > 1 and r[1] == PICKED) > 60      # its row in ALL QUALIFIED
     assert len(RangedSheet(page).get("A1:AE60")) == 60 and len(RangedSheet(page).get("A1:AE120")) == len(page)
 
     def row():
