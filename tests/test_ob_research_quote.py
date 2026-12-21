@@ -23,6 +23,7 @@ FX = {"SAR": 1.0}
 CRITERIA = {"max_selected": 5, "max_per_sector": 10, "max_per_market": 10, "max_weight_pct": 100.0,
             "pf_max_sector_pct": 100.0, "min_ticket_sar": 1_000.0, "trust_gate_enabled": False}
 PORTFOLIO = observed_portfolio({"cash_available_sar": 20_000.0}, FX)
+IMPORT_EVIDENCE = [PORTFOLIO]          # given the time of each test (conftest, refresh_observed)
 REQUIRED = ("successful price acquisition with actual quote as-of; live <= 15m in-session or witnessed latest "
             "venue close; unknown defers")
 
