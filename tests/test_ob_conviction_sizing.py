@@ -82,6 +82,7 @@ ROWS = [
     _row("BRAVO.SR", 30.0, risk="Low", rel=80.0, sector="Financials"),
     _row("CHARLIE.SR", 20.0, risk="Moderate", rel=72.0, sector="Utilities"),
 ]
+IMPORT_EVIDENCE = [ROWS]          # given the time of each test (conftest, refresh_observed)
 
 
 @pytest.fixture(autouse=True)

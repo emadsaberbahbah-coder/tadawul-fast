@@ -18,6 +18,47 @@ def observed_price_fields():
             "acquisition_acquired_at": instant, "acquisition_quote_asof": instant}
 
 
+PRICE_TIMES = ("last_updated_utc", "acquisition_acquired_at", "acquisition_quote_asof", "Last Updated (UTC)")
+
+
+def refresh_observed(module):
+    """Give the evidence a test module names in IMPORT_EVIDENCE the time of this test, in place; returns how many
+    rows and portfolios were given it.
+
+    A module that builds its rows once (ROWS = [_row(...)]) stamps them when pytest COLLECTS it. The builder rejects
+    a price, and the reconciliation a portfolio capture, that is more than 15 minutes old, so in a long run the
+    module's tests fail although nothing in them changed: ten did on 21 Dec 2026, in a lane that reached these
+    modules about 18 minutes after collection. tests/conftest.py calls this at the start of every test.
+
+    IMPORT_EVIDENCE is the module's own list of what may be refreshed: lists of rows, and portfolios made by
+    observed_portfolio(). Nothing else in the module is touched, so a row a test made stale stays stale. In what is
+    named only times change: the provider fields, the prices and every other value stay as the module wrote them."""
+    now = datetime.now(timezone.utc).isoformat()
+    done = {"rows": 0, "portfolios": 0}
+
+    def fresh(rows):
+        for row in rows:
+            for field in PRICE_TIMES:
+                if field in row:
+                    row[field] = now
+        return len(rows)
+
+    for value in getattr(module, "IMPORT_EVIDENCE", ()):
+        if isinstance(value, list):
+            done["rows"] += fresh(value)
+            continue
+        evidence = value["reconciliation_evidence"]
+        fresh(value["holdings"])
+        evidence["captured_at"] = now
+        for account in evidence["accounts"]:
+            account["positions_asof"] = account["cash_asof"] = now
+        for proof in evidence["fx_rates"]:
+            proof["asof"] = now
+        done["portfolios"] += 1
+    _PORTFOLIO_CAPTURES.clear()          # a capture kept from an earlier module ages the same way
+    return done
+
+
 def observed_portfolio(portfolio, fx_rates=None):
     """Complete synthetic custody/cash/valuation state for allocator tests.
 
