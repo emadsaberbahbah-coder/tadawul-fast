@@ -6,12 +6,14 @@ and no two kept keys share text; otherwise the reserved entries are withheld whe
 import json
 import sys
 import tracemalloc
+from enum import Enum, IntEnum
+from typing import Any, Dict
 from pathlib import Path
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from starlette.responses import JSONResponse
+from pydantic import TypeAdapter
 
 if str(Path(__file__).parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).parent))
@@ -55,28 +57,120 @@ def _counting_label(calls, closed):
 
 # -- the writer ---------------------------------------------------------------------------------------------------
 
+def _typed_body(value):
+    """The body FastAPI writes for an endpoint typed Dict[str, Any]: the value validated, then pydantic's dump_json."""
+    adapter = TypeAdapter(Dict[str, Any])
+    return adapter.dump_json(adapter.validate_python(value))
+
+
+def _endpoint_body(value):
+    app = FastAPI()
+
+    @app.get("/x")
+    def endpoint() -> Dict[str, Any]:
+        return value
+
+    with TestClient(app) as client:
+        return client.get("/x").content
+
+
 @pytest.mark.parametrize("value", [
-    {"a": 1, "b": [1, 2.5, None, True, False, "é漢\u2028"], "c": {"d": {"e": []}, "f": {}}},
+    {"a": 1, "b": [1, 2.5, None, True, False, "\u00e9\u6f22\u2028\x01"], "c": {"d": {"e": []}, "f": {}}},
     {"rows": [{"x": float(i) / 7, "y": str(i) * 3} for i in range(3000)]},
-    {"k": "\"quoted\"\n\\", "n": -0.0, "big": 10 ** 30, "t": (1, 2)},
+    {"k": "\"quoted\"\n\\", "n": -0.0, "big": 10 ** 30, "t": (1, 2), "f": 1e16, "g": 1e-7},
 ])
 def test_writer_matches_framework_bytes(value):
-    """Without a withheld meta in it, the writer's bytes are the framework's JSON body exactly."""
-    other = {}
-    assert b"".join(pr.withheld_chunks(value, other)) == JSONResponse(value).body
+    """Without a withheld meta in it, the writer's bytes are the typed endpoint's body exactly."""
+    out = b"".join(pr.withheld_chunks(value, {}))
+    assert out == _typed_body(value) == _endpoint_body(value)
 
 
-def test_writer_refuses_non_finite_like_the_framework():
-    with pytest.raises(ValueError):
-        JSONResponse({"x": float("nan")}).body
-    with pytest.raises(ValueError):
-        b"".join(pr.withheld_chunks({"x": float("nan")}, {}))
+def test_writer_writes_non_finite_as_the_typed_endpoint():
+    value = {"x": float("nan"), "y": [float("inf")]}
+    assert b"".join(pr.withheld_chunks(value, {})) == _typed_body(value) == b'{"x":null,"y":[null]}'
 
 
-def test_writer_writes_non_text_keys_like_json():
-    value = {1: "a", 2.5: "b", True: "c", None: "d"}
-    assert b"".join(pr.withheld_chunks({"m": value}, {})) == json.dumps(
-        {"m": value}, ensure_ascii=False, separators=(",", ":")).encode()
+def test_writer_writes_non_text_keys_as_the_typed_endpoint():
+    value = {"m": {1: "a", 2.5: "b", True: "c", None: "d"}}
+    assert b"".join(pr.withheld_chunks(value, {})) == _typed_body(value)
+
+
+def test_writer_writes_enums_and_subclasses_as_the_typed_endpoint():
+    class Code(str, Enum):
+        def __new__(cls, code):
+            obj = str.__new__(cls, code.lower())
+            obj._value_ = code
+            return obj
+
+        OPEN = "OPEN"
+
+    class Level(IntEnum):
+        HIGH = 3
+
+    class Text(str):
+        pass
+
+    class Whole(int):
+        pass
+
+    class Real(float):
+        pass
+
+    value = {"m": {Code.OPEN: Code.OPEN, Text("t"): Text("v"), "l": Level.HIGH, "w": Whole(7), "r": Real(2.5),
+                   "nested": [Code.OPEN, {Code.OPEN: Level.HIGH}]}}
+    assert b"".join(pr.withheld_chunks(value, {})) == _typed_body(value) == _endpoint_body(value)
+
+
+def test_writer_reads_types_without_class_properties():
+    closed = [False]
+
+    def guarded(base):
+        class Number(base):
+            @property
+            def __class__(self):
+                if closed[0]:
+                    raise RuntimeError("value already projected")
+                return type(self)
+
+        return Number
+
+    value = {"m": {"i": guarded(int)(7), "f": guarded(float)(1.5), "s": guarded(str)("x")}}
+    expected = _typed_body(value)
+    closed[0] = True
+    assert b"".join(pr.withheld_chunks(value, {})) == expected
+
+
+@pytest.mark.parametrize("kind", ["value", "key", "subkey", "escaped", "unicode"])
+def test_writer_text_is_written_in_slices(kind):
+    label = _counting_label([], [False])
+    text = "\x01" * 600000 if kind == "escaped" else "\U0001f4c8" * 500000 if kind == "unicode" else "x" * 2000000
+    meta = {label("dup"): 1, label("dup"): 2}
+    if kind == "key":
+        meta[text] = 1
+    elif kind == "subkey":
+        meta[label(text)] = 1
+    else:
+        meta["v"] = text
+    tracemalloc.start()
+    try:
+        size = 0
+        biggest = 0
+        for chunk in pr.withheld_chunks({"meta": meta}, meta):
+            size += len(chunk)
+            biggest = max(biggest, len(chunk))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert size > len(text) and biggest < 3 * pr._WRITER_CHUNK
+    assert peak < 1024 * 1024, peak
+
+
+def test_writer_chunks_are_bounded():
+    value = {"rows": ["x" * 1000 for _ in range(2000)]}
+    chunks = list(pr.withheld_chunks(value, {}))
+    assert len(chunks) > 10
+    assert max(len(c) for c in chunks) < 2 * pr._WRITER_CHUNK
+    assert b"".join(chunks) == _typed_body(value)
 
 
 @pytest.mark.parametrize("field", FIELDS)
@@ -92,14 +186,6 @@ def test_writer_withholds_only_the_noted_meta(field):
     assert out[0] == ("meta", [("dup", 1), ("dup", 2), ("z", 3)])
     assert out[1] == ("twin", [(field, "kept elsewhere")])
     assert out[2] == ("after", [[("dup", 1), ("dup", 2), ("z", 3)]])
-
-
-def test_writer_chunks_are_bounded():
-    value = {"rows": ["x" * 1000 for _ in range(2000)]}
-    chunks = list(pr.withheld_chunks(value, {}))
-    assert len(chunks) > 10
-    assert max(len(c) for c in chunks) < 2 * pr._WRITER_CHUNK
-    assert b"".join(chunks) == JSONResponse(value).body
 
 
 # -- withhold_reserved --------------------------------------------------------------------------------------------
@@ -149,6 +235,42 @@ def test_mixed_keys_over_the_allowance_are_left_for_the_writer():
         tracemalloc.stop()
     assert calls == [] and out is meta and not clean and removed == 0
     assert peak < 64 * 1024, peak
+
+
+class _Spelled(str, Enum):
+    """An Enum member whose own characters and stored value differ (the framework writes the value)."""
+
+    def __new__(cls, text, value):
+        obj = str.__new__(cls, text)
+        obj._value_ = value
+        return obj
+
+    RESERVED_TEXT = (pr.META_STATUS, "ordinary")
+    RESERVED_VALUE = ("ordinary text", pr.META_RECEIPT)
+
+
+def test_enum_keys_are_classified_and_copied_by_their_written_value():
+    meta = {_Spelled.RESERVED_TEXT: 1, _Spelled.RESERVED_VALUE: 2, "z": 3}
+    out, removed, clean = pr.withhold_reserved(meta)
+    assert clean and removed == 0 and list(out.items()) == [("ordinary", 1), ("z", 3)]
+    assert all(type(k) is str for k in out)
+
+
+def test_unreadable_enum_key_is_left_for_the_writer():
+    class Odd(str, Enum):
+        A = "a"
+
+    member = Odd.A
+    object.__setattr__(member, "__dict__", {})        # its stored value can no longer be read safely
+    meta = {member: 1, pr.META_STATUS: "prior"}
+    out, removed, clean = pr.withhold_reserved(meta)
+    assert out is meta and not clean and removed == 0
+
+
+def test_receipt_field_not_inserted_beside_a_look_alike_key():
+    meta = {_Spelled.RESERVED_TEXT: "business"}
+    assert not pr._can_insert(meta, (pr.META_STATUS,), 0)
+    assert pr._can_insert({"other": 1}, (pr.META_STATUS,), 0)
 
 
 def test_without_reserved_entries_nothing_changes():

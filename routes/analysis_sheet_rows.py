@@ -2408,14 +2408,31 @@ def _compact_market_objects(envelope: Mapping[str, Any]) -> Dict[str, Any]:
     headers = [str(h) for h in (env.get("headers") or [])]
     rows = [r for r in (env.get("row_objects") or []) if isinstance(r, Mapping)]
     source_meta = env.get("meta")
-    meta = dict(source_meta or {})
-    meta["response_shape"] = RESPONSE_SHAPE_COMPACT
+    projecting = False
     if _producer_receipt is not None:
         try:
-            if _producer_receipt.projecting():
-                _producer_receipt.note_fresh_meta(meta)    # [V6-RECEIPT] built by insertion only, for this response
-                if source_meta is not None and source_meta is _producer_receipt.withheld_meta():
-                    _producer_receipt.note_withheld(meta)  # its copy carries the entries still to withhold
+            projecting = bool(_producer_receipt.projecting())
+            if projecting:
+                # [V6-RECEIPT] the projection as published, keys as they are (not a delivered exact-text copy), so the
+                # assignment below compares and merges exactly as the legacy request's does
+                source_meta = _producer_receipt.compaction_source(source_meta)
+        except Exception:
+            projecting = False
+    meta = dict(source_meta or {})
+    meta["response_shape"] = RESPONSE_SHAPE_COMPACT
+    if projecting:
+        # [V6-RECEIPT] the completed compact meta is withheld as the envelope's was (withhold_reserved)
+        removed, clean = 0, True
+        try:
+            meta, removed, clean = _producer_receipt.withhold_reserved(meta)
+        except Exception:
+            removed, clean = 0, False
+        if not clean:
+            _receipt_poison(None)
+        try:
+            _producer_receipt.note_fresh_meta(meta, removed)    # built for this response; its history is known
+            if not clean:
+                _producer_receipt.note_withheld(meta)
         except Exception:
             pass
     return {
@@ -2512,10 +2529,16 @@ def _payload_envelope(*, page: str, route_family: str, headers: Sequence[str], k
         projected[published] = _json_safe(value)
     # Withheld without calling any application key method again (one bounded pass; no lookup on such a key).
     removed, clean = 0, True
+    origin = projected
     try:
         projected, removed, clean = _producer_receipt.withhold_reserved(projected)
     except Exception:
         removed, clean = 0, False
+    if projected is not origin:
+        try:
+            _producer_receipt.note_origin(origin, projected)    # the compact shape writes into the projection
+        except Exception:
+            pass
     if not clean:
         # The reserved entries cannot be removed without an application key method: this request cannot verify,
         # and they are withheld when the response is written (_withheld_response).
