@@ -42,7 +42,7 @@ from decision_evidence_fixtures import observed_price_fields
 ob = importlib.import_module("core.analysis.opportunity_builder")
 
 from decision_evidence_fixtures import (build_with_observed_inputs, held_clock, held_layers, hold_clock,
-                                        observed_portfolio, one_instant)
+                                        observed_portfolio, one_instant, refresh_observed)
 
 FX = {"USD": 3.7576, "SAR": 1.0}
 CRIT = ob.make_criteria({"period_months": 3, "required_roi_pct": 12,
@@ -310,6 +310,38 @@ def test_t7d_after_a_test_that_installed_its_own_clock_the_real_one_is_back():
     every later test would read a clock that stopped at T7c."""
     assert held_layers(ob.datetime) == 1                                       # this test's own hold, nothing under it
     assert abs((datetime.now(timezone.utc) - ob.datetime.now(timezone.utc)).total_seconds()) < 60
+
+
+def test_t7e_a_late_test_does_not_see_the_age_of_its_module():
+    """Rows and portfolios a module built at import are given the time of the test (conftest calls
+    refresh_observed). What a test aged, or took from another provider, on purpose is left as it is."""
+    old = (datetime.now(timezone.utc) - timedelta(minutes=20)).isoformat()
+
+    def aged(**more):
+        row = {"symbol": "ZQA.US", "Last Updated (UTC)": old, **observed_price_fields()}
+        row.update({k: old for k in ("last_updated_utc", "acquisition_acquired_at", "acquisition_quote_asof")})
+        row.update(more)
+        return row
+
+    late = types.ModuleType("zq_late")
+    late.ROWS = [aged()]
+    late.ON_PURPOSE = [aged(acquisition_quote_asof="2026-01-02T00:00:00+00:00"), aged(acquisition_provider="zq")]
+    late.PF = observed_portfolio({"cash_available_sar": 7.0, "portfolio_value_sar": 9.0}, FX)
+    late.PF["reconciliation_evidence"]["captured_at"] = old
+    late.PF["reconciliation_evidence"]["fx_rates"][0]["asof"] = old
+    late.REAL = {"reconciliation_evidence": {"source_ref": "zq://another-source", "captured_at": old}}
+    before = copy.deepcopy((late.ON_PURPOSE, late.REAL))
+
+    assert refresh_observed(late) == {"rows": 1, "portfolios": 1}
+    row, evidence = late.ROWS[0], late.PF["reconciliation_evidence"]
+    now = row["acquisition_quote_asof"]
+    assert (datetime.now(timezone.utc) - datetime.fromisoformat(now)).total_seconds() < 60
+    assert row["symbol"] == "ZQA.US" and row["Last Updated (UTC)"] == row["last_updated_utc"] == now
+    account = evidence["accounts"][0]
+    assert {evidence["captured_at"], account["positions_asof"], account["cash_asof"],
+            evidence["fx_rates"][0]["asof"]} == {now}
+    assert evidence["accounts"][0]["cash"][0]["settled_cash"] == 7.0
+    assert (late.ON_PURPOSE, late.REAL) == before
 
 
 # ---- T8 wiring --------------------------------------------------------------------

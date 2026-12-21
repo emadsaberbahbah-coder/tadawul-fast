@@ -18,6 +18,56 @@ def observed_price_fields():
             "acquisition_acquired_at": instant, "acquisition_quote_asof": instant}
 
 
+def _import_stamped(row):
+    """True for a row that still carries the stamps observed_price_fields() gave it: one instant in every field.
+    A row that a test aged, or gave another provider, on purpose is not one."""
+    at = row.get("acquisition_quote_asof")
+    return (bool(at) and row.get("last_updated_utc") == at and row.get("acquisition_acquired_at") == at
+            and row.get("acquisition_provider") == "yahoo" and row.get("acquisition_status") == "success")
+
+
+def refresh_observed(module):
+    """Give the evidence a test module built at import the time of this test, in place; returns what was refreshed.
+
+    A module that builds its rows once (ROWS = [_row(...)]) stamps them when pytest COLLECTS it. The builder rejects
+    a price, and the reconciliation a portfolio capture, that is more than 15 minutes old, so in a long run the
+    module's tests fail although nothing in them changed: ten did on 21 Dec 2026, in a lane that reached these
+    modules about 18 minutes after collection. tests/conftest.py calls this at the start of every test.
+
+    Refreshed: rows in module-level lists that still carry their import stamps, and module-level portfolios made by
+    observed_portfolio(). Left alone: every other row and portfolio, and every field that is not a time."""
+    stamp = observed_price_fields()
+    now = stamp["last_updated_utc"]
+    done = {"rows": 0, "portfolios": 0}
+
+    def fresh(rows):
+        n = 0
+        for row in rows:
+            if isinstance(row, dict) and _import_stamped(row):
+                if row.get("Last Updated (UTC)") == row["last_updated_utc"]:
+                    row["Last Updated (UTC)"] = now
+                row.update(stamp)
+                n += 1
+        return n
+
+    for value in list(vars(module).values()):
+        if isinstance(value, list):
+            done["rows"] += fresh(value)
+        elif isinstance(value, dict) and isinstance(value.get("reconciliation_evidence"), dict):
+            evidence = value["reconciliation_evidence"]
+            if evidence.get("source_ref") != "synthetic://allocator-test":
+                continue
+            fresh(value.get("holdings") or [])
+            evidence["captured_at"] = now
+            for account in evidence.get("accounts") or []:
+                account["positions_asof"] = account["cash_asof"] = now
+            for proof in evidence.get("fx_rates") or []:
+                proof["asof"] = now
+            done["portfolios"] += 1
+    _PORTFOLIO_CAPTURES.clear()          # a capture kept from an earlier module ages the same way
+    return done
+
+
 def observed_portfolio(portfolio, fx_rates=None):
     """Complete synthetic custody/cash/valuation state for allocator tests.
 
