@@ -95,6 +95,7 @@ import importlib.util
 import inspect
 import itertools
 import json
+import reprlib
 import logging
 import math
 import os
@@ -384,7 +385,19 @@ def sha256_hex(data: bytes) -> str:
 _ONE_SHOT_BYTES = 512 * 1024
 _STR_SLICE = 32 * 1024
 _LIST_SLICE = 1024
+_MAX_STREAM_DEPTH = 64                # nesting through which large containers are streamed member by member
 _BYTES_SLICE = 48 * 1024        # a multiple of 3: base64 slices join without padding in between
+
+
+def _scalar_cost(v: Any) -> int:
+    """A non-container value's estimated encoding cost: an integer by its digit count, a Decimal by the digits
+    its memory can hold (its text and JSON form), anything else a small constant. Read without conversion."""
+    tv = type(v)
+    if tv is int:
+        return 16 + 2 * ((int.bit_length(v) * 30103) // 100000 + 1)
+    if tv is Decimal:
+        return 64 + 6 * sys.getsizeof(v)
+    return 32
 
 
 def _text_cost(v: str) -> int:
@@ -451,7 +464,7 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
             total += 64 + 40 + 2 + len(v) + 56 + 8 * len(v) + 48 * len(v)
             members = v
         else:
-            total += 32
+            total += _scalar_cost(v)
             members = ()
         if total > limit:
             return False                # decided by the container's own size: its members are never visited
@@ -459,8 +472,10 @@ def _fits(value: Any, limit: int = _ONE_SHOT_BYTES) -> bool:
             tx = type(x)
             if tx is str:
                 total += _text_cost(x)
-            elif tx is int or tx is float or tx is bool or x is None:
+            elif tx is float or tx is bool or x is None:
                 total += 16
+            elif tx is int:
+                total += _scalar_cost(x)
             else:
                 total += 8              # a pending member's slot: the stack can never outgrow the limit
                 push(x)
@@ -486,12 +501,16 @@ def _canonical_iter(value: Any, depth: int = 0, memo: Optional[Dict[int, bool]] 
         yield b'"'
         return
     small = True
-    if depth < MAX_ENCODE_DEPTH and isinstance(value, (dict, list, tuple)):
+    if isinstance(value, (dict, list, tuple)):
+        # the size check continues at every depth (a deep subtree is never serialized whole unchecked, M1);
+        # past _MAX_STREAM_DEPTH a container too large for one call is refused
         if memo is None:
             memo = {}
         small = memo.get(id(value))
         if small is None:
             small = memo[id(value)] = _fits(value)
+        if not small and depth >= _MAX_STREAM_DEPTH:
+            raise ValueError("canonical depth")
     if not small:
         if isinstance(value, dict) and all(type(k) is str for k in value):
             yield b"{"
@@ -1532,8 +1551,16 @@ def _row_symbol(row: Any) -> str:
         if not _type_in(type(v), (str, int, float, bool)):
             continue                    # any other value is never converted (its methods could run)
         if v:
-            return str(v).strip().upper()[:64]
+            return _symbol_text(v)[:64]     # bounded: a long text is never stripped or upper-cased whole (M1)
     return ""
+
+
+def _symbol_form(x: Any) -> str:
+    """A symbol named by a caller, as a bounded name (_symbol_text, cut to 64 characters): None and empty or
+    false scalars name nothing; no value is converted whole or through application code (M1)."""
+    if x is None or (_type_in(type(x), (str, int, float, bool)) and not x):
+        return ""
+    return _symbol_text(x)[:64]
 
 
 def _patch_summary(patch: Any) -> Dict[str, Any]:
@@ -1966,6 +1993,14 @@ def ambiguous_maps(payload: Any, is_meta: Any, is_token: Any, _depth: int = 0) -
 
 
 _SUPPLY_EXEMPT = frozenset({"last_updated_utc", "last_updated_riyadh"})
+_MAX_TIMESTAMP_TEXT = 64
+
+
+def _scalar_timestamp(v: Any) -> bool:
+    """A value the timestamp exemptions may skip: None, or exact text of at most _MAX_TIMESTAMP_TEXT characters
+    (the engine's own ISO stamps). Any other value under a timestamp name (a mapping, a list, a long text) is
+    content like any other field: production can read it (nested values, aliases), so it is never skipped."""
+    return v is None or (type(v) is str and str.__len__(v) <= _MAX_TIMESTAMP_TEXT)
 _DENIED = frozenset((-1,))          # a lineage no serve has: never admissible (denied or truncated provenance)
 
 
@@ -2277,26 +2312,33 @@ class _ContentView(Mapping):
     def __init__(self, row: Mapping[str, Any], exclude: frozenset = frozenset()) -> None:
         self.plain = type(row) is dict          # any other row type is never read (its methods may lie)
         self._row = row if self.plain else {}
-        self._skip = _SUPPLY_EXEMPT | exclude if exclude else _SUPPLY_EXEMPT
-        # exclusions counted by iterating the row's own keys (exact text only): no lookup into the row, so no
-        # application key's __eq__ or __hash__ runs
-        self._n = len(self._row) - sum(1 for k in self._row if type(k) is str and k in self._skip)
+        self._skip = exclude
+        # exclusions counted by iterating the row's own entries (exact text keys only): no lookup into the row,
+        # so no application key's __eq__ or __hash__ runs
+        self._n = len(self._row) - sum(1 for k, v in self._row.items() if self._skips(k, v))
+
+    def _skips(self, k: Any, v: Any) -> bool:
+        """An excluded name, or a timestamp name holding a scalar timestamp (_scalar_timestamp): a timestamp
+        name holding anything else is content. A key that is not exact text is never hashed against a set."""
+        if type(k) is not str:
+            return False
+        return k in self._skip or (k in _SUPPLY_EXEMPT and _scalar_timestamp(v))
 
     def __getitem__(self, key: Any) -> Any:
-        if key in self._skip:
+        value = self._row[key]
+        if self._skips(key, value):
             raise KeyError(key)
-        return self._row[key]
+        return value
 
     def __iter__(self) -> Any:
-        # a key that is not exact text is never hashed against the skip set (its __hash__ is application code)
-        return (k for k in self._row if type(k) is not str or k not in self._skip)
+        return (k for k, v in self._row.items() if not self._skips(k, v))
 
     def items(self) -> Any:
         """The row's own entries in order, read once (no key is looked up again, so none is hashed)."""
-        return ((k, v) for k, v in self._row.items() if type(k) is not str or k not in self._skip)
+        return ((k, v) for k, v in self._row.items() if not self._skips(k, v))
 
     def values(self) -> Any:
-        return (v for k, v in self._row.items() if type(k) is not str or k not in self._skip)
+        return (v for k, v in self._row.items() if not self._skips(k, v))
 
     def __len__(self) -> int:
         return self._n
@@ -2718,7 +2760,7 @@ class Collector:
     def limit_attempt(self, attempt: int, symbols: Any) -> None:
         """The attempt's result supplied only these symbols (a per-symbol call, or the rows a batch returned):
         what it served for any other symbol is not evidence."""
-        forms = {str(x or "").strip().upper()[:64] for x in (symbols or ())}
+        forms = {_symbol_form(x) for x in (symbols or ())}
         forms.discard("")
         with self._lock:
             if not self.closed:
@@ -2726,7 +2768,7 @@ class Collector:
 
     def mark_ambiguous(self, symbols: Any) -> None:
         """Several candidate rows named these symbols before a reduction kept one: never verifiable."""
-        forms = {str(x or "").strip().upper()[:64] for x in (symbols or ())}
+        forms = {_symbol_form(x) for x in (symbols or ())}
         forms.discard("")
         with self._lock:
             if not self.closed:
@@ -2967,7 +3009,7 @@ class Collector:
     def discard_symbol(self, attempt: int, symbol: Any) -> None:
         """The attempt's result was kept, but not for this symbol: the published row did not take its score
         from what the attempt served, so nothing the attempt served for the symbol is evidence."""
-        sym = str(symbol or "").strip().upper()[:64]
+        sym = _symbol_form(symbol)
         with self._lock:
             if not self.closed and sym:
                 self.discarded_symbols.add((int(attempt), sym))
@@ -3522,7 +3564,8 @@ def _source_digest(row: Any, finishing: bool = False, without_clock: bool = Fals
         for k in dict.keys(row):           # insertion order: alias and nested-value selection depend on it
             if type(k) is not str:
                 return None
-            if k == _SETTLE_FLAG or (without_clock and k == _CACHE_CLOCK):
+            if k == _SETTLE_FLAG or (without_clock and k == _CACHE_CLOCK
+                                     and _scalar_timestamp(dict.__getitem__(row, k))):
                 continue
             for part in _guard_parts(k):
                 h.update(part)
@@ -4356,22 +4399,57 @@ def finish(result: Any, session: Session) -> Any:
 # --------------------------------------------------------------------------
 # Building the receipt
 # --------------------------------------------------------------------------
-def _parse_settlement(scoring_errors: Any, budget: Optional[List[int]] = None) -> Optional[Dict[str, Any]]:
-    if not isinstance(scoring_errors, str) or "scoring_settlement:" not in scoring_errors:
+_SETTLEMENT_MARK = "scoring_settlement:"
+MAX_SETTLEMENT_ALLOCATION = 2 * 1024 * 1024    # estimated decoded size of every settlement diagnostic of a receipt
+
+
+def _settlement_start(text: str) -> int:
+    """Where the engine's settlement diagnostic begins in a scoring_errors text: the marker at the start of the
+    text or right after the engine's own "; " separator (the engine appends each error that way). The marker
+    inside other text (a provider's error message quoting it) is not a diagnostic. -1 when there is none."""
+    pos = str.find(text, _SETTLEMENT_MARK)
+    while pos >= 0:
+        if pos == 0 or (pos >= 2 and str.__getitem__(text, slice(pos - 2, pos)) == "; "):
+            return pos + len(_SETTLEMENT_MARK)
+        pos = str.find(text, _SETTLEMENT_MARK, pos + 1)
+    return -1
+
+
+def _parse_settlement(scoring_errors: Any, budget: Optional[List[int]] = None,
+                      allocation: Optional[List[int]] = None) -> Optional[Dict[str, Any]]:
+    """The engine's settlement diagnostic in a scoring_errors text, parsed. Decoded only from a bounded slice
+    (MAX_SETTLEMENT_DIAGNOSTIC characters), and only after its estimated decoded size has been charged to the
+    receipt's shared `allocation` (M1, across every row): containers are never materialized past either bound.
+    Only a complete JSON object counts. A diagnostic that cannot be decoded within the slice, or whose decoded
+    form would pass the shared allocation, refuses the receipt as oversize; a short malformed one is a parse
+    error."""
+    if not isinstance(scoring_errors, str):
         return None
-    start = scoring_errors.index("scoring_settlement:") + len("scoring_settlement:")
+    start = _settlement_start(scoring_errors)
+    if start < 0:
+        return None
+    piece = str.lstrip(str.__getitem__(scoring_errors, slice(start, start + MAX_SETTLEMENT_DIAGNOSTIC)))
+    longer = str.__len__(scoring_errors) - start > MAX_SETTLEMENT_DIAGNOSTIC
+    # the decoded form's estimated size, before decoding: every container and member slot, and the text itself
+    cost = (96 * (str.count(piece, "{") + str.count(piece, "["))
+            + 40 * (str.count(piece, ",") + str.count(piece, ":")) + 2 * str.__len__(piece))
+    if allocation is not None:
+        if cost > allocation[0]:
+            raise ReceiptOversize("settlement")
+        allocation[0] -= cost
     try:
-        # decoded from a bounded slice (M1): the engine's own diagnostic is a few hundred characters. One that
-        # does not end within the slice is never decoded (its containers are never materialized): the receipt
-        # is refused as oversize, since it could not carry the diagnostic's parsed form within M3.
-        obj, _end = json.JSONDecoder().raw_decode(
-            str.lstrip(scoring_errors[start:start + MAX_SETTLEMENT_DIAGNOSTIC]))
+        obj, _end = json.JSONDecoder().raw_decode(piece)
+    except Exception:
+        if longer:
+            raise ReceiptOversize("settlement")
+        return {"parse_error": True}
+    if type(obj) is not dict:
+        return {"parse_error": True}        # only a complete object: a cut number or text is never recorded
+    try:
         return {"parsed": _plain_json(obj, budget)}
     except ReceiptOversize:
         raise
     except Exception:
-        if str.__len__(scoring_errors) - start > MAX_SETTLEMENT_DIAGNOSTIC:
-            raise ReceiptOversize("settlement")
         return {"parse_error": True}
 
 
@@ -4394,7 +4472,20 @@ def _plain_json(obj: Any, budget: Optional[List[int]] = None) -> Any:
     except ReceiptOversize:
         raise
     except Exception:
-        return str(obj)[:MAX_TEXT]
+        return _bounded_str(obj)
+
+
+def _bounded_str(obj: Any) -> str:
+    """str(obj) cut to MAX_TEXT, built whole only when its size is bounded (M1); otherwise a bounded repr."""
+    try:
+        if _fits(obj, 64 * 1024):
+            return str(obj)[:MAX_TEXT]
+        r = reprlib.Repr()
+        r.maxlevel, r.maxstring, r.maxother, r.maxlong = 4, MAX_TEXT, 200, 200
+        r.maxdict = r.maxlist = r.maxtuple = r.maxset = r.maxfrozenset = 20
+        return r.repr(obj)[:MAX_TEXT]
+    except Exception:
+        return "<" + _type_name(type(obj))[:60] + ">"
 
 
 _NON_SPACE = re.compile(r"\S")       # str.strip's whitespace (the same Unicode table), searched in place
@@ -4428,14 +4519,15 @@ def _warning_parts(value: Any) -> List[str]:
     return parts
 
 
-def _e3(row: Mapping[str, Any], budget: Optional[List[int]] = None) -> Dict[str, Any]:
+def _e3(row: Mapping[str, Any], budget: Optional[List[int]] = None,
+        allocation: Optional[List[int]] = None) -> Dict[str, Any]:
     out: Dict[str, Any] = {}
     for key in E3_FIELDS:
         if key in row:
             out[key] = _plain_json(row.get(key), budget)
     if "scoring_errors" in row:
         out["scoring_errors"] = _plain_json(row.get("scoring_errors"), budget)
-        settlement = _parse_settlement(row.get("scoring_errors"), budget)
+        settlement = _parse_settlement(row.get("scoring_errors"), budget, allocation)
         if settlement is not None:
             out["scoring_settlement"] = settlement
     if "warnings" in row:
@@ -4927,6 +5019,7 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
     conflict_rows = 0
     row_entries: List[Dict[str, Any]] = []
     e3_budget = [MAX_RECEIPT_BYTES]     # the rows' E3 fields together never exceed what one receipt may carry (M3)
+    settle_allocation = [MAX_SETTLEMENT_ALLOCATION]     # every row's decoded settlement diagnostic together (M1)
     with collector._lock:
         ambiguous_symbols = set(collector.ambiguous)
         unsupplied_symbols = set(collector.unsupplied)
@@ -4963,7 +5056,7 @@ def build_receipt(result: Any, session: Session) -> Dict[str, Any]:
         if conflicts:
             conflict_rows += 1
         row_entries.append({"ordinal": i, "symbol": sym, "cells_sha256": cells[i] if i < len(cells)
-                            else None, "e3": _e3(row, e3_budget), "classification": cls, "conflicts": conflicts,
+                            else None, "e3": _e3(row, e3_budget, settle_allocation), "classification": cls, "conflicts": conflicts,
                             "events": seqs, "evidence_seq": evidence_seq})
     secret_values = _secret_values()
     evidence = _evidence_block(collector, secret_values)

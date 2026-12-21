@@ -80,8 +80,14 @@ def test_large_decimal_is_never_converted():
 
 
 def test_settlement_diagnostic_is_decoded_from_a_bounded_slice():
-    ok = 'x;scoring_settlement:{"first_diff":[1,2]} tail'
+    ok = 'x; scoring_settlement:{"first_diff":[1,2]} tail'      # after the engine's own "; " separator
     assert pr._parse_settlement(ok) == {"parsed": {"first_diff": [1, 2]}}
+    # the marker inside other text (review of 77a7a7db) is not a diagnostic
+    assert pr._parse_settlement('provider_error:scoring_settlement:{"first_diff":[1]}') is None
+    assert pr._parse_settlement("scoring_settlement:12345") == {"parse_error": True}   # only a complete object
+    room = [10]
+    with pytest.raises(pr.ReceiptOversize):                     # the shared decoded-size budget across rows
+        pr._parse_settlement('scoring_settlement:{"first_diff":[1,2]}', None, room)
     assert pr._parse_settlement("scoring_settlement:{bad") == {"parse_error": True}
     long_tail = 'scoring_settlement:{"first_diff":[' + "{}," * 20000 + "{}]}"
     with pytest.raises(pr.ReceiptOversize):

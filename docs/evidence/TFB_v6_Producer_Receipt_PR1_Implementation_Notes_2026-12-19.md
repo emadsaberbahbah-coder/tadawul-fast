@@ -638,3 +638,20 @@ ChatGPT confirmed that CI on `1e8aa660` is green, including the 300-request M1 r
 Claude's `tests/test_v6_receipt_1e8aa660_regressions.py` (5 tests) covers the unit-level rules: guarded order, flag truth, exact tagged types, a large `Decimal` and the bounded diagnostic slice.
 
 No merge, deployment or activation follows from this revision.
+
+## 36. Revision after ChatGPT's review of `77a7a7db` (HOLD, six P1 findings), under ZQ-26
+
+Locally, M1 passed on `77a7a7db` (21 min). ChatGPT's regression file for this review was transferred unchanged and is added as `tests/test_v6_receipt_review_77a7a7db.py` (SHA-256 `189edfaa…95f3b`, 48 tests). On `77a7a7db`, 16 of the 48 cases failed; all 48 pass on this head. Each fix was written independently of ChatGPT's experimental patch.
+
+| # | Finding (ZQ-26 class) | Change |
+|---|---|---|
+| 1 | P1-1: the timestamp exemptions skipped any value under `last_updated_utc` / `last_updated_riyadh`. A mapping there can supply a published market cap (C) | `_scalar_timestamp` limits both exemptions to None or exact text of at most 64 characters. These are the supply content view (`_ContentView`) and the cache-write clock allowance. Any other value under a timestamp name is content and is guarded and digested like any other field |
+| 2 | P1-2: the settlement marker inside a provider's error text cost a valid row its receipt (legitimate loss) | `_settlement_start` recognizes a diagnostic only at the start of `scoring_errors` or right after the engine's own `"; "` separator |
+| 3 | P1-3: diagnostics that each fit the per-diagnostic limit could together exceed M1. A cut value could also be recorded (C) | Before decoding, each diagnostic's decoded size is estimated from its bounded slice (containers, member slots and text, counted in place) and charged to one shared `MAX_SETTLEMENT_ALLOCATION` (2 MiB) budget per receipt. A diagnostic past it refuses the receipt as oversize. Only a complete JSON object is recorded; anything else is a parse error. The 16,384-character slice stays as a secondary bound |
+| 4 | P1-4: the size estimator undercounted large integers and Decimals (M1) | `_fits` charges an integer by its digit count (`int.bit_length`) and a Decimal by the digits its memory holds (`sys.getsizeof`), without converting either. A large aggregate is therefore streamed member by member |
+| 5 | P1-5: below depth 16, `_canonical_iter` serialized a whole subtree unchecked (M1) | The size check continues at every depth. Past `_MAX_STREAM_DEPTH` (64), a container too large for one call is refused. `_plain_json`'s fallback text is built whole only when the value is bounded; otherwise it uses a bounded repr |
+| 6 | P1-6: symbol normalization stripped and upper-cased a whole text before cutting it (M1) | `_row_symbol` uses the bounded `_symbol_text`. `limit_attempt`, `mark_ambiguous` and `discard_symbol` use `_symbol_form`, the same bounded path |
+
+Claude's `tests/test_v6_receipt_1e8aa660_regressions.py` adds unit checks for the diagnostic boundary, the complete-object rule and the shared allocation.
+
+No merge, deployment or activation follows from this revision.
