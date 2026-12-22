@@ -2,7 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.215 (2026-12-22) -- STUDY X: THE STOCK RULES ON AN EXPLICIT PROXY UNIVERSE
+# VERSION 1.1.216 (2026-12-22) -- PAPER RECOMMENDATIONS: PROVEN CAPTURES, A FROZEN UNIVERSE AND A REHEARSAL
+#
+# v1.1.216: run tests/test_paper_forward_130.py (scripts/paper_recommendations.py 1.3.0) with
+# the other paper suites. Offline: BigQuery's answers are stand-ins. No other step changes.
+#
+# v1.1.215 (2026-12-22) -- STUDY X: THE STOCK RULES ON AN EXPLICIT PROXY UNIVERSE
 #
 # v1.1.215: the contract job, which is short, gets one more step: the suites of study X
 # (tests/test_research_joint.py and tests/test_research_exploratory*.py: the arithmetic,
@@ -2378,6 +2383,7 @@ jobs:
             tests/test_track_a_recheck_f7906a4a.py \
             tests/test_track_a_completion_c58.py \
             tests/test_paper_bench_frozen_halt.py \
+            tests/test_paper_forward_130.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \

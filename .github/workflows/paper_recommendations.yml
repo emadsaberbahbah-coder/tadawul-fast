@@ -1,6 +1,11 @@
 # =============================================================================
 # 📌 Paper Recommendations — every buy the page gives, held four weeks
 # =============================================================================
+# VERSION 1.3.0 (2026-12-22) -- ChatGPT's readiness ruling of 22 Dec: captures must be
+#       proven finished before the entry open, a lost capture leaves its week
+#       unverified, the eligible universe is frozen with the roster, the forward
+#       trial (from 2026-12-31) has its own book and figures, and a rehearsal
+#       of the whole write path on tables of its own. Recording OFF.
 # VERSION 1.2.3 (2026-12-18) -- a frozen benchmark return contradicted by a
 #       later verified halt is flagged and withdrawn. Recording OFF.
 # VERSION 1.2.2 (2026-12-18) -- ChatGPT's recheck of 8b4b15e3 and its candidate
@@ -31,14 +36,19 @@
 #       writes nothing to the workbook, changes no page, gate, plan or order,
 #       and nothing live reads what it writes. The log and the artifact hold
 #       counts only (no symbol, no membership digest).
-# WRITES (only when armed): one row a run to paper_rec_runs and the
-#       recommendations as they stood to paper_rec_episodes (both append only).
+# WRITES (only when armed): one row a run to paper_rec_runs, the
+#       recommendations as they stood to paper_rec_episodes, and each week's
+#       eligible names once to paper_rec_universe (all append only).
 # SCHEDULE: Tuesday to Saturday at 07:37 UTC, after the deep set's bars
-#       (06:02 UTC) have the previous session.
+#       (06:02 UTC) have the previous session; and Monday and Tuesday at
+#       16:37 UTC, after the entry open, so that a week's roster is recorded
+#       before that night's archive run can replace the day's partition.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User.
-# GATES: TFB_PAPER_RECS=off stops it; TFB_PAPER_RECS_WRITE=on (default off)
-#       lets a scheduled run, or a dispatch with write=true, record the run.
+# GATES: TFB_PAPER_RECS=off stops it. TFB_PAPER_RECS_WRITE is the owner's switch
+#       (default off; any other word is off): "on" lets a scheduled run, or a
+#       dispatch with write=true, record the run; "rehearse" makes the same run
+#       rehearse on paper_rec_rehearsal_* and never touch the real tables.
 # =============================================================================
 name: 📌 Paper Recommendations
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
@@ -46,10 +56,11 @@ run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch,
 on:
   schedule:
     - cron: "37 7 * * 2-6"
+    - cron: "37 16 * * 1,2"
   workflow_dispatch:
     inputs:
       write:
-        description: "Record the run in BigQuery? Only when TFB_PAPER_RECS_WRITE is on (default: no — the report is kept as an artifact only)"
+        description: "Record the run in BigQuery? Only when TFB_PAPER_RECS_WRITE is on, or rehearse it when it is 'rehearse' (default: no — the report is kept as an artifact only)"
         required: false
         default: false
         type: boolean
@@ -104,12 +115,12 @@ jobs:
           INPUT_WRITE: ${{ github.event.inputs.write }}
         run: |
           ARGS=(--out paper_recommendations.json --universe)
-          if [[ "${TFB_PAPER_RECS_WRITE}" == "on" ]]; then
+          if [[ "${TFB_PAPER_RECS_WRITE}" == "on" || "${TFB_PAPER_RECS_WRITE}" == "rehearse" ]]; then
             if [[ "${EVENT_NAME}" == "schedule" || "${INPUT_WRITE}" == "true" ]]; then
-              ARGS+=(--write)
+              if [[ "${TFB_PAPER_RECS_WRITE}" == "on" ]]; then ARGS+=(--write); else ARGS+=(--rehearse); fi
             fi
           elif [[ "${INPUT_WRITE}" == "true" ]]; then
-            echo "write=true asked, but TFB_PAPER_RECS_WRITE is not 'on': nothing is recorded"
+            echo "write=true asked, but TFB_PAPER_RECS_WRITE is neither 'on' nor 'rehearse': nothing is recorded"
           fi
           set +e
           python scripts/paper_recommendations.py "${ARGS[@]}" 2>&1 | tee paper_recommendations.log

@@ -117,7 +117,7 @@ def test_pr3_membership():
     lab2 = {**lab, (GM, later): []}
     frozen = pr.frozen_membership(rows[:1])
     fr = pr.memberships(FORMS[:1], CAL, caps2, lab2, LATE, frozen)
-    assert fr[0]["names"] == rows[0]["names"] and fr[0]["flags"] == ["capture_changed"]
+    assert fr[0]["names"] == rows[0]["names"] and fr[0]["flags"] == ["capture_changed", "capture_unverified"]
     gone = pr.memberships(FORMS[:1], CAL, {}, {}, LATE, frozen)          # the capture vanished: the roster stays
     assert gone[0]["names"] == rows[0]["names"] and "capture_missing" in gone[0]["flags"]
     unfrozen = pr.memberships(FORMS[:1], CAL, caps2, lab2, LATE)
@@ -342,7 +342,7 @@ def test_pr10_workflow_pin_ci():
     run = wf.split("📌 Run", 1)[1]
     assert "ARGS=(--out paper_recommendations.json --universe)" in run       # no --write by default, scheduled or not
     pins = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("paper_recommendations", "1.2.3", "paper recommendations")' in pins and pr.__version__ == "1.2.3"
+    assert '("paper_recommendations", "1.3.0", "paper recommendations")' in pins and pr.__version__ == "1.3.0"
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert ci.count("tests/test_paper_recommendations.py \\") == 1
     for suite in ("test_paper_recommendations_review.py", "test_paper_lifecycle_45b.py",

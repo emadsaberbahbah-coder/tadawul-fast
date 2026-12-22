@@ -272,3 +272,41 @@ A carried SPY or RSP return can lose its basis later. If a source now shows a ve
 The halted date is then kept in the episode's private, dated evidence, so a later clean bar cannot bring the return back. The stock's own result and the other benchmark are unchanged. A halt that does not fall on an endpoint changes nothing.
 
 Tests are in `tests/test_paper_bench_frozen_halt.py`: 4 tests, of which 2 fail on 1.2.2. All 166 paper and portfolio tests pass. Recording stays off.
+
+## 1.3.0: what had to exist before recording is switched on
+
+On 22 Dec 2026 ChatGPT ruled 1.2.3 "NOT READY" for recording, then accepted the design below with changes. Recording is still off.
+
+**Proof that a page was read before the open.**
+- `captured_at` is stamped before the page is read, so it proves nothing about the end of the read.
+- A replay now reads the last write of the capture's daily partition from `INFORMATION_SCHEMA.PARTITIONS`.
+- A forward week needs the row that the archive job appends when its load is done (`capture_completions`, `archive_to_bigquery` 1.4.0). The stored page must still have that row's count and digest.
+- A capture finished at or after the open is dropped before the completeness median is taken. In ChatGPT's case, a late capture of 50 rows would have pulled the median from 950 to 900 and let a 900-row capture through.
+
+**Lost captures.** A second archive run on the same UTC day replaces that day's partition. If the page to use was replaced, or may have been, the week is `unverified` for good: no roster and no episode. An older capture never takes its place.
+
+**Frozen universe.** The eligible names of a week are written once to `paper_rec_universe` by the run that freezes its roster, and read back. Ranks use those names only. On the real archive the new query gives 3,685 names for 30 Oct, as before.
+
+**Forward trial.**
+- `FORWARD_START` is 2026-12-31. That week closes on 31 Dec at 21:00 UTC, enters on 4 Jan 2027 and exits on 1 Feb.
+- A week counts as forward only if a run had been recorded before its close. Otherwise it is a replay, flagged `not_prospective`.
+- The forward trial has its own book, and the report never adds replay and forward figures together.
+
+**Rehearsal.** The owner's Variable `TFB_PAPER_RECS_WRITE` has a new word, `rehearse`. The run then uses three tables of its own (`paper_rec_rehearsal_*`):
+- Pass 1 starts from nothing and must record a new run with at least one episode, read back.
+- Pass 2 has the same clock and the same archive answers. It must restore pass 1's run, give the same digests and write nothing.
+- An earlier rehearsal does not count. A query or a load that names a real paper table stops the run.
+
+**Schedule.** Two more runs, on Monday and Tuesday at 16:37 UTC, record a week's roster after the open and before that night's archive run.
+
+**The replay had no look-ahead.** For the eight weeks from 30 Oct to 18 Dec, all 48 captures between the close and the open finished 3 to 107 seconds after their stamp. The latest one finished 3.8 hours before its open, and no partition was written after its open.
+
+**Known limit.** If the archive cannot write a completion row and the page is then replaced on the same day, nothing shows that a page was lost. The archive prints a warning when that row fails.
+
+**Tests.** `tests/test_paper_forward_130.py` (24 tests). Two lines of `tests/test_paper_recommendations.py` changed: the version pin, and one expected flag list, because a roster without completion evidence is now flagged. ChatGPT's own suites are unchanged and pass.
+
+**Order of steps**
+1. Merge.
+2. The owner sets `TFB_PAPER_RECS_WRITE` = `rehearse` at https://github.com/emadsaberbahbah-coder/tadawul-fast/settings/variables/actions.
+3. The next scheduled run rehearses and prints `REHEARSAL PASSED` or `REHEARSAL FAILED`.
+4. After a pass and ChatGPT's approval, the owner sets the value to `on`, before 31 Dec 21:00 UTC.
