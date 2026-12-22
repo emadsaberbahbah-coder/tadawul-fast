@@ -32,7 +32,7 @@ Date: 22 Dec 2026. The owner asked on 22 Dec at 10:20 that the system choose by 
 
 **Gate.** Off. It runs by hand, and only after the owner sets the repository Variable `TFB_PUBLISHED_RULES_COVERAGE=on`. Nothing live reads any of it.
 
-**Checks.** `tests/test_research_sec_sets.py`: 89, offline, on invented companies. `tests/test_published_rules_coverage_registry.py`: 5. The reader took 23 seconds and 1.5 GB for a made-up quarter of 2.7 million facts.
+**Checks.** `tests/test_research_sec_sets.py`: 96, offline, on invented companies. `tests/test_published_rules_coverage_registry.py`: 5. The reader took 23 seconds and 1.5 GB for a made-up quarter of 2.7 million facts.
 
 **ChatGPT's review of 6f72ccfc (HOLD, six findings and two smaller ones).** Each has its case as a test: the empty first quarter of 2009 as the SEC documents it; the bulk file before all quarters; a failed answer read as "no table", a file recorded twice, rows that do not add up; a renamed column, a broken or doubled member, a history with fewer filings than it says; a statement value that depended on the order of the file; 8-K covers, filers that only their history names, an owner without a readable number; a dry run of everything; the limit after a missing quarter.
 
@@ -41,6 +41,8 @@ Date: 22 Dec 2026. The owner asked on 22 Dec at 10:20 that the system choose by 
 **ChatGPT's review of fad84a5e (HOLD for recording, three findings).** Each has its case as a test: `02` and `2` are one place, and `00` and `0` quarters one period; the lists of a filing history must be lists of words, and its counts whole numbers; a record belongs to the load that is named after its set, its quarter and its file, and the issuers come from the loads of the 143 files alone. The run also says how long it took and how much memory it used.
 
 **ChatGPT's review of 954024ec (HOLD, one finding and a smaller one).** Each has its case as a test: a space behind `10-K` lost seven of eight facts in silence. A form, a statement, an accession number or another word that decides is refused when there is a space around it or when it is written another way. The list of a history's parts must be there and be a list.
+
+**ChatGPT's review of fd97a7f0 (HOLD, one finding).** Its case is a test for every table: an accession number without its first digit matched nothing, and its rows were lost in silence. Every row of every table must now have a whole accession number, and one that the file's own list of filings has.
 
 **First run.** Approved by ChatGPT for one run that writes nothing, once this is on `main`. Its counts, refused files, issuers, time and memory are reviewed before anything is recorded.
 

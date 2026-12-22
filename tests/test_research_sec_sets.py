@@ -232,7 +232,7 @@ def test_c4_a_form_names_its_issuer_symbol_and_titles(lake, head, where):
     ("sub", "\t10-K\t", "\t10-K \t", "a form with a space around it"), ("sub", "\t10-K\t", "\t10-k\t", "a form that is written another way"),
     ("sub", A, A + " ", "a adsh with a space around it"),
     ("pre", "\tBS\t", "\tBS \t", "a stmt with a space around it"), ("pre", "\tBS\t", "\tbs\t", "a statement that is written another way"),
-    ("num", "\tUSD\t\t\t1000", "\tUSD\t\t \t1000", "a coreg with a space around it"), ("num", "\tAssets\t", "\tAssets \t", "a tag with a space around it"), ("sub", A, "x", "or an accession number")])
+    ("num", "\tUSD\t\t\t1000", "\tUSD\t\t \t1000", "a coreg with a space around it"), ("num", "\tAssets\t", "\tAssets \t", "a tag with a space around it"), ("sub", A, "x", "an accession number that is none")])
 def test_c4_a_word_in_another_spelling_is_not_passed_over(lake, capsys, name, old, new, why):
     """Of the review of 954024ec: a space behind 10-K, and eight facts were one."""
     text = zipfile.ZipFile(io.BytesIO(fsds())).read(f"{name}.txt").decode()
@@ -243,12 +243,25 @@ def test_c4_a_word_in_another_spelling_is_not_passed_over(lake, capsys, name, ol
 def test_c4_what_a_form_leaves_unclear_is_kept_as_it_is(lake):
     """P1-6: an owner without a readable number is an owner; an original's date that no calendar has stays as filed."""
     form = {"ACCESSION_NUMBER": "0000900009-12-000003", "FILING_DATE": "01-MAR-2012", "DOCUMENT_TYPE": "4/A", "ISSUERCIK": "0000900003", "DATE_OF_ORIG_SUB": "31-FEB-2012"}
-    owned = [{"ACCESSION_NUMBER": a, "RPTOWNERCIK": o} for a, o in (("0000900009-12-000003", "0000910001"), ("0000900009-12-000003", "91000I"), ("0000900009-12-000009", "0000910004"))]
+    owned = [{"ACCESSION_NUMBER": a, "RPTOWNERCIK": o} for a, o in (("0000900009-12-000003", "0000910001"), ("0000900009-12-000003", "91000I"))]
     assert run(Sec({OLD: form345(more=[form], owned=owned)}), "--sets", "form345", "--write") == 0
     got = lake["research_sec_symbols"][2]
     assert (got["owners"], got["owners_unclear"], got["original"], got["original_as_filed"]) == ('[910001,"91000I"]', 1, None, "31-FEB-2012")
     told = json.loads(lake["research_sec_files"][0]["members"])["SUBMISSION.tsv"]
-    assert (told["without_an_owner"], told["rows_of_no_form"]) == (2, 1)
+    assert told["without_an_owner"] == 2
+
+
+@pytest.mark.parametrize("member,column", [("sub.txt", "adsh"), ("num.txt", "adsh"), ("pre.txt", "adsh"), ("SUBMISSION.tsv", "ACCESSION_NUMBER"), ("REPORTINGOWNER.tsv", "ACCESSION_NUMBER"),
+                                           ("NONDERIV_TRANS.tsv", "ACCESSION_NUMBER"), ("NONDERIV_HOLDING.tsv", "ACCESSION_NUMBER")])
+def test_c4_every_row_belongs_to_a_filing_of_its_file(lake, capsys, member, column):
+    """Of the review of fd97a7f0: without its first digit the number of one table matched nothing, and the file was recorded all the same."""
+    kind, where, body = ("fsds", FSDS, fsds()) if member.endswith(".txt") else ("form345", OLD, form345())
+    parts = {n: zipfile.ZipFile(io.BytesIO(body)).read(n).decode() for n in zipfile.ZipFile(io.BytesIO(body)).namelist()}
+    head, first, *rest = parts[member].split("\n")
+    was = first.split("\t")[head.split("\t").index(column)]
+    for new, why in ((was[1:], "an accession number that is none"), (was.replace("-12-", "-13-"), "does not have" if member not in ("sub.txt", "SUBMISSION.tsv") else "does not have")):
+        got = packed({**parts, member: "\n".join([head, first.replace(was, new, 1), *rest])})
+        assert run(Sec({where: got}), "--sets", kind, "--write") == 1 and why in capsys.readouterr().out and "research_sec_files" not in lake
 
 
 @pytest.mark.parametrize("head", [FORM + ["SOMETHING"], FORM[:-1], FORM[:-1] + ["REMARK"], FORM + ["AFF10B5ONE", "MORE"], [h for h in FORM if h != "ISSUERCIK"] + ["X"], FORM[:-1] + ["ISSUERCIK"]])
