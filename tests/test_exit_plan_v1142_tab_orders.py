@@ -84,15 +84,15 @@ def test_t5_the_switch(monkeypatch):
 
 
 def test_t6_version_workflow_and_pin():
-    assert ep.__version__ == "1.14.2"
+    assert ep.__version__ in ("1.14.2", "1.15.0")
     doc = ep.__doc__ or ""
-    assert "VERSION 1.14.2 (2026-12-17)" in doc and "[TAB-ORDERS-CAPTURE]" in doc and "TFB_EXIT_TAB_ORDERS" in doc
+    assert "1.14.2 (17 Dec 2026)" in doc and "[TAB-ORDERS-CAPTURE]" in doc and "TFB_EXIT_TAB_ORDERS" in doc
     wf = (ROOT / ".github" / "workflows" / "exit_plan.yml").read_text(encoding="utf-8")
     assert "VERSION 1.14.2 (2026-12-17)" in wf and "Rollback: TFB_EXIT_TAB_ORDERS=legacy" in wf
     assert "TFB_EXIT_TAB_ORDERS: ${{ vars.TFB_EXIT_TAB_ORDERS || 'capture' }}" in wf
     yaml.safe_load(wf)
     vd = (ROOT / "scripts" / "verify_deployment.py").read_text(encoding="utf-8")
-    assert '("exit_plan", "1.14.2", "exit plan")' in vd
+    assert '("exit_plan", "%s", "exit plan")' % ep.__version__ in vd
     ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8")
     assert "tests/test_exit_plan_v1142_tab_orders.py" in ci
 

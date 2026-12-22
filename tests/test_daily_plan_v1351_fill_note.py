@@ -245,13 +245,13 @@ def test_n6_the_setting(monkeypatch, value, want):
 
 def test_n6_version_workflow_pins_and_lane():
     doc = dp.__doc__ or ""
-    assert dp.__version__ == "1.35.2" and "1.35.1 (2026-12-13): A PICK BOUGHT AFTER ITS PLAN DAY'S LAST RUN" in doc
+    assert dp.__version__ in ("1.35.2", "1.36.0") and "1.35.1 (2026-12-13): A PICK BOUGHT AFTER ITS PLAN DAY'S LAST RUN" in doc
     assert "[FILL-NOTE]" in doc and "TFB_PLAN_FILL_NOTE" in doc and "1.35.0 (2026-12-08): THE UPSIDE TRIAL" in doc
     raw = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
     assert "# VERSION 1.33.0 (2026-12-13)" in raw and "# VERSION 1.32.0 (2026-12-08)" in raw
     assert "TFB_PLAN_FILL_NOTE: ${{ vars.TFB_PLAN_FILL_NOTE || 'on' }}" in raw
     yaml.safe_load(raw)
-    assert '("daily_plan", "1.35.2", "daily plan")' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    assert '("daily_plan", "%s", "daily plan")' % dp.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     ci = (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     assert re.search(r"\n\s+tests/test_daily_plan_v1351_fill_note\.py \\\n", ci)
     # the other readers of the plan ledger read its first 28 columns and are not touched

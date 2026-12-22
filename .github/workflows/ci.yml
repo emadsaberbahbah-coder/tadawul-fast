@@ -2,6 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.225 (2026-12-23) -- ONE EXCHANGE CALENDAR FOR THE PAGES
+#
+# v1.1.225: run tests/test_us_sessions.py (NEW scripts/us_sessions.py 1.0.0; daily_plan 1.36.0, exit_plan 1.15.0,
+# consistency_check 1.7.0,
+# today_action_plan 1.19.1) with the action plan's suites. No other step changes.
+#
 # VERSION 1.1.224 (2026-12-23) -- A NEW BUY IS ON PAPER, ON EVERY PAGE
 #
 # v1.1.224: run tests/test_tap_v1190_paper_mode.py with the action plan's suites (scripts/today_action_plan.py 1.19.0
@@ -2509,6 +2515,7 @@ jobs:
             tests/test_tap_v1180_agree.py \
             tests/test_tap_v1181_closed_market.py \
             tests/test_tap_v1190_paper_mode.py \
+            tests/test_us_sessions.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \

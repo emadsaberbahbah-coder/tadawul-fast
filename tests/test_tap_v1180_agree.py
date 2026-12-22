@@ -385,7 +385,7 @@ def test_a5_the_log_carries_counts_only(capsys):
 # ----------------------------------------------------------------------------- A6
 def test_a6_version_header_pins_workflow_and_lane():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.18.0", "1.18.1", "1.19.0") and "v1.18.0 (2026-12-22)" in doc and "1.18.0: [AGREE]" in doc
+    assert tap.__version__ in ("1.18.0", "1.18.1", "1.19.0", "1.19.1") and "v1.18.0 (2026-12-22)" in doc and "1.18.0: [AGREE]" in doc
     assert "v1.17.2 (2026-12-18)" in doc and "TFB_TAP_AGREE (on | off; 1.18.0)" in doc
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (
         ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
