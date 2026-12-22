@@ -1,6 +1,19 @@
 #!/usr/bin/env python3
 """Release one audited decision-feed cell from the final veto to EXECUTABLE.
 
+VERSION 1.6.0 (2026-12-23) -- THE LAST READ BEFORE THE WRITE IS TRIED AGAIN TOO.
+On 22 Dec at 12:14 and 12:53 UTC two accepted releases ended exit 3 "compare_and_set_read_failed": the read that
+compares the cell just before the write got the per-minute quota answer (HTTP 429). The first read of the run waits
+that answer out; this one did not, and the feed stayed held until 17:42 UTC.
+WHAT: when that read fails with a transient fault it is tried again under the same rule and waits as the first read
+(may_retry_read, read_retry_wait: a quota answer twice, 65 s each). Nothing was written, so nothing can have landed.
+Before each new try the run looks again: a production run in flight, or a probe that cannot say, defers as it does
+before the first try; a release whose window has ended meanwhile is refused (release_window_ended). The compared
+values stay those of the run's first read: a cell that changed while waiting is refused, never re-read as the new
+truth. Only this read: a write, its readback and a changed cell are never tried again. out gains 'write_read_retries'
+when it happened.
+ROLLBACK: git revert.
+
 VERSION 1.5.1 (2026-12-12) -- A READ THAT GETS NO ANSWER IS TRIED TWICE MORE, WITH LONGER WAITS.
 Run 48868573911 (11 Dec 20:25 UTC, the release dispatched one minute after the
 evening sync ended) finished exit 3 "layout_fault": "TimeoutError: The read
@@ -398,7 +411,7 @@ from core.secret_redaction import safe_error_text  # noqa: E402
 from scripts import audit_decision_surface_freshness as freshness  # noqa: E402
 from scripts import finalize_decision_publication as final  # noqa: E402
 
-SCRIPT_VERSION = "1.5.1"
+SCRIPT_VERSION = "1.6.0"
 # v1.4.1: one retry of the first key-block read on a transient fault.
 READ_RETRY_ENV = "TFB_RELEASE_READ_RETRY_S"
 READ_RETRY_DEFAULT_S = 5.0
@@ -1402,15 +1415,33 @@ async def run(sheet_id: str, source_run_id: Any, *, mode: str = "release", reade
             out["probe_error"] = error
         return _finish(out, 1, "deferred", "probe_unavailable" if error is not None else "production_run_in_flight")
     out["value"] = value
-    try:
-        publish_release(service, sheet_id, value, expected_slot=slot, expected_pair=pair, fin=fin)
-    except ReleaseConflict as exc:
-        out["publication_error"] = safe_error_text(exc)
-        return _finish(out, 3, "refused", getattr(exc, "reason", "compare_and_set_failed"))
-    except Exception as exc:  # noqa: BLE001 - the write may have landed
-        out["publication_error"] = safe_error_text(exc)
-        downgrade(source, "release_unconfirmed")
-        return _finish(out, 3, "release_unconfirmed", "release_unconfirmed")
+    tries = 0
+    while True:                                                     # v1.6.0: only the read before the write goes round again
+        try:
+            publish_release(service, sheet_id, value, expected_slot=slot, expected_pair=pair, fin=fin)
+            break
+        except ReleaseConflict as exc:
+            reason, fault = getattr(exc, "reason", "compare_and_set_failed"), exc.__cause__
+            if reason != "compare_and_set_read_failed" or fault is None or not may_retry_read(fault, tries):
+                out["publication_error"] = safe_error_text(exc)
+                return _finish(out, 3, "refused", reason)
+            tries += 1
+            out["write_read_retries"] = tries
+            wait = read_retry_wait(fault, tries)
+        except Exception as exc:  # noqa: BLE001 - the write may have landed
+            out["publication_error"] = safe_error_text(exc)
+            downgrade(source, "release_unconfirmed")
+            return _finish(out, 3, "release_unconfirmed", "release_unconfirmed")
+        await (settle_sleep or asyncio.sleep)(wait)
+        count, busy, error = _probe_inflight(probe)
+        out["in_flight"] = busy
+        if error is not None or count:
+            out["deferred"] = True
+            if error is not None:
+                out["probe_error"] = error
+            return _finish(out, 1, "deferred", "probe_unavailable" if error is not None else "production_run_in_flight")
+        if clock() >= window["expires"]:
+            return _finish(out, 3, "refused", "release_window_ended")
     out["released"] = out["feed_promoted"] = True
     out["display_pending_cockpit_refresh"] = True
     return _finish(out, 0, "released")
