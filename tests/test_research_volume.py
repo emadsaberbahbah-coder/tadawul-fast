@@ -682,8 +682,8 @@ def test_v10_switch_off(monkeypatch, tmp_path):
 # --------------------------------------------------------------------------- V11
 def test_v11_registry_pin_workflow_and_ci():
     assert re.fullmatch(r"[0-9a-f]{64}", rv.check_registry())
-    assert rv.__version__ == "1.2.0"
-    assert '("research_volume", "1.2.0", "research volume")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
+    assert rv.__version__ == "1.2.2"
+    assert '("research_volume", "1.2.2", "research volume")' in (ROOT / "scripts" / "verify_deployment.py").read_text()
     wf = (ROOT / ".github" / "workflows" / "research_volume.yml").read_text()
     assert "TFB_RESEARCH_VOLUME: ${{ vars.TFB_RESEARCH_VOLUME || 'on' }}" in wf
     assert "vars.TFB_RESEARCH_VOLUME_WRITE == 'on'" in wf and "contents: read" in wf and "contents: write" not in wf
@@ -786,6 +786,21 @@ def test_v12_a_verified_publication_is_marked_recorded(monkeypatch, tmp_path):
     assert runs[0]["eligibility_rows"] == 4 and runs[0]["splits_rows"] == 1
     assert runs[0]["eligibility_sha256"] == rv.rows_digest(arc.loads[1][1], rv.ELIG_FIELDS)
     assert runs[0]["bound_sha256"] == hashlib.sha256(runs[0]["bound"].encode()).hexdigest()
+
+
+def test_v12_the_identity_evidence_is_bound(monkeypatch, tmp_path):
+    """1.2.2: the report carries the digest of the mappings it was decided with, and the bound inputs that of the
+    identity publication's own bound text. A quarantine that moves to another code changes no count, but this digest."""
+    arc = world()
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    bound = json.loads(arc.loads[2][1][0]["bound"])
+    assert rc == 0 and rep["episodes_sha256"] == rv.rows_digest(arc.eps, rv.EPISODE_FIELDS)
+    assert bound["identity"]["bound_sha256"] == hashlib.sha256(json.dumps(arc.bound).encode()).hexdigest()
+    seen = {rep["episodes_sha256"]}
+    for k, field in enumerate(rv.EPISODE_FIELDS):
+        moved = [dict(e, **({field: "changed"} if i == 0 else {})) for i, e in enumerate(arc.eps)]
+        seen.add(rv.rows_digest(moved, rv.EPISODE_FIELDS))
+        assert len(seen) == k + 2, field
 
 
 def test_v12_a_jump_is_taken_on_the_complete_series():
