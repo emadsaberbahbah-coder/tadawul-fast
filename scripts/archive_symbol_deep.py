@@ -2,8 +2,17 @@
 # scripts/archive_symbol_deep.py
 """
 ================================================================================
-TFB Symbol Deep Data - v1.5.1 (program register C8, Phase 3)
+TFB Symbol Deep Data - v1.5.2 (program register C8, Phase 3)
 ================================================================================
+v1.5.2 (2026-12-22) - [NO-CLUSTER] A TABLE WITHOUT A CLUSTERING COLUMN CAN BE CREATED
+--------------------------------------------------------------------------------
+WHY: the first scheduled run of the EDGAR collector (21 Dec 2026) created three
+of its four tables and stopped at research_catalyst_runs. ensure_table sent
+"clustering": {"fields": []}, which BigQuery refuses. research_notices has one
+such table too and has not run yet. From 1.5.2 the clustering is sent only when
+there is a column. Every table that has one is created exactly as before; no
+table of this script is concerned. Rollback: revert this commit.
+--------------------------------------------------------------------------------
 v1.5.1 (2026-12-15) - [LIVE-CLOCK] THE OPEN-SESSION TEST USES THE TIME OF THE READ
 --------------------------------------------------------------------------------
 WHY (daily review of 15 Dec 2026): the bar of 14 Dec for the S&P 500 fund read
@@ -234,7 +243,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tupl
 
 import archive_market_series as ams  # same folder: the Yahoo reader and the BigQuery session
 
-__version__ = "1.5.1"
+__version__ = "1.5.2"
 
 BQ_API = "https://bigquery.googleapis.com/bigquery/v2"
 BQ_UPLOAD = "https://bigquery.googleapis.com/upload/bigquery/v2"
@@ -758,8 +767,10 @@ def ensure_table(session: Any, project: str, dataset: str, table: str,
         raise RuntimeError(f"table {table}: {ams._err(resp)}")
     body: Dict[str, Any] = {
         "tableReference": {"projectId": project, "datasetId": dataset, "tableId": table},
-        "schema": {"fields": schema}, "clustering": {"fields": cluster}, "description": desc,
+        "schema": {"fields": schema}, "description": desc,
     }
+    if cluster:                                            # v1.5.2: BigQuery refuses an empty clustering
+        body["clustering"] = {"fields": cluster}
     if part:
         body["timePartitioning"] = {"type": "DAY", "field": part}
     resp = session.post(base, json=body, timeout=60)
