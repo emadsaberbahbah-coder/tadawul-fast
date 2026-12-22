@@ -1,6 +1,6 @@
 """scripts/research_sec_sets.py 1.1.0 - the SEC's quarterly files, whole or not at all. Offline: the files are made here, the
 SEC's server and BigQuery are stood in for. Companies and symbols are invented. "P1-3" is a finding of ChatGPT's review of
-6f72ccfc, "S3" one of its review of 29882939, "U3" one of fad84a5e (all 22 Dec 2026)."""
+6f72ccfc, "S3" one of its review of 29882939, "U3" one of fad84a5e, "W3" one of 2ef281f7 (all 22 Dec 2026)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -154,7 +154,7 @@ def test_c1_a_quarter_is_kept_as_filed_and_recorded_last(lake, capsys):
     assert row["sha256"] == hashlib.sha256(body).hexdigest() and row["bytes_n"] == len(body) and row["quarter"] == "2012q1"
     text = zipfile.ZipFile(io.BytesIO(body)).read("sub.txt")
     told = json.loads(row["members"])
-    assert told["sub.txt"] == {"size": len(text), "crc": zlib.crc32(text), "header": "\t".join(SUB), "rows": 3, "filings_it_does_not_have": 0} and set(told) == {"sub.txt", "tag.txt", "num.txt", "pre.txt", "readme.htm"}
+    assert told["sub.txt"] == {"size": len(text), "crc": zlib.crc32(text), "header": "\t".join(SUB), "rows": 3, "filings_it_does_not_have": {}} and set(told) == {"sub.txt", "tag.txt", "num.txt", "pre.txt", "readme.htm"}
     assert json.loads(row["kept"]) == {t: len(v) for t, v in lake.items() if t != "research_sec_files"} and row["parser_version"] == x.PARSER
     assert {r["load_id"] for rows in lake.values() for r in rows} == {row["load_id"]}
     filings = {r["adsh"]: r for r in lake["research_sec_filings"]}
@@ -225,11 +225,11 @@ def loaded(lake, **over):
 
 
 def test_c3_a_key_with_two_values(lake, capsys):
-    """1.1.0, from the run of 22 Dec 2026: three quarters have one. The same number is one; another one is kept beside it."""
+    """1.1.0, from the run of 22 Dec 2026: four quarters have one. The same number is one; another one is kept beside it."""
     text = numbers()
     first = text.split("\n")[1]
     plain, _told = loaded(lake)
-    for again in (first, first.replace("1000.0000", "1000.00")):
+    for again in (first, first.replace("1000.0000", "1000.00"), first.replace("1000.0000", "1000")):
         got, told = loaded(lake, num=text + again + "\n")
         assert got == plain and (told["num.txt"]["values_twice_the_same"], told["num.txt"]["values_twice_and_different"]) == (1, 0)
     other = first.replace("\t0\tUSD", "\t00\tUSD").replace("1000.0000", "3210.0000")
@@ -241,45 +241,87 @@ def test_c3_a_key_with_two_values(lake, capsys):
     assert "values_twice_the_same 1, values_twice_and_different 1" in capsys.readouterr().out
 
 
-def test_c3_a_footnote_is_free_text(lake, capsys):
-    """1.1.0: sixteen quarters have a footnote with a tab in it. The nine fields before it have to be the documented ones, each of them."""
+@pytest.mark.parametrize("bad", ["1e3", "ABC", "NaN", "Infinity", "1,000.0000", "+1000.0000", "1000.", ".5", "1000.00000", "1" * 29, "-"])
+def test_c3_a_value_is_a_documented_number(lake, capsys, bad):
+    """W3: before two values are compared, in either order, and for a value that only a statement shows."""
+    text = numbers()
+    first, shown = text.split("\n")[1], next(r for r in text.split("\n") if "\tOwnLoanLine\t" in r)
+    for num in (text.replace(first, first + "\n" + first.replace("1000.0000", bad)), text.replace(first, first.replace("1000.0000", bad) + "\n" + first), text.replace(shown, shown.replace("6.0000", bad))):
+        lake.clear()
+        assert num != text and run(Sec({FSDS: fsds(num=num)}), "--sets", "fsds", "--write") == 1
+        assert "fsds 2012q1: NOT USED: a value that is no number as documented" in capsys.readouterr().out and "research_sec_files" not in lake
+
+
+LOAN = 'InvestmentIdentifier=ZQ Loans,\tFirst Lien 9%\t\tDue 2031;'
+
+
+def test_c3_a_field_in_quotation_marks(lake, capsys):
+    """1.1.0: fifteen quarters have rows with a tab inside a name of `segments`; the SEC's writer puts such a field in quotation marks. Read in
+    most of them: each can be read in one way only."""
     text = numbers()
     rows = text.split("\n")
     plain, _told = loaded(lake)
-    noted = rows[1] + "as of the end\tof the year\t\t12"
-    got, told = loaded(lake, num=text.replace(rows[1], noted))
-    assert got == plain and told["num.txt"]["footnotes_with_a_tab"] == 1 and told["num.txt"]["rows"] == len(rows) - 2
-    broken = rows[1] + "as of the end\nof the year\t3\n\n12"                                 # a line break, an empty line and a tab
-    got, told = loaded(lake, num=text.replace(rows[1], broken))
-    assert got == plain and told["num.txt"]["lines_inside_a_footnote"] == 3 and told["num.txt"]["rows"] == len(rows) - 2
-    assert "lines_inside_a_footnote 3" in capsys.readouterr().out
     cells = rows[1].split("\t")
-    for n, bad in ((1, "As\tsets"), (3, "2011\t1231"), (6, "Segments=Chi\tps;"), (6, "Seg\tments=Chips;"), (7, "Zq\tGuarantor"), (8, "one\t000.0000")):
-        torn = "\t".join([*cells[:n], bad, *cells[n + 1:]])
+    row = lambda **k: "\t".join(k.get(h, v) for h, v in zip(NUM, cells))  # noqa: E731
+    got, told = loaded(lake, num=text + row(segments=f'"{LOAN}"') + "\n" + row(segments=f'"{LOAN}"', footnote='"the ""ZQ"" note\twith a tab"') + "\n")
+    assert got == plain and told["num.txt"]["rows_with_a_quoted_field"] == 2 and told["num.txt"]["rows"] == len(rows)
+    assert "rows_with_a_quoted_field 2" in capsys.readouterr().out
+    got, told = loaded(lake, num=text + row(segments='"InvestmentIdentifier=ZQ; 9% = ""prime"" + 1%"') + "\n")              # a name may have any sign in it
+    assert got == plain and told["num.txt"]["rows_with_a_quoted_field"] == 1
+    got, told = loaded(lake, num=text + row(segments='"InvestmentIdentifier=ZQ Loans | First Lien;"') + "\n")             # marks round a name that has no tab any more
+    assert got == plain and told["num.txt"]["rows_with_a_quoted_field"] == 1
+    got, told = loaded(lake, num=text + row(coreg='"Zq\tGuarantor"', value="4321.0000") + "\n")                             # of another registrant, as before
+    assert got == plain and told["num.txt"]["rows_with_a_quoted_field"] == 1
+    share = next(r for r in rows if r.split("\t")[6] == "ClassOfStock=CommonClassA;")                  # the marks are the file's, not the name's
+    got, told = loaded(lake, num=text.replace(share, share.replace("ClassOfStock=CommonClassA;", '"ClassOfStock=Common""A"";"')))
+    assert [r[4] for r in got if r[5] == "60.0000" and r[4] and r[4].startswith("Class")] == ['ClassOfStock=Common"A";']
+    got, told = loaded(lake, num=text.replace(rows[1], row(footnote='"so-called ""assets"", as of the end"')))          # in the footnote alone
+    assert got == plain and told["num.txt"]["rows_with_a_quoted_field"] == 1
+    for bad in (row(value="1\t000.0000"), row(value="\t1000.0000"), row(coreg="Zq\tGuarantor"), row(footnote="as of the end\tof the year"), row(segments=LOAN),          # W1: no marks, no reading
+                rows[1] + rows[2], row(segments=f'"{LOAN}"') + rows[2], row(footnote="a") + "\t" + rows[2],                                # two rows in one
+                row(footnote="as of the end") + "\n" + rows[2][1:], row(footnote="as of the end\nof the year"), row(footnote='"as of the end\nof the year"'), "\t".join(cells[:9]),   # W2
+                row(segments=f'"{LOAN}'), row(segments=f'{LOAN}"'), row(segments=f'"{LOAN}" '), row(segments=f'"{LOAN[:30]}"{LOAN[30:]}"'), row(segments='ZqLoan=9" bar;'), row(segments=f'"{LOAN}"', footnote='so-called "assets"'), row(footnote='so-called "assets"'), row(footnote='"as of the end'),
+                row(footnote='"as of the end\n' + rows[2] + '"'),                                                                           # a whole row inside a footnote of two lines
+                row(value='"1\t000.0000"'), row(ddate='"2011\t1231"'), row(tag='"As\tsets"'), row(uom='"U\tSD"'), row(qtrs='"0\t0"'), row(adsh=f'"{A}\t"'), row(version='"us\tgaap"'),):
         lake.clear()
-        assert run(Sec({FSDS: fsds(num=text.replace(rows[1], torn))}), "--sets", "fsds", "--write") == 1 and "and not all in the footnote" in capsys.readouterr().out, bad
-    for bad in ("\t".join(cells[:9]), "of the year\t3"):                                       # too few fields; a line that goes on with no footnote
-        lake.clear()
-        assert run(Sec({FSDS: fsds(num=text.replace(rows[1], rows[1] + "\n" + bad))}), "--sets", "fsds", "--write") == 1 and "a row of num.txt has" in capsys.readouterr().out, bad
+        assert run(Sec({FSDS: fsds(num=text.replace(rows[1], bad))}), "--sets", "fsds", "--write") == 1 and lake == {}, bad
+        out = capsys.readouterr().out
+        assert "a row of num.txt" in out or "num.txt has an accession number that is none" in out, (bad, out)
 
 
 def test_c3_a_filing_that_sub_does_not_have(lake, capsys, monkeypatch):
-    """1.1.0: one quarter has values of a filing that no row of sub names. Nobody says whose they are: they are left out and counted."""
+    """1.1.0: one quarter has values of four filings that no row of sub names. Nobody says whose they are: they are left out and counted, lines and
+    values apart; which filings they are stands in the private table alone."""
     monkeypatch.setattr(x, "MOST_LOST", 3)
+    other = "0000900009-12-000009"
     text, lines = numbers(), zipfile.ZipFile(io.BytesIO(fsds())).read("pre.txt").decode()
+    line, value = lines.split("\n")[1].replace(A, other) + "\n", text.split("\n")[1].replace(A, other) + "\n"
     plain, _told = loaded(lake)
-    got, told = loaded(lake, num=text + text.split("\n")[1].replace(A, "0000900009-12-000009") + "\n", pre=lines + lines.split("\n")[1].replace(A, "0000900009-12-000009") + "\n")
-    assert got == plain and told["sub.txt"]["filings_it_does_not_have"] == 1 and "filings_it_does_not_have 1" in capsys.readouterr().out
+    capsys.readouterr()
+    got, told = loaded(lake, num=text + value * 2, pre=lines + line)
+    out = capsys.readouterr().out
+    assert got == plain and told["sub.txt"]["filings_it_does_not_have"] == {other: [1, 2]}
+    assert "filings_it_does_not_have 1, their_lines 1, their_values 2" in out and other not in out
+    got, told = loaded(lake, num=text + value)
+    assert got == plain and told["sub.txt"]["filings_it_does_not_have"] == {other: [0, 1]} and "their_lines" not in capsys.readouterr().out
+    for pre, num, why in ((lines + line * 2, text, "a line twice in one report"), (lines + line.replace("\t2\t", "\ttwo\t", 1), text, "a place or a number of quarters that is no whole number"),
+                          (lines, text + value.replace("1000.0000", "ABC"), "a value that is no number"), (lines, text + value.replace("\t0\tUSD", "\tx\tUSD"), "that is no whole number")):
+        lake.clear()
+        assert run(Sec({FSDS: fsds(pre=pre, num=num)}), "--sets", "fsds", "--write") == 1 and why in capsys.readouterr().out and "research_sec_files" not in lake
     lake.clear()
-    more = text + "".join(text.split("\n")[1].replace(A, f"000090000{n}-12-000009") + "\n" for n in (8, 9))
-    assert run(Sec({FSDS: fsds(num=more)}), "--sets", "fsds", "--write") == 1 and "2 filings that sub.txt does not have, beside 3" in capsys.readouterr().out and lake == {}
+    more = text + "".join(value.replace(other, f"000090000{n}-12-000009") for n in (8, 9))
+    assert run(Sec({FSDS: fsds(num=more)}), "--sets", "fsds", "--write") == 1 and "2 filings that sub.txt does not have, beside 3" in capsys.readouterr().out and "research_sec_files" not in lake
 
 
 def test_c3_the_unit_of_a_dividend_a_share_is_in_the_log(lake, capsys):
+    """W4: a unit may be a company's own word: the log has four kinds, the private table has the words."""
     text = numbers()
     row = text.split("\n")[1].replace("Assets", "CommonStockDividendsPerShareDeclared").replace("1000.0000", "0.1000")
-    _got, told = loaded(lake, num=text + row + "\n" + row.replace("USD", "USD/shares") + "\n" + row.replace("20111231", "20101231") + "\n")
-    assert told["num.txt"]["dividends_a_share"] == {"USD": 2, "USD/shares": 1} and "dividends_a_share in USD 2, dividends_a_share in USD/shares 1" in capsys.readouterr().out
+    own = [row.replace("USD", u) for u in ("USD/shares", "Zq900001Units", "Zq900002Units", "")]
+    _got, told = loaded(lake, num=text + "\n".join([row, *own, row.replace("20111231", "20101231")]) + "\n")
+    out = capsys.readouterr().out
+    assert told["num.txt"]["dividends_a_share"] == {"": 1, "USD": 2, "USD/shares": 1, "Zq900001Units": 1, "Zq900002Units": 1} and "Units" not in out
+    assert "dividends_a_share in USD 2, dividends_a_share in USD/shares 1, dividends_a_share in another unit 2, dividends_a_share in no unit 1" in out
 
 
 @pytest.mark.parametrize("head,where", [(FORM, OLD), (FORM + ["AFF10B5ONE"], NEW)])

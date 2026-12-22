@@ -4,8 +4,8 @@
 # ============================================================================
 # VERSION 1.1.222 (2026-12-22) -- WHAT THE SEC'S FILES REALLY HAVE
 #
-# v1.1.222: scripts/research_sec_sets.py 1.1.0 takes tabs in a footnote, two values under one key and values of a filing that sub.txt
-# does not have, each counted, and keeps the items and the report date of an 8-K. No step changes.
+# v1.1.222: scripts/research_sec_sets.py 1.1.0 takes a field with a tab in quotation marks, two values under one key and values of a
+# filing that sub.txt does not have, each counted, and keeps the items and the report date of an 8-K. No step changes.
 #
 # v1.1.221 (2026-12-22) -- STUDY Y: WHAT COMPANIES REPORTED, AS FILED
 #

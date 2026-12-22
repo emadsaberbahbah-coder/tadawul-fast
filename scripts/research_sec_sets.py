@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_sec_sets.py - what US companies reported, as filed, for the return-free coverage audit of study Y.
 
-VERSION 1.0.0 (2026-12-22)
+VERSION 1.1.0 (2026-12-22)
 
 WHY
 Owner, 22 Dec 2026 10:20 Riyadh: focus on choosing the right opportunity by the rules of proven investors. Six published
@@ -41,8 +41,8 @@ WHAT IT KEEPS (private tables, append only)
                          it reports, for the study of results that comes later: this file is read once, and changes every night.
                          Study Y does not use the two, and a history without them is as good as before
 WHAT THE FILES HAVE THAT THEIR DOCUMENTATION DOES NOT (1.1.0, from the run without recording of 22 December 2026)
-  a tab or a line break in a footnote of num; one key of num with two values; lines and values of a filing that sub does not have.
-  Each is taken as the paragraphs at its place say, counted by file, and shown in the log.
+  a field with a tab in it, in quotation marks (names of loans in the segments of num); one key of num with two values; lines and
+  values of a filing that sub does not have. Each is taken as the paragraphs at its place say, counted by file, and shown in the log.
 
 A quarter that is already there is not fetched again; --again fetches it and says whether the bytes are the same. The bulk file
 changes every night: the one that was recorded first stays the one that counts, bound to the quarters and the issuers it was
@@ -67,7 +67,6 @@ import json
 import os
 import re
 import resource
-import sys
 import tempfile
 import time
 import traceback
@@ -310,9 +309,8 @@ def proven(z: zipfile.ZipFile, seen: Dict[str, Any]) -> None:
 
 def table(z: zipfile.ZipFile, member: str, seen: Dict[str, Any]) -> Iterator[Dict[str, str]]:
     """The rows of one tab-delimited member, as the registry's columns by name. Its header and number of rows go to `seen`.
-    Reading to the end also proves the member's checksum. A row with another number of fields stops the file, but for the last column of
-    num, the footnote: it is free text, and some have a tab or a line break in them (1.1.0). Such a row counts when its nine fields before
-    the footnote are of the documented form, each of them; what follows is the footnote's, which is not kept. Both are counted."""
+    Reading to the end also proves the member's checksum. A row with another number of fields stops the file, but for one of num that has
+    a field with a tab in quotation marks (1.1.0): see quoted()."""
     info = next(i for i in z.infolist() if i.filename.rsplit("/", 1)[-1] == member)
     with io.TextIOWrapper(z.open(info), encoding="utf-8", errors="strict", newline="\n") as f:
         head = f.readline().rstrip("\r\n").lstrip("\ufeff")
@@ -330,20 +328,15 @@ def table(z: zipfile.ZipFile, member: str, seen: Dict[str, Any]) -> Iterator[Dic
             where[c] = names.index(c)
         note = seen[member]
         note.update(header=head, rows=0)
-        noted = False                                                         # the row before has a footnote, which this line may go on with
         for line in f:
-            cells = line.rstrip("\r\n").split("\t")
-            if member == "num.txt" and noted and not ACCESSION.fullmatch(cells[0].strip()):
-                note["lines_inside_a_footnote"] = note.get("lines_inside_a_footnote", 0) + 1
-                continue
-            if member == "num.txt" and len(cells) > len(names):
-                if not all(NUM_FORM[c].fullmatch(cells[i]) for i, c in enumerate(names[:-1])):
-                    raise Stop(f"a row of {member} has {len(cells)} fields, not {len(names)}, and not all in the footnote")
-                note["footnotes_with_a_tab"] = note.get("footnotes_with_a_tab", 0) + 1
-                cells = cells[: len(names) - 1] + [" ".join(cells[len(names) - 1:])]
+            line = line.rstrip("\r\n")
+            if member == "num.txt" and '"' in line:
+                cells = quoted(line)
+                note["rows_with_a_quoted_field"] = note.get("rows_with_a_quoted_field", 0) + 1
+            else:
+                cells = line.split("\t")
             if len(cells) != len(names):
                 raise Stop(f"a row of {member} has {len(cells)} fields, not {len(names)}")
-            noted = member == "num.txt" and bool(cells[-1])
             note["rows"] += 1
             row = {c: cells[i] for c, i in where.items()}
             for c, v in row.items():
@@ -352,6 +345,19 @@ def table(z: zipfile.ZipFile, member: str, seen: Dict[str, Any]) -> Iterator[Dic
             if not ACCESSION.fullmatch(row.get("adsh", row.get("ACCESSION_NUMBER", "0000000000-00-000000"))):
                 raise Stop(f"{member} has an accession number that is none")
             yield row
+
+
+def quoted(line: str) -> List[str]:
+    """A row of num that has a field in quotation marks. The SEC's writer puts them round a field that had a tab or a quotation mark in it, and
+    doubles the marks inside. Read on sec.gov on 22 December 2026, in 23 quarters: 97,066 rows with a mark, 329 of them with a tab inside, and
+    each can be read so. The row is taken only when it can be read in this one way to its end: ten fields, each of them whole
+    in marks or without any, and those before the footnote of their documented form, but for `segments` and `coreg`, which are names.
+    Everything else stops the file: a tab without the marks, two rows in one line, one row in two."""
+    m = QUOTED.fullmatch(line)
+    cells = [c[1:-1].replace('""', '"') if c[:1] == '"' else c for c in m.groups()] if m else []
+    if not cells or not all(f.fullmatch(c) for f, c in zip(NUM_FORM, cells)):
+        raise Stop("a row of num.txt with quotation marks that cannot be read as documented")
+    return cells
 
 
 def is_one(word: str, words: Collection[str], what: str) -> bool:
@@ -370,8 +376,10 @@ def _int(v: str) -> Optional[int]:
 ACCESSION = re.compile(r"[0-9]{10}-[0-9]{2}-[0-9]{6}")
 MOST_LOST = 200                                                             # one filing in so many may be missing from sub.txt
 A_SHARE = ("CommonStockDividendsPerShareDeclared", "CommonStockDividendsPerShareCashPaid")                    # nobody documents their unit: counted in the log
-NUM_FORM = {"adsh": ACCESSION, "tag": re.compile(r"[A-Za-z][A-Za-z0-9_.\-]*"), "version": re.compile(r"[^\s]+"), "ddate": re.compile(r"[0-9]{8}"), "qtrs": re.compile(r"[0-9]{1,8}"),
-            "uom": re.compile(r"[^\s]+"), "segments": re.compile(r"(?:[^=;\t]+=[^=;\t]+;)*"), "coreg": re.compile(r"[^=;\t]*"), "value": re.compile(r"(?:-?[0-9]+(?:\.[0-9]+)?)?")}
+VALUE = re.compile(r"-?[0-9]{1,28}(?:\.[0-9]{1,4})?")                        # as the SEC documents it; no other way to write a number
+NUM_FORM = tuple(re.compile(p, re.S) for p in (ACCESSION.pattern, r"[A-Za-z][A-Za-z0-9_.\-]*", r"\S+", r"[0-9]{8}", r"[0-9]{1,8}", r"\S+", r".*", r".*",
+                                               f"(?:{VALUE.pattern})?"))     # the columns of num before the footnote
+QUOTED = re.compile("\t".join([r'("(?:[^"]|"")*"|[^"\t]*)'] * 10))          # ten fields, each of them whole in quotation marks or without any
 
 
 def _count(v: str) -> int:
@@ -422,17 +430,17 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
     printed: Dict[Tuple[str, str, int], List[List[Any]]] = {}
     places: Set[Tuple[str, int, int]] = set()                               # the documented key of pre: one row a place, whatever its statement
     wanted: Dict[Tuple[str, str, str], bool] = {}                           # shown by a filing: True when only by its statement of equity
-    lost: Set[str] = set()                                                  # filings with lines or values that sub.txt does not have: nobody says whose they are
+    lost: Dict[str, Dict[str, int]] = {"pre.txt": {}, "num.txt": {}}        # filings with lines or values that sub.txt does not have: nobody says whose they are
     for r in table(z, "pre.txt", seen):
         adsh, stmt = r["adsh"], r["stmt"]
-        if adsh not in known:
-            lost.add(adsh)
-            continue
         report, at = _count(r["report"]), _count(r["line"])
         place = (adsh, report, at)
         if place in places:
             raise Stop("a line twice in one report")
         places.add(place)
+        if adsh not in known:
+            lost["pre.txt"][adsh] = lost["pre.txt"].get(adsh, 0) + 1
+            continue
         if is_one(stmt, ("BS", "CF", "EQ"), "statement") and adsh in form and (stmt != "EQ" or form[adsh] in ANNUAL):
             printed.setdefault((adsh, stmt, report), []).append(
                 [at, r["tag"], own(r["version"], adsh), r["plabel"], int(r["inpth"] == "1"), int(r["negating"] == "1")])
@@ -443,12 +451,14 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
     keys: Dict[Tuple[Any, ...], Set[Any]] = {}
     twice, units = {"values_twice_the_same": 0, "values_twice_and_different": 0}, {}
     for r in table(z, "num.txt", seen):
-        if r["adsh"] not in known:
-            lost.add(r["adsh"])
-            continue
-        if r["adsh"] not in form or r["coreg"]:
-            continue
         adsh, tag, version, segments, qtrs, value = r["adsh"], r["tag"], r["version"], r["segments"], _count(r["qtrs"]), r["value"] or None
+        if value is not None and not VALUE.fullmatch(value):
+            raise Stop("a value that is no number as documented")
+        if adsh not in known:
+            lost["num.txt"][adsh] = lost["num.txt"].get(adsh, 0) + 1
+            continue
+        if adsh not in form or r["coreg"]:
+            continue
         item = tag in tags and (not segments or tag in shares and STOCK_AXES.match(segments))
         equity = form[adsh] in ANNUAL and (r["uom"] == "shares" or tag in tags) and (not segments or STOCK_AXES.match(segments))
         only = wanted.get((adsh, tag, version))
@@ -456,7 +466,7 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
         if not item and not shown:
             continue
         if tag in A_SHARE and not segments:
-            units[r["uom"]] = units.get(r["uom"], 0) + 1
+            units[r["uom"]] = units.get(r["uom"], 0) + 1                    # as filed: for the private table, not for the log
         key = (adsh, tag, version, r["ddate"], qtrs, r["uom"], segments)
         before = keys.setdefault(key, set())
         said = None if value is None else Decimal(value)
@@ -485,9 +495,10 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
             yield "research_sec_tags", {**{k: r[k] or None for k in ("custom", "abstract", "datatype", "iord", "crdr", "tlabel")}, "tag": r["tag"], "version": r["version"]}
     seen["tag.txt"]["not_described"] = len(used - told)
     seen["num.txt"].update(twice, dividends_a_share=dict(sorted(units.items())))
-    seen["sub.txt"]["filings_it_does_not_have"] = len(lost)
-    if MOST_LOST * len(lost) > len(known):
-        raise Stop(f"lines and values of {len(lost)} filings that sub.txt does not have, beside {len(known)} that it has")
+    seen["sub.txt"]["filings_it_does_not_have"] = {a: [lost[m].get(a, 0) for m in ("pre.txt", "num.txt")] for a in sorted({*lost["pre.txt"], *lost["num.txt"]})}
+    missing = len(seen["sub.txt"]["filings_it_does_not_have"])
+    if MOST_LOST * missing > len(known):
+        raise Stop(f"lines and values of {missing} filings that sub.txt does not have, beside {len(known)} that it has")
 
 
 def read_form345(z: zipfile.ZipFile, seen: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
@@ -779,9 +790,15 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
             run.found |= found
     said = "".join(f", {k} {seen['submissions'][k]}" for k in ("issuers_asked", "issuers_not_found", "issuers_with_a_form", "others_kept", "eight_k", "eight_k_results", "eight_k_without_items")) if kind == "submissions" else ""
     if kind == "fsds":
-        odd = {**{k: seen["num.txt"].get(k, 0) for k in ("footnotes_with_a_tab", "lines_inside_a_footnote", "values_twice_the_same", "values_twice_and_different")},
-               "filings_it_does_not_have": seen["sub.txt"].get("filings_it_does_not_have", 0)}
-        said = "".join(f", {k} {v}" for k, v in odd.items() if v) + "".join(f", dividends_a_share in {u} {n}" for u, n in seen["num.txt"].get("dividends_a_share", {}).items())
+        without = seen["sub.txt"].get("filings_it_does_not_have", {})
+        odd = {**{k: seen["num.txt"].get(k, 0) for k in ("rows_with_a_quoted_field", "values_twice_the_same", "values_twice_and_different")},
+               "filings_it_does_not_have": len(without), "their_lines": sum(n for n, _v in without.values()), "their_values": sum(v for _n, v in without.values())}
+        said = "".join(f", {k} {v}" for k, v in odd.items() if v)
+        money: Dict[str, int] = {}
+        for unit, n in seen["num.txt"].get("dividends_a_share", {}).items():       # a unit may be a company's own word, and names nobody here: R1
+            kind_of = unit if unit in ("USD", "USD/shares") else "another unit" if unit else "no unit"
+            money[kind_of] = money.get(kind_of, 0) + n
+        said += "".join(f", dividends_a_share in {u} {n}" for u, n in sorted(money.items()))
     return (", ".join(f"{k.replace('research_sec_', '')} {v}" for k, v in sorted(kept.items())) or "no rows, as documented") + said + \
         f"; {got['bytes_n']} bytes, SHA-256 {got['sha256'][:16]}"
 
