@@ -15,7 +15,9 @@
 #       reads what it writes. A result can only name rules for a paper trial.
 # TRIGGER: a successful run of 📊 Research Volume on main, until 31 Jan 2027. It
 #       is the last of the three steps GitHub lets follow a workflow (reconcile,
-#       then identity, volume and this one).
+#       then identity, volume and this one). The chain ends with reconcile's last
+#       cron on 1 Jan, so a cron of its own (09:41 UTC) runs from 2 to 31 Jan: an
+#       acceptance of January is measured too, on the last volume publication.
 # AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
 #       Data Editor + BigQuery Job User.
 # GATE: armed here (TFB_RESEARCH_EXPLORATORY defaults to on); kill with the
@@ -26,6 +28,8 @@ name: 🧭 Study X
 run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
 
 on:
+  schedule:
+    - cron: "41 9 2-31 1 *"
   workflow_run:
     workflows: ["📊 Research Volume"]
     types: [completed]
@@ -62,7 +66,7 @@ env:
 jobs:
   study:
     name: 🧭 Check, then run study X once
-    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 240
     steps:
@@ -123,7 +127,7 @@ jobs:
           INPUT_FRESH: ${{ github.event.inputs.fresh }}
         run: |
           accepted="$(python -c 'import json;print(json.load(open("config/research_exploratory_acceptance_v1.json")).get("accepted") or "")')"
-          if [[ "${EVENT_NAME}" == "workflow_run" || "${INPUT_WRITE}" == "true" ]]; then write=(--write); else write=(); fi
+          if [[ "${EVENT_NAME}" != "workflow_dispatch" || "${INPUT_WRITE}" == "true" ]]; then write=(--write); else write=(); fi
           if [[ "${INPUT_FRESH}" == "true" ]]; then
             ARGS=(check --out research_exploratory_check.json "${write[@]}")
           elif [[ -n "${accepted}" && "${#write[@]}" == "1" ]]; then

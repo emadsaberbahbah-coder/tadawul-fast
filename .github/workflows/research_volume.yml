@@ -37,7 +37,7 @@ on:
   workflow_dispatch:
     inputs:
       write:
-        description: "Record the checks and the eligibility in BigQuery? (default: no — the report is kept as an artifact only)"
+        description: "Record the checks and the eligibility in BigQuery? (default: no — an artifact only). A success starts study X, which records its check, or its one run once accepted"
         required: false
         default: false
         type: boolean
