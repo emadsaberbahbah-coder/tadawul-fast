@@ -394,16 +394,30 @@ def test_s1_each_comparison_needs_its_own_fields_only():
     base = ask(rows)
     assert base["why"] == {} and base["sold"] == "stop"
     assert ask(rows, (DAYS[45], "high", "low")) == base                                    # the exit is at that open
+    assert ask(rows, (DAYS[45], "open", "high", "low"))["rules"] == base["rules"]           # the open of that day too, once it is sold
     calm = put(flat(), DAYS[45], open=104.0)
+    gone = ask(calm, (DAYS[45], "open"))                                                   # still held: neither can be told, and the run goes on
+    assert gone["why"]["held"] == gone["why"]["rules"] == "no open on a day of a purchase or a sale"
     assert ask(calm, (DAYS[45], "high", "low"))["rules"] == ask(calm)["held"] == pytest.approx(net(1.04))
     # a day in between without a low, or without an open: held is known, the rules are not
     for ks in (("low",), ("open",), ("open", "high", "low")):
         got = ask(calm, (DAYS[33], *ks))
         assert got["held"] == pytest.approx(net(1.04)) and got["why"]["rules"] == "a session without a bar"
     still = ask(calm, (DAYS[44], "high", "low"), end=DAYS[44], closed=False)               # an open holding: the low of its last day matters
-    assert still["held"] == pytest.approx(net(1.0)) and still["why"]["rules"] == "no bar at the end"
+    assert still["held"] == pytest.approx(net(1.0)) and still["why"]["rules"] == "a session without a bar"
+    assert ask(calm, (DAYS[12], "low"))["why"]["rules"] == "a session without a bar"        # one that the first stop needs
+
+
+def test_t_a_sale_decided_at_a_close_needs_the_next_open_alone(monkeypatch):
+    """Of the review of 0b362104: the rule sells at the close of day 33; of day 34 the open is known and the range is not."""
+    real = ep.exit_levels
+    monkeypatch.setattr(ep, "exit_levels", lambda *a, **k: {**real(*a, **k), **({"action": "SELL"} if a[7] == DAYS[33] else {})})
+    rows = put(flat(), DAYS[34], open=97.0)
+    whole = go(rows)
+    assert whole["sales"] == [(DAYS[34], 1.0, "open")] and whole["net"] == pytest.approx(net(0.97))
+    assert go([(*r[:2], None, None, *r[4:]) if r[0] == DAYS[34] else r for r in rows]) == whole
     with pytest.raises(x.Unresolved, match="no open"):
-        x.traded(None)
+        go([(r[0], None, None, None, *r[4:]) if r[0] == DAYS[34] else r for r in rows])
 
 
 def test_s2_an_event_that_cannot_be_read_stays_on_its_day():
@@ -484,10 +498,11 @@ def test_r3_rows_of_the_archive():
     good = {"date": "2026-10-01", "open": "10", "high": "11", "low": "9", "close": "10.5", "adj_close": "10.29", "volume": "5"}
     (row,) = x.rows_of([good])
     assert row[:5] == (D(2026, 10, 1), 10.0, 11.0, 9.0, 10.5) and row[5] == pytest.approx(0.98)
-    for bad in ({"volume": "0"}, {"low": "10.2"}, {"high": "10.1"}, {"close": None}, {"adj_close": "0"}, {"date": "x"}, {"close": "nan"}, {"high": "inf"}, {"volume": "nan"}):
+    for bad in ({"volume": "0"}, {"close": None}, {"adj_close": "0"}, {"date": "x"}, {"close": "nan"}, {"volume": "nan"}):
         assert x.rows_of([{**good, **bad}]) == []
-
-
+    for bad in ({"low": "10.2"}, {"high": "10.1"}, {"high": "inf"}, {"low": None}):                         # a close, and no range to trust
+        assert x.rows_of([{**good, **bad}])[0][1:5] == (10.0, None, None, 10.5)
+    assert x.rows_of([{**good, "open": None}])[0][1:5] == (None, None, None, 10.5)
     assert len(x.rows_of([good, {**good, "date": "2026-10-02"}], {D(2026, 10, 1)})) == 1
     # Q5: opened at the stop with a low printed a cent higher: the open is a trade
     (row,) = x.rows_of([{**good, "open": 184.0, "high": 190.0, "low": 184.01, "close": 189.995}])
