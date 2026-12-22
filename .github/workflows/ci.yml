@@ -2,7 +2,12 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.218 (2026-12-22) -- SELECTION ARMS: DOES THE SYSTEM CHOOSE BETTER STOCKS?
+# VERSION 1.1.219 (2026-12-22) -- SELECTION ARMS: THE WEEK'S LISTS BEFORE ITS ENTRY OPEN
+#
+# v1.1.219: run tests/test_selection_arms_record.py (scripts/selection_arms.py 1.1.0, NEW
+# scripts/selection_arms_capture.py 1.0.0) with the paper suites. Offline: BigQuery and the provider are stood in for.
+#
+# v1.1.218 (2026-12-22) -- SELECTION ARMS: DOES THE SYSTEM CHOOSE BETTER STOCKS?
 #
 # v1.1.218: run tests/test_selection_arms.py (NEW scripts/selection_arms.py 1.0.0, config/selection_arms_v1.json)
 # with the paper suites. Offline: names, marks and returns are invented. No other step changes.
@@ -2397,6 +2402,7 @@ jobs:
             tests/test_paper_review_686a4088.py \
             tests/test_bulk_bars.py \
             tests/test_selection_arms.py \
+            tests/test_selection_arms_record.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
