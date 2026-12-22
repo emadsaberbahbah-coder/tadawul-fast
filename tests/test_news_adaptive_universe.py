@@ -634,7 +634,8 @@ def test_existing_valid_header_with_case_and_padding_needs_no_write(monkeypatch)
 
 
 # --- v1.4.2: the main page waits for a sync ---
-HELD_WORDS = "Decision cockpit: HELD | sync in flight -- Global_Markets | board kept from the last render"
+HELD_WORDS = ("Decision cockpit: Last run 2026-10-23 07:58:00 | status: HELD | output: HELD | sync in flight -- run 124 ML..GM pending 15m "
+              "(GM still run 123) | board kept from the last render; re-run after the Global_Markets leg lands")
 
 
 def _top_status(pages, status, message):
@@ -644,12 +645,16 @@ def _top_status(pages, status, message):
 
 
 @pytest.mark.parametrize("status,message,want", [("HELD", HELD_WORDS, "sync_in_flight"), ("HELD", "", None), ("HELD", "held by hand", None),
+                                                 ("HELD", "| status: HELD | output: HELD | not sync in flight -- invalid run", None),
+                                                 ("HELD", HELD_WORDS.replace("still run 123", "still run 124"), None),
+                                                 ("HELD", HELD_WORDS.replace("run 124 ", ""), None), ("HELD", HELD_WORDS + " | " + HELD_WORDS, None),
                                                  ("WITHHELD", HELD_WORDS, None), ("WITHHELD", "source readiness WITHHELD: mixed runs", None)])
 def test_v142_the_cause_is_recognized_from_the_pages_own_words(status, message, want):
     store, pages = store_with_sources()
     _top_status(pages, status, message)
     top = [s for s in store.load_news_source_context()["sources"] if s["page"] == "Top_10_Investments"][0]
-    assert top["publication"].get("deferral") == want and message[:12] not in json.dumps(top["publication"]) or not message
+    assert top["publication"].get("deferral") == want
+    assert set(top["publication"]) == {"published_utc", "status", "run"} | ({"deferral"} if want else set())           # never the words themselves
     assert "'sync in flight -- ' + inflight.detail" in (Path(archive.__file__).resolve().parents[1] / "apps_script/16_Decision_Top10.gs").read_text(encoding="utf-8")
 
 
@@ -664,14 +669,28 @@ def test_v142_a_board_that_is_not_verified_does_not_vouch_for_its_own_names(stat
     assert got["identities"]["P1.US"] == "Pool Company 1"                # another page gives it too
 
 
-def test_v142_a_cause_that_changes_during_the_read_is_not_stable():
+@pytest.mark.parametrize("caption", ["", "N/A", "—"])
+def test_v142_a_ranked_name_without_a_caption_is_still_answered_for(caption):
+    store, pages = store_with_sources()
+    pages["Top_10_Investments"].values.insert(19, [2, "ONLY.US", caption])
+    pages["Top_10_Investments"].row_count += 1
+    assert "ONLY.US" not in store.load_news_source_context()["research"]                 # a verified board: as before
+    _top_status(pages, "HELD", HELD_WORDS)
+    got = store.load_news_source_context()
+    assert "ONLY.US" in got["research"] and "ONLY.US" not in got["identities"]
+    args = SimpleNamespace(universe=None, adaptive=True, max_symbols=60)
+    assert "ONLY.US" in archive._select_news_universe(args, got, "2026-10-23")[2]["missing_identity_symbols"]
+
+
+@pytest.mark.parametrize("later", ["held for another reason", HELD_WORDS.replace("run 124", "run 125"), HELD_WORDS.replace("15m", "16m")])
+def test_v142_a_cause_that_changes_during_the_read_is_not_stable(later):
     store, pages = store_with_sources()
     row = _top_status(pages, "HELD", HELD_WORDS)
     original, calls = pages["_Status"].get_values, []
     def changed(source_range, **kwargs):
         calls.append(1)
         if len(calls) == 2:
-            row[3] = "held for another reason"
+            row[3] = later
         return original(source_range, **kwargs)
     pages["_Status"].get_values = changed
     top = [s for s in store.load_news_source_context()["sources"] if s["page"] == "Top_10_Investments"][0]
