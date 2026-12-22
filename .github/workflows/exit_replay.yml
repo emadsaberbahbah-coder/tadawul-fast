@@ -8,6 +8,7 @@
 #       by day with the Exit Plan's own rule, and sets the result beside the
 #       four weeks held and beside SPY. The test is registered before its first
 #       run: config/exit_replay_v1.json, agreed with ChatGPT on 22 Dec 2026.
+#       The weeks to 24 Dec 2026 are described; every later one is counted only.
 # READ ONLY. It writes no table, no page and no order, and nothing live reads
 #       what it says. The log and the artifact hold counts and means only.
 # PROMISE: a replay may propose. No live rule changes from it.
@@ -70,6 +71,25 @@ jobs:
           TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
           TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
           TFB_BQ_LOCATION: "US"
+          # the live rule's switches as exit_plan.yml sets them: read only to say where they differ from the registered ones
+          TFB_EXIT_ATR_INIT: ${{ vars.TFB_EXIT_ATR_INIT || '3' }}
+          TFB_EXIT_MIN_PCT: ${{ vars.TFB_EXIT_MIN_PCT || '8' }}
+          TFB_EXIT_MAX_PCT: ${{ vars.TFB_EXIT_MAX_PCT || '12' }}
+          TFB_EXIT_SR_MAX_PCT: ${{ vars.TFB_EXIT_SR_MAX_PCT || '8' }}
+          TFB_EXIT_TRAIL_ATR: ${{ vars.TFB_EXIT_TRAIL_ATR || '3' }}
+          TFB_EXIT_TRAIL_TIGHT_ATR: ${{ vars.TFB_EXIT_TRAIL_TIGHT_ATR || '2' }}
+          TFB_EXIT_BE_PCT: ${{ vars.TFB_EXIT_BE_PCT || '0.3' }}
+          TFB_EXIT_TIME_SESSIONS: ${{ vars.TFB_EXIT_TIME_SESSIONS || '45' }}
+          TFB_EXIT_NEWS_DAYS: ${{ vars.TFB_EXIT_NEWS_DAYS || '3' }}
+          TFB_EXIT_FC_REL_MIN: ${{ vars.TFB_EXIT_FC_REL_MIN || '70' }}
+          TFB_EXIT_EARN_WARN_DAYS: ${{ vars.TFB_EXIT_EARN_WARN_DAYS || '5' }}
+          TFB_EXIT_BROKER_FLOOR: ${{ vars.TFB_EXIT_BROKER_FLOOR || 'on' }}
+          TFB_EXIT_STATE: ${{ vars.TFB_EXIT_STATE || 'enforce' }}
+          TFB_EXIT_WIDE_ATR_INIT: ${{ vars.TFB_EXIT_WIDE_ATR_INIT || '4' }}
+          TFB_EXIT_WIDE_MIN_PCT: ${{ vars.TFB_EXIT_WIDE_MIN_PCT || '10' }}
+          TFB_EXIT_WIDE_MAX_PCT: ${{ vars.TFB_EXIT_WIDE_MAX_PCT || '15' }}
+          TFB_EXIT_WIDE_TRAIL_ATR: ${{ vars.TFB_EXIT_WIDE_TRAIL_ATR || '4' }}
+          TFB_EXIT_STATE_FLOOR_PCT: ${{ vars.TFB_EXIT_STATE_FLOOR_PCT || '15' }}
         run: |
           set +e
           python scripts/exit_replay.py --out exit_replay.json 2>&1 | tee exit_replay.log

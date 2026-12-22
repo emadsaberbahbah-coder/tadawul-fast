@@ -104,8 +104,8 @@ time must agree with its id before the latest is chosen.
                load. A query or a load that names a real
                paper table stops it.
 
-1.4.3 - one run also hands its caller the recommendations and the scheduled weeks as it measured them, for
-  scripts/exit_replay.py. What is read, reported and recorded is unchanged.
+1.4.3 - one run also hands its caller the recommendations and the scheduled weeks, each with its status, as it measured
+  them, for scripts/exit_replay.py. What is read, reported and recorded is unchanged.
 
 1.4.2 - a recorded week whose capture is now said to have been loaded at another time than it was recorded with is flagged
   completion_changed. read_weeks() names the weeks whose completion rows contradict themselves (completion_contradicted)
@@ -2271,7 +2271,7 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     key = content_key(text, episode_rows(recs, "pr-00000000T000000Z-00000000"), membership)
     result = {"word": "read", "run": None, "prior": prior["run"] if prior is not None else None,
               "digests": {"report": _sha(text), "content": key, "membership": _sha(membership)}, "recs": recs, "last_day": last_day,
-              "weeks": [(f, exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None) for i, (f, _e) in enumerate(exits)]}
+              "weeks": [{k: x.get(k) for k in ("formation", "status", "origin")} for x in rows]}
     if not write:
         return result
     if prior is not None and prior.get("report_sha256") == _sha(text) and prior.get("content_sha256") == key \
