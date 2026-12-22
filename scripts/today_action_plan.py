@@ -4,6 +4,25 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.19.0 (2026-12-23)
+  1.19.0: [PAPER-MODE] A NEW BUY IS RECORDED ON PAPER, NEVER ASKED FOR AS A REAL ORDER (owner, 23 Dec 2026 01:08 Riyadh:
+    turn what is under test into production where it can be; joint ruling of Claude and ChatGPT of the same night: new
+    purchases stay on paper until a funded mode is reviewed and named by the owner). The page said "Before buying X:
+    the checks under test say wait ... they do not bind ... Then: Buy ...", and every page that reads Final_Decisions
+    listed X as today's BUY, while the ruling was that no new pick is bought with real money.
+    In paper mode an OPEN pick reads PAPER BUY: its shares, limit and stop are recorded and measured by the paper
+    book, no real order is asked for, no cash is set aside for it, and the checks that fail are named (the plan's own
+    checks under test and the news gate). Its final decision is WATCH, one of the five words every page already
+    reads, so no page lists it as an order. A pick whose ticket is not valid, or that has to be verified first, reads
+    as before. An order for a pick that is already working at IBKR keeps its step and its stop; the page adds that
+    new buys are on paper and that keeping or cancelling it is the owner's decision.
+    The Daily Plan, its ledger, the paper book and every action on a holding are unchanged, value for value.
+    [SALE-QTY] The Qty column of Final_Decisions gives the shares a decision touches: a half sale of 11 shares said "Sell half
+    (5 shares)" beside a Qty of 11 (ChatGPT's P1, 23 Dec 2026). The page's holdings table keeps the position's own count.
+    TFB_OPERATING_MODE (a repository Variable, the owner's alone): absent, paper or any unknown word = paper. stage_0
+    and owner_limits are the names of the funded modes of config/operating_registry_v1.json; their controls are not
+    built or reviewed, so this version answers them with paper too and says so. Rollback: TFB_TAP_PAPER_MODE = off
+    (default on; 1.18.1 value for value, buys asked for again), or git revert. Tests: tests/test_tap_v1190_paper_mode.py.
 v1.18.1 (2026-12-22)
   1.18.1: [CLOSED-MARKET] A HOLD IS NOT A TASK WHEN THE MARKET HAS NOT OPENED SINCE. Seen live on 22 Dec 2026 at 07:22
     Riyadh: "4 step(s) on holdings", one "Verify ... at IBKR before acting: Exit_Plan is 6.6 h old" for every US
@@ -635,7 +654,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.18.1"
+__version__ = "1.19.0"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -1410,9 +1429,12 @@ def align(plan: Dict[str, Any], t10: Dict[str, Any], v2: Dict[str, Any], precut:
     out: List[Dict[str, Any]] = []
     for sym in names:
         p = picks.get(sym)
-        buys = bool(p and p["status"] == "OPEN" and p.get("qty") and not p.get("unfunded") and not p.get("review_reason"))
+        buys = bool(p and p["status"] == "OPEN" and p.get("qty") and not p.get("unfunded") and not p.get("review_reason")
+                    and not p.get("paper"))
         if p and p.get("review_reason"):
             mine, held = "VERIFY - " + p["review_reason"], p["review_reason"]
+        elif p and p.get("paper"):                                  # 1.19.0 [PAPER-MODE]
+            mine, held = "PAPER BUY - recorded, not ordered", "new buys are on paper"
         elif p and p.get("unfunded"):
             mine, held = "OPEN, not funded today", "it is not funded today"
         elif buys:
@@ -1576,7 +1598,7 @@ def agree_blocks(d: Dict[str, Any]) -> Dict[str, str]:
                 if p.get("status") != "OPEN" else "")
             or ("the cash for it is not verified: " + unread if unread else "")
             or ("the cost of its ticket is not known" if commit_cost(p) is None else "")
-            or (("the final decision is %s" % dec if dec else "it has no final decision") if final and dec != "BUY" else ""))
+            or (("the final decision is %s" % dec if dec else "it has no final decision") if final and dec != "BUY" and not p.get("paper") and not p.get("paper_placed") else ""))   # 1.19.0
     return out
 
 
@@ -1629,14 +1651,15 @@ def agreement(plan: Dict[str, Any], main: Dict[str, Any], blocks: Dict[str, str]
                                      else "it is not among its qualified names"))
         if rebound:                                                 # the second source: the engine did not pick it
             words.append("it comes from the rebound list; the engine's own call is %s" % (rebound.group(1) or "not read"))
-        out.append({"symbol": sym, "plan": "EXECUTED" if done else "BUY" if is_pick and blocks.get(sym) == "" else (
+        out.append({"symbol": sym, "plan": "EXECUTED" if done else "PAPER BUY" if (
+                        is_pick and blocks.get(sym) == "" and p.get("paper")) else "BUY" if is_pick and blocks.get(sym) == "" else (
                         "pick, not bought" if is_pick else "held back"),
                     "main": "qualified" if sym in why else "not read" if not whole else (
                         "seat, not qualified" if sym in seats else "not listed"),
                     "reading": read, "level": tone, "reasons": words or ["the main page qualifies it too"]})
     order = {"AGREE": 0, "WEAK DIFFERENCE": 1, "ONE PAGE ONLY": 2, "MAIN PAGE NOT READ": 3, "EXECUTED": 4,
              "WEAK REASONS ONLY": 5, "NOT EXPLAINED": 6, "STRONG REASON": 7}
-    return sorted(out, key=lambda r: (0 if r["plan"] == "BUY" else 1, order[r["reading"]]))
+    return sorted(out, key=lambda r: (0 if r["plan"] in ("BUY", "PAPER BUY") else 1, order[r["reading"]]))
 
 
 # ----------------------------------------------------------------------------- #
@@ -1782,6 +1805,15 @@ def raise_covered(h: Dict[str, Any]) -> bool:
     return bool(cover is not None and qty and cover >= qty - 1e-6 and bs is not None and stop and bs >= stop - 0.005)
 
 
+def sale_quantity(h: Dict[str, Any], dec: str) -> Optional[float]:
+    """1.19.0 [SALE-QTY]: the Qty of a holding's final row - the shares the decision touches. A half sale (TAKE
+    PROFIT) carries half the position, as its words do; every other decision carries the whole position."""
+    qty = h.get("qty")
+    if dec == "SELL" and h.get("action") == "TAKE PROFIT" and not h.get("sold_at_broker") and qty and int(qty // 2):
+        return float(int(qty // 2))
+    return qty
+
+
 def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
     """(decision, what it means today) for one holding, from the Exit Plan's action - the exit rule of record."""
     act, qty, stop = h["action"], h.get("qty") or 0, h.get("stop")
@@ -1882,6 +1914,34 @@ def caution_text(p: Dict[str, Any]) -> str:
     return "; ".join(plan_cautions(p.get("labels")))
 
 
+FUNDED_MODES = ("stage_0", "owner_limits")
+
+
+def operating_mode() -> Tuple[str, str]:
+    """1.19.0 [PAPER-MODE]: (the mode in force, a sentence when another was asked for). Always paper in this version."""
+    asked = _env("TFB_OPERATING_MODE", "paper").strip().lower()
+    if asked in FUNDED_MODES:
+        return "paper", "%s was asked for: its controls are not built and reviewed yet, so paper stays in force." % asked
+    return "paper", ""
+
+
+def paper_mode_on() -> bool:
+    """1.19.0 [PAPER-MODE]: off = 1.18.1 value for value."""
+    return _env("TFB_TAP_PAPER_MODE", "on").lower() not in ("off", "0", "false", "no")
+
+
+def paper_text(p: Dict[str, Any]) -> str:
+    """1.19.0 [PAPER-MODE]: what a paper pick means today - never an order."""
+    return "PAPER BUY - no real order: %s shares, limit %s - %s, stop %s are recorded and measured as if bought.%s%s" % (
+        fmt(p["qty"], 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(p.get("stop")),
+        " Checks that fail: %s." % p["paper"]["checks"] if p["paper"]["checks"] else "",
+        " " + p["paper"]["note"] if p["paper"]["note"] else "")
+
+
+PAPER_PLACED = (" New buys are on paper: this page asks for no real purchase. Keeping or cancelling the order at IBKR is "
+                "your decision.")
+
+
 def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
     """(decision, what it means today) for a pick of today's plan - the buy rule of record."""
     st = p.get("status") or ""
@@ -1891,9 +1951,12 @@ def _pick_decision(p: Dict[str, Any]) -> Tuple[str, str]:
                 sum(q for _, q in p["placed"]), 0)) if p.get("placed") else "")
     if st == "OPEN" and p.get("qty"):
         if p.get("placed") and not p.get("placed_stale"):
-            return "BUY", "The buy order is working at IBKR (%s shares); nothing new to place.%s" % (
+            return "WATCH" if p.get("paper_placed") else "BUY", "The buy order is working at IBKR (%s shares); nothing new to place.%s%s" % (
                 fmt(sum(q for _, q in p["placed"]), 0),
-                " The plan's checks under test say wait or not ready (%s)." % caution_text(p) if caution_text(p) else "")
+                " The plan's checks under test say wait or not ready (%s)." % caution_text(p) if caution_text(p) else "",
+                PAPER_PLACED if p.get("paper_placed") else "")
+        if p.get("paper"):                                          # 1.19.0 [PAPER-MODE]
+            return "WATCH", paper_text(p)
         if p.get("review_reason"):
             return "WATCH", "Do not buy yet: verify first - %s." % p["review_reason"]
         if p.get("unfunded"):
@@ -2070,7 +2133,7 @@ def final_decisions(d: Dict[str, Any], tol_pct: float = 1.0) -> List[Dict[str, A
             rule, why = "Owner", "%s. Exit Plan: %s" % (owner_measure(h, oh), why)
         elif oh:
             why = "%s %s" % (owner_note(h, oh, oh["max_loss"]), why)
-        put(h["symbol"], dec, do, rule, why, True, h, qty=h.get("qty"), stop=h.get("stop"),
+        put(h["symbol"], dec, do, rule, why, True, h, qty=sale_quantity(h, dec), stop=h.get("stop"),
             control=_holding_control(h), order=_holding_order(h, tol_pct))
     plan_rows = [(p, False) for p in d.get("picks") or []] + [(p, True) for p in d.get("pipeline") or []]
     for p, in_pipe in plan_rows:
@@ -2753,6 +2816,12 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
                 "levels": "research: %s shares · limit %s - %s · stop %s" % (
                     fmt(p["qty"], 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(p.get("stop"))),
                 "why": p.get("reason", "")}
+    if p.get("paper"):                                              # 1.19.0 [PAPER-MODE]: recorded, never asked for
+        return {"urgency": 6 + (p.get("rank") or 0) / 1000.0, "symbol": p["symbol"], "kind": "paper", "source": "Daily_Plan",
+                "do": "%s: %s" % (p["symbol"], paper_text(p)),
+                "levels": "price %s · %s" % (fmt(p.get("price")),
+                                             exit_set_levels(p) or "first target %s" % (fmt(p.get("tp1")) or "-")),
+                "why": "; ".join(x for x in (p.get("reason", ""), p.get("labels")) if x)}
     if p.get("unfunded") and not p.get("placed"):                   # 1.2.0: the cash does not cover it
         cost, left = p["unfunded"]
         return {"urgency": 6 + (p.get("rank") or 0) / 1000.0, "symbol": p["symbol"], "kind": "nofund", "source": "Daily_Plan",
@@ -2782,7 +2851,7 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
                                         placed_stop_text(p, plan_qty),
                                         " Cash does not cover it: it needs %s SAR and %s SAR is left." % (
                                             fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else "",
-                                        _placed_caution(said)),     # 1.17.0 [PLAN-CAUTION]
+                                        _placed_caution(said) + (PAPER_PLACED if p.get("paper_placed") else "")),   # 1.17.0, 1.19.0
                 "levels": "plan: %s shares · limit %s - %s · the order at IBKR: %s shares at %s%s" % (
                     fmt(plan_qty, 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")), fmt(o_qty, 0), o_px,
                     _CAUTION_LEVEL if said else ""),
@@ -2798,7 +2867,7 @@ def pick_step(p: Dict[str, Any], ev: Dict[str, Any], verified: bool) -> Optional
                     p["symbol"], fmt(o_qty, 0), o_px, placed_stop_text(p, o_qty),
                     " Cash does not cover it: it needs %s SAR and %s SAR is left." % (
                         fmt(p["unfunded"][0], 0), fmt(p["unfunded"][1], 0)) if p.get("unfunded") else "",
-                    _placed_caution(said)),     # 1.17.0 [PLAN-CAUTION]: an order already working is told too
+                    _placed_caution(said) + (PAPER_PLACED if p.get("paper_placed") else "")),   # 1.17.0 [PLAN-CAUTION], 1.19.0
                 "levels": "plan: %s shares · limit %s - %s · %s%s" % (
                     fmt(p["qty"], 0), fmt(p.get("zone_low")), fmt(p.get("zone_high")),
                     exit_set_levels(p) or "first target %s" % (fmt(p.get("tp1")) or "-"),      # 1.16.0 [EXIT-SET]
@@ -2959,7 +3028,18 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
                   plan_reason or custody_reason or day_reason or (funding_reason if not p.get("placed") else ""))
         if reason and p["status"] == "OPEN" and p.get("qty"):
             p["review_reason"] = reason
-    cash_left = fund([p for p in picks if not p.get("review_reason") or p.get("placed")], None if funding_reason else x.get("cash"))
+        p.pop("paper", None)
+        p.pop("paper_placed", None)
+        if k.get("paper") and p["status"] == "OPEN" and p.get("qty"):                # 1.19.0 [PAPER-MODE]
+            if p.get("placed"):
+                p["paper_placed"] = True
+            elif not p.get("review_reason"):
+                gate = x.get("news") or {}
+                bad = (gate.get("read") and gate.get("verdict") not in ("", "GO") and gate.get("age_h") is not None
+                       and gate["age_h"] <= k.get("news_max_h", 24.0))
+                p["paper"] = {"note": k["paper"][1], "checks": "; ".join(
+                    plan_cautions(p.get("labels")) + (["news gate %s" % gate["verdict"].replace("_", " ")] if bad else []))}
+    cash_left = fund([p for p in picks if (not p.get("review_reason") or p.get("placed")) and not p.get("paper")], None if funding_reason else x.get("cash"))
     for p in picks:
         s = pick_step(p, evidence.get("names") or {}, plan.get("quality", "").upper() == "VERIFIED")
         if s:
@@ -3005,6 +3085,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
         stale = [n for n in stale if n != "Exit_Plan"]
     return {"steps": steps, "holdings": holdings, "picks": picks, "pipeline": (plan["pipeline"] if plan.get("is_today") else []),
             "exit_set": bool(k.get("exit_set")),                    # 1.16.0 [EXIT-SET]
+            "paper": bool(k.get("paper")),                          # 1.19.0 [PAPER-MODE]
             "plan": plan, "evidence": evidence, "issues": issues, "ages": ages, "stale": stale, "shut_ok": shut_ok,
             "missing": sorted(missing), "broker_note": broker_note, "align": rows, "news": news,
             "news_live": news_live, "cash": x.get("cash"), "cash_at": x.get("cash_at", ""), "cash_left": cash_left,
@@ -3068,6 +3149,7 @@ STYLES: Dict[str, Dict[str, Any]] = {
 CHIP = {"sell": ("C62828", "SELL"), "profit": ("2E7D32", "TAKE PROFIT"), "stop": ("EF6C00", "RAISE STOP"),
         "broker": ("B26A00", "CONFIRM"), "review": ("6A1B9A", "REVIEW"), "buy": ("1565C0", "BUY"),
         "skip": ("7B1F1F", "DO NOT BUY"), "news": ("8E5A00", "READ FIRST"), "nofund": ("5F6B7A", "NOT FUNDED"),
+        "paper": ("5F6B7A", "PAPER BUY"),                           # 1.19.0
         "placed": ("00695C", "PLACED"), "verify": ("B26A00", "VERIFY"), "other": ("7B1F1F", "OTHER PAGE"),
         "sold": ("455A64", "SOLD"),                                 # 1.8.0
         "owner": ("37474F", "OWNER HOLD"),                          # 1.14.0
@@ -3154,7 +3236,8 @@ class _Page(object):
 def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequence[str]) -> List[Tuple[str, str, str, str]]:
     """Five (label, value, note, tone) tiles; tone is plain | good | warn | bad."""
     cash, src = d.get("cash"), d.get("cash_src") or "ledger"
-    open_cost = sum(commit_cost(p) or 0.0 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty") and not p.get("unfunded") and not p.get("review_reason"))
+    open_cost = sum(commit_cost(p) or 0.0 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty") and not p.get("unfunded") and not p.get("review_reason") and not p.get("paper"))
+    on_paper = sum(1 for p in d["picks"] if p.get("paper"))         # 1.19.0 [PAPER-MODE]
     placed = sum(1 for p in d["picks"] if p.get("placed") and not p.get("placed_stale"))     # 1.7.0
     news = d.get("news") or {}
     where = {"ibkr": "CASH AT IBKR", "ledger": "CASH (LEDGER)"}.get(src, "CASH")
@@ -3165,6 +3248,7 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     t.append(("BUYS TODAY", "%d of %d" % (n_buy + placed, sum(1 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty"))),
               ("%s SAR" % fmt(open_cost, 0) if open_cost else "no open buy") +
               (" · %d placed" % placed if placed else "") + (" · %d not funded" % len(unfunded) if unfunded else "") +
+              (" · %d on paper" % on_paper if on_paper else "") +
               (" · funding unverified" if d.get("funding_reason") else ""),
               "bad" if unfunded else "plain"))
     t.append(("CASH AFTER THE BUYS", "%s SAR" % fmt(d.get("cash_left"), 0) if d.get("cash_left") is not None else "-",
@@ -3243,7 +3327,8 @@ def day_counts(d: Dict[str, Any]) -> Dict[str, Any]:
     h_hard = [a["symbol"] for a in d.get("align_hold") or [] if a["level"] == "hard"]      # 1.5.0
     flags = ((" · PAGES DISAGREE: " + ", ".join(hard + h_hard) if hard or h_hard else "") +
              (" · NOT FUNDED: " + ", ".join(unfunded) if unfunded else "") +
-             (" · NEWS GATE: " + d["news"]["verdict"].replace("_", " ") if d.get("news_live") else ""))
+             (" · NEWS GATE: " + d["news"]["verdict"].replace("_", " ") if d.get("news_live") else "") +
+             (" · NEW BUYS ON PAPER" if d.get("paper") else ""))    # 1.19.0 [PAPER-MODE]
     return {"n_hold": sum(1 for s in d["steps"] if s["source"] == "Exit_Plan"),
             "n_buy": sum(1 for s in d["steps"] if s["source"] == "Daily_Plan" and step_kind(s) == "buy"),
             "hard": hard, "unfunded": unfunded, "flags": flags,
@@ -3428,13 +3513,13 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
     for p in d["picks"]:
         e = (ev.get("names") or {}).get(p["symbol"]) or {}
         # 1.3.0: the status says what section A says (an OPEN pick that is not funded, or whose order is working)
-        shown = "REDUCE ORDER" if p.get("placed") and p.get("order_excess") else "PLACED" if p.get("placed") and not p.get("placed_stale") else ("VERIFY" if p.get("review_reason") and p["status"] == "OPEN" and p.get("qty") else ("NOT FUNDED" if p.get("unfunded") else p["status"]))
+        shown = "REDUCE ORDER" if p.get("placed") and p.get("order_excess") else "PLACED" if p.get("placed") and not p.get("placed_stale") else ("VERIFY" if p.get("review_reason") and p["status"] == "OPEN" and p.get("qty") else ("PAPER BUY" if p.get("paper") else "NOT FUNDED" if p.get("unfunded") else p["status"]))
         pg.add([p["symbol"], shown, fmt(p.get("qty"), 0),
                 "%s - %s" % (fmt(p.get("zone_low")), fmt(p.get("zone_high"))), fmt(p.get("price")), fmt(p.get("stop")),
                 # 1.16.0 [EXIT-SET]: the Exit Plan's first target; never the forecast under this heading
                 (fmt(p["exit_set"]["target"]) if p.get("exit_set") else "") if d.get("exit_set") else fmt(p.get("tp1")),
                 e.get("chance", ""), e.get("shadow", ""), p.get("review_reason") or p.get("reason", "")],
-               ["cell_b", {"PLACED": "st_good", "VERIFY": "st_warn", "NOT FUNDED": "st_bad", "REDUCE ORDER": "st_warn"}.get(shown) or STATUS_STYLE.get(p["status"], "st_info"),
+               ["cell_b", {"PLACED": "st_good", "PAPER BUY": "st_info", "VERIFY": "st_warn", "NOT FUNDED": "st_bad", "REDUCE ORDER": "st_warn"}.get(shown) or STATUS_STYLE.get(p["status"], "st_info"),
                 "num", "num", "num", "num", "num", "num", "num", "cell"])
     if not d["picks"]:
         pg.add(["", "No plan has been cut today yet." if not plan.get("is_today") else
@@ -3497,7 +3582,7 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
             pg.add(["", "The _News_Gate tab was not read."], ["", "msg"], [(1, WIDTH)])
         pg.full("Cash (%s)" % {"ibkr": "IBKR read-only capture"}.get(d.get("cash_src"), "_Cash_Snapshot"), "subhead")
         if d.get("cash") is not None:
-            open_cost = sum(commit_cost(p) or 0.0 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty"))
+            open_cost = sum(commit_cost(p) or 0.0 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty") and not p.get("paper"))
             pg.add(["%s SAR" % fmt(d["cash"], 0), "", "%s · every open pick costs %s SAR · left after the funded buys %s SAR" % (
                 d.get("cash_at", ""), fmt(open_cost, 0), fmt(d.get("cash_left"), 0))],
                 ["cell_b", "", "bad" if any(p.get("unfunded") for p in d["picks"]) else "cell"], [(0, 2), (2, WIDTH)])
@@ -3715,6 +3800,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
          "owner_days": _env_num("TFB_TAP_OWNER_HOLD_MAX_DAYS", 14, 1, 60),          # 1.14.0 [OWNER-HOLD]
          "owner_loss": _env_num("TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT", 15, 1, 80),
          "stop_word": stop_word_on(),                               # 1.15.0 [STOP-WORD]
+         "paper": operating_mode() if paper_mode_on() else None,                                 # 1.19.0 [PAPER-MODE]
          "exit_set": exit_set_on()}                                 # 1.16.0 [EXIT-SET]
     aligned = _env("TFB_TAP_ALIGN", "on").lower() not in ("off", "0", "false", "no")
     hold_align = aligned and hold_align_on()                        # 1.5.0

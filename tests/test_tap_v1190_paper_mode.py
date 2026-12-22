@@ -1,0 +1,126 @@
+"""today_action_plan 1.19.0 [PAPER-MODE] and [SALE-QTY]: a new buy is recorded on paper and never asked for as a real order, on every
+page that reads the decision; holdings, the plan and every older reading stay as they were. Invented symbols only."""
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from scripts import today_action_plan as tap
+from tests.test_tap_v1130_keep_decision import _held
+from tests.test_tap_v1170_plan_caution import (  # noqa: F401
+    DAY, DO, HDR, OPEN, ROW, SAID, book, capture, final, lrow, pick, run_page,
+)
+from tests.test_today_action_plan import NOW, ROOT, _env, cards, ib_order  # noqa: F401
+
+
+@pytest.fixture(autouse=True)
+def _paper(_env, monkeypatch):  # noqa: F811
+    monkeypatch.delenv("TFB_TAP_PAPER_MODE", raising=False)              # the default: on
+
+
+def _text(page):
+    return "\n".join(" | ".join(str(c) for c in r) for r in page)
+
+
+@pytest.mark.parametrize("value,said", [(None, False), ("", False), ("paper", False), ("live", False), ("on", False),
+                                        ("stage_0", True), ("OWNER_LIMITS ", True)])
+def test_q1_every_word_reads_as_paper_and_a_funded_one_says_so(monkeypatch, value, said):
+    if value is not None:
+        monkeypatch.setenv("TFB_OPERATING_MODE", value)
+    mode, note = tap.operating_mode()
+    assert mode == "paper" and bool(note) is said and (not said or "paper stays in force" in note)
+    b, page = run_page(labels=ROW)
+    row = final(b)["QQB.US"]
+    assert row["Decision"] == "WATCH" and ("paper stays in force" in row["Do today"]) is said
+
+
+@pytest.mark.parametrize("labels", ["", ROW])
+def test_q2_no_word_on_the_page_asks_for_the_purchase(labels):
+    b, page = run_page(labels=labels)
+    row = final(b)["QQB.US"]
+    assert row["Decision"] == "WATCH" and row["Do today"].startswith("QQB.US: PAPER BUY - no real order: 20 shares, limit 48.50 - 50.50, stop 46.00")
+    assert row["Qty"] == "" and row["Limit"] == "" and row["Cost SAR"] == "" and row["Order status"] == ""
+    assert ("Checks that fail: " + SAID in row["Do today"]) is bool(labels)
+    whole = _text(page)
+    assert DO not in whole and "do not bind" not in whole and "NEW BUYS ON PAPER" in whole and "0 new buy(s) open" in whole
+    assert "1 on paper" in whole and "no open buy" in whole
+    assert [c for c in cards(page) if c[1] == "QQB.US"] and not [c for c in cards(page) if c[2].startswith("Buy ")]
+
+
+def test_q3_off_is_1181(monkeypatch):
+    monkeypatch.setenv("TFB_TAP_PAPER_MODE", "off")
+    b, page = run_page()
+    assert final(b)["QQB.US"]["Decision"] == "BUY" and DO in _text(page) and "PAPER" not in _text(page)
+
+
+def test_q4_an_order_already_at_ibkr_keeps_its_step_and_is_no_buy_of_this_page():
+    b, page = run_page(cap=capture([ib_order("Buy 20 QQB", "LIMIT", "BUY", "Limit 50.20, GTC", 20, 50.2)]))
+    row = final(b)["QQB.US"]
+    assert row["Decision"] == "WATCH" and "is working at IBKR: 20 shares" in row["Do today"] and tap.PAPER_PLACED.strip() in row["Do today"]
+    assert "WORKING at IBKR" in row["Order status"]
+
+
+def test_q5_the_older_reasons_not_to_buy_come_first():
+    assert tap._pick_decision(pick(ticket_problem="no stop", paper={"checks": "", "note": ""}))[1].startswith("Do not buy: the plan's ticket")
+    b = book([HDR, lrow(DAY, "PICK", 1, "QQB.US", "WAIT", **OPEN)])
+    assert tap.run_once(False, book=b, now=NOW, capture=capture()) == 0
+    assert "PAPER BUY" not in final(b)["QQB.US"]["Do today"]
+
+
+def test_q6_the_paper_pick_takes_no_cash_and_the_news_gate_is_named():
+    plan = {"picks": [pick(ccy="USD")], "pipeline": [], "date": NOW.date(), "is_today": True, "quality": "VERIFIED"}
+    from tests.test_today_action_plan import K
+    def run(paper, news):
+        return tap.build([], plan, {}, [], {"Exit_Plan": 0.1, "Daily_Plan": 0.1}, dict(K, paper=paper), extra={
+            "broker": {"used": True, "why": ""}, "cash": 10.0, "news": news})
+    stop = {"read": True, "verdict": "NO_NEW_ENTRY", "age_h": 1.0, "at": "x"}
+    d = run(("paper", ""), stop)
+    assert d["cash_left"] == 10.0 and not d["picks"][0].get("unfunded") and "news gate NO NEW ENTRY" in d["picks"][0]["paper"]["checks"]
+    for quiet in (dict(stop, verdict="GO"), dict(stop, age_h=99.0), dict(stop, age_h=None), {}):
+        assert run(("paper", ""), quiet)["picks"][0]["paper"]["checks"] == ""
+    old = run(None, stop)["picks"][0]                                    # rebuilt without the mode: nothing is left over
+    assert "paper" not in old and old.get("unfunded")                    # and the cash would not have covered a real one
+    d = tap.build([], dict(plan, quality="CHECK"), {}, [], {"Exit_Plan": 0.1, "Daily_Plan": 0.1}, dict(K, paper=("paper", "")), extra={
+        "broker": {"used": True, "why": ""}, "cash": 9e9})
+    assert "paper" not in d["picks"][0] and tap._pick_decision(d["picks"][0])[1].startswith("Do not buy yet: verify first")
+    t10 = {"read": True, "seats": {"QQB.US": {"ticket": 900.0, "shares": 9.0, "seat": "1"}}}
+    row = tap.align(plan, t10, {})[0] if run(("paper", ""), {}) else None
+    assert row["level"] == "hard" and row["held"] == "new buys are on paper"          # a page that sizes it is told not to
+
+def test_q7_the_agreement_of_the_pages_is_still_read():
+    p = pick(paper={"checks": "", "note": ""}, ccy="USD")
+    plan = {"is_today": True, "picks": [p], "pipeline": []}
+    d = {"picks": [p], "holdings": [], "final": [{"symbol": "QQB.US", "decision": "WATCH"}], "cash": 9e9}
+    blocks = tap.agree_blocks(d)
+    assert blocks == {"QQB.US": ""}
+    row = tap.agreement(plan, {"read": True, "complete": True, "why": {"QQB.US": ""}}, blocks)[0]
+    assert row["plan"] == "PAPER BUY" and row["reading"] == "AGREE"
+
+
+def test_q8_the_public_log_names_nothing(capsys, monkeypatch):
+    monkeypatch.setenv("TFB_TAP_LOG_DETAIL", "off")
+    run_page(labels=ROW)
+    out = capsys.readouterr().out
+    assert "QQB" not in out and "48.50" not in out
+
+
+@pytest.mark.parametrize("action,qty,dec,want", [("TAKE PROFIT", 30, "SELL", 15), ("TAKE PROFIT", 11, "SELL", 5), ("TAKE PROFIT", 1, "SELL", 1),
+                                                ("SELL", 30, "SELL", 30), ("HOLD", 30, "HOLD", 30), ("TAKE PROFIT", 30, "HOLD", 30)])
+def test_q9_the_quantity_is_what_the_decision_touches(action, qty, dec, want):
+    h = _held(action=action, qty=qty)
+    assert tap.sale_quantity(h, dec) == want
+    assert tap.sale_quantity(dict(h, sold_at_broker=True), dec) == qty
+    if (action, dec) == ("TAKE PROFIT", "SELL"):                         # the final row carries it
+        assert tap.final_decisions({"holdings": [h]})[0]["qty"] == want
+
+
+def test_q10_version_pins_workflow_lane_and_symbols():
+    doc = tap.__doc__ or ""
+    assert tap.__version__ == "1.19.0" and "1.19.0: [PAPER-MODE]" in doc and set(tap.DECISIONS) == {"SELL", "BUY", "HOLD", "WATCH", "DO NOT INVEST"}
+    assert '("today_action_plan", "1.19.0"' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
+    flow = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
+    assert "TFB_OPERATING_MODE: ${{ vars.TFB_OPERATING_MODE || 'paper' }}" in flow and "TFB_TAP_PAPER_MODE: ${{ vars.TFB_TAP_PAPER_MODE || 'on' }}" in flow
+    assert "tests/test_tap_v1190_paper_mode.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
+    me = (ROOT / "tests/test_tap_v1190_paper_mode.py").read_text(encoding="utf-8")
+    assert set(re.findall(r"\b[A-Z]{2,5}\.(?:US|SR)\b", me)) == {"QQB.US"}
