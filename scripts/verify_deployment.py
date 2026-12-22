@@ -664,7 +664,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-27 (pin only): 1.2.0 -> 1.2.1 (the sector record is read with its t_adj, views 1.35.0).
     # 2026-12-09 (pin only): 1.2.1 -> 1.3.0 (reads v_hit_rate_trial, the trial rows)
     # 2026-12-09 (pin only): 1.3.0 -> 1.4.0 (reads v_screen_robust, every row)
-    ("learning_watch", "1.4.0", "learning watch"),
+    ("learning_watch", "1.4.1", "learning watch"),
     # 2026-11-27 (new script, pinned on arrival): the workbook grid trim - every tab's allocated grid against its
     # used extent, and (four gates, by hand) the trailing empty rows and columns deleted. Report by default.
     ("trim_workbook_grid", "1.0.0", "workbook grid trim"),
@@ -722,7 +722,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-27 (pin only): 1.12.0 -> 1.12.1 (a name item whose issuer could not be checked is counted, audit A2).
     # 2026-11-27 (pin only): 1.12.1 -> 1.13.0 (Yahoo off by default, Arabic Saudi searches, EODHD company news).
     # 2026-11-27 (pin only): 1.13.0 -> 1.13.1 (the two Gulf feeds the runner cannot read taken out).
-    ("news_macro_gate", "1.15.0", "news macro gate"),   # 2026-12-01: 1.15.0 [SECTOR-WATCH] a US bank credit story names the banks for 7 days;   # 2026-11-29: 1.14.0 [ONGOING] an ongoing Gulf situation is CAUTION unless it surges;   # 2026-11-26: v1.5.0 [SOURCES]; v1.6.0 [FINNHUB]; v1.7.0 [MARKETAUX]; v1.8.0 [LLM-SHADOW]
+    ("news_macro_gate", "1.16.0", "news macro gate"),   # 2026-12-23: 1.16.0 [NAMES-RECORD] the whole record of the companies a run checked   # 2026-12-01: 1.15.0 [SECTOR-WATCH] a US bank credit story names the banks for 7 days;   # 2026-11-29: 1.14.0 [ONGOING] an ongoing Gulf situation is CAUTION unless it surges;   # 2026-11-26: v1.5.0 [SOURCES]; v1.6.0 [FINNHUB]; v1.7.0 [MARKETAUX]; v1.8.0 [LLM-SHADOW]
     # 2026-11-08 (new script, pinned on arrival): the Corporate_Events tab from
     # SEC EDGAR 8-K items for the cockpit's v1.27.0 corporate-event guard.
     # 2026-11-08 (review P1 x2; pin only): 1.0.0 -> 1.0.1 (any incomplete
@@ -777,7 +777,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-12 (pin only): 1.16.1 -> 1.17.0 [PLAN-CAUTION] (a buy line says what the plan's checks under test say).
     # 2026-12-13 (pin only): 1.17.0 -> 1.17.1 [PLAN-CAUTION] (the loss limit's note is a caution too).
     # 2026-12-22: 1.18.0 -> 1.18.1 [CLOSED-MARKET] (a HOLD asks for no check while no US session came after the Exit Plan).
-    ("today_action_plan", "1.19.1", "today action plan"),
+    ("today_action_plan", "1.19.2", "today action plan"),
     ("plan_archive", "1.1.1", "plan archive"),
     # 2026-12-11 (pin only): 1.4.1 -> 1.5.0 [COVER-CONFIRMED] (a stop order is cover only when its row confirms a working order with shares left).
     # 2026-12-17 (pin only): 1.5.0 -> 1.5.1 [PENDING-NOT-COVER] (a stop the broker has not yet accepted is not cover).

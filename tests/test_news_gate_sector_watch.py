@@ -127,7 +127,7 @@ def test_s4_main_carries_the_line_first_and_keeps_the_verdict(armed, monkeypatch
 
 
 def test_s5_workflow_and_version():
-    assert ng.__version__ == "1.15.0"
+    assert ng.__version__ == "1.16.0"
     wf = yaml.safe_load((_REPO / ".github" / "workflows" / "news_macro_gate.yml").read_text(encoding="utf-8"))
     env = {}
     for job in wf["jobs"].values():

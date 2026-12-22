@@ -292,7 +292,7 @@ def test_a_full_run(capsys):
     assert rc == 0
     out = capsys.readouterr().out
     # v1.0.1: SA | MEDIUM carries the pair reading but is the better row - NEUTRAL, not AGAINST
-    assert ("LEARNING WATCH: 8 row(s) in 4 record(s); PROVEN 1, AGAINST 2, collecting 1, neutral 2, in-sample 2; "
+    assert ("LEARNING WATCH: 8 row(s) in 4 record(s); positive evidence, review required 1, AGAINST 2, collecting 1, neutral 2, in-sample 2; "
             "6 new or changed since 2026-11-24; 1 record(s) not readable") in out
     log = bq.loads[0]
     assert log["table"] == "learning_watch_log" and log["day"] == "2026-11-25" and log["disposition"] == "WRITE_TRUNCATE"
@@ -307,11 +307,12 @@ def test_a_full_run(capsys):
     changed = page[i + 2:i + 4]
     # the promoted state first (PROVEN before the rest), then a row new since the last day
     assert changed[0][:3] == ["News and trend states (nightly)", "forward from 2026-11-24 | good news, price agreed | all | 5",
-                              "PROVEN"] and changed[0][7] == "COLLECTING"
+                              "POSITIVE EVIDENCE - REVIEW REQUIRED"] and changed[0][7] == "COLLECTING"
     assert changed[1][2] == "AGAINST" and changed[1][7] == "new" and changed[1][1] == "SA | HIGH"
-    j = firsts.index("2. PROVEN - forward rows whose fixed reading says the signal works")
+    j = firsts.index("2. POSITIVE EVIDENCE - REVIEW REQUIRED - forward rows whose fixed reading says the signal works")
     assert page[j + 2][1] == "forward from 2026-11-24 | good news, price agreed | all | 5"
     assert page[j + 3] == [""] * lw.WIDTH                                        # one PROVEN row: the history row is not one
+    assert "PROVEN" not in " ".join(str(c) for r in page for c in r)                 # v1.4.1: the page never says it
     a = firsts.index("3. AGAINST - forward rows whose fixed reading says the signal works the other way (or worse than "
                      "its baseline)")
     assert [r[1] for r in page[a + 2:a + 4]] == ["SA | HIGH", "US | momentum | 1M"]
@@ -341,7 +342,7 @@ def test_dry_run_and_switch(monkeypatch):
 
 def test_source_and_workflow():
     src = Path(lw.__file__).read_text(encoding="utf-8")
-    assert src.isascii() and lw.__version__ == "1.4.0" and "v1.4.0 (2026-12-09)" in src and "v1.3.0 (2026-12-09)" in src
+    assert src.isascii() and lw.__version__ == "1.4.1" and "v1.4.0 (2026-12-09)" in src and "v1.3.0 (2026-12-09)" in src
     wf = yaml.safe_load(Path(".github/workflows/learning_watch.yml").read_text(encoding="utf-8"))
     on = wf[True] if True in wf else wf["on"]
     assert on["workflow_run"]["workflows"] == ["🎯 Exit Plan"] and "schedule" not in on

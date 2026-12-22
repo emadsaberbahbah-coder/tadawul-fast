@@ -6,6 +6,11 @@
 #
 # v1.1.231: no step changes; tests/test_daily_brief_send_window.py covers run_daily_brief 1.20.1 [US-CLOSED].
 #
+# VERSION 1.1.227 (2026-12-23) -- WHAT THE NEWS GATE DOES NOT KNOW IS NOT A GO
+#
+# v1.1.227: run tests/test_tap_v1192_news_word.py (scripts/today_action_plan.py 1.19.2 [NEWS-WORD]) with the action plan's
+# suites; scripts/learning_watch.py 1.4.1 changes one word on its page. No other step changes.
+#
 # VERSION 1.1.226 (2026-12-23) -- THE FEED'S LAST READ BEFORE ITS WRITE IS TRIED AGAIN TOO
 #
 # v1.1.226: run tests/test_release_write_reread_v160.py with the release's other read tests
@@ -2526,6 +2531,7 @@ jobs:
             tests/test_tap_v1181_closed_market.py \
             tests/test_tap_v1190_paper_mode.py \
             tests/test_us_sessions.py \
+            tests/test_tap_v1192_news_word.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \
             tests/test_ibkr_capture.py \
