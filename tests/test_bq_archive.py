@@ -345,11 +345,18 @@ def test_a8_news_llm_tab():
 # --------------------------------------------------------------------- A9
 class Dated(FakeSession):
     """Finished jobs carry BigQuery's own end time, and appended rows add up."""
-    END = 1797818377210
+    END = 1797991117210                                    # 2026-12-23T01:58:37.210Z
 
-    def __init__(self, *a, **k):
+    def __init__(self, *a, held=(), queries=200, **k):
         super().__init__(*a, **k)
-        self.done = []
+        self.done, self.held, self.queries, self.asked = [], list(held), queries, []
+
+    def post(self, url, json=None, **kw):
+        if url.endswith("/queries"):
+            self.asked.append((json["query"], len(self.jobs)))
+            return Resp(self.queries, {"jobComplete": True, "totalRows": str(len(self.held)),
+                                       "rows": [{"f": [{"v": v}]} for v in self.held]})
+        return super().post(url, json=json, **kw)
 
     def get(self, url, timeout=None, **kw):
         resp = super().get(url, timeout=timeout, **kw)
@@ -377,7 +384,9 @@ def test_a9_a_finished_capture_is_recorded_once_a_page(env, capsys):
     row = [r for r in s.done if r["source_page"] == "Global_Markets"][0]
     rows, _n = arc.build_rows("Global_Markets", PAGES9["Global_Markets"], 1, "2026-12-23", "x", "")
     assert row["captured_at"] == "2026-12-23T01:58:06.312789Z" and row["snapshot_date"] == "2026-12-23"
-    assert row["completed_at"] == "2026-12-21T01:59:37.210000Z" and row["rows_n"] == 3
+    assert row["completed_at"] == "2026-12-23T01:58:37.210000Z" and row["rows_n"] == 3 and row["symbols_n"] == 2
+    assert row["replaced"] == "[]" and [n for _q, n in s.asked] == [0, 2]       # asked before each page's load
+    assert "`proj-x.tfb_archive.global_markets` WHERE snapshot_date = DATE '2026-12-23'" in s.asked[0][0]
     assert row["content_sha256"] == arc.content_digest(rows) and row["load_job"].startswith("tfb_archive_global_markets_")
     cfg = {j: c["config"]["configuration"]["load"] for j, c in s.jobs.items() if c["table"] == arc.COMPLETION_TABLE}
     assert sorted(cfg) == ["tfb_capture_done_global_markets_20261223015806312789",
@@ -386,7 +395,30 @@ def test_a9_a_finished_capture_is_recorded_once_a_page(env, capsys):
     assert {c["destinationTable"]["tableId"] for c in cfg.values()} == {arc.COMPLETION_TABLE}
     body = [c for c in s.created if c["tableReference"]["tableId"] == arc.COMPLETION_TABLE]
     assert len(body) == 1 and [f["name"] for f in body[0]["schema"]["fields"]] == list(row)
-    assert "finished 2026-12-21T01:59:37.210000Z" in capsys.readouterr().err
+    assert "finished 2026-12-23T01:58:37.210000Z" in capsys.readouterr().err
+
+
+def test_a9_what_a_load_replaced_is_kept_and_not_known_is_said(env):
+    s = Dated(sheets=PAGES9, held=["2026-12-23T00:10:00.000000Z"])
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=NOW9) == 0
+    assert s.done[0]["replaced"] == '["2026-12-23T00:10:00.000000Z"]'
+    s = Dated(sheets=PAGES9, queries=403)
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=NOW9) == 0
+    assert s.done[0]["replaced"] is None and len(s.asked) == 2                   # asked twice, then "not known"
+
+
+def test_a9_an_end_before_the_capture_is_refused(env, capsys):
+    """ChatGPT's P2: a completion earlier than its capture is impossible and is never appended."""
+    s = Dated(sheets=PAGES9)
+    s.END = 1797818377210                                                        # 21 December
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=NOW9) == 0 and s.done == []
+    assert "ended before the capture began" in capsys.readouterr().err
+
+
+def test_a9_symbols_are_counted_as_the_view_counts_them():
+    rows, _n = arc.build_rows("Global_Markets", [["Symbol", "Name"], ["ZQ1.US", "a"], ["ZQ1.US ", "b"], ["", "c"], ["ZQ2.US"]],
+                              1, "2026-12-23", "x", "")
+    assert arc.symbols_count(rows) == 2 and arc.symbols_count([{"row_num": 1, "cells": ["a"]}]) is None
 
 
 @pytest.mark.parametrize("how", ["no end time", "the completion load fails"])
