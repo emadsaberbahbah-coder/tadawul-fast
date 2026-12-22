@@ -317,12 +317,13 @@ An older capture never takes its place.
 - HOLD on de978e8e: six P1 and three P2 findings, all fixed, each with its case as a test. Ten of the fixes were also broken on purpose, one at a time, and a test failed each time.
 - HOLD on 686a4088: three more P1 findings, all fixed: a hole before the apparent winner's day, an empty or shrunken page, and commit rows left without any run.
 - HOLD on 39f4bf2c: two more P1 findings, both fixed with its cases as tests: a hole before the first of fewer than twenty captures, and a page without a symbol column.
+- HOLD on 0d5942a3: one more P1 finding, fixed with its case as a test. A page with only a header has no row in `v_universe`, so it was not seen when its completion row was missing too. The captures now come from the archive tables themselves. On the real archive the new query gives the same 53 captures a page.
 
 ChatGPT's file `tests/test_paper_review_686a4088.py` is in the repository as sent (SHA-256 starts `9db98e0da342e548`). 7 of its 16 tests failed on 686a4088, and all pass now.
 
-**On the real capture times.** With the archive's own capture list, all eight past weeks stay final. With one capture a day from 23 Dec, 31 Dec becomes the first forward week.
+**On the real capture times.** With the archive's own capture list, all eight past weeks stay final. With one recorded capture a day from 24 Dec, 31 Dec becomes the first forward week.
 
-**Tests.** `tests/test_paper_forward_130.py` (42 tests). Two lines of `tests/test_paper_recommendations.py` changed: the version pin, and one expected flag list, because a roster without completion evidence is now flagged. ChatGPT's own suites are unchanged and pass.
+**Tests.** `tests/test_paper_forward_130.py` (44 tests). Two lines of `tests/test_paper_recommendations.py` changed: the version pin, and one expected flag list, because a roster without completion evidence is now flagged. ChatGPT's own suites are unchanged and pass.
 
 **Order of steps**
 1. Merge.

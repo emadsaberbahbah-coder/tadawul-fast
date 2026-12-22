@@ -1197,17 +1197,28 @@ def _lines(rep: Dict[str, Any], title: str) -> List[str]:
 
 # --------------------------------------------------------------------- BigQuery
 def sql_captures(p: str, d: str) -> str:
-    """Every capture of the two pages: its rows, and when the archive last wrote any daily partition that holds it
-    (null when one of them has no record)."""
+    """Every capture the archive holds of the two pages, from the archive tables themselves: v_universe has no row of a
+    page without a symbol, and such a capture must be seen too. With each: its distinct symbols in v_universe (0 when
+    there are none), and when the archive last wrote any daily partition that holds it (null when one of them has no
+    record)."""
     stamp = "'%Y-%m-%dT%H:%M:%E6SZ'"
-    return (f"SELECT DISTINCT source_page, FORMAT_TIMESTAMP({stamp}, captured_at, 'UTC') AS captured_at, "
-            f"COUNT(DISTINCT symbol) OVER (PARTITION BY source_page, captured_at) AS rows_n, "
-            f"IF(COUNTIF(last_modified_time IS NULL) OVER (PARTITION BY source_page, captured_at) > 0, NULL, "
-            f"FORMAT_TIMESTAMP({stamp}, MAX(last_modified_time) OVER (PARTITION BY source_page, captured_at), 'UTC')) "
-            f"AS completed_at "
-            f"FROM `{p}.{d}.v_universe` LEFT JOIN `{p}.{d}.INFORMATION_SCHEMA.PARTITIONS` "
-            f"ON table_name = LOWER(source_page) AND partition_id = FORMAT_DATE('%Y%m%d', snapshot_date) "
-            f"WHERE source_page IN ('Global_Markets', 'Market_Leaders') AND snapshot_date >= DATE '{FIRST_FORMATION}'")
+    raw = "\n  UNION ALL\n".join(
+        f"  SELECT '{pg}' AS source_page, '{pg.lower()}' AS archive_table, snapshot_date, captured_at\n"
+        f"  FROM `{p}.{d}.{pg.lower()}` WHERE snapshot_date >= DATE '{FIRST_FORMATION}' GROUP BY 1, 2, 3, 4" for pg in PAGES)
+    return f"""WITH raw AS (
+{raw}),
+t AS (
+  SELECT raw.source_page, raw.captured_at,
+    IF(COUNTIF(m.last_modified_time IS NULL) > 0, NULL, MAX(m.last_modified_time)) AS written
+  FROM raw LEFT JOIN `{p}.{d}.INFORMATION_SCHEMA.PARTITIONS` m
+    ON m.table_name = raw.archive_table AND m.partition_id = FORMAT_DATE('%Y%m%d', raw.snapshot_date)
+  GROUP BY 1, 2),
+u AS (
+  SELECT source_page, captured_at, COUNT(DISTINCT symbol) AS n FROM `{p}.{d}.v_universe`
+  WHERE source_page IN ('Global_Markets', 'Market_Leaders') AND snapshot_date >= DATE '{FIRST_FORMATION}' GROUP BY 1, 2)
+SELECT DISTINCT source_page, FORMAT_TIMESTAMP({stamp}, captured_at, 'UTC') AS captured_at, IFNULL(n, 0) AS rows_n,
+  FORMAT_TIMESTAMP({stamp}, written, 'UTC') AS completed_at
+FROM t LEFT JOIN u USING (source_page, captured_at)"""
 
 
 def sql_completions(p: str, d: str) -> str:
