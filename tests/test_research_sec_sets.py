@@ -228,6 +228,18 @@ def test_c4_a_form_names_its_issuer_symbol_and_titles(lake, head, where):
     assert one["original"] is None and one["owners"] == "[910001,910002]" and one["owners_unclear"] == 0
 
 
+@pytest.mark.parametrize("name,old,new,why", [
+    ("sub", "\t10-K\t", "\t10-K \t", "a form with a space around it"), ("sub", "\t10-K\t", "\t10-k\t", "a form that is written another way"),
+    ("sub", A, A + " ", "a adsh with a space around it"),
+    ("pre", "\tBS\t", "\tBS \t", "a stmt with a space around it"), ("pre", "\tBS\t", "\tbs\t", "a statement that is written another way"),
+    ("num", "\tUSD\t\t\t1000", "\tUSD\t\t \t1000", "a coreg with a space around it"), ("num", "\tAssets\t", "\tAssets \t", "a tag with a space around it"), ("sub", A, "x", "or an accession number")])
+def test_c4_a_word_in_another_spelling_is_not_passed_over(lake, capsys, name, old, new, why):
+    """Of the review of 954024ec: a space behind 10-K, and eight facts were one."""
+    text = zipfile.ZipFile(io.BytesIO(fsds())).read(f"{name}.txt").decode()
+    assert old in text and run(Sec({FSDS: fsds(**{name: text.replace(old, new, 1)})}), "--sets", "fsds", "--write") == 1
+    assert why in capsys.readouterr().out and "research_sec_files" not in lake
+
+
 def test_c4_what_a_form_leaves_unclear_is_kept_as_it_is(lake):
     """P1-6: an owner without a readable number is an owner; an original's date that no calendar has stays as filed."""
     form = {"ACCESSION_NUMBER": "0000900009-12-000003", "FILING_DATE": "01-MAR-2012", "DOCUMENT_TYPE": "4/A", "ISSUERCIK": "0000900003", "DATE_OF_ORIG_SUB": "31-FEB-2012"}
@@ -447,6 +459,11 @@ def test_c12_a_dry_run_of_everything_knows_the_issuers_it_has_just_read(lake, ca
     ({"CIK0000900001.json": history(900001, OF_ONE, [(PART, 2), (PART, 2)])}, "a part named twice 1"),
     ({"CIK0000900003.json": history(900003, OF_ONE[:1], form={"10-K": 0})}, "lists that are none 1"), ({"CIK0000900003.json": history(900003, OF_ONE[:1], form="4")}, "lists that are none 1"),      # U2
     ({"CIK0000900003.json": history(900003, OF_ONE[:1], form=[4])}, "lists that are none 1"), ({"CIK0000900003.json": history(900003, OF_ONE[:1], form=[""])}, "without its accession or its form 1"),
+    ({"CIK0000900003.json": history(900003, OF_ONE[:1], form=["4 "])}, "without its accession or its form 1"),
+    ({"CIK0000900003.json": history(900003, OF_ONE[:1], form=[" "])}, "without its accession or its form 1"),
+    *(({"CIK0000900003.json": history(900003, OF_ONE[:1]).replace('"files": []', f'"files": {v}')}, "lists that are none 1") for v in ("null", "{}", "false", "0", '""')),
+    ({"CIK0000900003.json": history(900003, OF_ONE[:1]).replace(', "files": []', "")}, "not readable 1"), ({"CIK0000900003.json": history(900003, OF_ONE[:1], form=["10-k"])}, "a form that is written another way 1"),
+    ({"CIK0000900003.json": history(900003, OF_ONE[:1], accessionNumber=["x"])}, "without its accession or its form 1"),
     ({"CIK0000900001.json": history(900001, OF_ONE, [(PART, 2.0)])}, "a number that is not whole 1"), ({"CIK0000900003.json": history(900003, []).replace('"900003"', "900003.5")}, "a number that is not whole 1"),
     ({"CIK0000900003.json": history(900003, OF_ONE[:1], acceptanceDateTime=[None])}, "a kept form without an acceptance time 1"),
     ({"CIK0000900003.json": history(900003, [line("0000900003-12-000001", "2012-02-31", "10-K")]), "CIK0000999999.json": "{8-A12B \"8-A12B"}, "not readable 2"),
