@@ -27,14 +27,15 @@ import score_v6_capture as cap  # noqa: E402
 import score_v6_shadow as v6  # noqa: E402
 import selection_arms as x  # noqa: E402
 import selection_arms_capture as sac  # noqa: E402
-from test_score_v6_capture import Clock, FakeSource, world  # noqa: E402
-from test_selection_arms import PROTO, REG, RULE, market, raw  # noqa: E402
+from test_score_v6_capture import SMALL as PROTO, Clock, FakeSource, world  # noqa: E402   score v6's protocol with a floor of 50 names
+from test_selection_arms import REG, RULE, market, raw  # noqa: E402
 
 UTC = dt.timezone.utc
 F, ENTRY, OPEN = "2026-12-31", "2027-01-04", dt.datetime(2027, 1, 4, 14, 30, tzinfo=UTC)
 FRIDAY, SATURDAY, SUNDAY = (dt.datetime(2027, 1, d, h, 0, tzinfo=UTC) for d, h in ((1, 5), (2, 13), (3, 6)))
 V6ID, SAID = "v6-20270102T104500Z-0a1b2c3d", "sa-20270102T131700Z-0a1b2c3d"
-PAGES = {"Global_Markets": {"captured_at": "2027-01-03T02:21:52.547923Z"}}
+page = lambda t, done: {"Global_Markets": {"captured_at": t, "completed_at": done, "rows": 6500, "evidence": "row"}}  # noqa: E731
+PAGES = page("2027-01-03T02:21:52.547923Z", "2027-01-03T02:35:10.000000Z")
 hours = lambda n: dt.timedelta(hours=n)  # noqa: E731
 
 
@@ -54,12 +55,12 @@ class Lake:
 
     # a reading of the inputs, score v6's own or the weekly one
     def reading(self, capture=V6ID, finished="2027-01-02T11:20:00Z", where=x.SOURCES[0], price_date=F, manifest=None, **over):
-        recs = {s: {"id": s, "close": n["current_price"], "industry": n["industry"], "sector": n["sector"], "roa": self.roa[s], "roe": self.roa[s] * 9, "revenue_ttm": 1e9,
+        recs = {s: {"id": s, "close": n["current_price"], "industry": n["industry"], "sector": n["sector"], "roa": self.roa[s], "roe": None if self.roa[s] is None else self.roa[s] * 9, "revenue_ttm": 1e9,
                     "operating_margin": n["operating_margin_pct"] / 100, "book_value_ps": 5.0, "issuer_number": self.numbers[s]} for s, n in self.names.items()}
         digest = v6.records_digest([{**r, "capture_id": capture} for r in recs.values()])
         mode = over.get("mode", "dry_run")
         m = {"capture_id": capture, "mode": {"seal_result": "seal"}.get(mode, mode), "complete": True, "reason": None, "price_date": price_date,
-             "started_at": "2026-12-25T10:00:00Z", "finished_at": finished[:19] + "Z", "protocol": {"version": "1.0.2", "sha256": PROTO["_sha256"]},
+             "started_at": "2027-01-01T04:17:00Z" if price_date == F else "2026-12-26T10:00:00Z", "finished_at": finished[:19] + "Z", "protocol": {"version": "1.0.2", "sha256": PROTO["_sha256"]},
              "counts": {"listed": 3240, "read": 3240},
              **({"scorer": {"records_digest": digest}} if where == x.SOURCES[0] else {"scorer": None, "records_digest": digest}), **(manifest or {})}
         text_ = v6.canonical(m).decode("ascii")
@@ -146,7 +147,7 @@ def test_r1_a_week_is_recorded_once_for_each_state_and_read_back(lake, capsys):
     assert (commit["run"], commit["payload_sha256"], commit["job_id"], commit["ended_at"]) == (row["run"], row["payload_sha256"], "job1", "2027-01-03T06:00:00.000000Z")
     assert look(lake, SUNDAY + hours(5)).startswith("unchanged") and len(lake.weeks()) == 1
     lake.names["KB1.US"]["risk_score"] = 1.0                                                 # a later capture of the pages says something else
-    lake.week["captures"] = {"Global_Markets": {"captured_at": "2027-01-04T01:59:00.000000Z"}}
+    lake.week["captures"] = page("2027-01-04T01:59:00.000000Z", "2027-01-04T02:10:00.000000Z")
     assert look(lake, SUNDAY + hours(22)) == "recorded" and len(lake.weeks()) == 2
     assert x.last_row(text(lake.weeks()))["payload_sha256"] == lake.weeks()[1]["payload_sha256"]
     assert look(lake, SUNDAY + hours(23)).startswith("unchanged")
@@ -173,7 +174,22 @@ def test_r1_the_databases_own_word_decides(lake, which):
     assert x.reconcile(shelf(), REG, PROTO, lambda: OPEN + hours(20)) == {F: "lost (not_before_the_open)"}
 
 
-@pytest.mark.parametrize("ended", ["2027-01-02T11:00:00", "2027-01-03T02:21:52", "2027-01-03T05:54:00"])
+def test_r1_the_end_of_a_pages_loading_is_bound_too(lake):
+    """ChatGPT on c04b76f8, P1-2: completed at 02:35, recorded at 06:00; then the page's own proof says 07:00, and the record of
+    06:00 stayed, unchanged and kept."""
+    lake.reading()
+    assert look(lake, SUNDAY) == "recorded"
+    lake.week["captures"] = page("2027-01-03T02:21:52.547923Z", "2027-01-03T07:00:00.000000Z")
+    with pytest.raises(x.Stop, match="times_out_of_order"):                                  # a look before that end proves nothing
+        look(lake, SUNDAY + dt.timedelta(minutes=30))
+    assert look(lake, SUNDAY + hours(2)) == "recorded" and len(lake.weeks()) == 3
+    fixed(lake)
+    assert x.reconcile(shelf(), REG, PROTO, lambda: OPEN + hours(20)) == {F: "kept (the same)"}
+    lake.week["captures"] = page("2027-01-03T02:21:52.547923Z", None)
+    assert "no proof of its end yet" in look(lake, SUNDAY + hours(3))
+
+
+@pytest.mark.parametrize("ended", ["2027-01-02T11:00:00", "2027-01-03T02:21:52", "2027-01-03T02:35:10", "2027-01-03T05:54:00"])
 def test_r1_a_load_cannot_end_before_what_it_rests_on(lake, ended):
     """ChatGPT on 32f1360e, P1-4: before the reading of the inputs, before the pages' capture, or before the row was made."""
     lake.reading()
@@ -245,8 +261,13 @@ def test_r2_a_reading_counts_until_half_past_seven(lake):
 @pytest.mark.parametrize("over", [{"complete": False}, {"mode": "reserved"}, {"price_date": "2026-12-30"}, {"manifest": {"reason": "limited to 60 names"}},
                                   {"manifest": {"counts": {"listed": 3240, "read": 3239}}}, {"manifest": {"counts": {"listed": 2999, "read": 2999}}},
                                   {"manifest": {"price_date": "2026-12-30"}}, {"manifest": {"complete": False}},
+                                  {"manifest": {"started_at": "2026-12-31T20:59:59Z"}}, {"names": 49},
                                   {"protocol_sha256": "0" * 64, "manifest": {"protocol": {"version": "1.0.3", "sha256": "0" * 64}}}])
 def test_r2_what_is_no_reading_of_the_week(lake, over):
+    """Two of them are ChatGPT's on c04b76f8: a reading that began before that close (P2-2), and one that found next to nothing (P1-3)."""
+    few = over.pop("names", None) if "names" in over else None
+    if few:
+        lake.roa = {s: v if i < few else None for i, (s, v) in enumerate(lake.roa.items())}
     lake.reading(**over)
     assert "no complete reading" in look(lake, SUNDAY) and lake.weeks() == []
 
@@ -321,7 +342,7 @@ def test_r3_what_a_record_binds(lake):
     lake.reading()
     look(lake, SUNDAY)
     rec = json.loads(lake.weeks()[0]["payload"])
-    assert rec["captures"] == {"Global_Markets": "2027-01-03T02:21:52.547923Z"} and rec["labels_sha256"] == "d" * 64 and rec["eligible"] == pr.eligible_pin(list(lake.names))
+    assert rec["captures"] == {"Global_Markets": {"captured_at": "2027-01-03T02:21:52.547923Z", "completed_at": "2027-01-03T02:35:10.000000Z"}} and rec["labels_sha256"] == "d" * 64 and rec["eligible"] == pr.eligible_pin(list(lake.names))
     assert rec["rows_sha256"] == x.rows_digest(raw(F, lake.names))[F] and rec["registry_sha256"] == x.REGISTRY_SHA256 and rec["protocol_sha256"] == PROTO["_sha256"]
     assert rec["code"] == {n: hashlib.sha256((ROOT / "scripts" / n).read_bytes()).hexdigest() for n in x.CODE}
     names = {s: {**n, "issuer": v6.issuer_key(lake.numbers[s])} for s, n in lake.names.items()}
@@ -374,7 +395,7 @@ def test_r4_a_week_that_comes_out_the_same_is_kept_once(lake, capsys):
 
 
 @pytest.mark.parametrize("what,why", [
-    ("the ledger took another capture", "other_captures"), ("other labels", "other_labels"), ("other names", "other_names"), ("no frozen names", "other_names"),
+    ("the ledger took another capture", "other_captures"), ("its loading ended later", "other_captures"), ("other labels", "other_labels"), ("other names", "other_names"), ("no frozen names", "other_names"),
     ("rewritten", "capture_rewritten"), ("changed", "capture_changed"), ("no capture", "no_capture"), ("a restated row", "not_the_same_again:rows_sha256"),
     ("the ledger began too late", "ledger_not_prospective"), ("no record", "no_record")])
 def test_r4_a_disagreement_loses_the_week_for_good(lake, what, why):
@@ -384,7 +405,9 @@ def test_r4_a_disagreement_loses_the_week_for_good(lake, what, why):
     fixed(lake)
     before = json.loads(json.dumps(lake.week))
     if what == "the ledger took another capture":
-        lake.week["captures"] = {"Global_Markets": {"captured_at": "2027-01-04T01:59:00.000000Z"}}
+        lake.week["captures"] = page("2027-01-04T01:59:00.000000Z", "2027-01-04T02:10:00.000000Z")
+    elif what == "its loading ended later":
+        lake.week["captures"] = page("2027-01-03T02:21:52.547923Z", "2027-01-03T07:00:00.000000Z")
     elif what == "other labels":
         lake.week["digest"] = "e" * 64
     elif what == "other names":
@@ -406,6 +429,8 @@ def test_r4_a_disagreement_loses_the_week_for_good(lake, what, why):
 
 @pytest.mark.parametrize("what,why", [
     ("an input", "the records of a reading are not those of its manifest"), ("the manifest", "a reading's manifest does not carry its own digest"),
+    ("cut off", "a record of a reading that cannot be read"), ("null", "a record of a reading that cannot be read"), ("[]", "a record of a reading that cannot be read"),
+    ("a list for a number", "the records of a reading are not those of its manifest"), ("no manifest", "a reading's manifest that cannot be read"),
     ("two symbols", "a record under another name's symbol"), ("the reading is gone", "another_reading_was_first"), ("an earlier one appears", "another_reading_was_first"),
     ("the record", "a recorded week does not carry its own digest: reconcile it"), ("a label", "the rule does not give the page's own labels: the live rule has changed, or a row was read wrong")])
 def test_r4_evidence_that_contradicts_itself_loses_the_week_for_good(lake, what, why):
@@ -419,6 +444,12 @@ def test_r4_evidence_that_contradicts_itself_loses_the_week_for_good(lake, what,
         names[7]["record"] = names[7]["record"].replace('"roa": ', '"roa": 1')
     elif what == "the manifest":
         lake.tables["v6_capture_attempts"][0]["manifest"] += " "
+    elif what in ("cut off", "null", "[]"):                                                  # ChatGPT on c04b76f8, P1-1
+        names[7]["record"] = names[7]["record"][:-9] if what == "cut off" else what
+    elif what == "a list for a number":
+        names[7]["record"] = json.dumps({**json.loads(names[7]["record"]), "close": [1.0]})
+    elif what == "no manifest":
+        lake.tables["v6_capture_attempts"][0].update(manifest="null", manifest_sha256=hashlib.sha256(b"null").hexdigest())
     elif what == "two symbols":
         names[3]["symbol"], names[90]["symbol"] = names[90]["symbol"], names[3]["symbol"]
     elif what == "the reading is gone":
@@ -474,19 +505,19 @@ def test_r5_the_rehearsal_has_its_own_tables_and_each_pass_its_own_proof(lake, c
     assert x.record(shelf(), REG, PROTO, lambda: CHRISTMAS) == "no week is open for a record"       # before the confirmation only a rehearsal records
     x.rehearse(shelf(True), REG, PROTO, lambda: CHRISTMAS)
     assert "nothing could be rehearsed now" in capsys.readouterr().out
-    lake.week["captures"] = {"Global_Markets": {"captured_at": "2026-12-27T02:21:52.547923Z"}}
+    lake.week["captures"] = page("2026-12-27T02:21:52.547923Z", "2026-12-27T02:35:10.000000Z")
     lake.reading(price_date="2026-12-24", finished="2026-12-26T11:00:00Z")
     for n in (1, 2):
         lake.now = CHRISTMAS + hours(n)
         x.rehearse(shelf(True), REG, PROTO, lambda: CHRISTMAS + hours(n))
         assert len(lake.weeks(x.REHEARSAL[0])) == len(lake.weeks(x.REHEARSAL[1])) == n        # each rehearsal writes and proves a row of its own
         said = capsys.readouterr().out
-        assert "REHEARSAL PASSED with score v6's reading;" in said and "rehearsal, the weekly reading: 2026-12-24: no complete reading" in said
+        assert "rehearsed in part, with score v6's reading alone: the other one is still to come" in said and "PASSED" not in said and "rehearsal, the weekly reading: 2026-12-24: no complete reading" in said
     # the weekly reading's few names go the same way, first; the last row is then score v6's
     lake.reading("sa-20261226T131700Z-0a1b2c3d", "2026-12-26T13:20:00Z", x.LIMITED, "2026-12-24", {"counts": {"listed": 3240, "read": 60}, "reason": "limited to 60 names"}, mode="weekly")
     lake.now = CHRISTMAS + hours(3)
     x.rehearse(shelf(True), REG, PROTO, lambda: CHRISTMAS + hours(3))
-    assert "REHEARSAL PASSED with the weekly reading and score v6's reading;" in capsys.readouterr().out
+    assert "REHEARSAL PASSED with both readings" in capsys.readouterr().out
     tables = [json.loads(r["payload"])["reading"]["table"] for r in lake.weeks(x.REHEARSAL[0])]
     assert tables == ["v6_capture_names", "v6_capture_names", x.LIMITED[1], "v6_capture_names"] and not {*x.TABLES, *x.SOURCES[1]} & set(lake.tables)
     fixed(lake)
@@ -495,11 +526,22 @@ def test_r5_the_rehearsal_has_its_own_tables_and_each_pass_its_own_proof(lake, c
     assert len(lake.weeks(x.REHEARSAL[2])) == 1 and not {*x.TABLES, *x.SOURCES[1]} & set(lake.tables)
 
 
+def test_r5_a_verdict_asks_a_rehearsals_own_source_again(lake):
+    """ChatGPT's P2-1 on c04b76f8: with the weekly reading alone the rehearsal passed, and its week was then lost."""
+    lake.now = CHRISTMAS
+    lake.week.update(status="provisional", origin="replay", captures=page("2026-12-27T02:21:52.547923Z", "2026-12-27T02:35:10.000000Z"))
+    lake.reading("sa-20261226T131700Z-0a1b2c3d", "2026-12-26T13:20:00Z", x.LIMITED, "2026-12-24", {"counts": {"listed": 3240, "read": 60}, "reason": "limited to 60 names"}, mode="weekly")
+    x.rehearse(shelf(True), REG, PROTO, lambda: CHRISTMAS)
+    fixed(lake)
+    lake.week.update(status="final")
+    assert x.reconcile(shelf(True), REG, PROTO, lambda: dt.datetime(2026, 12, 29, 9, tzinfo=UTC)) == {"2026-12-24": "kept (the same)"}
+
+
 def test_r5_a_rehearsal_never_passes_on_an_old_row(lake, capsys):
     """ChatGPT on 32f1360e, P1-4: a load that ended at the open failed, and the same rehearsal again said that it had passed."""
     monday = dt.datetime(2026, 12, 28, 14, 29, tzinfo=UTC)
     lake.now, lake.late = monday, dt.datetime(2026, 12, 28, 14, 30, tzinfo=UTC)
-    lake.week.update(status="provisional", origin="replay", captures={"Global_Markets": {"captured_at": "2026-12-27T02:21:52.547923Z"}})
+    lake.week.update(status="provisional", origin="replay", captures=page("2026-12-27T02:21:52.547923Z", "2026-12-27T02:35:10.000000Z"))
     lake.reading(price_date="2026-12-24", finished="2026-12-26T11:00:00Z")
     for _n in range(2):
         with pytest.raises(x.Stop, match="not_before_the_open"):
@@ -547,7 +589,7 @@ def provider(lake):
         def source(_settings):
             lake.calls.append(when)
             return fake or FakeSource(bars, funds)
-        return sac.run(shelf(rehearsal), source, REG, v6.load_protocol(), clock or Clock(when), budget if callable(budget) else lambda *_a: budget, limit, sleep=lambda _s: None)
+        return sac.run(shelf(rehearsal), source, REG, PROTO, clock or Clock(when), budget if callable(budget) else lambda *_a: budget, limit, sleep=lambda _s: None)
     lake.go, lake.funds, lake.bars = go, funds, bars
     return lake
 
@@ -639,6 +681,13 @@ def test_r6_every_attempt_is_paid_from_a_reservation_for_every_listed_name(provi
     got = [source.fundamentals(s)["status"] for s in list(provider.funds)[:6]]
     assert got == ["ok", "ok", "ok", "failed", "failed", "failed"] and (source.left, source.refused, len(source.calls)) == (10, 3, 3) and source.bars("SPY")["status"] == "ok"
     assert plain(SATURDAY, limit=0, fake=Tired(provider.bars, provider.funds)) == 0 and "1800 of the 30020 units reserved were used" in capsys.readouterr().out
+
+
+def test_r6_answers_without_anything_in_them_are_no_reading(provider, monkeypatch, capsys):
+    """ChatGPT on c04b76f8, P1-3: both calendars answered and every name had no data: complete, never tried again, and kept."""
+    the_patch(monkeypatch, provider)
+    assert provider.go(SATURDAY, fake=FakeSource({}, {})) == 1 and "fewer than 50 names have both quality inputs" in capsys.readouterr().out
+    assert provider.go(SATURDAY + hours(6)) == 0 and [r["complete"] for r in provider.tables[sac.TABLES[0]]] == [False, True]
 
 
 def test_r6_a_rehearsal_that_could_not_read_does_not_pass(provider, monkeypatch):

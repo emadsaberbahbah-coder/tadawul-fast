@@ -20,7 +20,8 @@ WHAT IT DOES (research; nothing live reads it)
   no score      nothing is scored: no v6 score exists for a week outside its protocol.
   after v6      in the weeks that score v6 reads, its complete reading is there first and this one does nothing. If it is not,
                 this one may read too: it stops at 60 % of the provider's day, and a seal of score v6 may use 95 %.
-  complete      also: the prices are the week's own close, and the last answer came before 07:30 New York. A reading that is
+  complete      also: the prices are the week's own close, 1,000 names at least (score v6's own floor) have both quality
+                inputs, and the last answer came before 07:30 New York. A reading that is
                 not complete leaves its one row with the reason, and no names; the next slot tries again.
   read back     the stored records, each with its symbol, must be what was read before the reading's row is written.
   budget        reserved for every listed name, because a listed price can be stale, and paid for each attempt, retries
@@ -110,6 +111,16 @@ def why_not(week: Optional[Tuple[str, str, _dt.datetime]], now: _dt.datetime) ->
     return f"{week[0]}: too late to begin: a reading counts until 07:30 New York time" if late else ""
 
 
+def usable(res: Dict[str, Any], proto: Dict[str, Any], day: str) -> int:
+    """How many of the names that were read have both quality inputs, by score v6's own reading of them."""
+    found = 0
+    for rec in res["records"]:
+        if (v6.num(rec.get("close")) or 0.0) > 0:
+            vals, _why = v6.raw_inputs(rec, proto, day)
+            found += vals["Q1"] is not None and vals["Q2"] is not None
+    return found
+
+
 def run(io: arms.Weeks, source_for: Callable[[Dict[str, Any]], Any], reg: Dict[str, Any], proto: Dict[str, Any],
         now_fn: Callable[[], _dt.datetime], budget: Callable[[int, float, str], Tuple[bool, str]], limit: int = 0,
         sleep: Callable[[float], None] = time.sleep) -> int:
@@ -140,6 +151,9 @@ def run(io: arms.Weeks, source_for: Callable[[Dict[str, Any]], Any], reg: Dict[s
     if res["complete"] and (res["price_date"] != f or res["finished_at"] >= deadline):
         res["complete"] = False
         res["reason"] = "the last completed session is not the week's close" if res["price_date"] != f else "the reading ended after 07:30 New York time on the entry day"
+    elif res["complete"] and not most and usable(res, proto, f) < proto["coverage"]["min_issuers"]:
+        res["complete"] = False                                    # nearly every answer was empty: an outage, not a market without companies
+        res["reason"] = "fewer than %d names have both quality inputs" % proto["coverage"]["min_issuers"]
     elif res["complete"] and most:
         res["reason"] = f"limited to {most} names"                 # as score v6 says it: whole for what was asked, and no record's reading
     run_id, commit = os.environ.get("GITHUB_RUN_ID") or "", os.environ.get("GITHUB_SHA") or ""
