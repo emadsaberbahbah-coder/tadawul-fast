@@ -2380,7 +2380,7 @@ def us_close_between(a: _dt.datetime, b: _dt.datetime) -> bool:
 
 def us_traded_between(a: _dt.datetime, b: _dt.datetime) -> bool:
     """1.13.0 [KEEP-DECISION]: some part of a regular US session lies in (a, b] - a close in it, or b inside a
-    session. The same table as us_close_between, so a holiday counts as a session: the answer errs toward True."""
+    session, its opening minute included (1.19.1). The same table as us_close_between."""
     if b <= a:
         return False
     if us_close_between(a, b):
@@ -2394,7 +2394,7 @@ def us_traded_between(a: _dt.datetime, b: _dt.datetime) -> bool:
         if hours:
             start = _dt.datetime(t.year, t.month, t.day, *hours[0], tzinfo=tz)
             end = _dt.datetime(t.year, t.month, t.day, *hours[1], tzinfo=tz)
-            if start < t <= end:
+            if start <= t <= end:                                   # 1.19.1: from the opening minute itself, as us_session_open()
                 return True
     return False
 
@@ -2415,7 +2415,7 @@ def apply_capture(holdings: List[Dict[str, Any]], plan: Dict[str, Any], cap: Opt
         out["why"] = "the newest capture is %.0f h old (limit %.0f h)" % (cap["age_h"], max_age_h)
         at = cap.get("as_of")                                       # 1.13.0 [KEEP-DECISION]: only old, market shut since
         out["quiet"] = bool(now is not None and isinstance(at, _dt.datetime) and at.tzinfo is not None
-                            and not us_traded_between(at, now))
+                            and us_shut_since(at, now))                  # 1.19.1: one reading of an open session
         return out
     from scripts.ibkr_capture import reserved_usd, stop_cover  # noqa: PLC0415
     picks = set(p["symbol"] for p in (plan["picks"] if plan.get("is_today") else []) if p["status"] == "OPEN")

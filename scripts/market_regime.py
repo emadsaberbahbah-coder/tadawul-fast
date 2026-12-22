@@ -2,7 +2,9 @@
 """
 scripts/market_regime.py - the US market regime, for the live plan
 ==================================================================
-VERSION 1.1.0 (2026-12-06) - first written 2026-11-18 (1.0.0)
+VERSION 1.1.1 (2026-12-23) - first written 2026-11-18 (1.0.0)
+1.1.1: SPY's completed bars follow the exchange's calendar, half days and closed days included (exit_plan 1.15.0,
+scripts/us_sessions.py). The VIX, an index with hours of its own, stays with the provider's session times.
 1.1.0 [STATE]: the three market states of the study of 6 Dec 2026 (calm, weak, shock) with "rising" (the
 5-session change above zero and the close above its 10-session average) and "deep" (20 % or more under the
 250-session high): state_of(), the "state", "rising" and "deep" keys of read(), and states_by_day() /
@@ -47,7 +49,7 @@ if __package__ in (None, ""):
 
 from scripts.exit_plan import YAHOO_HOSTS, YAHOO_UA, parse_chart, split_open_session  # noqa: E402
 
-__version__ = "1.1.0"
+__version__ = "1.1.1"
 UTC = _dt.timezone.utc
 LABELS = ("crash_day", "drawdown", "stress", "weak", "calm")
 PATH = "/v8/finance/chart/{sym}?range=2y&interval=1d"
@@ -150,7 +152,7 @@ def _bars(ysym: str, opener: Callable[..., Any], now_ts: float, timeout: float =
                 payload = json.loads(resp.read().decode("utf-8", "replace"))
             bars = parse_chart(payload)
             if bars:
-                return list(split_open_session(payload, bars, now_ts)[0])
+                return list(split_open_session(payload, bars, now_ts, ysym)[0])
         except Exception as exc:  # noqa: BLE001
             if getattr(exc, "code", None) == 404:
                 return []

@@ -5,6 +5,8 @@ scripts/exit_plan.py - TFB Exit Plan
 VERSION 1.15.0 (2026-12-23) - first written 2026-11-11 (1.0.0)
 1.15.0 (23 Dec 2026): [US-CALENDAR] us_session_open() reads the exchange's closed days and half days (scripts/us_sessions.py):
     the shorter age limit of a capture during a session no longer applies on a day, or in hours, without trading.
+    split_open_session() reads a US stock's bars by the same calendar, not by the provider's session times: with those missing
+    a half day's midday price was judged as a close (SELL), with a 16:00 end the real close waited until 16:00 (ChatGPT P1).
     No stop, target or action rule changes. Rollback: git revert.
 1.14.2 (17 Dec 2026): THE WORKBOOK'S ORDERS TAB COUNTS ONLY WITH THE CAPTURE TIME OF ITS OWN ORDERS
     [TAB-ORDERS-CAPTURE] (joint review by ChatGPT and Claude, 17 Dec 2026, holdings' exits). When the IBKR capture
@@ -500,12 +502,14 @@ import os
 import re
 import sys
 import time
+import urllib.parse
 import urllib.request
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
+from scripts import us_sessions  # noqa: E402
 from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, dividend_tax, fmt, num, parse_date, read_calendar, riyadh_str, table_index, text, write_grid,
 )
@@ -768,12 +772,23 @@ def parse_chart(payload: Dict[str, Any]) -> List[Bar]:
     return [out[d] for d in sorted(out)]
 
 
-def split_open_session(payload: Dict[str, Any], bars: List[Bar], now_ts: float) -> Tuple[List[Bar], Optional[float]]:
+def split_open_session(payload: Dict[str, Any], bars: List[Bar], now_ts: float,
+                       ysym: Optional[str] = None) -> Tuple[List[Bar], Optional[float]]:
     """(completed bars, live price). While the venue's regular session is open (Yahoo's currentTradingPeriod), the
-    last daily bar is the session so far: it is set aside and its close is the live price."""
+    last daily bar is the session so far: it is set aside and its close is the live price.
+    1.15.0 [US-CALENDAR]: a US stock or fund (`ysym`, else the payload's own symbol) is read by the exchange's calendar
+    and not by the provider's session times, which can be missing or say 16:00 on a half day (ChatGPT P1, 23 Dec 2026):
+    a bar counts when its session has closed; a bar of a closed day, or of a session not begun, is no bar at all."""
     try:
-        r = payload["chart"]["result"][0]
-        meta = r.get("meta") or {}
+        meta = payload["chart"]["result"][0].get("meta") or {}
+    except (KeyError, IndexError, TypeError, AttributeError):
+        meta = {}
+    if us_sessions.us_stock(urllib.parse.unquote(str(ysym or meta.get("symbol") or ""))):
+        now = _dt.datetime.fromtimestamp(now_ts, UTC)
+        state = [us_sessions.bar_state(b[0], now) for b in bars]
+        live = [b[4] for b, s in zip(bars, state) if s == "open"]
+        return [b for b, s in zip(bars, state) if s == "done"], live[-1] if live else None
+    try:
         reg = (meta.get("currentTradingPeriod") or {}).get("regular") or {}
         start, end = int(reg["start"]), int(reg["end"])
         off = int(meta.get("gmtoffset") or 0)
@@ -2382,7 +2397,7 @@ def fetch_bars(ysym: str, opener: Callable[..., Any], now_ts: Optional[float] = 
     bars = parse_chart(payload)
     if now_ts is None:
         return bars, None
-    return split_open_session(payload, bars, now_ts)
+    return split_open_session(payload, bars, now_ts, ysym)
 
 
 def live_quote(symbol: str, opener: Optional[Callable[..., Any]] = None) -> Optional[Tuple[float, _dt.datetime]]:
