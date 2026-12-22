@@ -664,7 +664,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-11-27 (pin only): 1.2.0 -> 1.2.1 (the sector record is read with its t_adj, views 1.35.0).
     # 2026-12-09 (pin only): 1.2.1 -> 1.3.0 (reads v_hit_rate_trial, the trial rows)
     # 2026-12-09 (pin only): 1.3.0 -> 1.4.0 (reads v_screen_robust, every row)
-    ("learning_watch", "1.4.0", "learning watch"),
+    ("learning_watch", "1.4.1", "learning watch"),
     # 2026-11-27 (new script, pinned on arrival): the workbook grid trim - every tab's allocated grid against its
     # used extent, and (four gates, by hand) the trailing empty rows and columns deleted. Report by default.
     ("trim_workbook_grid", "1.0.0", "workbook grid trim"),
@@ -777,7 +777,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # 2026-12-12 (pin only): 1.16.1 -> 1.17.0 [PLAN-CAUTION] (a buy line says what the plan's checks under test say).
     # 2026-12-13 (pin only): 1.17.0 -> 1.17.1 [PLAN-CAUTION] (the loss limit's note is a caution too).
     # 2026-12-22: 1.18.0 -> 1.18.1 [CLOSED-MARKET] (a HOLD asks for no check while no US session came after the Exit Plan).
-    ("today_action_plan", "1.20.0", "today action plan"),
+    ("today_action_plan", "1.20.1", "today action plan"),
     ("plan_publication", "1.0.0", "the plan's publication record"),
     ("decision_receipt", "1.0.0", "the day's decision receipt"),
     ("paper_portfolio", "1.0.0", "the executable paper portfolio (O1)"),

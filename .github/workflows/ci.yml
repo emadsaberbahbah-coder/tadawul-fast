@@ -2,6 +2,11 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
+# VERSION 1.1.229 (2026-12-23) -- WHAT THE NEWS GATE DOES NOT KNOW IS NOT A GO
+#
+# v1.1.229: run tests/test_tap_v1201_news_word.py (scripts/today_action_plan.py 1.20.1 [NEWS-WORD]) with the action plan's
+# suites; scripts/learning_watch.py 1.4.1 changes one word on its page. No other step changes.
+#
 # VERSION 1.1.228 (2026-12-23) -- A PAPER PORTFOLIO WITH CASH OF ITS OWN
 #
 # v1.1.228: run tests/test_paper_portfolio.py (NEW scripts/paper_portfolio.py 1.0.0, pure: nothing calls it yet). No other
@@ -2534,6 +2539,7 @@ jobs:
             tests/test_us_sessions.py \
             tests/test_decision_receipt.py \
             tests/test_plan_publication.py \
+            tests/test_tap_v1201_news_word.py \
             tests/test_paper_portfolio.py \
             tests/test_ticket_parity.py \
             tests/test_plan_archive.py \

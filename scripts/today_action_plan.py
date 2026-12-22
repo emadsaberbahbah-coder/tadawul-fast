@@ -4,6 +4,14 @@ scripts/today_action_plan.py
 ================================================================================
 TFB Today Action Plan - one page that says what to do today, and why
 --------------------------------------------------------------------------------
+v1.20.1 (2026-12-23)
+  1.20.1: [NEWS-WORD] WHAT THE NEWS GATE DOES NOT KNOW IS NOT A GO (joint review with ChatGPT, 23 Dec 2026). A gate row dated
+    after this run counted as just written, a GO older than the limit was shown as GO, and a BLOCK on one company (an 8-K
+    of a bankruptcy, a default, a delisting or false accounts, or a graded event) stayed in the gate's own tab. Now a GO
+    counts only with a time of its own, not in the future (5 minutes for the clocks) and inside TFB_TAP_NEWS_MAX_H; else
+    the tile says NOT CURRENT. A paper pick names each of these among the checks that fail: the gate not read, not
+    current, its verdict, a BLOCK on that company with its reason, or that the gate could not check the names.
+    Words only: the gate stays observe-only and no decision, order or size changes. Rollback: git revert.
 v1.20.0 (2026-12-23)
   1.20.0: [RECEIPT] THIS RUN, FOR THE DAY'S DECISION RECEIPT. With TFB_RECEIPT_OUT set to a path (the workflow), a live run
     leaves there, on the runner, what it read and decided: its own data and today's rows of the plan's ledger, word for
@@ -671,7 +679,7 @@ import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.20.0"
+__version__ = "1.20.1"
 
 UTC = _dt.timezone.utc
 SKILL_UNPROVEN = "selection skill unproven: historical and forward validation in progress"   # 1.17.2 [SKILL-UNPROVEN]
@@ -1351,9 +1359,11 @@ MIRROR_MARK = "ONE DECISION PER STOCK"                           # 27_Decision_P
 
 
 def read_news_gate(values: Sequence[Sequence[Any]], now: _dt.datetime) -> Dict[str, Any]:
-    """The latest row of the _News_Gate tab: {"read", "verdict", "drivers", "at", "age_h"}."""
+    """The latest row of the _News_Gate tab: {"read", "verdict", "drivers", "at", "age_h", "blocks", "names_read"}.
+    1.20.1 [NEWS-WORD]: age_h is None without a time and for one after `now` (5 minutes for the clocks); "blocks" is
+    {symbol: reason} of the names it blocks; "names_read" is False when the run says that it could not check the names."""
     rows = [list(r) for r in values if r]
-    out: Dict[str, Any] = {"read": False, "verdict": "", "drivers": "", "at": "", "age_h": None}
+    out: Dict[str, Any] = {"read": False, "verdict": "", "drivers": "", "at": "", "age_h": None, "blocks": {}, "names_read": True}
     h, col = find_table(rows, ("Run At (Riyadh)", "Verdict"))
     if h is None:
         return out
@@ -1362,11 +1372,36 @@ def read_news_gate(values: Sequence[Sequence[Any]], now: _dt.datetime) -> Dict[s
         if v:
             out.update({"read": True, "verdict": v, "drivers": text(cell(r, col.get("Drivers"))),
                         "at": _stamp(text(cell(r, col["Run At (Riyadh)"])))})
+            flagged = text(cell(r, col.get("Names Flagged")))
+            out["blocks"] = {m.group(1).upper(): m.group(2).strip() for m in _BLOCK_RE.finditer(flagged)}
+            out["names_read"] = not flagged.upper().startswith("NOT CHECKED")
     m = _TS_RE.search(out["at"])
     if m:
         t = _dt.datetime(*[int(x) for x in m.groups()], tzinfo=RIYADH)
-        out["age_h"] = max(0.0, (now - t).total_seconds() / 3600.0)
+        age = (now - t).total_seconds() / 3600.0
+        out["age_h"] = max(0.0, age) if age >= -5.0 / 60.0 else None
     return out
+
+
+# one flag of the gate's "Names Flagged" cell: "SYM BLOCK: why; SYM WATCH: why" (scripts/news_macro_gate.gate_row)
+_BLOCK_RE = re.compile(r"(?:^|; )(\S+) BLOCK: (.*?)(?=; \S+ (?:BLOCK|WATCH|INFO): |$)", re.S)
+
+
+def news_current(news: Dict[str, Any], max_h: float) -> bool:
+    """1.20.1 [NEWS-WORD] (pure): the gate was read, and its time is known, not in the future and inside the limit."""
+    return bool(news.get("read") and news.get("age_h") is not None and news["age_h"] <= max_h)
+
+
+def news_checks(news: Dict[str, Any], symbol: Any, max_h: float) -> List[str]:
+    """1.20.1 [NEWS-WORD] (pure): what the news gate says against a purchase of `symbol`, and what it does not know."""
+    if not news.get("read"):
+        return ["the news gate was not read"]
+    if not news_current(news, max_h):
+        return ["the news gate is not current (%s)" % ("no usable time" if news.get("age_h") is None else "%.0f h old" % news["age_h"])]
+    bare = lambda s: re.sub(r"\.US$", "", text(s).upper())  # noqa: E731
+    out = [] if news.get("verdict") == "GO" else ["news gate %s" % text(news.get("verdict")).replace("_", " ")]
+    out += ["news gate BLOCK on this company: %s" % why[:160] for s, why in sorted((news.get("blocks") or {}).items()) if bare(s) == bare(symbol)]
+    return out + ([] if news.get("names_read", True) else ["the news gate could not check the companies"])
 
 
 def pick_cost(p: Dict[str, Any]) -> Optional[float]:
@@ -3112,11 +3147,8 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
                 if not p.get("placed_stale"):                       # a day order of a closed session is to be verified
                     p["paper_placed"] = True
             elif not p.get("review_reason"):
-                gate = x.get("news") or {}
-                bad = (gate.get("read") and gate.get("verdict") not in ("", "GO") and gate.get("age_h") is not None
-                       and gate["age_h"] <= k.get("news_max_h", 24.0))
-                p["paper"] = {"note": k["paper"][1], "checks": "; ".join(
-                    plan_cautions(p.get("labels")) + (["news gate %s" % gate["verdict"].replace("_", " ")] if bad else []))}
+                p["paper"] = {"note": k["paper"][1], "checks": "; ".join(     # 1.20.1 [NEWS-WORD]
+                    plan_cautions(p.get("labels")) + (news_checks(x["news"], p["symbol"], k.get("news_max_h", 24.0)) if "news" in x else []))}
     cash_left = fund([p for p in picks if (not p.get("review_reason") or p.get("placed")) and not p.get("paper")], None if funding_reason else x.get("cash"))
     for p in picks:
         s = pick_step(p, evidence.get("names") or {}, plan.get("quality", "").upper() == "VERIFIED")
@@ -3166,7 +3198,7 @@ def build(holdings: List[Dict[str, Any]], plan: Dict[str, Any], evidence: Dict[s
             "paper": bool(k.get("paper")),                          # 1.19.0 [PAPER-MODE]
             "plan": plan, "evidence": evidence, "issues": issues, "ages": ages, "stale": stale, "shut_ok": shut_ok,
             "missing": sorted(missing), "broker_note": broker_note, "align": rows, "news": news,
-            "news_live": news_live, "cash": x.get("cash"), "cash_at": x.get("cash_at", ""), "cash_left": cash_left,
+            "news_live": news_live, "news_known": news_current(news, k.get("news_max_h", 24.0)), "cash": x.get("cash"), "cash_at": x.get("cash_at", ""), "cash_left": cash_left,
             "t10": x.get("t10") or {}, "v2": x.get("v2") or {}, "aligned": bool(x), "broker": broker,
             "align_hold": hold_rows, "hold_align": bool(x.get("hold_align")),
             "pf": x.get("pf") or {}, "pf2": x.get("pf2") or {},
@@ -3335,6 +3367,8 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
               "after every funded buy fills at its top limit", "plain"))
     if not news.get("read"):
         t.append(("NEWS GATE", "not read", "_News_Gate", "warn"))
+    elif news["verdict"] == "GO" and not d.get("news_known", True):  # 1.20.1 [NEWS-WORD]
+        t.append(("NEWS GATE", "NOT CURRENT", "the last GO is of %s Riyadh" % (news.get("at") or "an unknown time"), "warn"))
     else:
         t.append(("NEWS GATE", news["verdict"].replace("_", " "), "%s Riyadh · observe-only" % (news.get("at") or "-"),
                   "bad" if d.get("news_live") else ("good" if news["verdict"] == "GO" else "plain")))
@@ -3656,7 +3690,7 @@ def page_layout(d: Dict[str, Any], stamp: str, day: str, k: Dict[str, float]) ->
             old = news.get("age_h") is not None and not d.get("news_live") and news["verdict"] != "GO"
             # 1.3.0: verdict | when and why, in one wide cell (a date no longer wraps in an 80 px column)
             pg.add([news["verdict"].replace("_", " "), "", "%s Riyadh%s · %s" % (
-                news["at"], " (older than the limit)" if old else "", news.get("drivers") or "no driver recorded")],
+                news["at"], " (older than the limit)" if old else "" if d.get("news_known", True) else " (not current)", news.get("drivers") or "no driver recorded")],
                 ["bad" if d.get("news_live") else "cell_b", "", "cell"], [(0, 2), (2, WIDTH)])
         else:
             pg.add(["", "The _News_Gate tab was not read."], ["", "msg"], [(1, WIDTH)])
