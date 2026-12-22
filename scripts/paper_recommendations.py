@@ -83,10 +83,10 @@ time must agree with its id before the latest is chosen.
                count and digest. The choice is made on what was there at the entry open: a capture finished later is
                dropped before the reference median is taken (capture_late), and one lost or altered since counts with
                the size it had when it was loaded.
-  lost         a second run of one day replaces that day's partition. When the capture to use is no longer stored as it
-               was, or a day's completion rows - each names what its load replaced - do not lead back to its first
-               capture, the formation is unverified: no roster and no episode, for good. An older capture is never put
-               in its place. The same holds for a forward capture without its completion row.
+  lost         a second run of one day replaces that day's partition; each completion row names what its load
+               replaced. When the capture to use is empty or no longer stored as it was, or any capture that the choice
+               rests on, from the oldest of the completeness reference to the open, is not accounted for, the formation
+               is unverified: no roster and no episode, for good. An older capture is never put in its place.
   one reading  a run that makes a formation final reads the evidence again after the labels and the eligible names; if
                anything changed in between, it records nothing.
   universe     the eligible universe of a formation is frozen with its roster (paper_rec_universe: one row a name, read
@@ -437,18 +437,6 @@ Proof = Dict[str, Any]     # completed_at, day (the partition), held (still stor
 #                            replaced (the captures that load replaced; None: not known)
 
 
-def day_accounted(day: str, counts: Dict[_dt.datetime, Optional[int]], proofs: Dict[_dt.datetime, Proof]) -> bool:
-    """1.3.0: every capture known for that daily partition - stored now, recorded, or named by a load as what it
-    replaced - has a completion row that says what it replaced. The day's history is then whole back to its first."""
-    mine = [t for t, x in proofs.items() if x["day"] == day]
-    known = set(mine) | {t for t in counts if t.astimezone(UTC).date().isoformat() == day}
-    for t in mine:
-        if proofs[t]["replaced"] is None:
-            return False
-        known |= set(proofs[t]["replaced"])
-    return all(t in proofs for t in known)
-
-
 def rewritten(t: _dt.datetime, done: Dict[_dt.datetime, Optional[_dt.datetime]], proofs: Dict[_dt.datetime, Proof],
               deadline: _dt.datetime) -> bool:
     """A capture that is not stored as it was finished, or, without a completion row, whose partition was written at or
@@ -466,10 +454,14 @@ def page_capture(counts: Dict[_dt.datetime, Optional[int]], done: Dict[_dt.datet
     `done`: when the archive last wrote the partition that holds the capture. `proofs`: the archive job's completion
     rows. The choice is made on what was there at the deadline: every capture finished by then, with the number of
     symbols it had when it was loaded, also one that was lost or altered since. A forward formation counts only
-    captures with a completion row. The page is unverified when the capture so chosen is no longer stored as it was;
-    when a day from its own to the deadline's is not accounted for (day_accounted; without any completion row that day,
-    a partition written after the open that may have replaced one); when a capture without a row came after it in a
-    forward formation; or when the size of a reference capture is no longer known."""
+    captures with a completion row.
+
+    What the choice rests on runs from the oldest capture of the completeness reference to the deadline, whichever
+    capture comes out: a hole anywhere in it could have moved the choice. The page is unverified when, in that range,
+    a load names a capture it replaced that has no row, in any partition; a load could not say what it replaced; a
+    partition was written after the open by a load without a row; or, in a forward formation, a capture has no row or
+    its row no size. It is unverified as well when the capture chosen is empty, is no longer stored as it was finished,
+    or is stored with another number of symbols than its row says."""
     flags: List[str] = []
 
     def finished(t: _dt.datetime) -> Optional[_dt.datetime]:
@@ -478,6 +470,9 @@ def page_capture(counts: Dict[_dt.datetime, Optional[int]], done: Dict[_dt.datet
     def by_deadline(t: _dt.datetime) -> bool:
         return t < deadline and (finished(t) or close) < deadline
 
+    def day(t: _dt.datetime) -> str:
+        return t.astimezone(UTC).date().isoformat()
+
     everything = set(counts) | set(proofs)
     if any(close < t < deadline and not by_deadline(t) for t in everything):
         flags.append("capture_late")
@@ -485,24 +480,29 @@ def page_capture(counts: Dict[_dt.datetime, Optional[int]], done: Dict[_dt.datet
     base = {t: (proofs[t]["symbols"] if t in proofs else counts[t]) for t in (proven if forward else everything) if by_deadline(t)}
     best = label_at(complete_by(base, deadline), close, deadline)
     bad = lambda word: (None, None, None, sorted(set(flags + [word])), True)  # noqa: E731
-    if forward and any(close < t < deadline and t not in proven and (best is None or t > best) for t in everything):
+    reference = sorted({t for t, n in base.items() if n is not None} | (set() if forward else {
+        t for t in counts if t < deadline and t not in proofs}))[-REFERENCE_CAPTURES:]
+    oldest = min([close] + reference)
+    if forward and any(oldest <= t < deadline and t not in proven for t in everything):
         return bad("capture_unproven")                     # an older capture with a row never takes its place
-    first, last = (best or close).astimezone(UTC).date(), deadline.astimezone(UTC).date()
-    for k in range((last - first).days + 1):
-        day = (first + _dt.timedelta(days=k)).isoformat()
-        if any(x["day"] == day for x in proofs.values()):
-            if not day_accounted(day, counts, proofs):
-                return bad("capture_unaccounted")
-        elif any(t > close and t.astimezone(UTC).date().isoformat() == day and not by_deadline(t) for t in counts):
-            return bad("capture_maybe_replaced")
-    reference = sorted(t for t in everything if t < deadline)[-REFERENCE_CAPTURES:]
-    if not forward and any(t not in proofs and rewritten(t, done, proofs, deadline) for t in reference):
+    named = {t for x in proofs.values() for t in x["replaced"] or ()}
+    if any(oldest <= t < deadline and t not in proofs for t in named) or \
+            any(x["replaced"] is None and (oldest <= t < deadline or day(oldest) <= x["day"] <= day(deadline))
+                for t, x in proofs.items()):
+        return bad("capture_unaccounted")
+    if any(t not in proofs and t > close and not by_deadline(t) and day(oldest) <= day(t) <= day(deadline) for t in counts):
+        return bad("capture_maybe_replaced")
+    if any(t not in proofs and rewritten(t, done, proofs, deadline) for t in counts if oldest <= t < deadline):
         return bad("reference_unknown")
     if best is None:
         return None, None, None, flags, False
+    if best in proofs and not proofs[best]["held"]:
+        return bad("capture_lost")
+    if base[best] is not None and base[best] <= 0:
+        return bad("capture_empty")
+    if best in proofs and counts.get(best) != proofs[best]["symbols"]:
+        return bad("capture_mismatch")
     if best in proofs:
-        if not proofs[best]["held"]:
-            return bad("capture_lost")
         return best, proofs[best]["completed_at"], "completion row", flags, False
     return best, done.get(best), "partition" if done.get(best) else None, flags, False
 
@@ -607,7 +607,8 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
     return rows
 
 
-FOUND = ("capture_late", "capture_lost", "capture_maybe_replaced", "capture_unaccounted", "capture_unproven", "reference_unknown")
+FOUND = ("capture_empty", "capture_late", "capture_lost", "capture_maybe_replaced", "capture_mismatch", "capture_unaccounted",
+         "capture_unproven", "reference_unknown")
 
 
 def _found(row: Dict[str, Any]) -> List[str]:
@@ -1740,8 +1741,10 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
         if not io.present(io.names[1]):
             raise Stop("runs are recorded but the episode table is missing: reconcile it")
         prior, prior_eps, all_runs = restore(query, project, dataset, io.names)
+    # every commit row must have its run, also when no run row is left: a recorded history that vanished is not a
+    # fresh start
     seen = commit_times(query(sql_runs(project, dataset, io.names[3])), all_runs) \
-        if prior is not None and _in_force(now) and (write or io.present(io.names[3])) else {}
+        if _in_force(now) and not io.fresh and (write or io.present(io.names[3])) else {}
     if write and prior is not None and _in_force(now) and str(prior["run"]) not in seen:
         _commit(io, prior, clock, run_id)                          # a run whose commit row was never written: seen now
     since = min(seen.values(), default=None)                       # one just written counts from the next run on
