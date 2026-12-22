@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_exploratory_run.py - study X: the price paths, the books and the verdicts (stage C of the build).
 
-VERSION 0.3.0 (2026-12-22)
+VERSION 0.3.1 (2026-12-22)
 
 WHAT THIS STAGE HOLDS
   paths      J3: a security's return price on a session is the adjusted close of its canonical or sole code where that
@@ -37,7 +37,7 @@ import research_joint as rj         # same folder: the signals, the books and th
 import research_track_a as ta       # same folder: the funds, the bills, the calendar months and the Protection gate
 import research_volume as rv        # same folder: the identity and names list checks
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 Stop = rx.Stop
 RETURN_STOCK = ("B1", "B2", "B3", "B5", "B6")                 # X6: only these compete for the paper trial
@@ -56,8 +56,8 @@ DRAW_NAMES = tuple(s for s in rx.SCENARIOS if s.startswith("draw"))
 def sql_paths(t: Any, run: str, sids: Sequence[str], stored: bool = False) -> str:
     """One row a security: its valid observations in session order as 'k:price', a duplicate's as 'k:price:code'. k is
     the session's place in SPY's stored calendar, from 1. The choice of the code is research_volume's.
-    stored: every stored bar with a close, whatever its volume, also before a code's first and after its last trade -
-    only for the report of what the definition changes."""
+    stored: every stored bar with a close and a return price, whatever its volume, also before a code's first and after
+    its last trade - only for the report of what the definition changes."""
     if not sids or any(not re.fullmatch(r"[A-Za-z0-9]+", s) for s in sids):
         raise Stop("a security has a name this script cannot ask for")
     names = ", ".join(f"'{s}'" for s in sids)
@@ -70,7 +70,7 @@ cal AS (SELECT fb.date, ROW_NUMBER() OVER (ORDER BY fb.date) AS k FROM {t.ref(rh
 obs AS (SELECT ep.security_id, b.symbol, cal.k, b.adj_close, CASE WHEN ep.role IN ('canonical', 'sole') THEN 0 ELSE 1 END AS pref
         FROM {t.ref(rh.TABLE_STOCK_BARS, 'b')} JOIN acc ON acc.symbol = b.symbol AND acc.f.fetch_id = b.fetch_id
         JOIN ep ON ep.symbol = b.symbol JOIN cal ON cal.date = b.date
-        WHERE b.close > 0{'' if stored else ' AND b.volume > 0'}
+        WHERE {rx.ANY_BAR if stored else 'b.close > 0 AND b.volume > 0'}
           AND b.date BETWEEN IFNULL(ep.valid_from, DATE '0001-01-01') AND IFNULL(ep.valid_to, DATE '9999-12-31')
           AND (ep.role IN ('canonical', 'sole') OR IFNULL(ep.combined, FALSE))),
 pick AS (SELECT * FROM (SELECT obs.*, ROW_NUMBER() OVER (PARTITION BY security_id, k ORDER BY pref, symbol) AS rn FROM obs)
@@ -387,6 +387,7 @@ class Reading(NamedTuple):
     the same events, unresolved codes, duplicate screen and seats as under the registry's definition."""
     chosen: Dict[Tuple[str, str], List[str]]        # (formation, universe) -> its members
     liquidity: Dict[Tuple[str, str], Fraction]      # (formation, a member) -> its value
+    upto: Dict[Tuple[str, str], int]                # (formation, a member) -> its observations up to it
     code: Dict[str, str]
     counts: Dict[str, Any]                          # decisions and seats changed, and the digest of the selection
 
@@ -397,6 +398,7 @@ def other_reading(w: rx.World, chosen: Dict[Tuple[str, str, str], List[str]], se
     got: Dict[Tuple[str, str], List[str]] = {}
     liq: Dict[Tuple[str, str], Fraction] = {}
     code: Dict[str, str] = {}
+    upto: Dict[Tuple[str, str], int] = {}
     seats_changed = {u: 0 for u in rv.UNIVERSES}
     h = hashlib.sha256()
     for f, uni in sorted(w.every):
@@ -405,9 +407,27 @@ def other_reading(w: rx.World, chosen: Dict[Tuple[str, str, str], List[str]], se
         seats_changed[uni] += len(set(got[(f, uni)]) ^ set(chosen[(f, uni, "proxy")]))
         for c in sorted(seen, key=lambda c: c.sid):
             v = c.value(lambda e: rx.is_applied(e, "proxy"))
-            liq[(f, c.sid)], code[c.sid] = v, c.code
+            liq[(f, c.sid)], code[c.sid], upto[(f, c.sid)] = v, c.code, c.upto
             h.update(f"{f}|{uni}|{c.sid} {c.code} {v.numerator}/{v.denominator}\n".encode("utf-8"))
-    return Reading(got, liq, code, {"eligibility_decisions_changed": dict(w.decisions), "seats_changed": seats_changed, "selection_sha256": h.hexdigest()})
+    return Reading(got, liq, upto, code, {"eligibility_decisions_changed": dict(w.decisions), "seats_changed": seats_changed, "selection_sha256": h.hexdigest()})
+
+
+def other_market(x: Inputs, reading: Reading, paths: Paths) -> rj.Market:
+    """The market of the other reading, checked as build() checks the first one: no trade without a return price, and
+    every member with its observations, its price at the formation and the price 252 sessions before."""
+    if paths.counts["defective"]:
+        raise Stop(f"{paths.counts['defective']} members of the other reading have a trade without a return price")
+    row = {s: i for i, s in enumerate(paths.sids)}
+    if set(row) != {s for got in reading.chosen.values() for s in got}:
+        raise Stop("the stored paths are not those of the reading's members")
+    m = rj.Market(x.market.sessions, [reading.code[s] for s in paths.sids], paths.px, np.zeros(len(row)), paths.crossed)
+    upto = np.cumsum(paths.seen, axis=1, dtype=np.int32)
+    for (f, _uni), got in reading.chosen.items():
+        k = x.at[f]
+        for s in got:
+            if m.gap[row[s], k] != 0 or not math.isfinite(m.last[row[s], k - 252]) or int(upto[row[s], k]) != reading.upto[(f, s)]:
+                raise Stop("a stored path does not hold the observations of the other reading")
+    return m
 
 
 def flat_book(m: rj.Market, p: Dict[int, List[int]], start: int, end: int) -> rj.Book:
@@ -420,47 +440,44 @@ def compare_books(a: rj.Book, name_a: Sequence[str], b: rj.Book, name_b: Sequenc
     """Holdings after every trade, what is locked included, and exits by security and session."""
     if [t for t, _ in a.held] != [t for t, _ in b.held]:
         raise Stop("the two readings do not trade on the same sessions")
-    held = sum(len({name_a[i] for i in x} ^ {name_b[i] for i in y}) for (_, x), (_, y) in zip(a.held, b.held))
+    held = [len({name_a[i] for i in x} ^ {name_b[i] for i in y}) for (_, x), (_, y) in zip(a.held, b.held)]
     ea, eb = {(name_a[i], t) for i, t in a.exits}, {(name_b[i], t) for i, t in b.exits}
-    return {"holdings_changed": held, "exits": {"valid": len(ea), "every_stored_bar": len(eb), "only_valid": len(ea - eb), "only_every_stored_bar": len(eb - ea)}}
+    return {"holdings_changed": sum(held), "trades_with_other_holdings": sum(1 for n in held if n), "exits": {"valid": len(ea), "every_stored_bar": len(eb), "only_valid": len(ea - eb), "only_every_stored_bar": len(eb - ea)}}
 
 
-def impact(x: Inputs, reading: Reading, paths: Paths) -> Dict[str, Any]:
-    """Registry, observations.report: how many eligibility decisions, holdings and exits the valid-observation
+def impact(x: Inputs, reading: Reading, m: rj.Market, rate: float) -> Dict[str, Any]:
+    """Registry, observations.report: how many eligibility decisions, targets, holdings and exits the valid-observation
     definition changes against counting every stored bar, for each rule and comparator, in MAIN and in WIDE. Counts of
     names. It ranks by the rules' signals, so it belongs to the reserved run (ChatGPT, on fa86cf98); what it reads is
-    bound by the check. paths: sql_paths(stored=True) of the reading's members."""
-    row = {s: i for i, s in enumerate(paths.sids)}
-    if set(row) != {s for got in reading.chosen.values() for s in got}:
-        raise Stop("the stored paths are not those of the reading's members")
-    m = rj.Market(x.market.sessions, [reading.code[s] for s in paths.sids], paths.px, np.zeros(len(row)), paths.crossed)
-    mine = sorted(x.row, key=x.row.__getitem__)
-    out: Dict[str, Any] = dict(reading.counts, names_without_a_price=0, rules={})
+    bound by the check. m: other_market()'s. The funds are counted as track A counts its own (C8)."""
+    row = {m_code: i for i, m_code in enumerate(m.codes)}
+    row = {s: row[c] for s, c in reading.code.items()}
+    theirs, mine = sorted(row, key=row.__getitem__), sorted(x.row, key=x.row.__getitem__)
+    out: Dict[str, Any] = dict(reading.counts, rules={})
     for uni in rv.UNIVERSES:
         now = picks(x, uni, "proxy", rj.STOCK_RULES, rj.NAMES)
         then: Dict[str, Dict[int, List[int]]] = {r: {} for r in now}
         for f in x.w.forms:
-            t = x.at[f]
-            asked = [row[s] for s in reading.chosen[(f, uni)]]
-            rows = sorted(r for r in asked if m.gap[r, t] == 0 and math.isfinite(m.last[r, t - 252]))
-            out["names_without_a_price"] += len(asked) - len(rows)
-            liq = {r: reading.liquidity[(f, paths.sids[r])] for r in rows}
+            t, rows = x.at[f], sorted(row[s] for s in reading.chosen[(f, uni)])
+            liq = {r: reading.liquidity[(f, theirs[r])] for r in rows}
             then["EW_UNIVERSE"][t] = rows
             for r in rj.STOCK_RULES:
                 then[r][t] = rj.signal(r, m, rows, t, liq, rj.NAMES)
-        out["rules"][uni] = {r: compare_books(flat_book(x.market, now[r], x.start, x.end), mine, flat_book(m, then[r], x.start, x.end), paths.sids) for r in now}
+        out["rules"][uni] = {r: dict(compare_books(flat_book(x.market, now[r], x.start, x.end), mine, flat_book(m, then[r], x.start, x.end), theirs),
+                                     formations_with_other_targets=sum(1 for t in now[r] if {mine[i] for i in now[r][t]} != {theirs[i] for i in then[r][t]}))
+                             for r in now}
     every = {c: ta.Fund(c, v.rows, stored=True) for c, v in x.sectors.items()}
     a, b = fund_targets(x.sectors, x.per), fund_targets(every, x.per)
     out["rules"]["funds"] = {}
     for r in ("A2", "A4"):
         ew = "EW_SECTORS for " + r
         for name in (r, ew):
-            h1 = ta.simulate(name, x.funds, x.per, a[name], 0.0).holdings
-            h2 = ta.simulate(name, {**x.funds, **every}, x.per, b[name], 0.0).holdings
+            h1 = ta.simulate(name, x.funds, x.per, a[name], rate).holdings
+            h2 = ta.simulate(name, {**x.funds, **every}, x.per, b[name], rate).holdings
             out["rules"]["funds"][name] = {
-                "eligibility_decisions_changed": sum(len(set(a[ew][f]) ^ set(b[ew][f])) for f in x.per.formations),
-                "holdings_changed": sum(len({c for c, v in p[2].items() if v > 0} ^ {c for c, v in q[2].items() if v > 0}) for p, q in zip(h1, h2)),
-                "exits": {"valid": 0, "every_stored_bar": 0, "only_valid": 0, "only_every_stored_bar": 0}}
+                "eligibility": sum(len(set(a[ew][f]) ^ set(b[ew][f])) for f in x.per.formations),
+                "targets": sum(int(a[name][f] != b[name][f]) for f in x.per.formations),
+                "holdings": sum(1 for p, q in zip(h1, h2) if set(p[2]) != set(q[2]) or any(abs(p[2][c] - q[2][c]) > 1e-9 for c in p[2])), "exits": 0}
     return out
 
 

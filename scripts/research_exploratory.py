@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_exploratory.py - study X: the registered stock rules on an explicit proxy universe.
 
-VERSION 0.6.0 (2026-12-22): stages A and B of the build - the event states, the memberships, the gathering at one
+VERSION 0.6.1 (2026-12-22): stages A and B of the build - the event states, the memberships, the gathering at one
 instant and the count report.
 
 WHY
@@ -42,7 +42,7 @@ import numpy as np
 
 import research_volume as rv   # same folder: the split rows, the candidates, the duplicate screen
 
-__version__ = "0.6.0"
+__version__ = "0.6.1"
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "research_exploratory_v1.json"
 CONFIG_SHA256 = "3af5e98859e72de2375e9cdb747eed5a2c6cf0fc5751c01a1eb11a997da3df3a"   # 1.0.0, literal
@@ -490,6 +490,7 @@ def provenance_of(t: Any, bound: Dict[str, Any], own: Dict[str, Any], query: Cal
 
 
 EVERY = "/* every stored bar */"
+ANY_BAR = "b.close > 0 AND (b.volume > 0 OR b.adj_close > 0)"       # a quiet bar counts with its return price; a trade counts, and must have one
 
 
 def open_ends(t: Any) -> str:
@@ -503,20 +504,24 @@ ep AS (SELECT ep0.* REPLACE (IF(ep0.valid_from > own.lo, ep0.valid_from, NULL) A
 
 
 def as_stored(t: Any, run: str, sql: str) -> str:
-    """One of research_volume's queries under the other definition of an observation: every stored bar with a close
-    counts for the bar of the formation, for the 253 and for the duplicate screen. The 50 traded sessions, the median
-    and the window's first day stay those of positive volume (registry, track_b.eligible_at_formation). The query is
-    changed by its text, so that everything else in it is the same one; a text that is not there stops."""
+    """One of research_volume's queries under the other definition of an observation: every stored bar with a close and
+    a return price counts, whatever its volume, as track A's Fund(stored=True) counts it (C8) - for the bar of the
+    formation, for the 253 and for the duplicate screen, which compares a missing volume as missing (D1). The 50 traded
+    sessions, the median and the window's first day stay those of positive volume (registry,
+    track_b.eligible_at_formation). A candidate row gives both counts: n_valid, the observations that the screen shares
+    out, and n_traded. The query is changed by its text, so that everything else in it is the same one; a text that is
+    not there stops."""
     dv = rv._exact_dv("close", "volume")
     swaps = [("ep AS (SELECT security_id,", "ep0 AS (SELECT security_id,"),
              (f"WHERE e.identity_run = '{rv._check_run_id(run)}'),", f"WHERE e.identity_run = '{run}'),\n{open_ends(t)},"),
-             ("b.low, b.close, b.volume,", "b.low, b.close, IFNULL(b.volume, 0) AS volume,"),
-             ("WHERE b.close > 0 AND b.volume > 0\n          AND b.date BETWEEN", "WHERE b.close > 0\n          AND b.date BETWEEN")]
+             ("WHERE b.close > 0 AND b.volume > 0\n          AND b.date BETWEEN", f"WHERE {ANY_BAR}\n          AND b.date BETWEEN")]
     if "agg AS (" in sql:
         swaps += [("COUNT(*) AS n_valid, ARRAY_AGG(DISTINCT symbol ORDER BY symbol) AS codes,",
-                   "COUNTIF(volume > 0) AS n_valid, ARRAY_AGG(DISTINCT IF(volume > 0, symbol, NULL) IGNORE NULLS ORDER BY IF(volume > 0, symbol, NULL)) AS codes,"),
+                   "COUNT(*) AS n_bars, COUNTIF(volume > 0) AS n_valid, ARRAY_AGG(DISTINCT IF(volume > 0, symbol, NULL) IGNORE NULLS ORDER BY IF(volume > 0, symbol, NULL)) AS codes,"),
                   (f"ARRAY_AGG({dv} ORDER BY {dv}) AS dv,", f"ARRAY_AGG(IF(volume > 0, {dv}, NULL) IGNORE NULLS ORDER BY {dv}) AS dv,"),
                   ("CAST(MIN(date) AS STRING) AS first_d", "CAST(MIN(IF(volume > 0, date, NULL)) AS STRING) AS first_d")]
+    if "AS dgroup," in sql:
+        swaps.append(("AS codes, n_valid, first_d,", "AS codes, n_bars AS n_valid, n_valid AS n_traded, vol_f IS NULL AS unknown_volume, first_d,"))
     for old, new in swaps:
         if sql.count(old) != 1:
             raise Stop("a query of research_volume changed: its other reading cannot be made")
@@ -733,13 +738,24 @@ def gather(t: Any, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, 
     pools, left, comps = assemble(what, cands, evidence_of, lambda want: query(sql_details(t, run, list_id, want)))
     every = decisions = None
     if second:
+        traded: Dict[Tuple[str, str], int] = {}
+
         def ask(sql: str) -> List[Dict[str, Any]]:
-            return query(as_stored(t, run, sql))
+            rows = query(as_stored(t, run, sql))
+            for r in rows if "AS dgroup," in sql else ():
+                if r.get("unknown_volume") not in (False, "false"):
+                    raise Stop("a candidate's bar on its formation has no stored volume: the duplicate screen cannot place it")
+                traded[(str(r["f"]), str(r["security_id"]))] = int(r["n_traded"])
+            return rows
         again, _why, dup_rows = rv.read_candidates(t, run, list_id, ask, forms, tier_of, label_of, codes_of)
+        for f in forms:                                             # the screen has used the observations; liquidity uses the trades
+            for c in again[f]:
+                c["n_valid"] = traded.pop((f, c["security_id"]))
         decisions = {u: sum(1 for f in forms for sid in was[f] ^ {c["security_id"] for c in again[f]} if tier_of[sid] in tiers)
                      for u, tiers in rv.UNIVERSES.items()}
         evidence_of = {(f, u): rv.screen_pairs(dup_rows.get(f, []), tier_of, tiers)["evidence"] for f in forms for u, tiers in rv.UNIVERSES.items()}
-        every = assemble(what, again, evidence_of, lambda want: [r for r in ask(sql_details(t, run, list_id, want)) if rv.stored_number(r["volume"]) > 0],
+        every = assemble(what, again, evidence_of, lambda want: [r for r in ask(sql_details(t, run, list_id, want))
+                                                                     if r["volume"] is not None and rv.stored_number(r["volume"]) > 0],
                          traded=False)[0]
     provenance = {"snapshot_at": bound["snapshot_at"], "volume_run": str(row["volume_run"]), "volume_report_sha256": str(row["report_sha256"]),
                   "volume_bound_sha256": str(row["bound_sha256"]), "volume_snapshot_at": instant(row["snapshot_at"]).isoformat(),

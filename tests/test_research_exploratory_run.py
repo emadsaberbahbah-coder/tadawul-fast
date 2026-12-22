@@ -488,6 +488,8 @@ class Every:
                     px[i, k] = px[i, k - 1]
         self.px, valid = px, ~np.isnan(small.px)
         self.changes = []
+        have = np.cumsum(~np.isnan(px), axis=1)
+        upto = lambda s, f: int(have[int(s[1:]), small.per.cal.index[dt.date.fromisoformat(f)]])  # noqa: E731
         for f in small.forms:
             k = small.per.cal.index[dt.date.fromisoformat(f)]
             for i, s in enumerate(small.sids):
@@ -495,9 +497,10 @@ class Every:
                 was = valid[i, k] and int(valid[i, :k + 1].sum()) >= 253 and traded >= 50
                 now = not math.isnan(px[i, k]) and int((~np.isnan(px[i, :k + 1])).sum()) >= 253 and traded >= 50
                 if was != now:
-                    self.changes.append((f, rx.Candidate(s, small.code[s], 2 if i % 7 == 0 else 1, F(int(small.liq[(s, f)])), traded, 253)))
+                    self.changes.append((f, rx.Candidate(s, small.code[s], 2 if i % 7 == 0 else 1, F(int(small.liq[(s, f)])), traded, upto(s, f))))
         gained = lambda f, uni: [c for g, c in self.changes if g == f and c.tier in ((1,) if uni == "MAIN" else (1, 2))]  # noqa: E731
-        pools = {(f, uni): rx.Pool(p.cands + gained(f, uni), p.comp) for (f, uni), p in small.w.pools.items()}
+        again = lambda c, f: rx.Candidate(c.sid, c.code, c.tier, c.stored, c.n_valid, upto(c.sid, f), c.events, c.detail)  # noqa: E731
+        pools = {(f, uni): rx.Pool([again(c, f) for c in p.cands] + gained(f, uni), p.comp) for (f, uni), p in small.w.pools.items()}
         self.w = small.w._replace(every=pools, decisions={u: sum(len(gained(f, u)) for f in small.forms) for u in ("MAIN", "WIDE")})
 
     def rows(self, sids):
@@ -515,7 +518,9 @@ class Every:
 def test_r6_the_definition_against_every_stored_bar(small, inputs):
     e = Every(small)
     reading = xr.other_reading(e.w, small.chosen, seats=SEATS)
-    got = xr.impact(inputs, reading, e.paths(sorted({s for v in reading.chosen.values() for s in v})))
+    sids = sorted({s for v in reading.chosen.values() for s in v})
+    m = xr.other_market(inputs, reading, e.paths(sids))
+    got = xr.impact(inputs, reading, m, 0.003)
     assert e.changes and got["eligibility_decisions_changed"]["WIDE"] == len(e.changes) >= got["eligibility_decisions_changed"]["MAIN"] > 0
     f = e.changes[0][0]                                                                 # one formation by hand
     pool = {c.sid: c.value(lambda v: rx.is_applied(v, "proxy")) for c in small.w.pools[(f, "WIDE")].cands}
@@ -525,10 +530,25 @@ def test_r6_the_definition_against_every_stored_bar(small, inputs):
     assert ex["valid"] > ex["every_stored_bar"] >= 1 and ex["valid"] - ex["only_valid"] == ex["every_stored_bar"] - ex["only_every_stored_bar"]
     assert got["rules"]["WIDE"]["B1"]["holdings_changed"] > 0 and set(got["rules"]["MAIN"]) == {*rj.STOCK_RULES, "EW_UNIVERSE"}
     assert set(got["rules"]["funds"]) == {"A2", "A4", "EW_SECTORS for A2", "EW_SECTORS for A4"}
-    assert all(v["eligibility_decisions_changed"] == v["holdings_changed"] == 0 for v in got["rules"]["funds"].values())
+    assert all(v == {"eligibility": 0, "targets": 0, "holdings": 0, "exits": 0} for v in got["rules"]["funds"].values())
+    assert 0 < got["rules"]["WIDE"]["B1"]["formations_with_other_targets"] <= 30 and got["rules"]["WIDE"]["B1"]["trades_with_other_holdings"] <= 30
     with pytest.raises(rx.Stop):
         xr.other_reading(small.w, small.chosen, seats=SEATS)
-    assert "ZQ" not in json.dumps(got) and "S0" not in json.dumps(got) and got["names_without_a_price"] == 0
+    assert "ZQ" not in json.dumps(got) and "S0" not in json.dumps(got)
+
+
+def test_r6_a_quiet_fund_day_changes_targets_and_weights(small, inputs):
+    """ChatGPT on 2f16d284: the funds are counted as track A counts its own (C8): targets by formation, weights by trade."""
+    e = Every(small)
+    reading = xr.other_reading(e.w, small.chosen, seats=SEATS)
+    m = xr.other_market(inputs, reading, e.paths(sorted({s for v in reading.chosen.values() for s in v})))
+    f = small.per.formations[9]
+    c = sorted(xr.fund_targets(inputs.sectors, small.per)["A4"][f])[0]
+    quiet = ta.Fund(c, [dict(r, volume=0.0) if r["date"] == f.isoformat() else r for r in small.funds[c].rows])
+    x = inputs._replace(sectors={**inputs.sectors, c: quiet}, funds={**inputs.funds, c: quiet})
+    got = xr.impact(x, reading, m, 0.003)["rules"]["funds"]
+    assert got["A4"]["eligibility"] == got["EW_SECTORS for A4"]["eligibility"] == 1 and got["A4"]["targets"] == got["EW_SECTORS for A4"]["targets"] == 1
+    assert got["A4"]["holdings"] == 1 and got["EW_SECTORS for A4"]["holdings"] == 1
 
 
 def test_r6_holdings_are_what_is_held_and_exits_have_a_date():
@@ -543,7 +563,7 @@ def test_r6_holdings_are_what_is_held_and_exits_have_a_date():
     b = rj.Market(s, ["A", "B", "C"], qx, [0.3] * 3)
     p = {10: [0, 1], 40: [1, 2], 100: [1, 2]}
     got = xr.compare_books(xr.flat_book(a, p, 0, 139), ["X", "Y", "Z"], xr.flat_book(b, p, 0, 139), ["X", "Y", "Z"])
-    assert got == {"holdings_changed": 1, "exits": {"valid": 1, "every_stored_bar": 1, "only_valid": 1, "only_every_stored_bar": 1}}
+    assert got == {"holdings_changed": 1, "trades_with_other_holdings": 1, "exits": {"valid": 1, "every_stored_bar": 1, "only_valid": 1, "only_every_stored_bar": 1}}
     lock = {10: [0, 1], 65: [2], 100: [2]}                               # B is locked at 66 and stays in the first book
     got = xr.compare_books(xr.flat_book(a, lock, 0, 139), ["X", "Y", "Z"], xr.flat_book(b, lock, 0, 139), ["X", "Y", "Z"])
     assert got["holdings_changed"] == 2

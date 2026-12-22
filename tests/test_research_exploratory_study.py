@@ -58,7 +58,7 @@ class Bench:
         self.rows_of_funds = [{"symbol": c + ".US", "date": r["date"], "close": float(r["close"]), "adj_close": float(r["adj_close"]), "volume": r["volume"],
                                "receipt_bars": len(f.rows), "receipt_first": str(f.rows[0]["date"]), "receipt_last": str(f.rows[-1]["date"])}
                               for c, f in small.funds.items() for r in f.rows]
-        self.price = lambda rows: rows
+        self.price = self.quiet = lambda rows: rows
         index = rj.block_index(30, draws=99)
         monkeypatch.setattr(rj, "block_index", lambda n: index)
         monkeypatch.setattr(rj, "DRAWS", 99)
@@ -107,8 +107,8 @@ class Bench:
             return [dict(self.track_a)]
         if "STRING_AGG(CONCAT(CAST(k AS STRING)" in sql:
             sids = re.findall(r"'(S\d+)'", sql)
-            if "b.close > 0 AND b.volume > 0" not in sql:
-                return self.small.every.rows(sids)
+            if "ep0 AS (" in sql:                                       # the other reading of the archive
+                return self.quiet(self.small.every.rows(sids))
             return self.price(self.small.rows(sids))
         if "SELECT ls.symbol, ls.exchange" in sql:
             return [{"symbol": c, "exchange": "NYSE"} for c in self.small.code.values()]
@@ -158,11 +158,30 @@ def test_s1_the_check_counts_and_measures_nothing(bench, monkeypatch):
     assert rep["core"]["bootstrap"] == {"draws": 99, "months": 30, "sha256": rj.INDEX_SHA256}
     seen = rep["core"]["observation_definition"]
     assert seen["eligibility_decisions_changed"]["WIDE"] == len(bench.small.every.changes) and len(seen["paths_sha256"]) == 64 and "rules" not in seen
+    assert seen["paths_sha256"] != rep["core"]["inputs"]["paths_sha256"] and seen["paths"]["observations"] > rep["core"]["inputs"]["observations"]
     assert rep["core"]["track_a_report_sha256"] == bench.track_a["report_sha256"]
     assert rep["core"]["months"] == 30 and rep["core"]["securities"] == rep["core"]["inputs"]["securities"] and rep["peak_memory_mb"] > 0
     assert set(rep["core"]["code"]) == set(st.CODE) and "config/research_exploratory_acceptance_v1.json" not in st.CODE
     n = len(bench.reads)
     assert bench.go("check", "--write", "--once") == 0 and len(bench.tables[st.TABLE_CHECKS]) == 1 and len(bench.reads) == n + 1
+
+
+@pytest.mark.parametrize("fault, words", [("no_price", "trade without a return price"), ("no_formation", "observations of the other reading")])
+def test_s1_the_other_reading_is_checked_before_any_reservation(bench, fault, words):
+    """ChatGPT on 2f16d284: a trade without a return price in the other membership passed and changed its counts."""
+    k = bench.small.per.cal.index[bench.small.per.formations[5]] + 1
+    sid = next(s for s in bench.small.chosen[(bench.small.forms[5], "WIDE", "proxy")] if s not in ("S010",))
+
+    def quiet(rows):
+        out = []
+        for r in rows:
+            parts = r["path"].split(" ")
+            if r["security_id"] == sid:
+                parts = [f"{k}:" if p.startswith(f"{k}:") else p for p in parts] if fault == "no_price" else [p for p in parts if not p.startswith(f"{k}:")]
+            out.append(dict(r, n=len(parts), path=" ".join(parts)))
+        return out
+    bench.quiet = quiet
+    assert bench.go("check", "--write") == 1 and bench.said(words) and st.TABLE_CHECKS not in bench.tables, bench.lines[-2:]
 
 
 def test_s1_the_check_ranks_nothing(bench, monkeypatch):
@@ -244,7 +263,8 @@ def test_s2_a_suspected_outage_is_resolved_by_name(quick, monkeypatch):
     acc = quick.accepted()
     assert quick.said("to classify before the run: 2006-03-08")
     fine = {"class": "benign", "what": "a short session of the exchange", "evidence": "the exchange's published calendar of 2006"}
-    for bad in (None, "verified feed outage", dict(fine, **{"class": "outage"}), dict(fine, **{"class": "suspension"}), dict(fine, evidence=" "), {"class": "benign"}):
+    for bad in (None, "verified feed outage", dict(fine, **{"class": "outage"}), dict(fine, **{"class": "suspension"}), dict(fine, evidence=" "), {"class": "benign"},
+                dict(fine, evidence=[1, 2, 3, 4, 5, 6]), dict(fine, what={"a": "long enough"})):
         quick.accept.write_text(json.dumps({"accepted": acc, "resolved_sessions": {"2006-03-08": bad}}))
         assert quick.go("run", "--write") == 1 and quick.lines[-1].endswith("benign classification: 2006-03-08") and quick.calls == []
     quick.accept.write_text(json.dumps({"accepted": acc, "resolved_sessions": {"2006-03-08": fine}}))
@@ -328,6 +348,9 @@ def test_s4_the_states(quick):
     assert st.state_of([], out, acc) == "contested" and st.state_of(res, out[1:], acc) == "partial"
     early = [dict(res[0], results_sha256=res[1]["results_sha256"]), res[1]]            # ChatGPT on fa86cf98
     assert st.state_of(early, out, acc) == "corrupted" and st.state_of(early[:1], [], acc) == "corrupted"
+    for k, v in (("provenance", "{}"), ("provenance", res[0]["provenance"].replace("rv-", "rw-"))):       # ChatGPT on 2f16d284
+        assert st.state_of([res[0], dict(res[1], **{k: v})], out, acc) == "corrupted" and st.state_of([dict(res[0], **{k: v}), dict(res[1], **{k: v})], out, acc) == \
+            ("corrupted" if v == "{}" else "complete")
     for k in ("figures", "verdict", "run_id", "core_sha256"):
         assert st.state_of(res, [dict(out[0], **{k: "other"})] + out[1:], acc) == "corrupted", k
     stored = [dict(r, run_at=r["run_at"].replace("T", " ").replace("Z", " UTC")) for r in out]

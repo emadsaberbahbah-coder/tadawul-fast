@@ -306,7 +306,7 @@ def test_e8_edges():
 def test_the_source_prints_nothing_and_reads_no_price_path():
     src = (ROOT / "scripts" / "research_exploratory.py").read_text(encoding="utf-8")
     code = src.split('"""', 2)[2]
-    assert "print(" not in code and "adj_close" not in code
+    assert "print(" not in code and code.count("adj_close") == rx.ANY_BAR.count("adj_close") == 1       # whether a quiet bar has a price, never which
     held = [ln for ln in code.split("\n") if "delisted" in ln]                     # only the clearance's counts, never a choice of names
     assert len(held) == 2 and all('c["delisted"]' in ln for ln in held)
 
@@ -329,7 +329,8 @@ def reconciliation(list_id, **stock):
 
 
 class EveryBar(tv.Archive):
-    """The same archive read with every stored bar of a close above zero, also outside a code's own first and last trade."""
+    """The same archive read with every stored bar that has a close and a return price, also outside a code's own first
+    and last trade. A volume can be missing (None): then it equals nothing."""
 
     def picks(self):
         by, roles = {}, {e["symbol"]: e for e in self.eps}
@@ -337,11 +338,11 @@ class EveryBar(tv.Archive):
             e = roles[sym]
             if e["role"] not in ("canonical", "sole") and not e.get("combined"):
                 continue
-            pref, own = (0 if e["role"] in ("canonical", "sole") else 1), [r["date"] for r in rs if r["close"] > 0 and r["volume"] > 0]
+            pref, own = (0 if e["role"] in ("canonical", "sole") else 1), [r["date"] for r in rs if r["close"] > 0 and (r["volume"] or 0) > 0]
             lo = e["valid_from"] if e.get("valid_from") and e["valid_from"] > min(own) else "0001-01-01"
             hi = e["valid_to"] if e.get("valid_to") and e["valid_to"] < max(own) else "9999-12-31"
             for r in rs:
-                if r["close"] > 0 and lo <= r["date"] <= hi:
+                if r["close"] > 0 and ((r["volume"] or 0) > 0 or (r["adj_close"] or 0) > 0) and lo <= r["date"] <= hi:
                     key = (e["security_id"], r["date"])
                     if key not in by or (pref, sym) < by[key][0]:
                         by[key] = ((pref, sym), dict(r, symbol=sym, security_id=e["security_id"]))
@@ -355,7 +356,7 @@ class EveryBar(tv.Archive):
         lo = S[max(0, S.index(f) - 62)]
         for sid, rs in self.picks().items():
             w = [r for r in rs if lo <= r["date"] <= f]
-            traded = [r for r in w if r["volume"] > 0]
+            traded = [r for r in w if (r["volume"] or 0) > 0]
             on = [r for r in w if r["date"] == f]
             if not traded:
                 continue
@@ -363,12 +364,13 @@ class EveryBar(tv.Archive):
             dv = sorted(F(repr(r["close"])) * F(repr(r["volume"])) for r in traded)
             naive = F(0) if 63 - n >= 32 else dv[31 - (63 - n)]
             reason = "no_bar" if not on else "history" if upto < 253 else "price" if on[0]["close"] < 5 else "traded" if n < 50 else "candidate"
-            res.append({"f": f, "security_id": sid, "tier": self.tier_of(sid), "codes": sorted({r["symbol"] for r in traded}), "n_valid": n,
+            res.append({"f": f, "security_id": sid, "tier": self.tier_of(sid), "codes": sorted({r["symbol"] for r in traded}), "n_valid": len(w), "n_traded": n,
+                        "unknown_volume": bool(on) and on[0]["volume"] is None,
                         "first_d": traded[0]["date"], "close_f": on[0]["close"] if on else None, "upto_f": upto, "naive": naive, "reason": reason,
                         "obs": w, "vol_f": on[0]["volume"] if on else None})
-        keys = sorted({(w["close_f"], w["vol_f"]) for w in res if w["reason"] == "candidate"})
+        keys = sorted({(w["close_f"], w["vol_f"] or 0) for w in res if w["reason"] == "candidate"})
         for w in res:
-            w["dgroup"] = keys.index((w["close_f"], w["vol_f"])) + 1 if w["reason"] == "candidate" else None
+            w["dgroup"] = keys.index((w["close_f"], w["vol_f"] or 0)) + 1 if w["reason"] == "candidate" else None
         return res
 
 
@@ -396,7 +398,8 @@ class Published:
         self.run_row, self.elig = dict(rows[rv.TABLE_RUNS][0]), [dict(r) for r in rows[rv.TABLE_ELIG]]
         self.arc.tables |= {rv.TABLE_RUNS}
         self.changed, self.details = {}, 0
-        self.every = EveryBar(self.arc.eps, self.arc.cov, self.arc.events, self.arc.raw, self.arc.rows, self.arc.bound, self.arc.tables)
+        self.every = EveryBar(self.arc.eps, self.arc.cov, self.arc.events, self.arc.raw, getattr(self.arc, "every_rows", self.arc.rows),
+                              self.arc.bound, self.arc.tables)
         self.own = {"registry_sha256": "g" * 64, "script_version": "1.0.3", "config_sha256": rv.ri.CONFIG_SHA256,
                     "snapshot_at": "2026-12-18T06:40:00.000000Z", "decided_at": "2026-12-18T06:41:10.250000Z"}
 
@@ -664,10 +667,11 @@ def test_e10_every_stored_bar_with_the_same_events_and_screen(monkeypatch, tmp_p
     what = rx.Reading([late], w.sessions, {d: i for i, d in enumerate(w.sessions)}, {late: w.sessions[w.sessions.index(late) - 62]},
                       {"ZQB.US": [e]}, set(), {"ZQB.US": 1}, set())
     row = next(x for x in p.every.windows(late) if x["security_id"] == "RSB")
-    cand = {"security_id": "RSB", "symbol": "ZQB.US", "tier": 2, "naive": F(row["naive"]), "n_valid": row["n_valid"], "codes": row["codes"],
+    cand = {"security_id": "RSB", "symbol": "ZQB.US", "tier": 2, "naive": F(row["naive"]), "n_valid": row["n_traded"], "codes": row["codes"],
             "upto": row["upto_f"], "first_d": row["first_d"]}
     obs = [{"f": late, "security_id": "RSB", "symbol": o["symbol"], "date": o["date"], "close": o["close"], "volume": o["volume"]}
            for o in row["obs"] if o["volume"] > 0]
+    assert row["n_valid"] == 63 > row["n_traded"] == len(obs)
     none = {(late, u): [] for u in rv.UNIVERSES}
     pools, _, _ = rx.assemble(what, {late: [dict(cand)]}, none, lambda want: obs, traded=False)
     got = pools[(late, "WIDE")].cands[0].value(lambda x: True)
@@ -677,6 +681,53 @@ def test_e10_every_stored_bar_with_the_same_events_and_screen(monkeypatch, tmp_p
         rx.assemble(what, {late: [dict(cand)]}, none, lambda want: obs)
 
 
+def twins(quiet=None, unknown=None):
+    """tv's world in which ZQG is a copy of ZQB; quiet: a session without a trade for both, unknown: one on which the
+    copy's volume is missing."""
+    arc, S = tv.world(), tv.SESSIONS
+    arc.rows["ZQB.US"] = [dict(r, open=r["close"], high=r["close"], low=r["close"]) for r in arc.rows["ZQB.US"]]
+    arc.rows["ZQG.US"] = [dict(r) for r in arc.rows["ZQB.US"]]
+    next(e for e in arc.eps if e["symbol"] == "ZQG.US")["tier"] = 2
+    for r in arc.rows["ZQB.US"] + arc.rows["ZQG.US"]:
+        if r["date"] == quiet:
+            r["volume"] = 0.0
+    if unknown:                                                  # a missing volume is above zero for neither query: tv's own reads it as 0
+        arc.every_rows = {s: [dict(r, volume=None) if s == "ZQG.US" and r["date"] == unknown else r for r in rs] for s, rs in arc.rows.items()}
+        for r in arc.rows["ZQG.US"]:
+            if r["date"] == unknown:
+                r["volume"] = 0.0
+    return arc
+
+
+def test_e10_a_common_quiet_session_is_shared_and_not_traded(monkeypatch, tmp_path):
+    """ChatGPT on 2f16d284: 63 shared observations of two names with 62 trades each stopped the screen."""
+    late = tv.FORMS[1]
+    day = tv.SESSIONS[tv.SESSIONS.index(late) - 20]
+    w = Published(monkeypatch, tmp_path, arc=twins(quiet=day)).gather(second=True)
+    for pools, n in ((w.pools, 62), (w.every, 62)):                              # liquidity counts the trades in both readings
+        pool = pools[(late, "WIDE")]
+        got = {c.sid: c for c in pool.cands}
+        assert ("RSB" in got) != ("RSG" in got) and len(pool.comp.seats) == 1     # one seat for the pair, in both readings
+        assert next(c for s, c in got.items() if s in ("RSB", "RSG")).n_valid == n
+
+
+def test_e10_a_missing_volume_is_not_a_zero(monkeypatch, tmp_path):
+    """ChatGPT on 2f16d284: an unknown volume beside a genuine zero became an exact match; D1 calls it indeterminate."""
+    late = tv.FORMS[1]
+    day = tv.SESSIONS[tv.SESSIONS.index(late) - 20]
+    w = Published(monkeypatch, tmp_path, arc=twins(quiet=day, unknown=day)).gather(second=True)
+    assert len(w.pools[(late, "WIDE")].comp.seats) == 1                          # by the registry's definition the day is no observation
+    other = w.every[(late, "WIDE")].comp                                         # counted, it is a session with a value missing: review, no seat
+    assert other.seats == {} and {"RSB", "RSG"} <= other.out
+    t = rv.rr.Tables("p-1", "d", "2026-12-22 08:00:00.000000+00")
+    sql = rx.as_stored(t, "ri-20261222T000000Z-00000000", rv.sql_dup_pairs(t, "ri-20261222T000000Z-00000000", tv.LIST, [late]))
+    assert "IFNULL(b.volume" not in sql and "x.volume IS NULL OR y.volume IS NULL" in sql
+    q = Published(monkeypatch, tmp_path, arc=twins(unknown=late))                # on the formation itself the screen cannot place it
+    with pytest.raises(rx.Stop) as e:
+        q.gather(second=True)
+    assert "no stored volume" in str(e.value)
+
+
 def test_e10_the_other_reading_changes_only_the_definition():
     t = rv.rr.Tables("p-1", "d", "2026-12-22 08:00:00.000000+00")
     run, listed = "ri-20261222T000000Z-00000000", tv.LIST
@@ -684,10 +735,10 @@ def test_e10_the_other_reading_changes_only_the_definition():
                 rv.sql_dup_pairs(t, run, listed, ["2026-10-30"]), rx.sql_details(t, run, listed, [("2026-10-30", "abc")])):
         got = rx.as_stored(t, run, sql)
         assert got.startswith(rx.EVERY) and got.count("FOR SYSTEM_TIME AS OF") == sql.count("FOR SYSTEM_TIME AS OF") + 1
-        assert got.count("b.volume > 0") == 1 and "ep0.valid_to < own.hi" in got          # only where a code's own span is measured
+        assert got.count("b.volume > 0") == 2 and got.count(rx.ANY_BAR) == 1 and "ep0.valid_to < own.hi" in got          # only where a code's own span is measured
         assert got.split("form AS")[-1].count("SELECT") == sql.split("form AS")[-1].count("SELECT")
         with pytest.raises(rx.Stop):
-            rx.as_stored(t, run, sql.replace("b.low, b.close, b.volume,", "b.low, b.close, b.volume AS volume,"))
+            rx.as_stored(t, run, sql.replace("ep AS (SELECT security_id,", "ep AS (SELECT  security_id,"))
 
 
 def test_e9_the_report_carries_only_named_fields(monkeypatch, tmp_path):

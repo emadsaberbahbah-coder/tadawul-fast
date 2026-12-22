@@ -118,8 +118,8 @@ def sql_track_a(t: Any, accepted: str) -> str:
 # --------------------------------------------------------------------- the inputs, prepared the same way twice
 def prepare(query: Callable[[str], List[Dict[str, Any]]], present: Callable[[str], bool], project: str, dataset: str,
             now: _dt.datetime, forms_override: Optional[Sequence[str]] = None, reg: Optional[Dict[str, Any]] = None,
-            seats: int = rx.SEATS) -> Tuple[Dict[str, Any], Dict[str, Any], xr.Inputs, Dict[str, Any], Tuple[xr.Reading, xr.Paths]]:
-    """(the core, what is dated, the inputs, the registry, the other reading and its paths). It ranks no rule: A4 and
+            seats: int = rx.SEATS) -> Tuple[Dict[str, Any], Dict[str, Any], xr.Inputs, Dict[str, Any], Tuple[xr.Reading, Any]]:
+    """(the core, what is dated, the inputs, the registry, the other reading and its market). It ranks no rule: A4 and
     every stock signal stay sealed until the reservation. forms_override, reg and seats are for tests on short markets."""
     official, reg_sha, next_sha = ta.load_registries()
     reg = reg or official
@@ -153,11 +153,12 @@ def prepare(query: Callable[[str], List[Dict[str, Any]]], present: Callable[[str
     reading = xr.other_reading(w, chosen, seats)
     asked = sorted({s for got in reading.chosen.values() for s in got})
     every = xr.read_paths(query(xr.sql_paths(t, run, asked, stored=True)), asked, n, xr.bridges(w.episodes), first)
+    other = xr.other_market(x, reading, every)
     core = {"study": "X", "config_sha256": rx.CONFIG_SHA256, "registry_sha256": reg_sha, "registry_1_0_4_sha256": next_sha,
             "bootstrap": bootstrap(len(x.per.months))[1], "count": count,
             "observation_definition": dict(reading.counts, paths_sha256=every.digest, paths=every.counts), "track_a_report_sha256": track_a, "content": {k: v for k, v in held.items() if k not in DATED},
             "inputs": x.counts, "digests": checked["digests"], "months": len(x.per.months), "securities": len(sids), "code": code_digests()}
-    return json.loads(_text(core)), {k: held[k] for k in DATED}, x, reg, (reading, every)
+    return json.loads(_text(core)), {k: held[k] for k in DATED}, x, reg, (reading, other)
 
 
 BENIGN = "benign"
@@ -166,7 +167,7 @@ BENIGN = "benign"
 def unresolved_sessions(thin: Sequence[Dict[str, Any]], classed: Dict[str, Any]) -> List[str]:
     """The dates that no reviewed benign classification covers: each needs its class, what it was and the evidence."""
     def fine(c: Any) -> bool:
-        return isinstance(c, dict) and c.get("class") == BENIGN and all(len(str(c.get(k) or "").strip()) >= 10 for k in ("what", "evidence"))
+        return isinstance(c, dict) and c.get("class") == BENIGN and all(isinstance(c.get(k), str) and len(c[k].strip()) >= 10 for k in ("what", "evidence"))
     return [d["date"] for d in thin if not fine(classed.get(d["date"]))]
 
 
@@ -258,7 +259,12 @@ def state_of(res: Sequence[Dict[str, Any]], out: Sequence[Dict[str, Any]], acc: 
     if not done:
         return "results without a completion"
     same = {_canon(r, SHARED) for r in (*claims, *done, *out)}
-    if len(same) != 1 or done[0].get("results_sha256") != results_digest(out):
+    try:
+        core = json.loads(str(claims[0].get("provenance")))["core_sha256"]
+    except (ValueError, TypeError, KeyError):
+        core = None
+    if len(same) != 1 or done[0].get("results_sha256") != results_digest(out) or done[0].get("provenance") != claims[0].get("provenance") \
+            or core is None or {r.get("core_sha256") for r in out} != {core}:
         return "corrupted"
     return "complete"
 
@@ -391,7 +397,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         if not exclusive():
             raise Stop("the reservation is not ours alone or does not read back as written: nothing is measured; reconcile " + reservation)
         res = xr.measure(x, reg, index, _out)
-        res["OBSERVATIONS"] = xr.impact(x, *other)
+        res["OBSERVATIONS"] = xr.impact(x, *other, float(reg["costs"]["base_per_side"]))
         res = json.loads(_text(res))
         rows = result_rows(res, dict(tail, run_at=stamp, reservation=reservation, check_report_sha256=acc, core_sha256=core_sha,
                                      config_sha256=rx.CONFIG_SHA256))

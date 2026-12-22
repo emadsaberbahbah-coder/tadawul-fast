@@ -552,8 +552,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # rules on an explicit proxy universe. Its check publishes counts and digests; its one run waits for an acceptance
     # by commit. Research tables only; a result can only name rules for a forward paper trial.
     ("research_joint", "0.4.1", "research joint arithmetic"),
-    ("research_exploratory", "0.6.0", "study X memberships"),
-    ("research_exploratory_run", "0.3.0", "study X measurement"),
+    ("research_exploratory", "0.6.1", "study X memberships"),
+    ("research_exploratory_run", "0.3.1", "study X measurement"),
     ("research_exploratory_study", "0.1.0", "study X check and run"),
     ("research_notices", "1.0.0", "research notices"),
     # 2026-12-18 (new script, pinned on arrival): catalyst programme step 2 - the provider's earnings calendar archived
