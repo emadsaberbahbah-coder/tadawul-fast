@@ -173,6 +173,8 @@ def _env(monkeypatch):
     for name in list(__import__("os").environ):
         if name.startswith("TFB_TAP_") or name == "TFB_TODAY_PLAN":
             monkeypatch.delenv(name, raising=False)
+    monkeypatch.delenv("TFB_OPERATING_MODE", raising=False)
+    monkeypatch.setenv("TFB_TAP_PAPER_MODE", "off")          # 1.19.0: these suites hold 1.18.1 value for value; the paper mode has its own
     monkeypatch.setenv("TFB_TAP_LOG_DETAIL", "on")           # 1.8.2: the suite reads the detailed lines (L1: the rest)
 
 
