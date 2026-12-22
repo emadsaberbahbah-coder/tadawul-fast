@@ -110,11 +110,11 @@ def _norm(text, mod):
                 .replace("Sent " + w["label"] + " \u00b7", "Sent before market open \u00b7")
                 .replace("US</strong> " + w["us"], "US</strong> 16:30\u201323:00")
                 .replace("Europe</strong> " + w["europe"], "Europe</strong> ~10:00\u201319:30")
-                .replace('<br>\n      <span style="color:#8D98A8;">Regular sessions on the send date; '
-                         'exchange holidays are not checked.</span>', "")
+                .replace('<br>\n      <span style="color:#8D98A8;">Regular sessions on the send date, US holidays and half days included; '
+                         'other exchange holidays are not checked.</span>', "")
                 .replace("Sent during Tadawul hours (10:30 Riyadh).\n", "")
                 .replace("US 16:30-23:00 - Europe ~11:00-19:30 - Tokyo/HK early morning. "
-                         "Regular sessions; exchange holidays are not checked.",
+                         "US holidays and half days included; other exchange holidays are not checked.",
                          "US 16:30-23:00 - Europe ~10:00-19:30 - Tokyo/HK early morning."))
     return text
 

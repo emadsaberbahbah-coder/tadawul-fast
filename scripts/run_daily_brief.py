@@ -588,7 +588,13 @@ from __future__ import annotations
 #   date. Regular sessions only: exchange holidays are not checked, and the
 #   footer says so. Recommendations, numbers and layout are unchanged.
 # ZERO functions removed. Added: _send_window.
-__version__ = "1.20.0"
+# ---------------------------------------------------------------------------
+# v1.20.1 (2026-12-23) -- [US-CLOSED] the US exchange's closed days and half days
+# WHY: on 25 Dec 2026 the brief would say "during US hours" and print US hours for a day on which nothing trades, and
+#   on the 24 Dec half day it would print a close three hours late (ChatGPT's E3 review, 23 Dec 2026).
+# CHANGE: _send_window reads scripts/us_sessions.py: a closed day says so, a half day closes at 13:00 New York, and the
+#   footer says that other exchanges' holidays are not checked. Nothing else changes. Rollback: git revert.
+__version__ = "1.20.1"
 # =========================================================================
 # v1.16.0 (2026-07-26) - THE PDF BECOMES EXECUTABLE AND STOPS TRUNCATING
 # =========================================================================
@@ -2394,8 +2400,13 @@ def _send_window(when: _dt.datetime) -> Dict[str, str]:
     TZ=Asia/Riyadh). Returns ``label`` plus ``us`` and ``europe`` hours for
     the send date, converted from America/New_York (09:30-16:00) and
     Europe/London (08:00-16:30) so daylight-time changes are followed.
-    Regular sessions only; exchange holidays are not checked."""
+    v1.20.1: the US exchange's closed days and half days are read from
+    scripts/us_sessions.py; other exchanges' holidays are not checked."""
     from zoneinfo import ZoneInfo
+    _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    if _root not in sys.path:
+        sys.path.insert(0, _root)
+    from scripts import us_sessions
     riyadh, ny, london = (ZoneInfo("Asia/Riyadh"), ZoneInfo("America/New_York"),
                           ZoneInfo("Europe/London"))
     t = when.replace(tzinfo=riyadh) if when.tzinfo is None else when.astimezone(riyadh)
@@ -2406,10 +2417,12 @@ def _send_window(when: _dt.datetime) -> Dict[str, str]:
         b = _dt.datetime.combine(day, end, zone).astimezone(riyadh)
         return f"{a:%H:%M}\u2013{b:%H:%M}"
 
-    us_open, us_close = _dt.time(9, 30), _dt.time(16, 0)
     n = t.astimezone(ny)
+    now_h, day_h = us_sessions.hours(n.date()), us_sessions.hours(t.date())   # the New York day of the moment; the send date
+    us_open, us_close = (_dt.time(*x) for x in now_h or (us_sessions.OPEN, us_sessions.CLOSE))
     tadawul_day = t.weekday() in (6, 0, 1, 2, 3)   # Sunday-Thursday
-    us_day = n.weekday() < 5
+    us_day = now_h is not None
+    holiday = n.weekday() < 5 and not us_day
     clock = t.time()
     if tadawul_day and clock < _dt.time(10, 0):
         label = "before Tadawul open"
@@ -2421,9 +2434,11 @@ def _send_window(when: _dt.datetime) -> Dict[str, str]:
         label = "after Tadawul close \u00b7 before US open" if tadawul_day else "before US open"
     elif us_day:
         label = "after US close"
+    elif holiday:
+        label = "US closed for a holiday"
     else:
         label = "weekend \u2014 Tadawul and US closed"
-    return {"label": label, "us": span(ny, us_open, us_close),
+    return {"label": label, "us": span(ny, *(_dt.time(*x) for x in day_h)) if day_h else "closed",
             "europe": "~" + span(london, _dt.time(8, 0), _dt.time(16, 30))}
 
 
@@ -2754,7 +2769,7 @@ def render_html(model: Dict[str, Any], owner: str, when: _dt.datetime) -> str:
     <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:{INK};"><tr><td style="padding:14px 18px; font-family:{SANS}; font-size:11px; color:#C7D0DC; line-height:1.8;">
       <span style="color:{BRASS}; font-family:{SERIF}; font-size:12px; letter-spacing:1px;">WHEN YOU CAN ACT</span> &nbsp;(Riyadh time)<br>
       <strong style="color:#fff;">Tadawul</strong> 10:00–15:00, Sun–Thu &nbsp;·&nbsp; <strong style="color:#fff;">US</strong> {window['us']} &nbsp;·&nbsp; <strong style="color:#fff;">Europe</strong> {window['europe']} &nbsp;·&nbsp; <strong style="color:#fff;">Tokyo/HK</strong> early morning<br>
-      <span style="color:#8D98A8;">Regular sessions on the send date; exchange holidays are not checked.</span>
+      <span style="color:#8D98A8;">Regular sessions on the send date, US holidays and half days included; other exchange holidays are not checked.</span>
     </td></tr></table>
   </td></tr>
 
@@ -3521,7 +3536,7 @@ def render_text(model: Dict[str, Any], owner: str, when: _dt.datetime) -> str:
     lines += ["", f"Sent {window['label']} ({when:%H:%M} Riyadh).",
               f"When you can act (Riyadh): Tadawul 10:00-15:00 Sun-Thu - US {window['us']} - "
               f"Europe {window['europe']} - Tokyo/HK early morning. "
-              "Regular sessions; exchange holidays are not checked.", ""]
+              "US holidays and half days included; other exchange holidays are not checked.", ""]
     return "\n".join(lines)
 
 
