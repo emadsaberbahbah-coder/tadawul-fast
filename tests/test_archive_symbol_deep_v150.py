@@ -49,4 +49,4 @@ def test_o3_workflow_and_version():
             env.update(st.get("env") or {})
     assert env["TFB_DEEP_OUTCOME_ALL"] == "${{ vars.TFB_DEEP_OUTCOME_ALL || 'on' }}"
     assert "# VERSION 1.5.0 (2026-12-07)" in (ROOT / ".github/workflows/bq_symbol_deep.yml").read_text(encoding="utf-8")
-    assert asd.__version__ in ("1.5.0", "1.5.1") and "v1.5.0 (2026-12-07) - BARS FOR EVERY CALLED SYMBOL" in (asd.__doc__ or "")
+    assert asd.__version__ in ("1.5.0", "1.5.1", "1.5.2") and "v1.5.0 (2026-12-07) - BARS FOR EVERY CALLED SYMBOL" in (asd.__doc__ or "")
