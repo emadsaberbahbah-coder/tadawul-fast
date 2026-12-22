@@ -367,6 +367,11 @@ def test_b5_a_run_hands_over_its_recommendations_and_weeks(store, monkeypatch):
     assert set(r) >= {"entry_px", "exit_px", "marked_on", "gross", "spy", "spy_source", "flags"}
     weeks = {w["formation"]: w for w in got["weeks"]}
     assert weeks[r["formation"]] == {"formation": r["formation"], "status": "final", "origin": "replay"} and list(weeks) == sorted(weeks)
+    assert got["halts"] == {}
+    daily = object.__new__(pr.Daily)
+    daily.done = {"2026-11-24", "2026-11-25"}
+    daily._bars = {"ZQ1.US": [{"session": d, "volume": v} for d, v in (("2026-11-25", "0"), ("2026-11-24", 0), ("2026-11-27", 0))], "ZQ2.US": [{"session": "2026-11-24", "volume": "9"}]}
+    assert daily.halts() == {"ZQ1.US": ["2026-11-24", "2026-11-25"]}                       # committed days only, before any entry too
 
 
 def test_b5_a_week_that_ends_after_the_old_sources_is_closed_and_ranked(store):
