@@ -16,7 +16,7 @@ from tests.test_today_action_plan import NOW, ROOT, _env, cards, ib_order  # noq
 
 @pytest.fixture(autouse=True)
 def _paper(_env, monkeypatch):  # noqa: F811
-    monkeypatch.delenv("TFB_TAP_PAPER_MODE", raising=False)              # the default: on
+    monkeypatch.setattr(tap, "PAPER_ONLY", True)                          # as the module has it (q10)
 
 
 def _text(page):
@@ -48,8 +48,11 @@ def test_q2_no_word_on_the_page_asks_for_the_purchase(labels):
     assert [c for c in cards(page) if c[1] == "QQB.US"] and not [c for c in cards(page) if c[2].startswith("Buy ")]
 
 
-def test_q3_off_is_1181(monkeypatch):
-    monkeypatch.setenv("TFB_TAP_PAPER_MODE", "off")
+def test_q3_the_older_renderer_is_1181_and_no_setting_reaches_it(monkeypatch):
+    for name in ("TFB_TAP_PAPER_MODE", "TFB_TAP_PAPER", "TFB_OPERATING_MODE"):
+        monkeypatch.setenv(name, "off")
+    assert final(run_page()[0])["QQB.US"]["Decision"] == "WATCH"
+    monkeypatch.setattr(tap, "PAPER_ONLY", False)
     b, page = run_page()
     assert final(b)["QQB.US"]["Decision"] == "BUY" and DO in _text(page) and "PAPER" not in _text(page)
 
@@ -59,6 +62,8 @@ def test_q4_an_order_already_at_ibkr_keeps_its_step_and_is_no_buy_of_this_page()
     row = final(b)["QQB.US"]
     assert row["Decision"] == "WATCH" and "is working at IBKR: 20 shares" in row["Do today"] and tap.PAPER_PLACED.strip() in row["Do today"]
     assert "WORKING at IBKR" in row["Order status"]
+    whole = _text(page)
+    assert "1 order(s) working" in whole and "0 of 1" in whole and "OPEN - buy" not in whole and "0 new buy(s) open" in whole
 
 
 def test_q5_the_older_reasons_not_to_buy_come_first():
@@ -98,6 +103,28 @@ def test_q7_the_agreement_of_the_pages_is_still_read():
     assert row["plan"] == "PAPER BUY" and row["reading"] == "AGREE"
 
 
+def test_q7b_a_working_order_is_no_new_buy_of_any_table():
+    p = pick(paper_placed=True, placed=[(50.2, 20.0)], ccy="USD")
+    plan = {"is_today": True, "picks": [p], "pipeline": []}
+    d = {"picks": [p], "holdings": [], "final": [{"symbol": "QQB.US", "decision": "WATCH"}], "cash": 9e9}
+    row = tap.agreement(plan, {"read": True, "complete": True, "why": {"QQB.US": ""}}, tap.agree_blocks(d))[0]
+    assert row["plan"] == "ORDER WORKING" and row["reading"] == "AGREE"
+    seat = {"read": True, "seats": {"QQB.US": {"ticket": 900.0, "shares": 9.0, "seat": "1"}}}
+    line = tap.align(plan, seat, {})[0]
+    assert line["plan"] == "ORDER WORKING at IBKR" and line["level"] == "hard"
+    assert "buy" not in tap.align(plan, {}, {})[0]["plan"].lower()
+
+
+def test_q7c_a_paper_pick_leaves_a_holdings_words_alone():
+    h = _held(symbol="QQB.US")
+    own = tap.holding_steps(h, 1.0, True)
+    base = {"holdings": [h], "steps": own, "picks": [], "pipeline": []}
+    paper = tap.pick_step(pick(paper={"checks": "", "note": ""}), {}, True)
+    want = tap.final_decisions(base)[0]
+    got = tap.final_decisions(dict(base, steps=own + [paper], picks=[pick(paper={"checks": "", "note": ""})]))
+    assert len(got) == 1 and got[0]["do"] == want["do"] and "PAPER" not in got[0]["do"] and got[0]["decision"] == want["decision"]
+
+
 def test_q8_the_public_log_names_nothing(capsys, monkeypatch):
     monkeypatch.setenv("TFB_TAP_LOG_DETAIL", "off")
     run_page(labels=ROW)
@@ -105,14 +132,53 @@ def test_q8_the_public_log_names_nothing(capsys, monkeypatch):
     assert "QQB" not in out and "48.50" not in out
 
 
-@pytest.mark.parametrize("action,qty,dec,want", [("TAKE PROFIT", 30, "SELL", 15), ("TAKE PROFIT", 11, "SELL", 5), ("TAKE PROFIT", 1, "SELL", 1),
+@pytest.mark.parametrize("action,qty,dec,want", [("TAKE PROFIT", 30, "SELL", 15), ("TAKE PROFIT", 11, "SELL", 5), ("TAKE PROFIT", 1, "SELL", None),
                                                 ("SELL", 30, "SELL", 30), ("HOLD", 30, "HOLD", 30), ("TAKE PROFIT", 30, "HOLD", 30)])
 def test_q9_the_quantity_is_what_the_decision_touches(action, qty, dec, want):
     h = _held(action=action, qty=qty)
     assert tap.sale_quantity(h, dec) == want
-    assert tap.sale_quantity(dict(h, sold_at_broker=True), dec) == qty
-    if (action, dec) == ("TAKE PROFIT", "SELL"):                         # the final row carries it
+    assert tap.sale_quantity(dict(h, sold_at_broker=True), dec) is None
+    if (action, dec) == ("TAKE PROFIT", "SELL") and want:                         # the final row carries it
         assert tap.final_decisions({"holdings": [h]})[0]["qty"] == want
+
+
+def test_q9b_a_half_sale_names_the_rest_and_one_share_is_checked_not_sold():
+    assert "(5 shares)" in tap._holding_decision(_held(action="TAKE PROFIT", qty=11))[1] and "(6 shares)" in tap._holding_decision(_held(action="TAKE PROFIT", qty=11))[1]
+    one = _held(action="TAKE PROFIT", qty=1, broker_qty=1)
+    dec, words = tap._holding_decision(one)
+    steps = tap.holding_steps(one, 1.0, True)
+    assert dec == "HOLD" and words.startswith("Verify before any sale") and len(steps) == 1 and steps[0]["kind"] == "verify"
+    assert "Sell half" not in steps[0]["do"]
+
+
+def _old_final():
+    return [list(tap.FINAL_HEAD), ["QQB.US", "BUY", "Buy 20", 20, "48.50 - 50.50", 46, 3787, "why", "Daily Plan", "", "none", "2026-11-11 10:00", "1.18.1", "OK", "NOT PLACED"],
+            ["QQB.US", "SELL", "Sell all 5 shares.", 5]]
+
+
+def test_q9c_an_earlier_buy_does_not_outlive_an_empty_or_a_failed_run(monkeypatch):
+    from tests.test_today_action_plan import Sheet
+    new = tap.retired_buys(_old_final())
+    assert new[1][1:7] == ["WATCH", tap.OLD_BUY, "", "", "", ""] and new[2] == _old_final()[2]
+    assert tap.retired_buys(new) is None and tap.retired_buys([]) is None and tap.retired_buys([["x", "BUY"], ["y", "BUY"]]) is None
+    # a run that cannot read its sources
+    b = book([HDR]); b.tabs["Final_Decisions"] = Sheet(_old_final()); del b.tabs["Exit_Plan"]
+    def broken(*a, **k):
+        raise RuntimeError("no page")
+    real = __import__("scripts.daily_plan", fromlist=["_read"])._read
+    monkeypatch.setattr("scripts.daily_plan._read", lambda bk, tab, rng: real(bk, tab, rng) if tab == "Final_Decisions" else broken())
+    assert tap.run_once(False, book=b, now=NOW, capture=capture()) != 0
+    assert "BUY" not in [r[1] for r in b.tabs["Final_Decisions"].values if len(r) > 1]
+    monkeypatch.setattr("scripts.daily_plan._read", real)
+    # a run that decides on nothing
+    b = book([HDR]); b.tabs["Final_Decisions"] = Sheet(_old_final())
+    monkeypatch.setattr(tap, "final_decisions", lambda *a, **k: [])
+    assert tap.run_once(False, book=b, now=NOW, capture=capture()) == 0
+    left = [r for r in b.tabs["Final_Decisions"].values if any(c != "" for c in r)]
+    assert left == [list(tap.FINAL_HEAD)]
+    # a dry run writes nothing
+    b = book([HDR]); b.tabs["Final_Decisions"] = Sheet(_old_final())
+    assert tap.run_once(True, book=b, now=NOW, capture=capture()) == 0 and b.tabs["Final_Decisions"].values == _old_final()
 
 
 def test_q10_version_pins_workflow_lane_and_symbols():
@@ -120,7 +186,8 @@ def test_q10_version_pins_workflow_lane_and_symbols():
     assert tap.__version__ == "1.19.0" and "1.19.0: [PAPER-MODE]" in doc and set(tap.DECISIONS) == {"SELL", "BUY", "HOLD", "WATCH", "DO NOT INVEST"}
     assert '("today_action_plan", "1.19.0"' in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     flow = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
-    assert "TFB_OPERATING_MODE: ${{ vars.TFB_OPERATING_MODE || 'paper' }}" in flow and "TFB_TAP_PAPER_MODE: ${{ vars.TFB_TAP_PAPER_MODE || 'on' }}" in flow
+    assert "TFB_OPERATING_MODE: ${{ vars.TFB_OPERATING_MODE || 'paper' }}" in flow and "PAPER_MODE" not in flow
+    assert re.search(r"^PAPER_ONLY = True ", (ROOT / "scripts/today_action_plan.py").read_text(encoding="utf-8"), re.M)
     assert "tests/test_tap_v1190_paper_mode.py" in (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8")
     me = (ROOT / "tests/test_tap_v1190_paper_mode.py").read_text(encoding="utf-8")
     assert set(re.findall(r"\b[A-Z]{2,5}\.(?:US|SR)\b", me)) == {"QQB.US"}

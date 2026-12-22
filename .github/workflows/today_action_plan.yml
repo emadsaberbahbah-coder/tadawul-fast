@@ -212,7 +212,6 @@ jobs:
           TFB_TAP_STOP_WORD: ${{ vars.TFB_TAP_STOP_WORD || 'on' }}
           # 1.19.0 [PAPER-MODE]: the owner's alone; absent or unknown = paper (no real purchase is asked for)
           TFB_OPERATING_MODE: ${{ vars.TFB_OPERATING_MODE || 'paper' }}
-          TFB_TAP_PAPER_MODE: ${{ vars.TFB_TAP_PAPER_MODE || 'on' }}
           TFB_TAP_EXIT_SET: ${{ vars.TFB_TAP_EXIT_SET || 'on' }}
           TFB_TAP_OWNER_HOLD_MAX_DAYS: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_DAYS || '14' }}
           TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT: ${{ vars.TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT || '15' }}

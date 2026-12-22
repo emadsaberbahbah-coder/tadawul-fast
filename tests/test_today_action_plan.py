@@ -174,7 +174,7 @@ def _env(monkeypatch):
         if name.startswith("TFB_TAP_") or name == "TFB_TODAY_PLAN":
             monkeypatch.delenv(name, raising=False)
     monkeypatch.delenv("TFB_OPERATING_MODE", raising=False)
-    monkeypatch.setenv("TFB_TAP_PAPER_MODE", "off")          # 1.19.0: these suites hold 1.18.1 value for value; the paper mode has its own
+    monkeypatch.setattr(tap, "PAPER_ONLY", False)            # 1.19.0: these suites hold 1.18.1 value for value; the paper mode has its own
     monkeypatch.setenv("TFB_TAP_LOG_DETAIL", "on")           # 1.8.2: the suite reads the detailed lines (L1: the rest)
 
 
@@ -381,7 +381,7 @@ def test_t4_workflow_manifest_and_single_write():
         assert '"%s"' % name in read_by, name
     # 1.1.0: the page goes out as ONE batch; the plain grid is only the fallback when Sheets refuses the styled one
     # 1.6.0: the second write_grid is the Final_Decisions tab, after the page
-    assert src.count("book.batch_update(") == 2 and src.count("write_grid(") == 2 and "write_grid(book, tab," in src
+    assert src.count("book.batch_update(") == 2 and src.count("write_grid(") == 3 and "write_grid(book, tab," in src
     assert "write_grid(book, FINAL_TAB," in src
     assert ".del_worksheet" not in src and "delete" not in src.lower().replace("never deletes", "").replace("not deleted", "")
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (ROOT / "scripts/verify_deployment.py").read_text(
@@ -1597,7 +1597,7 @@ def test_t16_every_stock_on_any_page_gets_one_decision(capsys):
 def test_t16_the_decision_words_for_each_rule():
     hd = tap._holding_decision
     assert hd(_h("A", "SELL", 9.0) | {"qty": 10}) == ("SELL", "Sell all 10 shares.")
-    assert hd(_h("A", "TAKE PROFIT", 9.0) | {"qty": 10}) == ("SELL", "Sell half (5 shares); keep a stop at 9.00 on the rest.")
+    assert hd(_h("A", "TAKE PROFIT", 9.0) | {"qty": 10}) == ("SELL", "Sell half (5 shares); keep a stop at 9.00 on the rest (5 shares).")
     assert hd(_h("A", "RAISE STOP", 9.5) | {"qty": 10})[0] == "HOLD"
     assert hd(_h("A", "REVIEW", 9.0))[0] == "HOLD" and hd(_h("A", "NO RULE", None))[0] == "HOLD"
     # 1.6.2: a raise the broker already carries on every share is not an instruction (invented figures)
