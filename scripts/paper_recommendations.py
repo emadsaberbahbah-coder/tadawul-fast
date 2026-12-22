@@ -2099,11 +2099,13 @@ def _recorded_weeks(io: Tables, now: _dt.datetime) -> Tuple[Dict[str, Dict[str, 
     p, d, query = io.project, io.dataset, io.query
     if not io.present(io.names[0]):
         return {}, None
+    # the commit rows first: a run is loaded before its commit row, so a run published between the two questions is at most
+    # a run whose commit is not seen yet, never a commit row without its run
+    commits = query(sql_runs(p, d, io.names[3])) if _in_force(now) and io.present(io.names[3]) else []
     runs = list(query(f"SELECT run, made_at, content_sha256, membership_sha256 FROM `{p}.{d}.{io.names[0]}`"))
     if not runs:
         return {}, None
-    since = min(commit_times(query(sql_runs(p, d, io.names[3])), runs).values(), default=None) \
-        if _in_force(now) and io.present(io.names[3]) else None
+    since = min(commit_times(commits, runs).values(), default=None)
     last = max(runs, key=lambda r: (_ts(r["made_at"]), str(r["run"])))
     mine = list(query(f"SELECT membership FROM `{p}.{d}.{io.names[0]}` WHERE run = '{_rid(str(last['run']))}'"))
     if len(mine) != 1 or _sha(str(mine[0]["membership"])) != last["membership_sha256"]:

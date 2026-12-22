@@ -38,6 +38,8 @@ Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). The registry
 
 **And of 1b79f062 (HOLD, accepted; registry 1.2.0 approved and frozen).** Three P1: the commit row that proves the ledger's beginning could vanish or move past the close; `N/A` or a zero counted as an issuer; a list of replaced captures that was no list was read as empty, or stopped the run. An issuer's number is now digits alone and above zero. Each is in the tests.
 
+**And of 641bbfd5 (HOLD, accepted).** One P1: the runs were read before their commit rows, so a run published between the two questions looked like a commit row without its run, and the week was lost for good. The commit rows are now read first.
+
 **Also**
 - `paper_recommendations` 1.4.2: a recorded week whose capture is now said to have been loaded at another time is flagged `completion_changed`. `read_weeks()` names the weeks whose completion rows contradict themselves; a run of the ledger still stops on them.
 - `archive_symbol_deep` 1.5.3: `load()` can hand back the finished job's id and end. Nothing changes for its other callers.
@@ -46,4 +48,4 @@ Date: 22 Dec 2026. Follows `selection_arms` 1.0.0 (the past weeks). The registry
 
 **What it needs from the paper ledger.** Its recording must be on before the close of 31 Dec 2026 (21:00 UTC). If it begins later, the first week is lost.
 
-**Tests.** `tests/test_selection_arms_record.py`: 126, offline, with invented names: both orders of the evidence, retries, a run cut between its two rows, two records of one moment, empty weeks, missed deadlines, limited and damaged readings, each way in which a week is lost, the rehearsal, and the reading through score v6's own code.
+**Tests.** `tests/test_selection_arms_record.py`: 130, offline, with invented names: both orders of the evidence, retries, a run cut between its two rows, two records of one moment, empty weeks, missed deadlines, limited and damaged readings, each way in which a week is lost, the rehearsal, and the reading through score v6's own code.

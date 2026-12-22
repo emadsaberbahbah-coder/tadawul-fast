@@ -630,6 +630,29 @@ def test_r8_the_commit_that_proves_the_ledgers_beginning_must_still_be_there(arc
     assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY + hours(24)) == {}
 
 
+@pytest.mark.parametrize("asked", [pr.TABLE_COMMITS, pr.TABLE_RUNS])
+@pytest.mark.parametrize("when", ["before", "after"])
+def test_r8_a_ledger_that_publishes_while_it_is_read_loses_no_week(archive, monkeypatch, asked, when):
+    """ChatGPT on 641bbfd5: a run published between the two questions gave a commit row without its run, and the week was lost for good."""
+    the_year_turns(archive)
+    assert look(archive.lake, SUNDAY) == "recorded"
+    begun, published = [], []
+
+    def query(session, project, location, sql, label=None, **kw):
+        ask = lambda: archive.query(session, project, location, sql, label=label, **kw)
+        if f".{asked}`" not in sql or begun:                                                 # the ledger's own questions too
+            return ask()
+        begun.append(True)
+        rows = [dict(r) for r in ask()] if when == "after" else None
+        published.append(archive.ledger(OPEN + hours(3)))
+        return ask() if rows is None else rows
+
+    monkeypatch.setattr(cs, "query_all", query)
+    first = x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY)
+    assert published == [0] and first in ({F: "kept (the same)"}, {F: "waiting (the paper ledger has not recorded it yet)"})
+    assert first == {F: "kept (the same)"} or x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY + hours(1)) == {F: "kept (the same)"}
+
+
 def test_r8_a_look_stops_on_a_contradicted_proof_and_the_other_weeks_go_on(archive):
     the_year_turns(archive)
     archive.done.append(dict(archive.done[0]))                                               # two rows for the capture of the week before
