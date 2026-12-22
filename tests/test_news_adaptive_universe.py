@@ -648,6 +648,8 @@ def _top_status(pages, status, message):
                                                  ("HELD", "| status: HELD | output: HELD | not sync in flight -- invalid run", None),
                                                  ("HELD", HELD_WORDS.replace("still run 123", "still run 124"), None),
                                                  ("HELD", HELD_WORDS.replace("run 124 ", ""), None), ("HELD", HELD_WORDS + " | " + HELD_WORDS, None),
+                                                 ("HELD", "status: WITHHELD | output: WITHHELD " + HELD_WORDS[17:], None), ("HELD", HELD_WORDS.replace("15m", "999m"), None),
+                                                 ("HELD", HELD_WORDS.replace("15m", "91m"), None), ("HELD", HELD_WORDS.replace("15m", "90m"), "sync_in_flight"),
                                                  ("WITHHELD", HELD_WORDS, None), ("WITHHELD", "source readiness WITHHELD: mixed runs", None)])
 def test_v142_the_cause_is_recognized_from_the_pages_own_words(status, message, want):
     store, pages = store_with_sources()
@@ -680,6 +682,31 @@ def test_v142_a_ranked_name_without_a_caption_is_still_answered_for(caption):
     assert "ONLY.US" in got["research"] and "ONLY.US" not in got["identities"]
     args = SimpleNamespace(universe=None, adaptive=True, max_symbols=60)
     assert "ONLY.US" in archive._select_news_universe(args, got, "2026-10-23")[2]["missing_identity_symbols"]
+
+
+@pytest.mark.parametrize("rank", [2, 2.0, "2", "\u2014"])
+@pytest.mark.parametrize("seat", [["", ""], ["", "Some Corp"], ["\u2014", "\u2014"], ["BAD SYMBOL", "Some Corp"]])
+def test_v142_a_seat_that_cannot_be_named_ends_the_exception(rank, seat):
+    store, pages = store_with_sources()
+    pages["Top_10_Investments"].values[19:19] = [[rank] + seat, [3, "ONLY.US", "Only Co"]]
+    pages["Top_10_Investments"].row_count += 2
+    _top_status(pages, "HELD", HELD_WORDS)
+    got = store.load_news_source_context()
+    top = [s for s in got["sources"] if s["page"] == "Top_10_Investments"][0]
+    assert top["status"] == "INCOMPLETE" and not got["source_read_complete"] and not archive._only_a_held_page(got)
+
+
+def test_v142_an_empty_board_and_a_whole_one_are_not_damaged():
+    for rows in ([["No name qualifies today", "", ""]], [["", "", ""]], []):
+        store, pages = store_with_sources()
+        pages["Top_10_Investments"].values[18:] = rows + [[]]
+        pages["Top_10_Investments"].row_count = len(pages["Top_10_Investments"].values)
+        _top_status(pages, "HELD", HELD_WORDS)
+        got = store.load_news_source_context()
+        assert archive._only_a_held_page(got), rows
+    store, pages = store_with_sources()
+    _top_status(pages, "HELD", HELD_WORDS)
+    assert archive._only_a_held_page(store.load_news_source_context())
 
 
 @pytest.mark.parametrize("later", ["held for another reason", HELD_WORDS.replace("run 124", "run 125"), HELD_WORDS.replace("15m", "16m")])

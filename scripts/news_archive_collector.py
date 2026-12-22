@@ -517,6 +517,7 @@ class NewsArchiveStore:
         complete = True
         invalid_identity_rows = 0
         unknown_identities: List[str] = []
+        held_damage = False                                         # v1.4.2: the main page ranks a seat it cannot name
         held_words: List[str] = []                                  # v1.4.2: the main page's whole status line, before and after
         uncaptioned: List[str] = []                                 # v1.4.2: names of the main page without a usable caption
         elsewhere: set = set()                                      # v1.4.2: names that a page other than the main one gives
@@ -581,9 +582,10 @@ class NewsArchiveStore:
                 grid = self.backoff.run(lambda w=ws, r=source_range: w.get_values(r)) or []
                 diagnostics: Dict[str, Any] = {}
                 no_caption: List[str] = []
+                damaged: List[str] = []
                 pairs, header_ok, block_complete = _identity_pairs(
                     grid, research=page == "Top_10_Investments", diagnostics=diagnostics,
-                    lifecycle=lifecycle, no_caption=no_caption)
+                    lifecycle=lifecycle, no_caption=no_caption, damaged=damaged)
                 for excluded in diagnostics.get("lifecycle_exclusions", []):
                     previous = lifecycle_exclusions.get(excluded["symbol"])
                     if previous is None or (previous["status"] == "VERIFIED_LEGACY"
@@ -608,6 +610,7 @@ class NewsArchiveStore:
                 unknown_identities.extend(diagnostics.get("unknown_identity_symbols") or [])
                 if page == _HELD_PAGE:
                     uncaptioned.extend(no_caption)
+                    held_damage = bool(damaged)
                 complete = complete and source_ok
                 conflicts = []
                 if page != _HELD_PAGE and source_ok:
@@ -661,6 +664,8 @@ class NewsArchiveStore:
         if held.get("status") not in {"OK", "SUCCESS"} or not held.get("run"):
             for symbol in [symbol for symbol in identities if symbol not in elsewhere]:
                 identities.pop(symbol)                              # v1.4.2: an unverified board does not vouch for its own names
+            if held_damage and _HELD_PAGE in observed:
+                observed[_HELD_PAGE]["status"], complete = "INCOMPLETE", False
             candidates.extend(uncaptioned)                          # and a name it ranks without a caption is still a name to answer for
         for symbol in ambiguous:
             identities.pop(symbol, None)
@@ -748,9 +753,14 @@ def _source_run(message: Any, *, research: bool = False) -> Optional[str]:
     return tokens[0].strip()
 
 
+_RANK_CELL = re.compile(r"\d+(?:\.0+)?|[\u2014\u2013-]")                # v1.4.2: a seat of the board: its number, or a grace seat's dash
+_RANKED_SYMBOL = re.compile(r"[A-Z0-9^][A-Z0-9.^=&_-]{0,40}")
+
+
 def _identity_pairs(grid: List[List[Any]], *, research: bool = False,
                     diagnostics: Optional[Dict[str, Any]] = None,
-                    lifecycle: Optional[Dict[str, Any]] = None, no_caption: Optional[List[str]] = None):
+                    lifecycle: Optional[Dict[str, Any]] = None, no_caption: Optional[List[str]] = None,
+                    damaged: Optional[List[str]] = None):
     """Read canonical identity columns or the first research-selected block.
 
     A portfolio row proves membership only, not a positive holding. Research
@@ -775,6 +785,13 @@ def _identity_pairs(grid: List[List[Any]], *, research: bool = False,
     for row in grid[start + 1:]:
         symbol = str(row[symbol_col] or "").strip().upper() if len(row) > symbol_col else ""
         name = str(row[name_col] or "").strip() if len(row) > name_col else ""
+        if research:                                                # v1.4.2: a ranked row without a readable symbol is damage,
+            rank = str(row[0] if row else "").strip()               # not the end of the table: what follows it would be lost unseen
+            if _RANK_CELL.fullmatch(rank) and not _RANKED_SYMBOL.fullmatch(symbol):
+                if damaged is not None:
+                    damaged.append(rank)
+                if not symbol and not name:
+                    return pairs, True, False
         if research and ((not symbol and not name) or symbol == "SYMBOL"):
             ended = True
             break
@@ -1174,14 +1191,17 @@ _IDENTITY_GAP_CODES = frozenset({"identity_coverage_incomplete", "identity_disco
 _HELD_PAGE = "Top_10_Investments"                                  # v1.4.2
 # the cockpit's whole positive form (16_Decision_Top10.gs, SYNC-INFLIGHT): the run whose legs are landing and the older run
 # that the last leg still carries
-_SYNC_DEFERRAL = re.compile(r"\| status: HELD \| output: HELD \| sync in flight -- run ([1-9]\d*) ML\.\.GM pending \d+m \(GM still run ([1-9]\d*)\)"
+_SYNC_DEFERRAL = re.compile(r"\| status: HELD \| output: HELD \| sync in flight -- run ([1-9]\d*) ML\.\.GM pending (\d{1,3})m \(GM still run ([1-9]\d*)\)"
                             r" \| board kept from the last render\b")
 
 
 def _sync_deferral(message: str) -> bool:
     """v1.4.2 PURE: the page's own status line says, once and in full, that it waits for a run that is not landed yet."""
     found = _SYNC_DEFERRAL.findall(message)
-    return len(found) == 1 and message.count("sync in flight") == 1 and found[0][0] != found[0][1]
+    if len(found) != 1 or any(message.count(word) != 1 for word in ("sync in flight", "status:", "output:")):
+        return False
+    run, minutes, older = found[0]
+    return run != older and int(minutes) <= 90                      # the cockpit's own limit (DT10_INFLIGHT_MAX_MIN)
 
 
 _TOLERABLE_WRITE_STATUSES = frozenset({"APPEND_ACCEPTED", "SKIPPED_EXISTING", "NO_ELIGIBLE_ROWS", "DRY_RUN"})
