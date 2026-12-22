@@ -18,7 +18,7 @@ v1.9.0 (2026-12-22) - [SIZE] THE PLAN'S PICKS AT 10 % OF THE ARM EACH: ARMS P, Q
        the names and its cash at the limit whether or not it fills. The plan's half size in a falling shock is not applied. Two sections: the whole book (its
        outcomes were known when the arms were defined: a description), and the plans from SIZE_FROM (23 Dec 2026),
        fixed before the first of them. A table of what the size did (tickets, loss at the stop, names held, share
-       invested, commission) and the picks each arm left out with A's result for the same pick.
+       invested, commission) and every pick an arm left out or filled differently from A, with both results.
        No arm of 1.8.0 changes; the L and M trial is untouched. TFB_PAPER_SIZE off (the code's default; 1.8.0 row for
        row) | on (the workflow).
 v1.8.0 (2026-12-08) - [TRIAL] THE UPSIDE TRIAL: ARMS L (15 %) AND M (30 %), EVERY DAY COUNTED
@@ -210,6 +210,8 @@ import re
 import statistics
 import sys
 import time
+from decimal import Decimal
+from fractions import Fraction
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -743,17 +745,42 @@ def kept(g: float, keep: float) -> float:
     return 1.0 + (g - 1.0) * keep if g > 1.0 else g
 
 
+def _x(v: float) -> Fraction:
+    """1.9.0 [SIZE]: a price or an amount as the decimal it is (an amount of money to a millionth), so a ticket of
+    exactly 9 % or 10 % is read as one (ChatGPT's review of c62327a5: 8 shares at 100.04 are 10 % of 30,012)."""
+    return Fraction(Decimal(repr(round(float(v), 6))))
+
+
+def stop_loss_pct(n: float, limit: float, stop: float, fx: float, value: float, fee_of: Callable[[float], float]) -> float:
+    """1.9.0 [SIZE] PURE: what n shares bought at the limit and sold at the stop lose, both commissions counted, in % of
+    the arm's value. A gap under the stop loses more."""
+    if not value > 0:
+        return 0.0
+    return float((_x(n) * (_x(limit) - _x(stop)) * _x(fx) + 2 * _x(fee_of(n))) * 100 / _x(value))
+
+
 def size_order(limit: float, stop: float, fx: float, value: float, names: int, fee_of: Callable[[float], float],
-               ceiling: Optional[float]) -> Tuple[int, str, str]:
-    """1.9.0 [SIZE] PURE: (the shares of a pick at SIZE_TARGET_PCT % of the arm's value, '' or why it waits, the words).
-    Everything is measured at the limit, the most the order may pay; the loss at the stop counts both commissions."""
-    n = int(value * SIZE_TARGET_PCT / 100.0 // (limit * fx) + 1e-9) if limit > 0 and value > 0 else 0
-    if n < 1 or n * limit * fx < value * SIZE_MIN_PCT / 100.0:
-        return n, "ticket", "whole shares leave the ticket at %.1f %% of the arm (%g %% at least)" % (
-            n * limit * fx / value * 100.0 if value > 0 else 0.0, SIZE_MIN_PCT)
-    loss = stop_loss_pct(n, limit, stop, fx, value, fee_of)
-    if ceiling is not None and loss > ceiling + 1e-9:
-        return n, "loss", "its stop would lose %.2f %% of the arm (%.2f %% at most)" % (loss, ceiling)
+               ceiling: Optional[float], room: Optional[float] = None) -> Tuple[int, str, str]:
+    """1.9.0 [SIZE] PURE: (the shares of a pick, '' or why it waits, the words). The shares are SIZE_TARGET_PCT % of the
+    arm's value, or as many as `room` (the cash over the floor) pays with the commission; the smallest ticket and the
+    ceiling are then read on those shares. Everything is measured at the limit, the most the order may pay."""
+    if not (limit > 0 and value > 0):
+        return 0, "ticket", "the order has no limit or the arm has no value"
+    each, whole = _x(limit) * _x(fx), _x(value)
+    n = want = int(whole * _x(SIZE_TARGET_PCT) / 100 // each)
+    if room is not None:
+        n = min(n, max(0, int((_x(room) - _x(fee_of(1))) // each)))
+        while n >= 1 and n * each + _x(fee_of(n)) > _x(room):
+            n -= 1
+    if n < 1 or n * each * 100 < whole * _x(SIZE_MIN_PCT):
+        if want >= 1 and want * each * 100 >= whole * _x(SIZE_MIN_PCT):
+            return n, "cash", "the arm's cash over its floor does not pay a ticket of %g %%" % SIZE_MIN_PCT
+        return want, "ticket", "whole shares leave the ticket at %.1f %% of the arm (%g %% at least)" % (
+            float(want * each * 100 / whole), SIZE_MIN_PCT)
+    if ceiling is not None:
+        loss = (n * (_x(limit) - _x(stop)) * _x(fx) + 2 * _x(fee_of(n))) * 100 / whole
+        if loss > _x(ceiling):
+            return n, "loss", "its stop would lose %.2f %% of the arm (%.2f %% at most)" % (float(loss), ceiling)
     if names >= SIZE_MAX_NAMES:
         return n, "names", "the arm holds %d names already" % names
     return n, "", ""
@@ -773,26 +800,13 @@ def place_sized(due: Sequence[Dict[str, Any]], held: Sequence[str], value: float
                 "not bought: already ordered in this arm for the session")
             continue
         fx = FX.get(r["ccy"], 3.75)
-        n, wait, words = size_order(r["limit"], r["stop"], fx, value, names, fee_of, ceiling)
-        r["qty"] = n
-        if not wait:
-            while n >= 1 and n * r["limit"] * fx + fee_of(n) > room + 1e-9:
-                n -= 1
-            if n * r["limit"] * fx < value * SIZE_MIN_PCT / 100.0:
-                wait, words = "cash", "the arm's cash over its floor does not pay a ticket of %g %%" % SIZE_MIN_PCT
+        r["qty"], wait, words = size_order(r["limit"], r["stop"], fx, value, names, fee_of, ceiling, room)
         if wait:
             r.update(wait=wait, result="waits: " + words)
             continue
-        r["qty"] = n
         names += 1
         taken.add(r["symbol"])
-        room -= n * r["limit"] * fx + fee_of(n)
-
-
-def stop_loss_pct(n: float, limit: float, stop: float, fx: float, value: float, fee_of: Callable[[float], float]) -> float:
-    """1.9.0 [SIZE] PURE: what n shares bought at the limit and sold at the stop lose, both commissions counted, in % of
-    the arm's value. A gap under the stop loses more."""
-    return (n * (limit - stop) * fx + 2.0 * fee_of(n)) / value * 100.0 if value > 0 else 0.0
+        room -= r["qty"] * r["limit"] * fx + fee_of(r["qty"])
 
 
 def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence[Dict[str, Any]], start: _dt.date,
@@ -943,6 +957,7 @@ def run_arms(orders: Dict[str, List[Dict[str, Any]]], bars: Bars, lots: Sequence
                          result=why + ("" if shares == r["qty"] else " (%d of the plan's shares: the arm's cash)" % shares)
                          + r.get("late", ""))
                 open_pos.append(r)
+            most_held = max(most_held, len(open_pos))     # 1.9.0 [SIZE]: a name bought and stopped the same day was held
             if entry_stop:                            # 1.5.0 [REAL]: the day of the buy - the account's worst case
                 for p in [p for p in open_pos if p not in before and p.get("fill_date") == s]:
                     if p["bar"][2] <= p["stop"]:
@@ -1306,8 +1321,9 @@ def size_stats(arm: Dict[str, Any], fee_of: Callable[[float], float]) -> Dict[st
 
 
 def size_rows(bk: Dict[str, Any], fee_of: Callable[[float], float]) -> List[List[Any]]:
-    """1.9.0 [SIZE]: the two tables under a size section - what the size did, and each pick an arm left out beside A's
-    result for the same pick (a pick left out is a choice of names, not of size: it is shown apart)."""
+    """1.9.0 [SIZE]: the two tables under a size section - what the size did, and every pick an arm left out or
+    filled differently from A, in either direction (a pick left out frees a place and cash for a later one: that is a
+    choice of names, not of size, so it is shown apart)."""
     out: List[List[Any]] = [[], ["What the size did", "Filled", "Average ticket USD", "Smallest", "Largest",
                                  "Average loss planned at the stop %", "Largest", "Most names held",
                                  "Invested % (average)", "Commission % of the tickets"] +
@@ -1317,17 +1333,27 @@ def size_rows(bk: Dict[str, Any], fee_of: Callable[[float], float]) -> List[List
         out.append([ARM_NAME[a], t["filled"], fmt(t["avg"], 0), fmt(t["low"], 0), fmt(t["high"], 0),
                     fmt(t["loss_avg"], 2), fmt(t["loss_max"], 2), t["held"], fmt(t["invested"], 1), fmt(t["fee_pct"], 2)]
                    + ([t["waits"][k] for k, _ in SIZE_WAITS] if a in SIZE_ARMS else [""] * len(SIZE_WAITS)))
-    of_a = {(o["plan_date"], o["symbol"]): o for o in bk["arms"].get("A", {}).get("orders", [])}
-    left = [(o["plan_date"], o["symbol"], a, o) for a in SIZE_ARMS for o in bk["arms"].get(a, {}).get("orders", [])
-            if o.get("wait")]
-    if left:
-        out += [[], ["Left out by", "Plan day", "Symbol", "Limit", "Stop", "Why", "A's result for the same pick",
-                     "A's P/L %"]]
-        for d, sym, a, o in sorted(left, key=lambda x: x[:3]):
-            got = of_a.get((d, sym), {})
-            pl = got["pl_sar"] / got["cost_sar"] * 100.0 if got.get("pl_sar") is not None and got.get("cost_sar") else None
-            out.append([a, d, sym, fmt(o.get("limit"), 2), fmt(o.get("stop"), 2), o["result"][len("waits: "):],
-                        got.get("result", ""), fmt(pl, 2, True)])
+    def by_pick(a: str) -> Dict[Tuple[str, str], Dict[str, Any]]:
+        got: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for o in bk["arms"].get(a, {}).get("orders", []):
+            got.setdefault((o["plan_date"], o["symbol"]), o)
+        return got
+
+    def result_pct(o: Dict[str, Any]) -> Optional[float]:
+        return o["pl_sar"] / o["cost_sar"] * 100.0 if o.get("pl_sar") is not None and o.get("cost_sar") else None
+
+    of_a, rows = by_pick("A"), []
+    for a in SIZE_ARMS:
+        for key, o in by_pick(a).items():
+            ref = of_a.get(key, {})
+            if o.get("wait") or (o.get("fill") is None) != (ref.get("fill") is None):
+                rows.append((key[0], key[1], a, o, ref))
+    if rows:
+        out += [[], ["Picks that differ from A", "Plan day", "Symbol", "Limit", "Stop", "In this arm", "This arm's P/L %",
+                     "In A", "A's P/L %"]]
+        for d, sym, a, o, ref in sorted(rows, key=lambda x: x[:3]):
+            out.append([a, d, sym, fmt(o.get("limit"), 2), fmt(o.get("stop"), 2), o.get("result", ""),
+                        fmt(result_pct(o), 2, True), ref.get("result", ""), fmt(result_pct(ref), 2, True)])
     return out
 
 
@@ -1782,7 +1808,7 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
         orders.update({a: [dict(o) for o in orders["A"]] for a in SIZE_ARMS})
         book_s.append(run_arms(orders, bars, lots, start_before(first), capital, comm_sar, horizon, floor_pct,
                                extra=SIZE_ARMS, **real))
-        if any(day(o["plan_date"]) >= SIZE_FROM for o in orders["A"]):
+        if now.astimezone(RIYADH).date() >= SIZE_FROM:        # from its day, a pick or none: cash against SPY counts too
             book_s.append(run_arms(orders, bars, lots, start_before(SIZE_FROM), capital, comm_sar, horizon, floor_pct,
                                    only_after=SIZE_FROM, extra=SIZE_ARMS, **real))
         _out("size arms: " + "; ".join("%s %d filled, %d waited" % (
@@ -1814,7 +1840,16 @@ def run_once(dry_run: bool, book=None, session=None, now: Optional[_dt.datetime]
     try:
         from scripts.daily_plan import write_grid  # noqa: PLC0415
         from scripts.sheets_quota import call as _quota_call  # noqa: PLC0415
-        _quota_call(lambda: write_grid(book, TAB, page, WIDTH, 80), _SLEEP, _out, "writing %s" % TAB)
+
+        def write() -> None:                          # 1.9.0: every row the tab has is written or cleared
+            try:
+                rows_now = int(getattr(book.worksheet(TAB), "row_count", 0) or 0)
+            except Exception as e:  # noqa: BLE001 - no tab yet: write_grid adds it
+                if type(e).__name__ != "WorksheetNotFound":
+                    raise
+                rows_now = 0
+            write_grid(book, TAB, page, WIDTH, max(80, rows_now))
+        _quota_call(write, _SLEEP, _out, "writing %s" % TAB)
     except Exception as e:  # noqa: BLE001
         _out("ERROR: %s: the page was not written" % type(e).__name__)
         return 2

@@ -47,6 +47,7 @@ def test_z1_ten_percent_in_whole_shares_at_the_limit():
     assert pb.size_order(1250.0, 1200.0, 3.75, CAP, 0, no_fee, None)[:2] == (2, "")          # 9.4 %: bought
     assert pb.size_order(0.0, 0.0, 3.75, CAP, 0, no_fee, None)[1] == "ticket"
     assert pb.size_order(10.0, 9.0, 3.75, 0.0, 0, no_fee, None)[1] == "ticket"               # an arm worth nothing
+    assert pb.stop_loss_pct(10, 10.0, 9.0, 3.75, 0.0, no_fee) == 0.0
 
 
 def test_z1_the_loss_is_measured_from_the_limit_with_both_commissions():
@@ -64,6 +65,32 @@ def test_z1_the_loss_is_measured_from_the_limit_with_both_commissions():
     edge = 100.0 - 1.0 * CAP / 100.0 / (26 * 3.75)
     assert pb.size_order(100.0, edge, 3.75, CAP, 0, no_fee, 1.0)[1] == ""
     assert pb.size_order(100.0, edge, 3.75, CAP, 0, fee, 1.0)[1] == "loss"
+
+
+def test_z1_whole_shares_are_counted_exactly():
+    """ChatGPT's review of c62327a5: a value of 30,012 and a limit of 100.04 USD are exactly eight shares."""
+    assert 30012.0 * 10.0 / 100.0 // (100.04 * 3.75) == 7                         # what floats say
+    assert pb.size_order(100.04, 92.0, 3.75, 30012.0, 0, no_fee, None) == (8, "", "")
+    assert pb.size_order(100.04, 92.0, 3.75, 30012.0 - 1e-7, 0, no_fee, None)[0] == 8     # money is read to a millionth
+    # exactly 9 %: nine shares at 1 % of the arm each, when the cash pays nine
+    value, limit = 37500.0, 100.0
+    assert pb.size_order(limit, 95.0, 3.75, value, 0, no_fee, None, room=9 * 375.0) == (9, "", "")
+    assert pb.size_order(limit, 95.0, 3.75, value, 0, no_fee, None, room=9 * 375.0 - 0.01)[1] == "cash"
+
+
+def test_z1_the_ceiling_is_read_on_the_shares_the_cash_pays():
+    """ChatGPT's review of c62327a5: 20 shares lose 1.008 %, the 19 the cash pays 0.958 % - a pick of 19."""
+    value = 80000.0
+    limit = 0.0985 * value / 20 / 3.75                                             # 19 shares are 9.36 % of the arm
+    stop = limit - 0.01008 * value / 20 / 3.75
+    room = 19 * limit * 3.75 + 1
+    assert pb.size_order(limit, stop, 3.75, value, 0, no_fee, 1.0)[1] == "loss"
+    assert pb.size_order(limit, stop, 3.75, value, 0, no_fee, 1.0, room=room) == (19, "", "")
+    # the cash is the limit's, commission counted: 6,958 of room does not place an order that may cost 7,500
+    n, wait, words = pb.size_order(100.0, 95.0, 3.75, 75000.0, 0, no_fee, None, room=6958.0)
+    assert n == 18 and wait == "" and n * 375.0 <= 6958.0
+    assert pb.size_order(100.0, 95.0, 3.75, 75000.0, 0, no_fee, None, room=6700.0)[1:] == (
+        "cash", "the arm's cash over its floor does not pay a ticket of 9 %")
 
 
 def test_z1_nine_names():
@@ -200,12 +227,28 @@ def test_z5_the_two_tables():
     assert p[1:5] == [1, "2,600", "2,600", "2,600"] and p[7] == 1 and p[10:] == [0, 1, 0, 0]
     assert r[1] == 2 and r[6] == pb.fmt(26 * 16 * 3.75 / CAP * 100, 2) and r[10:] == [0, 0, 0, 0]
     left = rows[7:]
-    assert left[0][:3] == ["Left out by", "Plan day", "Symbol"]
+    assert left[0][:3] == ["Picks that differ from A", "Plan day", "Symbol"] and len(left[0]) == 9
     assert [x[:3] for x in left[1:]] == [["P", "2026-11-03", "CCC.US"], ["Q", "2026-11-03", "CCC.US"]]
-    assert left[1][5].startswith("its stop would lose 1.56 %") and left[1][6] == "filled at the open; open"
-    assert left[1][7] == "+10.00"                                                 # what the ceiling left out, and it rose
+    assert left[1][5].startswith("waits: its stop would lose 1.56 %") and left[1][6] == ""
+    assert left[1][7:] == ["filled at the open; open", "+10.00"]                  # what the ceiling left out, and it rose
     none = pb.size_rows({"arms": _run([_order("AAA.US")])}, no_fee)
     assert len(none) == 6                                                         # nothing left out: one table
+
+
+def test_z5_a_later_difference_is_listed_in_both_directions():
+    # P leaves the pick out on the first day (a far stop) and buys it on the second, when A already holds it
+    first, second = _order("CCC.US", stop=85.0), _order("CCC.US", plan="2026-11-04")
+    arms = _run([first, second])
+    rows = pb.size_rows({"arms": arms}, no_fee)[7:]
+    p = [r for r in rows if r[0] == "P"]
+    assert [r[1] for r in p] == ["2026-11-03", "2026-11-04"]
+    assert p[1][5].startswith("filled at the open") and p[1][7] == "not bought: already held in this arm"
+
+
+def test_z5_a_name_bought_and_stopped_the_same_day_was_held():
+    prices = {"AAA.US": {d: bar(100, 101, 90 if d == SESSIONS[1] else 99, 100) for d in SESSIONS}}
+    arms = _run([_order("AAA.US")], prices, entry_stop=True)
+    assert arms["R"]["orders"][0]["exit_date"] == SESSIONS[1] and arms["R"]["most_held"] == 1
 
 
 def test_z5_the_commission_counts_the_sales_made():
@@ -254,6 +297,35 @@ def test_z6_off_changes_nothing_and_on_adds_two_sections(monkeypatch, capsys):
         return [[str(c).split(". ", 1)[-1] if k == 0 and str(c)[:1].isdigit() else c for k, c in enumerate(r)] for r in rows]
     assert bare(on[:i - 1] + on[end + 1:]) == bare(off)
     assert all(len(r) == pb.WIDTH for r in on)
+
+
+def test_z6_the_forward_window_starts_on_its_day_with_or_without_a_pick(monkeypatch):
+    monkeypatch.setenv("TFB_PAPER_SIZE", "on")
+    monkeypatch.setattr(pb, "SIZE_FROM", D(2026, 11, 5))                          # no pick from 5 Nov on
+    page = _whole()
+    i = next(k for k, r in enumerate(page) if "THE TRADE SIZE, FORWARD - the plans from 2026-11-05" in str(r[0]))
+    arms = {page[i + 2 + k][0]: page[i + 2 + k] for k in range(5)}
+    assert "from the close of 2026-11-04" in page[i][0]
+    assert arms[pb.ARM_NAME["R"]][2:4] == ["+0.00", 0] and arms[pb.ARM_NAME["D"]][1] != ""
+
+
+class RangedTab(Sheet):
+    """A tab that keeps its other rows: an update writes its range and nothing else, as Google Sheets does."""
+
+    def update(self, values=None, range_name=None, value_input_option=None):
+        self.updates += 1
+        last = int(range_name.split(":")[1].lstrip("ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+        assert len(values) == last <= self.row_count
+        self.values = [list(r) for r in values] + self.values[last:]
+
+
+def test_z6_switching_off_leaves_no_old_row(monkeypatch):
+    """The page of today has fewer rows than yesterday's, on a tab longer than write_grid clears by itself (2,050)."""
+    tab = RangedTab([["old row %d" % i] + [""] * 15 for i in range(2600)])
+    tab.row_count = 2600
+    book, bq = Book({"_Daily_Plan": Sheet(LEDGER), "_Portfolio_CostBasis": Sheet(COST), "Paper_Book": tab}), BQ()
+    assert pb.run_once(False, book=book, session=object(), now=NOW, query=Query(), ensure=bq.ensure, load=bq.load) == 0
+    assert len(tab.values) == 2600 and not any("old row" in str(r[0]) for r in tab.values)
 
 
 def test_z6_the_forward_window_reads_the_plans_from_its_day(monkeypatch):

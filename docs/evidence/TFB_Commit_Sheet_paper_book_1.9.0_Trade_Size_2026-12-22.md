@@ -19,9 +19,10 @@ ChatGPT's review of the proposal the same night: accept as an observe-only exper
 
 - P, Q and R place A's own orders: the same names, days, limits, stops, exits, cash floor, commission and dividends.
 - Whole shares at the limit. A pick waits when its ticket would be under 9 %, when the arm holds nine names, when the cash over the floor does not pay 9 %, or, in P and Q, when the loss at the stop is over the ceiling (from the limit, both commissions counted).
-- A session's orders are decided before its open, in the plan's order, from the names held, the value and the cash at the last close. Each order placed keeps its place among the nine names and its cash at the limit whether or not it fills. ChatGPT's review of the first version (c62327a5) found that an order filled later in the day could take the place or the cash of one filled at the open.
+- A session's orders are decided before its open, in the plan's order, from the names held, the value and the cash at the last close. Each order placed keeps its place among the nine names and its cash at the limit whether or not it fills.
+- The shares are the target's, or as many as the cash over the floor pays at the limit with the commission; the 9 % and the ceiling are read on those shares, in exact decimals.
 - The plan's half size in a falling shock is not applied.
-- Two sections on the Paper_Book page: the whole book, and the plans from 23 Dec 2026. A table shows what the size did; a second one lists each pick an arm left out beside A's result for the same pick.
+- Two sections on the Paper_Book page: the whole book, and the plans from 23 Dec 2026. A table shows what the size did; a second one lists every pick an arm left out or filled differently from A, in either direction, with both results. The forward section starts on 23 Dec with or without a pick.
 
 Switch: `TFB_PAPER_SIZE` off (the code's default, 1.8.0 row for row) or on (the workflow). Rollback: set the repository variable to `off`.
 
@@ -38,6 +39,20 @@ The new code was run on the archived plans and bars to 18 Dec 2026. Arm A came o
 | SPY | -3.11 | -9.26 | | | | | |
 
 These outcomes were known when the arms were defined. The gap between R and the two ceilings is one name that rose after both had left it out. It is a description of 28 sessions, not a finding.
+
+## Changed after ChatGPT's review of c62327a5 (HOLD)
+
+| # | Finding | Change |
+|---|---|---|
+| P1-1 | An order filled later in the session could take the place or the cash of one filled at the open | A session's orders are decided before its open; each keeps its place and its cash |
+| P1-2 | Cash was read at the fill price, and the ceiling on shares the cash did not pay | Shares the cash pays at the limit first, then the 9 % and the ceiling |
+| P1-3 | A ticket of exactly 10 % lost a share to float rounding, one of exactly 9 % waited | Exact decimals |
+| P2 | A name bought and stopped the same day was not counted as held | Counted at the entry |
+| P2 | Later differences caused by an earlier exclusion were not shown | Every difference from A, in both directions |
+| P2 | The forward section waited for a pick | It starts on its day |
+| P2 | Old rows could stay on a tab longer than 2,050 rows | Every row of the tab is written or cleared |
+
+Returns, falls and fills of the whole book are the same before and after these changes; two picks now wait for cash where they waited for a place.
 
 ## How it will be read
 
