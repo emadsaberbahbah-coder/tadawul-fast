@@ -104,8 +104,8 @@ time must agree with its id before the latest is chosen.
                load. A query or a load that names a real
                paper table stops it.
 
-1.4.3 - one run also hands its caller the recommendations and the scheduled weeks, each with its status, as it measured
-  them, for scripts/exit_replay.py. What is read, reported and recorded is unchanged.
+1.4.3 - one run also hands its caller the recommendations, the scheduled weeks with their status and the days without
+  trading that the daily tables show, as it measured them, for scripts/exit_replay.py. What is read, reported and recorded is unchanged.
 
 1.4.2 - a recorded week whose capture is now said to have been loaded at another time than it was recorded with is flagged
   completion_changed. read_weeks() names the weeks whose completion rows contradict themselves (completion_contradicted)
@@ -2087,6 +2087,10 @@ class Daily:
         for x in ask(bulk_bars.sql_events(p, d, names, days)):
             self._events.setdefault(str(x["symbol"]), []).append(x)
 
+    def halts(self) -> Dict[str, List[str]]:
+        """Every committed day without trading of each named share, before its entry too."""
+        return {s: sorted(v) for s, rows in self._bars.items() for v in [bulk_bars.halts(rows, self.done)] if v}
+
     def at(self, symbol: str, entry: str) -> Optional[Bars]:
         rows = self._bars.get(symbol)
         if not rows:
@@ -2271,7 +2275,7 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     key = content_key(text, episode_rows(recs, "pr-00000000T000000Z-00000000"), membership)
     result = {"word": "read", "run": None, "prior": prior["run"] if prior is not None else None,
               "digests": {"report": _sha(text), "content": key, "membership": _sha(membership)}, "recs": recs, "last_day": last_day,
-              "weeks": [{k: x.get(k) for k in ("formation", "status", "origin")} for x in rows]}
+              "weeks": [{k: x.get(k) for k in ("formation", "status", "origin")} for x in rows], "halts": daily.halts()}
     if not write:
         return result
     if prior is not None and prior.get("report_sha256") == _sha(text) and prior.get("content_sha256") == key \

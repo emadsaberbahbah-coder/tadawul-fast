@@ -56,10 +56,13 @@ GATES
 from __future__ import annotations
 
 import argparse
+import contextlib
 import datetime as _dt
 import hashlib
 import inspect
+import io
 import json
+import math
 import os
 import re
 import statistics
@@ -100,8 +103,8 @@ class Event(NamedTuple):
 
 
 def rows_of(raw: Sequence[Dict[str, Any]], halts: Collection[_dt.date] = ()) -> List[Row]:
-    """The usable days of one name, oldest first: every price above zero, the low and the high around them, a volume, and
-    no day in `halts`."""
+    """The usable days of one name, oldest first: finite prices above zero, a volume, and no day in `halts`. The open and the
+    close are trades, so a low or a high that misses one of them by a hair (0.01 %) is put there; by more, the bar is none."""
     out: Dict[_dt.date, Row] = {}
     for r in raw:
         try:
@@ -109,8 +112,8 @@ def rows_of(raw: Sequence[Dict[str, Any]], halts: Collection[_dt.date] = ()) -> 
             o, h, l, c, a, v = (float(r[k]) for k in ("open", "high", "low", "close", "adj_close", "volume"))
         except (KeyError, TypeError, ValueError):
             continue
-        if min(o, h, l, c, a) > 0 and v > 0 and l <= min(o, c) * 1.0001 and h >= max(o, c) * 0.9999 and d not in halts:
-            out[d] = (d, o, h, l, c, a / c)
+        if all(math.isfinite(q) and q > 0 for q in (o, h, l, c, a, v)) and l <= min(o, c) * 1.0001 and h >= max(o, c) * 0.9999 and d not in halts:
+            out[d] = (d, o, max(h, o, c), min(l, o, c), c, a / c)
     return [out[d] for d in sorted(out)]
 
 
@@ -138,7 +141,8 @@ def ways(reg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 # --------------------------------------------------------------------- dividends and splits
 def events_of(dividends: Any, splits: Any, reg: Dict[str, Any]) -> Dict[str, Dict[_dt.date, Any]]:
     """The provider's two lists of one name: {"dividends": {ex-date: [(amount, kind)]}, "splits": {date: new per old}}.
-    An amount that is no number above zero, or not in dollars, stays as None."""
+    An amount that is no number above zero, or not in dollars, stays as None; so does a split without two numbers above
+    zero, and a second one on the same day."""
     x = reg["execution"]["events"]
     kinds = {**{w.lower(): "ordinary" for w in x["ordinary"]}, **{w.lower(): "special" for w in x["special"]}}
     out: Dict[str, Dict[_dt.date, Any]] = {"dividends": {}, "splits": {}}
@@ -151,9 +155,13 @@ def events_of(dividends: Any, splits: Any, reg: Dict[str, Any]) -> Dict[str, Dic
         kind = kinds.get(str(r.get("period") or "").strip().lower(), "unknown")
         out["dividends"].setdefault(_dt.date.fromisoformat(str(r["date"])[:10]), []).append((amount, kind))
     for r in splits:
-        new, old = (float(v) for v in str(r["split"]).split("/"))
         day = _dt.date.fromisoformat(str(r["date"])[:10])
-        out["splits"][day] = out["splits"].get(day, 1.0) * new / old
+        try:
+            new, old = (float(v) for v in str(r["split"]).split("/"))
+            ratio: Optional[float] = new / old if all(math.isfinite(v) and v > 0 for v in (new, old)) else None
+        except ValueError:
+            ratio = None
+        out["splits"][day] = None if day in out["splits"] else ratio
     return out
 
 
@@ -170,8 +178,10 @@ def happened(before: Row, now: Row, events: Dict[str, Dict[_dt.date, Any]], abov
     if len(set(days)) > 1 or len(days) > 1:
         raise Unresolved("two events at one open")
     day = days[0]
-    ratio = events["splits"].get(day)
-    if ratio is not None:
+    if day in events["splits"]:
+        ratio = events["splits"][day]
+        if ratio is None:
+            raise Unresolved("a split that cannot be read")
         if abs(step * ratio - 1.0) > blur + 1e-4 or abs(ratio - 1.0) <= 2 * blur + 2e-4:
             raise Unresolved("a split that the prices do not show")
         return Event(0.0, ratio, "split", 1.0 / ratio, day)
@@ -180,17 +190,12 @@ def happened(before: Row, now: Row, events: Dict[str, Dict[_dt.date, Any]], abov
         raise Unresolved("a dividend without an amount in dollars")
     total, close = sum((a for a, _k in paid), Decimal(0)), Decimal(repr(before[4]))
     cash, seen = float(total), before[4] * (1.0 - step)
-    if cash <= 2 * blur * before[4] or abs(seen - cash) > max(min(0.005, cash / 2), 0.02 * cash) + blur * before[4]:
+    if cash >= before[4] or cash <= 2 * blur * before[4] or abs(seen - cash) > max(min(0.005, cash / 2), 0.02 * cash) + blur * before[4]:
         raise Unresolved("a dividend that the prices do not show")
     kinds = {k for _a, k in paid}
     over = total > Decimal(repr(above)) * close                                   # 3 % itself is not above it
     kind = "special" if "special" in kinds else "above" if over else "unknown" if "unknown" in kinds else "ordinary"
     return Event(cash, 1.0, kind, 1.0 - cash / before[4], day)
-
-
-def opened(rows: Sequence[Row], first: int, last: int, events: Dict[str, Dict[_dt.date, Any]], above: float) -> Dict[int, Event]:
-    """What each open from the day after `first` to `last` brought."""
-    return {n: happened(rows[n - 1], rows[n], events, above) for n in range(first + 1, last + 1)}
 
 
 # --------------------------------------------------------------------- one recommendation
@@ -201,14 +206,16 @@ def held(rows: Sequence[Row], events: Dict[str, Dict[_dt.date, Any]], entry: _dt
     if entry not in at or end not in at:
         raise Unresolved("no bar at the entry" if entry not in at else "no bar at the end")
     i, n, shares, cash = at[entry], at[end], 1.0, 0.0
-    for e in opened(rows, i, n, events, how["cancel"]).values():
+    for m in range(i + 1, n + 1):
+        e = happened(rows[m - 1], rows[m], events, how["cancel"])
         cash, shares = cash + shares * e.cash * how["keep"], shares * e.ratio
     return (cash + shares * rows[n][1 if due else 4] * (1.0 - how["cost"])) / (rows[i][1] * (1.0 + how["cost"])) - 1.0
 
 
 def walk(symbol: str, rows: Sequence[Row], halts: Collection[_dt.date], events: Dict[str, Dict[_dt.date, Any]], entry: _dt.date, end: _dt.date,
          due: bool, sessions: Sequence[_dt.date], states: Dict[_dt.date, Dict[str, Any]], k: Dict[str, Any], how: Dict[str, Any]) -> Dict[str, Any]:
-    """One share of one recommendation, sold by the rules: {"net", "sold": None | stop | close, "half", "sold_on", "days",
+    """One share of one recommendation, sold by the rules. Every session is read when it comes, and nothing after a sale:
+    what happens later cannot change it. {"net", "sold": None | stop | close, "half", "sold_on", "days",
     "first_stop_pct", "cancelled": {kind: orders the broker dropped}, "sales": [(day, part of the position, open | close)]}."""
     from scripts import exit_plan as ep  # noqa: PLC0415 - the live rule itself
     at = {r[0]: n for n, r in enumerate(rows)}
@@ -217,27 +224,38 @@ def walk(symbol: str, rows: Sequence[Row], halts: Collection[_dt.date], events: 
     i, stop_at = at[entry], at[end]
     if i < LOOKBACK:
         raise Unresolved("too few days before the entry")
-    base = i - LOOKBACK
-    span = [d for d in sessions if rows[base][0] <= d <= end]
-    if any(d not in at and d not in halts for d in span):
-        raise Unresolved("a session without a bar")
-    if not {r[0] for r in rows[base: stop_at + 1]} <= set(span):
-        raise Unresolved("a bar outside the exchange's sessions")
-    came = opened(rows, base, stop_at, events, how["cancel"])
-    # the price basis from the confirmed events alone. As in the live plan a dividend paid to the holder counts net of its tax
-    basis = {stop_at: 1.0}
-    for n in range(stop_at, base, -1):
-        e = came[n]
-        basis[n - 1] = basis[n] * (e.gross if e.ratio != 1.0 or n <= i else 1.0 - how["keep"] * (1.0 - e.gross))
+    base, open_days = i - LOOKBACK, set(sessions)
+    came: Dict[int, Event] = {}
+
+    def arrive(n: int) -> Event:
+        """The day n: every session since the traded day before it is known, and so is what its open brought."""
+        if rows[n][0] not in open_days:
+            raise Unresolved("a bar outside the exchange's sessions")
+        if any(rows[n - 1][0] < d < rows[n][0] and d not in halts for d in sessions):
+            raise Unresolved("a session without a bar")
+        came[n] = happened(rows[n - 1], rows[n], events, how["cancel"])
+        return came[n]
 
     def known(j: int, on: int) -> List[Tuple[Any, ...]]:
-        """The bars to day j on the basis of day `on`."""
-        return [(rows[m][0], *(v * basis[m] / basis[on] for v in rows[m][1:5]), basis[m] / basis[on]) for m in range(base, j + 1)]
+        """The bars to day j on the basis of day `on`, from the confirmed events to that day alone; a price that none of them
+        touches stays as it is. As in the live plan a dividend paid to the holder counts net of its tax."""
+        out, f = [], 1.0
+        for m in range(on, base - 1, -1):
+            if m <= j:
+                out.append((rows[m][0], *(v * f for v in rows[m][1:5]), f))
+            if m > base and came[m].kind:
+                e = came[m]
+                f *= e.gross if e.ratio != 1.0 or m <= i else 1.0 - how["keep"] * (1.0 - e.gross)
+        return out[::-1]
 
+    if rows[base][0] not in open_days:
+        raise Unresolved("a bar outside the exchange's sessions")
+    for n in range(base + 1, i + 1):
+        arrive(n)
     fill, was = rows[i][1], [d for d in sessions if d < entry][-1:]
     if not was or was[0] not in states:
         raise Unresolved("no market state for the session before the entry")
-    before = ep.state_before(states, entry)
+    before = states[was[0]]
     level = ep.pick_levels(symbol, fill, known(i - 1, i), k, wide=ep._state_wide(before))
     if not level.get("ok"):
         raise Unresolved("no first stop")
@@ -253,7 +271,9 @@ def walk(symbol: str, rows: Sequence[Row], halts: Collection[_dt.date], events: 
 
     for n in range(i, stop_at + 1):
         day, o, _h, low, close, _f = rows[n]
-        e = came[n] if n > i else Event()
+        e = arrive(n) if n > i else Event()
+        if e.kind and e.day != day:
+            raise Unresolved("an event on a day without trading")
         cash, shares = cash + shares * e.cash * how["keep"], shares * e.ratio        # whoever held at the close before is paid
         if due and n == stop_at:
             break                                                  # the four weeks end at this open
@@ -261,8 +281,6 @@ def walk(symbol: str, rows: Sequence[Row], halts: Collection[_dt.date], events: 
             take(1.0, o, day, "open")
             out.update(sold="close", sold_on=day, days=n - i)
             break
-        if e.kind and e.day != day:
-            raise Unresolved("an event on a day without trading")
         if e.kind and how["orders"] == "rebased":
             stop *= e.gross
         elif e.kind == "unknown":
@@ -299,9 +317,8 @@ def index(spy: Sequence[Row], events: Dict[str, Dict[_dt.date, Any]], entry: _dt
     if entry not in at or any(d not in at for d, _p, _w in sales):
         raise Unresolved("no SPY bar")
     i, last, shares, left, cash = at[entry], max(at[d] for d, _p, _w in sales), 1.0, 1.0, 0.0
-    came = opened(spy, i, last, events, how["cancel"])
     for n in range(i, last + 1):
-        e = came.get(n) or Event()
+        e = happened(spy[n - 1], spy[n], events, how["cancel"]) if n > i else Event()
         cash, shares = cash + shares * left * e.cash * how["keep"], shares * e.ratio
         for d, part, when in sales:
             if at[d] == n:
@@ -310,8 +327,10 @@ def index(spy: Sequence[Row], events: Dict[str, Dict[_dt.date, Any]], entry: _dt
 
 
 def compare(r: Dict[str, Any], raw: Dict[Tuple[str, str], Sequence[Dict[str, Any]]], events: Dict[str, Dict[str, Any]], sessions: Sequence[_dt.date],
-            states: Dict[_dt.date, Dict[str, Any]], k: Dict[str, Any], hows: Dict[str, Dict[str, Any]]) -> Dict[str, Any]:
-    """One recommendation of the paper book: held to its end, sold by the rules in each way of execution, SPY over the same
+            states: Dict[_dt.date, Dict[str, Any]], k: Dict[str, Any], hows: Dict[str, Dict[str, Any]],
+            daily: Dict[str, Sequence[str]]) -> Dict[str, Any]:
+    """daily: the days without trading of each name in the committed daily tables, as the book read them.
+    One recommendation of the paper book: held to its end, sold by the rules in each way of execution, SPY over the same
     days and as far as the position was open. Each stands alone: "why" has the cause of each one that cannot be told."""
     import paper_recommendations as pr  # noqa: PLC0415
     out: Dict[str, Any] = {**{q: r[q] for q in ("formation", "origin", "state")}, "episode": r["episode_id"], "why": {}, "sold": None, "half": False,
@@ -340,9 +359,10 @@ def compare(r: Dict[str, Any], raw: Dict[Tuple[str, str], Sequence[Dict[str, Any
     entry, end = _dt.date.fromisoformat(r["entry"]), _dt.date.fromisoformat(r["marked_on"])
 
     def halted(name: str, role: str) -> set:
-        """The days known to be without trading: a bar without volume in any source, or the book's own dated evidence."""
+        """The days known to be without trading, before the entry too: a bar without volume in any source, the daily tables
+        among them, or the book's own dated evidence."""
         head = f"halt_day_{role}_"
-        days = {d for s in SOURCES for d in pr.Bars(raw.get((s, name)) or []).halts} | {x[len(head):] for x in flags if x.startswith(head)}
+        days = {d for s in SOURCES for d in pr.Bars(raw.get((s, name)) or []).halts} | set(daily.get(name) or ()) | {x[len(head):] for x in flags if x.startswith(head)}
         return {_dt.date.fromisoformat(d) for d in days}
 
     halts, mine = halted(symbol, "stock"), raw.get((source, symbol)) or []
@@ -396,15 +416,13 @@ def beside(rows: Sequence[Dict[str, Any]], a: Callable[[Dict[str, Any]], Optiona
     return out
 
 
-def figures(rows: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    """Counts and means of the holdings of one state, no symbol."""
+def figures(rows: Sequence[Dict[str, Any]], others: Sequence[str]) -> Dict[str, Any]:
+    """Counts and means of the holdings of one state, no symbol. Every registered comparison is there, also one without a pair."""
     key = lambda q: (lambda r: r[q])  # noqa: E731
     out: Dict[str, Any] = {"n": len(rows)}
-    if not rows:
-        return out
     out["rules_held"], out["rules_spy"], out["rules_spy_open"], out["held_spy"] = (
         beside(rows, key(a), key(b)) for a, b in (("rules", "held"), ("rules", "spy"), ("rules", "spy_open"), ("held", "spy")))
-    out["other_ways"] = {n: beside(rows, lambda r, n=n: r["ways"].get(n), key("held")) for n in sorted({w for r in rows for w in r["ways"]})}
+    out["other_ways"] = {n: beside(rows, lambda r, n=n: r["ways"].get(n), key("held")) for n in others}
     both = [r for r in rows if r["rules"] is not None and r["held"] is not None]
     out["orders_cancelled"] = {kind: sum(r["cancelled"].get(kind, 0) for r in both) for kind in sorted({q for r in both for q in r["cancelled"]})}
     parts = {"stop": [r for r in both if r["sold"] == "stop"], "close": [r for r in both if r["sold"] == "close"],
@@ -425,21 +443,24 @@ def report(rows: Sequence[Dict[str, Any]], weeks: Sequence[Dict[str, Any]], last
     first, last = spec["exploratory"]["first"], spec["exploratory"]["last"]
     for name, mine in (("exploratory", lambda f: first <= f <= last), ("sealed", lambda f: f > last)):
         eps = [r for r in rows if mine(r["formation"])]
-        some = {r["formation"] for r in eps}
         listed = [w for w in weeks if mine(w["formation"])]
         by: Dict[str, int] = {}
         for w in listed:
             by[w["status"]] = by.get(w["status"], 0) + 1
         real = [r for r in eps if r["state"] not in NEVER]
+        named, bought = {r["formation"] for r in eps}, {r["formation"] for r in real}
         why: Dict[str, Dict[str, int]] = {}
         for r in real:
             for key, cause in r["why"].items():
                 why.setdefault(key, {})[cause] = why.setdefault(key, {}).get(cause, 0) + 1
-        side: Dict[str, Any] = {"weeks": len(listed), "weeks_by_status": by, "weeks_without_a_buy": sum(w["status"] == "final" and w["formation"] not in some for w in listed),
+        side: Dict[str, Any] = {"weeks": len(listed), "weeks_by_status": by,
+                                **{f"weeks_without_a_{what}": sum(w["status"] == "final" and w["formation"] not in those for w in listed)
+                                   for what, those in (("recommendation", named), ("holding", bought))},
                                 "recommendations": len(eps), "never_held": len(eps) - len(real), "unresolved": why,
                                 "states": {q: sum(r["state"] == q for r in real) for q in sorted({r["state"] for r in real})}}
         if name == "exploratory":
-            side.update(closed=figures([r for r in real if r["state"] == "closed"]), open=figures([r for r in real if r["state"] == "open"]))
+            others = [n for n in ways(reg) if n != "primary"]
+            side.update({q: figures([r for r in real if r["state"] == q], others) for q in ("closed", "open")})
         out[name] = side
     out["before_the_sample"] = sum(r["formation"] < first for r in rows)
     return out
@@ -451,30 +472,27 @@ def lines(rep: Dict[str, Any], reg: Dict[str, Any]) -> List[str]:
     out = []
     for name, note in (("exploratory", "a description"), ("sealed", "counts only; the confirmation has not begun")):
         side = rep[name]
-        out.append(f"exit rules, {name} ({note}): {side['recommendations']} buys of {side['weeks']} weeks ({counts(side['weeks_by_status'])}; "
-                   f"{side['weeks_without_a_buy']} without a buy), never a holding {side['never_held']}; {counts(side['states'])}")
+        out.append(f"exit rules, {name} ({note}): {side['recommendations']} recommendations of {side['weeks']} weeks ({counts(side['weeks_by_status'])}; "
+                   f"{side['weeks_without_a_recommendation']} without one, {side['weeks_without_a_holding']} without a holding), never a holding "
+                   f"{side['never_held']}; {counts(side['states'])}")
         for state in ("closed", "open"):
             f = side.get(state) or {"n": 0}
             if not f["n"]:
                 continue
-            main, spy, part, q = f["rules_held"], f["rules_spy"], f["rules_spy_open"], f["parts"]
-            title = "four weeks over" if state == "closed" else "still open"
-            if not main["n"]:
-                out.append(f"  {title}: {f['n']} buys, no pair")
-                continue
-            out.append(f"  {title}: {main['n']} of {f['n']} buys, held {p(main['beside'])}, sold by the rules {p(main['mean'])}, the difference {p(main['gap'])}; "
-                       f"better {main['better']}, worse {main['worse']}, the same {main['n'] - main['better'] - main['worse']}")
-            for v, what in ((spy, "SPY"), (part, "SPY as far as open")):
-                if v["n"]:
-                    out.append(f"    beside {what}, {v['n']} pairs: the rules {p(v['mean'])}, SPY {p(v['beside'])}, the difference {p(v['gap'])}")
-            lost, won = q["lost_when_held"], q["gained_when_held"]
-            out.append(f"    of {lost['n']} that lost when held the rules sold {lost['sold']}: {p(lost['mean_held'])} became {p(lost['mean_rules'])}; "
-                       f"of {won['n']} that did not they sold {won['sold']}: {p(won['mean_held'])} became {p(won['mean_rules'])}")
-            out.append("    less held, another way: " + ", ".join(f"{n} {p(v.get('gap'))} ({v['n']})" for n, v in f["other_ways"].items())
-                       + "; orders cancelled at the broker: " + counts(f["orders_cancelled"]))
-        for key in ("held", "rules", "spy", "spy_open"):
-            if side["unresolved"].get(key):
-                out.append(f"  unresolved, {key}: {counts(side['unresolved'][key])}")
+            out.append(f"  {'four weeks over' if state == 'closed' else 'still open'}: {f['n']} holdings")
+            for key, a, b in (("rules_held", "sold by the rules", "held"), ("rules_spy", "sold by the rules", "SPY"),
+                              ("rules_spy_open", "sold by the rules", "SPY as far as open"), ("held_spy", "held", "SPY")):
+                v = f[key]
+                out.append(f"    {a} beside {b}: " + (f"{v['n']} pairs, {p(v['mean'])} and {p(v['beside'])}, the difference {p(v['gap'])}; better {v['better']}, "
+                                                      f"worse {v['worse']}, the same {v['n'] - v['better'] - v['worse']}" if v["n"] else "no pair"))
+            out.append("    the rules less held, another way: " + ", ".join(f"{n} {p(v.get('gap'))} ({v['n']} pairs)" for n, v in f["other_ways"].items()))
+            if f["rules_held"]["n"]:
+                lost, won = f["parts"]["lost_when_held"], f["parts"]["gained_when_held"]
+                out.append(f"    of {lost['n']} that lost when held the rules sold {lost['sold']}: {p(lost['mean_held'])} became {p(lost['mean_rules'])}; "
+                           f"of {won['n']} that did not they sold {won['sold']}: {p(won['mean_held'])} became {p(won['mean_rules'])}; "
+                           f"orders cancelled at the broker: {counts(f['orders_cancelled'])}")
+        for key, causes in side["unresolved"].items():
+            out.append(f"  unresolved, {key}: {counts(causes)}")
     return out
 
 
@@ -516,7 +534,7 @@ def lists_of(symbols: Sequence[str], since: str, get: Callable[[str, Dict[str, A
 
 def measure(recs: Sequence[Dict[str, Any]], weeks: Sequence[Dict[str, Any]], ask: Callable[[str], Sequence[Dict[str, Any]]],
             get: Callable[[str, Dict[str, Any]], Any], project: str, dataset: str, states: Dict[_dt.date, Dict[str, Any]],
-            sessions: Callable[[str, str], Sequence[str]], last_day: str, reg: Dict[str, Any]) -> Dict[str, Any]:
+            sessions: Callable[[str, str], Sequence[str]], last_day: str, reg: Dict[str, Any], daily: Dict[str, Sequence[str]]) -> Dict[str, Any]:
     """The report on the paper book's recommendations. Only a buy that the book itself filled is replayed, in the very
     source it was priced in, with the registered settings of the rule on every day of the past."""
     from scripts import exit_plan as ep  # noqa: PLC0415
@@ -537,7 +555,7 @@ def measure(recs: Sequence[Dict[str, Any]], weeks: Sequence[Dict[str, Any]], ask
         events = lists_of(names, since, get, reg)
         days = [_dt.date.fromisoformat(d) for d in sessions(since, last_day)]
     hows = ways(reg)
-    rep = report([compare(r, raw, events, days, states, k, hows) for r in recs], weeks, last_day, reg)
+    rep = report([compare(r, raw, events, days, states, k, hows, daily) for r in recs], weeks, last_day, reg)
     # the test keeps its registered settings; a live switch that has moved away from them is said, never followed in silence
     live = ep.knobs()
     rep["live_rule_differs"] = sorted(n for n, v in rule["settings"].items() if live.get(n) != v and n not in rule["set_for_the_test"])
@@ -568,11 +586,13 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, opener: Opti
         states = ep.read_states(now, opener)
         if not states.get("ok"):
             raise RuntimeError("the market's states were not read")
-        io = pr.Tables(session if session is not None else ams.make_session(), os.environ.get("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36"),
+        tables = pr.Tables(session if session is not None else ams.make_session(), os.environ.get("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36"),
                        os.environ.get("TFB_BQ_DATASET", "tfb_archive"), os.environ.get("TFB_BQ_LOCATION", "US"))
-        book = pr.one_run(io, False, False, os.devnull, now, now_fn)       # the paper book read, never written
-        rep = measure(book["recs"], book["weeks"], io.query, lambda path, q: asd.eodhd_get(path, q, token, opener), io.project, io.dataset,
-                      states["by_day"], pr._calendar(now)[0].sessions, book["last_day"], reg)
+        said = io.StringIO()                                                # its own summary has the later weeks' returns: not in this log
+        with contextlib.redirect_stdout(said), contextlib.redirect_stderr(said):
+            book = pr.one_run(tables, False, False, os.devnull, now, now_fn)       # the paper book read, never written
+        rep = measure(book["recs"], book["weeks"], tables.query, lambda path, q: asd.eodhd_get(path, q, token, opener), tables.project, tables.dataset,
+                      states["by_day"], pr._calendar(now)[0].sessions, book["last_day"], reg, book["halts"])
         Path(args.out).write_text(json.dumps(rep, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
         for line in lines(rep, reg):
             _out(line)

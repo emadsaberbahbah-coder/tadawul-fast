@@ -22,7 +22,7 @@ The broker's rule was read on 22 Dec 2026 in Interactive Brokers' page on Good-T
 
 **What it rests on**
 - Prices: the source that the paper book used, and only while that source still gives the entry and the exit or mark that the book recorded.
-- Sessions: from twenty traded days before the entry to the end, each session of the exchange is a bar or a verified day without trading. On such a day nothing fills.
+- Sessions: from twenty traded days before the entry to the sale or the end, each session of the exchange is a bar or a verified day without trading. On such a day nothing fills.
 - Price basis: the listed dividends and splits that the prices confirm. The adjusted close confirms them within its rounding and is no price here.
 - The rule: its settings are in the registry and the digest of its code is checked at every run. When the code changes, the replay stops until it is registered again.
 
@@ -47,14 +47,26 @@ What cannot be told is unresolved and counted by its cause. Held, sold by the ru
 | 8. One pair in 52 weeks was accepted | No reading here. The registry asks for 30 pairs in 20 weeks and a verified record of every week |
 | 9. A final reading every week | No reading here. The code of the rule is bound |
 
+**ChatGPT's second review, of 99dd497a (HOLD, six findings).** Each has its case as a test too:
+
+| Finding | Now |
+|---|---|
+| 1. A dividend after a sale changed it by a hair of rounding | A day's basis comes from the events to that day. Nothing after a sale is read, and untouched prices stay exact |
+| 2. A halt that only the daily tables show, before the entry | The ledger hands over all their days without trading |
+| 3. A dividend on a day without trading, just before the scheduled exit | Unresolved for the rules |
+| 4. A weekend reading of the market's state | The state of the exact session before the entry |
+| 5. A low a hair above the open, two splits on one day, `NaN/1`, a dividend as large as the price | The open is a trade; the others are unresolved |
+| 6. The ledger's summary in this log | Silenced for this caller |
+| Weeks with only unfilled recommendations; other ways without a primary pair | Counted apart; always listed |
+
 **What it is not.** News, forecasts, tender offers and the owner's holds are not replayed. There is no cash limit and no size. No live rule changes from it.
 
 **Workflow.** `exit_replay.yml`, Saturday 10:53 UTC. It reads the archive and the provider's lists of dividends and splits (two requests a name) and writes no table. Kill switch: `TFB_EXIT_REPLAY=off`.
 
-**Also changed.** `paper_recommendations` 1.4.3: one run hands its recommendations and scheduled weeks to its caller. What it reads, reports and records is the same.
+**Also changed.** `paper_recommendations` 1.4.3: one run hands its recommendations, its scheduled weeks and the daily tables' days without trading to its caller. What it reads, reports and records is the same.
 
 **Checks**
-- 58 tests on invented prices.
+- 62 tests on invented prices.
 - On real prices, before the first run: 129 walks against an earlier separate script. 124 agree within 0.2 points. The other 5 hold a dividend, which the registered rule treats another way (paid in cash, the order left as traded). None was unresolved.
 
 **Rollback.** Delete the workflow, or set `TFB_EXIT_REPLAY=off`. Nothing else depends on it.
