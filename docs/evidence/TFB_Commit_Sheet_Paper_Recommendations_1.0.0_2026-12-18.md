@@ -287,7 +287,7 @@ On 22 Dec 2026 ChatGPT ruled 1.2.3 "NOT READY" for recording, then accepted the 
 
 **Lost captures.** A second archive run on the same UTC day replaces that day's partition. Each completion row names the captures that its load replaced, so a lost capture is known. The week is `unverified` for good (no roster, no episode) in any of these cases:
 - the page to use is empty, is no longer stored as it was, or holds another number of symbols than its row says;
-- a capture is not accounted for anywhere in the range that the choice rests on. That range runs from the oldest of the twenty reference captures to the open, because a hole there can move the median and so the choice.
+- a capture is not accounted for anywhere in the range that the choice rests on. That range runs from the oldest of the twenty reference captures to the open, because a hole there can move the median and so the choice. While there are fewer than twenty, it runs from the start of the evidence.
 
 An older capture never takes its place.
 
@@ -296,6 +296,7 @@ An older capture never takes its place.
 **Frozen universe.** The eligible names of a week are written once to `paper_rec_universe` by the run that freezes its roster, and read back. Ranks use those names only. If any of them is missing later, the run stops. A week recorded without its names is never ranked. On the real archive the new query gives 3,685 names for 30 Oct, as before.
 
 **Forward trial.**
+- `FORWARD_EVIDENCE` is 2026-12-24. From that day on, every capture of the two pages must have its completion row. Nothing older counts for a forward week. This change must therefore be merged before that day's first archive run.
 - `FORWARD_START` is 2026-12-31. That week closes on 31 Dec at 21:00 UTC, enters on 4 Jan 2027 and exits on 1 Feb.
 - A week counts as forward only if a run had been seen recorded before its close. The new table `paper_rec_commits` keeps that time, written after the read-back. A run that starts before the close and is recorded after it does not count.
 - Otherwise the week is a replay, flagged `not_prospective`.
@@ -314,11 +315,14 @@ An older capture never takes its place.
 
 **ChatGPT's reviews**
 - HOLD on de978e8e: six P1 and three P2 findings, all fixed, each with its case as a test. Ten of the fixes were also broken on purpose, one at a time, and a test failed each time.
-- HOLD on 686a4088: three more P1 findings, all fixed: a hole before the apparent winner's day, an empty or shrunken page, and commit rows left without any run. Its file `tests/test_paper_review_686a4088.py` is in the repository as sent (SHA-256 starts `9db98e0da342e548`). 7 of its 16 tests failed on 686a4088, and all pass now.
+- HOLD on 686a4088: three more P1 findings, all fixed: a hole before the apparent winner's day, an empty or shrunken page, and commit rows left without any run.
+- HOLD on 39f4bf2c: two more P1 findings, both fixed with its cases as tests: a hole before the first of fewer than twenty captures, and a page without a symbol column.
+
+ChatGPT's file `tests/test_paper_review_686a4088.py` is in the repository as sent (SHA-256 starts `9db98e0da342e548`). 7 of its 16 tests failed on 686a4088, and all pass now.
 
 **On the real capture times.** With the archive's own capture list, all eight past weeks stay final. With one capture a day from 23 Dec, 31 Dec becomes the first forward week.
 
-**Tests.** `tests/test_paper_forward_130.py` (40 tests). Two lines of `tests/test_paper_recommendations.py` changed: the version pin, and one expected flag list, because a roster without completion evidence is now flagged. ChatGPT's own suites are unchanged and pass.
+**Tests.** `tests/test_paper_forward_130.py` (42 tests). Two lines of `tests/test_paper_recommendations.py` changed: the version pin, and one expected flag list, because a roster without completion evidence is now flagged. ChatGPT's own suites are unchanged and pass.
 
 **Order of steps**
 1. Merge.

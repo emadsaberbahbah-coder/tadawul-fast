@@ -266,11 +266,12 @@ def build_rows(tab: str, values: Sequence[Sequence[Any]], header_row: int,
     return rows, {"rows": len(rows), "cells": cells_total, "truncated": truncated}
 
 
-def symbols_count(rows: Sequence[Dict[str, Any]], header_row: int = 1) -> Optional[int]:
-    """v1.4.0: the distinct non-blank values of the Symbol column under the header row; None without that column."""
+def symbols_count(rows: Sequence[Dict[str, Any]], header_row: int = 1) -> int:
+    """v1.4.0: the distinct non-blank values of the Symbol column under the header row; 0 without that column (a page
+    that was still loading has no symbol, and v_universe has no row of it)."""
     head = next((list(r["cells"]) for r in rows if r["row_num"] == header_row), [])
     if "Symbol" not in head:
-        return None
+        return 0
     i = head.index("Symbol")
     return len({r["cells"][i].strip() for r in rows if r["row_num"] > header_row and len(r["cells"]) > i
                 and r["cells"][i].strip()})

@@ -443,7 +443,7 @@ def test_a9_an_end_before_the_capture_is_refused(env, capsys):
 def test_a9_symbols_are_counted_as_the_view_counts_them():
     rows, _n = arc.build_rows("Global_Markets", [["Symbol", "Name"], ["ZQ1.US", "a"], ["ZQ1.US ", "b"], ["", "c"], ["ZQ2.US"]],
                               1, "2026-12-23", "x", "")
-    assert arc.symbols_count(rows) == 2 and arc.symbols_count([{"row_num": 1, "cells": ["a"]}]) is None
+    assert arc.symbols_count(rows) == 2 and arc.symbols_count([{"row_num": 1, "cells": ["Loading..."]}]) == 0
 
 
 @pytest.mark.parametrize("how", ["no end time", "the completion load fails"])
