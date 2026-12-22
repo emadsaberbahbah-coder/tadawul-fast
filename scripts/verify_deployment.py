@@ -400,7 +400,8 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # model's reading of the news gate's headlines).
     # 2026-12-12: 1.2.0 -> 1.3.0 (a tab the workbook did not answer is read again; bounded waiting budget).
     # 2026-12-22: 1.3.0 -> 1.4.0 (one appended row says when each market page's load finished; its failure is a warning).
-    ("archive_to_bigquery", "1.4.0", "bigquery archive"),
+    # 2026-12-22: 1.4.0 -> 1.4.1 (on a weekly entry's day the capture from before the open is not replaced after it).
+    ("archive_to_bigquery", "1.4.1", "bigquery archive"),
     # 2026-10-29 (C8 Phase 2; pin only, SCRIPT_VERSION unchanged): NEW
     # scripts/apply_bq_views.py, the typed Looker views over the archive.
     # 2026-10-29 (C8 Phase 2b, same rule): 1.0.0 -> 1.1.0 (table functions and

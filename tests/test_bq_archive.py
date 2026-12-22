@@ -19,6 +19,9 @@ A6 the workflow: schedule, arming, credentials, dry-run dispatch default
 A7 v1.1.0: the four market pages and the three news gate tabs are archived
    with header row 1, every archive table is a source apply_bq_views knows,
    and a 115-column market row keeps every cell and its record_json
+A9 v1.4.0: when each market page's load finished is recorded once
+A10 v1.4.1: on the day a week is entered, the capture from before the open
+   is not replaced by a later run of the same day
 """
 from __future__ import annotations
 
@@ -283,7 +286,7 @@ def test_a5_header_names_and_caps(monkeypatch):
 def test_a5_import_is_side_effect_free():
     src = (ROOT / "scripts" / "archive_to_bigquery.py").read_text(encoding="utf-8")
     assert "\nimport google" not in src and "\nfrom google" not in src and "\nimport requests" not in src
-    assert arc.__version__ in ("1.2.0", "1.3.0", "1.4.0")
+    assert arc.__version__ in ("1.2.0", "1.3.0", "1.4.0", "1.4.1")
 
 
 # --------------------------------------------------------------------- A6
@@ -330,7 +333,7 @@ def test_a8_news_llm_tab():
     _News_LLM) is copied nightly with its header row, so v_news_llm can read every column by name."""
     from scripts import apply_bq_views as bv
     from scripts import news_llm_reader as llm
-    assert arc.__version__ in ("1.2.0", "1.3.0", "1.4.0") and arc.TABS[-1] == ("_News_LLM", 1) == (llm.TAB, 1)
+    assert arc.__version__ in ("1.2.0", "1.3.0", "1.4.0", "1.4.1") and arc.TABS[-1] == ("_News_LLM", 1) == (llm.TAB, 1)
     assert arc.table_name(llm.TAB) == "news_llm" and "news_llm" in bv.ARCHIVE_TABLES
     row = ["n1", "2026-11-26 16:42:10", "2026-11-26 13:20", "ACME.US", "Declares a dividend", "dividend", 1, "L",
            "dividend", 1, "L", 80, "same", "gemini-3.5-flash-lite", "run-1"]
@@ -474,3 +477,66 @@ def test_a9_the_digest_is_the_one_bigquery_computes():
     assert arc.content_digest(rows) == want == arc.content_digest(rows[::-1])
     assert arc.content_digest([dict(rows[0], cells=["a", 'ß"\\ 日本', ""])] + rows[1:]) != want
     assert arc.content_digest_sql().startswith("TO_HEX(SHA256(STRING_AGG(") and "ORDER BY row_num" in arc.content_digest_sql()
+
+
+# --------------------------------------------------------------------- A10
+ENTRY, NIGHT = dt.datetime(2026, 12, 28, tzinfo=dt.timezone.utc), "2026-12-28T01:58:06.312789Z"      # Monday; the open is 14:30 UTC
+
+
+def at(hour, minute=0, day=ENTRY):
+    return day + dt.timedelta(hours=hour, minutes=minute)
+
+
+def markets(s):
+    return sorted(j["table"] for j in s.jobs.values() if j["table"] in ("global_markets", "market_leaders"))
+
+
+@pytest.mark.parametrize("now", [at(12, 30), at(14, 30), at(16, 40), at(23, 59)])
+def test_a10_a_late_run_leaves_the_capture_from_before_the_open(env, capsys, now):
+    """2, 3 and 15 Dec 2026: the nightly slot came at 18:07, 22:03 and 16:40 and replaced the day that the catch-up had written."""
+    s = Dated(sheets=PAGES9, held=[NIGHT])
+    assert arc.main(["--write", "--tabs", ",".join(PAGES9)], session=s, now=now) == 0
+    assert markets(s) == [] and s.done == [] and [j["table"] for j in s.jobs.values()] == ["news_gate"]     # every other tab is copied
+    err = capsys.readouterr().err
+    assert err.count("loaded nothing: the capture from before this week's entry open stays") == 2 and "done: 3/3 tab(s)" in err
+
+
+@pytest.mark.parametrize("now,held", [
+    (at(12, 29), [NIGHT]),                                                      # early enough: the later capture takes its place
+    (at(16, 40), []),                                                           # the day was not written yet
+    (at(22, 0), ["2026-12-28T16:40:00.000000Z"]),                               # nor was it before the open
+    (at(16, 40, ENTRY - dt.timedelta(days=1)), ["2026-12-27T01:58:06.312789Z"]),                  # Sunday: the entry has not come
+    (at(16, 40, ENTRY + dt.timedelta(days=1)), ["2026-12-29T01:58:06.312789Z"]),                  # Tuesday: another partition
+    (dt.datetime(2027, 1, 18, 16, 40, tzinfo=dt.timezone.utc), ["2027-01-18T01:58:06.312789Z"])])  # a Monday without a session
+def test_a10_every_other_load_is_as_before(env, now, held):
+    s = Dated(sheets=PAGES9, held=held)
+    s.END = int((now + dt.timedelta(minutes=1)).timestamp() * 1000)
+    assert arc.main(["--write", "--tabs", ",".join(PAGES9)], session=s, now=now) == 0
+    assert markets(s) == ["global_markets", "market_leaders"] and [json.loads(r["replaced"]) for r in s.done] == [held, held]
+
+
+def test_a10_after_a_holiday_the_entry_is_on_tuesday(env):
+    tuesday = dt.datetime(2027, 1, 19, 16, 40, tzinfo=dt.timezone.utc)
+    s = Dated(sheets=PAGES9, held=["2027-01-19T01:58:06.312789Z"])
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=tuesday) == 0 and markets(s) == []
+    assert arc.entry_open("2027-07-06") == dt.datetime(2027, 7, 6, 13, 30, tzinfo=dt.timezone.utc)                # New York's summer time
+    assert [arc.entry_open(d) for d in ("2027-07-05", "2027-01-02", "2026-12-24", "2026-12-25")] == [None] * 4
+
+
+def test_a10_what_cannot_be_read_is_not_replaced_but_a_lost_calendar_stops_no_copy(env, capsys):
+    s = Dated(sheets=PAGES9, queries=403)
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=at(16, 40)) == 0 and markets(s) == []
+    env.setattr(arc, "entry_open", lambda day: 1 / 0)
+    s = Dated(sheets=PAGES9, held=[NIGHT])
+    s.END = int(at(16, 41).timestamp() * 1000)
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=at(16, 40)) == 0 and markets(s) == ["global_markets"]
+    assert "WARNING: the calendar of the weekly entries was not read" in capsys.readouterr().err
+
+
+def test_a10_the_switch_and_the_dry_run(env):
+    assert "TFB_BQ_ENTRY_GUARD: ${{ vars.TFB_BQ_ENTRY_GUARD || 'on' }}" in (ROOT / ".github" / "workflows" / "bq_archive.yml").read_text(encoding="utf-8")
+    s = Dated(sheets=PAGES9, held=[NIGHT])
+    assert arc.main(["--tabs", "Global_Markets"], session=s, now=at(16, 40)) == 0 and s.asked == [] and s.jobs == {}
+    env.setenv("TFB_BQ_ENTRY_GUARD", "off")
+    s.END = int(at(16, 41).timestamp() * 1000)
+    assert arc.main(["--write", "--tabs", "Global_Markets"], session=s, now=at(16, 40)) == 0 and markets(s) == ["global_markets"]

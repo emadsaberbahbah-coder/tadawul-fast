@@ -17,6 +17,8 @@
 # 2026-12-22 (archive 1.4.0): after each market page is loaded, one row saying when
 #       its load finished is appended to capture_completions (kill:
 #       TFB_BQ_COMPLETIONS=off). A row that cannot be written is a warning.
+# 2026-12-22 (archive 1.4.1): on the day a week is entered, the two market pages are not
+#       loaded over their capture from before the open (kill: TFB_BQ_ENTRY_GUARD=off).
 # SCHEDULE: 23:05 UTC daily (after the US close and the 22:23 UTC nightly
 #       board scorecard). A manual dispatch is a dry run unless write=true.
 # =============================================================================
@@ -140,6 +142,7 @@ jobs:
           TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
           TFB_BQ_LOCATION: "US"
           TFB_BQ_COMPLETIONS: ${{ vars.TFB_BQ_COMPLETIONS || 'on' }}
+          TFB_BQ_ENTRY_GUARD: ${{ vars.TFB_BQ_ENTRY_GUARD || 'on' }}
           TFB_BQ_AFTER_SYNC: ${{ github.event_name == 'workflow_dispatch' && github.event.inputs.staging_dataset != '' && 'on' || vars.TFB_BQ_AFTER_SYNC || 'off' }}
           GH_TOKEN: ${{ github.token }}
           GITHUB_TOKEN: ${{ github.token }}
