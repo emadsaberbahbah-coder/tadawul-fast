@@ -17,12 +17,17 @@ v1.19.0 (2026-12-23)
     as before. An order for a pick that is already working at IBKR keeps its step and its stop; the page adds that
     new buys are on paper and that keeping or cancelling it is the owner's decision.
     The Daily Plan, its ledger, the paper book and every action on a holding are unchanged, value for value.
+    [NO-OLD-BUY] The readers in the workbook do not all look at the age of Final_Decisions. Each run first turns a BUY
+    left there by an earlier run into WATCH, before any page is read, so a run that then fails leaves no order behind;
+    and a run that decides on no stock writes the empty table instead of leaving the last one.
     [SALE-QTY] The Qty column of Final_Decisions gives the shares a decision touches: a half sale of 11 shares said "Sell half
-    (5 shares)" beside a Qty of 11 (ChatGPT's P1, 23 Dec 2026). The page's holdings table keeps the position's own count.
+    (5 shares)" beside a Qty of 11 (ChatGPT's P1, 23 Dec 2026). A position the broker
+    has already sold carries none, and a single share, which cannot be halved, asks for a check and no sale.
+    The page's holdings table keeps the position's own count.
     TFB_OPERATING_MODE (a repository Variable, the owner's alone): absent, paper or any unknown word = paper. stage_0
     and owner_limits are the names of the funded modes of config/operating_registry_v1.json; their controls are not
-    built or reviewed, so this version answers them with paper too and says so. Rollback: TFB_TAP_PAPER_MODE = off
-    (default on; 1.18.1 value for value, buys asked for again), or git revert. Tests: tests/test_tap_v1190_paper_mode.py.
+    built or reviewed, so this version answers them with paper too and says so. No setting turns the paper mode
+    off. Rollback: git revert. Tests: tests/test_tap_v1190_paper_mode.py.
 v1.18.1 (2026-12-22)
   1.18.1: [CLOSED-MARKET] A HOLD IS NOT A TASK WHEN THE MARKET HAS NOT OPENED SINCE. Seen live on 22 Dec 2026 at 07:22
     Riyadh: "4 step(s) on holdings", one "Verify ... at IBKR before acting: Exit_Plan is 6.6 h old" for every US
@@ -1430,10 +1435,12 @@ def align(plan: Dict[str, Any], t10: Dict[str, Any], v2: Dict[str, Any], precut:
     for sym in names:
         p = picks.get(sym)
         buys = bool(p and p["status"] == "OPEN" and p.get("qty") and not p.get("unfunded") and not p.get("review_reason")
-                    and not p.get("paper"))
+                    and not p.get("paper") and not p.get("paper_placed"))
         if p and p.get("review_reason"):
             mine, held = "VERIFY - " + p["review_reason"], p["review_reason"]
-        elif p and p.get("paper"):                                  # 1.19.0 [PAPER-MODE]
+        elif p and p.get("paper_placed"):                           # 1.19.0 [PAPER-MODE]: no new buy of this page
+            mine, held = "ORDER WORKING at IBKR", "its order is already working at IBKR and new buys are on paper"
+        elif p and p.get("paper"):
             mine, held = "PAPER BUY - recorded, not ordered", "new buys are on paper"
         elif p and p.get("unfunded"):
             mine, held = "OPEN, not funded today", "it is not funded today"
@@ -1652,7 +1659,8 @@ def agreement(plan: Dict[str, Any], main: Dict[str, Any], blocks: Dict[str, str]
         if rebound:                                                 # the second source: the engine did not pick it
             words.append("it comes from the rebound list; the engine's own call is %s" % (rebound.group(1) or "not read"))
         out.append({"symbol": sym, "plan": "EXECUTED" if done else "PAPER BUY" if (
-                        is_pick and blocks.get(sym) == "" and p.get("paper")) else "BUY" if is_pick and blocks.get(sym) == "" else (
+                        is_pick and blocks.get(sym) == "" and p.get("paper")) else "ORDER WORKING" if (
+                        is_pick and p.get("paper_placed")) else "BUY" if is_pick and blocks.get(sym) == "" else (
                         "pick, not bought" if is_pick else "held back"),
                     "main": "qualified" if sym in why else "not read" if not whole else (
                         "seat, not qualified" if sym in seats else "not listed"),
@@ -1805,13 +1813,25 @@ def raise_covered(h: Dict[str, Any]) -> bool:
     return bool(cover is not None and qty and cover >= qty - 1e-6 and bs is not None and stop and bs >= stop - 0.005)
 
 
-def sale_quantity(h: Dict[str, Any], dec: str) -> Optional[float]:
-    """1.19.0 [SALE-QTY]: the Qty of a holding's final row - the shares the decision touches. A half sale (TAKE
-    PROFIT) carries half the position, as its words do; every other decision carries the whole position."""
+def one_share_half(h: Dict[str, Any]) -> bool:
+    """1.19.0 [SALE-QTY]: a half sale is due on a position that has no half: no rule is registered for it."""
     qty = h.get("qty")
-    if dec == "SELL" and h.get("action") == "TAKE PROFIT" and not h.get("sold_at_broker") and qty and int(qty // 2):
-        return float(int(qty // 2))
+    return bool(h.get("action") == "TAKE PROFIT" and qty and not int(qty // 2))
+
+
+def sale_quantity(h: Dict[str, Any], dec: str) -> Optional[float]:
+    """1.19.0 [SALE-QTY]: the Qty of a holding's final row - the shares the decision touches: half the position in a half
+    sale, none when the broker has sold it already, else the whole position."""
+    qty = h.get("qty")
+    if h.get("sold_at_broker"):
+        return None
+    if dec == "SELL" and h.get("action") == "TAKE PROFIT" and qty:
+        return float(int(qty // 2)) or None
     return qty
+
+
+ONE_SHARE = ("Verify before any sale: the first target is reached and the position is %s share, which has no half - the exit "
+             "rule has no order for it. The stop to keep is %s.")
 
 
 def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
@@ -1840,9 +1860,11 @@ def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
     if act == "SELL":
         return "SELL", "Sell all %s." % shares
     if act == "TAKE PROFIT":
+        if one_share_half(h):                                       # 1.19.0 [SALE-QTY]
+            return "HOLD", ONE_SHARE % (fmt(qty, 0), fmt(stop))
         half = int(qty // 2) if qty else 0
-        return "SELL", "Sell half (%s); keep a stop at %s on the rest." % (
-            "%d shares" % half if half else "half the position", fmt(stop))
+        return "SELL", "Sell half (%s); keep a stop at %s on the rest%s." % (
+            "%d shares" % half if half else "half the position", fmt(stop), " (%s shares)" % fmt(qty - half, 0) if half else "")
     if act == "RAISE STOP":
         if raise_covered(h):                        # 1.6.2: never an instruction the broker already carries
             return "HOLD", "Hold; the stop working at IBKR (%s) already covers the plan's %s on all %s - nothing to change." % (
@@ -1915,6 +1937,7 @@ def caution_text(p: Dict[str, Any]) -> str:
 
 
 FUNDED_MODES = ("stage_0", "owner_limits")
+PAPER_ONLY = True                                                  # 1.19.0: no setting turns it off; the older suites compare with it off
 
 
 def operating_mode() -> Tuple[str, str]:
@@ -1923,11 +1946,6 @@ def operating_mode() -> Tuple[str, str]:
     if asked in FUNDED_MODES:
         return "paper", "%s was asked for: its controls are not built and reviewed yet, so paper stays in force." % asked
     return "paper", ""
-
-
-def paper_mode_on() -> bool:
-    """1.19.0 [PAPER-MODE]: off = 1.18.1 value for value."""
-    return _env("TFB_TAP_PAPER_MODE", "on").lower() not in ("off", "0", "false", "no")
 
 
 def paper_text(p: Dict[str, Any]) -> str:
@@ -2120,6 +2138,8 @@ def final_decisions(d: Dict[str, Any], tol_pct: float = 1.0) -> List[Dict[str, A
     # stop and funding - the final row carries them word for word, so no page drops an instruction the plan gives
     own_steps: Dict[str, List[str]] = {}
     for st in d.get("steps") or []:
+        if st.get("kind") == "paper" and st.get("symbol") in {h["symbol"] for h in d.get("holdings") or []}:
+            continue                                                # 1.19.0: a paper pick adds nothing to a holding's words
         if st.get("source") in ("Exit_Plan", "Daily_Plan") and st.get("symbol") not in (None, "ALL"):
             own_steps.setdefault(st["symbol"], []).append(st["do"])
     for h in d.get("holdings") or []:
@@ -2181,6 +2201,26 @@ def final_rows(decisions: Sequence[Dict[str, Any]], stamp: str) -> List[List[Any
                     ", ".join(r["differs"]) or "none", stamp, __version__,
                     (r.get("control") or "n/a")[:300], (r.get("order") or "")[:300]])                 # 1.7.0
     return out
+
+
+OLD_BUY = "No order: this BUY was decided by an earlier run, before new buys were kept on paper or before today's page was built."
+
+
+def retired_buys(rows: Sequence[Sequence[Any]]) -> Optional[List[List[Any]]]:
+    """1.19.0 [NO-OLD-BUY] PURE: Final_Decisions with every BUY turned into WATCH and its order cells emptied; None when it
+    holds no BUY (or is not that table), so nothing is written."""
+    if not rows or [text(c) for c in list(rows[0])[:3]] != FINAL_HEAD[:3]:
+        return None
+    out, found = [list(rows[0])], False
+    for row in rows[1:]:
+        row = list(row)
+        if len(row) > 1 and text(row[1]).upper() == "BUY":
+            found = True
+            row += [""] * (len(FINAL_HEAD) - len(row))
+            row[1], row[2] = "WATCH", OLD_BUY
+            row[3] = row[4] = row[5] = row[6] = ""
+        out.append(row)
+    return out if found else None
 
 
 # ----------------------------------------------------------------------------- #
@@ -2628,6 +2668,10 @@ def holding_steps(h: Dict[str, Any], tol_pct: float, broker_known: bool = True) 
         """1.12.0 [STOP-UNDER]: the price is at or under the plan's stop, so a sell stop there is a sale now."""
         step(2.0, under_text(h, tail), "last %s · plan stop %s · broker stop %s" % (fmt(h.get("last")), fmt(stop), broker))
         steps[-1]["kind"] = "atstop"                # 1.12.1: its own chip - an urgency of 2.0 alone reads RAISE STOP
+    if one_share_half(h):                                           # 1.19.0 [SALE-QTY]: no half to sell, no order
+        step(1, "%s: %s" % (sym, ONE_SHARE % (fmt(qty, 0), fmt(stop))), "last %s" % fmt(h.get("last")))
+        steps[-1]["kind"] = "verify"
+        return steps
     if act == "SELL":
         step(0, "Sell all %s of %s." % (shares, sym), "last %s · stop %s" % (fmt(h.get("last")), fmt(stop)))
     elif act == "TAKE PROFIT":
@@ -3236,9 +3280,11 @@ class _Page(object):
 def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequence[str]) -> List[Tuple[str, str, str, str]]:
     """Five (label, value, note, tone) tiles; tone is plain | good | warn | bad."""
     cash, src = d.get("cash"), d.get("cash_src") or "ledger"
-    open_cost = sum(commit_cost(p) or 0.0 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty") and not p.get("unfunded") and not p.get("review_reason") and not p.get("paper"))
+    open_cost = sum(commit_cost(p) or 0.0 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty") and not p.get("unfunded") and not p.get("review_reason") and not p.get("paper")
+                    and not p.get("paper_placed"))
     on_paper = sum(1 for p in d["picks"] if p.get("paper"))         # 1.19.0 [PAPER-MODE]
-    placed = sum(1 for p in d["picks"] if p.get("placed") and not p.get("placed_stale"))     # 1.7.0
+    placed = sum(1 for p in d["picks"] if p.get("placed") and not p.get("placed_stale") and not p.get("paper_placed"))   # 1.7.0
+    working = sum(1 for p in d["picks"] if p.get("paper_placed"))   # 1.19.0: an order that is there, never a new buy
     news = d.get("news") or {}
     where = {"ibkr": "CASH AT IBKR", "ledger": "CASH (LEDGER)"}.get(src, "CASH")
     t: List[Tuple[str, str, str, str]] = []
@@ -3248,7 +3294,7 @@ def day_tiles(d: Dict[str, Any], n_buy: int, hard: Sequence[str], unfunded: Sequ
     t.append(("BUYS TODAY", "%d of %d" % (n_buy + placed, sum(1 for p in d["picks"] if p["status"] == "OPEN" and p.get("qty"))),
               ("%s SAR" % fmt(open_cost, 0) if open_cost else "no open buy") +
               (" · %d placed" % placed if placed else "") + (" · %d not funded" % len(unfunded) if unfunded else "") +
-              (" · %d on paper" % on_paper if on_paper else "") +
+              (" · %d on paper" % on_paper if on_paper else "") + (" · %d order(s) working" % working if working else "") +
               (" · funding unverified" if d.get("funding_reason") else ""),
               "bad" if unfunded else "plain"))
     t.append(("CASH AFTER THE BUYS", "%s SAR" % fmt(d.get("cash_left"), 0) if d.get("cash_left") is not None else "-",
@@ -3800,7 +3846,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
          "owner_days": _env_num("TFB_TAP_OWNER_HOLD_MAX_DAYS", 14, 1, 60),          # 1.14.0 [OWNER-HOLD]
          "owner_loss": _env_num("TFB_TAP_OWNER_HOLD_MAX_LOSS_PCT", 15, 1, 80),
          "stop_word": stop_word_on(),                               # 1.15.0 [STOP-WORD]
-         "paper": operating_mode() if paper_mode_on() else None,                                 # 1.19.0 [PAPER-MODE]
+         "paper": operating_mode() if PAPER_ONLY else None,                  # 1.19.0 [PAPER-MODE]
          "exit_set": exit_set_on()}                                 # 1.16.0 [EXIT-SET]
     aligned = _env("TFB_TAP_ALIGN", "on").lower() not in ("off", "0", "false", "no")
     hold_align = aligned and hold_align_on()                        # 1.5.0
@@ -3811,8 +3857,13 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         if held["book"] is None:
             from scripts.run_calendar_sync import _open_book  # noqa: PLC0415
             held["book"] = _open_book()
-        from scripts.daily_plan import _read  # noqa: PLC0415
+        from scripts.daily_plan import _read, write_grid  # noqa: PLC0415
         b = held["book"]
+        if k["paper"] and not dry_run and _env("TFB_TAP_PREVIEW").lower() not in ("1", "true", "yes", "on"):   # 1.19.0 [NO-OLD-BUY]
+            old = retired_buys(_read(b, FINAL_TAB, "A1:O400"))
+            if old:
+                write_grid(b, FINAL_TAB, old, len(FINAL_HEAD), 60)
+                _out("an earlier run's BUY on %s was retired before the pages were read" % FINAL_TAB)
         # 1.15.0 [STOP-WORD]: column Q is the Exit Plan's "Stop check" (exit_plan 1.13.0)
         got = {"Exit_Plan": _read(b, "Exit_Plan", "A1:Q80" if k["stop_word"] else "A1:P80"),
                "Daily_Plan": _read(b, "Daily_Plan", "A1:N6"),
@@ -3977,7 +4028,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     hidden = [] if preview else hide_tabs(book, hide_list(_env("TFB_TAP_HIDE_TABS", DEFAULT_HIDE)) + [PREVIEW_TAB])
     _out("wrote the %s page (%d rows, %d step(s), %s)%s" % (tab, len(rows), len(d["steps"]), how,
                                                             "; hid " + ", ".join(hidden) if hidden else ""))
-    if d["final"] and not preview:                                  # 1.6.0: the one decision per stock, for every page
+    if (d["final"] or (k.get("paper") and final_on())) and not preview:     # 1.6.0; 1.19.0: an empty result is written too: the one decision per stock, for every page
         try:
             from scripts.daily_plan import write_grid  # noqa: PLC0415
             body = final_rows(d["final"], local.strftime("%Y-%m-%d %H:%M"))
