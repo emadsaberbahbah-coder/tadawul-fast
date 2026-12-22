@@ -143,7 +143,7 @@ REGISTRY_SHA256 = "139aac70f12331101d959a74050469af4280cc3f5c4605d4a832a128c707d
 DUPLICATES_PATH = Path(__file__).resolve().parents[1] / "config" / "research_duplicates_v1.json"
 DUPLICATES_SHA256 = "915d076d499e24bed3c83ad611e674fae5f268d00c79432451ec22b8ed089977"   # 1.0.0, frozen, literal
 VERIFIED_PATH = Path(__file__).resolve().parents[1] / "config" / "research_volume_verified_v1.json"
-VERIFIED_SHA256 = "574e409096622910987c98500117c7f208f536987c13e5454b47862083508d9b"   # 1.0.0, literal
+VERIFIED_SHA256 = "3fa65e7c0228f38129566bc681601ab31b54bbec90805e5aa8420e99efc6ea39"   # 1.0.0, literal
 DUP_MIN_SHARED = 37            # an exact duplicate candidate shares at least 37 of the 63 sessions
 DUP_HIGH = 50                  # 50 to 63 shared: high priority; 37 to 49: review
 FORM_BATCH = 264              # formations a candidates query: all 263 at once (1.2.0; each query scans the bars once, 4 to 7 GB)
@@ -306,18 +306,37 @@ _NUM = re.compile(r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?")
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def load_verified(path: Path = VERIFIED_PATH) -> Tuple[Dict[str, Set[str]], str]:
-    """The events whose volume adjustment is verified, by code: {code: {date}}, and the file's SHA-256 (1.2.0)."""
+VERIFIED_KEYS = {"symbol", "date", "ratio", "bars_fetch", "split_fetch", "evidence"}
+
+
+def load_verified(path: Path = VERIFIED_PATH) -> Tuple[List[Dict[str, str]], str]:
+    """The events whose volume adjustment is verified, and the file's SHA-256 (1.2.0). An entry is bound to its ratio
+    and to the two accepted fetches it was verified on (ChatGPT, 22 Dec 2026, on 00bdd8be)."""
     raw = path.read_bytes()
     sha = hashlib.sha256(raw).hexdigest()
     if sha != VERIFIED_SHA256:
         raise Stop("config/research_volume_verified_v1.json is not the file this script was built against")
-    out: Dict[str, Set[str]] = {}
-    for e in json.loads(raw)["events"]:
-        if set(e) != {"symbol", "date", "evidence"} or not _valid_date(e["date"]) or not str(e["evidence"]).strip():
-            raise Stop("a verified event needs a code, a date and its evidence")
-        out.setdefault(str(e["symbol"]), set()).add(e["date"])
-    return out, sha
+    return read_verified(json.loads(raw)["events"]), sha
+
+
+def read_verified(entries: Any) -> List[Dict[str, str]]:
+    seen = set()
+    for e in entries if isinstance(entries, list) else [None]:
+        if not isinstance(e, dict) or set(e) != VERIFIED_KEYS or not all(isinstance(v, str) and v.strip() for v in e.values()) \
+                or not _valid_date(e["date"]) or not re.fullmatch(r"[1-9]\d*/[1-9]\d*", e["ratio"]):
+            raise Stop("a verified event needs its code, date, exact ratio, both fetches and its evidence")
+        if (e["symbol"], e["date"]) in seen:
+            raise Stop("an event is verified twice")
+        seen.add((e["symbol"], e["date"]))
+    return [dict(e) for e in entries]
+
+
+def verified_dates(entries: Sequence[Dict[str, str]], events: Sequence[Dict[str, Any]], bars_fetch: str,
+                   split_fetch: str) -> Set[str]:
+    """The dates among one code's events that an entry verifies as they stand: the same exact ratio and both fetches."""
+    ratio = {str(e["date"])[:10]: parse_ratio(e.get("split"), e.get("new_shares"), e.get("old_shares")) for e in events}
+    return {v["date"] for v in entries if v["bars_fetch"] == bars_fetch and v["split_fetch"] == split_fetch
+            and ratio.get(v["date"]) is not None and ratio[v["date"]] == Fraction(v["ratio"])}
 
 
 def stored_number(x: Any) -> Fraction:
@@ -576,13 +595,11 @@ def volume_diagnostic(rows: Sequence[Dict[str, Any]], day: str, ratio: Optional[
     return {"windows": [len(before), len(after)], "log_change": round(delta, 6), "looks": looks}
 
 
-def event_evidence(row: Optional[Dict[str, Any]], day: str, others: Sequence[str]) -> Dict[str, Any]:
+def event_evidence(row: Dict[str, Any], day: str, others: Sequence[str]) -> Dict[str, Any]:
     """What the stored volume does around one event (1.2.0): the counts and exact medians of the EVIDENCE_SESSIONS valid
     observations before its date and from it, the dates they span, whether another event of the code (any class) falls
     inside that span, and the change of ln(median) when both sides are full. Evidence: this script decides nothing with
     it, because trading itself can change after a split."""
-    if row is None:
-        return {"n": [0, 0], "median": [None, None], "span": [None, None], "isolated": False, "log_change": None}
     n = [_int(row.get("n_before")) or 0, _int(row.get("n_after")) or 0]
     if not (0 <= n[0] <= EVIDENCE_SESSIONS and 0 <= n[1] <= EVIDENCE_SESSIONS):
         raise Stop("an event's evidence counts more observations than its windows hold")
@@ -753,7 +770,8 @@ sp AS (SELECT sf.key AS symbol, ARRAY_AGG(STRUCT(sf.fetch_id, sf.status, sf.fetc
               sf.fetch_id DESC LIMIT 1)[OFFSET(0)] AS f
        FROM {t.ref(ri.REF_FETCHES, 'sf')} WHERE sf.part = 'splits' AND sf.status IN ('ok', 'no_data', 'quarantined')
        GROUP BY sf.key),
-cov AS (SELECT acc.symbol, FORMAT_DATE('%F', DATE(acc.f.fetched_at, 'UTC')) AS bars_day, sp.f.fetch_id AS split_fetch,
+cov AS (SELECT acc.symbol, FORMAT_DATE('%F', DATE(acc.f.fetched_at, 'UTC')) AS bars_day, acc.f.fetch_id AS bars_fetch,
+               sp.f.fetch_id AS split_fetch,
                sp.f.status AS split_status,
                IFNULL(sp.f.status = 'ok' AND sp.f.fetched_at >= acc.f.fetched_at, FALSE) AS complete
         FROM acc LEFT JOIN sp USING (symbol)),
@@ -764,7 +782,7 @@ evs AS (SELECT ev.symbol, ev.date, ev.split, ev.new_shares, ev.old_shares, ev.fe
 
 def sql_coverage(t: rr.Tables) -> str:
     """Every code's coverage and, for a complete list, its fetch receipt (R3)."""
-    return (f"WITH {_cov_cte(t)}\nSELECT cov.symbol, cov.bars_day, cov.split_fetch, cov.split_status, cov.complete, "
+    return (f"WITH {_cov_cte(t)}\nSELECT cov.symbol, cov.bars_day, cov.bars_fetch, cov.split_fetch, cov.split_status, cov.complete, "
             f"rf.status AS r_status, rf.part AS r_part, rf.key AS r_key, rf.http AS r_http, rf.rows AS r_rows, "
             f"rf.pages AS r_pages, rf.answer_bytes AS r_bytes, rf.answer_sha256 AS r_sha "
             f"FROM cov LEFT JOIN {t.ref(ri.REF_FETCHES, 'rf')} ON cov.complete AND rf.fetch_id = cov.split_fetch "
@@ -785,15 +803,23 @@ def sql_raw(t: rr.Tables) -> str:
             "ORDER BY rw.fetch_id, rw.page, rw.attempt")
 
 
+def _session_cte(t: rr.Tables) -> str:
+    """cal: the exchange sessions (SPY's stored bars of its accepted fetch)."""
+    return (f"{ri._calendar_cte(t)}, cal AS (SELECT fb.date FROM {t.ref(rh.TABLE_FUND_BARS, 'fb')} "
+            "JOIN a ON fb.fetch_id = a.fetch_id WHERE fb.symbol = 'SPY.US' AND fb.close > 0)")
+
+
 def sql_event_rows(t: rr.Tables) -> str:
     """Valid observations within NEAR_DAYS of each accepted event (date, close, adjusted close, volume), each with
     its PRECEDING valid observation taken on the code's complete ordered series of the accepted fetch BEFORE the
     date filter (R3, review of 7e57754f: two disjoint slices must never make a jump), for the price check and the
-    diagnostic."""
-    return f"""WITH {_cov_cte(t)},
+    diagnostic. 1.2.0 (ChatGPT, on 00bdd8be): only exchange sessions enter that series, so that a stray Saturday bar
+    never stands between the Friday and the Monday of a split."""
+    return f"""WITH {_cov_cte(t)}, {_session_cte(t)},
 ser AS (SELECT b.symbol, b.date, b.close, b.adj_close, b.volume,
                LAG(b.date) OVER w AS prev_date, LAG(b.close) OVER w AS prev_close, LAG(b.adj_close) OVER w AS prev_adj
         FROM {t.ref(rh.TABLE_STOCK_BARS, 'b')} JOIN acc ON acc.symbol = b.symbol AND acc.f.fetch_id = b.fetch_id
+        JOIN cal ON cal.date = b.date
         WHERE b.close > 0 AND b.volume > 0 AND b.symbol IN (SELECT symbol FROM evs)
         WINDOW w AS (PARTITION BY b.symbol, b.fetch_id ORDER BY b.date))
 SELECT DISTINCT ser.symbol, CAST(ser.date AS STRING) AS date, ser.close, ser.adj_close, ser.volume,
@@ -806,22 +832,21 @@ ORDER BY symbol, date"""
 def sql_event_evidence(t: rr.Tables) -> str:
     """Per accepted event, its EVIDENCE_SESSIONS valid observations before its date and from it, on the code's complete
     series of the accepted fetch and on exchange sessions only: the counts, the two middle volumes of each full side
-    (their mean is the median of an even count) and the first and last date read."""
+    (their mean is the median of an even count) and the first and last date read. Every event has its row; one without
+    a bar has zero counts."""
     k = EVIDENCE_SESSIONS
     def mid(side: str, o: int) -> str:
         return f"IF({side}.n = {k}, {side}.v[OFFSET({o})], NULL)"
-    return f"""WITH {_cov_cte(t)}, {ri._calendar_cte(t)},
-cal AS (SELECT fb.date FROM {t.ref(rh.TABLE_FUND_BARS, 'fb')} JOIN a ON fb.fetch_id = a.fetch_id
-        WHERE fb.symbol = 'SPY.US' AND fb.close > 0),
+    return f"""WITH {_cov_cte(t)}, {_session_cte(t)},
 ser AS (SELECT b.symbol, b.date, b.volume, ROW_NUMBER() OVER (PARTITION BY b.symbol ORDER BY b.date) AS n
         FROM {t.ref(rh.TABLE_STOCK_BARS, 'b')} JOIN acc ON acc.symbol = b.symbol AND acc.f.fetch_id = b.fetch_id
         JOIN cal ON cal.date = b.date
         WHERE b.close > 0 AND b.volume > 0 AND b.symbol IN (SELECT symbol FROM evs)),
 ed AS (SELECT DISTINCT symbol, date FROM evs),
-first_ AS (SELECT ed.symbol, ed.date, COUNTIF(ser.date < ed.date) AS nb FROM ed JOIN ser ON ser.symbol = ed.symbol
-           GROUP BY ed.symbol, ed.date),
-w AS (SELECT first_.symbol, first_.date AS event, ser.date, ser.volume, ser.n <= first_.nb AS pre
-      FROM first_ JOIN ser ON ser.symbol = first_.symbol AND ser.n BETWEEN first_.nb - {k - 1} AND first_.nb + {k}),
+nth AS (SELECT ed.symbol, ed.date, COUNTIF(ser.date < ed.date) AS nb FROM ed LEFT JOIN ser ON ser.symbol = ed.symbol
+        GROUP BY ed.symbol, ed.date),
+w AS (SELECT nth.symbol, nth.date AS event, ser.date, ser.volume, ser.n <= nth.nb AS pre
+      FROM nth LEFT JOIN ser ON ser.symbol = nth.symbol AND ser.n BETWEEN nth.nb - {k - 1} AND nth.nb + {k}),
 g AS (SELECT symbol, event, MIN(date) AS d0, MAX(date) AS d1,
              STRUCT(COUNTIF(pre) AS n, ARRAY_AGG(IF(pre, volume, NULL) IGNORE NULLS ORDER BY volume) AS v) AS b4,
              STRUCT(COUNTIF(NOT pre) AS n, ARRAY_AGG(IF(pre, NULL, volume) IGNORE NULLS ORDER BY volume) AS v) AS af
@@ -1151,8 +1176,7 @@ def check_episodes(eps: Sequence[Dict[str, Any]], bound: Dict[str, Any]) -> Tupl
 
 
 def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]],
-           forms_override: Optional[Sequence[str]] = None, verified: Optional[Dict[str, Set[str]]] = None) -> Dict[str, Any]:
-    verified = verified or {}
+           forms_override: Optional[Sequence[str]] = None, verified: Sequence[Dict[str, str]] = ()) -> Dict[str, Any]:
     run, list_id = bound["identity"]["run"], bound["list_id"]
     tier_of, label_of, quarantined, codes_of = check_episodes(query(sql_episodes(t, run, list_id)), bound)
     cov_rows = query(sql_coverage(t))
@@ -1160,6 +1184,7 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     if len(coverage) != len(cov_rows):
         raise Stop("a code has two coverage rows")
     bars_day = {str(r["symbol"]): str(r["bars_day"]) for r in cov_rows}
+    bars_fetch = {str(r["symbol"]): str(r["bars_fetch"]) for r in cov_rows}
     fetch_of = {str(r["symbol"]): str(r["split_fetch"]) for r in cov_rows if coverage[str(r["symbol"])] == "complete"}
     receipts = {str(r["split_fetch"]): {"status": r.get("r_status"), "part": r.get("r_part"), "key": r.get("r_key"),
                                         "http": r.get("r_http"), "rows": r.get("r_rows"), "pages": r.get("r_pages"),
@@ -1193,19 +1218,26 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     if events:
         for r in query(sql_event_evidence(t)):
             key = (str(r["symbol"]), str(r["event"])[:10])
-            if key in seen or key[0] not in events:
-                raise Stop("an event's evidence is read twice or belongs to no accepted event")
+            if key in seen:
+                raise Stop("an event's evidence is read twice")
             seen[key] = r
+    if set(seen) != {(sym, str(e["date"])[:10]) for sym, evs in events.items() for e in evs}:
+        raise Stop("the evidence does not hold exactly the accepted events")          # a missing or a foreign key (1.2.0)
     sessions = [str(r["date"]) for r in query(ri.sql_sessions(t))]
     if len(sessions) != int(bound["calendar"]["n"]) or ri.sessions_digest(sessions) != bound["calendar"]["digest"]:
         raise Stop("the exchange calendar read is not the bound one")
     ri.check_calendar(sessions, None)
+    # every code's coverage with its two fetches, an empty list apart from a missing one (ChatGPT, on 001286ed: X3)
+    cov_digest = sha_text("\n".join(sorted(f"{s} {bars_fetch[s]} {bars_day[s]} {fetch_of.get(s, '-')} {coverage[s]} "
+                                           f"{len(events.get(s, []))}" for s in coverage)))
     plans: Dict[str, Dict[str, Any]] = {}
     split_rows: List[Dict[str, Any]] = []
     for sym, cov in coverage.items():
         evs = [dict(e, raw_ok=sym in raw_good) for e in events.get(sym, [])]
         confirmed = confirmed_dates(rows.get(sym, []), evs, sessions)
-        plans[sym] = plan_code(evs, cov, bars_day[sym], confirmed, verified.get(sym, ()))
+        plans[sym] = plan_code(evs, cov, bars_day[sym], confirmed,
+                               verified_dates([v for v in verified if v["symbol"] == sym], evs, bars_fetch[sym],
+                                              fetch_of.get(sym, "")))
         days = [str(e["date"])[:10] for e in evs]
         for e in evs:
             d = str(e["date"])[:10]
@@ -1214,7 +1246,7 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
                                "ratio": frac_text(r) if r is not None else None, "coverage": cov,
                                "treatment": plans[sym]["treatments"].get(d, "unreadable"), "price_match": d in confirmed,
                                "bars_day": bars_day[sym], "diagnostic": volume_diagnostic(rows.get(sym, []), d, r),
-                               "evidence": event_evidence(seen.get((sym, d)), d, days)})
+                               "evidence": event_evidence(seen[(sym, d)], d, days)})
     forms = list(forms_override) if forms_override is not None else formations(sessions)
     if not forms or any(f not in sessions for f in forms) or len(set(forms)) != len(forms):
         raise Stop("the formation dates are not distinct exchange sessions")
@@ -1295,7 +1327,7 @@ def decide(t: rr.Tables, bound: Dict[str, Any], query: Callable[[str], List[Dict
     calendar = calendar_coverage(sessions, forms)
     return {"plans": plans, "split_rows": split_rows, "formations": out_f, "coverage": coverage,
             "quarantined": len(quarantined), "raw_mismatch": raw_mismatch, "forms": list(forms),
-            "raw_receipts": {"n": len(raw_rows), "digest": raw_digest}, "calendar": calendar,
+            "coverage_digest": cov_digest, "raw_receipts": {"n": len(raw_rows), "digest": raw_digest}, "calendar": calendar,
             "range_ok": all(calendar.values())}
 
 
@@ -1408,7 +1440,7 @@ def make_report(res: Dict[str, Any], bound: Dict[str, Any]) -> Dict[str, Any]:
                    "evidence": {"full": sum(1 for s in res["split_rows"] if s["evidence"]["log_change"] is not None),
                                 "isolated": sum(1 for s in res["split_rows"] if s["evidence"]["isolated"])}},
         "quarantined_securities": res["quarantined"],
-        "raw_receipts": res.get("raw_receipts"),
+        "raw_receipts": res.get("raw_receipts"), "coverage_sha256": res.get("coverage_digest"),
         "formations": len(set(dates)),
         "universes": {u: {"formations": len(xs), "clear": sum(1 for x in xs if x["clear"]),
                           "with_contenders": sum(1 for x in xs if x["contenders"]),
