@@ -1019,6 +1019,86 @@ def test_b6_a_day_without_trading_shows_no_split(when):
     assert (r["state"], r["source"]) == ("closed", "bulk") and r["gross"] == pytest.approx(0.01) and ranked(r, 0.01) == 0
 
 
+def percentile(r, value):
+    """Beside two peers that never change, 0.00005 points under and over 5 %."""
+    pr.universe_rank([r], {r["formation"]: {"ZQ1.US": value, "ZQ2.US": 0.0499995, "ZQ3.US": 0.0500005}})
+    return r.get("universe_percentile")
+
+
+def test_b6_split_proofs_are_undone_in_the_order_they_were_given():
+    """ChatGPT's P1-1 on 010bdb32: 100, read as 50 and then as 49.90, both shown by 14 December, which had no trading. The
+    entry went back to 50 and an exit at 51 was booked as +2 %. It goes back to 100, and nothing prices the exit."""
+    _r, old = after({}, D1, deep=series("ZQ1.US", {D0: 100.0, D1: 100.0}))
+    for px in (50.0, 49.9):
+        r, old = after(old, D1, deep=series("ZQ1.US", {D0: px, D1: px}))
+        assert r["entry_px"] == px
+    assert [f for f in r["flags"] if f.startswith("split_")] == ["split_deep_1_2026-12-14_100.0", "split_deep_2_2026-12-14_50.0"]
+    for _n in range(2):
+        r, old = after(old, LAST, deep=series("ZQ1.US", {D0: 49.9, D1: 49.9, D3: 51.0}), bulk=no_trade(D1))
+        assert (r["state"], r["entry_px"], r.get("gross")) == ("exit_unpriced", 100.0, None) and "price_conflict" in r["flags"]
+
+
+def test_b6_only_the_proofs_from_the_halted_one_on_are_undone():
+    """100 is 50 by 14 December's word and 25 by 15 December's. The second proof falls: 50 is the entry again."""
+    _r, old = after({}, D1, deep=series("ZQ1.US", {D0: 100.0, D1: 100.0}))
+    _r, old = after(old, D2, deep=series("ZQ1.US", {D0: 50.0, D1: 50.0, D2: 50.0}))
+    r, old = after(old, D2, deep=series("ZQ1.US", {D0: 25.0, D1: 25.0, D2: 25.0}))
+    assert r["entry_px"] == 25.0 and [f for f in r["flags"] if f.startswith("split_")] == ["split_deep_1_2026-12-14_100.0", "split_deep_2_2026-12-15_50.0"]
+    for e in (25.0, 50.0, 49.9):                                        # that source's basis is not known any more, whatever it gives
+        r, old = after(old, LAST, deep=series("ZQ1.US", {D0: e, D1: e, D2: e, D3: e * 1.04}), bulk=no_trade(D2))
+        assert (r["state"], r["entry_px"], r.get("gross")) == ("exit_unpriced", 50.0, None) and "out_deep" in r["flags"]
+
+
+@pytest.mark.parametrize("middle", [True, False])
+def test_b6_a_source_that_loses_its_last_days_keeps_the_record_of_them(middle):
+    """ChatGPT's P1-2 on 010bdb32: 100 / 100 / 101, then the source ends a day earlier while another one gives the mark, then
+    it reads 105 / 105 / 101. The middle reading took the place of the first and made a split of the last: -3.81 %."""
+    _r, old = after({}, D2, deep=series("ZQ1.US", {D0: 100.0, D1: 100.0, D2: 101.0}))
+    if middle:
+        r, old = after(old, D2, deep=series("ZQ1.US", {D0: 100.0, D1: 100.0}), bulk=series("ZQ1.US", {D0: 100.0, D1: 100.0, D2: 101.0}))
+        assert r["source"] == "bulk" and "own_deep_100.0_2026-12-15_c_101.0_0.010000000000000009" in r["flags"]
+    for _n in range(2):
+        r, old = after(old, LAST, deep=series("ZQ1.US", {D0: 105.0, D1: 105.0, D2: 101.0, D3: 101.0}))
+        assert (r["state"], r["entry_px"], r.get("gross")) == ("exit_unpriced", 100.0, None) and "price_conflict" in r["flags"]
+
+
+def test_b6_the_private_record_outlives_the_columns_of_a_closed_outcome():
+    """ChatGPT's P1-3 on 010bdb32: closed at 100 / 105; read as 200 / 210 (one factor, accepted) and then as 200 / 210.0001:
+    held against 100 / 105 that was the same factor again, and the percentile went from 16.67 to 83.33."""
+    seen, old = [], {}
+    for e, x in ((100.0, 105.0), (200.0, 210.0), (200.0, 210.0001), (200.0, 210.0001)):
+        r, old = after(old, LAST, deep=series("ZQ1.US", {D0: e, D3: x}))
+        assert (r["state"], r["entry_px"], r["exit_px"]) == ("closed", 100.0, 105.0)
+        seen.append((percentile(r, x / e - 1), "price_conflict" in r["flags"]))
+    assert seen == [(0.5, False), (0.5, False), (None, True), (None, True)]
+
+
+def test_b6_a_later_dividend_does_not_carry_a_pick_past_its_neighbours():
+    """ChatGPT's P1-4 on 010bdb32: 100 / 105 as traded all along; a later dividend multiplies the adjusted closes by 0.987654,
+    four decimals each. The percentile went from 16.67 to 83.33."""
+    seen, old = [], {}
+    for factor in (1.0, 0.987654, 0.987654, 0.9123457):
+        deep = series("ZQ1.US", {D0: 100.0, D3: 105.0}, factor=factor, digits=4)
+        value = deep.open_at(D3) / deep.open_at(D0) - 1.0
+        r, old = after(old, LAST, deep=deep)
+        near = {"ZQ1.US": value, "ZQ2.US": 0.05 + 1e-7, "ZQ3.US": 0.05 + 2e-7}
+        pr.universe_rank([r], {r["formation"]: near})
+        assert "price_conflict" not in r["flags"] and near["ZQ1.US"] == value
+        seen.append((round(value, 9), r["universe_percentile"], r["universe_excess"]))
+    assert len({v for v, _p, _x in seen}) == 3 and [p for _v, p, _x in seen] == [pytest.approx(1 / 6)] * 4 and len({x for _v, _p, x in seen}) == 1
+
+
+def test_b6_an_unpriced_holding_shows_the_entry_that_its_record_has():
+    """ChatGPT's P2 on 010bdb32: the split is undone after the holding had become exit_unpriced: private 100, public 50."""
+    _r, old = after({}, D1, deep=series("ZQ1.US", {D0: 100.0, D1: 100.0}))
+    r, old = after(old, LAST, deep=series("ZQ1.US", {D0: 50.0, D1: 50.0}))
+    assert (r["state"], r["entry_px"]) == ("exit_unpriced", 50.0)
+    for deep in (series("ZQ1.US", {D0: 50.0, D1: 50.0}), None):
+        r, old = after(old, LAST, deep=deep, bulk=no_trade(D1))
+        assert (r["state"], r["entry_px"]) == ("exit_unpriced", 100.0) and "price_conflict" in r["flags"]
+        assert not any(f.startswith("own_") for f in r["flags"]) and pr.own_of(r, r["flags"])["deep"][0] == 100.0
+
+
 @pytest.mark.parametrize("was,now,priced", [(16.25, 16.90, False), (10.75, 10.32, False), (100.0, 104.0, False), (100.0, 96.0, False),
                                             (16.25, 16.89, True), (100.0, 103.99, True)])
 def test_b6_four_per_cent_itself_is_on_the_doubtful_side(was, now, priced):
@@ -1055,7 +1135,7 @@ def history(seed, seen):
     days, labels, weeks = sorted(DONE), ("2026-11-20", "2026-12-04", "2026-12-18", "2026-12-24"), FORMS[:14]
     first = {d: (round(100 + dice.gauss(0, 3), 2), round(100 + dice.gauss(0, 3), 2)) for d in days}
     src = {n: {d: first[d] for d in days if dice.random() > 0.05} for n in pr.SOURCES}
-    halts, have, stored_, decided, peers, ranks = {n: set() for n in src}, {}, {}, [], {}, {}
+    halts, have, stored_, decided, peers, ranks, paid = {n: set() for n in src}, {}, {}, [], {}, {}, {}
     lasts = sorted(dice.sample(days, 5))
     for k, last in enumerate(lasts + lasts[-1:] * 2):
         if k < 6:
@@ -1070,7 +1150,8 @@ def history(seed, seen):
                 elif x < 0.28:
                     halts[n].add(day)
             have = {n: dice.random() > 0.35 for n in src}
-        b = {n: {"ZQ1.US": pr.Bars([{"date": d, "open": o, "close": c, "adj_close": c, "volume": 0.0 if d in halts[n] else 9.0}
+            paid = {n: dice.choice([1.0, paid[n] if k else 1.0, 0.987654, 0.9123457]) for n in src}      # later dividends
+        b = {n: {"ZQ1.US": pr.Bars([{"date": d, "open": o, "close": c, "adj_close": round(c * paid[n], 4), "volume": 0.0 if d in halts[n] else 9.0}
                                     for d, (o, c) in src[n].items() if d <= last])} if have[n] else {} for n in src}
         rows = [{"formation": f, "entry": e, "status": "final", "origin": "replay", "names": [("ZQ1.US", "GM")] if f in labels else [],
                  "new": 0, "reselected": 0, "blocked": 0, "flags": []} for f, e in weeks if f < last]
@@ -1098,6 +1179,9 @@ def test_b6_random_histories_never_break_what_was_recorded():
             assert set(was) <= set(now), seed                                        # no episode leaves the ledger
             assert not [e for e in now.values() if e["formation"] in decided and e["episode_id"] not in was], seed      # none is made later
             assert all(len(x["names"]) == x["new"] + x["reselected"] + x["blocked"] for x in rows), seed
+            for e in now.values():                                                   # what is shown is what is kept
+                if e["state"].endswith("_unpriced") and e["entry_px"] is not None:
+                    assert pr.own_of(e, pr._flags(e["flags"]))[e["source"]][0] == e["entry_px"], seed
             for i, o in was.items():
                 n, before, after_ = now[i], pr._flags(o["flags"]), pr._flags(now[i]["flags"])
                 assert "price_conflict" not in before or "price_conflict" in after_, seed      # a conflict never heals
@@ -1114,6 +1198,55 @@ def test_b6_random_histories_never_break_what_was_recorded():
                 assert plain(was) == plain(now), seed
     assert {"open", "closed", "open_unpriced", "exit_unpriced", "unfilled", "contradicted", "withdrawn", "no_bars",
             "2 sources ranked it"} <= seen
+
+
+def test_b6_random_corrections_beside_a_plain_record_of_them():
+    """The same question put another way: three sources are cut short, rescaled, corrected and halted at random; beside the
+    ledger runs a plain list of the prices that each source gave at its last recorded end. An entry and an end that no longer
+    move by one factor are a conflict, and a closed outcome keeps its figure unless its own proof has fallen."""
+    days = [d for d in sorted(DONE) if d >= D0]
+    kinds = set()
+    for seed in range(1500):
+        dice, old, prior = random.Random(seed), {}, None
+        base = {d: round(100 + dice.gauss(0, 3), 2) for d in days}
+        src = {n: {d: base[d] for d in days if dice.random() > 0.03} for n in pr.SOURCES}
+        halts, plain = {n: set() for n in src}, {n: None for n in src}
+        for last in sorted(dice.sample(days, 4)) + [LAST] * 3:
+            now = {}
+            for n, px in src.items():
+                x, day = dice.random(), dice.choice(days + [D0, D3] * 4)
+                if x < 0.10 and day in px:
+                    px[day] *= dice.choice([1.0000002, 1.0005, 1.02, 1.05, 0.5])
+                elif x < 0.22:
+                    f = dice.choice([0.5, 0.25, 1.1, 0.998, 2.0])
+                    px.update({d: c * f for d, c in px.items()})
+                elif x < 0.27:
+                    halts[n].add(day)
+                cut = min(last, dice.choice(days)) if dice.random() < 0.2 else last
+                if dice.random() > 0.25:
+                    now[n] = pr.Bars([{"date": d, "open": c, "close": c, "adj_close": c, "volume": 0.0 if d in halts[n] else 9.0}
+                                      for d, c in px.items() if d <= cut])
+            r = one()
+            pr.make_resolver(*({"ZQ1.US": now[n]} if n in now else {} for n in pr.SOURCES[:2]), last, FORMS, old,
+                             bulk={"ZQ1.US": now["bulk"]} if "bulk" in now else None)(r)
+            old = {r["episode_id"]: pr.episode_rows([r], "pr-20261222T000000Z-00000000")[0]}
+            quiet_days = {f.split("_")[-1] for f in r["flags"] if f.startswith("halt_day_stock_")}
+            for n, b in now.items():
+                if r["state"] not in pr.HOLDING or D0 not in b.raw_opens:
+                    continue
+                if plain[n] and plain[n][1] not in quiet_days and plain[n][1] in b.raw_closes:
+                    e, end, end_px = plain[n]
+                    if abs((b.raw_opens[D0] / e) / (b.raw_closes[end] / end_px) - 1.0) > 1e-5:
+                        assert "price_conflict" in r["flags"], (seed, n)
+                        kinds.add("conflict")
+                usable = [d for d in b.raw_closes if D0 <= d <= min(last, D3) and d not in quiet_days]
+                if usable and (last < D3 or max(usable) == D3) and (plain[n] is None or max(usable) > plain[n][1]):
+                    plain[n] = (b.raw_opens[D0], max(usable), b.raw_closes[max(usable)])
+            if prior and prior["state"] == "closed" and r["state"] == "closed" and r["gross"] != prior["gross"]:
+                assert f"out_{prior['source']}" in r["flags"] and r["source"] != prior["source"] and "price_conflict" in r["flags"], seed
+                kinds.add("another source")
+            prior = dict(r)
+    assert kinds == {"conflict", "another source"}
 
 
 # B7
