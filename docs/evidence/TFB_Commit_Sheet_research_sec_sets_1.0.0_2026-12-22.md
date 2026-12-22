@@ -15,18 +15,26 @@ Date: 22 Dec 2026. The owner asked on 22 Dec at 10:20 that the system choose by 
 
 | Source | Files | What it is for |
 |---|---|---|
-| Financial Statement Data Sets | 71 quarters from 2009 | the filings, the registry's items, and the balance sheet and cash flow statement line by line |
+| Financial Statement Data Sets | 71 quarters from 2009 | the filings; the registry's items; the balance sheet, the cash flow statement and, of an annual report, the statement of equity; what the SEC says of each tag |
 | Insider Transactions Data Sets | 72 quarters from the end of 2008 | the issuer's number and symbol on dated Forms 3, 4 and 5 |
-| Bulk filing histories | one file, once | acceptance times, and the forms that begin and end a listing |
+| Bulk filing histories | one file, once | acceptance times, covers (10-K, 10-Q, 8-K), and the forms that begin and end a listing |
 
-- A file counts whole or not at all: the server's length, every member's checksum, the needed columns by name, one of the two registered schemas. Its row in `research_sec_files` is written last; rows without it are never read.
+- A file counts whole or not at all: the server's length, no member twice, every member's checksum, the documented columns, keys that are there once. Its row in `research_sec_files` is written last; rows without it are never read.
+- Of a statement, each line is kept with its taxonomy and sign, and beside the lines every value of their tags with date, quarters, unit and segment. No value is chosen here.
+- The bulk file is read only when all 143 quarterly files are recorded. It carries the digest of those files and of the issuers that they name. Every history must be whole: its own number, all its parts with as many filings as it says, no accession twice.
+- Before a recorded file is relied on, the run checks that it is recorded once, with this registry and this parser, and counts its rows again. An answer of BigQuery other than yes or no stops the run.
+- A file that does not pass is named with its cause, and the run goes on to the next one and ends as failed. A refusal by the SEC ends the run at once.
 - A recorded quarter is not fetched again. `--again` says whether its bytes are still the same, and stops when they are not.
+- What cannot be read is kept as filed and counted: an owner without a number, a date that no calendar has.
+- Acceptance times are kept as printed. Some of the older ones are New York's although they end in Z. The audit settles what depends on it by the filing's own header.
 - The field `prevrpt` (whether a filing was amended later) is not kept.
 - The log holds counts, quarters and digests only.
 
 **Gate.** Off. It runs by hand, and only after the owner sets the repository Variable `TFB_PUBLISHED_RULES_COVERAGE=on`. Nothing live reads any of it.
 
-**Checks.** `tests/test_research_sec_sets.py`: 32, offline, on invented companies: what is kept and what is not, eight ways in which a file is broken, refusals, another schema, a file that changed, a filing history without one of its parts. `tests/test_published_rules_coverage_registry.py`: 5. The reader took 12 seconds and 500 MB for a made-up quarter of 3.1 million facts.
+**Checks.** `tests/test_research_sec_sets.py`: 50, offline, on invented companies. `tests/test_published_rules_coverage_registry.py`: 5. The reader took 23 seconds and 1.5 GB for a made-up quarter of 2.7 million facts.
+
+**ChatGPT's review of 6f72ccfc (HOLD, six findings and two smaller ones).** Each has its case as a test: the empty first quarter of 2009 as the SEC documents it; the bulk file before all quarters; a failed answer read as "no table", a file recorded twice, rows that do not add up; a renamed column, a broken or doubled member, a history with fewer filings than it says; a statement value that depended on the order of the file; 8-K covers, filers that only their history names, an owner without a readable number; a dry run of everything; the limit after a missing quarter.
 
 **Not here:** the audit that counts coverage. It is the next part, on the same registry.
 

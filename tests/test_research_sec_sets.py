@@ -1,5 +1,6 @@
 """scripts/research_sec_sets.py 1.0.0 - the SEC's quarterly files, whole or not at all. Offline: the files are made here, the
-SEC's server and BigQuery are stood in for. Companies and symbols are invented."""
+SEC's server and BigQuery are stood in for. Companies and symbols are invented. "P1-3" is a finding of ChatGPT's review of
+6f72ccfc (22 Dec 2026)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -9,6 +10,7 @@ import json
 import sys
 import urllib.error
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -22,10 +24,7 @@ import capture_safety as cs  # noqa: E402
 import research_sec_sets as x  # noqa: E402
 
 NOW = dt.datetime(2026, 12, 23, 9, 0, tzinfo=dt.timezone.utc)
-SUB = ("adsh cik name sic countryba stprba cityba zipba bas1 bas2 baph countryma stprma cityma zipma mas1 mas2 countryinc stprinc ein former changed afs wksi "
-       "fye form period fy fp filed accepted prevrpt detail instance nciks aciks").split()
-NUM = "adsh tag version ddate qtrs uom segments coreg value footnote".split()
-PRE = "adsh report line stmt inpth rfile tag version plabel negating".split()
+SUB, NUM, PRE, TAG = (x.FSDS_SCHEMA[f"{n}.txt"] for n in ("sub", "num", "pre", "tag"))
 FORM = ("ACCESSION_NUMBER FILING_DATE PERIOD_OF_REPORT DATE_OF_ORIG_SUB NO_SECURITIES_OWNED NOT_SUBJECT_SEC16 FORM3_HOLDINGS_REPORTED FORM4_TRANS_REPORTED "
         "DOCUMENT_TYPE ISSUERCIK ISSUERNAME ISSUERTRADINGSYMBOL REMARKS").split()
 A, B, C = "0000900001-12-000001", "0000900002-12-000002", "0000900003-12-000003"
@@ -54,20 +53,33 @@ def fsds(**over):
            fact(A, "CommonStockSharesOutstanding", "60.0000", uom="shares", segments="ClassOfStock=CommonClassA;"),
            fact(A, "CommonStockSharesOutstanding", "3.0000", uom="shares", segments="ClassOfStock=CommonClassA;Scenario=Restated;"),
            fact(A, "LongTermDebtNoncurrent", "0.0000"), fact(A, "PaymentsOfDividendsCommonStock", "12.0000", qtrs=4), fact(A, "PaymentsOfDividendsCommonStock", "3.0000", qtrs=1),
-           fact(A, "Goodwill", "44.0000"), fact(B, "Assets", "77.0000"), fact(C, "Assets", "", "20120331")]
-    pre = [{"adsh": A, "report": 2, "line": 2, "stmt": "BS", "inpth": 0, "tag": "LongTermDebtNoncurrent", "version": GAAP, "plabel": "Long-term debt"},
+           fact(A, "Goodwill", "100.0000"), fact(A, "Goodwill", "88.0000", uom="EUR"), fact(A, "Goodwill", "1.0000", segments="Segments=Chips;"),
+           fact(A, "OwnLoanLine", "6.0000", version=A), fact(A, "SharesOutstanding", "60.0000", uom="shares", segments="EquityComponents=CommonStock;"),
+           fact(A, "SharesOutstanding", "50.0000", "20101231", uom="shares", segments="EquityComponents=CommonStock;"),
+           fact(A, "StockIssuedDuringPeriodSharesNewIssues", "10.0000", qtrs=4, uom="shares", segments="ClassOfStock=CommonClassA;EquityComponents=CommonStock;"),
+           fact(A, "StockIssuedDuringPeriodSharesNewIssues", "9.0000", qtrs=4, uom="shares", segments="EquityComponents=CommonStock;Scenario=Restated;"),
+           fact(A, "ProfitLoss", "33.0000", qtrs=4, segments="EquityComponents=RetainedEarnings;"), fact(A, "OtherEquityLine", "2.0000", qtrs=4),
+           fact(C, "SharesOutstanding", "8.0000", "20120331", uom="shares"), fact(B, "Assets", "77.0000"), fact(C, "Assets", "", "20120331")]
+    num = list(reversed(num)) if over.get("reversed") else num
+    pre = [{"adsh": A, "report": 2, "line": 4, "stmt": "BS", "inpth": 0, "tag": "Goodwill", "version": GAAP, "plabel": "Goodwill"},
+           *({"adsh": A, "report": 7, "line": n, "stmt": "EQ", "inpth": 0, "tag": t, "version": GAAP, "plabel": t} for n, t in
+             enumerate(("SharesOutstanding", "StockIssuedDuringPeriodSharesNewIssues", "ProfitLoss", "OtherEquityLine"), 1)),
+           {"adsh": C, "report": 5, "line": 1, "stmt": "EQ", "inpth": 0, "tag": "SharesOutstanding", "version": GAAP, "plabel": "Shares"},
+           {"adsh": A, "report": 2, "line": 2, "stmt": "BS", "inpth": 0, "tag": "LongTermDebtNoncurrent", "version": GAAP, "plabel": "Long-term debt"},
            {"adsh": A, "report": 2, "line": 1, "stmt": "BS", "inpth": 0, "tag": "Assets", "version": GAAP, "plabel": "Total assets"},
            {"adsh": A, "report": 2, "line": 3, "stmt": "BS", "inpth": 1, "tag": "OwnLoanLine", "version": A, "plabel": "Loan of the founder"},
-           {"adsh": A, "report": 6, "line": 1, "stmt": "CF", "inpth": 0, "tag": "PaymentsOfDividendsCommonStock", "version": GAAP, "plabel": "Dividends paid"},
+           {"adsh": A, "report": 6, "line": 1, "stmt": "CF", "inpth": 0, "tag": "PaymentsOfDividendsCommonStock", "version": GAAP, "plabel": "Dividends paid", "negating": 1},
            {"adsh": A, "report": 4, "line": 1, "stmt": "IS", "inpth": 0, "tag": "Revenues", "version": GAAP, "plabel": "Net sales"},
            {"adsh": B, "report": 2, "line": 1, "stmt": "BS", "inpth": 0, "tag": "Assets", "version": GAAP, "plabel": "Total assets"}]
-    return packed({"sub.txt": over.get("sub") or tab(SUB, sub), "num.txt": over.get("num") or tab(NUM, num), "pre.txt": over.get("pre") or tab(PRE, pre), "readme.htm": "x"})
+    tag = [{"tag": t, "version": GAAP, "custom": 0, "abstract": 0, "datatype": "monetary", "iord": "I", "crdr": "D", "tlabel": t, "doc": "long"}
+           for t in ("Assets", "Goodwill", "LongTermDebtNoncurrent", "NeverUsed")] + [{"tag": "OwnLoanLine", "version": A, "custom": 1, "abstract": 0, "datatype": "monetary", "iord": "I", "crdr": "C"}]
+    return packed({"tag.txt": over.get("tag") or tab(TAG, tag), "sub.txt": over.get("sub") or tab(SUB, sub), "num.txt": over.get("num") or tab(NUM, num), "pre.txt": over.get("pre") or tab(PRE, pre), "readme.htm": "x"})
 
 
-def form345(head=FORM, **k):
+def form345(head=FORM, more=(), owned=None):
     rows = [{"ACCESSION_NUMBER": "0000900009-12-000001", "FILING_DATE": "29-FEB-2012", "DOCUMENT_TYPE": "4", "ISSUERCIK": "0000900001", "ISSUERNAME": "ZQ ONE INC", "ISSUERTRADINGSYMBOL": " zqa "},
-            {"ACCESSION_NUMBER": "0000900009-12-000002", "FILING_DATE": "01-MAR-2012", "DOCUMENT_TYPE": "3/A", "ISSUERCIK": "0000900003", "ISSUERNAME": "ZQ THREE CO", "DATE_OF_ORIG_SUB": "15-FEB-2012"}]
-    owners = [{"ACCESSION_NUMBER": "0000900009-12-000001", "RPTOWNERCIK": o} for o in ("0000910002", "0000910001")]
+            {"ACCESSION_NUMBER": "0000900009-12-000002", "FILING_DATE": "01-MAR-2012", "DOCUMENT_TYPE": "3/A", "ISSUERCIK": "0000900003", "ISSUERNAME": "ZQ THREE CO", "DATE_OF_ORIG_SUB": "15-FEB-2012"}, *more]
+    owners = owned or [{"ACCESSION_NUMBER": "0000900009-12-000001", "RPTOWNERCIK": o} for o in ("0000910002", "0000910001")]
     lines = [{"ACCESSION_NUMBER": "0000900009-12-000001", "SECURITY_TITLE": t} for t in ("Class B Common Stock", "Class A Common Stock", "Class A Common Stock")]
     return packed({"SUBMISSION.tsv": tab(head, rows), "REPORTINGOWNER.tsv": tab(["ACCESSION_NUMBER", "RPTOWNERCIK", "RPTOWNERNAME"], owners), "NONDERIV_TRANS.tsv": tab(["ACCESSION_NUMBER", "NONDERIV_TRANS_SK", "SECURITY_TITLE"], lines[:2]),
                    "NONDERIV_HOLDING.tsv": tab(["ACCESSION_NUMBER", "NONDERIV_HOLDING_SK", "SECURITY_TITLE"], lines[2:])})
@@ -100,7 +112,9 @@ def lake(monkeypatch):
     monkeypatch.setenv("TFB_PUBLISHED_RULES_COVERAGE", "on")
     monkeypatch.setenv("TFB_SEC_USER_AGENT", "Zq Research zq@example.com")
     monkeypatch.setattr(asd, "ensure_table", lambda *a, **k: None)
-    monkeypatch.setattr(asd, "table_exists", lambda *a: True)
+    monkeypatch.setattr(cs, "table_present", lambda session, project, dataset, table: table in tables)
+    for name, value in (("FIRST", {"fsds": "2012q1", "form345": "2012q1", "submissions": x.ONCE}), ("LAST", "2012q1")):          # two quarterly files here, not 143
+        monkeypatch.setattr(x, name, value)
 
     def load(session, project, dataset, location, table, day, rows, run_id, schema=None, disposition=None, **k):
         names = {f["name"] for f in schema}
@@ -114,6 +128,13 @@ def lake(monkeypatch):
         done = {r["load_id"] for r in tables.get("research_sec_files", [])}
         if "SELECT DISTINCT CAST(cik" in sql:
             return [{"cik": str(c)} for c in sorted({r["cik"] for t in ("research_sec_filings", "research_sec_symbols") for r in tables.get(t, []) if r["load_id"] in done})]
+        if "COUNT(*)" in sql:
+            n = {}
+            for t, rows in tables.items():
+                assert f"'{t}' AS t" in sql or t == "research_sec_files"
+                for r in rows if t != "research_sec_files" else ():
+                    n[t, r["load_id"]] = n.get((t, r["load_id"]), 0) + 1
+            return [{"t": t, "load_id": i, "n": str(v)} for (t, i), v in n.items()]
         return [dict(r) for r in tables.get("research_sec_files", [])]
     monkeypatch.setattr(cs, "query_all", query)
     return tables
@@ -129,7 +150,10 @@ def test_c1_a_quarter_is_kept_as_filed_and_recorded_last(lake, capsys):
     assert list(lake)[-1] == "research_sec_files" and len(lake["research_sec_files"]) == 1
     row = lake["research_sec_files"][0]
     assert row["sha256"] == hashlib.sha256(body).hexdigest() and row["bytes_n"] == len(body) and row["quarter"] == "2012q1"
-    assert json.loads(row["members"])["sub.txt"] == {"size": len(zipfile.ZipFile(io.BytesIO(body)).read("sub.txt")), "header": "\t".join(SUB), "rows": 3}
+    text = zipfile.ZipFile(io.BytesIO(body)).read("sub.txt")
+    told = json.loads(row["members"])
+    assert told["sub.txt"] == {"size": len(text), "crc": zlib.crc32(text), "header": "\t".join(SUB), "rows": 3} and set(told) == {"sub.txt", "tag.txt", "num.txt", "pre.txt", "readme.htm"}
+    assert json.loads(row["kept"]) == {t: len(v) for t, v in lake.items() if t != "research_sec_files"} and row["parser_version"] == x.PARSER
     assert {r["load_id"] for rows in lake.values() for r in rows} == {row["load_id"]}
     filings = {r["adsh"]: r for r in lake["research_sec_filings"]}
     assert set(filings) == {A, B, C} and filings[A]["sic"] == 3674 and filings[C]["sic"] is None and filings[A]["filed"] == "2012-02-28"
@@ -147,13 +171,39 @@ def test_c2_only_the_registers_facts_of_the_whole_company_are_kept(lake):
                      (C, "Assets", "20120331", 0, None, None)]                            # no guarantor, segment, other tag or 20-F
 
 
-def test_c3_the_two_statements_are_kept_line_by_line(lake):
+def test_c3_the_statements_are_kept_line_by_line_and_no_value_is_chosen(lake):
+    """P1-5: every value of a line's tag, with its unit, date and taxonomy, whatever the order of the file."""
     assert run(Sec({FSDS: fsds()}), "--sets", "fsds", "--write") == 0
-    got = {(r["adsh"], r["stmt"]): (r["lines_n"], json.loads(r["lines"])) for r in lake["research_sec_lines"]}
-    assert set(got) == {(A, "BS"), (A, "CF")}
-    assert got[A, "BS"] == (3, [[1, "Assets", 0, "Total assets", 0, "1000.0000"], [2, "LongTermDebtNoncurrent", 0, "Long-term debt", 0, "0.0000"],
-                                [3, "OwnLoanLine", 1, "Loan of the founder", 1, None]])
-    assert got[A, "CF"][1] == [[1, "PaymentsOfDividendsCommonStock", 0, "Dividends paid", 0, "12.0000"]]      # the year, not its last quarter
+    got = {(r["adsh"], r["stmt"]): (json.loads(r["lines"]), json.loads(r["facts"])) for r in lake["research_sec_lines"]}
+    assert set(got) == {(A, "BS"), (A, "CF"), (A, "EQ")}                                    # the equity of an annual report only
+    assert got[A, "BS"][0] == [[1, "Assets", GAAP, "Total assets", 0, 0], [2, "LongTermDebtNoncurrent", GAAP, "Long-term debt", 0, 0],
+                               [3, "OwnLoanLine", "own", "Loan of the founder", 1, 0], [4, "Goodwill", GAAP, "Goodwill", 0, 0]]
+    end = "20111231"
+    assert got[A, "BS"][1] == [["Assets", GAAP, "20101231", 0, "USD", None, "900.0000"], ["Assets", GAAP, end, 0, "USD", None, "1000.0000"], ["Goodwill", GAAP, end, 0, "EUR", None, "88.0000"],
+                               ["Goodwill", GAAP, end, 0, "USD", None, "100.0000"], ["LongTermDebtNoncurrent", GAAP, end, 0, "USD", None, "0.0000"], ["OwnLoanLine", "own", end, 0, "USD", None, "6.0000"]]
+    assert got[A, "CF"] == ([[1, "PaymentsOfDividendsCommonStock", GAAP, "Dividends paid", 0, 1]],
+                            [["PaymentsOfDividendsCommonStock", GAAP, end, 1, "USD", None, "3.0000"], ["PaymentsOfDividendsCommonStock", GAAP, end, 4, "USD", None, "12.0000"]])
+    # the opening and the closing count of the shares and what was issued between them, by component; no money that the registry does not name
+    assert [v[0:1] + v[2:4] + v[5:] for v in got[A, "EQ"][1]] == [
+        ["ProfitLoss", end, 4, "EquityComponents=RetainedEarnings;", "33.0000"], ["SharesOutstanding", "20101231", 0, "EquityComponents=CommonStock;", "50.0000"],
+        ["SharesOutstanding", end, 0, "EquityComponents=CommonStock;", "60.0000"],
+        ["StockIssuedDuringPeriodSharesNewIssues", end, 4, "ClassOfStock=CommonClassA;EquityComponents=CommonStock;", "10.0000"]]
+    again = {}
+    first = {(r["adsh"], r["stmt"]): (r["lines"], r["facts"]) for r in lake["research_sec_lines"]}
+    lake.clear()
+    assert run(Sec({FSDS: fsds(reversed=True)}), "--sets", "fsds", "--write") == 0
+    again.update({(r["adsh"], r["stmt"]): (r["lines"], r["facts"]) for r in lake["research_sec_lines"]})
+    assert again == first
+    tags = {(r["tag"], r["version"]): (r["custom"], r["iord"], r["crdr"]) for r in lake["research_sec_tags"]}
+    assert tags == {("Assets", GAAP): ("0", "I", "D"), ("Goodwill", GAAP): ("0", "I", "D"), ("LongTermDebtNoncurrent", GAAP): ("0", "I", "D"), ("OwnLoanLine", A): ("1", "I", "C")}
+    assert json.loads(lake["research_sec_files"][0]["members"])["tag.txt"]["not_described"] == 5
+
+
+@pytest.mark.parametrize("name,line,why", [("num", 1, "a value twice under one key"), ("pre", 5, "a line twice in one statement"), ("tag", 1, "a tag twice")])
+def test_c3_a_key_is_there_once(lake, capsys, name, line, why):
+    text = zipfile.ZipFile(io.BytesIO(fsds())).read(f"{name}.txt").decode()
+    assert run(Sec({FSDS: fsds(**{name: text + text.split("\n")[line] + "\n"})}), "--sets", "fsds", "--write") == 1
+    assert why in capsys.readouterr().out and "research_sec_files" not in lake
 
 
 @pytest.mark.parametrize("head,where", [(FORM, OLD), (FORM + ["AFF10B5ONE"], NEW)])
@@ -164,16 +214,28 @@ def test_c4_a_form_names_its_issuer_symbol_and_titles(lake, head, where):
     one, two = lake["research_sec_symbols"]
     assert (one["cik"], one["symbol"], one["filed"], one["form"], json.loads(one["titles"])) == (900001, "zqa", "2012-02-29", "4", ["Class A Common Stock", "Class B Common Stock"])
     assert two["symbol"] is None and two["titles"] == "[]" and two["form"] == "3/A" and two["original"] == "2012-02-15" and two["owners"] == "[]"
-    assert one["original"] is None and one["owners"] == "[910001, 910002]"
+    assert one["original"] is None and one["owners"] == "[910001,910002]" and one["owners_unclear"] == 0
 
 
-@pytest.mark.parametrize("head", [FORM + ["SOMETHING"], FORM[:-1], FORM + ["AFF10B5ONE", "MORE"], [h for h in FORM if h != "ISSUERCIK"] + ["X"], FORM[:-1] + ["ISSUERCIK"]])
+def test_c4_what_a_form_leaves_unclear_is_kept_as_it_is(lake):
+    """P1-6: an owner without a readable number is an owner; an original's date that no calendar has stays as filed."""
+    form = {"ACCESSION_NUMBER": "0000900009-12-000003", "FILING_DATE": "01-MAR-2012", "DOCUMENT_TYPE": "4/A", "ISSUERCIK": "0000900003", "DATE_OF_ORIG_SUB": "31-FEB-2012"}
+    owned = [{"ACCESSION_NUMBER": a, "RPTOWNERCIK": o} for a, o in (("0000900009-12-000003", "0000910001"), ("0000900009-12-000003", "91000I"), ("0000900009-12-000009", "0000910004"))]
+    assert run(Sec({OLD: form345(more=[form], owned=owned)}), "--sets", "form345", "--write") == 0
+    got = lake["research_sec_symbols"][2]
+    assert (got["owners"], got["owners_unclear"], got["original"], got["original_as_filed"]) == ('[910001,"91000I"]', 1, None, "31-FEB-2012")
+    told = json.loads(lake["research_sec_files"][0]["members"])["SUBMISSION.tsv"]
+    assert (told["without_an_owner"], told["rows_of_no_form"]) == (2, 1)
+
+
+@pytest.mark.parametrize("head", [FORM + ["SOMETHING"], FORM[:-1], FORM[:-1] + ["REMARK"], FORM + ["AFF10B5ONE", "MORE"], [h for h in FORM if h != "ISSUERCIK"] + ["X"], FORM[:-1] + ["ISSUERCIK"]])
 def test_c5_another_schema_stops_and_nothing_counts(lake, capsys, head):
     assert run(Sec({OLD: form345(head)}), "--sets", "form345", "--write") == 1
-    assert "research_sec_files" not in lake and "stopped: Stop" in capsys.readouterr().out
+    assert "research_sec_files" not in lake and "neither of the two registered schemas" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("how", ["short", "no length", "in parts", "gzip", "a broken member", "a row with a field too many", "a filing twice", "an empty member"])
+@pytest.mark.parametrize("how", ["short", "no length", "in parts", "gzip", "a broken member", "a row with a field too many", "a filing twice", "an empty member",
+                                 "a broken member that is not read", "a member twice", "another column", "no tags"])
 def test_c6_a_file_counts_whole_or_not_at_all(lake, capsys, how):
     body = fsds()
     if how == "short":
@@ -184,6 +246,20 @@ def test_c6_a_file_counts_whole_or_not_at_all(lake, capsys, how):
         got = lambda: Answer(body, Content_Range="bytes 0-9/99")  # noqa: E731
     elif how == "gzip":
         got = lambda: Answer(body, Content_Encoding="gzip")  # noqa: E731
+    elif how == "a broken member that is not read":                              # P1-4
+        out = io.BytesIO(body)
+        with zipfile.ZipFile(out, "a", zipfile.ZIP_STORED) as z:
+            z.writestr("notes.htm", "plain words")
+        got = out.getvalue().replace(b"plain words", b"other words")
+    elif how == "a member twice":
+        out = io.BytesIO(body)
+        with zipfile.ZipFile(out, "a") as z:
+            z.writestr("other/num.txt", "x")
+        got = out.getvalue()
+    elif how == "another column":
+        got = fsds(tag=tab([h.replace("tlabel", "label") for h in TAG], [{"tag": "Assets", "version": GAAP}]))
+    elif how == "no tags":
+        got = packed({n: zipfile.ZipFile(io.BytesIO(body)).read(n) for n in ("sub.txt", "num.txt", "pre.txt")})
     elif how == "a broken member":
         at = body.index(b"num.txt") + 60
         got = body[:at] + bytes([body[at] ^ 255]) + body[at + 1:]
@@ -195,7 +271,19 @@ def test_c6_a_file_counts_whole_or_not_at_all(lake, capsys, how):
     else:
         got = fsds(num="\t".join(NUM) + "\n")
     assert run(Sec({FSDS: got}), "--sets", "fsds", "--write") == 1
-    assert "research_sec_files" not in lake and "stopped" in capsys.readouterr().out
+    assert "research_sec_files" not in lake and "NOT USED" in capsys.readouterr().out
+
+
+def test_c6_the_first_quarter_of_2009_is_headings_only(lake, monkeypatch, capsys):
+    """P1-1: as the SEC documents it. Another quarter without rows is not used, nor this one with some."""
+    monkeypatch.setattr(x, "NO_ROWS", {("fsds", "2012q1")})
+    heads = {n: "\t".join(x.FSDS_SCHEMA[f"{n}.txt"]) + "\n" for n in ("sub", "num", "pre", "tag")}
+    assert run(Sec({FSDS: fsds()}), "--sets", "fsds", "--write") == 1 and "rows where the SEC documents none" in capsys.readouterr().out
+    lake.clear()
+    assert run(Sec({FSDS: fsds(**heads)}), "--sets", "fsds", "--write") == 0 and "no rows, as documented" in capsys.readouterr().out
+    assert list(lake) == ["research_sec_files"] and run(Sec({}), "--sets", "fsds", "--write") == 0
+    monkeypatch.undo()
+    assert x.NO_ROWS == {("fsds", "2009q1")} and len(x.whole()) == 143
 
 
 @pytest.mark.parametrize("code", [403, 429, 503])
@@ -214,55 +302,102 @@ def test_c8_a_recorded_quarter_is_not_fetched_and_another_file_is_said(lake, cap
     assert run(again, "--sets", "fsds", "--write", "--again") == 0 and len(again.asked) == 1
     assert "the same bytes as recorded" in capsys.readouterr().out
     assert run(Sec({FSDS: fsds(num="\t".join(NUM) + "\n" + "\t".join([A, "Assets", GAAP, "20111231", "0", "USD", "", "", "1", ""]) + "\n")}), "--sets", "fsds", "--write", "--again") == 1
-    assert "is another file than the one recorded" in capsys.readouterr().out and n == {t: len(rows) for t, rows in lake.items()}
+    assert "another file than the one recorded" in capsys.readouterr().out and n == {t: len(rows) for t, rows in lake.items()}
+
+
+@pytest.mark.parametrize("how,why", [("twice", "is recorded twice"), ("registry", "another registry or parser"), ("parser", "another registry or parser"), ("rows", "are not those that were recorded"),
+                                     ("503", "its text is not printed")])
+def test_c8_what_is_recorded_is_proven_before_it_is_relied_on(lake, monkeypatch, capsys, how, why):
+    """P1-3."""
+    assert run(Sec({FSDS: fsds()}), "--sets", "fsds", "--write") == 0
+    row = lake["research_sec_files"][0]
+    if how == "twice":
+        lake["research_sec_files"].append(dict(row))
+    elif how == "registry":
+        row["registry_sha256"] = "0" * 64
+    elif how == "parser":
+        row["parser_version"] = "0"
+    elif how == "rows":
+        lake["research_sec_facts"].append(dict(lake["research_sec_facts"][0]))
+    else:
+        def down(*a):
+            raise RuntimeError("table check: 503")
+        monkeypatch.setattr(cs, "table_present", down)
+    n, sec = {t: len(rows) for t, rows in lake.items()}, Sec({FSDS: fsds()})
+    assert run(sec, "--write") == 1 and why in capsys.readouterr().out and sec.asked == [] and n == {t: len(rows) for t, rows in lake.items()}
 
 
 def test_c9_a_missing_quarter_is_not_silence_and_the_limit_goes_on_next_time(lake, capsys):
-    assert run(Sec({}), "--sets", "fsds", "--write") == 1 and "not there: fsds 2012q1" in capsys.readouterr().out
+    assert run(Sec({}), "--sets", "fsds", "--write") == 1 and "fsds 2012q1: not there" in capsys.readouterr().out
     sec = Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk()})
     assert run(sec, "--limit", "1", "--write") == 0 and "the next run goes on" in capsys.readouterr().out and len(lake["research_sec_files"]) == 1
     assert run(sec, "--limit", "1", "--write") == 0 and [r["set_name"] for r in lake["research_sec_files"]] == ["fsds", "form345"]
+    lake.clear()
+    assert run(Sec({OLD: form345()}), "--limit", "1", "--write") == 1 and lake == {}                      # the limit is no excuse for the missing one
+    assert run(Sec({OLD: form345()}), "--write") == 1 and [r["set_name"] for r in lake["research_sec_files"]] == ["form345"]        # the others go on
+    assert "2 not used; fsds 2012q1: not there; the bulk file waits for 1 of 2" in capsys.readouterr().out
 
 
 def history(cik, rows, files=(), own=True, **over):
     keys = ("accessionNumber", "filingDate", "reportDate", "acceptanceDateTime", "form", "fileNumber", "primaryDocument")
     lists = {**{k: [r[i] for r in rows] for i, k in enumerate(keys)}, **over}
-    return json.dumps({"cik": str(cik), "name": "ZQ NOW INC", "tickers": ["ZQNOW"], "filings": {"recent": lists, "files": [{"name": f} for f in files]}} if own else lists)
+    return json.dumps({"cik": str(cik), "name": "ZQ NOW INC", "tickers": ["ZQNOW"], "filings": {"recent": lists, "files": [{"name": f, "filingCount": n} for f, n in files]}} if own else lists)
 
 
-OF_ONE = [("0000900009-12-000001", "2012-02-29", "", "2012-02-29T21:40:11.000Z", "4", "", "f.xml"), ("0000900001-11-000001", "2011-05-02", "", "2011-05-02T12:00:00.000Z", "8-K", "001-1", "k.htm"),
-          ("0000900077-15-000001", "2015-06-01", "", "2015-06-01T13:00:00.000Z", "25-NSE", "001-1", "p.xml")]
-OLDER = [("0000900001-08-000009", "2008-11-03", "", "2008-11-03T12:00:00.000Z", "8-A12B", "001-1", "a.htm"), ("0000900001-08-000001", "2008-09-30", "", "2008-09-30T12:00:00.000Z", "10-Q", "001-1", "q.htm")]
+def line(adsh, day, form, number="001-1", document="d.htm"):
+    return adsh, day, "", f"{day}T21:40:11.000Z", form, number, document
+
+
+OF_ONE = [line("0000900009-12-000001", "2012-02-29", "4", ""), line("0000900001-11-000001", "2011-05-02", "8-K"), line("0000900001-11-000002", "2011-05-03", "S-8"),
+          line("0000900077-15-000001", "2015-06-01", "25-NSE")]
+OLDER = [line("0000900001-08-000009", "2008-11-03", "8-A12B"), line("0000900001-08-000001", "2008-09-30", "10-Q")]
+PART = "CIK0000900001-submissions-001.json"
 
 
 def bulk(**over):
-    part = "CIK0000900001-submissions-001.json"
-    members = {"CIK0000900001.json": history(900001, OF_ONE, [part]), part: history(900001, OLDER, own=False), "CIK0000900003.json": history(900003, []),
-               "CIK0000999999.json": history(999999, OF_ONE)}
+    members = {"CIK0000900001.json": history(900001, OF_ONE, [(PART, 2)]), PART: history(900001, OLDER, own=False), "CIK0000900003.json": history(900003, []),
+               "CIK0000999997.json": history(999997, [line("0000999997-12-000001", "2012-05-01", "4")]),                             # a person
+               "CIK0000999998.json": history(999998, [line("0000999998-07-000001", "2007-05-01", "10-K"), line("0000999998-12-000001", "2012-05-01", "8-K")]),
+               "CIK0000999999.json": history(999999, [line("0000999999-12-000001", "2012-05-01", "8-K"), line("0000999999-12-000002", "2012-05-02", "8-A12B")]), "note.txt": "x"}
     members.update(over)
     return packed({k: v for k, v in members.items() if v is not None})
 
 
-def test_c12_the_filing_histories_of_the_known_issuers_once(lake, capsys):
+def test_c12_the_filing_histories_once_and_after_every_quarter(lake, capsys):
     sec = Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk()})
-    assert run(sec, "--sets", "submissions", "--write") == 1 and "read after the quarterly sets" in capsys.readouterr().out and sec.asked == []
+    for sets in ("submissions", "fsds,submissions"):                                        # P1-2: one quarterly file is not all of them
+        assert run(sec, "--sets", sets, "--write") == 1 and "of 2 quarterly files" in capsys.readouterr().out and x.BULK not in {u for u, _a in sec.asked}
     assert run(sec, "--write") == 0
-    got = [(r["adsh"], r["cik"], r["form"], r["filed"], r["accepted"][:16], r["file_number"], r["document"]) for r in lake["research_sec_accessions"]]
-    assert sorted(got) == [("0000900001-08-000009", 900001, "8-A12B", "2008-11-03", "2008-11-03T12:00", "001-1", "a.htm"),
-                           ("0000900009-12-000001", 900001, "4", "2012-02-29", "2012-02-29T21:40", None, "f.xml"),
-                           ("0000900077-15-000001", 900001, "25-NSE", "2015-06-01", "2015-06-01T13:00", "001-1", "p.xml")]       # no 8-K, nothing older, no stranger
+    got = [(r["adsh"], r["cik"], r["form"], r["filed"], r["accepted"], r["file_number"], r["named_by"]) for r in lake["research_sec_accessions"]]
+    assert got == [("0000900009-12-000001", 900001, "4", "2012-02-29", "2012-02-29T21:40:11.000Z", None, "sets"), ("0000900001-11-000001", 900001, "8-K", "2011-05-02", "2011-05-02T21:40:11.000Z", "001-1", "sets"),
+                   ("0000900077-15-000001", 900001, "25-NSE", "2015-06-01", "2015-06-01T21:40:11.000Z", "001-1", "sets"), ("0000900001-08-000009", 900001, "8-A12B", "2008-11-03", "2008-11-03T21:40:11.000Z", "001-1", "sets"),
+                   ("0000999999-12-000001", 999999, "8-K", "2012-05-01", "2012-05-01T21:40:11.000Z", "001-1", "history"), ("0000999999-12-000002", 999999, "8-A12B", "2012-05-02", "2012-05-02T21:40:11.000Z", "001-1", "history")]
     row = lake["research_sec_files"][-1]
-    assert (row["set_name"], row["quarter"]) == ("submissions", "once") and json.loads(row["members"])["submissions"] == {"issuers_asked": 3, "issuers_found": 2, "rows": 5}
+    told = json.loads(row["members"])["submissions"]
+    assert (row["set_name"], row["quarter"], told["issuers_asked"], told["issuers_found"], told["others_kept"], told["members"], told["other_members"]) == ("submissions", "once", 3, 2, 1, 7, 1)
+    assert told["issuers_sha256"] == hashlib.sha256(b"900001\n900002\n900003").hexdigest() and len(told["quarterly_sha256"]) == 64
     n = len(sec.asked)
     assert run(sec, "--sets", "submissions", "--write", "--again") == 0 and len(sec.asked) == n                 # the first one stays the one that counts
     assert "ZQNOW" not in json.dumps(lake)
+    row["members"] = row["members"].replace(told["quarterly_sha256"], "0" * 64)
+    assert run(sec, "--write") == 1 and "read for other quarterly files" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("over", [{"CIK0000900001-submissions-001.json": None}, {"CIK0000900001.json": history(900001, OF_ONE)}, {"CIK0000900001.json": history(900002, OF_ONE)},
-                                  {"CIK0000900003.json": history(900003, OF_ONE + OF_ONE[:1])}, {"CIK0000900003.json": history(900003, OF_ONE, form=["4"])}])
-def test_c13_a_filing_history_is_whole_or_stops(lake, over):
+def test_c12_a_dry_run_of_everything_knows_the_issuers_it_has_just_read(lake, capsys):
+    sec = Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk()})
+    assert run(sec) == 0 and lake == {} and "accessions 6, issuers_asked 3, issuers_found 2, others_kept 1" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("over,why", [
+    ({PART: None}, "without one of its parts, or with another 1"), ({"CIK0000900001.json": history(900001, OF_ONE)}, "without one of its parts, or with another 1"),
+    ({"CIK0000900001.json": history(900002, OF_ONE, [(PART, 2)])}, "under another filer's number 1"), ({"CIK0000900003.json": history(900003, OF_ONE + OF_ONE[:1])}, "an accession twice 1"),
+    ({"CIK0000900003.json": history(900003, OF_ONE, form=["4"])}, "lists of different length 1"), ({PART: history(900001, [], own=False)}, "another number of filings than it says 1"),
+    ({"CIK0000900003.json": history(900003, [line("0000900003-12-000001", "2012-02-31", "10-K")]), "CIK0000999999.json": "{8-A12B \"8-A12B"}, "not readable 2"),
+])
+def test_c13_a_filing_history_is_whole_or_the_file_is_not_used(lake, capsys, over, why):
+    """P1-4: what a history says of itself is counted before anything is left out of it."""
     assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**over)}), "--write") == 1
-    assert [r["set_name"] for r in lake["research_sec_files"]] == ["fsds", "form345"]
+    assert [r["set_name"] for r in lake["research_sec_files"]] == ["fsds", "form345"] and why in capsys.readouterr().out
 
 
 def test_c10_off_dry_and_without_a_contact(lake, monkeypatch, capsys):

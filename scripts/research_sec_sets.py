@@ -9,32 +9,46 @@ rules need what a company had reported by a past date. config/research_published
 registers how that is measured before anything is counted. This script only fetches; it judges nothing.
 
 WHAT IT READS (sec.gov, public, one file at a time)
-  fsds     the Financial Statement Data Sets, one ZIP a quarter: sub.txt, num.txt, pre.txt
+  fsds     the Financial Statement Data Sets, one ZIP a quarter: sub.txt, tag.txt, pre.txt, num.txt. The SEC documents 2009 Q1 as
+           column headings without a row; it is read as that and recorded.
   form345  the Insider Transactions Data Sets, one ZIP a quarter: SUBMISSION, REPORTINGOWNER and the two tables of securities
            without derivatives
-  submissions  the bulk file of every filer's filing history, once, after the other two: the acceptance time of the forms that
-           an issuer is proven by, and the forms that begin and end a listing. Its present names, symbols and codes are not read.
+  submissions  the bulk file of every filer's filing history, once, after all quarters of the other two are recorded: the
+           acceptance time of the forms that an issuer is proven by, its covers, and the forms that begin and end a listing. Its
+           present names, symbols and codes are not read.
 The access rules are the SEC's: the declared contact of TFB_SEC_USER_AGENT, a pause between requests, and a stop at the
-first refusal. A file counts only when its length is the one the server named and every member passes its own checksum.
+first refusal. A file counts only when its length is the one the server named, no member is there twice, every member passes
+its own checksum and the tables have the documented columns.
 
 WHAT IT KEEPS (private tables, append only)
-  research_sec_files     one row a file, written last: address, day, size, SHA-256, members, their header lines and row counts,
-                         and the load whose rows belong to it. Rows of a load without this row are never read.
+  research_sec_files     one row a file, written last: address, day, size, SHA-256, every member with its size and checksum, their
+                         header lines and row counts, and the load whose rows belong to it. Rows of a load without this row are
+                         never read. Before a recorded file is relied on, its registry, its parser and its rows are counted again.
   research_sec_filings   every row of sub, the fields that the registry uses
   research_sec_facts     the rows of num for the registry's tags, of the consolidated company; for a share count also those of
                          a class of stock
-  research_sec_lines     the balance sheet and the cash flow statement of each filing as printed, line by line, with the values of
-                         the filing's own period (what a zero by reconciliation rests on)
-  research_sec_symbols   issuer number, symbol, filing day, owners and security titles of each Form 3, 4 and 5
-  research_sec_accessions  form, filing day and acceptance time by accession, of the issuers that the two sets name
+  research_sec_lines     the balance sheet and the cash flow statement of each filing, and the statement of equity of an annual one,
+                         as printed, line by line with its sign; and beside them every value of their tags with its whole key:
+                         taxonomy, date, quarters, unit, segment. No value is chosen here. Of the statement of equity: the share
+                         counts and the registry's tags, whole and by component.
+  research_sec_tags      what the SEC says of each tag kept above: standard or the filer's own, point in time or duration, debit or
+                         credit
+  research_sec_symbols   issuer number, symbol, filing day, owners and security titles of each Form 3, 4 and 5; what cannot be read is
+                         kept as filed and counted
+  research_sec_accessions  form, filing day, acceptance time as printed, file number and first document by accession: of the issuers
+                         that the two sets name, and of every other filer with a report or a listing form (named_by "history")
 A quarter that is already there is not fetched again; --again fetches it and says whether the bytes are the same. The bulk file
-changes every night: the one that was recorded first stays the one that counts.
+changes every night: the one that was recorded first stays the one that counts, bound to the quarters and the issuers it was
+read for. A file that does not pass is left out and named, and the run goes on to the next; it then ends with 1.
+
+ACCEPTANCE TIME. The bulk file's times end in Z, and some of the older ones are New York's all the same. They are kept as
+printed. The audit settles what depends on it by the filing's own header, and never here.
 
 The log holds counts, quarters and digests only: no company, no symbol, no value.
 GATE: TFB_PUBLISHED_RULES_COVERAGE must be on (the owner's repository Variable; off by default). Nothing live reads any of this.
 
 CLI: [--sets fsds,form345,submissions] [--from 2009q1] [--to 2026q3] [--limit N] [--again] [--write]
-Exit: 0 done or off, 1 stopped, 2 configuration missing.
+Exit: 0 done or off, 1 stopped or a file is missing, 2 configuration missing.
 """
 from __future__ import annotations
 
@@ -53,6 +67,7 @@ import urllib.error
 import urllib.request
 import uuid
 import zipfile
+import zlib
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
@@ -60,18 +75,22 @@ import archive_market_series as ams   # noqa: E402  same folder: the BigQuery se
 import archive_symbol_deep as asd     # noqa: E402  same folder: tables and loads
 
 __version__ = "1.0.0"
+PARSER = "1"                              # what is kept, and how; another one needs new loads
 
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "config" / "research_published_rules_coverage_v1.json"
 UTC = _dt.timezone.utc
 PAUSE = 1.0                               # seconds between two requests; the SEC allows ten requests a second
 LONGEST = 1800                            # seconds that one file may take
-BATCH = 50_000                            # rows of one load
+BATCH, HEAVY = 50_000, 24_000_000        # rows, or about that many characters, of one load
 ONCE = "once"                             # the quarter of the bulk file: there is one
 FIRST = {"fsds": "2009q1", "form345": "2008q4", "submissions": ONCE}
+LAST = "2026q3"
+NO_ROWS = {("fsds", "2009q1")}            # the SEC's documentation: column headings only
 FAMILY = ("10-K", "10-K405", "10-KT", "10-Q", "10-QT", "10-K/A", "10-KT/A", "10-Q/A", "10-QT/A")
-STATEMENTS = ("BS", "CF")
-CLASS_AXIS = re.compile(r"^(?:ClassOfStock|StatementClassOfStock|StatementEquityComponents)=[^;]+;?$")
+ANNUAL = {f for f in FAMILY if f.startswith("10-K")}
+CLASS_AXIS = re.compile(r"^(?:Statement)?(?:ClassOfStock|EquityComponents)=[^;]+;?$")
+EQUITY_AXES = re.compile(r"^(?:(?:Statement)?(?:ClassOfStock|EquityComponents)=[^;]+;?)+$")
 
 _S, _I = "STRING", "INTEGER"
 
@@ -83,11 +102,11 @@ def _f(name: str, typ: str, mode: str, desc: str) -> Dict[str, str]:
 _LOAD = [_f("load_id", _S, "REQUIRED", "the load; its row in research_sec_files makes it count"), _f("quarter", _S, "REQUIRED", "the file's quarter, 2012q1")]
 TABLES: Dict[str, Tuple[List[Dict[str, str]], Optional[str], List[str], str]] = {
     "research_sec_files": ([
-        _f("set_name", _S, "REQUIRED", "fsds or form345"), *_LOAD, _f("url", _S, "REQUIRED", "the address"),
+        _f("set_name", _S, "REQUIRED", "fsds, form345 or submissions"), *_LOAD, _f("url", _S, "REQUIRED", "the address"),
         _f("retrieved_at", "TIMESTAMP", "REQUIRED", "when the file had arrived (UTC)"), _f("bytes_n", _I, "REQUIRED", "its size"),
-        _f("sha256", _S, "REQUIRED", "its SHA-256"), _f("members", _S, "REQUIRED", "JSON: member -> size, header line, rows read"),
+        _f("sha256", _S, "REQUIRED", "its SHA-256"), _f("members", _S, "REQUIRED", "JSON: member -> size, checksum, header line, rows read"),
         _f("kept", _S, "REQUIRED", "JSON: table -> rows loaded"), _f("registry_sha256", _S, "REQUIRED", "the registry whose tags and words were kept"),
-        _f("script_version", _S, "REQUIRED", "version of this script"), _f("run_id", _S, "NULLABLE", "the workflow run"),
+        _f("script_version", _S, "REQUIRED", "version of this script"), _f("parser_version", _S, "REQUIRED", "what is kept, and how"), _f("run_id", _S, "NULLABLE", "the workflow run"),
     ], None, ["set_name", "quarter"], "Study Y: one row a file of the SEC, written after its rows (research_sec_sets.py); append-only"),
     "research_sec_filings": ([
         *_LOAD, _f("adsh", _S, "REQUIRED", "accession number"), _f("cik", _I, "REQUIRED", "the issuer's number"), _f("name", _S, "NULLABLE", "the filer's name"),
@@ -104,36 +123,58 @@ TABLES: Dict[str, Tuple[List[Dict[str, str]], Optional[str], List[str], str]] = 
         _f("value", "NUMERIC", "NULLABLE", "as filed"),
     ], None, ["adsh", "tag"], "Study Y: the registry's items as filed; append-only"),
     "research_sec_lines": ([
-        *_LOAD, _f("adsh", _S, "REQUIRED", "accession number"), _f("stmt", _S, "REQUIRED", "BS or CF"), _f("report", _I, "REQUIRED", "the report's place in the filing"),
-        _f("lines_n", _I, "REQUIRED", "lines it shows"),
-        _f("lines", _S, "REQUIRED", "JSON, a list a line: [place, tag, 1 when the tag is the filer's own, printed label, 1 when in brackets, value or null]"),
-    ], None, ["adsh"], "Study Y: what the balance sheet and the cash flow statement show; append-only"),
+        *_LOAD, _f("adsh", _S, "REQUIRED", "accession number"), _f("stmt", _S, "REQUIRED", "BS, CF or, of an annual report, EQ"),
+        _f("report", _I, "REQUIRED", "the report's place in the filing"), _f("lines_n", _I, "REQUIRED", "lines it shows"),
+        _f("lines", _S, "REQUIRED", "JSON, a list a line: [place, tag, taxonomy or 'own', printed label, 1 when in brackets, 1 when the label turns the sign]"),
+        _f("facts_n", _I, "REQUIRED", "values of these tags"),
+        _f("facts", _S, "REQUIRED", "JSON, a list a value: [tag, taxonomy or 'own', ddate, quarters, unit, segments or null, value or null]"),
+    ], None, ["adsh"], "Study Y: what the balance sheet, the cash flow statement and the statement of equity show; append-only"),
+    "research_sec_tags": ([
+        *_LOAD, _f("tag", _S, "REQUIRED", "the tag"), _f("version", _S, "REQUIRED", "its taxonomy, or the accession of the filing that made it"),
+        _f("custom", _S, "NULLABLE", "1: the filer's own"), _f("abstract", _S, "NULLABLE", "1: no value"), _f("datatype", _S, "NULLABLE", "monetary, shares, ..."),
+        _f("iord", _S, "NULLABLE", "I point in time, D duration"), _f("crdr", _S, "NULLABLE", "C credit, D debit"), _f("tlabel", _S, "NULLABLE", "its standard label"),
+    ], None, ["tag"], "Study Y: what the SEC says of each tag that is kept; append-only"),
     "research_sec_symbols": ([
         *_LOAD, _f("adsh", _S, "REQUIRED", "accession number"), _f("filed", "DATE", "REQUIRED", "filing day"), _f("form", _S, "REQUIRED", "3, 4 or 5, with /A"),
         _f("cik", _I, "REQUIRED", "the issuer's number"), _f("name", _S, "NULLABLE", "the issuer's name"), _f("symbol", _S, "NULLABLE", "its symbol as filed"),
-        _f("original", "DATE", "NULLABLE", "for an amended form: the filing day of its original"), _f("owners", _S, "REQUIRED", "JSON: the numbers of the reporting owners"),
+        _f("original", "DATE", "NULLABLE", "for an amended form: the filing day of its original"), _f("original_as_filed", _S, "NULLABLE", "the same as filed"),
+        _f("owners", _S, "REQUIRED", "JSON: the numbers of the reporting owners; one that is no number as filed"), _f("owners_unclear", _I, "REQUIRED", "how many are none"),
         _f("titles", _S, "REQUIRED", "JSON: the titles of the securities without derivatives"),
     ], None, ["cik", "symbol"], "Study Y: who an issuer said it was, by symbol and day; append-only"),
     "research_sec_accessions": ([
         *_LOAD, _f("adsh", _S, "REQUIRED", "accession number"), _f("cik", _I, "REQUIRED", "the issuer's number"), _f("form", _S, "REQUIRED", "the form"),
         _f("filed", "DATE", "REQUIRED", "official filing date"), _f("accepted", _S, "REQUIRED", "acceptance time as printed"),
         _f("file_number", _S, "NULLABLE", "the SEC's number of the registration"), _f("document", _S, "NULLABLE", "the first document"),
+        _f("named_by", _S, "REQUIRED", "sets: the issuer is in one of the two sets; history: only its filing history names it"),
     ], None, ["cik", "form"], "Study Y: when a form was accepted, and the forms that begin and end a listing; append-only"),
 }
+FSDS_SCHEMA = {                                        # the documentation of the Financial Statement Data Sets, December 2024
+    "sub.txt": ("adsh cik name sic countryba stprba cityba zipba bas1 bas2 baph countryma stprma cityma zipma mas1 mas2 countryinc stprinc ein former changed afs wksi "
+                "fye form period fy fp filed accepted prevrpt detail instance nciks aciks").split(),
+    "tag.txt": "tag version custom abstract datatype iord crdr tlabel doc".split(),
+    "pre.txt": "adsh report line stmt inpth rfile tag version plabel negating".split(),
+    "num.txt": "adsh tag version ddate qtrs uom segments coreg value footnote".split(),
+}
+FORM_SCHEMA = ("ACCESSION_NUMBER FILING_DATE PERIOD_OF_REPORT DATE_OF_ORIG_SUB NO_SECURITIES_OWNED NOT_SUBJECT_SEC16 FORM3_HOLDINGS_REPORTED FORM4_TRANS_REPORTED "
+               "DOCUMENT_TYPE ISSUERCIK ISSUERNAME ISSUERTRADINGSYMBOL REMARKS").split()
 NEEDED = {
     "sub.txt": ("adsh", "cik", "name", "sic", "former", "changed", "fye", "form", "period", "fy", "fp", "filed", "accepted", "instance", "nciks"),
+    "tag.txt": ("tag", "version", "custom", "abstract", "datatype", "iord", "crdr", "tlabel"),
+    "pre.txt": ("adsh", "report", "line", "stmt", "inpth", "tag", "version", "plabel", "negating"),
     "num.txt": ("adsh", "tag", "version", "ddate", "qtrs", "uom", "segments", "coreg", "value"),
-    "pre.txt": ("adsh", "report", "line", "stmt", "inpth", "tag", "version", "plabel"),
     "SUBMISSION.tsv": ("ACCESSION_NUMBER", "FILING_DATE", "DATE_OF_ORIG_SUB", "DOCUMENT_TYPE", "ISSUERCIK", "ISSUERNAME", "ISSUERTRADINGSYMBOL"),
     "REPORTINGOWNER.tsv": ("ACCESSION_NUMBER", "RPTOWNERCIK"),
     "NONDERIV_TRANS.tsv": ("ACCESSION_NUMBER", "SECURITY_TITLE"),
     "NONDERIV_HOLDING.tsv": ("ACCESSION_NUMBER", "SECURITY_TITLE"),
 }
-MEMBERS = {"fsds": ("sub.txt", "num.txt", "pre.txt"), "form345": ("SUBMISSION.tsv", "REPORTINGOWNER.tsv", "NONDERIV_TRANS.tsv", "NONDERIV_HOLDING.tsv")}
+MEMBERS = {"fsds": ("sub.txt", "tag.txt", "pre.txt", "num.txt"), "form345": ("SUBMISSION.tsv", "REPORTINGOWNER.tsv", "NONDERIV_TRANS.tsv", "NONDERIV_HOLDING.tsv")}
 BULK = "https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip"
 SINCE = "2008-10-01"
 _A = lambda *forms: {f + tail for f in forms for tail in ("", "/A")}  # noqa: E731
-KEPT_FORMS = _A("3", "4", "5") | _A("25", "25-NSE", "15-12B", "15-12G", "15-15D") | _A("8-A12B", "8-A12G", "8-K12B", "8-K12G3") | _A("20-F", "40-F") | set(FAMILY)
+LISTING = _A("25", "25-NSE", "8-A12B", "8-K12B")
+REPORTS = set(FAMILY) | _A("20-F", "40-F")
+KEPT_FORMS = _A("3", "4", "5", "8-K", "15-12B", "15-12G", "15-15D", "8-A12G", "8-K12G3") | LISTING | REPORTS
+HINT = re.compile(rb'"(?:10-K|10-Q|20-F|40-F|8-A12B|8-K12B|25)')               # a filer without any of these has neither a report nor a listing
 
 
 class Stop(RuntimeError):
@@ -230,23 +271,51 @@ def fetch(url: str, ua: str, opener: Callable[..., Any], into: Any, clock: Calla
     return {"bytes_n": n, "sha256": digest.hexdigest()}
 
 
+def inventory(z: zipfile.ZipFile, kind: str) -> Dict[str, Any]:
+    """Every member with its size and checksum, by its bare name. The needed ones must be there, and none twice."""
+    out: Dict[str, Any] = {}
+    for i in z.infolist():
+        name = i.filename.rsplit("/", 1)[-1]
+        if not name:
+            continue
+        if name.lower() in {n.lower() for n in out}:
+            raise Stop(f"the file has {name} twice")
+        out[name] = {"size": i.file_size, "crc": i.CRC}
+    for name in MEMBERS[kind]:
+        if name not in out:
+            raise Stop(f"the file has no {name}")
+    return out
+
+
+def proven(z: zipfile.ZipFile, seen: Dict[str, Any]) -> None:
+    """The members that no table was read from: to their ends all the same, which proves their checksums."""
+    for i in z.infolist():
+        if "header" not in seen.get(i.filename.rsplit("/", 1)[-1], {"header": 1}):
+            with z.open(i) as f:
+                while f.read(1 << 20):
+                    pass
+
+
 def table(z: zipfile.ZipFile, member: str, seen: Dict[str, Any]) -> Iterator[Dict[str, str]]:
-    """The rows of one tab-delimited member, as the registry's columns by name. Its size, header and number of rows go to
-    `seen`. Reading to the end also proves the member's checksum. A row with another number of fields stops the file."""
-    info = next((i for i in z.infolist() if i.filename.rsplit("/", 1)[-1].lower() == member.lower()), None)
-    if info is None:
-        raise Stop(f"the file has no {member}")
+    """The rows of one tab-delimited member, as the registry's columns by name. Its header and number of rows go to `seen`.
+    Reading to the end also proves the member's checksum. A row with another number of fields stops the file."""
+    info = next(i for i in z.infolist() if i.filename.rsplit("/", 1)[-1] == member)
     with io.TextIOWrapper(z.open(info), encoding="utf-8", errors="strict", newline="\n") as f:
         head = f.readline().rstrip("\r\n").lstrip("\ufeff")
         names = head.split("\t")
+        if member == "SUBMISSION.tsv":
+            plain = ["FORM3_HOLDINGS_REPORTED" if n == "FORM3_HOLDING_REPORTED" else n for n in names]           # the SEC's documentation writes it so
+            if plain not in (FORM_SCHEMA, FORM_SCHEMA + ["AFF10B5ONE"]):
+                raise Stop("SUBMISSION.tsv has neither of the two registered schemas: " + ", ".join(sorted(set(plain) ^ set(FORM_SCHEMA)))[:120])
+        elif member in FSDS_SCHEMA and names != FSDS_SCHEMA[member]:
+            raise Stop(f"{member} has not its documented columns: " + ", ".join(sorted(set(names) ^ set(FSDS_SCHEMA[member])))[:120])
         where = {}
         for c in NEEDED[member]:
             if names.count(c) != 1:
                 raise Stop(f"{member} has no column {c}, or two")
             where[c] = names.index(c)
-        if member == "SUBMISSION.tsv" and len(names) != (14 if "AFF10B5ONE" in names else 13):
-            raise Stop("SUBMISSION.tsv has neither of the two registered schemas")
-        note = seen[member] = {"size": info.file_size, "header": head, "rows": 0}
+        note = seen[member]
+        note.update(header=head, rows=0)
         for line in f:
             cells = line.rstrip("\r\n").split("\t")
             if len(cells) != len(names):
@@ -261,103 +330,175 @@ def _int(v: str) -> Optional[int]:
 
 def _day(v: str) -> str:
     """20120229, or 29-FEB-2012, as 2012-02-29. Another text stops."""
-    if re.fullmatch(r"\d{8}", v):
-        return _dt.datetime.strptime(v, "%Y%m%d").date().isoformat()
-    return _dt.datetime.strptime(v.title(), "%d-%b-%Y").date().isoformat()
+    try:
+        if re.fullmatch(r"\d{8}", v):
+            return _dt.datetime.strptime(v, "%Y%m%d").date().isoformat()
+        return _dt.datetime.strptime(v.title(), "%d-%b-%Y").date().isoformat()
+    except ValueError:
+        raise Stop("a day that cannot be read") from None
+
+
+def _json(v: Any) -> str:
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
 
 
 def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
-    """(table, row) of one quarter: every filing; the facts and the two statements of the forms of the registry."""
-    period: Dict[str, str] = {}
+    """(table, row) of one quarter: every filing; the facts, statements and tags of the forms of the registry."""
+    form: Dict[str, str] = {}
     known: Set[str] = set()
     for r in table(z, "sub.txt", seen):
         if r["adsh"] in known or _int(r["cik"]) is None:
             raise Stop("a filing twice, or without an issuer")
         known.add(r["adsh"])
         if r["form"] in FAMILY:
-            period[r["adsh"]] = r["period"]
+            form[r["adsh"]] = r["form"]
         yield "research_sec_filings", {
             "adsh": r["adsh"], "cik": _int(r["cik"]), "name": r["name"] or None, "former": r["former"] or None, "changed": r["changed"] or None,
             "sic": _int(r["sic"]), "form": r["form"], "period": r["period"] or None, "fy": r["fy"] or None, "fp": r["fp"] or None, "fye": r["fye"] or None,
             "filed": _day(r["filed"]), "accepted": r["accepted"], "instance": r["instance"] or None, "nciks": _int(r["nciks"])}
+    own = lambda version, adsh: "own" if version == adsh else version  # noqa: E731
     printed: Dict[Tuple[str, str, int], List[List[Any]]] = {}
-    wanted: Set[Tuple[str, str, str]] = set()
+    wanted: Dict[Tuple[str, str, str], bool] = {}                           # shown by a filing: True when only by its statement of equity
     for r in table(z, "pre.txt", seen):
-        if r["stmt"] in STATEMENTS and r["adsh"] in period:
-            printed.setdefault((r["adsh"], r["stmt"], int(r["report"])), []).append(
-                [int(r["line"]), r["tag"], int(r["version"] == r["adsh"]), r["plabel"], int(r["inpth"] == "1"), r["version"]])
-            wanted.add((r["adsh"], r["tag"], r["version"]))
-    at: Dict[Tuple[str, str, str], Tuple[int, str]] = {}                    # the value of the filing's own period, the longest duration
+        adsh, stmt = r["adsh"], r["stmt"]
+        if adsh in form and (stmt in ("BS", "CF") or stmt == "EQ" and form[adsh] in ANNUAL):
+            printed.setdefault((adsh, stmt, int(r["report"])), []).append(
+                [int(r["line"]), r["tag"], own(r["version"], adsh), r["plabel"], int(r["inpth"] == "1"), int(r["negating"] == "1")])
+            key = (adsh, r["tag"], r["version"])
+            wanted[key] = stmt == "EQ" and wanted.get(key, True)
+    values: Dict[Tuple[str, str, str], List[List[Any]]] = {}
+    keys: Set[Tuple[str, ...]] = set()
     for r in table(z, "num.txt", seen):
-        if r["adsh"] not in period or r["coreg"]:
+        if r["adsh"] not in form or r["coreg"]:
             continue
-        key, qtrs = (r["adsh"], r["tag"], r["version"]), int(r["qtrs"])
-        if not r["segments"] and r["ddate"] == period[r["adsh"]] and key in wanted and r["value"] and qtrs <= 4 and qtrs >= at.get(key, (-1, ""))[0]:
-            at[key] = (qtrs, r["value"])
-        if r["tag"] in tags and (not r["segments"] or r["tag"] in shares and CLASS_AXIS.match(r["segments"])):
-            yield "research_sec_facts", {"adsh": r["adsh"], "tag": r["tag"], "version": r["version"], "ddate": r["ddate"], "qtrs": qtrs, "uom": r["uom"],
-                                         "segments": r["segments"] or None, "value": r["value"] or None}
-    for (adsh, stmt, report), rows in sorted(printed.items()):
-        lines = [[n, tag, own, label, brackets, at.get((adsh, tag, version), (0, None))[1]] for n, tag, own, label, brackets, version in sorted(rows)]
-        yield "research_sec_lines", {"adsh": adsh, "stmt": stmt, "report": report, "lines_n": len(lines),
-                                     "lines": json.dumps(lines, ensure_ascii=False, separators=(",", ":"))}
+        adsh, tag, version, segments, qtrs, value = r["adsh"], r["tag"], r["version"], r["segments"], int(r["qtrs"]), r["value"] or None
+        item = tag in tags and (not segments or tag in shares and CLASS_AXIS.match(segments))
+        equity = form[adsh] in ANNUAL and (r["uom"] == "shares" or tag in tags) and (not segments or EQUITY_AXES.match(segments))
+        only = wanted.get((adsh, tag, version))
+        shown = only is not None and (equity or not segments and not only)
+        if not item and not shown:
+            continue
+        key = (adsh, tag, version, r["ddate"], r["qtrs"], r["uom"], segments)
+        if key in keys:
+            raise Stop("a value twice under one key")
+        keys.add(key)
+        if shown:
+            values.setdefault((adsh, tag, own(version, adsh)), []).append([tag, own(version, adsh), r["ddate"], qtrs, r["uom"], segments or None, value])
+        if item:
+            yield "research_sec_facts", {"adsh": adsh, "tag": tag, "version": version, "ddate": r["ddate"], "qtrs": qtrs, "uom": r["uom"], "segments": segments or None, "value": value}
+    del keys
+    for (adsh, stmt, report), lines in sorted(printed.items()):
+        lines.sort()
+        if len({n for n, *_rest in lines}) != len(lines):
+            raise Stop("a line twice in one statement")
+        facts = sorted((v for t, w in {(ln[1], ln[2]) for ln in lines} for v in values.get((adsh, t, w), ()) if stmt == "EQ" and (v[4] == "shares" or t in tags) or stmt != "EQ" and not v[5]),
+                       key=lambda v: [str(q) for q in v])
+        yield "research_sec_lines", {"adsh": adsh, "stmt": stmt, "report": report, "lines_n": len(lines), "lines": _json(lines), "facts_n": len(facts), "facts": _json(facts)}
+    used, told = {(t, v) for _a, t, v in wanted}, set()
+    for r in table(z, "tag.txt", seen):
+        key2 = (r["tag"], r["version"])
+        if key2 in used or r["tag"] in tags:
+            if key2 in told:
+                raise Stop("a tag twice")
+            told.add(key2)
+            yield "research_sec_tags", {**{k: r[k] or None for k in ("custom", "abstract", "datatype", "iord", "crdr", "tlabel")}, "tag": r["tag"], "version": r["version"]}
+    seen["tag.txt"]["not_described"] = len(used - told)
 
 
 def read_form345(z: zipfile.ZipFile, seen: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
     titles: Dict[str, Set[str]] = {}
-    owners: Dict[str, Set[int]] = {}
-    for r in table(z, "REPORTINGOWNER.tsv", seen):
-        if _int(r["RPTOWNERCIK"]) is not None:
-            owners.setdefault(r["ACCESSION_NUMBER"], set()).add(int(r["RPTOWNERCIK"]))
+    owners: Dict[str, Set[Any]] = {}
+    for r in table(z, "REPORTINGOWNER.tsv", seen):                          # an owner whose number cannot be read is an owner all the same
+        n = _int(r["RPTOWNERCIK"].strip())
+        owners.setdefault(r["ACCESSION_NUMBER"], set()).add(n if n else r["RPTOWNERCIK"])
     for member in MEMBERS["form345"][2:]:
         for r in table(z, member, seen):
+            titles.setdefault(r["ACCESSION_NUMBER"], set())
             if r["SECURITY_TITLE"].strip():
-                titles.setdefault(r["ACCESSION_NUMBER"], set()).add(r["SECURITY_TITLE"].strip())
+                titles[r["ACCESSION_NUMBER"]].add(r["SECURITY_TITLE"].strip())
     known: Set[str] = set()
     for r in table(z, "SUBMISSION.tsv", seen):
-        if r["ACCESSION_NUMBER"] in known or _int(r["ISSUERCIK"]) is None:
+        adsh, was = r["ACCESSION_NUMBER"], r["DATE_OF_ORIG_SUB"].strip()
+        if adsh in known or not _int(r["ISSUERCIK"]):
             raise Stop("a form twice, or without an issuer")
-        known.add(r["ACCESSION_NUMBER"])
+        known.add(adsh)
+        try:
+            original = _day(was) if was else None
+        except Stop:
+            original = None
+        mine = owners.get(adsh, set())
+        unclear = sorted(o for o in mine if isinstance(o, str))
         yield "research_sec_symbols", {
-            "adsh": r["ACCESSION_NUMBER"], "filed": _day(r["FILING_DATE"]), "form": r["DOCUMENT_TYPE"], "cik": _int(r["ISSUERCIK"]), "name": r["ISSUERNAME"] or None,
-            "symbol": r["ISSUERTRADINGSYMBOL"].strip() or None, "original": _day(r["DATE_OF_ORIG_SUB"]) if r["DATE_OF_ORIG_SUB"].strip() else None,
-            "owners": json.dumps(sorted(owners.get(r["ACCESSION_NUMBER"], ()))),
-            "titles": json.dumps(sorted(titles.get(r["ACCESSION_NUMBER"], ())), ensure_ascii=False, separators=(",", ":"))}
+            "adsh": adsh, "filed": _day(r["FILING_DATE"]), "form": r["DOCUMENT_TYPE"], "cik": _int(r["ISSUERCIK"]), "name": r["ISSUERNAME"] or None,
+            "symbol": r["ISSUERTRADINGSYMBOL"].strip() or None, "original": original, "original_as_filed": was or None,
+            "owners": _json([*sorted(o for o in mine if isinstance(o, int)), *unclear]), "owners_unclear": len(unclear), "titles": _json(sorted(titles.get(adsh, ())))}
+    seen["SUBMISSION.tsv"]["without_an_owner"] = len(known - set(owners))
+    seen["SUBMISSION.tsv"]["rows_of_no_form"] = len((set(owners) | set(titles)) - known)
 
 
 def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]) -> Iterator[Tuple[str, Dict[str, Any]]]:
-    """The kept forms of the named issuers since SINCE. Of an issuer's own file only its lists of filings are read."""
-    parts: Dict[int, List[str]] = {}
-    for name in z.namelist():
-        m = re.fullmatch(r"CIK(\d{10})(?:-submissions-\d{3})?\.json", name.rsplit("/", 1)[-1])
-        if m and int(m.group(1)) in issuers:
-            parts.setdefault(int(m.group(1)), []).append(name)
-    note = seen["submissions"] = {"issuers_asked": len(issuers), "issuers_found": len(parts), "rows": 0}
+    """The kept forms since SINCE of the named issuers, and of every other filer that has a report or a listing form. Every
+    member is read to its end. A history must be whole: its own number, every part it names with as many filings as it says,
+    lists of one length, no accession twice. What fails is counted by its cause, and then the file is not used."""
+    files: Dict[int, List[str]] = {}
+    digest, names = hashlib.sha256(), set()
+    others = 0
+    for i in sorted(z.infolist(), key=lambda q: q.filename):
+        name = i.filename.rsplit("/", 1)[-1]
+        if name in names:
+            raise Stop("the file has a member twice")
+        names.add(name)
+        digest.update(f"{name} {i.file_size} {i.CRC}\n".encode())
+        m = re.fullmatch(r"CIK(\d{10})(?:-submissions-\d{3})?\.json", name)
+        if m:
+            files.setdefault(int(m.group(1)), []).append(i.filename)
+        else:
+            others += 1
+            z.read(i)
+    note = seen["submissions"]
+    note.update(members=len(names), other_members=others, inventory_sha256=digest.hexdigest(), issuers_asked=len(issuers), issuers_found=len(issuers & set(files)),
+                others_kept=0, rows=0)
+    wrong: Dict[str, int] = {}
     need = ("accessionNumber", "filingDate", "acceptanceDateTime", "form", "fileNumber", "primaryDocument")
-    for cik in sorted(parts):
-        known: Set[str] = set()
-        named: Set[str] = set()
-        for name in sorted(parts[cik]):
-            body = json.loads(z.read(name).decode("utf-8"))
-            lists = body
-            if "-submissions-" not in name:
-                if int(body["cik"]) != cik:
-                    raise Stop("a filing history under another filer's number")
-                lists, named = body["filings"]["recent"], {str(x["name"]) for x in body["filings"].get("files") or []}
-            cols = [lists[c] for c in need]
-            if len({len(c) for c in cols}) != 1:
-                raise Stop("a filing history whose lists differ in length")
-            for adsh, filed, accepted, form, number, document in zip(*cols):
-                note["rows"] += 1
-                if form not in KEPT_FORMS or filed < SINCE:
-                    continue
-                if adsh in known:
-                    raise Stop("an accession twice in one filing history")
-                known.add(adsh)
-                yield "research_sec_accessions", {"adsh": adsh, "cik": cik, "form": form, "filed": _dt.date.fromisoformat(filed).isoformat(), "accepted": accepted,
-                                                  "file_number": number or None, "document": document or None}
-        if named != {n.rsplit("/", 1)[-1] for n in parts[cik] if "-submissions-" in n}:
-            raise Stop("a filing history without one of its parts")
+    for cik in sorted(files):
+        body = {n.rsplit("/", 1)[-1]: z.read(n) for n in files[cik]}
+        if cik not in issuers and not any(HINT.search(b) for b in body.values()):
+            continue
+        rows: List[Tuple[str, ...]] = []
+        try:
+            first = json.loads(body.pop(f"CIK{cik:010d}.json").decode("utf-8"))
+            if int(first["cik"]) != cik:
+                raise Stop("under another filer's number")
+            said = {str(x["name"]): int(x["filingCount"]) for x in first["filings"].get("files") or []}
+            if set(said) != set(body):
+                raise Stop("without one of its parts, or with another")
+            for name, lists in [("", first["filings"]["recent"]), *((n, json.loads(b.decode("utf-8"))) for n, b in sorted(body.items()))]:
+                cols = [lists[c] for c in need]
+                if len({len(c) for c in cols}) != 1:
+                    raise Stop("lists of different length")
+                if name and len(cols[0]) != said[name]:
+                    raise Stop("a part with another number of filings than it says")
+                rows += zip(*cols)
+            if len({r[0] for r in rows}) != len(rows):
+                raise Stop("an accession twice")
+            days = [_dt.date.fromisoformat(r[1]).isoformat() for r in rows]
+        except Stop as why:
+            wrong[str(why)] = wrong.get(str(why), 0) + 1
+            continue
+        except (KeyError, TypeError, ValueError):
+            wrong["not readable"] = wrong.get("not readable", 0) + 1
+            continue
+        note["rows"] += len(rows)
+        mine = cik in issuers
+        if not mine and not any(r[3] in LISTING | REPORTS and d >= SINCE for r, d in zip(rows, days)):
+            continue
+        note["others_kept"] += int(not mine)
+        for (adsh, _filed, accepted, form, number, document), day in zip(rows, days):
+            if form in KEPT_FORMS and day >= SINCE:
+                yield "research_sec_accessions", {"adsh": adsh, "cik": cik, "form": form, "filed": day, "accepted": accepted, "file_number": number or None,
+                                                  "document": document or None, "named_by": "sets" if mine else "history"}
+    if wrong:
+        raise Stop("filing histories that are not whole: " + "; ".join(f"{k} {v}" for k, v in sorted(wrong.items())))
 
 
 # --------------------------------------------------------------------- the run
@@ -371,26 +512,41 @@ class Store:
         for name, spec in TABLES.items():
             asd.ensure_table(self.session, self.project, self.dataset, name, spec=spec)
 
-    def known(self) -> Dict[Tuple[str, str], str]:
-        """(set, quarter) -> the SHA-256 of the file whose rows are there. Two different files of one quarter stop."""
-        if not asd.table_exists(self.session, self.project, self.dataset, "research_sec_files"):
-            return {}
+    def _query(self, sql: str) -> List[Dict[str, Any]]:
         import capture_safety as cs
-        out: Dict[Tuple[str, str], str] = {}
-        for r in cs.query_all(self.session, self.project, self.location,
-                              f"SELECT set_name, quarter, sha256 FROM `{self.project}.{self.dataset}.research_sec_files`", label="research-sec-sets"):
+        return cs.query_all(self.session, self.project, self.location, sql, label="research-sec-sets")
+
+    def known(self, reg_sha: str) -> Dict[Tuple[str, str], Dict[str, Any]]:
+        """(set, quarter) -> its recorded file. Each must be there once, of this registry and this parser, with as many rows in
+        every table as it says. An answer other than yes or no to "is the table there" stops the run."""
+        import capture_safety as cs
+        if not cs.table_present(self.session, self.project, self.dataset, "research_sec_files"):
+            return {}
+        where = f"`{self.project}.{self.dataset}."
+        out: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        for r in self._query(f"SELECT set_name, quarter, load_id, sha256, members, kept, registry_sha256, parser_version FROM {where}research_sec_files`"):
             key = (str(r["set_name"]), str(r["quarter"]))
-            if out.setdefault(key, str(r["sha256"])) != str(r["sha256"]):
-                raise Stop(f"two files of {key[0]} {key[1]} are recorded: reconcile them")
+            if key in out:
+                raise Stop(f"{key[0]} {key[1]} is recorded twice: reconcile it")
+            if r["registry_sha256"] != reg_sha or r["parser_version"] != PARSER:
+                raise Stop(f"{key[0]} {key[1]} was recorded with another registry or parser")
+            out[key] = r
+        there: Dict[str, Dict[str, int]] = {}
+        if out:
+            parts = [f"SELECT '{t}' AS t, load_id, CAST(COUNT(*) AS STRING) AS n FROM {where}{t}` GROUP BY load_id" for t in TABLES if t != "research_sec_files"]
+            for r in self._query(" UNION ALL ".join(parts)):
+                there.setdefault(str(r["load_id"]), {})[str(r["t"])] = int(r["n"])
+        for (kind, q), r in out.items():
+            if there.get(str(r["load_id"]), {}) != json.loads(r["kept"]):
+                raise Stop(f"{kind} {q}: the rows that are there are not those that were recorded")
         return out
 
     def issuers(self) -> Set[int]:
         """The issuers of the recorded files of the two quarterly sets."""
-        import capture_safety as cs
         where = f"`{self.project}.{self.dataset}."
-        return {int(r["cik"]) for r in cs.query_all(self.session, self.project, self.location, f"""SELECT DISTINCT CAST(cik AS STRING) AS cik FROM (
+        return {int(r["cik"]) for r in self._query(f"""SELECT DISTINCT CAST(cik AS STRING) AS cik FROM (
   SELECT cik, load_id FROM {where}research_sec_filings` UNION ALL SELECT cik, load_id FROM {where}research_sec_symbols`)
-WHERE load_id IN (SELECT load_id FROM {where}research_sec_files`)""", label="research-sec-sets")}
+WHERE load_id IN (SELECT load_id FROM {where}research_sec_files`)""")}
 
     def load(self, name: str, rows: List[Dict[str, Any]]) -> None:
         if not self.write or not rows:
@@ -401,12 +557,38 @@ WHERE load_id IN (SELECT load_id FROM {where}research_sec_files`)""", label="res
             raise Stop(f"{name}: {len(rows)} rows were sent and {n} arrived")
 
 
-def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter: str, known: Optional[str], ua: str,
+def whole() -> List[Tuple[str, str]]:
+    """Every quarterly file that the bulk file is read after: 143."""
+    return [(kind, q) for kind in ("fsds", "form345") for q in quarters(FIRST[kind], LAST)]
+
+
+def _sha(lines: Sequence[str]) -> str:
+    return hashlib.sha256("\n".join(sorted(lines)).encode()).hexdigest()
+
+
+def quarterly(done: Dict[Tuple[str, str], str]) -> str:
+    """The digest of the quarterly files that a bulk file was read for."""
+    return _sha([f"{kind} {q} {done[kind, q]}" for kind, q in whole()])
+
+
+class Run:
+    """What this run knows: the files that are recorded or were read whole just now, and their issuers."""
+
+    def __init__(self, store: Store, reg_sha: str) -> None:
+        self.recorded = store.known(reg_sha)
+        self.done: Dict[Tuple[str, str], str] = {key: str(r["sha256"]) for key, r in self.recorded.items() if key[0] != "submissions"}
+        self.found: Set[int] = set()
+
+
+def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter: str, run: Run, ua: str,
              opener: Callable[..., Any], now_fn: Callable[[], _dt.datetime], sleep: Callable[[float], None]) -> str:
-    """One quarter of one set: fetched whole, read whole, loaded, and only then recorded."""
-    issuers = store.issuers() if kind == "submissions" else set()
-    if kind == "submissions" and not issuers:
-        raise Stop("the bulk file is read after the quarterly sets: no issuer is known yet")
+    """One quarter of one set, or the bulk file: fetched whole, read whole, loaded, and only then recorded."""
+    known = run.recorded.get((kind, quarter))
+    seen: Dict[str, Any] = {}
+    issuers: Set[int] = set()
+    if kind == "submissions":
+        issuers = run.found | (store.issuers() if any(k in run.recorded for k in run.done) or store.write else set())
+        seen["submissions"] = {"issuers_sha256": _sha([str(c) for c in issuers]), "quarterly_sha256": quarterly(run.done)}
     with tempfile.TemporaryFile() as f:
         got, url = None, ""
         for url in addresses(kind, quarter):
@@ -417,35 +599,49 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
             if got:
                 break
         if not got:
-            return "not there"
+            raise Stop("not there")
         at = now_fn().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         if known is not None:
-            if known != got["sha256"]:
-                raise Stop(f"{kind} {quarter} is another file than the one recorded: SHA-256 {got['sha256']}, was {known}")
+            if known["sha256"] != got["sha256"]:
+                raise Stop(f"another file than the one recorded: SHA-256 {got['sha256']}, was {known['sha256']}")
             return "the same bytes as recorded"
         f.seek(0)
-        seen: Dict[str, Any] = {}
         kept: Dict[str, int] = {}
+        found: Set[int] = set()
         load_id = f"{kind}-{quarter}-{got['sha256'][:12]}-{uuid.uuid4().hex[:8]}"
         pending: Dict[str, List[Dict[str, Any]]] = {}
+        heavy: Dict[str, int] = {}
         with zipfile.ZipFile(f) as z:
+            if kind != "submissions":
+                seen.update(inventory(z, kind))
             rows = read_fsds(z, *tags_of(reg), seen) if kind == "fsds" else read_form345(z, seen) if kind == "form345" else read_submissions(z, issuers, seen)
             for name, row in rows:
                 batch = pending.setdefault(name, [])
                 batch.append({"load_id": load_id, "quarter": quarter, **row})
                 kept[name] = kept.get(name, 0) + 1
-                if len(batch) >= BATCH:
+                heavy[name] = heavy.get(name, 0) + 200 + sum(len(v) for v in row.values() if isinstance(v, str))
+                if name in ("research_sec_filings", "research_sec_symbols"):
+                    found.add(row["cik"])
+                if len(batch) >= BATCH or heavy[name] >= HEAVY:
                     store.load(name, batch)
-                    pending[name] = []
+                    pending[name], heavy[name] = [], 0
+            if kind != "submissions":
+                proven(z, seen)
+        empty = [m for m in MEMBERS.get(kind, ("submissions",)) if not seen[m]["rows"]]
+        if empty and (kind, quarter) not in NO_ROWS or (kind, quarter) in NO_ROWS and len(empty) != len(MEMBERS[kind]):
+            raise Stop("a member without rows" if empty else "rows where the SEC documents none")
         for name, batch in pending.items():
             store.load(name, batch)
-        if not all(seen.get(m, {}).get("rows") for m in MEMBERS.get(kind, ("submissions",))):
-            raise Stop(f"{kind} {quarter}: a member without rows")
     store.load("research_sec_files", [{
         "set_name": kind, "load_id": load_id, "quarter": quarter, "url": url, "retrieved_at": at, "bytes_n": got["bytes_n"], "sha256": got["sha256"],
         "members": json.dumps(seen, sort_keys=True), "kept": json.dumps(kept, sort_keys=True), "registry_sha256": reg_sha, "script_version": __version__,
-        "run_id": store.run_id or None}])
-    return ", ".join(f"{k.replace('research_sec_', '')} {v}" for k, v in sorted(kept.items())) + f"; {got['bytes_n']} bytes, SHA-256 {got['sha256'][:16]}"
+        "parser_version": PARSER, "run_id": store.run_id or None}])
+    if kind != "submissions":
+        run.done[kind, quarter] = got["sha256"]
+        run.found |= found
+    said = "".join(f", {k} {seen['submissions'][k]}" for k in ("issuers_asked", "issuers_found", "others_kept")) if kind == "submissions" else ""
+    return (", ".join(f"{k.replace('research_sec_', '')} {v}" for k, v in sorted(kept.items())) or "no rows, as documented") + said + \
+        f"; {got['bytes_n']} bytes, SHA-256 {got['sha256'][:16]}"
 
 
 def main(argv: Optional[Sequence[str]] = None, session: Any = None, opener: Optional[Callable[..., Any]] = None,
@@ -453,7 +649,7 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, opener: Opti
     ap = argparse.ArgumentParser(description="What US companies reported, as filed. Data only.")
     ap.add_argument("--sets", default="fsds,form345,submissions")
     ap.add_argument("--from", dest="first", default="")
-    ap.add_argument("--to", dest="last", default="2026q3")
+    ap.add_argument("--to", dest="last", default=LAST)
     ap.add_argument("--limit", type=int, default=0, help="at most this many files in this run")
     ap.add_argument("--again", action="store_true", help="fetch recorded files again and compare their bytes")
     ap.add_argument("--write", action="store_true", help="load into BigQuery (append only)")
@@ -465,35 +661,49 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, opener: Opti
     if "@" not in ua:
         _out("TFB_SEC_USER_AGENT must declare a contact (name and e-mail) before the SEC is read")
         return 2
+    where = lambda exc: " < ".join(f"{Path(q.filename).name}:{q.lineno}" for q in reversed(traceback.extract_tb(exc.__traceback__)[-3:]))  # noqa: E731
     try:
-        kinds = [k.strip() for k in args.sets.split(",") if k.strip()]
-        if not kinds or any(k not in FIRST for k in kinds) or args.limit < 0:
+        asked_for = [k.strip() for k in args.sets.split(",") if k.strip()]
+        if not asked_for or any(k not in FIRST for k in asked_for) or args.limit < 0:
             raise Stop("--sets takes fsds, form345 and submissions, --limit a count")
         reg, reg_sha = load_registry()
         store = Store(session if session is not None else ams.make_session(), os.environ.get("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36"),
                       os.environ.get("TFB_BQ_DATASET", "tfb_archive"), os.environ.get("TFB_BQ_LOCATION", "US"), args.write, os.environ.get("GITHUB_RUN_ID", ""))
         if args.write:
             store.ensure()
-        known, asked, absent = store.known(), 0, []
+        run, asked, wrong = Run(store, reg_sha), 0, []
         opener = opener or (lambda req, timeout: urllib.request.urlopen(req, timeout=timeout))  # noqa: S310 - https addresses of this file only
-        for kind in kinds:
-            for q in [ONCE] if kind == "submissions" else quarters(max(args.first or FIRST[kind], FIRST[kind]), args.last):
-                have = known.get((kind, q))
-                if have is not None and (not args.again or kind == "submissions"):
+        todo = [(kind, q) for kind in FIRST if kind in asked_for                                 # the bulk file last, whatever the order asked
+                for q in ([ONCE] if kind == "submissions" else quarters(max(args.first or FIRST[kind], FIRST[kind]), args.last))]
+        for kind, q in todo:
+            have = run.recorded.get((kind, q))
+            if kind == "submissions":
+                missing = sum(key not in run.done for key in whole())
+                if missing:
+                    wrong.append(f"the bulk file waits for {missing} of {len(whole())} quarterly files")
                     continue
-                if args.limit and asked >= args.limit:
-                    _out(f"the limit of {args.limit} files is reached; the next run goes on")
-                    return 0
-                asked += 1
-                word = one_file(store, reg, reg_sha, kind, q, have, ua, opener, now_fn, sleep)
-                absent += [f"{kind} {q}"] if word == "not there" else []
-                _out(f"{kind} {q}: {word}" + ("" if args.write or have is not None or word == "not there" else " (nothing written)"))
-        _out(f"{asked} files asked" + (f"; not there: {', '.join(absent)}" if absent else ""))
-        return 1 if absent else 0
+                if have is not None and json.loads(have["members"])["submissions"]["quarterly_sha256"] != quarterly(run.done):
+                    raise Stop("the recorded bulk file was read for other quarterly files")
+            if have is not None and (not args.again or kind == "submissions"):
+                continue
+            if args.limit and asked >= args.limit:
+                _out(f"the limit of {args.limit} files is reached; the next run goes on")
+                break
+            asked += 1
+            try:
+                word = one_file(store, reg, reg_sha, kind, q, run, ua, opener, now_fn, sleep)
+            except Refused:
+                raise
+            except (Stop, zipfile.BadZipFile, zlib.error, EOFError, ValueError) as exc:             # this file is not used; the next one may be
+                word = str(exc) if isinstance(exc, Stop) else f"{type(exc).__name__}, its text is not printed, at {where(exc)}"
+                wrong.append(f"{kind} {q}: {word}")
+                _out(f"{kind} {q}: NOT USED: {word}"[:400])
+                continue
+            _out(f"{kind} {q}: {word}" + ("" if args.write or have is not None else " (nothing written)"))
+        _out(f"{asked} files asked, {len(wrong)} not used" + ("".join("; " + w for w in wrong))[:3000])
+        return 1 if wrong else 0
     except Exception as exc:  # noqa: BLE001 - the public log carries no value of a file
-        frames = traceback.extract_tb(exc.__traceback__)[-3:]
-        text = str(exc) if isinstance(exc, Stop) else "its text is not printed"
-        _out(f"stopped: {type(exc).__name__}: {text}"[:300] + " at " + " < ".join(f"{Path(x.filename).name}:{x.lineno}" for x in reversed(frames)))
+        _out(f"stopped: {type(exc).__name__}: {str(exc) if isinstance(exc, Stop) else 'its text is not printed'}"[:300] + " at " + where(exc))
         return 1
 
 
