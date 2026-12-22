@@ -517,6 +517,8 @@ class NewsArchiveStore:
         complete = True
         invalid_identity_rows = 0
         unknown_identities: List[str] = []
+        held_words: List[str] = []                                  # v1.4.2: the main page's whole status line, before and after
+        uncaptioned: List[str] = []                                 # v1.4.2: names of the main page without a usable caption
         elsewhere: set = set()                                      # v1.4.2: names that a page other than the main one gives
         from core.news_identity_lifecycle import load_news_lifecycle
         lifecycle, lifecycle_registry = load_news_lifecycle(now=_utc_now())
@@ -536,13 +538,15 @@ class NewsArchiveStore:
                     if page in result:
                         raise RuntimeError("status_page_ambiguous")
                     stamp = _source_publication_time(row[1] if len(row) > 1 else None)
+                    if page == _HELD_PAGE:                          # v1.4.2: compared here, never part of the evidence
+                        held_words.append(str(row[3] if len(row) > 3 else ""))
                     status = str(row[2] if len(row) > 2 else "").strip().upper()
                     message = str(row[3] if len(row) > 3 else "")
                     result[page] = {"published_utc": stamp, "status": status,
                                     "run": _source_run(row[3] if len(row) > 3 else "",
                                                        research=page == "Top_10_Investments"),
                                     **({"deferral": "sync_in_flight"} if page == _HELD_PAGE and status == "HELD"
-                                       and _SYNC_DEFERRAL.search(message) else {})}       # v1.4.2
+                                       and _sync_deferral(message) else {})}               # v1.4.2
             return result
 
         try:
@@ -576,9 +580,10 @@ class NewsArchiveStore:
                     source_range = f"A1:B{row_limit}"
                 grid = self.backoff.run(lambda w=ws, r=source_range: w.get_values(r)) or []
                 diagnostics: Dict[str, Any] = {}
+                no_caption: List[str] = []
                 pairs, header_ok, block_complete = _identity_pairs(
                     grid, research=page == "Top_10_Investments", diagnostics=diagnostics,
-                    lifecycle=lifecycle)
+                    lifecycle=lifecycle, no_caption=no_caption)
                 for excluded in diagnostics.get("lifecycle_exclusions", []):
                     previous = lifecycle_exclusions.get(excluded["symbol"])
                     if previous is None or (previous["status"] == "VERIFIED_LEGACY"
@@ -601,6 +606,8 @@ class NewsArchiveStore:
                               **diagnostics})
                 invalid_identity_rows += diagnostics.get("invalid_identity_rows", 0)
                 unknown_identities.extend(diagnostics.get("unknown_identity_symbols") or [])
+                if page == _HELD_PAGE:
+                    uncaptioned.extend(no_caption)
                 complete = complete and source_ok
                 conflicts = []
                 if page != _HELD_PAGE and source_ok:
@@ -640,6 +647,8 @@ class NewsArchiveStore:
             publication_page = "Global_Markets" if page == "Investable Symbol" else page
             meta = after.get(publication_page) or {}
             stable = bool(before.get(publication_page)) and before.get(publication_page) == meta
+            if page == _HELD_PAGE and meta.get("status") not in {"OK", "SUCCESS"}:           # v1.4.2
+                stable = stable and len(held_words) == 2 and held_words[0] == held_words[1]
             stamp = meta.get("published_utc")
             fresh = bool(stamp) and 0 <= (_utc_now() - datetime.fromisoformat(stamp)).total_seconds() <= 72 * 3600
             usable = meta.get("status") in {"OK", "SUCCESS"}
@@ -652,6 +661,7 @@ class NewsArchiveStore:
         if held.get("status") not in {"OK", "SUCCESS"} or not held.get("run"):
             for symbol in [symbol for symbol in identities if symbol not in elsewhere]:
                 identities.pop(symbol)                              # v1.4.2: an unverified board does not vouch for its own names
+            candidates.extend(uncaptioned)                          # and a name it ranks without a caption is still a name to answer for
         for symbol in ambiguous:
             identities.pop(symbol, None)
         identity_complete = invalid_identity_rows == 0 and not ambiguous and lifecycle_registry["status"] == "VALID"
@@ -740,7 +750,7 @@ def _source_run(message: Any, *, research: bool = False) -> Optional[str]:
 
 def _identity_pairs(grid: List[List[Any]], *, research: bool = False,
                     diagnostics: Optional[Dict[str, Any]] = None,
-                    lifecycle: Optional[Dict[str, Any]] = None):
+                    lifecycle: Optional[Dict[str, Any]] = None, no_caption: Optional[List[str]] = None):
     """Read canonical identity columns or the first research-selected block.
 
     A portfolio row proves membership only, not a positive holding. Research
@@ -795,6 +805,8 @@ def _identity_pairs(grid: List[List[Any]], *, research: bool = False,
             invalid += 1
             if valid:
                 unknown.append(symbol)
+    if no_caption is not None:
+        no_caption.extend(unknown)                                  # v1.4.2: all of them; the evidence keeps the first twenty
     if diagnostics is not None:
         diagnostics["invalid_identity_rows"] = invalid
         diagnostics["unknown_identity_symbols"] = _unique_symbols(unknown)[:20]
@@ -1160,7 +1172,18 @@ def _collection_failure_codes(report: Dict[str, Any]) -> List[str]:
 # v1.3.3: the only failure codes a warn policy may tolerate.
 _IDENTITY_GAP_CODES = frozenset({"identity_coverage_incomplete", "identity_discovery_incomplete"})
 _HELD_PAGE = "Top_10_Investments"                                  # v1.4.2
-_SYNC_DEFERRAL = re.compile(r"\bsync in flight -- \S")               # the cockpit's own words (16_Decision_Top10.gs, SYNC-INFLIGHT)
+# the cockpit's whole positive form (16_Decision_Top10.gs, SYNC-INFLIGHT): the run whose legs are landing and the older run
+# that the last leg still carries
+_SYNC_DEFERRAL = re.compile(r"\| status: HELD \| output: HELD \| sync in flight -- run ([1-9]\d*) ML\.\.GM pending \d+m \(GM still run ([1-9]\d*)\)"
+                            r" \| board kept from the last render\b")
+
+
+def _sync_deferral(message: str) -> bool:
+    """v1.4.2 PURE: the page's own status line says, once and in full, that it waits for a run that is not landed yet."""
+    found = _SYNC_DEFERRAL.findall(message)
+    return len(found) == 1 and message.count("sync in flight") == 1 and found[0][0] != found[0][1]
+
+
 _TOLERABLE_WRITE_STATUSES = frozenset({"APPEND_ACCEPTED", "SKIPPED_EXISTING", "NO_ELIGIBLE_ROWS", "DRY_RUN"})
 
 
