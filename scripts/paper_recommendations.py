@@ -104,9 +104,9 @@ time must agree with its id before the latest is chosen.
                load. A query or a load that names a real
                paper table stops it.
 
-1.4.1 - one run also hands its caller the scheduled weeks as it fixed them, the returns of their eligible names and the
-  reading of SPY, for scripts/selection_arms.py; and the names that a verified halt at the entry kept from being bought,
-  from the same two questions. What is reported and recorded is unchanged.
+1.4.1 - read_weeks(): the scheduled weeks of a span as this ledger fixed them, for scripts/selection_arms.py, and only when
+  it asks for them the returns of their eligible names, the names that a verified halt at the entry kept from being bought,
+  and the reading of SPY. It writes nothing and reads no episode. What a run reports and records is unchanged.
 
 1.4.0 - the daily bulk tables are read (scripts/bulk_bars.py). The research history stops on the day each name was
   read: on 22 Dec none of the names eligible on 14 Dec had a bar of 21 Dec or later there, so no week that ends from
@@ -2045,18 +2045,81 @@ class Daily:
         return self._seen[(symbol, entry)]
 
 
+def _calendar(now: _dt.datetime) -> Tuple[Any, str, List[str], List[Tuple[str, Optional[str]]]]:
+    """(the NYSE calendar, the last session that is over, the sessions, every formation with its entry). Exits look ahead
+    on the calendar, never on data."""
+    import capture_safety as cs
+    import portfolio_evidence as pe
+    cal = pe.Calendar.from_config(pe.load_config()[0])
+    last_day = cs.last_completed_session(now)
+    sessions = cal.sessions(FIRST_FORMATION, (_dt.date.fromisoformat(last_day) + _dt.timedelta(days=60)).isoformat())
+    return cal, last_day, sessions, pe.formations(sessions, FIRST_FORMATION)
+
+
+def _labels(query: Callable[[str], List[Dict[str, Any]]], project: str, dataset: str
+            ) -> Tuple[Dict[Tuple[str, _dt.datetime], List[str]], int]:
+    """(page and capture -> the names that carry the buy label there, how many rows say two things: not labelled)."""
+    labelled: Dict[Tuple[str, _dt.datetime], List[str]] = {}
+    conflicts = 0
+    for r in query(sql_labels(project, dataset)):
+        if str(r.get("conflict")).strip().lower() in ("true", "1"):
+            conflicts += 1                                     # ambiguous rows: not labelled, counted
+            continue
+        labelled.setdefault((str(r["source_page"]), _ts(r["captured_at"])), []).append(str(r["symbol"]).upper())
+    return labelled, conflicts
+
+
+def _recorded_weeks(io: Tables, now: _dt.datetime) -> Tuple[Dict[str, Dict[str, Any]], Optional[_dt.datetime]]:
+    """(the weeks as the last recorded run fixed them, when the first run was seen recorded), from the runs' names, digests
+    and that one membership alone: no report, no episode, no figure."""
+    p, d, query = io.project, io.dataset, io.query
+    if not io.present(io.names[0]):
+        return {}, None
+    runs = list(query(f"SELECT run, made_at, content_sha256, membership_sha256 FROM `{p}.{d}.{io.names[0]}`"))
+    if not runs:
+        return {}, None
+    since = min(commit_times(query(sql_runs(p, d, io.names[3])), runs).values(), default=None) \
+        if _in_force(now) and io.present(io.names[3]) else None
+    last = max(runs, key=lambda r: (_ts(r["made_at"]), str(r["run"])))
+    mine = list(query(f"SELECT membership FROM `{p}.{d}.{io.names[0]}` WHERE run = '{_rid(str(last['run']))}'"))
+    if len(mine) != 1 or _sha(str(mine[0]["membership"])) != last["membership_sha256"]:
+        raise Stop("the last recorded run's weeks do not carry their own digest: reconcile it; nothing is measured on top of it")
+    return json.loads(mine[0]["membership"]), since
+
+
+def read_weeks(io: Tables, now: _dt.datetime, first: str, last: str, with_returns: bool) -> Dict[str, Any]:
+    """1.4.1: the scheduled weeks from `first` to `last`, each with its exit, as one_run() fixes them; a recorded week as it
+    was recorded, with the flags of whatever the archive says otherwise now. Nothing is written. Only with_returns asks for
+    a price: returns (formation -> eligible name -> its return over the two opens), unfilled (formation -> names with a
+    verified day without trading at the entry) and benchmark (SPY between two opens)."""
+    project, dataset, query = io.project, io.dataset, io.query
+    cal, last_day, sessions, exits = _calendar(now)
+    frozen, since = _recorded_weeks(io, now)
+    captures, done, proofs = _evidence(query, io, now)
+    labelled, _conflicts = _labels(query, project, dataset)
+    rows = memberships([(f, e) for f, e in exits if f <= last_day], cal, captures, labelled, now, frozen, done, proofs, since)
+    out: Dict[str, Any] = {"formations": [{**x, "exit": exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None}
+                                          for i, x in enumerate(rows) if first <= x["formation"] <= last]}
+    if not with_returns:
+        return out
+    daily = Daily(io, [d for d in sessions if d <= last_day], list(BENCHMARKS), now)
+    asked = [x if first <= x["formation"] <= last else {**x, "status": "not_asked"} for x in rows]
+    pinned = {f: v["eligible"] for f, v in frozen.items() if v.get("eligible")}
+    out["returns"], _never, out["unfilled"] = _returns(io, asked, exits, last_day, pinned, frozen, daily)
+    spy = BENCHMARKS[0]
+    deep = group(query(sql_deep_bars(project, dataset, list(BENCHMARKS))), last_day).get(spy)
+    research = group(query(sql_research_bars(project, dataset, list(BENCHMARKS))), last_day).get(spy)
+    out["benchmark"] = lambda start, end: bench_return([("deep", deep), ("research", research), ("bulk", daily.at(spy, start))], start, end,
+                                                       end_is_close=False)[0]
+    return out
+
+
 def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.datetime,
             clock: Callable[[], _dt.datetime]) -> Dict[str, Any]:
     """One measurement. word: read (nothing was to be written), recorded, or unchanged (equal to the last committed
     run). prior: the run it was built on; digests: the report's, the content's and the membership's."""
-    import capture_safety as cs
-    import portfolio_evidence as pe
     project, dataset, query = io.project, io.dataset, io.query
-    cfg, _cfg_sha = pe.load_config()
-    cal = pe.Calendar.from_config(cfg)
-    last_day = cs.last_completed_session(now)
-    sessions = cal.sessions(FIRST_FORMATION, (_dt.date.fromisoformat(last_day) + _dt.timedelta(days=60)).isoformat())
-    exits = pe.formations(sessions, FIRST_FORMATION)         # exits look ahead on the calendar, never on data
+    cal, last_day, sessions, exits = _calendar(now)
     forms = [(f, e) for f, e in exits if f <= last_day]
     run_id = os.environ.get("GITHUB_RUN_ID") or None
     prior, prior_eps, all_runs = None, [], []
@@ -2080,13 +2143,7 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     frozen: Dict[str, Dict[str, Any]] = json.loads(prior["membership"]) if prior is not None else {}
     stored = {str(e["episode_id"]): e for e in prior_eps}
     captures, done, proofs = _evidence(query, io, now)
-    labelled: Dict[Tuple[str, _dt.datetime], List[str]] = {}
-    conflicts = 0
-    for r in query(sql_labels(project, dataset)):
-        if str(r.get("conflict")).strip().lower() in ("true", "1"):
-            conflicts += 1                                     # ambiguous rows: not labelled, counted
-            continue
-        labelled.setdefault((str(r["source_page"]), _ts(r["captured_at"])), []).append(str(r["symbol"]).upper())
+    labelled, conflicts = _labels(query, project, dataset)
     rows = memberships(forms, cal, captures, labelled, now, frozen, done, proofs, since)
     fresh = [x for x in rows if x["formation"] not in frozen and x["status"] in ("final", "no_capture", "unverified")]
     names = _eligible(io, rows, frozen) if write and with_universe else {}
@@ -2116,12 +2173,10 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     run = "pr-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     pinned = {f: v["eligible"] for f, v in frozen.items() if v.get("eligible")}
     ranks: Dict[str, Any] = {}
-    returns: Dict[str, Dict[str, Optional[float]]] = {}
-    unfilled: Dict[str, List[str]] = {}
     if with_universe:
         if write:
             pinned.update(_freeze(io, names, run, run_id))
-        returns, never, unfilled = _returns(io, rows, exits, last_day, pinned, frozen, daily)
+        returns, never, _unfilled = _returns(io, rows, exits, last_day, pinned, frozen, daily)
         for o in ("replay", "forward"):
             mine = {x["formation"] for x in rows if x["origin"] == o}
             ranks[o] = universe_rank([r for r in recs if r["origin"] == o],
@@ -2143,11 +2198,7 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
         _out(line)
     key = content_key(text, episode_rows(recs, "pr-00000000T000000Z-00000000"), membership)
     result = {"word": "read", "run": None, "prior": prior["run"] if prior is not None else None,
-              "digests": {"report": _sha(text), "content": key, "membership": _sha(membership)}, "last_day": last_day, "returns": returns,
-              "unfilled": unfilled,
-              "formations": [{**x, "exit": exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None} for i, x in enumerate(rows)],
-              "benchmark": lambda start, end: bench_return([("deep", deep.get(BENCHMARKS[0])), ("research", research.get(BENCHMARKS[0])),
-                                                            ("bulk", daily.at(BENCHMARKS[0], start))], start, end, end_is_close=False)[0]}
+              "digests": {"report": _sha(text), "content": key, "membership": _sha(membership)}}
     if not write:
         return result
     if prior is not None and prior.get("report_sha256") == _sha(text) and prior.get("content_sha256") == key \

@@ -24,12 +24,15 @@ Date: 22 Dec 2026. Asked by the owner the same day: focus more on selecting the 
 - **Cohorts.** One a week, each on its own, from the open after the formation to the open four formations later, 0.30 % a side. The mean four-week return is reported, never compounded.
 - **No return.** A verified halt at the entry is no purchase, and its tenth stays in cash. Any other place without a return is kept, counted as unresolved, and takes the mean of its sector.
 - **Parts.** Allocation, selection, interaction, cash and costs against the equal-weighted eligible names. They must add up, or the run stops.
+- **The same rows or none.** The script holds the digests of every archived row of the eight past weeks, and of the issuer map, as the first reading had them. A week whose rows are not the same, or that the paper ledger flags as changed, missing or rewritten, is lost and is named with its reason. A later week waits until its digest is fixed.
+- **Rows that disagree.** Two different rows of one name leave it eligible, but it is neither ranked nor drawn, whichever row came first. So far there is none.
+- **Unknown industry or sector.** Such names never form a peer group with each other. Issuer numbers have score v6's one form (00123 is 123). Every book takes one class an issuer, today's label too.
 
 **Two definitions of quality.** The archive's pages hold no return on assets, so the past weeks use a proxy from the page's own fields. The confirmation will use score v6's definition from its daily capture. The two are never pooled. The issuer numbers are those of score v6's capture of 18 Dec, for every past week: a retrospective map, so the result is called a reconstruction, and the share of names with a number is given for each week.
 
 **How it is read.** This version measures the past weeks: a description of a few overlapping cohorts, partly seen before. The confirmation is the first 52 scheduled weeks from 31 Dec 2026, with one decision at the end. It passes only with all 52 records: a missing week gets no value and makes the reading inconclusive. It needs lists that were recorded before each entry open; the recorder comes with the next version, behind a switch of the owner's.
 
-**Also.** `paper_recommendations` 1.4.1 hands its caller the weeks, the eligible names' returns, the names that a verified halt kept from being bought, and the reading of SPY. What it reports and records is unchanged.
+**Also.** `paper_recommendations` 1.4.1 has `read_weeks()`: the ledger's weeks of a span as it fixed them, never written. Only when they are asked for does it read the eligible names' returns, the names that a verified halt kept from being bought, and SPY. `--counts` asks for no price at all. What the ledger reports and records is unchanged.
 
 **The past weeks, first reading (22 Dec, after ChatGPT approved registry 1.1.0).** Four cohorts have closed: 30 Oct, 6, 13 and 20 Nov. Net return after four weeks, nine names at 10 % each:
 
@@ -46,7 +49,11 @@ Date: 22 Dec 2026. Asked by the owner the same day: focus more on selecting the 
 - B1 and B2 overlap: together they gave 2.20 points less than the sum of the two.
 - 20 Nov is provisional. Its exit day, 21 Dec, is in the deep set only, for 571 of 3,622 names; 3 places of B0 and 4 of B3 have no return yet and stand at their sector's mean.
 - Four overlapping weeks of one market period in which financials fell, and that was known when the sector limit was designed. No interval is given, and nothing follows from it for the live rule.
+- Without 20 Nov (three cohorts with a return for 96 % of the names or more): B0 -4.17 %, B1 -1.57 %, B2 -1.91 %, B3 -0.82 %, B4 -0.93 %; B3 less B0 +3.36 points. B4 is no longer ahead of B3.
+- Of the places with a return, those that lost 10 % or more: B0 10 of 33, B1 6 of 35, B2 5 of 32, B3 4 of 32, B4 2 of 31. A return that was filled in is counted neither as a loss nor as a gain. No place was kept from being bought by a halt.
 - The means were worked out a second time by separate code, from the same rows: all sixteen figures of B0 to B3 agree.
+
+**ChatGPT's review of def2ff29 (HOLD, accepted).** The registry and the figures stood. Corrected before this change was opened: a frozen week could be ranked from rewritten rows; two rows of one name gave the figures of whichever came first; names without an industry were peers of each other; issuer numbers were compared as text; `--counts` ran the whole ledger; the tolerance of 0.02 failed at its edge; filled-in returns counted as losses. None of the figures above changed.
 
 The counts in "Why" were made on the Saturday captures of those weeks; the ledger reads the last one before the Monday open.
 
@@ -54,4 +61,4 @@ The counts in "Why" were made on the Saturday captures of those weeks; the ledge
 
 **Workflow.** Selection Arms, Tuesday 11:17 UTC, read only. Kill switch `TFB_SELECTION_ARMS=off`.
 
-**Tests.** `tests/test_selection_arms.py`: 30, offline, with invented names.
+**Tests.** `tests/test_selection_arms.py`: 41, offline, with invented names.
