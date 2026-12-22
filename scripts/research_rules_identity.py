@@ -16,7 +16,9 @@ the formation and filed within the security's episode, the later one at most 400
 Another issuer number on a form with that symbol within the same 400 days makes it a conflict. An amended form takes the place of
 what its original said, from its own availability on: its original is the one form of the date it names, of the same issuer, kind
 and reporting owner. Where there is none the amended form says nothing; where there are several, none of them does from then on.
-Nothing that is filed or known later touches an earlier formation.
+An owner whose number cannot be read may be any owner: that takes a form's word away and never gives it one. An original without an
+acceptance time is no evidence, whatever amends it. Of several amended forms the one accepted last counts; where the clocks do not
+say which one that is and they differ, the original has no word. Nothing that is filed or known later touches an earlier formation.
 """
 from __future__ import annotations
 
@@ -33,6 +35,7 @@ UTC, NEW_YORK = _dt.timezone.utc, ZoneInfo("America/New_York")
 RECENT = 400                                                                  # days
 LEGAL = ("INCORPORATED", "INC", "CORPORATION", "CORP", "COMPANY", "CO", "LIMITED", "LTD", "PUBLIC LIMITED COMPANY", "PLC", "LIMITED LIABILITY COMPANY", "LLC",
          "LIMITED PARTNERSHIP", "LP", "L P", "SOCIETE ANONYME", "SA", "S A", "NAAMLOZE VENNOOTSCHAP", "NV", "N V", "HOLDINGS", "HOLDING", "HLDGS")
+LONGEST_FIRST = sorted(LEGAL, key=lambda w: (-len(w), w))
 
 
 def symbol_of(text: Any) -> str:
@@ -48,20 +51,26 @@ def code_of(code: str) -> str:
 
 
 def name_of(text: Any) -> str:
-    """Capitals without punctuation and without the legal form at the end."""
+    """Capitals without punctuation and without the legal form at the end, the longest one that fits first."""
     s = re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9 ]+", " ", re.sub(r"['.]", "", str(text or "").upper()))).strip()
     while True:
-        tail = next((w for w in LEGAL if s.endswith(" " + w)), None)
+        tail = next((w for w in LONGEST_FIRST if s.endswith(" " + w)), None)
         if tail is None:
             return s
         s = s[: -len(tail) - 1].strip()
 
 
 # --------------------------------------------------------------------- R5
+Clock = _dt.datetime
+
+
 class Known(NamedTuple):
-    """From which session a filing was known: `at` the later of the two readings of its clock, `early` the other one."""
+    """From which session a filing was known: `at` the later of the two readings of its clock, `early` the other one; and the two
+    moments themselves, between which it was accepted."""
     at: Optional[Date]
     early: Optional[Date]
+    first: Clock
+    last: Clock
 
     @property
     def sure(self) -> bool:
@@ -74,15 +83,15 @@ def known_from(filed: Date, accepted: str, sessions: Sequence[Date]) -> Known:
     if not m:
         raise ValueError("an acceptance time that cannot be read")
     as_printed = _dt.datetime.fromisoformat(f"{m.group(1)} {m.group(2)}")
-    days = [as_printed.date()]
+    clocks = [as_printed.replace(tzinfo=NEW_YORK)]
     if m.group(3):
-        days.append(as_printed.replace(tzinfo=UTC).astimezone(NEW_YORK).date())
+        clocks.append(as_printed.replace(tzinfo=UTC).astimezone(NEW_YORK))
 
     def after(day: Date) -> Optional[Date]:
         n = bisect.bisect_right(sessions, day)
         return sessions[n] if n < len(sessions) else None
-    got = [after(max(filed, d)) for d in days]
-    return Known(got[0], got[-1])
+    got = [after(max(filed, c.date())) for c in clocks]                        # New York's own time is the later one of the two
+    return Known(got[0], got[-1], clocks[-1].astimezone(UTC), clocks[0].astimezone(UTC))
 
 
 # --------------------------------------------------------------------- R4
@@ -99,7 +108,7 @@ class Form(NamedTuple):
 
 
 class Says(NamedTuple):
-    """What an original form says from a session on: an issuer number and a symbol, or nothing any more (symbol None)."""
+    """What an original form says from a session on: a symbol, or nothing any more (None)."""
     since: Date
     symbol: Optional[str]
 
@@ -118,60 +127,69 @@ class Original(NamedTuple):
         return got
 
 
-def _same_owner(a: Form, b: Form) -> bool:
-    """One reporting owner in both. An owner whose number cannot be read might be any: the two cannot be told apart then."""
-    return bool(a.owners & b.owners) or any(isinstance(o, str) for o in a.owners | b.owners) or not a.owners or not b.owners
+def _one_owner(a: Form, b: Form) -> bool:
+    """A reporting owner whose number stands on both."""
+    return any(isinstance(o, int) for o in a.owners & b.owners)
+
+
+def _maybe_one_owner(a: Form, b: Form) -> bool:
+    """That, or one that cannot be read might be. Enough to take a form's word away, never to give it one."""
+    return _one_owner(a, b) or not a.owners or not b.owners or any(not isinstance(o, int) for o in a.owners | b.owners)
+
+
+def _last_word(amended: Sequence[Form]) -> Tuple[Optional[str], bool]:
+    """The symbol of the amended form accepted last, and whether there is one answer. Those that may have been the last are the
+    ones that no other is certainly later than; they have to say the same."""
+    last = {f.symbol or None for f in amended if not any(g.known.first > f.known.last for g in amended)}
+    return (last.pop(), True) if len(last) == 1 else (None, False)
 
 
 def originals(forms: Sequence[Form], late: bool = True) -> Tuple[List[Original], Dict[str, int]]:
-    """The original forms with what they say over time, and counts. late=True takes the later reading of an unsure clock."""
-    counts = {"originals": 0, "amended": 0, "amended_applied": 0, "amended_without_an_original": 0, "amended_with_several": 0, "amended_in_no_order": 0,
-              "without_a_time": 0, "clock_not_sure": 0}
-    first = {f.adsh: f for f in forms if "/" not in f.form}
+    """The original forms with what they say session by session, each from what was known by then, and counts. late=True takes the
+    later reading of an unsure clock."""
     if len({f.adsh for f in forms}) != len(forms):
         raise ValueError("a form twice")
     at = lambda f: (f.known.at if late else f.known.early) if f.known else None  # noqa: E731
-    by: Dict[Tuple[int, str, Date], List[Form]] = {}
-    says: Dict[str, List[Says]] = {}
-    for f in first.values():
-        counts["originals"] += 1
+    counts = dict.fromkeys(("originals", "amended", "amended_applied", "amended_without_an_original", "amended_with_several", "amended_owner_not_known", "in_no_order",
+                            "without_a_time", "clock_not_sure"), 0)
+    Pair = Tuple[List[Form], List[Form]]
+    groups: Dict[Tuple[int, str, Optional[Date]], Pair] = {}
+    for f in forms:
+        amended = "/" in f.form
+        counts["amended" if amended else "originals"] += 1
         counts["without_a_time"] += f.known is None
         counts["clock_not_sure"] += bool(f.known and not f.known.sure)
-        by.setdefault((f.cik, f.form, f.filed), []).append(f)
-        says[f.adsh] = [Says(at(f), f.symbol or None)] if at(f) else []
-    news: Dict[str, List[Tuple[Form, Date]]] = {}
-    for f in forms:
-        if "/" not in f.form:
-            continue
-        counts["amended"] += 1
-        since = at(f)
-        if since is None:
-            counts["without_a_time"] += f.known is None
-            continue
-        counts["clock_not_sure"] += not f.known.sure
-        found = [o for o in by.get((f.cik, f.form.split("/")[0], f.original), ()) if _same_owner(f, o)] if f.original else []
-        if not found:
-            counts["amended_without_an_original"] += 1
-        elif len(found) > 1:
-            counts["amended_with_several"] += 1
-            for o in found:
-                says[o.adsh].append(Says(since, None))
-        else:
-            news.setdefault(found[0].adsh, []).append((f, since))
-    for adsh, amended in news.items():
-        amended.sort(key=lambda x: (x[1], x[0].filed, x[0].adsh))
-        for n, (f, since) in enumerate(amended):
-            # of two that are known from one session, or whose clocks are not sure, nothing says which is the later one
-            rival = any(g.symbol != f.symbol and (s == since or not (f.known.sure and g.known.sure) and g.known.early <= f.known.at and f.known.early <= g.known.at)
-                        for m, (g, s) in enumerate(amended) if m != n)
-            counts["amended_in_no_order"] += rival
-            counts["amended_applied"] += not rival
-            says[adsh].append(Says(since, None if rival else f.symbol or None))
+        groups.setdefault((f.cik, f.form.split("/")[0], f.original if amended else f.filed), ([], []))[amended].append(f)
     out = []
-    for adsh, f in first.items():
-        void = min((s.since for s in says[adsh] if s.symbol is None), default=None)
-        kept = sorted({s for s in says[adsh] if void is None or s.since < void}, key=lambda s: (s.since, s.symbol or ""))
-        out.append(Original(adsh, f.filed, f.cik, tuple(kept + ([Says(void, None)] if void else []))))
+    for (_cik, _kind, day), (first, amended) in groups.items():
+        amended = [f for f in amended if at(f)]
+        if not first or day is None:
+            counts["amended_without_an_original"] += len(amended)
+            continue
+        # An original without a time is no evidence, and all the same one of those that the amended form may mean.
+        there: Dict[str, List[Form]] = {o.adsh: [] for o in first}
+        void: Dict[str, List[Form]] = {o.adsh: [] for o in first}
+        for f in amended:
+            may = [o for o in first if _maybe_one_owner(f, o)]
+            if len(may) == 1 and _one_owner(f, may[0]):
+                there[may[0].adsh].append(f)
+                counts["amended_applied"] += 1
+                continue
+            counts["amended_without_an_original" if not may else "amended_owner_not_known" if len(may) == 1 else "amended_with_several"] += 1
+            for o in may:
+                void[o.adsh].append(f)
+        for o in first:
+            says: List[Says] = []
+            if at(o):
+                for since in sorted({at(o), *(max(at(o), at(f)) for f in there[o.adsh] + void[o.adsh])}):
+                    known = [f for f in there[o.adsh] if at(f) <= since]
+                    word, sure = _last_word(known) if known else (o.symbol or None, True)
+                    if any(at(f) <= since for f in void[o.adsh]):
+                        word = None
+                    if not says or says[-1].symbol != word:
+                        says.append(Says(since, word))
+                counts["in_no_order"] += not sure
+            out.append(Original(o.adsh, o.filed, o.cik, tuple(says)))
     return sorted(out, key=lambda o: (o.filed, o.adsh)), counts
 
 
@@ -179,6 +197,7 @@ class Verdict(NamedTuple):
     word: str                                                                 # proven | conflict | unverified
     cik: Optional[int]
     forms: int                                                                # original forms that name it, within the limits
+    before: bool = False                                                      # a conflict only with who had the symbol before the episode
 
 
 class Forms:
@@ -201,7 +220,7 @@ class Forms:
         if not recent:
             return Verdict("unverified", None, 0)
         if len(recent) > 1:
-            return Verdict("conflict", None, len(named))
+            return Verdict("conflict", None, len(named), len({o.cik for o in named if o.filed >= max(oldest, start)}) < 2)
         (cik,) = recent
         mine = [o for o in named if o.cik == cik and o.filed >= start]
         good = len({o.filed for o in mine}) > 1 and mine[-1].filed >= oldest

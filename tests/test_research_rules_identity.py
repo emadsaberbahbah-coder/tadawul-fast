@@ -21,16 +21,18 @@ def test_i1_symbols_codes_and_names():
     for n in ("Zq One, Inc.", "ZQ ONE INCORPORATED", "Zq One Holdings Corp", "ZQ ONE L.P.", "Zq One Holdings, Ltd."):
         assert x.name_of(n) == "ZQ ONE"
     assert x.name_of("Incyte Zq") == "INCYTE ZQ" and x.name_of("Company") == "COMPANY"
+    for form in x.LEGAL:                                                                    # each of them whole, also the long ones that end like a short one
+        assert x.name_of(f"Zq Alpha {form.title()}") == "ZQ ALPHA", form
 
 
 def test_i2_a_filing_is_known_from_the_first_session_after_both_days():
     k = x.known_from(D(2012, 2, 28), "2012-02-28 17:31:00.0", DAYS)                        # a Tuesday, New York's own time
-    assert k == (D(2012, 2, 29), D(2012, 2, 29)) and k.sure
+    assert k[:2] == (D(2012, 2, 29), D(2012, 2, 29)) and k.sure and k.first == k.last
     assert x.known_from(D(2012, 2, 29), "2012-02-28 21:00:00.0", DAYS).at == D(2012, 3, 1)  # accepted in the evening, dated the next day
     assert x.known_from(D(2012, 3, 2), "2012-03-02 09:00:00", DAYS).at == D(2012, 3, 5)     # a Friday
     # 00:06 with a Z: UTC, then it was 19:06 the evening before; or New York's own night
     k = x.known_from(D(2012, 2, 28), "2012-02-29T00:06:26.000Z", DAYS)
-    assert (k.early, k.at, k.sure) == (D(2012, 2, 29), D(2012, 3, 1), False)
+    assert (k.early, k.at, k.sure) == (D(2012, 2, 29), D(2012, 3, 1), False) and k.last - k.first == dt.timedelta(hours=5)
     assert x.known_from(D(2012, 2, 28), "2012-02-28T21:40:11.000Z", DAYS).sure
     assert x.known_from(DAYS[-1], f"{DAYS[-1]} 09:00:00", DAYS).at is None
     with pytest.raises(ValueError):
@@ -51,7 +53,7 @@ ONE, TWO = form(1, D(2012, 1, 10)), form(2, D(2012, 5, 10))
 
 
 def test_i3_two_original_forms_of_different_days_prove_the_issuer():
-    assert ask([ONE, TWO]) == ("proven", 1, 2)
+    assert ask([ONE, TWO]) == ("proven", 1, 2, False)
     assert ask([ONE])[0] == "unverified" and ask([ONE, form(3, D(2012, 1, 10), owners=(8,))])[0] == "unverified"      # one day is one piece
     assert ask([ONE, TWO], start=D(2012, 2, 1))[0] == "unverified"                         # the first is of another episode of the symbol
     assert ask([ONE, TWO], at=D(2012, 5, 10))[0] == "unverified" and ask([ONE, TWO], at=D(2012, 5, 11))[0] == "proven"        # known the day after
@@ -72,13 +74,14 @@ def test_i4_another_issuer_with_the_symbol_is_a_conflict_within_400_days():
 def test_i5_an_amended_form_takes_the_place_of_its_original():
     fix = form(9, D(2012, 6, 1), symbol="ZQB", kind="4/A", original=D(2012, 5, 10))
     assert ask([ONE, TWO, fix])[0] == "unverified" and ask([ONE, TWO, fix], at=D(2012, 6, 1))[0] == "proven"          # from its own availability on
-    assert ask([ONE, TWO, fix._replace(symbol="ZQA")]) == ("proven", 1, 2)                 # it is no third piece, and no second one either
+    assert ask([ONE, TWO, fix._replace(symbol="ZQA")]) == ("proven", 1, 2, False)                 # it is no third piece, and no second one either
     assert ask([ONE, fix._replace(symbol="ZQA", original=D(2012, 1, 10))])[0] == "unverified"
     # into being: the original had another symbol
-    assert ask([ONE, TWO._replace(symbol="ZQB"), fix._replace(symbol="ZQA")]) == ("proven", 1, 2)
+    assert ask([ONE, TWO._replace(symbol="ZQB"), fix._replace(symbol="ZQA")]) == ("proven", 1, 2, False)
     # of the same day and kind there are two of that owner: none of them is evidence from then on
     twin = form(3, D(2012, 5, 10))
     assert ask([ONE, TWO, twin])[0] == "proven" and ask([ONE, TWO, twin, fix._replace(symbol="ZQA")])[0] == "unverified"
+    assert ask([ONE, TWO, twin, fix._replace(symbol="ZQA")], at=D(2012, 6, 1))[0] == "proven"                                 # it was not known yet
     assert ask([ONE, TWO, twin._replace(owners=frozenset({8})), fix._replace(symbol="ZQA")])[0] == "proven"            # another owner's
     assert ask([ONE, TWO, twin._replace(form="3"), fix._replace(symbol="ZQA")])[0] == "proven"                         # another kind
     assert ask([ONE, TWO, twin._replace(owners=frozenset({"7x"})), fix._replace(symbol="ZQA")])[0] == "unverified"     # an owner nobody can read
@@ -86,18 +89,61 @@ def test_i5_an_amended_form_takes_the_place_of_its_original():
     assert counts["amended_without_an_original"] == 2 and counts["amended"] == 2
 
 
+def test_i5_what_only_may_be_a_match_takes_proof_away_and_never_gives_it():
+    """ChatGPT, 22 Dec 2026: an original without a time, or an owner nobody can read, was proof by way of its amendment."""
+    wrong = TWO._replace(symbol="ZQB")
+    fix = form(9, D(2012, 6, 1), kind="4/A", original=D(2012, 5, 10))
+    assert ask([ONE, wrong, fix])[0] == "proven"
+    assert ask([ONE, wrong._replace(known=None), fix])[0] == "unverified" and ask([ONE, TWO._replace(known=None), fix])[0] == "unverified"
+    for owners in ((), ("0007x",), (7, "0007x")):
+        got = x.originals([ONE, wrong._replace(owners=frozenset(owners)), fix._replace(owners=frozenset(owners) - {7})])
+        assert x.Forms(got[0]).verdict("ZQA", D(2011, 1, 3), D(2012, 6, 29))[0] == "unverified" and got[1]["amended_owner_not_known"] == 1
+        assert ask([ONE, TWO, fix._replace(owners=frozenset(owners) - {7})])[0] == "unverified"                     # and it takes the word away
+    # a second form of that day without a time may be the one that was meant
+    assert ask([ONE, wrong, form(3, D(2012, 5, 10), accepted="none"), fix])[0] == "unverified"
+
+
 def test_i6_an_unsure_clock_never_decides_which_amendment_is_the_later():
     a = form(8, D(2012, 6, 4), symbol="ZQB", kind="4/A", original=D(2012, 5, 10))
     b = form(9, D(2012, 6, 6), symbol="ZQA", kind="4/A", original=D(2012, 5, 10))
-    assert ask([ONE, TWO, a, b]) == ("proven", 1, 2) and ask([ONE, TWO, a, b], at=D(2012, 6, 5))[0] == "unverified"    # the last word counts
+    assert ask([ONE, TWO, a, b]) == ("proven", 1, 2, False) and ask([ONE, TWO, a, b], at=D(2012, 6, 5))[0] == "unverified"    # the last word counts
     night = b._replace(filed=D(2012, 6, 4), known=x.known_from(D(2012, 6, 4), "2012-06-05T00:30:00.000Z", DAYS))
-    assert not night.known.sure and ask([ONE, TWO, a, night])[0] == "unverified"
+    assert not night.known.sure and ask([ONE, TWO, a, night])[0] == "proven"                # half past eight in the evening or half past midnight: later than noon
+    a = a._replace(known=x.known_from(D(2012, 6, 4), "2012-06-04 22:00:00", DAYS))          # ten in the evening lies between the two
+    assert ask([ONE, TWO, a, night])[0] == "unverified"
     _got, counts = x.originals([ONE, TWO, a, night])
-    assert (counts["amended_in_no_order"], counts["amended_applied"], counts["clock_not_sure"]) == (2, 0, 1)
-    assert ask([ONE, TWO, a._replace(symbol="ZQA"), night]) == ("proven", 1, 2)            # both say the same: the order does not matter
+    assert (counts["in_no_order"], counts["amended_applied"], counts["clock_not_sure"]) == (1, 2, 1)
+    assert ask([ONE, TWO, a._replace(symbol="ZQA"), night]) == ("proven", 1, 2, False)            # both say the same: the order does not matter
     # the later reading stands, and the other one shows what depends on it
     edge = TWO._replace(filed=D(2012, 6, 28), known=x.known_from(D(2012, 6, 28), "2012-06-29T00:30:00.000Z", DAYS))
     assert ask([ONE, edge])[0] == "unverified" and ask([ONE, edge], late=False)[0] == "proven"
+
+
+def test_i6_each_formation_has_its_own_evidence():
+    """ChatGPT, 22 Dec 2026: a correction known on 6 June took a match away on 5 June, and the alphabet decided within one session."""
+    says = lambda symbol, clock, n, day=4: form(n, D(2012, 6, day), symbol=symbol, kind="4/A", original=D(2012, 5, 10), accepted=f"2012-06-0{clock}")  # noqa: E731
+    a, night = says("ZQA", "4 12:00:00", 8), says("ZQB", "5T00:30:00.000Z", 9)
+    assert (a.known.at, night.known.early, night.known.at) == (D(2012, 6, 5), D(2012, 6, 5), D(2012, 6, 6))
+    assert ask([ONE, TWO, a, night], at=D(2012, 6, 5)) == ask([ONE, TWO, a], at=D(2012, 6, 5)) == ("proven", 1, 2, False)
+    assert ask([ONE, TWO, a, night], at=D(2012, 6, 6))[0] == "unverified"
+    # two clocks that both may be five hours off, and one that is certainly the later all the same; or that may be the earlier
+    b = says("ZQB", "4T14:00:00.000Z", 9)
+    assert ask([ONE, TWO, a._replace(symbol="ZQB"), says("ZQA", "4T21:00:00.000Z", 7)])[0] == "proven" and ask([ONE, TWO, a, b])[0] == "unverified"
+    # a later one that is clear settles what the two before it left open
+    assert ask([ONE, TWO, a, b, says("ZQA", "8 09:00:00", 7, 8)])[0] == "proven" and ask([ONE, TWO, a, b, says("ZQB", "8 09:00:00", 7, 8)])[0] == "unverified"
+    for other in ("AAA", "ZZZ"):                                                            # two in one session: the time decides, not the alphabet
+        one, two = says(other, "4 12:00:00", 8), says("ZQA", "4 12:00:01", 7)
+        assert ask([ONE, TWO, one, two])[0] == "proven" and ask([ONE, TWO, one._replace(known=two.known), two._replace(known=one.known)])[0] == "unverified"
+        assert ask([ONE, TWO, one, two._replace(known=one.known)])[0] == "unverified"       # the same second
+        same = form(3, D(2012, 5, 10), symbol=other, kind="4/A", original=D(2012, 5, 10), accepted="2012-05-10 15:00:00")
+        assert ask([ONE, TWO, same])[0] == "unverified" == ask([ONE, TWO, same], at=D(2012, 5, 11))[0]                 # with its original in one session
+
+
+def test_i4_a_conflict_with_who_had_the_symbol_before_is_told_apart():
+    old = form(5, D(2011, 12, 1), cik=2)
+    got = ask([old, ONE, TWO], start=D(2012, 1, 3))
+    assert got.word == "conflict" and got.before and not ask([old._replace(filed=D(2012, 3, 1)), ONE, TWO], start=D(2012, 1, 3)).before
+    assert ask([old, ONE, TWO], start=D(2012, 1, 3), at=D(2013, 1, 4))[0] == "conflict" and ask([old, ONE, TWO], start=D(2012, 1, 3), at=D(2013, 1, 7))[0] == "proven"
 
 
 def test_i7_the_registry_is_the_frozen_one():

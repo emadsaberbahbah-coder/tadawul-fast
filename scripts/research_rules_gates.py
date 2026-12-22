@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import datetime as _dt
 from decimal import Decimal
-from typing import Any, Dict, FrozenSet, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 import research_rules_facts as rf
 
@@ -67,38 +67,22 @@ def inputs(issuer: rf.Issuer, formation: Date, splits: Sequence[rf.Split], close
     b = issuer.books(formation)
     if b is None:
         return out, None
-    here = lambda item: b.instant(item, b.last, b.last.period).state  # noqa: E731
     for item in ("current_assets", "current_liabilities", "cash", "property_net", "debt_total", "debt_short", "preferred", "minority", "assets", "equity"):
-        out[item] = here(item)
-    out["operating_income"] = b.trailing(rf.FLOWS["operating_income"]).state
+        out[item] = b.instant(item).state
+    out["operating_income"] = b.flow("operating_income").state
     out["gross_profit"] = b.gross_trailing().state
-    out["net_income_2"], out["revenue_2"] = _all(b.yearly(rf.FLOWS["net_income"], 2)), _all(b.yearly(rf.REVENUE, 2))
-    out["operating_cash_flow_1"], out["gross_profit_2"] = _all(b.yearly(rf.FLOWS["operating_cash_flow"], 1)), _all(b.gross_yearly(2))
+    out["net_income_2"], out["revenue_2"] = _all(b.flow_yearly("net_income", 2)), _all(b.flow_yearly("revenue", 2))
+    out["operating_cash_flow_1"], out["gross_profit_2"] = _all(b.flow_yearly("operating_cash_flow", 1)), _all(b.gross_yearly(2))
     for item, n in (("assets", 3), ("debt_long", 2), ("current_assets", 2), ("current_liabilities", 2)):
         out[f"{item}_{n}"] = _all(b.year_ends(item, n))
-    said = rf.stated(b.reports)
-    out["shares_2"] = _shares_two(b, formation, splits, said)
+    basis = rf.Basis(formation, splits, b.reports)
+    out["shares_2"] = _all(rf.two_year_ends(b, basis))
     out["equity_issued"] = b.issued().state
-    now = rf.latest_count(b, formation, splits)
+    now = rf.latest_count(b.reports, basis)
     out["market_value"] = now.state if not now.there else rf.VALUE if closes.formation else rf.MISSING
-    paid = b.dividends()
-    out["dividends_per_share"] = _dividends(paid, now)
-    out["shares_25"] = _monthly(issuer, formation, splits, said, now)
+    out["dividends_per_share"] = _dividends(b.dividends(basis), now)
+    out["shares_25"] = _monthly(issuer, formation, basis, now)
     return out, b
-
-
-def _shares_two(b: rf.Books, formation: Date, splits: Sequence[rf.Split], said: Dict[str, Any]) -> str:
-    """At the last two fiscal year ends, on one basis: from one report wherever it gives both, and then no split is applied."""
-    y = b.year
-    if y is None:
-        return rf.MISSING
-    ends = [y.period, rf.back(y.period, 12)]
-    both = [rf.shares_at(b, y, d) for d in ends]
-    if all(g.there for g in both):
-        return _all(both)
-    all_ = rf.counts(b)
-    got = [next((c for c in all_ if c.ddate == d and not c.cover), None) for d in ends]
-    return rf.MISSING if None in got else _all([rf.on_basis(c, formation, splits, said) for c in got])
 
 
 def _dividends(paid: Dict[str, rf.Got], count: rf.Got) -> str:
@@ -112,17 +96,16 @@ def _dividends(paid: Dict[str, rf.Got], count: rf.Got) -> str:
     return whole.state if count.there and count.value else count.state if not count.there else rf.MISSING
 
 
-def _monthly(issuer: rf.Issuer, formation: Date, splits: Sequence[rf.Split], said: Dict[str, Any], now: rf.Got) -> str:
+def _monthly(issuer: rf.Issuer, formation: Date, basis: rf.Basis, now: rf.Got) -> str:
     """Y5: the count known at the formation and at each of the 24 month ends before it, carried forward and never back, all in
     the shares of the formation day. What a later filing says of a split may be used: it is known at the formation."""
     if not now.there:
         return now.state
     for day in month_ends(formation, 24):
-        there = issuer.reports(day)
-        all_ = rf.counts(rf.Books(there)) if there else []
-        if not all_:
+        top = next(iter(rf.counts(issuer.reports(day))), None)
+        if top is None:
             return rf.MISSING
-        g = rf.on_basis(all_[0], formation, splits, said)
+        g = basis.of(top)
         if not g.there:
             return g.state
     return rf.VALUE

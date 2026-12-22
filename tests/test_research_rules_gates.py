@@ -30,7 +30,7 @@ def company(years=4, **drop):
     out = []
     for y in range(2008, 2008 + years):
         ends = (f"{y}1231", f"{y - 1}1231")
-        rows = [fact(t, v, d, q) for d in ends for t, v, q in (
+        rows = [fact(t, v, d, q, "USD/shares" if "PerShare" in t else "USD") for d in ends for t, v, q in (
             ("OperatingIncomeLoss", 90, 4), ("NetIncomeLoss", 60, 4), ("Revenues", 800, 4), ("GrossProfit", 300, 4), ("NetCashProvidedByUsedInOperatingActivities", 70, 4),
             ("StockIssuedDuringPeriodValueNewIssues", 0, 4), ("CommonStockDividendsPerShareDeclared", "0.10", 4), ("Assets", 1000, 0), ("AssetsCurrent", 400, 0), ("LiabilitiesCurrent", 200, 0),
             ("CashAndCashEquivalentsAtCarryingValue", 50, 0), ("PropertyPlantAndEquipmentNet", 300, 0), ("LongTermDebtNoncurrent", 100, 0), ("DebtCurrent", 10, 0), ("PreferredStockValue", 0, 0),
