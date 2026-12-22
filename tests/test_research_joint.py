@@ -81,7 +81,7 @@ def brute(rule, m, names, f, liquidity, held):
     elif rule in lag:
         v = {n: P(n, f) / P(n, f - lag[rule]) for n in names}
     elif rule == "B3":
-        v = {n: P(n, f) / max(X(x) for x in m.px[n, f - 251:f + 1] if not math.isnan(x)) for n in names}
+        v = {n: P(n, f) / max(P(n, t) for t in range(f - 251, f + 1)) for n in names}
     elif rule == "B4":
         v = {}
         for n in names:
@@ -125,6 +125,15 @@ def test_k2_nothing_after_the_formation_changes_a_pick(rule):
     later[:, 281:] = later[:, 281:][::-1] * 7.0
     L = liq(30)
     assert rj.signal(rule, market(px), list(range(30)), 280, L, 10) == rj.signal(rule, market(later), list(range(30)), 280, L, 10)
+
+
+def test_k2_the_52_week_high_carries_a_price_into_its_first_session():
+    """ChatGPT's review of 2709814f: the window's first session has no trade, so the price carried into it counts."""
+    px = np.full((2, 300), 10.0)
+    px[0, 28], px[0, 29] = 20.0, NAN                                          # 20 the day before the window, carried into it
+    px[1, 100] = 12.5
+    m = market(px)
+    assert rj.signal("B3", m, [0, 1], 280, liq(2), 2) == [1, 0] == brute("B3", m, [0, 1], 280, liq(2), 2)
 
 
 def test_k2_ties_go_to_the_dollar_volume_then_the_code():
@@ -286,6 +295,18 @@ def test_k5_a_locked_holding_keeps_the_original_denominator():
         assert b.locked_sales == (0 if 40 in chosen else 1)
 
 
+def test_k4_with_nothing_to_spend_no_purchase_exists():
+    """ChatGPT's review of 2709814f: all the wealth in a holding marked at zero; the next choice cannot be paid for."""
+    px = np.full((3, 260), 10.0)
+    px[0, 40:] = NAN
+    b = rj.simulate(market(px), {20: [0], 60: [1], 150: [1]}, np.zeros(260), 0, 259, 0.003, "D2")
+    assert (b.provisional, b.final, b.open_provisional) == (1, 1, 0) and b.wealth[-1] == 0.0
+    # and a holding marked at zero that trades again is still there
+    px[0, 100:] = 5.0
+    c = rj.simulate(market(px), {20: [0], 60: [1]}, np.zeros(260), 0, 259, 0.0, "D2")
+    assert c.wealth[99] == 0.0 and c.wealth[100] == pytest.approx(0.5) and c.restored == 1
+
+
 def test_k5_an_unfilled_purchase_stays_in_bills():
     px = np.full((3, 60), 10.0)
     px[1, 21] = NAN                                                     # chosen at 20, no trade at 21
@@ -335,6 +356,25 @@ def test_k7_the_t_against_a_plain_reading():
     assert float(rj.newey_west_t(np.zeros(20))) == 0.0
 
 
+def test_k7_a_constant_series_proves_nothing():
+    """ChatGPT's review of 2709814f: seven columns of +0.001 read a t of 3e16 and an adjusted p of 0.00002."""
+    ix = rj.block_index(263, draws=499)
+    t, p = rj.joint_test(np.full((7, 263), 0.001), ix)
+    assert (t == 0).all() and (p == 1).all()
+    g = np.random.Generator(np.random.PCG64(8))
+    mixed = g.normal(0, 0.03, (7, 263))
+    mixed[4] = 0.001
+    t, p = rj.joint_test(mixed, ix)
+    assert t[4] == 0 and p[4] > 0.5 and np.isfinite(t).all()
+
+
+def test_k7_the_registered_index_is_pinned():
+    import hashlib
+    ix = rj.block_index(263)
+    assert ix.shape == (49999, 263) and ix.dtype == np.dtype("<i4") and ix.flags["C_CONTIGUOUS"]
+    assert hashlib.sha256(ix.tobytes()).hexdigest() == rj.INDEX_SHA256          # ChatGPT's own value, numpy 2.3.5
+
+
 def test_k7_the_blocks():
     ix = rj.block_index(263, draws=4000)
     assert ix.shape == (4000, 263) and ix.min() == 0 and ix.max() == 262
@@ -367,6 +407,11 @@ def test_k7_the_adjusted_p():
 
 
 # ----------------------------------------------------------------------------- K8
+def test_k8_a_fall_is_a_positive_share():
+    assert rj.deepest_fall(np.array([1.0, 1.2, 0.84, 1.3])) == pytest.approx(0.30)
+    assert rj.deepest_fall(np.array([1.0, 1.1, 1.2])) == 0.0
+
+
 def test_k8_the_gate_and_its_equalities():
     up = np.full(263, 0.001)
     ok = rj.return_gate(2.7, 0.05, up, up, 0.08, 0.02, 132)

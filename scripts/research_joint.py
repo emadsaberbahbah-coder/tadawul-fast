@@ -26,7 +26,7 @@ CONVENTIONS ADDED HERE
        traded. The cost of a trade is C1's: the rate times the notional traded at pre-trade wealth, and the traded
        positions and the bills are then scaled by (1 - cost / available wealth); locked holdings are not.
   J15  The bootstrap draws one matrix of uniforms and one of start months for all draws, in that order, from one PCG64
-       generator; a month opens a new block when it is the first or its uniform is under 1/6; blocks wrap.
+       generator (INDEX_SHA256 pins the 49,999 x 263 result, little-endian int32 in C order); a month opens a new block when it is the first or its uniform is under 1/6; blocks wrap.
   J17  B6's valid days are the sessions of its window with a valid observation; a price carried over a session the
        name did not trade is neither an up day, a down day nor a valid day.
   J16  A ranking is decided on float64 values, each with a bound on its rounding error; names whose intervals overlap
@@ -54,6 +54,7 @@ STOCK_RULES = ("B1", "B2", "B3", "B4", "B5", "B6", "B7")
 NAMES = 30
 PROVISIONAL, FINAL = 10, 63                                     # sessions without a valid observation
 LAGS, DRAWS, BLOCK, SEED = 4, 49999, 6.0, 20261216
+INDEX_SHA256 = "dbb85c269a489c24ea99cb8bd301a72db71af414f9497fcfc77871b7de620c80"
 
 
 class Stop(RuntimeError):
@@ -158,7 +159,7 @@ def signal(rule: str, m: Market, names: Sequence[int], f: int, liquidity: Dict[i
         v, x = growth(f, f - {"B2": 126, "B5": 21, "B7": 63}[rule])
         return ranked(names, v, x, liquidity, code, rule == "B2")[:held]
     if rule == "B3":
-        top = {n: float(np.nanmax(m.px[n, f - 251:f + 1])) for n in names}
+        top = {n: float(np.max(last[n, f - 251:f + 1])) for n in names}      # a session without a trade carries its price
         return ranked(names, {n: last[n, f] / top[n] for n in names}, lambda n: exact(last[n, f]) / exact(top[n]),
                       liquidity, code, True)[:held]
     if rule == "B4":
@@ -265,6 +266,7 @@ def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], w
     avail = math.fsum([cash] + [value[r] for r in free])
     total = avail + held
     target = {r: avail / len(chosen) for r in chosen} if chosen else {}
+    funded = avail > 0                                            # with nothing to spend no purchase exists
     new: Dict[int, float] = {}
     for r, v in sorted(target.items()):
         if r in locked:
@@ -273,7 +275,8 @@ def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], w
             b.unfilled += 1
             b.unfilled_weight += v / total if total > 0 else 0.0
             continue
-        new[r] = v
+        if funded:
+            new[r] = v
     for r in locked:
         if r not in target:
             b.locked_sales += 1
@@ -301,16 +304,21 @@ def months_of(wealth: np.ndarray, ends: Sequence[int]) -> np.ndarray:
 
 
 def deepest_fall(wealth: np.ndarray) -> float:
-    return float((wealth / np.maximum.accumulate(wealth) - 1.0).min())
+    """The largest peak-to-trough fall as a positive share (0.30 is a fall of 30 %), as track A's max_drawdown gives it
+    and its Protection gate reads it."""
+    return float((1.0 - wealth / np.maximum.accumulate(wealth)).max())
 
 
 # --------------------------------------------------------------------- statistics
 def newey_west_t(x: np.ndarray, lags: int = LAGS) -> np.ndarray:
-    """The mean over its Newey-West standard error (Bartlett weights) along the last axis. No spread: t is 0."""
+    """The mean over its Newey-West standard error (Bartlett weights) along the last axis. A constant series has no
+    spread and proves nothing: its t is 0. It is recognised by its values, not by a rounded variance (ChatGPT's review
+    of 2709814f: seven columns of +0.001 gave a t of 3e16)."""
     x = np.asarray(x, dtype=np.float64)
     n = x.shape[-1]
+    flat = x.max(axis=-1) == x.min(axis=-1)
     mean = x.mean(axis=-1, keepdims=True)
-    e = x - mean
+    e = np.where(flat[..., None], 0.0, x - mean)
     s = (e * e).sum(axis=-1) / n
     for k in range(1, lags + 1):
         s = s + 2.0 * (1.0 - k / (lags + 1.0)) * (e[..., k:] * e[..., :-k]).sum(axis=-1) / n
@@ -336,7 +344,8 @@ def joint_test(columns: np.ndarray, index: np.ndarray, chunk: int = 2000) -> Tup
     if x.ndim != 2 or not np.isfinite(x).all() or index.shape[1] != x.shape[1]:
         raise Stop("the excess columns are not complete")
     t = newey_west_t(x)
-    c = x - x.mean(axis=1, keepdims=True)
+    flat = x.max(axis=1) == x.min(axis=1)
+    c = np.where(flat[:, None], 0.0, x - x.mean(axis=1, keepdims=True))      # a constant column is centred to exact zero
     over = np.zeros(len(x), dtype=np.int64)
     for i in range(0, len(index), chunk):
         top = newey_west_t(c[:, index[i:i + chunk]]).max(axis=0)
