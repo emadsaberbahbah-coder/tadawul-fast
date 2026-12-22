@@ -404,7 +404,8 @@ NEW, VALUE_NEW, CASH = "StockIssuedDuringPeriodSharesNewIssues", "StockIssuedDur
 def test_f10_shares_issued():
     assert issued(moved(10, NEW)).state == x.VALUE and issued(fact(VALUE_NEW, 5, qtrs=4, segments=STOCK)).value == 5
     assert issued(fact(CASH, 5, qtrs=4), fact(NEW, 0, qtrs=4, uom="shares")).value == 5
-    assert issued(fact(VALUE_NEW, 0, qtrs=4)).state == x.ZERO == issued(moved(0, NEW)).state
+    assert issued(eq=(fact(VALUE_NEW, 0, qtrs=4),)).state == x.ZERO == issued(eq=(moved(0, NEW),)).state
+    assert issued(fact(VALUE_NEW, 0, qtrs=4)) == x.NONE == issued(moved(0, NEW))             # ChatGPT, on 881f3758: a zero that no statement of equity prints is no evidence (R6)
     assert issued(fact(CASH, 0, qtrs=4)) == x.NONE == issued()                              # no cash proves nothing, silence neither
     assert issued(moved(10, NEW, "EquityComponents=PreferredStock;")) == x.NONE             # of the preferred stock
     old, back = held(100, "20101231"), moved(10)
@@ -423,8 +424,8 @@ def test_f10_every_class_and_every_column_has_to_say_so():
     assert issued(eq=one + two) == x.NONE == issued(eq=one + (two[0], two[2])) and issued(eq=one + (two[0], held(40, seg=b))).state == x.PROVEN
     sheet_b = [held(v, d, "ClassOfStock=CommonClassB;", "CommonStockSharesOutstanding") for v, d in ((40, "20101231"), (50, "20111231"))]
     assert issued(*sheet_b, eq=one) == x.NONE                                                # class B is on the balance sheet and in no column
-    assert issued(moved(0, NEW, a), eq=one + two) == x.NONE == issued(moved(0, NEW, "ClassOfStock=CommonClassA;")) == issued(moved(0, NEW), sheet_b[0])       # a zero of one class
-    assert issued(fact(NEW, 0, qtrs=4, uom="shares"), *sheet_b).state == x.ZERO               # of the whole company
+    assert issued(eq=one + two + (moved(0, NEW, a),)) == x.NONE == issued(eq=(moved(0, NEW, "ClassOfStock=CommonClassA;"),)) == issued(sheet_b[0], eq=(moved(0, NEW),))       # a zero of one class
+    assert issued(*sheet_b, eq=(fact(NEW, 0, qtrs=4, uom="shares"),)).state == x.ZERO         # of the whole company, as the statement prints it
     # the treasury column takes up what is bought back, and only that
     common = (held(100, "20101231", tag="SharesIssued"), held(100, tag="SharesIssued"))
     own = lambda was, bought, now: (held(was, "20101231", OWN, "TreasuryStockShares"), moved(bought, seg=OWN), held(now, seg=OWN, tag="TreasuryStockShares"))  # noqa: E731
@@ -501,7 +502,7 @@ def why(*facts, eq=(), own=()):
 def test_f10_every_refusal_has_one_reason_and_its_state():
     """ChatGPT, 22 Dec 2026, on b65d70bc: a narrow list of accepted reconciliations; what is not enough is missing, what contradicts is
     ambiguous, and each refusal is counted by its reason."""
-    a = "ClassOfStock=CommonClassA;EquityComponents=CommonStock;"
+    a, b_ = "ClassOfStock=CommonClassA;EquityComponents=CommonStock;", "ClassOfStock=CommonClassB;EquityComponents=CommonStock;"
     old, back, flat = held(100, "20101231"), moved(10), (held(100, "20101231"), held(100))
     grant = moved(10, "StockIssuedDuringPeriodSharesShareBasedCompensation")
     common = tuple(held(100, d, tag="SharesIssued") for d in ("20101231", "20111231"))
@@ -521,6 +522,9 @@ def test_f10_every_refusal_has_one_reason_and_its_state():
         "the balance sheet cannot be read with the columns": why(SH(95), eq=common),
         "too many parts of the year": why(eq=(old, back, held(90), *(part(0, 1, d) for d in months), part(0, 2, "20110630"))),
         "a treasury that no column tells of": why(*both_ends(IN_ISSUE, 100, 100), *both_ends(SH, 95, 95), *both_ends(HELD, 5, 5), eq=common),
+        "a movement without its amount": why(eq=(*flat, moved(None, "StockIssuedDuringPeriodSharesShareBasedCompensation"))),
+        "a repurchase that no column takes up": why(fact("StockRepurchasedDuringPeriodShares", 10, qtrs=4, uom="shares"), eq=flat),
+        "the classes are not the column of all": why(eq=one + (held(40, "20101231", b_), held(40, seg=b_), held(150, "20101231"), held(150))),
         "two numbers for one thing": why(eq=(old, back, held(90), part(4, 1), part(5, 1))),
         "a movement below zero": why(eq=(old, back, held(90), part(-2, 1))),
         "the parts of the year are not the year": why(eq=(old, back, held(90), part(9, 1), part(9, 3, "20110930"))),
@@ -541,7 +545,8 @@ def test_f10_every_refusal_has_one_reason_and_its_state():
     assert why(eq=big + (part(3000, 1),))[1] == x.PROVEN and why(eq=big + (part(5000, 1),))[0] == "the parts of the year are not the year"
     # an explicit zero of new issues beside shares issued under another name is no zero
     zero = fact(NEW, 0, qtrs=4, uom="shares")
-    assert issued(zero, eq=flat).state == x.ZERO and issued(zero, eq=(*flat, grant, back)).state == x.AMBIGUOUS == issued(zero, moved(3, "StockIssuedDuringPeriodSharesAcquisitions")).state
+    assert issued(eq=(*flat, zero)).state == x.ZERO and issued(eq=(*flat, grant, back, zero)).state == x.AMBIGUOUS == issued(moved(3, "StockIssuedDuringPeriodSharesAcquisitions"), eq=(zero,)).state
+    assert issued(zero, eq=flat).state == x.PROVEN and issued(zero) == x.NONE               # outside the statement the zero says nothing: the columns do, or nobody
 
 
 def test_f11_every_tag_of_the_registry_is_here_and_no_other():

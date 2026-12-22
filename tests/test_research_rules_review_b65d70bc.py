@@ -1,6 +1,7 @@
 """ChatGPT's regression cases of its fifth review of study Y's rules (b65d70bc, 22 Dec 2026), on the helpers of the three test files. They
 are its own, but for what did not arrive whole and is rebuilt from its findings, each marked so: P1-1, the helpers of P1-2, the end of P1-6
-and the head of P2. In P1-7, b1 is the availability of B1's own two prices."""
+and the head of P2. In P1-7, b1 is the availability of B1's own two prices. One rebuilt expectation was wrong and is corrected: P1-6, the
+zero of new issues (its sixth review, on 881f3758)."""
 import datetime as dt
 import sys
 from decimal import Decimal as N
@@ -98,9 +99,11 @@ def test_p1_6_treasury(n):
 
 
 def test_p1_6_zero():
-    """Rebuilt: a reported zero of new issues beside a grant of ten shares and ten bought back."""
+    """Rebuilt: a reported zero of new issues beside a grant of ten shares and ten bought back. Corrected after the sixth review (881f3758),
+    which found the rebuilt expectation wrong: the zero counts only as a statement of equity prints it (R6), and a bare one says nothing."""
     zero = f.fact(f.NEW, 0, qtrs=4, uom="shares")
-    assert f.issued(zero).state == rf.ZERO == f.issued(zero, eq=FLAT).state
+    assert not f.issued(zero).there and f.issued(eq=(zero,)).state == rf.ZERO == f.issued(eq=(*FLAT, zero)).state
+    assert not f.issued(eq=(*FLAT, GRANT, f.moved(10), zero)).there and not f.issued(eq=(*FLAT, GRANT, zero)).there
     assert not f.issued(zero, eq=(*FLAT, GRANT, f.moved(10))).there and not f.issued(zero, eq=(*FLAT, GRANT)).there
 
 

@@ -176,12 +176,14 @@ class Month(NamedTuple):
     pooled: bool
     sectors_ok: int
     sectors_n: int
+    observed: bool = True                                                     # twelve months of sessions lie after the formation
 
 
 def judge(by_month: Dict[Date, Sequence[Member]], observed: Set[Date]) -> Dict[Date, Month]:
     """One rule in one universe. observed: the formations with 12 months of sessions after them. A month with fewer than 20 exits
     counts both groups over the observed months of its calendar year; that pool needs 20 different leaving securities. A security is a
-    member of a formation once."""
+    member of a formation once. A month is unassessed for one of two reasons, and they are told apart: its twelve months are not over yet
+    (observed False), or they are and its year has too few that leave."""
     for f, rows in by_month.items():
         if len({m.security for m in rows}) != len(rows):
             raise ValueError(f"a security is twice among the members of {f}")
@@ -196,7 +198,7 @@ def judge(by_month: Dict[Date, Sequence[Member]], observed: Set[Date]) -> Dict[D
         good = sum(t.at_least(6) for t in there.values())
         pooled = exits.n < FEW
         if f not in observed:
-            out[f] = Month("unassessed", stays, exits, False, good, len(there))
+            out[f] = Month("unassessed", stays, exits, False, good, len(there), False)
             continue
         if pooled:
             stays, exits, different = pools[f.year]
@@ -216,7 +218,14 @@ def in_a_row(formations: Sequence[Date]) -> List[Date]:
     return months
 
 
-NOT_THERE = Month("unassessed", Tally(0, 0), Tally(0, 0), False, 0, 0)        # a registered formation that nobody judged
+NOT_THERE = Month("unassessed", Tally(0, 0), Tally(0, 0), False, 0, 0)        # a registered formation that nobody judged: it breaks a run wherever it is
+
+
+def _last(wide: Dict[Date, Month], main: Dict[Date, Month], months: Sequence[Date]) -> Optional[Date]:
+    """The last month that can be assessed: the last one whose twelve months of sessions are over, in either universe. Only the months
+    after it wait for their follow-up; a month before it that is unassessed lacks the evidence, and breaks a run (ChatGPT, 22 Dec 2026,
+    on 881f3758)."""
+    return next((f for f in reversed(months) if wide.get(f, NOT_THERE).observed or main.get(f, NOT_THERE).observed), None)
 
 
 def start(wide: Dict[Date, Month], main: Dict[Date, Month], formations: Optional[Sequence[Date]] = None) -> Optional[Date]:
@@ -226,13 +235,10 @@ def start(wide: Dict[Date, Month], main: Dict[Date, Month], formations: Optional
     months = in_a_row(formations if formations is not None else sorted(set(wide) | set(main)))
     if (set(wide) | set(main)) - set(months):
         raise ValueError("a formation that is not registered")
-    word = lambda f: (wide.get(f, NOT_THERE).word, main.get(f, NOT_THERE).word)  # noqa: E731
-    known = [f for f in months if "unassessed" not in word(f)]
-    if not known:
-        return None
+    last = _last(wide, main, months)
     first = None
-    for f in reversed([f for f in months if f <= known[-1]]):
-        if word(f) != ("pass", "pass"):
+    for f in reversed([f for f in months if last is not None and f <= last]):
+        if (wide.get(f, NOT_THERE).word, main.get(f, NOT_THERE).word) != ("pass", "pass"):
             break
         first = f
     return first
@@ -240,7 +246,8 @@ def start(wide: Dict[Date, Month], main: Dict[Date, Month], formations: Optional
 
 def common(starts: Dict[str, Optional[Date]], assessed: Dict[str, Tuple[Dict[Date, Month], Dict[Date, Month]]], formations: Optional[Sequence[Date]] = None) -> Dict[str, Any]:
     """The latest start of the six rules, and the registered months in a row from it that every one of them passes in both universes.
-    The verdict for all is one on all six: with fewer rules there is none."""
+    The verdict for all is one on all six: with fewer rules there is none. The run has to reach the last month that can be assessed:
+    one that ends at a month which is fully observed is broken there, however long it is."""
     if set(starts) != set(RULES) or set(assessed) != set(RULES):
         raise ValueError("the common start is one of all six rules")
     months = in_a_row(formations if formations is not None else sorted({f for pair in assessed.values() for u in pair for f in u}))
@@ -250,12 +257,14 @@ def common(starts: Dict[str, Optional[Date]], assessed: Dict[str, Tuple[Dict[Dat
     def run(rules: Sequence[str]) -> Dict[str, Any]:
         if not rules:
             return {"start": None, "months": 0, "enough": False}
-        begin, n = max(some[r] for r in rules), 0
+        begin, n, broken = max(some[r] for r in rules), 0, False
+        last = max((f for f in (_last(*assessed[r], months) for r in rules) if f is not None), default=None)
         for f in (f for f in months if f >= begin):
             if any(assessed[r][u].get(f, NOT_THERE).word != "pass" for r in rules for u in (0, 1)):
+                broken = last is not None and f <= last                       # it could be assessed, and it does not pass
                 break
             n += 1
-        return {"start": begin, "months": n, "enough": n >= RUN_LEAST}
+        return {"start": begin, "months": n, "enough": n >= RUN_LEAST and not broken}
     everyone = run(sorted(some)) if not never else {"start": None, "months": 0, "enough": False}
     return {"all": everyone, "never": never, "those_that_start": run(sorted(some))}
 

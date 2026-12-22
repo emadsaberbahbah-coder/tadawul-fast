@@ -25,6 +25,9 @@ def months(first, n):
     return out
 
 
+NEW_ISSUES = "StockIssuedDuringPeriodValueNewIssues"
+
+
 def company(years=4, **drop):
     """Ten-Ks of December year ends from 2008 on, every item stated for the year and the one before."""
     out = []
@@ -32,10 +35,11 @@ def company(years=4, **drop):
         ends = (f"{y}1231", f"{y - 1}1231")
         rows = [fact(t, v, d, q, "USD/shares" if "PerShare" in t else "USD") for d in ends for t, v, q in (
             ("OperatingIncomeLoss", 90, 4), ("NetIncomeLoss", 60, 4), ("Revenues", 800, 4), ("GrossProfit", 300, 4), ("NetCashProvidedByUsedInOperatingActivities", 70, 4),
-            ("StockIssuedDuringPeriodValueNewIssues", 0, 4), ("CommonStockDividendsPerShareDeclared", "0.10", 4), ("Assets", 1000, 0), ("AssetsCurrent", 400, 0), ("LiabilitiesCurrent", 200, 0),
+            ("CommonStockDividendsPerShareDeclared", "0.10", 4), ("Assets", 1000, 0), ("AssetsCurrent", 400, 0), ("LiabilitiesCurrent", 200, 0),
             ("CashAndCashEquivalentsAtCarryingValue", 50, 0), ("PropertyPlantAndEquipmentNet", 300, 0), ("LongTermDebtNoncurrent", 100, 0), ("DebtCurrent", 10, 0), ("PreferredStockValue", 0, 0),
             ("MinorityInterest", 0, 0), ("StockholdersEquity", 500, 0)) if t not in drop] + [SH(100, d) for d in ends if "shares" not in drop]
-        out.append(filing(y, "10-K", ends[0], D(y + 1, 3, 1), rows, sic=3674))
+        none = () if NEW_ISSUES in drop else (rf.Statement("EQ", 5, (), tuple(fact(NEW_ISSUES, 0, d, 4) for d in ends)),)         # R6: a zero of issues is the statement of equity's
+        out.append(filing(y, "10-K", ends[0], D(y + 1, 3, 1), rows, none, sic=3674))
     return rf.Issuer(out)
 
 
@@ -184,14 +188,26 @@ def test_g6_a_security_is_a_member_once():
 
 
 def test_g7_the_start_of_a_rule_and_the_common_one():
-    w = lambda word: x.Month(word, x.Tally(0, 0), x.Tally(0, 0), False, 0, 0)  # noqa: E731
+    # p passes, f fails; u is unassessed because its twelve months are not over, n because its year has too few that leave
+    w = lambda c: x.Month({"p": "pass", "f": "fail"}.get(c, "unassessed"), x.Tally(0, 0), x.Tally(0, 0), c == "n", 0, 0, c != "u")  # noqa: E731
     fs = months(D(2010, 1, 1), 140)
-    line = lambda text: {f: w({"p": "pass", "f": "fail", "u": "unassessed"}[c]) for f, c in zip(fs, text)}  # noqa: E731
+    line = lambda text: {f: w(c) for f, c in zip(fs, text)}  # noqa: E731
     good = line("f" * 5 + "p" * 130 + "u" * 5)
     start = lambda a, b: x.start(a, b, fs)  # noqa: E731
     assert start(good, good) == fs[5] and start(good, line("f" * 9 + "p" * 126 + "u" * 5)) == fs[9]
-    assert start(line("p" * 50 + "u" + "p" * 84 + "u" * 5), good) == fs[51] and start(line("p" * 134 + "f" + "u" * 5), good) is None
-    assert start(line("u" * 140), good) is None
+    assert start(line("p" * 50 + "n" + "p" * 84 + "u" * 5), good) == fs[51] and start(line("p" * 134 + "f" + "u" * 5), good) is None
+    assert start(line("u" * 140), good) is None and start(line("u" * 140), line("u" * 140)) is None
+    # ChatGPT, on 881f3758: the months that wait for their follow-up end a run without breaking it; a month that is fully observed and
+    # has no verdict breaks it, in one universe or in both
+    assert start(good, line("f" * 5 + "p" * 130 + "n" + "u" * 4)) is None and start(line("f" * 5 + "p" * 130 + "n" * 5), line("f" * 5 + "p" * 130 + "n" * 5)) is None
+    assert start(line("p" * 135 + "f" + "u" * 4), line("p" * 135 + "n" + "u" * 4)) is None and start(line("p" * 136 + "u" * 4), line("p" * 135 + "n" + "u" * 4)) is None
+    assert start(line("p" * 135 + "f" + "p" * 2 + "u" * 2), line("p" * 135 + "n" + "p" * 2 + "u" * 2)) == fs[136]
+    assert start(line("p" * 135 + "f" + "u" * 4), line("p" * 135 + "u" * 5)) is None        # observed in one universe is observed
+    broken = {r: (line("p" * 120 + "f" + "u" * 19), line("p" * 120 + "n" + "u" * 19)) for r in x.RULES}
+    assert {start(*u) for u in broken.values()} == {None} and x.common({r: start(*u) for r, u in broken.items()}, broken, fs)["all"] == {"start": None, "months": 0, "enough": False}
+    assert x.common(dict.fromkeys(x.RULES, fs[0]), broken, fs)["all"] == {"start": fs[0], "months": 120, "enough": False}       # whatever start it is handed
+    waits = {r: (line("p" * 120 + "u" * 20), line("p" * 120 + "u" * 20)) for r in x.RULES}
+    assert x.common({r: start(*u) for r, u in waits.items()}, waits, fs)["all"] == {"start": fs[0], "months": 120, "enough": True}
     late = line("f" * 14 + "p" * 121 + "u" * 5)
     six = lambda other: {r: (other, other) if r == "Y2" else (good, good) for r in x.RULES}  # noqa: E731
     starts = lambda judged: {r: start(*u) for r, u in judged.items()}  # noqa: E731
