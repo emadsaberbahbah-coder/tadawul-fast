@@ -70,7 +70,7 @@ import uuid
 import zipfile
 import zlib
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Collection, Dict, Iterator, List, Optional, Sequence, Set, Tuple
 
 import archive_market_series as ams   # noqa: E402  same folder: the BigQuery session
 import archive_symbol_deep as asd     # noqa: E402  same folder: tables and loads
@@ -157,6 +157,7 @@ FSDS_SCHEMA = {                                        # the documentation of th
 }
 FORM_SCHEMA = ("ACCESSION_NUMBER FILING_DATE PERIOD_OF_REPORT DATE_OF_ORIG_SUB NO_SECURITIES_OWNED NOT_SUBJECT_SEC16 FORM3_HOLDINGS_REPORTED FORM4_TRANS_REPORTED "
                "DOCUMENT_TYPE ISSUERCIK ISSUERNAME ISSUERTRADINGSYMBOL REMARKS").split()
+WORDS = {"name", "former", "plabel", "tlabel", "ISSUERNAME", "ISSUERTRADINGSYMBOL", "SECURITY_TITLE", "RPTOWNERCIK", "DATE_OF_ORIG_SUB"}      # as people wrote them
 OF_SET = {"fsds": ("research_sec_filings", "research_sec_facts", "research_sec_lines", "research_sec_tags"), "form345": ("research_sec_symbols",),
           "submissions": ("research_sec_accessions",)}
 NEEDED = {
@@ -322,11 +323,27 @@ def table(z: zipfile.ZipFile, member: str, seen: Dict[str, Any]) -> Iterator[Dic
             if len(cells) != len(names):
                 raise Stop(f"a row of {member} has {len(cells)} fields, not {len(names)}")
             note["rows"] += 1
-            yield {c: cells[i] for c, i in where.items()}
+            row = {c: cells[i] for c, i in where.items()}
+            for c, v in row.items():
+                if c not in WORDS and v != v.strip():
+                    raise Stop(f"{member} has a {c} with a space around it")
+            yield row
+
+
+def is_one(word: str, words: Collection[str], what: str) -> bool:
+    """Whether a form or a statement is one of those that are kept. The same word in another spelling is not passed over."""
+    if word in words:
+        return True
+    if word.strip().upper() in words:
+        raise Stop(f"a {what} that is written another way")
+    return False
 
 
 def _int(v: str) -> Optional[int]:
     return int(v) if re.fullmatch(r"[0-9]{1,15}", v or "") else None
+
+
+ACCESSION = re.compile(r"[0-9]{10}-[0-9]{2}-[0-9]{6}")
 
 
 def _count(v: str) -> int:
@@ -364,10 +381,10 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
     form: Dict[str, str] = {}
     known: Set[str] = set()
     for r in table(z, "sub.txt", seen):
-        if r["adsh"] in known or _int(r["cik"]) is None:
-            raise Stop("a filing twice, or without an issuer")
+        if r["adsh"] in known or not _int(r["cik"]) or not ACCESSION.fullmatch(r["adsh"]):
+            raise Stop("a filing twice, or without an issuer or an accession number")
         known.add(r["adsh"])
-        if r["form"] in FAMILY:
+        if is_one(r["form"], FAMILY, "form"):
             form[r["adsh"]] = r["form"]
         yield "research_sec_filings", {
             "adsh": r["adsh"], "cik": _int(r["cik"]), "name": r["name"] or None, "former": r["former"] or None, "changed": r["changed"] or None,
@@ -384,7 +401,7 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
         if place in places:
             raise Stop("a line twice in one report")
         places.add(place)
-        if adsh in form and (stmt in ("BS", "CF") or stmt == "EQ" and form[adsh] in ANNUAL):
+        if is_one(stmt, ("BS", "CF", "EQ"), "statement") and adsh in form and (stmt != "EQ" or form[adsh] in ANNUAL):
             printed.setdefault((adsh, stmt, report), []).append(
                 [at, r["tag"], own(r["version"], adsh), r["plabel"], int(r["inpth"] == "1"), int(r["negating"] == "1")])
             key = (adsh, r["tag"], r["version"])
@@ -441,8 +458,8 @@ def read_form345(z: zipfile.ZipFile, seen: Dict[str, Any]) -> Iterator[Tuple[str
     known: Set[str] = set()
     for r in table(z, "SUBMISSION.tsv", seen):
         adsh, was = r["ACCESSION_NUMBER"], r["DATE_OF_ORIG_SUB"].strip()
-        if adsh in known or not _int(r["ISSUERCIK"]):
-            raise Stop("a form twice, or without an issuer")
+        if adsh in known or not _int(r["ISSUERCIK"]) or not ACCESSION.fullmatch(adsh) or r["DOCUMENT_TYPE"] not in ("3", "4", "5", "3/A", "4/A", "5/A"):
+            raise Stop("a form twice, none of the forms 3, 4 and 5, or without an issuer or an accession number")
         known.add(adsh)
         try:
             original = _day(was) if was else None
@@ -489,7 +506,7 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
             first = json.loads(body.pop(f"CIK{cik:010d}.json").decode("utf-8"))
             if _exact(first["cik"]) != cik:
                 raise Stop("under another filer's number")
-            parts = first["filings"].get("files") or []
+            parts = first["filings"]["files"]
             if type(parts) is not list:
                 raise Stop("lists that are none")
             said = {str(x["name"]): _exact(x["filingCount"]) for x in parts}
@@ -509,9 +526,9 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
             if len({r[0] for r in rows}) != len(rows):
                 raise Stop("an accession twice")
             days = [_dt.date.fromisoformat(r[1]).isoformat() for r in rows]
-            if not all(r[0] and r[3] for r in rows):
+            if not all(ACCESSION.fullmatch(r[0] or "") and r[3] and r[3] == r[3].strip() for r in rows):
                 raise Stop("a filing without its accession or its form")
-            if any(not str(r[2] or "").strip() for r, d in zip(rows, days) if r[3] in KEPT_FORMS and d >= SINCE):
+            if any(is_one(r[3], KEPT_FORMS, "form") and not str(r[2] or "").strip() for r, d in zip(rows, days) if d >= SINCE):
                 raise Stop("a kept form without an acceptance time")
         except Stop as why:
             wrong[str(why)] = wrong.get(str(why), 0) + 1
