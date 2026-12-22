@@ -81,6 +81,7 @@ import resource
 import tempfile
 import time
 import traceback
+import unicodedata
 import urllib.error
 import urllib.request
 import uuid
@@ -396,7 +397,14 @@ MOST_LOST = 200                                                             # on
 A_SHARE = ("CommonStockDividendsPerShareDeclared", "CommonStockDividendsPerShareCashPaid")                    # nobody documents their unit: counted in the log
 VALUE = re.compile(r"-?[0-9]{1,24}(?:\.[0-9]{1,4})?")                        # as the SEC documents it, NUMERIC(28,4): 24 digits before the point, four after
 OUT_OF_STEP = ("without one of its parts, or with another", "a part with another number of filings than it says", "an accession twice")       # a filer is left out for these, and for nothing else
-HISTORY = re.compile(r"CIK(\d{10})(?:-submissions-\d{3})?\.json")            # a member of the bulk file that is a filing history, or a part of one
+HISTORY = re.compile(r"CIK([0-9]{10})(?:-submissions-[0-9]{3})?\.json")      # a member of the bulk file that is a filing history, or a part of one: this spelling and no other
+
+
+def like_a_history(name: str) -> bool:
+    """A member that may be a history or a part under another spelling: 'cik...', ' CIK...', digits of another script, or any other JSON
+    file. It is not passed over as something else, because it may be the part that a history lacks (ChatGPT, on 3685c838)."""
+    plain = unicodedata.normalize("NFKC", name).strip().casefold()
+    return plain.startswith("cik") or plain.endswith(".json")
 MOST_BROKEN = 5000                                                          # one filer in so many, of all that the bulk file has, may be left out
 NUM_FORM = tuple(re.compile(p, re.S) for p in (ACCESSION.pattern, r"[A-Za-z][A-Za-z0-9_.\-]*", r"\S+", r"[0-9]{8}", r"[0-9]{1,8}", r"\S+", r".*", r".*",
                                                f"(?:{VALUE.pattern})?"))     # the columns of num before the footnote
@@ -617,7 +625,7 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
             m = HISTORY.fullmatch(name)
             if m:
                 files.setdefault(int(m.group(1)), []).append(i.filename)
-            elif name.startswith("CIK"):
+            elif like_a_history(name):
                 raise Stop("a filing history under a name of another kind")     # nobody knows whose part it is
             else:
                 note["other_members"] += 1
@@ -891,7 +899,7 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
                 proven(z, seen)
         empty = [m for m in MEMBERS.get(kind, ("submissions",)) if not seen[m]["rows"]]
         if empty and (kind, quarter) not in NO_ROWS or (kind, quarter) in NO_ROWS and len(empty) != len(MEMBERS[kind]):
-            raise Stop("a member without rows" if empty else "rows where the SEC documents none")
+            raise Stop(("a member without rows" if empty else "rows where the SEC documents none") + (bulk_said(seen["submissions"]) if kind == "submissions" else ""))
         if kind == "submissions" and not (seen["submissions"]["issuers_with_a_form"] and kept.get("research_sec_accessions")):
             raise Stop("no form of an issuer that the quarterly sets name" + bulk_said(seen["submissions"]))
         for name, batch in pending.items():

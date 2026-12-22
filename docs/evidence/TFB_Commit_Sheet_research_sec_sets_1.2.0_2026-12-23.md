@@ -49,9 +49,20 @@ The rows of a load carry its name, and the load's name carries the file's SHA-25
 
 Checked with the limit as it is: a part that is really missing in one filer of 5,000 is accepted, in one of 4,999 it is refused.
 
+## After the review of the second head (3685c838): HOLD, one P1 and one P2
+
+| Finding | What changed |
+|---|---|
+| Another spelling of a history's name still escaped: `cik...`, a space before `CIK` | A member is a history or a part only under the one spelling, with the digits 0 to 9. Any other member whose name, trimmed and without regard to case or script, begins with `cik`, and any other JSON file, refuses the file: it may be the part that a history lacks, or the history of an issuer that would otherwise read as absent |
+| A bulk file without any filing lost its counts | The refusal has them, with `scan whole` |
+
+Checked with exactly 5,000 filers and a part that is no JSON: under its right name the history cannot be read and the file is refused; under the other spellings the file is refused for the name.
+
+Not known yet: whether the SEC's file has a JSON member that is no history. The two runs so far did not print the count of other members. If it has one, the next run refuses the file for it and says so, and the rule is then narrowed with the reviewer.
+
 ## Tests
 
-`tests/test_research_sec_sets.py`: 145 pass. 34 cases are new: 32 in `test_c15_*`, and two numbers of 25 digits in the test of a documented number. Mutations of the new lines: 55 of 59 are seen. The four that are left change nothing that can happen: a part that the history does not name already has its cause; the four counts add up by construction; each issuer is written once by construction, and a change of the named issuers is already caught by the digest of the issuers. These checks stay as guards. The frozen registry is unchanged.
+`tests/test_research_sec_sets.py`: 148 pass. 37 cases are new: 35 in `test_c15_*`, and two numbers of 25 digits in the test of a documented number. Mutations of the new lines: 63 of 67 are seen. The four that are left change nothing that can happen: a part that the history does not name already has its cause; the four counts add up by construction; each issuer is written once by construction, and a change of the named issuers is already caught by the digest of the issuers. These checks stay as guards. The frozen registry is unchanged.
 
 ## After the merge
 

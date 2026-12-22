@@ -729,7 +729,32 @@ def test_c15_a_history_that_is_not_one_is_no_case_for_leaving_a_filer_out(lake, 
     assert f"NOT USED: filing histories that cannot be read: {why}, filers 6, quarantined 0" in out and [r["set_name"] for r in lake["research_sec_files"]] == ["fsds", "form345"]
 
 
-@pytest.mark.parametrize("name", ["CIK0000900001-submissions-1.json", "CIK900001.json", "CIK0000900001-submissions-001.JSON", "CIK0000900001.json.bak"])
+def test_c15_another_spelling_of_a_history_or_a_part_never_reads_as_a_missing_part(lake, capsys):
+    """ChatGPT on 3685c838, with exactly 5,000 filers: one history names a part, and the part that is there is no JSON. Under its right name the
+    history cannot be read; under 'cik...' or ' CIK...' it would have been a part that is missing, and the filer one that may be left out."""
+    more = {f"CIK{1000000 + k:010d}.json": history(1000000 + k, []) for k in range(4994)}
+    part = "CIK0000999999-submissions-001.json"
+    main = {"CIK0000999999.json": history(999999, [line("0000999999-12-000001", "2012-05-01", "8-K")], [(part, 1)])}
+    for name, why in ((part, "filing histories that cannot be read: not readable 1, filers 5000"), ("cik0000999999-submissions-001.json", "a filing history under a name of another kind"),
+                      (" " + part, "a filing history under a name of another kind"), (part.replace("-001", "-00\uff11"), "a filing history under a name of another kind")):
+        assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**main, **more, **{name: "{not json"})})) == 1
+        assert f"submissions once: NOT USED: {why}" in capsys.readouterr().out, name
+    # the history itself under another spelling: it is not an issuer that the file does not have
+    lower = {"CIK0000900003.json": None, "cik0000900003.json": history(900003, [])}
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**lower)})) == 1 and "a filing history under a name of another kind, filers 0" in capsys.readouterr().out
+    assert [x.like_a_history(n) for n in ("note.txt", "README", "cik1.json", " CIK0000900001.json", "CIK0000900001.JSON", "other.json", "\uff23\uff29\uff2b0000900001.json", "Cik.txt", "\uff23\uff29\uff2b0000900001.txt", " cik0000900001.dat", "\tCIK0000900001")] == [False, False] + [True] * 9
+    assert x.HISTORY.fullmatch("CIK0000900001.json") and not x.HISTORY.fullmatch("CIK000090000\u0661.json") and not x.HISTORY.fullmatch("CIK0000900001-submissions-00\u0661.json")
+
+
+def test_c15_a_bulk_file_without_a_filing_says_its_counts(lake, capsys):
+    """ChatGPT on 3685c838, P2: the scan was whole and found no row."""
+    none = {n: history(int(n[3:13]), []) for n in ("CIK0000900001.json", "CIK0000900003.json", "CIK0000999996.json", "CIK0000999997.json", "CIK0000999998.json", "CIK0000999999.json")}
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**none, **{PART: None})})) == 1
+    out = capsys.readouterr().out
+    assert "submissions once: NOT USED: a member without rows, filers 6, quarantined 0, issuers_asked 3, issuers_absent 1, issuers_quarantined 0, issuers_without_a_form 2" in out and "scan whole" in out
+
+
+@pytest.mark.parametrize("name", ["CIK0000900001-submissions-1.json", "CIK900001.json", "CIK0000900001-submissions-001.JSON", "CIK0000900001.json.bak", "other.json"])
 def test_c15_a_history_under_a_name_of_another_kind_refuses_the_file(lake, capsys, monkeypatch, name):
     """P1-1 and P2: such a member may be the part that a history lacks. The refusal has its counts, as far as they went."""
     monkeypatch.setattr(x, "MOST_BROKEN", 1)
