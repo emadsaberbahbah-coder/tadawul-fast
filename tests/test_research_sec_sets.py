@@ -138,6 +138,9 @@ def lake(monkeypatch):
                 if f"'{r['load_id']}'" in sql:
                     n.setdefault(r["cik"], [0, 0])[r["form"].endswith("/A")] += 1
             return [{"cik": str(c), "forms": str(a), "amendments": str(b)} for c, (a, b) in sorted(n.items())]
+        if "research_sec_histories` WHERE load_id = " in sql:                                      # 1.2.0: the words on the issuers' histories, of one load
+            assert sql.startswith("SELECT CAST(cik AS STRING) AS cik, status, cause, named_by FROM ")
+            return [{"cik": str(r["cik"]), "status": r["status"], "cause": r["cause"], "named_by": r["named_by"]} for r in tables.get("research_sec_histories", []) if f"'{r['load_id']}'" in sql]
         if "COUNT(*)" in sql:
             n = {}
             for t, rows in tables.items():
@@ -694,6 +697,78 @@ def test_c15_anything_else_still_refuses_the_file_and_every_part_is_checked_firs
     third = {"CIK0000900001.json": history(900001, OF_ONE, [(PART, 5), (other, 1)]), "CIK0000900003.json": history(900003, OF_ONE[:2])}       # a part is missing, and the other has two filings for five
     lake.clear()
     assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**third)}), "--write") == 0 and f"quarantined 1 ({x.OUT_OF_STEP[0]} 1)" in capsys.readouterr().out
+
+
+def test_c15_one_filer_in_five_thousand(lake, capsys):
+    """ChatGPT on 0600089e, with the limit as it is: a part that is really missing, of 5,000 filers and of 4,999."""
+    lost = {"CIK0000999999.json": history(999999, [line("0000999999-12-000001", "2012-05-01", "8-K")], [("CIK0000999999-submissions-001.json", 1)])}
+    more = lambda n: {f"CIK{1000000 + k:010d}.json": history(1000000 + k, []) for k in range(n)}  # noqa: E731
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**lost, **more(4994))})) == 0 and "filers 5000, quarantined 1 (" in capsys.readouterr().out
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**lost, **more(4993))})) == 1
+    assert "NOT USED: more than one filer in 5000 has a history that is out of step with itself, filers 4999, quarantined 1 (" in capsys.readouterr().out
+
+
+TWICE = history(900003, OF_ONE[:1])
+
+
+@pytest.mark.parametrize("over,why", [
+    ({"CIK0000900003.json": history(900003, [], [(None, 1)])}, "a part under a name that is not its filer's 1"),
+    ({"CIK0000900003.json": history(900003, [], [(7, 1)])}, "a part under a name that is not its filer's 1"),
+    ({"CIK0000900003.json": history(900003, [], [("CIK0000900003-submissions-1.json", 1)])}, "a part under a name that is not its filer's 1"),
+    ({"CIK0000900003.json": history(900003, [], [(PART, 2)])}, "a part under a name that is not its filer's 1"),                                   # the part of another filer
+    ({"CIK0000900003.json": history(900003, []).replace('"files": []', '"files": ["CIK0000900003-submissions-001.json"]')}, "a part under a name that is not its filer's 1"),
+    ({"CIK0000900003.json": TWICE.replace('"cik": "900003"', '"cik": "900003", "cik": "900003"')}, "a key twice 1"),
+    ({"CIK0000900003.json": TWICE.replace('"filingDate": [', '"filingDate": ["2012-02-28"], "filingDate": [')}, "a key twice 1"),
+    ({"CIK0000900001.json": history(900001, OF_ONE, [(PART, 2)]), PART: history(900001, OLDER, own=False).replace('"form": [', '"form": [], "form": [')}, "a key twice 1"),
+])
+def test_c15_a_history_that_is_not_one_is_no_case_for_leaving_a_filer_out(lake, capsys, monkeypatch, over, why):
+    """ChatGPT on 0600089e, P1-1: a part without a name of its filer's own, and a key that is there twice, refuse the file - however many filers may be left out."""
+    monkeypatch.setattr(x, "MOST_BROKEN", 1)
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**over)}), "--write") == 1
+    out = capsys.readouterr().out
+    assert f"NOT USED: filing histories that cannot be read: {why}, filers 6, quarantined 0" in out and [r["set_name"] for r in lake["research_sec_files"]] == ["fsds", "form345"]
+
+
+@pytest.mark.parametrize("name", ["CIK0000900001-submissions-1.json", "CIK900001.json", "CIK0000900001-submissions-001.JSON", "CIK0000900001.json.bak"])
+def test_c15_a_history_under_a_name_of_another_kind_refuses_the_file(lake, capsys, monkeypatch, name):
+    """P1-1 and P2: such a member may be the part that a history lacks. The refusal has its counts, as far as they went."""
+    monkeypatch.setattr(x, "MOST_BROKEN", 1)
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**{PART: None, name: "{not json"})})) == 1
+    out = capsys.readouterr().out
+    assert "submissions once: NOT USED: a filing history under a name of another kind, filers 0, quarantined 0, issuers_asked 3" in out and "scan partial" in out
+
+
+def test_c15_the_refusal_for_no_form_of_a_named_issuer_has_its_counts(lake, capsys):
+    """P2: the scan was whole, and it says so."""
+    empty = {n: None for n in ("CIK0000900001.json", PART, "CIK0000900003.json")}
+    assert run(Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**empty)})) == 1
+    assert "NOT USED: no form of an issuer that the quarterly sets name, filers 4, quarantined 0, issuers_asked 3, issuers_absent 3" in capsys.readouterr().out.replace("\n", " ")
+
+
+@pytest.mark.parametrize("how", ["swap", "another", "cause", "twice", "one_less", "status", "by"])
+def test_c15_the_recorded_words_are_proven_before_they_are_relied_on(lake, capsys, monkeypatch, how):
+    """ChatGPT on 0600089e, P1-2: the words on the issuers' histories are bound to the load by a digest, each issuer once, the named ones all and no other."""
+    monkeypatch.setattr(x, "MOST_BROKEN", 6)
+    sec = Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk(**QUARANTINE[0][0])})                # 999999 is left out; 900001 whole, 900002 absent, 900003 whole without a form
+    assert run(sec, "--write") == 0 and run(sec, "--write") == 0
+    rows = {r["cik"]: r for r in lake["research_sec_histories"]}
+    assert len(json.loads(lake["research_sec_files"][-1]["members"])["submissions"]["histories_sha256"]) == 64 and set(rows) == {900001, 900002, 900003, 999999}
+    if how == "swap":
+        rows[900001]["status"], rows[900002]["status"] = rows[900002]["status"], rows[900001]["status"]
+    elif how == "another":
+        rows[900002]["cik"] = 900003                                                        # one issuer's number in place of another's that is there already
+    elif how == "cause":
+        rows[999999]["cause"] = x.OUT_OF_STEP[2]
+    elif how == "twice":
+        rows[999999]["cik"] = 900001
+    elif how == "one_less":
+        rows[900002]["named_by"] = "history"
+    elif how == "by":
+        rows[999999]["named_by"] = "another word"                                           # the named issuers are the same; the row is not
+    else:
+        rows[900003]["status"] = "whole_with_forms"
+    capsys.readouterr()
+    assert run(sec, "--write") == 1 and "the recorded words on the issuers' histories are not those of the bulk file's load" in capsys.readouterr().out
 
 
 def test_c15_the_four_words_of_a_named_issuer(lake, capsys):
