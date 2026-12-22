@@ -362,7 +362,7 @@ def rules(*, approved_scope: ScopePolicy | None=None):
             Rule("My_Portfolio",1,_strict_setting("TFB_REFRESH_MAX_AGE_H_MY_PORTFOLIO",8,maximum=8),100,100,100,True,True),
             Rule("Insights_Analysis",1,None,0,0,0,False),Rule("Data_Dictionary",1,None,0,0,0,False)]
 
-def audit_grid(grid, rule, expected, now, active=(), *, approved_scope: ScopePolicy | None=None, source_column=None):
+def audit_grid(grid, rule, expected, now, active=(), *, approved_scope: ScopePolicy | None=None, source_column=None, counted=None):
     if approved_scope is not None and rule.page in approved_scope.pages:
         rule=replace(rule,min_rows=approved_scope.pages[rule.page].approved_count)
     normalizer=insights_header_token if rule.page==INSIGHTS_PAGE else None
@@ -452,6 +452,8 @@ def audit_grid(grid, rule, expected, now, active=(), *, approved_scope: ScopePol
     elif r.price_pct is not None and r.price_pct<rule.min_price: r.failures.append(f"price coverage {r.price_pct:.2f}% below {rule.min_price:.2f}%")
     if rule.max_age_h is not None:
         census=acquisition_census(headers,rows,now=now,max_age_seconds=rule.max_age_h*3600,symbol_key=canonicalize_symbol)
+        if counted is not None:                          # 1.4.0: a later moment counts only what counted at the first one (deadline())
+            census.successful &= counted.setdefault(rule.page,set(census.successful))
         r.fresh=len(census.successful); r.stale=r.unique-r.fresh; r.bad_stamps=len(bad_symbols)
         r.fresh_pct=pct(r.fresh,r.unique); r.timestamp_fresh=len(census.timestamp_fresh); r.timestamp_fresh_pct=pct(r.timestamp_fresh,r.unique)
         r.unknown_acquisitions=len(census.unknown); r.invalid_acquisitions=len(census.invalid); r.acquisition_reasons=census.reason_counts
@@ -472,8 +474,10 @@ def audit_grid(grid, rule, expected, now, active=(), *, approved_scope: ScopePol
     return r.finish()
 
 def deadline(passes, now, ahead_s):
-    """1.4.0 PURE: the last second from `now` to `ahead_s` later at which passes(moment) still holds. What passes now and not
-    later has aged, and what has aged stays so: the last good second is found by halving."""
+    """1.4.0 PURE: the last second from `now` to `ahead_s` later up to which passes(moment) holds without a break. It is found
+    by halving, so passes() must not come back once it has failed. What ages stays aged; a name that is stamped too far ahead
+    now would count later, so a caller leaves out what did not count at `now` (audit_grid(counted=...)). The surfaces' own
+    audit fails on any stamp too far ahead, so there nothing comes back."""
     good, bad = 0, int(ahead_s)
     if bad <= 0 or passes(now + timedelta(seconds=bad)): return now + timedelta(seconds=max(0, bad))
     while bad - good > 1:
@@ -497,18 +501,18 @@ async def run(sid, limit=DEFAULT_MAX_ROWS, reader=None, registry=None, now=None,
     if not registry: rep.fatal="schema_registry unavailable"; return rep
     try: rep.active_holdings,warn=ledger_symbols(await read(reader,sid,"_Portfolio_CostBasis",limit))
     except Exception as e: warn=[f"ledger unreadable: {e}"]
-    seen=[]
+    seen=[]; counted={} if ahead_s else None
     for rule in selected:
         try:
             grid=await read(reader,sid,rule.page,limit)
             column=await read_symbol_column(reader,sid,rule.page) if scope is not None and rule.page in scope.pages else None
-            out=audit_grid(grid,rule,list(registry.get_sheet_headers(rule.page)),now,rep.active_holdings,approved_scope=scope,source_column=column)
+            out=audit_grid(grid,rule,list(registry.get_sheet_headers(rule.page)),now,rep.active_holdings,approved_scope=scope,source_column=column,counted=counted)
             if rule.portfolio and warn: out.warnings+=warn; out.failures+=(["active ledger universe not proven"] if not rep.active_holdings else []); out.finish()
             rep.pages.append(out); seen.append((grid,rule,list(registry.get_sheet_headers(rule.page)),column))
         except Exception as e: rep.pages.append(Result(rule.page,status="FAIL",min_rows=rule.min_rows,failures=[f"audit failed: {e}"]))
     if ahead_s and rep.code==0:
         def passes(at):
-            pages=[audit_grid(g,r,h,at,rep.active_holdings,approved_scope=scope,source_column=c) for g,r,h,c in seen]
+            pages=[audit_grid(g,r,h,at,rep.active_holdings,approved_scope=scope,source_column=c,counted=counted) for g,r,h,c in seen]
             return not any(p.failures or p.warnings for p in pages)
         rep.good_through=deadline(passes,now,ahead_s).isoformat()
     return rep
