@@ -50,7 +50,7 @@ def test_u2_nothing_else_moves(monkeypatch):
 # ----------------------------------------------------------------------------- U3
 def test_u3_version_header_pins_and_the_lane():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2") and "v1.17.2 (2026-12-18)" in doc
+    assert tap.__version__ in ("1.17.2", "1.18.0", "1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.20.0") and "v1.17.2 (2026-12-18)" in doc
     assert "1.17.2: [SKILL-UNPROVEN] THE PAGE SAYS THE PICKS ARE NOT YET PROVEN" in doc
     assert "v1.17.1 (2026-12-13)" in doc                                                      # the history stays
     assert '("today_action_plan", "%s", "today action plan")' % tap.__version__ in (

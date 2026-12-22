@@ -223,6 +223,14 @@ let's start building and activating"). Measured that day on the archive:
 Both are measured every week against outcomes (v_regime_outcomes); the words
 of each rule are on the page, so a blocked name always says why.
 
+1.37.0 (2026-12-23): THE PLAN SAYS WHAT IT WAS MADE OF [PUBLICATION] (ChatGPT's review of the decision receipt, 23 Dec 2026). The
+page and the ledger are two writes, a cut that listed no name left no trace, and the settings, the code and the inputs of a
+cut were kept nowhere. With TFB_PLAN_PUBLICATION on (the workflow; off in the code) each run that writes also writes one
+record, last, to the private tab _Plan_Publication (scripts/plan_publication.py): the cut with its settings, code and quote
+times, made once a day; and the digest of the day's rows as the workbook gives them back. A read of the
+ledger and one of the record more a run.
+A record that cannot be written is said and changes nothing. No pick, size, status or page changes. Rollback: set it to off.
+
 1.36.0 (2026-12-23): THE EXCHANGE'S CLOSED DAYS ARE NO SESSION [US-CALENDAR] (ChatGPT's E3, 23 Dec 2026). The session a
 plan is for, and the sessions the confirmation counts, were weekdays: a plan of 25 Dec was for a day with no trading.
 Both now read scripts/us_sessions.py. A plan day that is a session, and every day before a table's holiday, reads as
@@ -774,15 +782,17 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import os
+from pathlib import Path
 import re
 import sys
 import time
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from scripts import plan_publication  # noqa: E402
 from scripts.us_sessions import is_session as us_is_session  # noqa: E402
 
-__version__ = "1.36.0"
+__version__ = "1.37.0"
 
 # 1.10.1: the provider's six sector spellings that differ from GICS, folded to GICS before any sector is counted
 # (the same six as core/sectors.py YAHOO_TO_GICS_SECTOR; tests/test_daily_plan.py keeps the two equal).
@@ -1410,6 +1420,7 @@ def knobs() -> Dict[str, Any]:
         "cooldown": int(_env_num("TFB_PLAN_COOLDOWN_DAYS", 10, 0, 90)),
         "unverified_h": _env_num("TFB_PLAN_UNVERIFIED_AFTER_H", 15, 0, 24),
         "cut_h": _env_num("TFB_PLAN_CUT_FROM_H", 7, 0, 23),
+        "publication": _env("TFB_PLAN_PUBLICATION", "off").lower() == "on",       # 1.37.0 [PUBLICATION]
         "quote_max_h": _env_num("TFB_PLAN_QUOTE_MAX_AGE_H", 96, 0, 720),          # 1.5.0: 0 = no age check
         "quote_time": _env("TFB_PLAN_QUOTE_TIME", "required").lower() not in ("optional", "off", "0", "false", "no"),  # 1.9.1
         "quote_future_min": _env_num("TFB_PLAN_QUOTE_FUTURE_MIN", 5, 0, 60),     # 1.26.0: 0 = no check
@@ -3843,6 +3854,7 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         if pday is not None and text(d["Symbol"]):
             history.setdefault(pday.isoformat(), []).append(text(d["Symbol"]).upper())
     info: Dict[str, Any] = {}
+    cut_kind, at_cut = "", {}                                         # 1.37.0 [PUBLICATION]: what this run decided (cut | empty), on what
     state = board_state(board, now)
     if today_rows:
         _out("plan of %s exists (%d rows) - frozen; refreshing the status only" % (day, len(today_rows)))
@@ -4064,13 +4076,21 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
                     for c in plan["pipeline"]:
                         if text(c.get("waiting")).startswith("cash:"):
                             c["waiting"] = "%s · %s" % (c["waiting"], note)
+            if plan is not None and k.get("publication"):                # 1.37.0: before the live prices are laid over these
+                at_cut = {"board": plan_publication.board_state(board, QUAL_TITLE, [q["symbol"] for q in qualified]),
+                          "sizing": {"names": evidence_of([c["symbol"] for c in plan["picks"] + plan["pipeline"]], sources, cal),
+                                     "cash": {"from": cash_from, "sar": cash, "capture_as_of": plan_publication.stamp(cap["as_of"]) if cap and isinstance(
+                                         cap.get("as_of"), _dt.datetime) and cap["as_of"].tzinfo else None, "capture_used": ibkr_cash is not None, "why_not": ibkr_why}}}
             if plan is None:
                 pass
             elif not qualified:
                 info["no_picks"] = "No plan yet today: the main page lists no qualified name."
+                cut_kind = "empty" if quality == "VERIFIED" else ""  # 1.37.0: at_cut says whether its table was whole and empty
             else:
                 rows = ledger_rows(plan, day, stamp, state["run_at"], quality)
+                cut_kind = "cut" if rows else "empty"
                 today_rows = [{LEDGER_HEADERS[i]: r[i] for i in range(len(LEDGER_HEADERS))} for r in rows]
+                at_cut["rows"] = [list(r) for r in rows]             # 1.37.0: as decided, before any status
                 # 1.7.0: the account's totals stay out of the run log (the repository's logs are public)
                 _out("CUT %s from the render of %s (%s): %d pick(s), %d in the pipeline | cash from the %s" % (
                     day, state["run_at"], quality, len(plan["picks"]), len(plan["pipeline"]), cash_from))
@@ -4145,7 +4165,52 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
         _out("ERROR: publication unconfirmed: %s; read back before retrying" % type(e).__name__)
         return 3, bool(today_rows)
     _out("wrote %d ledger row(s) and the %s page" % (len(all_rows), PAGE_TAB))
+    if k.get("publication"):
+        write_publication(book, day, now, cut_kind, state, today_rows, sources, cal, at_cut)
     return 0, bool(today_rows)
+
+
+def evidence_of(symbols: Sequence[str], sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """1.37.0 [PUBLICATION] PURE: {SYMBOL: its price, the time of that price, the days to its report and its ex-date} as they stand now."""
+    iso = lambda v: plan_publication.stamp(v) if isinstance(v, _dt.datetime) and v.tzinfo else None  # noqa: E731
+    out = {}
+    for sym in (text(x).upper() for x in symbols):
+        src, ev = sources.get(sym) or {}, cal.get(sym) or {}
+        out[sym] = {"price": src.get("price"), "quote_at": iso(src.get("quote_at")), "earn_days": ev.get("earn_days"), "exdiv_days": ev.get("exdiv_days")}
+    return out
+
+
+def write_publication(book, day: str, now: _dt.datetime, cut_kind: str, state: Dict[str, Any], today_rows: Sequence[Dict[str, Any]],
+                      sources: Dict[str, Dict[str, Any]], cal: Dict[str, Dict[str, Any]], at_cut: Dict[str, Any]) -> bool:
+    """1.37.0 [PUBLICATION]: the record of this publication (scripts/plan_publication.py), written last. The cut's part is made
+    by the run that cuts and carried by the later runs of the day; a day cut without one keeps none. The rows are those the
+    workbook gives back. A fault is said and changes nothing: the page and the ledger are written."""
+    from scripts import sheets_quota  # noqa: PLC0415
+    who = {"at": plan_publication.stamp(now), "run_id": _env("GITHUB_RUN_ID") or None, "version": __version__}
+    names = evidence_of([text(d["Symbol"]) for d in today_rows], sources, cal)
+    try:
+        cut: Optional[Dict[str, Any]] = None
+        there = sheets_quota.call(lambda: _read(book, plan_publication.TAB, "A1:D40"), _SLEEP, _out, "reading the publication record")
+        old = plan_publication.of_day(there, day)
+        if cut_kind:
+            cut = dict(who, state=cut_kind, cut_at=text(today_rows[0]["Cut At (Riyadh)"]) if today_rows else riyadh_str(now), render=text(state["run_at"]),
+                       quality="VERIFIED" if state["verified"] else "UNVERIFIED", commit=_env("GITHUB_SHA") or None,
+                       board=at_cut.get("board"), sizing=at_cut.get("sizing"), original=plan_publication.original(LEDGER_HEADERS, at_cut.get("rows") or []),
+                       settings=plan_publication.settings(dict(os.environ)), files=plan_publication.files(Path(__file__).resolve().parents[1]),
+                       cut_before=None if (old or {}).get("state") in (None, "empty") else old.get("at") or "a time that is not known")
+        elif today_rows:
+            cut = old if (old or {}).get("state") in ("cut", "empty") else None
+        grid = sheets_quota.call(lambda: _read(book, LEDGER_TAB, "A1:%s%d" % (_col(plan_publication.COLUMNS), MAX_LEDGER_ROWS + 1)), _SLEEP, _out,
+                                 "reading the ledger back")
+        rows = plan_publication.day_rows(grid, day)
+        record = {"format": plan_publication.FORMAT, "plan_date": day, "cut": cut,
+                  "status": dict(who, rows=len(rows), rows_sha256=plan_publication.digest(rows), names=names)}
+        sheets_quota.call(lambda: write_grid(book, plan_publication.TAB, plan_publication.cells(record), 4, 20), _SLEEP, _out, "writing the publication record")
+    except Exception as e:  # noqa: BLE001
+        _out("publication record not written: %s%s" % (type(e).__name__, _status_of(e)))
+        return False
+    _out("publication record: %s, %d row(s)" % ((cut or {}).get("state") or ("not cut" if not today_rows else "cut without a record"), len(rows)))
+    return True
 
 
 if __name__ == "__main__":

@@ -281,7 +281,7 @@ def test_c3_a_session_after_the_capture_counts_too():
 # ----------------------------------------------------------------------------- C4
 def test_c4_version_workflow_and_lane():
     doc = tap.__doc__ or ""
-    assert tap.__version__ in ("1.18.1", "1.19.0", "1.19.1", "1.19.2") and "1.18.1: [CLOSED-MARKET]" in doc and "TFB_TAP_CLOSED_MARKET (on | off; 1.18.1)" in doc
+    assert tap.__version__ in ("1.18.1", "1.19.0", "1.19.1", "1.19.2", "1.20.0") and "1.18.1: [CLOSED-MARKET]" in doc and "TFB_TAP_CLOSED_MARKET (on | off; 1.18.1)" in doc
     assert ('("today_action_plan", "%s", "today action plan")' % tap.__version__) in (ROOT / "scripts/verify_deployment.py").read_text(encoding="utf-8")
     flow = (ROOT / ".github/workflows/today_action_plan.yml").read_text(encoding="utf-8")
     assert "TFB_TAP_CLOSED_MARKET: ${{ vars.TFB_TAP_CLOSED_MARKET || 'on' }}" in flow

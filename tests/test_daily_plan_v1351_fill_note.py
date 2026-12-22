@@ -245,7 +245,7 @@ def test_n6_the_setting(monkeypatch, value, want):
 
 def test_n6_version_workflow_pins_and_lane():
     doc = dp.__doc__ or ""
-    assert dp.__version__ in ("1.35.2", "1.36.0") and "1.35.1 (2026-12-13): A PICK BOUGHT AFTER ITS PLAN DAY'S LAST RUN" in doc
+    assert dp.__version__ in ("1.35.2", "1.36.0", "1.37.0") and "1.35.1 (2026-12-13): A PICK BOUGHT AFTER ITS PLAN DAY'S LAST RUN" in doc
     assert "[FILL-NOTE]" in doc and "TFB_PLAN_FILL_NOTE" in doc and "1.35.0 (2026-12-08): THE UPSIDE TRIAL" in doc
     raw = (ROOT / ".github/workflows/daily_plan.yml").read_text(encoding="utf-8")
     assert "# VERSION 1.33.0 (2026-12-13)" in raw and "# VERSION 1.32.0 (2026-12-08)" in raw
