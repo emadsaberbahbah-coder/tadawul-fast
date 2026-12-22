@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_joint.py - the joint run of the research registry: the arithmetic (stage 1 of the build).
 
-VERSION 0.3.0 (2026-12-22)
+VERSION 0.4.0 (2026-12-22)
 
 WHY
 Owner, 22 Dec 2026 02:16 and 02:19 Riyadh: apply the rules to the past data as well and compare; look for the weakest
@@ -50,7 +50,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 Date = _dt.date
 U = 2.0 ** -53
@@ -265,6 +265,9 @@ class Book:
         self.open_provisional = 0
         self.trades = self.executed = 0          # scheduled trades; those above 1e-12 of the wealth before them (C6)
         self.exposed = 0                         # provisional holdings, counted at each scheduled trade
+        self.exposed_name_sessions = 0           # and at every close: names times sessions, the sessions with any,
+        self.exposed_sessions = 0                # and the largest share of the book they were, at last prices
+        self.exposed_most = 0.0
 
     cost = property(lambda self: math.fsum(self.cost_items))
     notional = property(lambda self: math.fsum(self.notional_items))
@@ -300,8 +303,14 @@ def simulate(m: Market, picks: Dict[int, Sequence[int]], bill: np.ndarray, start
                 u = np.array([units[r] for r in rows])
                 value = value + u @ m.mark(rows, t + 1, nxt + 1, scenario)
                 gaps = m.gap[rows, t + 1:nxt + 1]
+                open_ = gaps >= PROVISIONAL
+                if open_.any():
+                    at_last = u[:, None] * m.last[rows, t + 1:nxt + 1]
+                    b.exposed_name_sessions += int(open_.sum())
+                    b.exposed_sessions += int(open_.any(axis=0).sum())
+                    b.exposed_most = max(b.exposed_most, float(((at_last * open_).sum(axis=0) / (cash * growth + at_last.sum(axis=0))).max()))
                 for i, r in enumerate(rows):
-                    prov = gaps[i] >= PROVISIONAL
+                    prov = open_[i]
                     edge = np.diff(np.concatenate(([was.get(int(r), False)], prov)).astype(np.int8))
                     b.provisional += int((edge == 1).sum())
                     b.restored += int((edge == -1).sum())
@@ -312,11 +321,19 @@ def simulate(m: Market, picks: Dict[int, Sequence[int]], bill: np.ndarray, start
         if t not in trades or (t == end and t not in stops):
             continue
         cash, units = _trade(m, b, trades.pop(t), units, was, cash, t, rate, scenario)
-        value = cash + math.fsum(units[r] * float(m.mark(np.array([r]), t, t + 1, scenario)[0, 0]) for r in sorted(units))
+        value = cash + math.fsum(_worth(m, units, t, scenario).values())
         wealth[t - start] = value
     b.wealth = wealth
     b.open_provisional = sum(1 for r in units if was.get(r))
     return b
+
+
+def _worth(m: Market, units: Dict[int, float], t: int, scenario: str) -> Dict[int, float]:
+    """Each holding's units times its mark at the close of session t."""
+    rows = sorted(units)
+    if not rows:
+        return {}
+    return {r: units[r] * float(v) for r, v in zip(rows, m.mark(np.array(rows), t, t + 1, scenario)[:, 0])}
 
 
 def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], was: Dict[int, bool], cash: float, t: int,
@@ -324,7 +341,7 @@ def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], w
     """One scheduled trade at the close of session t (registry: execution, lifecycle, C1; J5, J7, J14)."""
     if len(set(chosen)) != len(chosen):
         raise Stop("a name is chosen twice")
-    value = {r: units[r] * float(m.mark(np.array([r]), t, t + 1, scenario)[0, 0]) for r in units}
+    value = _worth(m, units, t, scenario)
     for r in sorted(units):                                      # final: the mark becomes cash at this trade
         if m.gap[r, t] >= FINAL:
             cash += value.pop(r)
@@ -437,10 +454,15 @@ def joint_test(columns: np.ndarray, index: np.ndarray, chunk: int = 2000) -> Tup
     return t, (1.0 + over) / (len(index) + 1.0)
 
 
+def near_zero(x: float) -> float:
+    """C6: every comparison of the gate is made on the difference rounded to 12 decimals."""
+    return round(float(x), 12)
+
+
 def return_gate(t: float, p: float, excess: np.ndarray, over_spy: np.ndarray, growth: float, bills: float, half: int
                 ) -> Dict[str, bool]:
     """The registry's Return conditions on one rule's base case (or one alternative)."""
-    def above(x: float) -> bool:                                  # C6: a difference of zero is not above zero
-        return round(float(x), 12) > 0
-    return {"t": float(t) >= 2.7, "p": float(p) <= 0.05, "first_half": above(excess[:half].mean()),
+    def above(x: float) -> bool:                                  # a difference of zero is not above zero
+        return near_zero(x) > 0
+    return {"t": near_zero(float(t) - 2.7) >= 0, "p": near_zero(float(p) - 0.05) <= 0, "first_half": above(excess[:half].mean()),
             "second_half": above(excess[half:].mean()), "spy": above(over_spy.mean()), "bills": above(growth - bills)}

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_exploratory.py - study X: the registered stock rules on an explicit proxy universe.
 
-VERSION 0.4.0 (2026-12-22): stages A and B of the build - the event states, the memberships, the gathering at one
+VERSION 0.5.0 (2026-12-22): stages A and B of the build - the event states, the memberships, the gathering at one
 instant and the count report.
 
 WHY
@@ -29,6 +29,7 @@ stages.
 """
 from __future__ import annotations
 
+import datetime as _dt
 import hashlib
 import json
 import math
@@ -41,7 +42,7 @@ import numpy as np
 
 import research_volume as rv   # same folder: the split rows, the candidates, the duplicate screen
 
-__version__ = "0.4.0"
+__version__ = "0.5.0"
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "research_exploratory_v1.json"
 CONFIG_SHA256 = "3af5e98859e72de2375e9cdb747eed5a2c6cf0fc5751c01a1eb11a997da3df3a"   # 1.0.0, literal
@@ -379,7 +380,8 @@ def sql_volume_run(t: Any) -> str:
     """The newest complete volume publication: never an older one past a newer one."""
     return ("SELECT r.volume_run, r.identity_run, r.bound, r.bound_sha256, r.report, r.report_sha256, r.splits_rows, "
             "r.splits_sha256, r.eligibility_rows, r.eligibility_sha256, r.dup_pairs_rows, r.dup_pairs_sha256, r.registry_sha256, r.script_version, "
-            f"FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.decided_at, 'UTC') AS decided_at FROM {t.ref(rv.TABLE_RUNS, 'r')} "
+            f"FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.decided_at, 'UTC') AS decided_at, "
+            f"FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', r.snapshot_at, 'UTC') AS snapshot_at FROM {t.ref(rv.TABLE_RUNS, 'r')} "
             "WHERE r.complete ORDER BY r.decided_at DESC, r.volume_run DESC LIMIT 1")
 
 
@@ -412,6 +414,17 @@ FROM form JOIN pick ON pick.security_id = form.security_id AND pick.k BETWEEN fo
 ORDER BY f, security_id, date"""
 
 
+def instant(text: Any) -> _dt.datetime:
+    """A stored or reported UTC time, whichever way it was written."""
+    try:
+        at = _dt.datetime.fromisoformat(str(text).strip().replace(" UTC", "+00:00").replace("Z", "+00:00"))
+    except ValueError:
+        raise Stop("a time cannot be read") from None
+    if at.tzinfo is None:
+        raise Stop("a time does not say its zone")
+    return at.astimezone(_dt.timezone.utc)
+
+
 def sql_reconcile_row(t: Any, report_sha: str) -> str:
     if not re.fullmatch(r"[0-9a-f]{64}", report_sha):
         raise Stop("the reconcile publication's digest cannot be asked for")
@@ -439,8 +452,11 @@ def provenance_of(t: Any, bound: Dict[str, Any], own: Dict[str, Any], query: Cal
     rep = json.loads(row["report"])
     blocks = [b for b in str(row.get("blocks") or "").split(",") if b]
     if (row.get("reconciled_at"), row.get("snapshot_at"), blocks) != (rec.get("reconciled_at"), rec.get("snapshot_at"), rec.get("blocks")) \
-            or rv.rr.blocks_of(rep) != blocks:
+            or rv.rr.blocks_of(rep) != blocks or rep.get("blocks") != blocks:
         raise Stop("the reconciliation's date or open items are not those the identity publication carries")
+    if instant(rep.get("made_at")) != instant(row["reconciled_at"]) or instant(rep.get("snapshot_at")) != instant(row["snapshot_at"]) \
+            or instant(row["snapshot_at"]) > instant(was.get("snapshot_at")):
+        raise Stop("the reconciliation's own times are not those it is stored under")
     if {str(was.get("list_id")), str(row.get("list_id")), str(rep.get("list_id"))} != {str(bound["list_id"])}:
         raise Stop("the reconciliation is about another names list")
     if set(blocks) - {"unreadable_or_failed", "isin_groups_unlinked"}:       # the groups are what the identity run settles
@@ -449,7 +465,10 @@ def provenance_of(t: Any, bound: Dict[str, Any], own: Dict[str, Any], query: Cal
         raise Stop("the identity publication rests on other bars or another calendar")
     if (note.get("n"), note.get("digest")) != (0, rv.sha_text("")) or present(rv.ri.TABLE_NOTICES):
         raise Stop("there are identity notices, which this version cannot verify")
-    cov = rep["coverage"]["stocks"]
+    cov = rep["coverage"]["stocks"]                                          # the names on the list; what is off it is apart
+    names, read = sum(int(c["names"]) for c in cov), sum(int(c["ok"]) + int(c["ok_empty"]) for c in cov)
+    if {names, int(rep["identity"]["names"])} != {int(bound["names"])} or read != int(bound["accepted_bars"]["n"]):
+        raise Stop("the reconciliation does not count the names and the accepted fetches this publication rests on")
     return {"reconcile": {"reconciled_at": str(row["reconciled_at"]), "snapshot_at": str(row["snapshot_at"]), "report_sha256": rec["report_sha256"],
                           "blocks": blocks, "stock_codes_unreadable_or_failed": sum(int(c[k]) for c in cov for k in ("unreadable", "failed", "other"))},
             "notices": {"n": 0, "digest": note["digest"]}, "identity_bound_sha256": rv.sha_text(str(own["bound"]))}
@@ -484,6 +503,9 @@ def publication(row: Dict[str, Any], bound: Dict[str, Any], verified_sha: str, d
     if (str(row.get("registry_sha256")), rep.get("registry_sha256"), rep.get("verified_sha256"), rep.get("duplicates_sha256")) != \
             (rv.REGISTRY_SHA256, rv.REGISTRY_SHA256, verified_sha, duplicates_sha):
         raise Stop("the volume publication was made under other conventions")
+    if not instant(row.get("snapshot_at")) == instant(rep.get("snapshot_at")) == instant(was.get("snapshot_at")) <= instant(bound["snapshot_at"]) \
+            or instant(row.get("decided_at")).replace(microsecond=0) != instant(rep.get("decided_at")):
+        raise Stop("the volume publication's own times are not those it is stored under")
     return rep
 
 
@@ -629,6 +651,7 @@ def gather(t: Any, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, 
                 left[key]["duplicate"] = sum(1 for c in can if c.sid in comp.out)
                 comps[key] = comp.counts
     provenance = {"snapshot_at": bound["snapshot_at"], "volume_run": str(row["volume_run"]), "volume_report_sha256": str(row["report_sha256"]),
+                  "volume_bound_sha256": str(row["bound_sha256"]), "volume_snapshot_at": instant(row["snapshot_at"]).isoformat(),
                   "volume_script_version": str(row["script_version"]), "eligibility_sha256": str(row["eligibility_sha256"]),
                   "splits_sha256": str(row["splits_sha256"]), "dup_pairs_sha256": str(row["dup_pairs_sha256"]),
                   "identity_run": run, "identity_report_sha256": str(own[0]["report_sha256"]),

@@ -1,0 +1,8 @@
+{
+  "file": "TFB study X acceptance",
+  "study": "config/research_exploratory_v1.json",
+  "note": "X7: the SHA-256 of the published check report (counts and digests, no return) that was reviewed and accepted, written by a dated commit. Null until then: the run refuses.",
+  "accepted": null,
+  "resolved_sessions_note": "A date the report lists under thin_sessions, and what it was. The run refuses while one is missing here.",
+  "resolved_sessions": {}
+}

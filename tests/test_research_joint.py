@@ -459,7 +459,7 @@ def test_k8_the_gate_and_its_equalities():
 
 def test_k9_the_source_reads_and_writes_nothing():
     src = (ROOT / "scripts" / "research_joint.py").read_text(encoding="utf-8")
-    assert src.isascii() and rj.__version__ == "0.3.0"
+    assert src.isascii() and rj.__version__ == "0.4.0"
     for word in ("requests", "bigquery", "open(", "argparse", "print("):
         assert word not in src.lower().replace("opens ", ""), word
     assert rj.RETURN_RULES == ("A2", "A4", "B1", "B2", "B3", "B5", "B6") and "B7" not in rj.RETURN_RULES
@@ -543,12 +543,30 @@ def test_k10_one_price_from_two_codes_does_not_move_the_30_name_cutoff():
     px[0, 100:] = 6.6
     plain = market(px)
     odd = px.copy()
-    odd[0, 100:200] = 2.2 * 3.0
-    held = rj.Market(plain.sessions, plain.codes, odd, [0.3] * 151, {0: {t: F("6.6") for t in range(100, 200)}})
+    odd[0, 29:200] = 2.2 * 3.0                                           # one false fall in the window, no rise to cancel it
+    held = rj.Market(plain.sessions, plain.codes, odd, [0.3] * 151, {0: {t: F("6.6") for t in range(29, 200)}})
     names, L = list(range(151)), liq(151)
-    assert 2.2 * 3.0 != 6.6
+    assert 2.2 * 3.0 > 6.6
+    assert int((odd[0, 29:260] < odd[0, 28:259]).sum()) == 1             # what plain floats would count as a fall
     for rule in ("B1", "B6"):
         assert rj.signal(rule, held, names, 280, L, 30) == rj.signal(rule, plain, names, 280, L, 30) == brute(rule, held, names, 280, L, 30)
+
+
+def test_k8_the_gate_compares_to_twelve_decimals():
+    """C6, and ChatGPT on e3b19ba8: a t of 2.7 - 2e-13 is 2.7."""
+    x = np.full(20, 0.01)
+    gate = lambda t, p: rj.return_gate(t, p, x, x, 0.05, 0.01, 10)  # noqa: E731
+    assert gate(2.7 - 2e-13, 0.05 + 2e-13)["t"] and gate(2.7 - 2e-13, 0.05 + 2e-13)["p"]
+    assert not gate(2.7 - 2e-12, 0.01)["t"] and not gate(3.0, 0.05 + 2e-12)["p"]
+
+
+def test_k4_exposure_between_the_trades_is_counted():
+    """ChatGPT on e3b19ba8: an exit that opens and closes within a month left no exposure at the trades."""
+    px = np.full((2, 100), 10.0)
+    px[0, 20:35] = NAN                                                   # provisional from session 29 to 34
+    b = rj.simulate(market(px), {5: [0, 1], 60: [0, 1]}, np.zeros(100), 0, 99, 0.0, "D1")
+    assert (b.provisional, b.restored, b.exposed) == (1, 1, 0)
+    assert (b.exposed_name_sessions, b.exposed_sessions) == (6, 6) and b.exposed_most == pytest.approx(0.5)
 
 
 def test_k10_the_sign_of_b1_is_exact():

@@ -316,10 +316,11 @@ import test_research_volume as tv  # noqa: E402
 
 def reconciliation(list_id, **stock):
     """A reconciliation as research_reconcile stores it: its report cut to what blocks_of and study X read."""
-    row = dict({"unreadable": 1, "failed": 0, "other": 0, "not_read": 0, "ok_empty": 0}, **stock)
+    row = dict({"names": 10, "ok": 9, "unreadable": 1, "failed": 0, "other": 0, "not_read": 0, "ok_empty": 0}, **stock)
     clean = {k: 0 for k in rv.rr.INTEGRITY_BLOCKING}
-    rep = {"list_id": list_id, "coverage": {"stocks": [row], "funds": dict(row, unreadable=0, failed=0, not_read=0)},
-           "integrity": [dict(clean, ok_nonempty=5, ok_fetches=5)], "identity": {"isin_groups": 3}}
+    rep = {"made_at": "2026-12-18T05:49:10Z", "snapshot_at": "2026-12-18 05:48:00.000000+00", "list_id": list_id, "coverage": {"stocks": [row], "funds": dict(row, unreadable=0, failed=0, not_read=0)},
+           "integrity": [dict(clean, ok_nonempty=5, ok_fetches=5)], "identity": {"isin_groups": 3, "names": row["names"]}}
+    rep["blocks"] = rv.rr.blocks_of(rep)
     text = json.dumps(rep, sort_keys=True)
     return {"reconciled_at": "2026-12-18 05:49:10+00", "snapshot_at": "2026-12-18 05:48:00.000000+00", "list_id": list_id,
             "blocks": ",".join(rv.rr.blocks_of(rep)), "report": text, "report_sha256": rv.sha_text(text)}
@@ -331,8 +332,11 @@ class Published:
     def __init__(self, monkeypatch, tmp_path, arc=None, **stock):
         self.arc = arc or tv.world()
         self.arc.verified = None
+        for i in range(10 - len(self.arc.eps)):                       # ten names, nine of them with an accepted fetch
+            self.arc.eps.append({"security_id": f"RSX{i}", "symbol": f"ZQX{i}.US", "role": "sole", "status": "single", "combined": None, "tier": 3,
+                                 "valid_from": None, "valid_to": None})
         self.recon = reconciliation(tv.LIST, **stock)
-        self.arc.bound = dict(self.arc.bound, notices={"n": 0, "digest": rv.sha_text("")}, reconcile={
+        self.arc.bound = dict(self.arc.bound, snapshot_at="2026-12-18 06:40:00.000000+00", notices={"n": 0, "digest": rv.sha_text("")}, reconcile={
             "reconciled_at": self.recon["reconciled_at"], "snapshot_at": self.recon["snapshot_at"],
             "report_sha256": self.recon["report_sha256"], "blocks": self.recon["blocks"].split(",")})
         rc, self.report = tv.run(monkeypatch, self.arc, tmp_path, "--write")
@@ -490,11 +494,22 @@ def test_e9_a_changed_publication_counts_nothing(monkeypatch, tmp_path, fault, w
 @pytest.mark.parametrize("fault, words", [
     ("arbitrary", "not stored once"), ("none", "not stored once"), ("text", "does not match its SHA-256"), ("integrity", "open items"),
     ("unread", "open items"), ("blocks", "open items are not those"), ("date", "date or open items"), ("list", "another names list"),
+    ("fewer_names", "names and the accepted fetches"), ("fewer_fetches", "names and the accepted fetches"), ("identity_names", "names and the accepted fetches"),
+    ("own_blocks", "open items are not those"), ("own_time", "own times"), ("later", "own times"),
     ("notice", "identity notices"), ("notice_digest", "identity notices"), ("notice_table", "identity notices"), ("bound", "volume run saw")])
 def test_e9_the_reconciliation_is_verified_not_repeated(monkeypatch, tmp_path, fault, words):
     """ChatGPT on 986b85e3: a binding with an open integrity item, or any non-empty object, still gave a report."""
-    p = Published(monkeypatch, tmp_path, **{"integrity": {"ok_empty": 1}, "unread": {"not_read": 2}}.get(fault, {}))
+    p = Published(monkeypatch, tmp_path, **{"integrity": {"ok_empty": 1}, "unread": {"not_read": 2}, "fewer_names": {"names": 23},
+                                            "fewer_fetches": {"ok": 21}}.get(fault, {}))
     was = p.arc.bound
+    if fault in ("identity_names", "own_blocks", "own_time", "later"):       # a report changed together with every digest of it
+        rep = json.loads(p.recon["report"])
+        {"identity_names": lambda: rep["identity"].update(names=7), "own_blocks": lambda: rep.update(blocks=[]),
+         "own_time": lambda: rep.update(made_at="2026-12-17T05:49:10Z"), "later": lambda: rep.update(snapshot_at="2026-12-18 07:48:00.000000+00")}[fault]()
+        if fault == "later":
+            p.recon["snapshot_at"] = was["reconcile"]["snapshot_at"] = rep["snapshot_at"]
+        p.recon["report"] = json.dumps(rep, sort_keys=True)
+        p.recon["report_sha256"] = was["reconcile"]["report_sha256"] = rv.sha_text(p.recon["report"])
     if fault == "text":
         p.recon["report"] += " "
     elif fault == "none":
@@ -521,6 +536,26 @@ def test_e9_the_reconciliation_is_verified_not_repeated(monkeypatch, tmp_path, f
     with pytest.raises(rx.Stop) as e:
         p.gather()
     assert words in str(e.value), str(e.value)
+
+
+def test_e9_the_publication_is_bound_with_its_own_instant(monkeypatch, tmp_path):
+    """ChatGPT on e3b19ba8: another snapshot in the volume publication's binding gave the same count report."""
+    p = Published(monkeypatch, tmp_path)
+    got = p.gather().bound
+    assert got["volume_bound_sha256"] == p.run_row["bound_sha256"] and got["volume_snapshot_at"] != got["snapshot_at"]
+    first = dict(p.run_row)
+    rebind(p.run_row, "bound", lambda b: b.update(snapshot_at="2026-12-18 05:00:00.000000+00"))
+    with pytest.raises(rx.Stop) as e:
+        p.gather()
+    assert "own times" in str(e.value)
+    p.run_row = dict(first, snapshot_at="2030-01-01T00:00:00Z")
+    for key in ("bound", "report"):
+        rebind(p.run_row, key, lambda b: b.update(snapshot_at="2030-01-01 00:00:00.000000+00"))
+    with pytest.raises(rx.Stop):                                        # after the instant everything is read at
+        p.gather()
+    p.run_row = dict(first, decided_at="2026-12-19T00:00:00Z")
+    with pytest.raises(rx.Stop):
+        p.gather()
 
 
 def test_e9_the_report_carries_only_named_fields(monkeypatch, tmp_path):

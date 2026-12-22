@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import copy
 import datetime as dt
+import hashlib
 import json
 import math
 import sys
@@ -61,7 +62,7 @@ class Small:
         self.code = {s: f"ZQ{i:03d}.US" for i, s in enumerate(self.sids)}
         self.second = {(10, k) for k in range(1200, 1500) if not math.isnan(px[10, k])}      # a second code, bridge 1.25
         funds = {}
-        for j, c in enumerate(["SPY"] + self.reg["track_a"]["sector_funds"]):
+        for c in dict.fromkeys(["SPY", *self.reg["track_a"]["sector_funds"], *self.reg["track_a"]["asset_funds"]]):
             path = np.round(50.0 * np.exp(np.cumsum(g.normal(0.0003, 0.01, t))), 4)
             first = {"XLC": 1900, "XLRE": 1400}.get(c, 0)
             funds[c] = ta.Fund(c, [{"date": self.days[k].isoformat(), "close": path[k], "adj_close": path[k], "volume": 1e6}
@@ -86,9 +87,10 @@ class Small:
                 for i, s in enumerate(self.sids):
                     tier = 2 if i % 7 == 0 else 1
                     upto = int(valid[i, :k + 1].sum())
-                    if tier in tiers and valid[i, k] and upto >= 253:
+                    n = int(valid[i, k - 62:k + 1].sum())
+                    if tier in tiers and valid[i, k] and upto >= 253 and n >= 50:
                         ev = [e for e in self.events.get(s, []) if e.date > f]
-                        c.append(rx.Candidate(s, self.code[s], tier, self.liq[(s, f)], 63, upto, ev))
+                        c.append(rx.Candidate(s, self.code[s], tier, self.liq[(s, f)], n, upto, ev))
                 pool = {x.sid: x for x in c}
                 both = {"S030", "S031"} <= set(pool)
                 evidence = [{"s1": "S030", "s2": "S031", "classification": "exact", "component": "S030"}] if both else []
@@ -117,7 +119,8 @@ class Small:
     def inputs(self, **change):
         sids = sorted({s for got in self.chosen.values() for s in got})
         rows = change.pop("rows", None) or self.rows(sids)
-        paths = xr.read_paths(rows, sids, len(self.days), xr.bridges(self.w.episodes))
+        first = self.per.cal.index[self.per.formations[0]] - 252
+        paths = xr.read_paths(rows, sids, len(self.days), xr.bridges(self.w.episodes), first)
         venue = {c: ("NYSE", "NASDAQ", None, "PINK")[i % 4] for i, c in enumerate(self.code.values())}
         a = dict(w=self.w, chosen=self.chosen, paths=paths, venue_of=venue, funds=self.funds, bills=self.bills, reg=self.reg)
         a.update(change)
@@ -148,7 +151,8 @@ def test_r1_paths_and_their_bridge():
     p = xr.read_paths(rows, ["SB", "SA"], 4, {"DUP": ("SA", "3.0")})
     assert p.sids == ["SA", "SB"] and np.allclose(p.px[0], [10.5, 1.1 * 3.0, NAN, NAN], equal_nan=True)
     assert p.crossed == {0: {1: F("3.3")}} and p.seen.tolist() == [[True, True, False, False], [False, True, True, False]]
-    assert p.counts == {"securities": 2, "observations": 4, "crossed": 1, "without_price": 1} and math.isnan(p.px[1, 1])
+    assert p.counts == {"securities": 2, "observations": 4, "crossed": 1, "without_price": 1, "defective": 1} and math.isnan(p.px[1, 1])
+    assert xr.read_paths(rows, ["SB", "SA"], 4, {"DUP": ("SA", "3.0")}, first=2).counts["defective"] == 0       # before the study reads a price
     again = xr.read_paths(rows, ["SA", "SB"], 4, {"DUP": ("SA", "3.0")})
     assert again.digest == p.digest != xr.read_paths([rows[0], dict(rows[1], path="2:4 3:4.25")], ["SA", "SB"], 4, {"DUP": ("SA", "3")}).digest
 
@@ -174,7 +178,9 @@ def test_r2_the_arrays(small, inputs):
     assert inputs.ends[0] == 0 and len(inputs.ends) == 31 and inputs.start + inputs.ends[-1] == inputs.end
     i = inputs.row["S010"]
     assert set(inputs.market.crossed) == {i} and inputs.counts["crossed"] == len(small.second)
-    assert inputs.counts["exits_by_venue_source"]["names list"] >= 4 and inputs.counts["thin_sessions"] == 0
+    ex = inputs.counts["exits"]
+    assert ex["n"] == ex["by_source"]["names list"] == sum(ex["by_venue"].values()) >= 4 and inputs.counts["thin_sessions"] == []
+    assert inputs.counts["fund_months"]["missing"] == [] and inputs.counts["fund_months"]["read"] > 900
     assert all(len(v) == SEATS for (f, u, s), v in small.chosen.items() if u == "WIDE")
     for f in small.forms:                                                              # a session's bill return, C3
         t = inputs.at[f] + 1
@@ -191,13 +197,21 @@ def test_r2_what_does_not_fit_the_memberships_stops(small):
     with pytest.raises(rx.Stop) as e:
         small.inputs(rows=less)
     assert "observations" in str(e.value)
-    f = small.per.cal.index[small.per.formations[3]] + 1
     blank = [dict(r) for r in rows]
-    blank[i] = dict(rows[i], path=" ".join(f"{f}:" if p.startswith(f"{f}:") else p for p in parts))   # traded, no return price
-    if f"{f}:" in blank[i]["path"].split(" ") and "S040" in small.chosen[(small.forms[3], "WIDE", "proxy")]:
-        with pytest.raises(rx.Stop) as e:
-            small.inputs(rows=blank)
-        assert "no return price at its formation" in str(e.value)
+    blank[i] = dict(rows[i], path=" ".join(p.split(":")[0] + ":" if j == 1800 else p for j, p in enumerate(parts)))
+    with pytest.raises(rx.Stop) as e:                                                  # ChatGPT on e3b19ba8: not a missing trade
+        small.inputs(rows=blank)
+    assert "a missing price is not a missing trade" in str(e.value)
+    k = small.per.cal.index[small.per.formations[3]]                                   # and: 14 sessions moved out of the window
+    inside = [p for p in parts if k - 60 <= int(p.split(":")[0]) <= k]
+    there = {int(p.split(":")[0]) for p in parts}
+    free = [n for n in range(1, k - 63) if n not in there][-14:]
+    assert len(free) == 14
+    moved = [dict(r) for r in rows]
+    moved[i] = dict(rows[i], path=" ".join(sorted([p for p in parts if p not in inside[:14]] + [f"{n}:9.5" for n in free], key=lambda p: int(p.split(":")[0]))))
+    with pytest.raises(rx.Stop) as e:
+        small.inputs(rows=moved)
+    assert "sessions of a window" in str(e.value) or "observations its eligibility" in str(e.value)
     with pytest.raises(rx.Stop):
         small.inputs(w=small.w._replace(sessions=small.w.sessions[:-1]))
     with pytest.raises(rx.Stop):
@@ -205,6 +219,37 @@ def test_r2_what_does_not_fit_the_memberships_stops(small):
     fewer = {k: [s for s in v if s != "S040"] for k, v in small.chosen.items()}
     with pytest.raises(rx.Stop):
         small.inputs(chosen=fewer)
+
+
+def test_r2_a_venue_moves_the_exit_digest(small, inputs):
+    """ChatGPT on e3b19ba8: two swapped venue labels kept every count and digest and changed a haircut."""
+    label = {c: ("NYSE", "NASDAQ", None, "PINK")[i % 4] for i, c in enumerate(small.code.values())}
+    a, b = small.code["S004"], small.code["S005"]                                       # both leave; NYSE and NASDAQ
+    label[a], label[b] = label[b], label[a]
+    got = small.inputs(venue_of=label)
+    assert got.counts["venues"] == inputs.counts["venues"] and got.counts["exits"]["n"] == inputs.counts["exits"]["n"]
+    assert got.counts["exits"]["sha256"] != inputs.counts["exits"]["sha256"]
+    m = rj.Market(inputs.market.sessions[:200], ["A"], np.where((np.arange(200) >= 50) & (np.arange(200) < 65), NAN, 5.0)[None, :], [0.55])
+    one = xr.exit_record(m, {0: "NASDAQ"}, ["S1"], 0, 199)
+    days = [ta.iso(d) for d in inputs.market.sessions]
+    assert one["n"] == 1 and one["sha256"] == hashlib.sha256(f"S1 {days[59]} {days[49]} NASDAQ names-list 0.55\n".encode()).hexdigest()
+
+
+def test_r2_thin_sessions_are_published_with_their_counts(small):
+    seen = np.ones((40, 60), dtype=bool)
+    seen[:25, 30] = False
+    seen[:19, 45] = False
+    days = small.days[:60]
+    assert xr.thin_sessions(seen, days, 0, 59) == [{"date": days[30].isoformat(), "members_trading": 15, "mean_of_ten_before": 40.0, "share": 0.375}]
+
+
+def test_r2_a_month_end_without_a_fund_bar_stops(small):
+    f = small.funds["XLB"]
+    d = small.per.cal.end_of(2003, 5)                                                    # only A4 reads it
+    funds = dict(small.funds, XLB=ta.Fund("XLB", [r for r in f.rows if r["date"] != d.isoformat()]))
+    with pytest.raises(rx.Stop) as e:
+        small.inputs(funds=funds)
+    assert "month end that A4 reads" in str(e.value)
 
 
 # --------------------------------------------------------------------------- R3
@@ -240,6 +285,16 @@ def test_r3_a4_never_sees_the_month_it_predicts(small):
     later = {c: ta.Fund(c, [dict(r, adj_close=r["adj_close"] * (3.0 if r["date"] > f.isoformat() else 1.0)) for r in v.rows])
              for c, v in sectors.items()}
     assert xr.a4_scores(later, small.per, f) == before and len(before) == 9
+
+
+def test_r3_a4_needs_a_trade_on_the_formation(small):
+    """ChatGPT on e3b19ba8: a fund with zero volume at the formation still held a third of A4."""
+    sectors = {c: small.funds[c] for c in small.reg["track_a"]["sector_funds"]}
+    f = small.per.formations[7]
+    c = sorted(xr.fund_targets(sectors, small.per)["A4"][f])[0]
+    quiet = dict(sectors, **{c: ta.Fund(c, [dict(r, volume=0.0) if r["date"] == f.isoformat() else r for r in sectors[c].rows])})
+    got = xr.fund_targets(quiet, small.per)
+    assert c not in got["A4"][f] and c not in got["EW_SECTORS for A4"][f] and len(got["A4"][f]) == 3
 
 
 # --------------------------------------------------------------------------- R4
@@ -293,6 +348,7 @@ def test_r4_the_base_case_the_stress_and_the_neighbours(small, inputs, result, r
     assert got["test"]["excess_halves"] == pytest.approx([(mine - ew)[:15].mean(), (mine - ew)[15:].mean()], abs=1e-13)
     assert got["test"]["over_spy"] == pytest.approx((mine - spy).mean(), abs=1e-13)
     assert got["test"]["cagr"] == pytest.approx(np.prod(1 + mine) ** (12 / 30) - 1, abs=1e-12)
+    assert got["excess_spans"]["halves"] == got["test"]["excess_halves"] and got["books"]["WIDE D1"] == got["base"] and len(got["books"]) == 6
     assert got["base"]["annual"]["2006"] == pytest.approx(np.prod(1 + mine[12:24]) - 1, abs=1e-12)
     dear = by_hand(small, inputs, "WIDE", "proxy", rule, 30, 0.006, "D1")
     dear_ew = by_hand(small, inputs, "WIDE", "proxy", "EW_UNIVERSE", 0, 0.006, "D1")
@@ -348,6 +404,8 @@ def test_r4_b4_and_the_control(small, inputs, result):
     mine = by_hand(small, inputs, "WIDE", "proxy", "B4", 30, 0.003, "D1")
     assert b4["base"]["cagr"] == pytest.approx(np.prod(1 + mine) ** 0.4 - 1, abs=1e-12) and b4["route"] == "protection"
     assert b4["gate"]["drawdown"] == (0.6 * result["SPY"]["max_drawdown"] >= b4["base"]["max_drawdown"])
+    assert b4["market_beta"] == pytest.approx(np.polyfit(spy_months(small), mine, 1)[0], abs=1e-10) and b4["sector_weights"]["available"] is False
+    assert result["EW_SECTORS"]["A4"]["cagr"] > -1 and set(result["A6_AGAINST_A2"]["max_drawdown"]) == {"A6", "A2"}
     assert set(b4["alternatives"]) == set(result["alternatives"]) and b7["verdict"] == "control" and "test" not in b7
     assert "B7" not in result["chosen_for_the_paper_trial"] and "B4" not in result["chosen_for_the_paper_trial"]
 
@@ -390,6 +448,70 @@ def test_r5_the_choice():
 def test_r5_the_bootstrap_must_cover_the_study(small, inputs):
     with pytest.raises(rx.Stop):
         xr.measure(inputs, small.reg, rj.block_index(29, draws=9))
+
+
+def test_r4_a_book_marked_at_zero_has_a_largest_fall(inputs):
+    """ChatGPT on e3b19ba8: the day after a total loss has no ratio, and the loss itself stays."""
+    b = rj.Book()
+    b.wealth = np.ones(inputs.ends[-1] + 1)
+    b.wealth[inputs.ends[5] + 2:inputs.ends[5] + 6] = 0.0
+    assert xr.stock_figures(inputs, b, [2005, 2006])["largest_daily_fall"] == -1.0
+
+
+# --------------------------------------------------------------------------- R6: what the observation definition changes
+class Every:
+    """The market of `small` with its quiet days filled by stored bars without a trade: the close of the day before."""
+
+    def __init__(self, small):
+        self.small, px = small, small.px.copy()
+        for i in range(px.shape[0]):
+            for k in range(1, px.shape[1]):
+                if math.isnan(px[i, k]) and not math.isnan(px[i, k - 1]) and i not in (5, 7):    # two names have no bar at all after they stop
+                    px[i, k] = px[i, k - 1]
+        self.px, valid = px, ~np.isnan(small.px)
+        self.changes = []
+        for f in small.forms:
+            k = small.per.cal.index[dt.date.fromisoformat(f)]
+            for i, s in enumerate(small.sids):
+                traded = int(valid[i, k - 62:k + 1].sum())
+                was = valid[i, k] and int(valid[i, :k + 1].sum()) >= 253 and traded >= 50
+                now = not math.isnan(px[i, k]) and int((~np.isnan(px[i, :k + 1])).sum()) >= 253 and traded >= 50
+                if was != now:
+                    self.changes.append({"f": f, "security_id": s, "side": "gained", "tier": 2 if i % 7 == 0 else 1, "naive": str(int(small.liq[(s, f)]))})
+
+    def rows(self, sids):
+        rows = []
+        for s in sorted(sids):
+            i = int(s[1:])
+            ks = np.flatnonzero(~np.isnan(self.px[i]))
+            rows.append({"security_id": s, "n": len(ks), "path": " ".join(f"{k + 1}:{float(self.px[i, k])!r}" for k in ks)})
+        return rows
+
+    def paths(self, sids):
+        return xr.read_paths(self.rows(sids), sids, len(self.small.days), {})
+
+
+def test_r6_the_definition_against_every_stored_bar(small, inputs):
+    e = Every(small)
+    reading = xr.stored_reading(small.w, small.chosen, e.changes, seats=SEATS)
+    got = xr.impact(inputs, reading, e.paths(sorted({s for v in reading.chosen.values() for s in v})))
+    assert e.changes and got["eligibility_decisions_changed"]["WIDE"] == len(e.changes) >= got["eligibility_decisions_changed"]["MAIN"] > 0
+    f = next(r["f"] for r in e.changes)                                                 # one formation by hand
+    pool = {c.sid: c.value(lambda v: rx.is_applied(v, "proxy")) for c in small.w.pools[(f, "WIDE")].cands}
+    pool.update({r["security_id"]: F(int(r["naive"])) for r in e.changes if r["f"] == f})
+    assert reading.chosen[(f, "WIDE")] == sorted(sorted(pool, key=lambda s: (-pool[s], small.code[s]))[:SEATS])
+    assert got["exits"]["WIDE"]["EW_UNIVERSE"]["valid"] > got["exits"]["WIDE"]["EW_UNIVERSE"]["every_stored_bar"] >= 1
+    assert got["holdings_changed"]["WIDE"]["B1"] > 0 and set(got["holdings_changed"]["MAIN"]) == {*rj.STOCK_RULES, "EW_UNIVERSE"}
+    assert got["funds"] == {r: {"eligibility_decisions_changed": 0, "holdings_changed": 0, "exits": 0} for r in ("A2", "A4")}
+    assert "ZQ" not in json.dumps(got) and "S0" not in json.dumps(got) and got["names_without_a_price"] == 0
+
+
+def test_r6_the_flat_book_has_the_same_exits_and_no_return(small, inputs):
+    p = xr.picks(inputs, "WIDE", "proxy", ("B5",), 30)["B5"]
+    flat, real = xr.flat_book(inputs.market, p, inputs.start, inputs.end), xr.book(inputs, p, 0.003, "D1")
+    assert (flat.provisional, flat.restored, flat.final, flat.open_provisional, flat.locked_sales, flat.unfilled) == \
+        (real.provisional, real.restored, real.final, real.open_provisional, real.locked_sales, real.unfilled)
+    assert np.allclose(flat.wealth, 1.0, atol=1e-12)
 
 
 def test_the_source_runs_nothing_by_itself():
