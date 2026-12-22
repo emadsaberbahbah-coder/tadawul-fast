@@ -1,0 +1,285 @@
+"""scripts/research_exploratory.py 0.1.0 - study X, stage A: event states, memberships and the count report.
+
+Synthetic names only. Every shortcut is checked against a plain exact reading written here from the registry's text.
+E1 the registry is pinned   E2 near() and the states   E3 which codes are unresolved   E4 a candidate's value
+E5 duplicate components     E6 the scenarios           E7 the ranking                  E8 the count by brute force
+"""
+from __future__ import annotations
+
+import hashlib
+import itertools
+import json
+import math
+import random
+import sys
+from fractions import Fraction as F
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import research_exploratory as rx  # noqa: E402
+import research_volume as rv  # noqa: E402
+
+
+def row(symbol="ZQA.US", date="2015-06-01", ratio="2/1", before="100/1", after="100/1", n=(40, 40), isolated=True,
+        price=True, treatment="unverified", day="2026-12-17", coverage="complete", as_text=False):
+    ev = {"n": list(n), "median": [before, after], "span": ["2015-04-01", "2015-07-28"], "isolated": isolated, "log_change": 0.0}
+    return {"symbol": symbol, "date": date, "ratio": ratio, "coverage": coverage, "treatment": treatment,
+            "price_match": price, "bars_day": day, "evidence": json.dumps(ev) if as_text else ev}
+
+
+# --------------------------------------------------------------------------- E1
+def test_e1_the_registry_and_its_parents_are_pinned(tmp_path):
+    cfg = rx.load_config()
+    for name in ("registry", "duplicates", "design"):
+        path = ROOT / cfg["parents"][name]
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == cfg["parents"][name + "_sha256"], name
+    assert cfg["X1_status"]["exploratory"] is True and cfg["X6_qualifies_for_the_paper_trial"]["b"]["draws_needed"] == 38
+    other = tmp_path / "x.json"
+    other.write_text(rx.CONFIG_PATH.read_text(encoding="utf-8").replace('"draws": 40', '"draws": 41'), encoding="utf-8")
+    with pytest.raises(rx.Stop):
+        rx.load_config(other)
+
+
+# --------------------------------------------------------------------------- E2
+def test_e2_near_is_the_logarithmic_rule():
+    g = random.Random(7)
+    for _ in range(4000):
+        r = F(g.randint(1, 60), g.randint(1, 60))
+        big = max(r, 1 / r)
+        z = F(g.randint(1, 400), g.randint(1, 400))
+        gap = min(0.25 * math.log(big), math.log(1.5)) - abs(math.log(z))
+        if abs(gap) > 1e-9:
+            assert rx.near(z, big) == (gap > 0), (r, z)
+
+
+def test_e2_the_boundary_a_rounded_logarithm_misplaces():
+    """ChatGPT on 001286ed: 8 for 1, medians 100 and 1,200; q / r is exactly 3/2 and counts."""
+    e = rx.classify(row(ratio="8/1", before="100/1", after="1200/1"))
+    assert e.state == "stored" and e.default is True
+    assert rx.classify(row(ratio="8/1", before="100/1", after="1201/1")).state == "uncertain"
+    assert rx.classify(row(ratio="8/1", before="100/1", after="150/1")).state == "applied"
+
+
+@pytest.mark.parametrize("ratio, after, state", [
+    ("2/1", "100/1", "applied"), ("2/1", "200/1", "stored"), ("2/1", "140/1", "uncertain"),
+    ("2/1", "13/1", "uncertain"),                       # an eightfold fall after a split is near neither
+    ("1/10", "100/1", "applied"), ("1/10", "10/1", "stored"), ("1/10", "35/1", "uncertain"),
+    ("19/10", "100/1", "applied"), ("189/100", "100/1", "uncertain"), ("3/2", "100/1", "uncertain")])
+def test_e2_states(ratio, after, state):
+    assert rx.classify(row(ratio=ratio, after=after)).state == state
+    assert rx.classify(row(ratio=ratio, after=after, as_text=True)).state == state
+
+
+@pytest.mark.parametrize("change", [{"isolated": False}, {"n": (39, 40)}, {"n": (40, 12)}, {"price": False}, {"date": "2026-12-17"},
+                                    {"ratio": "1281/500"}])
+def test_e2_what_cannot_be_inferred_is_uncertain(change):
+    if "n" in change:
+        change = dict(change, before=None, after=None)
+    e = rx.classify(row(**change))
+    assert e.state == "uncertain"
+    assert e.default is (not ({"price", "ratio"} & set(change)))    # the default: split-like and confirmed by the close
+
+
+def test_e2_future_events_do_not_exist():
+    assert rx.classify(row(date="2026-12-18")) is None
+    ev, un = rx.states([row(date="2026-12-18")], {"ZQA.US": "complete"})
+    assert ev == {} and un == set()
+
+
+# --------------------------------------------------------------------------- E3
+def test_e3_an_empty_list_is_not_a_missing_one():
+    ev, un = rx.states([row("ZQA.US"), row("ZQC.US", ratio=None, treatment="unreadable"), row("ZQC.US", date="2016-01-04")],
+                       {"ZQA.US": "complete", "ZQB.US": "complete", "ZQC.US": "complete", "ZQD.US": "unknown"})
+    assert set(ev) == {"ZQA.US"} and un == {"ZQC.US", "ZQD.US"}
+    with pytest.raises(rx.Stop):
+        rx.states([row("ZQZ.US")], {"ZQA.US": "complete"})
+    with pytest.raises(rx.Stop):
+        rx.states([row(), row()], {"ZQA.US": "complete"})
+
+
+# --------------------------------------------------------------------------- E4
+def event(code, date, ratio, state="uncertain", default=False):
+    return rx.Event(code, date, F(ratio), state, default)
+
+
+def test_e4_one_factor_or_the_whole_window():
+    late = [event("A", "2020-01-02", "2/1"), event("A", "2021-01-04", "1/10")]
+    ev, detail = rx.touching({"A": late}, ["A"], "2015-01-02", "2015-03-31")
+    assert ev == late and detail is False
+    c = rx.Candidate("SA", "A", 1, F(1000), 63, 300, ev)
+    assert c.value(lambda e: False) == 1000 and c.value(lambda e: True) == F(1000) / (F(2) * F(1, 10))
+    assert c.bounds() == (F(500), F(10000))
+    assert rx.touching({"A": late}, ["A"], "2020-01-02", "2020-03-31")[0] == late[1:]       # dated on the first observation
+    assert rx.touching({"A": late}, ["A"], "2020-01-01", "2020-03-31")[1] is True           # inside the window
+    assert rx.touching({"A": late}, ["A", "B"], "2015-01-02", "2015-03-31")[1] is True      # two codes
+    assert rx.touching({}, ["A", "B"], "2015-01-02", "2015-03-31") == ([], False)
+
+
+def test_e4_an_event_inside_the_window_against_a_plain_reading():
+    g = random.Random(3)
+    for _ in range(60):
+        days = [f"2015-01-{d:02d}" for d in range(1, 29)] + [f"2015-02-{d:02d}" for d in range(1, 29)] + \
+               [f"2015-03-{d:02d}" for d in range(1, 8)]
+        n = g.randint(50, 63)
+        obs = sorted(g.sample(days, n))
+        detail = [(g.choice("AB"), d, F(g.randint(1, 10 ** 6), 100)) for d in obs]
+        evs = [event(g.choice("AB"), g.choice(days + ["2016-01-04"]), g.choice(["2/1", "1/10", "3/2", "104/100"])) for _ in range(3)]
+        evs = list({e.key: e for e in evs}.values())
+        c = rx.Candidate("S", "A", 1, F(1), n, 300, evs, detail)
+        seen = []
+        for on in itertools.product([False, True], repeat=len(evs)):
+            pick = dict(zip([e.key for e in evs], on))
+            vals = []
+            for code, d, dv in detail:
+                for e in evs:
+                    if pick[e.key] and e.code == code and e.date > d:
+                        dv = dv / e.ratio
+                vals.append(dv)
+            want = sorted([F(0)] * (63 - n) + vals)[31]
+            assert c.value(lambda e: pick[e.key]) == want
+            seen.append(want)
+        assert c.bounds() == (min(seen), max(seen))
+
+
+def test_e4_a_short_detail_is_refused():
+    with pytest.raises(rx.Stop):
+        rx.Candidate("S", "A", 1, F(1), 51, 300, [event("A", "2015-02-02", "2/1")], [("A", "2015-01-02", F(1))])
+
+
+# --------------------------------------------------------------------------- E5
+def pair(a, b, kind="exact", comp=None):
+    return {"s1": min(a, b), "s2": max(a, b), "classification": kind, "component": comp}
+
+
+def plain(sid, v, upto=300, code=None, events=()):
+    return rx.Candidate(sid, code or sid + ".US", 1, F(v), 63, upto, events)
+
+
+def test_e5_one_seat_only_when_every_pair_is_exact():
+    pool = {s: plain(s, 10, upto) for s, upto in (("A", 300), ("B", 500), ("C", 500), ("D", 400), ("E", 400), ("F", 1), ("G", 9), ("H", 9))}
+    evidence = [pair("A", "B", comp="A"), pair("A", "C", comp="A"), pair("B", "C", comp="A"),           # a full triangle
+                pair("D", "E", comp="D"), pair("E", "F", comp="D"),                                     # D-F is not a pair
+                pair("G", "H", "indeterminate", comp="G"), pair("A", "D", "mismatched")]
+    c = rx.components(evidence, pool, set(pool))
+    assert c.seats == {"B": frozenset("ABC")}                       # the longest history, then the first by code
+    assert c.out == frozenset("ACDEFGH") and c.counts == {"one_seat": 1, "quarantined": 2, "securities": 8}
+    assert rx.components(evidence, pool, set(pool) - {"B"}).seats == {"C": frozenset("ABC")}
+    none = rx.components(evidence, pool, {"D"})
+    assert none.seats == {} and none.out == frozenset("ABCDEFGH")
+    with pytest.raises(rx.Stop):
+        rx.components([pair("A", "Z", comp="A")], pool, set(pool))
+
+
+# --------------------------------------------------------------------------- E6
+def test_e6_the_scenarios():
+    up = [event("A", "2015-06-01", "2/1", s, d) for s, d in (("applied", True), ("stored", True), ("uncertain", True), ("uncertain", False))]
+    assert [rx.is_applied(e, "proxy") for e in up] == [True, False, True, False] == [rx.is_applied(e, "S3") for e in up]
+    assert [rx.is_applied(e, "S1") for e in up] == [True] * 4 and [rx.is_applied(e, "S2") for e in up] == [False] * 4
+    for k in (1, 40):
+        want = hashlib.sha256(f"20261222|{k}|event|A|2015-06-01".encode()).digest()[0] & 1
+        assert [rx.is_applied(e, f"draw{k}") for e in up] == [True, False, bool(want), bool(want)]
+    ids = ["SB", "SA"]
+    assert [rx.seat_kept(ids, s) for s in ("proxy", "S1", "S2", "S3")] == [True, True, True, False]
+    want = hashlib.sha256(b"20261222|7|dup|SA,SB").digest()[0] & 1
+    assert rx.seat_kept(ids, "draw7") is bool(want) and rx.component_key(ids) == "dup|SA,SB"
+    for bad in ("draw0", "draw41", "drawx", "S4"):
+        with pytest.raises(rx.Stop):
+            rx.is_applied(up[2], bad)
+    assert len(rx.SCENARIOS) == 44 == len(set(rx.SCENARIOS))
+    ones = sum(rx.bit(k, f"event|C{i}|2015-06-01") for k in range(1, 41) for i in range(200))
+    assert 3800 < ones < 4200                                        # a fair coin over 8,000 choices
+
+
+# --------------------------------------------------------------------------- E7
+def test_e7_the_ranking_is_the_exact_one():
+    g = random.Random(11)
+    for _ in range(40):
+        n = g.randint(5, 60)
+        base = [F(g.randint(1, 8), 3) for _ in range(n)]              # many ties
+        near = [b + F(g.choice([0, 0, 1]), 10 ** 25) for b in base]   # and differences no float64 sees
+        cands = [plain(f"S{i}", v, code=f"Z{g.randint(0, 9)}{i:02d}") for i, v in enumerate(near)]
+        seats = g.randint(1, n + 2)
+        got = rx.top(cands, {c.sid: c.stored for c in cands}, seats)
+        want = sorted(cands, key=lambda c: (-c.stored, c.code))[:seats]
+        assert {c.sid for c in got} == {c.sid for c in want}
+
+
+def world(g, n):
+    evs = lambda i: [event(f"Z{i:02d}", f"20{16 + k}-01-04", g.choice(["2/1", "1/2", "11/10"]), "uncertain", g.random() < 0.5)
+                     for k in range(g.choice([0, 0, 0, 1, 2]))]
+    cands = [plain(f"S{i:02d}", F(g.randint(1, 40)), upto=g.randint(253, 260), code=f"Z{i:02d}", events=evs(i)) for i in range(n)]
+    pool = {c.sid: c for c in cands}
+    ids = sorted(pool)
+    evidence = [pair(ids[0], ids[1], comp=ids[0])] if g.random() < 0.6 else []
+    if n > 5 and g.random() < 0.3:
+        evidence.append(pair(ids[2], ids[3], "indeterminate", comp=ids[2]))
+    return cands, rx.components(evidence, pool, set(pool))
+
+
+def by_hand(cands, comp, applied, kept, seats):
+    left = []
+    for c in cands:
+        if c.sid in comp.out or (c.sid in comp.seats and not kept[c.sid]):
+            continue
+        v = c.stored
+        for e in c.events:
+            if applied[e.key]:
+                v = v / e.ratio
+        left.append((-v, c.code, c.sid))
+    return {s for _, _, s in sorted(left)[:seats]}
+
+
+def test_e7_every_scenario_against_a_plain_reading():
+    g = random.Random(5)
+    for _ in range(25):
+        cands, comp = world(g, 12)
+        for sc in rx.SCENARIOS:
+            got, liq = rx.members(cands, comp, sc, seats=5)
+            applied = {e.key: rx.is_applied(e, sc) for c in cands for e in c.events}
+            kept = {r: rx.seat_kept(ids, sc) for r, ids in comp.seats.items()}
+            want = by_hand(cands, comp, applied, kept, 5)
+            assert {c.sid for c in got} == want == set(liq), sc
+            assert not (want & comp.out)
+
+
+# --------------------------------------------------------------------------- E8
+def test_e8_the_count_against_every_possible_membership():
+    g = random.Random(9)
+    tight = 0
+    for _ in range(60):
+        cands, comp = world(g, 8)
+        keys = sorted({e.key for c in cands for e in c.events})
+        reps = sorted(comp.seats)
+        if len(keys) + len(reps) > 9:
+            continue
+        ever, always = set(), None
+        for on in itertools.product([False, True], repeat=len(keys)):
+            for kp in itertools.product([False, True], repeat=len(reps)):
+                m = by_hand(cands, comp, dict(zip(keys, on)), dict(zip(reps, kp)), 3)
+                ever |= m
+                always = m if always is None else always & m
+        got = rx.certainty(cands, comp, seats=3)
+        pool = [c for c in cands if c.sid not in comp.out]
+        assert got["eligible"] == len(pool) == got["in"] + got["out"] + got["sensitive"]
+        assert got["in"] <= len(always) and got["out"] <= len(pool) - len(ever)      # never surer than the truth
+        tight += got["in"] == len(always) and got["out"] == len(pool) - len(ever)
+    assert tight >= 25                                                               # and mostly exactly it
+
+
+def test_e8_edges():
+    c = [plain(f"S{i}", 10 - i) for i in range(4)]
+    none = rx.Components({}, frozenset(), {})
+    assert rx.certainty(c, none, seats=2) == {"eligible": 4, "in": 2, "out": 2, "sensitive": 0}
+    assert rx.certainty(c, none, seats=9) == {"eligible": 4, "in": 4, "out": 0, "sensitive": 0}
+    assert rx.certainty([], none) == {"eligible": 0, "in": 0, "out": 0, "sensitive": 0}
+    rep = rx.Components({"S0": frozenset({"S0", "S9"})}, frozenset(), {})
+    assert rx.certainty(c, rep, seats=2) == {"eligible": 4, "in": 1, "out": 1, "sensitive": 2}     # S0 may be absent
+
+
+def test_the_source_prints_nothing_and_reads_no_price_path():
+    src = (ROOT / "scripts" / "research_exploratory.py").read_text(encoding="utf-8")
+    code = src.split('"""', 2)[2]
+    assert "print(" not in code and "delisted" not in code and "adj_close" not in code
