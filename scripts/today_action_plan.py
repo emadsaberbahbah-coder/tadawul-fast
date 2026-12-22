@@ -647,7 +647,7 @@ SAFETY
 ENV
     DEFAULT_SPREADSHEET_ID, GOOGLE_SHEETS_CREDENTIALS, TFB_TODAY_PLAN,
     TFB_TAP_STALE_H (3), TFB_TAP_STOP_TOL_PCT (1), TFB_TAP_PIPELINE (5),
-    TFB_TAP_HIDE_TABS (_Daily_Plan,_Exit_Plan,_Evidence_Log; "none" = hide none),
+    TFB_TAP_HIDE_TABS (_Daily_Plan,_Exit_Plan,_Evidence_Log,_Plan_Publication; "none" = hide none),
     TFB_TAP_RETRIES (3; tries after a Sheets quota answer, 0 = none),
     TFB_TAP_STYLE (on | off = plain grid), TFB_TAP_PREVIEW (false | true = write the preview tab),
     TFB_TAP_STALE_EVIDENCE_H (18), TFB_TAP_ALIGN (on | off), TFB_TAP_HOLD_ALIGN (on | off; 1.5.0), TFB_TAP_NEWS_MAX_H (24),
@@ -679,7 +679,7 @@ RIYADH = _dt.timezone(_dt.timedelta(hours=3))
 TAB = "Today_Action_Plan"
 PREVIEW_TAB = "Today_Action_Plan_Preview"                    # written instead of TAB when TFB_TAP_PREVIEW is true
 WIDTH = 10
-DEFAULT_HIDE = "_Daily_Plan,_Exit_Plan,_Evidence_Log"
+DEFAULT_HIDE = "_Daily_Plan,_Exit_Plan,_Evidence_Log,_Plan_Publication"
 URGENCY = {"SELL": 0, "TAKE PROFIT": 1, "RAISE STOP": 2, "REVIEW": 3, "CHECK": 4}
 _TAB_RE = re.compile(r"^[A-Za-z0-9_ ]{1,60}$")
 _TS_RE = re.compile(r"(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})")
@@ -4092,24 +4092,32 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     if not preview:                                                 # 1.4.0: the run, kept for the dashboard
         from scripts import plan_archive  # noqa: PLC0415
         plan_archive.archive(archive_rows(d, now, plan_archive.run_id(now)), _out, session=bq_session)
-        leave_receipt(d, ledger, now)                                # 1.20.0 [RECEIPT]
+        leave_receipt(d, ledger, now, book, capture)                 # 1.20.0 [RECEIPT]
     return 0
 
 
-def leave_receipt(d: Dict[str, Any], ledger: Sequence[Sequence[Any]], now: _dt.datetime) -> None:
-    """1.20.0 [RECEIPT]: the run as a file for scripts/decision_receipt.py. Never raises; never says a name or an amount."""
+def leave_receipt(d: Dict[str, Any], ledger: Sequence[Sequence[Any]], now: _dt.datetime, book: Any = None,
+                  capture: Optional[Dict[str, Any]] = None) -> None:
+    """1.20.0 [RECEIPT]: the run as a file for scripts/decision_receipt.py: what this page read and decided, today's rows of the
+    plan's ledger, the plan's own publication record (one read more) and the broker's capture with a digest. Never raises;
+    never says a name or an amount."""
     path = _env("TFB_RECEIPT_OUT")
     if not path:
         return
     try:
         from scripts import decision_receipt as dr  # noqa: PLC0415
+        from scripts import plan_publication  # noqa: PLC0415
+        from scripts.daily_plan import _read  # noqa: PLC0415
         head = [text(c) for c in ledger[0]] if ledger else []
         today = now.astimezone(RIYADH).date().isoformat()
         at = head.index("Plan Date") if "Plan Date" in head else None
-        rows = [] if at is None else [{h: cell(r, i) for i, h in enumerate(head) if h} for r in ledger[1:]
-                                      if text(cell(r, at))[:10] == today]
+        mine = [] if at is None else [r for r in ledger[1:] if text(cell(r, at))[:10] == today]
+        rows = [{h: cell(r, i) for i, h in enumerate(head) if h} for r in mine]
+        cap = {k: (capture or {}).get(k) for k in ("ok", "reason", "name", "as_of", "positions", "stops", "limits", "buys", "stops_unsure", "unread")}
+        cap["sha256"] = dr.digest(dr.canonical(capture)) if capture and capture.get("ok") else None
         with open(path, "w", encoding="utf-8") as f:
-            f.write(dr.canonical({"at": now.isoformat(), "version": __version__, "d": d, "ledger": rows}))
+            f.write(dr.canonical({"at": now.isoformat(), "version": __version__, "d": d, "ledger": rows, "ledger_grid": [head] + [list(r) for r in mine],
+                                  "publication": _read(book, plan_publication.TAB, "A1:D40"), "capture": cap}))
         _out("left this run for the decision receipt (%d row(s) of the plan)" % len(rows))
     except Exception as e:  # noqa: BLE001 - the page is written; a receipt without this file is a technical one
         _out("the run was not left for the decision receipt: %s" % type(e).__name__)
