@@ -30,8 +30,9 @@ A, B = CLOSE + 5 * H, OPEN - 20 * H                   # two captures of the firs
 FWD = dict(FORMS)[pr.FORWARD_START]
 
 
-def proof(t, minutes=2, held=True, day=None):
-    return {"completed_at": t + dt.timedelta(minutes=minutes), "day": day or t.date().isoformat(), "held": held}
+def proof(t, minutes=2, held=True, day=None, symbols=6600, replaced=()):
+    return {"completed_at": t + dt.timedelta(minutes=minutes), "day": day or t.date().isoformat(), "held": held,
+            "symbols": symbols, "replaced": None if replaced is None else list(replaced)}
 
 
 def pick(counts, done=None, proofs=None, forward=False):
@@ -52,11 +53,33 @@ def test_f1_the_cutoff_comes_before_the_reference_median():
     pull the median to 900 and let it through."""
     first = CLOSE - 30 * H
     counts = {first: 1000, A: 900, B: 50}
-    late = {first: proof(first), A: proof(A), B: proof(B, minutes=60 * 21)}
+    late = {first: proof(first, symbols=1000), A: proof(A, symbols=900), B: proof(B, minutes=60 * 21, symbols=50)}
     assert pr.complete_by(counts, OPEN) == [first, A]                # what the median would do with the late one in
     t, *_rest, bad = pick(counts, {}, late)
     assert t is None and bad is False
+    late[A]["symbols"] = 990
     assert pick({first: 1000, A: 990, B: 50}, {}, late)[0] == A
+
+
+@pytest.mark.parametrize("forward", [False, True])
+def test_f1_an_altered_capture_keeps_its_original_size_in_the_reference(forward):
+    """ChatGPT's P1-1: 1000, 1000 and 900 choose the middle one. Its stored count falls to 50: the last one must not
+    become complete by that, and the week is unverified."""
+    first, mid, last = CLOSE - 30 * H, A, B
+    size = {first: 1000, mid: 1000, last: 900}
+    proofs = {t: proof(t, symbols=n) for t, n in size.items()}
+    assert pick(size, {}, proofs, forward)[0] == mid
+    proofs[mid]["held"] = False
+    assert pick({**size, mid: 50}, {}, proofs, forward) == (None, None, None, ["capture_lost"], True)
+    assert pick({first: 1000, last: 900}, {}, proofs, forward)[4]        # gone altogether: the same
+    # without completion rows the size at the deadline is not known: refused, not guessed
+    done = {first: OPEN + H, mid: mid + H, last: last + H}
+    assert pick({first: 50, mid: 1000, last: 900}, done) == (None, None, None, ["reference_unknown"], True)
+
+
+def test_f1_a_capture_without_a_known_size_is_no_forward_evidence():
+    t, *_x, flags, bad = pick({A: 6600}, {}, {A: proof(A, symbols=None)}, forward=True)
+    assert t is None and bad and flags == ["capture_unproven"]
 
 
 # F2
@@ -81,6 +104,29 @@ def test_f2_a_partition_written_after_the_open_may_have_replaced_one():
     assert next_day.date() > OPEN.date() and pick({A: 6600, next_day: 6600}, {A: A + H, next_day: next_day + H})[0] == A
 
 
+def test_f2_a_row_after_the_open_does_not_prove_that_nothing_was_there_before():
+    """ChatGPT's P1-2: the first capture's row could not be written, the page is replaced after the open and that load's
+    row is written. The row names what it replaced, so the hole is seen."""
+    morning, after = OPEN - 4 * H, OPEN + 9 * H
+    counts = {A: 6600, after: 6600}
+    base = {A: proof(A)}
+    for forward in (False, True):
+        got = pick(counts, {}, {**base, after: proof(after, replaced=[morning])}, forward)
+        assert got == (None, None, None, ["capture_unaccounted"], True)
+        got = pick(counts, {}, {**base, after: proof(after, replaced=None)}, forward)          # what it replaced is not known
+        assert got[3:] == (["capture_unaccounted"], True)
+        whole = {**base, morning: proof(morning, held=False), after: proof(after, replaced=[morning])}
+        assert pick(counts, {}, whole, forward)[3:] == (["capture_lost"], True)                # known, and lost
+        small = {**base, morning: proof(morning, held=False, symbols=40), after: proof(after, replaced=[morning])}
+        assert pick(counts, {}, small, forward)[0] == A                                        # known, and never complete
+        assert pick(counts, {}, {**base, after: proof(after)}, forward)[0] == A                # nothing was there
+    # a hole on the chosen capture's own day
+    day_two = A + 2 * H
+    assert day_two.date() == A.date()
+    assert pick({day_two: 6600}, {}, {day_two: proof(day_two, replaced=[A])}, True)[3:] == (["capture_unaccounted"], True)
+    assert pick({day_two: 6600}, {}, {day_two: proof(day_two, replaced=[A]), A: proof(A, held=False)}, True)[0] == day_two
+
+
 def test_f2_an_unverified_week_is_frozen_and_counted():
     caps, lab = {GM: {A: 6600}}, {(GM, A): ["ZQ1.US"]}
     proofs = {GM: {A: proof(A), B: proof(B, held=False)}}
@@ -90,7 +136,7 @@ def test_f2_an_unverified_week_is_frozen_and_counted():
     frozen = pr.frozen_membership(rows)
     assert frozen[F0] == {"status": "unverified", "origin": "replay", "flags": ["capture_lost"]}
     healed = pr.memberships(FORMS[:1], CAL, caps, lab, LATE, frozen, {}, {GM: {A: proof(A)}})
-    assert healed[0]["status"] == "unverified" and healed[0]["flags"] == ["capture_lost", "capture_changed"]
+    assert healed[0]["status"] == "unverified" and healed[0]["flags"] == ["capture_changed", "capture_lost"]
     rep = pr.report(healed, [], "2027-02-26")
     assert rep["formations_unverified"] == 1 and rep["formations"] == rep["recommendations"] == 0
     assert "1 unverified" in "\n".join(pr.summary(rep))
@@ -136,7 +182,7 @@ def test_f3_forward_needs_a_run_recorded_before_the_close_and_a_completion_row()
     assert pr.FORWARD_START == "2026-12-31" and FWD == "2027-01-04"
     rows, _ix = forward_world(close - H)
     assert [r["origin"] for r in rows] == ["replay", "forward"] and rows[1]["status"] == "final" and rows[1]["flags"] == []
-    for since in (None, close, close + H):
+    for since in (None, close, close + dt.timedelta(seconds=30), close + H):
         rows, _ix = forward_world(since)
         assert rows[1]["origin"] == "replay" and rows[1]["flags"] == ["not_prospective"]
     rows, _ix = forward_world(close - H, proofs=False)
@@ -176,10 +222,12 @@ def test_f3_two_books_and_no_mixed_figure():
 
 def test_f3_completion_rows():
     row = {"source_page": GM, "partition_day": "2026-12-23", "captured_at": "2026-12-23T01:00:00.000000Z",
-           "completed_at": "2026-12-23T01:01:30.000000Z", "held": "true"}
+           "completed_at": "2026-12-23T01:01:30.000000Z", "held": "true", "symbols_n": "6558", "replaced": "[]"}
     got = pr.completions([row])[GM]
     (t, x), = got.items()
-    assert x == {"completed_at": t + dt.timedelta(seconds=90), "day": "2026-12-23", "held": True}
+    assert x == {"completed_at": t + dt.timedelta(seconds=90), "day": "2026-12-23", "held": True, "symbols": 6558, "replaced": []}
+    before = pr.completions([dict(row, replaced='["2026-12-23T00:10:00.000000Z"]')])[GM][t]["replaced"]
+    assert before == [t - dt.timedelta(minutes=50)] and pr.completions([dict(row, replaced=None)])[GM][t]["replaced"] is None
     with pytest.raises(pr.Stop):
         pr.completions([row, dict(row, completed_at="2026-12-23T09:00:00.000000Z")])
     with pytest.raises(pr.Stop):
@@ -229,14 +277,15 @@ def store(monkeypatch, tmp_path):
     monkeypatch.setattr(asd, "ensure_table", lambda *a, **k: None)
     monkeypatch.setattr(asd, "load", st.load)
     st.out = tmp_path / "p.json"
-    st.run = lambda *args, day=18: pr.main([*args, "--universe", "--out", str(st.out)], session=object(),
-                                           now_fn=lambda: dt.datetime(2026, 12, day, 7, 37, tzinfo=UTC))
+    st.run = lambda *args, day=23, universe=True: pr.main(
+        [*args, *(["--universe"] if universe else []), "--out", str(st.out)], session=object(),
+        now_fn=lambda: dt.datetime(2026, 12, day, 7, 37, tzinfo=UTC))
     return st
 
 
 def test_f4_the_universe_is_frozen_once_and_ranks_use_it(store):
     assert store.run("--write") == 0
-    assert store.loads == [pr.TABLE_UNIVERSE, pr.TABLE_EPISODES, pr.TABLE_RUNS]
+    assert store.loads == [pr.TABLE_UNIVERSE, pr.TABLE_EPISODES, pr.TABLE_RUNS, pr.TABLE_COMMITS]
     run = store.tables[pr.TABLE_RUNS][0]
     pin = json.loads(run["membership"])[F0]["eligible"]
     assert pin == {**pr.eligible_pin(["ZQ1.US", "ZQ2.US", "ZQ3.US"]), "run": run["run"]}
@@ -245,17 +294,75 @@ def test_f4_the_universe_is_frozen_once_and_ranks_use_it(store):
     # the pages change afterwards: a list rebuilt now would differ, the frozen one does not
     store.eligible = ["ZQ1.US"] + [f"ZQX{i}.US" for i in range(20)]
     store.asked.clear()
-    assert store.run("--write", day=19) == 0
+    assert store.run("--write", day=24) == 0
     assert not any("eligible_name" in q for q in store.asked) and store.loads.count(pr.TABLE_UNIVERSE) == 1
     rep = json.loads(store.out.read_text())["universe"]
     assert rep["formations"][0]["eligible"] == 3 and rep["closed_ranked"] == 1 and "ZQ" not in store.out.read_text()
 
 
-def test_f4_a_changed_frozen_universe_stops(store, capsys):
+@pytest.mark.parametrize("left", [2, 0])
+def test_f4_a_changed_or_missing_frozen_universe_stops(store, capsys, left):
+    """ChatGPT's P1-5: also when every name is gone."""
     assert store.run("--write") == 0
-    store.tables[pr.TABLE_UNIVERSE].pop()
-    assert store.run("--write", day=19) == 1 and len(store.tables[pr.TABLE_RUNS]) == 1
+    del store.tables[pr.TABLE_UNIVERSE][left:]
+    assert store.run("--write", day=24) == 1 and len(store.tables[pr.TABLE_RUNS]) == 1
     assert "frozen universe does not read back" in capsys.readouterr().out
+
+
+def test_f4_a_week_recorded_without_its_names_never_gets_a_list_later(store):
+    assert store.run("--write", universe=False) == 0
+    assert "eligible" not in json.loads(store.tables[pr.TABLE_RUNS][0]["membership"])[F0]
+    store.asked.clear()
+    assert store.run("--write", day=24) == 0
+    assert not any("eligible_name" in q or "AS ret" in q for q in store.asked) and store.tables[pr.TABLE_UNIVERSE] == []
+    last = store.tables[pr.TABLE_RUNS][-1]
+    ep = [e for e in store.tables[pr.TABLE_EPISODES] if e["run"] == last["run"]][0]
+    assert ep["universe_status"] == "not_frozen" and ep["universe_percentile"] is None
+
+
+def test_f3_a_run_counts_as_recorded_when_it_was_seen_recorded_not_when_it_began(store):
+    """ChatGPT's P1-4: begun at 20:59:59, recorded at 21:00:30: after the close."""
+    close = CAL.close_at(pr.FORWARD_START)
+    ticks = iter([close - dt.timedelta(seconds=1), close + dt.timedelta(seconds=30)])
+    assert pr.main(["--write", "--universe", "--out", str(store.out)], session=object(), now_fn=lambda: next(ticks)) == 0
+    run, commit = store.tables[pr.TABLE_RUNS][0], store.tables[pr.TABLE_COMMITS][0]
+    assert pr._ts(run["made_at"]) < close < pr._ts(commit["committed_at"]) and commit["run"] == run["run"]
+    seen = pr.commit_times([commit], [run])
+    assert min(seen.values()) > close
+    rows, _ix = forward_world(min(seen.values()))
+    assert rows[1]["origin"] == "replay" and rows[1]["flags"] == ["not_prospective"]
+
+
+def test_f3_commit_rows_are_checked_and_a_missing_one_is_written_by_the_next_run(store, capsys):
+    assert store.run("--write") == 0
+    store.tables[pr.TABLE_COMMITS].clear()
+    assert store.run("--write") == 0                                  # nothing new, but the run is now seen recorded
+    assert len(store.tables[pr.TABLE_RUNS]) == 1 and len(store.tables[pr.TABLE_COMMITS]) == 1
+    run, good = store.tables[pr.TABLE_RUNS][0], dict(store.tables[pr.TABLE_COMMITS][0])
+    for bad in ({"run": "pr-20261223T073700Z-ffffffff"}, {"content_sha256": "0" * 64}, {"committed_at": "2026-12-23T07:36:59.000000Z"}):
+        with pytest.raises(pr.Stop):
+            pr.commit_times([{**good, **bad}], [run])
+
+
+@pytest.mark.parametrize("when", ["AS conflict", "eligible_name"])
+def test_f3_a_page_replaced_while_it_was_being_read_records_nothing(store, monkeypatch, capsys, when):
+    """ChatGPT's P1-3: two pages are proven, one is replaced before its labels (or its eligible names) are read."""
+    t = after_close(F0)
+    store.caps.append({"source_page": ML, "captured_at": pr._iso(t), "rows_n": "255", "completed_at": pr._iso(t + H / 6)})
+    store.labels.append({"source_page": ML, "captured_at": pr._iso(t), "symbol": "ZQ2.US"})
+    store.deep += bars("ZQ2.US", lambda _i, _d: 100.0)
+    whole = store.query
+
+    def replaced(session, project, location, sql, **kw):
+        if when in sql and "FROM f JOIN" in sql or when in sql and "status = 'INVESTABLE'" in sql:
+            store.caps[1] = dict(store.caps[1], captured_at=pr._iso(OPEN + 30 * H), completed_at=pr._iso(OPEN + 31 * H))
+            store.labels = [x for x in store.labels if x["source_page"] != ML]
+        return whole(session, project, location, sql, **kw)
+    monkeypatch.setattr(cs, "query_all", replaced)
+    assert store.run("--write") == 1 and store.loads == []
+    assert "a page changed while it was being read" in capsys.readouterr().out
+    monkeypatch.setattr(cs, "query_all", whole)
+    assert store.run("--write") == 0                                  # the next run reads what is there
 
 
 def test_f4_a_universe_that_does_not_read_back_records_nothing(store, monkeypatch):
@@ -273,19 +380,45 @@ def test_f5_the_rehearsal_passes_and_never_touches_the_real_tables(store, capsys
     assert store.run("--rehearse") == 0
     said = capsys.readouterr().out
     assert "REHEARSAL PASSED: pass 1 recorded 1 episodes and 3 universe names" in said and "ZQ" not in said
-    assert store.loads == [pr.REHEARSAL[2], pr.REHEARSAL[1], pr.REHEARSAL[0]]
+    assert store.loads == [pr.REHEARSAL[2], pr.REHEARSAL[1], pr.REHEARSAL[0], pr.REHEARSAL[3]]
     assert store.tables[pr.TABLE_RUNS] == [{"run": "not to be read"}] and store.tables[pr.TABLE_EPISODES] == []
     live = re.compile(r"\.(" + "|".join(pr.LIVE) + ")`")
     assert not any(live.search(q) for q in store.asked)
     # the pages and the bars were asked once: pass 2 had the same answers
-    archive = [q for q in store.asked if "paper_rec_" not in q]
-    assert len(archive) == len(set(archive))
+    archive = [q for q in store.asked if "symbol_bars_daily" in q or "status = 'INVESTABLE'" in q]
+    assert len(archive) == len(set(archive)) == 3                     # labels, bars, the frozen names' returns
+
+
+@pytest.mark.parametrize("ret", [-0.42, 0.33])
+def test_f5_prices_that_change_between_the_passes_reach_neither(store, monkeypatch, capsys, ret):
+    """ChatGPT's P1-6: the returns joined to the frozen names were read live. Now pass 2 has pass 1's answer, and no
+    second append is ever sent."""
+    def moving(*a, **k):
+        n = store.load(*a, **k)
+        if a[4] == pr.REHEARSAL[3]:                                    # pass 1 has just finished
+            store.returns["ZQ2.US"] = ret
+        return n
+    monkeypatch.setattr(asd, "load", moving)
+    asked = len([q for q in store.asked if "AS ret" in q])
+    assert store.run("--rehearse") == 0 and "REHEARSAL PASSED" in capsys.readouterr().out
+    assert len([q for q in store.asked if "AS ret" in q]) == asked + 1 and len(store.loads) == 4
+
+
+def test_f5_the_second_pass_never_sends_a_load(store, monkeypatch, capsys):
+    real, n = pr.report, []
+
+    def drift(*a, **k):
+        n.append(1)
+        return {**real(*a, **k), "drift": len(n)}
+    monkeypatch.setattr(pr, "report", drift)
+    assert store.run("--rehearse") == 1 and len(store.loads) == 4     # pass 1's four; pass 2 was stopped before sending
+    assert "found something to write" in capsys.readouterr().out
 
 
 def test_f5_an_earlier_rehearsal_does_not_count(store):
-    assert store.run("--rehearse") == 0 and store.run("--rehearse", day=19) == 0
+    assert store.run("--rehearse") == 0 and store.run("--rehearse", day=24) == 0
     runs = [r["run"] for r in store.tables[pr.REHEARSAL[0]]]
-    assert len(set(runs)) == 2 and len(store.loads) == 6              # each one records a run of its own
+    assert len(set(runs)) == 2 and len(store.loads) == 8              # each one records a run of its own
 
 
 def test_f5_a_rehearsal_without_an_episode_fails(store, capsys):
@@ -297,7 +430,7 @@ def test_f5_a_rehearsal_without_an_episode_fails(store, capsys):
 def test_f5_a_table_that_answers_otherwise_fails(store, monkeypatch, capsys, field, value):
     def alter(*a, **k):
         n = store.load(*a, **k)
-        if a[4] == pr.REHEARSAL[0]:                                    # after pass 1's episodes were read back
+        if a[4] == pr.REHEARSAL[3]:                                    # after pass 1's episodes were read back
             store.tables[pr.REHEARSAL[1]][-1][field] = value
         return n
     monkeypatch.setattr(asd, "load", alter)
@@ -317,7 +450,7 @@ def test_f5_a_pass_that_finds_something_new_or_asks_something_else_fails(store, 
     monkeypatch.setattr(pr, "report", real)
     sql = pr.sql_labels
     monkeypatch.setattr(pr, "sql_labels", lambda p, d: sql(p, d) + f" -- {len(calls)}{calls.append(1)}")
-    assert store.run("--rehearse", day=19) == 1
+    assert store.run("--rehearse", day=24) == 1
 
 
 def test_f5_a_real_paper_table_stops_the_rehearsal():
@@ -325,6 +458,8 @@ def test_f5_a_real_paper_table_stops_the_rehearsal():
     for t in pr.LIVE:
         with pytest.raises(pr.Stop):
             io.query(f"SELECT * FROM `p.d.{t}`")
+        with pytest.raises(pr.Stop):
+            io.again(f"SELECT * FROM `p.d.{t}`")
         with pytest.raises(pr.Stop):
             io.load(t, [], [], None)
         with pytest.raises(pr.Stop):
@@ -362,3 +497,10 @@ def test_f6_workflow_words_and_queries():
         pr.sql_universe("p", "d", [("2026-10-30", GM, "2026-11-02T02:21:52.547923Z", "2026-11-02", "2026-11-30")],
                         (pr.TABLE_UNIVERSE, {"2026-10-30": "x' OR TRUE --"}))
     assert ML in pr.PAGES and SESS
+
+
+def test_f3_label_conflicts_belong_to_neither_side(store):
+    store.labels.append(dict(store.labels[0], symbol="ZQ7.US", conflict="true"))
+    assert store.run("--write") == 0
+    rep = json.loads(store.out.read_text())
+    assert rep["archive_label_conflicts"] == 1 and "label_conflict" not in rep["flags"]

@@ -283,27 +283,36 @@ On 22 Dec 2026 ChatGPT ruled 1.2.3 "NOT READY" for recording, then accepted the 
 - A forward week needs the row that the archive job appends when its load is done (`capture_completions`, `archive_to_bigquery` 1.4.0). The stored page must still have that row's count and digest.
 - A capture finished at or after the open is dropped before the completeness median is taken. In ChatGPT's case, a late capture of 50 rows would have pulled the median from 950 to 900 and let a 900-row capture through.
 
-**Lost captures.** A second archive run on the same UTC day replaces that day's partition. If the page to use was replaced, or may have been, the week is `unverified` for good: no roster and no episode. An older capture never takes its place.
+- The choice is made on what was there at the open. A capture that was lost or altered later still counts in the median, with the number of symbols it had when it was loaded.
 
-**Frozen universe.** The eligible names of a week are written once to `paper_rec_universe` by the run that freezes its roster, and read back. Ranks use those names only. On the real archive the new query gives 3,685 names for 30 Oct, as before.
+**Lost captures.** A second archive run on the same UTC day replaces that day's partition. Each completion row names the captures that its load replaced, so a day can be followed back to its first capture. The week is `unverified` for good (no roster, no episode) in either of these cases:
+- the page to use is no longer stored as it was;
+- the rows of a day that matters do not lead back to its first capture.
+
+An older capture never takes its place.
+
+**One reading.** The evidence, the labels and the eligible names are separate queries. A run that makes a week final reads the evidence again after the last of them. If anything changed, it records nothing and the next run tries again.
+
+**Frozen universe.** The eligible names of a week are written once to `paper_rec_universe` by the run that freezes its roster, and read back. Ranks use those names only. If any of them is missing later, the run stops. A week recorded without its names is never ranked. On the real archive the new query gives 3,685 names for 30 Oct, as before.
 
 **Forward trial.**
 - `FORWARD_START` is 2026-12-31. That week closes on 31 Dec at 21:00 UTC, enters on 4 Jan 2027 and exits on 1 Feb.
-- A week counts as forward only if a run had been recorded before its close. Otherwise it is a replay, flagged `not_prospective`.
+- A week counts as forward only if a run had been seen recorded before its close. The new table `paper_rec_commits` keeps that time, written after the read-back. A run that starts before the close and is recorded after it does not count.
+- Otherwise the week is a replay, flagged `not_prospective`.
 - The forward trial has its own book, and the report never adds replay and forward figures together.
 
-**Rehearsal.** The owner's Variable `TFB_PAPER_RECS_WRITE` has a new word, `rehearse`. The run then uses three tables of its own (`paper_rec_rehearsal_*`):
+**Rehearsal.** The owner's Variable `TFB_PAPER_RECS_WRITE` has a new word, `rehearse`. The run then uses four tables of its own (`paper_rec_rehearsal_*`):
 - Pass 1 starts from nothing and must record a new run with at least one episode, read back.
-- Pass 2 has the same clock and the same archive answers. It must restore pass 1's run, give the same digests and write nothing.
+- Pass 2 has the same clock and the same archive answers, prices included. It must restore pass 1's run and give the same digests. It is stopped before it can send a load.
 - An earlier rehearsal does not count. A query or a load that names a real paper table stops the run.
 
 **Schedule.** Two more runs, on Monday and Tuesday at 16:37 UTC, record a week's roster after the open and before that night's archive run.
 
 **The replay had no look-ahead.** For the eight weeks from 30 Oct to 18 Dec, all 48 captures between the close and the open finished 3 to 107 seconds after their stamp. The latest one finished 3.8 hours before its open, and no partition was written after its open.
 
-**Known limit.** If the archive cannot write a completion row and the page is then replaced on the same day, nothing shows that a page was lost. The archive prints a warning when that row fails.
+**ChatGPT's HOLD on de978e8e.** Its six P1 and three P2 findings are fixed, each with its case as a test. Ten of the fixes were also broken on purpose, one at a time, and a test failed each time.
 
-**Tests.** `tests/test_paper_forward_130.py` (24 tests). Two lines of `tests/test_paper_recommendations.py` changed: the version pin, and one expected flag list, because a roster without completion evidence is now flagged. ChatGPT's own suites are unchanged and pass.
+**Tests.** `tests/test_paper_forward_130.py` (38 tests). Two lines of `tests/test_paper_recommendations.py` changed: the version pin, and one expected flag list, because a roster without completion evidence is now flagged. ChatGPT's own suites are unchanged and pass.
 
 **Order of steps**
 1. Merge.

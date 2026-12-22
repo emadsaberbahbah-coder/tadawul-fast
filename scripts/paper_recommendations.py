@@ -80,22 +80,28 @@ time must agree with its id before the latest is chosen.
                entry open. Two records do. A replay reads the last write of the capture's daily partition
                (INFORMATION_SCHEMA.PARTITIONS). A forward formation needs the row the archive job appends when the load
                is done (capture_completions, archive_to_bigquery 1.4.0), and the stored page must still have that row's
-               count and digest. A capture finished at or after the entry open is dropped before the reference median is
-               taken, and is never chosen (capture_late).
-  lost         a second run of one day replaces that day's partition. When a page that had been finished before the
-               open was replaced and can no longer be read, or may have been and nothing shows otherwise, the formation
-               is unverified: no roster and no episode, for good. An older capture is never put in its place. The same
-               holds for a forward capture without its completion row.
+               count and digest. The choice is made on what was there at the entry open: a capture finished later is
+               dropped before the reference median is taken (capture_late), and one lost or altered since counts with
+               the size it had when it was loaded.
+  lost         a second run of one day replaces that day's partition. When the capture to use is no longer stored as it
+               was, or a day's completion rows - each names what its load replaced - do not lead back to its first
+               capture, the formation is unverified: no roster and no episode, for good. An older capture is never put
+               in its place. The same holds for a forward capture without its completion row.
+  one reading  a run that makes a formation final reads the evidence again after the labels and the eligible names; if
+               anything changed in between, it records nothing.
   universe     the eligible universe of a formation is frozen with its roster (paper_rec_universe: one row a name, read
-               back; its count and digest are in the membership). Ranks use the frozen names, never a list rebuilt later.
+               back; its count and digest are in the membership). Ranks use the frozen names, never a list rebuilt later;
+               a week recorded without them is never ranked (not_frozen).
   forward      FORWARD_START is the first formation of the forward trial. A formation counts as forward only when a run
-               had been recorded before its close; otherwise it is a replay flagged not_prospective. The forward trial
+               had been seen recorded before its close (paper_rec_commits, written after the read-back; a run's own time
+               is when it began); otherwise it is a replay flagged not_prospective. The forward trial
                has its own book: a name held in the replay does not block it. Every figure of the report is of the
                replay or of the forward trial, never of both.
   rehearsal    --rehearse runs the write path twice on tables of its own (paper_rec_rehearsal_*). Pass 1 starts from
                nothing and must record a new run with at least one episode, read back. Pass 2 has the same clock and the
-               same answers to every question about the archive, restores pass 1's run from the tables, must reproduce
-               its report, content and membership digests and must write nothing. A query or a load that names a real
+               same answers to every question that draws on the archive, prices included, restores pass 1's run from the
+               tables, must reproduce its report, content and membership digests, and is stopped before it can send a
+               load. A query or a load that names a real
                paper table stops it.
 
 WHAT IT DOES (read only on the archive; research, nothing live reads it)
@@ -112,6 +118,7 @@ WHAT IT WRITES (only with --write, or with --rehearse to the rehearsal tables; e
   paper_rec_runs      one row a run: the report, the private membership and the episodes' count and digests
   paper_rec_episodes  one row a recommendation as it stood at that run
   paper_rec_universe  the eligible names of a formation, once, by the run that froze its roster (1.3.0)
+  paper_rec_commits   when a run was seen recorded, written after its read-back (1.3.0)
 THE LOG AND THE --out FILE hold counts and averages only - never a symbol, a name list or a membership digest.
 """
 from __future__ import annotations
@@ -145,10 +152,12 @@ REFERENCE_CAPTURES = 20                     # the reference: the median rows of 
 CONFLICT_TOLERANCE = 1e-6                   # two sources (or a stored and a recomputed outcome) differ beyond this
 PAGES = ("Global_Markets", "Market_Leaders")
 BENCHMARKS = ("SPY.US", "RSP.US")
-TABLE_RUNS, TABLE_EPISODES, TABLE_UNIVERSE = "paper_rec_runs", "paper_rec_episodes", "paper_rec_universe"
-LIVE = (TABLE_RUNS, TABLE_EPISODES, TABLE_UNIVERSE)
-REHEARSAL = ("paper_rec_rehearsal_runs", "paper_rec_rehearsal_episodes", "paper_rec_rehearsal_universe")
-COMPLETIONS_FROM = "2026-12-22"            # no completion row is older than this partition
+TABLE_RUNS, TABLE_EPISODES = "paper_rec_runs", "paper_rec_episodes"
+TABLE_UNIVERSE, TABLE_COMMITS = "paper_rec_universe", "paper_rec_commits"
+LIVE = (TABLE_RUNS, TABLE_EPISODES, TABLE_UNIVERSE, TABLE_COMMITS)
+REHEARSAL = ("paper_rec_rehearsal_runs", "paper_rec_rehearsal_episodes", "paper_rec_rehearsal_universe",
+             "paper_rec_rehearsal_commits")
+EVIDENCE_FROM = "2026-12-22"               # the first day a completion row or a commit row can be of
 TABLE_COMPLETIONS = "capture_completions"  # appended by scripts/archive_to_bigquery.py when a page's load is done
 QUERY_LABEL = "paper-recommendations"
 UTC = _dt.timezone.utc
@@ -424,7 +433,29 @@ def _names(chosen: Dict[str, _dt.datetime], labelled: Dict[Tuple[str, _dt.dateti
     return [[s, ",".join(sorted(p))] for s, p in sorted(pages_of.items())]
 
 
-Proof = Dict[str, Any]                     # completed_at (datetime), day (the partition), held (still stored as it was)
+Proof = Dict[str, Any]     # completed_at, day (the partition), held (still stored as it was), symbols (at the load),
+#                            replaced (the captures that load replaced; None: not known)
+
+
+def day_accounted(day: str, counts: Dict[_dt.datetime, Optional[int]], proofs: Dict[_dt.datetime, Proof]) -> bool:
+    """1.3.0: every capture known for that daily partition - stored now, recorded, or named by a load as what it
+    replaced - has a completion row that says what it replaced. The day's history is then whole back to its first."""
+    mine = [t for t, x in proofs.items() if x["day"] == day]
+    known = set(mine) | {t for t in counts if t.astimezone(UTC).date().isoformat() == day}
+    for t in mine:
+        if proofs[t]["replaced"] is None:
+            return False
+        known |= set(proofs[t]["replaced"])
+    return all(t in proofs for t in known)
+
+
+def rewritten(t: _dt.datetime, done: Dict[_dt.datetime, Optional[_dt.datetime]], proofs: Dict[_dt.datetime, Proof],
+              deadline: _dt.datetime) -> bool:
+    """A capture that is not stored as it was finished, or, without a completion row, whose partition was written at or
+    after the deadline."""
+    if t in proofs:
+        return not proofs[t]["held"]
+    return done.get(t) is not None and done[t] >= deadline
 
 
 def page_capture(counts: Dict[_dt.datetime, Optional[int]], done: Dict[_dt.datetime, Optional[_dt.datetime]],
@@ -433,36 +464,47 @@ def page_capture(counts: Dict[_dt.datetime, Optional[int]], done: Dict[_dt.datet
     """(capture, completed_at, evidence, flags, unverified) of one page at one formation (1.3.0).
 
     `done`: when the archive last wrote the partition that holds the capture. `proofs`: the archive job's completion
-    rows. A capture not finished by the deadline is dropped before the completeness reference is taken. A capture that
-    was finished in time and is no longer stored as it was, and would have been the one to use, leaves the page
-    unverified; so does a partition written after the open that may have replaced one, when no completion row of that
-    day shows that it did not."""
+    rows. The choice is made on what was there at the deadline: every capture finished by then, with the number of
+    symbols it had when it was loaded, also one that was lost or altered since. A forward formation counts only
+    captures with a completion row. The page is unverified when the capture so chosen is no longer stored as it was;
+    when a day from its own to the deadline's is not accounted for (day_accounted; without any completion row that day,
+    a partition written after the open that may have replaced one); when a capture without a row came after it in a
+    forward formation; or when the size of a reference capture is no longer known."""
     flags: List[str] = []
 
     def finished(t: _dt.datetime) -> Optional[_dt.datetime]:
         return proofs[t]["completed_at"] if t in proofs else done.get(t)
 
-    window = [t for t in counts if close < t < deadline]
-    if any((finished(t) or close) >= deadline for t in window):
+    def by_deadline(t: _dt.datetime) -> bool:
+        return t < deadline and (finished(t) or close) < deadline
+
+    everything = set(counts) | set(proofs)
+    if any(close < t < deadline and not by_deadline(t) for t in everything):
         flags.append("capture_late")
-    in_time = {t: n for t, n in counts.items() if (finished(t) or close) < deadline}
-    chosen = label_at(complete_by(in_time, deadline), close, deadline)
-    lost = [t for t, x in proofs.items() if close < t < deadline and x["completed_at"] < deadline and not x["held"]]
-    if any(chosen is None or t >= chosen for t in lost):
-        return None, None, None, flags + ["capture_lost"], True
-    proven_days = {x["day"] for x in proofs.values()}
-    for t in counts:
-        day = t.astimezone(UTC).date().isoformat()
-        after = t >= deadline or (finished(t) or close) >= deadline
-        if after and close < t and day <= deadline.astimezone(UTC).date().isoformat() and day not in proven_days:
-            return None, None, None, flags + ["capture_maybe_replaced"], True
-    if chosen is None:
+    proven = {t for t, x in proofs.items() if x["symbols"] is not None}
+    base = {t: (proofs[t]["symbols"] if t in proofs else counts[t]) for t in (proven if forward else everything) if by_deadline(t)}
+    best = label_at(complete_by(base, deadline), close, deadline)
+    bad = lambda word: (None, None, None, sorted(set(flags + [word])), True)  # noqa: E731
+    if forward and any(close < t < deadline and t not in proven and (best is None or t > best) for t in everything):
+        return bad("capture_unproven")                     # an older capture with a row never takes its place
+    first, last = (best or close).astimezone(UTC).date(), deadline.astimezone(UTC).date()
+    for k in range((last - first).days + 1):
+        day = (first + _dt.timedelta(days=k)).isoformat()
+        if any(x["day"] == day for x in proofs.values()):
+            if not day_accounted(day, counts, proofs):
+                return bad("capture_unaccounted")
+        elif any(t > close and t.astimezone(UTC).date().isoformat() == day and not by_deadline(t) for t in counts):
+            return bad("capture_maybe_replaced")
+    reference = sorted(t for t in everything if t < deadline)[-REFERENCE_CAPTURES:]
+    if not forward and any(t not in proofs and rewritten(t, done, proofs, deadline) for t in reference):
+        return bad("reference_unknown")
+    if best is None:
         return None, None, None, flags, False
-    if chosen in proofs:
-        return chosen, proofs[chosen]["completed_at"], "completion row", flags, False
-    if forward:                                            # an older capture with a row never takes its place
-        return None, None, None, flags + ["capture_unproven"], True
-    return chosen, done.get(chosen), "partition" if done.get(chosen) else None, flags, False
+    if best in proofs:
+        if not proofs[best]["held"]:
+            return bad("capture_lost")
+        return best, proofs[best]["completed_at"], "completion row", flags, False
+    return best, done.get(best), "partition" if done.get(best) else None, flags, False
 
 
 def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
@@ -525,8 +567,7 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
                 row["flags"].append("capture_changed")
             if any(t not in captures.get(pg, {}) for pg, t in stored.items()):
                 row["flags"].append("capture_missing")
-            if any((done.get(pg, {}).get(t) or close) >= deadline or not proofs.get(pg, {}).get(t, {"held": True})["held"]
-                   for pg, t in stored.items()):
+            if any(rewritten(t, done.get(pg, {}), proofs.get(pg, {}), deadline) for pg, t in stored.items()):
                 row["flags"].append("capture_rewritten")
             now_names = _names(stored, labelled)
             names = [list(x) for x in held.get("names") or []]
@@ -561,12 +602,17 @@ def memberships(forms: Sequence[Tuple[str, Optional[str]]], cal: Any,
         row["names"] = [(s, p) for s, p in names]
         row["labelled"] = len(names)
         row["digest"] = membership_digest(f, {pg: v["captured_at"] for pg, v in row["captures"].items()}, names)
+    for row in rows:                                       # one order for the same facts, frozen or fresh
+        row["flags"] = sorted(set(row["flags"]))
     return rows
+
+
+FOUND = ("capture_late", "capture_lost", "capture_maybe_replaced", "capture_unaccounted", "capture_unproven", "reference_unknown")
 
 
 def _found(row: Dict[str, Any]) -> List[str]:
     """What the choice of the week's captures met; it stays with the frozen week."""
-    return [f for f in ("capture_late", "capture_lost", "capture_maybe_replaced", "capture_unproven") if f in row["flags"]]
+    return sorted(f for f in FOUND if f in row["flags"])
 
 
 def _unproven(caps: Dict[str, Dict[str, Any]]) -> bool:
@@ -810,11 +856,12 @@ def eligible_pin(names: Sequence[str]) -> Dict[str, Any]:
 
 
 def universe_rank(recs: Sequence[Dict[str, Any]], returns: Dict[str, Dict[str, Optional[float]]],
-                  withheld: Sequence[str] = ()) -> Dict[str, Any]:
+                  withheld: Sequence[str] = (), never: Sequence[str] = ()) -> Dict[str, Any]:
     """Each closed recommendation within its formation's eligible universe over the same two opens. A rank needs the
     name in that universe with a priced return equal to its own gross; else it is unranked with the reason.
     returns: formation -> {eligible name: gross return or None (not priced)}. withheld: formations whose eligible
-    roster differs from the one pinned at their first ranking."""
+    roster differs from the one pinned at their first ranking. never (1.3.0): formations recorded without their
+    eligible names, which get no rank at any later time."""
     per_form = []
     for f in sorted(returns):
         vals = [v for v in returns[f].values() if v is not None]
@@ -830,7 +877,9 @@ def universe_rank(recs: Sequence[Dict[str, Any]], returns: Dict[str, Dict[str, O
         for k in ("universe_percentile", "universe_excess", "universe_median"):
             r.pop(k, None)
         pool = returns.get(r["formation"])
-        if pool is None or r["formation"] in withheld:
+        if r["formation"] in never:
+            why = "not_frozen"
+        elif pool is None or r["formation"] in withheld:
             why = "eligible_changed" if r["formation"] in withheld else "no_universe"
         elif r["symbol"] not in pool:
             why = "absent"
@@ -1086,6 +1135,8 @@ def public(rep: Dict[str, Any]) -> Dict[str, Any]:
 
 def summary(rep: Dict[str, Any]) -> List[str]:
     lines = _lines(rep, f"paper recommendations to {rep['last_day']}")
+    if rep.get("archive_label_conflicts"):
+        lines.append(f"  label conflicts in every capture read: {rep['archive_label_conflicts']} (names left out)")
     if rep.get("forward"):
         lines += _lines(rep["forward"], f"FORWARD TRIAL to {rep['last_day']}")
     return lines
@@ -1154,7 +1205,7 @@ def sql_completions(p: str, d: str) -> str:
     digest = arc.content_digest_sql()
     pages = "\n  UNION ALL\n".join(
         f"  SELECT '{pg}' AS source_page, snapshot_date, captured_at, COUNT(*) AS now_rows, {digest} AS now_sha256\n"
-        f"  FROM `{p}.{d}.{arc.table_name(pg)}` WHERE snapshot_date >= DATE '{COMPLETIONS_FROM}'\n"
+        f"  FROM `{p}.{d}.{arc.table_name(pg)}` WHERE snapshot_date >= DATE '{EVIDENCE_FROM}'\n"
         f"    AND captured_at IN (SELECT captured_at FROM c WHERE c.source_page = '{pg}') GROUP BY 1, 2, 3" for pg in PAGES)
     return f"""WITH c AS (SELECT * FROM `{p}.{d}.{TABLE_COMPLETIONS}` WHERE source_page IN ('Global_Markets', 'Market_Leaders')),
 s AS (
@@ -1162,7 +1213,7 @@ s AS (
 SELECT c.source_page, CAST(c.snapshot_date AS STRING) AS partition_day,
   FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', c.captured_at, 'UTC') AS captured_at,
   FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', c.completed_at, 'UTC') AS completed_at,
-  IFNULL(s.now_rows = c.rows_n AND s.now_sha256 = c.content_sha256, FALSE) AS held
+  c.symbols_n, c.replaced, IFNULL(s.now_rows = c.rows_n AND s.now_sha256 = c.content_sha256, FALSE) AS held
 FROM c LEFT JOIN s USING (source_page, snapshot_date, captured_at)"""
 
 
@@ -1176,8 +1227,10 @@ def completions(rows: Sequence[Dict[str, Any]]) -> Dict[str, Dict[_dt.datetime, 
             raise Stop("a capture has two completion rows: reconcile it; nothing is measured")
         if done < t:
             raise Stop("a completion row ends before its capture began: reconcile it; nothing is measured")
-        page[t] = {"completed_at": done, "day": str(x["partition_day"])[:10],
-                   "held": str(x["held"]).strip().lower() in ("true", "1")}
+        before = x.get("replaced")
+        page[t] = {"completed_at": done, "day": str(x["partition_day"])[:10], "symbols": _int(x.get("symbols_n")),
+                   "held": str(x["held"]).strip().lower() in ("true", "1"),
+                   "replaced": None if before is None else sorted({_ts(c) for c in json.loads(str(before))} - {t})}
     return out
 
 
@@ -1294,7 +1347,7 @@ SCHEMA_EPISODES = [
     _f("excess_rsp", _F, "NULLABLE", "net less RSP"),
     _f("spy_source", _S, "NULLABLE", "the source of SPY's two prices"),
     _f("rsp_source", _S, "NULLABLE", "the source of RSP's two prices"),
-    _f("universe_status", _S, "NULLABLE", "ranked, or why not: absent, unpriced, conflicting, eligible_changed, no_universe"),
+    _f("universe_status", _S, "NULLABLE", "ranked, or why not: absent, unpriced, conflicting, eligible_changed, no_universe, not_frozen"),
     _f("universe_percentile", _F, "NULLABLE", "share of the formation's eligible universe below it (same opens)"),
     _f("universe_excess", _F, "NULLABLE", "gross less the eligible universe's median (same opens)"),
     _f("universe_median", _F, "NULLABLE", "the eligible universe's median gross (same opens)"),
@@ -1305,6 +1358,14 @@ SCHEMA_UNIVERSE = [
     _f("formation", "DATE", "REQUIRED", "the formation session"),
     _f("symbol", _S, "REQUIRED", "a name eligible at that formation (the label's rules without the label)"),
 ]
+SCHEMA_COMMITS = [
+    _f("run", _S, "REQUIRED", "the run (paper_rec_runs)"),
+    _f("committed_at", "TIMESTAMP", "REQUIRED", "the clock after that run had been read back whole (UTC)"),
+    _f("content_sha256", _S, "REQUIRED", "the run's content key"),
+    _f("run_id", _S, "NULLABLE", "the workflow run that wrote this row"),
+]
+SPEC_COMMITS = (SCHEMA_COMMITS, None, ["run"], "Paper recommendations: when each run was seen recorded, written after its "
+                "read-back (paper_recommendations.py); append-only")
 SPEC_UNIVERSE = (SCHEMA_UNIVERSE, None, ["run", "formation"], "Paper recommendations: the eligible names of a formation, "
                  "written once by the run that froze its roster (paper_recommendations.py); append-only")
 SPEC_RUNS = (SCHEMA_RUNS, None, ["run"], "Paper recommendations: one row a run, written after its episodes are read back; "
@@ -1393,9 +1454,9 @@ def last_complete(query: Callable[[str], List[Dict[str, Any]]], p: str, d: str
     return restore(query, p, d, LIVE)[:2]
 
 
-def restore(query: Callable[[str], List[Dict[str, Any]]], p: str, d: str, tables: Tuple[str, str, str]
-            ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], Optional[_dt.datetime]]:
-    """(the latest committed run, its episodes, when the first run was recorded). A run row is a commit: if the latest one no longer verifies - the
+def restore(query: Callable[[str], List[Dict[str, Any]]], p: str, d: str, tables: Sequence[str]
+            ) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """(the latest committed run, its episodes, every run row). A run row is a commit: if the latest one no longer verifies - the
     report, the membership, the episodes, their ids or the content key - every later run stops for reconciliation
     rather than silently fall back. An episode row without a run row (a write that did not finish) is ignored."""
     runs = list(query(sql_runs(p, d, tables[0])))
@@ -1405,7 +1466,7 @@ def restore(query: Callable[[str], List[Dict[str, Any]]], p: str, d: str, tables
             raise Stop("run id and publication time disagree: reconcile before selecting a run")
     runs.sort(key=lambda r: (_ts(r["made_at"]), str(r["run"])), reverse=True)
     if not runs:
-        return None, [], None
+        return None, [], []
     run = runs[0]
     if sum(1 for r in runs if str(r.get("run")) == str(run["run"])) != 1:
         raise Stop("the last recorded run has more than one run row: reconcile it; nothing is measured on top of it")
@@ -1413,7 +1474,21 @@ def restore(query: Callable[[str], List[Dict[str, Any]]], p: str, d: str, tables
     why = verify_run(run, eps)
     if why is not None:
         raise Stop(f"the last recorded run does not verify ({why}): reconcile it; nothing is measured on top of it")
-    return run, eps, min(_ts(r["made_at"]) for r in runs)
+    return run, eps, runs
+
+
+def commit_times(rows: Sequence[Dict[str, Any]], runs: Sequence[Dict[str, Any]]) -> Dict[str, _dt.datetime]:
+    """run -> when it was first seen recorded. A run's own time is the start of the run, not a proof that it was
+    recorded; only its commit row is. A commit row that names no run, another content or a time before the run began
+    stops."""
+    made = {str(r["run"]): r for r in runs}
+    out: Dict[str, _dt.datetime] = {}
+    for x in rows:
+        run, t = str(x["run"]), _ts(x["committed_at"])
+        if run not in made or str(x["content_sha256"]) != str(made[run].get("content_sha256")) or t < _ts(made[run]["made_at"]):
+            raise Stop("a commit row does not match its run: reconcile it; nothing is measured")
+        out[run] = min(t, out.get(run, t))
+    return out
 
 
 class Tables:
@@ -1425,6 +1500,10 @@ class Tables:
         self.loads: List[Tuple[str, int]] = []
         self.fresh = False                                         # start from nothing (a rehearsal's first pass)
 
+    def again(self, sql: str) -> List[Dict[str, Any]]:
+        """The same question asked anew (never from a kept answer)."""
+        return self.query(sql)
+
     def query(self, sql: str) -> List[Dict[str, Any]]:
         import capture_safety as cs
         return cs.query_all(self.session, self.project, self.location, sql, label=QUERY_LABEL)
@@ -1435,7 +1514,7 @@ class Tables:
 
     def ensure(self) -> None:
         import archive_symbol_deep as asd
-        for table, spec in zip(self.names, (SPEC_RUNS, SPEC_EPISODES, SPEC_UNIVERSE)):
+        for table, spec in zip(self.names, (SPEC_RUNS, SPEC_EPISODES, SPEC_UNIVERSE, SPEC_COMMITS)):
             asd.ensure_table(self.session, self.project, self.dataset, table, spec=spec)
 
     def load(self, table: str, rows: List[Dict[str, Any]], schema: List[Dict[str, str]], run_id: Optional[str]) -> int:
@@ -1446,9 +1525,10 @@ class Tables:
 
 
 class Rehearsal(Tables):
-    """The same path on the rehearsal tables. A query or a load that names a real paper table stops. The first pass's
-    answers about the archive are kept; the second pass is given the same ones, and a question the first pass did not
-    ask stops it. The rehearsal's own tables are always read live."""
+    """The same path on the rehearsal tables. A query or a load that names a real paper table stops. Every answer that
+    draws on the archive, prices joined to the frozen names included, is kept from the first pass and given again to
+    the second; a question the first pass did not ask stops it. A question about the rehearsal's own tables alone is
+    always asked live. The second pass may not load at all: it is stopped before anything is sent."""
 
     def __init__(self, *a: Any) -> None:
         super().__init__(*a)
@@ -1464,13 +1544,19 @@ class Rehearsal(Tables):
 
     def query(self, sql: str) -> List[Dict[str, Any]]:
         self._guard(sql)
-        if any(t in sql for t in REHEARSAL):
+        if {t.rsplit(".", 1)[-1] for t in re.findall(r"`([^`]+)`", sql)} <= set(REHEARSAL):
             return super().query(sql)
         if sql not in self.answers:
             if self.second:
                 raise Stop("the second pass asked the archive something the first did not")
             self.answers[sql] = copy.deepcopy(list(super().query(sql)))
         return copy.deepcopy(self.answers[sql])
+
+    def again(self, sql: str) -> List[Dict[str, Any]]:
+        self._guard(sql)
+        if self.second:
+            raise Stop("the second pass asked the archive anew")
+        return super().query(sql)
 
     def present(self, table: str) -> bool:
         self._guard(table)
@@ -1482,6 +1568,8 @@ class Rehearsal(Tables):
 
     def load(self, table: str, rows: List[Dict[str, Any]], schema: List[Dict[str, str]], run_id: Optional[str]) -> int:
         self._guard(table)
+        if self.second:
+            raise Stop("the second pass found something to write on the same answers")
         return super().load(table, rows, schema, run_id)
 
 
@@ -1504,26 +1592,27 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         import archive_market_series as ams
         session = session if session is not None else ams.make_session()
         if args.rehearse:
-            return rehearse(Rehearsal(session, *where), args.universe, args.out, now_fn())
-        one_run(Tables(session, *where), args.write, args.universe, args.out, now_fn())
+            return rehearse(Rehearsal(session, *where), args.universe, args.out, now_fn)
+        one_run(Tables(session, *where), args.write, args.universe, args.out, now_fn(), now_fn)
         return 0
     except Exception as exc:  # noqa: BLE001 - the public log never carries a symbol
         _out("stopped: " + re.sub(r"[A-Z0-9][A-Z0-9.\-]*\.US\b", "<symbol>", f"{type(exc).__name__}: {exc}")[:300])
         return 1
 
 
-def rehearse(io: Rehearsal, universe: bool, out: str, now: _dt.datetime) -> int:
+def rehearse(io: Rehearsal, universe: bool, out: str, clock: Callable[[], _dt.datetime]) -> int:
     """1.3.0: passed only when pass 1 recorded a new run with at least one episode, and pass 2, on top of that very run
     read back from the tables, gave the same digests and wrote nothing. An earlier rehearsal never counts."""
     _out("rehearsal on " + ", ".join(REHEARSAL) + "; the real paper tables are neither read nor written")
+    now = clock()                                                  # both passes stand at the same moment
     try:
         io.fresh = True
-        first = one_run(io, True, universe, out, now)
+        first = one_run(io, True, universe, out, now, clock)
         written = dict(io.loads)
         if first["word"] != "recorded" or not written.get(REHEARSAL[1]) or written.get(REHEARSAL[0]) != 1:
             raise Stop("pass 1 did not record a new run with at least one episode")
         io.fresh, io.second, io.loads = False, True, []
-        second = one_run(io, True, universe, out, now)
+        second = one_run(io, True, universe, out, now, clock)
         if second["prior"] != first["run"]:
             raise Stop("pass 2 did not restore pass 1's run")
         if io.loads or second["word"] != "unchanged":
@@ -1539,61 +1628,97 @@ def rehearse(io: Rehearsal, universe: bool, out: str, now: _dt.datetime) -> int:
     return 0
 
 
-def _freeze(io: Tables, rows: Sequence[Dict[str, Any]], frozen: Dict[str, Dict[str, Any]], run: str,
-            run_id: Optional[str]) -> Dict[str, Dict[str, Any]]:
-    """1.3.0: the eligible names of every formation this run makes final, written once and read back. formation ->
-    {n, sha256, run}, for the membership. A row whose run is never committed is ignored by every reader."""
+def _in_force(now: _dt.datetime) -> bool:
+    return now.astimezone(UTC).date().isoformat() >= EVIDENCE_FROM
+
+
+def _evidence(ask: Callable[[str], List[Dict[str, Any]]], io: Tables, now: _dt.datetime
+              ) -> Tuple[Dict[str, Any], Dict[str, Any], Dict[str, Any]]:
+    """(captures, done, proofs): page -> capture -> its rows, its partition's last write, its completion row."""
+    captures: Dict[str, Dict[_dt.datetime, Optional[int]]] = {}
+    done: Dict[str, Dict[_dt.datetime, Optional[_dt.datetime]]] = {}
+    for r in ask(sql_captures(io.project, io.dataset)):
+        pg, t = str(r["source_page"]), _ts(r["captured_at"])
+        captures.setdefault(pg, {})[t] = _int(r.get("rows_n"))
+        done.setdefault(pg, {})[t] = _ts(r["completed_at"]) if r.get("completed_at") else None
+    proofs = completions(ask(sql_completions(io.project, io.dataset))) \
+        if _in_force(now) and io.present(TABLE_COMPLETIONS) else {}
+    return captures, done, proofs
+
+
+def _eligible(io: Tables, rows: Sequence[Dict[str, Any]], frozen: Dict[str, Dict[str, Any]]) -> Dict[str, set]:
+    """formation -> the eligible names of every formation this run makes final."""
     spans = sorted((x["formation"], pg, v["captured_at"]) for x in rows
                    if x["status"] == "final" and x["formation"] not in frozen for pg, v in x["captures"].items())
-    if not spans:
-        return {}
     names: Dict[str, set] = {f: set() for f, _pg, _t in spans}
-    for r in io.query(sql_eligible(io.project, io.dataset, spans)):
-        names[str(r["formation"])[:10]].add(str(r["eligible_name"]).upper())
+    if spans:
+        for r in io.query(sql_eligible(io.project, io.dataset, spans)):
+            names[str(r["formation"])[:10]].add(str(r["eligible_name"]).upper())
     empty = [f for f, v in names.items() if not v]
     if empty:
         raise Stop(f"{len(empty)} formation(s) without an eligible name: nothing is recorded")
-    table = io.names[2]
-    todo = [{"run": run, "formation": f, "symbol": s} for f in sorted(names) for s in sorted(names[f])]
-    if io.load(table, todo, SCHEMA_UNIVERSE, run_id) != len(todo):
-        raise Stop("universe: not loaded whole; the run is not recorded")
+    return names
+
+
+def _frozen_pins(io: Tables, run: str) -> Dict[str, Dict[str, Any]]:
     back: Dict[str, List[str]] = {}
-    for r in io.query(sql_frozen_names(io.project, io.dataset, table, run)):
+    for r in io.query(sql_frozen_names(io.project, io.dataset, io.names[2], run)):
         back.setdefault(str(r["formation"])[:10], []).append(str(r["symbol"]))
+    return {f: eligible_pin(v) for f, v in back.items()}
+
+
+def _freeze(io: Tables, names: Dict[str, set], run: str, run_id: Optional[str]) -> Dict[str, Dict[str, Any]]:
+    """1.3.0: those names written once and read back. formation -> {n, sha256, run}, for the membership. A row whose
+    run is never committed is ignored by every reader."""
+    if not names:
+        return {}
+    todo = [{"run": run, "formation": f, "symbol": s} for f in sorted(names) for s in sorted(names[f])]
+    if io.load(io.names[2], todo, SCHEMA_UNIVERSE, run_id) != len(todo):
+        raise Stop("universe: not loaded whole; the run is not recorded")
     pins = {f: eligible_pin(list(v)) for f, v in names.items()}
-    if {f: eligible_pin(v) for f, v in back.items()} != pins:
+    if _frozen_pins(io, run) != pins:
         raise Stop("universe: read back different names; the run is not recorded")
     return {f: {**pin, "run": run} for f, pin in pins.items()}
 
 
 def _returns(io: Tables, rows: Sequence[Dict[str, Any]], exits: Sequence[Tuple[str, Optional[str]]], last_day: str,
-             pinned: Dict[str, Dict[str, Any]]) -> Tuple[Dict[str, Dict[str, Optional[float]]], List[str]]:
-    """(formation -> its eligible names' returns, the formations whose names do not match their pin). A formation with
-    frozen names is read from them alone; one that was never recorded (a dry run) from the archive as it is now."""
+             pinned: Dict[str, Dict[str, Any]], frozen: Dict[str, Dict[str, Any]]
+             ) -> Tuple[Dict[str, Dict[str, Optional[float]]], List[str]]:
+    """(formation -> its eligible names' returns, the formations without a usable list). A formation with frozen names
+    is read from them alone, and they must still be all there. One that was recorded without its names never gets a
+    list later. One that was never recorded (a dry run) is read from the archive as it is now."""
     spans = sorted({(x["formation"], pg, v["captured_at"], x["entry"], exits[i + HOLD_FORMATIONS][1])
                     for i, x in enumerate(rows) if x["status"] == "final" and i + HOLD_FORMATIONS < len(exits)
                     and exits[i + HOLD_FORMATIONS][1] is not None and exits[i + HOLD_FORMATIONS][1] <= last_day
                     for pg, v in x["captures"].items()})
     run_of = {f: str(v["run"]) for f, v in pinned.items() if v.get("run")}
-    fixed, loose = [x for x in spans if x[0] in run_of], [x for x in spans if x[0] not in run_of]
+    now_there = {run: _frozen_pins(io, run) for run in sorted(set(run_of.values()))}
+    if any(now_there[run].get(f) != {k: v for k, v in pinned[f].items() if k != "run"} for f, run in run_of.items()):
+        raise Stop("a frozen universe does not read back as it was recorded: reconcile it")
+    fixed = [x for x in spans if x[0] in run_of]
+    never = sorted({x[0] for x in spans if x[0] in frozen and x[0] not in run_of})
+    loose = [x for x in spans if x[0] not in run_of and x[0] not in frozen]
     returns: Dict[str, Dict[str, Optional[float]]] = {}
-    for part, frozen in ((fixed, (io.names[2], run_of)), (loose, None)):
+    for part, source in ((fixed, (io.names[2], run_of)), (loose, None)):
         if part:
-            for r in io.query(sql_universe(io.project, io.dataset, part, frozen)):
+            for r in io.query(sql_universe(io.project, io.dataset, part, source)):
                 returns.setdefault(str(r["formation"])[:10], {})[str(r["symbol"])] = _num(r.get("ret"))
-    withheld = []
-    for f, pool in returns.items():
-        pin = eligible_pin(list(pool))
-        held = {k: v for k, v in pinned.get(f, pin).items() if k != "run"}
-        if held != pin:
-            if f in run_of:
-                raise Stop("a frozen universe does not read back as it was recorded: reconcile it")
-            withheld.append(f)
-        pinned.setdefault(f, pin)
-    return returns, withheld
+    if any(eligible_pin(list(returns.get(f, {}))) != {k: v for k, v in pinned[f].items() if k != "run"}
+           for f in {x[0] for x in fixed}):
+        raise Stop("a frozen universe was not answered whole: reconcile it")
+    return returns, never
 
 
-def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.datetime) -> Dict[str, Any]:
+def _commit(io: Tables, run: Dict[str, Any], clock: Callable[[], _dt.datetime], run_id: Optional[str]) -> None:
+    """The row that says when a recorded run had been read back: never earlier than that."""
+    row = {"run": run["run"], "committed_at": clock().astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+           "content_sha256": run["content_sha256"], "run_id": run_id}
+    if io.load(io.names[3], [row], SCHEMA_COMMITS, run_id) != 1:
+        raise Stop("commit row: not loaded; the next run writes it")
+
+
+def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.datetime,
+            clock: Callable[[], _dt.datetime]) -> Dict[str, Any]:
     """One measurement. word: read (nothing was to be written), recorded, or unchanged (equal to the last committed
     run). prior: the run it was built on; digests: the report's, the content's and the membership's."""
     import capture_safety as cs
@@ -1605,27 +1730,26 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     sessions = cal.sessions(FIRST_FORMATION, (_dt.date.fromisoformat(last_day) + _dt.timedelta(days=60)).isoformat())
     exits = pe.formations(sessions, FIRST_FORMATION)         # exits look ahead on the calendar, never on data
     forms = [(f, e) for f, e in exits if f <= last_day]
-    prior, prior_eps, since = None, [], None
+    run_id = os.environ.get("GITHUB_RUN_ID") or None
+    prior, prior_eps, all_runs = None, [], []
     if write:
         io.ensure()
         if not io.fresh:
-            prior, prior_eps, since = restore(query, project, dataset, io.names)
+            prior, prior_eps, all_runs = restore(query, project, dataset, io.names)
     elif io.present(io.names[0]):
         if not io.present(io.names[1]):
             raise Stop("runs are recorded but the episode table is missing: reconcile it")
-        prior, prior_eps, since = restore(query, project, dataset, io.names)
+        prior, prior_eps, all_runs = restore(query, project, dataset, io.names)
+    seen = commit_times(query(sql_runs(project, dataset, io.names[3])), all_runs) \
+        if prior is not None and _in_force(now) and (write or io.present(io.names[3])) else {}
+    if write and prior is not None and _in_force(now) and str(prior["run"]) not in seen:
+        _commit(io, prior, clock, run_id)                          # a run whose commit row was never written: seen now
+    since = min(seen.values(), default=None)                       # one just written counts from the next run on
     if isinstance(io, Rehearsal):
         since = None                                               # a rehearsal never makes a forward formation
     frozen: Dict[str, Dict[str, Any]] = json.loads(prior["membership"]) if prior is not None else {}
     stored = {str(e["episode_id"]): e for e in prior_eps}
-    captures: Dict[str, Dict[_dt.datetime, Optional[int]]] = {}
-    done: Dict[str, Dict[_dt.datetime, Optional[_dt.datetime]]] = {}
-    for r in query(sql_captures(project, dataset)):
-        pg, t = str(r["source_page"]), _ts(r["captured_at"])
-        captures.setdefault(pg, {})[t] = _int(r.get("rows_n"))
-        done.setdefault(pg, {})[t] = _ts(r["completed_at"]) if r.get("completed_at") else None
-    proofs = completions(query(sql_completions(project, dataset))) \
-        if last_day >= COMPLETIONS_FROM and io.present(TABLE_COMPLETIONS) else {}
+    captures, done, proofs = _evidence(query, io, now)
     labelled: Dict[Tuple[str, _dt.datetime], List[str]] = {}
     conflicts = 0
     for r in query(sql_labels(project, dataset)):
@@ -1634,6 +1758,16 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
             continue
         labelled.setdefault((str(r["source_page"]), _ts(r["captured_at"])), []).append(str(r["symbol"]).upper())
     rows = memberships(forms, cal, captures, labelled, now, frozen, done, proofs, since)
+    fresh = [x for x in rows if x["formation"] not in frozen and x["status"] in ("final", "no_capture", "unverified")]
+    names = _eligible(io, rows, frozen) if write and with_universe else {}
+    if write and fresh:
+        # the pages were read by several queries: what they rest on must be the same after the last one as before the
+        # first, or this run records nothing
+        c2, d2, p2 = _evidence(io.again, io, now)
+        told = lambda xs: [(x["formation"], x["status"], x["origin"], x["captures"], x["flags"]) for x in xs]  # noqa: E731
+        after = {x["formation"]: x for x in memberships(forms, cal, c2, labelled, now, frozen, d2, p2, since)}
+        if told([after[x["formation"]] for x in fresh]) != told(fresh):
+            raise Stop("a page changed while it was being read: nothing is recorded; the next run reads it again")
     symbols = sorted({s for x in rows if x["status"] == "final" for s, _p in x["names"]})
     if symbols:
         deep = group(query(sql_deep_bars(project, dataset, symbols + list(BENCHMARKS))), last_day)
@@ -1648,20 +1782,19 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     if gone:                                                   # a new run never drops a committed episode silently
         raise Stop(f"{len(gone)} committed episode(s) would disappear from the ledger: reconcile; nothing is written")
     run = "pr-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
-    run_id = os.environ.get("GITHUB_RUN_ID") or None
     pinned = {f: v["eligible"] for f, v in frozen.items() if v.get("eligible")}
     ranks: Dict[str, Any] = {}
     if with_universe:
         if write:
-            pinned.update(_freeze(io, rows, frozen, run, run_id))
-        returns, withheld = _returns(io, rows, exits, last_day, pinned)
+            pinned.update(_freeze(io, names, run, run_id))
+        returns, never = _returns(io, rows, exits, last_day, pinned, frozen)
         for o in ("replay", "forward"):
             mine = {x["formation"] for x in rows if x["origin"] == o}
             ranks[o] = universe_rank([r for r in recs if r["origin"] == o],
-                                     {f: v for f, v in returns.items() if f in mine}, withheld)
+                                     {f: v for f, v in returns.items() if f in mine}, never=never)
     rep = report(rows, recs, last_day, ranks.get("replay"), ranks.get("forward"))
     if conflicts:
-        rep["flags"]["label_conflict"] = conflicts
+        rep["archive_label_conflicts"] = conflicts                 # of every capture read, in neither side's figures
     text = json.dumps(rep, sort_keys=True, separators=(",", ":"))
     membership = json.dumps(frozen_membership(rows, pinned), sort_keys=True, separators=(",", ":"))
     pub = public(rep)
@@ -1701,6 +1834,8 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     if len(mine) != 1 or verify_run(mine[0], back) is not None or \
             any(mine[0].get(k) != row[k] for k in ("report_sha256", "membership_sha256", "episodes_digest", "content_sha256")):
         raise Stop("run row: not read back whole; reconcile it")
+    if _in_force(now):
+        _commit(io, row, clock, run_id)
     publish(True)
     _out(f"recorded run {run}: {len(recs)} recommendations; episodes and run row read back and matched")
     return {**result, "word": "recorded", "run": run}

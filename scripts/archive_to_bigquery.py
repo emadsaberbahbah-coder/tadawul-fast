@@ -10,10 +10,14 @@ before the first tab is read, and a second run of the same day replaces the
 day's partition: neither the stamp nor the partition proves later that a page
 had been read before a market opened. After the load of each tab in
 COMPLETION_TABS is done, one row is appended to capture_completions: the page,
-the partition, captured_at, the end of BigQuery's own load job, the row count
-and a digest of every cell (content_digest; content_digest_sql() is the same
-digest computed by BigQuery from the stored rows). Rows are only ever appended,
-with a job id fixed by the capture, so none is written twice. A completion that
+the partition, captured_at, the end of BigQuery's own load job, the row count,
+the number of distinct symbols, a digest of every cell (content_digest;
+content_digest_sql() is the same digest computed by BigQuery from the stored
+rows), and the captures that this load replaced, read from the partition just
+before it (null when that could not be read). A reader can so follow every
+capture of a day back to the first, and sees when one is unaccounted for. Rows
+are only ever appended, with a job id fixed by the capture, so none is written
+twice; an end before the capture's own stamp is refused. A completion that
 cannot be recorded is printed as a warning and changes nothing else: the day's
 copy is loaded, the run's exit code is as before, and a reader that needs the
 proof finds none and says so. TFB_BQ_COMPLETIONS=off writes no completion row.
@@ -145,7 +149,10 @@ COMPLETION_SCHEMA: List[Dict[str, str]] = [
     {"name": "captured_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "the capture's stamp (before the page was read)"},
     {"name": "completed_at", "type": "TIMESTAMP", "mode": "REQUIRED", "description": "the end of BigQuery's own load job"},
     {"name": "rows_n", "type": "INTEGER", "mode": "REQUIRED", "description": "archive rows loaded"},
+    {"name": "symbols_n", "type": "INTEGER", "mode": "NULLABLE", "description": "distinct non-blank values of the Symbol column"},
     {"name": "content_sha256", "type": "STRING", "mode": "REQUIRED", "description": "digest of every cell (content_digest)"},
+    {"name": "replaced", "type": "STRING", "mode": "NULLABLE",
+     "description": "JSON list: captured_at of what the partition held just before this load; null when not known"},
     {"name": "load_job", "type": "STRING", "mode": "REQUIRED", "description": "the load job whose end is completed_at"},
     {"name": "run_id", "type": "STRING", "mode": "NULLABLE", "description": "GitHub Actions run id of the capture"},
     {"name": "script_version", "type": "STRING", "mode": "REQUIRED", "description": "version of this script"},
@@ -257,6 +264,16 @@ def build_rows(tab: str, values: Sequence[Sequence[Any]], header_row: int,
         cells_total += len(cells)
         rows.append(rec)
     return rows, {"rows": len(rows), "cells": cells_total, "truncated": truncated}
+
+
+def symbols_count(rows: Sequence[Dict[str, Any]], header_row: int = 1) -> Optional[int]:
+    """v1.4.0: the distinct non-blank values of the Symbol column under the header row; None without that column."""
+    head = next((list(r["cells"]) for r in rows if r["row_num"] == header_row), [])
+    if "Symbol" not in head:
+        return None
+    i = head.index("Symbol")
+    return len({r["cells"][i].strip() for r in rows if r["row_num"] > header_row and len(r["cells"]) > i
+                and r["cells"][i].strip()})
 
 
 def content_digest(rows: Sequence[Dict[str, Any]]) -> str:
@@ -487,15 +504,38 @@ def ensure_completion_table(session: Any, project: str, dataset: str) -> None:
         raise RuntimeError(f"create {COMPLETION_TABLE}: {_err(resp)}")
 
 
+def held_captures(session: Any, project: str, dataset: str, location: str, table: str, day: str) -> Optional[List[str]]:
+    """v1.4.0: the captures the day's partition holds now, just before it is replaced; None when that is not known."""
+    sql = (f"SELECT DISTINCT FORMAT_TIMESTAMP('%Y-%m-%dT%H:%M:%E6SZ', captured_at, 'UTC') AS c "
+           f"FROM `{project}.{dataset}.{table}` WHERE snapshot_date = DATE '{day}' ORDER BY c")
+    for _try in (1, 2):                                 # a read: asking again changes nothing
+        try:
+            resp = session.post(f"{BQ_API}/projects/{project}/queries", timeout=90, json={
+                "query": sql, "useLegacySql": False, "location": location, "timeoutMs": 60000})
+            body = resp.json() or {}
+            if resp.status_code == 200 and body.get("jobComplete") is True and not body.get("errors") \
+                    and not body.get("pageToken"):
+                out = [str(row["f"][0]["v"]) for row in body.get("rows") or []]
+                if len(out) == int(body.get("totalRows") or 0):
+                    return out
+        except Exception:  # noqa: BLE001 - not known is an answer; the copy goes on
+            pass
+    return None
+
+
 def record_completion(session: Any, *, project: str, dataset: str, location: str, tab: str, snapshot_date: str,
-                      captured_at: str, rows: Sequence[Dict[str, Any]], job: Dict[str, Any], run_id: str) -> str:
+                      captured_at: str, rows: Sequence[Dict[str, Any]], job: Dict[str, Any], run_id: str,
+                      replaced: Optional[Sequence[str]] = None, header_row: int = 1) -> str:
     """v1.4.0: one appended row that says when this capture of `tab` was finished; its completed_at."""
     done = job_end(job)
     if done is None:
         raise RuntimeError("the load job gave no end time")
+    if done < captured_at:                              # both are UTC, fixed width
+        raise RuntimeError("the load job ended before the capture began")
     ensure_completion_table(session, project, dataset)
     row = {"source_page": tab, "snapshot_date": snapshot_date, "captured_at": captured_at, "completed_at": done,
-           "rows_n": len(rows), "content_sha256": content_digest(rows),
+           "rows_n": len(rows), "symbols_n": symbols_count(rows, header_row), "content_sha256": content_digest(rows),
+           "replaced": None if replaced is None else json.dumps(list(replaced)),
            "load_job": str((job.get("jobReference") or {}).get("jobId") or "unknown"), "run_id": run_id or None,
            "script_version": __version__}
     job_id = "tfb_capture_done_%s_%s" % (table_name(tab), re.sub(r"[^0-9]", "", captured_at))
@@ -536,16 +576,19 @@ def run(session: Any, *, sid: str, project: str, dataset: str, location: str,
                 _out(f"{tab} -> {target}: {n['rows']} rows ({n['cells']} cells){note} | dry run")
                 continue
             created = ensure_table(session, project, dataset, table, tab)
+            dated = tab in COMPLETION_TABS and completions_enabled()
             if rows:
+                before = held_captures(session, project, dataset, location, table, snapshot_date) if dated else None
                 job = load_partition(session, project, dataset, table, snapshot_date, location,
                                      ndjson(rows), run_id)
                 stats = ((job.get("statistics") or {}).get("load") or {})
                 loaded = stats.get("outputRows", str(n["rows"]))
-                if tab in COMPLETION_TABS and completions_enabled():
+                if dated:
                     try:
                         note += " | finished " + record_completion(
                             session, project=project, dataset=dataset, location=location, tab=tab,
-                            snapshot_date=snapshot_date, captured_at=captured_at, rows=rows, job=job, run_id=run_id)
+                            snapshot_date=snapshot_date, captured_at=captured_at, rows=rows, job=job, run_id=run_id,
+                            replaced=before, header_row=header_row)
                     except Exception as exc:  # the copy is loaded: a missing proof is said, never a failed archive
                         note += " | completion NOT recorded"
                         _out(f"WARNING {tab}: completion not recorded: {str(exc)[:300]}")
