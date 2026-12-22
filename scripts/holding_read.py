@@ -3,7 +3,9 @@
 scripts/holding_read.py - TFB Holding Read
 ==========================================
 VERSION 1.0.4 (2026-12-23) - first written 2026-11-18 (1.0.0)
-1.0.4 (23 Dec 2026): a US stock's completed bars follow the exchange's calendar (exit_plan 1.15.0, scripts/us_sessions.py).
+1.0.4 (23 Dec 2026): a US stock's completed bars follow the exchange's calendar (exit_plan 1.15.0, scripts/us_sessions.py), and
+    so does the end of its session in close_utc(): on a half day news after 13:00 New York came after the move and is no
+    cause of it (ChatGPT P1 on 1df0efb0). London and Riyadh keep their hours.
 1.0.3 (26 Nov 2026): THE NEWS ITEMS ARE READ FROM THE BOTTOM OF THE TAB. The run read _News_Items as "A1:P12000",
     the first 12,000 rows, while the news gate appends at the bottom: the tab passed 12,000 rows on 20 Nov 2026 (22:42 Riyadh) and
     held 19,526 on 26 Nov, so a holding's item recorded after that (27 rows on four holdings by 26 Nov) could not
@@ -91,6 +93,7 @@ if __package__ in (None, ""):
 from scripts.daily_plan import (  # noqa: E402
     _col, _read, cell, num, read_calendar, riyadh_str, table_index, text, write_grid,
 )
+from scripts import us_sessions  # noqa: E402
 from scripts.exit_plan import (  # noqa: E402
     NO_STOP_CLASSES, YAHOO_HOSTS, YAHOO_UA, _parse_ts, news_is_noise, parse_chart, read_columns, read_lots,
     read_newest, split_open_session, yahoo_symbol,
@@ -448,6 +451,8 @@ def close_utc(symbol: str, day: _dt.date) -> _dt.datetime:
     venue's own time so daylight saving is followed. Without a time-zone database the standard-time offset is used."""
     s = symbol.upper()
     zone, hh, mm, std = next((v for suf, v in VENUE_CLOSE.items() if s.endswith(suf)), US_CLOSE)
+    if zone == US_CLOSE[0]:                              # 1.0.4: 13:00 on a half day of the exchange's calendar
+        hh, mm = (us_sessions.hours(day) or (None, (hh, mm)))[1]
     try:
         from zoneinfo import ZoneInfo  # noqa: PLC0415
         tz: _dt.tzinfo = ZoneInfo(zone)

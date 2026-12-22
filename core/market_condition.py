@@ -5,7 +5,8 @@
 TFB Market Condition - v1.0.0 (the condition of each stock market, live)
 ================================================================================
 v1.0.2 (23 Dec 2026) - the US reading (SPY) takes a bar as completed by the
-exchange's calendar (scripts/us_sessions.py: closed days, 13:00 half days), not
+exchange's calendar (scripts/us_sessions.py: closed days, 13:00 half days; of
+hourly bars only those of the regular session, the last hour included), not
 by the provider's session times, which can be missing or name 16:00 on a half
 day (ChatGPT's review, 23 Dec 2026). The other markets and the VIX keep theirs.
 Without that file the reading is the 1.0.1 one. Labels and rules unchanged.
@@ -276,7 +277,14 @@ def _us_state(ysym: str) -> Optional[Callable[[_dt.date, _dt.datetime], str]]:
     return us_sessions.bar_state if us_sessions.us_stock(ysym) else None
 
 
-def _bars(payload: Any, now_ts: Optional[float], ysym: str = "") -> List[Tuple[_dt.date, float]]:
+def _us_span(day: _dt.date) -> Tuple[float, float]:
+    """1.0.2: the open and the close of a US session as timestamps (half days close at 13:00)."""
+    from scripts import us_sessions  # noqa: PLC0415 - only reached when _us_state() found it
+    return tuple(_dt.datetime(day.year, day.month, day.day, *t, tzinfo=us_sessions.NEW_YORK).timestamp()     # type: ignore[return-value]
+                 for t in us_sessions.hours(day) or ((0, 0), (0, 0)))
+
+
+def _bars(payload: Any, now_ts: Optional[float], ysym: str = "", hourly: bool = False) -> List[Tuple[_dt.date, float]]:
     """(venue-local day, close) for every bar with a positive close, a session still open left out, the LAST bar
     of a day kept (hourly bars collapse into their day's last close)."""
     try:
@@ -298,6 +306,7 @@ def _bars(payload: Any, now_ts: Optional[float], ysym: str = "") -> List[Tuple[_
     except (TypeError, IndexError, AttributeError):
         closes = []
     out: Dict[_dt.date, float] = {}
+    ends: Dict[_dt.date, int] = {}
     for i, t in enumerate(r0.get("timestamp") or []):
         c = _num(closes[i]) if i < len(closes) else None
         if c is None or c <= 0:
@@ -311,8 +320,16 @@ def _bars(payload: Any, now_ts: Optional[float], ysym: str = "") -> List[Tuple[_
         day = _dt.datetime.fromtimestamp(t + off, UTC).date()
         if us is not None and us(day, now) != "done":
             continue
+        if us is not None and hourly:                              # 1.0.2: a bar that begins inside the regular session, not later than now
+            first, last = _us_span(day)
+            if not first <= t < last or t > float(now_ts):
+                continue
+            ends[day] = max(t, ends.get(day, t))
+            if t < ends[day]:
+                continue
         out[day] = c
-    return [(d, out[d]) for d in sorted(out)]
+    # 1.0.2: the hour that ends the session must be there, or the day has no close
+    return [(d, out[d]) for d in sorted(out) if d not in ends or ends[d] >= _us_span(d)[1] - 3600]
 
 
 def _default_opener(req: urllib.request.Request, timeout: float):  # pragma: no cover - network
@@ -332,7 +349,7 @@ def _fetch(path: str, now_ts: float, opener: Callable[..., Any], sleep: Callable
                                      headers={"User-Agent": YAHOO_UA, "Accept": "application/json"})
         try:
             with opener(req, TIMEOUT_SEC) as resp:
-                bars = _bars(json.loads(resp.read().decode("utf-8", "replace")), now_ts, ysym)
+                bars = _bars(json.loads(resp.read().decode("utf-8", "replace")), now_ts, ysym, "interval=1h" in path)
             if bars:
                 return bars
             if notes is not None:

@@ -147,6 +147,54 @@ def test_e10_without_the_calendar_file_the_market_condition_reads_as_before(monk
     assert mc._us_state("SPY") is None and len(mc._bars(p, _utc(24, 17).timestamp(), "SPY")) == 2
 
 
+def test_e12_news_after_a_half_days_close_did_not_cause_the_move():
+    """ChatGPT P1-1 on 1df0efb0: a fall that ended at 13:00 was put on a headline of 14:00 New York."""
+    from scripts import holding_read as hr
+    assert hr.close_utc("QQA.US", D(2026, 12, 24)) == _utc(24, 18) and hr.close_utc("QQA.US", D(2026, 12, 23)) == _utc(23, 21)
+    assert hr.close_utc("QQA.L", D(2026, 12, 24)) == _utc(24, 16, 30) and hr.close_utc("5555.SR", D(2026, 12, 24)) == _utc(24, 12)
+    days = [D(2026, 6, 1) + dt.timedelta(days=n) for n in range(220)]
+    days = [d for d in days if us.is_session(d) and d <= D(2026, 12, 28)]
+
+    def bars(fall):
+        out, px = [], 100.0
+        for n, d in enumerate(days):
+            px = px * (0.8 if d == fall else 1.001 if n % 2 else 0.999)
+            out.append((d, px, px, px, px, 1.0))
+        return out
+    k = dict(hr.knobs())
+    item = {"dir": -1, "sev": "H", "noise": False, "headline": "QQA cuts its outlook", "source": "x"}
+
+    def read(fall, pub):
+        got = [b for b in bars(fall) if b[0] <= fall]
+        flat = [(b[0], 100.0, 100.0, 100.0, 100.0, 1.0) for b in got]
+        return hr.read_holding("QQA.US", "QQA", got, flat, flat, [dict(item, pub=pub)], {}, {"drivers": ""}, "Technology", "XLK", "S&P 500", k)
+    during, after = read(D(2026, 12, 24), _utc(24, 17)), read(D(2026, 12, 24), _utc(24, 19))
+    assert during["driver"] == "COMPANY NEWS" and not during["after"]
+    assert after["driver"] != "COMPANY NEWS" and after["after"].startswith("negative")
+    assert read(D(2026, 12, 28), _utc(24, 19))["driver"] == "COMPANY NEWS"            # the next session's window begins at 13:00
+
+
+def _hourly(points):
+    return {"chart": {"result": [{"meta": {"symbol": "SPY", "gmtoffset": -18000}, "timestamp": [int(a.timestamp()) for a, _c in points],
+                                  "indicators": {"quote": [{"close": [c for _a, c in points]}]}}]}}
+
+
+def test_e13_an_hourly_close_is_the_last_regular_hour_and_never_a_later_print():
+    """ChatGPT P1-2 on 1df0efb0: a print of 14:30 New York on the half day became its close, before it had even happened."""
+    from core import market_condition as mc
+    whole = [(_utc(23, h, 30), 100.0 + h / 100) for h in range(14, 21)] + [(_utc(24, h, 30), 100.0) for h in range(14, 18)]
+    read = lambda pts, now: mc._bars(_hourly(pts), now.timestamp(), "SPY", True)  # noqa: E731
+    for now in (_utc(24, 18, 1), _utc(24, 19, 40), _utc(25, 12)):
+        assert read(whole + [(_utc(24, 19, 30), 80.0)], now) == [(D(2026, 12, 23), 100.2), (D(2026, 12, 24), 100.0)]
+    assert read(whole, _utc(24, 17, 59)) == [(D(2026, 12, 23), 100.2)]
+    assert read(whole[:-1], _utc(24, 20)) == [(D(2026, 12, 23), 100.2)]                 # the last hour is missing: no close
+    assert read(whole[:6] + whole[7:], _utc(24, 20)) == [(D(2026, 12, 24), 100.0)]      # of an earlier day too
+    assert read([(_utc(23, 13, 30), 70.0)] + whole + [(_utc(23, 21), 90.0)], _utc(24, 20))[0] == (D(2026, 12, 23), 100.2)      # before the open, at the close
+    assert read(list(reversed(whole)), _utc(24, 20)) == read(whole, _utc(24, 20))
+    v = _hourly(whole)
+    assert len(mc._bars(v, _utc(24, 20).timestamp(), "^VIX", True)) == 2                # another reading keeps its own way
+
+
 def test_e11_the_opening_minute_belongs_to_the_session():
     """ChatGPT P1 on 233c7bc3: at exactly 09:30 the capture of the last session still counted as untouched by the market."""
     cap = {"ok": True, "age_h": 92.0, "as_of": _utc(24, 18, 1)}

@@ -422,7 +422,7 @@ def test_m7_version_pin_and_import_hygiene():
         elif isinstance(node, ast.ImportFrom):
             mods.add((node.module or "").split(".")[0])
     assert mods <= {"__future__", "datetime", "json", "math", "os", "re", "threading", "time", "urllib", "typing", "scripts"}   # 1.0.2: scripts.us_sessions alone, stdlib only, read when it is there
-    assert src.count("from scripts") == 1 and "from scripts import us_sessions" in src
+    assert src.count("from scripts") == 2 and "from scripts import us_sessions" in src
     assert not any(t.name == "tfb-market-condition" for t in threading.enumerate())
     assert mc.MARKETS["sa"][0] == "^TASI.SR" and mc.MARKETS["us"][0] == "SPY"
 
