@@ -788,6 +788,21 @@ def test_v12_a_verified_publication_is_marked_recorded(monkeypatch, tmp_path):
     assert runs[0]["bound_sha256"] == hashlib.sha256(runs[0]["bound"].encode()).hexdigest()
 
 
+def test_v12_the_identity_evidence_is_bound(monkeypatch, tmp_path):
+    """1.2.2: the report carries the digest of the mappings it was decided with, and the bound inputs that of the
+    identity publication's own bound text. A quarantine that moves to another code changes no count, but this digest."""
+    arc = world()
+    rc, rep = run(monkeypatch, arc, tmp_path, "--write")
+    bound = json.loads(arc.loads[2][1][0]["bound"])
+    assert rc == 0 and rep["episodes_sha256"] == rv.rows_digest(arc.eps, rv.EPISODE_FIELDS)
+    assert bound["identity"]["bound_sha256"] == hashlib.sha256(json.dumps(arc.bound).encode()).hexdigest()
+    seen = {rep["episodes_sha256"]}
+    for k, field in enumerate(rv.EPISODE_FIELDS):
+        moved = [dict(e, **({field: "changed"} if i == 0 else {})) for i, e in enumerate(arc.eps)]
+        seen.add(rv.rows_digest(moved, rv.EPISODE_FIELDS))
+        assert len(seen) == k + 2, field
+
+
 def test_v12_a_jump_is_taken_on_the_complete_series():
     """R3 (review of 7e57754f): each row carries its predecessor from the complete series; two slices never make a
     jump, and the NVDA-like case confirms on its own date."""

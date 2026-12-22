@@ -88,6 +88,8 @@ SWITCH: repository Variable TFB_RESEARCH_VOLUME=off reads nothing (default on).
 v1.2.2 (2026-12-22)  no change of any decision: the report carries episodes_sha256, the digest of the identity mappings
                      it was decided with (roles, status, intervals, tier, combination and bridge), so that a later change
                      of them is seen; decide() hands back what it read, for study X's reproduction (ChatGPT, on 9013ed23).
+                     The bound inputs carry the SHA-256 of the identity publication's own bound text, which names its
+                     reconciliation and notices (ChatGPT, on 986b85e3).
 v1.2.1 (2026-12-22)  no change of any decision: the reading of the splits and of the candidates moves into
                      read_splits and read_candidates, which study X calls to reproduce this publication.
 v1.2.0 (2026-12-22)  A CONFIRMED SPLIT IS NOT A CONFIRMED VOLUME ADJUSTMENT (ChatGPT, 22 Dec 2026, on 283980c2; before
@@ -1115,7 +1117,7 @@ def bind_inputs(query: Callable[[str], List[Dict[str, Any]]], project: str, data
     drift = [] if (iso.get("n"), iso.get("digest")) == (outcomes["n"], outcomes["digest"]) else ["split_outcomes"]
     bound = {"snapshot_at": at, "list_id": list_id, "names": names,
              "identity": {"run": identity_run, "decided_at": run.get("decided_at"), "report_sha256": run.get("report_sha256"),
-                          "config_sha256": ri.CONFIG_SHA256, "clear": rclear,
+                          "bound_sha256": sha_text(str(run.get("bound"))), "config_sha256": ri.CONFIG_SHA256, "clear": rclear,
                           "report": {k: ireport.get(k) for k in ("names", "securities", "status", "linked", "clear")}},
              "accepted_bars": {"n": int(now.get("n") or 0), "digest": str(now.get("digest"))},
              "calendar": {"fetch_id": str(cal.get("fetch_id")), "n": int(cal.get("n") or 0), "digest": str(cal.get("digest"))},

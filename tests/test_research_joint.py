@@ -75,7 +75,7 @@ def brute(rule, m, names, f, liquidity, held):
     def P(n, t):
         while math.isnan(m.px[n, t]):
             t -= 1
-        return X(m.px[n, t])
+        return m.crossed.get(n, {}).get(t) or X(m.px[n, t])            # a second code's price: its exact product
     lag = {"B2": 126, "B5": 21, "B7": 63}
     if rule == "B1":
         v = {n: P(n, f - 21) / P(n, f - 252) for n in names}
@@ -459,7 +459,7 @@ def test_k8_the_gate_and_its_equalities():
 
 def test_k9_the_source_reads_and_writes_nothing():
     src = (ROOT / "scripts" / "research_joint.py").read_text(encoding="utf-8")
-    assert src.isascii() and rj.__version__ == "0.2.0"
+    assert src.isascii() and rj.__version__ == "0.3.0"
     for word in ("requests", "bigquery", "open(", "argparse", "print("):
         assert word not in src.lower().replace("opens ", ""), word
     assert rj.RETURN_RULES == ("A2", "A4", "B1", "B2", "B3", "B5", "B6") and "B7" not in rj.RETURN_RULES
@@ -512,3 +512,86 @@ def test_k10_turnover_and_exposure():
     b = rj.simulate(market(px), {20: [0, 1], 60: [1], 150: [1]}, np.zeros(260), 0, 259, 0.0, "D1")
     assert b.trades == 3 and b.exposed == 1                             # provisional at the trade of 61, final at 151
     assert b.exposed_weight == pytest.approx(0.5) and b.turnover == pytest.approx(1.0 + 0.0 + 0.35 / 0.85)
+
+
+@pytest.mark.parametrize("rule", rj.STOCK_RULES)
+def test_k10_every_signal_reads_the_exact_products(rule):
+    """The brute reading again, with many flat days and a quarter of the prices from a second code (bridge 3)."""
+    g = np.random.Generator(np.random.PCG64(17))
+    px = np.round(3.0 + np.cumsum(g.integers(-1, 2, (40, 300)), axis=1) * 0.3 / 3, 1).clip(0.3) * 1.0
+    px = np.round(np.round(px / 3, 1) * 3, 1)
+    px[g.random(px.shape) < 0.03] = NAN
+    px[:, 0], px[:, 280] = 3.3, np.where(np.isnan(px[:, 280]), 3.3, px[:, 280])
+    crossed = {}
+    for n in range(0, 40, 2):
+        for t in np.flatnonzero(~np.isnan(px[n]) & (g.random(300) < 0.5)):
+            x = round(px[n, t] / 3, 1)
+            crossed.setdefault(n, {})[int(t)] = rj.exact(x) * 3
+            px[n, t] = x * 3.0
+    plain = market(np.round(px, 1))
+    m = rj.Market(plain.sessions, plain.codes, px, [0.3] * 40, crossed)
+    names, L = list(range(40)), liq(40)
+    for held in (8, 20):
+        assert rj.signal(rule, m, names, 280, L, held) == brute(rule, m, names, 280, L, held)
+        assert rj.signal(rule, m, names, 280, L, held) == rj.signal(rule, plain, names, 280, L, held)   # the same prices
+
+
+def test_k10_one_price_from_two_codes_does_not_move_the_30_name_cutoff():
+    """ChatGPT on 986b85e3: 6.6 and 2.2 x 3 are one price; B6 dropped another name of 151."""
+    px = np.full((151, 300), 6.6)
+    px[:, 0:29] = 6.0                                                    # B1: every name rose from 6.0 to 6.6, once
+    px[0, 100:] = 6.6
+    plain = market(px)
+    odd = px.copy()
+    odd[0, 100:200] = 2.2 * 3.0
+    held = rj.Market(plain.sessions, plain.codes, odd, [0.3] * 151, {0: {t: F("6.6") for t in range(100, 200)}})
+    names, L = list(range(151)), liq(151)
+    assert 2.2 * 3.0 != 6.6
+    for rule in ("B1", "B6"):
+        assert rj.signal(rule, held, names, 280, L, 30) == rj.signal(rule, plain, names, 280, L, 30) == brute(rule, held, names, 280, L, 30)
+
+
+def test_k10_the_sign_of_b1_is_exact():
+    px = np.full((1, 300), 3.3)
+    px[0, 259] = 1.1 * 3.0
+    m = rj.Market(market(px).sessions, ["ZQ000.US"], px, [0.3], {0: {259: F("3.3")}})
+    assert px[0, 259] > px[0, 28] and m.compare(0, 259, 28) == 0 and m.compare(0, 28, 259) == 0
+    assert market(px).compare(0, 259, 28) == 1
+
+
+def test_k10_two_exits_from_two_venues():
+    """Design, section 8, item 4: the haircut belongs to the exit, not to the security."""
+    px = np.full((2, 200), 10.0)
+    px[0, 50:70] = px[0, 120:140] = px[1, 120:140] = NAN
+    s = market(px)
+    m = rj.Market(s.sessions, s.codes, px, [0.55, 0.55], None, {0: [(0, 0.3), (100, 0.55)]})
+    v = m.mark(np.array([0, 1]), 0, 200, "D1")
+    assert v[0, 58] == 10.0 and v[0, 59] == pytest.approx(7.0) and v[0, 69] == pytest.approx(7.0) and v[0, 70] == 10.0
+    assert v[0, 129] == pytest.approx(4.5) and v[1, 129] == pytest.approx(4.5)
+    later = rj.Market(s.sessions, s.codes, px, [0.55, 0.55], None, {0: [(100, 0.3)]})
+    assert later.mark(np.array([0]), 59, 60, "D1")[0, 0] == pytest.approx(4.5)      # before the first known venue: the list's
+    assert later.mark(np.array([0]), 129, 130, "D1")[0, 0] == pytest.approx(7.0)
+    for bad in ({0: [(9, 0.3), (3, 0.5)]}, {0: [(3, 1.5)]}, {7: [(3, 0.5)]}):
+        with pytest.raises(rj.Stop):
+            rj.Market(s.sessions, s.codes, px, [0.55, 0.55], None, bad)
+
+
+def test_k5_a_rebalance_that_moves_nothing_is_not_executed():
+    m = market(np.full((2, 60), 10.0))
+    b = rj.simulate(m, {5: [0, 1], 20: [0, 1], 30: [0]}, np.zeros(60), 0, 59, 0.0, "D1")
+    assert (b.trades, b.executed) == (3, 2) and b.turnover == pytest.approx(2.0) and b.notional_items == [1.0, 0.0, 1.0]
+
+
+def test_k10_a_flat_day_across_codes_is_not_a_rise():
+    """ChatGPT on 986b85e3: 1.1 x 3 reads 3.3000000000000003 and turned a flat day into an up day in B6."""
+    px = np.full((1, 300), 3.3)
+    odd = {k: F("3.3") for k in range(60, 200, 7)}
+    for k in odd:
+        px[0, k] = 1.1 * 3.0
+    plain = market(px)
+    held = rj.Market(plain.sessions, plain.codes, px, [0.3], {0: odd})
+    p = held.last[0, 28:260]
+    assert rj.up_and_down(plain, 0, p, 28) == (20, 20) and rj.up_and_down(held, 0, p, 28) == (0, 0)
+    px[0, 100] = 3.4                                                    # a real move stays one
+    held = rj.Market(plain.sessions, plain.codes, px, [0.3], {0: odd})
+    assert rj.up_and_down(held, 0, held.last[0, 28:260], 28) == (1, 1)

@@ -6,6 +6,7 @@ E5 duplicate components     E6 the scenarios           E7 the ranking           
 """
 from __future__ import annotations
 
+import datetime as dt
 import hashlib
 import itertools
 import json
@@ -313,15 +314,27 @@ sys.path.insert(0, str(ROOT / "tests"))
 import test_research_volume as tv  # noqa: E402
 
 
-IDENTITY_BOUND = json.dumps({"reconcile": {"snapshot_at": "2026-12-18 05:48:00", "report_sha256": "r" * 64}, "notices": {"n": 0}})
+def reconciliation(list_id, **stock):
+    """A reconciliation as research_reconcile stores it: its report cut to what blocks_of and study X read."""
+    row = dict({"unreadable": 1, "failed": 0, "other": 0, "not_read": 0, "ok_empty": 0}, **stock)
+    clean = {k: 0 for k in rv.rr.INTEGRITY_BLOCKING}
+    rep = {"list_id": list_id, "coverage": {"stocks": [row], "funds": dict(row, unreadable=0, failed=0, not_read=0)},
+           "integrity": [dict(clean, ok_nonempty=5, ok_fetches=5)], "identity": {"isin_groups": 3}}
+    text = json.dumps(rep, sort_keys=True)
+    return {"reconciled_at": "2026-12-18 05:49:10+00", "snapshot_at": "2026-12-18 05:48:00.000000+00", "list_id": list_id,
+            "blocks": ",".join(rv.rr.blocks_of(rep)), "report": text, "report_sha256": rv.sha_text(text)}
 
 
 class Published:
     """tv's archive after a volume run has published in it, answering study X's own queries too."""
 
-    def __init__(self, monkeypatch, tmp_path, arc=None):
+    def __init__(self, monkeypatch, tmp_path, arc=None, **stock):
         self.arc = arc or tv.world()
         self.arc.verified = None
+        self.recon = reconciliation(tv.LIST, **stock)
+        self.arc.bound = dict(self.arc.bound, notices={"n": 0, "digest": rv.sha_text("")}, reconcile={
+            "reconciled_at": self.recon["reconciled_at"], "snapshot_at": self.recon["snapshot_at"],
+            "report_sha256": self.recon["report_sha256"], "blocks": self.recon["blocks"].split(",")})
         rc, self.report = tv.run(monkeypatch, self.arc, tmp_path, "--write")
         assert rc == 0
         rows = {}
@@ -329,7 +342,7 @@ class Published:
             rows.setdefault(table, []).extend(rs)
         self.run_row, self.elig = dict(rows[rv.TABLE_RUNS][0]), [dict(r) for r in rows[rv.TABLE_ELIG]]
         self.arc.tables |= {rv.TABLE_RUNS}
-        self.changed, self.details, self.bound = {}, 0, IDENTITY_BOUND
+        self.changed, self.details = {}, 0
 
     def query(self, sql):
         if f".{rv.TABLE_RUNS}` AS r" in sql:
@@ -338,8 +351,10 @@ class Published:
             return [{k: r[k] for k in rv.ELIG_FIELDS} for r in self.elig]
         if "SELECT r.bound, r.report_sha256, r.config_sha256" in sql:
             t, b = rv.bind_inputs(self.arc.query, "p", "d", self.arc.present)
-            return [{"bound": self.bound, "report_sha256": b["identity"]["report_sha256"], "config_sha256": "c" * 64,
-                     "registry_sha256": "g" * 64, "script_version": "1.0.3"}]
+            return [{"bound": json.dumps(self.arc.bound), "report_sha256": b["identity"]["report_sha256"],
+                     "config_sha256": rv.ri.CONFIG_SHA256, "registry_sha256": "g" * 64, "script_version": "1.0.3"}]
+        if f".{rv.rr.TABLE_RECON}` AS rc" in sql:
+            return [dict(self.recon)] if self.recon and f"'{self.recon['report_sha256']}'" in sql else []
         if "ARRAY<STRUCT<f DATE, security_id STRING>>" in sql:
             self.details += 1
             out = []
@@ -357,7 +372,7 @@ class Published:
 
     def gather(self, forms=tv.FORMS):
         t, bound = rv.bind_inputs(self.query, "p", "d", self.arc.present)
-        return rx.gather(t, bound, self.query, forms_override=forms)
+        return rx.gather(t, bound, self.query, self.arc.present, forms_override=forms)
 
 
 def test_e9_the_memberships_of_a_whole_archive(monkeypatch, tmp_path):
@@ -435,7 +450,7 @@ def rebind(row, key, change):
     ("identity_report", "input changed since the volume publication: identity"), ("version", "a version study X does not rest on"),
     ("verified", "other conventions"), ("duplicates", "other conventions"), ("receipts", "as published: raw_receipts"),
     ("coverage", "as published: coverage_sha256"), ("episodes", "as published: episodes_sha256"),
-    ("incomplete", "is not complete"), ("none", "no complete volume"), ("provenance", "what it was bound to")])
+    ("incomplete", "is not complete"), ("none", "no complete volume")])
 def test_e9_a_changed_publication_counts_nothing(monkeypatch, tmp_path, fault, words):
     p = Published(monkeypatch, tmp_path)
     r = p.run_row
@@ -459,8 +474,6 @@ def test_e9_a_changed_publication_counts_nothing(monkeypatch, tmp_path, fault, w
         p.elig.pop()
     elif fault == "none":
         p.run_row = None
-    elif fault == "provenance":
-        p.bound = json.dumps({"notices": {}})
     elif fault in ("input", "other_inputs", "identity_report"):
         rebind(r, "bound", {"input": lambda b: b["accepted_bars"].update(n=8), "other_inputs": lambda b: b.pop("names"),
                             "identity_report": lambda b: b["identity"].update(report_sha256="0" * 64)}[fault])
@@ -472,6 +485,60 @@ def test_e9_a_changed_publication_counts_nothing(monkeypatch, tmp_path, fault, w
     with pytest.raises((rx.Stop, rv.Stop)) as e:
         p.gather()
     assert words in str(e.value), str(e.value)
+
+
+@pytest.mark.parametrize("fault, words", [
+    ("arbitrary", "not stored once"), ("none", "not stored once"), ("text", "does not match its SHA-256"), ("integrity", "open items"),
+    ("unread", "open items"), ("blocks", "open items are not those"), ("date", "date or open items"), ("list", "another names list"),
+    ("notice", "identity notices"), ("notice_digest", "identity notices"), ("notice_table", "identity notices"), ("bound", "volume run saw")])
+def test_e9_the_reconciliation_is_verified_not_repeated(monkeypatch, tmp_path, fault, words):
+    """ChatGPT on 986b85e3: a binding with an open integrity item, or any non-empty object, still gave a report."""
+    p = Published(monkeypatch, tmp_path, **{"integrity": {"ok_empty": 1}, "unread": {"not_read": 2}}.get(fault, {}))
+    was = p.arc.bound
+    if fault == "text":
+        p.recon["report"] += " "
+    elif fault == "none":
+        p.recon = None
+    elif fault == "blocks":
+        was["reconcile"]["blocks"] = []
+    elif fault == "date":
+        p.recon["snapshot_at"] = "2026-12-19 05:48:00.000000+00"
+    elif fault == "list":
+        p.recon["list_id"] = "rl-20200101T000000Z-00000000"
+    elif fault == "arbitrary":
+        was["reconcile"] = {"report_sha256": "7" * 64, "anything": "ZQSECRET"}
+    elif fault in ("notice", "notice_digest"):
+        was["notices"] = {"notice": {"n": 1, "digest": rv.sha_text("")}, "notice_digest": {"n": 0, "digest": "0" * 64}}[fault]
+    elif fault == "notice_table":
+        p.arc.tables |= {rv.ri.TABLE_NOTICES}
+    if fault != "bound":                                    # the volume run saw the same faulty binding
+        text = rv.sha_text(json.dumps(was))
+        rebind(p.run_row, "bound", lambda b: b["identity"].update(bound_sha256=text))
+    else:
+        real = p.query
+        monkeypatch.setattr(p, "query", lambda sql: [dict(r, bound=r["bound"] + " ") for r in real(sql)]
+                            if "SELECT r.bound, r.report_sha256, r.config_sha256" in sql else real(sql))
+    with pytest.raises(rx.Stop) as e:
+        p.gather()
+    assert words in str(e.value), str(e.value)
+
+
+def test_e9_the_report_carries_only_named_fields(monkeypatch, tmp_path):
+    p = Published(monkeypatch, tmp_path)
+    p.arc.bound["reconcile"]["anything"] = "ZQSECRET"
+    rebind(p.run_row, "bound", lambda b: b["identity"].update(bound_sha256=rv.sha_text(json.dumps(p.arc.bound))))
+    got = rx.count_report(p.gather(), seats=2)["bound"]
+    assert "ZQ" not in json.dumps(got) and set(got["reconcile"]) == {"reconciled_at", "snapshot_at", "report_sha256", "blocks",
+                                                                     "stock_codes_unreadable_or_failed"}
+    assert got["reconcile"]["blocks"] == ["unreadable_or_failed", "isin_groups_unlinked"] and got["reconcile"]["stock_codes_unreadable_or_failed"] == 1
+
+
+def test_e9_a_late_first_day_cannot_hide_an_event():
+    """ChatGPT on 986b85e3: the detail is asked from the 63-session window's own start."""
+    e = rx.Event("ZQ1.US", "2015-02-10", F(2), rx.APPLIED, True)
+    assert rx.touching({"ZQ1.US": [e]}, ["ZQ1.US"], "2015-01-02", "2015-03-31") == ([e], True)
+    src = (ROOT / "scripts" / "research_exploratory.py").read_text(encoding="utf-8")
+    assert src.count("touching(events, c[\"codes\"], first_of[f], f)") == 1
 
 
 def test_e9_a_swapped_quarantine_is_seen(monkeypatch, tmp_path):
@@ -501,11 +568,21 @@ def test_e9_an_absent_coverage_row_is_not_an_incomplete_list(monkeypatch, tmp_pa
 
     monkeypatch.setattr(rx, "reproduce", without)
     with pytest.raises(rx.Stop) as e:
-        rx.gather(t, bound, q.query, forms_override=tv.FORMS)
+        rx.gather(t, bound, q.query, q.arc.present, forms_override=tv.FORMS)
     assert "no coverage record" in str(e.value)
 
 
-@pytest.mark.parametrize("change", [{"n_valid": 48}, {"n_valid": 64}, {"first_d": "2001-01-02"}, {"first_d": None}, {"upto": 252}, {"upto": None}])
+def _day(back):
+    """The session `back` places before the first formation in tv's calendar."""
+    days = [d for d in tv.SESSIONS if d <= tv.FORMS[0]]
+    return days[-1 - back]
+
+
+SATURDAY = {"first_d": str(dt.date.fromisoformat(_day(5)) + dt.timedelta(days=(5 - dt.date.fromisoformat(_day(5)).weekday())))}
+LATE_START = {"n_valid": 63, "first_d": _day(31)}     # ChatGPT on 986b85e3: 63 observations in 32 sessions hid an event
+
+
+@pytest.mark.parametrize("change", [{"n_valid": 48}, {"n_valid": 64}, {"first_d": "2001-01-02"}, {"first_d": None}, {"upto": 252}, {"upto": None}, {"upto": 10 ** 6}, SATURDAY, LATE_START])
 def test_e9_a_candidate_without_detail_is_checked_too(monkeypatch, tmp_path, change):
     p = Published(monkeypatch, tmp_path)
     real = rx.reproduce

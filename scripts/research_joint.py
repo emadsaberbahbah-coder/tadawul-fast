@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_joint.py - the joint run of the research registry: the arithmetic (stage 1 of the build).
 
-VERSION 0.2.0 (2026-12-22)
+VERSION 0.3.0 (2026-12-22)
 
 WHY
 Owner, 22 Dec 2026 02:16 and 02:19 Riyadh: apply the rules to the past data as well and compare; look for the weakest
@@ -18,7 +18,9 @@ and the Return gate. It reads no archive, writes nothing and has no command line
 THE ARRAYS (Market)
   px[s, t]      the return price of security s on session t where it has a valid observation (a close and a volume
                 above zero), else NaN. Sessions are SPY's stored dates.
-  haircut[s]    D1's haircut of the security (0.30 or 0.55; J6)
+  haircut[s]    D1's haircut of the security (0.30 or 0.55; J6) by the names list's venue
+  venues        optional: a security's verified venues by date; an exit takes the haircut of the one in force on its
+                last valid session, so two exits of one security can have two (0.3.0)
   crossed       optional: for a security whose history crosses codes, the exact price of each session that a second
                 code gave, as the exact product of its stored decimal and its bridge (J16; 0.2.0)
 Everything else is derived: the last valid price carried forward, and the count of consecutive sessions without one.
@@ -30,7 +32,8 @@ CONVENTIONS ADDED HERE
   J15  The bootstrap draws one matrix of uniforms and one of start months for all draws, in that order, from one PCG64
        generator (INDEX_SHA256 pins the 49,999 x 263 result, little-endian int32 in C order); a month opens a new block when it is the first or its uniform is under 1/6; blocks wrap.
   J17  B6's valid days are the sessions of its window with a valid observation; a price carried over a session the
-       name did not trade is neither an up day, a down day nor a valid day.
+       name did not trade is neither an up day, a down day nor a valid day. The direction of a day and the sign of
+       B1 are exact, also between two codes (0.3.0).
   J16  A ranking is decided on float64 values, each with a bound on its rounding error; names whose intervals overlap
        are put in order by exact fractions, ties included, so the order equals the exact one everywhere (J8 as ruled by
        ChatGPT on 22 Dec 2026) without 100 million exact divisions. The bounds: a ratio of two prices less one is off
@@ -47,10 +50,11 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 Date = _dt.date
 U = 2.0 ** -53
+EXECUTED_TOLERANCE = 1e-12          # C6: a rebalance at or below this share of wealth is reported as not executed
 SCENARIOS = ("D0", "D1", "D2")
 RETURN_RULES = ("A2", "A4", "B1", "B2", "B3", "B5", "B6")      # the bootstrap's columns, in this order
 STOCK_RULES = ("B1", "B2", "B3", "B4", "B5", "B6", "B7")
@@ -67,7 +71,10 @@ class Stop(RuntimeError):
 # --------------------------------------------------------------------- the market
 class Market:
     def __init__(self, sessions: Sequence[Date], codes: Sequence[str], px: np.ndarray, haircut: Sequence[float],
-                 crossed: Optional[Dict[int, Dict[int, Fraction]]] = None):
+                 crossed: Optional[Dict[int, Dict[int, Fraction]]] = None,
+                 venues: Optional[Dict[int, List[Tuple[int, float]]]] = None):
+        """haircut: one a row, by the names list's venue. venues: a row's verified venues as (from this session on, the
+        haircut), in session order; an exit takes the one in force on its last valid session."""
         px = np.asarray(px, dtype=np.float64)
         if px.shape != (len(codes), len(sessions)):
             raise Stop("the price array does not match the names and the sessions")
@@ -87,6 +94,10 @@ class Market:
         last = np.maximum.accumulate(np.where(np.isfinite(px), clock, np.int32(-1)), axis=1)
         self.last = np.where(last >= 0, np.take_along_axis(px, np.maximum(last, 0), axis=1), np.nan)   # last valid price
         self.gap = np.where(last >= 0, clock - last, np.int32(t + 1)).astype(np.int32)                 # 0: valid today
+        self.venues = venues or {}
+        for r, known in self.venues.items():
+            if not 0 <= r < n or [s for s, _ in known] != sorted({s for s, _ in known}) or not all(0 <= h <= 1 for _, h in known):
+                raise Stop("a venue is out of order or its haircut is not a share")
         self.crossed = crossed or {}
         for r, prices in self.crossed.items():
             for k, x in prices.items():
@@ -102,19 +113,35 @@ class Market:
                 return x
         return exact(self.last[row, t])
 
+    def compare(self, row: int, a: int, b: int) -> int:
+        """1, 0 or -1: whether the last price on session a is above, equal to or below that on session b, exactly."""
+        if row in self.crossed:
+            x, y = self.exact_last(row, a), self.exact_last(row, b)
+        else:
+            x, y = self.last[row, a], self.last[row, b]             # two stored numbers compare as they are
+        return int(x > y) - int(x < y)
+
+    def cut(self, rows: np.ndarray, t0: int, t1: int) -> np.ndarray:
+        """D1's haircut of each row at each close: of the venue known at its exit, the last valid session before it.
+        One security can leave twice, from two venues (design, section 8, item 4)."""
+        out = np.repeat(self.haircut[rows][:, None], t1 - t0, axis=1)
+        for i, r in enumerate(rows):
+            known = self.venues.get(int(r))
+            if known:
+                exit_at = np.arange(t0, t1) - self.gap[r, t0:t1]
+                k = np.searchsorted([s for s, _ in known], exit_at, side="right") - 1
+                out[i] = np.where(k >= 0, np.array([h for _, h in known])[np.maximum(k, 0)], out[i])
+        return out
+
     def mark(self, rows: np.ndarray, t0: int, t1: int, scenario: str) -> np.ndarray:
         """The value of one unit of each row at the closes t0..t1-1: the last valid price, or the scenario's mark from
         the tenth session without one (J4, J5). A later valid price restores the name by itself."""
         g, p = self.gap[rows, t0:t1], self.last[rows, t0:t1]
-        if scenario == "D0":
-            cut = np.zeros(len(rows))
-        elif scenario == "D1":
-            cut = self.haircut[rows]
-        elif scenario == "D2":
-            cut = np.ones(len(rows))
-        else:
+        if scenario not in ("D0", "D1", "D2"):
             raise Stop("unknown scenario")
-        return np.where(g >= PROVISIONAL, p * (1.0 - cut[:, None]), p)
+        if scenario == "D0" or not (g >= PROVISIONAL).any():
+            return p
+        return np.where(g >= PROVISIONAL, p * (1.0 - self.cut(rows, t0, t1)) if scenario == "D1" else p * 0.0, p)
 
 
 # --------------------------------------------------------------------- exact values and rankings (J8, J16)
@@ -196,13 +223,24 @@ def signal(rule: str, m: Market, names: Sequence[int], f: int, liquidity: Dict[i
         score = {}
         for n in fifth:
             p = last[n, f - 252:f - 21 + 1]
-            up, down = int((p[1:] > p[:-1]).sum()), int((p[1:] < p[:-1]).sum())
-            s = 1 if v1[n] > 0 else -1 if v1[n] < 0 else 0
+            up, down = up_and_down(m, n, p, f - 252)
+            s = m.compare(n, f - 21, f - 252)
             days = int((m.gap[n, f - 251:f - 21 + 1] == 0).sum())           # J17: a carried session is not a valid day
             score[n] = Fraction(s * (down - up), days) if days else Fraction(0)
         place = {n: i for i, n in enumerate(fifth)}               # B1's own order: its score, dollar volume, the code
         return sorted(fifth, key=lambda n: (score[n], place[n]))[:held]
     raise Stop("unknown stock rule")
+
+
+def up_and_down(m: Market, row: int, p: np.ndarray, t0: int) -> Tuple[int, int]:
+    """How many sessions close above and below the one before. Stored prices compare exactly as float64; where a second
+    code gave a price, two values that rounding cannot tell apart are compared by their exact products (ChatGPT, on
+    986b85e3: a flat day read as a rise)."""
+    d = np.sign(p[1:] - p[:-1]).astype(np.int8)
+    if row in m.crossed:
+        for i in np.flatnonzero(np.abs(p[1:] - p[:-1]) <= 16 * U * p[1:]):
+            d[i] = m.compare(row, t0 + int(i) + 1, t0 + int(i))
+    return int((d > 0).sum()), int((d < 0).sum())
 
 
 def variance(p: Sequence[Any]) -> Fraction:
@@ -219,13 +257,21 @@ class Book:
 
     def __init__(self) -> None:
         self.wealth: np.ndarray = np.zeros(0)
-        self.cost = self.notional = 0.0
+        self.cost_items: List[float] = []        # C6: summed with math.fsum, as track A does
+        self.notional_items: List[float] = []
+        self.turnover_items: List[float] = []    # the notional of each trade over the wealth before it
+        self.weight_items: Dict[str, List[float]] = {"locked": [], "unfilled": [], "exposed": []}
         self.unfilled = self.locked_sales = self.provisional = self.restored = self.final = 0
         self.open_provisional = 0
-        self.turnover = 0.0                      # the notional of each trade over the wealth before it, summed
-        self.trades = self.exposed = 0           # scheduled trades; provisional holdings counted at each of them
-        self.exposed_weight = 0.0                # their value at the last price over all wealth at last prices, summed
-        self.locked_weight = self.unfilled_weight = 0.0
+        self.trades = self.executed = 0          # scheduled trades; those above 1e-12 of the wealth before them (C6)
+        self.exposed = 0                         # provisional holdings, counted at each scheduled trade
+
+    cost = property(lambda self: math.fsum(self.cost_items))
+    notional = property(lambda self: math.fsum(self.notional_items))
+    turnover = property(lambda self: math.fsum(self.turnover_items))
+    locked_weight = property(lambda self: math.fsum(self.weight_items["locked"]))
+    unfilled_weight = property(lambda self: math.fsum(self.weight_items["unfilled"]))
+    exposed_weight = property(lambda self: math.fsum(self.weight_items["exposed"]))   # at last prices, over all wealth there
 
 
 def simulate(m: Market, picks: Dict[int, Sequence[int]], bill: np.ndarray, start: int, end: int, rate: float,
@@ -295,7 +341,7 @@ def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], w
     prov = [r for r in units if m.gap[r, t] >= PROVISIONAL]
     if prov:
         b.exposed += len(prov)
-        b.exposed_weight += math.fsum(at_last[r] for r in prov) / (cash + math.fsum(at_last.values()))
+        b.weight_items["exposed"].append(math.fsum(at_last[r] for r in prov) / math.fsum([cash, *at_last.values()]))
     target = {r: avail / len(chosen) for r in chosen} if chosen else {}
     funded = avail > 0                                            # with nothing to spend no purchase exists
     new: Dict[int, float] = {}
@@ -306,18 +352,19 @@ def _trade(m: Market, b: Book, chosen: Sequence[int], units: Dict[int, float], w
             continue
         if m.gap[r, t] > 0:
             b.unfilled += 1
-            b.unfilled_weight += v / total if total > 0 else 0.0
+            b.weight_items["unfilled"].append(v / total if total > 0 else 0.0)
             continue
         new[r] = v
     for r in locked:
         if r not in target:
             b.locked_sales += 1
-            b.locked_weight += value[r] / total if total > 0 else 0.0
+            b.weight_items["locked"].append(value[r] / total if total > 0 else 0.0)
     moved = math.fsum(abs(new.get(r, 0.0) - (value[r] if r in free else 0.0)) for r in sorted(set(new) | set(free)))
     cost = rate * moved
-    b.cost += cost
-    b.notional += moved
-    b.turnover += moved / total if total > 0 else 0.0
+    b.cost_items.append(cost)
+    b.notional_items.append(moved)
+    b.turnover_items.append(moved / total if total > 0 else 0.0)
+    b.executed += int(b.turnover_items[-1] > EXECUTED_TOLERANCE)
     keep = 1.0 - cost / avail if avail > 0 else 1.0               # C1: the traded book and the bills pay it pro rata
     # The bills get the shares nobody took, counted and not subtracted: a difference of rounded amounts left 1e-16 of
     # cash, of either sign, in a book that had invested everything (ChatGPT's review of b8bdc189).

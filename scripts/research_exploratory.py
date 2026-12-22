@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/research_exploratory.py - study X: the registered stock rules on an explicit proxy universe.
 
-VERSION 0.3.0 (2026-12-22): stages A and B of the build - the event states, the memberships, the gathering at one
+VERSION 0.4.0 (2026-12-22): stages A and B of the build - the event states, the memberships, the gathering at one
 instant and the count report.
 
 WHY
@@ -41,7 +41,7 @@ import numpy as np
 
 import research_volume as rv   # same folder: the split rows, the candidates, the duplicate screen
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 CONFIG_PATH = Path(__file__).resolve().parents[1] / "config" / "research_exploratory_v1.json"
 CONFIG_SHA256 = "3af5e98859e72de2375e9cdb747eed5a2c6cf0fc5751c01a1eb11a997da3df3a"   # 1.0.0, literal
@@ -239,10 +239,12 @@ class Candidate:
         return self.value(lambda e: e.ratio > 1), self.value(lambda e: e.ratio < 1)
 
 
-def touching(events: Dict[str, List[Event]], codes: Sequence[str], first_day: str, formation: str
+def touching(events: Dict[str, List[Event]], codes: Sequence[str], window_start: str, formation: str
              ) -> Tuple[List[Event], bool]:
-    """The events of a window's codes dated after its first observation, and whether the window needs its detail."""
-    got = [e for c in sorted(codes) for e in events.get(c, []) if e.date > first_day]
+    """The events of a window's codes dated after its first session, and whether the window needs its detail. The first
+    session is the calendar's, not the candidate's own first observation: one session too many is only read, one too
+    few would hide an event (ChatGPT, on 986b85e3)."""
+    got = [e for c in sorted(codes) for e in events.get(c, []) if e.date > window_start]
     return got, bool(got) and (len(codes) > 1 or any(e.date <= formation for e in got))
 
 
@@ -410,6 +412,49 @@ FROM form JOIN pick ON pick.security_id = form.security_id AND pick.k BETWEEN fo
 ORDER BY f, security_id, date"""
 
 
+def sql_reconcile_row(t: Any, report_sha: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{64}", report_sha):
+        raise Stop("the reconcile publication's digest cannot be asked for")
+    return (f"SELECT CAST(rc.reconciled_at AS STRING) AS reconciled_at, "
+            f"FORMAT_TIMESTAMP('%Y-%m-%d %H:%M:%E6S+00', rc.snapshot_at, 'UTC') AS snapshot_at, rc.list_id, rc.blocks, rc.report, "
+            f"rc.report_sha256 FROM {t.ref(rv.rr.TABLE_RECON, 'rc')} WHERE rc.report_sha256 = '{report_sha}'")
+
+
+def provenance_of(t: Any, bound: Dict[str, Any], own: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]],
+                  present: Callable[[str], bool]) -> Dict[str, Any]:
+    """What the identity publication rests on, verified and cut to the fields a report may carry (ChatGPT, on 986b85e3):
+    its bound text is the one the volume run saw; its reconciliation is the stored one, of the same names list, with
+    its report's digest and its own open items; no name is unread and no integrity item is open - the names the
+    provider could not give are counted; its notices are none, as identity 1.0.x knows none, and none exist now."""
+    if rv.sha_text(str(own["bound"])) != str(bound["identity"].get("bound_sha256")):
+        raise Stop("the identity publication's bound inputs are not those the volume run saw")
+    was = json.loads(own["bound"])
+    rec, note = was.get("reconcile") or {}, was.get("notices") or {}
+    got = query(sql_reconcile_row(t, str(rec.get("report_sha256") or "")))
+    if len(got) != 1:
+        raise Stop("the identity publication's reconciliation is not stored once")
+    row = got[0]
+    if rv.sha_text(str(row.get("report") or "")) != rec["report_sha256"]:
+        raise Stop("the reconciliation's report does not match its SHA-256")
+    rep = json.loads(row["report"])
+    blocks = [b for b in str(row.get("blocks") or "").split(",") if b]
+    if (row.get("reconciled_at"), row.get("snapshot_at"), blocks) != (rec.get("reconciled_at"), rec.get("snapshot_at"), rec.get("blocks")) \
+            or rv.rr.blocks_of(rep) != blocks:
+        raise Stop("the reconciliation's date or open items are not those the identity publication carries")
+    if {str(was.get("list_id")), str(row.get("list_id")), str(rep.get("list_id"))} != {str(bound["list_id"])}:
+        raise Stop("the reconciliation is about another names list")
+    if set(blocks) - {"unreadable_or_failed", "isin_groups_unlinked"}:       # the groups are what the identity run settles
+        raise Stop("the reconciliation has open items that study X does not accept: " + ", ".join(blocks))
+    if {k: was.get(k) for k in ("accepted_bars", "calendar")} != {k: bound[k] for k in ("accepted_bars", "calendar")}:
+        raise Stop("the identity publication rests on other bars or another calendar")
+    if (note.get("n"), note.get("digest")) != (0, rv.sha_text("")) or present(rv.ri.TABLE_NOTICES):
+        raise Stop("there are identity notices, which this version cannot verify")
+    cov = rep["coverage"]["stocks"]
+    return {"reconcile": {"reconciled_at": str(row["reconciled_at"]), "snapshot_at": str(row["snapshot_at"]), "report_sha256": rec["report_sha256"],
+                          "blocks": blocks, "stock_codes_unreadable_or_failed": sum(int(c[k]) for c in cov for k in ("unreadable", "failed", "other"))},
+            "notices": {"n": 0, "digest": note["digest"]}, "identity_bound_sha256": rv.sha_text(str(own["bound"]))}
+
+
 VOLUME_FROM = (1, 2, 2)        # the first research_volume whose report binds the identity mappings
 
 
@@ -483,9 +528,10 @@ class World(NamedTuple):
     bound: Dict[str, Any]                           # what the report carries: runs, digests, provenance
 
 
-def gather(t: Any, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]],
+def gather(t: Any, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, Any]]], present: Callable[[str], bool],
            forms_override: Optional[Sequence[str]] = None) -> World:
     """Everything the memberships need, read at the bound snapshot and checked against the volume publication.
+    present: whether a table exists, as research_volume.bind_inputs takes it.
     forms_override is for tests on short synthetic archives only."""
     load_config()
     verified, verified_sha = rv.load_verified()
@@ -496,9 +542,10 @@ def gather(t: Any, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, 
     report = publication(row, bound, verified_sha, rv.check_duplicates())
     run, list_id = bound["identity"]["run"], bound["list_id"]
     own = query(sql_identity_bound(t, run))
-    if len(own) != 1 or str(own[0]["report_sha256"]) != str(bound["identity"]["report_sha256"]) \
-            or not json.loads(own[0]["bound"]).get("reconcile"):
-        raise Stop("the identity publication does not show what it was bound to")
+    if len(own) != 1 or (str(own[0]["report_sha256"]), str(own[0]["config_sha256"])) != \
+            (str(bound["identity"]["report_sha256"]), str(bound["identity"]["config_sha256"])):
+        raise Stop("the identity publication is not the one the volume run saw")
+    rests = provenance_of(t, bound, own[0], query, present)
     res = reproduce(t, bound, query, row, report, verified, forms_override)
     forms, cands, coverage = res["forms"], res["candidates"], res["coverage"]
     events, unresolved = states(res["split_rows"], coverage)
@@ -514,8 +561,9 @@ def gather(t: Any, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, 
             sid = c["security_id"]
             if any(x not in coverage for x in c["codes"]):
                 raise Stop("a candidate's code has no coverage record")          # absent is not incomplete
-            if c["first_d"] is None or not first_of[f] <= c["first_d"] <= f or c["upto"] is None or c["upto"] < rv.MIN_BARS \
-                    or not rv.MIN_TRADED <= c["n_valid"] <= rv.WINDOW or c["n_valid"] > c["upto"]:
+            k = pos.get(c["first_d"])                                              # a session of the bound calendar
+            if k is None or not first_of[f] <= c["first_d"] <= f or c["upto"] is None or not rv.MIN_BARS <= c["upto"] <= pos[f] + 1 \
+                    or not rv.MIN_TRADED <= c["n_valid"] <= min(c["upto"], pos[f] - k + 1):
                 raise Stop("a candidate row does not meet the eligibility it stands for")
             if sid in res["quarantined_ids"]:
                 why[(f, sid)] = "identity"
@@ -523,7 +571,7 @@ def gather(t: Any, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, 
                 why[(f, sid)] = "unresolved_code"
             else:
                 able[f].add(sid)
-                ev, detail = touching(events, c["codes"], c["first_d"], f)
+                ev, detail = touching(events, c["codes"], first_of[f], f)
                 if ev:
                     touch[(f, sid)] = ev
                     if detail:
@@ -580,24 +628,24 @@ def gather(t: Any, bound: Dict[str, Any], query: Callable[[str], List[Dict[str, 
                 left[key] = {r: sum(1 for s in here if why.get((f, s)) == r) for r in ("identity", "unresolved_code")}
                 left[key]["duplicate"] = sum(1 for c in can if c.sid in comp.out)
                 comps[key] = comp.counts
-    ident = json.loads(own[0]["bound"])
     provenance = {"snapshot_at": bound["snapshot_at"], "volume_run": str(row["volume_run"]), "volume_report_sha256": str(row["report_sha256"]),
                   "volume_script_version": str(row["script_version"]), "eligibility_sha256": str(row["eligibility_sha256"]),
                   "splits_sha256": str(row["splits_sha256"]), "dup_pairs_sha256": str(row["dup_pairs_sha256"]),
                   "identity_run": run, "identity_report_sha256": str(own[0]["report_sha256"]),
-                  "identity_config_sha256": str(own[0]["config_sha256"]), "identity_bound_sha256": rv.sha_text(str(own[0]["bound"])),
-                  "reconcile": ident["reconcile"], "episodes_sha256": res["episodes_digest"], "coverage_sha256": res["coverage_digest"],
+                  "identity_config_sha256": str(own[0]["config_sha256"]), **rests,
+                  "episodes_sha256": res["episodes_digest"], "coverage_sha256": res["coverage_digest"],
                   "raw_receipts": res["raw_receipts"], "accepted_bars": bound["accepted_bars"], "calendar": bound["calendar"],
                   "split_outcomes": bound["split_outcomes"], "list_id": list_id, "verified_sha256": verified_sha}
     return World(forms, res["sessions"], pools, left, comps, events, unresolved, res["episodes"], provenance)
 
 
 # --------------------------------------------------------------------- the count report
-def count_report(w: World, seats: int = SEATS) -> Dict[str, Any]:
+def count_report(w: World, seats: int = SEATS, keep: Optional[Dict[Tuple[str, str, str], List[str]]] = None) -> Dict[str, Any]:
     """Counts only, no symbol: for each formation and universe the candidates, those left out and why, the names
     definitely in, definitely out and sensitive, and how many seats of the proxy each other scenario gives to
     another name. selection_sha256 binds what the run will select from: for every formation, universe and scenario,
-    each member's security, canonical code and exact liquidity, which decides the ties (ChatGPT, on 9013ed23)."""
+    each member's security, canonical code and exact liquidity, which decides the ties (ChatGPT, on 9013ed23).
+    keep, when given, receives those memberships, so that what is measured is what was counted and bound."""
     rows = []
     bind = hashlib.sha256()
     if set(w.pools) != {(f, u) for f in w.forms for u in rv.UNIVERSES} or len(w.pools) != len(w.forms) * len(rv.UNIVERSES):
@@ -610,6 +658,8 @@ def count_report(w: World, seats: int = SEATS) -> Dict[str, Any]:
             for sc in SCENARIOS:
                 got = pool.members(sc, seats)
                 sets[sc] = {c.sid for c in got}
+                if keep is not None:
+                    keep[(f, uni, sc)] = sorted(sets[sc])
                 lines = []
                 for c in got:
                     line = still.get(c.sid)

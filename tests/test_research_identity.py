@@ -756,9 +756,11 @@ def test_every_query_of_the_chain_avoids_them():
         "v_back": rv.sql_readback("p-1", "d", rv.TABLE_RUNS, "rv-20261222T000000Z-00000000", rv.RUN_FIELDS),
     }
     import research_exploratory as rx
+    import research_exploratory_run as xr
     built.update({"x_run": rx.sql_volume_run(t), "x_elig": rx.sql_eligibility(t, "rv-20261222T000000Z-00000000"),
                   "x_ident": rx.sql_identity_bound(t, run),
-                  "x_details": rx.sql_details(t, run, LIST, [("2026-10-30", "abc")])})
+                  "x_details": rx.sql_details(t, run, LIST, [("2026-10-30", "abc")]), "x_recon": rx.sql_reconcile_row(t, "0" * 64),
+                  "x_paths": xr.sql_paths(t, run, ["abc"]), "x_venues": xr.sql_venues(t, LIST)})
     assert {k: _refused(v) for k, v in built.items() if _refused(v)} == {}
 
 
