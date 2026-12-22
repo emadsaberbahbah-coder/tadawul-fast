@@ -59,6 +59,7 @@ import io
 import json
 import os
 import re
+import resource
 import sys
 import tempfile
 import time
@@ -156,6 +157,8 @@ FSDS_SCHEMA = {                                        # the documentation of th
 }
 FORM_SCHEMA = ("ACCESSION_NUMBER FILING_DATE PERIOD_OF_REPORT DATE_OF_ORIG_SUB NO_SECURITIES_OWNED NOT_SUBJECT_SEC16 FORM3_HOLDINGS_REPORTED FORM4_TRANS_REPORTED "
                "DOCUMENT_TYPE ISSUERCIK ISSUERNAME ISSUERTRADINGSYMBOL REMARKS").split()
+OF_SET = {"fsds": ("research_sec_filings", "research_sec_facts", "research_sec_lines", "research_sec_tags"), "form345": ("research_sec_symbols",),
+          "submissions": ("research_sec_accessions",)}
 NEEDED = {
     "sub.txt": ("adsh", "cik", "name", "sic", "former", "changed", "fye", "form", "period", "fy", "fp", "filed", "accepted", "instance", "nciks"),
     "tag.txt": ("tag", "version", "custom", "abstract", "datatype", "iord", "crdr", "tlabel"),
@@ -323,7 +326,23 @@ def table(z: zipfile.ZipFile, member: str, seen: Dict[str, Any]) -> Iterator[Dic
 
 
 def _int(v: str) -> Optional[int]:
-    return int(v) if re.fullmatch(r"\d{1,15}", v or "") else None
+    return int(v) if re.fullmatch(r"[0-9]{1,15}", v or "") else None
+
+
+def _count(v: str) -> int:
+    n = _int(v)
+    if n is None:
+        raise Stop("a place or a number of quarters that is no whole number")
+    return n
+
+
+def _exact(v: Any) -> int:
+    """A whole number as JSON gives it, or its digits in quotes; nothing that would have to be rounded."""
+    if type(v) is int and v >= 0:
+        return v
+    if isinstance(v, str) and _int(v) is not None:
+        return int(v)
+    raise Stop("a number that is not whole")
 
 
 def _day(v: str) -> str:
@@ -356,33 +375,34 @@ def read_fsds(z: zipfile.ZipFile, tags: Set[str], shares: Set[str], seen: Dict[s
             "filed": _day(r["filed"]), "accepted": r["accepted"], "instance": r["instance"] or None, "nciks": _int(r["nciks"])}
     own = lambda version, adsh: "own" if version == adsh else version  # noqa: E731
     printed: Dict[Tuple[str, str, int], List[List[Any]]] = {}
-    places: Set[Tuple[str, str, str]] = set()                               # the documented key of pre: one row a place, whatever its statement
+    places: Set[Tuple[str, int, int]] = set()                               # the documented key of pre: one row a place, whatever its statement
     wanted: Dict[Tuple[str, str, str], bool] = {}                           # shown by a filing: True when only by its statement of equity
     for r in table(z, "pre.txt", seen):
         adsh, stmt = r["adsh"], r["stmt"]
-        place = (adsh, r["report"], r["line"])
+        report, at = _count(r["report"]), _count(r["line"])
+        place = (adsh, report, at)
         if place in places:
             raise Stop("a line twice in one report")
         places.add(place)
         if adsh in form and (stmt in ("BS", "CF") or stmt == "EQ" and form[adsh] in ANNUAL):
-            printed.setdefault((adsh, stmt, int(r["report"])), []).append(
-                [int(r["line"]), r["tag"], own(r["version"], adsh), r["plabel"], int(r["inpth"] == "1"), int(r["negating"] == "1")])
+            printed.setdefault((adsh, stmt, report), []).append(
+                [at, r["tag"], own(r["version"], adsh), r["plabel"], int(r["inpth"] == "1"), int(r["negating"] == "1")])
             key = (adsh, r["tag"], r["version"])
             wanted[key] = stmt == "EQ" and wanted.get(key, True)
     del places
     values: Dict[Tuple[str, str, str], List[List[Any]]] = {}
-    keys: Set[Tuple[str, ...]] = set()
+    keys: Set[Tuple[Any, ...]] = set()
     for r in table(z, "num.txt", seen):
         if r["adsh"] not in form or r["coreg"]:
             continue
-        adsh, tag, version, segments, qtrs, value = r["adsh"], r["tag"], r["version"], r["segments"], int(r["qtrs"]), r["value"] or None
+        adsh, tag, version, segments, qtrs, value = r["adsh"], r["tag"], r["version"], r["segments"], _count(r["qtrs"]), r["value"] or None
         item = tag in tags and (not segments or tag in shares and STOCK_AXES.match(segments))
         equity = form[adsh] in ANNUAL and (r["uom"] == "shares" or tag in tags) and (not segments or STOCK_AXES.match(segments))
         only = wanted.get((adsh, tag, version))
         shown = only is not None and (equity or not segments and not only)
         if not item and not shown:
             continue
-        key = (adsh, tag, version, r["ddate"], r["qtrs"], r["uom"], segments)
+        key = (adsh, tag, version, r["ddate"], qtrs, r["uom"], segments)
         if key in keys:
             raise Stop("a value twice under one key")
         keys.add(key)
@@ -467,16 +487,20 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
         rows: List[Tuple[str, ...]] = []
         try:
             first = json.loads(body.pop(f"CIK{cik:010d}.json").decode("utf-8"))
-            if int(first["cik"]) != cik:
+            if _exact(first["cik"]) != cik:
                 raise Stop("under another filer's number")
             parts = first["filings"].get("files") or []
-            said = {str(x["name"]): int(x["filingCount"]) for x in parts}
+            if type(parts) is not list:
+                raise Stop("lists that are none")
+            said = {str(x["name"]): _exact(x["filingCount"]) for x in parts}
             if len(said) != len(parts):
                 raise Stop("a part named twice")
             if set(said) != set(body):
                 raise Stop("without one of its parts, or with another")
             for name, lists in [("", first["filings"]["recent"]), *((n, json.loads(b.decode("utf-8"))) for n, b in sorted(body.items()))]:
                 cols = [lists[c] for c in need]
+                if any(type(c) is not list for c in cols) or any(v is not None and type(v) is not str for c in cols for v in c):
+                    raise Stop("lists that are none")
                 if len({len(c) for c in cols}) != 1:
                     raise Stop("lists of different length")
                 if name and len(cols[0]) != said[name]:
@@ -485,6 +509,8 @@ def read_submissions(z: zipfile.ZipFile, issuers: Set[int], seen: Dict[str, Any]
             if len({r[0] for r in rows}) != len(rows):
                 raise Stop("an accession twice")
             days = [_dt.date.fromisoformat(r[1]).isoformat() for r in rows]
+            if not all(r[0] and r[3] for r in rows):
+                raise Stop("a filing without its accession or its form")
             if any(not str(r[2] or "").strip() for r, d in zip(rows, days) if r[3] in KEPT_FORMS and d >= SINCE):
                 raise Stop("a kept form without an acceptance time")
         except Stop as why:
@@ -523,8 +549,9 @@ class Store:
         return cs.query_all(self.session, self.project, self.location, sql, label="research-sec-sets")
 
     def known(self, reg_sha: str) -> Dict[Tuple[str, str], Dict[str, Any]]:
-        """(set, quarter) -> its recorded file. Each must be there once, of this registry and this parser, with as many rows in
-        every table as it says. An answer other than yes or no to "is the table there" stops the run."""
+        """(set, quarter) -> its recorded file. Each must be there once, one of the registered 143 or the bulk file, of this registry
+        and this parser, with a load of its own that is named after it, and with as many rows in the tables of its set, and of
+        that quarter, as it says. An answer other than yes or no to "is the table there" stops the run."""
         import capture_safety as cs
         if not cs.table_present(self.session, self.project, self.dataset, "research_sec_files"):
             return {}
@@ -536,23 +563,31 @@ class Store:
                 raise Stop(f"{key[0]} {key[1]} is recorded twice: reconcile it")
             if r["registry_sha256"] != reg_sha or r["parser_version"] != PARSER:
                 raise Stop(f"{key[0]} {key[1]} was recorded with another registry or parser")
+            load, kept = str(r["load_id"]), json.loads(r["kept"])
+            if key not in {*whole(), ("submissions", ONCE)}:
+                raise Stop(f"{key[0]} {key[1]} is recorded and is no file of the registry")
+            if not re.fullmatch(re.escape(f"{key[0]}-{key[1]}-{str(r['sha256'])[:12]}-") + "[0-9a-f]{8}", load) or load in {str(q["load_id"]) for q in out.values()} \
+                    or not set(kept) <= set(OF_SET[key[0]]) or not kept and key not in NO_ROWS:
+                raise Stop(f"{key[0]} {key[1]}: the record is not that of its own load")
             out[key] = r
         there: Dict[str, Dict[str, int]] = {}
         if out:
-            parts = [f"SELECT '{t}' AS t, load_id, CAST(COUNT(*) AS STRING) AS n FROM {where}{t}` GROUP BY load_id" for t in TABLES if t != "research_sec_files"]
+            parts = [f"SELECT '{t}' AS t, load_id, quarter, CAST(COUNT(*) AS STRING) AS n FROM {where}{t}` GROUP BY load_id, quarter" for t in TABLES if t != "research_sec_files"]
             for r in self._query(" UNION ALL ".join(parts)):
-                there.setdefault(str(r["load_id"]), {})[str(r["t"])] = int(r["n"])
+                there.setdefault(str(r["load_id"]), {})[f"{r['t']} {r['quarter']}"] = int(r["n"])
         for (kind, q), r in out.items():
-            if there.get(str(r["load_id"]), {}) != json.loads(r["kept"]):
+            if there.get(str(r["load_id"]), {}) != {f"{t} {q}": n for t, n in json.loads(r["kept"]).items()}:
                 raise Stop(f"{kind} {q}: the rows that are there are not those that were recorded")
         return out
 
-    def issuers(self) -> Set[int]:
-        """The issuers of the recorded files of the two quarterly sets."""
-        where = f"`{self.project}.{self.dataset}."
+    def issuers(self, loads: Sequence[str]) -> Set[int]:
+        """The issuers of the rows of these loads of the two quarterly sets, and of no other."""
+        if not loads or not all(re.fullmatch(r"[0-9a-z-]+", v) for v in loads):
+            raise Stop("a load whose name is not plain")
+        where, those = f"`{self.project}.{self.dataset}.", ", ".join(f"'{v}'" for v in sorted(loads))
         return {int(r["cik"]) for r in self._query(f"""SELECT DISTINCT CAST(cik AS STRING) AS cik FROM (
   SELECT cik, load_id FROM {where}research_sec_filings` UNION ALL SELECT cik, load_id FROM {where}research_sec_symbols`)
-WHERE load_id IN (SELECT load_id FROM {where}research_sec_files`)""")}
+WHERE load_id IN ({those})""")}
 
     def load(self, name: str, rows: List[Dict[str, Any]]) -> None:
         """The same checks with and without writing: every field is known, the required ones are there, each of its type."""
@@ -595,7 +630,12 @@ class Run:
     def __init__(self, store: Store, reg_sha: str) -> None:
         self.recorded = store.known(reg_sha)
         self.done: Dict[Tuple[str, str], str] = {key: str(r["sha256"]) for key, r in self.recorded.items() if key[0] != "submissions"}
-        self.found: Set[int] = set()
+        self.loads: Dict[Tuple[str, str], str] = {key: str(r["load_id"]) for key, r in self.recorded.items() if key[0] != "submissions"}
+        self.store, self.found = store, set()                              # found: the issuers of the files that were read and not written
+
+    def issuers(self) -> Set[int]:
+        """Of the 143 quarterly files: from the recorded rows, and in a run that writes nothing from what it has read itself."""
+        return self.found | (self.store.issuers(list(self.loads.values())) if self.loads else set())
 
 
 def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter: str, run: Run, ua: str,
@@ -605,7 +645,7 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
     seen: Dict[str, Any] = {}
     issuers: Set[int] = set()
     if kind == "submissions":
-        issuers = run.found | (store.issuers() if any(k in run.recorded for k in run.done) or store.write else set())
+        issuers = run.issuers()
         seen["submissions"] = {"issuers_sha256": _sha([str(c) for c in issuers]), "quarterly_sha256": quarterly(run.done)}
     with tempfile.TemporaryFile() as f:
         got, url = None, ""
@@ -658,7 +698,10 @@ def one_file(store: Store, reg: Dict[str, Any], reg_sha: str, kind: str, quarter
         "parser_version": PARSER, "run_id": store.run_id or None}])
     if kind != "submissions":
         run.done[kind, quarter] = got["sha256"]
-        run.found |= found
+        if store.write:
+            run.loads[kind, quarter] = load_id
+        else:
+            run.found |= found
     said = "".join(f", {k} {seen['submissions'][k]}" for k in ("issuers_asked", "issuers_not_found", "issuers_with_a_form", "others_kept")) if kind == "submissions" else ""
     return (", ".join(f"{k.replace('research_sec_', '')} {v}" for k, v in sorted(kept.items())) or "no rows, as documented") + said + \
         f"; {got['bytes_n']} bytes, SHA-256 {got['sha256'][:16]}"
@@ -686,11 +729,14 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, opener: Opti
         asked_for = [k.strip() for k in args.sets.split(",") if k.strip()]
         if not asked_for or any(k not in FIRST for k in asked_for) or args.limit < 0:
             raise Stop("--sets takes fsds, form345 and submissions, --limit a count")
+        if args.last > LAST:
+            raise Stop(f"the registry ends with {LAST}")
         reg, reg_sha = load_registry()
         store = Store(session if session is not None else ams.make_session(), os.environ.get("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36"),
                       os.environ.get("TFB_BQ_DATASET", "tfb_archive"), os.environ.get("TFB_BQ_LOCATION", "US"), args.write, os.environ.get("GITHUB_RUN_ID", ""))
         if args.write:
             store.ensure()
+        began = time.monotonic()
         run, asked, wrong = Run(store, reg_sha), 0, []
         opener = opener or (lambda req, timeout: urllib.request.urlopen(req, timeout=timeout))  # noqa: S310 - https addresses of this file only
         todo = [(kind, q) for kind in FIRST if kind in asked_for                                 # the bulk file last, whatever the order asked
@@ -704,14 +750,14 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, opener: Opti
                     continue
                 if have is not None:
                     told = json.loads(have["members"])["submissions"]
-                    if told["quarterly_sha256"] != quarterly(run.done) or told["issuers_sha256"] != _sha([str(c) for c in store.issuers()]):
+                    if told["quarterly_sha256"] != quarterly(run.done) or told["issuers_sha256"] != _sha([str(c) for c in run.issuers()]):
                         raise Stop("the recorded bulk file was read for other quarterly files or other issuers")
             if have is not None and (not args.again or kind == "submissions"):
                 continue
             if args.limit and asked >= args.limit:
                 _out(f"the limit of {args.limit} files is reached; the next run goes on")
                 break
-            asked += 1
+            asked, at = asked + 1, time.monotonic()
             try:
                 word = one_file(store, reg, reg_sha, kind, q, run, ua, opener, now_fn, sleep)
             except Refused:
@@ -721,8 +767,8 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None, opener: Opti
                 wrong.append(f"{kind} {q}: {word}")
                 _out(f"{kind} {q}: NOT USED: {word}"[:400])
                 continue
-            _out(f"{kind} {q}: {word}" + ("" if args.write or have is not None else " (nothing written)"))
-        _out(f"{asked} files asked, {len(wrong)} not used" + ("".join("; " + w for w in wrong))[:3000])
+            _out(f"{kind} {q}: {word}; {time.monotonic() - at:.0f} s" + ("" if args.write or have is not None else " (nothing written)"))
+        _out(f"{asked} files asked in {(time.monotonic() - began) / 60:.0f} minutes, at most {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f} MB of memory, {len(wrong)} not used" + ("".join("; " + w for w in wrong))[:3000])
         return 1 if wrong else 0
     except Exception as exc:  # noqa: BLE001 - the public log carries no value of a file
         _out(f"stopped: {type(exc).__name__}: {str(exc) if isinstance(exc, Stop) else 'its text is not printed'}"[:300] + " at " + where(exc))

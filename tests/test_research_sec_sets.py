@@ -1,6 +1,6 @@
 """scripts/research_sec_sets.py 1.0.0 - the SEC's quarterly files, whole or not at all. Offline: the files are made here, the
 SEC's server and BigQuery are stood in for. Companies and symbols are invented. "P1-3" is a finding of ChatGPT's review of
-6f72ccfc, "S3" one of its review of 29882939 (both 22 Dec 2026)."""
+6f72ccfc, "S3" one of its review of 29882939, "U3" one of fad84a5e (all 22 Dec 2026)."""
 from __future__ import annotations
 
 import datetime as dt
@@ -128,14 +128,15 @@ def lake(monkeypatch):
     def query(session, project, location, sql, label=None):
         done = {r["load_id"] for r in tables.get("research_sec_files", [])}
         if "SELECT DISTINCT CAST(cik" in sql:
-            return [{"cik": str(c)} for c in sorted({r["cik"] for t in ("research_sec_filings", "research_sec_symbols") for r in tables.get(t, []) if r["load_id"] in done})]
+            assert "research_sec_files" not in sql and all(f"'{i}'" in sql for i in done if not i.startswith("submissions"))
+            return [{"cik": str(c)} for c in sorted({r["cik"] for t in ("research_sec_filings", "research_sec_symbols") for r in tables.get(t, []) if f"'{r['load_id']}'" in sql})]
         if "COUNT(*)" in sql:
             n = {}
             for t, rows in tables.items():
                 assert f"'{t}' AS t" in sql or t == "research_sec_files"
                 for r in rows if t != "research_sec_files" else ():
-                    n[t, r["load_id"]] = n.get((t, r["load_id"]), 0) + 1
-            return [{"t": t, "load_id": i, "n": str(v)} for (t, i), v in n.items()]
+                    n[t, r["load_id"], r["quarter"]] = n.get((t, r["load_id"], r["quarter"]), 0) + 1
+            return [{"t": t, "load_id": i, "quarter": q, "n": str(v)} for (t, i, q), v in n.items()]
         return [dict(r) for r in tables.get("research_sec_files", [])]
     monkeypatch.setattr(cs, "query_all", query)
     return tables
@@ -206,8 +207,13 @@ def test_c3_a_key_is_there_once(lake, capsys, name, line, why):
     text = zipfile.ZipFile(io.BytesIO(fsds())).read(f"{name}.txt").decode()
     assert run(Sec({FSDS: fsds(**{name: text + text.split("\n")[line] + "\n"})}), "--sets", "fsds", "--write") == 1
     assert why in capsys.readouterr().out and "research_sec_files" not in lake
+    if name == "num":
+        other = text.split("\n")[1].replace("\t0\tUSD", "\t00\tUSD").replace("1000.0000", "3210.0000")
+        assert other not in text and run(Sec({FSDS: fsds(num=text + other + "\n")}), "--sets", "fsds", "--write") == 1 and why in capsys.readouterr().out
     if name == "pre":                                                                      # S6: the same place under another statement
         copied = text.split("\n")[5].replace("\tEQ\t", "\tCF\t").replace("\tBS\t", "\tCF\t")
+        for same in (text.split("\n")[5].replace("\t7\t4\t", "\t07\t4\t"), text.split("\n")[5].replace("\t7\t4\t", "\t7\t004\t")):          # U1: 07 is 7
+            assert same not in text and run(Sec({FSDS: fsds(pre=text + same + "\n")}), "--sets", "fsds", "--write") == 1 and why in capsys.readouterr().out
         assert copied not in text and run(Sec({FSDS: fsds(pre=text + copied + "\n")}), "--sets", "fsds", "--write") == 1 and why in capsys.readouterr().out
 
 
@@ -292,7 +298,8 @@ def test_c6_the_first_quarter_of_2009_is_headings_only(lake, monkeypatch, capsys
 
 
 @pytest.mark.parametrize("code", [403, 429, 503])
-def test_c7_a_refusal_ends_the_run(lake, capsys, code):
+def test_c7_a_refusal_ends_the_run(lake, monkeypatch, capsys, code):
+    monkeypatch.setattr(x, "LAST", "2012q4")
     sec = Sec({FSDS: code})
     assert x.main(["--from", "2012q1", "--to", "2012q4", "--write"], session=object(), opener=sec, now_fn=lambda: NOW, sleep=lambda s: None) == 1
     assert len(sec.asked) == 1 and f"status {code}" in capsys.readouterr().out and lake == {}
@@ -311,6 +318,7 @@ def test_c8_a_recorded_quarter_is_not_fetched_and_another_file_is_said(lake, cap
 
 
 @pytest.mark.parametrize("how,why", [("twice", "is recorded twice"), ("registry", "another registry or parser"), ("parser", "another registry or parser"), ("rows", "are not those that were recorded"),
+                                     ("another set", "not that of its own load"), ("another quarter", "is no file of the registry"), ("another load", "not that of its own load"), ("moved rows", "are not those that were recorded"),
                                      ("503", "its text is not printed")])
 def test_c8_what_is_recorded_is_proven_before_it_is_relied_on(lake, monkeypatch, capsys, how, why):
     """P1-3."""
@@ -324,6 +332,14 @@ def test_c8_what_is_recorded_is_proven_before_it_is_relied_on(lake, monkeypatch,
         row["parser_version"] = "0"
     elif how == "rows":
         lake["research_sec_facts"].append(dict(lake["research_sec_facts"][0]))
+    elif how == "another set":                                                             # U3: a copy of the record under the other set's name
+        lake["research_sec_files"].append({**row, "set_name": "form345"})
+    elif how == "another quarter":
+        lake["research_sec_files"].append({**row, "quarter": "2026q4"})
+    elif how == "another load":
+        row["load_id"] = row["load_id"].replace("fsds-2012q1", "fsds-2012q2")
+    elif how == "moved rows":
+        lake["research_sec_facts"][0]["quarter"] = "2012q2"
     else:
         def down(*a):
             raise RuntimeError("table check: 503")
@@ -396,6 +412,12 @@ def test_c12_the_filing_histories_once_and_after_every_quarter(lake, capsys):
     assert run(sec, "--write") == 1 and "or other issuers" in capsys.readouterr().out
 
 
+def test_c12_nothing_outside_the_registry_is_asked(lake, capsys):
+    sec = Sec({})
+    assert x.main(["--to", "2026q4", "--write"], session=object(), opener=sec, now_fn=lambda: NOW, sleep=lambda s: None) == 1
+    assert "the registry ends with 2012q1" in capsys.readouterr().out and sec.asked == []
+
+
 def test_c12_a_quarter_that_fails_now_keeps_the_bulk_file_out(lake, capsys):
     """S4: --again finds another file for a recorded quarter: nothing is bound to it in that run."""
     sec = Sec({FSDS: fsds(), OLD: form345(), x.BULK: bulk()})
@@ -423,6 +445,9 @@ def test_c12_a_dry_run_of_everything_knows_the_issuers_it_has_just_read(lake, ca
     ({"CIK0000900003.json": history(900003, OF_ONE, form=["4"])}, "lists of different length 1"), ({PART: history(900001, [], own=False)}, "another number of filings than it says 1"),
     ({"CIK0000999997.json": history(999997, [line("0000999997-12-000001", "2012-05-01", "4")], [("CIK0000999997-submissions-001.json", 1)])}, "without one of its parts, or with another 1"),    # S2: a person's
     ({"CIK0000900001.json": history(900001, OF_ONE, [(PART, 2), (PART, 2)])}, "a part named twice 1"),
+    ({"CIK0000900003.json": history(900003, OF_ONE[:1], form={"10-K": 0})}, "lists that are none 1"), ({"CIK0000900003.json": history(900003, OF_ONE[:1], form="4")}, "lists that are none 1"),      # U2
+    ({"CIK0000900003.json": history(900003, OF_ONE[:1], form=[4])}, "lists that are none 1"), ({"CIK0000900003.json": history(900003, OF_ONE[:1], form=[""])}, "without its accession or its form 1"),
+    ({"CIK0000900001.json": history(900001, OF_ONE, [(PART, 2.0)])}, "a number that is not whole 1"), ({"CIK0000900003.json": history(900003, []).replace('"900003"', "900003.5")}, "a number that is not whole 1"),
     ({"CIK0000900003.json": history(900003, OF_ONE[:1], acceptanceDateTime=[None])}, "a kept form without an acceptance time 1"),
     ({"CIK0000900003.json": history(900003, [line("0000900003-12-000001", "2012-02-31", "10-K")]), "CIK0000999999.json": "{8-A12B \"8-A12B"}, "not readable 2"),
 ])
