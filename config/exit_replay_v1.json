@@ -4,47 +4,121 @@
   "dated": "2026-12-22",
   "question": "Would the system have sold, and did its exits help? Every recommendation of the paper book, one by one, four weeks held against the Exit Plan's own rules.",
   "sample": {
-    "exploratory": {"origin": "replay", "first": "2026-10-30", "last": "2026-12-24", "note": "partly looked at on 22 Dec 2026, before this file; a description, never pooled with the confirmation"},
-    "confirmation": {"origin": "forward", "first": "2026-12-31", "weeks": 52, "describe_after": 12, "checkpoint": 26,
-      "note": "the first 52 scheduled formation weeks, a week without a recommendation included; the sample is never extended. Counts only before 12 closed weeks, a description after them, a review of coverage and execution at 26, one reading at 52. It starts on 31 Dec 2026 only if this file is on main and the paper book records before that close; the paper book's own origin decides"},
-    "earlier_look": {"observations": 74, "sample": "the first buy label of each name since 10 Sep 2026, four weeks over by 21 Dec", "mean_held": -0.0483, "mean_rules": -0.0336, "mean_spy": -0.0357,
-      "note": "measured on 22 Dec 2026 before these conventions (no slippage, adjusted prices); kept apart, in no figure of this test"}
-  },
-  "measures": {"primary": "rules less held, net, mean over every eligible episode",
-    "secondary": ["rules less SPY", "rules less SPY held only as far as the position was open"],
-    "weights": "every episode counts once; the pairs of a week stay together in every redraw",
-    "accepted_when": "the mean of the primary measure is above zero and the lower end of its 95 % interval is above zero in blocks of 4 and of 8 weeks",
-    "unresolved": {
-      "rule": "Eligible, in no mean, counted by cause, with their share of the eligible ones. The reading is made again with each of them at the lowest rules-less-held of the resolved ones, and once more with each of them at the fixed value below. A pass stands only if it survives both on its own: the mean and the lower end in blocks of 4 and of 8 weeks. Otherwise it is inconclusive. A missing pair keeps its formation week, and every reading uses the same redraws.",
-      "fixed": -0.10,
-      "note": "The fixed value was agreed with ChatGPT on 22 Dec 2026, before any reading: a hard case, not a bound. A stop at -8 % followed by a rise to +12 % gives -20 points.",
-      "break_even": "the average that the unresolved ones would need for the mean over all to be zero: minus the sum of the resolved ones over the number of unresolved"
+    "exploratory": {
+      "origin": "replay",
+      "first": "2026-10-30",
+      "last": "2026-12-24",
+      "note": "partly looked at on 22 Dec 2026, before this file; a description, never pooled with the confirmation"
     },
+    "sealed": "Every formation after 24 Dec 2026: weeks, buys and causes are counted, no return is computed into a figure or printed, until the confirmation below discloses it. The paper book's own forward figures are the returns when held, under its own rules; the measure of this test, sold less held, is not in them.",
+    "earlier_look": {
+      "observations": 74,
+      "sample": "the first buy label of each name since 10 Sep 2026, four weeks over by 21 Dec",
+      "mean_held": -0.0483,
+      "mean_rules": -0.0336,
+      "mean_spy": -0.0357,
+      "note": "measured on 22 Dec 2026 before these conventions (no slippage, adjusted prices); kept apart, in no figure of this test"
+    }
+  },
+  "measures": {
+    "primary": "rules less held, net, mean over the holdings that have both",
+    "secondary": ["rules less SPY", "rules less SPY held only as far as the position was open"],
+    "weights": "every episode counts once",
+    "each_alone": "Held, sold by the rules, SPY, SPY as far as open, and every other way of execution are told one by one, each with its own number of pairs and its own causes. What SPY or another way lacks takes nothing from the primary measure.",
     "not_eligible": "a recommendation that was never a holding: unfilled, contradicted at its entry, withdrawn, or not entered yet",
-    "beside_it": ["unresolved episodes and their return when held", "the same mean with 0.5 % slippage"]},
+    "beside_it": ["unresolved episodes by cause", "the same mean in the other ways of execution"]
+  },
   "execution": {
     "cost_per_side": 0.003,
     "spy_cost_per_side": 0.0,
     "stop_slippage": {"primary": 0.002, "sensitivity": [0.0, 0.005], "note": "gaps too"},
-    "dividend_kept": 0.70,
-    "dividend_rule": "In cash, on the shares held at the close before the ex-date, less 30 % withheld (a model value), for the share and for SPY. The adjusted-price return only checks that the pair is the paper book's own.",
-    "orders": {"primary": "broker", "sensitivity": ["rebased"], "cancelled_above": 0.03,
+    "dividend_kept": 0.7,
+    "dividend_rule": "In cash, on the shares held at the close before the ex-date, less 30 % withheld (a model value), for the share and for SPY.",
+    "orders": {
+      "primary": "broker",
+      "sensitivity": ["rebased"],
+      "cancelled_above": 0.03,
       "broker": "Interactive Brokers, Good-Til-Canceled orders, read 22 Dec 2026: an ordinary dividend leaves a working stop at its price as traded; a split, an exchange or a distribution of shares, a special dividend of any size, or a dividend above 3 % of the close before (gross; exactly 3 % is not above) cancels it. The broker does this as best it can, so these are model values: the order is gone before the open, the position has no stop in that session, and the rule's stop on the new basis works from the next open. The quarterly expiry cannot fall inside four weeks.",
-      "rebased": "The stop is moved with the price basis before the open."},
-    "events": {"source": "EODHD div and splits, by symbol", "ordinary": ["Weekly", "Monthly", "BiMonthly", "Quarterly", "SemiAnnual", "Annual"], "special": ["Special"],
-      "amount": "unadjustedValue, against the close before as traded",
-      "agreement": "The change of adjusted close / close must fit the listed event: a dividend within half a cent or 2 %, a split within 1 %. This tolerance is for the amount only. It never stands for an event that is not listed, and never decides on which side of 3 % a dividend falls.",
-      "otherwise": "Any other word, or none, is an unknown kind: unresolved when an order was working and the amount alone does not cancel it. A step in the prices without a listed cause (an exchange or a distribution of shares among them), or a listed event that the prices do not show, is unresolved."},
-    "open": "A sale or half sale decided at the last close is done first, at the open; what is left is then exposed to the stop. An open at or under the stop fills it there.",
-    "cash": "Proceeds stay as cash at 0 % until the four weeks end."
+      "rebased": "The stop is moved with the price basis before the open."
+    },
+    "events": {
+      "source": "EODHD div and splits, by symbol",
+      "ordinary": ["Weekly", "Monthly", "BiMonthly", "Quarterly", "SemiAnnual", "Annual"],
+      "special": ["Special"],
+      "amount": "unadjustedValue in US dollars, added as exact decimals, against the close before as traded. Another currency or no number is unresolved.",
+      "agreement": "The step of adjusted close / close must show the listed event. A dividend: within half a cent but not more than half of it, or within 2 %, and above the rounding of the two adjusted closes (four decimals, twice their half unit). A split: within that rounding and 0.01 %. An event too small to be told from the rounding is not confirmed.",
+      "otherwise": "Any other word, or none, is an unknown kind: unresolved when an order was working and the amount alone does not cancel it. Unresolved too: a step in the prices without a listed event (an exchange or a distribution of shares among them), a listed event that the prices do not show, two events at one open, an event on a day without trading while the rules hold.",
+      "basis": "The price basis is built from the confirmed events alone, never from the adjusted close: 1 - dividend / the close before, old / new shares."
+    },
+    "open": "A sale or half sale decided at the last close is done first, at the open; what is left is then exposed to the stop. An open at or under the stop fills it there, and SPY beside it is sold at the open too; a stop filled later in the session is set beside SPY's close, because the hour is not known.",
+    "cash": "Proceeds stay as cash at 0 % until the four weeks end.",
+    "evidence": {
+      "prices": "Only the source that the paper book priced the buy in, and only while it still gives the recorded entry and the recorded exit or mark (paper_recommendations.reading says same). A buy with the book's flag price_conflict, outcome_withdrawn, halt_contradicts, out_ or doubt_ of its source is unresolved. SPY: the source and the return that the book recorded.",
+      "sessions": "The exchange's calendar. For the rules every session from the twentieth traded day before the entry to the end is a usable bar or a verified day without trading.",
+      "halts": "A day with a bar without volume in any source, or with the book's own evidence (halt_day_), is a day without trading: its bar is left out in every source, nothing fills, no rule is read, and stop and decision stay as they were.",
+      "state": "The market state of the very session before the entry, and of every day held.",
+      "daily_tables": "A buy priced in the daily tables is unresolved: they begin on 23 Nov 2026 and do not hold the days before the entry. Counted."
+    }
   },
-  "intervals": {"level": 0.95, "resamples": 4000, "seed": 20261222, "blocks": [{"weeks": 4, "least_weeks": 12}, {"weeks": 8, "least_weeks": 24}],
-    "note": "whole scheduled formation weeks, in blocks in a row"},
   "rule": {
-    "module": "scripts/exit_plan.py", "exit_plan_version": "1.14.2",
-    "settings": {"atr_init": 3.0, "min_pct": 8.0, "max_pct": 12.0, "trail": 3.0, "trail_tight": 2.0, "be_pct": 0.3, "time_sessions": 45,
-      "state_mode": "enforce", "wide_atr_init": 4.0, "wide_min_pct": 10.0, "wide_max_pct": 15.0, "wide_trail": 4.0, "state_floor_pct": 15.0, "broker_floor": true},
+    "module": "scripts/exit_plan.py",
+    "functions": ["exit_levels", "pick_levels", "atr", "state_before", "_state_wide", "num", "text"],
+    "functions_sha256": "4de54f0fa003663939d49383981d2bcbff68fab85359724e4560ee8b2b0d41cf",
+    "settings": {
+      "atr_init": 3.0,
+      "min_pct": 8.0,
+      "max_pct": 12.0,
+      "trail": 3.0,
+      "trail_tight": 2.0,
+      "be_pct": 0.3,
+      "time_sessions": 45,
+      "state_mode": "enforce",
+      "wide_atr_init": 4.0,
+      "wide_min_pct": 10.0,
+      "wide_max_pct": 15.0,
+      "wide_trail": 4.0,
+      "state_floor_pct": 15.0,
+      "broker_floor": true,
+      "sr_max_pct": 8.0,
+      "news_days": 3,
+      "fc_rel_min": 70,
+      "earn_warn_days": 5,
+      "offers": false
+    },
+    "set_for_the_test": ["offers"],
+    "bars": "As in the live plan: the bars before the entry on the basis of the entry's open; a dividend paid to the holder counts net of its tax (the kept 70 %, exit_plan.net_of_tax), one before or at the entry in full.",
+    "binding": "The source of these functions has the digest above. When it changes, the replay stops until it is registered again. Nothing is taken from the live switches.",
     "not_replayed": ["news", "forecasts", "tender offers", "owner's holds", "the broker's other orders"]
   },
-  "promise": "A replay may propose. No live rule changes from it."
+  "promise": "A replay may propose. No live rule changes from it.",
+  "confirmation": {
+    "state": "not started; version 1.0.0 has no code for a reading",
+    "first": "The first scheduled formation after the recording step below is on main, not before 31 Dec 2026. That step writes the day into this file before the formation's entry opens.",
+    "weeks": 52,
+    "describe_after": 12,
+    "checkpoint": 26,
+    "plan": "The first 52 scheduled weeks, never extended: counts only before 12 closed weeks, a description after them, a review of coverage and execution at 26, one reading at 52.",
+    "needs_first": [
+      "an outcome ledger: each episode's bars, days without trading, events and market states, their digests and its outcome, written once when its four weeks end; a later restatement is flagged and changes nothing",
+      "the code of the rule and of the reading, bound by digest to every recorded episode",
+      "one reservation, written before the final reading is computed; a second final reading is refused",
+      "the coverage of the buys that only the daily tables price, stated before the first reading"
+    ],
+    "weeks_kept": "A week is recorded with buys, recorded without a buy, or without verified evidence. One week of the last kind makes the reading inconclusive.",
+    "least": {"pairs": 30, "weeks_with_a_pair": 20, "note": "under either, inconclusive"},
+    "accepted_when": "the mean of the primary measure is above zero and the lower end of its 95 % interval is above zero in blocks of 4 and of 8 weeks",
+    "unresolved": {
+      "rule": "Eligible, in no mean, counted by cause, with their share of the eligible ones. The reading is made again with each of them at the lowest rules-less-held of the resolved ones, and once more with each of them at the fixed value below. A pass stands only if it survives both on its own: the mean and the lower end in blocks of 4 and of 8 weeks. Otherwise it is inconclusive. A missing pair keeps its formation week, and every reading uses the same redraws.",
+      "fixed": -0.1,
+      "note": "The fixed value was agreed with ChatGPT on 22 Dec 2026, before any reading: a hard case, not a bound. A stop at -8 % followed by a rise to +12 % gives -20 points.",
+      "break_even": "the average that the unresolved ones would need for the mean over all to be zero: minus the sum of the resolved ones over the number of unresolved"
+    },
+    "intervals": {
+      "level": 0.95,
+      "resamples": 4000,
+      "seed": 20261222,
+      "blocks": [4, 8],
+      "note": "Whole scheduled weeks in blocks in a row; the last week is followed by the first. The drawn weeks are made once for each number of weeks and length of block, and every comparison and treatment uses the same ones. A redraw without a pair counts as a mean of zero."
+    }
+  }
 }

@@ -364,8 +364,9 @@ def test_b5_a_run_hands_over_its_recommendations_and_weeks(store, monkeypatch):
     (r,) = got["recs"]
     assert (r["symbol"], r["state"], r["entry"], r["exit"], r["origin"]) == ("ZQ1.US", "closed", "2026-12-07", "2027-01-04", "replay")
     assert {"episode_id", "formation", "source", "net"} <= set(r)
-    weeks = dict(got["weeks"])
-    assert weeks[r["formation"]] == r["exit"] and list(weeks) == sorted(weeks) and None in weeks.values()
+    assert set(r) >= {"entry_px", "exit_px", "marked_on", "gross", "spy", "spy_source", "flags"}
+    weeks = {w["formation"]: w for w in got["weeks"]}
+    assert weeks[r["formation"]] == {"formation": r["formation"], "status": "final", "origin": "replay"} and list(weeks) == sorted(weeks)
 
 
 def test_b5_a_week_that_ends_after_the_old_sources_is_closed_and_ranked(store):

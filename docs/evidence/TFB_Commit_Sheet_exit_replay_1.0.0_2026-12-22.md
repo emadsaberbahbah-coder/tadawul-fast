@@ -4,28 +4,48 @@ Date: 22 Dec 2026. The owner asked on 22 Dec that every recommendation, bought o
 
 **What.** `scripts/exit_replay.py` takes every recommendation of the paper book and walks its sessions one by one with the Exit Plan's own function, `exit_plan.exit_levels()`. It sets three results side by side: held four weeks, sold by the rules, and SPY. It is the first part of the Replay Lab agreed with ChatGPT.
 
-**The test is registered before its first published run:** `config/exit_replay_v1.json`, dated 22 Dec 2026.
+**The test is registered before its first run:** `config/exit_replay_v1.json`, dated 22 Dec 2026.
 
 | Convention | Value |
 |---|---|
 | Order of a session | A sale decided at the last close is done at the open. Then the stop works in the session. Then the rule reads the close. |
-| First stop | From the bars before the entry only |
+| First stop | From the bars before the entry only, on the basis of the entry's open |
 | Raised stop | Works from the next open; no stop is ever lowered |
 | Ordinary dividend | Cash on the shares held at the close before, less 30 %. The order stays at its price as traded. |
 | Split, special dividend, dividend above 3 % | The broker cancels the order. No stop works in that session. The rule's stop on the new basis works from the next open. |
 | Stop slippage | 0.2 %; also 0 % and 0.5 %; gaps too |
 | Cost | 0.3 % on every execution of the share; none for SPY |
 | Cash after a sale | 0 % until the four weeks end |
-| SPY while open | Follows the position; half of it is sold with the half |
+| SPY while open | Follows the position. Half of it is sold with the half. A stop filled at the open sells it at the open. |
 
 The broker's rule was read on 22 Dec 2026 in Interactive Brokers' page on Good-Til-Canceled orders. The session without a stop and the new stop at the next open are model values.
 
-**Two samples, never pooled**
-- Exploratory: the replay's weeks from 30 October to 24 December 2026. It was partly looked at before these rules were fixed, so it only describes.
-- Confirmation: the first 52 scheduled formation weeks from 31 December 2026. It gives counts only before 12 closed weeks, a description after them, a review of coverage and execution at 26, and one reading at 52. The sample is never extended.
-- The reading is accepted when the mean of "rules less held" is above zero and the lower end of its 95 % interval is above zero in blocks of 4 and of 8 weeks.
+**What it rests on**
+- Prices: the source that the paper book used, and only while that source still gives the entry and the exit or mark that the book recorded.
+- Sessions: from twenty traded days before the entry to the end, each session of the exchange is a bar or a verified day without trading. On such a day nothing fills.
+- Price basis: the listed dividends and splits that the prices confirm. The adjusted close confirms them within its rounding and is no price here.
+- The rule: its settings are in the registry and the digest of its code is checked at every run. When the code changes, the replay stops until it is registered again.
 
-**What cannot be told is unresolved and counted:** a missing bar or market state, a dividend of unknown kind while an order was working, a step in the prices without a listed cause (an exchange or a distribution of shares among them), a listed event that the prices do not show, or an outcome other than the paper book's own. The reading states how many there are, their share of the eligible ones, and the average they would need for the mean to be zero. It is made again with each unresolved episode at the lowest result of the resolved ones, and once more with each of them at -10 points, a value fixed with ChatGPT before any reading. A pass stands only if it survives both on its own, mean and lower ends alike; otherwise it is inconclusive. -10 points is a hard case, not a bound: a stop at -8 % followed by a rise to +12 % gives -20.
+What cannot be told is unresolved and counted by its cause. Held, sold by the rules, SPY and each other way of execution are told one by one, each with its own number of pairs.
+
+**What it reads now, and what it does not**
+- The formations from 30 October to 24 December 2026 are described. They were partly looked at before these rules were fixed.
+- Every later formation is counted only. No return of it is printed or stored.
+- The confirmation has not begun, and this version has no code for a reading. The registry holds its criterion and what it needs first: an outcome ledger written once per episode, the code bound to it, one reservation for the one final reading, and the coverage of buys that only the daily tables price.
+
+**ChatGPT's review of 36349b71 (HOLD, nine findings).** Each one has its case as a test:
+
+| Finding | Now |
+|---|---|
+| 1. A missing session hid a stop | Every session of the window, and the market state of the session right before the entry |
+| 2. A stop filled on a day without trading | The book's dated evidence and every source's empty bars count in every source |
+| 3. An entry of 100.005 for 100 moved the stop | The recorded entry and end, as the ledger itself compares them |
+| 4. Rounding of adjusted closes removed a half sale | Basis from confirmed events only |
+| 5. A stop at the open sold SPY at the close | Sold at the open |
+| 6. Currency, tiny specials, sums of decimals | US dollars only, visible in the prices, exact sums |
+| 7. SPY's missing day removed the pair | Each comparison alone |
+| 8. One pair in 52 weeks was accepted | No reading here. The registry asks for 30 pairs in 20 weeks and a verified record of every week |
+| 9. A final reading every week | No reading here. The code of the rule is bound |
 
 **What it is not.** News, forecasts, tender offers and the owner's holds are not replayed. There is no cash limit and no size. No live rule changes from it.
 
@@ -34,7 +54,7 @@ The broker's rule was read on 22 Dec 2026 in Interactive Brokers' page on Good-T
 **Also changed.** `paper_recommendations` 1.4.3: one run hands its recommendations and scheduled weeks to its caller. What it reads, reports and records is the same.
 
 **Checks**
-- Known answers on invented prices: every step of a session, gaps, half sales, dividends, splits, both samples, the seal and the reading.
-- On real prices, before the first run: 165 walks against an earlier separate script. 159 agree within 0.2 points. The other 6 all hold a dividend, which the registered rule treats another way (paid in cash, the order left as traded).
+- 58 tests on invented prices.
+- On real prices, before the first run: 129 walks against an earlier separate script. 124 agree within 0.2 points. The other 5 hold a dividend, which the registered rule treats another way (paid in cash, the order left as traded). None was unresolved.
 
 **Rollback.** Delete the workflow, or set `TFB_EXIT_REPLAY=off`. Nothing else depends on it.
