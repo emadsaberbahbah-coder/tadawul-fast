@@ -154,7 +154,7 @@ def test_c1_a_quarter_is_kept_as_filed_and_recorded_last(lake, capsys):
     assert row["sha256"] == hashlib.sha256(body).hexdigest() and row["bytes_n"] == len(body) and row["quarter"] == "2012q1"
     text = zipfile.ZipFile(io.BytesIO(body)).read("sub.txt")
     told = json.loads(row["members"])
-    assert told["sub.txt"] == {"size": len(text), "crc": zlib.crc32(text), "header": "\t".join(SUB), "rows": 3} and set(told) == {"sub.txt", "tag.txt", "num.txt", "pre.txt", "readme.htm"}
+    assert told["sub.txt"] == {"size": len(text), "crc": zlib.crc32(text), "header": "\t".join(SUB), "rows": 3, "filings_it_does_not_have": 0} and set(told) == {"sub.txt", "tag.txt", "num.txt", "pre.txt", "readme.htm"}
     assert json.loads(row["kept"]) == {t: len(v) for t, v in lake.items() if t != "research_sec_files"} and row["parser_version"] == x.PARSER
     assert {r["load_id"] for rows in lake.values() for r in rows} == {row["load_id"]}
     filings = {r["adsh"]: r for r in lake["research_sec_filings"]}
@@ -202,19 +202,84 @@ def test_c3_the_statements_are_kept_line_by_line_and_no_value_is_chosen(lake):
     assert json.loads(lake["research_sec_files"][0]["members"])["tag.txt"]["not_described"] == 5
 
 
-@pytest.mark.parametrize("name,line,why", [("num", 1, "a value twice under one key"), ("pre", 5, "a line twice in one report"), ("tag", 1, "a tag twice")])
+@pytest.mark.parametrize("name,line,why", [("pre", 5, "a line twice in one report"), ("tag", 1, "a tag twice")])
 def test_c3_a_key_is_there_once(lake, capsys, name, line, why):
     text = zipfile.ZipFile(io.BytesIO(fsds())).read(f"{name}.txt").decode()
     assert run(Sec({FSDS: fsds(**{name: text + text.split("\n")[line] + "\n"})}), "--sets", "fsds", "--write") == 1
     assert why in capsys.readouterr().out and "research_sec_files" not in lake
-    if name == "num":
-        other = text.split("\n")[1].replace("\t0\tUSD", "\t00\tUSD").replace("1000.0000", "3210.0000")
-        assert other not in text and run(Sec({FSDS: fsds(num=text + other + "\n")}), "--sets", "fsds", "--write") == 1 and why in capsys.readouterr().out
     if name == "pre":                                                                      # S6: the same place under another statement
         copied = text.split("\n")[5].replace("\tEQ\t", "\tCF\t").replace("\tBS\t", "\tCF\t")
         for same in (text.split("\n")[5].replace("\t7\t4\t", "\t07\t4\t"), text.split("\n")[5].replace("\t7\t4\t", "\t7\t004\t")):          # U1: 07 is 7
             assert same not in text and run(Sec({FSDS: fsds(pre=text + same + "\n")}), "--sets", "fsds", "--write") == 1 and why in capsys.readouterr().out
         assert copied not in text and run(Sec({FSDS: fsds(pre=text + copied + "\n")}), "--sets", "fsds", "--write") == 1 and why in capsys.readouterr().out
+
+
+def numbers():
+    return zipfile.ZipFile(io.BytesIO(fsds())).read("num.txt").decode()
+
+
+def loaded(lake, **over):
+    lake.clear()
+    assert run(Sec({FSDS: fsds(**over)}), "--sets", "fsds", "--write") == 0
+    return [(r["adsh"], r["tag"], r["ddate"], r["qtrs"], r["segments"], r["value"]) for r in lake["research_sec_facts"]], json.loads(lake["research_sec_files"][0]["members"])
+
+
+def test_c3_a_key_with_two_values(lake, capsys):
+    """1.1.0, from the run of 22 Dec 2026: three quarters have one. The same number is one; another one is kept beside it."""
+    text = numbers()
+    first = text.split("\n")[1]
+    plain, _told = loaded(lake)
+    for again in (first, first.replace("1000.0000", "1000.00")):
+        got, told = loaded(lake, num=text + again + "\n")
+        assert got == plain and (told["num.txt"]["values_twice_the_same"], told["num.txt"]["values_twice_and_different"]) == (1, 0)
+    other = first.replace("\t0\tUSD", "\t00\tUSD").replace("1000.0000", "3210.0000")
+    got, told = loaded(lake, num=text + other + "\n" + other + "\n")
+    assert sorted(set(got) - set(plain)) == [(A, "Assets", "20111231", 0, None, "3210.0000")] and len(got) == len(plain) + 1
+    assert (told["num.txt"]["values_twice_the_same"], told["num.txt"]["values_twice_and_different"]) == (1, 1)
+    sheet = next(json.loads(r["facts"]) for r in lake["research_sec_lines"] if r["stmt"] == "BS")
+    assert [f[6] for f in sheet if f[0] == "Assets" and f[2] == "20111231"] == ["1000.0000", "3210.0000"]            # beside the statement as well
+    assert "values_twice_the_same 1, values_twice_and_different 1" in capsys.readouterr().out
+
+
+def test_c3_a_footnote_is_free_text(lake, capsys):
+    """1.1.0: sixteen quarters have a footnote with a tab in it. The nine fields before it have to be the documented ones, each of them."""
+    text = numbers()
+    rows = text.split("\n")
+    plain, _told = loaded(lake)
+    noted = rows[1] + "as of the end\tof the year\t\t12"
+    got, told = loaded(lake, num=text.replace(rows[1], noted))
+    assert got == plain and told["num.txt"]["footnotes_with_a_tab"] == 1 and told["num.txt"]["rows"] == len(rows) - 2
+    broken = rows[1] + "as of the end\nof the year\t3\n\n12"                                 # a line break, an empty line and a tab
+    got, told = loaded(lake, num=text.replace(rows[1], broken))
+    assert got == plain and told["num.txt"]["lines_inside_a_footnote"] == 3 and told["num.txt"]["rows"] == len(rows) - 2
+    assert "lines_inside_a_footnote 3" in capsys.readouterr().out
+    cells = rows[1].split("\t")
+    for n, bad in ((1, "As\tsets"), (3, "2011\t1231"), (6, "Segments=Chi\tps;"), (6, "Seg\tments=Chips;"), (7, "Zq\tGuarantor"), (8, "one\t000.0000")):
+        torn = "\t".join([*cells[:n], bad, *cells[n + 1:]])
+        lake.clear()
+        assert run(Sec({FSDS: fsds(num=text.replace(rows[1], torn))}), "--sets", "fsds", "--write") == 1 and "and not all in the footnote" in capsys.readouterr().out, bad
+    for bad in ("\t".join(cells[:9]), "of the year\t3"):                                       # too few fields; a line that goes on with no footnote
+        lake.clear()
+        assert run(Sec({FSDS: fsds(num=text.replace(rows[1], rows[1] + "\n" + bad))}), "--sets", "fsds", "--write") == 1 and "a row of num.txt has" in capsys.readouterr().out, bad
+
+
+def test_c3_a_filing_that_sub_does_not_have(lake, capsys, monkeypatch):
+    """1.1.0: one quarter has values of a filing that no row of sub names. Nobody says whose they are: they are left out and counted."""
+    monkeypatch.setattr(x, "MOST_LOST", 3)
+    text, lines = numbers(), zipfile.ZipFile(io.BytesIO(fsds())).read("pre.txt").decode()
+    plain, _told = loaded(lake)
+    got, told = loaded(lake, num=text + text.split("\n")[1].replace(A, "0000900009-12-000009") + "\n", pre=lines + lines.split("\n")[1].replace(A, "0000900009-12-000009") + "\n")
+    assert got == plain and told["sub.txt"]["filings_it_does_not_have"] == 1 and "filings_it_does_not_have 1" in capsys.readouterr().out
+    lake.clear()
+    more = text + "".join(text.split("\n")[1].replace(A, f"000090000{n}-12-000009") + "\n" for n in (8, 9))
+    assert run(Sec({FSDS: fsds(num=more)}), "--sets", "fsds", "--write") == 1 and "2 filings that sub.txt does not have, beside 3" in capsys.readouterr().out and lake == {}
+
+
+def test_c3_the_unit_of_a_dividend_a_share_is_in_the_log(lake, capsys):
+    text = numbers()
+    row = text.split("\n")[1].replace("Assets", "CommonStockDividendsPerShareDeclared").replace("1000.0000", "0.1000")
+    _got, told = loaded(lake, num=text + row + "\n" + row.replace("USD", "USD/shares") + "\n" + row.replace("20111231", "20101231") + "\n")
+    assert told["num.txt"]["dividends_a_share"] == {"USD": 2, "USD/shares": 1} and "dividends_a_share in USD 2, dividends_a_share in USD/shares 1" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("head,where", [(FORM, OLD), (FORM + ["AFF10B5ONE"], NEW)])
@@ -453,6 +518,7 @@ def test_c12_what_an_8k_is_about_and_nothing_that_depends_on_it(lake, capsys):
     assert kept(told(items=items, reportDate=days)) == ([("2.02,9.01", "2012-04-30"), (None, None), ("9.01,12.02", "2012-05-02"), (None, None)], [5, 1, 3])
     assert "eight_k 5, eight_k_results 1, eight_k_without_items 3" in capsys.readouterr().out
     # not there, of another length, no list, or something else in it: NULL, and the file is as good as before
+    assert kept(told(items=["2.02,9.01", "", 7, ["2.02"]], reportDate=days)) == ([("2.02,9.01", "2012-04-30"), (None, None), (None, "2012-05-02"), (None, None)], [5, 1, 4])      # the good cells stay
     for bad in (["2.02"], "2.02", [2.02, "", "", ""], {"a": 1}, None):
         assert kept(told(items=bad, reportDate=days))[0] == [(None, "2012-04-30"), (None, None), (None, "2012-05-02"), (None, None)], bad
     assert kept(told(items=items, reportDate=5))[0][0] == ("2.02,9.01", None) and kept(told(items=items))[1] == [5, 1, 3]
