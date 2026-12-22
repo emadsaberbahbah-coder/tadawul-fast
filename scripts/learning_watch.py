@@ -4,6 +4,10 @@ scripts/learning_watch.py
 ================================================================================
 TFB Learning Watch - every learning record in BigQuery, read every day, in one place
 --------------------------------------------------------------------------------
+v1.4.1 (2026-12-23)
+  1.4.1: the page says POSITIVE EVIDENCE - REVIEW REQUIRED where it said PROVEN (joint review with ChatGPT, 23 Dec 2026): a
+         fixed reading that came out well is a reason to look, not proof, and nothing is promoted by it. The word in the
+         table (grp) stays PROVEN, so the days compare as before. No reading, group or count changes.
 v1.4.0 (2026-12-09)
   1.4.0: one record joins the registry (owner, 9 Dec 2026 14:30 Riyadh: "please look to improve the program as per the
          recommendations" - a lead that leans on one name is not proof): v_screen_robust (views 1.49.0) - the first 3
@@ -85,7 +89,7 @@ if _HERE not in sys.path:
 import archive_symbol_deep as asd  # noqa: E402 - same folder: the tested BigQuery loader
 import news_board as nb  # noqa: E402 - same folder: text helpers and the optional-view reader
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 UTC = _dt.timezone.utc
 RIYADH = _dt.timezone(_dt.timedelta(hours=3))
@@ -164,6 +168,7 @@ REGISTRY: List[Tuple[str, str, Tuple[str, ...], str, str, str, Optional[str], st
      ("period", "horizon", "days_set", "arm"), "reading", "days", "gap_pp", "t_adj", ""),
 ]
 GROUPS = ("PROVEN", "AGAINST", "COLLECTING", "NEUTRAL", "IN-SAMPLE")
+SHOWN = {"PROVEN": "POSITIVE EVIDENCE - REVIEW REQUIRED"}             # v1.4.1: the word on the page and in the log
 # records whose every row is in-sample by their own definition and that carry no period column (Codex P1 on #1074):
 # their readings describe history, never forward evidence
 IN_SAMPLE_VIEWS = frozenset({"v_driver_learning", "v_market_driver_learning"})
@@ -287,7 +292,7 @@ def verdict_line(rows: Sequence[Dict[str, Any]], changed: Sequence[Dict[str, Any
                  prev_day: str) -> str:
     """Counts only - this line also goes to the public run log."""
     t = tally(rows)
-    return ("LEARNING WATCH: %d row(s) in %d record(s); PROVEN %d, AGAINST %d, collecting %d, neutral %d, in-sample %d; "
+    return ("LEARNING WATCH: %d row(s) in %d record(s); positive evidence, review required %d, AGAINST %d, collecting %d, neutral %d, in-sample %d; "
             "%s%s" % (len(rows), len({r["view_name"] for r in rows}), t["PROVEN"], t["AGAINST"], t["COLLECTING"],
                       t["NEUTRAL"], t["IN-SAMPLE"],
                       ("%d new or changed since %s" % (len(changed), prev_day)) if prev_day else "first day: nothing to compare",
@@ -303,9 +308,9 @@ def page_rows(rows: Sequence[Dict[str, Any]], changed: Sequence[Dict[str, Any]],
         return r + pad[len(r):]
 
     head = line("Record", "Item", "Group", "Reading", "n", "Effect", "t", "Was")
-    out = [line("LEARNING WATCH - every learning record in BigQuery, read every day: what is proven, what works "
+    out = [line("LEARNING WATCH - every learning record in BigQuery, read every day: what has positive evidence, what works "
                 "against, what is still collecting, and what changed since the last day"),
-           line("Built %s Riyadh | learning_watch %s | OBSERVE ONLY: a PROVEN row is a candidate for the owner's review; "
+           line("Built %s Riyadh | learning_watch %s | OBSERVE ONLY: positive evidence is a candidate for the owner's review, not proof; "
                 "nothing on this page changes a recommendation, a gate or an order." % (stamp, __version__)),
            line(verdict_line(rows, changed, missing, prev_day))]
     if missing:
@@ -314,9 +319,9 @@ def page_rows(rows: Sequence[Dict[str, Any]], changed: Sequence[Dict[str, Any]],
     if not changed:
         out.append(line("", "nothing new or changed" if prev_day else "the first day: tomorrow's run compares with today"))
     for r in changed:
-        out.append(line(r["label"], r["item"], r["grp"], r["reading"] or "", _count(r["n"]), _fmt(r["effect"]),
-                        _fmt(r["t"], 1), r["was"]))
-    for no, grp, title in ((2, "PROVEN", "PROVEN - forward rows whose fixed reading says the signal works"),
+        out.append(line(r["label"], r["item"], SHOWN.get(r["grp"], r["grp"]), r["reading"] or "", _count(r["n"]), _fmt(r["effect"]),
+                        _fmt(r["t"], 1), SHOWN.get(r["was"], r["was"])))
+    for no, grp, title in ((2, "PROVEN", "POSITIVE EVIDENCE - REVIEW REQUIRED - forward rows whose fixed reading says the signal works"),
                            (3, "AGAINST", "AGAINST - forward rows whose fixed reading says the signal works the "
                                           "other way (or worse than its baseline)")):
         out += [line(), line("%d. %s" % (no, title)), head]
@@ -324,9 +329,9 @@ def page_rows(rows: Sequence[Dict[str, Any]], changed: Sequence[Dict[str, Any]],
         if not sel:
             out.append(line("", "none"))
         for r in sorted(sel, key=lambda r: (r["view_name"], r["item"])):
-            out.append(line(r["label"], r["item"], r["grp"], r["reading"] or "", _count(r["n"]), _fmt(r["effect"]),
+            out.append(line(r["label"], r["item"], SHOWN.get(r["grp"], r["grp"]), r["reading"] or "", _count(r["n"]), _fmt(r["effect"]),
                             _fmt(r["t"], 1)))
-    out += [line(), line("4. EACH RECORD"), line("Record", "View", "Rows", *GROUPS)]
+    out += [line(), line("4. EACH RECORD"), line("Record", "View", "Rows", *[SHOWN.get(g, g) for g in GROUPS])]
     for entry in REGISTRY:
         sel = [r for r in rows if r["view_name"] == entry[0]]
         t = tally(sel)
