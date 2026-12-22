@@ -119,9 +119,11 @@ time must agree with its id before the latest is chosen.
                price, so a price that did move was restated: it is flagged, and the outcome gets no rank.
                Every source is held against its own first entry and its own last mark or exit, whichever source is
                asked now, and after the exit too; every source that can read the holding is recorded, because a rank
-               rests on the one that is read today. The recorded entry stands, unless one factor moved both prices (a
-               split); the day that showed it is kept, and when it proves to have been without trading the split is
-               undone. An entry that moved by 4 % or more without such a proof: that source gives no result.
+               rests on the one that is read today, at the first return which that source gave. A later end takes the
+               place of the recorded one, an earlier one never does. The recorded entry stands, unless one factor moved
+               both prices (a split). The days that showed splits are kept in their order; when one proves to have been
+               without trading, that split and all after it are undone and the source gives no result any more for this
+               holding. An entry that moved by 4 % or more without such a proof: that source gives no result.
   later halts  a halt committed after an outcome was recorded contradicts it: the recorded run stays as written, and
                from then on the outcome is in no figure. An exit that is contradicted releases nothing.
   past weeks   a recorded week keeps its decisions: a name that was blocked in it is never bought in it later, whatever
@@ -286,22 +288,20 @@ def restated(src: Optional["Bars"], entry: str, own: Optional[Own]) -> bool:
 
 
 def own_of(rec: Dict[str, Any], flags: Sequence[str]) -> Dict[str, Own]:
-    """1.4.0: what each source itself gave when it was recorded, as traded: its entry and its last mark or exit. The
-    record's columns hold the present source's; the others', and a pair the columns no longer hold, are private flags
-    (own_<source>_<entry>[_<day>_<o|c>_<price>_<gross>])."""
+    """1.4.0: what each source itself gave when it was recorded, as traded: its entry and its last mark or exit. A private
+    flag holds it (own_<source>_<entry>[_<day>_<o|c>_<price>_<gross>]) unless the record's columns, the present source's,
+    say the same; a flag of that source is the newer word: a closed outcome's columns never change."""
     out: Dict[str, Own] = {}
     for x in flags:
         if x.startswith("own_"):
             v = x.split("_")[1:]
             out[v[0]] = (float(v[1]), v[2], v[3], float(v[4]), float(v[5])) if len(v) == 6 else (float(v[1]), None, "c", None, None)
     name, px = str(rec.get("source") or "none"), _num(rec.get("entry_px"))
-    if name in SOURCES and px is not None and rec.get("state") in HOLDING:
+    if name in SOURCES and name not in out and px is not None and rec.get("state") in HOLDING:
         closed = rec["state"] == "closed"
         end, end_px, gross = _day(rec.get("marked_on")), _num(rec.get("exit_px" if closed else "mark_px")), _num(rec.get("gross"))
-        if end and end_px is not None and gross is not None:
-            out[name] = (px, end, "o" if closed else "c", end_px, gross)
-        else:
-            out.setdefault(name, (px, None, "c", None, None))
+        whole = end and end_px is not None and gross is not None
+        out[name] = (px, end, "o" if closed else "c", end_px, gross) if whole else (px, None, "c", None, None)
     return out
 
 
@@ -345,6 +345,22 @@ def reading(src: "Bars", entry: str, own: Own, halts: Sequence[str] = ()) -> str
     if end != entry and min(abs(step - 1.0), abs(turn - 1.0)) > ADJUSTED_TOLERANCE and abs(step / turn - 1.0) <= CONFLICT_TOLERANCE and agrees:
         return "scaled"
     return "entry" if small else "unclear"
+
+
+def renewed(src: "Bars", entry: str, own: Own, look: str, now: Optional[Own], halts: Sequence[str]) -> Own:
+    """1.4.0: a source's record after today's reading. A split puts the recorded pair on the new basis; its return stays the
+    first one. A later end takes the place of the recorded one. The same end with the same price, or an earlier one (the
+    source has lost its last days), changes nothing, unless the recorded day turned out to be without trading."""
+    if look in ("none", "unclear"):
+        return own
+    if look == "scaled":
+        own = (src.raw_opens[entry], own[1], own[2], (src.raw_opens if own[2] == "o" else src.raw_closes)[own[1]], own[4])
+    if now is None or now[1] is None:
+        return own
+    if own[1] is not None and own[1] not in halts and (
+            now[1] < own[1] or (now[1] == own[1] and abs(now[3] / own[3] - 1.0) <= 1e-9)):
+        return own
+    return (own[0], *now[1:4], (1.0 + now[4]) * now[0] / own[0] - 1.0) if look == "entry" else now
 
 
 # --------------------------------------------------------------------- bars
@@ -882,27 +898,31 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
         benchmarks = {b: ev[0] for b, ev in bench_ev.items()}
         for k in _RESULT:
             r.pop(k, None)
-        # 1.4.0: the day that showed a split stays with the record (split_<source>_<day>_<entry before it>). When it turns out
-        # to have been without trading, the proof is gone: the entry before it is the record again, and a result that was
-        # recorded on the other basis is none
-        shown = {(v[1], v[2], float(v[3])) for v in (x.split("_") for x in old_flags) if v[0] == "split"}
-        for n in {n for n, d, _px in shown if d in stock_halts}:
-            first = min((d, px) for m, d, px in shown if m == n and d in stock_halts)
+        # 1.4.0: the days that showed a split stay with the record, in the order the splits were seen
+        # (split_<source>_<number>_<day>_<entry before it>). When one turns out to have been without trading, that proof is
+        # gone and so is all that was built on it: the entry before it is the record again, a result that was recorded on
+        # another basis is none, and the source gives no other for this holding: its basis is not known (out_<source>)
+        shown = {(v[1], int(v[2]), v[3], float(v[4])) for v in (x.split("_") for x in old_flags) if v[0] == "split"}
+        for n in {n for n, _k, d, _px in shown if d in stock_halts}:
+            first = min((k, px) for m, k, d, px in shown if m == n and d in stock_halts)
             shown = {x for x in shown if x[0] != n or x[1] < first[0]}
             own[n] = (first[1], None, "c", None, None)
-            flags.update(("stored_conflict", "price_conflict"))
-            if old and old.get("source") == n and old.get("state") in ("open", "closed"):
+            flags.update(("stored_conflict", "price_conflict", "out_" + n))
+            if old and old.get("source") == n and old.get("state") in HOLDING:
+                if old["state"] in ("open", "closed"):
+                    flags.add("halt_contradicts")
                 old = {**{k: v for k, v in old.items() if k not in _RESULT}, "entry_px": first[1],
-                       "state": "exit_unpriced" if old["state"] == "closed" else "open_unpriced"}
-                flags.add("halt_contradicts")
+                       "state": {"open": "open_unpriced", "closed": "exit_unpriced"}.get(old["state"], old["state"])}
         # 1.4.0: every source that was recorded once is held against its own record first, whichever source is asked now and
         # after the exit too; that another source agrees proves nothing about it. The conflict stays for good
         read = [(n, b) for n, b in stock if b is not None and n in SOURCES]
-        looks = {n: reading(b, r["entry"], own[n], stock_halts) for n, b in read if n in own}
+        flags.update(x for x in old_flags if x.startswith("out_"))
+        looks = {n: "unclear" if "out_" + n in flags else reading(b, r["entry"], own[n], stock_halts)
+                 for n, b in read if n in own or "out_" + n in flags}
         if {"entry", "end", "unclear"} & set(looks.values()):
             flags.update(("stored_conflict", "price_conflict"))
         stock = [(n, b) for n, b in stock if looks.get(n) != "unclear"]
-        r["source"] = "none"
+        r["source"] = asked = "none"
         got: Optional[Dict[str, Any]] = None
         today: Optional[float] = None                  # today's own reading of the return, as the pool has it
         if r["entry"] > last_day:
@@ -910,7 +930,7 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
         else:
             name, got, fl = choose(stock, r["entry"], r["exit"], last_day)
             flags.update(fl)
-            r["source"] = name
+            r["source"] = asked = name
             if got is None:
                 r["state"] = "no_bars"                 # missing evidence: unresolved, not unfilled
             else:
@@ -1008,18 +1028,22 @@ def make_resolver(deep: Dict[str, Bars], research: Dict[str, Bars], last_day: st
         # today, whichever gave the outcome. A corrected entry keeps the first one, and the return from it
         if r["state"] in HOLDING:
             for n, b in read:
-                v, look = own_now(b, r["entry"], r["exit"], last_day, stock_halts), looks.get(n, "first")
-                if v is None or look == "unclear" or (n in own and v[1] is None):
+                v = own_now(b, r["entry"], r["exit"], last_day, stock_halts)
+                if n not in own:
+                    if v is not None:
+                        own[n] = v
                     continue
-                if look == "scaled":
-                    shown.add((n, own[n][1], own[n][0]))
-                if look == "entry":
-                    v = (own[n][0], *v[1:4], (1.0 + v[4]) * v[0] / own[n][0] - 1.0)
-                own[n] = v
+                if looks[n] == "scaled":
+                    shown.add((n, 1 + max((k for m, k, _d, _px in shown if m == n), default=0), own[n][1], own[n][0]))
+                own[n] = renewed(b, r["entry"], own[n], looks[n], v, stock_halts)
+            if r["state"] == "closed" and own.get(asked, (0, 0, "c"))[2] == "o":
+                r["_rank"] = own[asked][4]             # the first return of the source that is read today, not stored
+            if r["state"] in ("open_unpriced", "exit_unpriced") and r["source"] in own:
+                r["entry_px"] = own[r["source"]][0]    # nothing but the entry is known: the one that the record has
         here = own_of(r, ())                           # what the columns hold; every other record of a source is kept apart
         flags.update("own_" + "_".join([n, repr(v[0])] + ([v[1], v[2], repr(v[3]), repr(v[4])] if v[1] else []))
                      for n, v in own.items() if here.get(n) != v)
-        flags.update(f"split_{n}_{d}_{px!r}" for n, d, px in shown)
+        flags.update(f"split_{n}_{k}_{d}_{px!r}" for n, k, d, px in shown)
         if r["state"] in HOLDING:
             end = min(last_day, r["exit_formation"] or last_day)
             r["weeks_held"] = sum(1 for f in fdates if r["formation"] < f <= end)
@@ -1102,8 +1126,11 @@ def universe_rank(recs: Sequence[Dict[str, Any]], returns: Dict[str, Dict[str, O
             r["universe_status"] = why
             reasons[why] = reasons.get(why, 0) + 1
             continue
-        vals = [v for v in pool.values() if v is not None]
-        g = pool[r["symbol"]]                          # the matched value itself: a pick can never beat its own entry
+        # 1.4.0: today's reading is only what the pool is matched with. The pick's place is that of the first return its
+        # source gave (_rank): a later dividend rounds an adjusted price anew and must not carry it past a neighbour. It
+        # takes the place of the pick's own entry in the pool, so a pick can never beat itself
+        g = r.get("_rank", pool[r["symbol"]])
+        vals = [g if s == r["symbol"] else v for s, v in pool.items() if v is not None]
         below = sum(1 for v in vals if v < g)
         same = sum(1 for v in vals if v == g)
         p = (below + 0.5 * same) / len(vals)
@@ -1302,7 +1329,7 @@ def _figures(rows: Sequence[Dict[str, Any]], recs: Sequence[Dict[str, Any]],
         by_state[r.get("state", "?")] = by_state.get(r.get("state", "?"), 0) + 1
         origins[r.get("origin", "replay")] = origins.get(r.get("origin", "replay"), 0) + 1
         for x in r.get("flags", []):
-            if x != "carried" and not x.startswith(("halt_day_", "mark_floor_", "own_", "split_")):   # provenance and private dated evidence
+            if x != "carried" and not x.startswith(("halt_day_", "mark_floor_", "own_", "split_", "out_")):   # provenance and private dated evidence
                 flags[x] = flags.get(x, 0) + 1
     for x in rows:
         for fl in x.get("flags", []):
