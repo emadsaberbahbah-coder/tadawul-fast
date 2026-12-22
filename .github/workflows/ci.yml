@@ -2,7 +2,14 @@
 # ============================================================================
 # TFB UNIVERSAL CI -- every production-critical file, every push
 # ============================================================================
-# VERSION 1.1.214 (2026-12-22) -- THE PLAN'S PICKS AT 10 % OF THE ARM EACH, ON PAPER
+# VERSION 1.1.215 (2026-12-22) -- STUDY X: THE STOCK RULES ON AN EXPLICIT PROXY UNIVERSE
+#
+# v1.1.215: the contract job, which is short, gets one more step: the suites of study X
+# (tests/test_research_joint.py and tests/test_research_exploratory*.py: the arithmetic,
+# the memberships, the measurement, and the check and the one run around it) on synthetic
+# markets, with numpy only. No other step changes.
+#
+# v1.1.214 (2026-12-22) -- THE PLAN'S PICKS AT 10 % OF THE ARM EACH, ON PAPER
 #
 # v1.1.214: run tests/test_paper_book_v190_size.py with the paper book's suites
 # (scripts/paper_book.py 1.9.0 [SIZE]). No other step changes.
@@ -2771,6 +2778,14 @@ jobs:
             tests/test_auth_wall_downstream_errors.py \
             tests/test_route_mount_compat.py
           echo "::endgroup::"
+
+      - name: 🧭 Study X suites (synthetic markets, numpy only)
+        run: |
+          python -m pytest -q \
+            tests/test_research_joint.py \
+            tests/test_research_exploratory.py \
+            tests/test_research_exploratory_run.py \
+            tests/test_research_exploratory_study.py
 
   # ==========================================================================
   # JOB 4 — deterministic data engine suite (BLOCKING)

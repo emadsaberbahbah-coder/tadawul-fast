@@ -1,0 +1,148 @@
+# =============================================================================
+# 🧭 Study X — the check, then the one accepted run
+# =============================================================================
+# VERSION 1.0.0 (2026-12-22) -- config/research_exploratory_v1.json (X1 to X7):
+#       the registered stock rules on an explicit proxy universe, over 26 years
+#       of archived prices. scripts/research_exploratory_study.py 0.1.0.
+# CHECK (scheduled, once for a version of the code): the memberships of 263
+#       months in 44 scenarios, the price paths and their digests. Counts and
+#       digests only, no return, no symbol. Recorded in
+#       research_exploratory_checks.
+# RUN (only once config/research_exploratory_acceptance_v1.json names an
+#       accepted report): reserved, measured once, written in one load, read
+#       back. A complete run is a no-op; the script refuses a second one.
+# READ ONLY on the research tables and never on the workbook. Nothing live
+#       reads what it writes. A result can only name rules for a paper trial.
+# SCHEDULE: 09:41 UTC, two hours after the volume step, until 31 Jan 2027.
+# AUTH: the archive's service account (GOOGLE_SHEETS_CREDENTIALS) with BigQuery
+#       Data Editor + BigQuery Job User.
+# GATE: armed here (TFB_RESEARCH_EXPLORATORY defaults to on); kill with the
+#       repository Variable TFB_RESEARCH_EXPLORATORY=off. A manual dispatch
+#       records nothing unless write=true.
+# =============================================================================
+name: 🧭 Study X
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} (dispatch, write={1})', github.workflow, inputs.write) || github.workflow }}
+
+on:
+  schedule:
+    - cron: "41 9 22-31 12 *"
+    - cron: "41 9 * 1 *"
+  workflow_dispatch:
+    inputs:
+      write:
+        description: "Record the check (and, once accepted, the run) in BigQuery? (default: no)"
+        required: false
+        default: false
+        type: boolean
+      fresh:
+        description: "Make a new check although this code's check is already recorded, after a change of the data? (default: no)"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  PYTHON_VERSION: "3.11"
+  PYTHONUNBUFFERED: 1
+  PIP_DISABLE_PIP_VERSION_CHECK: "1"
+
+jobs:
+  study:
+    name: 🧭 Check, then run study X once
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    steps:
+      - name: 🗓️ Is the schedule still open?
+        id: window
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          # A cron line has no year: without this the schedule would fire every December and January.
+          ym="$(date -u +%Y-%m)"
+          if [[ "${EVENT_NAME}" == "schedule" && "${ym}" != "2026-12" && "${ym}" != "2027-01" ]]; then
+            echo "open=false" >> "$GITHUB_OUTPUT"
+            echo "The schedule was for 22 Dec 2026 to 31 Jan 2027 and has ended. Nothing is read." | tee -a "$GITHUB_STEP_SUMMARY"
+          else
+            echo "open=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: ⬇️ Checkout
+        if: steps.window.outputs.open == 'true'
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 🐍 Set up Python
+        if: steps.window.outputs.open == 'true'
+        uses: actions/setup-python@v6
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+
+      - name: 📦 Install dependencies
+        if: steps.window.outputs.open == 'true'
+        run: |
+          python -m pip install --upgrade pip setuptools wheel
+          python -m pip install "google-auth==2.49.2" "requests==2.33.1" "pytest==8.4.2" "numpy==1.26.4"
+
+      - name: 🧪 The study's own tests (synthetic markets)
+        if: steps.window.outputs.open == 'true'
+        id: tests
+        run: |
+          set +e
+          python -m pytest -q -p no:cacheprovider tests/test_research_joint.py tests/test_research_exploratory.py tests/test_research_exploratory_run.py tests/test_research_exploratory_study.py 2>&1 | tee research_exploratory_tests.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          if [[ "$rc" == "0" ]]; then echo "result=passed" >> "$GITHUB_OUTPUT"; else echo "result=failed" >> "$GITHUB_OUTPUT"; fi
+
+      - name: 🧭 Check, or the one run after an accepted check
+        if: steps.window.outputs.open == 'true'
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+          GOOGLE_SHEETS_CREDENTIALS: ${{ secrets.GOOGLE_SHEETS_CREDENTIALS != '' && secrets.GOOGLE_SHEETS_CREDENTIALS || secrets.GOOGLE_SHEETS_CREDENTIALS_B64 }}
+          TFB_RESEARCH_EXPLORATORY: ${{ vars.TFB_RESEARCH_EXPLORATORY || 'on' }}
+          TFB_STUDY_X_TESTS: ${{ steps.tests.outputs.result }}
+          TFB_BQ_PROJECT: ${{ vars.TFB_BQ_PROJECT || 'project-2e3530e6-2311-4aa3-b36' }}
+          TFB_BQ_DATASET: ${{ vars.TFB_BQ_DATASET || 'tfb_archive' }}
+          TFB_BQ_LOCATION: "US"
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_WRITE: ${{ github.event.inputs.write }}
+          INPUT_FRESH: ${{ github.event.inputs.fresh }}
+        run: |
+          accepted="$(python -c 'import json;print(json.load(open("config/research_exploratory_acceptance_v1.json")).get("accepted") or "")')"
+          if [[ "${EVENT_NAME}" == "schedule" || "${INPUT_WRITE}" == "true" ]]; then write=(--write); else write=(); fi
+          if [[ "${INPUT_FRESH}" == "true" ]]; then
+            ARGS=(check --out research_exploratory_check.json "${write[@]}")
+          elif [[ -n "${accepted}" && "${#write[@]}" == "1" ]]; then
+            ARGS=(run --out research_exploratory_results.json --write)
+          else
+            ARGS=(check --once --out research_exploratory_check.json "${write[@]}")
+          fi
+          set +e
+          python scripts/research_exploratory_study.py "${ARGS[@]}" 2>&1 | tee research_exploratory.log
+          rc=${PIPESTATUS[0]}
+          set -e
+          { echo "### 🧭 Study X — ${ARGS[0]}"; echo ""; echo '```'; tail -n 40 research_exploratory.log; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+
+      - name: 📤 Keep the reports
+        if: steps.window.outputs.open == 'true' && always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: research-exploratory-${{ github.run_id }}
+          path: |
+            research_exploratory_tests.log
+            research_exploratory_check.json
+            research_exploratory_results.json
+            research_exploratory.log
+          if-no-files-found: ignore
+          retention-days: 90
