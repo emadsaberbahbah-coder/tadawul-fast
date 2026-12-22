@@ -2390,6 +2390,7 @@ jobs:
             tests/test_paper_bench_frozen_halt.py \
             tests/test_paper_forward_130.py \
             tests/test_paper_review_686a4088.py \
+            tests/test_bulk_bars.py \
             tests/test_daily_plan_v1290_state_gaps.py \
             tests/test_daily_plan_v1300_sector_day.py \
             tests/test_daily_plan_v1310_rebound.py \
