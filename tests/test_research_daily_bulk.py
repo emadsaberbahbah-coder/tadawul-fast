@@ -1,4 +1,4 @@
-"""research_daily_bulk 1.0.4 - every US share's session, kept going forward.
+"""research_daily_bulk 1.0.5 - every US share's session, kept going forward.
 
 Every code here is invented (ZQ...). No real share appears, nothing is ranked and no return is measured.
 ChatGPT's review suite for 144d5039 (tests/test_research_daily_bulk_review_144d5039.py) imports the doubles below.
@@ -410,6 +410,22 @@ def test_b13_main(monkeypatch, capsys):
 def test_b13_the_usage_counter(monkeypatch, user, ok):
     monkeypatch.setattr(rb.asd, "eodhd_get", lambda *a, **k: user)
     assert rb.budget_check("K", 400, 0.10, "2026-12-18")[0] is ok
+
+
+@pytest.mark.parametrize("used,ok", [(168303, True), (130260, True), (239600, True), (239601, False)])
+def test_b13_the_providers_day_is_shared_with_the_other_jobs(monkeypatch, used, ok):
+    """1.0.5: the counter is one for every job; the first two are what the runs of 18 and 19 Dec met and refused."""
+    monkeypatch.delenv("TFB_RESEARCH_BULK_SHARE", raising=False)
+    monkeypatch.setattr(rb.asd, "eodhd_get", lambda *a, **k: {
+        "apiRequests": used, "dailyRateLimit": 400000, "apiRequestsDate": "2026-12-18"})
+    assert rb.budget_check("K", 400, rb.share(), "2026-12-18")[0] is ok
+    assert rb.MAX_SHARE == rb.DEFAULT_SHARE == rb.asd.DEFAULT_MAX_SHARE == 0.60
+
+
+def test_b13_a_runs_own_calls_stay_small_and_both_gates_stay_off():
+    assert rb.MAX_SESSIONS_PER_RUN * len(rb.KINDS) * rb.UNITS_PER_REQUEST + rb.RETRY_RESERVE <= 1900
+    wf = (ROOT / ".github" / "workflows" / "research_daily_bulk.yml").read_text(encoding="utf-8")
+    assert "vars.TFB_RESEARCH_BULK_WRITE || 'off'" in wf and "vars.TFB_RESEARCH_BULK || 'off'" in wf
 
 
 # B14 -----------------------------------------------------------------------------------------------
