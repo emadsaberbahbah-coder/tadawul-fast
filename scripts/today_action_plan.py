@@ -17,10 +17,15 @@ v1.18.1 (2026-12-22)
     - one confirmed stop cover at IBKR stands on exactly those shares at the plan's stop, within the tolerance on
       either side, and the Exit Plan's own rule calls it ALIGNED on this capture (ChatGPT P1, 22 Dec: a stop that is
       missing, on part of the shares, lower, or on more shares than are held kept its VERIFY in 1.18.0 and must here);
-    - no order of the capture is without a symbol, no stop is unconfirmed, the price is not at or under the stop, no
-      tender offer and no decision of the owner's stands on it, and the holding alone would ask for no step.
+    - the price is known, and above the plan's stop and every trigger at IBKR (ChatGPT P1, 22 Dec);
+    - no order of the capture is without a symbol, no stop is unconfirmed, no tender offer and no decision of the
+      owner's stands on it, and the holding alone would ask for no step.
     The page is then not named under OLD SOURCE, and the table of source pages reads "current - no US session since".
     Everything else keeps its VERIFY as before, word for word.
+    The age of the Exit_Plan page is now read from its own "As of" time in every rule of this page. The time of the
+    capture named in the same line made a page of unknown or older age look fresh, and an order could be asked from it
+    (ChatGPT P1, 22 Dec; older than this version). With no readable "As of" the age is unknown and nothing is asked
+    but VERIFY.
     TFB_TAP_CLOSED_MARKET = on (default) | off (= 1.18.0, row for row). Rollback: that, or git revert.
     Tests: tests/test_tap_v1181_closed_market.py.
 v1.18.0 (2026-12-22)
@@ -1013,19 +1018,32 @@ def us_shut_since(at: Optional[_dt.datetime], now: _dt.datetime) -> bool:
     return bool(at is not None and not us_traded_between(at, now) and not exit_plan.us_session_open(now))
 
 
+def _broker_key(symbol: Any) -> str:
+    """The name under which the Exit Plan's reading of the capture (broker_evidence) keeps a holding's stops."""
+    from scripts import exit_plan  # noqa: PLC0415 - one spelling
+    return exit_plan._plain_key(symbol)
+
+
 def closed_market_ok(h: Dict[str, Any], broker: Dict[str, Any], ev: Optional[Dict[str, Any]], tol_pct: float) -> bool:
     """1.18.1 [CLOSED-MARKET] (pure; ChatGPT P1): this HOLD is protected at IBKR exactly as the plan has it, so an old
     Exit_Plan page is no reason to look at it before the next session: a US listing, the same shares there, one
     confirmed stop cover on exactly those shares at the plan's stop (within the tolerance on either side), ALIGNED by
-    the Exit Plan's own rule on the capture read here, and nothing uncertain - an order without a symbol, a stop not
-    confirmed or not priced, a price at or under the stop, a tender offer, a decision of the owner's. Anything not
+    the Exit Plan's own rule on the capture read here, a known price above the plan's stop and every trigger there, and
+    nothing uncertain - an order without a symbol, a stop not confirmed or not priced, a tender offer, a decision of the
+    owner's. Anything not
     known is not matched."""
     qty, stop, cover, bs = h.get("qty"), h.get("stop"), h.get("broker_cover"), h.get("broker_stop")
     if h.get("action") != "HOLD" or not text(h.get("symbol")).upper().endswith(".US") or not broker.get("used"):
         return False
     if custody_differs(h, True) or not qty or not stop or cover is None or bs is None:
         return False
-    if broker.get("unread") or h.get("offer") or h.get("owner") or under_stop(h) or unsure_text(h):
+    if broker.get("unread") or h.get("offer") or h.get("owner") or unsure_text(h):
+        return False
+    # the price must be known and above the plan's stop AND every trigger at the broker: the tolerance between the two
+    # stops says they are one stop, never that a price between them is above it (ChatGPT P1 on 7cd84c60)
+    last = h.get("last")
+    triggers = [px for px, _q in ((ev or {}).get("stops") or {}).get(_broker_key(h["symbol"])) or []]
+    if last is None or not triggers or any(px is None for px in triggers) or not last > max([stop, bs] + triggers) > 0:
         return False
     if abs(cover - qty) > 1e-6 or abs(bs - stop) > stop * tol_pct / 100.0 or stop_state(h, tol_pct) != "ok":
         return False
@@ -3739,7 +3757,8 @@ def run_once(dry_run: bool, book=None, now: Optional[_dt.datetime] = None,
     local = now.astimezone(RIYADH)
     ages: Dict[str, Optional[float]] = {}
     for name, vals in pages.items():
-        t = page_time(vals, now)
+        # 1.18.1 [CLOSED-MARKET]: the Exit Plan's own time only - never that of the capture its headline names
+        t = exit_page_at(vals, now) if name == "Exit_Plan" and closed_market_on() else page_time(vals, now)
         ages[name] = None if t is None else max(0.0, (now - t).total_seconds() / 3600.0)
     missing = [n for n, need in (("Exit_Plan", ("Symbol", "Qty", "Stop", "Action", "Why")),
                                  ("Consistency_Check", ("Check", "Status", "Detail")),
