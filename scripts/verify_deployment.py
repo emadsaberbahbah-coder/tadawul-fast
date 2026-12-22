@@ -385,7 +385,7 @@ SCRIPTS: List[Tuple[str, str, str]] = [
     # (a post-earnings-tagged seat is held back from the picks and named).
     # 2026-10-28 (audit; pin only): 1.19.0 -> 1.20.0 (send-time label and
     # session hours from the IANA zones).
-    ("run_daily_brief", "1.20.0", "daily brief"),
+    ("run_daily_brief", "1.20.1", "daily brief"),
     # 2026-12-05 (pin only): 2.1.2 -> 2.1.3 (no portfolio symbol in the public run log; the e-mail is unchanged).
     ("send_digest", "2.1.3", "digest"),
     # 2026-10-27 (A4; pin only): 1.1.4 -> 1.2.0 (TFB_CAL_LAST_REPORT, default off).

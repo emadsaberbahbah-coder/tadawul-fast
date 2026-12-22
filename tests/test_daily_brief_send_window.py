@@ -35,6 +35,22 @@ def test_label(when, label):
     assert brief._send_window(when)["label"] == label
 
 
+@pytest.mark.parametrize("when,label,us", [
+    (dt.datetime(2026, 12, 25, 18, 0), "US closed for a holiday", "closed"),                                  # Friday, Christmas Day
+    (dt.datetime(2026, 11, 26, 18, 0), "US closed for a holiday", "closed"),                                  # Thursday, Thanksgiving
+    (dt.datetime(2026, 11, 26, 10, 30), "during Tadawul hours", "closed"),
+    (dt.datetime(2026, 12, 24, 20, 59), "during US hours", "17:30–21:00"),                               # half day: 13:00 New York
+    (dt.datetime(2026, 12, 24, 21, 0), "after US close", "17:30–21:00"),
+    (dt.datetime(2026, 12, 25, 0, 30), "after US close", "closed"),                                           # still 24 Dec in New York
+    (dt.datetime(2026, 12, 28, 18, 0), "during US hours", "17:30–00:00"),
+    (dt.datetime(2026, 12, 26, 12, 0), "weekend — Tadawul and US closed", "closed")])
+def test_closed_days_and_half_days(when, label, us):
+    got = brief._send_window(when)
+    assert (got["label"], got["us"]) == (label, us)
+    text = brief.render_text(brief.build_model({}), "Synthetic owner", when)
+    assert "US %s" % us.replace("–", "-") in text
+
+
 def test_hours_follow_daylight_time():
     edt = brief._send_window(dt.datetime(2026, 10, 27, 10, 30))
     est = brief._send_window(dt.datetime(2026, 11, 3, 10, 30))
@@ -50,11 +66,11 @@ def test_surfaces_carry_the_label_not_the_constant():
     text = brief.render_text(model, "Synthetic owner", when)
     assert "before market open" not in html and "16:30–23:00" not in html
     assert "Sent during US hours ·" in html and "17:30–00:00" in html
-    assert "exchange holidays are not checked" in html
+    assert "US holidays and half days included; other exchange holidays are not checked" in html
     assert "Sent during US hours (18:00 Riyadh)." in text and "US 17:30-00:00" in text
     assert "16:30-23:00" not in text
     assert all(ch not in text.split("ACTION SUMMARY")[-1] for ch in "–—")
 
 
 def test_version():
-    assert brief.__version__ == "1.20.0"
+    assert brief.__version__ == "1.20.1"
