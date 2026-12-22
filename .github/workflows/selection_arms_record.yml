@@ -16,6 +16,8 @@
 # WHEN: after every run of the archive (Chain Dispatch starts it when the
 #       workflow token had started the archive), of score v6's capture and of
 #       the weekly reading of the inputs: whichever is last completes the pair.
+#       A run of theirs that was skipped (the archive is, after most syncs)
+#       starts nothing here.
 #       The clock slots catch what raised no event, on Sunday and on Monday and
 #       Tuesday before the open (GitHub delivers a slot up to six hours late).
 #       Outside an open week a look for a record asks nothing.
@@ -55,7 +57,8 @@ jobs:
     name: 🎯 Record the open week, judge the recorded ones
     if: >-
       (vars.TFB_SELECTION_ARMS_WRITE == 'on' || vars.TFB_SELECTION_ARMS_WRITE == 'rehearse')
-      && (github.event_name != 'workflow_run' || github.event.workflow_run.head_branch == github.event.repository.default_branch)
+      && (github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped'
+      && github.event.workflow_run.head_branch == github.event.repository.default_branch))
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     steps:

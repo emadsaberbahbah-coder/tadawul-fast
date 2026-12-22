@@ -22,11 +22,13 @@ WHAT IT DOES (research; nothing live reads it)
                 this one may read too: it stops at 60 % of the provider's day, and a seal of score v6 may use 95 %.
   complete      also: the prices are the week's own close, and the last answer came before 07:30 New York. A reading that is
                 not complete leaves its one row with the reason, and no names; the next slot tries again.
-  read back     the stored records must have the digest of what was read before the reading's row is written.
+  read back     the stored records, each with its symbol, must be what was read before the reading's row is written.
+  budget        reserved for every listed name, because a listed price can be stale, and paid for each attempt, retries
+                included; what the reservation does not carry is not asked, and counts as failed.
 
 GATE
   TFB_SELECTION_ARMS=off stops it. --record writes; --rehearse reads --limit names (60 when none is given), writes to the
-  rehearsal tables, and is never complete. The log holds counts and times only: no symbol, no provider address, no key.
+  rehearsal tables, and says that it was limited: no record can rest on it. The log holds counts and times only: no symbol, no provider address, no key.
 ENVIRONMENT  EODHD_API_KEY, GOOGLE_SHEETS_CREDENTIALS, TFB_BQ_PROJECT, TFB_BQ_DATASET, TFB_BQ_LOCATION, TFB_DEEP_EODHD_MAX_SHARE
 EXIT  0 nothing to do or a complete reading (a rehearsal: read and stored), 1 not complete or stopped, 2 a usage error.
 """
@@ -54,12 +56,13 @@ import selection_arms as arms  # noqa: E402  the registry, the scheduled weeks a
 
 LAST_START = _dt.timedelta(hours=1)                    # a reading takes 35 to 55 minutes: none begins later than this before the deadline
 REHEARSAL_NAMES = 60
+MOST_TRIES = int(cap.SOURCE_SETTINGS["capture"]["attempts"])
 _ABOUT = "Selection arms: the weekly reading of the quality inputs (selection_arms_capture.py); append-only; "
 SPECS = ((cap.SCHEMA_ATTEMPTS, None, ["mode"], _ABOUT + "one row a reading, written last"),
          (cap.SCHEMA_NAMES, None, ["capture_id"], _ABOUT + "one row a listed name; the record is what score v6 would be handed"),
          (cap.SCHEMA_RAW, None, ["capture_id", "grp"], _ABOUT + "every provider answer as downloaded"))
 TABLES = (*arms.SOURCES[1], "selection_arms_capture_raw")
-REHEARSAL = ("selection_arms_rehearsal_captures", "selection_arms_rehearsal_capture_names", "selection_arms_rehearsal_capture_raw")
+REHEARSAL = (*arms.LIMITED, "selection_arms_rehearsal_capture_raw")
 
 
 def _out(text: str) -> None:
@@ -78,6 +81,25 @@ def load(io: arms.Weeks, table: str, spec: Tuple[Any, ...], rows: Sequence[Dict[
             part.append(r)
             size += weight
     return done
+
+
+class Metered:
+    """The provider, with a reservation: each attempt at a name's fundamentals is paid from it, retries included, and none
+    is begun that it could not carry to its last retry."""
+
+    def __init__(self, source: Any, units: int) -> None:
+        self.source, self.left, self.refused = source, units, 0
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.source, name)
+
+    def fundamentals(self, symbol: str) -> Dict[str, Any]:
+        if self.left < MOST_TRIES * cap.COST_FUNDAMENTALS:
+            self.refused += 1
+            return {"status": "failed", "text": "", "http": None, "tries": 0, "endpoint": "none: the reservation is used up", "params": None}
+        ans = self.source.fundamentals(symbol)
+        self.left -= cap.COST_FUNDAMENTALS * max(1, int(ans.get("tries") or 1))
+        return ans
 
 
 def why_not(week: Optional[Tuple[str, str, _dt.datetime]], now: _dt.datetime) -> str:
@@ -100,25 +122,26 @@ def run(io: arms.Weeks, source_for: Callable[[Dict[str, Any]], Any], reg: Dict[s
     f, _entry, opens = week
     deadline = opens - arms.BEFORE_OPEN
     tables = REHEARSAL if io.rehearsal else TABLES
-    if not io.rehearsal:
-        there = io.sources()
-        if there and arms.first_whole(io.query(arms.sql_readings(io.project, io.dataset, there, f, cap.jt.stamp(deadline))), f):
-            _out(f"{f}: a complete reading of this close is there already")
-            return 0
+    if not io.rehearsal and io.reading(f, deadline, proto):
+        _out(f"{f}: a complete reading of this close is there already")
+        return 0
     listed, snapshot_at = cap.production(io.session, io.project, io.dataset, io.location)
     most = limit if io.rehearsal else 0
-    planned = sum(1 for n in listed if (cap.number(n["row"].get("current_price")) or 0) >= cap.PRICE_FLOOR)
-    ok, note = budget((min(planned, most) if most else planned) * cap.COST_FUNDAMENTALS, asd.max_share(), now.strftime("%Y-%m-%d"))
+    # every listed name may have to be asked: a listed price can be stale, and the captured close decides
+    units = (min(len(listed), most) if most else len(listed)) * cap.COST_FUNDAMENTALS + (MOST_TRIES - 1) * cap.COST_FUNDAMENTALS
+    ok, note = budget(units, asd.max_share(), now.strftime("%Y-%m-%d"))
     _out(f"{f}: {len(listed)} names listed; {note}")
     if not ok:
         _out("the provider's day cannot carry a reading now; nothing was read")
         return 1
-    res = cap.capture(source_for(cap.SOURCE_SETTINGS), listed, proto=proto, mode="weekly", window=None, snapshot_at=snapshot_at,
+    source = Metered(source_for(cap.SOURCE_SETTINGS), units)
+    res = cap.capture(source, listed, proto=proto, mode="weekly", window=None, snapshot_at=snapshot_at,
                       now_fn=now_fn, sleep=sleep, limit=most)
-    if res["complete"] and (res["price_date"] != f or res["finished_at"] >= deadline or most):
+    if res["complete"] and (res["price_date"] != f or res["finished_at"] >= deadline):
         res["complete"] = False
-        res["reason"] = f"limited to {most} names" if most else "the last completed session is not the week's close" if res["price_date"] != f \
-            else "the reading ended after 07:30 New York time on the entry day"
+        res["reason"] = "the last completed session is not the week's close" if res["price_date"] != f else "the reading ended after 07:30 New York time on the entry day"
+    elif res["complete"] and most:
+        res["reason"] = f"limited to {most} names"                 # as score v6 says it: whole for what was asked, and no record's reading
     run_id, commit = os.environ.get("GITHUB_RUN_ID") or "", os.environ.get("GITHUB_SHA") or ""
     capture_id = "sa-%s-%s" % (res["started_at"].strftime("%Y%m%dT%H%M%SZ"), uuid.uuid4().hex[:8])
     day = res["started_at"].strftime("%Y-%m-%d")
@@ -127,16 +150,17 @@ def run(io: arms.Weeks, source_for: Callable[[Dict[str, Any]], Any], reg: Dict[s
     records = [n["record"] for n in names if n["record"] is not None]
     manifest["records_digest"] = v6.records_digest([{**json.loads(r), "capture_id": capture_id} for r in records])      # as score v6's scorer has it
     c = res["counts"]
-    _out(f"price date {res.get('price_date')}; bars read {c.get('read')}, fundamentals read {c.get('candidates')}, failed {c.get('failed')}")
+    _out(f"price date {res.get('price_date')}; bars read {c.get('read')}, fundamentals read {c.get('candidates')}, failed {c.get('failed')}; "
+         f"{units - source.left} of the {units} units reserved were used" + (f", {source.refused} names were not asked for want of units" if source.refused else ""))
     for table, spec in zip(tables, SPECS):
         asd.ensure_table(io.session, io.project, io.dataset, table, spec=spec)
-    if res["complete"] or most:
+    if res["complete"]:
         for x in res["raw"]:
             x.update(capture_id=capture_id, capture_date=day)
         load(io, tables[2], SPECS[2], res["raw"], run_id)
         load(io, tables[1], SPECS[1], names, run_id)
-        back = [str(r["record"]) for r in io.query(f"SELECT record FROM `{io.project}.{io.dataset}.{tables[1]}` WHERE capture_id = '{capture_id}' AND record IS NOT NULL")]
-        if sorted(back) != sorted(records):
+        back = [(str(r["symbol"]), str(r["record"])) for r in io.query(f"SELECT symbol, record FROM `{io.project}.{io.dataset}.{tables[1]}` WHERE capture_id = '{capture_id}' AND record IS NOT NULL")]
+        if sorted(back) != sorted((n["symbol"], n["record"]) for n in names if n["record"] is not None):
             raise arms.Stop("the records were not read back whole; the reading is not recorded")
     row = {"capture_id": capture_id, "mode": "weekly", "window_no": None, "started_at": cap.jt.stamp(res["started_at"]), "finished_at": cap.jt.stamp(res["finished_at"]),
            "price_date": res.get("price_date"), "complete": bool(res["complete"]), "v5_valid": False, "v5_run_bound": None, "sealed": False, "qualified": False,
@@ -146,8 +170,8 @@ def run(io: arms.Weeks, source_for: Callable[[Dict[str, Any]], Any], reg: Dict[s
            "manifest_sha256": v6.digest(manifest), "manifest": v6.canonical(manifest).decode("ascii"), "run_id": run_id or None}
     if load(io, tables[0], SPECS[0], [row], run_id) != 1:
         raise arms.Stop("the reading's row was not loaded")
-    _out("complete and stored" if res["complete"] else f"stored, NOT complete: {res['reason']}")
-    return 0 if res["complete"] or most else 1
+    _out(("complete and stored" if res["complete"] else "NOT complete") + (f": {res['reason']}" if res["reason"] else ""))
+    return 0 if res["complete"] else 1
 
 
 def main(argv: Optional[Sequence[str]] = None, session: Any = None, source_for: Optional[Callable[[Dict[str, Any]], Any]] = None,

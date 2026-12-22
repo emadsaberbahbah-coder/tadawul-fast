@@ -54,14 +54,17 @@ class Lake:
 
     # a reading of the inputs, score v6's own or the weekly one
     def reading(self, capture=V6ID, finished="2027-01-02T11:20:00Z", where=x.SOURCES[0], price_date=F, manifest=None, **over):
-        recs = {s: {"close": n["current_price"], "industry": n["industry"], "sector": n["sector"], "roa": self.roa[s], "roe": self.roa[s] * 9, "revenue_ttm": 1e9,
+        recs = {s: {"id": s, "close": n["current_price"], "industry": n["industry"], "sector": n["sector"], "roa": self.roa[s], "roe": self.roa[s] * 9, "revenue_ttm": 1e9,
                     "operating_margin": n["operating_margin_pct"] / 100, "book_value_ps": 5.0, "issuer_number": self.numbers[s]} for s, n in self.names.items()}
         digest = v6.records_digest([{**r, "capture_id": capture} for r in recs.values()])
-        m = {"capture_id": capture, "complete": True, "reason": None, "price_date": price_date, "counts": {"listed": 3240, "read": 3240},
+        mode = over.get("mode", "dry_run")
+        m = {"capture_id": capture, "mode": {"seal_result": "seal"}.get(mode, mode), "complete": True, "reason": None, "price_date": price_date,
+             "started_at": "2026-12-25T10:00:00Z", "finished_at": finished[:19] + "Z", "protocol": {"version": "1.0.2", "sha256": PROTO["_sha256"]},
+             "counts": {"listed": 3240, "read": 3240},
              **({"scorer": {"records_digest": digest}} if where == x.SOURCES[0] else {"scorer": None, "records_digest": digest}), **(manifest or {})}
         text_ = v6.canonical(m).decode("ascii")
-        row = {"capture_id": capture, "mode": "dry_run", "complete": True, "reason": None, "price_date": price_date, "finished_at": finished,
-               "manifest": text_, "manifest_sha256": hashlib.sha256(text_.encode()).hexdigest(), **over}
+        row = {"capture_id": capture, "mode": "dry_run", "complete": True, "reason": None, "price_date": price_date, "finished_at": finished[:19] + "Z",
+               "protocol_sha256": PROTO["_sha256"], "manifest": text_, "manifest_sha256": hashlib.sha256(text_.encode()).hexdigest(), **over}
         self.tables.setdefault(where[0], []).append(row)
         self.tables.setdefault(where[1], []).extend({"capture_id": capture, "symbol": s, "record": json.dumps(r)} for s, r in recs.items())
 
@@ -85,7 +88,7 @@ class Lake:
                 got += [{"names_table": names_table, **r} for r in self.tables[attempts] if r["complete"] and r["mode"] in ("dry_run", "seal_result", "weekly")
                         and r["price_date"] == day and pr._ts(r["finished_at"]) < pr._ts(before)]
             got.sort(key=lambda r: (pr._ts(r["finished_at"]), r["capture_id"]))
-            return text([{k: r[k] for k in ("names_table", "capture_id", "finished_at", "manifest_sha256", "manifest")} for r in got])
+            return text([{k: r[k] for k in ("names_table", "mode", "capture_id", "finished_at", "protocol_sha256", "manifest_sha256", "manifest")} for r in got])
         capture = re.search(r"\.(\w+)` WHERE capture_id = '([^']+)'", sql)
         if capture:
             return text([r for r in self.tables[capture.group(1)] if r["capture_id"] == capture.group(2) and r["record"] is not None])
@@ -164,8 +167,21 @@ def test_r1_the_databases_own_word_decides(lake, which):
     setattr(lake, which, OPEN)                                                               # sent before the open, taken at it
     with pytest.raises(x.Stop, match="BigQuery does not say"):
         look(lake, OPEN - dt.timedelta(minutes=2))
+    with pytest.raises(x.Stop, match="BigQuery does not say"):                               # the row is there now: it proves no more than before
+        look(lake, OPEN - dt.timedelta(minutes=1))
     lake.week["recorded"] = True
-    assert x.reconcile(shelf(), REG, PROTO, lambda: OPEN + hours(20)) == {F: "lost (not_proven_before_the_open)"}
+    assert x.reconcile(shelf(), REG, PROTO, lambda: OPEN + hours(20)) == {F: "lost (not_before_the_open)"}
+
+
+@pytest.mark.parametrize("ended", ["2027-01-02T11:00:00", "2027-01-03T02:21:52", "2027-01-03T05:54:00"])
+def test_r1_a_load_cannot_end_before_what_it_rests_on(lake, ended):
+    """ChatGPT on 32f1360e, P1-4: before the reading of the inputs, before the pages' capture, or before the row was made."""
+    lake.reading()
+    lake.ended = dt.datetime.fromisoformat(ended).replace(tzinfo=UTC)
+    with pytest.raises(x.Stop, match="times_out_of_order"):
+        look(lake, SUNDAY)
+    fixed(lake)
+    assert x.reconcile(shelf(), REG, PROTO, lambda: OPEN + hours(20)) == {F: "lost (times_out_of_order)"}
 
 
 def test_r1_a_row_without_its_commit_is_written_again(lake, monkeypatch):
@@ -221,13 +237,15 @@ def test_r2_whichever_comes_last_completes_the_week(lake, first):
 def test_r2_a_reading_counts_until_half_past_seven(lake):
     lake.reading(finished="2027-01-04T12:30:00Z")                                            # 07:30 New York itself is too late
     assert "no complete reading" in look(lake, OPEN - dt.timedelta(minutes=30)) and lake.weeks() == []
-    lake.tables[x.SOURCES[0][0]][0]["finished_at"] = "2027-01-04T12:29:59.999999Z"
+    lake.tables.clear()
+    lake.reading(finished="2027-01-04T12:29:59Z")
     assert look(lake, OPEN - dt.timedelta(minutes=30)) == "recorded"
 
 
 @pytest.mark.parametrize("over", [{"complete": False}, {"mode": "reserved"}, {"price_date": "2026-12-30"}, {"manifest": {"reason": "limited to 60 names"}},
                                   {"manifest": {"counts": {"listed": 3240, "read": 3239}}}, {"manifest": {"counts": {"listed": 2999, "read": 2999}}},
-                                  {"manifest": {"price_date": "2026-12-30"}}, {"manifest": {"complete": False}}, {"manifest": {"capture_id": SAID}}])
+                                  {"manifest": {"price_date": "2026-12-30"}}, {"manifest": {"complete": False}},
+                                  {"protocol_sha256": "0" * 64, "manifest": {"protocol": {"version": "1.0.3", "sha256": "0" * 64}}}])
 def test_r2_what_is_no_reading_of_the_week(lake, over):
     lake.reading(**over)
     assert "no complete reading" in look(lake, SUNDAY) and lake.weeks() == []
@@ -240,15 +258,25 @@ def test_r2_a_limited_reading_gives_way_to_the_first_whole_one(lake):
     assert look(lake, SUNDAY) == "recorded" and json.loads(lake.weeks()[0]["payload"])["reading"]["capture_id"] == V6ID
 
 
-@pytest.mark.parametrize("what,said", [("manifest", "its own digest"), ("records", "not those of its manifest")])
+@pytest.mark.parametrize("what,said", [
+    ("manifest", "its own digest"), ("records", "not those of its manifest"), ("two names swapped", "another name's symbol"),
+    ({"finished_at": "2027-01-04T12:31:00Z"}, "do not say the same"), ({"capture_id": SAID}, "do not say the same"), ({"mode": "weekly"}, "do not say the same"),
+    ({"started_at": "2027-01-02T11:20:01Z"}, "do not say the same"), ({"protocol": {"version": "1.0.2", "sha256": "0" * 64}}, "do not say the same")])
 def test_r2_a_reading_that_is_not_what_it_says_stops(lake, what, said):
-    lake.reading()
-    if what == "manifest":
+    """ChatGPT on 32f1360e, P1-1: with the symbols of two records swapped the digest of the records was the same, the pool went
+    from 240 to 238 and B3 got another name. P1-2: a manifest that ended at 07:31 New York passed by an earlier time in its row."""
+    lake.reading(**({"manifest": what} if isinstance(what, dict) else {}))
+    if isinstance(what, dict):
+        pass
+    elif what == "manifest":
         lake.tables["v6_capture_attempts"][0]["manifest"] += " "
+    elif what == "two names swapped":
+        a, b = lake.tables["v6_capture_names"][3], lake.tables["v6_capture_names"][90]
+        a["symbol"], b["symbol"] = b["symbol"], a["symbol"]
     else:
         r = lake.tables["v6_capture_names"][7]
         r["record"] = r["record"].replace('"roa": ', '"roa": 1')
-    with pytest.raises(x.Stop, match=said):
+    with pytest.raises(x.Contradiction, match=said):
         look(lake, SUNDAY)
     assert lake.weeks() == []
 
@@ -376,15 +404,50 @@ def test_r4_a_disagreement_loses_the_week_for_good(lake, what, why):
     assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY + hours(24)) == {} and [r["verdict"] for r in lake.weeks(x.TABLES[2])] == ["lost"]
 
 
-def test_r4_an_input_that_is_restated_after_the_open_stops(lake):
+@pytest.mark.parametrize("what,why", [
+    ("an input", "the records of a reading are not those of its manifest"), ("the manifest", "a reading's manifest does not carry its own digest"),
+    ("two symbols", "a record under another name's symbol"), ("the reading is gone", "another_reading_was_first"), ("an earlier one appears", "another_reading_was_first"),
+    ("the record", "a recorded week does not carry its own digest: reconcile it"), ("a label", "the rule does not give the page's own labels: the live rule has changed, or a row was read wrong")])
+def test_r4_evidence_that_contradicts_itself_loses_the_week_for_good(lake, what, why):
+    """ChatGPT on 32f1360e, P1-3: a changed input stopped the run without a verdict, and once the first value was back the week was kept."""
     lake.reading()
     look(lake, SUNDAY)
     fixed(lake)
-    r = lake.tables["v6_capture_names"][7]
-    r["record"] = r["record"].replace('"roa": ', '"roa": 1')
-    with pytest.raises(x.Stop, match="not those of its manifest"):
+    before = json.loads(json.dumps(lake.tables))
+    names = lake.tables["v6_capture_names"]
+    if what == "an input":
+        names[7]["record"] = names[7]["record"].replace('"roa": ', '"roa": 1')
+    elif what == "the manifest":
+        lake.tables["v6_capture_attempts"][0]["manifest"] += " "
+    elif what == "two symbols":
+        names[3]["symbol"], names[90]["symbol"] = names[90]["symbol"], names[3]["symbol"]
+    elif what == "the reading is gone":
+        lake.tables["v6_capture_attempts"].clear()
+    elif what == "an earlier one appears":
+        lake.reading(SAID, "2027-01-02T09:00:00Z", x.SOURCES[1], mode="weekly")              # P1-2: loaded after the open, ended before the other
+    elif what == "the record":
+        lake.weeks()[0]["payload"] = lake.weeks()[0]["payload"].replace('"pool":240', '"pool":241')
+    else:
+        lake.week["digest"] = "d" * 64
+        page = lake.names["KB1.US"]
+        lake.names["KB1.US"] = {**page, "confidence_score": 90.0, "expected_roi_3m_pct": 50.0, "target_upside_pct": 90.0, "overall_score": 99.0, "risk_score": 1.0}
+        plain = {s for s, _p in lake.read_weeks(None, TUESDAY, F, F, False)["formations"][0]["names"]} - {"KB1.US"}
+        lake.week["names"] = [(s, "GM") for s in sorted(plain)]
+    assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: f"lost ({why})"}
+    lake.tables = {**before, x.TABLES[2]: lake.tables[x.TABLES[2]]}
+    assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY + hours(24)) == {} and [r["verdict"] for r in lake.weeks(x.TABLES[2])] == ["lost"]
+
+
+def test_r4_a_question_that_fails_is_asked_again(lake, monkeypatch):
+    lake.reading()
+    look(lake, SUNDAY)
+    fixed(lake)
+    monkeypatch.setattr(cs, "query_all", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("HTTP 503")) if "v_universe" in a[3] else lake.query(*a, **k))
+    with pytest.raises(RuntimeError, match="503"):
         x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY)
     assert x.TABLES[2] not in lake.tables
+    monkeypatch.setattr(cs, "query_all", lake.query)
+    assert x.reconcile(shelf(), REG, PROTO, lambda: TUESDAY) == {F: "kept (the same)"}
 
 
 def test_r4_a_week_before_which_the_ledger_had_not_begun_is_said_to_be_lost(lake, capsys):
@@ -402,19 +465,46 @@ def test_r4_new_code_that_gives_the_same_lists_loses_nothing(lake, monkeypatch):
 
 
 # R5
-def test_r5_the_rehearsal_has_its_own_tables_and_runs_twice(lake, capsys):
-    now = dt.datetime(2026, 12, 27, 14, tzinfo=UTC)
-    lake.now = now
-    lake.reading(price_date="2026-12-24", finished="2026-12-26T11:00:00Z")
+CHRISTMAS = dt.datetime(2026, 12, 27, 14, tzinfo=UTC)                                       # the week of 24 December is open
+
+
+def test_r5_the_rehearsal_has_its_own_tables_and_each_pass_its_own_proof(lake, capsys):
+    lake.now = CHRISTMAS
     lake.week.update(status="provisional", origin="replay")
-    assert x.record(shelf(), REG, PROTO, lambda: now) == "no week is open for a record"       # before the confirmation only a rehearsal records
-    for _n in range(2):
-        assert x.rehearse(shelf(True), REG, PROTO, lambda: now) is True and len(lake.weeks(x.REHEARSAL[0])) == 1
-    assert "second pass unchanged" in capsys.readouterr().out and not set(x.TABLES) & set(lake.tables)
+    assert x.record(shelf(), REG, PROTO, lambda: CHRISTMAS) == "no week is open for a record"       # before the confirmation only a rehearsal records
+    x.rehearse(shelf(True), REG, PROTO, lambda: CHRISTMAS)
+    assert "nothing could be rehearsed now" in capsys.readouterr().out
+    lake.week["captures"] = {"Global_Markets": {"captured_at": "2026-12-27T02:21:52.547923Z"}}
+    lake.reading(price_date="2026-12-24", finished="2026-12-26T11:00:00Z")
+    for n in (1, 2):
+        lake.now = CHRISTMAS + hours(n)
+        x.rehearse(shelf(True), REG, PROTO, lambda: CHRISTMAS + hours(n))
+        assert len(lake.weeks(x.REHEARSAL[0])) == len(lake.weeks(x.REHEARSAL[1])) == n        # each rehearsal writes and proves a row of its own
+        said = capsys.readouterr().out
+        assert "REHEARSAL PASSED with score v6's reading;" in said and "rehearsal, the weekly reading: 2026-12-24: no complete reading" in said
+    # the weekly reading's few names go the same way, first; the last row is then score v6's
+    lake.reading("sa-20261226T131700Z-0a1b2c3d", "2026-12-26T13:20:00Z", x.LIMITED, "2026-12-24", {"counts": {"listed": 3240, "read": 60}, "reason": "limited to 60 names"}, mode="weekly")
+    lake.now = CHRISTMAS + hours(3)
+    x.rehearse(shelf(True), REG, PROTO, lambda: CHRISTMAS + hours(3))
+    assert "REHEARSAL PASSED with the weekly reading and score v6's reading;" in capsys.readouterr().out
+    tables = [json.loads(r["payload"])["reading"]["table"] for r in lake.weeks(x.REHEARSAL[0])]
+    assert tables == ["v6_capture_names", "v6_capture_names", x.LIMITED[1], "v6_capture_names"] and not {*x.TABLES, *x.SOURCES[1]} & set(lake.tables)
     fixed(lake)
     lake.week.update(status="final")
     assert x.reconcile(shelf(True), REG, PROTO, lambda: dt.datetime(2026, 12, 29, 9, tzinfo=UTC)) == {"2026-12-24": "kept (the same)"}
-    assert len(lake.weeks(x.REHEARSAL[1])) == len(lake.weeks(x.REHEARSAL[2])) == 1 and not set(x.TABLES) & set(lake.tables)
+    assert len(lake.weeks(x.REHEARSAL[2])) == 1 and not {*x.TABLES, *x.SOURCES[1]} & set(lake.tables)
+
+
+def test_r5_a_rehearsal_never_passes_on_an_old_row(lake, capsys):
+    """ChatGPT on 32f1360e, P1-4: a load that ended at the open failed, and the same rehearsal again said that it had passed."""
+    monday = dt.datetime(2026, 12, 28, 14, 29, tzinfo=UTC)
+    lake.now, lake.late = monday, dt.datetime(2026, 12, 28, 14, 30, tzinfo=UTC)
+    lake.week.update(status="provisional", origin="replay", captures={"Global_Markets": {"captured_at": "2026-12-27T02:21:52.547923Z"}})
+    lake.reading(price_date="2026-12-24", finished="2026-12-26T11:00:00Z")
+    for _n in range(2):
+        with pytest.raises(x.Stop, match="not_before_the_open"):
+            x.rehearse(shelf(True), REG, PROTO, lambda: monday)
+    assert "PASSED" not in capsys.readouterr().out and len(lake.weeks(x.REHEARSAL[0])) == 2
 
 
 def test_r5_a_rehearsal_that_names_a_real_table_stops(lake, monkeypatch):
@@ -425,7 +515,7 @@ def test_r5_a_rehearsal_that_names_a_real_table_stops(lake, monkeypatch):
             io.query(f"SELECT 1 FROM `p.d.{t}`")
     lake.reading(where=x.SOURCES[1])
     assert io.sources() == [] and shelf().sources() == [x.SOURCES[1]]
-    monkeypatch.setattr(x, "record", lambda *a: "recorded")
+    monkeypatch.setattr(x, "record", lambda *a, **k: "recorded")
     with pytest.raises(x.Stop, match="second pass"):
         x.rehearse(io, REG, PROTO, lambda: SUNDAY)
 
@@ -457,7 +547,7 @@ def provider(lake):
         def source(_settings):
             lake.calls.append(when)
             return fake or FakeSource(bars, funds)
-        return sac.run(shelf(rehearsal), source, REG, v6.load_protocol(), clock or Clock(when), lambda *_a: budget, limit, sleep=lambda _s: None)
+        return sac.run(shelf(rehearsal), source, REG, v6.load_protocol(), clock or Clock(when), budget if callable(budget) else lambda *_a: budget, limit, sleep=lambda _s: None)
     lake.go, lake.funds, lake.bars = go, funds, bars
     return lake
 
@@ -479,7 +569,7 @@ def test_r6_a_complete_reading_is_stored_once_by_v6s_own_reader(provider, monkey
     assert sorted(n["record"] for n in names if n["record"]) == sorted(cap.name_row(n, direct, "c", F)["record"] for n in direct["listed"] if n.get("record"))
     assert not {t for t in provider.tables if t.startswith("v6_")} and "ZV" not in capsys.readouterr().out
     assert provider.go(SATURDAY + hours(6)) == 0 and len(provider.calls) == 1                 # it is there: the provider is not asked again
-    found = x.first_whole(shelf().query(x.sql_readings("p", "d", shelf().sources(), F, "2027-01-04T12:30:00Z")), F)
+    found = shelf().reading(F, dt.datetime(2027, 1, 4, 12, 30, tzinfo=UTC), PROTO)
     assert found["table"] == sac.TABLES[1] and found["capture_id"] == row["capture_id"]
     stored = shelf().query(x.sql_records("p", "d", found["table"], found["capture_id"]))
     assert len(stored) == 60 and x.forward_inputs(stored, PROTO, F, found["capture_id"])[3] == found["records_sha256"]
@@ -512,26 +602,62 @@ def test_r6_an_incomplete_reading_leaves_its_reason_and_the_next_one_tries_again
     row = provider.tables[sac.TABLES[0]][0]
     want = {"failed names": "names failed", "another close": "not the week's close", "after half past seven": "after 07:30 New York"}[what]
     assert row["complete"] is False and want in row["reason"] and provider.tables[sac.TABLES[1]] == [] == provider.tables[sac.TABLES[2]]
-    assert x.first_whole(shelf().query(x.sql_readings("p", "d", shelf().sources(), F, "2027-01-04T12:30:00Z")), F) is None
+    assert shelf().reading(F, dt.datetime(2027, 1, 4, 12, 30, tzinfo=UTC), PROTO) is None
     if what == "failed names":
         assert provider.go(SATURDAY + hours(6)) == 0 and len(provider.tables[sac.TABLES[0]]) == 2
 
 
-def test_r6_records_that_do_not_read_back_are_no_reading(provider, monkeypatch):
+@pytest.mark.parametrize("what", ["one lost", "two under each other's symbol"])
+def test_r6_records_that_do_not_read_back_are_no_reading(provider, monkeypatch, what):
     the_patch(monkeypatch, provider)
     plain = provider.load
-    monkeypatch.setattr(asd, "load", lambda *a, **k: plain(*a[:6], a[6][:-1] if a[4] == sac.TABLES[1] else a[6], *a[7:], **k))
-    provider.listed.sort(key=lambda n: n["symbol"], reverse=True)                             # the last row carries a record
+    provider.listed.sort(key=lambda n: n["symbol"], reverse=True)                             # the last rows carry records
+    if what == "one lost":
+        monkeypatch.setattr(asd, "load", lambda *a, **k: plain(*a[:6], a[6][:-1] if a[4] == sac.TABLES[1] else a[6], *a[7:], **k))
+    else:
+        swap = lambda rows: [*rows[:-2], {**rows[-1], "symbol": rows[-2]["symbol"]}, {**rows[-2], "symbol": rows[-1]["symbol"]}]  # noqa: E731
+        monkeypatch.setattr(asd, "load", lambda *a, **k: plain(*a[:6], swap(a[6]) if a[4] == sac.TABLES[1] else a[6], *a[7:], **k))
     with pytest.raises(x.Stop, match="read back whole"):
         provider.go(SATURDAY)
     assert provider.tables[sac.TABLES[0]] == []
+
+
+def test_r6_every_attempt_is_paid_from_a_reservation_for_every_listed_name(provider, monkeypatch, capsys):
+    """ChatGPT on 32f1360e, P1-5: with stale listed prices under 5 USD nothing was reserved, and 60 fundamentals were asked."""
+    the_patch(monkeypatch, provider)
+    for n in provider.listed:
+        n["row"]["current_price"] = 1.0
+    asked = []
+    plain = provider.go
+    assert plain(SATURDAY, budget=lambda units, share, day: asked.append((units, day)) or (False, "too much")) == 1 and provider.calls == []
+    assert asked == [((3000 + 2) * 10, "2027-01-02")]                                        # every listed name, and the last one's two retries
+
+    class Tired(FakeSource):
+        def fundamentals(self, symbol):
+            return {**super().fundamentals(symbol), "tries": 3}
+    source = sac.Metered(Tired(provider.bars, provider.funds), 100)
+    got = [source.fundamentals(s)["status"] for s in list(provider.funds)[:6]]
+    assert got == ["ok", "ok", "ok", "failed", "failed", "failed"] and (source.left, source.refused, len(source.calls)) == (10, 3, 3) and source.bars("SPY")["status"] == "ok"
+    assert plain(SATURDAY, limit=0, fake=Tired(provider.bars, provider.funds)) == 0 and "1800 of the 30020 units reserved were used" in capsys.readouterr().out
+
+
+def test_r6_a_rehearsal_that_could_not_read_does_not_pass(provider, monkeypatch):
+    """ChatGPT's P2 on 32f1360e: the calendar did not answer, nothing was read, and the limited rehearsal returned success."""
+    the_patch(monkeypatch, provider)
+
+    class Down(FakeSource):
+        def bars(self, symbol):
+            return self._ans("failed", None)
+    assert provider.go(SATURDAY, rehearsal=True, limit=20, fake=Down({}, {})) == 1
+    row = provider.tables[sac.REHEARSAL[0]][0]
+    assert row["complete"] is False and row["reason"] == "the calendar did not answer" and provider.tables[sac.REHEARSAL[1]] == []
 
 
 def test_r6_the_rehearsal_reads_few_names_into_tables_of_its_own(provider, monkeypatch):
     the_patch(monkeypatch, provider)
     assert provider.go(dt.datetime(2027, 1, 2, 13, tzinfo=UTC), rehearsal=True, limit=20) == 0
     row = provider.tables[sac.REHEARSAL[0]][0]
-    assert row["complete"] is False and row["reason"] == "limited to 20 names" and row["candidates"] == 20 and not set(sac.TABLES) & set(provider.tables)
+    assert row["complete"] is True and row["reason"] == "limited to 20 names" and row["candidates"] == 20 and not set(sac.TABLES) & set(provider.tables)
 
 
 def test_r6_the_run_hides_addresses_keys_and_symbols(monkeypatch, capsys):
@@ -554,6 +680,7 @@ def test_r7_the_workflows_are_off_until_the_owner_says_so():
     for n in ("selection_arms_record.yml", "selection_arms_capture.yml"):
         assert gate in flows[n] and "contents: read" in flows[n] and "WRITE_MODE: ${{ vars.TFB_SELECTION_ARMS_WRITE }}" in flows[n] and "*) echo" in flows[n]
         assert "cancel-in-progress: false" in flows[n]
+    assert "github.event.workflow_run.conclusion != 'skipped'" in flows["selection_arms_record.yml"]
     assert "_WRITE" not in flows["selection_arms.yml"] and "EODHD" not in flows["selection_arms_record.yml"]
     assert 'workflows: ["🗄️ BigQuery Archive", "🧪 Score v6 Capture", "🎯 Selection Arms Reading"]' in flows["selection_arms_record.yml"]
     for n, title in (("bq_archive.yml", "🗄️ BigQuery Archive"), ("score_v6_capture.yml", "🧪 Score v6 Capture"), ("selection_arms_capture.yml", "🎯 Selection Arms Reading")):
@@ -565,6 +692,6 @@ def test_r7_the_workflows_are_off_until_the_owner_says_so():
 
 
 def test_r7_the_tables():
-    assert len({*x.TABLES, *x.REHEARSAL, *sac.TABLES, *sac.REHEARSAL, *cap.TABLES, *pr.LIVE, *pr.REHEARSAL}) == 23
+    assert len({*x.TABLES, *x.REHEARSAL, *sac.TABLES, *sac.REHEARSAL, *cap.TABLES, *pr.LIVE, *pr.REHEARSAL}) == 23 and sac.REHEARSAL[:2] == x.LIMITED
     assert all(spec[1] == "formation" and {"run", "formation", "made_at"} <= {f["name"] for f in spec[0] if f["mode"] == "REQUIRED"} for spec in x.SPECS)
     assert sac.TABLES[:2] == x.SOURCES[1] and [s[0] for s in sac.SPECS] == [cap.SCHEMA_ATTEMPTS, cap.SCHEMA_NAMES, cap.SCHEMA_RAW]
