@@ -25,7 +25,7 @@ rv = tv.rv
 
 def _run(arc, forms=None):
     t, bound = rv.bind_inputs(arc.query, "p", "d", arc.present)
-    res = rv.decide(t, bound, arc.query, forms_override=forms or tv.FORMS)
+    res = rv.decide(t, bound, arc.query, forms_override=forms or tv.FORMS, verified=tv.verified_of(arc))
     return res, bound
 
 
@@ -187,7 +187,7 @@ def test_changed_split_outcomes_cannot_clear_against_old_identity(monkeypatch, t
 def test_verified_manifest_never_follows_lost_or_changed_eligibility(monkeypatch, fault):
     arc = tv.world()
     t, bound = rv.bind_inputs(arc.query, "p", "d", arc.present)
-    res = rv.decide(t, bound, arc.query, forms_override=tv.FORMS)
+    res = rv.decide(t, bound, arc.query, forms_override=tv.FORMS, verified=tv.verified_of(arc))
     report = rv.make_report(res, bound)
     report["registry_sha256"] = rv.check_registry()
     recorded = {}
