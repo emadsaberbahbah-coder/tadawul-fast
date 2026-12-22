@@ -23,9 +23,11 @@ Date: 22 Dec 2026. Agreed with ChatGPT as the next step after `paper_recommendat
 - **Tolerance.** A price as traded must repeat itself. Two adjustments of one price may differ by the rounding of their four decimals: about 0.000003 at 100 dollars, and never more than 0.0001.
 - **Dry run.** A formation that was never recorded is read by the same query and the same rules as a recorded one.
 
+- **Open holdings.** What an open holding shows comes from the sources' records, never from today's reading: the latest recorded mark, of the first source at a tie. The same day with another price changes nothing. A source that gives no result any more gives no mark either; another clean source may, and without one the holding is unpriced.
+
 **Collector.** `research_daily_bulk` 1.0.6 begins on 23 Nov, not 1 Dec (approved by ChatGPT before the first recorded read). The formations of 20 and 27 Nov end after the research history does; with five sessions more (1,500 calls) both are whole.
 
-**Review.** ChatGPT held 78cf7c08 with five P1 and two P2 findings, 7cd84c60 with two P1 and three P2, 10d05982 with two P1 and two P2, 9a33874c with four P1, ac38762e with three P1 and one P2, 010bdb32 with four P1 and one P2 (the order of split proofs, a source that loses its last days, the private record of a closed outcome, a rank moved by rounding, the entry of an unpriced holding), and 22818dcc with three P1 (picks of one week ranked in pools of their own, a corrected mark that proved a split, a withdrawn outcome replaced by a restated one). Each of its cases is in the tests, with its figures.
+**Review.** ChatGPT held 78cf7c08 with five P1 and two P2 findings, 7cd84c60 with two P1 and three P2, 10d05982 with two P1 and two P2, 9a33874c with four P1, ac38762e with three P1 and one P2, 010bdb32 with four P1 and one P2 (the order of split proofs, a source that loses its last days, the private record of a closed outcome, a rank moved by rounding, the entry of an unpriced holding), 22818dcc with three P1 (picks of one week ranked in pools of their own, a corrected mark that proved a split, a withdrawn outcome replaced by a restated one), and 19484aa9 with one P1 (an open profit from a mark that was restated, kept after its source was out). Each of its cases is in the tests, with its figures.
 
 **Checks on real data (read only)**
 - The dividend formula was applied to the archive's own adjusted closes of five large companies. It gives back ten dividends to the cent, and they are in the tests.
@@ -35,4 +37,4 @@ Date: 22 Dec 2026. Agreed with ChatGPT as the next step after `paper_recommendat
 
 **Until the tables exist** nothing changes: the run asks for them only when `research_bulk_commits` is there.
 
-**Tests.** `tests/test_bulk_bars.py`, through the whole write path and the rehearsal. Three draw at random: 300 histories through whole ledgers with neighbours set closely around the first return, 1,500 holdings beside a plain list of the prices each source gave, and 300 weeks of one to eight picks set closely together. 30,000 further histories of the first kind held.
+**Tests.** `tests/test_bulk_bars.py`, through the whole write path and the rehearsal. Four draw at random: 300 histories through whole ledgers with neighbours set closely around the first return, 1,500 holdings beside a plain list of the prices each source gave, 300 weeks of one to eight picks set closely together, and 1,000 open holdings whose sources lose days and change prices. 30,000 further histories of the first kind held.

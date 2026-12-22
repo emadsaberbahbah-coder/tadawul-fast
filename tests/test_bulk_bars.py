@@ -1059,7 +1059,7 @@ def test_b6_a_source_that_loses_its_last_days_keeps_the_record_of_them(middle):
     _r, old = after({}, D2, deep=series("ZQ1.US", {D0: 100.0, D1: 100.0, D2: 101.0}))
     if middle:
         r, old = after(old, D2, deep=series("ZQ1.US", {D0: 100.0, D1: 100.0}), bulk=series("ZQ1.US", {D0: 100.0, D1: 100.0, D2: 101.0}))
-        assert r["source"] == "bulk" and "own_deep_100.0_2026-12-15_c_101.0_0.010000000000000009" in r["flags"]
+        assert (r["source"], r["entry_px"], r["marked_on"], r["mark_px"]) == ("deep", 100.0, D2, 101.0) and "carried" in r["flags"]      # its record
     for _n in range(2):
         r, old = after(old, LAST, deep=series("ZQ1.US", {D0: 105.0, D1: 105.0, D2: 101.0, D3: 101.0}))
         assert (r["state"], r["entry_px"], r.get("gross")) == ("exit_unpriced", 100.0, None) and "price_conflict" in r["flags"]
@@ -1074,6 +1074,63 @@ def test_b6_the_private_record_outlives_the_columns_of_a_closed_outcome():
         assert (r["state"], r["entry_px"], r["exit_px"]) == ("closed", 100.0, 105.0)
         seen.append((percentile(r, x / e - 1), "price_conflict" in r["flags"]))
     assert seen == [(0.5, False), (0.5, False), (None, True), (None, True)]
+
+
+def test_b6_an_open_holding_shows_the_first_price_of_a_day_and_none_of_a_source_that_is_out():
+    """ChatGPT's P1 on 19484aa9: 100 with a mark of 100; the same day read as 130; 105 / 100, which puts the source out; and then
+    100 / 100 with a new day at 99. The open figures had +29.22 % from the second run on."""
+    old, seen = {}, []
+    for last, closes in ((D1, {D0: 100.0, D1: 100.0}), (D1, {D0: 100.0, D1: 130.0}), (D1, {D0: 105.0, D1: 100.0}), (D2, {D0: 100.0, D1: 100.0, D2: 99.0})):
+        r, old = after(old, last, deep=series("ZQ1.US", closes))
+        seen.append((r["state"], r.get("mark_px"), r.get("gross"), "out_deep" in r["flags"], r["entry_px"]))
+    assert seen == [("open", 100.0, 0.0, False, 100.0)] * 2 + [("open_unpriced", None, None, True, 100.0)] * 2
+    # another source that is clean prices it, from its own entry; one that is only away for a while keeps its mark
+    r, old = after(old, D2, deep=series("ZQ1.US", {D0: 100.0, D1: 100.0}), bulk=series("ZQ1.US", {D0: 100.0, D1: 101.0, D2: 102.0}))
+    assert (r["state"], r["source"], r["mark_px"], r["gross"]) == ("open", "bulk", 102.0, pytest.approx(0.02))
+    for bulk in (None, series("ZQ1.US", {D0: 100.0, D1: 101.0})):
+        r, old = after(old, D2, deep=series("ZQ1.US", {D0: 100.0, D1: 100.0, D2: 99.0}), bulk=bulk)
+        assert (r["state"], r["source"], r["marked_on"], r["mark_px"]) == ("open", "bulk", D2, 102.0) and "carried" in r["flags"]
+
+
+def test_b6_the_open_figures_rest_on_first_readings_alone():
+    """1,000 random histories of an open holding: two sources lose days, change one price or all of them, and find a day without
+    trading. The price of a day that was shown stays, unless a split is proven; the day goes back only from a day without
+    trading or a source that is out; and nothing that is shown comes from such a source."""
+    days, dice, kinds = [D0, "2026-12-10", D1, D2, "2026-12-16", "2026-12-17"], random.Random(17), set()
+    for seed in range(1000):
+        old, given, was, factor, quiet = {}, {"deep": {}, "bulk": {}}, None, {"deep": 1.0, "bulk": 1.0}, set()
+        for n in range(1, dice.randrange(3, 9)):
+            last, now = days[min(n, 5)], {}
+            for src in given:
+                factor[src] *= dice.choice((1.0,) * 6 + (0.5,))
+                given[src] = {d: given[src].get(d, round(dice.uniform(90, 110), 2)) for d in days if d <= last}
+                read = {d: px * factor[src] for d, px in given[src].items()}
+                if dice.random() < 0.3:
+                    read[dice.choice(list(read))] *= dice.choice((1.3, 1.05, 0.98))
+                keep = days[:dice.choice((n + 1,) * 4 + (max(2, n), 2))]
+                now[src] = None if dice.random() < 0.15 else series("ZQ1.US", {d: px for d, px in read.items() if d in keep})
+            if dice.random() < 0.08:
+                quiet.add(dice.choice(days[1:]))
+            told = {d for d in quiet if now["bulk"] and d in now["bulk"].raw_closes}
+            if told:
+                now["bulk"] = pr.Bars([{"symbol": "ZQ1.US", "date": d, "open": now["bulk"].raw_opens[d], "close": c, "adj_close": c,
+                                        "volume": 0.0 if d in told else 1000.0} for d, c in now["bulk"].raw_closes.items()])
+            r, old = after(old, last, **now)
+            out = {f[4:] for f in r["flags"] if f.startswith("out_")}
+            if r["state"] == "open":
+                assert r["source"] not in out and r["marked_on"] not in told, seed
+                splits = sorted(f for f in r["flags"] if f.startswith("split_" + r["source"]))
+                if was and was[0] == r["source"] and was[1] == r["marked_on"] and was[4] == splits:
+                    assert (r["mark_px"], r["entry_px"]) == was[2:4], seed
+                    kinds.add("same")
+                if was and was[1] > r["marked_on"]:
+                    assert was[0] in out or was[1] in quiet, seed
+                    kinds.add("back")
+                was = (r["source"], r["marked_on"], r["mark_px"], r["entry_px"], splits)
+            else:
+                kinds.add(r["state"])
+                assert r.get("gross") is None or r["state"] == "closed", seed
+    assert kinds >= {"same", "back", "open_unpriced"}
 
 
 def test_b6_a_later_dividend_does_not_carry_a_pick_past_its_neighbours():
@@ -1136,7 +1193,7 @@ def test_b6_a_corrected_mark_proves_no_split_later(between):
     _r, old = after({}, D1, deep=series("ZQ1.US", {D0: 100.0, D1: 100.0}))
     if between:
         r, old = after(old, D1, deep=series("ZQ1.US", {D0: 100.0, D1: 101.0}))
-        assert "price_conflict" in r["flags"] and "own_deep_100.0_2026-12-14_c_100.0_0.0" in r["flags"]
+        assert "price_conflict" in r["flags"] and (r["entry_px"], r["marked_on"], r["mark_px"], r["gross"]) == (100.0, D1, 100.0, 0.0)
     for _n in range(2):
         r, old = after(old, LAST, deep=series("ZQ1.US", {D0: 105.0, D1: 106.05, D3: 108.0}))
         assert (r["state"], r["entry_px"], r.get("gross")) == ("exit_unpriced", 100.0, None) and "out_deep" in r["flags"]
