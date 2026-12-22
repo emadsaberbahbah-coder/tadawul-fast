@@ -28,6 +28,12 @@ def offline(monkeypatch):
     (dt.datetime(2026, 11, 3, 17, 0), "after Tadawul close · before US open"),  # EST: opens 17:30
     (dt.datetime(2026, 11, 3, 23, 40), "during US hours"),            # EST: closes 00:00
     (dt.datetime(2026, 10, 30, 12, 0), "before US open"),             # Friday
+    (dt.datetime(2026, 12, 20, 9, 59), "before Tadawul open"),  # Sunday
+    (dt.datetime(2026, 12, 20, 10, 0), "during Tadawul hours"),
+    (dt.datetime(2026, 12, 20, 14, 59), "during Tadawul hours"),
+    (dt.datetime(2026, 12, 20, 15, 0), "after Tadawul close"),
+    (dt.datetime(2026, 12, 20, 22, 9), "after Tadawul close"),
+    (dt.datetime(2026, 12, 20, 19, 9, tzinfo=dt.timezone.utc), "after Tadawul close"),
     (dt.datetime(2026, 10, 31, 12, 0), "weekend — Tadawul and US closed"),
     (dt.datetime(2026, 10, 27, 15, 0, tzinfo=dt.timezone.utc), "during US hours"),  # aware -> Riyadh 18:00
 ])

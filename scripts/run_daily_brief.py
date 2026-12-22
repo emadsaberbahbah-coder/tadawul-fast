@@ -2421,6 +2421,8 @@ def _send_window(when: _dt.datetime) -> Dict[str, str]:
         label = "after Tadawul close \u00b7 before US open" if tadawul_day else "before US open"
     elif us_day:
         label = "after US close"
+    elif tadawul_day:
+        label = "after Tadawul close"
     else:
         label = "weekend \u2014 Tadawul and US closed"
     return {"label": label, "us": span(ny, us_open, us_close),
