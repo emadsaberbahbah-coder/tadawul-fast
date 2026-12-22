@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """scripts/paper_recommendations.py - every buy the page gives, held as a paper recommendation for four weeks.
 
-VERSION 1.4.0 (2026-12-22)
+VERSION 1.4.1 (2026-12-22)
 
 WHY
 Owner, 18 Dec 2026 00:58 Riyadh: "if there is a recommendation to buy it will not disappear after one day; also we
@@ -104,6 +104,9 @@ time must agree with its id before the latest is chosen.
                load. A query or a load that names a real
                paper table stops it.
 
+1.4.1 - one run also hands its caller the scheduled weeks as it fixed them, the returns of their eligible names and the
+  reading of SPY, for scripts/selection_arms.py. What is read, reported and recorded is unchanged.
+
 1.4.0 - the daily bulk tables are read (scripts/bulk_bars.py). The research history stops on the day each name was
   read: on 22 Dec none of the names eligible on 14 Dec had a bar of 21 Dec or later there, so no week that ends from
   then on could be ranked.
@@ -165,7 +168,7 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-__version__ = "1.4.0"
+__version__ = "1.4.1"
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -2092,6 +2095,7 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
     run = "pr-" + now.strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     pinned = {f: v["eligible"] for f, v in frozen.items() if v.get("eligible")}
     ranks: Dict[str, Any] = {}
+    returns: Dict[str, Dict[str, Optional[float]]] = {}
     if with_universe:
         if write:
             pinned.update(_freeze(io, names, run, run_id))
@@ -2117,7 +2121,10 @@ def one_run(io: Tables, write: bool, with_universe: bool, out: str, now: _dt.dat
         _out(line)
     key = content_key(text, episode_rows(recs, "pr-00000000T000000Z-00000000"), membership)
     result = {"word": "read", "run": None, "prior": prior["run"] if prior is not None else None,
-              "digests": {"report": _sha(text), "content": key, "membership": _sha(membership)}}
+              "digests": {"report": _sha(text), "content": key, "membership": _sha(membership)}, "last_day": last_day, "returns": returns,
+              "formations": [{**x, "exit": exits[i + HOLD_FORMATIONS][1] if i + HOLD_FORMATIONS < len(exits) else None} for i, x in enumerate(rows)],
+              "benchmark": lambda start, end: bench_return([("deep", deep.get(BENCHMARKS[0])), ("research", research.get(BENCHMARKS[0])),
+                                                            ("bulk", daily.at(BENCHMARKS[0], start))], start, end, end_is_close=False)[0]}
     if not write:
         return result
     if prior is not None and prior.get("report_sha256") == _sha(text) and prior.get("content_sha256") == key \

@@ -1296,6 +1296,20 @@ def test_b7_every_question_of_a_run_is_about_one_moment():
         bb.bound("SELECT 1", at)
 
 
+def test_b7_one_run_hands_over_its_weeks_their_returns_and_spy(store, monkeypatch, tmp_path):
+    """1.4.1, for scripts/selection_arms.py: the caller gets what the run measured, and the run's own words stay the same."""
+    kept = []
+    plain = pr.one_run
+    monkeypatch.setattr(pr, "one_run", lambda *a: kept.append(plain(*a)) or kept[-1])
+    assert store.go() == 0
+    book = kept[0]
+    assert set(book) == {"word", "run", "prior", "digests", "last_day", "returns", "formations", "benchmark"}
+    week = next(f for f in book["formations"] if f["formation"] == "2026-12-04")
+    assert (week["entry"], week["exit"], week["status"]) == ("2026-12-07", "2027-01-04", "final") and week["captures"]["Global_Markets"]["captured_at"]
+    assert book["returns"]["2026-12-04"]["ZQ1.US"] == pytest.approx(store.tables[pr.TABLE_EPISODES][0]["gross"]) and book["formations"][-1]["exit"] > book["last_day"]
+    assert book["benchmark"]("2026-12-07", "2027-01-04") is not None and book["benchmark"]("2026-12-07", "2027-02-01") is None
+
+
 def test_b7_the_digest_of_the_query_is_the_collectors_own():
     """rows_digest() joins a row's fields with 0x1f and the sorted rows with 0x1e. The query's text was run on BigQuery on
     22 Dec 2026: over 1,659 stored rows of one session, and over a dividend and a split with their empty fields. Both gave
