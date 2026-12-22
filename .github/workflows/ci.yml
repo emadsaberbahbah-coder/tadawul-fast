@@ -2862,7 +2862,7 @@ jobs:
 
       - name: 🧾 Run score v6 producer receipt identity tests (PR1)
         # v1.1.212: I1-I10 of the registered identity tests against the real engine and scorer (offline). The
-        # slowest (I5's sync, the paired T2 run, the near-deadline batch) run here only; M1 is the next step.
+        # slowest (I5's sync, the paired T2 run, the near-deadline batch) run here only; M1 has a job of its own (receipt-memory).
         # test_v6_receipt_work_once.py: each base list digested once, the same receipt (T2 measured 61.8 ms once).
         env:
           TFB_RECEIPT_HEAVY_TESTS: "1"
@@ -2983,7 +2983,7 @@ jobs:
   # JOB 5 — gate summary
   # ==========================================================================
   # Single line in the Actions tab answering 'did the things that guard money
-  # actually run', so the answer never has to be reconstructed from four
+  # actually run', so the answer never has to be reconstructed from five
   # separate job logs. Every required job, including the engine, must succeed.
   summary:
     name: 📋 CI verdict
