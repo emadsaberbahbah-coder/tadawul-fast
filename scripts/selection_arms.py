@@ -23,6 +23,8 @@ WHAT IT DOES (research; read only on the archive; nothing live reads it)
     4. when the four weeks are over: net returns, B3 less B0 week by week, and the parts of each arm's result (allocation,
        selection, interaction, cash, costs), which must add up.
   The arms with the live floor and their own exposure, and today's label unchanged, are read beside them.
+  A week is read from the very rows of its first reading or not at all: the digests of all the past weeks' rows and of the
+  issuer map are fixed in this file, and a week whose capture changed under the paper ledger is lost, with its reason.
 
 HOW IT IS READ
   This version measures the past weeks: a description of a few overlapping cohorts, partly seen before. The confirmation is
@@ -38,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as _dt
+import hashlib
 import json
 import os
 import random
@@ -56,6 +59,21 @@ import paper_recommendations as pr  # noqa: E402  same folder: the weekly captur
 import score_v6_shadow as v6  # noqa: E402  the peer rules and the percentile, frozen
 
 REGISTRY = ROOT / "config" / "selection_arms_v1.json"
+REGISTRY_SHA256 = "645856a62f060000361222a1d33ee314c862c5f34d6a03fedded7844dff7e895"      # 1.1.0, approved before any return
+# What the first reading rested on, 22 Dec 2026: every archived row of the past weeks' captures and the issuer map of 18 Dec
+ISSUERS_SHA256 = "d71202019925e3edc3a5992f859706563cccfe4ae4ddf5ee5fe2656ee567f5e2"
+ROWS_SHA256 = {
+    "2026-10-30": "d2d5b2d02d11f4921b121695420951c361c697d8d68be928cbf6c4ed6deba2ee",
+    "2026-11-06": "9d995eadbef7c1ba87c3f2215f671061f7658b9a26460412e009d1efa52b13c4",
+    "2026-11-13": "5d027a420aced4f5fe1124bb6def59d9b8c896a32ea8c9fb1d16731309423b5d",
+    "2026-11-20": "ce563c2c2adfc2a35f9e91aa194a15927e7f6137463acf64bec1230dc7475fa1",
+    "2026-11-27": "5deb645521f50d59cd6243b7d7643a9299990554418bdb42716eacadda2fee63",
+    "2026-12-04": "bb14e611a3af453589e987fc1737de657ec753f5d00167434882e69295379e93",
+    "2026-12-11": "289e826c40a4dba81045449721f9729b73fe95c0304affc2d1cc69f595c83e2f",
+    "2026-12-18": "c4c5bfe55fd2a289ae08b4c70c28a8e96dfbcd2edb1d377f6af000948a7ea111",
+}
+LOST = ("capture_changed", "capture_missing", "capture_rewritten", "membership_changed")          # the paper ledger's flags
+WELL_PRICED = 0.5            # the weeks with a return for at least half of the eligible names are also read alone (a sensitivity)
 FIELDS = ("overall_score", "overall_penalty_factor", "quality_score", "value_score", "momentum_score", "growth_score", "opportunity_score",
           "risk_score", "confidence_score", "expected_roi_3m_pct", "target_upside_pct", "debt_to_equity", "free_cash_flow_ttm", "high_52w",
           "low_52w", "operating_margin_pct", "profit_margin_pct", "revenue_ttm", "pb", "market_cap", "current_price", "avg_volume_30d",
@@ -72,7 +90,10 @@ class Stop(RuntimeError):
 
 
 def registry(path: Path = REGISTRY) -> Dict[str, Any]:
-    return json.loads(path.read_text(encoding="utf-8"))
+    raw = path.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != REGISTRY_SHA256:
+        raise Stop("the registry is not the approved one")
+    return json.loads(raw.decode("utf-8"))
 
 
 # --------------------------------------------------------------------- the live rule on an archived row
@@ -122,7 +143,8 @@ def peer_percentiles(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[fl
     lead: Dict[str, str] = {}
     for s in sorted(names, key=lambda s: (-names[s]["dollars"], s)):
         lead.setdefault(names[s]["issuer"], s)
-    ranked = {s: {"bank": names[s]["bank"], "industry": names[s]["industry"], "sector": names[s]["sector"], "peer": {},
+    alone = lambda s, key: names[s][key] if names[s][key] != "none" else "none " + s  # noqa: E731   an unknown one is no group
+    ranked = {s: {"bank": names[s]["bank"], "industry": alone(s, "industry"), "sector": alone(s, "sector"), "peer": {},
                   "inputs": {**dict.fromkeys(v6.INPUTS), "Q1": inputs[s][0], "Q2": inputs[s][1]}} for s in lead.values()}
     groups = v6.assign_peers(ranked, proto)
     found: Dict[str, List[float]] = {}
@@ -173,13 +195,14 @@ def formation(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], O
     """The books of one week: matched, with the floor, and today's label; and who was left out, by reason."""
     rule, most = reg["live_rule"], reg["books"]["names_most"]
     out: Dict[str, Any] = {"eligible": len(names), "left_out": {}}
-    place = peer_percentiles(names, inputs, proto)
+    known = {s: n for s, n in names.items() if not n["conflict"]}
+    place = peer_percentiles(known, inputs, proto)
     pool: Dict[str, Name] = {}
     adds: Dict[str, float] = {}
     for s, n in names.items():
         r = rebuilt(n, reg["score"]["weights"])
-        why = "no_score" if n["overall_score"] is None else "no_quality_mark" if n["quality_score"] is None else "no_penalty" if r is None else \
-            "score_not_rebuilt" if abs(r[0] - n["overall_score"]) > reg["score"]["tolerance"] else "no_sector" if n["sector"] == "none" else \
+        why = "rows_disagree" if n["conflict"] else "no_score" if n["overall_score"] is None else "no_quality_mark" if n["quality_score"] is None else "no_penalty" if r is None else \
+            "score_not_rebuilt" if round(abs(r[0] - n["overall_score"]), 6) > reg["score"]["tolerance"] else "no_sector" if n["sector"] == "none" else \
             "no_peer_mark" if s not in place else ""
         if why:
             out["left_out"][why] = out["left_out"].get(why, 0) + 1
@@ -188,7 +211,7 @@ def formation(names: Dict[str, Name], inputs: Dict[str, Tuple[Optional[float], O
             continue
         pool[s], adds[s] = n, r[1]
     today = {s: n["overall_score"] for s, n in names.items() if labelled(n, rule)}
-    out.update(labels=sorted(today), reference=sorted(today, key=lambda s: (-today[s], -names[s]["dollars"], s))[:most])
+    out.update(labels=sorted(today), reference=book(today, names, most, None))
     if not pool:
         none: Dict[str, List[str]] = {a: [] for a in reg["arms"]}
         return {**out, "pool": 0, "matched": none, "floor": none, "fill": dict.fromkeys(reg["arms"], 0), "risk_share": None, "risk_passed": {}}
@@ -234,6 +257,7 @@ def cohort(planned: Sequence[str], names: Dict[str, Name], returns: Dict[str, Op
     value = {s: v if v is not None else sum(seen[names[s]["sector"]]) / len(seen[names[s]["sector"]]) if seen.get(names[s]["sector"]) else base
              for s, v in got.items()}
     net = {s: (1.0 + v) * (1.0 - cost) / (1.0 + cost) - 1.0 for s, v in value.items()}
+    seen_net = [net[s] for s, v in got.items() if v is not None]              # a filled-in return is no observed loss or gain
     gross = sum(w * v for v in value.values())
     parts = dict.fromkeys(("allocation", "selection", "interaction"), 0.0)
     for sec in set(seen) | {names[s]["sector"] for s in places}:
@@ -249,8 +273,8 @@ def cohort(planned: Sequence[str], names: Dict[str, Name], returns: Dict[str, Op
     if abs(sum(parts.values()) - (total - base)) > 1e-12:
         raise Stop("the parts of a cohort do not add up to its result")
     return {"n": len(places), "not_bought": len(planned) - len(places), "exposure": w * len(places), "net": total, "universe": base, "parts": parts,
-            "unresolved": sum(v is None for v in got.values()), "worst": min(net.values(), default=None),
-            "lost_10": sum(v <= -0.10 for v in net.values()), "up": sum(v > 0 for v in net.values())}
+            "unresolved": sum(v is None for v in got.values()), "bought": places, "worst": min(seen_net, default=None),
+            "lost_10": sum(v <= -0.10 for v in seen_net), "up": sum(v > 0 for v in seen_net)}
 
 
 def interval(values: Sequence[float], block: int, reg: Dict[str, Any]) -> Dict[str, Any]:
@@ -275,7 +299,8 @@ def _mean(v: Sequence[Optional[float]]) -> Optional[float]:
 
 def summary(weeks: Sequence[Dict[str, Any]], reg: Dict[str, Any]) -> Dict[str, Any]:
     """Counts of every week read, and the means of the closed ones. Each week: formation, books (formation()), names, and,
-    once closed, returns and spy. No symbol goes out."""
+    once closed, returns and spy. Planned is what a book held before the open, bought what a verified halt left of it.
+    Counts of losers and winners are of observed returns alone. No symbol goes out."""
     out: Dict[str, Any] = {"script_version": __version__, "registry": reg["version"], "registered": reg["dated"], "weeks": []}
     closed: List[Dict[str, Any]] = []
     for w in weeks:
@@ -298,24 +323,29 @@ def summary(weeks: Sequence[Dict[str, Any]], reg: Dict[str, Any]) -> Dict[str, A
     out["closed_weeks"] = len(closed)
     if not closed:
         return out
+    enough = [w["priced"] >= WELL_PRICED * w["eligible"] for w in out["weeks"] if "net" in w]
+    out["well_priced"] = {"weeks": sum(enough), "mean_net": {a: _mean([c["matched"][a]["net"] for c, ok in zip(closed, enough) if ok]) for a in closed[0]["matched"]}}
     for kind in ("matched", "floor", "reference"):
         out[kind] = {}
         for a in closed[0][kind]:
             cs = [c[kind][a] for c in closed]
-            held = [c["names"][s] for c in closed for s in (c["books"]["reference"] if kind == "reference" else c["books"][kind][a])]
+            made_of = lambda pick: {"sectors": _tally(n["sector"] for n in pick), **{k: _mean([n[f] for n in pick]) for k, f in AT_THE_FORMATION}}  # noqa: E731
+            planned = [c["names"][s] for c in closed for s in (c["books"]["reference"] if kind == "reference" else c["books"][kind][a])]
+            bought = [c["names"][s] for c, one in zip(closed, cs) for s in one["bought"]]
+            beside = [c["net"] - x["spy"] for c, x in zip(cs, closed) if x["spy"] is not None]
             out[kind][a] = {"mean_net": _mean([c["net"] for c in cs]), "exposure": _mean([c["exposure"] for c in cs]), "places": sum(c["n"] for c in cs),
-                            "less_universe": _mean([c["net"] - c["universe"] for c in cs]),
-                            "less_spy": _mean([c["net"] - x["spy"] if x["spy"] is not None else None for c, x in zip(cs, closed)]),
+                            "less_universe": _mean([c["net"] - c["universe"] for c in cs]), "less_spy": _mean(beside), "spy_weeks": len(beside),
                             "parts": {k: _mean([c["parts"][k] for c in cs]) for k in cs[0]["parts"]},
                             "worst_place": min((c["worst"] for c in cs if c["worst"] is not None), default=None),
                             **{k: sum(c[k] for c in cs) for k in ("unresolved", "not_bought", "lost_10", "up")}, "weeks_up": sum(c["net"] > 0 for c in cs),
-                            "sectors": _tally(n["sector"] for n in held), **{k: _mean([n[f] for n in held]) for k, f in AT_THE_FORMATION}}
+                            "planned": {"places": len(planned), **made_of(planned)}, "bought": made_of(bought)}
     out["contrasts"] = {}
     for kind in ("matched", "floor"):
         for title, sign in CONTRASTS:
             vals = [sum(k * c[kind][a]["net"] for a, k in sign.items()) for c in closed]
+            well = [v for v, ok in zip(vals, enough) if ok]
             out["contrasts"][f"{title}, {kind}"] = {
-                "mean": _mean(vals), "median": statistics.median(vals), "weeks_above_zero": sum(v > 1e-12 for v in vals),
+                "mean": _mean(vals), "median": statistics.median(vals), "weeks_above_zero": sum(v > 1e-12 for v in vals), "mean_well_priced": _mean(well),
                 "intervals": [interval(vals, k, reg) for k in reg["intervals"]["block_weeks"] if len(vals) >= 3 * k]}
     return out
 
@@ -332,18 +362,26 @@ def lines(rep: Dict[str, Any]) -> List[str]:
     p = lambda v: "-" if v is None else f"{100 * v:+.2f}%"  # noqa: E731
     say = lambda d: ", ".join(f"{k} {v}" for k, v in d.items()) or "none"  # noqa: E731
     out = [f"selection arms, the past weeks (a description, rebuilt with the issuer map of 18 Dec; registry {rep['registry']} of {rep['registered']}): "
-           f"{len(rep['weeks'])} formations, {rep['closed_weeks']} of them closed"]
+           f"{len(rep['weeks'])} formations, {rep['closed_weeks']} of them closed"
+           + (f"; lost: {say(rep['lost'])}" if rep.get("lost") else "")]
+    well = rep.get("well_priced") or {"weeks": 0}
+    if 0 < well["weeks"] < rep["closed_weeks"]:
+        out.append(f"  only {well['weeks']} of the closed weeks have a return for half of the eligible names or more; on them alone, matched: "
+                   + ", ".join(f"{a} {p(v)}" for a, v in well["mean_net"].items())
+                   + "".join(f"; {k.split(',')[0]} {p(v['mean_well_priced'])}" for k, v in rep["contrasts"].items() if k.endswith(", matched")))
     for title, x in (rep.get("contrasts") or {}).items():
         out.append(f"  {title}: mean {p(x['mean'])}, median {p(x['median'])}, above zero in {x['weeks_above_zero']} of {rep['closed_weeks']} weeks"
                    + "".join(f"; 95% of redraws in blocks of {v['block']} between {p(v['low'])} and {p(v['high'])}" for v in x["intervals"]))
     titles = (("matched", "the same number of names, no floor"), ("floor", "the live floor, each its own exposure"), ("reference", "today's label, unchanged"))
     for kind, title in titles:
         for a, x in (rep.get(kind) or {}).items():
-            out.append(f"  {title}: {a}: net {p(x['mean_net'])} a cohort, less eligible names {p(x['less_universe'])}, less SPY {p(x['less_spy'])}; "
-                       f"invested {100 * x['exposure']:.0f}%; {x['places']} places, up {x['up']}, lost 10% or more {x['lost_10']}, "
-                       f"worst {p(x['worst_place'])}, unresolved {x['unresolved']}, not bought {x['not_bought']}")
-            out.append("    parts: " + ", ".join(f"{k} {p(v)}" for k, v in x["parts"].items())
-                       + f"; mean risk {_n(x['risk'])}, volatility {_n(x['volatility'])}, drawdown {_n(x['drawdown'])}; by sector: {say(x['sectors'])}")
+            out.append(f"  {title}: {a}: net {p(x['mean_net'])} a cohort, less eligible names {p(x['less_universe'])}, less SPY {p(x['less_spy'])} "
+                       f"({x['spy_weeks']} weeks); invested {100 * x['exposure']:.0f}%; {x['places']} places bought of {x['planned']['places']} planned, "
+                       f"{x['unresolved']} without a return; of the others up {x['up']}, lost 10% or more {x['lost_10']}, worst {p(x['worst_place'])}")
+            out.append("    parts: " + ", ".join(f"{k} {p(v)}" for k, v in x["parts"].items()))
+            for word in ("planned", "bought") if x["not_bought"] else ("bought",):
+                b = x[word]
+                out.append(f"    {word}: mean risk {_n(b['risk'])}, volatility {_n(b['volatility'])}, drawdown {_n(b['drawdown'])}; by sector: {say(b['sectors'])}")
     for w in rep["weeks"]:
         out.append(f"  {w['formation']}: eligible {w['eligible']}, common pool {w['pool']} (left out: {say(w['left_out'])}); "
                    f"could fill {say(w['fill'])}; held {say(w['names'])}; with the floor {say(w['names_floor'])}; labels today {w['labels']}; "
@@ -382,10 +420,30 @@ def sql_issuers(p: str, d: str, capture: str) -> str:
     return f"""SELECT symbol, issuer_number FROM `{p}.{d}.v6_capture_names` WHERE capture_id = '{capture}' AND issuer_number IS NOT NULL"""
 
 
+def rows_digest(rows: Sequence[Dict[str, Any]]) -> Dict[str, str]:
+    """formation -> one digest of everything that was read for it, whatever the order of the rows or the way a number is
+    written. Only the figures that the rule and the marks use are in it, and every row, eligible or not."""
+    out: Dict[str, List[bytes]] = {}
+    for r in rows:
+        told = [str(r["source_page"]), str(r["symbol"]).upper(), r.get("asset_class"), str(r.get("sector") or "none"), str(r.get("industry") or "none")]
+        out.setdefault(str(r["formation"])[:10], []).append(v6.canonical(told + [pr._num(r.get(k)) for k in FIELDS]))
+    return {f: hashlib.sha256(b"\n".join(sorted(v))).hexdigest() for f, v in out.items()}
+
+
+def issuer_map(rows: Sequence[Dict[str, Any]]) -> Tuple[Dict[str, str], str]:
+    """(symbol -> its issuer number in score v6's one form, the map's digest). A name with two numbers stops."""
+    found = {(str(r["symbol"]).upper(), v6.issuer_key(r["issuer_number"])) for r in rows}
+    out = {s: n for s, n in found if n is not None}
+    if len(out) != sum(n is not None for _s, n in found):
+        raise Stop("a name with two issuer numbers")
+    return out, hashlib.sha256(v6.canonical(sorted(out.items()))).hexdigest()
+
+
 def weekly_names(rows: Sequence[Dict[str, Any]], issuers: Dict[str, str], proto: Dict[str, Any]) -> Dict[str, Dict[str, Name]]:
     """formation -> its eligible names (the paper ledger's rule), one row a name, the first page before the second. As in the
     ledger, a page that gives a name twice with another kind, price or volume does not count for it. Two rows that differ
-    in anything else leave the name eligible and without a score."""
+    in anything else leave the name eligible, as a `conflict`: what they disagree on is unknown, whichever came first, and
+    the name is neither ranked nor drawn."""
     seen: Dict[str, Dict[str, Dict[str, List[Name]]]] = {}
     for r in rows:
         n: Name = {k: pr._num(r.get(k)) for k in FIELDS}               # BigQuery's answers are text
@@ -393,7 +451,7 @@ def weekly_names(rows: Sequence[Dict[str, Any]], issuers: Dict[str, str], proto:
         n["dollars"] = (n["avg_volume_30d"] or 0.0) * (n["current_price"] or 0.0)
         n["ok"] = n["asset"] == "EQUITY" and (n["current_price"] or 0.0) > 0 and n["dollars"] >= pr.LIQUIDITY_USD
         n["bank"] = v6.is_bank(n, proto)
-        n["numbered"] = n["symbol"] in issuers
+        n["conflict"], n["numbered"] = False, n["symbol"] in issuers
         n["issuer"] = issuers.get(n["symbol"]) or n["symbol"]                    # the replay's rule: without a number, for itself
         seen.setdefault(str(r["formation"])[:10], {}).setdefault(n["symbol"], {}).setdefault(str(r["source_page"]), []).append(n)
     out: Dict[str, Dict[str, Name]] = {}
@@ -402,38 +460,57 @@ def weekly_names(rows: Sequence[Dict[str, Any]], issuers: Dict[str, str], proto:
             for pg in pr.PAGES:
                 got = pages.get(pg, [])
                 if got and all(x["ok"] for x in got) and len({(x["asset"], x["current_price"], x["avg_volume_30d"]) for x in got}) == 1:
-                    plain = all(x == got[0] for x in got)
-                    out.setdefault(f, {})[s] = got[0] if plain else {**got[0], "overall_score": None, "quality_score": None}
+                    split = [k for k in got[0] if any(x[k] != got[0][k] for x in got)]
+                    out.setdefault(f, {})[s] = {**got[0], **{k: "none" if k in ("sector", "industry") else None for k in split}, "conflict": bool(split)}
                     break
     return out
 
 
+def lost(week: Dict[str, Any], digest: Optional[str]) -> str:
+    """Why a scheduled week cannot be read as it stood; empty when it can."""
+    if week["status"] != "final":
+        return str(week["status"])
+    changed = [x for x in LOST if x in week["flags"]]
+    if changed or week["formation"] not in ROWS_SHA256:           # a week without its digest here waits for a version that has it
+        return changed[0] if changed else "not_pinned"
+    return "" if digest == ROWS_SHA256[week["formation"]] else "scores_rewritten"
+
+
 def measure(ledger: Dict[str, Any], ask: Callable[[str], Sequence[Dict[str, Any]]], project: str, dataset: str, reg: Dict[str, Any],
-            proto: Dict[str, Any], with_returns: bool) -> Dict[str, Any]:
-    """ledger: what paper_recommendations.one_run() hands over. Only the exploratory weeks are read by this version."""
+            proto: Dict[str, Any]) -> Dict[str, Any]:
+    """ledger: what paper_recommendations.read_weeks() gives for the exploratory weeks, with their returns or without."""
     spec = reg["samples"]["exploratory"]
-    final = [x for x in ledger["formations"] if x["status"] == "final" and spec["first"] <= x["formation"] <= spec["last"]]
-    if not final:
-        raise Stop("no formation to read")
-    spans = sorted((x["formation"], pg, v["captured_at"]) for x in final for pg, v in x["captures"].items())
-    issuers = {str(r["symbol"]).upper(): str(r["issuer_number"]) for r in ask(sql_issuers(project, dataset, reg["quality"]["replay"]["issuers_from_capture"]))}
-    by_week = weekly_names(ask(sql_rows(project, dataset, spans)), issuers, proto)
-    weeks = []
-    for x in final:
-        f, names = x["formation"], by_week.get(x["formation"]) or {}
+    if any(not spec["first"] <= x["formation"] <= spec["last"] for x in ledger["formations"]):
+        raise Stop("a week that is not of the past ones")
+    spans = sorted((x["formation"], pg, v["captured_at"]) for x in ledger["formations"] if x["status"] == "final" for pg, v in x["captures"].items())
+    issuers, said = issuer_map(ask(sql_issuers(project, dataset, reg["quality"]["replay"]["issuers_from_capture"])))
+    if said != ISSUERS_SHA256:
+        raise Stop("the issuer map is not the one of the first reading")
+    rows = ask(sql_rows(project, dataset, spans))
+    digests, by_week = rows_digest(rows), weekly_names(rows, issuers, proto)
+    weeks, gone = [], {}
+    for x in ledger["formations"]:
+        f = x["formation"]
+        why = lost(x, digests.get(f))
+        if why:
+            gone[f] = why
+            continue
+        names = by_week.get(f) or {}
         if not names:
             raise Stop("a formation without one eligible name")
-        told = {s for s, _pages in x["names"]}
-        if f >= reg["live_rule"]["in_force_since"] and {s for s, n in names.items() if labelled(n, reg["live_rule"])} != told:
+        agree = lambda these: {s for s in these if s not in names or not names[s]["conflict"]}  # noqa: E731
+        if f >= reg["live_rule"]["in_force_since"] and agree(s for s, n in names.items() if labelled(n, reg["live_rule"])) != agree(s for s, _p in x["names"]):
             raise Stop("the rule does not give the page's own labels: the live rule has changed, or a row was read wrong")
         week: Dict[str, Any] = {"formation": f, "names": names, "books": formation(names, {s: archived_quality(n) for s, n in names.items()}, reg, proto)}
-        returns = ledger["returns"].get(f)
-        if with_returns and returns:
+        returns = (ledger.get("returns") or {}).get(f)
+        if returns:
             if set(returns) != set(names):
                 raise Stop("the eligible names here are not the paper ledger's")
             week.update(returns=returns, spy=ledger["benchmark"](x["entry"], x["exit"]), unfilled=ledger["unfilled"].get(f, ()))
         weeks.append(week)
-    return summary(weeks, reg)
+    if not weeks:
+        raise Stop("no formation to read")
+    return {**summary(weeks, reg), "lost": gone}
 
 
 def _out(text: str) -> None:
@@ -454,8 +531,9 @@ def main(argv: Optional[Sequence[str]] = None, session: Any = None,
         reg, proto, now = registry(), v6.load_protocol(), now_fn()
         io = pr.Tables(session if session is not None else ams.make_session(), os.environ.get("TFB_BQ_PROJECT", "project-2e3530e6-2311-4aa3-b36"),
                        os.environ.get("TFB_BQ_DATASET", "tfb_archive"), os.environ.get("TFB_BQ_LOCATION", "US"))
-        ledger = pr.one_run(io, False, not args.counts, os.devnull, now, now_fn)       # the paper ledger read, never written
-        rep = measure(ledger, io.query, io.project, io.dataset, reg, proto, not args.counts)
+        spec = reg["samples"]["exploratory"]
+        ledger = pr.read_weeks(io, now, spec["first"], spec["last"], not args.counts)       # never written; --counts asks for no price
+        rep = measure(ledger, io.query, io.project, io.dataset, reg, proto)
         Path(args.out).write_text(json.dumps(rep, sort_keys=True, separators=(",", ":")) + "\n", encoding="utf-8")
         for line in lines(rep):
             _out(line)
