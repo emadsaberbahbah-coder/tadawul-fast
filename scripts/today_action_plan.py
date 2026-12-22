@@ -1825,6 +1825,7 @@ def _holding_decision(h: Dict[str, Any]) -> Tuple[str, str]:
 
 _CAUTION_CONFIRM = re.compile(r"^confirmation: qualified on (\d+) of the last (\d+) market session\(s\).* - would wait$")
 _CAUTION_COST = re.compile(r"(\d+(?:\.\d+)?)% of a (?:\d+-share ticket|ticket of any size)[^(]*\(limit (\d+(?:\.\d+)?)%\)")
+_FINAL_COMMISSION = re.compile(r"round-trip commission (\d+(?:\.\d+)?)% of the ticket \(limit (\d+(?:\.\d+)?)%\)")
 _CAUTION_OTHER = re.compile(r"^([a-z][a-z -]{1,24}): would wait\b\s*(.*)$")
 _WAIT_TAIL = " - would wait"
 _HOLD_TAIL = " - would hold"                                   # 1.17.1: the loss limit under test ends this way
@@ -1841,13 +1842,18 @@ def plan_cautions(labels: Any) -> List[str]:
     readiness line says NOT READY and, when it is about the target, which way. A note that says neither (READY,
     a size the cost rule would give, the market's state, the rank) is not a caution. [] when there is none."""
     out: List[str] = []
-    for note in text(labels).split(" · "):
-        plain = re.sub(r"^\[observe\]\s*", "", note.strip())
+    notes = [re.sub(r"^\[observe\]\s*", "", note.strip()) for note in text(labels).split(" · ")]
+    # The wait note can quote a per-share floor or a tentative size. The final
+    # ticket note includes the minimum order fee. It never triggers a wait.
+    tickets = [m for note in notes if (m := _FINAL_COMMISSION.fullmatch(note))]
+    for plain in notes:
         m = _CAUTION_CONFIRM.match(plain)
         if m:
             out.append("not confirmed (qualified on %s of the last %s market session(s))" % (m.group(1), m.group(2)))
         elif plain.startswith("cost:") and "would wait" in plain:
             c = _CAUTION_COST.search(plain)
+            if c and len(tickets) == 1 and tickets[0].group(2) == c.group(2):
+                c = tickets[0]
             out.append("round-trip commission %s%% of the ticket (limit %s%%)" % (c.group(1), c.group(2)) if c
                        else "the plan's cost check would wait")
         elif plain.startswith("readiness: NOT READY"):

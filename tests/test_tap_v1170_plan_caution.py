@@ -391,3 +391,19 @@ def test_p13_this_file_names_no_real_holding():
     me = (ROOT / "tests/test_tap_v1170_plan_caution.py").read_text(encoding="utf-8")
     used = set(re.findall(r"\b[A-Z]{2,5}\.(?:US|SR)\b", me))
     assert used <= {"QQA.US", "QQB.US", "QQC.US", "QQD.US"}, used
+
+
+def test_ticket_caution_uses_final_commission_after_minimum_fee():
+    floor = ("[observe] cost: a share at 8.00 costs 0.57% of a ticket of any size in round-trip "
+             "commission (limit 0.35%) - would wait")
+    ticket = "round-trip commission 1.14% of the ticket (limit 0.35%)"
+    assert tap.caution_text({"labels": floor + " · [observe] " + ticket}) == ticket
+    assert tap.plan_cautions(ticket + " · " + floor) == [ticket]
+    assert tap.plan_cautions(ticket) == []
+
+
+def test_ticket_caution_keeps_checks_separate():
+    ticket = "round-trip commission 0.82% of the ticket (limit 0.35%)"
+    assert tap.plan_cautions(COST + " · " + ticket) == [ticket]
+    for other in (ticket.replace("0.35", "0.50"), ticket + " · " + ticket, "round-trip commission unknown"):
+        assert tap.plan_cautions(COST + " · " + other) == tap.plan_cautions(COST)
