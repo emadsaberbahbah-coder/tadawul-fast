@@ -49,7 +49,7 @@ GATES (1.0.1: everything is OFF until switched on in words)
   TFB_RESEARCH_BULK        "on" reads; anything else (unset, a typo) reads nothing and makes no call at all
   --write                  without it a run reads the latest due session, prints the counts and loads nothing
   TFB_RESEARCH_BULK_SHARE  no call is made once the provider's day, every other job included, would pass this share of
-                           its limit (1.0.5: default 0.60, never above MAX_SHARE); a run's own calls are at most 1,900
+                           its limit (1.0.5: default 0.60, never above MAX_SHARE); a scheduled run makes at most 1,600
 
 1.0.1 - ChatGPT's HOLD on 144d5039 (tests/test_research_daily_bulk_review_144d5039.py, 36 of 39 failed), R1-R7:
   R1 off by default in the script and the workflow; no external call before an explicit "on".
@@ -101,7 +101,7 @@ GATES (1.0.1: everything is OFF until switched on in words)
   scheduled runs so far (18 and 19 Dec) read nothing: 168,303 and 130,260 calls had been made by then, above 10 % of
   the 400,000 of the day, and MAX_SHARE (30 %) is below them too, so no setting could have let a run read. The ceiling
   is now 60 %, as in archive_symbol_deep and archive_econ_calendar. What a run itself may spend is unchanged: 300 calls
-  a session, five sessions at most, and the reserve - 1,900 calls, half a percent of the day. Every other rule of R2
+  a session, five sessions at most, and the reserve - 1,600 calls in a scheduled run, 0.4 % of the day. Every other rule of R2
   and R8 stays.
 """
 from __future__ import annotations
