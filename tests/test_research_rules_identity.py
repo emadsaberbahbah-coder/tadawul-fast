@@ -25,6 +25,20 @@ def test_i1_symbols_codes_and_names():
         assert x.name_of(f"Zq Alpha {form.title()}") == "ZQ ALPHA", form
 
 
+def test_i1_a_symbol_has_one_holder_at_a_time():
+    """The provider writes a renamed company's whole history under its present symbol, over the years of the one that had it before."""
+    a, b, c, d = D(2005, 1, 3), D(2012, 6, 29), D(2015, 3, 2), D(2020, 5, 1)
+    got = x.symbol_since({"ZQA.US": (a, d), "ZQA_OLD.US": (a, b), "ZQB.US": (c, d)})
+    assert got == {"ZQA_OLD.US": a, "ZQA.US": D(2012, 6, 30), "ZQB.US": c}
+    assert x.symbol_since({"ZQA.US": (c, d), "ZQA_old.US": (a, b)}) == {"ZQA.US": c, "ZQA_old.US": a}                         # the new one came later
+    three = x.symbol_since({"ZQA.US": (a, d), "ZQA_OLD.US": (a, c), "ZQA_OLD1.US": (a, b)})
+    assert three == {"ZQA_OLD1.US": a, "ZQA_OLD.US": D(2012, 6, 30), "ZQA.US": D(2015, 3, 3)}
+    assert x.symbol_since({"ZQA.US": (a, b), "ZQA_OLD.US": (a, d)})["ZQA.US"] is None         # the one before it outlives it: nobody can say
+    # forms of the first holder prove the second one's issuer no more
+    forms = [form(n, D(2012, m, 10), cik=9) for n, m in ((1, 1), (2, 5))]
+    assert ask(forms, start=a, at=D(2012, 6, 29))[:2] == ("proven", 9) and ask(forms, start=got["ZQA.US"], at=D(2012, 7, 31))[0] == "unverified"
+
+
 def test_i2_a_filing_is_known_from_the_first_session_after_both_days():
     k = x.known_from(D(2012, 2, 28), "2012-02-28 17:31:00.0", DAYS)                        # a Tuesday, New York's own time
     assert k[:2] == (D(2012, 2, 29), D(2012, 2, 29)) and k.sure and k.first == k.last
@@ -153,6 +167,10 @@ def test_i6_an_original_that_is_not_known_yet_takes_no_word_away():
     late = may(3, "2012-05-31T00:30:00.000Z", D(2012, 5, 30))
     assert late.known.at == D(2012, 6, 1) and ask([ONE, one, two, late], at=D(2012, 5, 31)) == ask([ONE, one, two], at=D(2012, 5, 31)) == ("proven", 1, 2, False)
     assert ask([ONE, one, two, late], at=D(2012, 6, 1))[0] == "unverified"
+    # ChatGPT, on 7ba332b2: a calendar that ends on 31 May has no session for the last one yet, and 31 May is the same
+    ends = DAYS[: DAYS.index(D(2012, 5, 31)) + 1]
+    cut = [f._replace(known=x.known_from(f.filed, c, ends)) for f, c in ((ONE, "2012-01-10 12:00:00"), (one, "2012-05-30T14:00:00.000Z"), (two, "2012-05-30T19:00:00.000Z"), (late, "2012-05-31T00:30:00.000Z"))]
+    assert cut[-1].known.at is None and ask(cut, at=D(2012, 5, 31)) == ("proven", 1, 2, False) and ask([*cut[:3], late._replace(known=None)], at=D(2012, 5, 31))[0] == "unverified"
     for day in (D(2012, 5, 11), D(2012, 5, 31), D(2012, 6, 4)):
         assert ask([ONE, wrong, fix, twin], at=day) == ask([ONE, wrong, fix], at=day), day
     assert ask([ONE, wrong, fix], at=D(2012, 5, 31))[0] == "proven" and ask([ONE, wrong, fix, twin], at=D(2012, 6, 5))[0] == "unverified"
@@ -164,17 +182,20 @@ def test_i6_nothing_that_comes_later_touches_a_formation():
     draw = random.Random(20261222)
     for _n in range(200):
         days = [D(2012, 5, d) for d in (7, 8, 9)]
-        forms = []
+        forms, clocks = [], {}
         for n in range(draw.randint(3, 9)):
             amended = draw.random() < 0.5
             filed = draw.choice(days) + dt.timedelta(days=draw.randint(1, 25) if amended else 0)
             clock = f"{filed + dt.timedelta(days=draw.choice((0, 0, 0, 12)))}{draw.choice((' 10:00:00', ' 21:00:00', 'T02:00:00.000Z', 'T14:00:00.000Z'))}"
+            clocks[n] = draw.choice((clock, clock, clock, "none"))
             forms.append(form(n, filed, draw.choice(("ZQA", "ZQA", "ZQB")), draw.choice((1, 1, 1, 2)), "4/A" if amended else "4", draw.choice(days) if amended else None,
-                              draw.choice(((7,), (7,), (8,), (7, 8), ("x",))), draw.choice((clock, clock, clock, "none"))))
+                              draw.choice(((7,), (7,), (8,), (7, 8), ("x",))), clocks[n]))
         for at in DAYS[DAYS.index(D(2012, 5, 8)): DAYS.index(D(2012, 6, 29)): 3]:
             for late in (True, False):
                 then = [f for f in forms if f.known is None or (f.known.at if late else f.known.early) <= at]
                 assert ask(forms, at=at, late=late) == ask(then, at=at, late=late)
+                ends = DAYS[: DAYS.index(at) + 1]                                               # nor does a calendar that ends that day change it
+                assert ask(forms, at=at, late=late) == ask([f._replace(known=f.known and x.known_from(f.filed, clocks[int(f.adsh[1:])], ends)) for f in forms], at=at, late=late)
 
 
 def test_i4_a_conflict_with_who_had_the_symbol_before_is_told_apart():

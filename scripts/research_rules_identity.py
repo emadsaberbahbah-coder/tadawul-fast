@@ -50,6 +50,27 @@ def code_of(code: str) -> str:
     return symbol_of(re.sub(r"_OLD\d*$", "", re.sub(r"\.US$", "", code.strip().upper())))
 
 
+def symbol_since(bars: Dict[str, Tuple[Date, Date]]) -> Dict[str, Optional[Date]]:
+    """Code -> (first bar, last bar) in; code -> the first day on which its symbol was its own out, None when it never was for certain.
+    The provider keeps the whole history of a renamed company under its present symbol, also the years in which another company had
+    that symbol; the other one's code has _OLD behind it. A symbol has one holder at a time: it is the present company's from the
+    day after the last bar of the one before it. Forms of the years before that name the other company, and prove nothing here."""
+    by: Dict[str, List[str]] = {}
+    for code in bars:
+        by.setdefault(code_of(code), []).append(code)
+    out: Dict[str, Optional[Date]] = {}
+    for symbol, codes in by.items():
+        now = [c for c in codes if symbol_of(re.sub(r"\.US$", "", c.strip().upper())) == symbol]
+        order = sorted((c for c in codes if c not in now), key=lambda c: (bars[c][1], c)) + now
+        before: Optional[Date] = None
+        for code in order:
+            first, last = bars[code]
+            clear = len(now) < 2 and (before is None or before < last)
+            out[code] = (max(first, before + _dt.timedelta(days=1)) if before else first) if clear else None
+            before = max(before, last) if before else last
+    return out
+
+
 def name_of(text: Any) -> str:
     """Capitals without punctuation and without the legal form at the end, the longest one that fits first."""
     s = re.sub(r"\s+", " ", re.sub(r"[^A-Z0-9 ]+", " ", re.sub(r"['.]", "", str(text or "").upper()))).strip()
@@ -168,8 +189,9 @@ def originals(forms: Sequence[Form], late: bool = True) -> Tuple[List[Original],
             continue
         def matches(f: Form, day: Optional[Date]) -> Tuple[List[Form], bool]:
             """The originals known by a day that an amended form may mean, and whether it is certainly the one. An original without a time
-            is no evidence, and all the same one of those that may be meant."""
-            may = [o for o in first if (day is None or not at(o) or at(o) <= day) and _maybe_one_owner(f, o)]
+            on file is no evidence, and all the same one of those that may be meant; one whose first session is not in the calendar yet
+            is not known yet."""
+            may = [o for o in first if (day is None or o.known is None or at(o) and at(o) <= day) and _maybe_one_owner(f, o)]
             return may, len(may) == 1 and _one_owner(f, may[0])
         for f in amended:
             may, sure = matches(f, None)

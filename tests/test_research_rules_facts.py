@@ -133,6 +133,12 @@ def test_f3_a_transition_period_is_no_year():
     after_odd = filing(60, "10-Q", "20130228", D(2013, 4, 10), singles)
     odd_year = eleven._replace(form="10-K")
     assert books(YEAR, after_odd, day=D(2013, 4, 30)).trailing(OP).value == 86 and books(YEAR, odd_year, after_odd, day=D(2013, 4, 30)).trailing(OP) == x.NONE
+    # ChatGPT, on 7ba332b2: a 10-QT for January, and a December with four quarters eleven months after it
+    jan = filing(61, "10-QT", "20120131", D(2012, 3, 10), [fact("OperatingIncomeLoss", 9, "20120131", 1)])
+    dec = lambda end: filing(62, "10-K", end, D(2013, 3, 1), [fact("OperatingIncomeLoss", 99, end, 4)])  # noqa: E731
+    b = books(YEAR, jan, dec("20121231"), day=D(2013, 3, 28))
+    assert b.trailing(OP) == x.NONE and b.year.period == "20111231" and b.changed == "20121231"
+    assert books(YEAR, jan, dec("20130131"), day=D(2013, 3, 28)).trailing(OP).value == 99      # twelve
     for n, there in ((11, False), (13, False), (12, True)):                                  # and so do thirteen; no form has to say so
         end = x.back("20131231", 24 - n)
         b = books(YEAR, kt._replace(form="10-K", period=end, known=D(2013, 3, 1), facts=(fact("OperatingIncomeLoss", 95, end, 4),)), day=D(2013, 3, 28))
@@ -233,6 +239,7 @@ def test_f8_a_zero_needs_a_statement_that_adds_up_without_a_line_that_could_hold
     assert zero([(t, None if t == "CommonStockValue" else v) for t, v in BS]) == x.MISSING  # a line without a value
     assert zero(BS[:-1]) == x.MISSING and zero(BS[3:]) == x.MISSING
     assert zero(BS + [("CommonStockSharesAuthorized", None)], brackets={"CommonStockSharesAuthorized"}) == x.PROVEN
+    assert zero(BS + [("OwnNote", 5)], brackets={"OwnNote"}, own={"OwnNote"}) == x.PROVEN     # in brackets, and in no sum
     shift = lambda by: [(t, v + by if t == "RetainedEarningsAccumulatedDeficit" else v) for t, v in BS]  # noqa: E731
     assert zero(shift(1), unit=1000) == x.PROVEN and zero(shift(3), unit=1000) == x.MISSING  # units of rounding
     # an explicit zero needs none of it
@@ -324,11 +331,16 @@ def test_f9_dividends_apart_and_their_zero():
 
 def test_f9_the_exchange_effect_and_the_parts_of_the_year():
     """ChatGPT, 22 Dec 2026, on 8be57ea9: 90 - 40 - 20 and an exchange effect of -7 were 30, also in the change that has the effect in it."""
-    rate = ("EffectOfExchangeRateOnCashAndCashEquivalents", -7)
-    change = lambda tag, v: paid(CF[:-1] + [rate, (tag, v)])["in_all"].state  # noqa: E731
-    long = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecrease"
-    for tag, there in ((CF[-1][0], True), (CF[-1][0] + "ExcludingExchangeRateEffect", False), (long + "IncludingExchangeRateEffect", True), (long + "ExcludingExchangeRateEffect", False)):
-        assert (change(tag, 23), change(tag, 30)) == ((x.PROVEN, x.MISSING) if there else (x.MISSING, x.PROVEN)), tag
+    cash, wide = x.EXCHANGE
+    change = lambda tag, v, *rates: paid(CF[:-1] + [(r, -7) for r in rates] + [(tag, v)])["in_all"].state  # noqa: E731
+    short, long = CF[-1][0], "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecrease"
+    for tag, rate, there in ((short, cash, True), (short + "ExcludingExchangeRateEffect", cash, False), (long + "IncludingExchangeRateEffect", wide, True),
+                             (long + "ExcludingExchangeRateEffect", wide, False)):
+        assert (change(tag, 23, rate), change(tag, 30, rate)) == ((x.PROVEN, x.MISSING) if there else (x.MISSING, x.PROVEN)), tag
+        # ChatGPT, on 7ba332b2: with the effect on both kinds of cash printed, each change has its own in it and not the two
+        assert (change(tag, 23, cash, wide), change(tag, 16, cash, wide)) == ((x.PROVEN if there else x.MISSING), x.MISSING), tag
+    assert change(short, 23, wide) == x.MISSING == change(short, 30, wide)                   # the effect on another kind of cash than the change
+    assert paid(CF[:-1] + [(cash, None), CF[-1]])["in_all"] == x.NONE == paid(CF[:-1] + [(short, None), (short + "ExcludingExchangeRateEffect", 30)])["in_all"]              # a line without its amount
     some = lambda d, q, tag="CommonStockDividendsPerShareCashPaid", **k: paid(CF, more=(fact(tag, "0.1", d, q, "USD/shares", **k),))["in_all"].state  # noqa: E731
     assert some("20111231", 1) == some("20110331", 1) == some("20110930", 3) == x.AMBIGUOUS and some("20101231", 1) == some("20110331", 2) == x.PROVEN
     assert some("20111231", 1, "DividendsPreferredStockCash", segments="ClassOfStock=PreferredClassA;") == x.PROVEN
@@ -337,6 +349,15 @@ def test_f9_the_exchange_effect_and_the_parts_of_the_year():
     s = sheet(CF, stmt="CF", qtrs=4)
     assert books(YEAR._replace(statements=(s,)), q3).dividends(NO_SPLIT)["in_all"].state == x.AMBIGUOUS
     assert books(YEAR._replace(facts=(fact("PaymentsOfDividendsCommonStock", 0, qtrs=4),)), q3).dividends(NO_SPLIT)["in_all"].state == x.AMBIGUOUS
+
+
+def test_f9_a_calculated_zero_is_held_against_the_year_as_well():
+    """ChatGPT, 22 Dec 2026, on 7ba332b2: 10 in the year, nothing in this quarter and 10 in last year's, but 3 in a quarter between."""
+    d = lambda v, end, q: fact("PaymentsOfDividendsCommonStock", v, end, q)  # noqa: E731
+    year, q1 = YEAR._replace(facts=(d(10, "20111231", 4),)), Q1._replace(facts=(d(0, "20120331", 1), d(10, "20110331", 1)))
+    assert books(year, q1).dividends(NO_SPLIT)["in_all"] == ("value", 0, "PaymentsOfDividendsCommonStock")
+    q3 = filing(30, "10-Q", "20110930", D(2011, 11, 9), [d(3, "20110930", 1)])
+    assert books(year, q1, q3).dividends(NO_SPLIT)["in_all"].state == x.AMBIGUOUS and books(year, q1, q3._replace(facts=(d(10, "20110331", 1),))).dividends(NO_SPLIT)["in_all"].value == 0
 
 
 def test_f9_every_term_of_a_year_is_in_the_same_shares():
@@ -415,6 +436,18 @@ def test_f10_every_class_and_every_column_has_to_say_so():
     assert issued(CLASS("A", 100), CLASS("A", 100, "20101231"), eq=one).state == x.PROVEN
     round_ = (held(100000, "20101231"), held(100000))                                        # told in thousands
     assert issued(IN_ISSUE(99900), IN_ISSUE(100200, "20101231"), eq=round_).state == x.PROVEN and issued(IN_ISSUE(100200), IN_ISSUE(99900, "20101231"), eq=round_) == x.NONE
+    # ChatGPT, on 7ba332b2: classes of 100 and 40 against a company of 150; class A found in class AA; an issue in the last quarter
+    both = one + (two[0], held(40, seg=b))
+    assert issued(SH(150), SH(150, "20101231"), eq=both) == x.NONE and issued(SH(140), SH(140, "20101231"), eq=both).state == x.PROVEN
+    assert issued(fact(x.COVER, 7, "20120229", uom="shares", segments="ClassOfStock=CommonClassC;"), eq=both) == x.NONE                  # a class on the cover alone
+    aa = "ClassOfStock=CommonClassAA;EquityComponents=CommonStock;"
+    assert issued(CLASS("A", 100), CLASS("A", 100, "20101231"), eq=(held(100, "20101231", aa), held(100, seg=aa))) == x.NONE
+    pair = (held(100, "20101231", a), held(100, seg=a), held(50, "20101231", aa), held(50, seg=aa))
+    in_a = lambda v: (CLASS("A", v), CLASS("A", v, "20101231"), CLASS("AA", 50), CLASS("AA", 50, "20101231"))  # noqa: E731
+    assert issued(*in_a(100), eq=pair).state == x.PROVEN and issued(*in_a(50), eq=pair) == x.NONE
+    q4 = lambda v, tag: fact(tag, v, "20111231", 1, "shares", STOCK)  # noqa: E731
+    pay, buy = q4(10, "StockIssuedDuringPeriodSharesShareBasedCompensation"), q4(10, "StockRepurchasedDuringPeriodShares")
+    assert issued(eq=flat + (pay, buy)) == x.NONE and issued(eq=flat + (buy, pay._replace(value=N(0)))).state == x.PROVEN and issued(eq=flat + (pay._replace(ddate="20101231"),)).state == x.PROVEN
     line = x.Statement("EQ", 5, (x.Line(1, "OwnAdjustment", "own", False),), flat)
     assert books(YEAR._replace(statements=(line,))).issued() == x.NONE
     # a part of the year in which some were issued
@@ -463,7 +496,10 @@ def test_s1_a_count_as_stated_or_issued_less_treasury():
     assert of(SH(100)).value == 100 and of(IN_ISSUE(110), HELD(10)).value == 100 and of(IN_ISSUE(110)) == x.NONE == of()                             # nobody spoke of treasury shares
     assert of(IN_ISSUE(110), HELD(0)).value == 110 and of(IN_ISSUE(110), HELD(-10)).state == x.AMBIGUOUS == of(IN_ISSUE(110), HELD(110)).state
     a, b = CLASS("A", 60), CLASS("B", 40)
-    assert of(SH(100), a, b) == x.NONE == of(a) == of(SH(100), a) and of(SH(100), CLASS("A", 100)).value == 100              # more than one: each needs its own symbol and close
+    tell = lambda *f: (lambda c: (sorted(c.classes), c.whole, c.one))(x.count_at(books(YEAR._replace(facts=YEAR.facts + f)).year, "20111231"))  # noqa: E731
+    assert tell(SH(100)) == ([], False, True) and tell(SH(100), a, b) == (["CommonClassA", "CommonClassB"], True, False) and tell(SH(101), a, b)[1:] == (False, False)
+    assert tell(a)[1:] == tell(SH(100), a)[1:] == (False, False) and tell(SH(100), CLASS("A", 100)) == tell(SH(100), CLASS("A", 100), CLASS("B", 0)) == (["CommonClassA"], True, True)
+    assert tell(SH(100), CLASS("A", 100), CLASS("B", 100))[1:] == (False, False)            # ChatGPT, on 7ba332b2: each of the two is the total
     assert x._class_of("StatementClassOfStock=CommonClassA;") == "CommonClassA" and x._class_of("ClassOfStock=CommonClassA;EquityComponents=CommonStock;") is None
 
 
@@ -485,8 +521,15 @@ def test_s2_the_latest_observation_that_is_known():
     ab = (CLASS("A", 60), CLASS("B", 41))
     assert now(SH(105, "20120331"), year=ab) == x.NONE                                       # nor a sum in the next report
     late = filing(31, "10-K", "20130228", D(2013, 4, 1), [SH(105, "20130228")])
-    old = books(YEAR._replace(facts=YEAR.facts + ab), late, day=D(2013, 4, 30))
-    assert x.top_count(old.reports) is not None and x.top_count(books(YEAR._replace(facts=YEAR.facts + ab), late._replace(period="20130131", facts=(SH(105, "20130131"),)), day=D(2013, 4, 30)).reports) is None
+    then = lambda *f: (lambda b: x.latest_count(b.reports, x.Basis(D(2013, 4, 30), [], b.reports)))(books(YEAR._replace(facts=YEAR.facts + ab), late._replace(facts=f), day=D(2013, 4, 30)))  # noqa: E731
+    assert then(SH(105, "20130228")) == x.NONE                                                # time alone does not end a class
+    assert then(SH(105, "20130228"), CLASS("A", 105, "20130228")).value == 105 == then(SH(105, "20130228"), CLASS("A", 105, "20130228"), CLASS("B", 0, "20130228")).value
+    # the latest date that was told by class counts, also when an older one is told after it
+    single, amended = Q1._replace(facts=(SH(105, "20120331"), CLASS("A", 105, "20120331"))), filing(7, "10-K/A", "20111231", D(2012, 6, 1), [*ab, SH(101)])
+    b = books(YEAR._replace(facts=YEAR.facts + (SH(101),)), single, amended)
+    assert x.latest_count(b.reports, PLAIN).value == 105
+    # ChatGPT, on 7ba332b2: the next report gives the year end again, without the classes
+    assert now(SH(105, "20120331"), SH(101), year=ab) == x.NONE
 
 
 TWO = x.Split(D(2012, 7, 16), N(2))
@@ -532,10 +575,30 @@ def test_s3_the_evidence_is_what_stood_when_the_split_came():
     own = half._replace(facts=(SH(200)._replace(version="a3"), SH(100)._replace(version="own")))
     assert last(year, march, own, at=D(2012, 8, 31)).state == x.AMBIGUOUS                    # the filer's own tag of that name is no evidence
     assert last(year, march, own._replace(facts=(SH(200)._replace(version="own"),)), at=D(2012, 8, 31)).state == x.AMBIGUOUS
+    for version in ("a1", "own"):                                                             # nor on the other side of the split
+        assert last(year._replace(facts=YEAR.facts + (SH(100)._replace(version=version),)), march, half, at=D(2012, 8, 31)).state == x.AMBIGUOUS
     # two dates of one filing that do not say the same
     both = half._replace(facts=(SH(200), SH(110, "20120331")))
     b = books(year, march, both, day=D(2012, 8, 31))
     assert x.Basis(D(2012, 8, 31), [TWO], b.reports).presents("a3", TWO) is None and last(year, march, both, at=D(2012, 8, 31)).state == x.AMBIGUOUS
+
+
+def test_s3_what_is_corrected_is_no_evidence_any_more():
+    """ChatGPT, 22 Dec 2026, on 7ba332b2: 200 in August, corrected to 170 in September; and a correction to nothing before the split."""
+    year = YEAR._replace(facts=YEAR.facts + (SH(100),))
+    march, half = Q1._replace(facts=(SH(110, "20120331"),)), Q2._replace(facts=(fact("Assets", 1, "20120630"), SH(200)))
+    fix = filing(9, "10-Q/A", "20120630", D(2012, 9, 10), [SH(170)])
+    assert last(year, march, half, fix, at=D(2012, 8, 31)).value == 220 and last(year, march, half, fix, at=D(2012, 9, 28)).state == x.AMBIGUOUS
+    # the report for March still says 100 where the annual one was amended to 120: two that stood when the split came
+    stood = filing(7, "10-K/A", "20111231", D(2012, 4, 2), [SH(120)])
+    says = march._replace(facts=march.facts + (SH(100),))
+    assert last(year, says, half, at=D(2012, 8, 31)).value == 220 and last(year, stood, says, half, at=D(2012, 8, 31)).state == x.AMBIGUOUS
+    nov = filing(30, "10-Q", "20120930", D(2012, 11, 9), [SH(200)])
+    assert last(year, march, half, fix, nov, at=D(2012, 11, 30)).state == x.AMBIGUOUS and last(year, march, half, nov, at=D(2012, 11, 30)).value == 220
+    for facts in ((SH(0),), (SH(120), SH(121, version="us-gaap/2012"))):
+        before = filing(7, "10-K/A", "20111231", D(2012, 4, 2), facts)
+        assert last(year, before, march, half, at=D(2012, 8, 31)).state == x.AMBIGUOUS
+        assert last(year, march, half, fix._replace(facts=facts), at=D(2012, 9, 28)).state == x.AMBIGUOUS
 
 
 def test_s4_one_comparison_confirms_one_split():
@@ -563,6 +626,32 @@ def test_s5_each_number_by_its_own_filing():
     fix = filing(7, "10-K/A", "20111231", D(2012, 8, 10), [HELD(20)])
     assert last(year, fix, at=D(2012, 8, 31)).value == 200 and last(year, fix, at=D(2012, 8, 31), splits=()).value == 90
     assert last(year, at=D(2012, 7, 13)).value == 100 and last(year, at=D(2012, 7, 31)).state == x.AMBIGUOUS
+
+
+def test_s6_the_change_in_the_shares_of_several_classes():
+    """ChatGPT's ruling of 22 Dec 2026: the company's printed total, where its classes add up to it at each end and are the same."""
+    def ends(new, old, *more, was=()):
+        b = books(YEAR._replace(facts=YEAR.facts + new + old), *more, *was)
+        got = x.two_year_ends(b, x.Basis(D(2012, 6, 29), [], b.reports))
+        return [g.value for g in got] if all(g.there for g in got) else next(g.state for g in got if not g.there)
+    two = lambda a, b, d="20111231", total=None: (CLASS("A", a, d), CLASS("B", b, d), SH(total or a + b, d))  # noqa: E731
+    assert ends(two(60, 41), two(60, 40, "20101231")) == [101, 100]
+    assert ends(two(60, 41, total=110), two(60, 40, "20101231")) == x.MISSING                # they do not add up
+    assert ends(two(60, 41), (SH(100, "20101231"),)) == x.MISSING                            # nobody says what is in the 100
+    assert ends(two(60, 41), (CLASS("A", 60, "20101231"), CLASS("C", 40, "20101231"), SH(100, "20101231"))) == x.AMBIGUOUS       # other classes
+    turned = fact("StockIssuedDuringPeriodSharesConversionOfConvertibleSecurities", 5, qtrs=4, uom="shares", segments="ClassOfStock=CommonClassA;EquityComponents=CommonStock;")
+    assert ends(two(60, 41), two(60, 40, "20101231") + (turned,)) == x.AMBIGUOUS and ends((SH(101),), (SH(100, "20101231"), turned)) == [101, 100]
+    later = Q1._replace(facts=two(60, 42, "20120331"))                                        # the next report shows two classes: nobody says what the year's totals held
+    assert ends((SH(101),), (SH(100, "20101231"),), later) == x.MISSING and ends((SH(101),), (SH(100, "20101231"),), later._replace(facts=(SH(102, "20120331"),))) == [101, 100]
+    # by the month: the same company, and one that shows its classes for the first time in the last report
+    b = books(YEAR._replace(facts=YEAR.facts + two(60, 41)), Q1._replace(facts=two(60, 42, "20120331")))
+    basis = x.Basis(D(2012, 6, 29), [], b.reports)
+    first = [r for r in b.reports if r.annual]
+    assert [g.value for g in x.monthly_counts(b.reports, [b.reports, first], basis)] == [102, 102, 101] and x.latest_count(b.reports, basis) == x.NONE
+    c = books(YEAR._replace(facts=YEAR.facts + (SH(101),)), Q1._replace(facts=two(60, 42, "20120331")))
+    assert x.monthly_counts(c.reports, [c.reports, [r for r in c.reports if r.annual]], basis)[0].state == x.AMBIGUOUS
+    assert x.monthly_counts(b.reports, [b.reports, []], basis) == [x.NONE] * 3
+    assert x.monthly_counts(b.reports, [first], x.Basis(D(2013, 5, 5), [], b.reports))[0].there and x.monthly_counts(b.reports, [first], x.Basis(D(2013, 5, 6), [], b.reports)) == [x.NONE]        # 400 days, and 401
 
 
 def test_s6_two_year_ends():

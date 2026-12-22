@@ -153,7 +153,7 @@ class Report:
             self.of.update(dict.fromkeys(mine, f.adsh))
         spans = {k[2] for k in self.at if k[1] == self.period and k[2] > 0}
         self.year = self.annual and kind not in TRANSITION and 4 in spans      # it states a whole fiscal year
-        self.transition = kind in TRANSITION or self.annual and not self.year  # or a period nobody says the length of
+        self.transition = kind in TRANSITION
         self.stated = max((self.clock[a] for k, a in self.of.items() if k[1] == self.period), default=first.accepted)       # when its own date was spoken of last
         self._counts: Optional[List["Count"]] = None
 
@@ -201,7 +201,7 @@ class Issuer:
         """Those known by the close of a day, the latest balance sheet first."""
         out = []
         for filings in self.sets.values():
-            there = [f for f in filings if f.known <= day]
+            there = [f for f in filings if f.known and f.known <= day]
             plain = [f for f in there if "/" not in f.form]
             if not there:
                 continue
@@ -277,14 +277,20 @@ class Books:
     def __init__(self, reports: Sequence[Report], day: Date) -> None:
         self.reports, self.day = list(reports), day
         self.last = self.reports[0]
-        annual = [r for r in self.reports if r.annual]
-        # ten, eleven, thirteen or fourteen months after the last one: the data round such a period to four quarters
-        odd = {id(r) for r, was in zip(annual, annual[1:]) if month(r.period) - month(was.period) in (10, 11, 13, 14)}
-        years = [r for r in annual if r.year and id(r) not in odd]
+        annual, ends, years = [r for r in self.reports if r.annual], {r.period for r in self.reports if r.transition}, []
+        for r, was in reversed(list(zip(annual, [*annual[1:], None]))):       # the oldest first
+            # no whole year: one that does not say so; one that has the end of a transition period within its twelve months; or one that ends
+            # ten, eleven, thirteen or fourteen months after the last one, because the data round such a period to four quarters, with no
+            # transition period to explain it
+            odd = was and month(r.period) - month(was.period) in (10, 11, 13, 14) and back(r.period, 12) not in ends
+            if r.year and not odd and not any(back(r.period, 12) < e < r.period for e in ends):
+                years.insert(0, r)
+            else:
+                ends.add(r.period)
         self.year = years[0] if years else None                               # the last fiscal year, for a trailing one
         self.annual = self.year if self.year and fresh(self.year.period, day) else None                              # for what is counted in fiscal years
         self.before = next((r for r in years[1:] if self.year and month(r.period) == month(self.year.period) - 12), None)
-        self.changed = max((r.period for r in self.reports if r.transition or id(r) in odd), default="")             # the end of the last transition period
+        self.changed = max(ends, default="")                                  # the end of the last transition period
 
     def instant(self, item: str) -> Got:
         return instant(self.last, item, self.last.period)
@@ -390,7 +396,7 @@ class Books:
         if out["in_all"].state == MISSING and y is not None and no_dividend(y):
             out["in_all"] = Got(PROVEN, Decimal(0))
         some = self.within(self.last.period, lambda tag, _uom: bool(PAID_OUT.search(tag)))
-        return {k: Got(AMBIGUOUS) if some and g.state in (ZERO, PROVEN) else g for k, g in out.items()}
+        return {k: Got(AMBIGUOUS) if some and g.there and not g.value else g for k, g in out.items()}                 # no zero, printed, proven or calculated
 
 
 # --------------------------------------------------------------------- zero by reconciliation
@@ -442,14 +448,14 @@ def _near(a: Decimal, b: Decimal, unit: Decimal, lines: int) -> bool:
 def _rows(r: Report, s: Statement, ddate: str, qtrs: int) -> Optional[List[Tuple[str, Optional[Decimal]]]]:
     """(tag, value in dollars or None) line by line, those in brackets left out. None when a line is the filer's own, or a value
     that it prints is not the one in force."""
-    at: Dict[Tuple[str, str], Any] = {}
+    lines = [(ln.tag, ln.version) for ln in s.lines if not ln.brackets]
+    at: Dict[Tuple[str, str], Any] = dict.fromkeys(lines)
     for x in s.facts:
-        if (x.ddate, x.qtrs, x.uom, x.segments) == (ddate, qtrs, "USD", None) and x.value is not None:
+        if (x.tag, x.version) in at and (x.ddate, x.qtrs, x.uom, x.segments) == (ddate, qtrs, "USD", None) and x.value is not None:
             if not r.in_force(x):
                 return None
             at[x.tag, x.version] = x.value
-    lines = [ln for ln in s.lines if not ln.brackets]
-    return None if any(ln.version == "own" for ln in lines) else [(ln.tag, at.get((ln.tag, ln.version))) for ln in lines]
+    return None if any(version == "own" for _tag, version in lines) else [(ln[0], at[ln]) for ln in lines]
 
 
 def _section(tag: str, stack: Sequence[Tuple[str, Decimal]], end: bool) -> int:
@@ -514,11 +520,11 @@ def proven_zero(r: Report, item: str, ddate: str) -> Got:
 
 
 OPERATIONS, INVESTING, FINANCING = ("NetCashProvidedByUsedInOperatingActivities", "NetCashProvidedByUsedInInvestingActivities", "NetCashProvidedByUsedInFinancingActivities")
-CASH_CHANGE = {                                                               # tag -> whether the exchange effect is in it
-    "CashAndCashEquivalentsPeriodIncreaseDecrease": True, "CashAndCashEquivalentsPeriodIncreaseDecreaseExcludingExchangeRateEffect": False,
-    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseIncludingExchangeRateEffect": True,
-    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseExcludingExchangeRateEffect": False}
-EXCHANGE = {"EffectOfExchangeRateOnCashAndCashEquivalents", "EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"}
+EXCHANGE = ("EffectOfExchangeRateOnCashAndCashEquivalents", "EffectOfExchangeRateOnCashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents")
+CASH_CHANGE = {                                                               # tag -> the exchange effect that is in it, of the same kind of cash
+    "CashAndCashEquivalentsPeriodIncreaseDecrease": EXCHANGE[0], "CashAndCashEquivalentsPeriodIncreaseDecreaseExcludingExchangeRateEffect": None,
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseIncludingExchangeRateEffect": EXCHANGE[1],
+    "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsPeriodIncreaseDecreaseExcludingExchangeRateEffect": None}
 NO_DIVIDEND = {                                                               # tag -> its sign in the total
     "ProceedsFromIssuanceOfLongTermDebt": 1, "ProceedsFromIssuanceOfCommonStock": 1, "ProceedsFromStockOptionsExercised": 1, "ProceedsFromLongTermLinesOfCredit": 1,
     "ProceedsFromLinesOfCredit": 1, "ProceedsFromShortTermDebt": 1, "ExcessTaxBenefitFromShareBasedCompensationFinancingActivities": 1, "ProceedsFromNotesPayable": 1,
@@ -531,8 +537,8 @@ PAID_OUT = re.compile(r"^(Dividends(?!Receiv)|PaymentsOf(Ordinary)?Dividends|Pay
 
 def no_dividend(r: Report) -> bool:
     """The year's cash flow statement has standard lines only; those of its financing part are no dividend and none that could hold one,
-    each with its amount, and add up to its total; and the three totals, with the exchange effect where the tag has it in, add up to
-    the change in cash."""
+    each with its amount, and add up to its total; and the three totals add up to every change in cash that is printed, with the
+    exchange effect of its own kind of cash where the tag has it in."""
     s = r.whole("CF", r.period, 4, FINANCING)
     rows = _rows(r, s, r.period, 4) if s else None
     if not rows:
@@ -545,10 +551,13 @@ def no_dividend(r: Report) -> bool:
         return False
     unit = _unit([v for _t, v in rows if v is not None])
     three = sum((value[t] for t in (OPERATIONS, INVESTING, FINANCING)), Decimal(0))
-    rate = sum((v for t, v in rows if t in EXCHANGE and v is not None), Decimal(0))
-    change = [(t, v) for t, v in rows if t in CASH_CHANGE and v is not None]
+    if any(tags.count(t) > 1 or t in value and value[t] is None for t in (*EXCHANGE, *CASH_CHANGE)):
+        return False                                                          # a line is there and its amount is not
+    change = [t for t in tags if t in CASH_CHANGE]
+    if any(CASH_CHANGE[t] and CASH_CHANGE[t] not in value and any(e in value for e in EXCHANGE) for t in change):
+        return False                                                          # the effect that is printed is on another kind of cash
     return (_near(sum((NO_DIVIDEND[t] * v for t, v in part), Decimal(0)), value[FINANCING], unit, len(part))
-            and bool(change) and all(_near(three + (rate if CASH_CHANGE[t] else 0), v, unit, 4) for t, v in change))
+            and bool(change) and all(_near(three + (value.get(CASH_CHANGE[t]) or 0), value[t], unit, 4) for t in change))
 
 
 # --------------------------------------------------------------------- share counts
@@ -559,40 +568,46 @@ IN_TREASURY = ("TreasuryStockShares", HELD, "SharesOutstanding", "SharesIssued")
 BOUGHT_BACK = {"StockRepurchasedDuringPeriodShares", "StockRepurchasedAndRetiredDuringPeriodShares", "TreasuryStockSharesAcquired"}
 
 
+def _members(segments: Optional[str]) -> FrozenSet[str]:
+    """'ClassOfStock=CommonClassA;EquityComponents=CommonStock;' -> the two names, without the word Member at the end."""
+    return frozenset(re.sub(r"Member$", "", p.split("=", 1)[1]) for p in (segments or "").split(";") if "=" in p)
+
+
 def _class_of(segments: Optional[str]) -> Optional[str]:
-    """The class in 'ClassOfStock=CommonClassA;'; None when there is more in it, or nothing."""
+    """The class in 'ClassOfStock=CommonClassA;'; None when there is more in it, or nothing, and for a preferred one."""
     parts = [p for p in (segments or "").split(";") if p]
-    if len(parts) != 1 or "=" not in parts[0]:
+    if len(parts) != 1 or "=" not in parts[0] or "Preferred" in parts[0] or parts[0].split("=", 1)[0].replace("Statement", "") != "ClassOfStock":
         return None
-    axis, member = parts[0].split("=", 1)
-    return member if axis.replace("Statement", "") == "ClassOfStock" else None
+    return next(iter(_members(segments)))
 
 
 def several(r: Report) -> bool:
     """Whether anything in the report is told by class of common stock."""
-    return any(seg and "Preferred" not in seg and re.search(r"ClassOfStock=|Class[A-Z]\b|Class[A-Z]Member", seg) for (_t, _d, _q, uom, seg) in r.at if uom == "shares")
+    return any(seg and "Preferred" not in seg and re.search(r"ClassOfStock=|Class[A-Z]+(Member)?;", seg) for (_t, _d, _q, uom, seg) in r.at if uom == "shares")
 
 
 def shares_roll(r: Report) -> bool:
     """The statement of equity as printed last has standard lines only; every column of common and of treasury stock goes from the
-    opening to the closing count of the year by printed lines that are no issue; the counts of the balance sheet, of the company and of
-    each class, are those of the columns and do not grow."""
-    was = back(r.period, 12)
+    opening to the closing count of the year by printed lines that are no issue, and so does every part of the year that it prints; the
+    counts of the balance sheet, of the company and of each class, are those of the columns and do not grow; and the classes together
+    are the company."""
+    was, end = back(r.period, 12), month(r.period)
     printed = r.printed("EQ", r.period, 0)
     if any(ln.version == "own" and not ln.brackets for s in printed for ln in s.lines):
         return False
     columns: Dict[str, Set[Fact]] = {}
-    for s in printed:
-        for x in s.facts:
-            if x.uom == "shares" and "Preferred" not in (x.segments or "") and ((x.ddate, x.qtrs) in ((was, 0), (r.period, 0), (r.period, 4))):
-                columns.setdefault(x.segments or "", set()).add(x)
+    for x in {x for s in printed for x in s.facts if x.uom == "shares" and "Preferred" not in (x.segments or "")}:
+        if x.qtrs > 0 and end - 12 <= month(x.ddate) - 3 * x.qtrs and month(x.ddate) <= end and (x.version == "own" or x.tag not in BOUGHT_BACK and x.value != 0):
+            return False                                                      # an issue, or what may be one, in the year or a part of it
+        if (x.ddate, x.qtrs) in ((was, 0), (r.period, 0), (r.period, 4)):
+            columns.setdefault(x.segments or "", set()).add(x)
     rolled: Dict[str, List[Tuple[Decimal, Decimal]]] = {}
     kept = [Decimal(0), Decimal(0)]                                           # in treasury at both ends
     for name, facts in columns.items():
         if any(x.version == "own" or not r.in_force(x) for x in facts):
             return False
         flows = [x for x in facts if x.qtrs == 4]
-        if any(x.tag not in BOUGHT_BACK or x.value < 0 for x in flows) or len({x.tag for x in flows}) != len(flows):
+        if any(x.value < 0 for x in flows) or len({x.tag for x in flows}) != len(flows):
             return False
         bought, treasury = sum((x.value for x in flows), Decimal(0)), "TreasuryStock" in name
         ends = {tag: [[x.value for x in facts if (x.tag, x.ddate, x.qtrs) == (tag, d, 0)] for d in (was, r.period)] for tag in (IN_TREASURY if treasury else SHARES_HELD)}
@@ -609,15 +624,22 @@ def shares_roll(r: Report) -> bool:
     if not rolled:
         return False
     unit = _unit([v for pairs in rolled.values() for pair in pairs for v in pair])
-    for name in {None, *(k[4] for k in r.at if k[0] in (OUTSTANDING, IN_ISSUE) and k[1] in (was, r.period) and k[3] == "shares" and _class_of(k[4]) and "Preferred" not in k[4])}:
-        sheet = [(old, new) for tag in (OUTSTANDING, IN_ISSUE) for old, new in [tuple(r.value(tag, d, 0, "shares", name) for d in (was, r.period))]]
-        if any(AMBIGUOUS in (old.state, new.state) or old.there and new.there and new.value > old.value for old, new in sheet):
-            return False
-        if name is None and several(r):                                       # the columns are those of the classes
-            continue
-        mine = [pair for column, pairs in rolled.items() if name is None or _class_of(name) in column for pair in pairs]
-        mine += [(old - kept[0], new - kept[1]) for old, new in mine] if any(kept) else []
-        for ends in sheet:                                                    # every count of the sheet is one of the columns', or that less the treasury's
+    by = {c: [pair for name, pairs in rolled.items() if c in _members(name) for pair in pairs] for c in {c for name in rolled for c in _members(name) if several(r)}}
+    parts = {c: pairs for c, pairs in by.items() if c not in ("CommonStock", "TreasuryStock")}
+    if {_class_of(k[4]) for k, v in r.at.items() if k[0] in (OUTSTANDING, IN_ISSUE, COVER) and k[3] == "shares" and _class_of(k[4]) and v} - set(parts):
+        return False                                                          # a class that no column tells of
+    if parts:                                                                 # the company is the sum of its classes
+        whole = [(sum((p[0][0] for p in parts.values()), Decimal(0)), sum((p[0][1] for p in parts.values()), Decimal(0)))]
+    else:
+        whole = [pair for pairs in rolled.values() for pair in pairs]
+    for seg in {None, *(k[4] for k in r.at if k[0] in (OUTSTANDING, IN_ISSUE) and k[1] in (was, r.period) and k[3] == "shares" and _class_of(k[4]))}:
+        mine = whole if seg is None else parts.get(_class_of(seg) or "", [])
+        mine = mine + ([(old - kept[0], new - kept[1]) for old, new in mine] if any(kept) else [])
+        for tag in (OUTSTANDING, IN_ISSUE):
+            old, new = ends = tuple(r.value(tag, d, 0, "shares", seg) for d in (was, r.period))
+            if AMBIGUOUS in (old.state, new.state) or old.there and new.there and new.value > old.value:
+                return False
+            # every count of the sheet is one of the columns', or that less the treasury's
             if any(g.there for g in ends) and not any(all(not g.there or abs(g.value - v) < unit for g, v in zip(ends, pair)) for pair in mine):
                 return False
     return True
@@ -632,24 +654,33 @@ class Part(NamedTuple):
 
 
 class Count(NamedTuple):
-    """The common shares outstanding at one date, by the numbers as filed. Without a value where the company has several classes: each
-    needs its own symbol and close (R4)."""
+    """The company's common shares outstanding at one date, by the numbers as filed, and the classes that the filing tells."""
     ddate: str
     clock: str                                                                # when a filing spoke of it last
-    state: str
+    state: str                                                                # of the number for the whole company
     parts: Tuple[Part, ...] = ()
     cover: bool = False
-    classes: bool = False                                                     # told by class: more than one is there, or may be
+    classes: FrozenSet[str] = frozenset()                                     # with shares of their own
+    whole: bool = False                                                       # the classes add up to the number of the company
 
     @property
     def filings(self) -> Set[str]:
         return {p.adsh for p in self.parts}
 
+    @property
+    def one(self) -> bool:
+        """The company has one class at this date, as far as the filing tells it."""
+        return not self.classes or len(self.classes) == 1 and self.whole
 
-def by_class(r: Report, ddate: str, tags: Sequence[str]) -> bool:
-    """Whether the count of a date is told by class. One class that has all the shares is the company."""
-    there = {(k[0], k[4]): v for k, v in r.at.items() if k[0] in tags and k[1:4] == (ddate, 0, "shares") and _class_of(k[4]) and "Preferred" not in k[4]}
-    return any(v is CLASH or v != r.value(tag, ddate, 0, "shares").value for (tag, _seg), v in there.items())
+
+def _classes(r: Report, ddate: str, tags: Sequence[str]) -> Tuple[FrozenSet[str], bool]:
+    """The classes of common stock with shares at a date, and whether they add up to the company's number under the same tag."""
+    there: Dict[str, Dict[str, Any]] = {}
+    for k, v in r.at.items():
+        if k[0] in tags and k[1:4] == (ddate, 0, "shares") and _class_of(k[4]) and v:
+            there.setdefault(k[0], {})[_class_of(k[4]) or ""] = v
+    sums = [CLASH not in by.values() and sum(by.values(), Decimal(0)) == r.value(tag, ddate, 0, "shares").value for tag, by in there.items()]
+    return frozenset(c for by in there.values() for c in by), bool(sums) and all(sums) and len({frozenset(by) for by in there.values()}) == 1
 
 
 def _clock(r: Report, ddate: str, tags: Sequence[str]) -> str:
@@ -663,49 +694,56 @@ def _part(r: Report, sign: int, tag: str, ddate: str, value: Decimal) -> Part:
 
 def count_at(r: Report, ddate: str) -> Count:
     """At a balance sheet date: as stated, else issued less treasury."""
-    clock = _clock(r, ddate, (OUTSTANDING, IN_ISSUE, HELD))
-    if by_class(r, ddate, (OUTSTANDING, IN_ISSUE)):
-        return Count(ddate, clock, MISSING, (), False, True)
+    clock, (there, whole) = _clock(r, ddate, (OUTSTANDING, IN_ISSUE, HELD)), _classes(r, ddate, (OUTSTANDING, IN_ISSUE))
     g, issued, held = (r.value(t, ddate, 0, "shares") for t in (OUTSTANDING, IN_ISSUE, HELD))
     if g.state != MISSING:
-        return Count(ddate, clock, g.state, (_part(r, 1, OUTSTANDING, ddate, g.value),) if g.there else ())
+        return Count(ddate, clock, g.state, (_part(r, 1, OUTSTANDING, ddate, g.value),) if g.there else (), False, there, whole)
     if held.state == MISSING:
         held = proven_zero(r, "treasury_shares", ddate)
     elif held.there and held.value < 0:                                       # nobody says which way it counts
         held = Got(AMBIGUOUS)
     state = less(issued, held).state
     parts = (_part(r, 1, IN_ISSUE, ddate, issued.value), *((_part(r, -1, HELD, ddate, held.value),) if held.value else ())) if state in HAS else ()
-    return Count(ddate, clock, state, parts)
+    return Count(ddate, clock, state, parts, False, there, whole)
 
 
 def _of_report(r: Report) -> List[Count]:
     if r._counts is None:
         out = [count_at(r, d) for d in {k[1] for k in r.at if k[0] in (OUTSTANDING, IN_ISSUE) and k[2:4] == (0, "shares")}]
-        out = [c for c in out if c.state != MISSING or c.classes]             # told by class the date stands, without a count of the company
         for d in {k[1] for k in r.at if k[0] == COVER and k[2:4] == (0, "shares")}:
-            clock, g, split = _clock(r, d, (COVER,)), r.value(COVER, d, 0, "shares"), by_class(r, d, (COVER,))
-            out.append(Count(d, clock, MISSING, (), True, True) if split else Count(d, clock, g.state, (_part(r, 1, COVER, d, g.value),) if g.there else (), True))
+            g = r.value(COVER, d, 0, "shares")
+            out.append(Count(d, _clock(r, d, (COVER,)), g.state, (_part(r, 1, COVER, d, g.value),) if g.there else (), True, *_classes(r, d, (COVER,))))
         r._counts = out
     return r._counts
 
 
 def counts(reports: Sequence[Report]) -> List[Count]:
-    """Every count that the reports state, the latest observation first; of one date the filing accepted last, and the balance sheet's
-    before the cover's."""
+    """The counts that the reports state, the latest observation first; of one date the filing accepted last, and the balance sheet's
+    before the cover's. Of a company with one class: every number of it. Of one that has shown several: only those that its classes add
+    up to, because any other sum may leave one of them out."""
+    there = [c for r in reports for c in _of_report(r)]
+    told = max((c for c in there if c.classes), key=lambda c: (c.ddate, c.clock), default=None)
     out: Dict[Tuple[str, bool], Count] = {}
-    for r in reports:
-        for c in _of_report(r):
-            if (c.ddate, c.cover) not in out or c.clock > out[c.ddate, c.cover].clock:
-                out[c.ddate, c.cover] = c
+    for c in there:
+        if (c.state != MISSING if told is None or told.one else c.whole and len(c.classes) > 1) and ((c.ddate, c.cover) not in out or c.clock > out[c.ddate, c.cover].clock):
+            out[c.ddate, c.cover] = c
     return sorted(out.values(), key=lambda c: (c.ddate, not c.cover), reverse=True)
 
 
-def top_count(reports: Sequence[Report]) -> Optional[Count]:
-    """The latest one. None when the company has shown several classes at most 400 days before it: a sum over them has no one close."""
-    there = counts(reports)
-    if not there or any(c.classes and fresh(c.ddate, date_of(there[0].ddate)) for c in there):
-        return None
-    return there[0]
+def one_class(reports: Sequence[Report]) -> bool:
+    """As the last filing that told the shares by class has it. Time alone does not end a class (ChatGPT, 22 Dec 2026)."""
+    told = max((c for r in reports for c in _of_report(r) if c.classes), key=lambda c: (c.ddate, c.clock), default=None)
+    return told is None or told.one
+
+
+def comparable(some: Sequence[Count], reports: Sequence[Report]) -> bool:
+    """Whether the change between these counts is one in the number of shares: the same classes at each, and none of them turned into
+    another in between."""
+    if len({c.classes for c in some if len(c.classes) > 1}) > 1 or len({len(c.classes) > 1 for c in some}) > 1:
+        return False
+    first, last = month(min(c.ddate for c in some)), month(max(c.ddate for c in some))
+    return len(some[0].classes) < 2 or not any(v and q > 0 and uom == "shares" and "Conver" in tag and month(d) > first and month(d) - 3 * q < last
+                                               for r in reports for (tag, d, q, uom, _seg), v in r.at.items())
 
 
 # --------------------------------------------------------------------- splits
@@ -727,27 +765,30 @@ class Basis:
     def __init__(self, day: Date, splits: Sequence[Split], reports: Sequence[Report]) -> None:
         self.day = day
         self.splits = sorted({s for s in splits if s.day <= day and s.ratio != 1})
-        self.said: Dict[Tuple[str, str], List[Tuple[str, Date, str, Decimal]]] = {}
-        self.accepted: Dict[str, Date] = {}
-        for f in {f.adsh: f for r in reports for f in r.filings}.values() if self.splits else ():
-            seen: Dict[Tuple[str, str], Set[Decimal]] = {}
-            for x in f.facts:
-                if x.tag in (OUTSTANDING, IN_ISSUE, HELD) and x.version not in ("own", f.adsh) and (x.qtrs, x.uom, x.segments) == (0, "shares", None) and x.value:
-                    seen.setdefault((x.tag, x.ddate), set()).add(x.value)
-            self.accepted[f.adsh] = _dt.date.fromisoformat(f.accepted[:10])
-            for key, v in seen.items():
-                if len(v) == 1:
-                    self.said.setdefault(key, []).append((f.accepted, self.accepted[f.adsh], f.adsh, v.pop()))
+        # what each filing said of a date when it came, by its report, and what of it still stands; None: a zero, or two numbers
+        self.said: Dict[Tuple[str, str], List[Tuple[str, Date, Optional[Decimal], int]]] = {}
+        self.stands: Dict[Tuple[str, str], List[Tuple[str, Date, Optional[Decimal]]]] = {}
+        for r in reports if self.splits else ():
+            for f in r.filings:
+                seen: Dict[Tuple[str, str], Set[Optional[Decimal]]] = {}
+                for x in (*f.facts, *(x for st in f.statements for x in st.facts)):
+                    if x.tag in (OUTSTANDING, IN_ISSUE, HELD) and x.version not in ("own", f.adsh) and (x.qtrs, x.uom, x.segments) == (0, "shares", None) and x.value is not None:
+                        seen.setdefault((x.tag, x.ddate), set()).add(x.value or None)
+                for key, v in seen.items():
+                    self.said.setdefault(key, []).append((f.accepted, r.accepted[f.adsh], v.pop() if len(v) == 1 else None, id(r)))
+            for (tag, d, q, uom, seg), v in r.at.items():
+                if tag in (OUTSTANDING, IN_ISSUE, HELD) and (q, uom, seg) == (0, "shares", None):
+                    self.stands.setdefault((tag, d), []).append((r.of[tag, d, q, uom, seg], r.accepted[r.of[tag, d, q, uom, seg]], None if v is CLASH or not v else v))
         for rows in self.said.values():
-            rows.sort()
-        self._presents: Dict[Tuple[str, Split], Optional[bool]] = {}
+            rows.sort(key=lambda x: x[0])
+        self._words: Dict[Split, List[Tuple[str, str]]] = {}
 
-    def reads(self, old: Date, new: Date, quotient: Decimal) -> Optional[FrozenSet[Split]]:
-        """Which of the splits between two filings the quotient of their numbers for one date shows. None where it can mean more than
-        one thing, or nothing: two splits of 2 for 1 and a quotient of 2 say nothing of either."""
+    def reads(self, old: Date, new: Date, quotient: Decimal) -> List[FrozenSet[Split]]:
+        """Every set of the splits between two filings that the quotient of their numbers for one date can mean. Two splits of 2 for 1 and
+        a quotient of 2 mean the one or the other; an empty list: it is no split of the provider's at all."""
         between = [s for s in self.splits if old < s.day <= new]
         if len(between) > MANY:
-            return None
+            return []
         fits = []
         for n in range(len(between) + 1):
             for some in itertools.combinations(between, n):
@@ -756,27 +797,35 @@ class Basis:
                     ratio *= s.ratio
                 if abs(quotient / ratio - 1) <= CLOSE:
                     fits.append(frozenset(some))
-        return fits[0] if len(fits) == 1 else None
+        return fits
+
+    def words(self, s: Split) -> List[Tuple[str, str]]:
+        """Every number that a filing accepted after a split still gives for a date, against the one that stood when the split came, which
+        is the last one said before it: (filing, 'new' or 'old' shares, 'open' when it can mean both, 'neither'). An amendment takes
+        the place of what its own report said; two reports that stood then and differ by no split leave nothing to hold it against."""
+        if s not in self._words:
+            out: List[Tuple[str, str]] = []
+            for key, rows in self.stands.items():
+                last = {report: (day, v) for _c, day, v, report in self.said.get(key, ()) if day < s.day}                       # of each report the last word
+                before = sorted(last.values(), key=lambda x: x[0])
+                agree = all(v for _d, v in before) and all(self.reads(a, b, w / v) for (a, v), (b, w) in zip(before, before[1:]))
+                for adsh, day, v in rows if before else ():
+                    if day >= s.day:
+                        fits = self.reads(before[-1][0], day, v / before[-1][1]) if v and agree else []
+                        out.append((adsh, "neither" if not fits else "open" if len(fits) > 1 else "new" if s in fits[0] else "old"))
+            self._words[s] = out
+        return self._words[s]
 
     def presents(self, adsh: str, s: Split) -> Optional[bool]:
-        """Whether a filing accepted after a split gives earlier dates in the new shares already: its number for each of them against the
-        one that stood when the split came, which is the last one filed before it. None: they say both, neither, or there is no
-        earlier number."""
-        if (adsh, s) not in self._presents:
-            words = set()
-            for rows in self.said.values():
-                old = [(day, v) for _c, day, _a, v in rows if day < s.day]
-                for _c, day, a, v in rows:
-                    if a == adsh and old and day >= s.day:
-                        shown = self.reads(old[-1][0], day, v / old[-1][1])
-                        words.add(None if shown is None else s in shown)
-            self._presents[adsh, s] = words.pop() if len(words) == 1 else None
-        return self._presents[adsh, s]
+        """Whether a filing accepted after a split gives earlier dates in the new shares already. None: its numbers say both, or
+        neither, or it has none for an earlier date."""
+        return {("new",): True, ("old",): False}.get(tuple({w for a, w in self.words(s) if a == adsh}))
 
     def documented(self, s: Split) -> bool:
         """R6: the provider's split counts where the filings' own numbers agree: one accepted after it gives an earlier date in the new
-        shares."""
-        return any(day >= s.day and self.presents(adsh, s) for adsh, day in self.accepted.items())
+        shares, and none gives a number that is neither the old one nor the new."""
+        said = {w for _a, w in self.words(s)}
+        return "new" in said and "neither" not in said
 
     def put(self, g: Got, adsh: str, accepted: Date, start: str, end: str, a_share: bool = False) -> Got:
         """A number of a filing in the shares of the day. start and end: the period it is of, one day for a count. A split is applied once,
@@ -807,21 +856,37 @@ class Basis:
 
 
 def latest_count(reports: Sequence[Report], basis: Basis) -> Got:
-    """For the market value: the latest observation known, the cover's where it is the later one, at most 400 days old."""
-    top = top_count(reports)
-    return basis.of(top) if top and fresh(top.ddate, basis.day) else NONE
+    """For the market value: the latest observation known, the cover's where it is the later one, at most 400 days old; of a company with
+    one class, because each class needs a count and a close of its own (R4)."""
+    top = next(iter(counts(reports)), None)
+    return basis.of(top) if top and one_class(reports) and fresh(top.ddate, basis.day) else NONE
 
 
 def two_year_ends(b: Books, basis: Basis) -> List[Got]:
-    """The counts at the last two fiscal year ends. Of one filing where one gives both: then they are on its basis, and no split after
-    it matters."""
+    """The counts at the last two fiscal year ends, for the change between them. Of one filing where one gives both: then they are on its
+    basis, and no split after it matters."""
     y = b.annual
     if y is None:
         return [NONE, NONE]
     ends = [y.period, back(y.period, 12)]
-    both = [count_at(y, d) for d in ends]
-    if all(c.state in HAS for c in both) and len(both[0].filings | both[1].filings) == 1:
-        at = Basis(both[0].parts[0].accepted, basis.splits, b.reports)
-        return [at.of(c) for c in both]
-    all_ = {c.ddate: c for c in counts(b.reports) if not c.cover}
-    return [basis.of(all_[d]) if d in all_ else NONE for d in ends]
+    there = counts(b.reports)
+    mine = {c.ddate: c for c in counts([y]) if not c.cover} if one_class(b.reports) == one_class([y]) else {}
+    both = [mine.get(d) for d in ends]
+    if all(c and c.state in HAS for c in both) and len(both[0].filings | both[1].filings) == 1:
+        basis = Basis(both[0].parts[0].accepted, basis.splits, b.reports)
+    else:
+        at = {c.ddate: c for c in there if not c.cover}
+        both = [at.get(d) for d in ends]
+    if all(both) and not comparable(both, b.reports):
+        return [Got(AMBIGUOUS)] * 2
+    return [basis.of(c) if c else NONE for c in both]
+
+
+def monthly_counts(now: Sequence[Report], then: Sequence[Sequence[Report]], basis: Basis) -> List[Got]:
+    """Y5: the latest count known at the formation, at most 400 days old, and at each of the days before it, for the change between them."""
+    tops = [next(iter(counts(reports)), None) for reports in (now, *then)]
+    if not tops[0] or not fresh(tops[0].ddate, basis.day):
+        return [NONE]
+    if not all(tops):
+        return [NONE] * len(tops)
+    return [basis.of(c) for c in tops] if comparable(tops, now) else [Got(AMBIGUOUS)]

@@ -79,8 +79,9 @@ def inputs(issuer: rf.Issuer, formation: Date, splits: Sequence[rf.Split], close
     out["equity_issued"] = b.issued().state
     now = rf.latest_count(b.reports, basis)
     out["market_value"] = now.state if not now.there else rf.VALUE if closes.formation else rf.MISSING
-    out["dividends_per_share"] = _dividends(b.dividends(basis), now)
-    out["shares_25"] = _monthly(issuer, formation, basis, now)
+    monthly = rf.monthly_counts(b.reports, [issuer.reports(day) for day in month_ends(formation, 24)], basis)
+    out["dividends_per_share"] = _dividends(b.dividends(basis), monthly[0])
+    out["shares_25"] = _all(monthly)
     return out, b
 
 
@@ -93,21 +94,6 @@ def _dividends(paid: Dict[str, rf.Got], count: rf.Got) -> str:
     if whole.state in (rf.ZERO, rf.PROVEN) or not whole.there:
         return whole.state
     return whole.state if count.there and count.value else count.state if not count.there else rf.MISSING
-
-
-def _monthly(issuer: rf.Issuer, formation: Date, basis: rf.Basis, now: rf.Got) -> str:
-    """Y5: the count known at the formation and at each of the 24 month ends before it, carried forward and never back, all in
-    the shares of the formation day. What a later filing says of a split may be used: it is known at the formation."""
-    if not now.there:
-        return now.state
-    for day in month_ends(formation, 24):
-        top = rf.top_count(issuer.reports(day))
-        if top is None:
-            return rf.MISSING
-        g = basis.of(top)
-        if not g.there:
-            return g.state
-    return rf.VALUE
 
 
 # --------------------------------------------------------------------- R7: who is out of a rule
